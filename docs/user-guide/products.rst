@@ -28,7 +28,7 @@ In Python the operator keeps the form alive itself.
 Wedge product
 -------------
 
-The first scheme is the cubical cup product of two straight forms,
+The wedge product is the cubical cup product of two straight forms,
 :cpp:class:`declib::CupProduct`. Both forms live on the complex that hosts
 straight forms. On a cell :math:`\sigma` spanning the axes :math:`S`,
 
@@ -53,7 +53,7 @@ It is not graded commutative and converges at first order.
 product, :math:`\tfrac12 (a \cup b + (-1)^{kl} b \cup a)`. That keeps the
 Leibniz rule, makes the product graded commutative and second-order accurate,
 and gives up associativity. Products of straight with twisted forms, and of
-twisted with twisted forms, are still to be designed.
+twisted with twisted forms, are not designed yet.
 
 Bundle-valued forms combine their fibers with a
 :cpp:class:`declib::FiberProduct`: ``scalar``, ``scale`` (scalar times
@@ -259,7 +259,7 @@ is skew in the energy inner product :math:`(q, p) = \langle q, M p \rangle`,
 because :math:`\langle q, M K q\rangle = \langle K q, M q\rangle = \langle q,
 K^\dagger M q\rangle` exactly. Implicit midpoint keeps quadratic invariants of
 linear skew systems, so the energy :math:`\tfrac12 \langle q, M q \rangle` is
-conserved to round-off. This is the phase 2 acceptance test; the program is
+conserved to round-off. The test suite checks this; the program is
 :download:`examples/advection.cpp <../../examples/advection.cpp>`.
 
 .. literalinclude:: ../../examples/advection.cpp

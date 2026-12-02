@@ -24,7 +24,7 @@ namespace declib::stag {
  * \f$1/2\f$ per such axis.
  *
  * Rectilinear (tensor-product spacing) and mapped (curvilinear) geometries
- * follow in phase 3 with the same interface.
+ * are not implemented yet; they will share this interface.
  *
  * @tparam Dim Grid dimension (1, 2 or 3).
  */

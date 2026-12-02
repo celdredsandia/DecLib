@@ -1,7 +1,7 @@
 Unstructured grids (DMPlex)
 ===========================
 
-Unstructured grids are planned but not yet implemented. Nothing above the
+Unstructured grids are not implemented yet. Nothing above the
 backend layer refers to ``DMStag``, so a ``DMPlex`` backend adds
 implementations rather than changing interfaces:
 
@@ -9,13 +9,13 @@ implementations rather than changing interfaces:
    :header-rows: 1
 
    * - Interface
-     - Structured (now)
-     - Unstructured (planned)
+     - Structured
+     - Unstructured (design)
    * - :cpp:class:`declib::Topology`
      - :cpp:class:`declib::stag::Topology`, implicit incidence
      - cones from the ``DMPlex`` Hasse diagram, CSR incidence on device
    * - :cpp:class:`declib::Geometry`
-     - uniform, rectilinear, mapped
+     - uniform
      - simplicial or polyhedral, circumcentric or barycentric duals
    * - :cpp:class:`declib::FormSpace`
      - compatible ``DMStag`` per form type

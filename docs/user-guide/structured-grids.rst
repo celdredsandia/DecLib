@@ -215,6 +215,6 @@ constrained degrees of freedom instead. See :doc:`boundary-conditions`.
 Geometries
 ----------
 
-:cpp:class:`declib::stag::UniformGeometry` is available now. Rectilinear
-(tensor-product spacing) and mapped (curvilinear) geometries follow with the
-same interface.
+:cpp:class:`declib::stag::UniformGeometry` is the only geometry so far.
+Rectilinear (tensor-product spacing) and mapped (curvilinear) geometries are
+not implemented yet and will share its interface.

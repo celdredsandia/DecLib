@@ -8,7 +8,7 @@ how they fit together.
 The full `design document <../declibpp-design.html>`_ that preceded the
 implementation is kept in the repository as ``docs/design/declibpp-design.html``.
 It gives the reasoning behind each class in more depth, with notes on where
-phases 1 and 2 departed from it.
+the implementation departed from it.
 
 Layers
 ------
@@ -97,32 +97,13 @@ documentation, and the test suite is built from those lists:
 :math:`i_X` and :math:`i_X^\dagger`, agreement of ``apply``, ``shell`` and
 ``assemble``, and independence of results from the MPI decomposition.
 
-Roadmap
--------
+Status and remaining work
+-------------------------
 
-.. list-table::
-   :header-rows: 1
-   :widths: 10 55 35
-
-   * - Phase
-     - Scope
-     - Done when
-   * - 1
-     - Core types, structured topology (1D–3D), grid mapping, uniform geometry,
-       scalar forms, :math:`d`, diagonal :math:`\star`, pairing, linear operator
-       algebra, PETSc interop, Python bindings
-     - Hodge Laplacian solves converge at second order on CPU and GPU, both
-       mappings. *Implemented; verified on CPU (OpenMP), GPU pending.*
-   * - 2
-     - Bilinear and nonlinear frameworks, functionals, wedge and interior
-       product with the first schemes, Lie derivative, trivial-bundle forms
-     - A conservative advection test conserves discrete energy to round-off.
-       *Implemented; verified on CPU (OpenMP), GPU pending. Wedge products
-       involving twisted forms are deferred.*
-   * - 3
-     - Rectilinear and mapped geometry, Galerkin :math:`\star`, connections and
-       :math:`d^\nabla`
-     - Convergence on a curvilinear grid
-   * - 4
-     - ``DMPlex`` backend
-     - Phase 1 tests pass on simplicial meshes
+Everything described in the user guide is implemented and tested on CPU
+(OpenMP). Interfaces that are declared but not implemented, such as
+:cpp:class:`declib::CovariantDerivative` and ``HodgeScheme::Galerkin``, throw
+when they are built. The list of remaining work, with the test that marks
+each item done, is kept in
+`TODO.md <https://github.com/celdredsandia/declib/blob/main/TODO.md>`_ at the
+root of the repository.

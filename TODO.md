@@ -1,0 +1,112 @@
+# TODO
+
+Remaining work on DecLib++, roughly in the order it is expected to happen.
+Each item says what is missing and how to know it is done. When you finish,
+start or discover an item, update this file in the same pull request, and
+move finished capabilities into the status list of `README.md` (see
+`AGENTS.md`).
+
+Interfaces that are declared but not implemented throw when they are built:
+`HodgeScheme::Galerkin` and `HodgeScheme::HighOrder`, `CovariantDerivative`,
+wedge products with twisted arguments, and `Backend::Plex` spaces.
+
+## GPU verification
+
+Everything runs through Kokkos and `VECKOKKOS`/`MATAIJKOKKOS`, but it has
+only been tested on the OpenMP backend.
+
+- Build PETSc with a CUDA or HIP Kokkos backend and run the full CTest suite
+  (C++ on 1, 2 and 4 ranks, pytest, examples).
+- Fix whatever host/device assumptions that exposes.
+- Fill in the table of tested backends and benchmark results that
+  `docs/user-guide/performance-portability.rst` leaves as a `todo`.
+
+Done when: the full suite passes on a GPU backend, and the docs list the
+tested backends with timings.
+
+## Wedge products involving twisted forms
+
+Only the straight ∧ straight cubical cup product exists. Products of
+straight with twisted forms and of twisted with twisted forms live on
+different complexes and need a design. Chris wants to design these together
+before any code is written.
+
+Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
+of the identities each one claims (Leibniz rule, graded commutativity,
+associativity where they hold) and their convergence rates.
+
+## Non-diagonal Hodge stars
+
+- `HodgeScheme::Galerkin`: the mass matrix of tensor-product Whitney forms on
+  each cell. It is symmetric positive definite on any mapped geometry, and
+  its inverse is a solve.
+- `HodgeScheme::HighOrder`: wider-stencil, higher-order stars.
+
+Done when: both build on uniform and mapped geometries, the Galerkin star is
+symmetric positive definite, the inverse goes through `KSP`, and the Hodge
+Laplacian built from them converges at the expected order.
+
+## Rectilinear and mapped geometries
+
+`stag::UniformGeometry` is the only geometry. Still to do:
+
+- rectilinear geometry, with tensor-product (non-uniform) spacing;
+- mapped (curvilinear) geometry from a smooth map of the reference grid.
+
+Both keep the `Geometry` interface. Mapped geometries are not orthogonal,
+so they need the Galerkin star.
+
+Done when: the Hodge Laplacian and Poisson solves converge at second order
+on a curvilinear grid.
+
+## Connections and the covariant derivative
+
+Bundle-valued forms are differentiated componentwise, which needs a trivial
+bundle.
+
+- Implement `Connection` (parallel transport across cells) and
+  `CovariantDerivative`, the covariant exterior derivative.
+- Resolve the API problem that `DiscreteManifold::set_connection` is
+  non-const, while manifolds are shared as `shared_ptr<const
+  DiscreteManifold>`.
+
+Done when: d∇ ∘ d∇ = 0 holds to round-off for flat connections, and its
+curvature matches the continuum curvature for non-flat ones.
+
+## Unstructured grids on DMPlex
+
+Nothing above the backend layer refers to `DMStag`.
+`docs/user-guide/unstructured-grids.rst` has the design:
+
+- topology from the `DMPlex` Hasse diagram, with CSR incidence on device;
+- simplicial or polyhedral geometry with circumcentric or barycentric duals;
+- a `FormSpace` with a `PetscSection` on one depth stratum;
+- kernels as sparse loops over the incidence;
+- `BoundaryRegion::label` for labelled boundaries.
+
+Done when: the structured-grid identity and convergence tests (d∘d = 0,
+Stokes, adjointness, Hodge Laplacian and Poisson convergence) pass on
+simplicial meshes.
+
+## Interior product refinements
+
+- With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
+  order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The
+  fifth-order term still dominates on practical grids. A sixth-order product
+  correction would remove the cap.
+- The Lie derivative of a top-degree form, d i_X α, converges more slowly
+  than i_X α on coarse grids, because it differences the WENO error.
+  Investigate whether a different splitting helps.
+
+Done when: WENO5 measures fifth order for every degree in
+`declib_interior_convergence` on grids up to 128 cells (64 in 3D).
+
+## Open questions for Chris
+
+- **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
+  WENO5 overshoot at a step from about 1% to about 0.3%, but WENO3 then
+  needs grids roughly twice as fine to reach third order.
+- **`from_vector_field` helper.** A de Rham map that takes a vector field and
+  produces its flux, circulation or vector 0-form in a chosen space, instead
+  of writing the components by hand (the tests do it with `flux_of`,
+  `circulation_of` and `vector_of`).

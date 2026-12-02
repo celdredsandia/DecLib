@@ -23,9 +23,9 @@ class CupKernel;
  *
  * A scheme declares its properties so that Wedge can reject unsupported
  * argument types and the test suite can check exactly the identities it
- * claims. CupProduct is the first scheme; products between straight and
- * twisted forms (across the primal and dual complexes) are still to be
- * designed.
+ * claims. CupProduct is the only scheme so far; products between straight
+ * and twisted forms (across the primal and dual complexes) are not designed
+ * yet.
  */
 class WedgeScheme {
 public:

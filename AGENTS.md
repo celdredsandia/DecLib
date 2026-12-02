@@ -7,14 +7,16 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 
 - C++20 library for discrete exterior calculus on PETSc (data, layouts,
   solvers) and Kokkos (kernels), with a Python interface through pybind11.
-- Structured grids use PETSc `DMStag` (namespace `declib::stag`). Unstructured
-  grids (`DMPlex`) come in phase 4; keep backend-specific code out of the
-  generic layers (`core`, `topology`, `mapping`, `geometry`, `manifold`,
-  `forms`, `operators`).
-- Phases 1 and 2 are implemented. Covariant derivatives, non-diagonal Hodge
-  stars and wedge products involving twisted forms throw on purpose until
-  they are designed. Do not remove those errors without implementing the
-  feature.
+- Structured grids use PETSc `DMStag` (namespace `declib::stag`).
+  Unstructured grids (`DMPlex`) are not implemented yet; keep
+  backend-specific code out of the generic layers (`core`, `topology`,
+  `mapping`, `geometry`, `manifold`, `forms`, `operators`).
+- Covariant derivatives, non-diagonal Hodge stars and wedge products
+  involving twisted forms throw on purpose until they are designed. Do not
+  remove those errors without implementing the feature.
+- `TODO.md` lists the remaining work. Read it before starting a feature,
+  and update it in the same pull request when you finish, start or discover
+  an item.
 
 ## Layout
 
@@ -75,7 +77,8 @@ CI (`.github/workflows/ci.yml`, `docs.yml`) runs the same commands.
 - **Documentation is part of the API.** Every public class, function and
   member gets a Doxygen comment, and the docs build runs with warnings as
   errors (`nitpicky = True`). When you change a public interface, update its
-  Python mirror, the Sphinx pages that describe it, and the examples.
+  Python mirror, the Sphinx pages that describe it, and the examples. See
+  [Documenting new operators and capabilities](#documenting-new-operators-and-capabilities).
 - **Signs come from one place.** Orientation conventions live in
   `include/declib/stag/orientation.hpp`: cells are oriented by their sorted
   axes, dual cells by their sorted complementary axes, and strata are numbered
@@ -122,6 +125,39 @@ CI (`.github/workflows/ci.yml`, `docs.yml`) runs the same commands.
   line for functions, `snake_case` functions, `PascalCase` types, comments
   only where the reason is not obvious.
 
+## Documenting new operators and capabilities
+
+A feature is not finished until it is documented. Every new operator,
+scheme, option or capability ships, in the same pull request, with:
+
+- **Doxygen comments** on every public declaration: what it computes (with
+  the formula), the form types it accepts and returns, the errors it throws
+  and when, and the discrete identities it satisfies exactly.
+- **Python docstrings** (NumPy style) on the mirror in `python/declib/`,
+  cross-referencing the C++ entity with `:cpp:class:` or `:cpp:func:`.
+- **A user-guide section** on the page that covers its kind of object:
+  `linear-operators.rst` (d, ⋆, derived operators), `pairings.rst`
+  (pairings, inner products, adjoints), `products.rst` (bilinear and
+  nonlinear operators), `boundary-conditions.rst`, `structured-grids.rst`
+  (layouts, orientations, geometries). Add a page, and an entry in the
+  `docs/index.rst` toctree, only when no page fits. The section states the
+  definition, the conventions and signs it uses, its accuracy (with the
+  measured convergence rates where it has them), and a short C++ and Python
+  example.
+- **Diagrams** where a layout, stencil or sign convention is easier to see
+  than to read. Draw them in `docs/user-guide/figures/make_figures.py`, not
+  by hand (see `docs/developer/writing-docs.rst`).
+- **Test documentation**: describe new test files in
+  `docs/developer/testing.rst`.
+- **Status updates**: add the capability to the status list in `README.md`,
+  remove it from `TODO.md`, and update the concepts and architecture pages
+  if it changes how the pieces fit together.
+
+Describe what the library does now. Do not refer to development phases,
+stages or milestones in the README, the docs, docstrings or code comments;
+remaining work belongs in `TODO.md`. A declared but unimplemented interface
+says "not implemented yet" in its documentation and throws when it is built.
+
 ## Tests
 
 - Every change comes with tests. Prefer checking a discrete identity
@@ -137,7 +173,7 @@ CI (`.github/workflows/ci.yml`, `docs.yml`) runs the same commands.
 
 - Work on a feature branch and open a pull request against `main`.
 - Give every pull request its own new branch, named for its work (for
-  example `claude/phase2-interior-wedge`), created from the current `main`.
+  example `claude/galerkin-hodge-star`), created from the current `main`.
   Never reuse a branch name after its pull request merged or closed: GitHub
   ties pull requests to branch names, and a reused name confuses its
   pull request views.

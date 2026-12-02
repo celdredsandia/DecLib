@@ -41,7 +41,7 @@ public:
  * frame uses the identity connection, for which \f$d^\nabla = d\f$ acting
  * componentwise.
  *
- * @note Planned for phase 3.
+ * @note Not implemented yet.
  */
 class Connection {
 public:

@@ -1,4 +1,4 @@
-// Phase 2 acceptance test: conservative advection conserves discrete energy
+// Acceptance test: conservative advection conserves discrete energy
 // to round-off.
 //
 // For a straight 0-form q and a vector field X, let K = i_X d (the discrete

@@ -74,9 +74,9 @@ diagonal Hodge star the signs cancel,
 
    (\alpha, \beta) = \sum_\tau \frac{|\tau'|}{|\tau|}\, \alpha_\tau \beta_\tau ,
 
-so :math:`M` is symmetric positive definite and its inverse is exact. The
-Galerkin star of phase 3 will give a sparse, non-diagonal :math:`M` on mapped
-geometries with the same interface.
+so :math:`M` is symmetric positive definite and its inverse is exact. A
+Galerkin star, not implemented yet, would give a sparse, non-diagonal
+:math:`M` on mapped geometries with the same interface.
 
 .. code-block:: cpp
 

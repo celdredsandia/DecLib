@@ -71,7 +71,7 @@ public:
     /// @brief The (cached) space of \f$k\f$-forms of orientation @p o with values in @p bundle.
     [[nodiscard]] SpacePtr space(int k, Orientation o, Bundle bundle = Bundle::scalar()) const;
 
-    /// @brief Attach a connection for a non-trivial bundle (phase 3).
+    /// @brief Attach a connection for a non-trivial bundle (connections are not implemented yet).
     /// Must be called before any space of that bundle is created.
     void set_connection(std::shared_ptr<const Connection> connection);
 

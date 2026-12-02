@@ -52,12 +52,12 @@ Mat ExteriorDerivative::assemble(MatType type) const
 
 std::string ExteriorDerivative::name() const { return "d" + std::to_string(domain_->type().degree); }
 
-// Phase 3.
+// Not implemented yet.
 CovariantDerivative::CovariantDerivative(SpacePtr domain) : domain_(std::move(domain)) {}
 
 std::shared_ptr<const CovariantDerivative> CovariantDerivative::create(SpacePtr)
 {
-    throw Error("CovariantDerivative is not implemented yet (planned for phase 3)");
+    throw Error("CovariantDerivative is not implemented yet");
 }
 
 const SpacePtr& CovariantDerivative::domain() const noexcept { return domain_; }
@@ -66,7 +66,7 @@ const SpacePtr& CovariantDerivative::range() const noexcept { return range_; }
 
 void CovariantDerivative::apply(const Form&, Form&) const
 {
-    throw Error("CovariantDerivative is not implemented yet (planned for phase 3)");
+    throw Error("CovariantDerivative is not implemented yet");
 }
 
 } // namespace declib

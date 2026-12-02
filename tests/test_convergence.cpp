@@ -1,4 +1,4 @@
-// Phase 1 acceptance: the Hodge Laplacian converges at second order in 1D-3D
+// Acceptance test: the Hodge Laplacian converges at second order in 1D-3D
 // on both grid mappings.
 #include "common.hpp"
 

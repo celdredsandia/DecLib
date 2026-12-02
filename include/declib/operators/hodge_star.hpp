@@ -27,7 +27,7 @@ enum class HodgeScheme {
     /**
      * Mass matrix of tensor-product Whitney forms on each cell. Symmetric
      * positive definite on any mapped geometry, but not diagonal, so its
-     * inverse is a solve. Planned for phase 3.
+     * inverse is a solve. Not implemented yet.
      */
     Galerkin,
     /// Wider-stencil, higher-order stars. Reserved.
