@@ -120,8 +120,9 @@ The design and the reasons behind it are in
 
 ## Building
 
-Requirements: a C++20 compiler, CMake 3.24+, MPI, and PETSc 3.22 configured
-with Kokkos and real scalars. For Python: Python 3.10+, petsc4py and pybind11.
+Requirements: a C++20 compiler, CMake 3.24+, MPI, and PETSc 3.22 or later
+(tested with 3.22 and 3.26) configured with Kokkos and real scalars. For
+Python: Python 3.10+, petsc4py and pybind11.
 
 Build PETSc with Kokkos (petsc4py is optional):
 

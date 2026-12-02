@@ -48,10 +48,18 @@ PetscErrorCode shell_mult_transpose(Mat A, Vec y, Vec x)
     PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-PetscErrorCode shell_destroy(void* ctx)
+// From PETSc 3.23 the destroy callback (PetscCtxDestroyFn) receives the
+// address of the context pointer rather than the pointer itself.
+PetscErrorCode shell_destroy(void* p)
 {
     PetscFunctionBeginUser;
-    delete static_cast<ShellContext*>(ctx);
+#if PETSC_VERSION_GE(3, 23, 0)
+    auto** ctx = static_cast<ShellContext**>(p);
+    delete *ctx;
+    *ctx = nullptr;
+#else
+    delete static_cast<ShellContext*>(p);
+#endif
     PetscFunctionReturn(PETSC_SUCCESS);
 }
 
