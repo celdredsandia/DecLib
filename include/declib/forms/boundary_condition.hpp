@@ -74,6 +74,8 @@ struct EssentialCondition {
     BoundaryRegion region = BoundaryRegion::all(); ///< Where the condition holds.
     /// @brief Prescribed form; empty means homogeneous (zero) values.
     std::optional<FormFunction> value;
+    /// @brief How @ref value is read; degree-1 forms in 2D must say. See FieldKind.
+    FieldKind kind = FieldKind::Components;
 };
 
 } // namespace declib

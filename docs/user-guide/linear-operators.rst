@@ -104,7 +104,7 @@ bundle; the covariant derivative for other bundles is not implemented yet.
 
    auto V1 = M->space(1, Orientation::Straight);
    auto d1 = ExteriorDerivative::create(V1);          // straight 1-forms -> straight 2-forms
-   Form w  = V1->from_function(omega);
+   Form w  = V1->from_function(omega, FieldKind::OneForm);   // dx-coefficients of a 1-form
    Form dw = (*d1)(w);
    auto dT = d1->pairing_adjoint();                   // d on twisted (n-2)-forms, sign (-1)^(k+1) = +1
 

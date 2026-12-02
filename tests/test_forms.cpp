@@ -66,7 +66,7 @@ TEST(Form, FormViewIndexesStrata)
 {
     const auto M = test::make_manifold(2, 4, false);
     const auto V = M->space(1, Orientation::Straight);
-    Form a = V->from_function([](std::span<const Real> x, std::span<Scalar> v) {
+    Form a = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> v) {
         v[0] = 1; // dx
         v[1] = 0; // dy
     });

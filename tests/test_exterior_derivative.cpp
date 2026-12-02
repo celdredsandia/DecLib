@@ -72,8 +72,8 @@ TEST(ExteriorDerivative, CommutesWithDeRham)
         for (int k = 0; k < c.n; ++k) {
             const test::TrigForm w{c.n, k};
             const auto d = ExteriorDerivative::create(M->space(k, c.orientation));
-            const Form Rw = d->domain()->from_function(w.value(), Quadrature{14});
-            const Form Rdw = d->range()->from_function(w.derivative(), Quadrature{14});
+            const Form Rw = test::from_components(d->domain(), w.value(), Quadrature{14});
+            const Form Rdw = test::from_components(d->range(), w.derivative(), Quadrature{14});
             const Form dRw = (*d)(Rw);
             EXPECT_LT(test::diff_max(dRw, Rdw), 1e-10 * Rdw.norm_max()) << describe(c, k);
         }

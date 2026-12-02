@@ -90,6 +90,13 @@ de Rham map
 
    R(\omega)_\sigma = \int_\sigma \omega .
 
+:cpp:func:`declib::FormSpace::from_function` takes :math:`\omega` by its
+components. A vector field :math:`u` can be stored as a 1-form (line
+integrals of its tangent component) or an :math:`(n-1)`-form (fluxes of its
+normal component) with :cpp:func:`declib::FormSpace::from_vector_field`. In
+2D both are forms on edges, so a degree-1 form there must name its reading
+with :cpp:enum:`declib::FieldKind`; see :ref:`vector-fields-on-cells`.
+
 Vector-bundle valued forms store :math:`r` values per cell. For trivial
 bundles operators act componentwise; other bundles go through a
 :cpp:class:`declib::Connection`.

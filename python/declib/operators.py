@@ -340,22 +340,19 @@ class ExtrusionScheme:
 
 
 class VectorRepresentation(enum.Enum):
-    """How a vector field is held in forms. Mirror of :cpp:enum:`declib::VectorRepresentation`."""
+    """How the advecting field is held. Mirror of :cpp:enum:`declib::VectorRepresentation`."""
 
     FLUX = "flux"
-    """The :math:`(n-1)`-form :math:`i_X \\mathrm{vol}`, straight or twisted."""
-    CIRCULATION = "circulation"
-    """The 1-form :math:`X^\\flat`, straight or twisted."""
+    """A twisted scalar :math:`(n-1)`-form, the flux :math:`i_X \\mathrm{vol}`."""
     VECTOR = "vector"
-    """A vector-valued 0-form of components."""
+    """A straight vector-valued 0-form of components."""
 
 
 class InteriorProduct(BilinearOperator):
     """Interior product :math:`(X, \\alpha) \\mapsto i_X \\alpha`.
 
-    Mirror of :cpp:class:`declib::InteriorProduct`. ``X`` is a scalar
-    :math:`(n-1)`-form (flux) or a scalar 1-form (circulation), of either
-    orientation, or a vector-valued 0-form.
+    Mirror of :cpp:class:`declib::InteriorProduct`. ``X`` is a twisted
+    scalar :math:`(n-1)`-form (a flux) or a straight vector-valued 0-form.
 
     Parameters
     ----------
@@ -365,21 +362,23 @@ class InteriorProduct(BilinearOperator):
         Space of :math:`k`-forms, :math:`k \\ge 1`.
     scheme : ExtrusionScheme
         Discretization.
-    representation : VectorRepresentation, optional
-        How ``vector_space`` holds the field. Only needed in 2D, where a
-        1-form can be either; by default a twisted 1-form is a flux and a
-        straight one a circulation.
     """
 
-    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
-                 representation: "VectorRepresentation | None" = None):
+    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl,
                                            scheme.reconstruction.value, scheme.weno_epsilon,
-                                           scheme.velocity_order,
-                                           representation.value if representation else "")
+                                           scheme.velocity_order)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
+
+    @property
+    def representation(self) -> VectorRepresentation:
+        """How the vector field is held, from the type of ``vector_space``.
+
+        See :cpp:func:`declib::representation_of`.
+        """
+        return VectorRepresentation(_core.interior_representation(self._impl))
 
     def linearization(self, X: Form, alpha: Form) -> LinearOperator:
         """:math:`\\beta \\mapsto i_X \\beta` with the reconstruction frozen at ``(X, alpha)``.
@@ -492,15 +491,13 @@ def mass(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> Linear
     return _Wrapped(space, space.dual_space(), _core.mass(space._impl, scheme.value))
 
 
-def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme,
-                   representation: "VectorRepresentation | None" = None) -> LinearOperator:
+def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> LinearOperator:
     """Lie derivative :math:`L_X = d\\, i_X + i_X\\, d` on ``space`` (bilinear schemes).
 
-    ``representation`` is as for :class:`InteriorProduct`.
+    ``X`` is as for :class:`InteriorProduct`.
     """
     return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl, scheme.reconstruction.value,
-                                                       scheme.weno_epsilon, scheme.velocity_order,
-                                                       representation.value if representation else ""))
+                                                       scheme.weno_epsilon, scheme.velocity_order))
 
 
 def apply_essential(space: FormSpace, A, x: Form, b: Form) -> None:

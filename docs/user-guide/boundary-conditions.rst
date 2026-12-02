@@ -84,6 +84,21 @@ indices as a PETSc ``IS`` for other uses. A space hosted on the dual complex
 has no boundary degrees of freedom, so ``with_essential`` throws
 :cpp:class:`declib::TypeError` there.
 
+The prescribed form is read like the argument of
+:cpp:func:`declib::FormSpace::from_function`: by its components unless the
+condition's ``kind`` says otherwise. A degree-1 form in 2D must say whether
+the function is a 1-form (tangential values) or an :math:`(n-1)`-form
+(normal fluxes), as for the de Rham map (see :ref:`vector-fields-on-cells`):
+
+.. code-block:: cpp
+
+   auto V1 = M->space(1, Orientation::Straight);
+   auto Vc = V1->with_essential({EssentialCondition{BoundaryRegion::all(), u, FieldKind::OneForm}});
+
+.. code-block:: python
+
+   Vc = V1.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), u, dl.FieldKind.ONE_FORM)])
+
 Natural conditions
 ------------------
 
@@ -109,7 +124,7 @@ The boundary dual cells are stored in the ghost layer of the form's local
 vector, outside the owned values, so ghost exchanges keep them. Their values
 are zero unless they are set with :cpp:func:`declib::Form::set_boundary_values`,
 which applies the de Rham map of a given form on the boundary dual cells of a
-region. Operators read them wherever their stencils reach the boundary, and
+region (with a :cpp:enum:`declib::FieldKind` for degree-1 forms in 2D). Operators read them wherever their stencils reach the boundary, and
 the dual exterior derivative then satisfies the discrete Stokes theorem with
 boundary terms, :math:`d R(\omega) = R(d\omega)` on every dual cell. By
 default the Laplacian of a 0-form on the dual complex therefore imposes

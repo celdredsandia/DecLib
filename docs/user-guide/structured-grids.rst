@@ -182,6 +182,7 @@ Consequences that are easy to get wrong:
   :math:`u` is :math:`i_u\,\mathrm{vol} = \sum_b (-1)^b u^b\, dx^{b^c}`, so
   in 2D an x-edge holds the flux toward :math:`-y` (the integral of
   :math:`-u^y`), and in 3D an xz-face holds the flux toward :math:`-y`.
+  See :ref:`vector-fields-on-cells`.
 - The dual cell crossing a primal cell :math:`\sigma` spanning :math:`A` has
   outer orientation :math:`s_A` times the inner orientation of
   :math:`\sigma`, with :math:`s_A` the sign of
@@ -201,6 +202,109 @@ With these conventions
 
 All signs come from ``declib/stag/orientation.hpp``. The figures are drawn
 by ``docs/user-guide/figures/make_figures.py`` from the same two rules.
+
+.. _vector-fields-on-cells:
+
+Tangents, normals and the de Rham map of vector fields
+------------------------------------------------------
+
+A vector field :math:`u` is stored as a 1-form by integrating its tangent
+component along edges, and as an :math:`(n-1)`-form by integrating its
+normal component across :math:`(n-1)`-cells. Both directions come from the
+orientation rules above:
+
+- the **tangent** :math:`t` of an edge is the unit vector along its inner
+  orientation, the positive direction of the axis it spans;
+- the **normal** :math:`\nu` of an :math:`(n-1)`-cell is the unit vector
+  along its outer orientation, so :math:`\nu \wedge t = dx^1 \wedge \dots \wedge dx^n`
+  with :math:`t` its inner orientation. In 2D an edge's normal is its
+  tangent turned clockwise by 90°, orthogonal to it; in 3D a face's normal
+  follows the right-hand rule from its sorted axes.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 22 22 42
+
+   * - Cell
+     - Tangent :math:`t`
+     - Normal :math:`\nu`
+     - Value of a constant :math:`u`
+   * - 2D x-edge
+     - :math:`+x`
+     - :math:`-y`
+     - 1-form :math:`u_x h_x`, :math:`(n-1)`-form :math:`-u_y h_x`
+   * - 2D y-edge
+     - :math:`+y`
+     - :math:`+x`
+     - 1-form :math:`u_y h_y`, :math:`(n-1)`-form :math:`u_x h_y`
+   * - 3D xy-face
+     -
+     - :math:`+z`
+     - :math:`u_z h_x h_y`
+   * - 3D xz-face
+     -
+     - :math:`-y`
+     - :math:`-u_y h_x h_z`
+   * - 3D yz-face
+     -
+     - :math:`+x`
+     - :math:`u_x h_y h_z`
+
+The rules are the same for primal and dual cells and for straight and
+twisted forms: the orientation of a form only decides which complex holds
+it. The :math:`(n-1)`-form values are the integrals of the flux form
+:math:`i_u\,\mathrm{vol} = \sum_b (-1)^b u^b\, dx^{b^c}` and the 1-form
+values those of :math:`u^\flat = \sum_b u^b\, dx^b`.
+
+In 2D, 1-forms and :math:`(n-1)`-forms are both forms on edges, and the same
+field gives different values under the two readings. A degree-1 form in 2D
+therefore has to say which it is, with :cpp:enum:`declib::FieldKind`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - ``FieldKind``
+     - The function gives
+   * - ``Components``
+     - the coefficients :math:`\omega_I` of :math:`\sum_I \omega_I\, dx^I`;
+       not allowed for degree-1 forms in 2D
+   * - ``OneForm``
+     - a vector field, stored as :math:`\int_e u \cdot t`; degree 1
+   * - ``NMinusOneForm``
+     - a vector field, stored as :math:`\int_f u \cdot \nu`; degree
+       :math:`n-1`
+
+:cpp:func:`declib::FormSpace::from_function` reads components by default,
+and throws for a degree-1 space in 2D unless it is given a kind.
+:cpp:func:`declib::FormSpace::from_vector_field` takes a vector field and
+infers the reading from the space where it can: components for a
+vector-valued 0-form, ``OneForm`` for 1-forms and ``NMinusOneForm`` for
+:math:`(n-1)`-forms when :math:`n \ne 2`. In 2D it needs the kind. The same
+kind goes to :cpp:struct:`declib::EssentialCondition` and
+:cpp:func:`declib::Form::set_boundary_values` (see :doc:`boundary-conditions`).
+
+.. code-block:: cpp
+
+   auto u   = [](std::span<const Real> x, std::span<Scalar> v) { v[0] = -x[1]; v[1] = x[0]; };
+   auto S1  = M->space(1, Orientation::Straight);
+   auto T1  = M->space(1, Orientation::Twisted);
+   Form c   = S1->from_vector_field(u, FieldKind::OneForm);        // circulations along edges
+   Form f   = T1->from_vector_field(u, FieldKind::NMinusOneForm);  // fluxes across edges
+   Form f2  = S1->from_function(u, FieldKind::NMinusOneForm);      // same field, straight flux
+   auto V0u = M->space(FormType{0, Orientation::Straight, Bundle::tangent(2)});
+   Form p   = V0u->from_vector_field(u);                           // point values
+
+.. code-block:: python
+
+   u = lambda x, y: (-y, x)
+   c = M.space(1, dl.Orientation.STRAIGHT).from_vector_field(u, dl.FieldKind.ONE_FORM)
+   f = M.space(1, dl.Orientation.TWISTED).from_vector_field(u, dl.FieldKind.N_MINUS_ONE_FORM)
+   w = M.space(1, dl.Orientation.STRAIGHT).from_function(lambda x, y: (x, y), kind=dl.FieldKind.ONE_FORM)
+
+Since the readings are exact linear maps, the flux of :math:`u` equals the
+circulation of :math:`u` turned counterclockwise, :math:`(-u_y, u_x)`, to
+round-off; the tests check this on both complexes.
 
 Boundaries
 ----------

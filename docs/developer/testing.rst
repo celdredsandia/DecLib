@@ -20,6 +20,14 @@ machines with fewer cores.
    Vector operations, ghost refresh and ``commit_local``, ``FormView``
    indexing, the de Rham map of constants, boundary indices and the
    validation of essential conditions.
+``test_de_rham.cpp``
+   The de Rham map of vector fields: tangential and normal values of
+   constant fields on 2D edges and 3D faces (an x-edge's normal is
+   :math:`-y`, an xz-face's :math:`-y`), the flux of :math:`u` against the
+   circulation of :math:`u` turned counterclockwise, inferred readings of
+   ``from_vector_field``, and the errors for degree-1 forms in 2D without a
+   ``FieldKind`` (``from_function``, essential conditions, natural boundary
+   data), on both mappings and both orientations.
 ``test_exterior_derivative.cpp``
    :math:`d \circ d = 0`, agreement of ``apply``, ``assemble`` and
    ``shell``, :math:`d R = R d` (Stokes), and the structured pairing adjoint
@@ -42,8 +50,8 @@ machines with fewer cores.
    The extrusion interior product: convergence for every reconstruction
    (rates 2, 1, 3 and 5 for centered, upwind, WENO3 and WENO5 with a constant
    field, and 3 and 5 for WENO with a varying field and velocity order 6),
-   flux, circulation and vector 0-form fields of either orientation, both
-   mappings, explicit representations of 2D 1-forms, the exact pairing
+   twisted flux and straight vector 0-form fields, both mappings, rejection
+   of every other vector field type, the exact pairing
    adjoint, fixed-argument operators against ``apply``, cached matrices that
    follow a changed frozen form, WENO linearizations, Lie derivatives
    commuting with :math:`d` and reducing to directional derivatives on

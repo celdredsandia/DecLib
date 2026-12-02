@@ -18,32 +18,24 @@ namespace detail {
 class InteriorKernel;
 } // namespace detail
 
-/// @brief How a vector field \f$X\f$ is represented as a discrete form.
+/// @brief How the advecting vector field \f$X\f$ of an interior product is held.
 enum class VectorRepresentation {
-    Flux,        ///< The \f$(n-1)\f$-form \f$i_X \mathrm{vol}\f$, straight or twisted.
-    Circulation, ///< The 1-form \f$X^\flat\f$, straight or twisted.
-    Vector       ///< A vector-valued 0-form: the components \f$X^b\f$ at the vertices of either complex.
+    /// A scalar twisted \f$(n-1)\f$-form, the flux \f$i_X \mathrm{vol}\f$:
+    /// on each \f$(n-1)\f$-cell the flux of \f$X\f$ along the cell's
+    /// normal (FieldKind::NMinusOneForm).
+    Flux,
+    /// A straight 0-form with values in the tangent bundle (or a trivial
+    /// bundle of rank \f$n\f$): the components \f$X^b\f$ at the vertices.
+    Vector
 };
 
 /**
- * @brief True if forms of @p type can hold a vector field in representation @p rep.
+ * @brief The representation of a vector field held in forms of @p type.
  *
- * A flux is a scalar \f$(n-1)\f$-form and a circulation a scalar 1-form, of
- * either orientation; a vector is a 0-form of either orientation with values
- * in the tangent bundle or a trivial bundle of rank \f$n\f$. The orientation
- * only decides which complex holds the values, through the GridMapping: the
- * components are the same.
- */
-[[nodiscard]] bool can_represent(const FormType& type, int n, VectorRepresentation rep);
-
-/**
- * @brief The default representation of a vector field held in forms of @p type.
- *
- * The only representation that @p type can hold, see can_represent(). In 2D
- * a 1-form can be a flux or a circulation; the default is then a flux for a
- * twisted 1-form and a circulation for a straight one, and
- * InteriorProduct::create() takes the other one when asked.
- * @throws TypeError if @p type can hold no representation.
+ * A twisted scalar \f$(n-1)\f$-form is a Flux and a straight vector-valued
+ * 0-form is a Vector. Under either GridMapping; the mapping only decides
+ * which complex holds the values.
+ * @throws TypeError for any other type.
  */
 [[nodiscard]] VectorRepresentation representation_of(const FormType& type, int n);
 
@@ -141,7 +133,7 @@ struct ExtrusionOptions {
  *
  * Works for straight and twisted forms of every degree \f$k \ge 1\f$ on
  * either grid mapping, scalar or bundle-valued, with \f$X\f$ given as a flux
- * or a circulation.
+ * (twisted \f$(n-1)\f$-form) or a straight vector-valued 0-form.
  */
 class ExtrusionScheme final : public InteriorScheme {
 public:
@@ -185,8 +177,8 @@ class InteriorProductAdjoint;
  * @brief The interior product \f$(X, \alpha) \mapsto i_X \alpha\f$, \f$\Lambda^k \to \Lambda^{k-1}\f$.
  *
  * Bilinear in the vector field \f$X\f$ (left argument) and the form
- * \f$\alpha\f$ (right argument). The representation of \f$X\f$ is read from
- * the type of its space, see representation_of().
+ * \f$\alpha\f$ (right argument). \f$X\f$ is a twisted \f$(n-1)\f$-form
+ * (a flux) or a straight vector-valued 0-form, see representation_of().
  *
  * The scheme is a required argument with no default.
  */
@@ -194,24 +186,15 @@ class InteriorProduct final : public BilinearOperator {
 public:
     /**
      * @brief Build \f$i_X\f$.
-     * @param vector_space Space holding \f$X\f$.
+     * @param vector_space Space holding \f$X\f$: twisted scalar \f$(n-1)\f$-forms
+     *                     or straight vector-valued 0-forms.
      * @param form_space   Space of \f$k\f$-forms, \f$k \ge 1\f$.
      * @param scheme       Discretization.
-     * @throws TypeError if the scheme does not support the types.
+     * @throws TypeError if @p vector_space cannot hold a vector field, or the
+     *         scheme does not support the types.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme);
-
-    /**
-     * @brief Build \f$i_X\f$ with \f$X\f$ in a given representation.
-     *
-     * Needed only in 2D, to read a 1-form of either orientation as a flux or
-     * as a circulation.
-     * @throws TypeError if @p vector_space cannot hold @p representation, see can_represent().
-     */
-    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
-    create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-           VectorRepresentation representation);
 
     /// @brief How the vector field is represented.
     [[nodiscard]] VectorRepresentation representation() const noexcept;
@@ -264,14 +247,13 @@ public:
     [[nodiscard]] std::string name() const override;
 
 private:
-    InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-                    VectorRepresentation representation);
+    InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme);
 
     SpacePtr vector_space_;
     SpacePtr form_space_;
     SpacePtr range_;
     std::shared_ptr<const InteriorScheme> scheme_;
-    VectorRepresentation representation_;
+    VectorRepresentation representation_ = VectorRepresentation::Flux;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
 };
 

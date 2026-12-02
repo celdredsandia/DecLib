@@ -97,6 +97,20 @@ inline std::vector<unsigned> basis(int n, int k)
     return b;
 }
 
+// How the tests read a coefficient function: dx-coefficients, except for a
+// 1-form in 2D, which must name its reading and is read as a 1-form (the
+// OneForm reading is numerically the same as Components).
+inline FieldKind components_kind(const FormSpace& space)
+{
+    return space.type().degree == 1 && space.manifold().dimension() == 2 ? FieldKind::OneForm : FieldKind::Components;
+}
+
+// The de Rham map of a function given by its dx-coefficients.
+inline Form from_components(const SpacePtr& space, const FormFunction& omega, Quadrature quad = {})
+{
+    return space->from_function(omega, components_kind(*space), quad);
+}
+
 // A smooth periodic k-form w = sum_I f_I dx^I on the unit cube with
 // f_I = prod_a sin(2 pi m_a x_a + phase_{I,a}), so -lap f_I = lambda f_I.
 struct TrigForm {

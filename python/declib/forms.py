@@ -78,6 +78,27 @@ class FormType:
     """Fiber."""
 
 
+class FieldKind(enum.Enum):
+    r"""How the de Rham map reads a function. Mirror of :cpp:enum:`declib::FieldKind`.
+
+    In 2D a 1-form and an :math:`(n-1)`-form both have degree 1, so the de
+    Rham map of a degree-1 form in 2D must be told which is meant. For
+    ``ONE_FORM`` and ``N_MINUS_ONE_FORM`` the function returns a vector
+    field (:math:`n` components). The unit tangent :math:`t` of an edge
+    points along its inner orientation; the unit normal :math:`\nu` of an
+    :math:`(n-1)`-cell along its outer orientation, with
+    :math:`\nu \wedge t = dx^1 \wedge \dots \wedge dx^n` (in 2D, :math:`t`
+    turned clockwise by 90 degrees).
+    """
+
+    COMPONENTS = "components"
+    r"""Coefficients in the basis :math:`dx^I`. Rejected for degree-1 forms in 2D."""
+    ONE_FORM = "one_form"
+    r"""A 1-form given by a vector field :math:`u`: :math:`\int_\sigma u \cdot t \, ds`."""
+    N_MINUS_ONE_FORM = "n_minus_one_form"
+    r"""An :math:`(n-1)`-form given by a vector field :math:`F`: :math:`\int_\sigma F \cdot \nu \, dA`."""
+
+
 class Side(enum.Enum):
     """Side of a boundary face. Mirror of :cpp:enum:`declib::Side`."""
 
@@ -122,6 +143,8 @@ class EssentialCondition:
     """Where the condition holds."""
     value: Callable | None = None
     """``value(*x)``, as for :meth:`FormSpace.from_function`; ``None`` means zero."""
+    kind: FieldKind = FieldKind.COMPONENTS
+    """How ``value`` is read; degree-1 forms in 2D must say, see :class:`FieldKind`."""
 
 
 class FormSpace:
@@ -184,7 +207,7 @@ class FormSpace:
         forms on the dual complex take boundary data through the extended
         dual cells.
         """
-        impl = self._impl.with_essential([(c.region._impl, c.value) for c in conditions])
+        impl = self._impl.with_essential([(c.region._impl, c.value, c.kind.value) for c in conditions])
         space = FormSpace._from_impl(self.manifold, self.type, impl)
         space.essential_conditions = tuple(self.essential_conditions) + tuple(conditions)
         return space
@@ -196,24 +219,42 @@ class FormSpace:
         """Global indices of the values on ``region`` owned by this rank, as a ``petsc4py.PETSc.IS``."""
         return self._impl.boundary_indices(region._impl)
 
-    def from_function(self, omega: Callable, order: int = 4) -> Form:
+    def from_function(self, omega: Callable, order: int = 4,
+                      kind: FieldKind = FieldKind.COMPONENTS) -> Form:
         """A new form holding the de Rham map of ``omega``.
+
+        Mirror of :cpp:func:`declib::FormSpace::from_function`.
 
         Parameters
         ----------
         omega : callable
-            ``omega(*x)`` returns the form's components at the point ``x``
-            in the basis :math:`dx^{i_1} \\wedge \\dots \\wedge dx^{i_k}`,
+            ``omega(*x)`` returns values at the point ``x``, read as
+            ``kind``. For ``FieldKind.COMPONENTS`` these are the form's
+            components in the basis :math:`dx^{i_1} \\wedge \\dots \\wedge dx^{i_k}`,
             :math:`i_1 < \\dots < i_k`, lexicographically ordered, one
             block of ``rank`` values per basis element for bundle-valued
             forms. A scalar return value is accepted when there is a
             single component.
         order : int, default 4
             Polynomial degree integrated exactly on each cell.
+        kind : FieldKind, default FieldKind.COMPONENTS
+            How ``omega`` is read. Degree-1 forms in 2D must pass
+            ``ONE_FORM`` or ``N_MINUS_ONE_FORM``.
         """
-        form = Form(self)
-        self._impl.de_rham(omega, form._impl, order)
-        return form
+        return Form._from_impl(self, self._impl.from_function(omega, order, kind.value))
+
+    def from_vector_field(self, u: Callable, kind: FieldKind | None = None, order: int = 4) -> Form:
+        """A new form holding the smooth vector field ``u``.
+
+        ``u(*x)`` returns the :math:`n` components of the field. A
+        vector-valued 0-form stores them at each point, a 1-form stores
+        line integrals along edge tangents, and an :math:`(n-1)`-form
+        stores fluxes along cell normals. In 2D a degree-1 space must be
+        told which with ``kind`` (``FieldKind.ONE_FORM`` or
+        ``FieldKind.N_MINUS_ONE_FORM``). Mirror of
+        :cpp:func:`declib::FormSpace::from_vector_field`.
+        """
+        return Form._from_impl(self, self._impl.from_vector_field(u, order, kind.value if kind else ""))
 
 
 class Form:
@@ -246,6 +287,13 @@ class Form:
         return self.vec.getArray(readonly=True).copy()
 
     @classmethod
+    def _from_impl(cls, space: FormSpace, impl) -> Form:
+        out = cls.__new__(cls)
+        out.space = space
+        out._impl = impl
+        return out
+
+    @classmethod
     def _wrap(cls, space: FormSpace, vec) -> Form:
         """A form that uses the ``petsc4py.PETSc.Vec`` ``vec`` as its values, without copying."""
         out = cls.__new__(cls)
@@ -261,15 +309,17 @@ class Form:
         out._impl = self._impl.copy()
         return out
 
-    def set_boundary_values(self, region: BoundaryRegion, omega: Callable, order: int = 4) -> None:
+    def set_boundary_values(self, region: BoundaryRegion, omega: Callable, order: int = 4,
+                            kind: FieldKind = FieldKind.COMPONENTS) -> None:
         """Prescribe natural boundary data on the extended dual boundary cells in ``region``.
 
         Only forms hosted on the dual complex take boundary data. Operators
         applied to this form read it; assembled matrices hold only the
-        linear part, see :meth:`boundary_lift`. Mirror of
+        linear part, see :meth:`boundary_lift`. ``omega`` is read as
+        ``kind``, as for :meth:`FormSpace.from_function`. Mirror of
         :cpp:func:`declib::Form::set_boundary_values`.
         """
-        self._impl.set_boundary_values(region._impl, omega, order)
+        self._impl.set_boundary_values(region._impl, omega, order, kind.value)
 
     def clear_boundary_values(self) -> None:
         """Reset the natural boundary data to zero."""

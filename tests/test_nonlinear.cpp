@@ -71,7 +71,7 @@ TEST(Nonlinear, SnesSolvesCubicReaction)
     const auto M = test::make_manifold(2, 12, true);
     const auto V = M->space(0, Orientation::Straight);
     const auto F = std::make_shared<const CubicReaction>(V);
-    const Form ustar = V->from_function([](std::span<const Real> x, std::span<Scalar> o) {
+    const Form ustar = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> o) {
         o[0] = 0.5 * std::sin(2 * test::pi * x[0]) * std::cos(2 * test::pi * x[1]);
     });
     Form b = V->zeros();

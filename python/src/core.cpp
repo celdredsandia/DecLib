@@ -166,15 +166,17 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     return ExtrusionScheme::create(o);
 }
 
-// "" for the default representation of the space.
-std::optional<VectorRepresentation> vector_representation(const std::string& s)
+// "" means "infer from the space" where a caller allows it.
+std::optional<FieldKind> field_kind(const std::string& s)
 {
     if (s.empty()) return std::nullopt;
-    if (s == "flux") return VectorRepresentation::Flux;
-    if (s == "circulation") return VectorRepresentation::Circulation;
-    if (s == "vector") return VectorRepresentation::Vector;
-    throw py::value_error("unknown vector representation " + s);
+    if (s == "components") return FieldKind::Components;
+    if (s == "one_form") return FieldKind::OneForm;
+    if (s == "n_minus_one_form") return FieldKind::NMinusOneForm;
+    throw py::value_error("unknown field kind " + s);
 }
+
+FieldKind field_kind_or_components(const std::string& s) { return field_kind(s).value_or(FieldKind::Components); }
 
 FiberProduct fiber_product(const std::string& s)
 {
@@ -271,6 +273,7 @@ std::vector<EssentialCondition> conditions(const py::list& items)
         EssentialCondition c;
         c.region = t[0].cast<BoundaryRegion>();
         if (!t[1].is_none()) c.value = form_function(py::reinterpret_borrow<py::object>(t[1]));
+        if (t.size() > 2) c.kind = field_kind_or_components(t[2].cast<std::string>());
         out.push_back(std::move(c));
     }
     return out;
@@ -338,6 +341,16 @@ PYBIND11_MODULE(_core, m)
         .def("de_rham", [](const PySpace& s, py::object omega, PyForm& f, int order) {
             s.p->manifold().geometry().de_rham(form_function(std::move(omega)), *f.p, Quadrature{order});
         })
+        .def("from_function", [](const PySpace& s, py::object omega, int order, const std::string& kind) {
+            return PyForm{std::make_shared<Form>(
+                s.p->from_function(form_function(std::move(omega)), field_kind_or_components(kind), Quadrature{order}))};
+        })
+        .def("from_vector_field", [](const PySpace& s, py::object u, int order, const std::string& kind) {
+            const auto k = field_kind(kind);
+            const FormFunction f = form_function(std::move(u));
+            return PyForm{std::make_shared<Form>(k ? s.p->from_vector_field(f, *k, Quadrature{order})
+                                                   : s.p->from_vector_field(f, Quadrature{order}))};
+        })
         .def("with_essential", [](const PySpace& s, const py::list& c) { return PySpace{s.p->with_essential(conditions(c))}; })
         .def("num_essential", [](const PySpace& s) { return s.p->essential_conditions().size(); })
         .def("boundary_indices", [](const PySpace& s, const BoundaryRegion& r) { return wrap_owned(s.p->boundary_indices(r)); });
@@ -352,8 +365,10 @@ PYBIND11_MODULE(_core, m)
             VecCopy(x.p->global_vec(), f.p->global_vec());
         })
         .def("copy", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->copy())}; })
-        .def("set_boundary_values", [](PyForm& f, const BoundaryRegion& r, py::object omega, int order) {
-            f.p->set_boundary_values(r, form_function(std::move(omega)), Quadrature{order});
+        .def("set_boundary_values", [](PyForm& f, const BoundaryRegion& r, py::object omega, int order,
+                                       const std::string& kind) {
+            f.p->set_boundary_values(r, form_function(std::move(omega)), field_kind_or_components(kind),
+                                     Quadrature{order});
         })
         .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
         .def("has_boundary_values", [](const PyForm& f) { return f.p->has_boundary_values(); })
@@ -399,11 +414,11 @@ PYBIND11_MODULE(_core, m)
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
-    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                                const std::string& rep) {
-        const auto s = interior_scheme(recon, eps, vorder);
-        const auto r = vector_representation(rep);
-        return PyBilinear{r ? InteriorProduct::create(X.p, V.p, s, *r) : InteriorProduct::create(X.p, V.p, s)};
+    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder) {
+        return PyBilinear{InteriorProduct::create(X.p, V.p, interior_scheme(recon, eps, vorder))};
+    });
+    m.def("interior_representation", [](const PyBilinear& B) {
+        return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
     m.def("Wedge", [](const PySpace& a, const PySpace& b, bool symmetrized, const std::string& fiber) {
         return PyBilinear{Wedge::create(a.p, b.p,
@@ -411,11 +426,8 @@ PYBIND11_MODULE(_core, m)
                                                                        : CupProduct::Variant::Plain),
                                         fiber_product(fiber))};
     });
-    m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                               const std::string& rep) {
-        const auto s = interior_scheme(recon, eps, vorder);
-        const auto r = vector_representation(rep);
-        return keep(r ? lie_derivative(*X.p, V.p, s, *r) : lie_derivative(*X.p, V.p, s), {X.p});
+    m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder)), {X.p});
     });
 
     py::class_<Pairing, std::shared_ptr<Pairing>>(m, "Pairing")

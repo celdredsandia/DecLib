@@ -20,8 +20,8 @@ Real consistency_error(int n, int k, PetscInt N, const GridMapping& m)
     const auto M = test::make_manifold(n, N, true, m);
     const auto V = M->space(k, Orientation::Straight);
     const test::TrigForm w{n, k};
-    const Form x = V->from_function(w.value());
-    const Form exact = V->from_function(w.laplacian());
+    const Form x = test::from_components(V, w.value());
+    const Form exact = test::from_components(V, w.laplacian());
     const Form y = (*hodge_laplacian(V))(x);
     return test::diff_max(y, exact) / exact.norm_max();
 }
@@ -67,12 +67,12 @@ Real poisson_error(int n, PetscInt N, const GridMapping& m)
                           : V0;
     const OpPtr L = hodge_laplacian(V);
     Mat A = L->assemble();
-    Form b = V->from_function(product_sine(n, c, n * test::pi * test::pi));
+    Form b = test::from_components(V, product_sine(n, c, n * test::pi * test::pi));
     Form x = V->zeros();
     if (primal) apply_essential(*V, A, x, b);
     EXPECT_GT(solve(A, b, x), 0);
     MatDestroy(&A);
-    const Form exact = V->from_function(product_sine(n, c, 1));
+    const Form exact = test::from_components(V, product_sine(n, c, 1));
     return test::diff_max(x, exact) / exact.norm_max();
 }
 

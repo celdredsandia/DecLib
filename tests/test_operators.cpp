@@ -112,7 +112,7 @@ TEST(Operators, IndependentOfDecomposition)
                 int i = 0;
                 for (const auto& M : {Mw, Ms}) {
                     const auto V = M->space(k, Orientation::Straight);
-                    const Form x = V->from_function(w.value());
+                    const Form x = test::from_components(V, w.value());
                     norms[i++] = (*hodge_laplacian(V))(x).norm2();
                 }
                 EXPECT_NEAR(norms[0], norms[1], 1e-12 * norms[1]) << "n=" << n << " k=" << k;

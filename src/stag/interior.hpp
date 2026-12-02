@@ -33,7 +33,7 @@
 namespace declib::detail {
 
 enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3 };
-enum VelocityKind : int { VelocityFlux = 0, VelocityCirculation = 1, VelocityVector = 2 };
+enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
 inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity stencil

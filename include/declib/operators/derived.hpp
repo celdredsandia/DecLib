@@ -36,14 +36,10 @@ namespace declib {
 /**
  * @brief Lie derivative \f$L_X = d\, i_X + i_X\, d\f$ on @p space, by Cartan's formula.
  *
- * Holds @p X by reference. @p X is read in its default representation,
- * see representation_of().
+ * Holds @p X by reference. @p X is a twisted \f$(n-1)\f$-form (a flux) or a
+ * straight vector-valued 0-form, see representation_of().
  */
 [[nodiscard]] OpPtr lie_derivative(const Form& X, SpacePtr space,
                                    std::shared_ptr<const InteriorScheme> scheme);
-
-/// @brief Lie derivative with @p X read in @p representation, see InteriorProduct::create().
-[[nodiscard]] OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme,
-                                   VectorRepresentation representation);
 
 } // namespace declib
