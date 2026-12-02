@@ -67,7 +67,7 @@ private:
  * \f$(d^\nabla \alpha)_\sigma = \sum_{\tau \in \partial\sigma} \pm U(\tau \to \sigma)\, \alpha_\tau\f$.
  * Satisfies \f$d^\nabla \circ d^\nabla = 0\f$ when the connection is flat.
  *
- * @note Planned for phase 3.
+ * @note Not implemented yet: create() throws.
  */
 class CovariantDerivative final : public LinearOperator {
 public:

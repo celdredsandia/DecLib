@@ -14,7 +14,7 @@ sparse matrix, so `KSP`, `SNES` and `TS` work on it directly.
 
 ## Status
 
-Phases 1 and 2 of four are implemented and tested on CPU (OpenMP backend):
+Implemented and tested on CPU (OpenMP backend):
 
 - Topologically structured grids in 1D, 2D and 3D on `DMStag`, with periodic
   or non-periodic axes and the dual complex closed by extended boundary cells.
@@ -49,15 +49,9 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, non-diagonal Hodge stars, connections for bundle-valued forms, and
-unstructured grids. The roadmap is:
-
-| Phase | Scope | Status |
-|---|---|---|
-| 1 | Structured topology, uniform geometry, scalar forms, d, diagonal ⋆, pairing, operator algebra, PETSc interop, Python | Done (CPU) |
-| 2 | Bilinear and nonlinear operators, wedge and interior product, Lie derivative, natural boundary data | Done (CPU) |
-| 3 | Rectilinear and mapped geometry, Galerkin ⋆, connections and covariant derivative | Planned |
-| 4 | Unstructured grids on `DMPlex` | Planned |
+forms, non-diagonal Hodge stars, rectilinear and mapped geometries,
+connections for bundle-valued forms, and unstructured grids on `DMPlex`.
+[`TODO.md`](TODO.md) lists the remaining work.
 
 ## Example
 
@@ -129,6 +123,7 @@ The design and the reasons behind it are in
 | `examples/` | Quickstart programs in C++ and Python |
 | `docs/` | Sphinx documentation, the design document, Doxygen config |
 | `.github/workflows/` | CI (build and test) and docs (build and deploy) |
+| `TODO.md` | Remaining work, with what marks each item done |
 
 ## Building
 
@@ -181,4 +176,5 @@ Set `DECLIB_DOCS_OFFLINE=1` to build without network access (skips intersphinx).
 
 See [`docs/developer/contributing.rst`](docs/developer/contributing.rst) and
 [`docs/developer/testing.rst`](docs/developer/testing.rst). Coding agents
-should read [`AGENTS.md`](AGENTS.md) first.
+should read [`AGENTS.md`](AGENTS.md) first. [`TODO.md`](TODO.md) lists what is
+still to be done.

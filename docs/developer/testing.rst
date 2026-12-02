@@ -33,7 +33,7 @@ machines with fewer cores.
    against their assembled matrices and transposes, Krylov inverses, and
    results that do not depend on the MPI decomposition.
 ``test_convergence.cpp``
-   The phase 1 acceptance tests: second-order consistency of the Hodge
+   Acceptance tests for the linear operators: second-order consistency of the Hodge
    Laplacian for every degree in 1D–3D on both mappings, and second-order
    convergence of Poisson solves with essential conditions (primal) and
    extended dual boundary cells (dual). Rates are printed in the log.
@@ -61,7 +61,7 @@ machines with fewer cores.
    SNES through ``NonlinearOperator::attach``, a Taylor test of the
    Jacobian, and functional gradients.
 ``test_advection.cpp``
-   The phase 2 acceptance tests: the split advection operator is skew in the
+   Acceptance tests for the bilinear operators: the split advection operator is skew in the
    energy inner product, implicit midpoint conserves energy to round-off on
    both mappings, periodic and bounded, in 2D and 3D, translation converges
    at second order, and WENO5 advects a step without oscillations.

@@ -98,7 +98,7 @@ on the opposite complex. This is the pairing adjoint of :math:`d`, and
 transpose.
 
 Bundle-valued forms are differentiated componentwise, which needs a trivial
-bundle; the covariant derivative for other bundles is planned for phase 3.
+bundle; the covariant derivative for other bundles is not implemented yet.
 
 .. code-block:: cpp
 
@@ -132,8 +132,8 @@ constant on each cell pair and second-order accurate in general.
 
 The diagonal star needs an orthogonal geometry
 (:cpp:func:`declib::Geometry::is_orthogonal`). ``HodgeScheme::Galerkin``, the
-mass matrix of tensor-product Whitney forms, will cover mapped geometries in
-phase 3.
+mass matrix of tensor-product Whitney forms for mapped geometries, is not
+implemented yet.
 
 .. code-block:: python
 
