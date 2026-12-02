@@ -101,12 +101,12 @@ TEST(Form, DeRhamOfConstants)
     }
 }
 
-TEST(Form, NaturalBoundaryDataIsNotImplementedYet)
+TEST(Form, NaturalBoundaryDataNeedsDualHosting)
 {
     const auto M = test::make_manifold(2, 4, false);
     Form a = M->space(0, Orientation::Straight)->zeros();
     EXPECT_THROW(a.set_boundary_values(BoundaryRegion::all(), [](std::span<const Real>, std::span<Scalar>) {}),
-                 Error);
+                 TypeError);
 }
 
 TEST(Essential, BoundaryIndices)

@@ -1,0 +1,76 @@
+#include "declib/operators/bilinear_operator.hpp"
+
+#include "declib/core/error.hpp"
+
+namespace declib {
+
+namespace {
+
+// b -> B(a, b) or a -> B(a, b), with the other argument held by reference.
+class FixedArgument final : public LinearOperator {
+public:
+    FixedArgument(BilinearPtr B, const Form& fixed, bool left) : B_(std::move(B)), fixed_(&fixed), left_(left)
+    {
+        const SpacePtr& want = left_ ? B_->left() : B_->right();
+        if (!fixed.space().same_type_as(*want))
+            throw TypeError(B_->name() + ": fixed argument is a " + to_string(fixed.type()) + ", expected a " +
+                            to_string(want->type()));
+    }
+    const SpacePtr& domain() const noexcept override { return left_ ? B_->right() : B_->left(); }
+    const SpacePtr& range() const noexcept override { return B_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        if (left_)
+            B_->apply(*fixed_, x, y);
+        else
+            B_->apply(x, *fixed_, y);
+    }
+    std::string name() const override
+    {
+        return left_ ? B_->name() + "(fixed, .)" : B_->name() + "(., fixed)";
+    }
+
+protected:
+    PetscObjectState cache_key() const override { return fixed_->state(); }
+
+private:
+    BilinearPtr B_;
+    const Form* fixed_;
+    bool left_;
+};
+
+} // namespace
+
+void BilinearOperator::apply_add(const Form& a, const Form& b, Form& c, Scalar s) const
+{
+    Form t = range()->zeros();
+    apply(a, b, t);
+    c.axpy(s, t);
+}
+
+Form BilinearOperator::operator()(const Form& a, const Form& b) const
+{
+    if (!a.space().same_type_as(*left()))
+        throw TypeError(name() + ": first argument is a " + to_string(a.type()) + ", expected a " +
+                        to_string(left()->type()));
+    if (!b.space().same_type_as(*right()))
+        throw TypeError(name() + ": second argument is a " + to_string(b.type()) + ", expected a " +
+                        to_string(right()->type()));
+    Form c = range()->zeros();
+    apply(a, b, c);
+    return c;
+}
+
+OpPtr BilinearOperator::fix_left(const Form& a) const
+{
+    return std::make_shared<const FixedArgument>(shared_from_this(), a, true);
+}
+
+OpPtr BilinearOperator::fix_right(const Form& b) const
+{
+    return std::make_shared<const FixedArgument>(shared_from_this(), b, false);
+}
+
+std::string BilinearOperator::name() const { return "BilinearOperator"; }
+
+} // namespace declib

@@ -19,6 +19,11 @@ add_executable(declib_tests
   test_hodge_star.cpp
   test_operators.cpp
   test_convergence.cpp
+  test_interior.cpp
+  test_wedge.cpp
+  test_boundary.cpp
+  test_nonlinear.cpp
+  test_advection.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 

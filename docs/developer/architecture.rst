@@ -8,7 +8,7 @@ how they fit together.
 The full `design document <../declibpp-design.html>`_ that preceded the
 implementation is kept in the repository as ``docs/design/declibpp-design.html``.
 It gives the reasoning behind each class in more depth, with notes on where
-phase 1 departed from it.
+phases 1 and 2 departed from it.
 
 Layers
 ------
@@ -116,7 +116,9 @@ Roadmap
    * - 2
      - Bilinear and nonlinear frameworks, functionals, wedge and interior
        product with the first schemes, Lie derivative, trivial-bundle forms
-     - A conservative advection test conserves discrete energy to round-off
+     - A conservative advection test conserves discrete energy to round-off.
+       *Implemented; verified on CPU (OpenMP), GPU pending. Wedge products
+       involving twisted forms are deferred.*
    * - 3
      - Rectilinear and mapped geometry, Galerkin :math:`\star`, connections and
        :math:`d^\nabla`

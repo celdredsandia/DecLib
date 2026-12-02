@@ -123,7 +123,5 @@ TEST(Operators, IndependentOfDecomposition)
 TEST(Operators, NotYetImplemented)
 {
     const auto M = test::make_manifold(2, 4, true);
-    const Form X = M->space(1, Orientation::Straight)->zeros();
-    EXPECT_THROW((void)lie_derivative(X, M->space(0, Orientation::Straight), nullptr), Error);
     EXPECT_THROW((void)CovariantDerivative::create(M->space(0, Orientation::Straight)), Error);
 }

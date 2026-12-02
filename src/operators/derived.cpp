@@ -40,9 +40,27 @@ OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
 
 OpPtr mass(SpacePtr space, HodgeScheme scheme) { return HodgeStar::create(std::move(space), scheme); }
 
-OpPtr lie_derivative(const Form&, SpacePtr, std::shared_ptr<const InteriorScheme>)
+OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme)
 {
-    throw Error("lie_derivative is not implemented yet (planned for phase 2)");
+    if (!space || !scheme) throw Error("lie_derivative: null argument");
+    if (!scheme->is_bilinear())
+        throw TypeError("lie_derivative: scheme " + scheme->name() +
+                        " is not bilinear; build d i_X + i_X d from InteriorProduct::linearization()");
+    const int n = space->manifold().dimension();
+    const int k = space->type().degree;
+    OpPtr di, id;
+    if (k >= 1) {
+        // d i_X
+        const OpPtr ix = InteriorProduct::create(X.space_ptr(), space, scheme)->fix_left(X);
+        di = OpPtr(ExteriorDerivative::create(ix->range())) * ix;
+    }
+    if (k < n) {
+        // i_X d
+        const OpPtr d = ExteriorDerivative::create(space);
+        id = InteriorProduct::create(X.space_ptr(), d->range(), scheme)->fix_left(X) * d;
+    }
+    if (di && id) return di + id;
+    return di ? di : id;
 }
 
 } // namespace declib

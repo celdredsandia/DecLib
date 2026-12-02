@@ -6,10 +6,18 @@
 
 #include <petsc/private/petscimpl.h> // PetscObjectStateGet
 
+#include <atomic>
+
 #include "declib/core/error.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 
 namespace declib {
+
+namespace {
+// Revisions of boundary data only increase, so Form::state() never repeats.
+std::atomic<PetscObjectState> next_revision{1};
+} // namespace
 
 Form::Form(SpacePtr space) : space_(std::move(space))
 {
@@ -33,7 +41,8 @@ Form Form::view_of(SpacePtr space, Vec vec)
 
 Form::Form(Form&& other) noexcept
     : space_(std::move(other.space_)), global_(other.global_), owns_global_(other.owns_global_),
-      local_(other.local_), local_state_(other.local_state_)
+      local_(other.local_), local_state_(other.local_state_), boundary_revision_(other.boundary_revision_),
+      has_boundary_(other.has_boundary_)
 {
     other.global_ = nullptr;
     other.local_ = nullptr;
@@ -50,6 +59,8 @@ Form& Form::operator=(Form&& other) noexcept
         owns_global_ = other.owns_global_;
         local_ = other.local_;
         local_state_ = other.local_state_;
+        boundary_revision_ = other.boundary_revision_;
+        has_boundary_ = other.has_boundary_;
         other.global_ = nullptr;
         other.local_ = nullptr;
         other.local_state_ = -1;
@@ -123,10 +134,55 @@ void Form::commit_local()
     local_state_ = -1;
 }
 
-void Form::set_boundary_values(const BoundaryRegion&, const FormFunction&)
+void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, Quadrature quad)
 {
-    throw Error("Form::set_boundary_values: natural boundary data is not implemented yet (phase 2); "
-                "operators currently use homogeneous data on the extended dual cells");
+    if (space_->cells().complex != Complex::Dual)
+        throw TypeError("Form::set_boundary_values: forms hosted on the primal complex take essential "
+                        "conditions (FormSpace::with_essential), not natural boundary data");
+    (void)local_vec();
+    space_->manifold().geometry().de_rham_boundary(omega, region, *this, quad);
+    boundary_revision_ = next_revision++;
+    has_boundary_ = true;
+}
+
+void Form::clear_boundary_values()
+{
+    if (!has_boundary_) return;
+    Vec l = local_vec();
+    // Keep the owned and ghost values, zero everything else.
+    Vec g;
+    DECLIB_PETSC(DMGetLocalVector(space_->dm(), &g));
+    DECLIB_PETSC(VecSet(g, 0));
+    DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_, INSERT_VALUES, g));
+    DECLIB_PETSC(VecCopy(g, l));
+    DECLIB_PETSC(DMRestoreLocalVector(space_->dm(), &g));
+    boundary_revision_ = next_revision++;
+    has_boundary_ = false;
+}
+
+Form Form::boundary_lift() const
+{
+    Form f(space_);
+    if (!has_boundary_) return f;
+    Vec src = local_vec();
+    Vec dst = f.local_vec();
+    DECLIB_PETSC(VecCopy(src, dst));
+    // Zero the values a scatter writes, leaving only the boundary data.
+    Vec z;
+    DECLIB_PETSC(DMGetGlobalVector(space_->dm(), &z));
+    DECLIB_PETSC(VecSet(z, 0));
+    DECLIB_PETSC(DMGlobalToLocal(space_->dm(), z, INSERT_VALUES, dst));
+    DECLIB_PETSC(DMRestoreGlobalVector(space_->dm(), &z));
+    f.boundary_revision_ = next_revision++;
+    f.has_boundary_ = true;
+    return f;
+}
+
+PetscObjectState Form::state() const
+{
+    PetscObjectState s;
+    DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(global_), &s));
+    return s + boundary_revision_;
 }
 
 Form& Form::axpy(Scalar a, const Form& x)
@@ -152,6 +208,11 @@ Form Form::copy() const
 {
     Form f(space_);
     DECLIB_PETSC(VecCopy(global_, f.global_));
+    if (has_boundary_) {
+        DECLIB_PETSC(VecCopy(local_vec(), f.local_vec()));
+        f.boundary_revision_ = next_revision++;
+        f.has_boundary_ = true;
+    }
     return f;
 }
 
