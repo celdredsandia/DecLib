@@ -115,4 +115,9 @@ CI (`.github/workflows/ci.yml`, `docs.yml`) runs the same commands.
 ## Git
 
 - Work on a feature branch and open a pull request against `main`.
+- Give every pull request its own new branch, named for its work (for
+  example `claude/phase2-interior-wedge`), created from the current `main`.
+  Never reuse a branch name after its pull request merged or closed: GitHub
+  ties pull requests to branch names, and a reused name confuses its
+  pull request views.
 - Keep commits focused, with a message that says what changed and why.
