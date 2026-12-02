@@ -1,0 +1,140 @@
+name: PETSc cache
+
+# Builds PETSc with Kokkos, Kokkos Kernels and petsc4py into /opt/petsc,
+# checks that DecLib++ builds and passes its tests against it, and publishes
+# the install as a tarball on the `petsc-cache` release. Cloud development
+# sessions download it with tools/cloud-setup.sh instead of building PETSc
+# (about 40 minutes) every time.
+#
+# Runs on the 1st and 15th of each month with the latest PETSc release.
+# PETSc pins the Kokkos and Kokkos Kernels versions it downloads, so those
+# are the newest versions that release supports. Pull requests that touch
+# this workflow or the setup script build and test but do not publish.
+
+on:
+  schedule:
+    - cron: "0 6 1,15 * *"
+  workflow_dispatch:
+    inputs:
+      petsc_version:
+        description: "PETSc version to build, for example 3.26.2, or 'latest'"
+        default: latest
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/petsc-cache.yml
+      - tools/cloud-setup.sh
+
+permissions:
+  contents: write
+
+concurrency:
+  group: petsc-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Must match the Python of the cloud sessions (petsc4py is built for it).
+  PYTHON_VERSION: "3.13"
+  PREFIX: /opt/petsc
+  ASSET: petsc-kokkos-openmp-py3.13-ubuntu24.04-x86_64.tar.gz
+  RELEASE_TAG: petsc-cache
+
+jobs:
+  build:
+    name: Build, test and publish PETSc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      OMP_NUM_THREADS: "1"
+      OMP_PROC_BIND: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libopenmpi-dev openmpi-bin liblapack-dev libblas-dev libgtest-dev ninja-build
+
+      - name: Resolve the PETSc version
+        env:
+          REQUESTED: ${{ github.event.inputs.petsc_version || 'latest' }}
+        run: |
+          if [ "$REQUESTED" = latest ]; then
+            v=$(git ls-remote --tags --refs https://gitlab.com/petsc/petsc.git 'v3.*' \
+                | sed 's|.*refs/tags/v||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          else
+            v="$REQUESTED"
+          fi
+          test -n "$v"
+          echo "PETSC_VERSION=$v" >> "$GITHUB_ENV"
+          echo "Building PETSc $v"
+
+      - name: Install Python packages
+        run: |
+          # petsc4py 3.22 needs Cython < 3.1 and a setuptools that still has dry_run.
+          case "$PETSC_VERSION" in
+            3.22.*) pip install numpy "cython==3.0.11" "setuptools==75.8.0" wheel pybind11 pytest ;;
+            *)      pip install numpy cython setuptools wheel pybind11 pytest ;;
+          esac
+
+      - name: Build PETSc with Kokkos and petsc4py
+        run: |
+          sudo mkdir -p "$PREFIX" && sudo chown "$USER" "$PREFIX"
+          mkdir -p "$RUNNER_TEMP/src" && cd "$RUNNER_TEMP/src"
+          pip download --no-deps --no-binary :all: "petsc==${PETSC_VERSION}"
+          tar xzf "petsc-${PETSC_VERSION}.tar.gz"
+          cd "petsc-${PETSC_VERSION}"
+          python ./configure --prefix="$PREFIX" PETSC_ARCH=arch-cache \
+            --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
+            --with-debugging=0 COPTFLAGS=-O2 CXXOPTFLAGS=-O2 \
+            --with-openmp=1 --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
+            --with-shared-libraries=1 --with-x=0 --with-petsc4py=1
+          make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache all
+          make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache install
+          kokkos=$(grep -m1 -o 'KOKKOS_VERSION_STRING "[^"]*"' "$PREFIX/include/Kokkos_Macros.hpp" "$PREFIX/include/KokkosCore_config.h" 2>/dev/null | head -1 | sed 's/.*"\(.*\)"/\1/')
+          {
+            echo "petsc=${PETSC_VERSION}"
+            echo "kokkos=${kokkos:-see lib/cmake/Kokkos}"
+            echo "python=${PYTHON_VERSION}"
+            echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "commit=${GITHUB_SHA}"
+          } > "$PREFIX/declib-petsc-cache.txt"
+          cat "$PREFIX/declib-petsc-cache.txt"
+
+      - name: Build and test DecLib++ against it
+        run: |
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          export Kokkos_DIR="$PREFIX/lib/cmake/Kokkos"
+          export PYTHONPATH="$PREFIX/lib"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
+            -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
+            -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+      - name: Package
+        run: |
+          tar -C / -czf "$RUNNER_TEMP/$ASSET" "${PREFIX#/}"
+          ls -lh "$RUNNER_TEMP/$ASSET"
+          cp "$PREFIX/declib-petsc-cache.txt" "$RUNNER_TEMP/declib-petsc-cache.txt"
+
+      - name: Publish to the petsc-cache release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --prerelease --latest=false \
+              --title "PETSc build cache" \
+              --notes "Prebuilt PETSc + Kokkos + petsc4py for cloud development sessions. Updated by the PETSc cache workflow; not a DecLib++ release."
+          fi
+          gh release upload "$RELEASE_TAG" --clobber \
+            "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/declib-petsc-cache.txt"
+          gh release edit "$RELEASE_TAG" \
+            --notes "Prebuilt PETSc ${PETSC_VERSION} + Kokkos + petsc4py (Python ${PYTHON_VERSION}, Ubuntu 24.04, OpenMP) for cloud development sessions, built $(date -u +%Y-%m-%d) and tested against DecLib++ ${GITHUB_SHA::7}. Updated by the PETSc cache workflow; not a DecLib++ release."

@@ -53,6 +53,14 @@ ctest --test-dir build --output-on-failure      # C++ on 1, 2, 4 ranks + pytest 
   As root, OpenMPI also needs `OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1`.
 - If GoogleTest cannot be downloaded, install it (`libgtest-dev`); CMake
   prefers an installed copy.
+- In a fresh Ubuntu 24.04 container (such as a cloud agent session), run
+  `sudo tools/cloud-setup.sh` instead of building PETSc. It installs the
+  system packages, a venv in `/opt/venv` and the prebuilt PETSc + Kokkos +
+  petsc4py from the `petsc-cache` release into `/opt/petsc`
+  (`PETSC_PREFIX=/opt/petsc`, Python 3.13). The
+  `.github/workflows/petsc-cache.yml` workflow rebuilds that tarball from the
+  latest PETSc release on the 1st and 15th of each month, and publishes it
+  only if DecLib++ builds and passes its tests against it.
 - Docs only: `cmake -S . -B build-docs -DDECLIB_BUILD_LIBRARY=OFF -DDECLIB_BUILD_DOCS=ON`
   then `cmake --build build-docs --target docs`. Add `DECLIB_DOCS_OFFLINE=1`
   without network access.
