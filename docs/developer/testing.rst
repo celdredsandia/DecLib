@@ -33,6 +33,14 @@ machines with fewer cores.
    ``shell``, :math:`d R = R d` (Stokes), and the structured pairing adjoint
    against the generic one, for :math:`n = 1, 2, 3`, all degrees, both
    mappings, both orientations, periodic and bounded grids.
+``test_boundary_operators.cpp``
+   Pairings, stars and inner products of the domain and the boundary:
+   exact summation by parts with the boundary pairing (1D–3D, all degrees,
+   both mappings, random forms and boundary data), the boundary pairing as
+   the outward flux, codimension-1 measures (the boundary area and
+   tangential traces), :math:`\star_\partial\star_\partial = \pm 1` on
+   traces, symmetry and positivity of both inner products, and validation
+   (periodic grids, :math:`n`-forms, truncated dual boundaries).
 ``test_covariant.cpp``
    Connections and the covariant exterior derivative: the trivial
    connection for every bundle with a global frame, attached connections,

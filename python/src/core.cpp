@@ -439,7 +439,29 @@ PYBIND11_MODULE(_core, m)
         return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder)), {X.p});
     });
 
-    py::class_<Pairing, std::shared_ptr<Pairing>>(m, "Pairing")
-        .def(py::init([](const PySpace& s) { return std::const_pointer_cast<Pairing>(Pairing::create(s.p)); }))
-        .def("pair", [](const Pairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
+    py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
+        .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))
+        .def("pair", [](const TopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
+    py::class_<InnerProduct, std::shared_ptr<InnerProduct>>(m, "InnerProduct")
+        .def(py::init([](const PySpace& s, const std::string& sch) {
+            return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, scheme(sch)));
+        }))
+        .def("inner", [](const InnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); })
+        .def("mass", [](const InnerProduct& I) { return PyOp{I.mass()}; });
+    py::class_<BoundaryTopologicalPairing, std::shared_ptr<BoundaryTopologicalPairing>>(m, "BoundaryTopologicalPairing")
+        .def(py::init([](const PySpace& s) {
+            return std::const_pointer_cast<BoundaryTopologicalPairing>(BoundaryTopologicalPairing::create(s.p));
+        }))
+        .def("pair", [](const BoundaryTopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
+    py::class_<BoundaryInnerProduct, std::shared_ptr<BoundaryInnerProduct>>(m, "BoundaryInnerProduct")
+        .def(py::init([](const PySpace& s, const std::string& sch) {
+            return std::const_pointer_cast<BoundaryInnerProduct>(BoundaryInnerProduct::create(s.p, scheme(sch)));
+        }))
+        .def("inner", [](const BoundaryInnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); });
+    py::class_<BoundaryHodgeStar, std::shared_ptr<BoundaryHodgeStar>>(m, "BoundaryHodgeStar")
+        .def(py::init([](const PySpace& s, const std::string& sch) {
+            return std::const_pointer_cast<BoundaryHodgeStar>(BoundaryHodgeStar::create(s.p, scheme(sch)));
+        }))
+        .def("apply", [](const BoundaryHodgeStar& S, const PyForm& x, PyForm& y) { S.apply(*x.p, *y.p); })
+        .def("call", [](const BoundaryHodgeStar& S, const PyForm& x) { return PyForm{std::make_shared<Form>(S(*x.p))}; });
 }

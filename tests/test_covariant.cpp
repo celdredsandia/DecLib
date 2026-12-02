@@ -169,8 +169,8 @@ TEST(CovariantExteriorDerivative, PairingAdjointIsExact)
                         EXPECT_TRUE(adj->range()->same_type_as(*d->domain()->dual_space()));
                         const Form a = test::random_form(d->domain());
                         const Form c = test::random_form(adj->domain());
-                        const Scalar lhs = (*Pairing::create(d->range()))((*d)(a), c);
-                        const Scalar rhs = (*Pairing::create(d->domain()))(a, (*adj)(c));
+                        const Scalar lhs = (*TopologicalPairing::create(d->range()))((*d)(a), c);
+                        const Scalar rhs = (*TopologicalPairing::create(d->domain()))(a, (*adj)(c));
                         EXPECT_NEAR(lhs, rhs, 1e-12 * (std::abs(lhs) + 1)) << label(n, k, m, Orientation::Straight, b, periodic);
                         // The structured adjoint equals the generic S_V d^T S_W.
                         const OpPtr generic = d->LinearOperator::pairing_adjoint();

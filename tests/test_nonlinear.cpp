@@ -56,7 +56,7 @@ class Energy final : public Functional {
 public:
     explicit Energy(SpacePtr V) : V_(std::move(V)), M_(mass(V_)) {}
     const SpacePtr& domain() const noexcept override { return V_; }
-    Scalar value(const Form& x) const override { return 0.5 * (*Pairing::create(V_))(x, (*M_)(x)); }
+    Scalar value(const Form& x) const override { return 0.5 * (*TopologicalPairing::create(V_))(x, (*M_)(x)); }
     void gradient(const Form& x, Form& g) const override { M_->apply(x, g); }
 
 private:
@@ -133,7 +133,7 @@ TEST(Nonlinear, FunctionalGradientIsVariationalDerivative)
     xp.axpy(e, dx);
     xm.axpy(-e, dx);
     const Scalar fd = (E.value(xp) - E.value(xm)) / (2 * e);
-    const Scalar dir = (*Pairing::create(V))(dx, g);
+    const Scalar dir = (*TopologicalPairing::create(V))(dx, g);
     EXPECT_NEAR(fd, dir, 1e-6 * std::abs(dir));
     EXPECT_EQ(E.name(), "Functional");
 }

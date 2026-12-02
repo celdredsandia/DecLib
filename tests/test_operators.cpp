@@ -92,7 +92,7 @@ TEST(Operators, GenericPairingAdjoint)
         const auto V = M->space(1, Orientation::Straight);
         const OpPtr A = hodge_laplacian(V);
         const OpPtr Ad = A->pairing_adjoint();
-        const auto P = Pairing::create(V);
+        const auto P = TopologicalPairing::create(V);
         const Form x = test::random_form(V);
         const Form b = test::random_form(P->right());
         EXPECT_NEAR((*P)((*A)(x), b), (*P)(x, (*Ad)(b)), 1e-9 * (*A)(x).norm2() * b.norm2());

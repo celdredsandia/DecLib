@@ -122,7 +122,9 @@ Duality pairing and inner product
    :math:`\int_M \alpha \wedge \beta` between a :math:`k`-form and a form of
    the complementary type, is metric-free. The inner product
    :math:`(\alpha, \beta) = \langle \alpha, \star\beta \rangle` adds the
-   metric. See :doc:`pairings`.
+   metric. On grids with boundaries the boundary has its own pairing, Hodge
+   star and inner product, between primal boundary cells and the extended
+   dual cells in the boundary. See :doc:`pairings`.
 
 Wedge and interior product
    Bilinear operators: the cubical cup product of straight forms, and the

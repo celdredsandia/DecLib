@@ -301,8 +301,8 @@ public:
     explicit PairingAdjoint(OpPtr A)
         : A_(std::move(A)), domain_(A_->range()->dual_space()), range_(A_->domain()->dual_space())
     {
-        sv_.v = Pairing::signs(*A_->domain());
-        sw_.v = Pairing::signs(*A_->range());
+        sv_.v = TopologicalPairing::signs(*A_->domain());
+        sw_.v = TopologicalPairing::signs(*A_->range());
     }
     const SpacePtr& domain() const noexcept override { return domain_; }
     const SpacePtr& range() const noexcept override { return range_; }

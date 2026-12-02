@@ -42,6 +42,8 @@ associativity where they hold) and their convergence rates.
   each cell. It is symmetric positive definite on any mapped geometry, and
   its inverse is a solve.
 - `HodgeScheme::HighOrder`: wider-stencil, higher-order stars.
+- The same schemes for `BoundaryHodgeStar` (codimension-1 Whitney forms on
+  the boundary faces).
 
 Done when: both build on uniform and mapped geometries, the Galerkin star is
 symmetric positive definite, the inverse goes through `KSP`, and the Hodge

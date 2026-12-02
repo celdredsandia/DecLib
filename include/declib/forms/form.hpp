@@ -155,7 +155,12 @@ public:
     [[nodiscard]] Real norm_max() const;
 
 private:
+    friend class BoundaryHodgeStar;
+
     Form(SpacePtr space, Vec vec, bool owned);
+
+    // Record that the boundary data in the local vector were written.
+    void mark_boundary_values_set();
 
     SpacePtr space_;
     Vec global_ = nullptr;

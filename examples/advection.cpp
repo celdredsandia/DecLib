@@ -47,7 +47,7 @@ int main(int argc, char** argv)
         Form q = V->from_function([](auto x, auto v) {
             v[0] = std::exp(-((x[0] - 0.3) * (x[0] - 0.3) + (x[1] - 0.5) * (x[1] - 0.5)) / 0.01);
         });
-        auto energy = [&](const Form& f) { return 0.5 * (*Pairing::create(V))(f, (*Mass)(f)); };
+        auto energy = [&](const Form& f) { return 0.5 * (*TopologicalPairing::create(V))(f, (*Mass)(f)); };
         const Real e0 = energy(q);
         for (int n = 0; n < 50; ++n) step->apply((*rhs)(q), q);
         const Real drift = std::abs(energy(q) - e0) / e0;

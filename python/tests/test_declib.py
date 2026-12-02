@@ -81,7 +81,7 @@ def test_shell_and_assembled_agree():
 def test_pairing_adjoint():
     M = manifold(3, 4, boundary=dl.Boundary.GHOSTED)
     d = dl.ExteriorDerivative(M.space(1, dl.Orientation.STRAIGHT))
-    P_range, P_domain = dl.Pairing(d.range), dl.Pairing(d.domain)
+    P_range, P_domain = dl.TopologicalPairing(d.range), dl.TopologicalPairing(d.domain)
     x = random_form(d.domain, 1)
     b = random_form(P_range.right, 2)
     assert P_range(d(x), b) == pytest.approx(P_domain(x, d.pairing_adjoint()(b)), abs=1e-12)
@@ -184,8 +184,8 @@ def test_interior_product_adjoint_and_fixed_arguments():
     a = random_form(V, 4)
     b = random_form(ip.range.dual_space(), 5)
     ia = ip(X, a)
-    lhs = dl.Pairing(ip.range)(ia, b)
-    rhs = dl.Pairing(V)(a, ip.adjoint()(X, b))
+    lhs = dl.TopologicalPairing(ip.range)(ia, b)
+    rhs = dl.TopologicalPairing(V)(a, ip.adjoint()(X, b))
     assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
     # fix_left keeps X alive and follows its changes.
     A = ip.fix_left(X.copy())
@@ -352,8 +352,38 @@ def test_covariant_exterior_derivative(mapping):
     assert V0.dual_space().type.bundle == dl.Bundle.cotangent(3)
     adj = d0.pairing_adjoint()
     b = random_form(d0.range.dual_space(), 4)
-    lhs = dl.Pairing(d0.range)(d0(x), b)
-    rhs = dl.Pairing(V0)(x, adj(b))
+    lhs = dl.TopologicalPairing(d0.range)(d0(x), b)
+    rhs = dl.TopologicalPairing(V0)(x, adj(b))
     assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
     with pytest.raises(TypeError):
         dl.ExteriorDerivative(V0)
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_boundary_pairing_star_and_inner_product(mapping):
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    primal = dl.Orientation.STRAIGHT if mapping == MAPPINGS[0] else dl.Orientation.TWISTED
+    V0 = M.space(0, primal)
+    d = dl.ExteriorDerivative(V0)
+    Pb = dl.BoundaryTopologicalPairing(V0)
+    a = random_form(V0, 1)
+    b = random_form(Pb.right, 2)
+    b.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: [math.sin(3 * x + 2 * y), x * y],
+                          kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    # <d a, b> = -<a, d b> + <a, b>_boundary for a 0-form a.
+    lhs = dl.TopologicalPairing(d.range)(d(a), b)
+    rhs = -dl.TopologicalPairing(V0)(a, dl.ExteriorDerivative(Pb.right)(b)) + Pb(a, b)
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
+    # <1, star 1>_boundary is the perimeter of the unit square.
+    one = V0.zeros()
+    one.vec.set(1.0)
+    S = dl.BoundaryHodgeStar(V0)
+    assert abs(Pb(one, S(one)) - 4.0) < 1e-12
+    assert abs(dl.BoundaryInnerProduct(V0)(one, one) - 4.0) < 1e-12
+    # star star = (-1)^(k(n-1-k)) = 1 on the trace of a 0-form in 2D.
+    back = dl.BoundaryHodgeStar(S.range)(S(a))
+    assert back.space.same_type_as(V0)
+    # The interior inner product: (1, 1) is the area.
+    Ip = dl.InnerProduct(V0)
+    assert abs(Ip(one, one) - 1.0) < 1e-12
+    assert abs(Ip(a, a) - dl.TopologicalPairing(V0)(a, Ip.mass(a))) < 1e-12

@@ -253,8 +253,8 @@ TEST(InteriorProduct, AdjointIsExact)
                             const Form b = test::random_form(ip->range()->dual_space());
                             const Form ia = (*ip)(X, a);
                             const Form ib = (*adj)(X, b);
-                            const Scalar lhs = (*Pairing::create(ip->range()))(ia, b);
-                            const Scalar rhs = (*Pairing::create(V))(a, ib);
+                            const Scalar lhs = (*TopologicalPairing::create(ip->range()))(ia, b);
+                            const Scalar rhs = (*TopologicalPairing::create(V))(a, ib);
                             EXPECT_NEAR(lhs, rhs, 1e-12 * (std::abs(lhs) + 1))
                                 << n << "D k=" << k << " " << test::mapping_name(m);
                         }
@@ -294,8 +294,8 @@ TEST(InteriorProduct, WenoLinearizationReproducesApply)
                 EXPECT_LT(test::diff_max((*L)(a), c), 1e-12) << n << "D k=" << k;
                 // The linearization is linear, and its pairing adjoint is exact.
                 const Form b = test::random_form(ip->range()->dual_space());
-                const Scalar lhs = (*Pairing::create(ip->range()))((*L)(a), b);
-                const Scalar rhs = (*Pairing::create(V))(a, (*L->pairing_adjoint())(b));
+                const Scalar lhs = (*TopologicalPairing::create(ip->range()))((*L)(a), b);
+                const Scalar rhs = (*TopologicalPairing::create(V))(a, (*L->pairing_adjoint())(b));
                 EXPECT_NEAR(lhs, rhs, 1e-11 * (std::abs(lhs) + 1));
                 EXPECT_THROW((void)ip->fix_left(X), TypeError);
                 EXPECT_THROW((void)ip->adjoint(), TypeError);

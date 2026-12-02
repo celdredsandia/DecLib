@@ -188,21 +188,106 @@ class HodgeStar(LinearOperator):
         self._impl = _core.HodgeStar(domain._impl, scheme.value)
 
 
-class Pairing:
+class TopologicalPairing:
     """Metric-free duality pairing between a space and its dual.
 
-    Mirror of :cpp:class:`declib::Pairing`. ``Pairing(V)(a, b)`` is the
-    discrete :math:`\\int_M a \\wedge b` for ``a`` in ``V`` and ``b`` in
-    ``V.dual_space()``.
+    Mirror of :cpp:class:`declib::TopologicalPairing`.
+    ``TopologicalPairing(V)(a, b)`` is the discrete :math:`\\int_M a \\wedge b`
+    for ``a`` in ``V`` and ``b`` in ``V.dual_space()``, summed over the cells
+    of the domain (see :class:`BoundaryTopologicalPairing` for the boundary).
     """
 
     def __init__(self, space: FormSpace):
         self.left = space
         self.right = space.dual_space()
-        self._impl = _core.Pairing(space._impl)
+        self._impl = _core.TopologicalPairing(space._impl)
 
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.pair(a._impl, b._impl)
+
+
+def _boundary_partner(space: FormSpace, bundle) -> FormSpace:
+    """Degree n-1-k, opposite orientation, the given bundle."""
+    t = space.type
+    n = space.manifold.dimension
+    return space.manifold.space(n - 1 - t.degree, t.orientation.opposite(), bundle)
+
+
+class InnerProduct:
+    """The :math:`L^2` inner product :math:`(a, b) = \\langle a, \\star b \\rangle` on a space.
+
+    Mirror of :cpp:class:`declib::InnerProduct`. Symmetric positive definite
+    with the diagonal star; :attr:`mass` is the star as a linear operator.
+    """
+
+    def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+        self.space = space
+        self._impl = _core.InnerProduct(space._impl, scheme.value)
+        t = space.type
+        rng = space.manifold.space(space.manifold.dimension - t.degree, t.orientation.opposite(), t.bundle)
+        self.mass = _Wrapped(space, rng, self._impl.mass())
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.inner(a._impl, b._impl)
+
+
+class BoundaryTopologicalPairing:
+    """The topological pairing on the boundary, :math:`\\int_{\\partial M} \\operatorname{tr} a \\wedge \\operatorname{tr} b`.
+
+    Mirror of :cpp:class:`declib::BoundaryTopologicalPairing`. Pairs the
+    values of a primal-hosted :math:`k`-form on primal boundary cells with
+    the natural boundary data of a dual-hosted :math:`(n-1-k)`-form of the
+    opposite orientation (either may come first), so that
+    :math:`\\langle d a, b \\rangle = (-1)^{k+1} \\langle a, d b \\rangle + \\langle a, b \\rangle_\\partial`
+    exactly.
+    """
+
+    def __init__(self, space: FormSpace):
+        self.left = space
+        self.right = _boundary_partner(space, space.type.bundle.dual())
+        self._impl = _core.BoundaryTopologicalPairing(space._impl)
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.pair(a._impl, b._impl)
+
+
+class BoundaryHodgeStar:
+    """The Hodge star of the boundary, between primal boundary cells and boundary dual cells.
+
+    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. On a primal-hosted
+    space it maps the trace of a :math:`k`-form to the natural boundary data
+    of a dual-hosted :math:`(n-1-k)`-form, scaled by codimension-1 measures;
+    on a dual-hosted space it maps boundary data back to values on primal
+    boundary cells. Not a :class:`LinearOperator`: boundary data are not
+    degrees of freedom.
+    """
+
+    def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+        self.domain = domain
+        self.range = _boundary_partner(domain, domain.type.bundle)
+        self._impl = _core.BoundaryHodgeStar(domain._impl, scheme.value)
+
+    def apply(self, x: Form, y: Form) -> None:
+        """Write the star of ``x`` into ``y`` (its boundary data, or its boundary values)."""
+        self._impl.apply(x._impl, y._impl)
+
+    def __call__(self, x: Form) -> Form:
+        return Form._from_impl(self.range, self._impl.call(x._impl))
+
+
+class BoundaryInnerProduct:
+    """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
+
+    Mirror of :cpp:class:`declib::BoundaryInnerProduct`. Reads traces of
+    primal-hosted forms, or boundary data of dual-hosted ones.
+    """
+
+    def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+        self.space = space
+        self._impl = _core.BoundaryInnerProduct(space._impl, scheme.value)
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.inner(a._impl, b._impl)
 
 
 class BilinearOperator:
