@@ -142,6 +142,12 @@ jobs:
 
       - name: Package
         run: |
+          # PETSc records the runner's Python (under /opt/hostedtoolcache), which
+          # does not exist in cloud sessions; point its makefiles at python3 so
+          # codes built with PETSc's makefiles (or SLEPc built on top) work.
+          py="$(which python)"
+          sed -i "s|${py}|python3|g" "$PREFIX/lib/petsc/conf/petscvariables" "$PREFIX/lib/petsc/conf/petscrules"
+          [ ! -f "$PREFIX/lib/slepc/conf/slepcvariables" ] || sed -i "s|${py}|python3|g" "$PREFIX/lib/slepc/conf/slepcvariables"
           tar -C / -czf "$RUNNER_TEMP/$ASSET" "${PREFIX#/}"
           ls -lh "$RUNNER_TEMP/$ASSET"
           cp "$PREFIX/declib-petsc-cache.txt" "$RUNNER_TEMP/declib-petsc-cache.txt"
