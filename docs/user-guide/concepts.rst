@@ -97,17 +97,21 @@ normal component) with :cpp:func:`declib::FormSpace::from_vector_field`. In
 2D both are forms on edges, so a degree-1 form there must name its reading
 with :cpp:enum:`declib::FieldKind`; see :ref:`vector-fields-on-cells`.
 
-Vector-bundle valued forms store :math:`r` values per cell. For trivial
-bundles operators act componentwise; other bundles go through a
-:cpp:class:`declib::Connection`.
+Vector-bundle valued forms store :math:`r` values per cell, in a frame
+attached to the cell. Operators that compare fibers at different cells go
+through a :cpp:class:`declib::Connection`. Every geometry is a domain of
+:math:`\mathbb{R}^n` and bundle-valued forms use the global Cartesian frame,
+so the connection is trivial and the covariant exterior derivative acts
+componentwise; see :ref:`covariant-exterior-derivative`.
 
 Operators
 ---------
 
 Exterior derivative
    :math:`d_k = \partial_{k+1}^{T}` on the primal complex, so the discrete
-   Stokes theorem is exact and :math:`d \circ d = 0`. Metric-free. See
-   :doc:`linear-operators`.
+   Stokes theorem is exact and :math:`d \circ d = 0`. Metric-free. On
+   bundle-valued forms, the covariant exterior derivative :math:`d^\nabla`.
+   See :doc:`linear-operators`.
 
 Hodge star
    Maps :math:`k`-forms to :math:`(n-k)`-forms of the opposite orientation and

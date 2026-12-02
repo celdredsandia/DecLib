@@ -43,15 +43,19 @@ class DiscreteManifold : public std::enable_shared_from_this<DiscreteManifold> {
 public:
     /**
      * @brief Combine a topology and a geometry under a mapping.
-     * @param topology Cell complex.
-     * @param geometry Metric data; must be built on @p topology.
-     * @param mapping  Where straight and twisted forms live.
-     * @throws TypeError if @p geometry belongs to a different topology.
+     * @param topology    Cell complex.
+     * @param geometry    Metric data; must be built on @p topology.
+     * @param mapping     Where straight and twisted forms live.
+     * @param connections Connections for bundles that do not use the trivial
+     *                    one, at most one per bundle (see connection()).
+     * @throws TypeError if @p geometry belongs to a different topology or two
+     *         connections share a bundle.
      */
     [[nodiscard]] static std::shared_ptr<const DiscreteManifold>
     create(std::shared_ptr<const Topology> topology,
            std::shared_ptr<const Geometry> geometry,
-           GridMapping mapping = GridMapping::straight_on_primal());
+           GridMapping mapping = GridMapping::straight_on_primal(),
+           std::vector<std::shared_ptr<const Connection>> connections = {});
 
     /// @brief The cell complex.
     [[nodiscard]] const Topology& topology() const noexcept;
@@ -71,15 +75,20 @@ public:
     /// @brief The (cached) space of \f$k\f$-forms of orientation @p o with values in @p bundle.
     [[nodiscard]] SpacePtr space(int k, Orientation o, Bundle bundle = Bundle::scalar()) const;
 
-    /// @brief Attach a connection for a non-trivial bundle (connections are not implemented yet).
-    /// Must be called before any space of that bundle is created.
-    void set_connection(std::shared_ptr<const Connection> connection);
-
-    /// @brief The connection for @p bundle, or null if none was attached.
-    [[nodiscard]] const Connection* connection(const Bundle& bundle) const noexcept;
+    /**
+     * @brief The connection used for forms with values in @p bundle.
+     *
+     * A connection passed to create() for @p bundle if there is one,
+     * otherwise the TrivialConnection: bundle-valued forms are expressed in
+     * the global Cartesian frame of \f$\mathbb{R}^n\f$, whatever the
+     * geometry. Null for a BundleKind::Custom bundle without an attached
+     * connection.
+     */
+    [[nodiscard]] std::shared_ptr<const Connection> connection(const Bundle& bundle) const;
 
 private:
-    DiscreteManifold(std::shared_ptr<const Topology>, std::shared_ptr<const Geometry>, GridMapping);
+    DiscreteManifold(std::shared_ptr<const Topology>, std::shared_ptr<const Geometry>, GridMapping,
+                     std::vector<std::shared_ptr<const Connection>>);
 
     std::shared_ptr<const Topology> topology_;
     std::shared_ptr<const Geometry> geometry_;

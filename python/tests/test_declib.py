@@ -329,3 +329,31 @@ def test_snes_attach():
     assert snes.getConvergedReason() > 0
     u -= ustar
     assert u.norm("max") < 1e-8
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_covariant_exterior_derivative(mapping):
+    M = manifold(3, 4, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    T = dl.Bundle.tangent(3)
+    c = M.connection(T)
+    assert c.is_trivial and c.is_flat and c.bundle == T
+    V0 = M.space(0, dl.Orientation.STRAIGHT, T)
+    d0 = dl.CovariantExteriorDerivative(V0)
+    d1 = dl.CovariantExteriorDerivative(d0.range)
+    x = random_form(V0, 3)
+    assert d1(d0(x)).norm("max") < 1e-13
+    # The trivial connection: d on each fiber component.
+    R = M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.trivial(3))
+    xr = R.zeros()
+    xr.vec.setArray(x.vec.getArray())
+    y = dl.ExteriorDerivative(R)(xr)
+    assert np.max(np.abs(y.vec.getArray() - d0(x).vec.getArray())) == 0
+    # Exact pairing adjoint on the dual (cotangent) bundle.
+    assert V0.dual_space().type.bundle == dl.Bundle.cotangent(3)
+    adj = d0.pairing_adjoint()
+    b = random_form(d0.range.dual_space(), 4)
+    lhs = dl.Pairing(d0.range)(d0(x), b)
+    rhs = dl.Pairing(V0)(x, adj(b))
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
+    with pytest.raises(TypeError):
+        dl.ExteriorDerivative(V0)

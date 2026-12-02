@@ -29,10 +29,11 @@ from declib.forms import (
     Side,
 )
 from declib.geometry import DualPlacement, UniformGeometry
-from declib.manifold import DiscreteManifold
+from declib.manifold import Connection, DiscreteManifold
 from declib.mapping import GridMapping
 from declib.operators import (
     BilinearOperator,
+    CovariantExteriorDerivative,
     CupProduct,
     ExteriorDerivative,
     ExtrusionScheme,
@@ -66,6 +67,8 @@ __all__ = [
     "Bundle",
     "BundleKind",
     "CellSet",
+    "Connection",
+    "CovariantExteriorDerivative",
     "CupProduct",
     "Complex",
     "DiscreteManifold",

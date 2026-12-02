@@ -325,6 +325,13 @@ PYBIND11_MODULE(_core, m)
         .def("space", [](const PyManifold& M, int k, const std::string& o, const std::string& kind, int rank,
                          const std::string& fiber) {
             return PySpace{M.p->space(k, orientation(o), bundle(kind, rank, fiber))};
+        })
+        // (is_trivial, is_flat) of the connection for a bundle, or None.
+        .def("connection", [](const PyManifold& M, const std::string& kind, int rank,
+                              const std::string& fiber) -> py::object {
+            const auto c = M.p->connection(bundle(kind, rank, fiber));
+            if (!c) return py::none();
+            return py::make_tuple(c->is_trivial(), c->is_flat());
         });
 
     py::class_<PySpace>(m, "FormSpace")
@@ -396,6 +403,8 @@ PYBIND11_MODULE(_core, m)
         return PyOp{inverse(A.p, KSPOptions{prefix, rtol, nullptr})};
     });
     m.def("ExteriorDerivative", [](const PySpace& s) { return PyOp{ExteriorDerivative::create(s.p)}; });
+    m.def("CovariantExteriorDerivative",
+          [](const PySpace& s) { return PyOp{CovariantExteriorDerivative::create(s.p)}; });
     m.def("HodgeStar", [](const PySpace& s, const std::string& sch) { return PyOp{HodgeStar::create(s.p, scheme(sch))}; });
     m.def("codifferential", [](const PySpace& s, const std::string& sch) { return PyOp{codifferential(s.p, scheme(sch))}; });
     m.def("hodge_laplacian", [](const PySpace& s, const std::string& sch) { return PyOp{hodge_laplacian(s.p, scheme(sch))}; });

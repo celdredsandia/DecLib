@@ -115,7 +115,9 @@ class ExteriorDerivative(LinearOperator):
     """Exterior derivative :math:`d : \\Lambda^k \\to \\Lambda^{k+1}`.
 
     Mirror of :cpp:class:`declib::ExteriorDerivative`. Metric-free;
-    :math:`d \\circ d = 0` to round-off.
+    :math:`d \\circ d = 0` to round-off. Scalar and trivial bundles only;
+    use :class:`CovariantExteriorDerivative` for tangent and cotangent
+    bundles.
 
     Parameters
     ----------
@@ -128,6 +130,29 @@ class ExteriorDerivative(LinearOperator):
         self.domain = domain
         self.range = domain.manifold.space(t.degree + 1, t.orientation, t.bundle)
         self._impl = _core.ExteriorDerivative(domain._impl)
+
+
+class CovariantExteriorDerivative(LinearOperator):
+    """Covariant exterior derivative :math:`d^\\nabla` of bundle-valued forms.
+
+    Mirror of :cpp:class:`declib::CovariantExteriorDerivative`. Uses the
+    connection of the manifold for the form's bundle
+    (:meth:`declib.manifold.DiscreteManifold.connection`). With the trivial
+    connection of the global Cartesian frame it is :math:`d` applied to
+    each fiber component, on any geometry, and
+    :math:`d^\\nabla \\circ d^\\nabla = 0` to round-off.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Space of bundle-valued :math:`k`-forms, :math:`k < n`.
+    """
+
+    def __init__(self, domain: FormSpace):
+        t = domain.type
+        self.domain = domain
+        self.range = domain.manifold.space(t.degree + 1, t.orientation, t.bundle)
+        self._impl = _core.CovariantExteriorDerivative(domain._impl)
 
 
 class HodgeScheme(enum.Enum):
