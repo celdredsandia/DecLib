@@ -35,6 +35,7 @@ forms, on top of:
 
    user-guide/concepts
    user-guide/structured-grids
+   user-guide/products
    user-guide/unstructured-grids
    user-guide/performance-portability
 

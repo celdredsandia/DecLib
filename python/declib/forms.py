@@ -245,10 +245,46 @@ class Form:
         """Host copy of the owned values, in the global ``DMStag`` ordering."""
         return self.vec.getArray(readonly=True).copy()
 
+    @classmethod
+    def _wrap(cls, space: FormSpace, vec) -> Form:
+        """A form that uses the ``petsc4py.PETSc.Vec`` ``vec`` as its values, without copying."""
+        out = cls.__new__(cls)
+        out.space = space
+        out._impl = space._impl.view_of(vec)
+        out._vec_ref = vec
+        return out
+
     def copy(self) -> Form:
-        """A deep copy in the same space."""
-        out = Form(self.space)
-        out._impl.copy_from(self._impl)
+        """A deep copy in the same space, natural boundary data included."""
+        out = Form.__new__(Form)
+        out.space = self.space
+        out._impl = self._impl.copy()
+        return out
+
+    def set_boundary_values(self, region: BoundaryRegion, omega: Callable, order: int = 4) -> None:
+        """Prescribe natural boundary data on the extended dual boundary cells in ``region``.
+
+        Only forms hosted on the dual complex take boundary data. Operators
+        applied to this form read it; assembled matrices hold only the
+        linear part, see :meth:`boundary_lift`. Mirror of
+        :cpp:func:`declib::Form::set_boundary_values`.
+        """
+        self._impl.set_boundary_values(region._impl, omega, order)
+
+    def clear_boundary_values(self) -> None:
+        """Reset the natural boundary data to zero."""
+        self._impl.clear_boundary_values()
+
+    @property
+    def has_boundary_values(self) -> bool:
+        """True after :meth:`set_boundary_values`, until :meth:`clear_boundary_values`."""
+        return self._impl.has_boundary_values()
+
+    def boundary_lift(self) -> Form:
+        """A form with zero owned values and this form's boundary data."""
+        out = Form.__new__(Form)
+        out.space = self.space
+        out._impl = self._impl.boundary_lift()
         return out
 
     def fill(self, a: float) -> Form:

@@ -6,7 +6,7 @@ import enum
 
 from declib import _core
 from declib.core import Orientation
-from declib.forms import Form, FormSpace
+from declib.forms import Bundle, Form, FormSpace
 
 
 class LinearOperator:
@@ -209,30 +209,119 @@ class BilinearOperator:
         return _Wrapped(self.left, self.range, self._impl.fix_right(b._impl))
 
 
+class FiberProduct(enum.Enum):
+    """Pointwise product of fibers used by :class:`Wedge`. Mirror of :cpp:class:`declib::FiberProduct`."""
+
+    SCALAR = "scalar"
+    """Ordinary multiplication of scalar forms."""
+    SCALE = "scale"
+    """Scalar times vector."""
+    DOT = "dot"
+    """Dot product of equal-rank fibers."""
+    CROSS = "cross"
+    """Cross product of rank-3 fibers."""
+
+
+class CupProduct:
+    """The cubical cup product of straight forms. Mirror of :cpp:class:`declib::CupProduct`.
+
+    Metric-free with an exact Leibniz rule. ``symmetrized=True`` averages
+    with the opposite-corner product, which keeps the Leibniz rule and makes
+    the product graded commutative.
+    """
+
+    def __init__(self, symmetrized: bool = False):
+        self.symmetrized = symmetrized
+
+    @property
+    def name(self) -> str:
+        """``cup`` or ``cup-symmetrized``."""
+        return "cup-symmetrized" if self.symmetrized else "cup"
+
+    exact_leibniz = True
+    """The Leibniz rule holds to round-off."""
+
+    @property
+    def exact_graded_commutativity(self) -> bool:
+        """True for the symmetrized variant."""
+        return self.symmetrized
+
+
+def _fiber_result(fiber: FiberProduct, a: Bundle, b: Bundle) -> Bundle:
+    if fiber == FiberProduct.SCALAR or fiber == FiberProduct.DOT:
+        return Bundle.scalar()
+    if fiber == FiberProduct.SCALE:
+        return b
+    return a if a.kind == b.kind else Bundle.trivial(3)
+
+
 class Wedge(BilinearOperator):
     """Wedge product :math:`\\Lambda^k \\times \\Lambda^l \\to \\Lambda^{k+l}`.
 
-    Mirror of :cpp:class:`declib::Wedge`. The scheme is required; concrete
-    schemes are not chosen yet.
+    Mirror of :cpp:class:`declib::Wedge`.
 
     Parameters
     ----------
     left, right : FormSpace
-        Argument spaces.
-    scheme : str
-        Name of a registered wedge scheme.
+        Argument spaces; straight forms for :class:`CupProduct`.
+    scheme : CupProduct
+        Discretization.
+    fiber : FiberProduct, default FiberProduct.SCALAR
+        Product of the fibers for bundle-valued forms.
     """
 
-    def __init__(self, left: FormSpace, right: FormSpace, scheme: str):
-        raise NotImplementedError("Wedge schemes are planned for phase 2")
+    def __init__(self, left: FormSpace, right: FormSpace, scheme: CupProduct,
+                 fiber: FiberProduct = FiberProduct.SCALAR):
+        self.left, self.right, self.scheme = left, right, scheme
+        self._impl = _core.Wedge(left._impl, right._impl, scheme.symmetrized, fiber.value)
+        lt, rt = left.type, right.type
+        self.range = left.manifold.space(lt.degree + rt.degree, Orientation.STRAIGHT
+                                         if lt.orientation == rt.orientation else Orientation.TWISTED,
+                                         _fiber_result(fiber, lt.bundle, rt.bundle))
+
+
+class Reconstruction(enum.Enum):
+    """Face reconstruction of the extrusion interior product. Mirror of :cpp:enum:`declib::Reconstruction`."""
+
+    CENTERED = "centered"
+    """Average of the two neighbouring cells. Bilinear and second order."""
+    UPWIND = "upwind"
+    """The upwind cell. First order."""
+    WENO3 = "weno3"
+    """Third-order WENO from the upwind side."""
+    WENO5 = "weno5"
+    """Fifth-order WENO from the upwind side."""
+
+
+class ExtrusionScheme:
+    """The extrusion interior product of Mullen, Memari, de Goes and Desbrun.
+
+    Mirror of :cpp:class:`declib::ExtrusionScheme`. Only the centered
+    reconstruction is bilinear; WENO needs a topology with
+    ``stencil_width`` of 2 (WENO3) or 3 (WENO5).
+    """
+
+    def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
+                 weno_epsilon: float = 1e-6):
+        self.reconstruction = reconstruction
+        self.weno_epsilon = weno_epsilon
+
+    @property
+    def name(self) -> str:
+        """``extrusion-centered``, ``extrusion-upwind``, ``extrusion-weno3`` or ``extrusion-weno5``."""
+        return "extrusion-" + self.reconstruction.value
+
+    @property
+    def is_bilinear(self) -> bool:
+        """True for the centered reconstruction."""
+        return self.reconstruction == Reconstruction.CENTERED
 
 
 class InteriorProduct(BilinearOperator):
     """Interior product :math:`(X, \\alpha) \\mapsto i_X \\alpha`.
 
     Mirror of :cpp:class:`declib::InteriorProduct`. ``X`` is a twisted
-    :math:`(n-1)`-form (flux) or a straight 1-form (circulation). The scheme
-    is required; concrete schemes are not chosen yet.
+    :math:`(n-1)`-form (flux) or a straight 1-form (circulation).
 
     Parameters
     ----------
@@ -240,15 +329,27 @@ class InteriorProduct(BilinearOperator):
         Space holding the vector field.
     form_space : FormSpace
         Space of :math:`k`-forms, :math:`k \\ge 1`.
-    scheme : str
-        Name of a registered interior-product scheme.
+    scheme : ExtrusionScheme
+        Discretization.
     """
 
-    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: str):
-        raise NotImplementedError("interior product schemes are planned for phase 2")
+    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme):
+        self.left, self.right, self.scheme = vector_space, form_space, scheme
+        self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl,
+                                           scheme.reconstruction.value, scheme.weno_epsilon)
+        t = form_space.type
+        self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
+
+    def linearization(self, X: Form, alpha: Form) -> LinearOperator:
+        """:math:`\\beta \\mapsto i_X \\beta` with the reconstruction frozen at ``(X, alpha)``.
+
+        Equals ``fix_left(X)`` for the centered scheme. See
+        :cpp:func:`declib::InteriorProduct::linearization`.
+        """
+        return _Wrapped(self.right, self.range, self._impl.linearization(X._impl, alpha._impl))
 
     def adjoint(self) -> BilinearOperator:
-        """The pairing adjoint :math:`i_X^\\dagger`.
+        """The pairing adjoint :math:`i_X^\\dagger` (bilinear schemes only).
 
         :math:`\\langle i_X \\alpha, \\beta \\rangle = \\langle \\alpha, i_X^\\dagger \\beta \\rangle`
         to round-off. See :cpp:class:`declib::InteriorProductAdjoint`.
@@ -283,6 +384,35 @@ class NonlinearOperator:
         y = self.range.zeros()
         self.apply(x, y)
         return y
+
+    def attach(self, snes, b: Form) -> None:
+        """Install residual :math:`F(x) - b` and Jacobian callbacks on a ``petsc4py.PETSc.SNES``.
+
+        The Jacobian is assembled from :meth:`jacobian` at every Newton
+        step. Requires ``domain`` and ``range`` to have the same layout.
+        """
+        if self.domain.global_size != self.range.global_size:
+            raise TypeError("attach: domain and range have different sizes")
+        rhs = b.copy()
+
+        def residual(snes_, x, f):
+            fx = Form._wrap(self.domain, x)
+            ff = Form._wrap(self.range, f)
+            self.apply(fx, ff)
+            ff.axpy(-1.0, rhs)
+
+        def jacobian(snes_, x, J, P):
+            from petsc4py import PETSc
+
+            A = self.jacobian(Form._wrap(self.domain, x)).assemble()
+            A.copy(P, structure=PETSc.Mat.Structure.DIFFERENT_NONZERO_PATTERN)
+            if J != P:
+                J.assemble()
+
+        x0 = self.domain.zeros()
+        P = self.jacobian(x0).assemble()
+        snes.setFunction(residual, b.vec.duplicate())
+        snes.setJacobian(jacobian, P, P)
 
 
 class Functional:
@@ -321,9 +451,10 @@ def mass(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> Linear
     return _Wrapped(space, space.dual_space(), _core.mass(space._impl, scheme.value))
 
 
-def lie_derivative(X: Form, space: FormSpace, scheme: str) -> LinearOperator:
-    """Lie derivative :math:`L_X = d\\, i_X + i_X\\, d` on ``space``."""
-    raise NotImplementedError("the Lie derivative is planned for phase 2")
+def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> LinearOperator:
+    """Lie derivative :math:`L_X = d\\, i_X + i_X\\, d` on ``space`` (bilinear schemes)."""
+    return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl,
+                                                       scheme.reconstruction.value, scheme.weno_epsilon))
 
 
 def apply_essential(space: FormSpace, A, x: Form, b: Form) -> None:

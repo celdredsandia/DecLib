@@ -77,8 +77,10 @@ Every axis is periodic or not. On a non-periodic axis the dual complex is
 closed with the extended dual cells (``DualBoundary::Extended``): dual cells
 crossing boundary-plane primal cells are half cells, and dual cells lying in
 the boundary itself carry the boundary data of forms hosted on the dual
-complex. Phase 1 uses homogeneous data there, so for a 0-form on the dual
-complex the Laplacian imposes :math:`u = 0` on the boundary.
+complex. The data is homogeneous unless it is set with
+:cpp:func:`declib::Form::set_boundary_values`, so by default the Laplacian of
+a 0-form on the dual complex imposes :math:`u = 0` on the boundary. See
+:doc:`products` for inhomogeneous data.
 
 Forms hosted on the primal complex take essential conditions as constrained
 degrees of freedom: :cpp:func:`declib::FormSpace::with_essential` records

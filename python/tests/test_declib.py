@@ -101,8 +101,8 @@ def test_algebra_and_type_errors():
     rhs.axpy(2.0, x)
     lhs -= rhs
     assert lhs.norm("max") < 1e-12
-    with pytest.raises(NotImplementedError):
-        dl.Wedge(V0, V0, "any")
+    with pytest.raises(TypeError):
+        dl.Wedge(V0, V0.dual_space(), dl.CupProduct())
 
 
 @pytest.mark.parametrize("mapping", MAPPINGS)
@@ -160,3 +160,116 @@ def test_krylov_inverse():
     r = A(x)
     r -= b
     assert r.norm("max") < 1e-8
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_cup_product_leibniz(mapping):
+    M = manifold(2, 5, mapping=mapping)
+    V0, V1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)
+    w = dl.Wedge(V0, V1, dl.CupProduct())
+    a, b = random_form(V0, 1), random_form(V1, 2)
+    lhs = dl.ExteriorDerivative(w.range)(w(a, b))
+    rhs = dl.Wedge(V1, V1, dl.CupProduct())(dl.ExteriorDerivative(V0)(a), b)
+    rhs.axpy(1.0, dl.Wedge(V0, V1.manifold.space(2, dl.Orientation.STRAIGHT), dl.CupProduct())(
+        a, dl.ExteriorDerivative(V1)(b)))
+    lhs -= rhs
+    assert lhs.norm("max") < 1e-12
+
+
+def test_interior_product_adjoint_and_fixed_arguments():
+    M = manifold(2, 6)
+    X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme())
+    a = random_form(V, 4)
+    b = random_form(ip.range.dual_space(), 5)
+    ia = ip(X, a)
+    lhs = dl.Pairing(ip.range)(ia, b)
+    rhs = dl.Pairing(V)(a, ip.adjoint()(X, b))
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
+    # fix_left keeps X alive and follows its changes.
+    A = ip.fix_left(X.copy())
+    diff = A(a)
+    diff -= ia
+    assert diff.norm("max") < 1e-12
+    y = ip.range.zeros()
+    ip.fix_left(X).assemble().mult(a.vec, y.vec)
+    y -= ia
+    assert y.norm("max") < 1e-12
+
+
+def test_weno_interior_product():
+    topo = dl.StagTopology((32,), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    X = M.space(0, dl.Orientation.TWISTED).from_function(lambda x: 1.0)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    a = V1.from_function(lambda x: math.cos(2 * math.pi * x), order=8)
+    ip = dl.InteriorProduct(X.space, V1, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
+    c = ip(X, a)
+    L = ip.linearization(X, a)
+    d = L(a)
+    d -= c
+    assert d.norm("max") < 1e-12
+    with pytest.raises(TypeError):
+        ip.fix_left(X)
+
+
+def test_lie_derivative_commutes_with_d():
+    M = manifold(2, 5, boundary=dl.Boundary.GHOSTED)
+    X = random_form(M.space(1, dl.Orientation.STRAIGHT), 6)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    d = dl.ExteriorDerivative(V0)
+    s = dl.ExtrusionScheme()
+    q = random_form(V0, 7)
+    lhs = d(dl.lie_derivative(X, V0, s)(q))
+    rhs = dl.lie_derivative(X, d.range, s)(d(q))
+    lhs -= rhs
+    assert lhs.norm("max") < 1e-11
+
+
+def test_natural_boundary_data():
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.TWISTED)
+    g = lambda x, y: math.exp(x) * (1 + y)  # noqa: E731
+    u = V.from_function(g, order=8)
+    u.set_boundary_values(dl.BoundaryRegion.all(), g, order=8)
+    assert u.has_boundary_values
+    d = dl.ExteriorDerivative(V)
+    want = d.range.from_function(lambda x, y: [math.exp(x) * (1 + y), math.exp(x)], order=8)
+    got = d(u.copy())
+    got -= want
+    assert got.norm("max") < 1e-12
+    lift = d(u.boundary_lift())
+    assert lift.norm("max") > 0
+    u.clear_boundary_values()
+    assert not u.has_boundary_values
+
+
+def test_snes_attach():
+    class Cubic(dl.NonlinearOperator):
+        def __init__(self, V):
+            self.domain = self.range = V
+            self.L = dl.hodge_laplacian(V)
+            self.w = dl.Wedge(V, V, dl.CupProduct())
+
+        def apply(self, x, y):
+            self.L.apply(x, y)
+            y.axpy(1.0, self.w(self.w(x, x), x))
+
+        def jacobian(self, x):
+            return self.L + 3.0 * self.w.fix_left(self.w(x, x))
+
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    F = Cubic(V)
+    ustar = V.from_function(lambda x, y: 0.5 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y))
+    b = F(ustar)
+    snes = PETSc.SNES().create()
+    F.attach(snes, b)
+    snes.setTolerances(rtol=1e-12, atol=1e-12)
+    snes.getKSP().setTolerances(rtol=1e-12)
+    u = V.zeros()
+    snes.solve(None, u.vec)
+    assert snes.getConvergedReason() > 0
+    u -= ustar
+    assert u.norm("max") < 1e-8

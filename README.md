@@ -14,7 +14,7 @@ sparse matrix, so `KSP`, `SNES` and `TS` work on it directly.
 
 ## Status
 
-Phase 1 of four is implemented and tested on CPU (OpenMP backend):
+Phases 1 and 2 of four are implemented and tested on CPU (OpenMP backend):
 
 - Topologically structured grids in 1D, 2D and 3D on `DMStag`, with periodic
   or non-periodic axes and the dual complex closed by extended boundary cells.
@@ -29,21 +29,31 @@ Phase 1 of four is implemented and tested on CPU (OpenMP backend):
   diagonal inverses and Krylov (`KSP`) inverses, with type checks when
   operators are built.
 - Essential (Dirichlet-type) boundary conditions as constrained degrees of
-  freedom.
+  freedom, and natural boundary data on the extended dual boundary cells.
+- Bilinear operators with frozen-argument linearizations, nonlinear operators
+  that attach to `SNES`, and functionals with gradients in the dual space.
+- The cubical cup product as a wedge of straight forms (topological, exact
+  Leibniz rule; plain or symmetrized), with scalar, dot and cross fiber
+  products for bundle-valued forms.
+- The extrusion interior product of Mullen et al. (2011) with centered,
+  upwind, WENO3 and WENO5 reconstructions, its exact pairing adjoint, and the
+  Lie derivative by Cartan's formula.
 - Python bindings (pybind11) with petsc4py interop.
 
 The Hodge Laplacian converges at second order for every form degree in 1D–3D
 on both grid mappings, and the test suite checks the discrete identities
-(d∘d = 0, Stokes, ⋆⋆ = ±1, adjointness) on 1, 2 and 4 MPI ranks.
+(d∘d = 0, Stokes, ⋆⋆ = ±1, adjointness, Leibniz) on 1, 2 and 4 MPI ranks.
+Energy-conserving advection built from the interior product and its adjoint
+conserves the discrete energy to round-off (relative drift about 1e-14).
 
-Not yet implemented: GPU verification, nonzero natural boundary data,
-non-diagonal Hodge stars, the wedge and interior products, the Lie derivative,
-connections for bundle-valued forms, and unstructured grids. The roadmap is:
+Not yet implemented: GPU verification, wedge products involving twisted
+forms, non-diagonal Hodge stars, connections for bundle-valued forms, and
+unstructured grids. The roadmap is:
 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Structured topology, uniform geometry, scalar forms, d, diagonal ⋆, pairing, operator algebra, PETSc interop, Python | Done (CPU) |
-| 2 | Bilinear and nonlinear operators, wedge and interior product, Lie derivative, natural boundary data | Planned |
+| 2 | Bilinear and nonlinear operators, wedge and interior product, Lie derivative, natural boundary data | Done (CPU) |
 | 3 | Rectilinear and mapped geometry, Galerkin ⋆, connections and covariant derivative | Planned |
 | 4 | Unstructured grids on `DMPlex` | Planned |
 

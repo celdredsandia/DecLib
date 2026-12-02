@@ -38,6 +38,32 @@ machines with fewer cores.
    convergence of Poisson solves with essential conditions (primal) and
    extended dual boundary cells (dual). Rates are printed in the log.
 
+``test_interior.cpp``
+   The extrusion interior product: convergence for every reconstruction
+   (rates 2, 1, 3 and 5 for centered, upwind, WENO3 and WENO5 with a constant
+   field), flux and circulation fields, both mappings, the exact pairing
+   adjoint, fixed-argument operators against ``apply``, cached matrices that
+   follow a changed frozen form, WENO linearizations, Lie derivatives
+   commuting with :math:`d` and reducing to directional derivatives on
+   0-forms.
+``test_wedge.cpp``
+   The cup product: exact Leibniz rule, associativity of the plain variant,
+   graded commutativity of the symmetrized one, convergence rates (1 and 2),
+   fiber products, fixed-argument assembly, and an exact bilinear Taylor
+   remainder.
+``test_boundary.cpp``
+   Natural boundary data: Stokes with boundary terms on every dual cell in
+   1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
+   and second-order Poisson solves with inhomogeneous dual Dirichlet data.
+``test_nonlinear.cpp``
+   SNES through ``NonlinearOperator::attach``, a Taylor test of the
+   Jacobian, and functional gradients.
+``test_advection.cpp``
+   The phase 2 acceptance tests: the split advection operator is skew in the
+   energy inner product, implicit midpoint conserves energy to round-off on
+   both mappings, periodic and bounded, in 2D and 3D, translation converges
+   at second order, and WENO5 advects a step without oscillations.
+
 Python tests
 ------------
 

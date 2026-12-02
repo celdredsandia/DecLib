@@ -122,6 +122,63 @@ struct PyOp {
     OpPtr p;
 };
 
+struct PyBilinear {
+    std::shared_ptr<const BilinearOperator> p;
+};
+
+// An operator that keeps alive the forms it holds by reference (fix_left,
+// fix_right, linearization, lie_derivative), so Python may drop them.
+class KeepAlive final : public LinearOperator {
+public:
+    KeepAlive(OpPtr op, std::vector<std::shared_ptr<Form>> keep) : op_(std::move(op)), keep_(std::move(keep)) {}
+    const SpacePtr& domain() const noexcept override { return op_->domain(); }
+    const SpacePtr& range() const noexcept override { return op_->range(); }
+    void apply(const Form& x, Form& y) const override { op_->apply(x, y); }
+    void apply_add(const Form& x, Form& y, Scalar a) const override { op_->apply_add(x, y, a); }
+    void apply_transpose(const Form& y, Form& x) const override { op_->apply_transpose(y, x); }
+    OpPtr pairing_adjoint() const override { return std::make_shared<const KeepAlive>(op_->pairing_adjoint(), keep_); }
+    Mat assemble(MatType type) const override { return op_->assemble(type); }
+    bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
+    std::string name() const override { return op_->name(); }
+
+private:
+    OpPtr op_;
+    std::vector<std::shared_ptr<Form>> keep_;
+};
+
+PyOp keep(OpPtr op, std::vector<std::shared_ptr<Form>> forms)
+{
+    return PyOp{std::make_shared<const KeepAlive>(std::move(op), std::move(forms))};
+}
+
+std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps)
+{
+    ExtrusionScheme::Options o;
+    o.weno_epsilon = eps;
+    if (s == "centered") o.reconstruction = Reconstruction::Centered;
+    else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
+    else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
+    else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
+    else throw py::value_error("unknown reconstruction " + s);
+    return ExtrusionScheme::create(o);
+}
+
+FiberProduct fiber_product(const std::string& s)
+{
+    if (s == "scalar") return FiberProduct::scalar();
+    if (s == "scale") return FiberProduct::scale();
+    if (s == "dot") return FiberProduct::dot();
+    if (s == "cross") return FiberProduct::cross();
+    throw py::value_error("unknown fiber product " + s);
+}
+
+const InteriorProduct& as_interior(const PyBilinear& B)
+{
+    const auto* ip = dynamic_cast<const InteriorProduct*>(B.p.get());
+    if (!ip) throw TypeError(B.p->name() + " is not an interior product");
+    return *ip;
+}
+
 PyTopology make_stag_topology(const std::vector<PetscInt>& cells, const std::vector<std::string>& bnd,
                               const std::string& dual_boundary, int stencil_width, const py::object& comm)
 {
@@ -260,6 +317,11 @@ PYBIND11_MODULE(_core, m)
         .def("local_size", [](const PySpace& s) { return s.p->local_size(); })
         .def("complex", [](const PySpace& s) { return s.p->cells().complex == Complex::Primal ? "primal" : "dual"; })
         .def("create_form", [](const PySpace& s) { return PyForm{std::make_shared<Form>(s.p)}; })
+        .def("view_of", [](const PySpace& s, const py::object& v) {
+            Vec vec = PyPetscVec_Get(v.ptr());
+            if (!vec) throw py::error_already_set();
+            return PyForm{std::make_shared<Form>(Form::view_of(s.p, vec))};
+        })
         .def("de_rham", [](const PySpace& s, py::object omega, PyForm& f, int order) {
             s.p->manifold().geometry().de_rham(form_function(std::move(omega)), *f.p, Quadrature{order});
         })
@@ -276,6 +338,13 @@ PYBIND11_MODULE(_core, m)
             if (!x.p->space().same_type_as(f.p->space())) throw TypeError("copy between forms of different types");
             VecCopy(x.p->global_vec(), f.p->global_vec());
         })
+        .def("copy", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->copy())}; })
+        .def("set_boundary_values", [](PyForm& f, const BoundaryRegion& r, py::object omega, int order) {
+            f.p->set_boundary_values(r, form_function(std::move(omega)), Quadrature{order});
+        })
+        .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
+        .def("has_boundary_values", [](const PyForm& f) { return f.p->has_boundary_values(); })
+        .def("boundary_lift", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_lift())}; })
         .def("norm2", [](const PyForm& f) { return f.p->norm2(); })
         .def("norm_max", [](const PyForm& f) { return f.p->norm_max(); });
 
@@ -305,6 +374,29 @@ PYBIND11_MODULE(_core, m)
     m.def("mass", [](const PySpace& s, const std::string& sch) { return PyOp{mass(s.p, scheme(sch))}; });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
+    });
+
+    py::class_<PyBilinear>(m, "BilinearOperator")
+        .def("apply", [](const PyBilinear& B, const PyForm& a, const PyForm& b, PyForm& c) { B.p->apply(*a.p, *b.p, *c.p); })
+        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p}); })
+        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p}); })
+        .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
+            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p});
+        })
+        .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
+        .def("name", [](const PyBilinear& B) { return B.p->name(); });
+
+    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps) {
+        return PyBilinear{InteriorProduct::create(X.p, V.p, interior_scheme(recon, eps))};
+    });
+    m.def("Wedge", [](const PySpace& a, const PySpace& b, bool symmetrized, const std::string& fiber) {
+        return PyBilinear{Wedge::create(a.p, b.p,
+                                        CupProduct::create(symmetrized ? CupProduct::Variant::Symmetrized
+                                                                       : CupProduct::Variant::Plain),
+                                        fiber_product(fiber))};
+    });
+    m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps)), {X.p});
     });
 
     py::class_<Pairing, std::shared_ptr<Pairing>>(m, "Pairing")

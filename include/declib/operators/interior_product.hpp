@@ -70,6 +70,12 @@ enum class Reconstruction {
     WENO5     ///< Fifth-order WENO from the upwind side (Jiang and Shu weights).
 };
 
+/// @brief Construction options of an ExtrusionScheme.
+struct ExtrusionOptions {
+    Reconstruction reconstruction = Reconstruction::Centered; ///< Face reconstruction.
+    Real weno_epsilon = 1e-6; ///< \f$\epsilon\f$ in the WENO weights \f$d_r / (\epsilon + \beta_r)^2\f$.
+};
+
 /**
  * @brief The extrusion interior product of Mullen, Memari, de Goes and Desbrun.
  *
@@ -101,10 +107,7 @@ enum class Reconstruction {
 class ExtrusionScheme final : public InteriorScheme {
 public:
     /// @brief Construction options.
-    struct Options {
-        Reconstruction reconstruction = Reconstruction::Centered; ///< Face reconstruction.
-        Real weno_epsilon = 1e-6; ///< \f$\epsilon\f$ in the WENO weights \f$d_r / (\epsilon + \beta_r)^2\f$.
-    };
+    using Options = ExtrusionOptions;
 
     /// @brief A scheme with @p options.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> create(Options options);

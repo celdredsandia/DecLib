@@ -11,10 +11,10 @@ library does and `docs/developer/architecture.rst` for how it is put together.
   grids (`DMPlex`) come in phase 4; keep backend-specific code out of the
   generic layers (`core`, `topology`, `mapping`, `geometry`, `manifold`,
   `forms`, `operators`).
-- Phase 1 is implemented. Wedge, interior product, Lie derivative, covariant
-  derivative, non-diagonal Hodge stars and nonzero natural boundary data
-  throw on purpose until their phase. Do not remove those errors without
-  implementing the feature.
+- Phases 1 and 2 are implemented. Covariant derivatives, non-diagonal Hodge
+  stars and wedge products involving twisted forms throw on purpose until
+  they are designed. Do not remove those errors without implementing the
+  feature.
 
 ## Layout
 
@@ -24,6 +24,8 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `include/declib/stag/detail/` | Internal layout helpers shared by sources and `FormView` |
 | `src/` | Implementations; `src/detail/petsc.hpp` has `DECLIB_PETSC` |
 | `src/stag/stencil.*` | Stencil engine for d and the diagonal star (Kokkos apply, COO assembly) |
+| `src/stag/interior.*` | Extrusion interior product kernel (reconstructions, linearization, assembly) |
+| `src/stag/cup.*` | Cubical cup product kernel and fiber products |
 | `python/src/core.cpp` | pybind11 extension `declib._core` (thin handles) |
 | `python/declib/` | Pure-Python API mirroring the C++ classes |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
@@ -97,6 +99,20 @@ CI (`.github/workflows/ci.yml`, `docs.yml`) runs the same commands.
   the caller.
 - **Non-periodic axes** are always `DM_BOUNDARY_GHOSTED`. Local vectors start
   at zero, so reads outside the domain see zero (homogeneous natural data).
+  `Form::set_boundary_values` writes natural data into those ghost cells;
+  applying an operator to such a form is affine, and matrices hold only the
+  linear part (`Form::boundary_lift` gives the rest).
+- **Frozen arguments** (`fix_left`, `fix_right`, Jacobians) hold the form by
+  reference and override `LinearOperator::cache_key()` with `Form::state()`,
+  so a cached matrix is rebuilt when the form changes. The Python bindings
+  keep such forms alive.
+- **Kokkos initialization:** call `PetscKokkosInitializeCheck()` before
+  creating a Kokkos `View` in code that may run before any Kokkos vector
+  exists (for example an operator constructor).
+- **Assembling in a Kokkos type:** build the matrix in the target type
+  (`MatComputeOperator(shell, MATAIJKOKKOS, ...)` or COO assembly), not with
+  `MatConvert` afterwards; converting an MPI matrix leaves its blocks in the
+  wrong type.
 - **Style:** match the surrounding code: 4-space indent, braces on the next
   line for functions, `snake_case` functions, `PascalCase` types, comments
   only where the reason is not obvious.
