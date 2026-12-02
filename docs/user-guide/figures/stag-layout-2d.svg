@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="380" viewBox="0 0 680 380">
+<defs></defs>
+<rect x="0" y="0" width="680" height="380" rx="8" fill="#ffffff"/>
+<text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111827" text-anchor="start" font-weight="bold">Element (i, j) of a 2D DMStag and the cells stored there</text>
+<text x="175" y="56" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1d4ed8" text-anchor="middle" font-weight="bold">primal cells</text>
+<line x1="39.4" y1="269" x2="321.5" y2="269" stroke="#9ca3af" stroke-width="1" stroke-linecap="round"/>
+<line x1="120" y1="349.6" x2="120" y2="67.5" stroke="#9ca3af" stroke-width="1" stroke-linecap="round"/>
+<line x1="39.4" y1="139" x2="321.5" y2="139" stroke="#9ca3af" stroke-width="1" stroke-linecap="round"/>
+<line x1="250" y1="349.6" x2="250" y2="67.5" stroke="#9ca3af" stroke-width="1" stroke-linecap="round"/>
+<polygon points="120,269 250,269 250,139 120,139" fill="#dbe7fd" stroke="none" stroke-width="1"/>
+<line x1="120" y1="269" x2="250" y2="269" stroke="#1d4ed8" stroke-width="3.2" stroke-linecap="round"/>
+<line x1="120" y1="269" x2="120" y2="139" stroke="#1d4ed8" stroke-width="3.2" stroke-linecap="round"/>
+<circle cx="120" cy="269" r="5.5" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="110" y="289" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="end" font-weight="bold">DOWN_LEFT</text>
+<text x="110" y="303" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="end" font-weight="normal">vertex</text>
+<text x="185" y="289" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="middle" font-weight="bold">DOWN</text>
+<text x="185" y="303" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x-edge</text>
+<text x="110" y="204" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="end" font-weight="bold">LEFT</text>
+<text x="110" y="218" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="end" font-weight="normal">y-edge</text>
+<text x="185" y="201.4" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="middle" font-weight="bold">ELEMENT</text>
+<text x="185" y="215.4" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">face</text>
+<text x="120" y="365.6" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">i</tspan><tspan dy="-3">​</tspan></text>
+<text x="250" y="365.6" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">i+1</tspan><tspan dy="-3">​</tspan></text>
+<text x="327.5" y="273" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">y<tspan dy="3" font-size="7.92">j</tspan><tspan dy="-3">​</tspan></text>
+<text x="327.5" y="143" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">y<tspan dy="3" font-size="7.92">j+1</tspan><tspan dy="-3">​</tspan></text>
+<text x="505" y="56" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#c2410c" text-anchor="middle" font-weight="bold">dual cells</text>
+<line x1="369.4" y1="269" x2="651.5" y2="269" stroke="#d1d5db" stroke-width="1" stroke-linecap="round"/>
+<line x1="450" y1="349.6" x2="450" y2="67.5" stroke="#d1d5db" stroke-width="1" stroke-linecap="round"/>
+<line x1="369.4" y1="139" x2="651.5" y2="139" stroke="#d1d5db" stroke-width="1" stroke-linecap="round"/>
+<line x1="580" y1="349.6" x2="580" y2="67.5" stroke="#d1d5db" stroke-width="1" stroke-linecap="round"/>
+<line x1="369.4" y1="334" x2="651.5" y2="334" stroke="#c2410c" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="5 4" stroke-opacity="0.5"/>
+<line x1="385" y1="349.6" x2="385" y2="67.5" stroke="#c2410c" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="5 4" stroke-opacity="0.5"/>
+<line x1="369.4" y1="204" x2="651.5" y2="204" stroke="#c2410c" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="5 4" stroke-opacity="0.5"/>
+<line x1="515" y1="349.6" x2="515" y2="67.5" stroke="#c2410c" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="5 4" stroke-opacity="0.5"/>
+<line x1="369.4" y1="74" x2="651.5" y2="74" stroke="#c2410c" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="5 4" stroke-opacity="0.5"/>
+<line x1="645" y1="349.6" x2="645" y2="67.5" stroke="#c2410c" stroke-width="0.8" stroke-linecap="round" stroke-dasharray="5 4" stroke-opacity="0.5"/>
+<polygon points="385,334 515,334 515,204 385,204" fill="#fde4d3" stroke="none" stroke-width="1" fill-opacity="0.9"/>
+<line x1="515" y1="334" x2="515" y2="204" stroke="#c2410c" stroke-width="3.2" stroke-linecap="round"/>
+<line x1="385" y1="204" x2="515" y2="204" stroke="#c2410c" stroke-width="3.2" stroke-linecap="round"/>
+<circle cx="515" cy="204" r="5.5" fill="#c2410c" stroke="none" stroke-width="1"/>
+<circle cx="450" cy="269" r="3" fill="#9ca3af" stroke="none" stroke-width="1"/>
+<text x="450" y="297.6" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="middle" font-weight="bold">DOWN_LEFT</text>
+<text x="450" y="311.6" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">dual face</text>
+<text x="523" y="282" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">DOWN</text>
+<text x="523" y="296" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">dual y-edge</text>
+<text x="450" y="180" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="middle" font-weight="bold">LEFT</text>
+<text x="450" y="194" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">dual x-edge</text>
+<text x="525" y="180" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">ELEMENT</text>
+<text x="525" y="194" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">dual vertex</text>
+<text x="450" y="365.6" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">i</tspan><tspan dy="-3">​</tspan></text>
+<text x="580" y="365.6" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">i+1</tspan><tspan dy="-3">​</tspan></text>
+<text x="657.5" y="273" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">y<tspan dy="3" font-size="7.92">j</tspan><tspan dy="-3">​</tspan></text>
+<text x="657.5" y="143" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">y<tspan dy="3" font-size="7.92">j+1</tspan><tspan dy="-3">​</tspan></text>
+</svg>

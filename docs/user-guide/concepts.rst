@@ -100,28 +100,32 @@ Operators
 Exterior derivative
    :math:`d_k = \partial_{k+1}^{T}` on the primal complex, so the discrete
    Stokes theorem is exact and :math:`d \circ d = 0`. Metric-free. See
-   :cpp:class:`declib::ExteriorDerivative`.
-
-Duality pairing
-   :math:`\langle \alpha, \beta \rangle`, the discrete
-   :math:`\int_M \alpha \wedge \beta` between a :math:`k`-form and a form of
-   the complementary type. Metric-free. See :cpp:class:`declib::Pairing`.
+   :doc:`linear-operators`.
 
 Hodge star
    Maps :math:`k`-forms to :math:`(n-k)`-forms of the opposite orientation and
-   carries the metric. See :cpp:class:`declib::HodgeStar`.
+   carries the metric. See :doc:`linear-operators`.
+
+Duality pairing and inner product
+   :math:`\langle \alpha, \beta \rangle`, the discrete
+   :math:`\int_M \alpha \wedge \beta` between a :math:`k`-form and a form of
+   the complementary type, is metric-free. The inner product
+   :math:`(\alpha, \beta) = \langle \alpha, \star\beta \rangle` adds the
+   metric. See :doc:`pairings`.
 
 Wedge and interior product
-   Bilinear operators. The interior product's pairing adjoint
+   Bilinear operators: the cubical cup product of straight forms, and the
+   extrusion interior product with centered, upwind and WENO
+   reconstructions. The interior product's pairing adjoint
    :math:`i_X^\dagger` satisfies
    :math:`\langle i_X \alpha, \beta \rangle = \langle \alpha, i_X^\dagger \beta \rangle`
-   exactly. See :cpp:class:`declib::Wedge`, :cpp:class:`declib::InteriorProduct`.
-   Concrete schemes for both are still to be chosen.
+   exactly. See :doc:`products`.
 
 Derived operators
    :math:`\delta = (-1)^{n(k+1)+1} \star d \star`,
    :math:`\Delta = d\delta + \delta d`, the mass matrix and the Lie derivative
-   :math:`L_X = d\, i_X + i_X\, d`. See :cpp:func:`declib::hodge_laplacian`.
+   :math:`L_X = d\, i_X + i_X\, d`. See :doc:`linear-operators` and
+   :doc:`products`.
 
 Boundary conditions
 -------------------
@@ -129,3 +133,4 @@ Boundary conditions
 Essential conditions are constrained degrees of freedom on a form space
 (:cpp:struct:`declib::EssentialCondition`). Natural conditions are values on
 the extended dual boundary cells (:cpp:func:`declib::Form::set_boundary_values`).
+See :doc:`boundary-conditions`.

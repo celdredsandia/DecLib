@@ -35,7 +35,10 @@ forms, on top of:
 
    user-guide/concepts
    user-guide/structured-grids
+   user-guide/linear-operators
+   user-guide/pairings
    user-guide/products
+   user-guide/boundary-conditions
    user-guide/unstructured-grids
    user-guide/performance-portability
 

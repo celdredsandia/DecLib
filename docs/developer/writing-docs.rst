@@ -54,3 +54,14 @@ Python docstring style
 Use `NumPy-style docstrings <https://numpydoc.readthedocs.io/en/latest/format.html>`_,
 and cross-reference the C++ counterpart with ``:cpp:class:`` or
 ``:cpp:func:``.
+
+Figures
+-------
+
+User-guide diagrams are SVG files in ``docs/user-guide/figures``, generated
+by ``make_figures.py`` in the same folder (standard library only). Edit the
+script and rerun it rather than editing the SVG files by hand, and commit
+both. The orientation glyphs are computed from the rules of
+``declib/stag/orientation.hpp``, so keep the two in step. Give every figure
+an ``:alt:`` text that states what it shows. The SVG files have a white
+background so that they stay legible in the dark theme.
