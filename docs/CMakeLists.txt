@@ -8,7 +8,10 @@ set(DECLIB_DOCS_SOURCE ${CMAKE_CURRENT_SOURCE_DIR})
 set(DECLIB_DOCS_OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/html)
 
 option(DECLIB_DOCS_WERROR "Treat Sphinx warnings as errors" ON)
-set(_sphinx_flags -j auto)
+# Serial on purpose: with -j, Sphinx merges the C++ domain of parallel
+# readers and can drop templated classes such as declib::stag::Topology,
+# which fails the strict build at random.
+set(_sphinx_flags)
 if(DECLIB_DOCS_WERROR)
   list(APPEND _sphinx_flags -W --keep-going)
 endif()
