@@ -48,22 +48,20 @@ PetscErrorCode snes_jacobian(SNES, Vec x, Mat A, Mat P, void* p)
     PetscFunctionReturn(PETSC_SUCCESS);
 }
 
-#if PETSC_VERSION_GE(3, 23, 0)
-PetscErrorCode snes_context_destroy(void** p)
-{
-    PetscFunctionBeginUser;
-    delete static_cast<SnesContext*>(*p);
-    *p = nullptr;
-    PetscFunctionReturn(PETSC_SUCCESS);
-}
-#else
+// From PETSc 3.23 the destroy callback (PetscCtxDestroyFn) receives the
+// address of the context pointer, although its parameter is still void*.
 PetscErrorCode snes_context_destroy(void* p)
 {
     PetscFunctionBeginUser;
+#if PETSC_VERSION_GE(3, 23, 0)
+    auto** ctx = static_cast<SnesContext**>(p);
+    delete *ctx;
+    *ctx = nullptr;
+#else
     delete static_cast<SnesContext*>(p);
+#endif
     PetscFunctionReturn(PETSC_SUCCESS);
 }
-#endif
 
 } // namespace
 
