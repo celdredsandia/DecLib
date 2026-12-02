@@ -4,6 +4,7 @@
 #include <cmath>
 #include <vector>
 
+#include "declib/forms/boundary_condition.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -51,6 +52,45 @@ int basis_index(unsigned axes, int n)
     for (unsigned m = 0; m < axes && m < (1u << n); ++m)
         if (std::popcount(m) == k) ++idx;
     return idx;
+}
+
+// Integrate component `b` (all fiber components) of omega over the axis-aligned
+// cell [lo, hi] that spans `cell_axes`, with a tensor Gauss rule of npts points.
+template <int Dim>
+void integrate_cell(const FormFunction& omega, unsigned cell_axes, int b, int r, int nbasis, const double* lo,
+                    const double* hi, const std::vector<double>& qx, const std::vector<double>& qw, Scalar* acc)
+{
+    const int npts = static_cast<int>(qx.size());
+    const int kc = std::popcount(cell_axes);
+    int nq = 1;
+    for (int i = 0; i < kc; ++i) nq *= npts;
+    std::vector<Real> x(Dim);
+    std::vector<Scalar> vals(static_cast<std::size_t>(nbasis * r));
+    for (int c = 0; c < r; ++c) acc[c] = 0;
+    for (int q = 0; q < nq; ++q) {
+        double wgt = 1;
+        int rem = q;
+        for (int ax = 0; ax < Dim; ++ax) {
+            if ((cell_axes >> ax) & 1u) {
+                const int p = rem % npts;
+                rem /= npts;
+                x[ax] = lo[ax] + qx[p] * (hi[ax] - lo[ax]);
+                wgt *= qw[p] * (hi[ax] - lo[ax]);
+            } else {
+                x[ax] = lo[ax];
+            }
+        }
+        std::fill(vals.begin(), vals.end(), 0);
+        omega(std::span<const Real>(x), std::span<Scalar>(vals));
+        for (int c = 0; c < r; ++c) acc[c] += wgt * vals[b * r + c];
+    }
+}
+
+int num_basis(int n, int k)
+{
+    int nb = 1;
+    for (int i = 0; i < k; ++i) nb = nb * (n - i) / (i + 1);
+    return nb;
 }
 
 } // namespace
@@ -182,8 +222,7 @@ void UniformGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrat
     const FormType& t = out.type();
     const Complex host = out.space().cells().complex;
     const int r = t.bundle.rank();
-    int nbasis = 1;
-    for (int i = 0; i < t.degree; ++i) nbasis = nbasis * (Dim - i) / (i + 1);
+    const int nbasis = num_basis(Dim, t.degree);
 
     const int npts = std::max(1, (quad.order + 2) / 2);
     std::vector<double> qx, qw;
@@ -197,17 +236,12 @@ void UniformGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrat
     DECLIB_PETSC(VecSet(loc, 0));
     PetscScalar* a;
     DECLIB_PETSC(VecGetArray(loc, &a));
-    std::vector<Real> x(Dim);
-    std::vector<Scalar> vals(static_cast<std::size_t>(nbasis * r));
 
     for (const auto& s : space->strata()) {
         const int si = detail::stratum_index(s.axes, Dim);
         // Axes along which the integration cell extends.
         const unsigned cell_axes = host == Complex::Primal ? s.axes : complement(s.axes, Dim);
         const int b = basis_index(cell_axes, Dim);
-        const int kc = std::popcount(cell_axes);
-        int nq = 1;
-        for (int i = 0; i < kc; ++i) nq *= npts;
         const auto box = detail::owned_cells(dm, s.axes);
         for (int k = box.lo[2]; k < box.hi[2]; ++k)
             for (int j = box.lo[1]; j < box.hi[1]; ++j)
@@ -233,29 +267,102 @@ void UniformGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrat
                         }
                     }
                     std::vector<Scalar> acc(static_cast<std::size_t>(r), 0);
-                    for (int q = 0; q < nq; ++q) {
-                        double wgt = 1;
-                        int rem = q;
-                        for (int ax = 0; ax < Dim; ++ax) {
-                            if ((cell_axes >> ax) & 1u) {
-                                const int p = rem % npts;
-                                rem /= npts;
-                                x[ax] = lo[ax] + qx[p] * (hi[ax] - lo[ax]);
-                                wgt *= qw[p] * (hi[ax] - lo[ax]);
-                            } else {
-                                x[ax] = lo[ax];
-                            }
-                        }
-                        std::fill(vals.begin(), vals.end(), 0);
-                        omega(std::span<const Real>(x), std::span<Scalar>(vals));
-                        for (int c = 0; c < r; ++c) acc[c] += wgt * vals[b * r + c];
-                    }
+                    integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
                     for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = acc[c];
                 }
     }
     DECLIB_PETSC(VecRestoreArray(loc, &a));
     DECLIB_PETSC(DMLocalToGlobal(dm, loc, INSERT_VALUES, out.global_vec()));
     DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
+}
+
+template <int Dim>
+void UniformGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
+                                            Quadrature quad) const
+{
+    const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&out.space());
+    if (!space) throw TypeError("UniformGeometry::de_rham_boundary: form is not on a structured grid of this dimension");
+    if (out.space().cells().complex != Complex::Dual)
+        throw TypeError("natural boundary data needs a form hosted on the dual complex");
+    if (!region.label_name().empty()) throw TypeError("structured grids have no labelled boundary regions");
+    if (topology_->dual_boundary() != DualBoundary::Extended)
+        throw TypeError("natural boundary data needs DualBoundary::Extended");
+
+    // Faces to fill: (axis, side) pairs.
+    std::vector<std::pair<int, Side>> faces;
+    if (region.axis()) {
+        const int ax = *region.axis();
+        if (ax < 0 || ax >= Dim) throw TypeError("boundary region axis out of range");
+        if (topology_->periodic(ax)) throw TypeError("boundary region names a periodic axis");
+        faces.emplace_back(ax, region.side());
+    } else {
+        for (int ax = 0; ax < Dim; ++ax)
+            if (!topology_->periodic(ax)) {
+                faces.emplace_back(ax, Side::Low);
+                faces.emplace_back(ax, Side::High);
+            }
+        if (faces.empty()) throw TypeError("the grid is periodic in every direction and has no boundary");
+    }
+
+    const int r = out.type().bundle.rank();
+    const int nbasis = num_basis(Dim, out.type().degree);
+    const int npts = std::max(1, (quad.order + 2) / 2);
+    std::vector<double> qx, qw;
+    gauss_legendre(npts, qx, qw);
+
+    DM dm = space->dm();
+    const auto layout = detail::local_layout(dm);
+    const auto slots = detail::slots_of(dm, Dim);
+    Vec loc = out.local_vec();
+    PetscScalar* a;
+    DECLIB_PETSC(VecGetArray(loc, &a));
+    std::vector<Scalar> acc(static_cast<std::size_t>(r));
+    for (const auto& [nb, side] : faces) {
+        const int nn = static_cast<int>(topology_->options().cells[nb]);
+        for (const auto& s : space->strata()) {
+            // Boundary dual cells lie in the plane normal to nb: their primal
+            // partners extend along nb, and they sit at index -1 or N along it.
+            if (!((s.axes >> nb) & 1u)) continue;
+            const int si = detail::stratum_index(s.axes, Dim);
+            const unsigned cell_axes = complement(s.axes, Dim);
+            const int b = basis_index(cell_axes, Dim);
+            auto box = detail::owned_cells(dm, s.axes);
+            if (side == Side::Low) {
+                if (box.lo[nb] != 0) continue;
+                box.lo[nb] = -1;
+                box.hi[nb] = 0;
+            } else {
+                if (box.hi[nb] != nn) continue;
+                box.lo[nb] = nn;
+                box.hi[nb] = nn + 1;
+            }
+            for (int k = box.lo[2]; k < box.hi[2]; ++k)
+                for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                        const int idx[3] = {i, j, k};
+                        double lo[3], hi[3];
+                        for (int ax = 0; ax < Dim; ++ax) {
+                            const double h = spacing(ax);
+                            const double xi = origin(ax) + idx[ax] * h;
+                            if (ax == nb) {
+                                lo[ax] = hi[ax] = side == Side::Low ? origin(ax) : origin(ax) + length(ax);
+                            } else if (!((cell_axes >> ax) & 1u)) {
+                                lo[ax] = hi[ax] = xi + 0.5 * h;
+                            } else {
+                                lo[ax] = xi - 0.5 * h;
+                                hi[ax] = xi + 0.5 * h;
+                                if (!topology_->periodic(ax)) {
+                                    lo[ax] = std::max(lo[ax], origin(ax));
+                                    hi[ax] = std::min(hi[ax], origin(ax) + length(ax));
+                                }
+                            }
+                        }
+                        integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
+                        for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = acc[c];
+                    }
+        }
+    }
+    DECLIB_PETSC(VecRestoreArray(loc, &a));
 }
 
 template class UniformGeometry<1>;

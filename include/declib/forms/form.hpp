@@ -85,14 +85,47 @@ public:
     /**
      * @brief Prescribe natural boundary data.
      *
-     * Sets the values on the extended dual boundary cells in @p region to
-     * the de Rham map of @p omega. Valid only for forms hosted on the dual
-     * complex of a topology with DualBoundary::Extended.
+     * Sets the values on the boundary cells of the extended dual complex
+     * that lie in @p region to the de Rham map of @p omega, integrated over
+     * those cells. The values live in the ghosted local vector, outside the
+     * owned values: they are not degrees of freedom, solvers never see them,
+     * and ghost exchanges keep them.
      *
-     * @warning Not implemented yet: operators treat natural boundary data as
-     *          zero. Calling this throws Error.
+     * Operators read them wherever their stencils reach the boundary cells.
+     * The exterior derivative on the dual complex then satisfies the
+     * discrete Stokes theorem with boundary terms,
+     * \f$d R(\omega) = R(d\omega)\f$ on every dual cell. Applying an
+     * operator to a form with boundary data is therefore affine in the
+     * owned values. Matrices from assemble() and shell() hold the linear
+     * part, and forms that wrap PETSc vectors (view_of()) have zero boundary
+     * data. To solve \f$A x = b\f$ with boundary data \f$g\f$, solve
+     * \f$A x_0 = b - A\,\mathrm{lift}(g)\f$ with the matrix, where
+     * boundary_lift() gives \f$\mathrm{lift}(g)\f$.
+     *
+     * Forms hosted on the primal complex take essential conditions instead,
+     * see FormSpace::with_essential().
+     *
+     * @throws TypeError if the form is hosted on the primal complex, or if
+     *         @p region names a periodic axis.
      */
-    void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega);
+    void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, Quadrature quad = {});
+
+    /// @brief Reset all natural boundary data to zero.
+    void clear_boundary_values();
+
+    /// @brief True if set_boundary_values() was called since the last clear_boundary_values().
+    [[nodiscard]] bool has_boundary_values() const noexcept { return has_boundary_; }
+
+    /// @brief A form with zero owned values and this form's boundary data.
+    [[nodiscard]] Form boundary_lift() const;
+
+    /**
+     * @brief A counter that changes whenever the owned values or the boundary data change.
+     *
+     * Built from the `PetscObjectState` of the global vector. Operators
+     * that freeze a form use it to know when cached matrices are stale.
+     */
+    [[nodiscard]] PetscObjectState state() const;
 
     /// @brief \f$\mathrm{this} \leftarrow \mathrm{this} + a x\f$. Requires the same layout.
     Form& axpy(Scalar a, const Form& x);
@@ -103,7 +136,7 @@ public:
     /// @brief Set every value to @p a.
     Form& fill(Scalar a);
 
-    /// @brief A deep copy in the same space.
+    /// @brief A deep copy in the same space, boundary data included.
     [[nodiscard]] Form copy() const;
 
     /// @brief Euclidean 2-norm of the coefficient vector.
@@ -120,6 +153,8 @@ private:
     bool owns_global_ = true;
     mutable Vec local_ = nullptr;
     mutable PetscObjectState local_state_ = -1;
+    PetscObjectState boundary_revision_ = 0;
+    bool has_boundary_ = false;
 };
 
 } // namespace declib

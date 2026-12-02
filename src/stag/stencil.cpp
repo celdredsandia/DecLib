@@ -159,6 +159,12 @@ Mat StencilOp::assemble(DM xdm, DM ydm, MatType type) const
         DECLIB_PETSC(VecRestoreArrayRead(scale_num, &num));
         DECLIB_PETSC(VecRestoreArrayRead(scale_den, &den));
     }
+    return assemble_coo_local(ydm, xdm, ri, ci, v, type);
+}
+
+Mat assemble_coo_local(DM ydm, DM xdm, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
+                       std::vector<PetscScalar>& v, MatType type)
+{
     MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(ydm));
     ISLocalToGlobalMapping rmap, cmap;
     DECLIB_PETSC(DMGetLocalToGlobalMapping(ydm, &rmap));

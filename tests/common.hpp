@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <numbers>
 #include <span>
@@ -20,13 +21,15 @@ inline constexpr Real pi = std::numbers::pi_v<Real>;
 // A structured manifold on [0, L]^n with N cells per axis.
 inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, bool periodic,
                                                              GridMapping mapping = GridMapping::straight_on_primal(),
-                                                             Real L = 1, MPI_Comm comm = PETSC_COMM_WORLD)
+                                                             Real L = 1, MPI_Comm comm = PETSC_COMM_WORLD,
+                                                             int stencil_width = 1)
 {
     const auto b = periodic ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
     auto build = [&]<int Dim>() {
         typename stag::Topology<Dim>::Options o;
         o.cells.fill(N);
         o.boundary.fill(b);
+        o.stencil_width = stencil_width;
         auto topo = stag::Topology<Dim>::create(comm, o);
         typename stag::UniformGeometry<Dim>::Options g;
         g.lengths.fill(L);
@@ -159,6 +162,62 @@ struct TrigForm {
         };
     }
 };
+
+// A smooth vector field u(x) on R^n.
+using VectorField = std::function<void(std::span<const Real>, Real*)>;
+
+// i_u vol = sum_b (-1)^b u^b dx^{b^c}, a twisted (n-1)-form.
+inline FormFunction flux_of(const VectorField& u, int n)
+{
+    return [u, n](std::span<const Real> x, std::span<Scalar> out) {
+        Real v[3] = {0, 0, 0};
+        u(x, v);
+        const auto B = basis(n, n - 1);
+        for (std::size_t I = 0; I < B.size(); ++I)
+            for (int b = 0; b < n; ++b)
+                if (B[I] == (~(1u << b) & ((1u << n) - 1u))) out[I] = ((b % 2) ? -1 : 1) * v[b];
+    };
+}
+
+// u^flat = sum_b u^b dx^b, a straight 1-form.
+inline FormFunction circulation_of(const VectorField& u, int /*n*/)
+{
+    return [u](std::span<const Real> x, std::span<Scalar> out) {
+        Real v[3] = {0, 0, 0};
+        u(x, v);
+        for (std::size_t b = 0; b < out.size(); ++b) out[b] = v[b];
+    };
+}
+
+// i_u w for a k-form w given by `omega`: sum_I sum_{b in I} (-1)^{pos(b, I)} u^b w_I dx^{I - b}.
+inline FormFunction interior_of(const VectorField& u, const FormFunction& omega, int n, int k)
+{
+    return [u, omega, n, k](std::span<const Real> x, std::span<Scalar> out) {
+        Real v[3] = {0, 0, 0};
+        u(x, v);
+        const auto src = basis(n, k);
+        const auto dst = basis(n, k - 1);
+        std::vector<Scalar> w(src.size());
+        omega(x, std::span<Scalar>(w));
+        for (std::size_t J = 0; J < dst.size(); ++J) out[J] = 0;
+        for (std::size_t I = 0; I < src.size(); ++I)
+            for (int b = 0; b < n; ++b) {
+                if (!((src[I] >> b) & 1u)) continue;
+                const int sign = (std::popcount(src[I] & ((1u << b) - 1u)) % 2) ? -1 : 1;
+                for (std::size_t J = 0; J < dst.size(); ++J)
+                    if (dst[J] == (src[I] & ~(1u << b))) out[J] += sign * v[b] * w[I];
+            }
+    };
+}
+
+// A smooth periodic velocity field.
+inline VectorField smooth_velocity()
+{
+    return [](std::span<const Real> x, Real* v) {
+        for (std::size_t a = 0; a < x.size(); ++a)
+            v[a] = 0.5 + 0.4 * std::sin(2 * pi * x[(a + 1) % x.size()] + 0.3 * a) * std::cos(2 * pi * x[a]);
+    };
+}
 
 inline const char* mapping_name(const GridMapping& m)
 {

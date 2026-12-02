@@ -45,6 +45,12 @@ struct StencilOp {
     Mat assemble(DM xdm, DM ydm, MatType type) const;
 };
 
+// Assemble COO entries given in the local numbering of `ydm` (rows) and
+// `xdm` (columns). Entries whose indices map outside the global layout
+// (ghosts beyond a non-periodic boundary) are dropped; duplicates are summed.
+Mat assemble_coo_local(DM ydm, DM xdm, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
+                       std::vector<PetscScalar>& v, MatType type);
+
 // d on k-cochains hosted on `host`, with `ncomp` fiber components.
 StencilOp exterior_derivative_stencil(int n, Complex host, int k, int ncomp);
 

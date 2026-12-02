@@ -461,18 +461,26 @@ Mat LinearOperator::shell() const
 
 Mat LinearOperator::assemble(MatType type) const
 {
-    // Generic fallback: probe the shell column by column.
+    // Generic fallback: probe the shell column by column. Computing straight
+    // into `type` matters: converting an MPIAIJ result to MPIAIJKOKKOS leaves
+    // its diagonal block a plain SEQAIJ (PETSc 3.22), which breaks block
+    // Jacobi on Kokkos vectors.
     MatHolder s(shell());
     Mat A;
-    DECLIB_PETSC(MatComputeOperator(s.m, MATAIJ, &A));
-    return convert(A, type);
+    DECLIB_PETSC(MatComputeOperator(s.m, type, &A));
+    return A;
 }
 
 std::string LinearOperator::name() const { return "LinearOperator"; }
 
 Mat LinearOperator::cached_matrix() const
 {
-    if (!cached_) cached_ = assemble(MATAIJKOKKOS);
+    const PetscObjectState key = cache_key();
+    if (cached_ && key != cached_key_) DECLIB_PETSC(MatDestroy(&cached_));
+    if (!cached_) {
+        cached_ = assemble(MATAIJKOKKOS);
+        cached_key_ = key;
+    }
     return cached_;
 }
 

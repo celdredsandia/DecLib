@@ -92,14 +92,29 @@ public:
     [[nodiscard]] virtual std::string name() const;
 
 protected:
-    /// @brief assemble() computed once and kept for the lifetime of the operator.
+    /**
+     * @brief assemble() computed once and kept until cache_key() changes.
+     *
+     * The default apply_transpose() multiplies by its transpose.
+     */
     [[nodiscard]] Mat cached_matrix() const;
+
+    /**
+     * @brief Summary of the state the coefficients depend on.
+     *
+     * Operators built from a frozen form (BilinearOperator::fix_left(),
+     * fix_right()) return Form::state() of that form, so cached_matrix() is
+     * reassembled after the form changes. Operators whose coefficients are
+     * fixed at construction keep the default, 0.
+     */
+    [[nodiscard]] virtual PetscObjectState cache_key() const { return 0; }
 
     /// @brief Throw TypeError unless @p x and @p y belong to domain() and range().
     void check_args(const Form& x, const Form& y) const;
 
 private:
     mutable Mat cached_ = nullptr;
+    mutable PetscObjectState cached_key_ = 0;
 };
 
 /// @brief Options for operators inverted with a Krylov solver.
@@ -129,7 +144,10 @@ struct KSPOptions {
  * @brief \f$A^{-1}\f$.
  *
  * Exact and pointwise when `A->is_diagonal()`; otherwise each application
- * runs a `KSP` solve configured by @p options.
+ * runs a `KSP` solve configured by @p options. The matrix is assembled (or
+ * the diagonal extracted) when the inverse is built, so an inverse of an
+ * operator that depends on a frozen form does not follow later changes of
+ * that form; build a new inverse instead.
  */
 [[nodiscard]] OpPtr inverse(OpPtr A, KSPOptions options = {});
 

@@ -14,6 +14,8 @@
 
 namespace declib {
 
+class BoundaryRegion;
+
 class Form;
 
 /// @brief Where dual vertices are placed inside primal top-dimensional cells.
@@ -92,6 +94,17 @@ public:
      * @param quad  Quadrature rule.
      */
     virtual void de_rham(const FormFunction& omega, Form& out, Quadrature quad = {}) const = 0;
+
+    /**
+     * @brief De Rham map onto the boundary cells of the extended dual complex.
+     *
+     * Integrates @p omega over the dual cells that lie in @p region and
+     * writes the values into the ghosted local vector of @p out, which
+     * must be hosted on the dual complex. Called by
+     * Form::set_boundary_values(), which is the public entry point.
+     */
+    virtual void de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
+                                  Quadrature quad = {}) const = 0;
 };
 
 } // namespace declib

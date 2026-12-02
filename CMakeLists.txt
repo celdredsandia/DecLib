@@ -41,13 +41,19 @@ if(DECLIB_BUILD_LIBRARY)
     src/forms/form.cpp
     src/forms/form_space.cpp
     src/manifold/discrete_manifold.cpp
+    src/operators/bilinear_operator.cpp
     src/operators/derived.cpp
     src/operators/essential.cpp
     src/operators/exterior_derivative.cpp
     src/operators/hodge_star.cpp
+    src/operators/interior_product.cpp
     src/operators/linear_operator.cpp
+    src/operators/nonlinear_operator.cpp
     src/operators/pairing.cpp
+    src/operators/wedge.cpp
+    src/stag/cup.cpp
     src/stag/form_space.cpp
+    src/stag/interior.cpp
     src/stag/layout.cpp
     src/stag/stencil.cpp
     src/stag/topology.cpp
