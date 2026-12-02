@@ -27,6 +27,10 @@ add_executable(declib_tests
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 
+# Convergence study of the interior product and Lie derivative (not a test).
+add_executable(declib_interior_convergence interior_convergence.cpp)
+target_link_libraries(declib_interior_convergence PRIVATE DecLib::declib GTest::gtest)
+
 # Extra flags for mpiexec, e.g. --oversubscribe on small machines.
 set(DECLIB_MPIEXEC_PREFLAGS "" CACHE STRING "Flags passed to mpiexec before the test executable")
 separate_arguments(_declib_preflags UNIX_COMMAND "${DECLIB_MPIEXEC_PREFLAGS}")

@@ -10,8 +10,15 @@
 // where a_b(T) is the density of alpha on the cells T + b reconstructed at
 // T (Mullen, Memari, de Goes and Desbrun, "Discrete Lie advection of
 // differential forms", 2011, with dimension splitting). The reconstruction
-// is the only choice: centered averaging gives a bilinear, second-order
-// scheme; upwind and WENO reconstructions are upwind-biased and nonlinear.
+// is one choice: centered averaging gives a bilinear, second-order scheme;
+// upwind and WENO reconstructions are upwind-biased and nonlinear. The other
+// is how u^b is interpolated to T from the stored velocity: centered linear
+// stencils of order 2, 4 or 6. Above order 2 the average over T of the
+// product u^b a_b is also taken to fourth order,
+//
+//   <u a> = <u><a> + sum_{c spanned by T} h_c^2 / 12 d_c<u> d_c<a> + O(h^4),
+//
+// with the derivatives from central differences of the neighbouring targets.
 #pragma once
 
 #include <vector>
@@ -26,9 +33,19 @@
 namespace declib::detail {
 
 enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3 };
+enum VelocityKind : int { VelocityFlux = 0, VelocityCirculation = 1, VelocityVector = 2 };
 
-inline constexpr int ix_max_vel = 8; // velocity averaging points
-inline constexpr int ix_slots = 6;   // reconstruction cells: offsets -2..3 from the left neighbour
+inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
+inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity stencil
+inline constexpr int ix_slots = 6;    // reconstruction cells: offsets -2..3 from the left neighbour
+
+// One-dimensional velocity interpolation along one axis, for each order.
+// Point q of order o reads the source at offset lo[o] + q from the target.
+struct IxAxis {
+    int lo[ix_orders] = {};
+    int cnt[ix_orders] = {1, 1, 1};
+    Scalar w[ix_orders][ix_vel_pts] = {{1}, {1}, {1}};
+};
 
 // One direction b for one target stratum.
 struct IxDir {
@@ -36,18 +53,24 @@ struct IxDir {
     Scalar sign = 1;                                 // (-1)^{pos(b, T + b)}
     int a_slot[stag::detail::max_components] = {};   // slots of the cells T + b in alpha
     int ma_slot = 0;                                 // slot of T + b in alpha's measure field
+    unsigned a_mask = 0;                             // storage mask of the cells T + b
     int left_off = 0;                                // offset along b of the left neighbour
     int alpha_dual = 0;                              // 1 if alpha is hosted on the dual complex
-    int nx = 0;                                      // velocity points
-    int xoff[ix_max_vel][3] = {};
-    Scalar xw[ix_max_vel] = {};                      // averaging weight times representation sign
+    // Velocity component u^b at the target: a tensor product of IxAxis
+    // stencils applied to X / |cell|, times rep_sign.
     int x_slot = 0;
     int mx_slot = 0;
+    unsigned x_mask = 0;                             // storage mask of the X cells read
+    int x_dual = 0;                                  // 1 if X is hosted on the dual complex
+    Scalar rep_sign = 1;
+    IxAxis vel[3];
 };
 
 // All directions for one target stratum.
 struct IxGroup {
-    unsigned dst_axes = 0;
+    unsigned dst_axes = 0;                           // storage mask of the target cells
+    unsigned span = 0;                               // axes the target cells extend along
+    int t_dual = 0;                                  // 1 if the targets are dual cells
     int out_slot[stag::detail::max_components] = {};
     int mt_slot = 0;
     int ndir = 0;
@@ -59,7 +82,10 @@ struct IxGrid {
     int n = 0;
     int ncomp = 1;
     int kind = ReconCentered;
-    Real eps = 1e-6;
+    Real eps = 1;               // WENO epsilon along b = eps * scale[b]
+    Scalar scale[3] = {0, 0, 0}; // mean squared difference of neighbouring densities along b, set per call
+    int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
+    int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
     stag::detail::LocalLayout xl, al, tl, mxl, mal, mtl;
@@ -81,15 +107,19 @@ public:
     Mat assemble_in_vector(const Form& alpha, MatType type) const;
 
 private:
+    // The grid with `range` set from alpha (WENO reconstructions only).
+    IxGrid grid_for(const Form* alpha) const;
+
     IxGrid grid_;
     std::vector<IxGroup> groups_;
     DM xdm_, adm_, tdm_;
     Vec mx_, ma_, mt_;
 };
 
-// Build the kernel for X in `xspace` (flux or circulation), alpha in `aspace`
-// and the result in `tspace`.
+// Build the kernel for X in `xspace` (a VelocityKind), alpha in `aspace` and
+// the result in `tspace`, with velocity interpolation of `velocity_order`
+// (2, 4 or 6).
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
-                                    bool flux, int kind, Real eps);
+                                    int velocity, int kind, Real eps, int velocity_order);
 
 } // namespace declib::detail

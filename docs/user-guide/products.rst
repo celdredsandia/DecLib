@@ -106,23 +106,119 @@ reconstruction is the only free choice, made with
      - The upwind cell, the basic scheme of the paper. First order.
    * - ``WENO3``, ``WENO5``
      - Weighted essentially non-oscillatory reconstruction from the upwind
-       side with the Jiang–Shu weights. Third and fifth order in the
-       reconstruction (overall second order on general grids because the
-       velocity is averaged to the cells), non-oscillatory at
+       side with the Jiang–Shu weights. Third and fifth order, provided the
+       velocity order is high enough (see below); non-oscillatory at
        discontinuities. Need a topology with ``stencil_width`` 2 or 3. Near
        a non-periodic boundary the stencil falls back to WENO3 and then to
        first-order upwinding.
 
-The vector field is a discrete form: a twisted :math:`(n-1)`-form (the flux
-:math:`i_X \mathrm{vol}`) or a straight 1-form (the circulation
-:math:`X^\flat`). Both work on either grid mapping.
+In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
+the mean over the domain of the squared difference of neighbouring densities
+along :math:`b`, times :math:`c` = ``weno_epsilon`` (default 1). For smooth data this
+is of order :math:`h^2`, which keeps WENO3 at third order near critical
+points, where the usual fixed :math:`\epsilon = 10^{-6}` drops it to second
+order. At a discontinuity it stays far below the jump squared, so the
+weights still switch off stencils that cross it. It does not change when the
+form is scaled or shifted.
 
-The upwind and WENO reconstructions depend on the sign of :math:`X` and on
-:math:`\alpha` itself, so they are not bilinear. For them ``fix_left``,
-``fix_right`` and ``adjoint`` throw, and
-:cpp:func:`declib::InteriorProduct::linearization` gives the linear operator
-with the reconstruction frozen at a reference :math:`(X, \alpha)`. Applied to
-:math:`\alpha` it reproduces ``apply(X, alpha)`` exactly.
+Vector fields
+~~~~~~~~~~~~~
+
+The vector field :math:`X` is a discrete form in one of three
+representations (:cpp:enum:`declib::VectorRepresentation`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 32 50
+
+   * - Representation
+     - Form
+     - :math:`u^b` read from
+   * - ``Flux``
+     - :math:`(n-1)`-form :math:`i_X \mathrm{vol}`
+     - the face normal to :math:`b`, divided by its area
+   * - ``Circulation``
+     - 1-form :math:`X^\flat`
+     - the edge along :math:`b`, divided by its length
+   * - ``Vector``
+     - 0-form with values in the tangent bundle
+     - component :math:`b` at a vertex
+
+Each works with either orientation and on either grid mapping. The
+orientation only decides which complex holds the values. In 2D a 1-form can
+be a flux or a circulation. A twisted 1-form defaults to a flux and a
+straight one to a circulation; pass the representation to
+:cpp:func:`declib::InteriorProduct::create` or
+:cpp:func:`declib::lie_derivative` to choose the other.
+
+Velocity order
+~~~~~~~~~~~~~~
+
+:math:`u^b` is interpolated to :math:`\sigma` with centered, linear,
+tensor-product stencils of order 2, 4 or 6 (``velocity_order``). Each 1D
+factor is exact for polynomials of degree below the order. It maps point
+values or cell averages, as the representation stores them, to the point
+value along :math:`b` and along the axes :math:`\sigma` does not span, and
+to the average along the axes it does. Above order 2 the average over
+:math:`\sigma` of the product :math:`u^b \hat\alpha_b` is also taken to
+fourth order:
+
+.. math::
+
+   \langle u \hat\alpha \rangle_\sigma = \langle u \rangle \langle \hat\alpha \rangle
+       + \sum_{c \in \sigma} \frac{h_c^2}{12}\, \partial_c \langle u \rangle\,
+       \partial_c \langle \hat\alpha \rangle + O(h^4),
+
+with the derivatives taken as central differences over the neighbouring
+targets. Near a non-periodic boundary, stencils that would leave the full
+cells fall back to lower orders. Every velocity order keeps the centered
+scheme bilinear, so its adjoint stays exact and energy-conserving advection
+still conserves energy. The scheme's ``stencil_width`` grows to 3
+(order 4) or 4 (order 6).
+
+Convergence
+~~~~~~~~~~~
+
+Observed rates of the relative max-norm error of :math:`i_X \alpha` against
+the de Rham map of the exact product, for a smooth non-constant velocity on
+the periodic unit cube with velocity order 6. Rates are the same for all
+three representations, both grid mappings and every degree
+:math:`1 \le k \le n`. The full table, including :math:`L_X \alpha` for
+:math:`0 \le k \le n`, comes from ``build/tests/declib_interior_convergence``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 28 28 28
+
+   * - Reconstruction
+     - 1D (64 → 128)
+     - 2D (32 → 64)
+     - 3D (32 → 64)
+   * - ``Centered``
+     - 2.0
+     - 2.0
+     - 2.0
+   * - ``WENO3``
+     - 3.0
+     - 2.9 to 3.0
+     - 2.8 to 2.9
+   * - ``WENO5``
+     - 5.0
+     - 5.0
+     - 4.6 (16 → 32)
+
+With velocity order 2, every reconstruction converges at second order once
+the velocity varies; velocity order 4 caps WENO5 at fourth order. For
+:math:`k \ge 2` the fourth-order product average bounds WENO5 at fourth order
+asymptotically, but the fifth-order term dominates on these grids. The Lie
+derivative of a top-degree form, :math:`d\, i_X \alpha`, differences the WENO
+error, so on coarse grids it converges more slowly than :math:`i_X \alpha`
+itself; for WENO3 it is 2.1 in 2D and 1.7 in 3D between 32 and 64 cells.
+
+``weno_epsilon`` trades accuracy on coarse grids against sharpness at
+discontinuities. With the default of 1, a step advected with WENO5 overshoots
+by about 1%. With 0.1 the overshoot drops to about 0.3%, and WENO3 needs
+grids roughly twice as fine to reach third order.
 
 Exact adjoint
 ~~~~~~~~~~~~~

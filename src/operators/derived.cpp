@@ -42,6 +42,14 @@ OpPtr mass(SpacePtr space, HodgeScheme scheme) { return HodgeStar::create(std::m
 
 OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme)
 {
+    if (!space) throw Error("lie_derivative: null argument");
+    const VectorRepresentation rep = representation_of(X.type(), space->manifold().dimension());
+    return lie_derivative(X, std::move(space), std::move(scheme), rep);
+}
+
+OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme,
+                     VectorRepresentation rep)
+{
     if (!space || !scheme) throw Error("lie_derivative: null argument");
     if (!scheme->is_bilinear())
         throw TypeError("lie_derivative: scheme " + scheme->name() +
@@ -51,13 +59,13 @@ OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const Interi
     OpPtr di, id;
     if (k >= 1) {
         // d i_X
-        const OpPtr ix = InteriorProduct::create(X.space_ptr(), space, scheme)->fix_left(X);
+        const OpPtr ix = InteriorProduct::create(X.space_ptr(), space, scheme, rep)->fix_left(X);
         di = OpPtr(ExteriorDerivative::create(ix->range())) * ix;
     }
     if (k < n) {
         // i_X d
         const OpPtr d = ExteriorDerivative::create(space);
-        id = InteriorProduct::create(X.space_ptr(), d->range(), scheme)->fix_left(X) * d;
+        id = InteriorProduct::create(X.space_ptr(), d->range(), scheme, rep)->fix_left(X) * d;
     }
     if (di && id) return di + id;
     return di ? di : id;

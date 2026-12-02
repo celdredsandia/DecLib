@@ -189,6 +189,16 @@ inline FormFunction circulation_of(const VectorField& u, int /*n*/)
     };
 }
 
+// The components u^b as a vector-valued 0-form.
+inline FormFunction vector_of(const VectorField& u, int /*n*/)
+{
+    return [u](std::span<const Real> x, std::span<Scalar> out) {
+        Real v[3] = {0, 0, 0};
+        u(x, v);
+        for (std::size_t b = 0; b < out.size(); ++b) out[b] = v[b];
+    };
+}
+
 // i_u w for a k-form w given by `omega`: sum_I sum_{b in I} (-1)^{pos(b, I)} u^b w_I dx^{I - b}.
 inline FormFunction interior_of(const VectorField& u, const FormFunction& omega, int n, int k)
 {

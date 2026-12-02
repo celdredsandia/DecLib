@@ -214,6 +214,31 @@ def test_weno_interior_product():
         ip.fix_left(X)
 
 
+def test_vector_field_representations():
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    V = M.space(2, dl.Orientation.STRAIGHT)
+    a = random_form(V, 8)
+    s = dl.ExtrusionScheme(velocity_order=6)
+    assert s.name == "extrusion-centered-u6" and s.stencil_width == 4
+    # A constant field as a vector 0-form and as a circulation gives the same product.
+    U = M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.tangent(2)).from_function(lambda x, y: [0.3, -0.2])
+    C = M.space(1, dl.Orientation.STRAIGHT).from_function(lambda x, y: [0.3, -0.2])
+    r = dl.InteriorProduct(U.space, V, s)(U, a)
+    r -= dl.InteriorProduct(C.space, V, s)(C, a)
+    assert r.norm("max") < 1e-12
+    # In 2D a straight 1-form can also be read as a flux.
+    ip = dl.InteriorProduct(C.space, V, s, dl.VectorRepresentation.FLUX)
+    f = ip(C, a)
+    L = dl.lie_derivative(C, V, s, dl.VectorRepresentation.FLUX)(a)
+    L -= dl.ExteriorDerivative(ip.range)(f)
+    assert L.norm("max") < 1e-12
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(C.space, V, s, dl.VectorRepresentation.VECTOR)
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(velocity_order=3)
+
+
 def test_lie_derivative_commutes_with_d():
     M = manifold(2, 5, boundary=dl.Boundary.GHOSTED)
     X = random_form(M.space(1, dl.Orientation.STRAIGHT), 6)

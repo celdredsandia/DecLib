@@ -23,10 +23,11 @@ struct Advection {
     OpPtr Mass; // V -> V*
 };
 
-Advection make_advection(const Form& X, const SpacePtr& V)
+Advection make_advection(const Form& X, const SpacePtr& V,
+                         std::shared_ptr<const ExtrusionScheme> scheme = ExtrusionScheme::centered())
 {
     const OpPtr d = ExteriorDerivative::create(V);
-    const auto ip = InteriorProduct::create(X.space_ptr(), d->range(), ExtrusionScheme::centered());
+    const auto ip = InteriorProduct::create(X.space_ptr(), d->range(), scheme);
     const OpPtr K = ip->fix_left(X) * d;
     const OpPtr M = mass(V);
     const OpPtr A = 0.5 * (K - inverse(M) * K->pairing_adjoint() * M);
@@ -94,6 +95,27 @@ TEST(Advection, OperatorIsSkewInTheEnergyInnerProduct)
             const Scalar lhs = (*pair)(q, (*adv.Mass)((*adv.A)(p)));
             const Scalar rhs = -(*pair)((*adv.A)(q), (*adv.Mass)(p));
             EXPECT_NEAR(lhs, rhs, 1e-12 * (std::abs(lhs) + 1)) << test::mapping_name(m);
+        }
+}
+
+TEST(Advection, HighOrderVelocityStaysSkew)
+{
+    // Higher-order velocity interpolation keeps i_X bilinear, so the split
+    // operator stays skew, also for a vector 0-form velocity.
+    for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+        for (bool periodic : {true, false}) {
+            const auto M = test::make_manifold(2, 10, periodic, m, 1, PETSC_COMM_WORLD, 4);
+            for (const SpacePtr& XS : {M->space(1, Orientation::Twisted),
+                                       M->space(FormType{0, Orientation::Straight, Bundle::tangent(2)})}) {
+                const Form X = test::random_form(XS);
+                const auto adv = make_advection(X, M->space(0, Orientation::Straight), ExtrusionScheme::centered(6));
+                const Form q = test::random_form(adv.V);
+                const Form p = test::random_form(adv.V);
+                const auto pair = Pairing::create(adv.V);
+                const Scalar lhs = (*pair)(q, (*adv.Mass)((*adv.A)(p)));
+                const Scalar rhs = -(*pair)((*adv.A)(q), (*adv.Mass)(p));
+                EXPECT_NEAR(lhs, rhs, 1e-12 * (std::abs(lhs) + 1)) << test::mapping_name(m);
+            }
         }
 }
 
