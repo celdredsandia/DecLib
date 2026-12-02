@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="230" viewBox="0 0 620 230">
+<defs></defs>
+<rect x="0" y="0" width="620" height="230" rx="8" fill="#ffffff"/>
+<text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111827" text-anchor="start" font-weight="bold">Element i of a 1D DMStag and the cells stored there</text>
+<text x="20" y="74" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#1d4ed8" text-anchor="start" font-weight="bold">primal</text>
+<line x1="60" y1="70" x2="510" y2="70" stroke="#9ca3af" stroke-width="1.2" stroke-linecap="round"/>
+<circle cx="150" cy="70" r="3.5" fill="#9ca3af" stroke="none" stroke-width="1"/>
+<circle cx="300" cy="70" r="3.5" fill="#9ca3af" stroke="none" stroke-width="1"/>
+<circle cx="450" cy="70" r="3.5" fill="#9ca3af" stroke="none" stroke-width="1"/>
+<line x1="150" y1="70" x2="300" y2="70" stroke="#1d4ed8" stroke-width="3.2" stroke-linecap="round"/>
+<circle cx="150" cy="70" r="5.5" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="150" y="56" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="middle" font-weight="normal">LEFT</text>
+<text x="225" y="58" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="middle" font-weight="normal">ELEMENT</text>
+<text x="150" y="94" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#4b5563" text-anchor="middle" font-weight="normal">vertex x<tspan dy="4" font-size="8.64">i</tspan><tspan dy="-4">​</tspan></text>
+<text x="225" y="94" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#4b5563" text-anchor="middle" font-weight="normal">edge [x<tspan dy="4" font-size="8.64">i</tspan><tspan dy="-4">​</tspan>, x<tspan dy="4" font-size="8.64">i+1</tspan><tspan dy="-4">​</tspan>]</text>
+<text x="300" y="94" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="4" font-size="8.64">i+1</tspan><tspan dy="-4">​</tspan></text>
+<text x="20" y="169" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#c2410c" text-anchor="start" font-weight="bold">dual</text>
+<line x1="60" y1="165" x2="510" y2="165" stroke="#d1d5db" stroke-width="1" stroke-linecap="round"/>
+<line x1="60" y1="165" x2="510" y2="165" stroke="#c2410c" stroke-width="1" stroke-linecap="round" stroke-dasharray="5 4" stroke-opacity="0.6"/>
+<circle cx="75" cy="165" r="3.5" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<circle cx="225" cy="165" r="3.5" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<circle cx="375" cy="165" r="3.5" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<circle cx="525" cy="165" r="3.5" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<line x1="75" y1="165" x2="225" y2="165" stroke="#c2410c" stroke-width="3.2" stroke-linecap="round"/>
+<circle cx="225" cy="165" r="5.5" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="150" y="153" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="middle" font-weight="normal">LEFT</text>
+<text x="237" y="151" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="normal">ELEMENT</text>
+<text x="150" y="189" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#4b5563" text-anchor="middle" font-weight="normal">dual edge [x<tspan dy="4" font-size="8.64">i-½</tspan><tspan dy="-4">​</tspan>, x<tspan dy="4" font-size="8.64">i+½</tspan><tspan dy="-4">​</tspan>]</text>
+<text x="277" y="189" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#4b5563" text-anchor="start" font-weight="normal">dual vertex x<tspan dy="4" font-size="8.64">i+½</tspan><tspan dy="-4">​</tspan></text>
+<line x1="150" y1="92" x2="150" y2="145" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<line x1="225" y1="92" x2="225" y2="145" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<line x1="300" y1="92" x2="300" y2="145" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+</svg>

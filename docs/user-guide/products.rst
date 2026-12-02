@@ -1,9 +1,11 @@
-Products, Lie derivatives and boundary data
-===========================================
+Bilinear and nonlinear operators: wedge products, interior products and Lie derivatives
+=======================================================================================
 
-Phase 2 adds the bilinear and nonlinear operators of exterior calculus: the
+This page covers the operators of exterior calculus that are not linear: the
 wedge product, the interior product and its exact pairing adjoint, the Lie
-derivative, and natural boundary data on the extended dual complex.
+derivative, and the interfaces for nonlinear operators and functionals.
+Natural boundary data on the extended dual complex is described in
+:doc:`boundary-conditions`.
 
 Bilinear operators
 ------------------
@@ -263,35 +265,6 @@ conserved to round-off. This is the phase 2 acceptance test; the program is
 .. literalinclude:: ../../examples/advection.cpp
    :language: cpp
    :lines: 33-39
-
-Natural boundary data
----------------------
-
-Forms hosted on the dual complex take boundary data on the boundary cells of
-the extended dual complex, with :cpp:func:`declib::Form::set_boundary_values`.
-The values live in the ghosted local vector, outside the owned values, so they
-are not degrees of freedom and ghost exchanges keep them. Operators read them
-wherever their stencils reach the boundary, and the dual exterior derivative
-then satisfies the discrete Stokes theorem with boundary terms,
-:math:`d R(\omega) = R(d\omega)` on every dual cell.
-
-Applying an operator to a form with boundary data is therefore affine.
-Assembled and shell matrices hold the linear part, and forms that wrap PETSc
-vectors carry no boundary data. To solve :math:`A x = b` with boundary data
-:math:`g`, solve :math:`A x_0 = b - A\,\mathrm{lift}(g)` with the matrix,
-where :cpp:func:`declib::Form::boundary_lift` gives
-:math:`\mathrm{lift}(g)`:
-
-.. code-block:: cpp
-
-   Form lift = V->zeros();
-   lift.set_boundary_values(BoundaryRegion::all(), g);
-   Form rhs = V->from_function(f);
-   rhs.axpy(-1, (*L)(lift));
-   inverse(L)->apply(rhs, u);              // u has boundary values g
-
-Forms hosted on the primal complex take essential conditions instead
-(:cpp:func:`declib::FormSpace::with_essential`).
 
 Nonlinear operators and functionals
 -----------------------------------
