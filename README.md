@@ -37,7 +37,9 @@ Phases 1 and 2 of four are implemented and tested on CPU (OpenMP backend):
   products for bundle-valued forms.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, its exact pairing adjoint, and the
-  Lie derivative by Cartan's formula.
+  Lie derivative by Cartan's formula. The vector field can be a flux, a
+  circulation (either orientation) or a vector-valued 0-form, interpolated
+  at order 2, 4 or 6, so WENO3 and WENO5 reach third and fifth order.
 - Python bindings (pybind11) with petsc4py interop.
 
 The Hodge Laplacian converges at second order for every form degree in 1D–3D

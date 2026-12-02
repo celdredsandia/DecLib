@@ -297,19 +297,41 @@ class ExtrusionScheme:
     """The extrusion interior product of Mullen, Memari, de Goes and Desbrun.
 
     Mirror of :cpp:class:`declib::ExtrusionScheme`. Only the centered
-    reconstruction is bilinear; WENO needs a topology with
-    ``stencil_width`` of 2 (WENO3) or 3 (WENO5).
+    reconstruction is bilinear. The topology needs a ``stencil_width`` of
+    at least :attr:`stencil_width`.
+
+    Parameters
+    ----------
+    reconstruction : Reconstruction
+        Face reconstruction of the form.
+    weno_epsilon : float
+        Coefficient of the WENO :math:`\\epsilon`, relative to the mean squared
+        difference of neighbouring densities. See
+        :cpp:member:`declib::ExtrusionOptions::weno_epsilon`.
+    velocity_order : int
+        Order of the centered velocity interpolation: 2, 4 or 6.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
-                 weno_epsilon: float = 1e-6):
+                 weno_epsilon: float = 1.0, velocity_order: int = 2):
+        if velocity_order not in (2, 4, 6):
+            raise ValueError("velocity_order must be 2, 4 or 6")
         self.reconstruction = reconstruction
         self.weno_epsilon = weno_epsilon
+        self.velocity_order = velocity_order
 
     @property
     def name(self) -> str:
-        """``extrusion-centered``, ``extrusion-upwind``, ``extrusion-weno3`` or ``extrusion-weno5``."""
-        return "extrusion-" + self.reconstruction.value
+        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order."""
+        suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
+        return "extrusion-" + self.reconstruction.value + suffix
+
+    @property
+    def stencil_width(self) -> int:
+        """Halo width the scheme reads."""
+        recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
+        velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
+        return max(recon, velocity)
 
     @property
     def is_bilinear(self) -> bool:
@@ -317,11 +339,23 @@ class ExtrusionScheme:
         return self.reconstruction == Reconstruction.CENTERED
 
 
+class VectorRepresentation(enum.Enum):
+    """How a vector field is held in forms. Mirror of :cpp:enum:`declib::VectorRepresentation`."""
+
+    FLUX = "flux"
+    """The :math:`(n-1)`-form :math:`i_X \\mathrm{vol}`, straight or twisted."""
+    CIRCULATION = "circulation"
+    """The 1-form :math:`X^\\flat`, straight or twisted."""
+    VECTOR = "vector"
+    """A vector-valued 0-form of components."""
+
+
 class InteriorProduct(BilinearOperator):
     """Interior product :math:`(X, \\alpha) \\mapsto i_X \\alpha`.
 
-    Mirror of :cpp:class:`declib::InteriorProduct`. ``X`` is a twisted
-    :math:`(n-1)`-form (flux) or a straight 1-form (circulation).
+    Mirror of :cpp:class:`declib::InteriorProduct`. ``X`` is a scalar
+    :math:`(n-1)`-form (flux) or a scalar 1-form (circulation), of either
+    orientation, or a vector-valued 0-form.
 
     Parameters
     ----------
@@ -331,12 +365,19 @@ class InteriorProduct(BilinearOperator):
         Space of :math:`k`-forms, :math:`k \\ge 1`.
     scheme : ExtrusionScheme
         Discretization.
+    representation : VectorRepresentation, optional
+        How ``vector_space`` holds the field. Only needed in 2D, where a
+        1-form can be either; by default a twisted 1-form is a flux and a
+        straight one a circulation.
     """
 
-    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme):
+    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
+                 representation: "VectorRepresentation | None" = None):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl,
-                                           scheme.reconstruction.value, scheme.weno_epsilon)
+                                           scheme.reconstruction.value, scheme.weno_epsilon,
+                                           scheme.velocity_order,
+                                           representation.value if representation else "")
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -451,10 +492,15 @@ def mass(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> Linear
     return _Wrapped(space, space.dual_space(), _core.mass(space._impl, scheme.value))
 
 
-def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> LinearOperator:
-    """Lie derivative :math:`L_X = d\\, i_X + i_X\\, d` on ``space`` (bilinear schemes)."""
-    return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl,
-                                                       scheme.reconstruction.value, scheme.weno_epsilon))
+def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme,
+                   representation: "VectorRepresentation | None" = None) -> LinearOperator:
+    """Lie derivative :math:`L_X = d\\, i_X + i_X\\, d` on ``space`` (bilinear schemes).
+
+    ``representation`` is as for :class:`InteriorProduct`.
+    """
+    return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl, scheme.reconstruction.value,
+                                                       scheme.weno_epsilon, scheme.velocity_order,
+                                                       representation.value if representation else ""))
 
 
 def apply_essential(space: FormSpace, A, x: Form, b: Form) -> None:

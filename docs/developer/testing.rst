@@ -41,7 +41,9 @@ machines with fewer cores.
 ``test_interior.cpp``
    The extrusion interior product: convergence for every reconstruction
    (rates 2, 1, 3 and 5 for centered, upwind, WENO3 and WENO5 with a constant
-   field), flux and circulation fields, both mappings, the exact pairing
+   field, and 3 and 5 for WENO with a varying field and velocity order 6),
+   flux, circulation and vector 0-form fields of either orientation, both
+   mappings, explicit representations of 2D 1-forms, the exact pairing
    adjoint, fixed-argument operators against ``apply``, cached matrices that
    follow a changed frozen form, WENO linearizations, Lie derivatives
    commuting with :math:`d` and reducing to directional derivatives on
@@ -63,6 +65,13 @@ machines with fewer cores.
    energy inner product, implicit midpoint conserves energy to round-off on
    both mappings, periodic and bounded, in 2D and 3D, translation converges
    at second order, and WENO5 advects a step without oscillations.
+
+``interior_convergence.cpp``
+   Not a test: ``build/tests/declib_interior_convergence`` prints the error
+   and rate of :math:`i_X \alpha` and :math:`L_X \alpha` for every
+   dimension, degree, vector representation, reconstruction and velocity
+   order. Arguments select the dimensions, mapping, grids, reconstruction
+   and WENO :math:`\epsilon` coefficient.
 
 Python tests
 ------------

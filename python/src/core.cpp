@@ -4,6 +4,8 @@
 
 #include <petsc4py/petsc4py.h>
 #include <pybind11/functional.h>
+#include <optional>
+
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -151,16 +153,27 @@ PyOp keep(OpPtr op, std::vector<std::shared_ptr<Form>> forms)
     return PyOp{std::make_shared<const KeepAlive>(std::move(op), std::move(forms))};
 }
 
-std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps)
+std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order)
 {
     ExtrusionScheme::Options o;
     o.weno_epsilon = eps;
+    o.velocity_order = velocity_order;
     if (s == "centered") o.reconstruction = Reconstruction::Centered;
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
     else throw py::value_error("unknown reconstruction " + s);
     return ExtrusionScheme::create(o);
+}
+
+// "" for the default representation of the space.
+std::optional<VectorRepresentation> vector_representation(const std::string& s)
+{
+    if (s.empty()) return std::nullopt;
+    if (s == "flux") return VectorRepresentation::Flux;
+    if (s == "circulation") return VectorRepresentation::Circulation;
+    if (s == "vector") return VectorRepresentation::Vector;
+    throw py::value_error("unknown vector representation " + s);
 }
 
 FiberProduct fiber_product(const std::string& s)
@@ -386,8 +399,11 @@ PYBIND11_MODULE(_core, m)
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
-    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps) {
-        return PyBilinear{InteriorProduct::create(X.p, V.p, interior_scheme(recon, eps))};
+    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
+                                const std::string& rep) {
+        const auto s = interior_scheme(recon, eps, vorder);
+        const auto r = vector_representation(rep);
+        return PyBilinear{r ? InteriorProduct::create(X.p, V.p, s, *r) : InteriorProduct::create(X.p, V.p, s)};
     });
     m.def("Wedge", [](const PySpace& a, const PySpace& b, bool symmetrized, const std::string& fiber) {
         return PyBilinear{Wedge::create(a.p, b.p,
@@ -395,8 +411,11 @@ PYBIND11_MODULE(_core, m)
                                                                        : CupProduct::Variant::Plain),
                                         fiber_product(fiber))};
     });
-    m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps)), {X.p});
+    m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
+                               const std::string& rep) {
+        const auto s = interior_scheme(recon, eps, vorder);
+        const auto r = vector_representation(rep);
+        return keep(r ? lie_derivative(*X.p, V.p, s, *r) : lie_derivative(*X.p, V.p, s), {X.p});
     });
 
     py::class_<Pairing, std::shared_ptr<Pairing>>(m, "Pairing")
