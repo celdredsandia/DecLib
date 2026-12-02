@@ -9,7 +9,7 @@ Dependency                Version             Notes
 ========================  ==================  ===============================
 C++ compiler              C++20               GCC 11+, Clang 14+, NVCC 12+
 CMake                     3.24
-PETSc                     3.22                Built with MPI, Kokkos and
+PETSc                     3.22 or later       Built with MPI, Kokkos and
                                               real scalars (other builds are
                                               rejected at configure time)
 Kokkos                    4.4                 Usually downloaded by PETSc;

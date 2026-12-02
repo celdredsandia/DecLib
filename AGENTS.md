@@ -34,7 +34,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 
 ## Build and test
 
-Needs PETSc 3.22 configured with MPI, real scalars and Kokkos
+Needs PETSc 3.22 or later (tested with 3.22 and 3.26) configured with MPI, real scalars and Kokkos
 (`--with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1`). Do not
 pass `--with-cxx-dialect=20` to PETSc; its Kokkos is capped at C++17, which is
 fine. For Python, petsc4py 3.22 needs `cython<3.1` and `setuptools<80`.
@@ -89,6 +89,11 @@ CI (`.github/workflows/ci.yml`, `docs.yml`) runs the same commands.
   throws `declib::PetscException`. Do not name anything `PetscError` inside
   `namespace declib`; it hides PETSc's function and breaks `PetscCall`. PETSc
   callbacks that use `PetscCall`/`SETERRQ` live outside `namespace declib`.
+- **PETSc versions:** code must build against 3.22 and the latest release.
+  Guard API differences with `PETSC_VERSION_GE`. Since 3.23, context destroy
+  callbacks (`PetscCtxDestroyFn`) receive the address of the context pointer,
+  although their parameter is still declared `void*`, so a callback written
+  for 3.22 compiles and then crashes.
 - **Header order:** a source file that uses `VecGetKokkosView` must include
   `<petscvec_kokkos.hpp>` before any other PETSc header.
 - **Type errors** throw `declib::TypeError` when an operator is built, not when
