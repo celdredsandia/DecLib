@@ -606,12 +606,9 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
             d.alpha_dual = ac == Complex::Dual ? 1 : 0;
             // The cells of X that carry u^b, and what they hold: the flux
             // through faces normal to b (i_{e_b} vol = (-1)^b dx^{b^c}, so
-            // u^b = (-1)^b flux / area), the circulation along edges in b
-            // (u^b = circulation / length), or component b of a vector
-            // 0-form (point values).
-            const unsigned FX = velocity == VelocityFlux          ? stag::complement(1u << b, n)
-                                : velocity == VelocityCirculation ? (1u << b)
-                                                                  : 0u;
+            // u^b = (-1)^b flux / area), or component b of a vector 0-form
+            // (point values).
+            const unsigned FX = velocity == VelocityFlux ? stag::complement(1u << b, n) : 0u;
             const unsigned MX = storage_of(FX, xc, n);
             const int sx = stag::detail::stratum_index(MX, n);
             d.x_slot = xs.s[sx][velocity == VelocityVector ? b : 0];

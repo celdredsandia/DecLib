@@ -69,8 +69,46 @@ public:
     /// @brief A new form with all values zero.
     [[nodiscard]] Form zeros() const;
 
-    /// @brief A new form holding the de Rham map of @p omega.
+    /**
+     * @brief A new form holding the de Rham map of @p omega, given by its components.
+     *
+     * Same as from_function(omega, FieldKind::Components, quad).
+     * @throws TypeError for degree-1 forms in 2D, which must say whether
+     *         they are 1-forms or \f$(n-1)\f$-forms.
+     */
     [[nodiscard]] Form from_function(const FormFunction& omega, Quadrature quad = {}) const;
+
+    /**
+     * @brief A new form holding the de Rham map of @p omega, read as @p kind.
+     * @throws TypeError if @p kind does not fit this space, see components_of().
+     */
+    [[nodiscard]] Form from_function(const FormFunction& omega, FieldKind kind, Quadrature quad = {}) const;
+
+    /**
+     * @brief A new form holding a smooth vector field @p u.
+     *
+     * @p u writes \f$n\f$ components (times the fiber rank). The space
+     * decides how they are stored:
+     * - a 0-form with values in the tangent bundle (or a trivial bundle of
+     *   rank \f$n\f$): the components at each point;
+     * - a 1-form (\f$n \ne 2\f$): line integrals \f$\int u \cdot t\f$;
+     * - an \f$(n-1)\f$-form (\f$n \ne 2\f$): fluxes \f$\int u \cdot \nu\f$.
+     *
+     * In 2D, 1-forms and \f$(n-1)\f$-forms coincide; use the overload with a
+     * FieldKind.
+     * @throws TypeError if the space holds none of these, or is a degree-1
+     *         space in 2D.
+     */
+    [[nodiscard]] Form from_vector_field(const FormFunction& u, Quadrature quad = {}) const;
+
+    /**
+     * @brief A new form holding a smooth vector field @p u read as @p kind.
+     *
+     * @p kind is FieldKind::OneForm or FieldKind::NMinusOneForm, or
+     * FieldKind::Components for a vector-valued 0-form.
+     * @throws TypeError if @p kind does not fit this space.
+     */
+    [[nodiscard]] Form from_vector_field(const FormFunction& u, FieldKind kind, Quadrature quad = {}) const;
 
     /**
      * @brief The space this one pairs with.

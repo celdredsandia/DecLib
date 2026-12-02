@@ -15,6 +15,7 @@
 namespace declib {
 
 class BoundaryRegion;
+struct FormType;
 
 class Form;
 
@@ -34,6 +35,53 @@ enum class DualPlacement {
  * bundle-valued forms. Evaluated on the host.
  */
 using FormFunction = std::function<void(std::span<const Real> x, std::span<Scalar> values)>;
+
+/**
+ * @brief How the de Rham map reads a FormFunction.
+ *
+ * In \f$n\f$ dimensions a 1-form and an \f$(n-1)\f$-form are different
+ * objects, but in 2D both have degree 1 and live on edges. The de Rham map
+ * of a degree-1 form in 2D therefore has to be told which one is meant:
+ * integration along the edge against its tangent (a 1-form, a line
+ * integral) or against its normal (an \f$(n-1)\f$-form, a flux). The two
+ * readings take the same vector field to different cochains.
+ *
+ * For OneForm and NMinusOneForm the function writes a vector field: \f$n\f$
+ * components, times the fiber rank \f$r\f$ for bundle-valued forms, with
+ * component \f$b\f$ of fiber value \f$c\f$ at index \f$b r + c\f$.
+ * The unit tangent \f$t\f$ of an edge points along its inner orientation
+ * (the positive axis). The unit normal \f$\nu\f$ of an
+ * \f$(n-1)\f$-cell points along its outer orientation, the direction with
+ * \f$\nu \wedge t = dx^1 \wedge \dots \wedge dx^n\f$: in 2D the tangent
+ * turned clockwise by 90 degrees, in 3D the right-hand normal of the face.
+ * Both readings are the same for straight and twisted forms, on the primal
+ * and on the dual complex.
+ */
+enum class FieldKind {
+    /// Coefficients in the basis \f$dx^I\f$, see FormFunction. Rejected for
+    /// degree-1 forms in 2D, where it does not say which reading is meant.
+    Components,
+    /// A 1-form (degree 1) given by a vector field \f$u\f$:
+    /// \f$R(u)_\sigma = \int_\sigma u \cdot t \, ds\f$.
+    OneForm,
+    /// An \f$(n-1)\f$-form (degree \f$n-1\f$) given by a vector field
+    /// \f$F\f$, the form \f$i_F\,\mathrm{vol}\f$:
+    /// \f$R(F)_\sigma = \int_\sigma F \cdot \nu \, dA\f$.
+    NMinusOneForm
+};
+
+/**
+ * @brief The components in the basis \f$dx^I\f$ of a field read as @p kind.
+ *
+ * Components and OneForm return @p field unchanged (the components of a
+ * 1-form are its vector proxy). NMinusOneForm returns the components
+ * \f$(-1)^b F^b\f$ of \f$i_F\,\mathrm{vol} = \sum_b (-1)^b F^b\, dx^{\{b\}^c}\f$.
+ *
+ * @throws TypeError if @p kind does not fit forms of @p type in dimension
+ *         @p n: OneForm needs degree 1, NMinusOneForm degree \f$n-1\f$,
+ *         and Components is rejected for degree 1 in 2D.
+ */
+[[nodiscard]] FormFunction components_of(const FormFunction& field, FieldKind kind, const FormType& type, int n);
 
 /// @brief Quadrature used by the de Rham map.
 struct Quadrature {
@@ -88,8 +136,11 @@ public:
      * Writes \f$R(\omega)_\sigma = \int_\sigma \omega\f$ into @p out for every
      * cell \f$\sigma\f$ that @p out lives on, using the orientation of
      * \f$\sigma\f$ (inner for straight forms, outer for twisted forms).
+     * This is the low-level entry point and always reads components; use
+     * FormSpace::from_function() or FormSpace::from_vector_field() to choose
+     * a FieldKind.
      *
-     * @param omega Continuous form, see FormFunction.
+     * @param omega Continuous form, components in the basis \f$dx^I\f$.
      * @param out   Form whose space selects degree, orientation and cells.
      * @param quad  Quadrature rule.
      */

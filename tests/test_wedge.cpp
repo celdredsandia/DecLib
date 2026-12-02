@@ -98,11 +98,11 @@ TEST(Wedge, ConvergesToContinuousWedge)
         const auto M = test::make_manifold(2, N, true, m);
         const auto V1 = M->space(1, Orientation::Straight);
         const test::TrigForm ta{2, 1, {1, 2, 1}}, tb{2, 1, {2, 1, 1}};
-        const Form a = V1->from_function(ta.value(), {6});
-        const Form b = V1->from_function(tb.value(), {6});
+        const Form a = test::from_components(V1, ta.value(), {6});
+        const Form b = test::from_components(V1, tb.value(), {6});
         const auto w = Wedge::create(V1, V1, variant(sym));
         const Form got = (*w)(a, b);
-        const Form want = w->range()->from_function(
+        const Form want = test::from_components(w->range(), 
             [&](std::span<const Real> x, std::span<Scalar> o) {
                 o[0] = ta.f(0, x) * tb.f(1, x) - ta.f(1, x) * tb.f(0, x);
             },

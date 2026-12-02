@@ -7,53 +7,48 @@ namespace {
 const GridMapping mappings[] = {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()};
 
 using Rep = VectorRepresentation;
-const Rep reps[] = {Rep::Flux, Rep::Circulation, Rep::Vector};
+const Rep reps[] = {Rep::Flux, Rep::Vector};
 
-const char* rep_name(Rep r) { return r == Rep::Flux ? " flux " : r == Rep::Circulation ? " circulation " : " vector "; }
+const char* rep_name(Rep r) { return r == Rep::Flux ? " flux " : " vector "; }
 
 std::string label(int n, int k, const GridMapping& m, Rep r, const std::string& scheme)
 {
     return std::to_string(n) + "D k=" + std::to_string(k) + " " + test::mapping_name(m) + rep_name(r) + scheme;
 }
 
-// The space holding X in representation r; by default fluxes are twisted
-// and circulations straight, `flip` takes the other orientation.
-SpacePtr vector_space(const std::shared_ptr<const DiscreteManifold>& M, Rep r, bool flip = false)
+// The space holding X: a flux is a twisted (n-1)-form, a vector a straight
+// tangent-valued 0-form.
+SpacePtr vector_space(const std::shared_ptr<const DiscreteManifold>& M, Rep r)
 {
     const int n = M->dimension();
-    const Orientation S = flip ? Orientation::Twisted : Orientation::Straight;
-    const Orientation T = flip ? Orientation::Straight : Orientation::Twisted;
-    switch (r) {
-    case Rep::Flux: return M->space(n - 1, T);
-    case Rep::Circulation: return M->space(1, S);
-    default: return M->space(FormType{0, S, Bundle::tangent(n)});
-    }
+    return r == Rep::Flux ? M->space(n - 1, Orientation::Twisted)
+                          : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
 }
 
-FormFunction vector_function(const test::VectorField& U, int n, Rep r)
+// The de Rham map of the velocity U in the space XS.
+Form velocity(const SpacePtr& XS, const test::VectorField& U, Rep r)
 {
-    switch (r) {
-    case Rep::Flux: return test::flux_of(U, n);
-    case Rep::Circulation: return test::circulation_of(U, n);
-    default: return test::vector_of(U, n);
-    }
+    const int n = XS->manifold().dimension();
+    return XS->from_vector_field(test::vector_of(U, n), r == Rep::Flux ? FieldKind::NMinusOneForm : FieldKind::Components,
+                                 {6});
 }
 
 // Relative max-norm error of i_X alpha against the de Rham map of the exact
 // interior product, on the periodic unit cube with N cells per axis.
 Real consistency_error(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Orientation o,
-                       std::shared_ptr<const InteriorScheme> scheme, bool flip = false)
+                       std::shared_ptr<const InteriorScheme> scheme)
 {
     const auto M = test::make_manifold(n, N, true, m, 1, PETSC_COMM_WORLD, scheme->stencil_width());
     const auto U = test::smooth_velocity();
     const test::TrigForm w{n, k};
-    const auto XS = vector_space(M, rep, flip);
+    const auto XS = vector_space(M, rep);
     const auto V = M->space(k, o);
-    const Form X = XS->from_function(vector_function(U, n, rep), {6});
-    const Form a = V->from_function(w.value(), {6});
-    const auto ip = InteriorProduct::create(XS, V, scheme, rep);
+    const Form X = velocity(XS, U, rep);
+    const Form a = test::from_components(V, w.value(), {6});
+    const auto ip = InteriorProduct::create(XS, V, scheme);
+    EXPECT_EQ(ip->representation(), rep);
     const Form got = (*ip)(X, a);
-    const Form want = ip->range()->from_function(test::interior_of(U, w.value(), n, k), {6});
+    const Form want = test::from_components(ip->range(), test::interior_of(U, w.value(), n, k), {6});
     return test::diff_max(got, want) / want.norm_max();
 }
 
@@ -63,14 +58,27 @@ PetscInt coarse(int n) { return n == 3 ? 12 : 16; }
 
 TEST(InteriorProduct, RepresentationOf)
 {
-    EXPECT_EQ(representation_of(FormType{2, Orientation::Twisted}, 3), VectorRepresentation::Flux);
-    EXPECT_EQ(representation_of(FormType{1, Orientation::Straight}, 3), VectorRepresentation::Circulation);
-    EXPECT_EQ(representation_of(FormType{1, Orientation::Twisted}, 2), VectorRepresentation::Flux);
-    EXPECT_THROW((void)representation_of(FormType{2, Orientation::Straight, Bundle::trivial(2)}, 3), TypeError);
-    EXPECT_THROW((void)representation_of(FormType{1, Orientation::Straight, Bundle::trivial(2)}, 3), TypeError);
-    EXPECT_EQ(representation_of(FormType{0, Orientation::Straight, Bundle::tangent(3)}, 3), VectorRepresentation::Vector);
-    EXPECT_EQ(representation_of(FormType{0, Orientation::Twisted, Bundle::trivial(2)}, 2), VectorRepresentation::Vector);
-    EXPECT_THROW((void)representation_of(FormType{0, Orientation::Straight, Bundle::tangent(2)}, 3), TypeError);
+    using O = Orientation;
+    EXPECT_EQ(representation_of(FormType{2, O::Twisted}, 3), VectorRepresentation::Flux);
+    EXPECT_EQ(representation_of(FormType{1, O::Twisted}, 2), VectorRepresentation::Flux);
+    EXPECT_EQ(representation_of(FormType{0, O::Twisted}, 1), VectorRepresentation::Flux);
+    EXPECT_EQ(representation_of(FormType{0, O::Straight, Bundle::tangent(3)}, 3), VectorRepresentation::Vector);
+    EXPECT_EQ(representation_of(FormType{0, O::Straight, Bundle::trivial(2)}, 2), VectorRepresentation::Vector);
+    // Only twisted (n-1)-forms and straight vector 0-forms advect.
+    EXPECT_THROW((void)representation_of(FormType{2, O::Straight}, 3), TypeError);         // straight flux
+    EXPECT_THROW((void)representation_of(FormType{1, O::Straight}, 2), TypeError);         // straight 2D 1-form
+    EXPECT_THROW((void)representation_of(FormType{1, O::Straight}, 3), TypeError);         // circulation
+    EXPECT_THROW((void)representation_of(FormType{1, O::Twisted}, 3), TypeError);
+    EXPECT_THROW((void)representation_of(FormType{0, O::Twisted, Bundle::tangent(2)}, 2), TypeError);
+    EXPECT_THROW((void)representation_of(FormType{0, O::Straight, Bundle::tangent(2)}, 3), TypeError);
+    EXPECT_THROW((void)representation_of(FormType{2, O::Twisted, Bundle::trivial(2)}, 3), TypeError);
+
+    const auto M = test::make_manifold(2, 6, true);
+    const auto V = M->space(2, O::Straight);
+    const auto s = ExtrusionScheme::centered();
+    EXPECT_THROW((void)InteriorProduct::create(M->space(1, O::Straight), V, s), TypeError);
+    EXPECT_THROW((void)InteriorProduct::create(M->space(FormType{0, O::Twisted, Bundle::tangent(2)}), V, s), TypeError);
+    EXPECT_EQ(InteriorProduct::create(M->space(1, O::Twisted), V, s)->representation(), Rep::Flux);
 }
 
 TEST(InteriorProduct, CenteredConvergesAtSecondOrder)
@@ -87,52 +95,6 @@ TEST(InteriorProduct, CenteredConvergesAtSecondOrder)
                         const Real rate = std::log2(e1 / e2);
                         EXPECT_GT(rate, 1.8) << label(n, k, m, rep, s->name()) << " errors " << e1 << " " << e2;
                     }
-}
-
-TEST(InteriorProduct, EitherOrientationHoldsTheVectorField)
-{
-    // Straight fluxes, twisted circulations and twisted vector 0-forms give
-    // the same convergence as the default orientations, on both mappings.
-    for (int n = 1; n <= 3; ++n)
-        for (const auto& m : mappings)
-            for (Rep rep : reps)
-                for (int k = 1; k <= n; ++k) {
-                    if (n == 3 && k == 2) continue; // keep the 3D sweep short
-                    const auto s = ExtrusionScheme::centered();
-                    const Real e1 = consistency_error(n, k, coarse(n), m, rep, Orientation::Straight, s, true);
-                    const Real e2 = consistency_error(n, k, 2 * coarse(n), m, rep, Orientation::Straight, s, true);
-                    EXPECT_GT(std::log2(e1 / e2), 1.8)
-                        << label(n, k, m, rep, s->name()) << " flipped, errors " << e1 << " " << e2;
-                }
-}
-
-TEST(InteriorProduct, ExplicitRepresentation)
-{
-    // In 2D a 1-form of either orientation can be a flux or a circulation.
-    const auto M = test::make_manifold(2, 6, true);
-    const auto S1 = M->space(1, Orientation::Straight);
-    const auto T1 = M->space(1, Orientation::Twisted);
-    EXPECT_EQ(representation_of(S1->type(), 2), Rep::Circulation);
-    EXPECT_EQ(representation_of(T1->type(), 2), Rep::Flux);
-    EXPECT_EQ(representation_of(FormType{2, Orientation::Straight}, 3), Rep::Flux);
-    EXPECT_EQ(representation_of(FormType{1, Orientation::Twisted}, 3), Rep::Circulation);
-    EXPECT_TRUE(can_represent(S1->type(), 2, Rep::Flux));
-    EXPECT_FALSE(can_represent(S1->type(), 2, Rep::Vector));
-    const auto V = M->space(2, Orientation::Straight);
-    const auto s = ExtrusionScheme::centered();
-    EXPECT_EQ(InteriorProduct::create(S1, V, s)->representation(), Rep::Circulation);
-    EXPECT_EQ(InteriorProduct::create(S1, V, s, Rep::Flux)->representation(), Rep::Flux);
-    EXPECT_THROW((void)InteriorProduct::create(S1, V, s, Rep::Vector), TypeError);
-    // The same values read as a flux or as a circulation give different products.
-    const Form X = test::random_form(S1);
-    const Form a = test::random_form(V);
-    const Form f = (*InteriorProduct::create(S1, V, s, Rep::Flux))(X, a);
-    const Form c = (*InteriorProduct::create(S1, V, s, Rep::Circulation))(X, a);
-    EXPECT_GT(test::diff_max(f, c), 1e-3);
-    // The Lie derivative takes the representation too.
-    const Form L = (*lie_derivative(X, V, s, Rep::Flux))(a);
-    const auto d = ExteriorDerivative::create(M->space(1, Orientation::Straight));
-    EXPECT_LT(test::diff_max(L, (*d)(f)), 1e-12);
 }
 
 TEST(InteriorProduct, UpwindAndWenoConverge)
@@ -366,7 +328,7 @@ TEST(LieDerivative, CommutesWithD)
         for (const auto& m : mappings)
             for (bool periodic : {true, false}) {
                 const auto M = test::make_manifold(n, 4, periodic, m);
-                const auto XS = vector_space(M, Rep::Circulation);
+                const auto XS = vector_space(M, Rep::Vector);
                 const Form X = test::random_form(XS);
                 for (int k = 0; k < n; ++k) {
                     const auto V = M->space(k, Orientation::Straight);
@@ -388,12 +350,12 @@ TEST(LieDerivative, ZeroFormsAreDirectionalDerivatives)
         const auto M = test::make_manifold(2, N, true);
         const auto U = test::smooth_velocity();
         const auto XS = vector_space(M, Rep::Flux);
-        const Form X = XS->from_function(test::flux_of(U, 2), {6});
+        const Form X = velocity(XS, U, Rep::Flux);
         const auto V = M->space(0, Orientation::Straight);
         const test::TrigForm w{2, 0};
-        const Form q = V->from_function(w.value());
+        const Form q = test::from_components(V, w.value());
         const Form got = (*lie_derivative(X, V, ExtrusionScheme::centered()))(q);
-        const Form want = V->from_function(test::interior_of(U, w.derivative(), 2, 1));
+        const Form want = test::from_components(V, test::interior_of(U, w.derivative(), 2, 1));
         return test::diff_max(got, want) / want.norm_max();
     };
     const Real e1 = error(16), e2 = error(32);

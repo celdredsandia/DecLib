@@ -126,8 +126,10 @@ form is scaled or shifted.
 Vector fields
 ~~~~~~~~~~~~~
 
-The vector field :math:`X` is a discrete form in one of three
-representations (:cpp:enum:`declib::VectorRepresentation`):
+The vector field :math:`X` is one of two kinds of discrete form
+(:cpp:enum:`declib::VectorRepresentation`), and the interior product picks
+the kind from the type of the space that holds it
+(:cpp:func:`declib::representation_of`):
 
 .. list-table::
    :header-rows: 1
@@ -137,21 +139,30 @@ representations (:cpp:enum:`declib::VectorRepresentation`):
      - Form
      - :math:`u^b` read from
    * - ``Flux``
-     - :math:`(n-1)`-form :math:`i_X \mathrm{vol}`
-     - the face normal to :math:`b`, divided by its area
-   * - ``Circulation``
-     - 1-form :math:`X^\flat`
-     - the edge along :math:`b`, divided by its length
+     - twisted scalar :math:`(n-1)`-form :math:`i_X \mathrm{vol}`
+     - the cell normal to :math:`b`, divided by its measure
    * - ``Vector``
-     - 0-form with values in the tangent bundle
+     - straight 0-form with values in the tangent bundle (or a trivial
+       bundle of rank :math:`n`)
      - component :math:`b` at a vertex
 
-Each works with either orientation and on either grid mapping. The
-orientation only decides which complex holds the values. In 2D a 1-form can
-be a flux or a circulation. A twisted 1-form defaults to a flux and a
-straight one to a circulation; pass the representation to
-:cpp:func:`declib::InteriorProduct::create` or
-:cpp:func:`declib::lie_derivative` to choose the other.
+Both work on either grid mapping. Any other type, such as a straight
+:math:`(n-1)`-form, a 1-form in 3D or a twisted vector 0-form, throws
+:cpp:class:`declib::TypeError`. Build the velocity with
+:cpp:func:`declib::FormSpace::from_vector_field`, which stores the normal
+components as fluxes (see :ref:`vector-fields-on-cells`):
+
+.. code-block:: cpp
+
+   auto XS = M->space(1, Orientation::Twisted);                      // 2D fluxes
+   Form X  = XS->from_vector_field(u, FieldKind::NMinusOneForm);
+   auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5));
+
+.. code-block:: python
+
+   X = M.space(1, dl.Orientation.TWISTED).from_vector_field(u, dl.FieldKind.N_MINUS_ONE_FORM)
+   ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
+   assert ip.representation == dl.VectorRepresentation.FLUX
 
 Velocity order
 ~~~~~~~~~~~~~~
@@ -183,8 +194,8 @@ Convergence
 
 Observed rates of the relative max-norm error of :math:`i_X \alpha` against
 the de Rham map of the exact product, for a smooth non-constant velocity on
-the periodic unit cube with velocity order 6. Rates are the same for all
-three representations, both grid mappings and every degree
+the periodic unit cube with velocity order 6. Rates are the same for both
+representations, both grid mappings and every degree
 :math:`1 \le k \le n`. The full table, including :math:`L_X \alpha` for
 :math:`0 \le k \le n`, comes from ``build/tests/declib_interior_convergence``.
 

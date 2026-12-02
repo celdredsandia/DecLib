@@ -88,29 +88,15 @@ void require(const Form& f, const SpacePtr& s, const std::string& who, const cha
 
 // ---------------------------------------------------------------- representation
 
-bool can_represent(const FormType& type, int n, VectorRepresentation rep)
-{
-    switch (rep) {
-    case VectorRepresentation::Flux: return type.bundle.rank() == 1 && type.degree == n - 1;
-    case VectorRepresentation::Circulation: return type.bundle.rank() == 1 && type.degree == 1;
-    case VectorRepresentation::Vector: {
-        const BundleKind kind = type.bundle.kind();
-        return type.degree == 0 && type.bundle.rank() == n && (kind == BundleKind::Tangent || kind == BundleKind::Trivial);
-    }
-    }
-    return false;
-}
-
 VectorRepresentation representation_of(const FormType& type, int n)
 {
-    const bool flux = can_represent(type, n, VectorRepresentation::Flux);
-    const bool circ = can_represent(type, n, VectorRepresentation::Circulation);
-    if (flux && circ) return type.orientation == Orientation::Twisted ? VectorRepresentation::Flux
-                                                                      : VectorRepresentation::Circulation;
-    if (flux) return VectorRepresentation::Flux;
-    if (circ) return VectorRepresentation::Circulation;
-    if (can_represent(type, n, VectorRepresentation::Vector)) return VectorRepresentation::Vector;
-    throw TypeError("a vector field is a scalar (n-1)-form (flux), a scalar 1-form (circulation) or a "
+    if (type.orientation == Orientation::Twisted && type.bundle.rank() == 1 && type.degree == n - 1)
+        return VectorRepresentation::Flux;
+    const BundleKind kind = type.bundle.kind();
+    if (type.orientation == Orientation::Straight && type.degree == 0 && type.bundle.rank() == n &&
+        (kind == BundleKind::Tangent || kind == BundleKind::Trivial))
+        return VectorRepresentation::Vector;
+    throw TypeError("the advecting vector field is a twisted scalar (n-1)-form (a flux) or a straight "
                     "vector-valued 0-form, got a " +
                     to_string(type));
 }
@@ -174,18 +160,14 @@ int ExtrusionScheme::stencil_width() const noexcept
 
 // ---------------------------------------------------------------- interior product
 
-InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-                                 VectorRepresentation representation)
-    : vector_space_(std::move(vector_space)), form_space_(std::move(form_space)), scheme_(std::move(scheme)),
-      representation_(representation)
+InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme)
+    : vector_space_(std::move(vector_space)), form_space_(std::move(form_space)), scheme_(std::move(scheme))
 {
     const DiscreteManifold& M = form_space_->manifold();
     if (&vector_space_->manifold() != &M) throw TypeError("InteriorProduct: spaces on different manifolds");
     const int n = M.dimension();
+    representation_ = representation_of(vector_space_->type(), n);
     const VectorRepresentation rep = representation_;
-    if (!can_represent(vector_space_->type(), n, rep))
-        throw TypeError("InteriorProduct: a " + to_string(vector_space_->type()) +
-                        " cannot hold a vector field in the requested representation");
     const FormType& t = form_space_->type();
     if (t.degree < 1) throw TypeError("InteriorProduct: needs a k-form with k >= 1, got a " + to_string(t));
     if (!scheme_->supports(rep, t, M.mapping()))
@@ -195,9 +177,7 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
                         std::to_string(scheme_->stencil_width()) + "; create the topology with a wider stencil_width");
     range_ = M.space(FormType{t.degree - 1, t.orientation, t.bundle});
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    const int velocity = rep == VectorRepresentation::Flux          ? detail::VelocityFlux
-                         : rep == VectorRepresentation::Circulation ? detail::VelocityCirculation
-                                                                    : detail::VelocityVector;
+    const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
     kernel_ = std::make_shared<const detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_), e ? e->options().weno_epsilon : Real(1),
         e ? e->options().velocity_order : 2));
@@ -207,17 +187,8 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
                                                                std::shared_ptr<const InteriorScheme> scheme)
 {
     if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
-    const VectorRepresentation rep = representation_of(vector_space->type(), form_space->manifold().dimension());
-    return create(std::move(vector_space), std::move(form_space), std::move(scheme), rep);
-}
-
-std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
-                                                               std::shared_ptr<const InteriorScheme> scheme,
-                                                               VectorRepresentation representation)
-{
-    if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
     return std::shared_ptr<const InteriorProduct>(
-        new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), representation));
+        new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme)));
 }
 
 VectorRepresentation InteriorProduct::representation() const noexcept { return representation_; }

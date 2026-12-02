@@ -61,11 +61,11 @@ TEST(NaturalBoundary, StokesHoldsWithBoundaryData)
                 const auto M = test::make_manifold(n, 5, false, m);
                 const auto V = M->space(k, dual_hosted(m));
                 const PolyForm w{n, k};
-                Form a = V->from_function(w.value(), {8});
+                Form a = test::from_components(V, w.value(), {8});
                 const OpPtr d = ExteriorDerivative::create(V);
-                const Form want = d->range()->from_function(w.derivative(), {8});
+                const Form want = test::from_components(d->range(), w.derivative(), {8});
                 const Real without = test::diff_max((*d)(a), want);
-                a.set_boundary_values(BoundaryRegion::all(), w.value(), {8});
+                a.set_boundary_values(BoundaryRegion::all(), w.value(), test::components_kind(*V), {8});
                 EXPECT_TRUE(a.has_boundary_values());
                 const Real with = test::diff_max((*d)(a), want);
                 EXPECT_LT(with, 1e-12) << n << "D k=" << k << " " << test::mapping_name(m);
@@ -79,8 +79,8 @@ TEST(NaturalBoundary, FacesAreIndependent)
     const auto V = M->space(0, Orientation::Twisted);
     const PolyForm w{2, 0};
     const OpPtr d = ExteriorDerivative::create(V);
-    const Form want = d->range()->from_function(w.derivative(), {8});
-    Form a = V->from_function(w.value(), {8});
+    const Form want = test::from_components(d->range(), w.derivative(), {8});
+    Form a = test::from_components(V, w.value(), {8});
     for (int ax = 0; ax < 2; ++ax)
         for (Side s : {Side::Low, Side::High}) a.set_boundary_values(BoundaryRegion::face(ax, s), w.value(), {8});
     EXPECT_LT(test::diff_max((*d)(a), want), 1e-12);
@@ -155,11 +155,11 @@ TEST(NaturalBoundary, PoissonWithDualDirichletData)
         Form lift = V->zeros();
         lift.set_boundary_values(BoundaryRegion::all(), g);
         // Point values at dual vertices: R of a 0-form evaluates it there.
-        Form rhs = V->from_function([source](std::span<const Real> x, std::span<Scalar> o) { o[0] = source(x); });
+        Form rhs = test::from_components(V, [source](std::span<const Real> x, std::span<Scalar> o) { o[0] = source(x); });
         rhs.axpy(-1, (*L)(lift));
         Form u = V->zeros();
         inverse(L, {.rtol = 1e-12})->apply(rhs, u);
-        const Form want = V->from_function(g);
+        const Form want = test::from_components(V, g);
         return test::diff_max(u, want);
     };
     for (int n = 1; n <= 3; ++n) {

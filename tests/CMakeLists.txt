@@ -14,6 +14,7 @@ endif()
 add_executable(declib_tests
   main.cpp
   test_forms.cpp
+  test_de_rham.cpp
   test_topology.cpp
   test_exterior_derivative.cpp
   test_hodge_star.cpp

@@ -118,8 +118,8 @@ def test_hodge_laplacian_second_order(mapping):
         def lw(x, y):
             return tuple(lam * c for c in w(x, y))
 
-        y = dl.hodge_laplacian(V)(V.from_function(w))
-        exact = V.from_function(lw)
+        y = dl.hodge_laplacian(V)(V.from_function(w, kind=dl.FieldKind.ONE_FORM))
+        exact = V.from_function(lw, kind=dl.FieldKind.ONE_FORM)
         e = y.copy()
         e -= exact
         return e.norm("max") / exact.norm("max")
@@ -221,27 +221,56 @@ def test_vector_field_representations():
     a = random_form(V, 8)
     s = dl.ExtrusionScheme(velocity_order=6)
     assert s.name == "extrusion-centered-u6" and s.stencil_width == 4
-    # A constant field as a vector 0-form and as a circulation gives the same product.
-    U = M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.tangent(2)).from_function(lambda x, y: [0.3, -0.2])
-    C = M.space(1, dl.Orientation.STRAIGHT).from_function(lambda x, y: [0.3, -0.2])
+    # A constant field as a vector 0-form and as a flux gives the same product.
+    u = lambda x, y: [0.3, -0.2]  # noqa: E731
+    U = M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.tangent(2)).from_vector_field(u)
+    F = M.space(1, dl.Orientation.TWISTED).from_vector_field(u, dl.FieldKind.N_MINUS_ONE_FORM)
+    ip = dl.InteriorProduct(F.space, V, s)
+    assert ip.representation == dl.VectorRepresentation.FLUX
+    assert dl.InteriorProduct(U.space, V, s).representation == dl.VectorRepresentation.VECTOR
     r = dl.InteriorProduct(U.space, V, s)(U, a)
-    r -= dl.InteriorProduct(C.space, V, s)(C, a)
+    r -= ip(F, a)
     assert r.norm("max") < 1e-12
-    # In 2D a straight 1-form can also be read as a flux.
-    ip = dl.InteriorProduct(C.space, V, s, dl.VectorRepresentation.FLUX)
-    f = ip(C, a)
-    L = dl.lie_derivative(C, V, s, dl.VectorRepresentation.FLUX)(a)
-    L -= dl.ExteriorDerivative(ip.range)(f)
+    L = dl.lie_derivative(F, V, s)(a)
+    L -= dl.ExteriorDerivative(ip.range)(ip(F, a))
     assert L.norm("max") < 1e-12
+    # Straight 1-forms and twisted vector 0-forms do not advect.
     with pytest.raises(TypeError):
-        dl.InteriorProduct(C.space, V, s, dl.VectorRepresentation.VECTOR)
+        dl.InteriorProduct(M.space(1, dl.Orientation.STRAIGHT), V, s)
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(M.space(0, dl.Orientation.TWISTED, dl.Bundle.tangent(2)), V, s)
     with pytest.raises(ValueError):
         dl.ExtrusionScheme(velocity_order=3)
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_one_forms_and_n_minus_one_forms_in_2d(mapping):
+    N = 5
+    h = 1.0 / N
+    M = manifold(2, N, mapping=mapping)
+    u = lambda x, y: [0.0, 1.0]  # noqa: E731
+    for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED):
+        V = M.space(1, o)
+        # 2D 1-forms must say how a vector field is read.
+        with pytest.raises(TypeError):
+            V.from_function(u)
+        with pytest.raises(TypeError):
+            V.from_vector_field(u)
+        # Tangent: u . t on y-edges. Normal: nu is t turned clockwise, so
+        # an x-edge holds -u_y h.
+        t = V.from_vector_field(u, dl.FieldKind.ONE_FORM).vec
+        f = V.from_vector_field(u, dl.FieldKind.N_MINUS_ONE_FORM).vec
+        assert abs(t.max()[1] - h) < 1e-14 and abs(t.min()[1]) < 1e-14
+        assert abs(f.min()[1] + h) < 1e-14 and abs(f.max()[1]) < 1e-14
+        # from_function with a kind reads the same field the same way.
+        g = V.from_function(u, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+        g -= V.from_vector_field(u, dl.FieldKind.N_MINUS_ONE_FORM)
+        assert g.norm("max") < 1e-14
+
+
 def test_lie_derivative_commutes_with_d():
     M = manifold(2, 5, boundary=dl.Boundary.GHOSTED)
-    X = random_form(M.space(1, dl.Orientation.STRAIGHT), 6)
+    X = random_form(M.space(1, dl.Orientation.TWISTED), 6)
     V0 = M.space(0, dl.Orientation.STRAIGHT)
     d = dl.ExteriorDerivative(V0)
     s = dl.ExtrusionScheme()
@@ -260,7 +289,9 @@ def test_natural_boundary_data():
     u.set_boundary_values(dl.BoundaryRegion.all(), g, order=8)
     assert u.has_boundary_values
     d = dl.ExteriorDerivative(V)
-    want = d.range.from_function(lambda x, y: [math.exp(x) * (1 + y), math.exp(x)], order=8)
+    want = d.range.from_function(
+        lambda x, y: [math.exp(x) * (1 + y), math.exp(x)], order=8, kind=dl.FieldKind.ONE_FORM
+    )
     got = d(u.copy())
     got -= want
     assert got.norm("max") < 1e-12

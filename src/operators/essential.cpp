@@ -13,7 +13,7 @@ void apply_essential(const FormSpace& space, Mat A, Form& x, Form& b)
         IS is = space.boundary_indices(cond.region);
         if (cond.value) {
             // Prescribed values: the de Rham map of the condition's function.
-            Form g = space.from_function(*cond.value);
+            Form g = space.from_function(*cond.value, cond.kind);
             Vec sub;
             DECLIB_PETSC(VecGetSubVector(g.global_vec(), is, &sub));
             DECLIB_PETSC(VecISCopy(x.global_vec(), is, SCATTER_FORWARD, sub));

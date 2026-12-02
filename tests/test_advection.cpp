@@ -45,7 +45,7 @@ Real energy(const Advection& adv, const Form& q)
 Form streamfunction_flux(const std::shared_ptr<const DiscreteManifold>& M)
 {
     const auto P = M->space(0, Orientation::Twisted);
-    const Form psi = P->from_function([](std::span<const Real> x, std::span<Scalar> o) {
+    const Form psi = test::from_components(P, [](std::span<const Real> x, std::span<Scalar> o) {
         o[0] = std::sin(test::pi * x[0]) * std::sin(test::pi * x[1]) / test::pi;
     });
     const OpPtr d = ExteriorDerivative::create(P);
@@ -54,7 +54,7 @@ Form streamfunction_flux(const std::shared_ptr<const DiscreteManifold>& M)
 
 Form initial_blob(const SpacePtr& V)
 {
-    return V->from_function([](std::span<const Real> x, std::span<Scalar> o) {
+    return test::from_components(V, [](std::span<const Real> x, std::span<Scalar> o) {
         Real r2 = 0;
         for (std::size_t a = 0; a < x.size(); ++a) r2 += (x[a] - 0.35) * (x[a] - 0.35);
         o[0] = std::exp(-r2 / 0.02);
@@ -138,7 +138,7 @@ TEST(Advection, ConservesEnergyIn3D)
 {
     const auto M = test::make_manifold(3, 8, true);
     const auto U = test::smooth_velocity();
-    const Form X = M->space(2, Orientation::Twisted)->from_function(test::flux_of(U, 3));
+    const Form X = M->space(2, Orientation::Twisted)->from_vector_field(test::vector_of(U, 3));
     const auto adv = make_advection(X, M->space(0, Orientation::Straight));
     Form q = initial_blob(adv.V);
     const Real drift = energy_drift(adv, q, 0.02, 10);
@@ -152,15 +152,16 @@ TEST(Advection, TranslatesAtSecondOrder)
     auto error = [&](PetscInt N) {
         const auto M = test::make_manifold(2, N, true);
         const auto Vx = M->space(1, Orientation::Twisted);
-        const Form X = Vx->from_function(test::flux_of([&](std::span<const Real>, Real* v) { v[0] = u[0]; v[1] = u[1]; }, 2));
+        const Form X = Vx->from_vector_field(test::vector_of([&](std::span<const Real>, Real* v) { v[0] = u[0]; v[1] = u[1]; }, 2),
+                                                 FieldKind::NMinusOneForm);
         const auto V = M->space(0, Orientation::Straight);
         const auto adv = make_advection(X, V);
         auto q0 = [](Real x, Real y) { return std::sin(2 * test::pi * x) * std::cos(2 * test::pi * y); };
-        Form q = V->from_function([&](std::span<const Real> x, std::span<Scalar> o) { o[0] = q0(x[0], x[1]); });
+        Form q = test::from_components(V, [&](std::span<const Real> x, std::span<Scalar> o) { o[0] = q0(x[0], x[1]); });
         const Real T = 0.25;
         const int steps = static_cast<int>(N); // dt ~ h keeps the time error at second order too
         (void)energy_drift(adv, q, T / steps, steps);
-        const Form want = V->from_function(
+        const Form want = test::from_components(V, 
             [&](std::span<const Real> x, std::span<Scalar> o) { o[0] = q0(x[0] - u[0] * T, x[1] - u[1] * T); });
         return test::diff_max(q, want);
     };
@@ -178,10 +179,10 @@ TEST(Advection, WenoIsNonOscillatory)
         const auto M = test::make_manifold(1, 64, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
         const auto V = M->space(0, Orientation::Straight);
         const auto XS = M->space(0, Orientation::Twisted);
-        const Form X = XS->from_function([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; });
+        const Form X = test::from_components(XS, [](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; });
         const OpPtr d = ExteriorDerivative::create(V);
         const auto ip = InteriorProduct::create(XS, d->range(), s);
-        Form q = V->from_function([](std::span<const Real> x, std::span<Scalar> o) {
+        Form q = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> o) {
             o[0] = (x[0] > 0.25 && x[0] < 0.6) ? 1.0 : 0.0;
         });
         auto rate = [&](const Form& v) {

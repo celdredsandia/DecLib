@@ -19,11 +19,11 @@ using namespace declib;
 
 namespace {
 
-enum class Rep { Flux, Circulation, Vector };
+enum class Rep { Flux, Vector };
 
 Real weno_epsilon = 1;
 
-const char* rep_name(Rep r) { return r == Rep::Flux ? "flux" : r == Rep::Circulation ? "circ" : "vector"; }
+const char* rep_name(Rep r) { return r == Rep::Flux ? "flux" : "vector"; }
 
 struct Errors {
     Real ix = 0; // i_X alpha
@@ -39,27 +39,21 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
     const auto s = ExtrusionScheme::create(o);
     const auto M = test::make_manifold(n, N, true, m, 1, PETSC_COMM_WORLD, s->stencil_width());
     const auto U = test::smooth_velocity();
-    SpacePtr XS;
-    FormFunction xf;
-    switch (rep) {
-    case Rep::Flux: XS = M->space(n - 1, Orientation::Twisted), xf = test::flux_of(U, n); break;
-    case Rep::Circulation: XS = M->space(1, Orientation::Straight), xf = test::circulation_of(U, n); break;
-    case Rep::Vector:
-        XS = M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
-        xf = test::vector_of(U, n);
-        break;
-    }
-    const Form X = XS->from_function(xf, {6});
+    // The velocity is a flux (twisted (n-1)-form) or a straight tangent vector 0-form.
+    const SpacePtr XS = rep == Rep::Flux ? M->space(n - 1, Orientation::Twisted)
+                                         : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+    const Form X = XS->from_vector_field(test::vector_of(U, n),
+                                         rep == Rep::Flux ? FieldKind::NMinusOneForm : FieldKind::Components, {6});
     const test::TrigForm w{n, k};
     const auto V = M->space(k, Orientation::Straight);
-    const Form a = V->from_function(w.value(), {6});
+    const Form a = test::from_components(V, w.value(), {6});
     Errors e;
     // L_X alpha = i_X d alpha + d i_X alpha; R(d i_X alpha) = d R(i_X alpha) exactly.
     Form lie = V->zeros(), want_lie = V->zeros();
     if (k >= 1) {
         const auto ip = InteriorProduct::create(XS, V, s);
         const Form got = (*ip)(X, a);
-        const Form want = ip->range()->from_function(test::interior_of(U, w.value(), n, k), {6});
+        const Form want = test::from_components(ip->range(), test::interior_of(U, w.value(), n, k), {6});
         e.ix = test::diff_max(got, want) / want.norm_max();
         const OpPtr d = ExteriorDerivative::create(ip->range());
         lie.axpy(1, (*d)(got));
@@ -70,7 +64,7 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
         const auto ip = InteriorProduct::create(XS, d->range(), s);
         const test::TrigForm w1{n, k};
         lie.axpy(1, (*ip)(X, (*d)(a)));
-        want_lie.axpy(1, V->from_function(test::interior_of(U, w1.derivative(), n, k + 1), {6}));
+        want_lie.axpy(1, test::from_components(V, test::interior_of(U, w1.derivative(), n, k + 1), {6}));
     }
     e.lie = test::diff_max(lie, want_lie) / want_lie.norm_max();
     return e;
@@ -106,7 +100,7 @@ int main(int argc, char** argv)
             const PetscInt c0 = base > 0 ? base : (n == 1 ? 32 : n == 2 ? 16 : 8);
             const PetscInt grids[3] = {c0, 2 * c0, 4 * c0};
             for (int k = 0; k <= n; ++k)
-                for (Rep rep : {Rep::Flux, Rep::Circulation, Rep::Vector})
+                for (Rep rep : {Rep::Flux, Rep::Vector})
                     for (Reconstruction r : {Reconstruction::Centered, Reconstruction::WENO3, Reconstruction::WENO5})
                         for (int vo : {2, 4, 6}) {
                             if (!only.empty() && only != recon_name(r)) continue;

@@ -110,6 +110,15 @@ public:
      */
     void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, Quadrature quad = {});
 
+    /**
+     * @brief Prescribe natural boundary data given as a field read as @p kind.
+     *
+     * As set_boundary_values(region, omega, quad), with @p omega read as
+     * @p kind (see FieldKind); degree-1 forms in 2D must use this overload.
+     */
+    void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
+                             Quadrature quad = {});
+
     /// @brief Reset all natural boundary data to zero.
     void clear_boundary_values();
 

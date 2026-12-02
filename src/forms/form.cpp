@@ -136,11 +136,18 @@ void Form::commit_local()
 
 void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, Quadrature quad)
 {
+    set_boundary_values(region, omega, FieldKind::Components, quad);
+}
+
+void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
+                               Quadrature quad)
+{
     if (space_->cells().complex != Complex::Dual)
         throw TypeError("Form::set_boundary_values: forms hosted on the primal complex take essential "
                         "conditions (FormSpace::with_essential), not natural boundary data");
     (void)local_vec();
-    space_->manifold().geometry().de_rham_boundary(omega, region, *this, quad);
+    const FormFunction components = components_of(omega, kind, space_->type(), space_->manifold().dimension());
+    space_->manifold().geometry().de_rham_boundary(components, region, *this, quad);
     boundary_revision_ = next_revision++;
     has_boundary_ = true;
 }

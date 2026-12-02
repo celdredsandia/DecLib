@@ -106,7 +106,3 @@ Done when: WENO5 measures fifth order for every degree in
 - **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
   WENO5 overshoot at a step from about 1% to about 0.3%, but WENO3 then
   needs grids roughly twice as fine to reach third order.
-- **`from_vector_field` helper.** A de Rham map that takes a vector field and
-  produces its flux, circulation or vector 0-form in a chosen space, instead
-  of writing the components by hand (the tests do it with `flux_of`,
-  `circulation_of` and `vector_of`).
