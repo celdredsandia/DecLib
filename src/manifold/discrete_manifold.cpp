@@ -8,19 +8,27 @@
 namespace declib {
 
 DiscreteManifold::DiscreteManifold(std::shared_ptr<const Topology> topology, std::shared_ptr<const Geometry> geometry,
-                                   GridMapping mapping)
-    : topology_(std::move(topology)), geometry_(std::move(geometry)), mapping_(mapping)
+                                   GridMapping mapping, std::vector<std::shared_ptr<const Connection>> connections)
+    : topology_(std::move(topology)), geometry_(std::move(geometry)), mapping_(mapping),
+      connections_(std::move(connections))
 {}
 
 std::shared_ptr<const DiscreteManifold> DiscreteManifold::create(std::shared_ptr<const Topology> topology,
                                                                  std::shared_ptr<const Geometry> geometry,
-                                                                 GridMapping mapping)
+                                                                 GridMapping mapping,
+                                                                 std::vector<std::shared_ptr<const Connection>> connections)
 {
     if (!topology || !geometry) throw Error("DiscreteManifold::create: null topology or geometry");
     if (&geometry->topology() != topology.get())
         throw Error("DiscreteManifold::create: the geometry belongs to a different topology");
+    for (std::size_t i = 0; i < connections.size(); ++i) {
+        if (!connections[i]) throw Error("DiscreteManifold::create: null connection");
+        for (std::size_t j = 0; j < i; ++j)
+            if (connections[j]->bundle() == connections[i]->bundle())
+                throw TypeError("DiscreteManifold::create: two connections for the same bundle");
+    }
     return std::shared_ptr<const DiscreteManifold>(
-        new DiscreteManifold(std::move(topology), std::move(geometry), mapping));
+        new DiscreteManifold(std::move(topology), std::move(geometry), mapping, std::move(connections)));
 }
 
 const Topology& DiscreteManifold::topology() const noexcept { return *topology_; }
@@ -62,18 +70,12 @@ SpacePtr DiscreteManifold::space(int k, Orientation o, Bundle bundle) const
     return space(FormType{k, o, bundle});
 }
 
-void DiscreteManifold::set_connection(std::shared_ptr<const Connection> connection)
-{
-    if (!connection) throw Error("DiscreteManifold::set_connection: null connection");
-    std::erase_if(connections_, [&](const auto& c) { return c->bundle() == connection->bundle(); });
-    connections_.push_back(std::move(connection));
-}
-
-const Connection* DiscreteManifold::connection(const Bundle& bundle) const noexcept
+std::shared_ptr<const Connection> DiscreteManifold::connection(const Bundle& bundle) const
 {
     for (const auto& c : connections_)
-        if (c->bundle() == bundle) return c.get();
-    return nullptr;
+        if (c->bundle() == bundle) return c;
+    if (bundle.kind() == BundleKind::Custom) return nullptr;
+    return TrivialConnection::create(bundle);
 }
 
 } // namespace declib

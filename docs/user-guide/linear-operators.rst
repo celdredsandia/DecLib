@@ -97,8 +97,9 @@ on the opposite complex. This is the pairing adjoint of :math:`d`, and
 ``pairing_adjoint()`` returns it as an exterior derivative, without building a
 transpose.
 
-Bundle-valued forms are differentiated componentwise, which needs a trivial
-bundle; the covariant derivative for other bundles is not implemented yet.
+:cpp:class:`declib::ExteriorDerivative` takes scalar forms and forms valued
+in a trivial bundle :math:`\mathbb{R}^r`. Tangent- and cotangent-valued
+forms use the covariant exterior derivative below.
 
 .. code-block:: cpp
 
@@ -107,6 +108,73 @@ bundle; the covariant derivative for other bundles is not implemented yet.
    Form w  = V1->from_function(omega, FieldKind::OneForm);   // dx-coefficients of a 1-form
    Form dw = (*d1)(w);
    auto dT = d1->pairing_adjoint();                   // d on twisted (n-2)-forms, sign (-1)^(k+1) = +1
+
+.. _covariant-exterior-derivative:
+
+Connections and the covariant exterior derivative
+-------------------------------------------------
+
+A form valued in a vector bundle :math:`E` (:cpp:class:`declib::Bundle`:
+tangent, cotangent or trivial) stores one fiber element per cell, in a frame
+attached to that cell. Its derivative compares fibers at a cell and at the
+cells in its boundary, which needs the parallel transport
+:math:`U(\tau \to \sigma)` between their frames: a
+:cpp:class:`declib::Connection`. The covariant exterior derivative
+:cpp:class:`declib::CovariantExteriorDerivative` maps :math:`E`-valued
+:math:`k`-forms to :math:`E`-valued :math:`(k+1)`-forms of the same
+orientation,
+
+.. math::
+
+   (d^\nabla \alpha)_\sigma = \sum_{\tau \in \partial\sigma} [\sigma : \tau]\, U(\tau \to \sigma)\, \alpha_\tau ,
+
+with :math:`[\sigma : \tau]` the incidence signs of :math:`d`.
+
+**The trivial connection.** Every geometry in DecLib++ is a domain of
+:math:`\mathbb{R}^n`, and bundle-valued forms are expressed in the global
+Cartesian frame: :math:`\partial_1, \dots, \partial_n` for tangent vectors,
+:math:`dx^1, \dots, dx^n` for covectors and the standard basis for
+:math:`\mathbb{R}^r`. The frame is the same at every cell, so the
+Levi-Civita connection of :math:`\mathbb{R}^n` transports by the identity,
+:math:`U = I`. That is :cpp:class:`declib::TrivialConnection`. It does not
+read the geometry, so it is the same on uniform, rectilinear and curvilinear
+grids. With it
+
+- :math:`d^\nabla` is :math:`d` applied to each fiber component, value for
+  value;
+- the connection is flat, so :math:`d^\nabla \circ d^\nabla = 0` to
+  round-off;
+- :math:`d^\nabla` commutes with the de Rham map, component by component;
+- its pairing adjoint is exact, :math:`(-1)^{k+1} d^\nabla` on the dual
+  bundle (tangent and cotangent swap) and the opposite complex.
+
+:cpp:func:`declib::DiscreteManifold::connection` returns the connection
+used for a bundle: one passed to :cpp:func:`declib::DiscreteManifold::create`
+for that bundle, otherwise the trivial connection. Connections whose
+transport is not the identity, such as those of non-Cartesian frames or of
+curved surfaces, are not implemented yet; ``CovariantExteriorDerivative``
+throws for them.
+
+The codifferential and the Hodge Laplacian below use :math:`d^\nabla` on
+tangent- and cotangent-valued forms, so with the trivial connection they act
+componentwise too.
+
+.. code-block:: cpp
+
+   auto T  = Bundle::tangent(M->dimension());
+   auto V0 = M->space(0, Orientation::Straight, T);       // vector fields at vertices
+   auto dn = CovariantExteriorDerivative::create(V0);     // -> tangent-valued 1-forms
+   Form grad_u = (*dn)(u);                                // the gradient of each component
+   bool flat = M->connection(T)->is_flat();               // true
+   OpPtr L = hodge_laplacian(V0);                          // vector Laplacian, built from d_nabla
+
+.. code-block:: python
+
+   T = dl.Bundle.tangent(M.dimension)
+   V0 = M.space(0, dl.Orientation.STRAIGHT, T)
+   dn = dl.CovariantExteriorDerivative(V0)
+   grad_u = dn(u)
+   assert M.connection(T).is_trivial
 
 Hodge star
 ----------
@@ -156,7 +224,8 @@ Derived operators
        :math:`(k-1)`-forms
      - :cpp:func:`declib::codifferential`
    * - Hodge Laplacian
-     - :math:`\Delta = d\delta + \delta d`
+     - :math:`\Delta = d\delta + \delta d` (:math:`d^\nabla` on tangent and
+       cotangent bundles)
      - :cpp:func:`declib::hodge_laplacian`
    * - Mass matrix
      - :math:`M = \star`, the inner product (see :doc:`pairings`)

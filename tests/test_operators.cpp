@@ -120,8 +120,4 @@ TEST(Operators, IndependentOfDecomposition)
         }
 }
 
-TEST(Operators, NotYetImplemented)
-{
-    const auto M = test::make_manifold(2, 4, true);
-    EXPECT_THROW((void)CovariantDerivative::create(M->space(0, Orientation::Straight)), Error);
-}
+

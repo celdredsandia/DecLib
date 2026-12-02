@@ -7,8 +7,9 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::Galerkin` and `HodgeScheme::HighOrder`, `CovariantDerivative`,
-wedge products with twisted arguments, and `Backend::Plex` spaces.
+`HodgeScheme::Galerkin` and `HodgeScheme::HighOrder`,
+`CovariantExteriorDerivative` with a connection whose transport is not the
+identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -59,19 +60,21 @@ so they need the Galerkin star.
 Done when: the Hodge Laplacian and Poisson solves converge at second order
 on a curvilinear grid.
 
-## Connections and the covariant derivative
+## Non-trivial connections
 
-Bundle-valued forms are differentiated componentwise, which needs a trivial
-bundle.
+`TrivialConnection` and `CovariantExteriorDerivative` exist: every geometry
+is a domain of R^n and bundle-valued forms use the global Cartesian frame, so
+parallel transport is the identity and d∇ acts componentwise. Connections
+are passed to `DiscreteManifold::create`. Still to do, once a frame can vary
+from cell to cell (curved surfaces on `DMPlex`, or a non-Cartesian frame
+chosen on purpose):
 
-- Implement `Connection` (parallel transport across cells) and
-  `CovariantDerivative`, the covariant exterior derivative.
-- Resolve the API problem that `DiscreteManifold::set_connection` is
-  non-const, while manifolds are shared as `shared_ptr<const
-  DiscreteManifold>`.
+- a `Connection` with stored transport matrices (`TransportField`) and its
+  curvature;
+- `CovariantExteriorDerivative` for non-identity transport.
 
-Done when: d∇ ∘ d∇ = 0 holds to round-off for flat connections, and its
-curvature matches the continuum curvature for non-flat ones.
+Done when: d∇ ∘ d∇ = 0 holds to round-off for flat non-trivial connections,
+and the curvature matches the continuum curvature for non-flat ones.
 
 ## Unstructured grids on DMPlex
 

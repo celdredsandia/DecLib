@@ -33,6 +33,15 @@ machines with fewer cores.
    ``shell``, :math:`d R = R d` (Stokes), and the structured pairing adjoint
    against the generic one, for :math:`n = 1, 2, 3`, all degrees, both
    mappings, both orientations, periodic and bounded grids.
+``test_covariant.cpp``
+   Connections and the covariant exterior derivative: the trivial
+   connection for every bundle with a global frame, attached connections,
+   :math:`d^\nabla \circ d^\nabla = 0`, :math:`d^\nabla` equal to the
+   componentwise :math:`d` (through ``apply``, ``assemble`` and ``shell``),
+   :math:`d^\nabla R = R\, d^\nabla` for vector-valued forms, the exact
+   pairing adjoint on the dual bundle, independence from the geometry, and
+   the Hodge Laplacian of vector-valued forms, for tangent, cotangent and
+   trivial bundles on both mappings and both orientations.
 ``test_hodge_star.cpp``
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
    :math:`\langle a, \star a \rangle`, half cells at the boundary.

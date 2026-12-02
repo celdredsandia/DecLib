@@ -18,11 +18,14 @@ namespace declib {
 /**
  * @brief Codifferential \f$\delta = (-1)^{n(k+1)+1} \star^{-1} d \star\f$ on @p space.
  *
- * Maps \f$k\f$-forms to \f$(k-1)\f$-forms of the same orientation.
+ * Maps \f$k\f$-forms to \f$(k-1)\f$-forms of the same orientation. On
+ * forms valued in a non-trivial bundle (tangent, cotangent) \f$d\f$ is the
+ * CovariantExteriorDerivative.
  */
 [[nodiscard]] OpPtr codifferential(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
-/// @brief Hodge Laplacian \f$\Delta = d\delta + \delta d\f$ on @p space.
+/// @brief Hodge Laplacian \f$\Delta = d\delta + \delta d\f$ on @p space, with
+///        \f$d^\nabla\f$ in place of \f$d\f$ on non-trivial bundles.
 [[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**

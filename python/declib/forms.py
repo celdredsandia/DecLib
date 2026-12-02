@@ -65,6 +65,14 @@ class Bundle:
         """Whether operators can act componentwise."""
         return self.kind in (BundleKind.SCALAR, BundleKind.TRIVIAL)
 
+    def dual(self) -> Bundle:
+        """The dual bundle :math:`E^*`: tangent and cotangent swap, others are self-dual.
+
+        Mirror of :cpp:func:`declib::Bundle::dual`.
+        """
+        swap = {BundleKind.TANGENT: BundleKind.COTANGENT, BundleKind.COTANGENT: BundleKind.TANGENT}
+        return Bundle(swap.get(self.kind, self.kind), self.rank, self.fiber_orientation)
+
 
 @dataclass(frozen=True)
 class FormType:
@@ -191,10 +199,10 @@ class FormSpace:
         return self.manifold is other.manifold and self.type == other.type
 
     def dual_space(self) -> FormSpace:
-        """The space paired with this one: degree :math:`n-k`, opposite orientation."""
+        """The space paired with this one: degree :math:`n-k`, opposite orientation, dual bundle."""
         n = self.manifold.dimension
         return self.manifold.space(n - self.type.degree, self.type.orientation.opposite(),
-                                   self.type.bundle)
+                                   self.type.bundle.dual())
 
     def zeros(self) -> Form:
         """A new form with all values zero."""

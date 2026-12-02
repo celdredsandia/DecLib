@@ -40,6 +40,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/detail/petsc.cpp
     src/forms/form.cpp
     src/forms/form_space.cpp
+    src/geometry/connection.cpp
     src/manifold/discrete_manifold.cpp
     src/operators/bilinear_operator.cpp
     src/operators/derived.cpp

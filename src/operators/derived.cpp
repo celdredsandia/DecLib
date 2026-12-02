@@ -6,6 +6,17 @@
 
 namespace declib {
 
+namespace {
+
+// d on scalar and trivial bundles, d^nabla on the others.
+OpPtr derivative(const SpacePtr& space)
+{
+    if (space->type().bundle.is_trivial()) return ExteriorDerivative::create(space);
+    return CovariantExteriorDerivative::create(space);
+}
+
+} // namespace
+
 OpPtr codifferential(SpacePtr space, HodgeScheme scheme)
 {
     if (!space) throw Error("codifferential: null space");
@@ -14,7 +25,7 @@ OpPtr codifferential(SpacePtr space, HodgeScheme scheme)
     if (k < 1) throw TypeError("codifferential: needs a k-form with k >= 1");
     // delta = (-1)^(n(k+1)+1) star d star
     const OpPtr s1 = HodgeStar::create(space, scheme);
-    const OpPtr d = ExteriorDerivative::create(s1->range());
+    const OpPtr d = derivative(s1->range());
     const OpPtr s2 = HodgeStar::create(d->range(), scheme);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     return sign * (s2 * (d * s1));
@@ -27,12 +38,12 @@ OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
     const int k = space->type().degree;
     OpPtr dd, dd2;
     if (k < n) {
-        const OpPtr d = ExteriorDerivative::create(space);
+        const OpPtr d = derivative(space);
         dd = codifferential(d->range(), scheme) * d;
     }
     if (k > 0) {
         const OpPtr delta = codifferential(space, scheme);
-        dd2 = OpPtr(ExteriorDerivative::create(delta->range())) * delta;
+        dd2 = derivative(delta->range()) * delta;
     }
     if (dd && dd2) return dd2 + dd;
     return dd ? dd : dd2;

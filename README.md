@@ -44,6 +44,11 @@ Implemented and tested on CPU (OpenMP backend):
   integrals for 1-forms and normal fluxes for (n−1)-forms, with the normal
   set by the edge or face orientation. In 2D a degree-1 form names which
   one it is.
+- Connections and the covariant exterior derivative d∇ for tangent-,
+  cotangent- and R^r-valued forms. Forms use the global Cartesian frame, so
+  the connection is trivial on every geometry and d∇ is d on each fiber
+  component; the codifferential and Hodge Laplacian of bundle-valued forms
+  use d∇.
 - Python bindings (pybind11) with petsc4py interop.
 
 The Hodge Laplacian converges at second order for every form degree in 1D–3D
@@ -54,7 +59,7 @@ conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
 forms, non-diagonal Hodge stars, rectilinear and mapped geometries,
-connections for bundle-valued forms, and unstructured grids on `DMPlex`.
+connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
 ## Example

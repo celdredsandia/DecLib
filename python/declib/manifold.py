@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from declib import _core
 from declib.core import Orientation
 from declib.forms import Bundle, FormSpace, FormType
 from declib.geometry import Geometry
 from declib.mapping import GridMapping
 from declib.topology import Topology
+
+
+@dataclass(frozen=True)
+class Connection:
+    """The connection a manifold uses for one bundle.
+
+    Mirror of :cpp:class:`declib::Connection`. Every bundle other than a
+    custom one gets the trivial connection of the global Cartesian frame
+    (:cpp:class:`declib::TrivialConnection`): parallel transport is the
+    identity, whatever the geometry.
+    """
+
+    bundle: Bundle
+    is_trivial: bool
+    """Every transport is the identity."""
+    is_flat: bool
+    """The curvature vanishes, so :math:`d^\\nabla \\circ d^\\nabla = 0`."""
 
 
 class DiscreteManifold:
@@ -63,3 +82,11 @@ class DiscreteManifold:
                                     b.fiber_orientation.value)
             self._spaces[ftype] = FormSpace._from_impl(self, ftype, impl)
         return self._spaces[ftype]
+
+    def connection(self, bundle: Bundle) -> Connection | None:
+        """The connection used for forms valued in ``bundle``.
+
+        Mirror of :cpp:func:`declib::DiscreteManifold::connection`.
+        """
+        info = self._impl.connection(bundle.kind.value, bundle.rank, bundle.fiber_orientation.value)
+        return None if info is None else Connection(bundle, *info)
