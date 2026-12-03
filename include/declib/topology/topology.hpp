@@ -73,9 +73,6 @@ public:
      */
     [[nodiscard]] virtual Mat incidence(CellSet cells) const = 0;
 
-    /// @brief How the dual complex is closed at non-periodic boundaries.
-    [[nodiscard]] virtual DualBoundary dual_boundary() const noexcept = 0;
-
     /// @brief Halo width in cells, fixed at creation by the widest operator stencil.
     [[nodiscard]] virtual int stencil_width() const noexcept = 0;
 };

@@ -98,7 +98,6 @@ struct MeshInfo {
     int dim = 0;
     long long cells[3] = {1, 1, 1};
     stag::Boundary boundary[3] = {stag::Boundary::Periodic, stag::Boundary::Periodic, stag::Boundary::Periodic};
-    DualBoundary dual = DualBoundary::Extended;
     long long stencil_width = 1;
     Real lengths[3] = {1, 1, 1};
     Real origin[3] = {0, 0, 0};
@@ -113,7 +112,7 @@ bool same_real(Real a, Real b) { return std::abs(a - b) <= 1e-12 * std::max<Real
 
 bool same_mesh(const MeshInfo& a, const MeshInfo& b)
 {
-    if (a.dim != b.dim || a.dual != b.dual || a.stencil_width != b.stencil_width ||
+    if (a.dim != b.dim || a.stencil_width != b.stencil_width ||
         a.straight_on_primal != b.straight_on_primal)
         return false;
     for (int i = 0; i < a.dim; ++i)
@@ -143,7 +142,6 @@ bool fill_info(const DiscreteManifold& M, MeshInfo& info)
         info.ranks.push_back(static_cast<long long>(own[a].size()));
         info.ownership[a].assign(own[a].begin(), own[a].end());
     }
-    info.dual = topo->dual_boundary();
     info.stencil_width = topo->stencil_width();
     info.straight_on_primal = M.mapping() == GridMapping::straight_on_primal();
     return true;
@@ -164,7 +162,7 @@ void write_mesh(PetscViewer v, const std::string& g, const MeshInfo& m)
     std::string b;
     for (int a = 0; a < m.dim; ++a) b += (a ? "," : "") + to_str(m.boundary[a]);
     h::write_attr(v, g, "boundary", b);
-    h::write_attr(v, g, "dual_boundary", std::string(m.dual == DualBoundary::Extended ? "extended" : "truncated"));
+    h::write_attr(v, g, "dual_boundary", std::string("extended")); // the only dual closure; kept for the layout
     h::write_attr(v, g, "stencil_width", m.stencil_width);
     h::write_attr(v, g, "mapping", std::string(m.straight_on_primal ? "straight_on_primal" : "twisted_on_primal"));
     h::write_attr(v, g, "geometry", std::string("uniform"));
@@ -196,7 +194,8 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
         m.origin[a] = origin[static_cast<std::size_t>(a)];
         m.boundary[a] = boundary_of(bnd[static_cast<std::size_t>(a)]);
     }
-    m.dual = h::read_string_attr(v, g, "dual_boundary") == "truncated" ? DualBoundary::Truncated : DualBoundary::Extended;
+    if (h::read_string_attr(v, g, "dual_boundary") != "extended")
+        throw Error("checkpoint file: unsupported dual boundary in " + g);
     m.stencil_width = h::read_int_attr(v, g, "stencil_width");
     m.straight_on_primal = h::read_string_attr(v, g, "mapping") == "straight_on_primal";
     if (h::has_attr(v, g, "ranks")) m.ranks = h::read_int_array_attr(v, g, "ranks");
@@ -218,7 +217,6 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
         if (!ranks.empty()) o.ranks[a] = ranks[static_cast<std::size_t>(a)];
         else if (reuse_layout) o.ownership[a].assign(m.ownership[a].begin(), m.ownership[a].end());
     }
-    o.dual_boundary = m.dual;
     o.stencil_width = static_cast<int>(m.stencil_width);
     auto topo = stag::Topology<Dim>::create(comm, o);
     typename stag::UniformGeometry<Dim>::Options go;

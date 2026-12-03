@@ -18,14 +18,12 @@ Orientation primal_orientation(const GridMapping& m)
 
 // A manifold on [0, L0] x [0, L1] x [0, L2] with non-periodic boundaries.
 std::shared_ptr<const DiscreteManifold> box_manifold(int n, std::array<PetscInt, 3> N, std::array<Real, 3> L,
-                                                     GridMapping m = GridMapping::straight_on_primal(),
-                                                     DualBoundary db = DualBoundary::Extended)
+                                                     GridMapping m = GridMapping::straight_on_primal())
 {
     auto build = [&]<int Dim>() {
         typename stag::Topology<Dim>::Options o;
         for (int a = 0; a < Dim; ++a) o.cells[a] = N[a];
         o.boundary.fill(stag::Boundary::Ghosted);
-        o.dual_boundary = db;
         auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
         typename stag::UniformGeometry<Dim>::Options g;
         for (int a = 0; a < Dim; ++a) g.lengths[a] = L[a];
@@ -406,13 +404,10 @@ TEST(BoundaryOperators, PeriodicAndValidation)
     const Form a = test::random_form(V0);
     EXPECT_EQ((*BoundaryInnerProduct::create(V0))(a, a), 0);
     EXPECT_EQ((*Trace::create(V0))(a).norm_max(), 0);
-    // n-forms have no trace; truncated dual boundaries have no boundary cells.
+    // n-forms have no trace.
     const auto M = box_manifold(2, {4, 4, 1}, {1, 1, 1});
     EXPECT_THROW((void)BoundaryHodgeStar::create(M->space(2, Orientation::Straight)), TypeError);
     EXPECT_THROW((void)BoundaryTopologicalPairing::create(M->space(2, Orientation::Twisted)), TypeError);
-    const auto T = box_manifold(2, {4, 4, 1}, {1, 1, 1}, GridMapping::straight_on_primal(), DualBoundary::Truncated);
-    EXPECT_THROW((void)BoundaryInnerProduct::create(T->space(0, Orientation::Straight)), TypeError);
-    EXPECT_THROW((void)T->boundary_space(0, Orientation::Straight), TypeError);
     // The boundary star acts on boundary forms.
     const auto S = BoundaryHodgeStar::create(M->space(1, Orientation::Straight));
     EXPECT_THROW((void)(*S)(M->space(1, Orientation::Straight)->zeros()), TypeError);
@@ -459,4 +454,144 @@ TEST(InnerProduct, IsPairingWithTheStar)
     Form one = M->space(0, Orientation::Straight)->zeros();
     one.fill(1);
     EXPECT_NEAR((*InnerProduct::create(one.space_ptr()))(one, one), 1.5, 1e-12);
+}
+
+// ---------------------------------------------------------- boundary derivative
+
+TEST(BoundaryExteriorDerivative, SquaresToZeroAndCommutesWithTrace)
+{
+    for (int n : {2, 3})
+        for (const auto& m : mappings)
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                for (int k = 0; k <= n - 2; ++k) {
+                    const auto M = box_manifold(n, {5, 4, 3}, {1.0, 1.3, 0.7}, m);
+                    const SpacePtr V = M->space(k, o);
+                    const auto D = BoundaryExteriorDerivative::create(V);
+                    EXPECT_TRUE(D->domain()->is_boundary());
+                    EXPECT_EQ(D->range()->type().degree, k + 1);
+                    const Form a = test::random_form(D->domain());
+                    const Form da = (*D)(a);
+                    EXPECT_GT(da.norm_max(), 0) << label(n, k, m);
+                    if (k + 1 <= n - 2) {
+                        const Form dda = (*BoundaryExteriorDerivative::create(D->range()))(da);
+                        EXPECT_LT(dda.norm_max(), 1e-12) << label(n, k, m);
+                    }
+                    // Assembled matrix and transpose agree with apply.
+                    Mat A = D->assemble(MATAIJ);
+                    Form y = D->range()->zeros();
+                    MatMult(A, a.global_vec(), y.global_vec());
+                    EXPECT_LT(test::diff_max(y, da), 1e-13) << label(n, k, m);
+                    const Form b = test::random_form(D->range());
+                    Form tb = D->domain()->zeros();
+                    D->apply_transpose(b, tb);
+                    EXPECT_NEAR(test::dot(da, b), test::dot(a, tb), 1e-10) << label(n, k, m);
+                    MatDestroy(&A);
+                    if (M->space(k, o)->cells().complex != Complex::Primal) continue;
+                    // tr d u = d tr u exactly.
+                    const Form u = test::random_form(V);
+                    const Form lhs = (*Trace::create(M->space(k + 1, o)))((*ExteriorDerivative::create(V))(u));
+                    const Form rhs = (*D)((*Trace::create(V))(u));
+                    EXPECT_LT(test::diff_max(lhs, rhs), 1e-12) << label(n, k, m);
+                }
+}
+
+TEST(BoundaryExteriorDerivative, StokesOnTheBoundary)
+{
+    // d R = R d for the de Rham map of the boundary spaces, primal and dual:
+    // on each boundary cell, the integral of d w is the integral of w over
+    // its boundary. Exact up to quadrature error.
+    for (int n : {2, 3})
+        for (const auto& m : mappings)
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                for (int k = 0; k <= n - 2; ++k) {
+                    const auto M = box_manifold(n, {6, 5, 4}, {1.0, 1.3, 0.7}, m);
+                    const test::TrigForm w{n, k};
+                    const SpacePtr B = M->boundary_space(k, o);
+                    const SpacePtr B1 = M->boundary_space(k + 1, o);
+                    const Form lhs = (*BoundaryExteriorDerivative::create(B))(B->from_function(w.value(), test::components_kind(*B), {12}));
+                    const Form rhs = B1->from_function(w.derivative(), test::components_kind(*B1), {12});
+                    EXPECT_LT(test::diff_max(lhs, rhs), 1e-9 * (1 + rhs.norm_max()))
+                        << label(n, k, m) << (o == Orientation::Twisted ? " twisted" : " straight") << " complex "
+                        << (B->cells().complex == Complex::Primal ? "primal" : "dual");
+                }
+}
+
+TEST(BoundaryExteriorDerivative, SummationByPartsOnTheClosedBoundary)
+{
+    // <d a, b> = (-1)^(k+1) <a, d b> for a primal-hosted k-form a and a
+    // dual-hosted (n-2-k)-form b on the boundary, with no boundary term.
+    for (int n : {2, 3})
+        for (const auto& m : mappings)
+            for (int k = 0; k <= n - 2; ++k) {
+                const auto M = box_manifold(n, {5, 4, 3}, {1.0, 1.3, 0.7}, m);
+                const Orientation op = primal_orientation(m);
+                const SpacePtr A = M->boundary_space(k, op);
+                const SpacePtr Bd = M->boundary_space(n - 2 - k, opposite(op));
+                const Form a = test::random_form(A);
+                const Form b = test::random_form(Bd);
+                const Form da = (*BoundaryExteriorDerivative::create(A))(a);
+                const Form db = (*BoundaryExteriorDerivative::create(Bd))(b);
+                const Scalar lhs = (*BoundaryTopologicalPairing::create(da.space_ptr()))(da, b);
+                const Scalar rhs = (*BoundaryTopologicalPairing::create(A))(a, db);
+                EXPECT_NEAR(lhs, ((k % 2) ? 1 : -1) * rhs, 1e-10) << label(n, k, m);
+            }
+}
+
+TEST(BoundaryExteriorDerivative, Validation)
+{
+    const auto M = box_manifold(2, {4, 4, 1}, {1, 1, 1});
+    EXPECT_THROW((void)BoundaryExteriorDerivative::create(M->boundary_space(1, Orientation::Straight)), TypeError);
+    EXPECT_THROW((void)ExteriorDerivative::create(M->boundary_space(0, Orientation::Straight)), TypeError);
+    // A domain space stands for its boundary space; vector-valued forms work componentwise.
+    const auto M3 = box_manifold(3, {3, 3, 3}, {1, 1, 1});
+    const auto D = BoundaryExteriorDerivative::create(M3->space(FormType{1, Orientation::Straight, Bundle::trivial(2)}));
+    EXPECT_EQ(D->range()->type().bundle.rank(), 2);
+    EXPECT_EQ((*D)(D->domain()->zeros()).norm_max(), 0);
+}
+
+// -------------------------------------------------- essential boundary forms
+
+TEST(EssentialCondition, BoundaryFormMatchesFunction)
+{
+    // Prescribing the trace of the de Rham map as a boundary form gives the
+    // same constrained system as prescribing the function.
+    for (int n : {2, 3})
+        for (const auto& m : mappings)
+            for (int k = 0; k <= n - 1; ++k) {
+                const auto M = box_manifold(n, {5, 4, 3}, {1.0, 1.3, 0.7}, m);
+                const SpacePtr V = M->space(k, primal_orientation(m));
+                const FormFunction f = wiggly(k + 1);
+                const FieldKind kind = test::components_kind(*V);
+                const Form g = (*Trace::create(V))(V->from_function(f, kind));
+                for (const BoundaryRegion& region : {BoundaryRegion::all(), BoundaryRegion::face(0, Side::Low)}) {
+                    const auto Vf = V->with_essential({EssentialCondition{region, f, kind}});
+                    const auto Vg = V->with_essential({EssentialCondition::from_boundary_form(region, g)});
+                    Mat Af = hodge_laplacian(Vf)->assemble(MATAIJ);
+                    Mat Ag = hodge_laplacian(Vg)->assemble(MATAIJ);
+                    Form bf = test::random_form(Vf), xf = Vf->zeros();
+                    Form bg = Vg->zeros(), xg = Vg->zeros();
+                    VecCopy(bf.global_vec(), bg.global_vec());
+                    apply_essential(*Vf, Af, xf, bf);
+                    apply_essential(*Vg, Ag, xg, bg);
+                    EXPECT_LT(test::diff_max(xf, xg), 1e-12) << label(n, k, m);
+                    EXPECT_LT(test::diff_max(bf, bg), 1e-10) << label(n, k, m);
+                    PetscBool same = PETSC_FALSE;
+                    MatEqual(Af, Ag, &same);
+                    EXPECT_TRUE(same) << label(n, k, m);
+                    MatDestroy(&Af);
+                    MatDestroy(&Ag);
+                }
+            }
+}
+
+TEST(EssentialCondition, BoundaryFormValidation)
+{
+    const auto M = box_manifold(2, {4, 4, 1}, {1, 1, 1});
+    const SpacePtr V0 = M->space(0, Orientation::Straight);
+    const Form g1 = M->boundary_space(1, Orientation::Straight)->zeros();
+    EXPECT_THROW((void)V0->with_essential({EssentialCondition::from_boundary_form(BoundaryRegion::all(), g1)}), TypeError);
+    EXPECT_THROW((void)EssentialCondition::from_boundary_form(BoundaryRegion::all(), V0->zeros()), TypeError);
+    auto both = EssentialCondition::from_boundary_form(BoundaryRegion::all(), V0->boundary_space()->zeros());
+    both.value = wiggly(1);
+    EXPECT_THROW((void)V0->with_essential({both}), TypeError);
 }

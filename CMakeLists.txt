@@ -80,6 +80,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/manifold/discrete_manifold.cpp
     src/operators/bilinear_operator.cpp
     src/operators/boundary.cpp
+    src/operators/boundary_exterior_derivative.cpp
     src/operators/derived.cpp
     src/operators/essential.cpp
     src/operators/exterior_derivative.cpp

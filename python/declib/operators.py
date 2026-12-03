@@ -362,6 +362,29 @@ class BoundaryHodgeStar(LinearOperator):
         self._impl = _core.BoundaryHodgeStar(domain._impl, scheme.value)
 
 
+class BoundaryExteriorDerivative(LinearOperator):
+    """The exterior derivative on the boundary, :math:`d_\partial : \Lambda^k(\partial M) \to \Lambda^{k+1}(\partial M)`.
+
+    Mirror of :cpp:class:`declib::BoundaryExteriorDerivative`. Acts on boundary
+    spaces of degree :math:`k \le n-2` hosted on either complex, and
+    satisfies :math:`d_\partial d_\partial = 0`, the discrete Stokes theorem on
+    the boundary cells, and :math:`d_\partial \operatorname{tr} = \operatorname{tr} d`
+    for forms hosted on the primal complex. A domain space may be passed for
+    its boundary space.
+
+    Examples
+    --------
+    >>> B = M.space(0, Orientation.STRAIGHT).boundary_space()   # doctest: +SKIP
+    >>> dg = BoundaryExteriorDerivative(B)(B.from_function(f))  # doctest: +SKIP
+    """
+
+    def __init__(self, domain: FormSpace):
+        self._impl = _core.BoundaryExteriorDerivative(domain._impl)  # validates the degree
+        self.domain = _on_boundary(domain)
+        t = self.domain.type
+        self.range = domain.manifold.boundary_space(t.degree + 1, t.orientation, t.bundle)
+
+
 class BoundaryInnerProduct:
     """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
 

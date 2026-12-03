@@ -130,7 +130,14 @@ SpacePtr FormSpace::with_essential(std::vector<EssentialCondition> conditions) c
 {
     for (const auto& c : conditions) {
         validate_region(c.region);
+        if (c.value && c.boundary_value)
+            throw TypeError("FormSpace::with_essential: give the prescribed values as a function or as a boundary "
+                            "form, not both");
         if (c.value) (void)components_of(*c.value, c.kind, type_, manifold_->dimension());
+        if (c.boundary_value && !c.boundary_value->space().same_type_as(*boundary_space()))
+            throw TypeError("FormSpace::with_essential: the boundary values must be a form of boundary_space(), got a " +
+                            to_string(c.boundary_value->type()) +
+                            (c.boundary_value->space().is_boundary() ? " on the boundary" : " on the domain"));
     }
     auto all = essential_;
     all.insert(all.end(), conditions.begin(), conditions.end());
@@ -138,5 +145,20 @@ SpacePtr FormSpace::with_essential(std::vector<EssentialCondition> conditions) c
 }
 
 std::span<const EssentialCondition> FormSpace::essential_conditions() const noexcept { return essential_; }
+
+} // namespace declib
+
+namespace declib {
+
+EssentialCondition EssentialCondition::from_boundary_form(BoundaryRegion region, const Form& g)
+{
+    if (!g.space().is_boundary())
+        throw TypeError("EssentialCondition::from_boundary_form: expected a form on the boundary, got a " +
+                        to_string(g.type()) + " on the domain");
+    EssentialCondition c;
+    c.region = std::move(region);
+    c.boundary_value = std::make_shared<const Form>(g.copy());
+    return c;
+}
 
 } // namespace declib

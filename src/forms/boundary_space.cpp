@@ -75,9 +75,6 @@ BoundaryFormSpace::BoundaryFormSpace(std::shared_ptr<const DiscreteManifold> man
         throw TypeError("boundary_space: the boundary has dimension n-1, so it holds forms of degree 0 to n-1, got a " +
                         to_string(this->type()));
     if (M.topology().backend() != Backend::Stag) throw Error("boundary_space: only structured grids are supported");
-    if (M.topology().dual_boundary() != DualBoundary::Extended)
-        throw TypeError("boundary_space: needs DualBoundary::Extended, whose boundary dual cells are the dual cells "
-                        "of the boundary");
     d.domain = M.space(this->type());
     d.primal = cells().complex == Complex::Primal;
     d.kc = d.primal ? k : d.n - 1 - k;

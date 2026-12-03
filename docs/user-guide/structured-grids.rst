@@ -330,9 +330,8 @@ in both cases.
    the boundary planes are half (or quarter) cells, and the extended dual
    complex adds cells lying in :math:`\partial M`.
 
-On a non-periodic axis the dual complex is closed with extended dual cells
-(``DualBoundary::Extended``, the default): dual cells crossing primal cells
-in a boundary plane are half cells, and further dual cells lie in the
+On a non-periodic axis the dual complex is closed with extended dual cells:
+dual cells crossing primal cells in a boundary plane are half cells, and further dual cells lie in the
 boundary itself. Each primal :math:`k`-cell inside the domain or on its
 boundary is paired with the dual :math:`(n-k)`-cell crossing it, and each
 primal :math:`k`-cell in a boundary face is also paired with an extended
@@ -341,10 +340,6 @@ boundary dual :math:`(n-1-k)`-cell in that face (see the figure in
 boundary data on the extended cells; forms hosted on the primal complex take
 essential conditions on their boundary degrees of freedom. See
 :doc:`boundary-conditions`.
-
-``DualBoundary::Truncated`` names a dual complex without the extended cells.
-It is accepted, but nothing implements its closure terms: operators behave
-as with ``Extended`` and zero boundary data, and setting boundary data throws.
 
 Where cells are stored
 ~~~~~~~~~~~~~~~~~~~~~~

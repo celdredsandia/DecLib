@@ -20,19 +20,6 @@ class CellSet:
     """Cell dimension."""
 
 
-class DualBoundary(enum.Enum):
-    """How the dual complex is closed on a non-periodic boundary.
-
-    Mirror of :cpp:enum:`declib::DualBoundary`.
-    """
-
-    TRUNCATED = "truncated"
-    """Dual cells clipped at the boundary; no dual cells on the boundary itself."""
-    EXTENDED = "extended"
-    """Dual complex includes cells on the boundary (default). Natural boundary
-    conditions are imposed through these cells."""
-
-
 class Boundary(enum.Enum):
     """Boundary type of one axis of a structured grid.
 
@@ -60,11 +47,6 @@ class Topology:
     def dimension(self) -> int:
         """Topological dimension :math:`n`."""
         return self._impl.dimension()
-
-    @property
-    def dual_boundary(self) -> DualBoundary:
-        """Closure of the dual complex at non-periodic boundaries."""
-        return DualBoundary(self._impl.dual_boundary())
 
     def num_owned(self, cells: CellSet) -> int:
         """Number of cells of ``cells`` owned by this rank."""
@@ -97,8 +79,6 @@ class StagTopology(Topology):
         Elements per axis.
     boundary : Boundary or sequence of Boundary, default Boundary.PERIODIC
         Boundary type, for all axes or per axis.
-    dual_boundary : DualBoundary, default DualBoundary.EXTENDED
-        Dual closure on non-periodic axes.
     stencil_width : int, default 1
         Halo width in elements.
     comm : mpi4py.MPI.Comm or petsc4py.PETSc.Comm, optional
@@ -113,7 +93,6 @@ class StagTopology(Topology):
 
     def __init__(self, cells: Sequence[int],
                  boundary: Boundary | Sequence[Boundary] = Boundary.PERIODIC,
-                 dual_boundary: DualBoundary = DualBoundary.EXTENDED,
                  stencil_width: int = 1, comm=None):
         cells = tuple(cells)
         if not 1 <= len(cells) <= 3:
@@ -123,8 +102,7 @@ class StagTopology(Topology):
         boundary = tuple(boundary)
         if len(boundary) != len(cells):
             raise ValueError("boundary must have one entry per axis")
-        self._impl = _core.StagTopology(cells, [b.value for b in boundary],
-                                        dual_boundary.value, stencil_width, comm)
+        self._impl = _core.StagTopology(cells, [b.value for b in boundary], stencil_width, comm)
 
     @classmethod
     def _from_impl(cls, impl) -> StagTopology:

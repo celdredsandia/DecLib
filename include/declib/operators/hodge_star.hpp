@@ -111,7 +111,7 @@ private:
  * of BoundaryTopologicalPairing. To start from a form of the domain, take
  * its boundary values first (Form::boundary_values(), Trace); to turn the
  * result into natural boundary data, use Form::set_boundary_values(const Form&).
- * Needs DualBoundary::Extended and an orthogonal geometry.
+ * Needs an orthogonal geometry.
  */
 class BoundaryHodgeStar final : public LinearOperator {
 public:

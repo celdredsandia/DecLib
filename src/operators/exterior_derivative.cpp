@@ -9,7 +9,7 @@ namespace declib {
 
 ExteriorDerivative::ExteriorDerivative(SpacePtr domain) : domain_(std::move(domain))
 {
-    detail::require_domain_space(*domain_, "ExteriorDerivative");
+    detail::require_domain_space(*domain_, "ExteriorDerivative", "BoundaryExteriorDerivative");
     const FormType& t = domain_->type();
     const DiscreteManifold& M = domain_->manifold();
     const int n = M.dimension();

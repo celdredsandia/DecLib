@@ -285,8 +285,6 @@ void UniformGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const Bou
     if (out.space().cells().complex != Complex::Dual)
         throw TypeError("natural boundary data needs a form hosted on the dual complex");
     if (!region.label_name().empty()) throw TypeError("structured grids have no labelled boundary regions");
-    if (topology_->dual_boundary() != DualBoundary::Extended)
-        throw TypeError("natural boundary data needs DualBoundary::Extended");
 
     // Faces to fill: (axis, side) pairs.
     std::vector<std::pair<int, Side>> faces;

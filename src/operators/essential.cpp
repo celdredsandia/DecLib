@@ -4,6 +4,7 @@
 
 #include "declib/core/error.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_space_data.hpp"
 
 namespace declib {
 
@@ -76,9 +77,14 @@ void apply_essential(const FormSpace& space, Mat A, Form& x, Form& b)
         throw TypeError("apply_essential: x and b must belong to the constrained space");
     for (const auto& cond : space.essential_conditions()) {
         IS is = space.boundary_indices(cond.region);
-        if (cond.value) {
-            // Prescribed values: the de Rham map of the condition's function.
-            Form g = space.from_function(*cond.value, cond.kind);
+        if (cond.value || cond.boundary_value) {
+            // Prescribed values: the de Rham map of the condition's function,
+            // or the boundary form extended by zero into the domain.
+            Form g = x.space_ptr()->zeros();
+            if (cond.value)
+                g = space.from_function(*cond.value, cond.kind);
+            else
+                detail::extend_into(*cond.boundary_value, g);
             Vec sub;
             DECLIB_PETSC(VecGetSubVector(g.global_vec(), is, &sub));
             DECLIB_PETSC(VecISCopy(x.global_vec(), is, SCATTER_FORWARD, sub));

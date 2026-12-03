@@ -47,8 +47,15 @@ machines with fewer cores.
    inverse, :math:`\star_\partial\star_\partial = \pm 1`, positivity, pairing
    adjoint); codimension-1 measures (the boundary area and tangential
    traces); symmetry and positivity of both inner products; and validation
-   (periodic grids, :math:`n`-forms, truncated dual boundaries, domain
-   operators rejecting boundary spaces).
+   (periodic grids, :math:`n`-forms, domain
+   operators rejecting boundary spaces). The boundary exterior derivative:
+   :math:`d_\partial d_\partial = 0`, :math:`\operatorname{tr} d = d_\partial
+   \operatorname{tr}`, ``apply``/``assemble``/transpose agreement, Stokes on
+   the boundary cells (:math:`d_\partial R = R\, d` for primal- and
+   dual-hosted boundary spaces, 2D and 3D, both mappings) and summation by
+   parts on the closed boundary. Essential conditions given as a boundary
+   form produce the same constrained system as the function they come from,
+   on the whole boundary and on one face.
 ``test_covariant.cpp``
    Connections and the covariant exterior derivative: the trivial
    connection for every bundle with a global frame, attached connections,
