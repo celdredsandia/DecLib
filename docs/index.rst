@@ -39,6 +39,7 @@ forms, on top of:
    user-guide/pairings
    user-guide/products
    user-guide/boundary-conditions
+   user-guide/checkpointing
    user-guide/unstructured-grids
    user-guide/performance-portability
 

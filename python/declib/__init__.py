@@ -29,6 +29,7 @@ from declib.forms import (
     Side,
 )
 from declib.geometry import DualPlacement, UniformGeometry
+from declib.io import CheckpointFile
 from declib.manifold import Connection, DiscreteManifold
 from declib.mapping import GridMapping
 from declib.operators import (
@@ -49,6 +50,8 @@ from declib.operators import (
     LieDerivative,
     LinearOperator,
     NonlinearOperator,
+    ProxyLocation,
+    ProxyReconstruction,
     TopologicalPairing,
     Trace,
     Reconstruction,
@@ -61,6 +64,7 @@ from declib.operators import (
     inverse,
     lie_derivative,
     mass,
+    reconstruct_proxy,
 )
 from declib.topology import Boundary, CellSet, DualBoundary, StagTopology
 
@@ -76,6 +80,7 @@ __all__ = [
     "Bundle",
     "BundleKind",
     "CellSet",
+    "CheckpointFile",
     "Connection",
     "CovariantExteriorDerivative",
     "CupProduct",
@@ -101,6 +106,8 @@ __all__ = [
     "LinearOperator",
     "NonlinearOperator",
     "Orientation",
+    "ProxyLocation",
+    "ProxyReconstruction",
     "TopologicalPairing",
     "Trace",
     "Reconstruction",
@@ -116,4 +123,5 @@ __all__ = [
     "inverse",
     "lie_derivative",
     "mass",
+    "reconstruct_proxy",
 ]

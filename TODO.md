@@ -87,7 +87,9 @@ Nothing above the backend layer refers to `DMStag`.
 - simplicial or polyhedral geometry with circumcentric or barycentric duals;
 - a `FormSpace` with a `PetscSection` on one depth stratum;
 - kernels as sparse loops over the incidence;
-- `BoundaryRegion::label` for labelled boundaries.
+- `BoundaryRegion::label` for labelled boundaries;
+- `CheckpointFile` for DMPlex meshes (PETSc's `DMPlex` HDF5 viewer), which
+  throws `TypeError` for them now.
 
 Done when: the structured-grid identity and convergence tests (d∘d = 0,
 Stokes, adjointness, Hodge Laplacian and Poisson convergence) pass on
@@ -112,14 +114,31 @@ Done when: WENO5 measures fifth order for every degree in
 
 ## Checkpointing and plotting output
 
-There is no way yet to save meshes and forms to a file and load them back,
-or to plot k-forms with 0 < k < n. The plan, a `CheckpointFile` class on
-PETSc's HDF5 viewer with time series, and a reconstruction of point values
-and proxy vectors from cochains, is in `TODO-checkpointing.md`. It also
-holds a later item: datasets without DMStag's dummy points, and
-post-processing and analysis tools.
+`CheckpointFile` saves meshes and forms (single values and time series) to
+HDF5, `ProxyReconstruction` gives point values of k-forms, and
+`write_xdmf` describes the output for ParaView and VisIt. Two things are
+left:
 
-Done when: every item in `TODO-checkpointing.md` is done.
+- **Check the XDMF output in ParaView by hand.** The output was checked
+  with VTK's XDMF2 reader only (3D grids and vector proxies are right; 2D
+  grids land in VTK's y–z plane). Open `advection.xmf` (from
+  `examples/advection.cpp`) and `heat.xmf` (from `examples/checkpoint.py`)
+  in ParaView, and add a screenshot to
+  `docs/user-guide/checkpointing.rst`. Done when: the screenshot is in the
+  docs, and any problem it shows is fixed.
+- **Datasets without the repeated periodic plane, and post-processing
+  tools.** Datasets have N+1 entries along every axis the stratum does not
+  extend along; on a periodic axis the last plane repeats plane 0, which
+  readers outside DecLib++ must drop. Write datasets of the true extent (N
+  along periodic axes) with a writer that selects the owned entries through
+  HDF5 hyperslabs instead of the DMDA `VecView`, bump
+  `declib_format_version` and keep reading version 1. Add a Python
+  post-processing package (`declib.post`) that opens a file with h5py only
+  (no MPI or PETSc), returns each form as NumPy arrays per stratum with
+  coordinates, reconstructs proxies offline, and plots slices and time
+  series with matplotlib. Done when: new files have no repeated plane, old
+  files still load, and `declib.post` reads and plots the example outputs,
+  with tests and a user-guide section.
 
 ## Open questions for Chris
 

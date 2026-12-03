@@ -27,8 +27,12 @@ add_executable(declib_tests
   test_boundary.cpp
   test_nonlinear.cpp
   test_advection.cpp
+  test_checkpoint.cpp
+  test_proxy.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
+# test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.
+target_include_directories(declib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
 # Convergence study of the interior product and Lie derivative (not a test).
 add_executable(declib_interior_convergence interior_convergence.cpp)

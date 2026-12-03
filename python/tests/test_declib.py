@@ -447,3 +447,115 @@ def test_boundary_pairing_star_and_inner_product(mapping):
     assert abs(Ip(a, a) - dl.TopologicalPairing(V0)(a, Ip.mass(a))) < 1e-12
     with pytest.raises(TypeError):
         dl.HodgeStar(B0)
+
+
+needs_hdf5 = pytest.mark.skipif(not dl.CheckpointFile.available(), reason="DecLib++ built without HDF5")
+
+
+@needs_hdf5
+def test_checkpoint_round_trip_and_time_series(tmp_path):
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    V1 = M.space(1, dl.Orientation.TWISTED, dl.Bundle.trivial(2))
+    u, w = random_form(V0, 1), random_form(V1, 2)
+    path = tmp_path / "run.h5"
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+        f.save(w, "w")
+        for s in range(4):
+            v = u.copy()
+            v *= 1.0 + s
+            with f.step(0.25 * s):
+                f.save(v, "u")
+        with pytest.raises(RuntimeError):
+            f.save(w, "w")
+    with dl.CheckpointFile(path, "a") as f:
+        M2 = f.load_manifold("mesh")
+        u2 = M2.space(0, dl.Orientation.STRAIGHT)
+        last = f.load(u2, "u")
+        last *= 5.0 / 4.0
+        f.save(last, "u", time=1.0)
+    with dl.CheckpointFile(path) as f:
+        assert f.manifolds() == ["mesh"]
+        assert f.forms() == ["u", "w"]
+        assert f.form_type("w") == V1.type
+        assert f.mesh_of("u") == "mesh"
+        assert f.steps("u") == 5 and f.steps("w") == 0
+        assert f.times("u") == pytest.approx([0.0, 0.25, 0.5, 0.75, 1.0])
+        M3 = f.load_manifold("mesh")
+        w3 = f.load(M3.space(1, dl.Orientation.TWISTED, dl.Bundle.trivial(2)), "w")
+        assert np.array_equal(w3.to_numpy(), w.to_numpy())
+        for s in (0, 2, -1):
+            us = f.load(M3.space(0, dl.Orientation.STRAIGHT), "u", step=s)
+            assert np.allclose(us.to_numpy(), (1.0 + (s % 5)) * u.to_numpy(), rtol=0, atol=1e-14)
+        u_half = f.load_at_time(M3.space(0, dl.Orientation.STRAIGHT), "u", 0.5)
+        assert np.allclose(u_half.to_numpy(), 3.0 * u.to_numpy(), rtol=0, atol=1e-14)
+        with pytest.raises(TypeError):
+            f.load(M3.space(0, dl.Orientation.TWISTED), "u")
+    with dl.CheckpointFile(path, "a") as f:
+        f.truncate("u", 2)
+        assert f.steps("u") == 2
+
+
+def test_proxy_reconstruction():
+    topo = dl.StagTopology((16, 16))
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    tV1 = M.space(1, dl.Orientation.TWISTED)
+
+    def field(x, y):
+        return (1.5, -0.5)
+
+    for space, kind in ((V1, dl.FieldKind.ONE_FORM), (tV1, dl.FieldKind.N_MINUS_ONE_FORM)):
+        f = space.from_vector_field(field, kind=kind)
+        for at in (dl.ProxyLocation.CELLS, dl.ProxyLocation.VERTICES):
+            R = dl.ProxyReconstruction(space, kind, at)
+            p = R(f)
+            assert p.space is R.range
+            assert R.range.type.degree == 0 and R.range.type.bundle.rank == 2
+            expected_complex = dl.Complex.DUAL if at is dl.ProxyLocation.CELLS else dl.Complex.PRIMAL
+            assert R.range.complex == expected_complex
+            values = p.to_numpy().reshape(-1, 2)
+            assert np.allclose(values, [1.5, -0.5], atol=1e-13)
+    q = dl.reconstruct_proxy(V1.from_vector_field(field, kind=dl.FieldKind.ONE_FORM), dl.FieldKind.ONE_FORM)
+    assert np.allclose(q.to_numpy().reshape(-1, 2), [1.5, -0.5], atol=1e-13)
+    with pytest.raises(TypeError):
+        dl.ProxyReconstruction(V1, dl.FieldKind.COMPONENTS)
+
+
+@needs_hdf5
+def test_checkpoint_layout_and_xdmf(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    topo = dl.StagTopology((4, 3), boundary=(dl.Boundary.GHOSTED, dl.Boundary.PERIODIC))
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(2.0, 1.0)))
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    u = V0.from_function(lambda x, y: x + 10 * y)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    w = V1.from_vector_field(lambda x, y: (1.0, 0.0), kind=dl.FieldKind.ONE_FORM)
+    path = tmp_path / "layout.h5"
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+        f.save(u, "u")
+        f.save(w, "w")
+        f.save(dl.reconstruct_proxy(w, dl.FieldKind.ONE_FORM), "w_cells")
+        f.write_xdmf(tmp_path / "layout.xmf")
+    with h5py.File(path, "r") as h:
+        assert h.attrs["declib_format_version"] == 1
+        mesh = h["meshes/mesh"]
+        assert list(mesh.attrs["cells"]) == [4, 3]
+        assert mesh.attrs["boundary"].decode() == "ghosted,periodic"
+        # Vertex values in natural order (y slowest), with plane y = 3 repeating plane 0.
+        vert = h["forms/u/vertex"][...]
+        assert vert.shape == (4, 5)
+        hx, hy = 0.5, 1.0 / 3.0
+        for j in range(3):
+            for i in range(5):
+                assert vert[j, i] == pytest.approx(i * hx + 10 * j * hy)
+        assert np.array_equal(vert[3], vert[0])
+        assert h["forms/w/edge_x"].shape == (4, 4)  # x-edges on the 3 + 1 y-planes
+        assert h["forms/w/edge_y"].shape == (3, 5)
+        assert np.allclose(h["forms/w/edge_x"][...], hx)
+        assert h["forms/w_cells/element"].shape == (3, 4, 2)
+    xdmf = (tmp_path / "layout.xmf").read_text()
+    assert "2DCoRectMesh" in xdmf and 'Name="u"' in xdmf and 'Name="w_cells_0"' in xdmf
+    assert 'Name="w"' not in xdmf

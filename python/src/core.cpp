@@ -128,6 +128,10 @@ struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
 };
 
+struct PyCheckpoint {
+    std::shared_ptr<CheckpointFile> p;
+};
+
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
@@ -483,4 +487,60 @@ PYBIND11_MODULE(_core, m)
         return PyOp{BoundaryHodgeStar::create(s.p, scheme(sch))};
     });
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
+
+    m.def("ProxyReconstruction", [](const PySpace& s, const std::string& kind, const std::string& at) {
+        if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
+        return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
+                                                at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices)};
+    });
+
+    py::class_<PyCheckpoint>(m, "CheckpointFile")
+        .def_static("available", &CheckpointFile::available)
+        .def(py::init([](const std::string& path, const std::string& mode, const py::object& comm) {
+            FileMode fm;
+            if (mode == "r") fm = FileMode::Read;
+            else if (mode == "w") fm = FileMode::Write;
+            else if (mode == "a") fm = FileMode::Append;
+            else throw py::value_error("mode must be 'r', 'w' or 'a', got '" + mode + "'");
+            return PyCheckpoint{CheckpointFile::open(as_comm(comm), path, fm)};
+        }))
+        .def("close", [](PyCheckpoint& f) { f.p->close(); })
+        .def("is_open", [](const PyCheckpoint& f) { return f.p->is_open(); })
+        .def("path", [](const PyCheckpoint& f) { return f.p->path(); })
+        .def("save_manifold", [](PyCheckpoint& f, const PyManifold& M, const std::string& name) { f.p->save(*M.p, name); })
+        // (topology, geometry, manifold, straight_on_primal) handles of the loaded mesh.
+        .def("load_manifold", [](PyCheckpoint& f, const std::string& name, const std::vector<PetscInt>& ranks) {
+            auto M = f.p->load_manifold(name, ranks);
+            return py::make_tuple(PyTopology{M->topology().shared_from_this()},
+                                  PyGeometry{M->geometry().shared_from_this()}, PyManifold{M},
+                                  M->mapping() == GridMapping::straight_on_primal());
+        })
+        .def("save_form", [](PyCheckpoint& f, const PyForm& u, const std::string& name, std::optional<Real> time) {
+            if (time) f.p->save(*u.p, name, *time);
+            else f.p->save(*u.p, name);
+        })
+        .def("begin_step", [](PyCheckpoint& f, Real t) { f.p->begin_step(t); })
+        .def("end_step", [](PyCheckpoint& f) { f.p->end_step(); })
+        .def("load", [](PyCheckpoint& f, const PySpace& s, const std::string& name, std::optional<int> step) {
+            return PyForm{std::make_shared<Form>(f.p->load(s.p, name, step))};
+        })
+        .def("load_at_time", [](PyCheckpoint& f, const PySpace& s, const std::string& name, Real t) {
+            return PyForm{std::make_shared<Form>(f.p->load_at_time(s.p, name, t))};
+        })
+        .def("truncate", [](PyCheckpoint& f, const std::string& name, int steps) { f.p->truncate(name, steps); })
+        .def("manifolds", [](const PyCheckpoint& f) { return f.p->manifolds(); })
+        .def("forms", [](const PyCheckpoint& f) { return f.p->forms(); })
+        // (degree, orientation, bundle kind, bundle rank, fiber orientation).
+        .def("form_type", [](const PyCheckpoint& f, const std::string& name) {
+            const FormType t = f.p->form_type(name);
+            const auto o = [](Orientation x) { return x == Orientation::Straight ? "straight" : "twisted"; };
+            static const char* kinds[] = {"scalar", "trivial", "tangent", "cotangent", "custom"};
+            return py::make_tuple(t.degree, o(t.orientation), kinds[static_cast<int>(t.bundle.kind())], t.bundle.rank(),
+                                  o(t.bundle.fiber_orientation()));
+        })
+        .def("is_boundary_form", [](const PyCheckpoint& f, const std::string& name) { return f.p->is_boundary_form(name); })
+        .def("mesh_of", [](const PyCheckpoint& f, const std::string& name) { return f.p->mesh_of(name); })
+        .def("steps", [](const PyCheckpoint& f, const std::string& name) { return f.p->steps(name); })
+        .def("times", [](const PyCheckpoint& f, const std::string& name) { return f.p->times(name); })
+        .def("write_xdmf", [](const PyCheckpoint& f, const std::string& path) { f.p->write_xdmf(path); });
 }

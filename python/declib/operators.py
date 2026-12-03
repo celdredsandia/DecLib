@@ -5,8 +5,8 @@ from __future__ import annotations
 import enum
 
 from declib import _core
-from declib.core import Orientation
-from declib.forms import Bundle, Form, FormSpace
+from declib.core import Complex, Orientation
+from declib.forms import Bundle, FieldKind, Form, FormSpace
 
 
 class LinearOperator:
@@ -246,6 +246,81 @@ class Trace(LinearOperator):
         self.domain = domain
         self.range = domain.boundary_space()
         self._impl = _core.Trace(domain._impl)
+
+
+class ProxyLocation(enum.Enum):
+    """Where :class:`ProxyReconstruction` evaluates a form. Mirror of :cpp:enum:`declib::ProxyLocation`."""
+
+    CELLS = "cells"
+    """Centers of the primal :math:`n`-cells (the dual vertices). The default."""
+    VERTICES = "vertices"
+    """Primal vertices."""
+
+
+def _binomial(n: int, k: int) -> int:
+    b = 1
+    for i in range(k):
+        b = b * (n - i) // (i + 1)
+    return b
+
+
+class ProxyReconstruction(LinearOperator):
+    r"""Point values of a :math:`k`-cochain: its components, or its vector proxy.
+
+    Mirror of :cpp:class:`declib::ProxyReconstruction`. Evaluates the cubical
+    Whitney form of the cochain at cell centers or vertices and returns a
+    0-form there (hosted on the dual complex for cells, on the primal
+    complex for vertices), which :class:`~declib.io.CheckpointFile` saves
+    and :meth:`~declib.io.CheckpointFile.write_xdmf` exposes for plotting.
+    The range takes values in ``Bundle.trivial(m * r)``, with :math:`m`
+    components per fiber value (index ``b * r + c``), or is scalar when
+    :math:`m r = 1`.
+
+    Second order accurate on uniform grids away from non-periodic
+    boundaries, first order in the boundary layer.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Space of the cochains (not a boundary space).
+    kind : FieldKind
+        ``COMPONENTS`` for the :math:`\binom{n}{k}` coefficients in the basis
+        :math:`dx^I` (any degree except 1-forms in 2D), ``ONE_FORM`` for the
+        vector :math:`u` of a 1-form :math:`u^\flat`, ``N_MINUS_ONE_FORM`` for
+        the flux vector :math:`F` of an :math:`(n-1)`-form :math:`i_F \mathrm{vol}`.
+    at : ProxyLocation, default ProxyLocation.CELLS
+        Cell centers or vertices.
+
+    Examples
+    --------
+    >>> R = ProxyReconstruction(V1, FieldKind.ONE_FORM)   # doctest: +SKIP
+    >>> u_cells = R(u)                                     # doctest: +SKIP
+    """
+
+    def __init__(self, domain: FormSpace, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS):
+        self._impl = _core.ProxyReconstruction(domain._impl, kind.value, at.value)
+        M = domain.manifold
+        n, k, r = M.dimension, domain.type.degree, domain.type.bundle.rank
+        m = _binomial(n, k) if kind is FieldKind.COMPONENTS else n
+        target = Complex.DUAL if at is ProxyLocation.CELLS else Complex.PRIMAL
+        o = Orientation.STRAIGHT if M.mapping.host(Orientation.STRAIGHT) is target else Orientation.TWISTED
+        self.domain = domain
+        self.range = M.space(0, o, Bundle.scalar() if m * r == 1 else Bundle.trivial(m * r))
+        self.kind = kind
+        """The reading of the cochain."""
+        self.location = at
+        """Where the values are reconstructed."""
+        self.components = m
+        """Number of components per fiber value."""
+
+
+def reconstruct_proxy(form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS) -> Form:
+    """The proxy of ``form`` read as ``kind`` at ``at``, as a new form.
+
+    Shorthand for ``ProxyReconstruction(form.space, kind, at)(form)``; see
+    :class:`ProxyReconstruction` and :cpp:func:`declib::reconstruct_proxy`.
+    """
+    return ProxyReconstruction(form.space, kind, at)(form)
 
 
 class BoundaryTopologicalPairing:

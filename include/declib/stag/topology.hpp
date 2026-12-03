@@ -75,6 +75,16 @@ public:
         DualBoundary dual_boundary = DualBoundary::Extended; ///< Dual closure on non-periodic axes.
         int stencil_width = 1;                               ///< Halo width in elements, at least 1.
         std::array<PetscInt, Dim> ranks{};                   ///< Ranks per axis; 0 lets PETSc decide.
+        /**
+         * @brief Elements owned by each rank along each axis (the `lx`,
+         *        `ly`, `lz` of `DMStagCreate3d`); an empty axis lets PETSc decide.
+         *
+         * A non-empty entry fixes the number of ranks along that axis to its
+         * size (`ranks`, if set, must agree), and its sum must equal the
+         * number of cells. CheckpointFile::load_manifold() uses it to rebuild
+         * a saved decomposition.
+         */
+        std::array<std::vector<PetscInt>, Dim> ownership{};
     };
 
     /**
@@ -100,6 +110,14 @@ public:
 
     /// @brief Elements on this rank, ghosts included.
     [[nodiscard]] IndexBox<Dim> ghosted_box() const;
+
+    /**
+     * @brief The decomposition: elements owned by each rank along each axis.
+     *
+     * Passing it back as Options::ownership on the same number of ranks
+     * rebuilds the same decomposition.
+     */
+    [[nodiscard]] std::array<std::vector<PetscInt>, Dim> ownership_ranges() const;
 
     /// @brief Creation options, including cell counts and boundary types.
     [[nodiscard]] const Options& options() const noexcept;

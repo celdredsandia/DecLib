@@ -38,8 +38,9 @@ Kokkos Kernels keeps the versions consistent:
        --with-petsc4py=1        # optional, for the Python bindings
    make && make install
 
-HDF5 is optional for DecLib++ itself; applications built on it, such as
-AdvectionModelDEC, use it for output through ``PetscViewerHDF5``. Add
+HDF5 is optional: without it DecLib++ builds and runs, but
+:cpp:class:`declib::CheckpointFile` (saving and loading meshes and forms, see
+:doc:`../user-guide/checkpointing`) throws when opened. Add
 ``--with-cuda=1`` or ``--with-hip=1`` for GPUs. Do not pass
 ``--with-cxx-dialect=20``: PETSc 3.22 builds Kokkos as C++17, which is
 compatible with DecLib++ compiled as C++20. Building petsc4py 3.22 needs
@@ -83,6 +84,10 @@ CMake options:
    * - ``DECLIB_BUILD_DOCS``
      - OFF
      - This documentation
+   * - ``DECLIB_ENABLE_HDF5``
+     - AUTO
+     - ``CheckpointFile``: AUTO uses HDF5 when PETSc has it, ON fails the
+       configuration without it, OFF leaves it out
    * - ``DECLIB_MPIEXEC_PREFLAGS``
      - empty
      - Extra ``mpiexec`` flags for the tests, e.g. ``--oversubscribe``

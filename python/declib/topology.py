@@ -125,3 +125,9 @@ class StagTopology(Topology):
             raise ValueError("boundary must have one entry per axis")
         self._impl = _core.StagTopology(cells, [b.value for b in boundary],
                                         dual_boundary.value, stencil_width, comm)
+
+    @classmethod
+    def _from_impl(cls, impl) -> StagTopology:
+        out = cls.__new__(cls)
+        out._impl = impl
+        return out

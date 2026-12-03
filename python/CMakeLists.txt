@@ -18,6 +18,9 @@ if(DECLIB_BUILD_TESTS)
            COMMAND ${Python_EXECUTABLE} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}/tests)
   add_test(NAME example_quickstart_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/quickstart.py)
-  set_tests_properties(python_tests example_quickstart_py PROPERTIES
+  add_test(NAME example_checkpoint_py
+           COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/checkpoint.py
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  set_tests_properties(python_tests example_quickstart_py example_checkpoint_py PROPERTIES
                        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1")
 endif()

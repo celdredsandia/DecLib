@@ -53,19 +53,34 @@ Topology<Dim>::Topology(MPI_Comm comm, const Options& options) : options_(option
             throw Error("stag::Topology: a periodic axis needs at least stencil_width cells");
     }
     if (options_.stencil_width < 1) throw Error("stag::Topology: stencil_width must be at least 1");
+    for (int a = 0; a < Dim; ++a) {
+        const auto& l = options_.ownership[a];
+        if (l.empty()) continue;
+        PetscInt sum = 0;
+        for (PetscInt m : l) {
+            if (m < 1) throw Error("stag::Topology: every rank needs at least one element along each axis");
+            sum += m;
+        }
+        if (sum != options_.cells[a]) throw Error("stag::Topology: ownership ranges must add up to the cell count");
+        if (options_.ranks[a] > 0 && options_.ranks[a] != static_cast<PetscInt>(l.size()))
+            throw Error("stag::Topology: ranks and ownership ranges disagree");
+    }
     const auto& c = options_.cells;
     const auto& b = options_.boundary;
-    const auto r = [&](int a) { return options_.ranks[a] > 0 ? options_.ranks[a] : PETSC_DECIDE; };
+    const auto r = [&](int a) {
+        if (!options_.ownership[a].empty()) return static_cast<PetscInt>(options_.ownership[a].size());
+        return options_.ranks[a] > 0 ? options_.ranks[a] : PETSC_DECIDE;
+    };
+    const auto l = [&](int a) { return options_.ownership[a].empty() ? nullptr : options_.ownership[a].data(); };
     const PetscInt sw = options_.stencil_width;
     if constexpr (Dim == 1) {
-        DECLIB_PETSC(DMStagCreate1d(comm, to_petsc(b[0]), c[0], 1, 1, DMSTAG_STENCIL_BOX, sw, nullptr, &dm_));
+        DECLIB_PETSC(DMStagCreate1d(comm, to_petsc(b[0]), c[0], 1, 1, DMSTAG_STENCIL_BOX, sw, l(0), &dm_));
     } else if constexpr (Dim == 2) {
         DECLIB_PETSC(DMStagCreate2d(comm, to_petsc(b[0]), to_petsc(b[1]), c[0], c[1], r(0), r(1), 1, 1, 1,
-                                    DMSTAG_STENCIL_BOX, sw, nullptr, nullptr, &dm_));
+                                    DMSTAG_STENCIL_BOX, sw, l(0), l(1), &dm_));
     } else {
         DECLIB_PETSC(DMStagCreate3d(comm, to_petsc(b[0]), to_petsc(b[1]), to_petsc(b[2]), c[0], c[1], c[2], r(0),
-                                    r(1), r(2), 1, 1, 1, 1, DMSTAG_STENCIL_BOX, sw, nullptr, nullptr, nullptr,
-                                    &dm_));
+                                    r(1), r(2), 1, 1, 1, 1, DMSTAG_STENCIL_BOX, sw, l(0), l(1), l(2), &dm_));
     }
     DECLIB_PETSC(DMSetVecType(dm_, VECKOKKOS));
     DECLIB_PETSC(DMSetMatType(dm_, MATAIJKOKKOS));
@@ -114,6 +129,18 @@ IndexBox<Dim> Topology<Dim>::ghosted_box() const
         box.extent[a] = m[a];
     }
     return box;
+}
+
+template <int Dim>
+std::array<std::vector<PetscInt>, Dim> Topology<Dim>::ownership_ranges() const
+{
+    PetscInt nr[3] = {1, 1, 1};
+    const PetscInt* l[3] = {nullptr, nullptr, nullptr};
+    DECLIB_PETSC(DMStagGetNumRanks(dm_, &nr[0], &nr[1], &nr[2]));
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm_, &l[0], &l[1], &l[2]));
+    std::array<std::vector<PetscInt>, Dim> out;
+    for (int a = 0; a < Dim; ++a) out[a].assign(l[a], l[a] + nr[a]);
+    return out;
 }
 
 template <int Dim>

@@ -103,6 +103,27 @@ machines with fewer cores.
    both mappings, periodic and bounded, in 2D and 3D, translation converges
    at second order, and WENO5 advects a step without oscillations.
 
+``test_proxy.cpp``
+   Proxy reconstruction: the range (a 0-form at cell centers or vertices,
+   with the right fiber rank), rejected readings, exact values for constant
+   fields everywhere (1D–3D, every degree and reading, both orientations,
+   periodic and bounded, scalar and rank-2 fibers), second-order
+   convergence on periodic grids and at least first order with boundaries,
+   and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
+   agreeing.
+``test_checkpoint.cpp``
+   ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
+   stratum DMDAs against ``DMStagVecSplitToDMDA`` (same layout and values,
+   the repeated periodic plane aside) and the copy back; saved
+   decompositions through ``Topology::Options::ownership``; bit-for-bit
+   round trips of every form type (1D–3D, all degrees, both orientations
+   and mappings, scalar and rank-2 fibers, periodic and bounded); files
+   written on all ranks loaded on one and the other way round; time series
+   with ``begin_step``, append mode, ``load_at_time``, negative steps and
+   ``truncate``; boundary spaces and natural boundary data; proxies saved
+   per step and the XDMF file; and the errors for mismatched types, meshes,
+   names and steps.
+
 ``interior_convergence.cpp``
    Not a test: ``build/tests/declib_interior_convergence`` prints the error
    and rate of :math:`i_X \alpha` and :math:`L_X \alpha` for every
@@ -125,11 +146,13 @@ Python tests
 
 ``python/tests/test_declib.py`` covers the same invariants through the
 Python interface, plus petsc4py interop and a Poisson solve with
-``petsc4py.PETSc.KSP``.
+``petsc4py.PETSc.KSP``. Its checkpoint tests (round trips, time series,
+append and truncate) are skipped without HDF5; the file layout test also
+needs ``h5py`` and is skipped without it.
 
 Continuous integration
 ----------------------
 
-The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend) and petsc4py,
-caches the installation, then builds DecLib++ with the bindings and runs
-CTest. GPU backends are not tested in CI yet.
+The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
+petsc4py, caches the installation, then builds DecLib++ with the bindings
+(``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
