@@ -41,6 +41,43 @@ TEST(Operators, CompositesAgree)
             }
 }
 
+TEST(Operators, BoundaryProjection)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+            const auto M = test::make_manifold(n, 4, false, m);
+            const Orientation primal = m == GridMapping::straight_on_primal() ? Orientation::Straight : Orientation::Twisted;
+            for (int k = 0; k <= n; ++k) {
+                const auto V = M->space(k, primal);
+                const std::vector<BoundaryRegion> low{BoundaryRegion::face(0, Side::Low)};
+                const OpPtr P = boundary_projection(V, low);
+                EXPECT_TRUE(P->is_diagonal());
+                expect_agree(P, "boundary_projection");
+                // P^2 = P, P is zero exactly on the boundary dofs and the identity elsewhere.
+                const Form x = test::random_form(V);
+                const Form px = (*P)(x);
+                EXPECT_LT(test::diff_max((*P)(px), px), 1e-15);
+                Form t = x.copy();
+                t.axpy(-1, px);
+                IS is = V->boundary_indices(low[0]);
+                PetscInt nb;
+                ISGetSize(is, &nb);
+                Form mask = V->zeros();
+                VecISSet(mask.global_vec(), is, 1);
+                ISDestroy(&is);
+                Form outside = t.copy();
+                VecPointwiseMult(outside.global_vec(), outside.global_vec(), mask.global_vec());
+                EXPECT_LT(test::diff_max(outside, t), 1e-15) << "P changes a dof off the boundary";
+                EXPECT_EQ(nb == 0, t.norm_max() == 0);
+                expect_agree(boundary_projection(V, {}), "boundary_projection (no regions)");
+                // With essential conditions the Hodge Laplacian composes the projection.
+                const auto Ve = V->with_essential({EssentialCondition{BoundaryRegion::all(), {}}});
+                expect_agree(hodge_laplacian(Ve), "hodge_laplacian (essential)");
+            }
+            EXPECT_THROW((void)boundary_projection(M->space(0, opposite(primal)), {BoundaryRegion::all()}), TypeError);
+        }
+}
+
 TEST(Operators, Algebra)
 {
     const auto M = test::make_manifold(2, 5, false);

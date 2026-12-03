@@ -4,6 +4,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
 
 namespace declib {
@@ -44,7 +45,16 @@ OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
         dd = codifferential(d->range(), scheme) * d;
     }
     if (k > 0) {
-        const OpPtr delta = codifferential(space, scheme);
+        OpPtr delta = codifferential(space, scheme);
+        // Relative complex: delta u is a (k-1)-form that vanishes on the
+        // essential faces, so its boundary dofs there are zeroed. Otherwise
+        // the zero dual boundary data would impose tr *u = 0 through delta u.
+        const auto conditions = space->essential_conditions();
+        if (!conditions.empty()) {
+            std::vector<BoundaryRegion> regions;
+            for (const auto& c : conditions) regions.push_back(c.region);
+            delta = boundary_projection(delta->range(), regions) * delta;
+        }
         dd2 = derivative(delta->range()) * delta;
     }
     if (dd && dd2) return dd2 + dd;

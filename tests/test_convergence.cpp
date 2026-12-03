@@ -76,6 +76,68 @@ Real poisson_error(int n, PetscInt N, const GridMapping& m)
     return test::diff_max(x, exact) / exact.norm_max();
 }
 
+
+// A k-form u = sum_A u_A dx^A on the unit cube that satisfies homogeneous
+// boundary conditions: essential (tr u = 0, tr delta u = 0) on the faces in
+// `essential` (bit 2a + side for axis a, side 0 low, 1 high), natural
+// (tr *u = 0, tr *du = 0) on the others. Each u_A is a product of sines and
+// cosines, so -lap u_A = lambda_A u_A.
+struct BoxForm {
+    int n;
+    int k;
+    unsigned essential;
+
+    // Frequency and phase of the factor of u_A along axis a: a face that is
+    // essential for u is natural for the coefficient of dx^A when a is in A.
+    void factor(unsigned A, int a, Real& omega, Real& phase) const
+    {
+        bool lo = (essential >> (2 * a)) & 1u, hi = (essential >> (2 * a + 1)) & 1u;
+        if ((A >> a) & 1u) lo = !lo, hi = !hi;
+        omega = (lo == hi ? 1.0 : 0.5) * test::pi;
+        phase = lo ? 0 : test::pi / 2; // the sine vanishes at x = 0, the cosine has zero slope there
+    }
+
+    FormFunction function(bool laplacian) const
+    {
+        return [*this, laplacian](std::span<const Real> x, std::span<Scalar> out) {
+            const auto B = test::basis(n, k);
+            for (std::size_t I = 0; I < B.size(); ++I) {
+                Real v = 1 + 0.5 * static_cast<Real>(I), lambda = 0;
+                for (int a = 0; a < n; ++a) {
+                    Real w, p;
+                    factor(B[I], a, w, p);
+                    v *= std::sin(w * x[a] + p);
+                    lambda += w * w;
+                }
+                out[I] = laplacian ? lambda * v : v;
+            }
+        };
+    }
+};
+
+// Relative max-norm error of the Hodge Laplacian source problem for a
+// primal-hosted k-form with essential conditions on the faces in `essential`.
+Real essential_error(int n, int k, PetscInt N, const GridMapping& m, unsigned essential)
+{
+    const auto M = test::make_manifold(n, N, false, m);
+    const Orientation o = m == GridMapping::straight_on_primal() ? Orientation::Straight : Orientation::Twisted;
+    std::vector<EssentialCondition> conditions;
+    for (int a = 0; a < n; ++a)
+        for (Side side : {Side::Low, Side::High})
+            if ((essential >> (2 * a + (side == Side::High))) & 1u)
+                conditions.push_back(EssentialCondition{BoundaryRegion::face(a, side), {}});
+    const auto V = M->space(k, o)->with_essential(conditions);
+    const BoxForm u{n, k, essential};
+    Mat A = hodge_laplacian(V)->assemble();
+    Form b = test::from_components(V, u.function(true));
+    Form x = V->zeros();
+    apply_essential(*V, A, x, b);
+    EXPECT_GT(solve(A, b, x), 0);
+    MatDestroy(&A);
+    const Form exact = test::from_components(V, u.function(false));
+    return test::diff_max(x, exact) / exact.norm_max();
+}
+
 } // namespace
 
 TEST(Convergence, HodgeLaplacianConsistencyPeriodic)
@@ -105,4 +167,27 @@ TEST(Convergence, PoissonDirichlet)
             EXPECT_GT(rate, 1.8) << label(n, 0, m) << " errors " << e1 << " " << e2;
             EXPECT_LT(e2, 0.02) << label(n, 0, m);
         }
+}
+
+TEST(Convergence, HodgeLaplacianEssentialKForms)
+{
+    // Essential conditions on primal-hosted k-forms, k >= 1: on every face
+    // (k < n, where there are no harmonic forms), and on the low faces with
+    // natural conditions on the high faces (every k).
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (int k = 1; k <= n; ++k)
+                for (bool all : {true, false}) {
+                    if (all && k == n) continue;
+                    unsigned essential = 0;
+                    for (int a = 0; a < n; ++a) essential |= (all ? 3u : 1u) << (2 * a);
+                    const Real e1 = essential_error(n, k, coarse(n), m, essential);
+                    const Real e2 = essential_error(n, k, 2 * coarse(n), m, essential);
+                    const Real rate = std::log2(e1 / e2);
+                    const std::string what = label(n, k, m) + (all ? " all faces" : " low faces");
+                    PetscPrintf(PETSC_COMM_WORLD, "  essential   %-38s error %.3e -> %.3e  rate %.2f\n", what.c_str(), e1,
+                                e2, rate);
+                    EXPECT_GT(rate, 1.8) << what << " errors " << e1 << " " << e2;
+                    EXPECT_LT(e2, 0.02) << what;
+                }
 }

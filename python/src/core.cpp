@@ -424,6 +424,9 @@ PYBIND11_MODULE(_core, m)
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });
+    m.def("boundary_projection", [](const PySpace& s, const std::vector<BoundaryRegion>& regions) {
+        return PyOp{boundary_projection(s.p, regions)};
+    });
 
     py::class_<PyBilinear>(m, "BilinearOperator")
         .def("apply", [](const PyBilinear& B, const PyForm& a, const PyForm& b, PyForm& c) { B.p->apply(*a.p, *b.p, *c.p); })

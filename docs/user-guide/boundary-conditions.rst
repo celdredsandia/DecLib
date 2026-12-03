@@ -84,6 +84,53 @@ indices as a PETSc ``IS`` for other uses. A space hosted on the dual complex
 has no boundary degrees of freedom, so ``with_essential`` throws
 :cpp:class:`declib::TypeError` there.
 
+Essential conditions on :math:`k`-forms
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a :math:`k`-form with :math:`k \ge 1`, the essential problem prescribes
+the trace of :math:`u` and asks the trace of :math:`\sigma = \delta u` to
+vanish on the essential faces :math:`\Gamma_E`:
+
+.. math::
+
+   \operatorname{tr} u = g, \qquad \operatorname{tr} \delta u = 0 \quad \text{on } \Gamma_E,
+
+the eliminated form of the mixed problem with
+:math:`\sigma \in C^{k-1}(M, \Gamma_E)`. Fixing the boundary dofs of
+:math:`u` is not enough for this: the codifferential reads the extended dual
+boundary cells, whose zero data would impose
+:math:`\operatorname{tr}\star u = 0` as well, and the solution would not
+converge. On a space with essential conditions,
+:cpp:func:`declib::hodge_laplacian` is therefore the Laplacian of the
+relative cochain complex :math:`C^\bullet(M, \Gamma_E)`,
+
+.. math::
+
+   \Delta_E = d_{k-1} P_{k-1} \delta_k + \delta_{k+1} d_k,
+
+where :math:`P_{k-1}` zeroes the dofs of :math:`\delta u` in the condition
+regions. :cpp:func:`declib::boundary_projection` builds such a projection:
+a diagonal operator, :math:`P^2 = P = P^T`, with zeros on the dofs that
+``boundary_indices`` lists for the given regions. For 0-forms
+:math:`\Delta_E` is the usual Laplacian. With ``apply_essential`` the
+solution converges at second order for every degree in 1D, 2D and 3D, under
+both grid mappings, with essential conditions on every face or on some faces
+and natural conditions on the others.
+
+.. code-block:: cpp
+
+   auto V1 = M->space(1, Orientation::Straight)
+                 ->with_essential({EssentialCondition{BoundaryRegion::face(0, Side::Low), {}}});
+   Mat A = hodge_laplacian(V1)->assemble();               // d P delta + delta d
+   OpPtr P = boundary_projection(M->space(0, Orientation::Straight), {BoundaryRegion::face(0, Side::Low)});
+
+.. code-block:: python
+
+   V1 = M.space(1, dl.Orientation.STRAIGHT).with_essential(
+       [dl.EssentialCondition(dl.BoundaryRegion.face(0, dl.Side.LOW))])
+   A = dl.hodge_laplacian(V1).assemble()
+   P = dl.boundary_projection(M.space(0, dl.Orientation.STRAIGHT), [dl.BoundaryRegion.face(0, dl.Side.LOW)])
+
 The prescribed form is read like the argument of
 :cpp:func:`declib::FormSpace::from_function`: by its components unless the
 condition's ``kind`` says otherwise. A degree-1 form in 2D must say whether
