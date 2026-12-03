@@ -71,9 +71,27 @@ if(DECLIB_BUILD_LIBRARY)
   target_link_libraries(declib PUBLIC PkgConfig::PETSc Kokkos::kokkos MPI::MPI_CXX)
   target_compile_options(declib PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wno-unused-parameter>)
 
+  # Installation and the CMake package: find_package(DecLib) gives
+  # DecLib::declib, from an install prefix or from this build tree.
   include(GNUInstallDirs)
+  include(CMakePackageConfigHelpers)
   install(TARGETS declib EXPORT DecLibTargets)
   install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+  pkg_get_variable(DECLIB_PETSC_PREFIX PETSc prefix)
+  set(DECLIB_KOKKOS_DIR "${Kokkos_DIR}")
+  set(DECLIB_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/DecLib")
+  configure_package_config_file(cmake/DecLibConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/DecLibConfig.cmake
+    INSTALL_DESTINATION ${DECLIB_CMAKE_INSTALL_DIR})
+  write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/DecLibConfigVersion.cmake
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+  install(EXPORT DecLibTargets NAMESPACE DecLib:: DESTINATION ${DECLIB_CMAKE_INSTALL_DIR})
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/DecLibConfig.cmake
+                ${CMAKE_CURRENT_BINARY_DIR}/DecLibConfigVersion.cmake
+          DESTINATION ${DECLIB_CMAKE_INSTALL_DIR})
+  export(EXPORT DecLibTargets NAMESPACE DecLib::
+         FILE ${CMAKE_CURRENT_BINARY_DIR}/DecLibTargets.cmake)
 
   if(DECLIB_BUILD_TESTS)
     enable_testing()

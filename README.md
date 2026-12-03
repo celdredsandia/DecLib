@@ -58,6 +58,8 @@ Implemented and tested on CPU (OpenMP backend):
   component; the codifferential and Hodge Laplacian of bundle-valued forms
   use d∇.
 - Python bindings (pybind11) with petsc4py interop.
+- A CMake package: `find_package(DecLib)` from an install prefix or a build
+  tree gives the target `DecLib::declib` with its dependencies.
 
 The Hodge Laplacian converges at second order for every form degree in 1D–3D
 on both grid mappings, and the test suite checks the discrete identities
@@ -138,6 +140,7 @@ The design and the reasons behind it are in
 | `python/src/core.cpp` | pybind11 extension `declib._core` |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstart programs in C++ and Python |
+| `cmake/` | Template of the CMake package configuration (`DecLibConfig.cmake`) |
 | `docs/` | Sphinx documentation, the design document, Doxygen config |
 | `.github/workflows/` | CI (build and test) and docs (build and deploy) |
 | `TODO.md` | Remaining work, with what marks each item done |
@@ -148,12 +151,13 @@ Requirements: a C++20 compiler, CMake 3.24+, MPI, and PETSc 3.22 or later
 (tested with 3.22 and 3.26) configured with Kokkos and real scalars. For
 Python: Python 3.10+, petsc4py and pybind11.
 
-Build PETSc with Kokkos (petsc4py is optional):
+Build PETSc with Kokkos (HDF5 and petsc4py are optional):
 
 ```bash
 ./configure --prefix=$HOME/petsc --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
     --with-debugging=0 --with-openmp=1 \
-    --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 --with-petsc4py=1
+    --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
+    --download-hdf5=1 --with-petsc4py=1
 make && make install
 ```
 
@@ -166,6 +170,19 @@ cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc \
       -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE=$(which python)
 cmake --build build -j
 PYTHONPATH=$HOME/petsc/lib ctest --test-dir build --output-on-failure
+```
+
+To use DecLib++ from another CMake project, install it and call
+`find_package(DecLib)`; PETSc, Kokkos and MPI are found where DecLib++ found
+them:
+
+```bash
+cmake --install build --prefix $HOME/declib
+```
+
+```cmake
+find_package(DecLib 0.1 REQUIRED)          # -DCMAKE_PREFIX_PATH=$HOME/declib
+target_link_libraries(my_app PRIVATE DecLib::declib)
 ```
 
 The Python package then works in place with

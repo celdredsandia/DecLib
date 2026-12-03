@@ -1,6 +1,6 @@
 name: PETSc cache
 
-# Builds PETSc with Kokkos, Kokkos Kernels and petsc4py into /opt/petsc,
+# Builds PETSc with Kokkos, Kokkos Kernels, HDF5 and petsc4py into /opt/petsc,
 # checks that DecLib++ builds and passes its tests against it, and publishes
 # the install as a tarball on the `petsc-cache` release. Cloud development
 # sessions download it with tools/cloud-setup.sh instead of building PETSc
@@ -93,7 +93,9 @@ jobs:
             --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
             --with-debugging=0 COPTFLAGS=-O2 CXXOPTFLAGS=-O2 \
             --with-openmp=1 --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
+            --download-hdf5=1 \
             --with-shared-libraries=1 --with-x=0 --with-petsc4py=1
+          grep -q '#define PETSC_HAVE_HDF5 1' "arch-cache/include/petscconf.h"
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache all
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache install
           kokkos=$(grep -m1 -o 'KOKKOS_VERSION_STRING "[^"]*"' "$PREFIX/include/Kokkos_Macros.hpp" "$PREFIX/include/KokkosCore_config.h" 2>/dev/null | head -1 | sed 's/.*"\(.*\)"/\1/')
@@ -132,9 +134,9 @@ jobs:
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --prerelease --latest=false \
               --title "PETSc build cache" \
-              --notes "Prebuilt PETSc + Kokkos + petsc4py for cloud development sessions. Updated by the PETSc cache workflow; not a DecLib++ release."
+              --notes "Prebuilt PETSc + Kokkos + HDF5 + petsc4py for cloud development sessions. Updated by the PETSc cache workflow; not a DecLib++ release."
           fi
           gh release upload "$RELEASE_TAG" --clobber \
             "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/declib-petsc-cache.txt"
           gh release edit "$RELEASE_TAG" \
-            --notes "Prebuilt PETSc ${PETSC_VERSION} + Kokkos + petsc4py (Python ${PYTHON_VERSION}, Ubuntu 24.04, OpenMP) for cloud development sessions, built $(date -u +%Y-%m-%d) and tested against DecLib++ ${GITHUB_SHA::7}. Updated by the PETSc cache workflow; not a DecLib++ release."
+            --notes "Prebuilt PETSc ${PETSC_VERSION} + Kokkos + HDF5 + petsc4py (Python ${PYTHON_VERSION}, Ubuntu 24.04, OpenMP) for cloud development sessions, built $(date -u +%Y-%m-%d) and tested against DecLib++ ${GITHUB_SHA::7}. Updated by the PETSc cache workflow; not a DecLib++ release."

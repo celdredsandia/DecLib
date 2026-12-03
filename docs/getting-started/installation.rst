@@ -34,10 +34,13 @@ Kokkos Kernels keeps the versions consistent:
        --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
        --with-debugging=0 --with-openmp=1 \
        --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
+       --download-hdf5=1 \
        --with-petsc4py=1        # optional, for the Python bindings
    make && make install
 
-Add ``--with-cuda=1`` or ``--with-hip=1`` for GPUs. Do not pass
+HDF5 is optional for DecLib++ itself; applications built on it, such as
+AdvectionModelDEC, use it for output through ``PetscViewerHDF5``. Add
+``--with-cuda=1`` or ``--with-hip=1`` for GPUs. Do not pass
 ``--with-cxx-dialect=20``: PETSc 3.22 builds Kokkos as C++17, which is
 compatible with DecLib++ compiled as C++20. Building petsc4py 3.22 needs
 Cython older than 3.1.
@@ -83,6 +86,39 @@ CMake options:
    * - ``DECLIB_MPIEXEC_PREFLAGS``
      - empty
      - Extra ``mpiexec`` flags for the tests, e.g. ``--oversubscribe``
+
+Installing and using DecLib++ from another project
+--------------------------------------------------
+
+``cmake --install`` copies the library, the headers and a CMake package
+configuration to a prefix:
+
+.. code-block:: bash
+
+   cmake --install build --prefix $HOME/declib
+
+Another CMake project then finds it with ``find_package``:
+
+.. code-block:: cmake
+
+   find_package(DecLib 0.1 REQUIRED)
+   target_link_libraries(my_app PRIVATE DecLib::declib)
+
+.. code-block:: bash
+
+   cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_PREFIX_PATH=$HOME/declib
+
+``DecLib::declib`` brings its dependencies with it: PETSc, Kokkos and MPI
+are looked up where DecLib++ found them when it was built, so
+``PKG_CONFIG_PATH`` and ``Kokkos_DIR`` are not needed. Set them, or
+``CMAKE_PREFIX_PATH``, to point at a different installation. During
+development, ``-DDecLib_DIR=/path/to/DecLib/build`` uses a build tree
+without installing it. The package is versioned; ``find_package(DecLib 0.1)``
+accepts any 0.1.x.
+
+The tests ``declib_package_install`` and ``declib_package_build`` check this:
+they build ``examples/quickstart.cpp`` as a separate project against an
+installed copy and against the build tree (``ctest -L package``).
 
 Python bindings
 ---------------

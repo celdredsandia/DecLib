@@ -32,6 +32,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `python/declib/` | Pure-Python API mirroring the C++ classes |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstarts, run as tests and included in the docs |
+| `cmake/` | `DecLibConfig.cmake.in`; `tests/package/` builds a separate project against it |
 | `docs/` | Sphinx sources; `docs/design/` holds the original design document |
 
 ## Build and test
@@ -60,7 +61,7 @@ ctest --test-dir build --output-on-failure      # C++ on 1, 2, 4 ranks + pytest 
 - In a fresh Ubuntu 24.04 container (such as a cloud agent session), run
   `sudo tools/cloud-setup.sh` instead of building PETSc. It installs the
   system packages, a venv in `/opt/venv` and the prebuilt PETSc + Kokkos +
-  petsc4py from the `petsc-cache` release into `/opt/petsc`
+  HDF5 + petsc4py from the `petsc-cache` release into `/opt/petsc`
   (`PETSC_PREFIX=/opt/petsc`, Python 3.13). The
   `.github/workflows/petsc-cache.yml` workflow rebuilds that tarball from the
   latest PETSc release on the 1st and 15th of each month, and publishes it

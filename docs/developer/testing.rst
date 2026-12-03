@@ -106,6 +106,16 @@ machines with fewer cores.
    order. Arguments select the dimensions, mapping, grids, reconstruction
    and WENO :math:`\epsilon` coefficient.
 
+``package/``
+   Not GoogleTest: the CTest tests ``declib_package_install`` and
+   ``declib_package_build`` run ``package/run_consumer.cmake``, which
+   configures, builds and runs ``examples/quickstart.cpp`` as a separate
+   CMake project that calls ``find_package(DecLib)``, once against a copy
+   installed with ``cmake --install`` and once against the build tree. It
+   clears ``PKG_CONFIG_PATH`` and ``Kokkos_DIR`` first, so the package
+   configuration must find PETSc and Kokkos on its own. Run them alone with
+   ``ctest -L package``.
+
 Python tests
 ------------
 
