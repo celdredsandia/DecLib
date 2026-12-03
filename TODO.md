@@ -110,6 +110,15 @@ simplicial meshes.
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 
+## Checkpointing and plotting output
+
+There is no way yet to save meshes and forms to a file and load them back,
+or to plot k-forms with 0 < k < n. The plan, a `CheckpointFile` class on
+PETSc's HDF5 viewer with time series, and a reconstruction of point values
+and proxy vectors from cochains, is in `TODO-checkpointing.md`.
+
+Done when: every item in `TODO-checkpointing.md` is done.
+
 ## Open questions for Chris
 
 - **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
