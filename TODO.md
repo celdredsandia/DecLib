@@ -156,6 +156,8 @@ left:
   series with matplotlib. Done when: new files have no repeated plane, old
   files still load, and `declib.post` reads and plots the example outputs,
   with tests and a user-guide section.
+  The plotting and analysis helpers (loader, 1D/2D/3D plots, animations,
+  mesh plots) are planned in `TODO-plotting-analysis.py`.
 
 ## Open questions for Chris
 
