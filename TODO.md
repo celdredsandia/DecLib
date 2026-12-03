@@ -115,7 +115,9 @@ Done when: WENO5 measures fifth order for every degree in
 There is no way yet to save meshes and forms to a file and load them back,
 or to plot k-forms with 0 < k < n. The plan, a `CheckpointFile` class on
 PETSc's HDF5 viewer with time series, and a reconstruction of point values
-and proxy vectors from cochains, is in `TODO-checkpointing.md`.
+and proxy vectors from cochains, is in `TODO-checkpointing.md`. It also
+holds a later item: datasets without DMStag's dummy points, and
+post-processing and analysis tools.
 
 Done when: every item in `TODO-checkpointing.md` is done.
 

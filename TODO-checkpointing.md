@@ -51,10 +51,14 @@ write, and leaves file handling, parallel I/O and time steps to it.
     with `FileMode::Read`, `FileMode::Write` (truncate) and `FileMode::Append`.
     Opening is collective. `close()`, and the destructor closes.
   - `void save(const DiscreteManifold& M, const std::string& name)`.
-  - `std::shared_ptr<const DiscreteManifold> load_manifold(MPI_Comm comm, const std::string& name)`:
-    rebuilds the topology, geometry, grid mapping and manifold. Passing
-    `Topology::Options::ranks` overrides the saved decomposition, which is
-    not stored by default (see "File layout").
+  - `std::shared_ptr<const DiscreteManifold> load_manifold(MPI_Comm comm, const std::string& name, std::optional<std::array<int, Dim>> ranks = {})`
+    (the rank array is per axis, as in `Topology::Options::ranks`):
+    rebuilds the topology, geometry, grid mapping and manifold. When the
+    communicator has as many ranks as the run that saved the mesh, the saved
+    decomposition (ranks per axis and ownership ranges) is reused, so the
+    reloaded mesh is laid out exactly as before. Otherwise PETSc chooses the
+    decomposition. An optional `ranks` argument overrides both (see "File
+    layout").
   - `void save(const Form& f, const std::string& name)` for a single value.
   - `void save(const Form& f, const std::string& name, Real time)` appends one
     step of a time series (see "Time series").
@@ -110,10 +114,13 @@ version so that later layouts can still read old files.
 
 - **Mesh attributes.** Everything needed to call `Topology::create`,
   `UniformGeometry::create` and `DiscreteManifold::create` again: the
-  members of `stag::Topology<Dim>::Options` other than `ranks`, the members
-  of `stag::UniformGeometry<Dim>::Options`, and the `GridMapping`. The rank
-  layout is stored as an informative attribute only, since loading on any
-  number of ranks is supported. Connections are not saved: only trivial
+  members of `stag::Topology<Dim>::Options`, the members of
+  `stag::UniformGeometry<Dim>::Options`, and the `GridMapping`. The
+  decomposition is stored too, as `ranks[dim]` (from `DMStagGetNumRanks`)
+  and one ownership-range array per axis (from `DMStagGetOwnershipRanges`).
+  `load_manifold` passes them back to `DMStagCreate*d` when the rank count
+  matches, and ignores them otherwise, since the datasets themselves do not
+  depend on the decomposition. Connections are not saved: only trivial
   connections exist, and `create` builds them by default. When non-trivial
   connections and mapped geometries exist (`TODO.md`), they need their own
   groups; the geometry kind attribute leaves room for that.
@@ -125,7 +132,13 @@ version so that later layouts can still read old files.
   fiber components at once, `c = -r`) and the DMDA vector is written with
   `VecView`, under the dataset name of the location. The dataset is in
   natural order, has extent N+1 along non-periodic axes, and the dummy
-  entries are written as zero. The layout is documented in
+  entries are written as zero. This is a known limitation, kept for now
+  because it lets the DMDA `VecView`/`VecLoad` do all the I/O: the user
+  guide, the `CheckpointFile` Doxygen comment and the Python docstring say
+  which entries are dummies and that readers outside DecLib must drop them
+  (the XDMF output does this with a hyperslab). Removing them is a later
+  item, see "Datasets without dummy points, and post-processing tools". The
+  layout is documented in
   `docs/user-guide/checkpointing.rst` with the stratum names and the
   orientation of each component, matching the DMStag diagrams on the
   Structured grids page.
@@ -163,8 +176,9 @@ the de Rham values of a known function at the expected natural indices.
 
 Done when: save → load is bit-for-bit for every degree, both orientations,
 both complexes and scalar and tangent-bundle forms, in 1D, 2D and 3D, with
-periodic, ghosted and unbounded axes; on 1, 2 and 4 ranks; and a file saved
-on 1 rank loads on 4 and vice versa.
+periodic, ghosted and unbounded axes; on 1, 2 and 4 ranks; a file saved
+on 1 rank loads on 4 and vice versa; and a mesh saved on 4 ranks with
+uneven ownership ranges reloads on 4 ranks with the same ranges.
 
 ## Time series
 
@@ -223,8 +237,9 @@ dx^I in general.
   `include/declib/operators/reconstruction.hpp`, a `LinearOperator` from a
   k-form space to a space of vector-valued (`Bundle::trivial` of rank
   binomial(n, k)) 0-forms or n-forms, built with
-  `Reconstruction::create(SpacePtr domain, Location at, FieldKind kind)`:
-  - `at = Location::Vertices` or `Location::Cells` (cell centers): the
+  `Reconstruction::create(SpacePtr domain, FieldKind kind, Location at = Location::Cells)`:
+  - `at = Location::Cells` (cell centers, the default) or
+    `Location::Vertices`: the
     range is a vector-valued 0-form on vertices or a vector-valued n-form
     space read as cell-center values. The range lives in an ordinary
     `FormSpace`, so `CheckpointFile::save` and `write_xdmf` handle it like
@@ -235,7 +250,7 @@ dx^I in general.
     F · ν = the (n-1)-form, and `Components` gives the components in dx^I
     (for 2-forms in 3D these are the components of the axial vector with
     the same convention as `NMinusOneForm`).
-  - A convenience function `reconstruct(const Form& f, Location at, FieldKind kind)`
+  - A convenience function `reconstruct(const Form& f, FieldKind kind, Location at = Location::Cells)`
     returns the proxy as a `Form`, for plotting without building an operator.
 - Scheme: cubical Whitney forms evaluated at the target points. At a cell
   center the x-component of a 1-form proxy is the average of the cochain
@@ -253,6 +268,10 @@ dx^I in general.
   boundary), which keeps it first order there; the docs state this.
 - Optional: a higher-order variant (fourth-order averages, reusing the
   velocity averaging stencils of the interior product) as a scheme option.
+
+Cell centers are the default because Whitney-form reconstruction is
+natural there and needs no boundary treatment; vertices are offered because
+most plotting workflows expect them.
 
 Done when: for k = 1 and n-1 in 2D and k = 1, 2 in 3D, both orientations,
 the reconstruction of R(ω) of a smooth field converges at second order to
@@ -300,6 +319,25 @@ Following `AGENTS.md`:
 
 Done when: the docs build without warnings, and every item above is ticked.
 
+## Datasets without dummy points, and post-processing tools
+
+Later work, after `CheckpointFile` lands. The first version keeps DMStag's
+dummy points in the datasets (see "File layout"), which readers outside
+DecLib must trim by hand.
+
+- Write datasets of the true extent (N along non-periodic axes for strata
+  that do not reach the upper boundary) with a writer that selects the owned,
+  non-dummy entries through HDF5 hyperslabs, instead of the DMDA `VecView`.
+  Bump `declib_format_version`, and keep reading files of the first version.
+- A post-processing and analysis package (`declib.post`, Python) that opens
+  a checkpoint file without MPI or PETSc (h5py only), returns each saved
+  form as NumPy arrays per stratum with coordinates, reconstructs proxies
+  offline, and plots slices and time series with matplotlib.
+
+Done when: new files have no dummy entries and old files still load;
+`declib.post` reads the quickstart and advection outputs and plots them, with
+tests and a user-guide section.
+
 ## Suggested order
 
 1. Build and CI (HDF5 in PETSc, CMake detection, skip logic).
@@ -308,17 +346,16 @@ Done when: the docs build without warnings, and every item above is ticked.
 4. Time series, append mode and restart.
 5. `Reconstruction` and its convergence test.
 6. XDMF output, boundary spaces, docs and examples.
+7. Later: datasets without dummy points, and post-processing tools.
 
-## Open questions for Chris
+## Decisions
 
-- **Mesh decomposition on load.** The plan lets PETSc choose the rank layout
-  when a mesh is loaded, and stores the saved layout only as information.
-  Should `load_manifold` reuse the saved layout when the rank count matches?
-- **Dummy points in datasets.** The datasets keep DMStag's N+1 extent along
-  non-periodic axes (as `DMStagVecSplitToDMDA` produces), with the dummy
-  entries set to zero. Trimming them gives tidier datasets for h5py users
-  but needs a separate writer instead of the DMDA `VecView`.
-- **Reconstruction default.** Cell centers are the natural target for
-  Whitney-form reconstruction and need no boundary treatment; vertices are
-  what most plotting workflows expect. The plan offers both and defaults to
-  cell centers.
+Chris's answers to the questions in the first draft of this plan
+(2026-12-03):
+
+- **Decomposition on load.** Reuse the saved decomposition when the rank
+  count matches; let PETSc choose otherwise.
+- **Dummy points in datasets.** Keep them for now, document the limitation,
+  and fix it later together with post-processing and analysis tools.
+- **Reconstruction location.** Offer both cell-center and vertex
+  reconstruction, defaulting to cell centers.
