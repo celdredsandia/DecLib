@@ -7,7 +7,7 @@
  * LU factorization, compares them with 2 - 2 cos(k pi / (n + 1)), then solves
  * A x = b with CG preconditioned by hypre BoomerAMG. Exits nonzero on failure.
  *
- *   mpicc -o smoke tools/petsc-cache-smoke.c $(pkg-config --cflags --libs slepc)
+ *   mpicc -o smoke tools/petsc-cache-smoke.c $(pkg-config --cflags --libs slepc) -lm
  *   mpiexec -n 2 ./smoke
  */
 #include <slepceps.h>
