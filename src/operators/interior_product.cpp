@@ -38,7 +38,7 @@ public:
     const SpacePtr& range() const noexcept override { return ip_->range(); }
     void apply(const Form& x, Form& y) const override
     {
-        if (ip_->scheme().is_bilinear())
+        if (!ref_)
             kernel_->apply(*X_, x, y);
         else
             DECLIB_PETSC(MatMult(cached_matrix(), x.global_vec(), y.global_vec()));
@@ -148,6 +148,11 @@ bool ExtrusionScheme::supports(VectorRepresentation, const FormType& form, const
 
 bool ExtrusionScheme::is_bilinear() const noexcept { return options_.reconstruction == Reconstruction::Centered; }
 
+bool ExtrusionScheme::is_linear_in_form() const noexcept
+{
+    return options_.reconstruction == Reconstruction::Centered || options_.reconstruction == Reconstruction::Upwind;
+}
+
 int ExtrusionScheme::stencil_width() const noexcept
 {
     int recon = 1;
@@ -213,7 +218,7 @@ std::string InteriorProduct::name() const { return "InteriorProduct(" + scheme_-
 
 OpPtr InteriorProduct::fix_left(const Form& X) const
 {
-    if (!scheme_->is_bilinear())
+    if (!scheme_->is_linear_in_form())
         throw TypeError(name() + ": the scheme is not linear in the form; use linearization(X, alpha)");
     require(X, vector_space_, name(), "vector field");
     return std::make_shared<const InFormOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
@@ -233,7 +238,7 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
-    if (scheme_->is_bilinear()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr);
+    if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr);
     return std::make_shared<const InFormOp>(self, kernel_, X, &alpha);
 }
 

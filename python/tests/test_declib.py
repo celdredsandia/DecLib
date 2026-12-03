@@ -281,6 +281,39 @@ def test_lie_derivative_commutes_with_d():
     assert lhs.norm("max") < 1e-11
 
 
+@pytest.mark.parametrize("recon", ["UPWIND", "WENO3", "WENO5"])
+def test_lie_derivative_upwind_and_weno(recon):
+    topo = dl.StagTopology((10, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
+    s = dl.ExtrusionScheme(getattr(dl.Reconstruction, recon))
+    for k in (0, 1, 2):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        L = dl.LieDerivative(X, V, s)
+        assert L.name.startswith("L_X(")
+        a = random_form(V, 4)
+        La = L(a)
+        # The Jacobian reproduces L_X a at a; for upwind it is L_X itself.
+        J = L.jacobian(a)
+        r = J(a)
+        r -= La
+        assert r.norm("max") < 1e-12 * (1 + La.norm("max"))
+        if s.is_linear_in_form:
+            b = random_form(V, 5)
+            r = dl.lie_derivative(X, V, s)(b)
+            r -= L(b)
+            assert r.norm("max") < 1e-12
+        else:
+            with pytest.raises(TypeError):
+                dl.lie_derivative(X, V, s)
+        # d L_X = L_X d, exactly.
+        if k < 2:
+            d = dl.ExteriorDerivative(V)
+            lhs = d(La)
+            lhs -= dl.LieDerivative(X, d.range, s)(d(a))
+            assert lhs.norm("max") < 1e-11 * (1 + La.norm("max"))
+
+
 def test_natural_boundary_data():
     M = manifold(2, 6, boundary=dl.Boundary.GHOSTED)
     V = M.space(0, dl.Orientation.TWISTED)

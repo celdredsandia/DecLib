@@ -105,14 +105,17 @@ reconstruction is the only free choice, made with
        dissipation; has an exact adjoint and gives energy-conserving
        advection.
    * - ``Upwind``
-     - The upwind cell, the basic scheme of the paper. First order.
+     - The upwind cell, the basic scheme of the paper. First order. Linear
+       in the form for a fixed velocity (the upwind side follows the sign of
+       :math:`X`), so ``fix_left(X)`` and ``lie_derivative`` accept it.
    * - ``WENO3``, ``WENO5``
      - Weighted essentially non-oscillatory reconstruction from the upwind
        side with the Jiang–Shu weights. Third and fifth order, provided the
        velocity order is high enough (see below); non-oscillatory at
        discontinuities. Need a topology with ``stencil_width`` 2 or 3. Near
        a non-periodic boundary the stencil falls back to WENO3 and then to
-       first-order upwinding.
+       first-order upwinding. The weights depend on the form, so the product
+       is nonlinear in it; ``linearization(X, alpha)`` freezes them.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -251,10 +254,48 @@ conserve energy.
 Lie derivative
 --------------
 
-:cpp:func:`declib::lie_derivative` builds :math:`L_X = d\, i_X + i_X\, d`
-by Cartan's formula. Because :math:`d \circ d = 0` holds exactly, the
-discrete Lie derivative commutes with :math:`d` exactly, so closed forms stay
-closed.
+The Lie derivative is built by Cartan's formula,
+:math:`L_X = d\, i_X + i_X\, d`, with the extrusion interior product of any
+reconstruction. Both terms use the same :math:`i_X`, and
+:math:`d \circ d = 0` holds exactly, so :math:`d\, L_X = L_X\, d = d\, i_X d`
+exactly for every scheme: closed forms stay closed.
+
+- :cpp:class:`declib::LieDerivative` works with every reconstruction:
+  centered, upwind, WENO3 and WENO5. With WENO the weights depend on the
+  form, so :math:`\alpha \mapsto L_X \alpha` is a
+  :cpp:class:`declib::NonlinearOperator` for a fixed :math:`X`. Its
+  ``jacobian(alpha)`` is the Picard linearization, the reconstruction frozen
+  at :math:`\alpha` (and at :math:`d\alpha` in the second term), built from
+  ``InteriorProduct::linearization``. Applied to :math:`\alpha` it gives
+  :math:`L_X \alpha` exactly. It is the exact Jacobian for centered and
+  upwind; for WENO it leaves out the derivative of the weights, so Newton's
+  method with it (for example through ``attach`` on a ``SNES``) converges
+  like a Picard iteration.
+- :cpp:func:`declib::lie_derivative` returns :math:`L_X` as a
+  :cpp:class:`declib::LinearOperator`, with matrices, for the schemes that
+  are linear in the form: centered and upwind
+  (``InteriorScheme::is_linear_in_form``). It throws for WENO.
+
+Both hold :math:`X` by reference and follow its changes; with upwind the
+upwind side follows the sign of :math:`X`. On 0-forms, where
+:math:`L_X q = X \cdot \nabla q`, a smooth velocity gives first order for
+upwind and second order for centered and WENO with velocity order 2, as for
+the interior product.
+
+.. code-block:: cpp
+
+   auto L  = LieDerivative::create(X, V, ExtrusionScheme::weno(5));
+   Form Lq = V->zeros();
+   L->apply(q, Lq);                                         // L_X q
+   OpPtr J  = L->jacobian(q);                               // Picard linearization at q
+   OpPtr Lu = lie_derivative(X, V, ExtrusionScheme::upwind()); // linear, assemblable
+
+.. code-block:: python
+
+   L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
+   Lq = L(q)
+   J = L.jacobian(q)
+   Lu = dl.lie_derivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))
 
 Energy-conserving advection
 ---------------------------
