@@ -112,6 +112,23 @@ simplicial meshes.
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 
+## Boundaries
+
+- **`DualBoundary::Truncated`.** It is accepted but has no closure terms of
+  its own: operators behave as with `Extended` and zero boundary data, and
+  `set_boundary_values` and boundary spaces throw. Either implement the
+  closure of the truncated dual complex (the dual exterior derivative
+  without boundary cells) or remove the option. Done when: a test shows the
+  truncated closure differs from zero natural data where it should, or the
+  option is gone.
+- **Boundary exterior derivative.** Boundary form spaces have Hodge stars,
+  pairings and inner products, but no exterior derivative of their own.
+  Done when: `d` on a `BoundaryFormSpace` satisfies d∘d = 0 and commutes
+  with `Trace`.
+- **Essential conditions from a boundary form.** `EssentialCondition` takes
+  a function; it could also take a form of the boundary space. Done when:
+  `with_essential` accepts a boundary form and `apply_essential` imposes it.
+
 ## Checkpointing and plotting output
 
 `CheckpointFile` saves meshes and forms (single values and time series) to
