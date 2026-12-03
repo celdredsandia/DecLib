@@ -86,63 +86,68 @@ private:
  * @brief The Hodge star of the boundary,
  *        \f$\star_\partial : \Lambda^k(\partial M) \to \tilde\Lambda^{n-1-k}(\partial M)\f$.
  *
- * On a grid with boundaries, maps between primal \f$k\f$-cells that lie in
- * the boundary and the extended dual \f$(n-1-k)\f$-cells that lie in the
- * boundary, the ones that hold natural boundary data. Both are cells of the
- * \f$(n-1)\f$-dimensional boundary, so the ratio uses their measures in it
- * (codimension-1 measures): for a primal boundary cell \f$\sigma\f$ and its
- * partner \f$\sigma'_F\f$ in the boundary face \f$F\f$,
+ * Maps between boundary spaces (BoundaryFormSpace): from forms on the primal
+ * \f$k\f$-cells that lie in the boundary to forms on their dual cells in
+ * the boundary, made of the extended dual cells that hold natural boundary
+ * data, or back. Both are cells of the \f$(n-1)\f$-dimensional boundary, so
+ * the ratio uses their measures in it (codimension-1 measures). A primal
+ * boundary cell \f$\sigma\f$ and its boundary dual cell \f$\sigma'\f$
+ * (made of one part \f$\sigma'_F\f$ per boundary face \f$F\f$ that holds
+ * \f$\sigma\f$, \f$|\sigma'| = \sum_F |\sigma'_F|\f$) index the same value
+ * in both spaces, so the star is diagonal:
  * \f[
- *   (\star_\partial \alpha)_{\sigma'_F} = s_{\sigma,F}\, \frac{|\sigma'_F|}{|\sigma|}\, \alpha_\sigma ,
+ *   (\star_\partial \alpha)_{\sigma'} = \frac{|\sigma'|}{|\sigma|}\, \alpha_\sigma ,
+ *   \qquad
+ *   (\star_\partial \beta)_{\sigma} = (-1)^{k(n-1-k)} \frac{|\sigma|}{|\sigma'|}\, \beta_{\sigma'} ,
  * \f]
- * with the signs \f$s\f$ of BoundaryTopologicalPairing, so that
- * \f$\langle \alpha, \star_\partial \alpha \rangle_\partial \ge 0\f$.
+ * for a primal-hosted \f$\alpha\f$ and a dual-hosted \f$\beta\f$
+ * (\f$k\f$ the dimension of \f$\sigma\f$). With the orientation of the
+ * boundary dual cells (see BoundaryFormSpace),
+ * \f$\langle \alpha, \star_\partial \alpha \rangle_\partial \ge 0\f$ and
+ * \f$\star_\partial \star_\partial = (-1)^{k(n-1-k)}\f$ exactly.
  *
- * - **From a form hosted on the primal complex** (its trace) to the boundary
- *   data of a form hosted on the dual complex, of degree \f$n-1-k\f$ and the
- *   opposite orientation. apply() overwrites the boundary data of the result
- *   on every face and leaves its owned values alone; operator()() returns a
- *   form with zero owned values, like Form::boundary_lift().
- * - **From a form hosted on the dual complex** (its boundary data) to the
- *   values on the primal boundary cells of a form hosted on the primal
- *   complex, zero elsewhere. A primal cell on an edge or corner of the
- *   domain has one boundary dual partner per face; their values are added
- *   and divided by their total measure.
- *
- * The two directions satisfy \f$\star_\partial \star_\partial = (-1)^{k(n-1-k)}\f$
- * on traces exactly. The star is not a LinearOperator: boundary data are not
- * degrees of freedom, so it has no assembled matrix. Needs
- * DualBoundary::Extended and an orthogonal geometry.
+ * It is a LinearOperator like the star of the domain: assemble() gives the
+ * diagonal matrix, inverse() is exact, and pairing_adjoint() uses the signs
+ * of BoundaryTopologicalPairing. To start from a form of the domain, take
+ * its boundary values first (Form::boundary_values(), Trace); to turn the
+ * result into natural boundary data, use Form::set_boundary_values(const Form&).
+ * Needs DualBoundary::Extended and an orthogonal geometry.
  */
-class BoundaryHodgeStar {
+class BoundaryHodgeStar final : public LinearOperator {
 public:
     /**
      * @brief Build \f$\star_\partial\f$ on @p domain.
-     * @param domain Space of \f$k\f$-forms, \f$k \le n-1\f$, hosted on either complex.
+     * @param domain A boundary space of \f$k\f$-forms hosted on either complex,
+     *        or a domain space, in which case its boundary_space() is used.
      * @param scheme Discretization; only HodgeScheme::Diagonal is implemented.
+     * @return Operator with range the boundary space of degree \f$n-1-k\f$,
+     *         opposite orientation and the same bundle.
      * @throws TypeError for \f$n\f$-forms, another scheme, a non-orthogonal
      *         geometry or a topology without extended dual boundary cells.
      */
     [[nodiscard]] static std::shared_ptr<const BoundaryHodgeStar>
     create(SpacePtr domain, HodgeScheme scheme = HodgeScheme::Diagonal);
 
-    /// @brief Space of the argument.
-    [[nodiscard]] const SpacePtr& domain() const noexcept;
+    ~BoundaryHodgeStar() override;
 
-    /// @brief Space of the result: degree \f$n-1-k\f$, opposite orientation, same bundle.
-    [[nodiscard]] const SpacePtr& range() const noexcept;
+    /// @brief The discretization in use.
+    [[nodiscard]] HodgeScheme scheme() const noexcept;
 
-    /// @brief Write \f$\star_\partial x\f$ into @p y (boundary data or boundary values, see above).
-    void apply(const Form& x, Form& y) const;
-
-    /// @brief \f$\star_\partial x\f$ as a new form of range().
-    [[nodiscard]] Form operator()(const Form& x) const;
+    [[nodiscard]] const SpacePtr& domain() const noexcept override;
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
+    void apply(const Form& x, Form& y) const override;
+    void apply_transpose(const Form& y, Form& x) const override;
+    [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    [[nodiscard]] bool is_diagonal() const noexcept override { return true; }
+    [[nodiscard]] std::string name() const override;
 
 private:
     BoundaryHodgeStar(SpacePtr domain, HodgeScheme scheme);
 
     SpacePtr domain_;
     SpacePtr range_;
+    HodgeScheme scheme_;
+    Vec diagonal_ = nullptr;
 };
 
 } // namespace declib

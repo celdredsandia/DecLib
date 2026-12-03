@@ -46,10 +46,12 @@ Implemented and tested on CPU (OpenMP backend):
   one it is.
 - Topological pairings, Hodge stars and inner products of the domain and of
   its boundary (`TopologicalPairing`, `InnerProduct`, `BoundaryHodgeStar`,
-  `BoundaryTopologicalPairing`, `BoundaryInnerProduct`). The boundary ones
-  pair primal boundary cells with the extended dual boundary cells, using
-  codimension-1 measures, and make summation by parts exact with its
-  boundary term.
+  `BoundaryTopologicalPairing`, `BoundaryInnerProduct`). Boundary form
+  spaces (`FormSpace::boundary_space`) hold traces of primal-hosted forms
+  (`Trace`) and natural boundary data of dual-hosted ones, one value per
+  boundary cell; the boundary star is a diagonal, assemblable operator
+  between them with codimension-1 measures, and the boundary pairing makes
+  summation by parts exact with its boundary term.
 - Connections and the covariant exterior derivative d∇ for tangent-,
   cotangent- and R^r-valued forms. Forms use the global Cartesian frame, so
   the connection is trivial on every geometry and d∇ is d on each fiber

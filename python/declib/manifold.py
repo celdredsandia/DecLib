@@ -54,6 +54,7 @@ class DiscreteManifold:
         straight_on_primal = self.mapping == GridMapping.straight_on_primal()
         self._impl = _core.DiscreteManifold(topology._impl, geometry._impl, straight_on_primal)
         self._spaces: dict[FormType, FormSpace] = {}
+        self._boundary_spaces: dict[FormType, FormSpace] = {}
 
     @property
     def dimension(self) -> int:
@@ -82,6 +83,24 @@ class DiscreteManifold:
                                     b.fiber_orientation.value)
             self._spaces[ftype] = FormSpace._from_impl(self, ftype, impl)
         return self._spaces[ftype]
+
+    def boundary_space(self, degree: int, orientation: Orientation,
+                       bundle: Bundle | None = None) -> FormSpace:
+        """The cached space of forms of the given type on the boundary.
+
+        Mirror of :cpp:func:`declib::DiscreteManifold::boundary_space`; see
+        :meth:`declib.forms.FormSpace.boundary_space`. Degree
+        :math:`0 \\le k \\le n-1`.
+        """
+        if not 0 <= degree < self.dimension:
+            raise ValueError(f"degree must be in [0, {self.dimension - 1}], got {degree}")
+        ftype = FormType(degree, orientation, bundle if bundle is not None else Bundle.scalar())
+        if ftype not in self._boundary_spaces:
+            b = ftype.bundle
+            impl = self._impl.boundary_space(degree, orientation.value, b.kind.value, b.rank,
+                                             b.fiber_orientation.value)
+            self._boundary_spaces[ftype] = FormSpace._from_impl(self, ftype, impl)
+        return self._boundary_spaces[ftype]
 
     def connection(self, bundle: Bundle) -> Connection | None:
         """The connection used for forms valued in ``bundle``.

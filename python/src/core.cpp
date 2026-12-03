@@ -326,6 +326,10 @@ PYBIND11_MODULE(_core, m)
                          const std::string& fiber) {
             return PySpace{M.p->space(k, orientation(o), bundle(kind, rank, fiber))};
         })
+        .def("boundary_space", [](const PyManifold& M, int k, const std::string& o, const std::string& kind, int rank,
+                                  const std::string& fiber) {
+            return PySpace{M.p->boundary_space(k, orientation(o), bundle(kind, rank, fiber))};
+        })
         // (is_trivial, is_flat) of the connection for a bundle, or None.
         .def("connection", [](const PyManifold& M, const std::string& kind, int rank,
                               const std::string& fiber) -> py::object {
@@ -339,6 +343,7 @@ PYBIND11_MODULE(_core, m)
         .def("global_size", [](const PySpace& s) { return s.p->global_size(); })
         .def("local_size", [](const PySpace& s) { return s.p->local_size(); })
         .def("complex", [](const PySpace& s) { return s.p->cells().complex == Complex::Primal ? "primal" : "dual"; })
+        .def("is_boundary", [](const PySpace& s) { return s.p->is_boundary(); })
         .def("create_form", [](const PySpace& s) { return PyForm{std::make_shared<Form>(s.p)}; })
         .def("view_of", [](const PySpace& s, const py::object& v) {
             Vec vec = PyPetscVec_Get(v.ptr());
@@ -377,6 +382,8 @@ PYBIND11_MODULE(_core, m)
             f.p->set_boundary_values(r, form_function(std::move(omega)), field_kind_or_components(kind),
                                      Quadrature{order});
         })
+        .def("set_boundary_values_from", [](PyForm& f, const PyForm& g) { f.p->set_boundary_values(*g.p); })
+        .def("boundary_values", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_values())}; })
         .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
         .def("has_boundary_values", [](const PyForm& f) { return f.p->has_boundary_values(); })
         .def("boundary_lift", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_lift())}; })
@@ -457,11 +464,10 @@ PYBIND11_MODULE(_core, m)
         .def(py::init([](const PySpace& s, const std::string& sch) {
             return std::const_pointer_cast<BoundaryInnerProduct>(BoundaryInnerProduct::create(s.p, scheme(sch)));
         }))
-        .def("inner", [](const BoundaryInnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); });
-    py::class_<BoundaryHodgeStar, std::shared_ptr<BoundaryHodgeStar>>(m, "BoundaryHodgeStar")
-        .def(py::init([](const PySpace& s, const std::string& sch) {
-            return std::const_pointer_cast<BoundaryHodgeStar>(BoundaryHodgeStar::create(s.p, scheme(sch)));
-        }))
-        .def("apply", [](const BoundaryHodgeStar& S, const PyForm& x, PyForm& y) { S.apply(*x.p, *y.p); })
-        .def("call", [](const BoundaryHodgeStar& S, const PyForm& x) { return PyForm{std::make_shared<Form>(S(*x.p))}; });
+        .def("inner", [](const BoundaryInnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); })
+        .def("mass", [](const BoundaryInnerProduct& I) { return PyOp{I.mass()}; });
+    m.def("BoundaryHodgeStar", [](const PySpace& s, const std::string& sch) {
+        return PyOp{BoundaryHodgeStar::create(s.p, scheme(sch))};
+    });
+    m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
 }

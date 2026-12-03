@@ -3,6 +3,7 @@
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "stag/cup.hpp"
+#include "detail/spaces.hpp"
 
 namespace declib {
 
@@ -116,6 +117,8 @@ Wedge::Wedge(SpacePtr left, SpacePtr right, std::shared_ptr<const WedgeScheme> s
 {
     const DiscreteManifold& M = left_->manifold();
     if (&right_->manifold() != &M) throw TypeError("Wedge: spaces on different manifolds");
+    detail::require_domain_space(*left_, "Wedge");
+    detail::require_domain_space(*right_, "Wedge");
     const FormType& a = left_->type();
     const FormType& b = right_->type();
     if (a.degree + b.degree > M.dimension())

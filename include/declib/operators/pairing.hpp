@@ -107,95 +107,108 @@ private:
 
 /**
  * @brief The topological pairing on the boundary,
- *        \f$\langle \alpha, \beta \rangle_\partial = \int_{\partial M} \operatorname{tr}\alpha \wedge \operatorname{tr}\beta\f$.
+ *        \f$\langle \alpha, \beta \rangle_\partial = \int_{\partial M} \alpha \wedge \beta\f$.
  *
- * On a grid with boundaries, primal \f$k\f$-cells that lie in the boundary
- * are paired with the extended dual \f$(n-1-k)\f$-cells that lie in the
- * boundary, the cells that hold natural boundary data (see
- * Form::set_boundary_values()). One argument is a form hosted on the primal
- * complex, read through its values on primal boundary cells (its trace);
- * the other is a form hosted on the dual complex of degree \f$n-1-k\f$, the
- * opposite orientation and the dual bundle, read through its boundary data:
+ * Pairs a boundary space of \f$k\f$-forms (BoundaryFormSpace) with the
+ * boundary space of degree \f$n-1-k\f$, opposite orientation and dual
+ * bundle, its dual_space(). One of them lives on the primal boundary cells
+ * and the other on their dual cells in the boundary, which are indexed the
+ * same way and oriented to agree, so the pairing is metric-free and
  * \f[
- *   \langle \alpha, \beta \rangle_\partial = \sum_{F} \sum_{\sigma \subset F} s_{\sigma,F}\, \alpha_\sigma \beta_{\sigma'_F},
+ *   \langle \alpha, \beta \rangle_\partial = \sum_{\sigma \subset \partial M} \alpha_\sigma \beta_{\sigma'}
  * \f]
- * summed over the boundary faces \f$F\f$ and the primal boundary cells in
- * each, with \f$\sigma'_F\f$ the boundary dual cell paired with
- * \f$\sigma\f$ in \f$F\f$ (a primal cell on an edge or corner of the
- * domain has one partner per face, each a part of its dual cell in
- * \f$\partial M\f$). The signs \f$s = \pm 1\f$ make discrete integration by
- * parts exact,
+ * with the primal-hosted form first, and \f$(-1)^{k(n-1-k)}\f$ times that
+ * with the dual-hosted form first. In terms of the natural boundary data
+ * \f$\beta_{\sigma'_F}\f$ of a domain form, face by face,
+ * \f$\langle \alpha, \beta \rangle_\partial = \sum_F \sum_{\sigma \subset F} s_{\sigma,F}\, \alpha_\sigma \beta_{\sigma'_F}\f$,
+ * with the signs \f$s = \pm 1\f$ that make discrete integration by parts
+ * exact,
  * \f[
- *   \langle d\alpha, \beta \rangle = (-1)^{k+1} \langle \alpha, d\beta \rangle + \langle \alpha, \beta \rangle_\partial ,
+ *   \langle d\alpha, \beta \rangle = (-1)^{k+1} \langle \alpha, d\beta \rangle + \langle \operatorname{tr} \alpha, \beta|_\partial \rangle_\partial ,
  * \f]
  * the discrete \f$\int_M d\alpha \wedge \beta = (-1)^{k+1} \int_M \alpha \wedge d\beta + \int_{\partial M} \alpha \wedge \beta\f$
  * with \f$\partial M\f$ oriented by the outward normal.
  *
- * Either argument may come first: when the first space is hosted on the dual
- * complex the pairing is \f$(-1)^{k(n-1-k)}\f$ times the swapped one.
- * Needs DualBoundary::Extended. On a grid that is periodic in every
- * direction the boundary is empty and the pairing is zero.
+ * For convenience either argument may also be a form of the domain space
+ * behind its boundary space; it is then read through
+ * Form::boundary_values() (its trace, or its natural boundary data). Needs
+ * DualBoundary::Extended. On a grid that is periodic in every direction the
+ * boundary is empty and the pairing is zero.
  */
 class BoundaryTopologicalPairing {
 public:
     /**
-     * @brief The boundary pairing between @p space and its boundary partner.
-     * @param space A space of \f$k\f$-forms, \f$k \le n-1\f$, hosted on either complex.
+     * @brief The boundary pairing between @p space and its dual_space().
+     * @param space A boundary space of \f$k\f$-forms, or a domain space, in
+     *        which case its boundary_space() is used.
      * @throws TypeError for \f$n\f$-forms, or without extended dual boundary cells.
      */
     [[nodiscard]] static std::shared_ptr<const BoundaryTopologicalPairing> create(SpacePtr space);
 
-    /// @brief Space of the first argument.
+    /// @brief Boundary space of the first argument.
     [[nodiscard]] const SpacePtr& left() const noexcept;
 
-    /// @brief Space of the second argument: degree \f$n-1-k\f$, opposite orientation, dual bundle.
+    /// @brief Boundary space of the second argument: degree \f$n-1-k\f$, opposite orientation, dual bundle.
     [[nodiscard]] const SpacePtr& right() const noexcept;
 
     /// @brief \f$\langle \alpha, \beta \rangle_\partial\f$, reduced over all ranks.
     [[nodiscard]] Scalar operator()(const Form& alpha, const Form& beta) const;
+
+    ~BoundaryTopologicalPairing();
+    BoundaryTopologicalPairing(const BoundaryTopologicalPairing&) = delete;
+    BoundaryTopologicalPairing& operator=(const BoundaryTopologicalPairing&) = delete;
 
 private:
     explicit BoundaryTopologicalPairing(SpacePtr space);
 
     SpacePtr left_;
     SpacePtr right_;
+    Vec signs_ = nullptr;
 };
 
 /**
  * @brief The \f$L^2\f$ inner product on the boundary,
  *        \f$(\alpha, \beta)_\partial = \langle \alpha, \star_\partial \beta \rangle_\partial\f$.
  *
- * Built from the BoundaryTopologicalPairing and the BoundaryHodgeStar. For
- * forms hosted on the primal complex it reads their traces,
+ * Built from the BoundaryTopologicalPairing and the BoundaryHodgeStar of a
+ * boundary space; the signs cancel, so
  * \f[
- *   (\alpha, \beta)_\partial = \sum_F \sum_{\sigma \subset F} \frac{|\sigma'_F|}{|\sigma|}\, \alpha_\sigma \beta_\sigma ,
+ *   (\alpha, \beta)_\partial = \sum_{\sigma \subset \partial M} \frac{|\sigma'|}{|\sigma|}\, \alpha_\sigma \beta_\sigma
  * \f]
- * with codimension-1 measures of the boundary dual cells. For forms hosted
- * on the dual complex it reads their boundary data, gathering the parts of
- * each boundary dual cell (see BoundaryHodgeStar). Symmetric positive
- * semi-definite; definite on the traces, or on the boundary data.
+ * on a primal-hosted space and \f$\sum |\sigma| / |\sigma'|\, \alpha_{\sigma'} \beta_{\sigma'}\f$
+ * on a dual-hosted one, with codimension-1 measures: symmetric positive
+ * definite, the discrete \f$\int_{\partial M} \alpha \cdot \beta\f$. Its
+ * mass() is the boundary star. As for the pairing, the arguments may also
+ * be forms of the domain space, read through Form::boundary_values().
  */
 class BoundaryInnerProduct {
 public:
     /**
-     * @brief The boundary inner product on @p space.
+     * @brief The boundary inner product on @p space (a boundary space, or a domain space whose boundary_space() is used).
      * @throws TypeError for \f$n\f$-forms, or without extended dual boundary cells.
      */
     [[nodiscard]] static std::shared_ptr<const BoundaryInnerProduct>
     create(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
-    /// @brief The space of both arguments.
+    /// @brief The boundary space of both arguments.
     [[nodiscard]] const SpacePtr& space() const noexcept;
+
+    /// @brief The mass matrix \f$M_\partial = \star_\partial\f$, so \f$(\alpha, \beta)_\partial = \langle \alpha, M_\partial \beta \rangle_\partial\f$.
+    [[nodiscard]] const OpPtr& mass() const noexcept;
 
     /// @brief \f$(\alpha, \beta)_\partial\f$, reduced over all ranks.
     [[nodiscard]] Scalar operator()(const Form& alpha, const Form& beta) const;
+
+    ~BoundaryInnerProduct();
+    BoundaryInnerProduct(const BoundaryInnerProduct&) = delete;
+    BoundaryInnerProduct& operator=(const BoundaryInnerProduct&) = delete;
 
 private:
     BoundaryInnerProduct(SpacePtr space, HodgeScheme scheme);
 
     SpacePtr space_;
-    std::shared_ptr<const BoundaryHodgeStar> star_;
-    std::shared_ptr<const BoundaryTopologicalPairing> pairing_;
+    OpPtr mass_;
+    Vec signs_ = nullptr;
 };
 
 } // namespace declib

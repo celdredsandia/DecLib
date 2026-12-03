@@ -3,17 +3,20 @@
 #include <bit>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/boundary_space.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
 #include "declib/topology/topology.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
+#include "detail/spaces.hpp"
 
 namespace declib {
 
 TopologicalPairing::TopologicalPairing(SpacePtr space) : left_(std::move(space))
 {
+    detail::require_domain_space(*left_, "TopologicalPairing", "BoundaryTopologicalPairing");
     right_ = left_->dual_space();
     signs_ = signs(*left_);
 }
@@ -50,6 +53,17 @@ Vec TopologicalPairing::signs(const FormSpace& space)
     // with sign the parity of moving the axes of the left form's cell in front
     // of the complementary axes.
     const int n = space.manifold().dimension();
+    if (const auto* b = dynamic_cast<const BoundaryFormSpace*>(&space)) {
+        // Boundary dual cells are oriented to agree with their primal
+        // partners: +1 with the primal-hosted form first, (-1)^{k(n-1-k)}
+        // with the dual-hosted form first.
+        const int kc = b->cell_dimension();
+        const bool primal = space.cells().complex == Complex::Primal;
+        Vec out;
+        DECLIB_PETSC(VecDuplicate(b->primal_measures(), &out));
+        DECLIB_PETSC(VecSet(out, primal || (kc * (n - 1 - kc)) % 2 == 0 ? 1.0 : -1.0));
+        return out;
+    }
     if (space.manifold().topology().backend() != Backend::Stag)
         throw Error("TopologicalPairing: only structured grids are supported");
     const bool primal = space.cells().complex == Complex::Primal;
@@ -85,6 +99,7 @@ Vec TopologicalPairing::signs(const FormSpace& space)
 
 InnerProduct::InnerProduct(SpacePtr space, HodgeScheme scheme) : space_(std::move(space))
 {
+    detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct");
     mass_ = HodgeStar::create(space_, scheme);
     signs_ = TopologicalPairing::signs(*space_);
 }

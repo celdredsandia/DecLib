@@ -206,11 +206,9 @@ class TopologicalPairing:
         return self._impl.pair(a._impl, b._impl)
 
 
-def _boundary_partner(space: FormSpace, bundle) -> FormSpace:
-    """Degree n-1-k, opposite orientation, the given bundle."""
-    t = space.type
-    n = space.manifold.dimension
-    return space.manifold.space(n - 1 - t.degree, t.orientation.opposite(), bundle)
+def _on_boundary(space: FormSpace) -> FormSpace:
+    """The space itself if it is a boundary space, else its boundary space."""
+    return space if space.is_boundary else space.boundary_space()
 
 
 class InnerProduct:
@@ -231,60 +229,79 @@ class InnerProduct:
         return self._impl.inner(a._impl, b._impl)
 
 
-class BoundaryTopologicalPairing:
-    """The topological pairing on the boundary, :math:`\\int_{\\partial M} \\operatorname{tr} a \\wedge \\operatorname{tr} b`.
+class Trace(LinearOperator):
+    """The trace :math:`\\operatorname{tr} : \\Lambda^k(M) \\to \\Lambda^k(\\partial M)`.
 
-    Mirror of :cpp:class:`declib::BoundaryTopologicalPairing`. Pairs the
-    values of a primal-hosted :math:`k`-form on primal boundary cells with
-    the natural boundary data of a dual-hosted :math:`(n-1-k)`-form of the
-    opposite orientation (either may come first), so that
-    :math:`\\langle d a, b \\rangle = (-1)^{k+1} \\langle a, d b \\rangle + \\langle a, b \\rangle_\\partial`
-    exactly.
+    Mirror of :cpp:class:`declib::Trace`. Restricts a form hosted on the
+    primal complex to the primal cells in the boundary; its range is
+    ``domain.boundary_space()`` and its transpose extends by zero.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Space of :math:`k`-forms, :math:`k \\le n-1`, hosted on the primal complex.
+    """
+
+    def __init__(self, domain: FormSpace):
+        self.domain = domain
+        self.range = domain.boundary_space()
+        self._impl = _core.Trace(domain._impl)
+
+
+class BoundaryTopologicalPairing:
+    """The topological pairing on the boundary, :math:`\\int_{\\partial M} a \\wedge b`.
+
+    Mirror of :cpp:class:`declib::BoundaryTopologicalPairing`. Pairs a
+    boundary space (see :meth:`declib.forms.FormSpace.boundary_space`) with
+    its ``dual_space()``, so that
+    :math:`\\langle d a, b \\rangle = (-1)^{k+1} \\langle a, d b \\rangle + \\langle \\operatorname{tr} a, b|_\\partial \\rangle_\\partial`
+    exactly. A domain space may be passed for its boundary space, and
+    domain forms are read through :meth:`declib.forms.Form.boundary_values`.
     """
 
     def __init__(self, space: FormSpace):
-        self.left = space
-        self.right = _boundary_partner(space, space.type.bundle.dual())
+        self.left = _on_boundary(space)
+        self.right = self.left.dual_space()
         self._impl = _core.BoundaryTopologicalPairing(space._impl)
 
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.pair(a._impl, b._impl)
 
 
-class BoundaryHodgeStar:
-    """The Hodge star of the boundary, between primal boundary cells and boundary dual cells.
+class BoundaryHodgeStar(LinearOperator):
+    """The Hodge star of the boundary, :math:`\\Lambda^k(\\partial M) \\to \\tilde\\Lambda^{n-1-k}(\\partial M)`.
 
-    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. On a primal-hosted
-    space it maps the trace of a :math:`k`-form to the natural boundary data
-    of a dual-hosted :math:`(n-1-k)`-form, scaled by codimension-1 measures;
-    on a dual-hosted space it maps boundary data back to values on primal
-    boundary cells. Not a :class:`LinearOperator`: boundary data are not
-    degrees of freedom.
+    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. A diagonal linear
+    operator between boundary spaces, the ratio of codimension-1 measures of
+    the boundary dual cells and the primal boundary cells; it can be
+    assembled and inverted exactly. A domain space may be passed for its
+    boundary space.
     """
 
     def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
-        self.domain = domain
-        self.range = _boundary_partner(domain, domain.type.bundle)
+        self.domain = _on_boundary(domain)
+        t = self.domain.type
+        n = domain.manifold.dimension
+        self.range = domain.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)
+        self.scheme = scheme
         self._impl = _core.BoundaryHodgeStar(domain._impl, scheme.value)
-
-    def apply(self, x: Form, y: Form) -> None:
-        """Write the star of ``x`` into ``y`` (its boundary data, or its boundary values)."""
-        self._impl.apply(x._impl, y._impl)
-
-    def __call__(self, x: Form) -> Form:
-        return Form._from_impl(self.range, self._impl.call(x._impl))
 
 
 class BoundaryInnerProduct:
     """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
 
-    Mirror of :cpp:class:`declib::BoundaryInnerProduct`. Reads traces of
-    primal-hosted forms, or boundary data of dual-hosted ones.
+    Mirror of :cpp:class:`declib::BoundaryInnerProduct`. Symmetric positive
+    definite on a boundary space; :attr:`mass` is the boundary star. Domain
+    spaces and forms are accepted as for :class:`BoundaryTopologicalPairing`.
     """
 
     def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
-        self.space = space
+        self.space = _on_boundary(space)
         self._impl = _core.BoundaryInnerProduct(space._impl, scheme.value)
+        t = self.space.type
+        n = space.manifold.dimension
+        rng = space.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)
+        self.mass = _Wrapped(self.space, rng, self._impl.mass())
 
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.inner(a._impl, b._impl)

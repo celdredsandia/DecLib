@@ -76,6 +76,17 @@ public:
     [[nodiscard]] SpacePtr space(int k, Orientation o, Bundle bundle = Bundle::scalar()) const;
 
     /**
+     * @brief The (cached) space of forms of type @p type on the boundary \f$\partial M\f$.
+     *
+     * See BoundaryFormSpace. Same as `space(type)->boundary_space()`.
+     * @throws TypeError for \f$n\f$-forms, or without DualBoundary::Extended.
+     */
+    [[nodiscard]] SpacePtr boundary_space(const FormType& type) const;
+
+    /// @brief The (cached) boundary space of \f$k\f$-forms of orientation @p o with values in @p bundle.
+    [[nodiscard]] SpacePtr boundary_space(int k, Orientation o, Bundle bundle = Bundle::scalar()) const;
+
+    /**
      * @brief The connection used for forms with values in @p bundle.
      *
      * A connection passed to create() for @p bundle if there is one,
@@ -96,6 +107,7 @@ private:
     // Spaces hold a strong reference to the manifold, so the cache is weak.
     mutable std::mutex mutex_;
     mutable std::vector<std::pair<FormType, std::weak_ptr<const FormSpace>>> spaces_;
+    mutable std::vector<std::pair<FormType, std::weak_ptr<const FormSpace>>> boundary_spaces_;
     std::vector<std::shared_ptr<const Connection>> connections_;
 };
 

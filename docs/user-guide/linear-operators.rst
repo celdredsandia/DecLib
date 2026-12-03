@@ -202,9 +202,12 @@ This is the star of the domain. On a grid with boundaries it maps primal
 cells to the dual cells crossing them, half cells included, and never reaches
 the extended dual cells that lie in the boundary. Those are paired with the
 primal boundary cells by the boundary star
-:cpp:class:`declib::BoundaryHodgeStar`, which uses measures in the
-boundary (codimension 1) and maps the trace of a primal-hosted form to the
-natural boundary data of a dual-hosted one; see :ref:`boundary-pairings`.
+:cpp:class:`declib::BoundaryHodgeStar`, a diagonal linear operator between
+boundary form spaces (:cpp:class:`declib::BoundaryFormSpace`) that uses
+measures in the boundary (codimension 1); see :ref:`boundary-pairings`.
+Domain forms reach the boundary through the trace
+(:cpp:class:`declib::Trace`) or their natural boundary data
+(:cpp:func:`declib::Form::boundary_values`).
 
 The diagonal star needs an orthogonal geometry
 (:cpp:func:`declib::Geometry::is_orthogonal`). ``HodgeScheme::Galerkin``, the

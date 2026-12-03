@@ -3,11 +3,13 @@
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "stag/stencil.hpp"
+#include "detail/spaces.hpp"
 
 namespace declib {
 
 ExteriorDerivative::ExteriorDerivative(SpacePtr domain) : domain_(std::move(domain))
 {
+    detail::require_domain_space(*domain_, "ExteriorDerivative");
     const FormType& t = domain_->type();
     const DiscreteManifold& M = domain_->manifold();
     const int n = M.dimension();
@@ -55,6 +57,7 @@ std::string ExteriorDerivative::name() const { return "d" + std::to_string(domai
 
 CovariantExteriorDerivative::CovariantExteriorDerivative(SpacePtr domain) : domain_(std::move(domain))
 {
+    detail::require_domain_space(*domain_, "CovariantExteriorDerivative");
     const FormType& t = domain_->type();
     const DiscreteManifold& M = domain_->manifold();
     const int n = M.dimension();

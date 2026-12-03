@@ -146,4 +146,7 @@ Boundary conditions
 Essential conditions are constrained degrees of freedom on a form space
 (:cpp:struct:`declib::EssentialCondition`). Natural conditions are values on
 the extended dual boundary cells (:cpp:func:`declib::Form::set_boundary_values`).
-See :doc:`boundary-conditions`.
+See :doc:`boundary-conditions`. Forms on the boundary itself, traces of
+primal-hosted forms and natural boundary data of dual-hosted ones, live in
+boundary form spaces (:cpp:class:`declib::BoundaryFormSpace`, see
+:ref:`boundary-pairings`).
