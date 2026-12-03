@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="400" viewBox="0 0 760 400">
+<defs></defs>
+<rect x="0" y="0" width="760" height="400" rx="8" fill="#ffffff"/>
+<text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111827" text-anchor="start" font-weight="bold">Where a 1D grid stores each cell (N = 4, non-periodic)</text>
+<line x1="140" y1="92" x2="225" y2="92" stroke="#d1d5db" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="4 4"/>
+<line x1="565" y1="92" x2="650" y2="92" stroke="#d1d5db" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="4 4"/>
+<line x1="225" y1="92" x2="565" y2="92" stroke="#1d4ed8" stroke-width="1.6" stroke-linecap="round"/>
+<circle cx="225" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="225" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="310" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="310" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="395" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="395" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="480" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="480" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="565" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="565" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="267.5" cy="92" r="4.5" fill="#c2410c" stroke="none" stroke-width="1"/>
+<circle cx="352.5" cy="92" r="4.5" fill="#c2410c" stroke="none" stroke-width="1"/>
+<circle cx="437.5" cy="92" r="4.5" fill="#c2410c" stroke="none" stroke-width="1"/>
+<circle cx="522.5" cy="92" r="4.5" fill="#c2410c" stroke="none" stroke-width="1"/>
+<polygon points="220,87 230,87 230,97 220,97" fill="#ffffff" stroke="#c2410c" stroke-width="1.8"/>
+<polygon points="560,87 570,87 570,97 560,97" fill="#ffffff" stroke="#c2410c" stroke-width="1.8"/>
+<text x="182.5" y="80" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="normal">ghost</text>
+<text x="607.5" y="80" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="normal">ghost</text>
+<line x1="143" y1="120" x2="222" y2="120" stroke="#d1d5db" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="143" y1="120" x2="143" y2="125" stroke="#d1d5db" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="222" y1="120" x2="222" y2="125" stroke="#d1d5db" stroke-width="1.2" stroke-linecap="round"/>
+<text x="182.5" y="114" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#9ca3af" text-anchor="middle" font-weight="normal">element -1 (ghost)</text>
+<line x1="228" y1="120" x2="307" y2="120" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="228" y1="120" x2="228" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="307" y1="120" x2="307" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<text x="267.5" y="114" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="normal">element 0</text>
+<line x1="313" y1="120" x2="392" y2="120" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="313" y1="120" x2="313" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="392" y1="120" x2="392" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<text x="352.5" y="114" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="normal">element 1</text>
+<line x1="398" y1="120" x2="477" y2="120" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="398" y1="120" x2="398" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="477" y1="120" x2="477" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<text x="437.5" y="114" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="normal">element 2</text>
+<line x1="483" y1="120" x2="562" y2="120" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="483" y1="120" x2="483" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="562" y1="120" x2="562" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<text x="522.5" y="114" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="middle" font-weight="normal">element 3</text>
+<line x1="568" y1="120" x2="647" y2="120" stroke="#d1d5db" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="568" y1="120" x2="568" y2="125" stroke="#d1d5db" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="647" y1="120" x2="647" y2="125" stroke="#d1d5db" stroke-width="1.2" stroke-linecap="round"/>
+<text x="607.5" y="114" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#9ca3af" text-anchor="middle" font-weight="normal">element 4 (extra layer)</text>
+<text x="20" y="164" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="bold">primal 0-form</text>
+<text x="20" y="178" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="start" font-weight="normal">LEFT slots</text>
+<polygon points="114,151 166,151 166,177 114,177" fill="#ffffff" stroke="#d1d5db" stroke-width="1" stroke-dasharray="3 3"/>
+<polygon points="199,151 251,151 251,177 199,177" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="225" y="168" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="284,151 336,151 336,177 284,177" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="310" y="168" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="369,151 421,151 421,177 369,177" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="395" y="168" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="454,151 506,151 506,177 454,177" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="480" y="168" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="539,151 591,151 591,177 539,177" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="565" y="168" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<text x="20" y="210" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="bold">primal 1-form</text>
+<text x="20" y="224" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="start" font-weight="normal">ELEMENT slots</text>
+<polygon points="156.5,197 208.5,197 208.5,223 156.5,223" fill="#ffffff" stroke="#d1d5db" stroke-width="1" stroke-dasharray="3 3"/>
+<polygon points="241.5,197 293.5,197 293.5,223 241.5,223" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="267.5" y="214" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">edge</text>
+<polygon points="326.5,197 378.5,197 378.5,223 326.5,223" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="352.5" y="214" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">edge</text>
+<polygon points="411.5,197 463.5,197 463.5,223 411.5,223" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="437.5" y="214" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">edge</text>
+<polygon points="496.5,197 548.5,197 548.5,223 496.5,223" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="522.5" y="214" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">edge</text>
+<polygon points="581.5,197 633.5,197 633.5,223 581.5,223" fill="#ffffff" stroke="#d1d5db" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="20" y="256" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="bold">dual 1-form</text>
+<text x="20" y="270" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="start" font-weight="normal">LEFT slots</text>
+<polygon points="114,243 166,243 166,269 114,269" fill="#ffffff" stroke="#d1d5db" stroke-width="1" stroke-dasharray="3 3"/>
+<polygon points="199,243 251,243 251,269 199,269" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="225" y="260" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">½</text>
+<polygon points="284,243 336,243 336,269 284,269" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="310" y="260" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">dual edge</text>
+<polygon points="369,243 421,243 421,269 369,269" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="395" y="260" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">dual edge</text>
+<polygon points="454,243 506,243 506,269 454,269" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="480" y="260" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">dual edge</text>
+<polygon points="539,243 591,243 591,269 539,269" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="565" y="260" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">½</text>
+<text x="20" y="302" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="bold">dual 0-form</text>
+<text x="20" y="316" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#4b5563" text-anchor="start" font-weight="normal">ELEMENT slots</text>
+<polygon points="156.5,289 208.5,289 208.5,315 156.5,315" fill="#ffffff" stroke="#c2410c" stroke-width="2.4"/>
+<text x="182.5" y="306" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="bold">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="241.5,289 293.5,289 293.5,315 241.5,315" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="267.5" y="306" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0+½</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="326.5,289 378.5,289 378.5,315 326.5,315" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="352.5" y="306" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1+½</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="411.5,289 463.5,289 463.5,315 411.5,315" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="437.5" y="306" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2+½</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="496.5,289 548.5,289 548.5,315 496.5,315" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="522.5" y="306" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3+½</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="581.5,289 633.5,289 633.5,315 581.5,315" fill="#ffffff" stroke="#c2410c" stroke-width="2.4"/>
+<text x="607.5" y="306" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="bold">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<polygon points="20,344 40,344 40,358 20,358" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<polygon points="150,344 170,344 170,358 150,358" fill="#fde4d3" stroke="#c2410c" stroke-width="1.2"/>
+<text x="46" y="355" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="normal">primal dof</text>
+<text x="176" y="355" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="normal">dual dof (half cells included)</text>
+<polygon points="370,344 390,344 390,358 370,358" fill="#ffffff" stroke="#c2410c" stroke-width="2.4"/>
+<text x="396" y="355" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="normal">boundary dual vertex (boundary data)</text>
+<polygon points="620,344 640,344 640,358 620,358" fill="#ffffff" stroke="#d1d5db" stroke-width="1" stroke-dasharray="3 3"/>
+<text x="646" y="355" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#111827" text-anchor="start" font-weight="normal">unused</text>
+<text x="20" y="382" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">The global vector holds the dofs of elements 0 to 4; elements −1 and 4 also have ghost slots in the local</text>
+<text x="20" y="397" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">vector. A boundary dual vertex sits in the ELEMENT slot just outside the domain: element −1 or element N.</text>
+</svg>

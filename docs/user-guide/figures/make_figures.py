@@ -541,74 +541,274 @@ def square(svg, p, color, r=5):
                 "#ffffff", color, 1.8)
 
 
-def dual_boundary():
-    W, H = 660, 470
+def chevrons(svg, p, d, count, color):
+    """`count` small arrowheads at page point p pointing along the page direction d."""
+    for c in range(count):
+        q = add(p, d, 7 * (c - (count - 1) / 2))
+        svg.line(add(q, d, -4), add(q, d, 4), color, 1.6, arrow=True)
+
+
+def label_box(svg, p, s, color, size=11):
+    svg.circle(p, 8, "#ffffff", color, 1.4)
+    svg.text(add(p, (0, 4)), s, size, color, weight="bold")
+
+
+def primal_dual_grids():
+    W, H = 760, 490
     svg = Svg(W, H)
-    svg.text((20, 26), "The extended dual complex at a non-periodic boundary", 14, INK, "start", "bold")
-    # 1D: N = 4 elements.
-    svg.text((20, 62), "1D, N = 4", 13, INK, "start", "bold")
-    P = proj1((60, 100), 120)
-    svg.line(P(0), P(4), GRID, 1.2)
+    svg.text((20, 26), "Primal and dual grids overlaid (4 × 4 elements)", 14, INK, "start", "bold")
+    hollow = "#ffffff"
+
+    def grid(Q, periodic):
+        for t in range(5):
+            svg.line(Q(t, 0), Q(t, 4), PRIMAL, 1.4)
+            svg.line(Q(0, t), Q(4, t), PRIMAL, 1.4)
+        for t in range(4):
+            svg.line(Q(t + 0.5, 0), Q(t + 0.5, 4), DUAL, 1.2, dash="5 4")
+            svg.line(Q(0, t + 0.5), Q(4, t + 0.5), DUAL, 1.2, dash="5 4")
+        for i in range(5):
+            for j in range(5):
+                image = periodic and (i == 4 or j == 4)
+                svg.circle(Q(i, j), 3.6, hollow if image else PRIMAL, PRIMAL, 1.4)
+        for i in range(4):
+            for j in range(4):
+                svg.circle(Q(i + 0.5, j + 0.5), 4, DUAL)
+        for i in range(5):
+            svg.text(add(Q(i, 0), (0, 20)), f"x_{{{i}}}", 11, MUTED)
+            svg.text(add(Q(0, i), (-26, 4)), f"y_{{{i}}}", 11, MUTED)
+
+    # (a) Periodic.
+    Q = proj2((70, 350), 64)
+    svg.polygon([Q(1.5, 1.5), Q(2.5, 1.5), Q(2.5, 2.5), Q(1.5, 2.5)], DUAL_FILL)
+    for cx, cy in ((0, 0), (4, 0), (0, 4), (4, 4)):
+        x0, x1 = sorted((cx, cx + (0.5 if cx == 0 else -0.5)))
+        y0, y1 = sorted((cy, cy + (0.5 if cy == 0 else -0.5)))
+        svg.polygon([Q(x0, y0), Q(x1, y0), Q(x1, y1), Q(x0, y1)], "#f8b98f")
+    grid(Q, True)
+    for x in (0, 4):
+        chevrons(svg, Q(x, 2), (0, -1), 1, INK)
+    for y in (0, 4):
+        chevrons(svg, Q(2, y), (1, 0), 2, INK)
+    svg.text(add(Q(0, 4), (0, -34)), "(a) Periodic in x and y", 13, INK, "start", "bold")
+    svg.text(add(Q(0, 4), (0, -16)), "Opposite sides are identified (matching chevrons).", 11, MUTED, "start")
+    svg.text(add(Q(0, 0), (0, 42)), "Hollow vertices are images of x_{0} or y_{0}. The four", 11, MUTED, "start")
+    svg.text(add(Q(0, 0), (0, 57)), "dark corners are one dual cell, around the vertex", 11, MUTED, "start")
+    svg.text(add(Q(0, 0), (0, 72)), "(x_{0}, y_{0}); every dual cell is a full cell.", 11, MUTED, "start")
+
+    # (b) Non-periodic.
+    R = proj2((440, 350), 64)
+    svg.polygon([R(1.5, 1.5), R(2.5, 1.5), R(2.5, 2.5), R(1.5, 2.5)], DUAL_FILL)
+    svg.polygon([R(1.5, 0), R(2.5, 0), R(2.5, 0.5), R(1.5, 0.5)], "#fbcfae")
+    svg.polygon([R(0, 0), R(0.5, 0), R(0.5, 0.5), R(0, 0.5)], "#f8b98f")
+    grid(R, False)
+    svg.text(add(R(2, 0.25), (0, 4)), "½", 12, DUAL, weight="bold")
+    svg.text(add(R(0.25, 0.25), (0, 4)), "¼", 12, DUAL, weight="bold")
+    # The extended boundary, drawn just outside the domain so it does not hide
+    # the primal boundary: boundary dual edges around each boundary vertex,
+    # boundary dual vertices at the midpoints of the boundary edges.
+    off = 9
+    sides = [((0, 0), (4, 0), (0, off)), ((0, 4), (4, 4), (0, -off)),
+             ((0, 0), (0, 4), (-off, 0)), ((4, 0), (4, 4), (off, 0))]
+    for a, b, o in sides:
+        svg.line(add(R(*a), o), add(R(*b), o), DUAL, 3.0)
+        for t in range(4):
+            m = (a[0] + (b[0] - a[0]) * (t + 0.5) / 4, a[1] + (b[1] - a[1]) * (t + 0.5) / 4)
+            svg.line(R(*m), add(R(*m), o), DUAL, 1, dash="2 2")
+            square(svg, add(R(*m), o), DUAL, 4.5)
+    svg.text(add(R(0, 4), (0, -34)), "(b) Non-periodic in x and y", 13, INK, "start", "bold")
+    svg.text(add(R(0, 4), (0, -16)), "Extended boundary drawn just outside the domain.", 11, MUTED, "start")
+    svg.text(add(R(0, 0), (0, 42)), "Dual cells crossing the boundary are halves (½) and", 11, MUTED, "start")
+    svg.text(add(R(0, 0), (0, 57)), "quarters (¼): degrees of freedom. The extended", 11, MUTED, "start")
+    svg.text(add(R(0, 0), (0, 72)), "boundary cells lie in ∂M and hold boundary data.", 11, MUTED, "start")
+
+    # Legend.
+    ly = 462
+    items = [("line", "primal edges"), ("pv", "primal vertices"), ("dash", "dual edges"), ("dv", "dual vertices"),
+             ("bde", "boundary dual edges"), ("bdv", "boundary dual vertices")]
+    x = 30
+    for kind, text in items:
+        if kind == "line":
+            svg.line((x - 10, ly), (x + 10, ly), PRIMAL, 1.4)
+        elif kind == "pv":
+            svg.circle((x, ly), 3.6, PRIMAL)
+        elif kind == "dash":
+            svg.line((x - 10, ly), (x + 10, ly), DUAL, 1.2, dash="5 4")
+        elif kind == "dv":
+            svg.circle((x, ly), 4, DUAL)
+        elif kind == "bde":
+            svg.line((x - 10, ly), (x + 10, ly), DUAL, 3.0)
+        else:
+            square(svg, (x, ly), DUAL, 4.5)
+        svg.text((x + 16, ly + 4), text, 11, INK, "start")
+        x += 28 + 6.2 * len(text)
+    svg.write("primal-dual-grids.svg")
+
+
+def dual_boundary():
+    W, H = 760, 450
+    svg = Svg(W, H)
+    svg.text((20, 26), "Primal and dual cells at a non-periodic boundary (lower-left corner)", 14, INK, "start", "bold")
+
+    def backdrop(Q):
+        for t in range(3):
+            svg.line(Q(0, t), Q(2.6, t), FAINT, 1.2)
+            svg.line(Q(t, 0), Q(t, 2.1), FAINT, 1.2)
+        for t in (0.5, 1.5):
+            svg.line(Q(0, t), Q(2.6, t), DUAL, 0.8, dash="4 4", opacity=0.45)
+            svg.line(Q(t, 0), Q(t, 2.1), DUAL, 0.8, dash="4 4", opacity=0.45)
+
+    # Inside: each primal k-cell and the dual (n-k)-cell crossing it.
+    Q = proj2((70, 340), 110)
+    svg.text((40, 62), "Interior pairs: primal k-cell and the dual (n−k)-cell crossing it", 12, INK, "start", "bold")
+    svg.text((40, 79), "Both are degrees of freedom of their spaces.", 11, MUTED, "start")
+    svg.polygon([Q(1, 1.02), Q(2, 1.02), Q(2, 2), Q(1, 2)], PRIMAL_FILL, opacity=0.8)
+    svg.polygon([Q(0, 0), Q(0.5, 0), Q(0.5, 0.5), Q(0, 0.5)], "#f8b98f")
+    svg.polygon([Q(0.5 + 0.02, 0), Q(1.5, 0), Q(1.5, 0.5), Q(0.5 + 0.02, 0.5)], "#fbcfae")
+    backdrop(Q)
+    # A: corner vertex and quarter dual face; B: boundary vertex and half dual face.
+    svg.circle(Q(0, 0), 5, PRIMAL)
+    svg.circle(Q(1, 0), 5, PRIMAL)
+    label_box(svg, add(Q(0, 0), (-16, 14)), "A", PRIMAL)
+    label_box(svg, add(Q(0.25, 0.25), (0, 0)), "A", DUAL)
+    label_box(svg, add(Q(1, 0), (0, 18)), "B", PRIMAL)
+    label_box(svg, add(Q(1.15, 0.25), (0, 0)), "B", DUAL)
+    # C: boundary edge on x = 0 and the half dual edge crossing it.
+    thick(svg, Q, (0, 1), (0, 2), PRIMAL, 4)
+    thick(svg, Q, (0, 1.5), (0.5, 1.5), DUAL, 4)
+    label_box(svg, add(Q(0, 1.75), (-18, 0)), "C", PRIMAL)
+    label_box(svg, add(Q(0.3, 1.5), (0, -16)), "C", DUAL)
+    # D: interior edge and the full dual edge crossing it.
+    thick(svg, Q, (1, 1), (2, 1), PRIMAL, 4)
+    thick(svg, Q, (1.5, 0.5), (1.5, 1.5), DUAL, 4)
+    label_box(svg, add(Q(1.25, 1), (0, 16)), "D", PRIMAL)
+    label_box(svg, add(Q(1.5, 0.75), (16, 0)), "D", DUAL)
+    # E: element and the dual vertex at its centre.
+    svg.circle(Q(1.5, 1.5), 5.5, DUAL)
+    label_box(svg, add(Q(1.78, 1.82), (0, 0)), "E", PRIMAL)
+    label_box(svg, add(Q(1.5, 1.5), (16, -12)), "E", DUAL)
+    for i, line in enumerate(("A  corner vertex ↔ quarter dual face", "B  boundary vertex ↔ half dual face",
+                              "C  boundary edge ↔ half dual edge")):
+        svg.text((40, 382 + 16 * i), line, 11, INK, "start")
+    for i, line in enumerate(("D  interior edge ↔ dual edge", "E  element ↔ dual vertex")):
+        svg.text((235, 382 + 16 * i), line, 11, INK, "start")
+
+    # On the boundary: each primal boundary k-cell and the boundary dual
+    # (n-1-k)-cell lying in the boundary with it.
+    R = proj2((450, 340), 110)
+    svg.text((420, 62), "Boundary pairs: primal boundary k-cell and the", 12, INK, "start", "bold")
+    svg.text((420, 78), "extended boundary dual (n−1−k)-cell in ∂M", 12, INK, "start", "bold")
+    svg.text((420, 95), "Boundary data, stored in the ghost layer.", 11, MUTED, "start")
+    backdrop(R)
+    svg.line(R(0, 0), R(2.6, 0), PRIMAL, 1.4)
+    svg.line(R(0, 0), R(0, 2.1), PRIMAL, 1.4)
+    # F: boundary edge and the boundary dual vertex at its midpoint.
+    thick(svg, R, (1, 0), (2, 0), PRIMAL, 4)
+    square(svg, R(1.5, 0), DUAL, 6)
+    label_box(svg, add(R(1.5, 0), (0, 22)), "F", PRIMAL)
+    label_box(svg, add(R(1.5, 0), (0, -20)), "F", DUAL)
+    # G: boundary vertex and the boundary dual edge around it.
+    thick(svg, R, (0, 0.5), (0, 1.5), DUAL, 5)
+    svg.circle(R(0, 1), 5, PRIMAL)
+    label_box(svg, add(R(0, 1), (20, 0)), "G", PRIMAL)
+    label_box(svg, add(R(0, 1.3), (-20, 0)), "G", DUAL)
+    # H: corner vertex and its two boundary dual pieces, one in each face.
+    thick(svg, R, (0, 0), (0.5, 0), DUAL, 5)
+    thick(svg, R, (0, 0), (0, 0.5), DUAL, 5)
+    svg.circle(R(0, 0), 5, PRIMAL)
+    label_box(svg, add(R(0, 0), (-16, 16)), "H", PRIMAL)
+    label_box(svg, add(R(0.3, 0), (0, -18)), "H", DUAL)
+    label_box(svg, add(R(0, 0.3), (-20, 0)), "H", DUAL)
+    ty = 382
+    for line in ("F boundary edge ↔ boundary dual vertex",
+                 "G boundary vertex ↔ boundary dual edge",
+                 "H corner vertex ↔ two pieces, one per face, merged",
+                 "   into one value of the boundary space"):
+        svg.text((420, ty), line, 11, INK, "start")
+        ty += 16
+    svg.write("dual-boundary.svg")
+
+
+def dual_storage():
+    W, H = 760, 400
+    svg = Svg(W, H)
+    svg.text((20, 26), "Where a 1D grid stores each cell (N = 4, non-periodic)", 14, INK, "start", "bold")
+    P = proj1((225, 92), 85)
+    # Geometry: the domain [x_0, x_4] and one ghost element on each side.
+    svg.line(P(-1), P(0), FAINT, 1.4, dash="4 4")
+    svg.line(P(4), P(5), FAINT, 1.4, dash="4 4")
+    svg.line(P(0), P(4), PRIMAL, 1.6)
     for i in range(5):
-        svg.circle(P(i), 3.5, GRID)
+        svg.circle(P(i), 4, PRIMAL)
         svg.text(add(P(i), (0, -12)), f"x_{{{i}}}", 11, MUTED)
-    for lo, hi in ((0, 0.5), (0.5, 1.5), (1.5, 2.5), (2.5, 3.5), (3.5, 4)):
-        thick(svg, P, (lo,), (hi,), DUAL, 2.4)
-        svg.line(add(P(lo), (0, -5)), add(P(lo), (0, 5)), DUAL, 1.2)
-    svg.line(add(P(4), (0, -5)), add(P(4), (0, 5)), DUAL, 1.2)
     for i in range(4):
         svg.circle(P(i + 0.5), 4.5, DUAL)
-    square(svg, P(0), DUAL)
-    square(svg, P(4), DUAL)
-    svg.text(add(P(0.25), (0, 22)), "half dual edge", 11, MUTED)
-    svg.text(add(P(2), (0, 22)), "dual edge", 11, MUTED)
-    svg.text(add(P(0), (0, 40)), "boundary dual vertex", 11, DUAL, "start")
-    svg.text(add(P(4), (0, 40)), "boundary dual vertex", 11, DUAL, "end")
-
-    # 2D: the lower-left corner of a grid.
-    svg.text((20, 182), "2D, lower-left corner", 13, INK, "start", "bold")
-    Q = proj2((80, 445), 110)
-    for t in range(3):
-        svg.line(Q(0, t), Q(2.4, t), GRID, 1)
-        svg.line(Q(t, 0), Q(t, 1.9), GRID, 1)
-    # Dual cells around the boundary vertices: quarter and half cells.
-    svg.polygon([Q(0, 0), Q(0.5, 0), Q(0.5, 0.5), Q(0, 0.5)], DUAL_FILL)
-    svg.polygon([Q(0.5, 0), Q(1.5, 0), Q(1.5, 0.5), Q(0.5, 0.5)], "#fdf0e6")
-    svg.polygon([Q(0, 0.5), Q(0.5, 0.5), Q(0.5, 1.5), Q(0, 1.5)], "#fdf0e6")
-    for t in (0.5, 1.5):
-        svg.line(Q(0, t), Q(2.4, t), DUAL, 1, dash="5 4")
-        svg.line(Q(t, 0), Q(t, 1.9), DUAL, 1, dash="5 4")
-    # Boundary dual edges lie in the boundary.
-    svg.line(Q(0, 0), Q(0, 1.9), DUAL, 3.2, dash="7 4")
-    svg.line(Q(0, 0), Q(2.4, 0), DUAL, 3.2, dash="7 4")
-    for i in range(2):
-        for j in range(2):
-            svg.circle(Q(i + 0.5, j + 0.5), 4.5, DUAL)
-    for t in (0.5, 1.5):
-        square(svg, Q(0, t), DUAL)
-        square(svg, Q(t, 0), DUAL)
-    svg.text(add(Q(0.25, 0.25), (0, 4)), "¼", 12, DUAL)
-    svg.text(add(Q(1.0, 0.25), (0, 4)), "½ dual face", 11, DUAL)
-    # Legend.
-    lx, ly = 360, 270
-    svg.circle((lx, ly), 4.5, DUAL)
-    svg.text((lx + 16, ly + 4), "dual cells inside the domain: degrees of freedom", 11, INK, "start")
-    square(svg, (lx, ly + 28), DUAL)
-    svg.text((lx + 16, ly + 32), "boundary dual vertices", 11, INK, "start")
-    svg.line((lx - 10, ly + 56), (lx + 10, ly + 56), DUAL, 3.2, dash="7 4")
-    svg.text((lx + 16, ly + 60), "boundary dual edges", 11, INK, "start")
-    svg.text((lx, ly + 92), "Boundary cells hold natural boundary data", 11, MUTED, "start")
-    svg.text((lx, ly + 108), "(Form::set_boundary_values); they are not", 11, MUTED, "start")
-    svg.text((lx, ly + 124), "degrees of freedom. Dual cells crossing the", 11, MUTED, "start")
-    svg.text((lx, ly + 140), "boundary are half (or quarter) cells.", 11, MUTED, "start")
-    svg.write("dual-boundary.svg")
+    square(svg, P(0), DUAL, 5)
+    square(svg, P(4), DUAL, 5)
+    svg.text(add(P(-0.5), (0, -12)), "ghost", 10, MUTED)
+    svg.text(add(P(4.5), (0, -12)), "ghost", 10, MUTED)
+    # Elements and their two slots: LEFT at x_i, ELEMENT at x_{i+1/2}.
+    top = 120
+    for i in range(-1, 5):
+        a, b = P(i), P(i + 1)
+        ghost = i in (-1, 4)
+        svg.line((a[0] + 3, top), (b[0] - 3, top), MUTED if not ghost else FAINT, 1.2)
+        svg.line((a[0] + 3, top), (a[0] + 3, top + 5), MUTED if not ghost else FAINT, 1.2)
+        svg.line((b[0] - 3, top), (b[0] - 3, top + 5), MUTED if not ghost else FAINT, 1.2)
+        name = f"element {i}" + (" (extra layer)" if i == 4 else " (ghost)" if i == -1 else "")
+        svg.text(((a[0] + b[0]) / 2, top - 6), name, 10, MUTED if not ghost else GRID)
+    rows = [
+        ("primal 0-form", "LEFT", {i: ("dof", f"x_{{{i}}}") for i in range(5)}),
+        ("primal 1-form", "ELEMENT", {i: ("dof", "edge") for i in range(4)}),
+        ("dual 1-form", "LEFT", {**{i: ("dual", "") for i in range(1, 4)}, 0: ("dual", "½"), 4: ("dual", "½")}),
+        ("dual 0-form", "ELEMENT", {**{i: ("dual", f"x_{{{i}+½}}") for i in range(4)},
+                                    -1: ("bnd", "x_{0}"), 4: ("bnd", "x_{4}")}),
+    ]
+    y = 160
+    for name, slot, cells in rows:
+        svg.text((20, y + 4), name, 11, INK, "start", "bold")
+        svg.text((20, y + 18), f"{slot} slots", 10, MUTED, "start")
+        for i in range(-1, 5):
+            c = P(i) if slot == "LEFT" else P(i + 0.5)
+            kind, text = cells.get(i, ("none", ""))
+            w, h = 52, 26
+            box = [(c[0] - w / 2, y - h / 2 + 4), (c[0] + w / 2, y - h / 2 + 4),
+                   (c[0] + w / 2, y + h / 2 + 4), (c[0] - w / 2, y + h / 2 + 4)]
+            if kind == "dof":
+                svg.polygon(box, PRIMAL_FILL, PRIMAL, 1.2)
+                svg.text((c[0], y + 8), text, 11, PRIMAL)
+            elif kind == "dual":
+                svg.polygon(box, DUAL_FILL, DUAL, 1.2)
+                svg.text((c[0], y + 8), text or "dual edge", 11, DUAL)
+            elif kind == "bnd":
+                svg.polygon(box, "#ffffff", DUAL, 2.4)
+                svg.text((c[0], y + 8), text, 11, DUAL, weight="bold")
+            else:
+                svg.polygon(box, "#ffffff", FAINT, 1, dash="3 3")
+        y += 46
+    # Legend and notes.
+    ly = 352
+    svg.polygon([(20, ly - 8), (40, ly - 8), (40, ly + 6), (20, ly + 6)], PRIMAL_FILL, PRIMAL, 1.2)
+    svg.polygon([(150, ly - 8), (170, ly - 8), (170, ly + 6), (150, ly + 6)], DUAL_FILL, DUAL, 1.2)
+    svg.text((46, ly + 3), "primal dof", 11, INK, "start")
+    svg.text((176, ly + 3), "dual dof (half cells included)", 11, INK, "start")
+    svg.polygon([(370, ly - 8), (390, ly - 8), (390, ly + 6), (370, ly + 6)], "#ffffff", DUAL, 2.4)
+    svg.text((396, ly + 3), "boundary dual vertex (boundary data)", 11, INK, "start")
+    svg.polygon([(620, ly - 8), (640, ly - 8), (640, ly + 6), (620, ly + 6)], "#ffffff", FAINT, 1, dash="3 3")
+    svg.text((646, ly + 3), "unused", 11, INK, "start")
+    svg.text((20, ly + 30), "The global vector holds the dofs of elements 0 to 4; elements −1 and 4 also have ghost slots in the local",
+             11, MUTED, "start")
+    svg.text((20, ly + 45), "vector. A boundary dual vertex sits in the ELEMENT slot just outside the domain: element −1 or element N.",
+             11, MUTED, "start")
+    svg.write("dual-storage-1d.svg")
 
 
 def main():
     layout_1d()
     layout_2d()
     layout_3d()
+    primal_dual_grids()
     dual_boundary()
+    dual_storage()
     orientation_panels(1, "Orientations in 1D (cells stored at element i)", cells_1d, (250, 130),
                        "stag-orientation-1d.svg")
     orientation_panels(2, "Orientations in 2D (cells stored at element (i, j))", cells_2d, (270, 270),

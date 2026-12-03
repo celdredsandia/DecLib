@@ -157,15 +157,23 @@ vertex at the centre of each boundary edge and a dual edge along the
 boundary around each boundary vertex, and so on.
 
 .. figure:: figures/dual-boundary.svg
-   :alt: In 1D, a grid of four elements whose dual complex has half dual
-         edges at both ends and a boundary dual vertex on each end point.
-         In 2D, the lower-left corner of a grid, with quarter and half dual
-         faces at the boundary, boundary dual vertices at the midpoints of
-         the boundary edges and boundary dual edges along the boundary.
+   :alt: The lower-left corner of a grid, twice. Left: the corner vertex
+         with the quarter dual face around it, a boundary vertex with a
+         half dual face, a boundary edge with the half dual edge crossing
+         it, an interior edge with the dual edge crossing it, and an element
+         with the dual vertex at its centre. Right: a boundary edge with the
+         boundary dual vertex at its midpoint, a boundary vertex with the
+         boundary dual edge around it, and the corner vertex with two half
+         boundary dual edges, one along each side.
    :align: center
 
-   The extended dual complex. Boundary dual cells hold natural boundary data
-   and are not degrees of freedom.
+   Left: the pairs of the domain, each primal :math:`k`-cell and the dual
+   :math:`(n-k)`-cell crossing it; both are degrees of freedom of their
+   spaces. Right: the pairs of the boundary, each primal boundary
+   :math:`k`-cell and the extended boundary dual :math:`(n-1-k)`-cell lying
+   in the boundary with it; the dual ones hold natural boundary data and are
+   not degrees of freedom. A primal cell on several faces (the corner
+   vertex) has one boundary dual piece in each face.
 
 The boundary dual cells are stored in the ghost layer of the form's local
 vector, outside the owned values, so ghost exchanges keep them. Their values
@@ -215,3 +223,113 @@ with zero owned values and the boundary data:
 Changing the boundary data of a form changes :cpp:func:`declib::Form::state`,
 so operators that hold the form as a frozen argument rebuild their cached
 matrices.
+
+Degrees of freedom on the dual complex
+--------------------------------------
+
+A space hosted on the dual complex holds only the dual cells inside the
+domain, half and quarter cells included; the extended boundary cells are
+not part of it. On a non-periodic 4 × 4 grid with
+``GridMapping::straight_on_primal()``, for example, twisted 0-forms have 16
+degrees of freedom (the element centres), twisted 1-forms 40 (the dual edges
+crossing the 40 primal edges, 16 of them halves), and twisted 2-forms 25
+(the dual faces around the 25 primal vertices, 12 halves and 4 quarters).
+:doc:`structured-grids` shows where each cell is stored.
+
+The boundary data belongs to each form, not to the space: every form
+carries values on the extended boundary cells, zero until
+``set_boundary_values`` sets them, kept by copies, and dropped by forms that
+wrap a PETSc vector. What reads them:
+
+- The exterior derivative on the dual complex. The boundary of a dual cell
+  crossing a primal boundary cell includes the extended boundary cell next
+  to it, so :math:`d` reads its value, and Stokes' theorem holds with the
+  boundary term. Everything built on that :math:`d` sees the data too: the
+  codifferential and Hodge Laplacian of forms hosted on the primal complex
+  (:math:`\delta = \pm\star d \star`, whose dual intermediate form has zero
+  boundary data, hence the condition :math:`\operatorname{tr}\star u = 0`
+  discussed above), and the Lie derivative.
+- The boundary pairing and inner product, and ``boundary_values()``.
+
+What does not read them: Hodge stars, pairings and inner products of the
+domain, ``ProxyReconstruction``, and the interior product. The extrusion
+reconstructions (centered, upwind, WENO) only use the form's own degrees of
+freedom: along an axis normal to the boundary, the cells next to a target
+are the half cells, whose densities are their values divided by their half
+measures. Centered reconstruction averages them; WENO stencils that would
+reach past the half cells fall back to WENO3 and then to first-order
+upwinding. Boundary data enters advection through Cartan's formula,
+:math:`L_X \alpha = i_X\, d\alpha + d\, i_X \alpha`, in the
+:math:`d\alpha` term: the interior product returns a form without boundary
+data, so the outer :math:`d` of the second term reads zeros. Assembled
+matrices hold the linear part of every operator, as described above.
+
+Forms on the boundary
+---------------------
+
+:cpp:func:`declib::FormSpace::boundary_space` (or
+``DiscreteManifold::boundary_space(k, orientation, bundle)``) gives the
+:cpp:class:`declib::BoundaryFormSpace` of a space: forms of the same type
+on :math:`\partial M`, for degrees :math:`0` to :math:`n-1`, with one value
+per primal boundary :math:`k`-cell:
+
+- for a space hosted on the primal complex, the value on the primal boundary
+  cell itself: the trace;
+- for a space hosted on the dual complex, the value on the extended boundary
+  dual cells paired with it, summed over its pieces when the cell lies on
+  several faces (the corner vertex in the figure above), with each piece
+  oriented to agree with the primal cell.
+
+Both kinds are indexed by the same primal boundary cells in the same order,
+which is why the boundary Hodge star between them is diagonal. Boundary
+forms are ordinary forms: create them empty, from a function, or with an
+operator, and read or write their values through their PETSc vector.
+
+.. code-block:: cpp
+
+   auto V  = M->space(0, Orientation::Twisted);           // hosted on the dual complex
+   auto B  = V->boundary_space();
+   Form g  = B->from_function(f);                         // de Rham map on the boundary
+   Form u  = V->zeros();
+   u.set_boundary_values(g);                              // natural boundary data of u
+   Form g2 = u.boundary_values();                         // g again
+   auto S0 = M->space(1, Orientation::Straight);
+   Form t  = (*Trace::create(S0))(w);                     // trace of a primal-hosted form
+   Form s  = (*BoundaryHodgeStar::create(t.space_ptr()))(t);
+
+.. code-block:: python
+
+   V = M.space(0, dl.Orientation.TWISTED)
+   B = V.boundary_space()
+   g = B.from_function(f)
+   u = V.zeros()
+   u.set_boundary_values(g)
+   g2 = u.boundary_values()
+   t = dl.Trace(M.space(1, dl.Orientation.STRAIGHT))(w)
+   s = dl.BoundaryHodgeStar(t.space)(t)
+   g.vec.getArray()          # the values, in the boundary space's order
+
+``from_function`` on a boundary space is the trace of the de Rham map for a
+primal-hosted space, and the integrals over the boundary dual pieces for a
+dual-hosted one. ``set_boundary_values(g)`` splits each value of :math:`g`
+among the pieces of its cell in proportion to their measures. The boundary
+Hodge star (:cpp:class:`declib::BoundaryHodgeStar`) maps the trace of a
+primal-hosted :math:`k`-form to boundary values of degree :math:`n-1-k`,
+and the boundary pairing and inner product read boundary forms (see
+:ref:`boundary-pairings`). :cpp:class:`declib::CheckpointFile` saves and
+loads boundary forms like any other (see :doc:`checkpointing`).
+
+The values are numbered rank by rank. On each rank the order follows the
+boundary faces (low then high side of :math:`x`, then of :math:`y` and
+:math:`z`), then the strata of the cells, then the cells element by element
+(:math:`x` fastest); a cell on several faces comes once, at its first face.
+Like the numbering of domain forms, this depends on the decomposition;
+:cpp:class:`declib::CheckpointFile` stores boundary forms sorted by cell,
+independent of it.
+
+Domain operators (the exterior derivative, the Hodge star of the domain,
+interior products) do not accept boundary spaces. Not implemented yet: an
+exterior derivative on the boundary, essential conditions given as a
+boundary form (an ``EssentialCondition`` takes a function), boundary spaces
+on unstructured grids, and the ``Truncated`` dual boundary (see
+:doc:`structured-grids`).

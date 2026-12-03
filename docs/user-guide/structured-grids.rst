@@ -309,12 +309,97 @@ round-off; the tests check this on both complexes.
 Boundaries
 ----------
 
-Every axis is periodic or not. On a non-periodic axis the dual complex is
-closed with extended dual cells (``DualBoundary::Extended``): dual cells
-crossing boundary-plane primal cells are half cells, and dual cells lying in
-the boundary itself carry the natural boundary data of forms hosted on the
-dual complex. Forms hosted on the primal complex take essential conditions as
-constrained degrees of freedom instead. See :doc:`boundary-conditions`.
+Every axis is periodic or not. The figure overlays the primal and dual grids
+in both cases.
+
+.. figure:: figures/primal-dual-grids.svg
+   :alt: Two 4 by 4 grids with their dual grids drawn dashed through the
+         element centres. On the periodic grid, opposite sides are
+         identified and the dual cell around the corner vertex is made of
+         four quarters at the four corners. On the non-periodic grid, dual
+         cells along the boundary are halves and the one at the corner is a
+         quarter, and a frame of boundary dual edges and boundary dual
+         vertices runs along the boundary.
+   :align: center
+
+   Primal grid (blue) and dual grid (orange). (a) Periodic: the vertex
+   planes :math:`x_N` and :math:`x_0` are the same, so there are :math:`N`
+   of each kind of cell per axis and every dual cell is a full cell; the
+   dual cells around vertices on :math:`x_0` wrap around the domain. (b)
+   Non-periodic: there are :math:`N+1` vertex planes, the dual cells crossing
+   the boundary planes are half (or quarter) cells, and the extended dual
+   complex adds cells lying in :math:`\partial M`.
+
+On a non-periodic axis the dual complex is closed with extended dual cells
+(``DualBoundary::Extended``, the default): dual cells crossing primal cells
+in a boundary plane are half cells, and further dual cells lie in the
+boundary itself. Each primal :math:`k`-cell inside the domain or on its
+boundary is paired with the dual :math:`(n-k)`-cell crossing it, and each
+primal :math:`k`-cell in a boundary face is also paired with an extended
+boundary dual :math:`(n-1-k)`-cell in that face (see the figure in
+:doc:`boundary-conditions`). Forms hosted on the dual complex take natural
+boundary data on the extended cells; forms hosted on the primal complex take
+essential conditions on their boundary degrees of freedom. See
+:doc:`boundary-conditions`.
+
+``DualBoundary::Truncated`` names a dual complex without the extended cells.
+It is accepted, but nothing implements its closure terms: operators behave
+as with ``Extended`` and zero boundary data, and setting boundary data throws.
+
+Where cells are stored
+~~~~~~~~~~~~~~~~~~~~~~
+
+A form's degrees of freedom are the entries of its global vector, one per
+cell (times the fiber rank):
+
+- along a non-periodic axis, cells that do not span the axis sit on the
+  :math:`N+1` planes :math:`x_0, \dots, x_N`, and cells that span it fill
+  the :math:`N` layers between them; along a periodic axis there are
+  :math:`N` of each;
+- a form hosted on the dual complex stores each dual cell inside the domain,
+  half and quarter cells included, in the slot of the primal cell it
+  crosses, so its degrees of freedom are exactly the slots of the primal
+  cells of the complementary degree.
+
+The extended boundary cells are not degrees of freedom. Each one is stored
+in the ghosted local vector, in a slot just outside the domain: the boundary
+dual cell paired with a primal boundary cell :math:`\sigma` that spans the
+axes :math:`A` and lies in the face normal to axis :math:`b` is stored on the
+stratum :math:`A \cup \{b\}`, at the element index of :math:`\sigma` with
+the index along :math:`b` replaced by :math:`-1` (low face) or :math:`N`
+(high face). Element :math:`-1` is a ghost element, and on a stratum that
+spans :math:`b` element :math:`N` is ``DMStag``'s ghost layer beyond the
+last element, so neither is in the global vector. In 2D, for example, the
+boundary dual vertex at the midpoint of the boundary edge
+:math:`[x_i, x_{i+1}] \times \{y_0\}` is in the ``ELEMENT`` slot of element
+:math:`(i, -1)`, and the boundary dual edge around the boundary vertex
+:math:`(x_i, y_N)` is in the ``LEFT`` slot (a :math:`y`-edge) of element
+:math:`(i, N)`.
+
+.. figure:: figures/dual-storage-1d.svg
+   :alt: A 1D grid of four elements with one ghost element on each side,
+         and four rows of storage slots. Primal vertices are in the LEFT
+         slots of elements 0 to 4, primal edges in the ELEMENT slots of
+         elements 0 to 3, dual edges in the LEFT slots of elements 0 to 4
+         with half cells at both ends, and dual vertices in the ELEMENT
+         slots of elements 0 to 3. The boundary dual vertices at x_0 and
+         x_4 are in the ELEMENT slots of elements -1 and 4.
+   :align: center
+
+   Storage in 1D. Element 4 is the extra layer that ``DMStag`` adds on a
+   non-periodic axis: its ``LEFT`` slot (the vertex :math:`x_4`) is a
+   degree of freedom, its ``ELEMENT`` slot only exists in the local vector,
+   where the boundary dual vertex at :math:`x_4` is stored.
+
+The global vector is numbered by PETSc rank by rank; on each rank element
+by element (:math:`x` fastest), and within an element in ``DMStag``'s slot
+order, with only the strata the form uses. This numbering depends on the
+decomposition, so code should not rely on it: read values by element and
+stratum with :cpp:class:`declib::stag::FormView` (which also reaches the
+boundary dual cells at element :math:`-1` and :math:`N`), or save the form
+with :cpp:class:`declib::CheckpointFile`, which writes every stratum in
+natural order (see :doc:`checkpointing`). Boundary form spaces have their
+own numbering, described in :doc:`boundary-conditions`.
 
 Geometries
 ----------
