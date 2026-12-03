@@ -1,15 +1,17 @@
 /*
  * Smoke test for the extra packages in the PETSc cache (see
- * .github/workflows/petsc-cache.yml): SLEPc, MUMPS and hypre.
+ * .github/workflows/petsc-cache.yml): SLEPc, MUMPS, hypre and HDF5.
  *
  * Builds the 1D Dirichlet Laplacian tridiag(-1, 2, -1) of size n, computes
  * its smallest eigenvalues with SLEPc by shift-invert around 0 using a MUMPS
  * LU factorization, compares them with 2 - 2 cos(k pi / (n + 1)), then solves
- * A x = b with CG preconditioned by hypre BoomerAMG. Exits nonzero on failure.
+ * A x = b with CG preconditioned by hypre BoomerAMG, and writes the solution
+ * to an HDF5 file and reads it back. Exits nonzero on failure.
  *
  *   mpicc -o smoke tools/petsc-cache-smoke.c $(pkg-config --cflags --libs slepc) -lm
  *   mpiexec -n 2 ./smoke
  */
+#include <petscviewerhdf5.h>
 #include <slepceps.h>
 
 int main(int argc, char** argv)
@@ -88,6 +90,27 @@ int main(int argc, char** argv)
     PetscCall(PetscPrintf(PETSC_COMM_WORLD, "hypre: CG converged reason %d in %" PetscInt_FMT " iterations\n",
                           (int)reason, its));
     PetscCall(KSPDestroy(&ksp));
+
+    /* HDF5: write x, read it back into y, compare. */
+    {
+        PetscViewer viewer;
+        Vec         y;
+        PetscReal   diff;
+        PetscCall(PetscObjectSetName((PetscObject)x, "x"));
+        PetscCall(PetscViewerHDF5Open(PETSC_COMM_WORLD, "petsc-cache-smoke.h5", FILE_MODE_WRITE, &viewer));
+        PetscCall(VecView(x, viewer));
+        PetscCall(PetscViewerDestroy(&viewer));
+        PetscCall(VecDuplicate(x, &y));
+        PetscCall(PetscObjectSetName((PetscObject)y, "x"));
+        PetscCall(PetscViewerHDF5Open(PETSC_COMM_WORLD, "petsc-cache-smoke.h5", FILE_MODE_READ, &viewer));
+        PetscCall(VecLoad(y, viewer));
+        PetscCall(PetscViewerDestroy(&viewer));
+        PetscCall(VecAXPY(y, -1.0, x));
+        PetscCall(VecNorm(y, NORM_INFINITY, &diff));
+        if (diff != 0) ok = PETSC_FALSE;
+        PetscCall(PetscPrintf(PETSC_COMM_WORLD, "HDF5: round-trip difference %g\n", (double)diff));
+        PetscCall(VecDestroy(&y));
+    }
     PetscCall(VecDestroy(&x));
     PetscCall(VecDestroy(&b));
     PetscCall(MatDestroy(&A));

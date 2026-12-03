@@ -2,7 +2,8 @@ name: PETSc cache
 
 # Builds PETSc with Kokkos, Kokkos Kernels and petsc4py into /opt/petsc,
 # together with SLEPc (eigensolvers), MUMPS + ScaLAPACK (parallel direct
-# solver), hypre (algebraic multigrid) and METIS/ParMETIS (orderings), which
+# solver), hypre (algebraic multigrid), METIS/ParMETIS (orderings) and
+# parallel HDF5 (PETSc's HDF5 viewer, for field output), which
 # downstream codes such as HodgeLaplacianDEC need. It checks that DecLib++
 # builds and passes its tests against it, smoke-tests the extra packages, and
 # publishes the install as a tarball on the `petsc-cache` release. Cloud development
@@ -86,7 +87,7 @@ jobs:
             *)      pip install numpy cython setuptools wheel pybind11 pytest ;;
           esac
 
-      - name: Build PETSc with Kokkos, petsc4py, SLEPc, MUMPS and hypre
+      - name: Build PETSc with Kokkos, petsc4py, SLEPc, MUMPS, hypre and HDF5
         run: |
           sudo mkdir -p "$PREFIX" && sudo chown "$USER" "$PREFIX"
           mkdir -p "$RUNNER_TEMP/src" && cd "$RUNNER_TEMP/src"
@@ -103,6 +104,7 @@ jobs:
             --download-mumps=1 --download-scalapack=1 \
             --download-metis=1 --download-parmetis=1 \
             --download-hypre=1 \
+            --download-hdf5=1 \
             --with-shared-libraries=1 --with-x=0 --with-petsc4py=1
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache all
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache install
@@ -112,7 +114,7 @@ jobs:
             echo "petsc=${PETSC_VERSION}"
             echo "kokkos=${kokkos:-see lib/cmake/Kokkos}"
             echo "slepc=${slepc}"
-            echo "packages=slepc mumps scalapack metis parmetis hypre"
+            echo "packages=slepc slepc4py mumps scalapack metis parmetis hypre hdf5"
             echo "python=${PYTHON_VERSION}"
             echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "commit=${GITHUB_SHA}"
@@ -131,13 +133,14 @@ jobs:
           cmake --build build -j
           ctest --test-dir build --output-on-failure
 
-      - name: Smoke-test SLEPc, MUMPS and hypre
+      - name: Smoke-test SLEPc, MUMPS, hypre and HDF5
         run: |
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
           export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           mpicc -o "$RUNNER_TEMP/smoke" tools/petsc-cache-smoke.c $(pkg-config --cflags --libs slepc) -lm
           # Eigenvalues of the 1D Dirichlet Laplacian by shift-invert with a
-          # MUMPS factorization, and a hypre-preconditioned CG solve.
+          # MUMPS factorization, a hypre-preconditioned CG solve, and an HDF5
+          # write/read round trip of the solution.
           mpiexec --oversubscribe -n 2 "$RUNNER_TEMP/smoke"
 
       - name: Package
@@ -160,9 +163,9 @@ jobs:
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --prerelease --latest=false \
               --title "PETSc build cache" \
-              --notes "Prebuilt PETSc + Kokkos + petsc4py + SLEPc + MUMPS + hypre for cloud development sessions. Updated by the PETSc cache workflow; not a DecLib++ release."
+              --notes "Prebuilt PETSc + Kokkos + petsc4py + SLEPc + MUMPS + hypre + HDF5 for cloud development sessions. Updated by the PETSc cache workflow; not a DecLib++ release."
           fi
           gh release upload "$RELEASE_TAG" --clobber \
             "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/declib-petsc-cache.txt"
           gh release edit "$RELEASE_TAG" \
-            --notes "Prebuilt PETSc ${PETSC_VERSION} + Kokkos + petsc4py + SLEPc + MUMPS/ScaLAPACK + METIS/ParMETIS + hypre (Python ${PYTHON_VERSION}, Ubuntu 24.04, OpenMP) for cloud development sessions, built $(date -u +%Y-%m-%d) and tested against DecLib++ ${GITHUB_SHA::7}. Updated by the PETSc cache workflow; not a DecLib++ release."
+            --notes "Prebuilt PETSc ${PETSC_VERSION} + Kokkos + petsc4py + SLEPc + MUMPS/ScaLAPACK + METIS/ParMETIS + hypre + HDF5 (Python ${PYTHON_VERSION}, Ubuntu 24.04, OpenMP) for cloud development sessions, built $(date -u +%Y-%m-%d) and tested against DecLib++ ${GITHUB_SHA::7}. Updated by the PETSc cache workflow; not a DecLib++ release."

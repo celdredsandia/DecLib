@@ -2,7 +2,7 @@
 # Set up a fresh Ubuntu 24.04 container (for example a Claude Code cloud
 # session) for DecLib++ development: system packages, a Python venv in
 # /opt/venv, and the prebuilt PETSc + Kokkos + petsc4py (with SLEPc, MUMPS,
-# ScaLAPACK, METIS/ParMETIS and hypre) from the `petsc-cache` release in
+# ScaLAPACK, METIS/ParMETIS, hypre and HDF5) from the `petsc-cache` release in
 # /opt/petsc (built by .github/workflows/petsc-cache.yml).
 # Idempotent; run as root.
 set -euo pipefail

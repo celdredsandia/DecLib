@@ -62,7 +62,7 @@ ctest --test-dir build --output-on-failure      # C++ on 1, 2, 4 ranks + pytest 
   system packages, a venv in `/opt/venv` and the prebuilt PETSc + Kokkos +
   petsc4py from the `petsc-cache` release into `/opt/petsc`
   (`PETSC_PREFIX=/opt/petsc`, Python 3.13). The cache also carries SLEPc,
-  MUMPS/ScaLAPACK, METIS/ParMETIS and hypre for downstream codes (DecLib++
+  MUMPS/ScaLAPACK, METIS/ParMETIS, hypre and HDF5 for downstream codes (DecLib++
   itself does not use them). The `.github/workflows/petsc-cache.yml` workflow
   rebuilds that tarball from the latest PETSc release on the 1st and 15th of
   each month, and publishes it only if DecLib++ builds and passes its tests
