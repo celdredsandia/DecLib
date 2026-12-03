@@ -32,6 +32,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `python/declib/` | Pure-Python API mirroring the C++ classes |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstarts, run as tests and included in the docs |
+| `cmake/` | `DecLibConfig.cmake.in`; `tests/package/` builds a separate project against it |
 | `docs/` | Sphinx sources; `docs/design/` holds the original design document |
 
 ## Build and test

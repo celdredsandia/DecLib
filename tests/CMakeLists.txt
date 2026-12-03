@@ -44,3 +44,20 @@ foreach(np 1 2 4)
   set_tests_properties(declib_tests_np${np} PROPERTIES PROCESSORS ${np}
                        ENVIRONMENT "OMP_NUM_THREADS=1;OMP_PROC_BIND=false")
 endforeach()
+
+# find_package(DecLib) from a separate project, against an install prefix and
+# against this build tree. Each builds and runs examples/quickstart.cpp.
+foreach(mode install build)
+  add_test(NAME declib_package_${mode}
+           COMMAND ${CMAKE_COMMAND}
+                   -DMODE=${mode}
+                   -DDECLIB_BINARY=${PROJECT_BINARY_DIR}
+                   -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/package
+                   -DEXAMPLE=${PROJECT_SOURCE_DIR}/examples/quickstart.cpp
+                   -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_${mode}
+                   -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+                   -DGENERATOR=${CMAKE_GENERATOR}
+                   -P ${CMAKE_CURRENT_SOURCE_DIR}/package/run_consumer.cmake)
+  set_tests_properties(declib_package_${mode} PROPERTIES
+                       ENVIRONMENT "OMP_NUM_THREADS=1" RUN_SERIAL TRUE LABELS package)
+endforeach()
