@@ -6,6 +6,9 @@ option(DECLIB_BUILD_TESTS "Build the C++ test suite" ON)
 option(DECLIB_BUILD_EXAMPLES "Build the examples" ON)
 option(DECLIB_BUILD_PYTHON "Build the pybind11 extension declib._core" OFF)
 option(DECLIB_BUILD_DOCS "Build the Sphinx/Doxygen documentation" OFF)
+set(DECLIB_ENABLE_HDF5 AUTO CACHE STRING
+    "HDF5 checkpointing (CheckpointFile): AUTO uses it when PETSc has HDF5, ON requires it, OFF disables it")
+set_property(CACHE DECLIB_ENABLE_HDF5 PROPERTY STRINGS AUTO ON OFF)
 
 if(DECLIB_BUILD_LIBRARY)
   set(CMAKE_CXX_STANDARD 20)
@@ -35,6 +38,35 @@ if(DECLIB_BUILD_LIBRARY)
     message(FATAL_ERROR "DecLib++ needs PETSc configured with real scalars and Kokkos (--with-kokkos)")
   endif()
 
+  # HDF5 checkpointing needs a PETSc configured with HDF5 (--download-hdf5).
+  set(DECLIB_HAVE_HDF5 OFF)
+  if(NOT DECLIB_ENABLE_HDF5 STREQUAL "OFF")
+    set(CMAKE_REQUIRED_INCLUDES ${PETSc_INCLUDE_DIRS})
+    check_cxx_source_compiles([=[
+      #include <petscsys.h>
+      #if !defined(PETSC_HAVE_HDF5)
+      #error no HDF5
+      #endif
+      int main() { return 0; }
+    ]=] DECLIB_PETSC_HAS_HDF5)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if(DECLIB_PETSC_HAS_HDF5)
+      # The checkpoint code calls the HDF5 C API for array attributes and
+      # listings, so link the HDF5 that PETSc was built with.
+      find_library(DECLIB_HDF5_LIBRARY NAMES hdf5 HINTS ${PETSc_LIBRARY_DIRS} NO_DEFAULT_PATH)
+      if(NOT DECLIB_HDF5_LIBRARY)
+        find_library(DECLIB_HDF5_LIBRARY NAMES hdf5)
+      endif()
+      if(DECLIB_HDF5_LIBRARY)
+        set(DECLIB_HAVE_HDF5 ON)
+      endif()
+    endif()
+    if(DECLIB_ENABLE_HDF5 STREQUAL "ON" AND NOT DECLIB_HAVE_HDF5)
+      message(FATAL_ERROR "DECLIB_ENABLE_HDF5=ON, but PETSc was configured without HDF5 (--download-hdf5)")
+    endif()
+  endif()
+  message(STATUS "DecLib++ HDF5 checkpointing: ${DECLIB_HAVE_HDF5}")
+
   add_library(declib
     src/core.cpp
     src/detail/petsc.cpp
@@ -42,6 +74,9 @@ if(DECLIB_BUILD_LIBRARY)
     src/forms/boundary_space.cpp
     src/forms/form_space.cpp
     src/geometry/connection.cpp
+    src/io/checkpoint.cpp
+    src/io/hdf5_util.cpp
+    src/io/stag_dmda.cpp
     src/manifold/discrete_manifold.cpp
     src/operators/bilinear_operator.cpp
     src/operators/boundary.cpp
@@ -53,6 +88,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/linear_operator.cpp
     src/operators/nonlinear_operator.cpp
     src/operators/pairing.cpp
+    src/operators/proxy.cpp
     src/operators/trace.cpp
     src/operators/wedge.cpp
     src/stag/boundary.cpp
@@ -70,6 +106,10 @@ if(DECLIB_BUILD_LIBRARY)
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(declib PUBLIC PkgConfig::PETSc Kokkos::kokkos MPI::MPI_CXX)
   target_compile_options(declib PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wno-unused-parameter>)
+  if(DECLIB_HAVE_HDF5)
+    target_compile_definitions(declib PRIVATE DECLIB_HAVE_HDF5=1)
+    target_link_libraries(declib PRIVATE ${DECLIB_HDF5_LIBRARY})
+  endif()
 
   # Installation and the CMake package: find_package(DecLib) gives
   # DecLib::declib, from an install prefix or from this build tree.

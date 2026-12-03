@@ -60,6 +60,11 @@ Implemented and tested on CPU (OpenMP backend):
   the connection is trivial on every geometry and d∇ is d on each fiber
   component; the codifferential and Hodge Laplacian of bundle-valued forms
   use d∇.
+- Checkpointing to HDF5 through PETSc's HDF5 viewer (`CheckpointFile`,
+  when PETSc has HDF5): meshes and forms, single values or time series,
+  restarts in append mode, files independent of the number of MPI ranks.
+  Point values and vector proxies of k-forms at cell centres or vertices
+  (`ProxyReconstruction`), and XDMF files for ParaView and VisIt.
 - Python bindings (pybind11) with petsc4py interop.
 - A CMake package: `find_package(DecLib)` from an install prefix or a build
   tree gives the target `DecLib::declib` with its dependencies.

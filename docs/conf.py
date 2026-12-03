@@ -147,6 +147,9 @@ napoleon_type_aliases = {
     "Bundle": ":class:`~declib.forms.Bundle`",
     "FormSpace": ":class:`~declib.forms.FormSpace`",
     "Form": ":class:`~declib.forms.Form`",
+    "FieldKind": ":class:`~declib.forms.FieldKind`",
+    "DiscreteManifold": ":class:`~declib.manifold.DiscreteManifold`",
+    "ProxyLocation": ":class:`~declib.operators.ProxyLocation`",
 }
 
 intersphinx_mapping = {

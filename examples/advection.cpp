@@ -7,8 +7,12 @@
 //
 // is skew in the energy inner product, so implicit midpoint conserves
 // E = 1/2 <q, M q> to round-off. K^dagger is the exact pairing adjoint.
+//
+// When DecLib++ is built with HDF5, q is saved every 10 steps to
+// advection.h5, with advection.xmf for ParaView or VisIt.
 #include <cmath>
 #include <cstdio>
+#include <memory>
 
 #include <declib/declib.hpp>
 
@@ -49,7 +53,23 @@ int main(int argc, char** argv)
         });
         auto energy = [&](const Form& f) { return 0.5 * (*TopologicalPairing::create(V))(f, (*Mass)(f)); };
         const Real e0 = energy(q);
-        for (int n = 0; n < 50; ++n) step->apply((*rhs)(q), q);
+
+        std::shared_ptr<CheckpointFile> out;
+        if (CheckpointFile::available()) {
+            out = CheckpointFile::open(PETSC_COMM_WORLD, "advection.h5", FileMode::Write);
+            out->save(*M, "mesh");
+            out->save(psi, "psi");
+            out->save(q, "q", 0.0);
+        }
+        for (int n = 1; n <= 50; ++n) {
+            step->apply((*rhs)(q), q);
+            if (out && n % 10 == 0) out->save(q, "q", n * dt);
+        }
+        if (out) {
+            out->write_xdmf("advection.xmf");
+            out->close();
+            PetscPrintf(PETSC_COMM_WORLD, "wrote advection.h5 and advection.xmf\n");
+        }
         const Real drift = std::abs(energy(q) - e0) / e0;
         PetscPrintf(PETSC_COMM_WORLD, "relative energy change after 50 steps: %.2e\n", drift);
         if (drift > 1e-11) {

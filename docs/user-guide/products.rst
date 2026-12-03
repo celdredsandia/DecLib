@@ -316,7 +316,8 @@ conserved to round-off. The test suite checks this; the program is
 
 .. literalinclude:: ../../examples/advection.cpp
    :language: cpp
-   :lines: 33-39
+   :start-at: // The skew advection operator
+   :end-at: OpPtr A =
 
 Nonlinear operators and functionals
 -----------------------------------

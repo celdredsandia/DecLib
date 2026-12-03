@@ -56,6 +56,13 @@ class DiscreteManifold:
         self._spaces: dict[FormType, FormSpace] = {}
         self._boundary_spaces: dict[FormType, FormSpace] = {}
 
+    @classmethod
+    def _from_impl(cls, topology: Topology, geometry: Geometry, mapping: GridMapping, impl) -> DiscreteManifold:
+        out = cls.__new__(cls)
+        out.topology, out.geometry, out.mapping, out._impl = topology, geometry, mapping, impl
+        out._spaces, out._boundary_spaces = {}, {}
+        return out
+
     @property
     def dimension(self) -> int:
         """Topological dimension :math:`n`."""

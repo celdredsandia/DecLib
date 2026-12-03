@@ -63,6 +63,12 @@ class UniformGeometry(Geometry):
         self.topology = topology
         self._impl = _core.UniformGeometry(topology._impl, lengths, origin)
 
+    @classmethod
+    def _from_impl(cls, topology: StagTopology, impl) -> UniformGeometry:
+        out = cls.__new__(cls)
+        out.topology, out._impl = topology, impl
+        return out
+
     def spacing(self, axis: int) -> float:
         """Grid spacing :math:`h_i = L_i / N_i` along ``axis``."""
         return self._impl.spacing(axis)
