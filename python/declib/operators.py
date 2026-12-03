@@ -465,6 +465,11 @@ class ExtrusionScheme:
         """True for the centered reconstruction."""
         return self.reconstruction == Reconstruction.CENTERED
 
+    @property
+    def is_linear_in_form(self) -> bool:
+        """Whether :math:`\\alpha \\mapsto i_X \\alpha` is linear for a fixed :math:`X`; true for centered and upwind."""
+        return self.reconstruction in (Reconstruction.CENTERED, Reconstruction.UPWIND)
+
 
 class VectorRepresentation(enum.Enum):
     """How the advecting field is held. Mirror of :cpp:enum:`declib::VectorRepresentation`."""
@@ -619,12 +624,55 @@ def mass(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> Linear
 
 
 def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> LinearOperator:
-    """Lie derivative :math:`L_X = d\\, i_X + i_X\\, d` on ``space`` (bilinear schemes).
+    """Lie derivative :math:`L_X = d\\, i_X + i_X\\, d` on ``space`` as a linear operator.
 
-    ``X`` is as for :class:`InteriorProduct`.
+    ``X`` is as for :class:`InteriorProduct`. The scheme must be linear in the
+    form (centered or upwind, see :attr:`ExtrusionScheme.is_linear_in_form`);
+    use :class:`LieDerivative` for WENO. Mirror of :cpp:func:`declib::lie_derivative`.
     """
     return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl, scheme.reconstruction.value,
                                                        scheme.weno_epsilon, scheme.velocity_order))
+
+
+class LieDerivative(NonlinearOperator):
+    """The Lie derivative :math:`\\alpha \\mapsto L_X \\alpha = d\\, i_X \\alpha + i_X\\, d\\alpha` for any extrusion scheme.
+
+    Mirror of :cpp:class:`declib::LieDerivative`. Works with the centered,
+    upwind, WENO3 and WENO5 reconstructions; with WENO it is nonlinear in
+    :math:`\\alpha`. :meth:`jacobian` is the Picard linearization (the
+    reconstruction frozen at :math:`\\alpha`), exact for centered and upwind.
+    ``X`` is held by reference, as for :class:`InteriorProduct`.
+
+    Parameters
+    ----------
+    X : Form
+        The vector field: a twisted scalar :math:`(n-1)`-form or a straight
+        vector-valued 0-form.
+    space : FormSpace
+        Space of scalar :math:`k`-forms.
+    scheme : ExtrusionScheme
+        Interior product scheme.
+    """
+
+    def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme):
+        self.domain = self.range = space
+        self.scheme = scheme
+        self._X = X
+        self._impl = _core.LieDerivative(X._impl, space._impl, scheme.reconstruction.value,
+                                         scheme.weno_epsilon, scheme.velocity_order)
+
+    def apply(self, x: Form, y: Form) -> None:
+        """Compute :math:`y = L_X x`."""
+        self._impl.apply(x._impl, y._impl)
+
+    def jacobian(self, x: Form) -> LinearOperator:
+        """The Picard linearization at ``x``; follows later changes of ``x``."""
+        return _Wrapped(self.domain, self.range, self._impl.jacobian(x._impl))
+
+    @property
+    def name(self) -> str:
+        """Name used in error messages."""
+        return self._impl.name()
 
 
 def apply_essential(space: FormSpace, A, x: Form, b: Form) -> None:

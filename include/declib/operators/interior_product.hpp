@@ -61,11 +61,21 @@ public:
      *
      * Upwind and WENO reconstructions depend on the sign of \f$X\f$ and on
      * \f$\alpha\f$ itself, so they are not. For those schemes
-     * InteriorProduct::fix_left(), fix_right() and adjoint() throw, and
+     * InteriorProduct::fix_right() and adjoint() throw, and
      * InteriorProduct::linearization() gives the linear operator with the
      * reconstruction frozen.
      */
     [[nodiscard]] virtual bool is_bilinear() const noexcept { return true; }
+
+    /**
+     * @brief True if \f$\alpha \mapsto i_X \alpha\f$ is linear for every fixed \f$X\f$.
+     *
+     * Bilinear schemes are, and so is the upwind reconstruction, which
+     * depends on the sign of \f$X\f$ only. WENO reconstructions are not:
+     * their weights depend on \f$\alpha\f$. InteriorProduct::fix_left()
+     * and lie_derivative() need this; LieDerivative works with any scheme.
+     */
+    [[nodiscard]] virtual bool is_linear_in_form() const noexcept { return is_bilinear(); }
 
     /// @brief Halo width in cells that the scheme reads, see stag::Topology::Options::stencil_width.
     [[nodiscard]] virtual int stencil_width() const noexcept { return 1; }
@@ -164,6 +174,7 @@ public:
     [[nodiscard]] bool supports(VectorRepresentation x, const FormType& form,
                                 const GridMapping& mapping) const override;
     [[nodiscard]] bool is_bilinear() const noexcept override;
+    [[nodiscard]] bool is_linear_in_form() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
 
 private:
@@ -216,8 +227,10 @@ public:
      * @brief The operator \f$\alpha \mapsto i_X \alpha\f$, assembled from the stencil.
      *
      * Holds @p X by reference and reassembles its cached matrix when @p X
-     * changes.
-     * @throws TypeError if the scheme is not bilinear.
+     * changes. With the upwind reconstruction the upwind side follows the
+     * sign of @p X.
+     * @throws TypeError if the scheme is not linear in the form
+     *         (InteriorScheme::is_linear_in_form()), that is for WENO.
      */
     [[nodiscard]] OpPtr fix_left(const Form& X) const override;
 
@@ -229,8 +242,8 @@ public:
      *        reconstruction weights frozen at \f$(X, \alpha)\f$.
      *
      * Applied to \f$\alpha\f$ itself it gives exactly
-     * `apply(X, alpha)`. For a bilinear scheme it equals fix_left(X) and
-     * ignores @p alpha. For upwind and WENO schemes it is the Picard
+     * `apply(X, alpha)`. For a scheme linear in the form (centered, upwind)
+     * it equals fix_left(X) and ignores @p alpha. For WENO schemes it is the Picard
      * linearization used in implicit solvers, and its pairing_adjoint() is
      * the exact adjoint of that linearization. Holds both forms by
      * reference.
