@@ -128,6 +128,11 @@ struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
 };
 
+struct PyLie {
+    std::shared_ptr<const LieDerivative> p;
+    std::shared_ptr<Form> X;
+};
+
 // An operator that keeps alive the forms it holds by reference (fix_left,
 // fix_right, linearization, lie_derivative), so Python may drop them.
 class KeepAlive final : public LinearOperator {
@@ -445,6 +450,14 @@ PYBIND11_MODULE(_core, m)
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder) {
         return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder)), {X.p});
     });
+    // The Lie derivative for any scheme; keeps X alive, and each Jacobian keeps X and alpha.
+    py::class_<PyLie>(m, "LieDerivative")
+        .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder) {
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder)), X.p};
+        }))
+        .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
+        .def("name", [](const PyLie& L) { return L.p->name(); });
 
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))

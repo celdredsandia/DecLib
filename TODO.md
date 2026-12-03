@@ -102,6 +102,10 @@ simplicial meshes.
 - The Lie derivative of a top-degree form, d i_X α, converges more slowly
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
+- The Jacobian of `LieDerivative` with WENO is the Picard linearization
+  (weights frozen). The exact Jacobian, with the derivative of the WENO
+  weights, is not implemented yet; it would give Newton's method quadratic
+  convergence in implicit WENO advection.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).

@@ -297,7 +297,7 @@ TEST(InteriorProduct, WenoLinearizationReproducesApply)
                 const Scalar lhs = (*TopologicalPairing::create(ip->range()))((*L)(a), b);
                 const Scalar rhs = (*TopologicalPairing::create(V))(a, (*L->pairing_adjoint())(b));
                 EXPECT_NEAR(lhs, rhs, 1e-11 * (std::abs(lhs) + 1));
-                EXPECT_THROW((void)ip->fix_left(X), TypeError);
+                EXPECT_THROW((void)ip->fix_left(X), TypeError); // WENO is not linear in the form
                 EXPECT_THROW((void)ip->adjoint(), TypeError);
             }
         }
@@ -360,4 +360,197 @@ TEST(LieDerivative, ZeroFormsAreDirectionalDerivatives)
     };
     const Real e1 = error(16), e2 = error(32);
     EXPECT_GT(std::log2(e1 / e2), 1.8) << "errors " << e1 << " " << e2;
+}
+
+namespace {
+
+std::vector<std::shared_ptr<const ExtrusionScheme>> all_schemes()
+{
+    return {ExtrusionScheme::centered(), ExtrusionScheme::upwind(), ExtrusionScheme::weno(3), ExtrusionScheme::weno(5)};
+}
+
+} // namespace
+
+TEST(InteriorProduct, UpwindIsLinearInTheForm)
+{
+    // For a fixed X the upwind reconstruction depends only on the sign of
+    // X: fix_left works and follows X when it changes sign.
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false})
+            for (Rep rep : reps) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic);
+                const auto XS = vector_space(M, rep);
+                for (int k = 1; k <= n; ++k) {
+                    const auto V = M->space(k, Orientation::Straight);
+                    const auto s = ExtrusionScheme::upwind();
+                    EXPECT_TRUE(s->is_linear_in_form());
+                    EXPECT_FALSE(s->is_bilinear());
+                    const auto ip = InteriorProduct::create(XS, V, s);
+                    Form X = test::random_form(XS);
+                    const Form a = test::random_form(V);
+                    const OpPtr A = ip->fix_left(X);
+                    const std::string what = label(n, k, mappings[0], rep, s->name());
+                    for (int flip = 0; flip < 2; ++flip) {
+                        const Form c = (*ip)(X, a);
+                        EXPECT_LT(test::diff_max((*A)(a), c), 1e-13) << what;
+                        Form y = ip->range()->zeros();
+                        Mat B = A->assemble();
+                        MatMult(B, a.global_vec(), y.global_vec());
+                        EXPECT_LT(test::diff_max(y, c), 1e-12) << what;
+                        MatDestroy(&B);
+                        // Linear: A(2a + b) = 2 A a + A b.
+                        const Form b = test::random_form(V);
+                        Form ab = b.copy();
+                        ab.axpy(2, a);
+                        Form want = (*A)(b);
+                        want.axpy(2, (*A)(a));
+                        EXPECT_LT(test::diff_max((*A)(ab), want), 1e-12) << what;
+                        X.scale(-1);
+                    }
+                    EXPECT_THROW((void)ip->fix_right(a), TypeError);
+                }
+            }
+    EXPECT_FALSE(ExtrusionScheme::weno(3)->is_linear_in_form());
+    EXPECT_TRUE(ExtrusionScheme::centered()->is_linear_in_form());
+}
+
+TEST(LieDerivative, EverySchemeCommutesWithD)
+{
+    // d L_X = L_X d holds exactly for any interior product: both sides are
+    // d i_X d.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false})
+                for (const auto& s : all_schemes()) {
+                    const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD,
+                                                       s->stencil_width());
+                    const auto XS = vector_space(M, Rep::Flux);
+                    const Form X = test::random_form(XS);
+                    for (int k = 0; k < n; ++k) {
+                        const auto V = M->space(k, Orientation::Straight);
+                        const OpPtr d = ExteriorDerivative::create(V);
+                        const auto L0 = LieDerivative::create(X, V, s);
+                        const auto L1 = LieDerivative::create(X, d->range(), s);
+                        const Form a = test::random_form(V);
+                        Form La = V->zeros(), Lda = d->range()->zeros();
+                        L0->apply(a, La);
+                        L1->apply((*d)(a), Lda);
+                        const Form lhs = (*d)(La);
+                        EXPECT_LT(test::diff_max(lhs, Lda), 1e-11 * (1 + lhs.norm_max()))
+                            << n << "D k=" << k << " " << test::mapping_name(m) << " " << s->name();
+                    }
+                }
+}
+
+TEST(LieDerivative, LinearSchemesMatchTheLinearOperator)
+{
+    // With the centered and upwind reconstructions L_X is linear in the
+    // form: LieDerivative, its Jacobian at any form and lie_derivative() agree.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false})
+                for (Rep rep : reps)
+                    for (const auto& s : {ExtrusionScheme::centered(), ExtrusionScheme::upwind()}) {
+                        const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m);
+                        const auto XS = vector_space(M, rep);
+                        const Form X = test::random_form(XS);
+                        for (int k = 0; k <= n; ++k) {
+                            const auto V = M->space(k, Orientation::Straight);
+                            const std::string what = label(n, k, m, rep, s->name());
+                            const OpPtr L = lie_derivative(X, V, s);
+                            const auto N = LieDerivative::create(X, V, s);
+                            const Form a = test::random_form(V), b = test::random_form(V);
+                            Form y = V->zeros();
+                            N->apply(b, y);
+                            const Form want = (*L)(b);
+                            EXPECT_LT(test::diff_max(y, want), 1e-12 * (1 + want.norm_max())) << what;
+                            const OpPtr J = N->jacobian(a);
+                            EXPECT_LT(test::diff_max((*J)(b), want), 1e-12 * (1 + want.norm_max())) << what;
+                            Mat A = L->assemble();
+                            MatMult(A, b.global_vec(), y.global_vec());
+                            EXPECT_LT(test::diff_max(y, want), 1e-12 * (1 + want.norm_max())) << what;
+                            MatDestroy(&A);
+                        }
+                    }
+}
+
+TEST(LieDerivative, WenoJacobianIsThePicardLinearization)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false})
+            for (Rep rep : reps)
+                for (int order : {3, 5}) {
+                    const auto s = ExtrusionScheme::weno(order);
+                    const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
+                                                       PETSC_COMM_WORLD, s->stencil_width());
+                    const auto XS = vector_space(M, rep);
+                    const Form X = test::random_form(XS);
+                    for (int k = 0; k <= n; ++k) {
+                        const auto V = M->space(k, Orientation::Straight);
+                        const std::string what = label(n, k, mappings[0], rep, s->name());
+                        EXPECT_THROW((void)lie_derivative(X, V, s), TypeError);
+                        const auto L = LieDerivative::create(X, V, s);
+                        EXPECT_EQ(L->name(), "L_X(" + s->name() + ")");
+                        Form a = test::random_form(V);
+                        const OpPtr J = L->jacobian(a);
+                        for (int round = 0; round < 2; ++round) {
+                            // J(a) a = L_X a, and J follows later changes of a.
+                            Form La = V->zeros();
+                            L->apply(a, La);
+                            EXPECT_LT(test::diff_max((*J)(a), La), 1e-12 * (1 + La.norm_max())) << what;
+                            // apply, assemble and shell agree.
+                            const Form b = test::random_form(V);
+                            const Form Jb = (*J)(b);
+                            Form y = V->zeros();
+                            Mat A = J->assemble();
+                            MatMult(A, b.global_vec(), y.global_vec());
+                            EXPECT_LT(test::diff_max(y, Jb), 1e-12 * (1 + Jb.norm_max())) << what;
+                            MatDestroy(&A);
+                            Mat S = J->shell();
+                            MatMult(S, b.global_vec(), y.global_vec());
+                            EXPECT_LT(test::diff_max(y, Jb), 1e-12 * (1 + Jb.norm_max())) << what;
+                            MatDestroy(&S);
+                            // Its pairing adjoint is exact.
+                            const Form c = test::random_form(V->dual_space());
+                            const Scalar lhs = (*TopologicalPairing::create(V))(Jb, c);
+                            const Scalar rhs = (*TopologicalPairing::create(V))(b, (*J->pairing_adjoint())(c));
+                            EXPECT_NEAR(lhs, rhs, 1e-11 * (std::abs(lhs) + 1)) << what;
+                            Form t = test::random_form(V);
+                            a.axpy(0.5, t);
+                        }
+                    }
+                }
+}
+
+TEST(LieDerivative, ZeroFormRatesForEveryScheme)
+{
+    // L_X q = X . grad q for 0-forms. With second-order velocity
+    // interpolation upwind is first order and WENO second order.
+    struct Case {
+        std::shared_ptr<const ExtrusionScheme> s;
+        Real min_rate;
+    };
+    const Case cases[] = {{ExtrusionScheme::centered(), 1.8},
+                          {ExtrusionScheme::upwind(), 0.9},
+                          {ExtrusionScheme::weno(3), 1.8},
+                          {ExtrusionScheme::weno(5), 1.8}};
+    for (const auto& c : cases)
+        for (Rep rep : reps) {
+            auto error = [&](PetscInt N) {
+                const auto M = test::make_manifold(2, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD,
+                                                   c.s->stencil_width());
+                const auto U = test::smooth_velocity();
+                const auto XS = vector_space(M, rep);
+                const Form X = velocity(XS, U, rep);
+                const auto V = M->space(0, Orientation::Straight);
+                const test::TrigForm w{2, 0};
+                const Form q = test::from_components(V, w.value());
+                Form got = V->zeros();
+                LieDerivative::create(X, V, c.s)->apply(q, got);
+                const Form want = test::from_components(V, test::interior_of(U, w.derivative(), 2, 1));
+                return test::diff_max(got, want) / want.norm_max();
+            };
+            const Real e1 = error(32), e2 = error(64);
+            EXPECT_GT(std::log2(e1 / e2), c.min_rate) << c.s->name() << rep_name(rep) << "errors " << e1 << " " << e2;
+        }
 }

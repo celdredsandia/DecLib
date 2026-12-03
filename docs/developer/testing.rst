@@ -78,9 +78,13 @@ machines with fewer cores.
    twisted flux and straight vector 0-form fields, both mappings, rejection
    of every other vector field type, the exact pairing
    adjoint, fixed-argument operators against ``apply``, cached matrices that
-   follow a changed frozen form, WENO linearizations, Lie derivatives
-   commuting with :math:`d` and reducing to directional derivatives on
-   0-forms.
+   follow a changed frozen form, WENO linearizations, the upwind product as
+   a linear operator that follows the sign of :math:`X`, and Lie
+   derivatives: :math:`d L_X = L_X d` exactly for every reconstruction,
+   ``LieDerivative`` against ``lie_derivative`` for centered and upwind, the
+   WENO Picard Jacobian (reproduces :math:`L_X \alpha`, follows changes of
+   :math:`\alpha`, ``apply``, ``assemble`` and ``shell`` agree, exact pairing
+   adjoint), and rates on 0-forms (1 for upwind, 2 for the others).
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),

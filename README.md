@@ -37,7 +37,9 @@ Implemented and tested on CPU (OpenMP backend):
   products for bundle-valued forms.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, its exact pairing adjoint, and the
-  Lie derivative by Cartan's formula. The vector field is a flux (a twisted
+  Lie derivative by Cartan's formula with every reconstruction
+  (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
+  `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
   or 6, so WENO3 and WENO5 reach third and fifth order.
 - The de Rham map of vector fields (`from_vector_field`): tangential line

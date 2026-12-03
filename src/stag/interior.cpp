@@ -376,7 +376,7 @@ struct HostArrays {
 
 Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatType type) const
 {
-    if (grid_.kind != ReconCentered && !alpha_ref)
+    if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     const IxGrid g = grid_for(alpha_ref);
     HostArrays h(X.local_vec(), alpha_ref ? alpha_ref->local_vec() : nullptr, mx_, ma_, mt_);
