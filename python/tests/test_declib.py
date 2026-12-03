@@ -151,6 +151,50 @@ def test_poisson_with_essential_conditions():
     assert math.log2(error(16) / error(32)) > 1.8
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_hodge_laplacian_essential_one_form(mapping):
+    # u = (cos(pi x) sin(pi y), sin(pi x) cos(pi y)): tr u = 0 and tr delta u = 0
+    # on every face of the unit square, -lap u = 2 pi^2 u.
+    o = dl.Orientation.STRAIGHT if mapping == dl.GridMapping.straight_on_primal() else dl.Orientation.TWISTED
+
+    def u(x, y):
+        return (math.cos(math.pi * x) * math.sin(math.pi * y), math.sin(math.pi * x) * math.cos(math.pi * y))
+
+    def error(N):
+        M = manifold(2, N, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+        V = M.space(1, o).with_essential([dl.EssentialCondition(dl.BoundaryRegion.all())])
+        A = dl.hodge_laplacian(V).assemble()
+        b = V.from_function(lambda x, y: tuple(2 * math.pi**2 * c for c in u(x, y)), kind=dl.FieldKind.ONE_FORM)
+        x = V.zeros()
+        dl.apply_essential(V, A, x, b)
+        ksp = PETSc.KSP().create()
+        ksp.setOperators(A)
+        ksp.setType("gmres")
+        ksp.setTolerances(rtol=1e-12)
+        ksp.solve(b.vec, x.vec)
+        assert ksp.getConvergedReason() > 0
+        exact = V.from_function(u, kind=dl.FieldKind.ONE_FORM)
+        x -= exact
+        return x.norm("max") / exact.norm("max")
+
+    assert math.log2(error(16) / error(32)) > 1.8
+
+
+def test_boundary_projection():
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    P = dl.boundary_projection(V, [dl.BoundaryRegion.face(0, dl.Side.LOW)])
+    x = random_form(V)
+    px = P(x)
+    ppx = P(px)
+    ppx -= px
+    assert ppx.norm("max") == 0
+    idx = V.boundary_indices(dl.BoundaryRegion.face(0, dl.Side.LOW)).getIndices()
+    assert len(idx) > 0 and np.all(px.vec.getValues(idx) == 0)
+    with pytest.raises(TypeError):
+        dl.boundary_projection(M.space(0, dl.Orientation.TWISTED), [dl.BoundaryRegion.all()])
+
+
 def test_krylov_inverse():
     M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
     V = M.space(2, dl.Orientation.STRAIGHT)

@@ -29,7 +29,8 @@ Implemented and tested on CPU (OpenMP backend):
   diagonal inverses and Krylov (`KSP`) inverses, with type checks when
   operators are built.
 - Essential (Dirichlet-type) boundary conditions as constrained degrees of
-  freedom, and natural boundary data on the extended dual boundary cells.
+  freedom, with the relative Hodge Laplacian dPδ + δd for k-forms, and
+  natural boundary data on the extended dual boundary cells.
 - Bilinear operators with frozen-argument linearizations, nonlinear operators
   that attach to `SNES`, and functionals with gradients in the dual space.
 - The cubical cup product as a wedge of straight forms (topological, exact
@@ -64,7 +65,7 @@ Implemented and tested on CPU (OpenMP backend):
   tree gives the target `DecLib::declib` with its dependencies.
 
 The Hodge Laplacian converges at second order for every form degree in 1D–3D
-on both grid mappings, and the test suite checks the discrete identities
+on both grid mappings, periodic or with essential conditions, and the test suite checks the discrete identities
 (d∘d = 0, Stokes, ⋆⋆ = ±1, adjointness, Leibniz) on 1, 2 and 4 MPI ranks.
 Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).

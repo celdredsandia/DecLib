@@ -236,7 +236,8 @@ Derived operators
      - :cpp:func:`declib::codifferential`
    * - Hodge Laplacian
      - :math:`\Delta = d\delta + \delta d` (:math:`d^\nabla` on tangent and
-       cotangent bundles)
+       cotangent bundles); :math:`d P \delta + \delta d` with essential
+       conditions
      - :cpp:func:`declib::hodge_laplacian`
    * - Mass matrix
      - :math:`M = \star`, the inner product (:cpp:class:`declib::InnerProduct`,
@@ -248,8 +249,10 @@ The codifferential is the exact adjoint of :math:`d` in the inner product,
 boundary data is zero, so :math:`\Delta = d\delta + \delta d` is positive
 semi-definite in that inner product and :math:`\Delta u = f` is the discrete
 :math:`-\nabla^2 u = f` for a 0-form. The Hodge Laplacian converges at second
-order for every form degree in 1D, 2D and 3D on periodic grids, and for the
-Dirichlet problem of 0-forms on bounded grids, under both grid mappings.
+order for every form degree in 1D, 2D and 3D on periodic grids, and for
+essential conditions on every degree on bounded grids, under both grid
+mappings. With essential conditions it is the Laplacian of the relative
+complex; see :doc:`boundary-conditions`.
 
 The operators compose like any others. The Laplacian
 :math:`\nabla^2 u = \star^{-1} d \star d u` of a 0-form, written out:

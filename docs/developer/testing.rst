@@ -62,14 +62,17 @@ machines with fewer cores.
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
    :math:`\langle a, \star a \rangle`, half cells at the boundary.
 ``test_operators.cpp``
-   Composite operators (codifferential, Hodge Laplacian, sums, transposes)
-   against their assembled matrices and transposes, Krylov inverses, and
+   Composite operators (codifferential, Hodge Laplacian, sums, transposes,
+   the boundary projection) against their assembled matrices and
+   transposes, Krylov inverses, and
    results that do not depend on the MPI decomposition.
 ``test_convergence.cpp``
    Acceptance tests for the linear operators: second-order consistency of the Hodge
    Laplacian for every degree in 1D–3D on both mappings, and second-order
    convergence of Poisson solves with essential conditions (primal) and
-   extended dual boundary cells (dual). Rates are printed in the log.
+   extended dual boundary cells (dual), and of Hodge Laplacian solves for
+   primal-hosted :math:`k`-forms, :math:`k \ge 1`, with essential conditions
+   on every face or on the low faces. Rates are printed in the log.
 
 ``test_interior.cpp``
    The extrusion interior product: convergence for every reconstruction
