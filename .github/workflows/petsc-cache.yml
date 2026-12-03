@@ -1,8 +1,12 @@
 name: PETSc cache
 
 # Builds PETSc with Kokkos, Kokkos Kernels and petsc4py into /opt/petsc,
-# checks that DecLib++ builds and passes its tests against it, and publishes
-# the install as a tarball on the `petsc-cache` release. Cloud development
+# together with SLEPc (eigensolvers), MUMPS + ScaLAPACK (parallel direct
+# solver), hypre (algebraic multigrid), METIS/ParMETIS (orderings) and
+# parallel HDF5 (PETSc's HDF5 viewer, for field output), which
+# downstream codes such as HodgeLaplacianDEC need. It checks that DecLib++
+# builds and passes its tests against it, smoke-tests the extra packages, and
+# publishes the install as a tarball on the `petsc-cache` release. Cloud development
 # sessions download it with tools/cloud-setup.sh instead of building PETSc
 # (about 40 minutes) every time.
 #
@@ -24,6 +28,7 @@ on:
     paths:
       - .github/workflows/petsc-cache.yml
       - tools/cloud-setup.sh
+      - tools/petsc-cache-smoke.c
 
 permissions:
   contents: write
@@ -58,7 +63,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libopenmpi-dev openmpi-bin liblapack-dev libblas-dev libgtest-dev ninja-build
+            libopenmpi-dev openmpi-bin gfortran liblapack-dev libblas-dev libgtest-dev ninja-build
 
       - name: Resolve the PETSc version
         env:
@@ -82,24 +87,34 @@ jobs:
             *)      pip install numpy cython setuptools wheel pybind11 pytest ;;
           esac
 
-      - name: Build PETSc with Kokkos and petsc4py
+      - name: Build PETSc with Kokkos, petsc4py, SLEPc, MUMPS, hypre and HDF5
         run: |
           sudo mkdir -p "$PREFIX" && sudo chown "$USER" "$PREFIX"
           mkdir -p "$RUNNER_TEMP/src" && cd "$RUNNER_TEMP/src"
           pip download --no-deps --no-binary :all: "petsc==${PETSC_VERSION}"
           tar xzf "petsc-${PETSC_VERSION}.tar.gz"
           cd "petsc-${PETSC_VERSION}"
+          # MUMPS and ScaLAPACK need a Fortran compiler; PETSc's own Fortran
+          # bindings are not needed, so they stay off.
           python ./configure --prefix="$PREFIX" PETSC_ARCH=arch-cache \
-            --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
-            --with-debugging=0 COPTFLAGS=-O2 CXXOPTFLAGS=-O2 \
+            --with-cc=mpicc --with-cxx=mpicxx --with-fc=mpif90 --with-fortran-bindings=0 \
+            --with-debugging=0 COPTFLAGS=-O2 CXXOPTFLAGS=-O2 FOPTFLAGS=-O2 \
             --with-openmp=1 --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
+            --download-slepc=1 --with-slepc4py=1 \
+            --download-mumps=1 --download-scalapack=1 \
+            --download-metis=1 --download-parmetis=1 \
+            --download-hypre=1 \
+            --download-hdf5=1 \
             --with-shared-libraries=1 --with-x=0 --with-petsc4py=1
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache all
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-cache install
           kokkos=$(grep -m1 -o 'KOKKOS_VERSION_STRING "[^"]*"' "$PREFIX/include/Kokkos_Macros.hpp" "$PREFIX/include/KokkosCore_config.h" 2>/dev/null | head -1 | sed 's/.*"\(.*\)"/\1/')
+          slepc=$(PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" pkg-config --modversion slepc 2>/dev/null || echo unknown)
           {
             echo "petsc=${PETSC_VERSION}"
             echo "kokkos=${kokkos:-see lib/cmake/Kokkos}"
+            echo "slepc=${slepc}"
+            echo "packages=slepc slepc4py mumps scalapack metis parmetis hypre hdf5"
             echo "python=${PYTHON_VERSION}"
             echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "commit=${GITHUB_SHA}"
@@ -118,8 +133,24 @@ jobs:
           cmake --build build -j
           ctest --test-dir build --output-on-failure
 
+      - name: Smoke-test SLEPc, MUMPS, hypre and HDF5
+        run: |
+          export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+          export LD_LIBRARY_PATH="$PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          mpicc -o "$RUNNER_TEMP/smoke" tools/petsc-cache-smoke.c $(pkg-config --cflags --libs slepc) -lm
+          # Eigenvalues of the 1D Dirichlet Laplacian by shift-invert with a
+          # MUMPS factorization, a hypre-preconditioned CG solve, and an HDF5
+          # write/read round trip of the solution.
+          mpiexec --oversubscribe -n 2 "$RUNNER_TEMP/smoke"
+
       - name: Package
         run: |
+          # PETSc records the runner's Python (under /opt/hostedtoolcache), which
+          # does not exist in cloud sessions; point its makefiles at python3 so
+          # codes built with PETSc's makefiles (or SLEPc built on top) work.
+          py="$(which python)"
+          sed -i "s|${py}|python3|g" "$PREFIX/lib/petsc/conf/petscvariables" "$PREFIX/lib/petsc/conf/petscrules"
+          [ ! -f "$PREFIX/lib/slepc/conf/slepcvariables" ] || sed -i "s|${py}|python3|g" "$PREFIX/lib/slepc/conf/slepcvariables"
           tar -C / -czf "$RUNNER_TEMP/$ASSET" "${PREFIX#/}"
           ls -lh "$RUNNER_TEMP/$ASSET"
           cp "$PREFIX/declib-petsc-cache.txt" "$RUNNER_TEMP/declib-petsc-cache.txt"
@@ -132,9 +163,9 @@ jobs:
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --prerelease --latest=false \
               --title "PETSc build cache" \
-              --notes "Prebuilt PETSc + Kokkos + petsc4py for cloud development sessions. Updated by the PETSc cache workflow; not a DecLib++ release."
+              --notes "Prebuilt PETSc + Kokkos + petsc4py + SLEPc + MUMPS + hypre + HDF5 for cloud development sessions. Updated by the PETSc cache workflow; not a DecLib++ release."
           fi
           gh release upload "$RELEASE_TAG" --clobber \
             "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/declib-petsc-cache.txt"
           gh release edit "$RELEASE_TAG" \
-            --notes "Prebuilt PETSc ${PETSC_VERSION} + Kokkos + petsc4py (Python ${PYTHON_VERSION}, Ubuntu 24.04, OpenMP) for cloud development sessions, built $(date -u +%Y-%m-%d) and tested against DecLib++ ${GITHUB_SHA::7}. Updated by the PETSc cache workflow; not a DecLib++ release."
+            --notes "Prebuilt PETSc ${PETSC_VERSION} + Kokkos + petsc4py + SLEPc + MUMPS/ScaLAPACK + METIS/ParMETIS + hypre + HDF5 (Python ${PYTHON_VERSION}, Ubuntu 24.04, OpenMP) for cloud development sessions, built $(date -u +%Y-%m-%d) and tested against DecLib++ ${GITHUB_SHA::7}. Updated by the PETSc cache workflow; not a DecLib++ release."
