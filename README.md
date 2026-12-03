@@ -6,7 +6,7 @@ interface.
 
 DecLib++ represents differential forms as cochains on a cell complex and its
 dual, and builds the operators of exterior calculus on them: the exterior
-derivative, the Hodge star, the duality pairing, and operators derived from
+derivative, the Hodge star, the topological pairing, and operators derived from
 them such as the codifferential and the Hodge Laplacian. Form data lives in
 PETSc vectors, kernels are written with Kokkos for CPUs and GPUs, and every
 linear operator can be handed to PETSc as a matrix-free shell or an assembled
@@ -44,6 +44,14 @@ Implemented and tested on CPU (OpenMP backend):
   integrals for 1-forms and normal fluxes for (n−1)-forms, with the normal
   set by the edge or face orientation. In 2D a degree-1 form names which
   one it is.
+- Topological pairings, Hodge stars and inner products of the domain and of
+  its boundary (`TopologicalPairing`, `InnerProduct`, `BoundaryHodgeStar`,
+  `BoundaryTopologicalPairing`, `BoundaryInnerProduct`). Boundary form
+  spaces (`FormSpace::boundary_space`) hold traces of primal-hosted forms
+  (`Trace`) and natural boundary data of dual-hosted ones, one value per
+  boundary cell; the boundary star is a diagonal, assemblable operator
+  between them with codimension-1 measures, and the boundary pairing makes
+  summation by parts exact with its boundary term.
 - Connections and the covariant exterior derivative d∇ for tangent-,
   cotangent- and R^r-valued forms. Forms use the global Cartesian frame, so
   the connection is trivial on every geometry and d∇ is d on each fiber

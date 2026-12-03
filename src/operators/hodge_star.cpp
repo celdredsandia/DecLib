@@ -3,11 +3,13 @@
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "stag/stencil.hpp"
+#include "detail/spaces.hpp"
 
 namespace declib {
 
 HodgeStar::HodgeStar(SpacePtr domain, HodgeScheme scheme) : domain_(std::move(domain)), scheme_(scheme)
 {
+    detail::require_domain_space(*domain_, "HodgeStar", "BoundaryHodgeStar");
     const FormType& t = domain_->type();
     const DiscreteManifold& M = domain_->manifold();
     const Geometry& G = M.geometry();

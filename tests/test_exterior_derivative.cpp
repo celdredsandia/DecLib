@@ -98,8 +98,8 @@ TEST(ExteriorDerivative, PairingAdjointIsDualDerivative)
             MatDestroy(&B);
 
             // <d x, b> = <x, d^dagger b>
-            const auto P = Pairing::create(d->range());
-            const auto Q = Pairing::create(d->domain());
+            const auto P = TopologicalPairing::create(d->range());
+            const auto Q = TopologicalPairing::create(d->domain());
             const Form x = test::random_form(d->domain());
             const Form b = test::random_form(P->right());
             EXPECT_NEAR((*P)((*d)(x), b), (*Q)(x, (*fast)(b)), 1e-12) << describe(c, k);

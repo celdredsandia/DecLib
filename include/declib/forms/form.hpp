@@ -119,6 +119,35 @@ public:
     void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
                              Quadrature quad = {});
 
+    /**
+     * @brief Prescribe natural boundary data given as a form on the boundary.
+     *
+     * @p g belongs to `space().boundary_space()`: one value per boundary
+     * dual cell \f$\sigma'\f$ (see BoundaryFormSpace). A cell on an edge
+     * or corner of the domain is split over its parts in the faces by
+     * measure, \f$\beta_{\sigma'_F} = s_{\sigma,F}\, g_\sigma |\sigma'_F| / |\sigma'|\f$,
+     * so boundary_values() gives @p g back. Overwrites the boundary data on
+     * every face; the owned values are kept.
+     *
+     * @throws TypeError if the form is hosted on the primal complex, or if
+     *         @p g is not in `space().boundary_space()`.
+     */
+    void set_boundary_values(const Form& g);
+
+    /**
+     * @brief This form read on the boundary, as a form of `space().boundary_space()`.
+     *
+     * - Hosted on the primal complex: the trace, the values on primal
+     *   boundary cells (see Trace).
+     * - Hosted on the dual complex: the natural boundary data, gathered over
+     *   the faces of each boundary dual cell,
+     *   \f$g_\sigma = \sum_F s_{\sigma,F}\, \beta_{\sigma'_F}\f$.
+     *
+     * @throws TypeError for \f$n\f$-forms, forms already on the boundary, or
+     *         without DualBoundary::Extended.
+     */
+    [[nodiscard]] Form boundary_values() const;
+
     /// @brief Reset all natural boundary data to zero.
     void clear_boundary_values();
 
@@ -156,6 +185,9 @@ public:
 
 private:
     Form(SpacePtr space, Vec vec, bool owned);
+
+    // Record that the boundary data in the local vector were written.
+    void mark_boundary_values_set();
 
     SpacePtr space_;
     Vec global_ = nullptr;

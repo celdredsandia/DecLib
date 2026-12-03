@@ -1,0 +1,61 @@
+// Internal: the cell data of a BoundaryFormSpace on structured grids, and
+// the maps between domain forms and boundary forms.
+#pragma once
+
+#include <vector>
+
+#include <petscdm.h>
+#include <petscvec.h>
+
+#include "declib/core/types.hpp"
+#include "declib/forms/boundary_space.hpp"
+#include "declib/forms/form.hpp"
+#include "stag/boundary.hpp"
+
+namespace declib {
+
+struct BoundaryFormSpace::Data {
+    SpacePtr domain;      // the domain space of the same type
+    int n = 0;            // dimension of the domain
+    int kc = 0;           // dimension of the primal boundary cells indexing the values
+    int r = 1;            // fiber rank
+    bool primal = true;   // hosted on the primal complex
+    PetscInt offset = 0;  // global index of the first local value
+
+    // Pairs (primal boundary kc-cell, extended dual piece in one face) owned
+    // by this rank, the value cell of each, and one pair of each cell.
+    std::vector<stag::detail::BoundaryPair> pairs;
+    std::vector<int> pair_cell;
+    std::vector<int> cell_pair;
+
+    // |sigma| and |sigma'| = sum_F |sigma'_F| per cell, |sigma'_F| per pair.
+    std::vector<Real> primal_measure, dual_measure, piece_measure;
+
+    DM dm = nullptr;
+    Vec primal_vec = nullptr, dual_vec = nullptr;
+
+    [[nodiscard]] std::size_t cells() const noexcept { return cell_pair.size(); }
+    [[nodiscard]] PetscInt local_size() const noexcept { return static_cast<PetscInt>(cells()) * r; }
+};
+
+namespace detail {
+
+// The boundary data of a BoundaryFormSpace.
+[[nodiscard]] const BoundaryFormSpace::Data& boundary_data(const FormSpace& space);
+
+// y = trace of x, for x in the primal-hosted domain space of y.
+void trace_into(const Form& x, Form& y);
+
+// x = zero extension of the trace values y.
+void extend_into(const Form& y, Form& x);
+
+// Global indices, in the domain space, of the cells behind each value of a
+// primal-hosted boundary space.
+[[nodiscard]] std::vector<PetscInt> trace_columns(const BoundaryFormSpace::Data& d);
+
+// A diagonal matrix with entries `diag` (a vector in the layout of `rows`).
+[[nodiscard]] Mat diagonal_matrix(const FormSpace& rows, Vec diag, MatType type);
+
+} // namespace detail
+
+} // namespace declib

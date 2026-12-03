@@ -67,7 +67,7 @@ CellSet FormSpace::cells() const noexcept { return manifold_->mapping().cells(ty
 
 bool FormSpace::same_type_as(const FormSpace& other) const noexcept
 {
-    return manifold_.get() == other.manifold_.get() && type_ == other.type_;
+    return manifold_.get() == other.manifold_.get() && type_ == other.type_ && is_boundary() == other.is_boundary();
 }
 
 Form FormSpace::zeros() const { return Form(shared_from_this()); }
@@ -81,8 +81,13 @@ Form FormSpace::from_function(const FormFunction& omega, FieldKind kind, Quadrat
 {
     const FormFunction components = components_of(omega, kind, type_, manifold_->dimension());
     Form f(shared_from_this());
-    manifold_->geometry().de_rham(components, f, quad);
+    de_rham(components, f, quad);
     return f;
+}
+
+void FormSpace::de_rham(const FormFunction& components, Form& out, Quadrature quad) const
+{
+    manifold_->geometry().de_rham(components, out, quad);
 }
 
 Form FormSpace::from_vector_field(const FormFunction& u, Quadrature quad) const
@@ -108,7 +113,18 @@ Form FormSpace::from_vector_field(const FormFunction& u, FieldKind kind, Quadrat
     return from_function(u, kind, quad);
 }
 
-SpacePtr FormSpace::dual_space() const { return manifold_->space(dual_type(type_, manifold_->dimension())); }
+SpacePtr FormSpace::dual_space() const
+{
+    const int n = manifold_->dimension();
+    if (is_boundary()) return manifold_->boundary_space(dual_type(type_, n - 1));
+    return manifold_->space(dual_type(type_, n));
+}
+
+SpacePtr FormSpace::boundary_space() const
+{
+    if (is_boundary()) throw TypeError("FormSpace::boundary_space: a boundary space has no boundary");
+    return manifold_->boundary_space(type_);
+}
 
 SpacePtr FormSpace::with_essential(std::vector<EssentialCondition> conditions) const
 {

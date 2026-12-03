@@ -29,7 +29,7 @@ TEST(HodgeStar, MassIsPositive)
                 for (int k = 0; k <= n; ++k) {
                     const auto M = test::make_manifold(n, 4, false, m);
                     const auto s = HodgeStar::create(M->space(k, o));
-                    const auto P = Pairing::create(s->domain());
+                    const auto P = TopologicalPairing::create(s->domain());
                     for (int trial = 0; trial < 3; ++trial) {
                         const Form x = test::random_form(s->domain());
                         EXPECT_GT((*P)(x, (*s)(x)), 0) << "n=" << n << " k=" << k;

@@ -1,0 +1,170 @@
+// The Hodge star, topological pairing and inner product of the boundary.
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "declib/core/error.hpp"
+#include "declib/forms/boundary_space.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/hodge_star.hpp"
+#include "declib/operators/pairing.hpp"
+#include "detail/petsc.hpp"
+#include "forms/boundary_space_data.hpp"
+
+namespace declib {
+
+namespace {
+
+// The boundary space of @p space: itself, or the boundary space of a domain space.
+SpacePtr on_boundary(SpacePtr space, const char* who)
+{
+    if (!space) throw Error(std::string(who) + "::create: null space");
+    return space->is_boundary() ? space : space->boundary_space();
+}
+
+// @p f as a form of the boundary space @p B: itself, or its boundary values
+// when it belongs to the domain space behind @p B.
+const Form& boundary_form(const Form& f, const FormSpace& B, std::optional<Form>& tmp, const char* who)
+{
+    if (f.space().same_type_as(B)) return f;
+    if (!f.space().is_boundary() && f.space().same_type_as(*detail::boundary_data(B).domain)) {
+        tmp.emplace(f.boundary_values());
+        return *tmp;
+    }
+    throw TypeError(std::string(who) + ": a " + to_string(f.type()) +
+                    (f.space().is_boundary() ? " on the boundary" : " on the domain") + " does not match the " +
+                    to_string(B.type()) + " on the boundary");
+}
+
+// sum_i s_i a_i b_i over all ranks.
+Scalar signed_dot(Vec s, Vec a, Vec b)
+{
+    Vec t;
+    DECLIB_PETSC(VecDuplicate(a, &t));
+    DECLIB_PETSC(VecPointwiseMult(t, s, a));
+    Scalar r;
+    const PetscErrorCode ierr = VecDot(t, b, &r);
+    VecDestroy(&t);
+    if (ierr) detail::throw_petsc(ierr, "VecDot", __FILE__, __LINE__);
+    return r;
+}
+
+} // namespace
+
+// --------------------------------------------------------------- boundary star
+
+BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeScheme scheme)
+    : domain_(on_boundary(std::move(domain), "BoundaryHodgeStar")), scheme_(scheme)
+{
+    if (scheme != HodgeScheme::Diagonal)
+        throw TypeError("BoundaryHodgeStar: only the Diagonal scheme is implemented so far");
+    const DiscreteManifold& M = domain_->manifold();
+    if (!M.geometry().is_orthogonal())
+        throw TypeError("BoundaryHodgeStar: the Diagonal scheme needs an orthogonal geometry");
+    const FormType& t = domain_->type();
+    const int n = M.dimension();
+    range_ = M.boundary_space(n - 1 - t.degree, opposite(t.orientation), t.bundle);
+    const auto* B = dynamic_cast<const BoundaryFormSpace*>(domain_.get());
+    const int kc = B->cell_dimension();
+    // Primal to dual: |sigma'| / |sigma|. Dual to primal: (-1)^{k(n-1-k)} |sigma| / |sigma'|.
+    const bool primal = domain_->cells().complex == Complex::Primal;
+    DECLIB_PETSC(VecDuplicate(B->primal_measures(), &diagonal_));
+    if (primal) {
+        DECLIB_PETSC(VecPointwiseDivide(diagonal_, B->dual_measures(), B->primal_measures()));
+    } else {
+        DECLIB_PETSC(VecPointwiseDivide(diagonal_, B->primal_measures(), B->dual_measures()));
+        if ((kc * (n - 1 - kc)) % 2) DECLIB_PETSC(VecScale(diagonal_, -1));
+    }
+}
+
+BoundaryHodgeStar::~BoundaryHodgeStar() { VecDestroy(&diagonal_); }
+
+std::shared_ptr<const BoundaryHodgeStar> BoundaryHodgeStar::create(SpacePtr domain, HodgeScheme scheme)
+{
+    return std::shared_ptr<const BoundaryHodgeStar>(new BoundaryHodgeStar(std::move(domain), scheme));
+}
+
+HodgeScheme BoundaryHodgeStar::scheme() const noexcept { return scheme_; }
+
+const SpacePtr& BoundaryHodgeStar::domain() const noexcept { return domain_; }
+
+const SpacePtr& BoundaryHodgeStar::range() const noexcept { return range_; }
+
+void BoundaryHodgeStar::apply(const Form& x, Form& y) const
+{
+    check_args(x, y);
+    DECLIB_PETSC(VecPointwiseMult(y.global_vec(), diagonal_, x.global_vec()));
+}
+
+void BoundaryHodgeStar::apply_transpose(const Form& y, Form& x) const
+{
+    check_args(x, y);
+    DECLIB_PETSC(VecPointwiseMult(x.global_vec(), diagonal_, y.global_vec()));
+}
+
+Mat BoundaryHodgeStar::assemble(MatType type) const { return detail::diagonal_matrix(*range_, diagonal_, type); }
+
+std::string BoundaryHodgeStar::name() const { return "star_boundary" + std::to_string(domain_->type().degree); }
+
+// ------------------------------------------------------------ boundary pairing
+
+BoundaryTopologicalPairing::BoundaryTopologicalPairing(SpacePtr space)
+    : left_(on_boundary(std::move(space), "BoundaryTopologicalPairing"))
+{
+    right_ = left_->dual_space();
+    signs_ = TopologicalPairing::signs(*left_);
+}
+
+BoundaryTopologicalPairing::~BoundaryTopologicalPairing() { VecDestroy(&signs_); }
+
+std::shared_ptr<const BoundaryTopologicalPairing> BoundaryTopologicalPairing::create(SpacePtr space)
+{
+    return std::shared_ptr<const BoundaryTopologicalPairing>(new BoundaryTopologicalPairing(std::move(space)));
+}
+
+const SpacePtr& BoundaryTopologicalPairing::left() const noexcept { return left_; }
+
+const SpacePtr& BoundaryTopologicalPairing::right() const noexcept { return right_; }
+
+Scalar BoundaryTopologicalPairing::operator()(const Form& alpha, const Form& beta) const
+{
+    std::optional<Form> ta, tb;
+    const Form& a = boundary_form(alpha, *left_, ta, "BoundaryTopologicalPairing");
+    const Form& b = boundary_form(beta, *right_, tb, "BoundaryTopologicalPairing");
+    return signed_dot(signs_, a.global_vec(), b.global_vec());
+}
+
+// ------------------------------------------------------ boundary inner product
+
+BoundaryInnerProduct::BoundaryInnerProduct(SpacePtr space, HodgeScheme scheme)
+    : space_(on_boundary(std::move(space), "BoundaryInnerProduct"))
+{
+    mass_ = BoundaryHodgeStar::create(space_, scheme);
+    signs_ = TopologicalPairing::signs(*space_);
+}
+
+BoundaryInnerProduct::~BoundaryInnerProduct() { VecDestroy(&signs_); }
+
+std::shared_ptr<const BoundaryInnerProduct> BoundaryInnerProduct::create(SpacePtr space, HodgeScheme scheme)
+{
+    return std::shared_ptr<const BoundaryInnerProduct>(new BoundaryInnerProduct(std::move(space), scheme));
+}
+
+const SpacePtr& BoundaryInnerProduct::space() const noexcept { return space_; }
+
+const OpPtr& BoundaryInnerProduct::mass() const noexcept { return mass_; }
+
+Scalar BoundaryInnerProduct::operator()(const Form& alpha, const Form& beta) const
+{
+    std::optional<Form> ta, tb;
+    const Form& a = boundary_form(alpha, *space_, ta, "BoundaryInnerProduct");
+    const Form& b = boundary_form(beta, *space_, tb, "BoundaryInnerProduct");
+    // <a, star b>. The star keeps the bundle and the dual space takes the
+    // dual bundle; with the Euclidean fiber metric of the Cartesian frame the
+    // two have the same values, so the pairing is taken on raw vectors.
+    const Form sb = (*mass_)(b);
+    return signed_dot(signs_, a.global_vec(), sb.global_vec());
+}
+
+} // namespace declib

@@ -54,8 +54,11 @@ public:
     /// @brief Cells the values live on, from the manifold's GridMapping.
     [[nodiscard]] CellSet cells() const noexcept;
 
-    /// @brief True if @p other has the same manifold and FormType.
+    /// @brief True if @p other has the same manifold and FormType, and both or neither are boundary spaces.
     [[nodiscard]] bool same_type_as(const FormSpace& other) const noexcept;
+
+    /// @brief True for spaces of forms on the boundary \f$\partial M\f$ (BoundaryFormSpace).
+    [[nodiscard]] virtual bool is_boundary() const noexcept { return false; }
 
     /// @brief Layout `DM`: a `DMStag` on structured grids.
     [[nodiscard]] virtual DM dm() const noexcept = 0;
@@ -118,8 +121,23 @@ public:
      * is metric-free, and is where variational derivatives and pairing
      * adjoints take their values. Both spaces store their values on the same
      * primal cells, with the same layout.
+     *
+     * For a boundary space the partner is the boundary space of degree
+     * \f$n-1-k\f$, opposite orientation and dual bundle, paired by
+     * BoundaryTopologicalPairing.
      */
     [[nodiscard]] SpacePtr dual_space() const;
+
+    /**
+     * @brief The space of the same type on the boundary, `manifold().boundary_space(type())`.
+     *
+     * Holds the traces of forms hosted on the primal complex, or the
+     * natural boundary data of forms hosted on the dual complex; see
+     * BoundaryFormSpace and Form::boundary_values().
+     * @throws TypeError for \f$n\f$-forms, for a boundary space, or without
+     *         DualBoundary::Extended.
+     */
+    [[nodiscard]] SpacePtr boundary_space() const;
 
     /**
      * @brief A copy of this space with essential boundary conditions.
@@ -151,6 +169,14 @@ protected:
 
     /// @brief Check that @p region can constrain this space; throws TypeError otherwise.
     virtual void validate_region(const BoundaryRegion& region) const = 0;
+
+    /**
+     * @brief De Rham map of @p components into @p out, called by from_function().
+     *
+     * The default calls Geometry::de_rham(); boundary spaces integrate over
+     * their own cells.
+     */
+    virtual void de_rham(const FormFunction& components, Form& out, Quadrature quad) const;
 
 private:
     std::shared_ptr<const DiscreteManifold> manifold_;

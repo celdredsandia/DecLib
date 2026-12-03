@@ -3,37 +3,40 @@
 #include <bit>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/boundary_space.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
 #include "declib/topology/topology.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
+#include "detail/spaces.hpp"
 
 namespace declib {
 
-Pairing::Pairing(SpacePtr space) : left_(std::move(space))
+TopologicalPairing::TopologicalPairing(SpacePtr space) : left_(std::move(space))
 {
+    detail::require_domain_space(*left_, "TopologicalPairing", "BoundaryTopologicalPairing");
     right_ = left_->dual_space();
     signs_ = signs(*left_);
 }
 
-std::shared_ptr<const Pairing> Pairing::create(SpacePtr space)
+std::shared_ptr<const TopologicalPairing> TopologicalPairing::create(SpacePtr space)
 {
-    if (!space) throw Error("Pairing::create: null space");
-    return std::shared_ptr<const Pairing>(new Pairing(std::move(space)));
+    if (!space) throw Error("TopologicalPairing::create: null space");
+    return std::shared_ptr<const TopologicalPairing>(new TopologicalPairing(std::move(space)));
 }
 
-Pairing::~Pairing() { VecDestroy(&signs_); }
+TopologicalPairing::~TopologicalPairing() { VecDestroy(&signs_); }
 
-const SpacePtr& Pairing::left() const noexcept { return left_; }
+const SpacePtr& TopologicalPairing::left() const noexcept { return left_; }
 
-const SpacePtr& Pairing::right() const noexcept { return right_; }
+const SpacePtr& TopologicalPairing::right() const noexcept { return right_; }
 
-Scalar Pairing::operator()(const Form& alpha, const Form& beta) const
+Scalar TopologicalPairing::operator()(const Form& alpha, const Form& beta) const
 {
     if (!alpha.space().same_type_as(*left_) || !beta.space().same_type_as(*right_))
-        throw TypeError("Pairing: forms do not match the paired spaces");
+        throw TypeError("TopologicalPairing: forms do not match the paired spaces");
     Vec t;
     DECLIB_PETSC(VecDuplicate(alpha.global_vec(), &t));
     DECLIB_PETSC(VecPointwiseMult(t, signs_, alpha.global_vec()));
@@ -44,14 +47,25 @@ Scalar Pairing::operator()(const Form& alpha, const Form& beta) const
     return r;
 }
 
-Vec Pairing::signs(const FormSpace& space)
+Vec TopologicalPairing::signs(const FormSpace& space)
 {
     // alpha ^ beta on a cell pair (sigma, *sigma) is sign * dx^1 ^ ... ^ dx^n,
     // with sign the parity of moving the axes of the left form's cell in front
     // of the complementary axes.
     const int n = space.manifold().dimension();
+    if (const auto* b = dynamic_cast<const BoundaryFormSpace*>(&space)) {
+        // Boundary dual cells are oriented to agree with their primal
+        // partners: +1 with the primal-hosted form first, (-1)^{k(n-1-k)}
+        // with the dual-hosted form first.
+        const int kc = b->cell_dimension();
+        const bool primal = space.cells().complex == Complex::Primal;
+        Vec out;
+        DECLIB_PETSC(VecDuplicate(b->primal_measures(), &out));
+        DECLIB_PETSC(VecSet(out, primal || (kc * (n - 1 - kc)) % 2 == 0 ? 1.0 : -1.0));
+        return out;
+    }
     if (space.manifold().topology().backend() != Backend::Stag)
-        throw Error("Pairing: only structured grids are supported");
+        throw Error("TopologicalPairing: only structured grids are supported");
     const bool primal = space.cells().complex == Complex::Primal;
     DM dm = space.dm();
     const auto layout = stag::detail::local_layout(dm);
@@ -79,6 +93,45 @@ Vec Pairing::signs(const FormSpace& space)
     DECLIB_PETSC(DMLocalToGlobal(dm, loc, INSERT_VALUES, out));
     DECLIB_PETSC(VecDestroy(&loc));
     return out;
+}
+
+// ----------------------------------------------------------------- inner product
+
+InnerProduct::InnerProduct(SpacePtr space, HodgeScheme scheme) : space_(std::move(space))
+{
+    detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct");
+    mass_ = HodgeStar::create(space_, scheme);
+    signs_ = TopologicalPairing::signs(*space_);
+}
+
+std::shared_ptr<const InnerProduct> InnerProduct::create(SpacePtr space, HodgeScheme scheme)
+{
+    if (!space) throw Error("InnerProduct::create: null space");
+    return std::shared_ptr<const InnerProduct>(new InnerProduct(std::move(space), scheme));
+}
+
+InnerProduct::~InnerProduct() { VecDestroy(&signs_); }
+
+const SpacePtr& InnerProduct::space() const noexcept { return space_; }
+
+const OpPtr& InnerProduct::mass() const noexcept { return mass_; }
+
+Scalar InnerProduct::operator()(const Form& alpha, const Form& beta) const
+{
+    if (!alpha.space().same_type_as(*space_) || !beta.space().same_type_as(*space_))
+        throw TypeError("InnerProduct: forms do not match the space");
+    // <alpha, star beta>. The star keeps the bundle and the dual space takes
+    // the dual bundle; with the Euclidean fiber metric of the Cartesian frame
+    // the two have the same values, so the pairing is taken on raw vectors.
+    const Form sb = (*mass_)(beta);
+    Vec t;
+    DECLIB_PETSC(VecDuplicate(alpha.global_vec(), &t));
+    DECLIB_PETSC(VecPointwiseMult(t, signs_, alpha.global_vec()));
+    Scalar r;
+    const PetscErrorCode ierr = VecDot(t, sb.global_vec(), &r);
+    VecDestroy(&t);
+    if (ierr) detail::throw_petsc(ierr, "VecDot", __FILE__, __LINE__);
+    return r;
 }
 
 } // namespace declib

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/boundary_space.hpp"
 #include "declib/stag/form_space.hpp"
 
 namespace declib {
@@ -68,6 +69,32 @@ SpacePtr DiscreteManifold::space(const FormType& type) const
 SpacePtr DiscreteManifold::space(int k, Orientation o, Bundle bundle) const
 {
     return space(FormType{k, o, bundle});
+}
+
+SpacePtr DiscreteManifold::boundary_space(const FormType& type) const
+{
+    const auto lookup = [&]() -> SpacePtr {
+        std::erase_if(boundary_spaces_, [](const auto& entry) { return entry.second.expired(); });
+        for (const auto& [t, weak] : boundary_spaces_)
+            if (t == type)
+                if (auto s = weak.lock()) return s;
+        return nullptr;
+    };
+    {
+        std::lock_guard lock(mutex_);
+        if (auto s = lookup()) return s;
+    }
+    // Built without the lock: the constructor asks for the domain space.
+    auto space = std::make_shared<const BoundaryFormSpace>(shared_from_this(), type);
+    std::lock_guard lock(mutex_);
+    if (auto s = lookup()) return s;
+    boundary_spaces_.emplace_back(type, space);
+    return space;
+}
+
+SpacePtr DiscreteManifold::boundary_space(int k, Orientation o, Bundle bundle) const
+{
+    return boundary_space(FormType{k, o, bundle});
 }
 
 std::shared_ptr<const Connection> DiscreteManifold::connection(const Bundle& bundle) const

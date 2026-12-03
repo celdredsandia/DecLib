@@ -130,6 +130,18 @@ boundary terms, :math:`d R(\omega) = R(d\omega)` on every dual cell. By
 default the Laplacian of a 0-form on the dual complex therefore imposes
 :math:`u = 0` on the boundary.
 
+Boundary data can also be given as a form on the boundary. The boundary
+form space of a dual-hosted space (:cpp:func:`declib::FormSpace::boundary_space`)
+has one value per boundary dual cell, and
+``set_boundary_values(g)`` with a form :math:`g` of that space sets the data,
+while :cpp:func:`declib::Form::boundary_values` reads them back. The boundary
+Hodge star turns the trace of a primal-hosted :math:`k`-form
+(:cpp:class:`declib::Trace`) into such boundary values of degree
+:math:`n-1-k`, and the boundary pairing and inner product read them (see
+:ref:`boundary-pairings`). With the boundary pairing, summation by parts
+keeps its boundary term exactly,
+:math:`\langle d\alpha, \beta \rangle = (-1)^{k+1} \langle \alpha, d\beta \rangle + \langle \operatorname{tr}\alpha, \beta|_\partial \rangle_\partial`.
+
 Applying an operator to a form with boundary data is affine. Assembled and
 shell matrices hold the linear part, and forms that wrap PETSc vectors carry
 no boundary data. To solve :math:`A x = b` with boundary data :math:`g`,

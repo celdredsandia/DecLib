@@ -6,6 +6,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
+#include "detail/spaces.hpp"
 
 namespace declib {
 
@@ -165,6 +166,8 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
 {
     const DiscreteManifold& M = form_space_->manifold();
     if (&vector_space_->manifold() != &M) throw TypeError("InteriorProduct: spaces on different manifolds");
+    detail::require_domain_space(*vector_space_, "InteriorProduct");
+    detail::require_domain_space(*form_space_, "InteriorProduct");
     const int n = M.dimension();
     representation_ = representation_of(vector_space_->type(), n);
     const VectorRepresentation rep = representation_;

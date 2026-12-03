@@ -1,0 +1,362 @@
+// petscvec_kokkos.hpp must precede every other PETSc header.
+#include <petscvec_kokkos.hpp>
+
+#include "declib/forms/boundary_space.hpp"
+
+#include <map>
+#include <string>
+#include <tuple>
+
+#include <petscdmshell.h>
+
+#include "declib/core/error.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "detail/petsc.hpp"
+#include "forms/boundary_space_data.hpp"
+
+namespace declib {
+
+namespace {
+
+namespace sd = stag::detail;
+
+DM dm_of(Vec v)
+{
+    DM dm;
+    DECLIB_PETSC(VecGetDM(v, &dm));
+    return dm;
+}
+
+// Read-only host view of a ghosted local vector with the layout of its DMStag.
+struct HostLocal {
+    Vec v;
+    const PetscScalar* a = nullptr;
+    sd::LocalLayout l;
+    sd::Slots s{};
+    int n;
+
+    HostLocal(Vec local, DM dm, int dim) : v(local), n(dim)
+    {
+        l = sd::local_layout(dm);
+        s = sd::slots_of(dm, dim);
+        DECLIB_PETSC(VecGetArrayRead(v, &a));
+    }
+    ~HostLocal() { VecRestoreArrayRead(v, &a); }
+    HostLocal(const HostLocal&) = delete;
+    HostLocal& operator=(const HostLocal&) = delete;
+
+    [[nodiscard]] Scalar at(const int* idx, unsigned axes, int c) const
+    {
+        return a[l.index(idx[0], idx[1], idx[2], s.s[sd::stratum_index(axes, n)][c])];
+    }
+};
+
+// Local index in a DMStag of component c of the cell spanning `axes` at `idx`.
+PetscInt local_index(const sd::LocalLayout& l, const sd::Slots& s, const int* idx, unsigned axes, int c, int n)
+{
+    return l.index(idx[0], idx[1], idx[2], s.s[sd::stratum_index(axes, n)][c]);
+}
+
+unsigned dual_axes(const sd::BoundaryPair& b) { return b.axes | (1u << b.nb); }
+
+} // namespace
+
+// ------------------------------------------------------------------ the space
+
+BoundaryFormSpace::BoundaryFormSpace(std::shared_ptr<const DiscreteManifold> manifold, FormType type)
+    : FormSpace(std::move(manifold), std::move(type)), data_(std::make_unique<Data>())
+{
+    const DiscreteManifold& M = this->manifold();
+    Data& d = *data_;
+    d.n = M.dimension();
+    const int k = this->type().degree;
+    if (k < 0 || k >= d.n)
+        throw TypeError("boundary_space: the boundary has dimension n-1, so it holds forms of degree 0 to n-1, got a " +
+                        to_string(this->type()));
+    if (M.topology().backend() != Backend::Stag) throw Error("boundary_space: only structured grids are supported");
+    if (M.topology().dual_boundary() != DualBoundary::Extended)
+        throw TypeError("boundary_space: needs DualBoundary::Extended, whose boundary dual cells are the dual cells "
+                        "of the boundary");
+    d.domain = M.space(this->type());
+    d.primal = cells().complex == Complex::Primal;
+    d.kc = d.primal ? k : d.n - 1 - k;
+    d.r = this->type().bundle.rank();
+    d.pairs = sd::boundary_pairs(d.domain->dm(), d.n, d.kc);
+
+    // One value cell per primal boundary cell, in order of first appearance.
+    std::map<std::tuple<unsigned, int, int, int>, int> cell_of;
+    d.pair_cell.reserve(d.pairs.size());
+    for (std::size_t i = 0; i < d.pairs.size(); ++i) {
+        const auto& b = d.pairs[i];
+        const auto key = std::make_tuple(b.axes, b.p[0], b.p[1], b.p[2]);
+        auto [it, inserted] = cell_of.emplace(key, static_cast<int>(d.cell_pair.size()));
+        if (inserted) d.cell_pair.push_back(static_cast<int>(i));
+        d.pair_cell.push_back(it->second);
+    }
+
+    // Measures: the primal boundary cells and the boundary dual pieces, whose
+    // measure field on the dual complex holds their part in the boundary.
+    const Geometry& G = M.geometry();
+    Vec pm = G.measure(CellSet{Complex::Primal, d.kc}).local_vec();
+    Vec dm = G.measure(CellSet{Complex::Dual, d.n - 1 - d.kc}).local_vec();
+    {
+        const HostLocal P(pm, dm_of(pm), d.n), D(dm, dm_of(dm), d.n);
+        d.primal_measure.assign(d.cells(), 0);
+        d.dual_measure.assign(d.cells(), 0);
+        d.piece_measure.resize(d.pairs.size());
+        for (std::size_t i = 0; i < d.pairs.size(); ++i) {
+            const auto& b = d.pairs[i];
+            const auto c = static_cast<std::size_t>(d.pair_cell[i]);
+            d.primal_measure[c] = P.at(b.p, b.axes, 0);
+            d.piece_measure[i] = D.at(b.q, dual_axes(b), 0);
+            d.dual_measure[c] += d.piece_measure[i];
+        }
+    }
+
+    // A DMShell whose local and global vectors hold the same values.
+    const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(d.domain->dm()));
+    const PetscInt nl = d.local_size();
+    Vec g, l;
+    DECLIB_PETSC(VecCreate(comm, &g));
+    DECLIB_PETSC(VecSetSizes(g, nl, PETSC_DETERMINE));
+    DECLIB_PETSC(VecSetType(g, VECKOKKOS));
+    DECLIB_PETSC(VecCreate(PETSC_COMM_SELF, &l));
+    DECLIB_PETSC(VecSetSizes(l, nl, nl));
+    DECLIB_PETSC(VecSetType(l, VECKOKKOS));
+    PetscInt lo, hi;
+    DECLIB_PETSC(VecGetOwnershipRange(g, &lo, &hi));
+    d.offset = lo;
+    IS gis, lis;
+    DECLIB_PETSC(ISCreateStride(PETSC_COMM_SELF, nl, lo, 1, &gis));
+    DECLIB_PETSC(ISCreateStride(PETSC_COMM_SELF, nl, 0, 1, &lis));
+    VecScatter gtol, ltog;
+    DECLIB_PETSC(VecScatterCreate(g, gis, l, lis, &gtol));
+    DECLIB_PETSC(VecScatterCreate(l, lis, g, gis, &ltog));
+    DECLIB_PETSC(DMShellCreate(comm, &d.dm));
+    DECLIB_PETSC(DMShellSetGlobalVector(d.dm, g));
+    DECLIB_PETSC(DMShellSetLocalVector(d.dm, l));
+    DECLIB_PETSC(DMShellSetGlobalToLocalVecScatter(d.dm, gtol));
+    DECLIB_PETSC(DMShellSetLocalToGlobalVecScatter(d.dm, ltog));
+    DECLIB_PETSC(VecScatterDestroy(&gtol));
+    DECLIB_PETSC(VecScatterDestroy(&ltog));
+    DECLIB_PETSC(ISDestroy(&gis));
+    DECLIB_PETSC(ISDestroy(&lis));
+    DECLIB_PETSC(VecDestroy(&l));
+
+    DECLIB_PETSC(VecDuplicate(g, &d.primal_vec));
+    DECLIB_PETSC(VecDuplicate(g, &d.dual_vec));
+    DECLIB_PETSC(VecDestroy(&g));
+    PetscScalar *a, *b;
+    DECLIB_PETSC(VecGetArray(d.primal_vec, &a));
+    DECLIB_PETSC(VecGetArray(d.dual_vec, &b));
+    for (std::size_t c = 0; c < d.cells(); ++c)
+        for (int j = 0; j < d.r; ++j) {
+            a[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)] = d.primal_measure[c];
+            b[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)] = d.dual_measure[c];
+        }
+    DECLIB_PETSC(VecRestoreArray(d.primal_vec, &a));
+    DECLIB_PETSC(VecRestoreArray(d.dual_vec, &b));
+}
+
+BoundaryFormSpace::~BoundaryFormSpace()
+{
+    VecDestroy(&data_->primal_vec);
+    VecDestroy(&data_->dual_vec);
+    DMDestroy(&data_->dm);
+}
+
+const SpacePtr& BoundaryFormSpace::domain_space() const noexcept { return data_->domain; }
+
+int BoundaryFormSpace::cell_dimension() const noexcept { return data_->kc; }
+
+Vec BoundaryFormSpace::primal_measures() const noexcept { return data_->primal_vec; }
+
+Vec BoundaryFormSpace::dual_measures() const noexcept { return data_->dual_vec; }
+
+DM BoundaryFormSpace::dm() const noexcept { return data_->dm; }
+
+std::size_t BoundaryFormSpace::local_size() const { return static_cast<std::size_t>(data_->local_size()); }
+
+PetscInt BoundaryFormSpace::global_size() const
+{
+    PetscInt n;
+    DECLIB_PETSC(VecGetSize(data_->primal_vec, &n));
+    return n;
+}
+
+IS BoundaryFormSpace::boundary_indices(const BoundaryRegion&) const
+{
+    throw TypeError("BoundaryFormSpace: a boundary space has no boundary");
+}
+
+SpacePtr BoundaryFormSpace::clone_with(std::vector<EssentialCondition>) const
+{
+    throw TypeError("BoundaryFormSpace: boundary spaces take no essential conditions");
+}
+
+void BoundaryFormSpace::validate_region(const BoundaryRegion&) const
+{
+    throw TypeError("BoundaryFormSpace: boundary spaces take no essential conditions");
+}
+
+void BoundaryFormSpace::de_rham(const FormFunction& components, Form& out, Quadrature quad) const
+{
+    const Data& d = *data_;
+    Form f(d.domain);
+    if (d.primal) {
+        // The trace of the de Rham map: integrals over primal boundary cells.
+        manifold().geometry().de_rham(components, f, quad);
+    } else {
+        // Integrals over the boundary dual pieces, gathered per cell.
+        (void)f.local_vec();
+        manifold().geometry().de_rham_boundary(components, BoundaryRegion::all(), f, quad);
+    }
+    Form g = f.boundary_values();
+    DECLIB_PETSC(VecCopy(g.global_vec(), out.global_vec()));
+}
+
+// --------------------------------------------------------------------- helpers
+
+namespace detail {
+
+const BoundaryFormSpace::Data& boundary_data(const FormSpace& space)
+{
+    const auto* b = dynamic_cast<const BoundaryFormSpace*>(&space);
+    if (!b) throw TypeError("expected a boundary space, got a space of the domain");
+    return b->data();
+}
+
+void trace_into(const Form& x, Form& y)
+{
+    const auto& d = boundary_data(y.space());
+    const HostLocal xv(x.local_vec(), x.space().dm(), d.n);
+    PetscScalar* a;
+    DECLIB_PETSC(VecGetArray(y.global_vec(), &a));
+    for (std::size_t c = 0; c < d.cells(); ++c) {
+        const auto& b = d.pairs[static_cast<std::size_t>(d.cell_pair[c])];
+        for (int j = 0; j < d.r; ++j) a[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)] = xv.at(b.p, b.axes, j);
+    }
+    DECLIB_PETSC(VecRestoreArray(y.global_vec(), &a));
+}
+
+void extend_into(const Form& y, Form& x)
+{
+    const auto& d = boundary_data(y.space());
+    DM xdm = x.space().dm();
+    const auto l = sd::local_layout(xdm);
+    const auto s = sd::slots_of(xdm, d.n);
+    Vec loc;
+    DECLIB_PETSC(DMGetLocalVector(xdm, &loc));
+    DECLIB_PETSC(VecSet(loc, 0));
+    PetscScalar* a;
+    const PetscScalar* v;
+    DECLIB_PETSC(VecGetArray(loc, &a));
+    DECLIB_PETSC(VecGetArrayRead(y.global_vec(), &v));
+    for (std::size_t c = 0; c < d.cells(); ++c) {
+        const auto& b = d.pairs[static_cast<std::size_t>(d.cell_pair[c])];
+        for (int j = 0; j < d.r; ++j)
+            a[local_index(l, s, b.p, b.axes, j, d.n)] = v[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)];
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(y.global_vec(), &v));
+    DECLIB_PETSC(VecRestoreArray(loc, &a));
+    DECLIB_PETSC(DMLocalToGlobal(xdm, loc, INSERT_VALUES, x.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(xdm, &loc));
+}
+
+std::vector<PetscInt> trace_columns(const BoundaryFormSpace::Data& d)
+{
+    DM xdm = d.domain->dm();
+    const auto l = sd::local_layout(xdm);
+    const auto s = sd::slots_of(xdm, d.n);
+    std::vector<PetscInt> cols;
+    cols.reserve(static_cast<std::size_t>(d.local_size()));
+    for (std::size_t c = 0; c < d.cells(); ++c) {
+        const auto& b = d.pairs[static_cast<std::size_t>(d.cell_pair[c])];
+        for (int j = 0; j < d.r; ++j) cols.push_back(local_index(l, s, b.p, b.axes, j, d.n));
+    }
+    ISLocalToGlobalMapping l2g;
+    DECLIB_PETSC(DMGetLocalToGlobalMapping(xdm, &l2g));
+    DECLIB_PETSC(ISLocalToGlobalMappingApply(l2g, static_cast<PetscInt>(cols.size()), cols.data(), cols.data()));
+    return cols;
+}
+
+Mat diagonal_matrix(const FormSpace& rows, Vec diag, MatType type)
+{
+    PetscInt lo, hi;
+    DECLIB_PETSC(VecGetOwnershipRange(diag, &lo, &hi));
+    std::vector<PetscInt> idx(static_cast<std::size_t>(hi - lo));
+    for (PetscInt i = lo; i < hi; ++i) idx[static_cast<std::size_t>(i - lo)] = i;
+    const PetscScalar* v;
+    DECLIB_PETSC(VecGetArrayRead(diag, &v));
+    std::vector<PetscScalar> vals(v, v + (hi - lo));
+    DECLIB_PETSC(VecRestoreArrayRead(diag, &v));
+    Mat A;
+    DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(rows.dm())), &A));
+    DECLIB_PETSC(MatSetSizes(A, hi - lo, hi - lo, PETSC_DETERMINE, PETSC_DETERMINE));
+    DECLIB_PETSC(MatSetType(A, type));
+    DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(idx.size()), idx.data(), idx.data()));
+    DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), INSERT_VALUES));
+    return A;
+}
+
+} // namespace detail
+
+// ---------------------------------------------------------- forms on the boundary
+
+Form Form::boundary_values() const
+{
+    if (space_->is_boundary()) throw TypeError("Form::boundary_values: the form is already on the boundary");
+    const SpacePtr B = space_->boundary_space();
+    const auto& d = detail::boundary_data(*B);
+    Form g(B);
+    if (d.primal) {
+        detail::trace_into(*this, g);
+        return g;
+    }
+    // g_sigma = sum_F s_{sigma,F} beta_{sigma'_F}
+    const HostLocal xv(local_vec(), space_->dm(), d.n);
+    PetscScalar* a;
+    DECLIB_PETSC(VecGetArray(g.global_vec(), &a));
+    for (std::size_t i = 0; i < d.pairs.size(); ++i) {
+        const auto& b = d.pairs[i];
+        const auto c = static_cast<std::size_t>(d.pair_cell[i]);
+        for (int j = 0; j < d.r; ++j)
+            a[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)] += b.sign * xv.at(b.q, dual_axes(b), j);
+    }
+    DECLIB_PETSC(VecRestoreArray(g.global_vec(), &a));
+    return g;
+}
+
+void Form::set_boundary_values(const Form& g)
+{
+    if (space_->is_boundary() || space_->cells().complex != Complex::Dual)
+        throw TypeError("Form::set_boundary_values: forms hosted on the primal complex take essential "
+                        "conditions (FormSpace::with_essential), not natural boundary data");
+    const SpacePtr B = space_->boundary_space();
+    if (!g.space().same_type_as(*B))
+        throw TypeError("Form::set_boundary_values: the boundary values must be a form of space().boundary_space(), "
+                        "got a " + to_string(g.type()) + (g.space().is_boundary() ? " on the boundary" : " on the domain"));
+    const auto& d = detail::boundary_data(*B);
+    Vec l = local_vec();
+    DM dm = space_->dm();
+    const auto lay = sd::local_layout(dm);
+    const auto s = sd::slots_of(dm, d.n);
+    PetscScalar* a;
+    const PetscScalar* v;
+    DECLIB_PETSC(VecGetArray(l, &a));
+    DECLIB_PETSC(VecGetArrayRead(g.global_vec(), &v));
+    for (std::size_t i = 0; i < d.pairs.size(); ++i) {
+        const auto& b = d.pairs[i];
+        const auto c = static_cast<std::size_t>(d.pair_cell[i]);
+        const Real w = d.dual_measure[c] > 0 ? d.piece_measure[i] / d.dual_measure[c] : 0;
+        for (int j = 0; j < d.r; ++j)
+            a[local_index(lay, s, b.q, dual_axes(b), j, d.n)] =
+                b.sign * w * v[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)];
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(g.global_vec(), &v));
+    DECLIB_PETSC(VecRestoreArray(l, &a));
+    mark_boundary_values_set();
+}
+
+} // namespace declib

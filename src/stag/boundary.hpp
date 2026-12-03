@@ -1,0 +1,34 @@
+// Internal: pairs of primal boundary cells and extended dual boundary cells
+// on structured grids, used by the boundary Hodge star, pairing and inner
+// product.
+#pragma once
+
+#include <vector>
+
+#include <petscdmstag.h>
+
+#include "declib/core/types.hpp"
+
+namespace declib::stag::detail {
+
+// A primal k-cell lying in the boundary face normal to axis `nb` (low or
+// high side), and the extended dual (n-1-k)-cell paired with it in that
+// face. The primal cell spans `axes` and sits at element index `p`; the
+// dual cell is stored on the stratum `axes | 1 << nb` at index `q`, one
+// layer outside the domain on the low side.
+struct BoundaryPair {
+    int nb = 0;
+    bool high = false;
+    unsigned axes = 0;
+    int p[3] = {0, 0, 0};
+    int q[3] = {0, 0, 0};
+    // Sign s of <tr a, b>_boundary = sum s a_p b_q, from discrete integration
+    // by parts: <d a, b> = (-1)^(k+1) <a, d b> + <tr a, b>_boundary.
+    Scalar sign = 1;
+};
+
+// The pairs whose cells this rank owns, for primal k-cells (0 <= k < n), on
+// every non-periodic face. `dm` is any DMStag of the topology.
+std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k);
+
+} // namespace declib::stag::detail

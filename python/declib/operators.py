@@ -188,21 +188,123 @@ class HodgeStar(LinearOperator):
         self._impl = _core.HodgeStar(domain._impl, scheme.value)
 
 
-class Pairing:
+class TopologicalPairing:
     """Metric-free duality pairing between a space and its dual.
 
-    Mirror of :cpp:class:`declib::Pairing`. ``Pairing(V)(a, b)`` is the
-    discrete :math:`\\int_M a \\wedge b` for ``a`` in ``V`` and ``b`` in
-    ``V.dual_space()``.
+    Mirror of :cpp:class:`declib::TopologicalPairing`.
+    ``TopologicalPairing(V)(a, b)`` is the discrete :math:`\\int_M a \\wedge b`
+    for ``a`` in ``V`` and ``b`` in ``V.dual_space()``, summed over the cells
+    of the domain (see :class:`BoundaryTopologicalPairing` for the boundary).
     """
 
     def __init__(self, space: FormSpace):
         self.left = space
         self.right = space.dual_space()
-        self._impl = _core.Pairing(space._impl)
+        self._impl = _core.TopologicalPairing(space._impl)
 
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.pair(a._impl, b._impl)
+
+
+def _on_boundary(space: FormSpace) -> FormSpace:
+    """The space itself if it is a boundary space, else its boundary space."""
+    return space if space.is_boundary else space.boundary_space()
+
+
+class InnerProduct:
+    """The :math:`L^2` inner product :math:`(a, b) = \\langle a, \\star b \\rangle` on a space.
+
+    Mirror of :cpp:class:`declib::InnerProduct`. Symmetric positive definite
+    with the diagonal star; :attr:`mass` is the star as a linear operator.
+    """
+
+    def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+        self.space = space
+        self._impl = _core.InnerProduct(space._impl, scheme.value)
+        t = space.type
+        rng = space.manifold.space(space.manifold.dimension - t.degree, t.orientation.opposite(), t.bundle)
+        self.mass = _Wrapped(space, rng, self._impl.mass())
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.inner(a._impl, b._impl)
+
+
+class Trace(LinearOperator):
+    """The trace :math:`\\operatorname{tr} : \\Lambda^k(M) \\to \\Lambda^k(\\partial M)`.
+
+    Mirror of :cpp:class:`declib::Trace`. Restricts a form hosted on the
+    primal complex to the primal cells in the boundary; its range is
+    ``domain.boundary_space()`` and its transpose extends by zero.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Space of :math:`k`-forms, :math:`k \\le n-1`, hosted on the primal complex.
+    """
+
+    def __init__(self, domain: FormSpace):
+        self.domain = domain
+        self.range = domain.boundary_space()
+        self._impl = _core.Trace(domain._impl)
+
+
+class BoundaryTopologicalPairing:
+    """The topological pairing on the boundary, :math:`\\int_{\\partial M} a \\wedge b`.
+
+    Mirror of :cpp:class:`declib::BoundaryTopologicalPairing`. Pairs a
+    boundary space (see :meth:`declib.forms.FormSpace.boundary_space`) with
+    its ``dual_space()``, so that
+    :math:`\\langle d a, b \\rangle = (-1)^{k+1} \\langle a, d b \\rangle + \\langle \\operatorname{tr} a, b|_\\partial \\rangle_\\partial`
+    exactly. A domain space may be passed for its boundary space, and
+    domain forms are read through :meth:`declib.forms.Form.boundary_values`.
+    """
+
+    def __init__(self, space: FormSpace):
+        self.left = _on_boundary(space)
+        self.right = self.left.dual_space()
+        self._impl = _core.BoundaryTopologicalPairing(space._impl)
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.pair(a._impl, b._impl)
+
+
+class BoundaryHodgeStar(LinearOperator):
+    """The Hodge star of the boundary, :math:`\\Lambda^k(\\partial M) \\to \\tilde\\Lambda^{n-1-k}(\\partial M)`.
+
+    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. A diagonal linear
+    operator between boundary spaces, the ratio of codimension-1 measures of
+    the boundary dual cells and the primal boundary cells; it can be
+    assembled and inverted exactly. A domain space may be passed for its
+    boundary space.
+    """
+
+    def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+        self.domain = _on_boundary(domain)
+        t = self.domain.type
+        n = domain.manifold.dimension
+        self.range = domain.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)
+        self.scheme = scheme
+        self._impl = _core.BoundaryHodgeStar(domain._impl, scheme.value)
+
+
+class BoundaryInnerProduct:
+    """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
+
+    Mirror of :cpp:class:`declib::BoundaryInnerProduct`. Symmetric positive
+    definite on a boundary space; :attr:`mass` is the boundary star. Domain
+    spaces and forms are accepted as for :class:`BoundaryTopologicalPairing`.
+    """
+
+    def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+        self.space = _on_boundary(space)
+        self._impl = _core.BoundaryInnerProduct(space._impl, scheme.value)
+        t = self.space.type
+        n = space.manifold.dimension
+        rng = space.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)
+        self.mass = _Wrapped(self.space, rng, self._impl.mass())
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.inner(a._impl, b._impl)
 
 
 class BilinearOperator:

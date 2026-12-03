@@ -81,7 +81,7 @@ def test_shell_and_assembled_agree():
 def test_pairing_adjoint():
     M = manifold(3, 4, boundary=dl.Boundary.GHOSTED)
     d = dl.ExteriorDerivative(M.space(1, dl.Orientation.STRAIGHT))
-    P_range, P_domain = dl.Pairing(d.range), dl.Pairing(d.domain)
+    P_range, P_domain = dl.TopologicalPairing(d.range), dl.TopologicalPairing(d.domain)
     x = random_form(d.domain, 1)
     b = random_form(P_range.right, 2)
     assert P_range(d(x), b) == pytest.approx(P_domain(x, d.pairing_adjoint()(b)), abs=1e-12)
@@ -184,8 +184,8 @@ def test_interior_product_adjoint_and_fixed_arguments():
     a = random_form(V, 4)
     b = random_form(ip.range.dual_space(), 5)
     ia = ip(X, a)
-    lhs = dl.Pairing(ip.range)(ia, b)
-    rhs = dl.Pairing(V)(a, ip.adjoint()(X, b))
+    lhs = dl.TopologicalPairing(ip.range)(ia, b)
+    rhs = dl.TopologicalPairing(V)(a, ip.adjoint()(X, b))
     assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
     # fix_left keeps X alive and follows its changes.
     A = ip.fix_left(X.copy())
@@ -352,8 +352,65 @@ def test_covariant_exterior_derivative(mapping):
     assert V0.dual_space().type.bundle == dl.Bundle.cotangent(3)
     adj = d0.pairing_adjoint()
     b = random_form(d0.range.dual_space(), 4)
-    lhs = dl.Pairing(d0.range)(d0(x), b)
-    rhs = dl.Pairing(V0)(x, adj(b))
+    lhs = dl.TopologicalPairing(d0.range)(d0(x), b)
+    rhs = dl.TopologicalPairing(V0)(x, adj(b))
     assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
     with pytest.raises(TypeError):
         dl.ExteriorDerivative(V0)
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_boundary_pairing_star_and_inner_product(mapping):
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    primal = dl.Orientation.STRAIGHT if mapping == MAPPINGS[0] else dl.Orientation.TWISTED
+    V0 = M.space(0, primal)
+    B0 = V0.boundary_space()
+    assert B0.is_boundary and not V0.is_boundary
+    assert B0 is M.boundary_space(0, primal)
+    assert B0.global_size == 24  # boundary vertices of a 6 x 6 grid
+    assert not B0.same_type_as(V0)
+    d = dl.ExteriorDerivative(V0)
+    Pb = dl.BoundaryTopologicalPairing(B0)
+    W = d.range.dual_space()
+    assert Pb.right.same_type_as(W.boundary_space())
+    a = random_form(V0, 1)
+    b = random_form(W, 2)
+    b.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: [math.sin(3 * x + 2 * y), x * y],
+                          kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    # <d a, b> = -<a, d b> + <tr a, b|boundary>_boundary for a 0-form a.
+    T = dl.Trace(V0)
+    ta, gb = T(a), b.boundary_values()
+    assert ta.space.same_type_as(B0) and gb.space.same_type_as(Pb.right)
+    lhs = dl.TopologicalPairing(d.range)(d(a), b)
+    rhs = -dl.TopologicalPairing(V0)(a, dl.ExteriorDerivative(W)(b)) + Pb(ta, gb)
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
+    assert abs(dl.BoundaryTopologicalPairing(V0)(a, b) - Pb(ta, gb)) < 1e-14
+    # Boundary data round trip.
+    c = W.zeros()
+    c.set_boundary_values(gb)
+    assert np.abs(c.boundary_values().to_numpy() - gb.to_numpy()).max() < 1e-14
+    # The boundary star: diagonal, assembled, inverted exactly.
+    S = dl.BoundaryHodgeStar(V0)
+    assert S.domain.same_type_as(B0) and S.is_diagonal
+    one = B0.zeros()
+    one.vec.set(1.0)
+    assert abs(Pb(one, S(one)) - 4.0) < 1e-12  # the perimeter of the unit square
+    assert abs(dl.BoundaryInnerProduct(V0)(one, one) - 4.0) < 1e-12
+    A = S.assemble()
+    assert A.getSize() == (24, 24)
+    back = dl.inverse(S)(S(ta))
+    assert np.abs(back.to_numpy() - ta.to_numpy()).max() < 1e-14
+    # star star = (-1)^(k(n-1-k)) = 1 on boundary 0-forms in 2D.
+    again = dl.BoundaryHodgeStar(S.range)(S(ta))
+    assert again.space.same_type_as(B0)
+    assert np.abs(again.to_numpy() - ta.to_numpy()).max() < 1e-14
+    I = dl.BoundaryInnerProduct(B0)
+    assert abs(I(ta, ta) - Pb(ta, I.mass(ta))) < 1e-12
+    # The interior inner product: (1, 1) is the area.
+    Ip = dl.InnerProduct(V0)
+    one_d = V0.zeros()
+    one_d.vec.set(1.0)
+    assert abs(Ip(one_d, one_d) - 1.0) < 1e-12
+    assert abs(Ip(a, a) - dl.TopologicalPairing(V0)(a, Ip.mass(a))) < 1e-12
+    with pytest.raises(TypeError):
+        dl.HodgeStar(B0)

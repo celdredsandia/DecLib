@@ -122,7 +122,9 @@ Duality pairing and inner product
    :math:`\int_M \alpha \wedge \beta` between a :math:`k`-form and a form of
    the complementary type, is metric-free. The inner product
    :math:`(\alpha, \beta) = \langle \alpha, \star\beta \rangle` adds the
-   metric. See :doc:`pairings`.
+   metric. On grids with boundaries the boundary has its own pairing, Hodge
+   star and inner product, between primal boundary cells and the extended
+   dual cells in the boundary. See :doc:`pairings`.
 
 Wedge and interior product
    Bilinear operators: the cubical cup product of straight forms, and the
@@ -144,4 +146,7 @@ Boundary conditions
 Essential conditions are constrained degrees of freedom on a form space
 (:cpp:struct:`declib::EssentialCondition`). Natural conditions are values on
 the extended dual boundary cells (:cpp:func:`declib::Form::set_boundary_values`).
-See :doc:`boundary-conditions`.
+See :doc:`boundary-conditions`. Forms on the boundary itself, traces of
+primal-hosted forms and natural boundary data of dual-hosted ones, live in
+boundary form spaces (:cpp:class:`declib::BoundaryFormSpace`, see
+:ref:`boundary-pairings`).

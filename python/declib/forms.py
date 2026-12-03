@@ -194,15 +194,41 @@ class FormSpace:
         """Complex hosting the forms (see :class:`~declib.mapping.GridMapping`)."""
         return Complex(self._impl.complex())
 
+    @property
+    def is_boundary(self) -> bool:
+        """True for spaces of forms on the boundary (see :meth:`boundary_space`)."""
+        return self._impl.is_boundary()
+
     def same_type_as(self, other: FormSpace) -> bool:
-        """Same manifold and form type; essential conditions may differ."""
-        return self.manifold is other.manifold and self.type == other.type
+        """Same manifold and form type, both or neither on the boundary; essential conditions may differ."""
+        return (self.manifold is other.manifold and self.type == other.type
+                and self.is_boundary == other.is_boundary)
 
     def dual_space(self) -> FormSpace:
-        """The space paired with this one: degree :math:`n-k`, opposite orientation, dual bundle."""
+        """The space paired with this one: degree :math:`n-k`, opposite orientation, dual bundle.
+
+        For a boundary space, the boundary space of degree :math:`n-1-k`,
+        opposite orientation and dual bundle.
+        """
         n = self.manifold.dimension
-        return self.manifold.space(n - self.type.degree, self.type.orientation.opposite(),
-                                   self.type.bundle.dual())
+        t = self.type
+        if self.is_boundary:
+            return self.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle.dual())
+        return self.manifold.space(n - t.degree, t.orientation.opposite(), t.bundle.dual())
+
+    def boundary_space(self) -> FormSpace:
+        """The space of the same type on the boundary :math:`\\partial M`.
+
+        Mirror of :cpp:func:`declib::FormSpace::boundary_space` (see
+        :cpp:class:`declib::BoundaryFormSpace`): one value per primal
+        boundary cell for forms hosted on the primal complex (traces), one
+        value per boundary dual cell for forms hosted on the dual complex
+        (natural boundary data). Needs ``dual_boundary="extended"``.
+        """
+        if self.is_boundary:
+            raise TypeError("a boundary space has no boundary")
+        t = self.type
+        return self.manifold.boundary_space(t.degree, t.orientation, t.bundle)
 
     def zeros(self) -> Form:
         """A new form with all values zero."""
@@ -317,17 +343,38 @@ class Form:
         out._impl = self._impl.copy()
         return out
 
-    def set_boundary_values(self, region: BoundaryRegion, omega: Callable, order: int = 4,
-                            kind: FieldKind = FieldKind.COMPONENTS) -> None:
-        """Prescribe natural boundary data on the extended dual boundary cells in ``region``.
+    def set_boundary_values(self, region: BoundaryRegion | Form, omega: Callable | None = None,
+                            order: int = 4, kind: FieldKind = FieldKind.COMPONENTS) -> None:
+        """Prescribe natural boundary data on the extended dual boundary cells.
 
         Only forms hosted on the dual complex take boundary data. Operators
         applied to this form read it; assembled matrices hold only the
-        linear part, see :meth:`boundary_lift`. ``omega`` is read as
-        ``kind``, as for :meth:`FormSpace.from_function`. Mirror of
-        :cpp:func:`declib::Form::set_boundary_values`.
+        linear part, see :meth:`boundary_lift`. Two forms:
+
+        - ``set_boundary_values(region, omega, order, kind)``: the de Rham
+          map of ``omega`` on the cells in ``region``, read as ``kind`` as
+          for :meth:`FormSpace.from_function`;
+        - ``set_boundary_values(g)``: ``g`` is a form of
+          ``self.space.boundary_space()``; :meth:`boundary_values` gives it
+          back.
+
+        Mirror of :cpp:func:`declib::Form::set_boundary_values`.
         """
+        if isinstance(region, Form):
+            self._impl.set_boundary_values_from(region._impl)
+            return
+        if omega is None:
+            raise TypeError("set_boundary_values needs a region and a function, or a boundary form")
         self._impl.set_boundary_values(region._impl, omega, order, kind.value)
+
+    def boundary_values(self) -> Form:
+        """This form on the boundary, in ``self.space.boundary_space()``.
+
+        The trace of a form hosted on the primal complex, or the natural
+        boundary data of one hosted on the dual complex. Mirror of
+        :cpp:func:`declib::Form::boundary_values`.
+        """
+        return Form._from_impl(self.space.boundary_space(), self._impl.boundary_values())
 
     def clear_boundary_values(self) -> None:
         """Reset the natural boundary data to zero."""

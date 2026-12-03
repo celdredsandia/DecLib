@@ -198,6 +198,17 @@ scheme builds the star on the opposite complex from the same measures, so
 the star of the opposite type up to sign. It is exact for forms that are
 constant on each cell pair and second-order accurate in general.
 
+This is the star of the domain. On a grid with boundaries it maps primal
+cells to the dual cells crossing them, half cells included, and never reaches
+the extended dual cells that lie in the boundary. Those are paired with the
+primal boundary cells by the boundary star
+:cpp:class:`declib::BoundaryHodgeStar`, a diagonal linear operator between
+boundary form spaces (:cpp:class:`declib::BoundaryFormSpace`) that uses
+measures in the boundary (codimension 1); see :ref:`boundary-pairings`.
+Domain forms reach the boundary through the trace
+(:cpp:class:`declib::Trace`) or their natural boundary data
+(:cpp:func:`declib::Form::boundary_values`).
+
 The diagonal star needs an orthogonal geometry
 (:cpp:func:`declib::Geometry::is_orthogonal`). ``HodgeScheme::Galerkin``, the
 mass matrix of tensor-product Whitney forms for mapped geometries, is not
@@ -228,7 +239,8 @@ Derived operators
        cotangent bundles)
      - :cpp:func:`declib::hodge_laplacian`
    * - Mass matrix
-     - :math:`M = \star`, the inner product (see :doc:`pairings`)
+     - :math:`M = \star`, the inner product (:cpp:class:`declib::InnerProduct`,
+       see :doc:`pairings`)
      - :cpp:func:`declib::mass`
 
 The codifferential is the exact adjoint of :math:`d` in the inner product,

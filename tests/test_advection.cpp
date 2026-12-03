@@ -36,7 +36,7 @@ Advection make_advection(const Form& X, const SpacePtr& V,
 
 Real energy(const Advection& adv, const Form& q)
 {
-    return 0.5 * (*Pairing::create(adv.V))(q, (*adv.Mass)(q));
+    return 0.5 * (*TopologicalPairing::create(adv.V))(q, (*adv.Mass)(q));
 }
 
 // A divergence-free flux d psi from a streamfunction psi, a twisted 0-form
@@ -90,7 +90,7 @@ TEST(Advection, OperatorIsSkewInTheEnergyInnerProduct)
             const auto adv = make_advection(X, M->space(0, Orientation::Straight));
             const Form q = test::random_form(adv.V);
             const Form p = test::random_form(adv.V);
-            const auto pair = Pairing::create(adv.V);
+            const auto pair = TopologicalPairing::create(adv.V);
             // (q, A p) = -(A q, p) in the energy inner product, for any X.
             const Scalar lhs = (*pair)(q, (*adv.Mass)((*adv.A)(p)));
             const Scalar rhs = -(*pair)((*adv.A)(q), (*adv.Mass)(p));
@@ -111,7 +111,7 @@ TEST(Advection, HighOrderVelocityStaysSkew)
                 const auto adv = make_advection(X, M->space(0, Orientation::Straight), ExtrusionScheme::centered(6));
                 const Form q = test::random_form(adv.V);
                 const Form p = test::random_form(adv.V);
-                const auto pair = Pairing::create(adv.V);
+                const auto pair = TopologicalPairing::create(adv.V);
                 const Scalar lhs = (*pair)(q, (*adv.Mass)((*adv.A)(p)));
                 const Scalar rhs = -(*pair)((*adv.A)(q), (*adv.Mass)(p));
                 EXPECT_NEAR(lhs, rhs, 1e-12 * (std::abs(lhs) + 1)) << test::mapping_name(m);

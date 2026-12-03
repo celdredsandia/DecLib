@@ -152,6 +152,12 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
     has_boundary_ = true;
 }
 
+void Form::mark_boundary_values_set()
+{
+    boundary_revision_ = next_revision++;
+    has_boundary_ = true;
+}
+
 void Form::clear_boundary_values()
 {
     if (!has_boundary_) return;
