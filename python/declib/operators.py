@@ -6,7 +6,7 @@ import enum
 
 from declib import _core
 from declib.core import Complex, Orientation
-from declib.forms import Bundle, FieldKind, Form, FormSpace
+from declib.forms import BoundaryRegion, Bundle, FieldKind, Form, FormSpace
 
 
 class LinearOperator:
@@ -689,7 +689,14 @@ def codifferential(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL)
 
 
 def hodge_laplacian(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> LinearOperator:
-    """Hodge Laplacian :math:`\\Delta = d\\delta + \\delta d` on ``space``."""
+    """Hodge Laplacian :math:`\\Delta = d\\delta + \\delta d` on ``space``.
+
+    With essential conditions on a :math:`k`-form space, :math:`k \\ge 1`, it
+    is the Laplacian of the relative complex,
+    :math:`d P \\delta + \\delta d`, where :func:`boundary_projection` zeroes
+    :math:`\\delta u` on the essential faces; :func:`apply_essential` then fixes
+    :math:`u` there. Mirror of :cpp:func:`declib::hodge_laplacian`.
+    """
     return _Wrapped(space, space, _core.hodge_laplacian(space._impl, scheme.value))
 
 
@@ -759,3 +766,24 @@ def apply_essential(space: FormSpace, A, x: Form, b: Form) -> None:
     :cpp:func:`declib::apply_essential`.
     """
     _core.apply_essential(space._impl, A, x._impl, b._impl)
+
+
+def boundary_projection(space: FormSpace, regions: list[BoundaryRegion]) -> LinearOperator:
+    """The diagonal projection that zeroes the degrees of freedom of ``space`` on ``regions``.
+
+    Its range is the relative cochain space of the cochains that vanish on
+    the regions. Mirror of :cpp:func:`declib::boundary_projection`.
+
+    Parameters
+    ----------
+    space : FormSpace
+        Space hosted on the primal complex.
+    regions : list of declib.forms.BoundaryRegion
+        Boundary regions; an empty list gives the identity.
+
+    Raises
+    ------
+    TypeError
+        If ``space`` is hosted on the dual complex or a region is invalid for it.
+    """
+    return _Wrapped(space, space, _core.boundary_projection(space._impl, [r._impl for r in regions]))

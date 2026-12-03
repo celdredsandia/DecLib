@@ -25,8 +25,34 @@ namespace declib {
  */
 [[nodiscard]] OpPtr codifferential(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
-/// @brief Hodge Laplacian \f$\Delta = d\delta + \delta d\f$ on @p space, with
-///        \f$d^\nabla\f$ in place of \f$d\f$ on non-trivial bundles.
+/**
+ * @brief Hodge Laplacian \f$\Delta = d\delta + \delta d\f$ on @p space, with
+ *        \f$d^\nabla\f$ in place of \f$d\f$ on non-trivial bundles.
+ *
+ * Without essential conditions on @p space this is the natural problem:
+ * the dual-complex \f$d\f$ inside \f$\delta\f$ reads the extended dual
+ * boundary cells, which hold homogeneous data
+ * (\f$\mathrm{tr}\star u = 0\f$, \f$\mathrm{tr}\star du = 0\f$) unless
+ * Form::set_boundary_values() says otherwise.
+ *
+ * With essential conditions (FormSpace::with_essential()) on a \f$k\f$-form
+ * with \f$k \ge 1\f$, it is the Laplacian of the relative cochain complex
+ * \f$C^\bullet(M, \Gamma_E)\f$, with \f$\Gamma_E\f$ the union of the
+ * condition regions:
+ *
+ * \f[ \Delta_E = d_{k-1} P_{k-1} \delta_k + \delta_{k+1} d_k, \f]
+ *
+ * where \f$P_{k-1}\f$ = boundary_projection() zeroes the dofs of
+ * \f$\delta u\f$ on \f$\Gamma_E\f$. apply_essential() then fixes the
+ * dofs of \f$u\f$ there, so the solved problem is
+ * \f$\mathrm{tr}\,u = g\f$, \f$\mathrm{tr}\,\delta u = 0\f$ on
+ * \f$\Gamma_E\f$: the eliminated form of the mixed problem with
+ * \f$\sigma = \delta u \in C^{k-1}(M, \Gamma_E)\f$. Leaving
+ * \f$\delta u\f$ free would instead impose
+ * \f$\mathrm{tr}\star u = 0\f$ too, and the solution would not converge.
+ * For \f$k = 0\f$ the two coincide. The rows of the constrained dofs of
+ * \f$u\f$ are meant to be replaced by apply_essential().
+ */
 [[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
