@@ -180,10 +180,10 @@ def norms(data: FormData, kind: str = "l2") -> np.ndarray:
       :math:`\\big(\\sum_\\sigma \\omega_\\sigma^2 |\\star\\sigma| / |\\sigma|\\big)^{1/2}`,
       which approximates :math:`\\|\\omega\\|_{L^2}`;
     - ``"l1"``: the discrete :math:`L^1` norm,
-      :math:`\sum_\sigma |\omega_\sigma|\, |\star\sigma|` (each density
-      :math:`|\omega_\sigma|/|\sigma|` weighted by the volume
-      :math:`|\sigma|\,|\star\sigma|` of the cell and its dual), which
-      approximates :math:`\|\omega\|_{L^1}`;
+      :math:`\\sum_\\sigma |\\omega_\\sigma|\\, |\\star\\sigma|` (each density
+      :math:`|\\omega_\\sigma|/|\\sigma|` weighted by the volume
+      :math:`|\\sigma|\\,|\\star\\sigma|` of the cell and its dual), which
+      approximates :math:`\\|\\omega\\|_{L^1}`;
     - ``"max"``: the largest absolute :func:`density`;
     - ``"integral"``: :math:`\\int_M \\omega` for an :math:`n`-form (the sum of
       its values) or :math:`\\int_M f\\,\\mathrm{vol}` for a 0-form
