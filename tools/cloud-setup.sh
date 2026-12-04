@@ -11,12 +11,14 @@ url=https://github.com/celdredsandia/DecLib/releases/download/petsc-cache/petsc-
 
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin gfortran liblapack-dev libblas-dev \
-    libgtest-dev ninja-build cmake pkg-config python3-venv doxygen graphviz >/dev/null
+    libgtest-dev ninja-build cmake pkg-config python3-venv doxygen graphviz \
+    ffmpeg libegl1 libosmesa6 >/dev/null
 
 py=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
 [ "$py" = 3.13 ] || echo "warning: python3 is $py; the cached petsc4py is built for 3.13" >&2
 [ -x /opt/venv/bin/python ] || python3 -m venv /opt/venv
 /opt/venv/bin/pip install -q numpy pybind11 pytest
+/opt/venv/bin/pip install -q -r "$(dirname "$0")/../python/requirements-post.txt"
 
 # Replace an older cache that predates SLEPc and the other extra packages.
 if [ -f /opt/petsc/declib-petsc-cache.txt ] && ! grep -q '^slepc=' /opt/petsc/declib-petsc-cache.txt; then
