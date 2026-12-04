@@ -171,7 +171,7 @@ expected coordinates (this pins the stratum names, axis order, trimming and
 measures); ``post.proxy`` equals the C++ ``ProxyReconstruction`` for every
 reading and location; time series read by step, slice, list and time, and
 lazily, agree; boundary-space forms and natural boundary data load;
-``norms`` of constant forms give the domain volume; ``restrict`` of a fine
+``norms`` of constant forms give the domain volume (``l2``, ``l1``, ``max``, ``integral``); ``restrict`` of a fine
 de Rham map equals the coarse one; unknown format versions are refused; and
 ``declib.post`` imports in a subprocess where the compiled extension and
 petsc4py are blocked. The file needs HDF5 and ``h5py`` and is skipped
