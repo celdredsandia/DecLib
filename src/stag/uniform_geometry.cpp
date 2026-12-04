@@ -406,11 +406,14 @@ std::unique_ptr<CellField> UniformGeometry<Dim>::pair_average(const Material& ma
     std::vector<Real> xv(Dim), vals(static_cast<std::size_t>(ncomp));
     for (const auto& s : topology_->strata(CellSet{Complex::Primal, ks})) {
         const int slot = slots.s[detail::stratum_index(s.axes, Dim)][0];
-        // Axes of the cell holding the straight form: harmonic for Layered.
-        const unsigned along = straight_host == Complex::Primal ? s.axes : complement(s.axes, Dim);
+        // Axes of the cell holding the straight form (tensor reading), and the
+        // axes the coefficient acts in series along (harmonic for Layered).
+        const unsigned straight_axes = straight_host == Complex::Primal ? s.axes : complement(s.axes, Dim);
+        const unsigned along =
+            material.series() == MaterialSeries::Straight ? straight_axes : complement(straight_axes, Dim);
         int comp = 0;
         if (ncomp > 1) {
-            const unsigned m = material.reading() == FieldKind::OneForm ? along : complement(along, Dim);
+            const unsigned m = material.reading() == FieldKind::OneForm ? straight_axes : complement(straight_axes, Dim);
             if (std::popcount(m) != 1)
                 throw TypeError("Material: a diagonal tensor read as " +
                                 std::string(material.reading() == FieldKind::OneForm ? "a 1-form" : "an (n-1)-form") +

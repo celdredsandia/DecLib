@@ -31,7 +31,23 @@ class CoefficientAverage(enum.Enum):
     HARMONIC = "harmonic"
     """The harmonic mean over the diamond."""
     LAYERED = "layered"
-    """Harmonic along the cell of the straight form, of the mean across the cell of the twisted form (default)."""
+    """Harmonic along the series cell of the pair (see :class:`MaterialSeries`), of the mean across the other (default)."""
+
+
+class MaterialSeries(enum.Enum):
+    r"""The member of each primal–dual pair along which a coefficient acts in series.
+
+    Mirror of :cpp:enum:`declib::MaterialSeries`. Layered averages are
+    harmonic along that member: the straight one for a coefficient that maps
+    the straight form to the twisted one (:math:`D = \varepsilon E`), the
+    twisted one for a coefficient used through its reciprocal (:math:`H =
+    B/\mu` with :math:`B` straight).
+    """
+
+    STRAIGHT = "straight"
+    """In series along the straight member (default)."""
+    TWISTED = "twisted"
+    """In series along the twisted member."""
 
 
 class Material:
@@ -59,8 +75,8 @@ class Material:
         return out
 
     @staticmethod
-    def _args(average: CoefficientAverage, reading: FieldKind, order: int):
-        return (average.value, reading.value, order)
+    def _args(average: CoefficientAverage, reading: FieldKind, order: int, series: MaterialSeries):
+        return (average.value, reading.value, order, series.value)
 
     @classmethod
     def constant(cls, geometry: Geometry, value: float) -> Material:
@@ -76,6 +92,7 @@ class Material:
         average: CoefficientAverage = CoefficientAverage.LAYERED,
         reading: FieldKind = FieldKind.ONE_FORM,
         order: int = 4,
+        series: MaterialSeries = MaterialSeries.STRAIGHT,
     ) -> Material:
         """A coefficient given at every point by ``f(x, y, ...)``.
 
@@ -93,9 +110,11 @@ class Material:
             Tensor reading, ``ONE_FORM`` or ``N_MINUS_ONE_FORM``.
         order : int
             Quadrature order on each sub-box of a diamond.
+        series : MaterialSeries
+            Member of each pair the coefficient acts in series along (``LAYERED`` only).
         """
         return cls._wrap(_core.material_from_function(geometry._impl, f, components,
-                                                      *cls._args(average, reading, order)))
+                                                      *cls._args(average, reading, order, series)))
 
     @classmethod
     def from_cells(
@@ -105,10 +124,11 @@ class Material:
         components: int = 1,
         average: CoefficientAverage = CoefficientAverage.LAYERED,
         reading: FieldKind = FieldKind.ONE_FORM,
+        series: MaterialSeries = MaterialSeries.STRAIGHT,
     ) -> Material:
         """A piecewise-constant coefficient: ``f`` at the centre of every primal :math:`n`-cell."""
         return cls._wrap(_core.material_from_cells(geometry._impl, f, components,
-                                                   *cls._args(average, reading, 4)))
+                                                   *cls._args(average, reading, 4, series)))
 
     @classmethod
     def from_form(
@@ -118,6 +138,7 @@ class Material:
         average: CoefficientAverage = CoefficientAverage.LAYERED,
         reading: FieldKind = FieldKind.ONE_FORM,
         order: int = 4,
+        series: MaterialSeries = MaterialSeries.STRAIGHT,
     ) -> Material:
         """A coefficient from a 0-form, on the mesh of ``geometry`` or a coarser one.
 
@@ -126,7 +147,7 @@ class Material:
         multilinearly. See :cpp:func:`declib::Material::from_form`.
         """
         return cls._wrap(_core.material_from_form(geometry._impl, values._impl,
-                                                  *cls._args(average, reading, order)))
+                                                  *cls._args(average, reading, order, series)))
 
     @classmethod
     def from_checkpoint(
@@ -137,10 +158,11 @@ class Material:
         average: CoefficientAverage = CoefficientAverage.LAYERED,
         reading: FieldKind = FieldKind.ONE_FORM,
         order: int = 4,
+        series: MaterialSeries = MaterialSeries.STRAIGHT,
     ) -> Material:
         """Read a coefficient saved as the 0-form ``name`` in ``file`` (see :meth:`from_form`)."""
         return cls._wrap(_core.material_from_checkpoint(geometry._impl, file._impl, name,
-                                                        *cls._args(average, reading, order)))
+                                                        *cls._args(average, reading, order, series)))
 
     def reciprocal(self) -> Material:
         r"""The material of :math:`1/w`: pair weights exactly :math:`1/\bar w`."""

@@ -52,9 +52,10 @@ enum class CoefficientAverage {
     /// The harmonic mean over the diamond.
     Harmonic,
     /**
-     * Harmonic along the cell that holds the straight form of the pair, of
-     * the arithmetic mean across the cell that holds the twisted form:
-     * \f$\bar w = \big(\mathrm{mean}_{s}\, (\mathrm{mean}_{t}\, w(s,t))^{-1}\big)^{-1}\f$.
+     * Harmonic along one cell of the pair, of the arithmetic mean across the
+     * other: \f$\bar w = \big(\mathrm{mean}_{s}\, (\mathrm{mean}_{t}\, w(s,t))^{-1}\big)^{-1}\f$,
+     * \f$s\f$ along the series cell (MaterialOptions::series, by default the
+     * cell of the straight form) and \f$t\f$ across it.
      * "In series along the integration cell, in parallel across the flux
      * cell": exact for piecewise-constant layered media whose interfaces lie
      * on primal grid planes. The default.
@@ -68,9 +69,31 @@ enum class CoefficientAverage {
 /// @throws Error for an unknown name.
 [[nodiscard]] CoefficientAverage coefficient_average_from_string(const std::string& name);
 
+/**
+ * @brief The member of each primal–dual pair along which a coefficient acts in series.
+ *
+ * The coefficient maps the field intensity, integrated along one member of
+ * the pair, to the flux, integrated over the other (\f$D = \varepsilon E\f$:
+ * \f$E\f$ along edges, \f$D\f$ over dual faces). Layered averages are
+ * harmonic along the intensity member. For \f$w\f$ on the straight form
+ * (Straight) that is the straight member; a coefficient used through its
+ * reciprocal, such as \f$1/\mu\f$ mapping the straight flux \f$B\f$ to
+ * the twisted intensity \f$H\f$, acts in series along the twisted member
+ * (Twisted).
+ */
+enum class MaterialSeries {
+    Straight, ///< In series along the straight member (the coefficient maps straight to twisted).
+    Twisted   ///< In series along the twisted member (the coefficient maps twisted to straight).
+};
+
+/// @brief Lower-case name of @p s (`straight`, `twisted`).
+[[nodiscard]] std::string to_string(MaterialSeries s);
+
 /// @brief Creation options of a Material.
 struct MaterialOptions {
     CoefficientAverage average = CoefficientAverage::Layered; ///< Diamond average.
+    /// Member of each pair the coefficient acts in series along (Layered averages only).
+    MaterialSeries series = MaterialSeries::Straight;
     /// Reading of a diagonal tensor: FieldKind::OneForm or FieldKind::NMinusOneForm.
     FieldKind reading = FieldKind::OneForm;
     Quadrature quadrature{}; ///< Rule on each sub-box of a diamond (smooth coefficients).
@@ -199,6 +222,8 @@ public:
     [[nodiscard]] CoefficientAverage average() const noexcept { return options_.average; }
     /// @brief The tensor reading.
     [[nodiscard]] FieldKind reading() const noexcept { return options_.reading; }
+    /// @brief Member of each pair the coefficient acts in series along (Layered).
+    [[nodiscard]] MaterialSeries series() const noexcept { return options_.series; }
     /// @brief The quadrature rule.
     [[nodiscard]] Quadrature quadrature() const noexcept { return options_.quadrature; }
     /// @brief Evaluate the coefficient at @p x (not inverted for reciprocal()).

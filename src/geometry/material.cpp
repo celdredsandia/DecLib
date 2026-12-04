@@ -21,6 +21,8 @@ std::string to_string(CoefficientAverage a)
     return "?";
 }
 
+std::string to_string(MaterialSeries s) { return s == MaterialSeries::Straight ? "straight" : "twisted"; }
+
 CoefficientAverage coefficient_average_from_string(const std::string& name)
 {
     for (auto a : {CoefficientAverage::Point, CoefficientAverage::Arithmetic, CoefficientAverage::Harmonic,
@@ -140,7 +142,9 @@ std::string Material::name() const
 {
     std::string s = reciprocal_ ? "1/w" : "w";
     if (is_tensor()) s += "_tensor";
-    return s + "[" + to_string(options_.average) + "]";
+    s += "[" + to_string(options_.average);
+    if (options_.average == CoefficientAverage::Layered && options_.series == MaterialSeries::Twisted) s += ",twisted";
+    return s + "]";
 }
 
 } // namespace declib

@@ -287,6 +287,21 @@ the primal complex never cross a primal plane along their extent, so there
 ``Layered`` reduces to the parallel value; straight forms on the dual complex
 (the twisted-on-primal mapping) do cross it and get the series value.
 
+**Which member is in series.** The coefficient maps a field intensity,
+integrated along one member of the pair, to a flux, integrated over the
+other (:math:`D = \varepsilon E`: :math:`E` along primal edges, :math:`D`
+over dual faces), and ``Layered`` is harmonic along the intensity member.
+By default (``MaterialSeries::Straight``) that is the straight member: the
+coefficient multiplies the straight form. A coefficient that enters through
+its reciprocal maps the straight form as a flux to the twisted form as an
+intensity, for example :math:`H = B/\mu` with :math:`B` a straight 2-form,
+or :math:`1/\sigma` on the straight flux of a diffusion problem whose
+gradient is twisted. Build it with ``MaterialOptions::series =
+MaterialSeries::Twisted`` and pass its reciprocal(): ``Layered`` is then
+harmonic in :math:`\mu` along the dual edge and arithmetic across the face,
+the physical series and parallel combinations. reciprocal() always gives the
+exact inverse of the pair weights, whatever the series side.
+
 **Diagonal tensors.** A tensor :math:`K = \mathrm{diag}(K_1, \dots, K_n)` acts
 on the vector proxy of a form, so it applies to stars whose pairs have a
 one-dimensional member. The pair's weight is :math:`\bar K_i`, with :math:`i`

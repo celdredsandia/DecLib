@@ -201,6 +201,42 @@ TEST(Material, LayeredPiecewiseConstantValues)
         }
 }
 
+// MaterialSeries::Twisted makes Layered averages harmonic along the twisted
+// member of each pair instead of the straight one.
+TEST(Material, LayeredSeriesSide)
+{
+    const Real kl = 1, kr = 9;
+    const Real par = 0.5 * (kl + kr), ser = 2 / (1 / kl + 1 / kr);
+    auto layers = [=](std::span<const Real> x, std::span<Real> v) { v[0] = x[0] < 0.5 ? kl : kr; };
+    for (auto m : mappings)
+        for (auto side : {MaterialSeries::Straight, MaterialSeries::Twisted}) {
+            const auto M = test::make_manifold(2, 4, false, m);
+            Material::Options opt;
+            opt.series = side;
+            const auto w = Material::from_cells(M->geometry_ptr(), layers, 1, opt);
+            EXPECT_EQ(w->series(), side);
+            const bool dual_straight = m == GridMapping::twisted_on_primal();
+            const bool twisted = side == MaterialSeries::Twisted;
+            // The pairs on the y-edges of x = 0.5: in series along x on the dual edge.
+            const Form w1 = weights_of(M->space(1, Orientation::Straight), w);
+            EXPECT_EQ(count_equal(w1, dual_straight != twisted ? ser : par), 4) << to_string(side);
+            // The reciprocal is still the exact inverse.
+            const Form r1 = weights_of(M->space(1, Orientation::Straight), w->reciprocal());
+            Form p = w1.copy();
+            VecPointwiseMult(p.global_vec(), p.global_vec(), r1.global_vec());
+            Real mn, mx;
+            VecMin(p.global_vec(), nullptr, &mn);
+            VecMax(p.global_vec(), nullptr, &mx);
+            EXPECT_NEAR(mn, 1, 1e-14);
+            EXPECT_NEAR(mx, 1, 1e-14);
+            // Primal vertices of x = 0.5: their dual 2-cells straddle the interface.
+            if (!dual_straight) {
+                const Form w0 = weights_of(M->space(0, Orientation::Straight), w);
+                EXPECT_EQ(count_equal(w0, twisted ? ser : par), 5) << to_string(side);
+            }
+        }
+}
+
 TEST(Material, DiagonalTensors)
 {
     const std::array<Real, 3> K = {2, 3, 5};

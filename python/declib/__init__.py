@@ -33,7 +33,7 @@ try:
         Side,
     )
     from declib.geometry import DualPlacement, UniformGeometry
-    from declib.material import CoefficientAverage, Material
+    from declib.material import CoefficientAverage, Material, MaterialSeries
     from declib.io import CheckpointFile
     from declib.manifold import Connection, DiscreteManifold
     from declib.mapping import GridMapping
@@ -111,6 +111,7 @@ __all__ = [
     "EssentialCondition",
     "FieldKind",
     "CoefficientAverage",
+    "MaterialSeries",
     "Material",
     "ExteriorDerivative",
     "ExtrusionScheme",

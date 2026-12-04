@@ -314,9 +314,16 @@ CoefficientFunction coefficient_function(py::object f)
     };
 }
 
-Material::Options material_options(const std::string& average, const std::string& reading, int order)
+Material::Options material_options(const std::string& average, const std::string& reading, int order,
+                                   const std::string& series)
 {
     Material::Options o;
+    if (series == "straight")
+        o.series = MaterialSeries::Straight;
+    else if (series == "twisted")
+        o.series = MaterialSeries::Twisted;
+    else
+        throw TypeError("material series must be 'straight' or 'twisted', not '" + series + "'");
     o.average = coefficient_average_from_string(average);
     o.reading = field_kind_or_components(reading);
     o.quadrature = Quadrature{order};
@@ -528,22 +535,22 @@ PYBIND11_MODULE(_core, m)
         });
     m.def("material_constant", [](const PyGeometry& g, Real c) { return PyMaterial{Material::constant(g.p, c)}; });
     m.def("material_from_function", [](const PyGeometry& g, py::object f, int comps, const std::string& avg,
-                                       const std::string& reading, int order) {
+                                       const std::string& reading, int order, const std::string& series) {
         return PyMaterial{Material::from_function(g.p, coefficient_function(std::move(f)), comps,
-                                                  material_options(avg, reading, order))};
+                                                  material_options(avg, reading, order, series))};
     });
     m.def("material_from_cells", [](const PyGeometry& g, py::object f, int comps, const std::string& avg,
-                                    const std::string& reading, int order) {
+                                    const std::string& reading, int order, const std::string& series) {
         return PyMaterial{Material::from_cells(g.p, coefficient_function(std::move(f)), comps,
-                                               material_options(avg, reading, order))};
+                                               material_options(avg, reading, order, series))};
     });
     m.def("material_from_form", [](const PyGeometry& g, const PyForm& f, const std::string& avg,
-                                   const std::string& reading, int order) {
-        return PyMaterial{Material::from_form(g.p, *f.p, material_options(avg, reading, order))};
+                                   const std::string& reading, int order, const std::string& series) {
+        return PyMaterial{Material::from_form(g.p, *f.p, material_options(avg, reading, order, series))};
     });
     m.def("material_from_checkpoint", [](const PyGeometry& g, PyCheckpoint& file, const std::string& name,
-                                         const std::string& avg, const std::string& reading, int order) {
-        return PyMaterial{Material::from_checkpoint(g.p, *file.p, name, material_options(avg, reading, order))};
+                                         const std::string& avg, const std::string& reading, int order, const std::string& series) {
+        return PyMaterial{Material::from_checkpoint(g.p, *file.p, name, material_options(avg, reading, order, series))};
     });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
