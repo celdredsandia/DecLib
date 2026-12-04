@@ -135,6 +135,19 @@ reads the files in Python with h5py only. Left:
   keep reading version 1, in C++ and in `declib.post`. Done when: new files
   have no repeated plane and old files still load.
 
+## Composed operators, multi-form spaces and solvers
+
+`ComposedOperator` (any combination of linear, bilinear and nonlinear
+operators, with exact and approximate Jacobians), `MultiFormSpace`,
+`MultiForm` and `MultiOperator` (mixed spaces and block operators on
+`MATNEST`), `LinearProblem`/`LinearSolver` on `KSP` (with an identity or
+diagonal left-hand side for explicit time stepping) and
+`NonlinearProblem`/`NonlinearSolver` on `SNES` are planned in
+`TODO-operators-solvers.md`, with open choices listed for Chris to confirm.
+
+Done when: every item of that plan is merged with its tests and docs, and
+the plan file is deleted.
+
 ## Open questions for Chris
 
 - **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
