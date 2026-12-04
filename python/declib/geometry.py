@@ -72,3 +72,13 @@ class UniformGeometry(Geometry):
     def spacing(self, axis: int) -> float:
         """Grid spacing :math:`h_i = L_i / N_i` along ``axis``."""
         return self._impl.spacing(axis)
+
+    @property
+    def lengths(self) -> tuple[float, ...]:
+        """Domain extent :math:`L_i` per axis."""
+        return tuple(self._impl.uniform_extent()[0])
+
+    @property
+    def origin(self) -> tuple[float, ...]:
+        """Low corner of the domain."""
+        return tuple(self._impl.uniform_extent()[1])

@@ -40,6 +40,7 @@ forms, on top of:
    user-guide/products
    user-guide/boundary-conditions
    user-guide/checkpointing
+   user-guide/post-processing
    user-guide/unstructured-grids
    user-guide/performance-portability
 

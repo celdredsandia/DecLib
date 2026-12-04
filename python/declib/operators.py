@@ -363,7 +363,7 @@ class BoundaryHodgeStar(LinearOperator):
 
 
 class BoundaryExteriorDerivative(LinearOperator):
-    """The exterior derivative on the boundary, :math:`d_\partial : \Lambda^k(\partial M) \to \Lambda^{k+1}(\partial M)`.
+    r"""The exterior derivative on the boundary, :math:`d_\partial : \Lambda^k(\partial M) \to \Lambda^{k+1}(\partial M)`.
 
     Mirror of :cpp:class:`declib::BoundaryExteriorDerivative`. Acts on boundary
     spaces of degree :math:`k \le n-2` hosted on either complex, and
