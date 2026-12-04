@@ -5,3 +5,4 @@ docs/api/generated/
 __pycache__/
 *.so
 build-*/
+*.egg-info/

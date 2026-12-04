@@ -207,7 +207,10 @@ target_link_libraries(my_app PRIVATE DecLib::declib)
 ```
 
 The Python package then works in place with
-`PYTHONPATH=$PWD/python:$HOME/petsc/lib`. See
+`PYTHONPATH=$PWD/python:$HOME/petsc/lib`. To read and plot checkpoint files
+on a machine without DecLib++ or PETSc, `pip install "./python[plot]"`
+installs the package without the compiled extension, which is enough for
+`declib.post`. See
 [`docs/getting-started/installation.rst`](docs/getting-started/installation.rst)
 for all CMake options and version notes (for example, petsc4py 3.22 needs
 Cython older than 3.1).

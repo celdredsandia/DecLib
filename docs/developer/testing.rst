@@ -177,7 +177,9 @@ de Rham map equals the coarse one; unknown format versions are refused; and
 petsc4py are blocked. The file needs HDF5 and ``h5py`` and is skipped
 without them. The CTest ``example_plot_checkpoint_py`` runs
 ``examples/plot_checkpoint.py`` on the file ``examples/checkpoint.py``
-wrote (a CTest fixture orders the two).
+wrote (a CTest fixture orders the two). CI also installs ``python/`` with
+``pip`` into a clean venv, without petsc4py or the compiled extension, and
+reads that file with ``declib.post`` there.
 
 ``python/tests/test_post_plots.py`` covers the plots of :mod:`declib.post`
 with matplotlib's Agg backend and pyvista off screen, checking what is drawn
