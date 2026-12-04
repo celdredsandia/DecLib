@@ -177,6 +177,18 @@ de Rham map equals the coarse one; unknown format versions are refused; and
 petsc4py are blocked. The file needs HDF5 and ``h5py`` and is skipped
 without them.
 
+``python/tests/test_post_plots.py`` covers the plots of :mod:`declib.post`
+with matplotlib's Agg backend and pyvista off screen, checking what is drawn
+rather than pixels. For meshes in 1D–3D, periodic, bounded and mixed: the
+number of cells of each complex and kind (one dual cell per primal cell,
+extended boundary dual cells paired with primal boundary cells, corner
+cells in two faces, storage slots at -1 or N), that dual :math:`n`-cells
+tile the domain, that quadrature weights sum to the cell measures, that
+tangents and normals follow ``orientation.py``, that ``plot_mesh`` draws
+exactly those cells for each ``which`` and ``part`` with the dual dashed in
+the overlay, and that its arrows and labels are the expected ones. It needs
+matplotlib (and pyvista for the 3D test) and is skipped without them.
+
 Continuous integration
 ----------------------
 

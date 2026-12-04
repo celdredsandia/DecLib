@@ -134,10 +134,9 @@ reads the files in Python with h5py only. Left:
   hyperslabs instead of the DMDA `VecView`, bump `declib_format_version` and
   keep reading version 1, in C++ and in `declib.post`. Done when: new files
   have no repeated plane and old files still load.
-- **Plotting in `declib.post`.** Loading, densities, proxies and norms are
-  done; mesh plots (primal, dual, overlaid, boundary pieces, quadrature
-  points, tangents and normals, labels), 1D/2D matplotlib and 3D pyvista
-  field plots, and animations remain (planned in
+- **Plotting in `declib.post`.** Loading, densities, proxies, norms and
+  mesh plots are done; 1D/2D matplotlib and 3D pyvista field plots, and
+  animations remain (planned in
   `TODO-plotting-analysis.py`). Done when: they plot the example outputs,
   with tests and the user-guide page.
 

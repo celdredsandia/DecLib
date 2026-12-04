@@ -67,6 +67,8 @@ nitpick_ignore_regex = [
     ("cpp:identifier",
      r"(Vec|Mat|MatType|DM|IS|SNES|KSP|MPI_Comm|MATAIJKOKKOS|Petsc[A-Za-z]+|DMStag[A-Za-z]*|Kokkos(::.*)?)"),
     ("cpp:identifier", r"declib::stag"),
+    # Plotting libraries, imported only when a plot is drawn; no inventory.
+    ("py:class", r"(matplotlib|pyvista)\..*"),
 ]
 
 # Default role for `single backticks`: inline code.

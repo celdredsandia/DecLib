@@ -72,7 +72,9 @@ Implemented and tested on CPU (OpenMP backend):
   checkpoint files into NumPy arrays (repeated periodic plane dropped, time
   series read step by step), densities, vector proxies identical to
   `ProxyReconstruction`, norms, differences and exact restriction to
-  coarser meshes.
+  coarser meshes. Mesh plots of the primal and dual complexes (matplotlib in
+  1D/2D, pyvista in 3D) with interior and boundary cells, quadrature points,
+  tangents, normals and index labels.
 - Python bindings (pybind11) with petsc4py interop.
 - A CMake package: `find_package(DecLib)` from an install prefix or a build
   tree gives the target `DecLib::declib` with its dependencies.
