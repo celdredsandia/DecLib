@@ -95,6 +95,15 @@ machines with fewer cores.
    WENO Picard Jacobian (reproduces :math:`L_X \alpha`, follows changes of
    :math:`\alpha`, ``apply``, ``assemble`` and ``shell`` agree, exact pairing
    adjoint), and rates on 0-forms (1 for upwind, 2 for the others).
+``test_inflow.cpp``
+   Exterior values (inflow data) on open grids: the de Rham map outside the
+   domain (cells beyond, outer halves of cut dual cells, boundary planes),
+   copies and clearing; the interior product with exterior values of
+   :math:`X` and :math:`\alpha` converging as on periodic grids; the Lie
+   derivative of a form entering and leaving the box consistent up to the
+   boundary for every reconstruction, and not without the data; affinity
+   (the linear operator and the Jacobian are the linear part); dual-hosted
+   forms and narrow stencils rejected.
 ``test_lie_bundles.cpp``
    Bundle-valued Lie derivatives: trivial bundles match the scalar
    :math:`L_X` per component for every reconstruction, :math:`L_X Y = [X, Y]`

@@ -111,6 +111,47 @@ void StencilOp::apply_local(DM xdm, Vec xloc, DM ydm, Vec yloc) const
     }
 }
 
+void StencilOp::apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const
+{
+    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
+    using View = Kokkos::View<PetscScalar*, MemSpace>;
+    if (scale_num) throw Error("StencilOp::apply_ghosted: scaled stencils are not supported");
+    const auto xl = stag::detail::local_layout(xdm);
+    const auto yl = stag::detail::local_layout(ydm);
+    const auto xs = stag::detail::slots_of(xdm, dim);
+    const auto ys = stag::detail::slots_of(ydm, dim);
+    ConstView x;
+    View y;
+    DECLIB_PETSC(VecGetKokkosView(xloc, &x));
+    DECLIB_PETSC(VecGetKokkosView(yloc, &y));
+    const int nc = ncomp;
+    for (const auto& row : rows) {
+        const RowData r = row_data(row, nc, xs, ys, nullptr);
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy(
+            {yl.g0[0], yl.g0[1], yl.g0[2]}, {yl.g0[0] + yl.gn[0], yl.g0[1] + yl.gn[1], yl.g0[2] + yl.gn[2]});
+        Kokkos::parallel_for(
+            "declib::stencil_ghosted", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                bool inside = true;
+                for (int t = 0; t < r.nterms && inside; ++t) {
+                    const int q[3] = {i + r.off[t][0], j + r.off[t][1], k + r.off[t][2]};
+                    for (int a = 0; a < 3; ++a)
+                        if (q[a] < xl.g0[a] || q[a] >= xl.g0[a] + xl.gn[a]) inside = false;
+                }
+                for (int c = 0; c < nc; ++c) {
+                    Scalar acc = 0;
+                    if (inside)
+                        for (int t = 0; t < r.nterms; ++t)
+                            acc += r.coef[t] *
+                                   x(xl.index(i + r.off[t][0], j + r.off[t][1], k + r.off[t][2], r.xslot[t][c]));
+                    y(yl.index(i, j, k, r.yslot[c])) = acc;
+                }
+            });
+    }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(xloc, &x));
+    DECLIB_PETSC(VecRestoreKokkosView(yloc, &y));
+}
+
 void StencilOp::apply(const Form& x, Form& y) const
 {
     DM xdm = x.space().dm();

@@ -114,6 +114,12 @@ simplicial meshes.
   order, which caps WENO at second order for non-affine velocities on those
   bundles. A fourth-order cell average of G T, and one-sided stencils for
   non-periodic grids (where `VelocityGradient` throws now), are left.
+- Inflow data (exterior values) work for forms hosted on the primal
+  complex. Dual-hosted forms need the boundary fluxes on their half cells
+  (natural boundary data of i_X alpha from the upwind side) and throw in
+  `LieDerivative` now. At outflow faces WENO3 falls back to second-order
+  extrapolation and WENO5 to its third-order substencil; one-sided stencils
+  of full order would lift the consistency there.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).

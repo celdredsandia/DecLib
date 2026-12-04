@@ -182,6 +182,41 @@ OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const Interi
 
 namespace {
 
+// Exterior values of d alpha from those of alpha: d of the de Rham
+// projection is the projection of d omega, cell by cell, wherever the
+// faces of a cell are in the ghost layers.
+void derive_exterior(const Form& alpha, Form& da)
+{
+    if (!alpha.has_exterior_values()) {
+        da.clear_exterior_values();
+        return;
+    }
+    const FormSpace& s = alpha.space();
+    const FormType& t = s.type();
+    const auto S = detail::exterior_derivative_stencil(s.manifold().dimension(), s.cells().complex, t.degree,
+                                                       t.bundle.rank());
+    S.apply_ghosted(s.dm(), alpha.exterior_vec(), da.space().dm(), da.exterior_vec_mut());
+}
+
+// Inflow data on alpha need it hosted on the primal complex, and one ghost
+// layer more than the scheme reads for d alpha.
+void check_exterior(const Form& alpha, const InteriorScheme& scheme, bool needs_derivative, const std::string& who)
+{
+    if (!alpha.has_exterior_values()) return;
+    const FormSpace& s = alpha.space();
+    if (s.cells().complex == Complex::Dual)
+        throw TypeError(who + ": exterior values (inflow data) of forms hosted on the dual complex are not "
+                              "supported yet; host the form on the primal complex (GridMapping::twisted_on_primal "
+                              "for twisted forms)");
+    const int w = s.manifold().topology().stencil_width();
+    if (needs_derivative && w < scheme.stencil_width() + 1)
+        throw TypeError(who + ": exterior values need a stencil width of at least " +
+                        std::to_string(scheme.stencil_width() + 1) + " (one more than scheme " + scheme.name() +
+                        " reads), for the exterior values of d alpha; create the topology with a wider "
+                        "stencil_width");
+}
+
+
 // beta -> d i_X^(alpha) beta + i_X^(d alpha) d beta, the reconstruction
 // frozen at alpha and at d alpha. Holds X and alpha by reference; d alpha is
 // recomputed when alpha changes.
@@ -229,6 +264,7 @@ private:
         const PetscObjectState s = alpha_->state();
         if (s == seen_) return;
         d_->apply(*alpha_, *da_);
+        derive_exterior(*alpha_, *da_);
         seen_ = s;
     }
 
@@ -277,6 +313,7 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
 {
     if (!alpha.space().same_type_as(*space_) || !y.space().same_type_as(*space_))
         throw TypeError(name() + ": forms do not match the space " + to_string(space_->type()));
+    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
     y.fill(0);
     if (ik_) {
         // d i_X alpha
@@ -288,6 +325,7 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
         // i_X d alpha
         Form da = d_->range()->zeros();
         d_->apply(alpha, da);
+        derive_exterior(alpha, da);
         Form t = space_->zeros();
         ik1_->apply(*X_, da, t);
         y.axpy(1, t);
@@ -299,6 +337,7 @@ OpPtr LieDerivative::jacobian(const Form& alpha) const
 {
     if (!alpha.space().same_type_as(*space_))
         throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
+    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
     const OpPtr J = std::make_shared<const LieLinearization>(
         std::static_pointer_cast<const LieDerivative>(shared_from_this()), *X_, alpha, ik_, ik1_, d_, dm_);
     return fiber_ ? J + fiber_ : J;

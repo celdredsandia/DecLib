@@ -97,14 +97,18 @@ public:
     // Measure fields are ghosted local vectors owned by the geometry.
     InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt);
 
-    // out = i_X alpha, with the configured reconstruction.
-    void apply(const Form& X, const Form& alpha, Form& out) const;
+    // out = i_X alpha, with the configured reconstruction. The exterior
+    // values of X and of alpha are read where they are set and the flag is
+    // true; a false flag gives the part linear in that argument.
+    void apply(const Form& X, const Form& alpha, Form& out, bool x_exterior = true, bool alpha_exterior = true) const;
 
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
-    // (X, alpha_ref); alpha_ref is ignored by the centered reconstruction.
+    // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
+    // centered reconstruction. Exterior values enter no entry.
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type) const;
 
-    // Matrix of X -> i_X alpha (centered reconstruction only).
+    // Matrix of X -> i_X alpha (centered reconstruction only), with the
+    // exterior values of alpha and without those of X.
     Mat assemble_in_vector(const Form& alpha, MatType type) const;
 
 private:

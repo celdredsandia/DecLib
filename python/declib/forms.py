@@ -389,6 +389,32 @@ class Form:
         """True after :meth:`set_boundary_values`, until :meth:`clear_boundary_values`."""
         return self._impl.has_boundary_values()
 
+    def set_exterior_values(self, omega: Callable | Form, order: int = 4,
+                            kind: FieldKind = FieldKind.COMPONENTS) -> None:
+        """Prescribe exterior values: inflow data outside a non-periodic grid.
+
+        The de Rham map of ``omega`` (read as ``kind``) on the cells of the
+        ghost layers beyond every non-periodic boundary, the outer halves of
+        the dual cells cut by it, and the primal cells in a boundary plane.
+        The extrusion interior product and :class:`LieDerivative` read them
+        on the upwind side of faces; without them the exterior is zero.
+        ``set_exterior_values(f)`` copies those of another form of the same
+        space. Mirror of :cpp:func:`declib::Form::set_exterior_values`.
+        """
+        if isinstance(omega, Form):
+            self._impl.set_exterior_values_from(omega._impl)
+            return
+        self._impl.set_exterior_values(omega, order, kind.value)
+
+    def clear_exterior_values(self) -> None:
+        """Reset the exterior values to zero."""
+        self._impl.clear_exterior_values()
+
+    @property
+    def has_exterior_values(self) -> bool:
+        """True after :meth:`set_exterior_values`, until :meth:`clear_exterior_values`."""
+        return self._impl.has_exterior_values()
+
     def boundary_lift(self) -> Form:
         """A form with zero owned values and this form's boundary data."""
         out = Form.__new__(Form)
