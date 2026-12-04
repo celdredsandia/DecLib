@@ -127,7 +127,8 @@ void StencilOp::apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const
     const int nc = ncomp;
     for (const auto& row : rows) {
         const RowData r = row_data(row, nc, xs, ys, nullptr);
-        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy(
+        // Ghost cells have negative indices: the default index type is unsigned.
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>, Kokkos::IndexType<int>> policy(
             {yl.g0[0], yl.g0[1], yl.g0[2]}, {yl.g0[0] + yl.gn[0], yl.g0[1] + yl.gn[1], yl.g0[2] + yl.gn[2]});
         Kokkos::parallel_for(
             "declib::stencil_ghosted", policy, KOKKOS_LAMBDA(int i, int j, int k) {
