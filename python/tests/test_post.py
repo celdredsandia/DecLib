@@ -345,6 +345,7 @@ def test_post_imports_without_the_extension():
     code = (
         "import sys; sys.modules['declib._core'] = None; sys.modules['petsc4py'] = None\n"
         "import declib.post\n"
+        "from declib import post\n"
         "import declib\n"
         "try:\n"
         "    declib.StagTopology\n"
