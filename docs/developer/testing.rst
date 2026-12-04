@@ -175,7 +175,9 @@ lazily, agree; boundary-space forms and natural boundary data load;
 de Rham map equals the coarse one; unknown format versions are refused; and
 ``declib.post`` imports in a subprocess where the compiled extension and
 petsc4py are blocked. The file needs HDF5 and ``h5py`` and is skipped
-without them.
+without them. The CTest ``example_plot_checkpoint_py`` runs
+``examples/plot_checkpoint.py`` on the file ``examples/checkpoint.py``
+wrote (a CTest fixture orders the two).
 
 ``python/tests/test_post_plots.py`` covers the plots of :mod:`declib.post`
 with matplotlib's Agg backend and pyvista off screen, checking what is drawn
@@ -193,7 +195,11 @@ plots hold the densities of the right cells, quiver arrows equal
 ``post.proxy`` for both readings and locations, the 3D grids carry the
 values as point or cell data, glyphs have the right magnitudes, every
 pyvista dataset stays filled after the function returns and after an
-in-place update, and each function refuses the forms it does not plot. It
+in-place update, and each function refuses the forms it does not plot. For
+animations: the default plot for each dimension and form, the number of
+frames written to GIF in 1D–3D for all steps, a slice and a list of steps,
+global colour limits covering every step, given limits and titles, and the
+errors for bad limits, formats, empty step lists and missing 3D output. It
 needs matplotlib (and pyvista for the 3D tests) and is skipped without them.
 
 Continuous integration
