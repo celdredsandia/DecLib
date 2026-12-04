@@ -384,7 +384,11 @@ public:
         DECLIB_PETSC(KSPSetTolerances(ksp_, options_.rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
         DECLIB_PETSC(KSPSetFromOptions(ksp_));
     }
-    ~Inverse() override { KSPDestroy(&ksp_); }
+    ~Inverse() override
+    {
+        KSPDestroy(&ksp_);
+        KSPDestroy(&ksp_t_);
+    }
     const SpacePtr& domain() const noexcept override { return A_->range(); }
     const SpacePtr& range() const noexcept override { return A_->domain(); }
     void apply(const Form& x, Form& y) const override
@@ -394,7 +398,7 @@ public:
             return;
         }
         DECLIB_PETSC(KSPSolve(ksp_, x.global_vec(), y.global_vec()));
-        check();
+        check(ksp_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
@@ -402,8 +406,17 @@ public:
             apply(y, x);
             return;
         }
+#if PETSC_VERSION_GE(3, 26, 0)
         DECLIB_PETSC(KSPSolveTranspose(ksp_, y.global_vec(), x.global_vec()));
-        check();
+        check(ksp_);
+#else
+        // PETSc 3.22 crashes in PCApplyTranspose_BJacobi_Singleblock on
+        // Kokkos vectors (VecPlaceArray on a block vector created without an
+        // array), so solve with the assembled transpose instead.
+        if (!ksp_t_) setup_transpose();
+        DECLIB_PETSC(KSPSolve(ksp_t_, y.global_vec(), x.global_vec()));
+        check(ksp_t_);
+#endif
     }
     OpPtr pairing_adjoint() const override { return inverse(A_->pairing_adjoint(), options_); }
     Mat assemble(MatType type) const override
@@ -418,10 +431,27 @@ public:
     std::string name() const override { return "inverse(" + A_->name() + ")"; }
 
 private:
-    void check() const
+    // The transposed system A^T x = y as a KSP of its own, configured like ksp_.
+    void setup_transpose() const
+    {
+        DECLIB_PETSC(KSPCreate(PetscObjectComm(reinterpret_cast<PetscObject>(A_->domain()->dm())), &ksp_t_));
+        if (options_.preconditioner) {
+            amat_t_.m = transpose(A_)->shell();
+            pmat_t_.m = options_.preconditioner->assemble_transpose(MATAIJKOKKOS);
+            DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_.m, pmat_t_.m));
+        } else {
+            amat_t_.m = A_->assemble_transpose(MATAIJKOKKOS);
+            DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_.m, amat_t_.m));
+        }
+        if (!options_.prefix.empty()) DECLIB_PETSC(KSPSetOptionsPrefix(ksp_t_, options_.prefix.c_str()));
+        DECLIB_PETSC(KSPSetTolerances(ksp_t_, options_.rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
+        DECLIB_PETSC(KSPSetFromOptions(ksp_t_));
+    }
+
+    void check(KSP ksp) const
     {
         KSPConvergedReason reason;
-        DECLIB_PETSC(KSPGetConvergedReason(ksp_, &reason));
+        DECLIB_PETSC(KSPGetConvergedReason(ksp, &reason));
         if (reason < 0)
             throw Error("inverse(" + A_->name() + "): KSP diverged (" + KSPConvergedReasons[reason] + ")");
     }
@@ -430,7 +460,9 @@ private:
     KSPOptions options_;
     VecHolder diag_;
     MatHolder amat_, pmat_;
+    mutable MatHolder amat_t_, pmat_t_;
     KSP ksp_ = nullptr;
+    mutable KSP ksp_t_ = nullptr;
 };
 
 } // namespace
