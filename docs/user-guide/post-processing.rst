@@ -9,9 +9,23 @@ file written on a cluster can be read on a laptop where DecLib++ itself is
 not built. ``import declib.post`` works there; the rest of the ``declib``
 package then raises ``ImportError`` when used.
 
+``pip install`` installs the Python package without building anything, so
+``declib.post`` can be used without DecLib++ or PETSc; the extra ``plot``
+adds the plotting packages (matplotlib, pyvista, imageio, pillow):
+
 .. code-block:: bash
 
-   pip install -r python/requirements-post.txt   # h5py, matplotlib, pyvista, ...
+   pip install "./python[plot]"                  # from a DecLib++ checkout
+   pip install "declib[plot] @ git+https://github.com/celdredsandia/DecLib.git#subdirectory=python"
+
+The rest of ``declib`` needs the compiled extension, which only the CMake
+build makes (see :doc:`/getting-started/installation`); with a build, use the
+package in place (``PYTHONPATH=<DecLib>/python``) and install only the
+dependencies of ``declib.post``:
+
+.. code-block:: bash
+
+   pip install -r python/requirements-post.txt   # h5py, matplotlib, pyvista, imageio, pillow
 
 Loading forms
 -------------
