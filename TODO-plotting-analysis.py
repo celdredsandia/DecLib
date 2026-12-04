@@ -37,7 +37,7 @@ I. Mesh plots  (item 6)
 J. Tests
 K. Documentation
 L. Order of work
-M. Open questions for Chris
+M. Decisions
 """
 
 # ruff: noqa
@@ -131,9 +131,8 @@ import numpy as np
 # The loader reads the version attribute and trims only for version 1, so it
 # keeps working when version 2 lands; it refuses versions it does not know.
 #
-# Only the extended dual boundary is assumed (``DualBoundary::Truncated`` is
-# being removed); if a file says "truncated", the loader reads it the same
-# way and the mesh plots draw no extended boundary dual cells.
+# The dual complex always has the extended boundary cells (the mesh
+# attribute ``dual_boundary`` is always "extended"); the loader ignores it.
 
 # =============================================================================
 # C. Loading: FormData and load_form  (item 1)
@@ -154,7 +153,6 @@ class MeshData:
     origin: tuple[float, ...]
     periodic: tuple[bool, ...]
     mapping: Literal["straight_on_primal", "twisted_on_primal"]
-    dual_boundary: Literal["extended", "truncated"]
 
     @property
     def spacing(self) -> tuple[float, ...]:
@@ -801,19 +799,19 @@ def mesh_entities(mesh: MeshData, complex: Literal["primal", "dual"], k: int,
 # after; the loader handles both.
 
 # =============================================================================
-# M. Open questions for Chris
+# M. Decisions
 # =============================================================================
 #
-# Defaults chosen above; say if any should change:
+# Chris confirmed these defaults on 2026-12-03:
 #   1. Axis order of the returned arrays: (x, y, z) ("ij", transposed from
-#      the file's (z, y, x)). Alternative: keep the file order.
-#   2. ``load_form(step=None)`` reads all steps. Alternative: last step,
-#      like ``CheckpointFile.load``.
+#      the file's (z, y, x)).
+#   2. ``load_form(step=None)`` reads all steps (not the last step
+#      as ``CheckpointFile.load`` does).
 #   3. Densities (value / cell measure) by default for k-forms in plots,
 #      raw cochain values with ``density=False``.
 #   4. Package name ``declib.post`` (from TODO.md) importable without PETSc.
 #   5. Dual mesh in 3D overlays: VTK has no dashed lines; segmented lines in
-#      a second colour as the stand-in. Acceptable?
+#      a second colour as the stand-in.
 #   6. Half dual cells at a boundary count as interior (dual cells crossing
 #      the domain) unless ``include_half_cells=True``; the extended dual
 #      cells are the dual boundary.
