@@ -238,3 +238,111 @@ arrays for one family of cells (corners of every box piece, centres, storage
 indices, interior/half/boundary kind, and with ``quadrature`` the points,
 weights, tangents and normals), for plots of one's own. The figures on this
 page are drawn by ``docs/user-guide/figures/make_post_figures.py``.
+
+Field plots
+-----------
+
+The plot functions take a ``FormData`` and a step (the last by default),
+and pick where to draw each value from the form's degree and complex.
+:math:`k`-forms with :math:`k > 0` are drawn as densities
+(``density=True``, the default; dual half cells count with half their
+measure), and fields with several fiber components take ``component=``. A
+function given a form it does not plot raises ``TypeError`` naming the
+function that does.
+
+.. code-block:: python
+
+   u = post.load_form("heat.h5", "u")
+   post.plot_1d(u)                                  # 1D 0- and 1-forms
+   post.plot_scalar_2d(rho, style="contourf")       # 2D 0- and 2-forms
+   post.plot_vector_2d(F, kind="n_minus_one_form")  # 2D degree-1 forms (quiver)
+   post.plot_vector_2d(F, kind="n_minus_one_form", style="magnitude", arrows=True)
+   post.plot_scalar_3d(p, style="isosurface", levels=5, off_screen=True, screenshot="p.png")
+   post.plot_vector_3d(B, style="glyphs")           # 3D 1- and 2-forms
+
+1D (matplotlib)
+~~~~~~~~~~~~~~~
+
+:func:`~declib.post.plot1d.plot_1d` draws 0-forms as lines through their
+point values (primal: at the vertices; dual: at the element centres,
+extended flat to both ends of a bounded domain) and 1-forms as one constant
+per cell (primal edges, or dual edges with half cells at a bounded end).
+``style="points"`` marks every value at its point instead. On a periodic
+domain lines and stairs cover the whole interval, and natural boundary data
+loaded with the form is marked at the ends.
+
+.. figure:: figures/post-fields-1d.png
+   :alt: Left: a primal 0-form drawn through ten vertex values and a dual
+         0-form through the element centres, both approximating the same
+         wave. Right: the densities of a primal 1-form as steps over the
+         ten edges, and of a dual 1-form as steps over the dual edges, with
+         half-width steps at both ends.
+   :align: center
+
+   0-forms and 1-forms on a bounded 1D grid.
+
+2D (matplotlib)
+~~~~~~~~~~~~~~~
+
+:func:`~declib.post.plot2d.plot_scalar_2d` shades a primal 0-form smoothly
+between its vertex values, fills the primal elements with the values of a
+dual 0-form or a primal 2-form, and fills the dual cells around the
+vertices (with half and quarter cells along a bounded edge) with a dual
+2-form. ``style="contourf"`` draws filled contours through the points that
+represent the values instead. A periodic axis is covered entirely.
+
+:func:`~declib.post.plot2d.plot_vector_2d` draws a degree-1 form or a saved
+vector proxy. A cochain is reconstructed with
+:func:`~declib.post.fields.proxy` at the element centres (or the vertices,
+``location="vertices"``); ``kind`` says whether it is a 1-form (``u`` with
+:math:`u \cdot t` integrated along edges) or an :math:`(n-1)`-form (``F``
+with :math:`F \cdot \nu` integrated across edges), since both exist in 2D.
+``style="quiver"`` draws arrows, every ``stride``-th along each axis (about
+32 per axis by default), with the longest arrow 0.9 of the arrow spacing
+unless ``scale`` is given; ``style="magnitude"`` colours by :math:`|v|`,
+with unit arrows on top with ``arrows=True``.
+
+.. figure:: figures/post-fields-2d.png
+   :alt: Four panels on a grid bounded in x and periodic in y: a smoothly
+         shaded primal 0-form, the same function as a dual 2-form filling
+         dual cells with half cells along the left and right edges, arrows
+         of a 1-form's vector proxy, and the magnitude of that vector field
+         as coloured cells with white unit arrows on top.
+   :align: center
+
+   Scalars and a vector field in 2D.
+
+3D (pyvista)
+~~~~~~~~~~~~
+
+The 3D functions draw on a ``pyvista.ImageData`` whose points are the
+vertices and whose cells are the elements: vertex values (primal 0-forms,
+dual 3-forms) are point data, with plane 0 repeated along periodic axes,
+and element values (dual 0-forms, primal 3-forms) are cell data.
+:func:`~declib.post.plot3d.plot_scalar_3d` draws three orthogonal slices
+(``style="slices"``, through ``slices`` or the centre), a volume rendering
+(``"volume"``), isosurfaces at ``levels`` (``"isosurface"``) or the half of
+the domain on the high-:math:`x` side of a plane (``"clip"``); volume
+rendering and isosurfaces average cell data to the points.
+:func:`~declib.post.plot3d.plot_vector_3d` reads a 1-form as :math:`u` and a
+2-form as the flux vector :math:`F` (or takes a saved proxy) and draws
+arrows scaled and coloured by magnitude (``style="glyphs"``, about 16 per
+axis by default) or :math:`|v|` with any of the scalar styles
+(``style="magnitude"``, ``magnitude_style=...``). Both return the
+``pyvista.Plotter``: call ``show()`` on it, or pass ``off_screen=True`` and
+``screenshot=`` to write an image without a window. They draw into a given
+``plotter`` to combine several plots.
+
+.. list-table::
+   :widths: 50 50
+
+   * - .. figure:: figures/post-fields-3d-s.png
+          :alt: Three orthogonal coloured slices through a cube showing a
+                0-form, with the outline of the domain and faint grid lines.
+
+          ``plot_scalar_3d(s, show_mesh=True)``
+     - .. figure:: figures/post-fields-3d-F.png
+          :alt: Arrows in a cube swirling around the vertical axis with an
+                upward component, coloured by their length.
+
+          ``plot_vector_3d(F, stride=2)`` for a 2-form
