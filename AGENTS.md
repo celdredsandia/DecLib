@@ -55,6 +55,9 @@ tools/test-summary.sh build                     # tests run/passed/skipped insid
 
 - Run one C++ test: `./build/tests/declib_tests --gtest_filter='HodgeStar.*'`.
 - Run pytest directly: `PYTHONPATH=python:$PETSC_PREFIX/lib python -m pytest python/tests`.
+- `python/pyproject.toml` lets `pip install ./python` install the package
+  without the compiled extension, for `declib.post` alone (CI checks this in
+  a clean venv). Keep its `plot` extra the same as `python/requirements-post.txt`.
 - Set `OMP_NUM_THREADS=1` when running several MPI ranks on a small machine.
   As root, OpenMPI also needs `OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1`.
 - If GoogleTest cannot be downloaded, install it (`libgtest-dev`); CMake

@@ -94,6 +94,20 @@ jobs:
         if: always()
         run: tools/test-summary.sh build
 
+      - name: declib.post installed with pip, without DecLib++
+        # A clean venv with no petsc4py and no compiled extension reads the
+        # heat.h5 written by example_checkpoint_py.
+        run: |
+          python -m venv "$RUNNER_TEMP/post"
+          "$RUNNER_TEMP/post/bin/pip" install ./python
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH "$RUNNER_TEMP/post/bin/python" -I -c "
+          import declib
+          from declib import post
+          u = post.load_form('$GITHUB_WORKSPACE/build/python/heat.h5', 'q', step=-1)
+          print(declib.__file__, post.norms(u))
+          "
+
       - name: Convergence rates
         if: always()
         run: grep -h "rate" build/Testing/Temporary/LastTest.log | sort -u || true

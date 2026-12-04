@@ -9,9 +9,23 @@ file written on a cluster can be read on a laptop where DecLib++ itself is
 not built. ``import declib.post`` works there; the rest of the ``declib``
 package then raises ``ImportError`` when used.
 
+``pip install`` installs the Python package without building anything, so
+``declib.post`` can be used without DecLib++ or PETSc; the extra ``plot``
+adds the plotting packages (matplotlib, pyvista, imageio, pillow):
+
 .. code-block:: bash
 
-   pip install -r python/requirements-post.txt   # h5py, matplotlib, pyvista, ...
+   pip install "./python[plot]"                  # from a DecLib++ checkout
+   pip install "declib[plot] @ git+https://github.com/celdredsandia/DecLib.git#subdirectory=python"
+
+The rest of ``declib`` needs the compiled extension, which only the CMake
+build makes (see :doc:`/getting-started/installation`); with a build, use the
+package in place (``PYTHONPATH=<DecLib>/python``) and install only the
+dependencies of ``declib.post``:
+
+.. code-block:: bash
+
+   pip install -r python/requirements-post.txt   # h5py, matplotlib, pyvista, imageio, pillow
 
 Loading forms
 -------------
@@ -123,6 +137,7 @@ Norms and comparisons
 :func:`~declib.post.fields.norms` gives one value per step and component:
 the discrete :math:`L^2` norm of the diagonal Hodge star
 (:math:`\big(\sum_\sigma \omega_\sigma^2 |\star\sigma|/|\sigma|\big)^{1/2}`),
+the discrete :math:`L^1` norm (:math:`\sum_\sigma |\omega_\sigma|\,|\star\sigma|`),
 the largest density, or the integral of a 0-form or an :math:`n`-form.
 :func:`~declib.post.fields.time_series` applies a norm, or any function of a
 one-step ``FormData``, to every step of a form or of an

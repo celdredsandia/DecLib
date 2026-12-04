@@ -179,6 +179,11 @@ def norms(data: FormData, kind: str = "l2") -> np.ndarray:
     - ``"l2"``: the discrete :math:`L^2` norm of the diagonal Hodge star,
       :math:`\\big(\\sum_\\sigma \\omega_\\sigma^2 |\\star\\sigma| / |\\sigma|\\big)^{1/2}`,
       which approximates :math:`\\|\\omega\\|_{L^2}`;
+    - ``"l1"``: the discrete :math:`L^1` norm,
+      :math:`\\sum_\\sigma |\\omega_\\sigma|\\, |\\star\\sigma|` (each density
+      :math:`|\\omega_\\sigma|/|\\sigma|` weighted by the volume
+      :math:`|\\sigma|\\,|\\star\\sigma|` of the cell and its dual), which
+      approximates :math:`\\|\\omega\\|_{L^1}`;
     - ``"max"``: the largest absolute :func:`density`;
     - ``"integral"``: :math:`\\int_M \\omega` for an :math:`n`-form (the sum of
       its values) or :math:`\\int_M f\\,\\mathrm{vol}` for a 0-form
@@ -192,6 +197,14 @@ def norms(data: FormData, kind: str = "l2") -> np.ndarray:
             w = _hodge_weights(data, s)[None, ..., None]
             tot += (v * v * w).reshape(S, -1, C).sum(axis=1)
         return np.sqrt(tot)
+    if kind == "l1":
+        tot = np.zeros((S, C))
+        for s, v in data.values.items():
+            mask = data.stratum_mask(s)
+            other = "dual" if data.complex == "primal" else "primal"
+            w = _cells.measures(data.mesh, mask, other)[None, ..., None]
+            tot += (np.abs(v) * w).reshape(S, -1, C).sum(axis=1)
+        return tot
     if kind == "max":
         dens = density(data)
         return np.max([np.abs(v).reshape(S, -1, C).max(axis=1) for v in dens.values.values()], axis=0)
@@ -203,7 +216,7 @@ def norms(data: FormData, kind: str = "l2") -> np.ndarray:
             w = _hodge_weights(data, s)[None, ..., None]
             return (v * w).reshape(S, -1, C).sum(axis=1)
         raise TypeError(f"'integral' needs a 0-form or an n-form, got a {data.degree}-form")
-    raise ValueError(f"kind must be 'l2', 'max' or 'integral', got {kind!r}")
+    raise ValueError(f"kind must be 'l2', 'l1', 'max' or 'integral', got {kind!r}")
 
 
 def _same_type(a: FormData, b: FormData) -> None:

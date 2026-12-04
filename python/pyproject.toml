@@ -1,0 +1,28 @@
+# pip install ./python installs the pure-Python declib package, so that
+# declib.post (h5py and NumPy only) can read and plot checkpoint files on a
+# machine where DecLib++ is not built. The rest of declib needs the compiled
+# extension declib._core and petsc4py, built by CMake with
+# -DDECLIB_BUILD_PYTHON=ON and used in place with PYTHONPATH=<DecLib>/python;
+# pip never builds or packages it.
+[build-system]
+requires = ["setuptools>=70"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "declib"
+dynamic = ["version"]
+description = "DecLib++ Python package: declib.post reads and plots DecLib++ checkpoint files"
+requires-python = ">=3.10"
+dependencies = ["numpy", "h5py"]
+
+[project.optional-dependencies]
+# The same list as requirements-post.txt.
+plot = ["matplotlib>=3.7", "pyvista>=0.43", "imageio", "pillow"]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["declib", "declib.post"]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = { attr = "declib.__version__" }
