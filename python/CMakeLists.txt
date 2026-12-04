@@ -15,7 +15,7 @@ install(TARGETS _core LIBRARY DESTINATION declib)
 
 if(DECLIB_BUILD_TESTS)
   add_test(NAME python_tests
-           COMMAND ${Python_EXECUTABLE} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+           COMMAND ${Python_EXECUTABLE} -m pytest -q -rs ${CMAKE_CURRENT_SOURCE_DIR}/tests)
   add_test(NAME example_quickstart_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/quickstart.py)
   add_test(NAME example_checkpoint_py

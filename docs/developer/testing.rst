@@ -208,3 +208,11 @@ Continuous integration
 The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
 petsc4py, caches the installation, then builds DecLib++ with the bindings
 (``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
+
+CTest prints a test's output only when it fails, and each CTest entry runs
+many tests (``declib_tests_np*`` the whole GoogleTest binary, ``python_tests``
+the whole pytest suite). After CTest, the ``Test summaries`` step runs
+``tools/test-summary.sh build``, which prints from
+``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
+passed, skipped or failed, with the names of skipped tests and pytest's skip
+reasons (``-rs``). Run it locally after ``ctest`` the same way.

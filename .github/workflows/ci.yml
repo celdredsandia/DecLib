@@ -90,6 +90,10 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      - name: Test summaries
+        if: always()
+        run: tools/test-summary.sh build
+
       - name: Convergence rates
         if: always()
         run: grep -h "rate" build/Testing/Temporary/LastTest.log | sort -u || true
