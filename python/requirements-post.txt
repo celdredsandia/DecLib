@@ -1,0 +1,9 @@
+# Python packages for reading checkpoint files and plotting (declib.post).
+# Installed by CI, the PETSc cache workflow and tools/cloud-setup.sh; all are
+# binary wheels. 3D plots off screen also need the system libraries libegl1
+# and libosmesa6, and animations to .mp4 need ffmpeg.
+h5py
+matplotlib>=3.7
+pyvista>=0.43
+imageio
+pillow

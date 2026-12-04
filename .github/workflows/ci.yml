@@ -33,16 +33,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: python/requirements-post.txt
 
       - name: Install system packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libopenmpi-dev openmpi-bin liblapack-dev libblas-dev libgtest-dev ninja-build
+            libopenmpi-dev openmpi-bin liblapack-dev libblas-dev libgtest-dev ninja-build \
+            ffmpeg libegl1 libosmesa6
 
       - name: Install Python packages
         # petsc4py 3.22 needs Cython < 3.1 and a setuptools that still has dry_run.
-        run: pip install numpy "cython==3.0.11" "setuptools==75.8.0" wheel pybind11 pytest h5py
+        # The plotting packages (python/requirements-post.txt) are wheels; the pip cache keeps them.
+        run: |
+          pip install numpy "cython==3.0.11" "setuptools==75.8.0" wheel pybind11 pytest
+          pip install -r python/requirements-post.txt
 
       - name: Restore PETSc
         id: petsc-cache
