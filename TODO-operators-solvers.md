@@ -2,7 +2,7 @@
 
 This file is a plan, not documentation. It describes the classes to add, how
 they build on the operators that exist now, how they are tested and
-documented, and the choices left open. When the work is done this file is
+documented, and the decisions Chris made on it (section L). When the work is done this file is
 deleted and the matching item of `TODO.md` is removed.
 
 Scope, as requested:
@@ -19,11 +19,17 @@ Scope, as requested:
    case for an identity (or diagonal) left-hand side, so that explicit time
    stepping costs one operator evaluation per stage and no Krylov solve.
 
+Added in Chris's review: public pointwise algebra and special functions on
+forms (B.6), and a capability contract under which every operator provides
+its action, adjoint action, assembly, adjoint assembly, Jacobian and
+Jacobian adjoint, assembled and matrix-free (C.5).
+
 Contents
 
 - A. What exists now
 - B. `ComposedOperator` (item 1)
-- C. Jacobians and approximate Jacobians (item 1)
+- C. Jacobians and approximate Jacobians (item 1), and the capability
+  contract (C.5): actions, adjoints, assembly and Jacobians for every operator
 - D. `MultiFormSpace`, `MultiForm`, `MultiOperator` (item 2)
 - E. `LinearProblem`, `LinearSolver` (item 4)
 - F. `NonlinearProblem`, `NonlinearSolver` (item 3)
@@ -32,7 +38,7 @@ Contents
 - I. Tests
 - J. Documentation and examples
 - K. Order of work
-- L. Open questions for Chris (defaults to confirm)
+- L. Decisions (confirmed by Chris on 2026-12-04)
 
 ---
 
@@ -215,6 +221,44 @@ in its second input; a nonlinear node makes everything below it nonlinear.
 framework and the regression test for it. `codifferential`,
 `hodge_laplacian`, `mass` and `lie_derivative` stay as they are.
 
+### B.6 Pointwise algebra and special functions
+
+Chris asked (decision L.13) for pointwise operations as a public
+capability: the usual algebra (addition, subtraction, multiplication,
+division, powers) and the common special functions, usable on their own and
+as nodes of composed operators (reaction terms, equations of state,
+solution-dependent coefficients).
+
+- **Which forms.** A pointwise value is only meaningful where a cochain
+  value is a point value or a density: 0-forms (primal or dual, values at
+  vertices) act on their values, and n-forms act on their densities
+  `v / |cell|`, with the result multiplied back by `|cell|`. Both operands
+  of a binary operation must have the same `FormType` (and, for n-forms, the
+  same complex). Any other degree throws `TypeError` when the node is
+  built. Vector-valued 0-forms act componentwise. Products between forms of
+  different degrees stay with `Wedge`.
+- **Operations.** On `Expr`s, `Form`s and scalars: `x + y`, `x - y`, `x * y`,
+  `x / y`, `pow(x, p)` (real `p`, and `pow(x, y)`), `-x`, scalar-and-form
+  mixes (`2.0 / x`, `x + 1`), and the functions `exp`, `log`, `sqrt`,
+  `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`,
+  `tanh`, `abs`, `min`, `max`. `abs`, `min` and `max` are not differentiable
+  at their kinks and use a one-sided derivative there (documented).
+  On a `Form`, `declib::pointwise::exp(f)` returns a new form; on an `Expr` it
+  builds a node.
+- **Class.** `PointwiseMap` is a `NonlinearOperator` (two-argument
+  operations go through `ComposedOperator`) evaluated by one Kokkos kernel
+  per node over the owned values; fusing a chain of pointwise nodes into one
+  kernel is an optimisation for later. C++ users can also pass their own
+  Kokkos-callable functor with its derivative,
+  `PointwiseMap::create(space, f, df)`. Python gets the built-in operations
+  (evaluated in C++); a Python callable is accepted too, evaluated on the
+  host through NumPy, and documented as slow.
+- **Derivatives.** The Jacobian of a unary node is the diagonal operator
+  `diag(f'(x))` (for n-forms the density scaling cancels), exact and
+  `is_diagonal()`, so it is its own transpose and assembles to a diagonal
+  matrix; a binary node gives one diagonal block per argument. Pointwise
+  nodes therefore always have exact Jacobians and adjoints.
+
 ## C. Jacobians and approximate Jacobians (item 1)
 
 ### C.1 Exact Jacobian by the chain rule
@@ -298,6 +342,80 @@ sparsity. Today `Compose::assemble` calls `MatMatMult(..., MAT_INITIAL_MATRIX,
 `|F(x + h dx) - F(x) - h J dx|` for a sequence of `h`, for the tests and for
 users debugging their own nonlinear operators (PETSc's `-snes_test_jacobian`
 works too, on assembled Jacobians).
+
+### C.5 The capability contract
+
+From Chris's review: every operator, composed or not, provides, where
+relevant, the **action**, the **adjoint action**, **assembly**, **adjoint
+assembly**, the **Jacobian** (assembled and as an action) and the
+**Jacobian adjoint** (assembled and as an action). The adjoints are needed
+for future work on differentiability (adjoint sensitivities, gradients
+through solvers), so they get the same care as the forward operators.
+
+"Adjoint" covers both adjoints DecLib++ already distinguishes: the
+algebraic transpose `A^T` of the coefficient matrix (`apply_transpose`),
+which reverse-mode differentiation needs, and the pairing adjoint
+`A^dagger : W^* -> V^*` (`pairing_adjoint()`), the metric-free adjoint of
+the DEC structure. The second is built from the first and the pairing
+signs, so the contract is stated for `A^T` and `pairing_adjoint()` follows.
+
+| Capability | `LinearOperator` A | `BilinearOperator` B at (a, b) | `NonlinearOperator` / `ComposedOperator` F at x | `MultiOperator` |
+|---|---|---|---|---|
+| Action | `apply` | `apply(a, b, c)` | `apply(x, y)` | `apply` |
+| Adjoint action | `apply_transpose`, `pairing_adjoint()` | through its Jacobian | through its Jacobian | blockwise transposes |
+| Assembly | `assemble` | n/a | n/a | `assemble` (nest or monolithic) |
+| Adjoint assembly | `assemble_transpose` (new) | n/a | n/a | `assemble_transpose` |
+| Jacobian action | A itself | `jacobian(a, b)` = `[fix_right(b), fix_left(a)]` (new, a 1 x 2 `MultiOperator`) | `jacobian(x)->apply`, `apply_jacobian(x, v, out)` (new) | itself |
+| Jacobian assembled | `assemble` | `jacobian(a, b)->assemble()` | `jacobian(x)->assemble()` | itself |
+| Jacobian adjoint action | `apply_transpose` | `jacobian(a, b)->apply_transpose` | `apply_jacobian_transpose(x, w, out)` (new) | itself |
+| Jacobian adjoint assembled | `assemble_transpose` | `jacobian(a, b)->assemble_transpose()` | `jacobian(x)->assemble_transpose()` | itself |
+
+Rules:
+
+- **Matrix-free adjoints.** An adjoint action must not assemble when the
+  forward action does not. Today the default `apply_transpose` multiplies by
+  the transpose of the cached assembled matrix; that stays as the last
+  resort only. Checked in the code on 2026-12-04: `ExteriorDerivative`,
+  `HodgeStar`, `Trace`, `ProxyReconstruction`, the boundary operators,
+  `BoundaryProjection`, `LieLinearization` and the algebra classes
+  override `apply_transpose`. The frozen-argument operators do not:
+  `FixedWedge` (cup product), `InFormOp` and `InVectorOp` (interior
+  product, including its linearization) and the generic `FixedArgument`.
+  They get transposed Kokkos kernels (the forward stencil weights applied as
+  a scatter). `MATSHELL`s already forward `MatMultTranspose`.
+- **`assemble_transpose(MatType)`** on `LinearOperator`: default
+  `MatTranspose` of the matrix assembled in the target type (no
+  `MatConvert`), with `assemble_into`-style reuse; COO-assembled operators
+  can assemble the transpose directly by swapping row and column indices.
+  `transpose(A)->assemble()` calls it.
+- **Jacobian-vector and vector-Jacobian products.** `NonlinearOperator`
+  gains `apply_jacobian(x, v, out)` (default `jacobian(x)->apply`) and
+  `apply_jacobian_transpose(x, w, out)` (default
+  `jacobian(x)->apply_transpose`), so a reverse-mode sweep does not have to
+  build Jacobian objects. `ComposedOperator` implements the second as a
+  reverse sweep over its graph: one forward pass that stores the
+  intermediate values, then the transposes of the node Jacobians applied in
+  reverse topological order, accumulating into the argument adjoints
+  (shared nodes sum their contributions). Its assembled Jacobian adjoint is
+  the transpose of the assembled Jacobian, blockwise for multi-form spaces
+  (`(J^T)_{ji} = (J_{ij})^T`).
+- **Approximate Jacobians** have adjoints too: the adjoint of the
+  approximation, documented as such and never presented as the exact
+  adjoint. WENO operators expose the adjoint of their Picard linearization
+  until the exact WENO Jacobian exists.
+- **Python** mirrors every entry of the table; a Python `NonlinearOperator`
+  subclass may override `apply_jacobian_transpose`, otherwise it falls back
+  to the transpose of its `jacobian()`.
+- **One test for the contract.** `tests/operator_contract.hpp` (and
+  `python/tests/operator_contract.py`) holds a generic checker run over
+  every concrete operator, every derived operator, composed operators and
+  multi-operators: action vs shell vs assembled; `<A v, w> = <v, A^T w>`
+  (matrix-free and assembled); `assemble_transpose()` equals the transpose
+  of `assemble()`; `<A x, beta> = <x, A^dagger beta>` in the pairing;
+  Jacobian Taylor test; Jacobian action vs assembled; Jacobian adjoint
+  action vs assembled; `apply_jacobian_transpose` equals
+  `jacobian(x)->apply_transpose`. A new operator joins the list in the
+  pull request that adds it (a rule added to `AGENTS.md`).
 
 ## D. `MultiFormSpace`, `MultiForm`, `MultiOperator` (item 2)
 
@@ -507,10 +625,11 @@ division.
   `LinearProblem::identity` and with the diagonal mass matrix, and the test
   suite checks that no `KSP` is created and that mass is conserved to
   round-off.
-- Wrapping PETSc `TS` (so that `TSRK`, `TSARKIMEX`, adaptivity, and so on
-  drive these problems) is left out of this plan (see L); the problem
-  classes are designed so that a `TS` adapter can reuse them (the
-  `sigma`/`tau` coefficients of F.1 are `TS`'s IJacobian shift).
+- Time integration itself lives in user libraries (decision L.11);
+  DecLib++ does not wrap PETSc `TS`. The problems give such libraries what
+  they need: the identity/diagonal fast path for explicit stages and the
+  `sigma`/`tau` coefficients of F.1 for implicit ones (the same shift a
+  `TS` IJacobian uses, so a user's own `TS` adapter stays thin).
 
 ## F. `NonlinearProblem`, `NonlinearSolver` (item 3)
 
@@ -654,9 +773,14 @@ identities rather than numbers where possible (`AGENTS.md`).
   `linearization()`; the reimplemented `LieDerivative` matches the old
   results to round-off and `d L_X = L_X d` still holds; `assemble_into()`
   after a parameter change equals a fresh `assemble()`.
-- **Pointwise nonlinear node for tests**: a small `PointwiseMap`
-  `NonlinearOperator` (applies `phi(v)` and `phi'(v)` to the values of a
-  form) gives nonlinear test problems; public if useful (see L).
+- **Pointwise algebra** (`tests/test_pointwise.cpp`): every operation and
+  function against the scalar function applied to 0-form values and n-form
+  densities; identities (`exp(log x) = x`, `sin^2 + cos^2 = 1`,
+  `x * (1/x) = 1`) to round-off; Jacobians by the Taylor test; type errors
+  for other degrees and mismatched types.
+- **Capability contract** (C.5): the generic checker over every operator,
+  including the new matrix-free transposes of the frozen wedge and interior
+  product operators and the reverse sweep of composed operators.
 - **Multi spaces** (`tests/test_multi.cpp`): component views share memory
   and write through; field index sets partition the global vector on every
   rank count; `MATNEST`, monolithic and shell agree; block pairing adjoint
@@ -683,8 +807,12 @@ identities rather than numbers where possible (`AGENTS.md`).
   time stepping with an identity or diagonal left-hand side, Jacobian modes,
   with C++ and Python examples.
 - **`products.rst`** gains a "Composed operators" section (expressions,
-  structure analysis, Jacobians, approximate and frozen linearizations); the
+  structure analysis, Jacobians, approximate and frozen linearizations,
+  the capability table of C.5) and a "Pointwise operations" section; the
   Lie derivative section points to it.
+- **`AGENTS.md`** gains the capability contract: a new operator provides
+  every relevant entry of the C.5 table, with matrix-free adjoints, and
+  joins the contract test.
 - **`concepts.rst`** gains "Multi-form spaces" (the mixed-space analogue,
   with a figure of the monolithic layout and its field index sets, drawn in
   `make_figures.py`).
@@ -702,63 +830,63 @@ identities rather than numbers where possible (`AGENTS.md`).
 Each item is a pull request on its own new branch from `main`, with its
 docs, tests and Python mirror in the same pull request.
 
-1. **Groundwork**: `LinearOperator::assemble_into` (with `MatProduct`
-   reuse in `Compose`), `LinearOperator::is_identity`,
-   `Form::copy_boundary_values_from`, and boundary data carried through
-   `MATSHELL` callbacks; `NonlinearOperator::approximate_jacobian` /
-   `has_exact_jacobian`.
-2. **`Expr` and `ComposedOperator`** with exact and approximate Jacobians,
-   single-space only (Jacobians as `OpPtr`), `LieDerivative` reimplemented.
-3. **`MultiFormSpace`, `MultiForm`, `MultiOperator`**, then multi-argument
+1. **Groundwork and the capability contract**: `LinearOperator::assemble_into`
+   (with `MatProduct` reuse in `Compose`), `assemble_transpose`,
+   `is_identity`; matrix-free transposes for the frozen wedge and interior
+   product operators; `NonlinearOperator::approximate_jacobian`,
+   `has_exact_jacobian`, `apply_jacobian`, `apply_jacobian_transpose`;
+   `BilinearOperator::jacobian`; the contract test over every existing
+   operator; `Form::copy_boundary_values_from` and boundary data carried
+   through `MATSHELL` callbacks.
+2. **Pointwise algebra and special functions** (`PointwiseMap`, the
+   `declib::pointwise` functions on `Form`s), with Python.
+3. **`Expr` and `ComposedOperator`** with exact and approximate Jacobians,
+   their adjoints (reverse sweep), pointwise nodes, single-space only
+   (Jacobians as `OpPtr`), `LieDerivative` reimplemented.
+4. **`MultiFormSpace`, `MultiForm`, `MultiOperator`**, then multi-argument
    composed operators with `MultiOperator` Jacobians.
-4. **`LinearProblem`, `LinearSolver`**: identity/diagonal fast path, block
+5. **`LinearProblem`, `LinearSolver`**: identity/diagonal fast path, block
    systems with fieldsplit, null spaces, `inverse()` moved onto it,
    quickstart and mixed Poisson examples, explicit advection example.
-5. **`NonlinearProblem`, `NonlinearSolver`**: Jacobian modes, essential and
+6. **`NonlinearProblem`, `NonlinearSolver`**: Jacobian modes, essential and
    natural conditions, `attach`/`SnesResidual` replaced, advection example
    moved, nonlinear Poisson example.
 
-## L. Open questions for Chris (defaults to confirm)
+## L. Decisions (confirmed by Chris on 2026-12-04)
 
-1. **Expression syntax.** Build composed operators from an explicit `Expr`
-   graph with `Expr::argument` / `Expr::parameter` leaves and call syntax
-   `A(x)`, `B(a, b)`, `F(x)` on expressions. *Default: yes.* (Alternative:
-   extend only the existing `OpPtr` overloads, which cannot express
-   bilinear nodes with two unknowns or multiple outputs.)
-2. **`ComposedOperator` as its own class** over `MultiFormSpace`s, with
-   `as_linear()` / `as_bilinear()` / `as_nonlinear()` views, rather than a
-   subclass of `NonlinearOperator`. *Default: own class.*
-3. **Default Jacobian.** `JacobianMode::Auto`: exact and assembled when
-   every node has an exact Jacobian, otherwise Jacobian-free Newton–Krylov
-   (finite-difference `Amat`) preconditioned with the assembled approximate
-   Jacobian. *Default: yes.*
-4. **`MultiForm` storage.** One monolithic `VECKOKKOS` vector in the
-   `DMComposite` ordering with components as zero-copy views (not `VECNEST`,
-   which much of PETSc supports poorly). *Default: monolithic.*
-5. **`MultiOperator::assemble` default type.** `MATNEST` (best for
-   `PCFIELDSPLIT`), monolithic `MATAIJKOKKOS` on request (direct solvers,
-   AMG on the whole system). *Default: `MATNEST`.*
-6. **Components on different manifolds.** Require all components of a
-   `MultiFormSpace` to share one `DiscreteManifold` (one partition) for now.
-   *Default: same manifold; coupling different grids is a later item.*
-7. **Identity/diagonal fast path.** Provide `LinearProblem::identity()` and
-   also detect identity and diagonal left-hand sides automatically
-   (`strategy = Auto`), with `strategy = Krylov` to force a `KSP`.
-   *Default: both.*
-8. **Divergence.** Solvers throw on divergence by default (as `inverse()`
-   does), with an option to return the result instead. *Default: throw.*
-9. **`NonlinearOperator::attach` and `SnesResidual`.** Remove them and move
-   their users to `NonlinearProblem` / `NonlinearSolver` (DecLib++ has no
-   outside users yet). *Default: remove.* (Alternative: keep as thin
-   wrappers.)
+Chris accepted every proposed default in his review of the plan, and
+widened two points (13, and the capability contract, 14).
+
+1. **Expression syntax**: an explicit `Expr` graph with `Expr::argument` /
+   `Expr::parameter` leaves and call syntax `A(x)`, `B(a, b)`, `F(x)`.
+2. **`ComposedOperator` is its own class** over `MultiFormSpace`s, with
+   `as_linear()` / `as_bilinear()` / `as_nonlinear()` views.
+3. **Default Jacobian** `JacobianMode::Auto`: exact and assembled when every
+   node has an exact Jacobian, otherwise Jacobian-free Newton–Krylov
+   preconditioned with the assembled approximate Jacobian.
+4. **`MultiForm` storage**: one monolithic `VECKOKKOS` vector
+   (`DMComposite` ordering), components as zero-copy views.
+5. **`MultiOperator::assemble` default**: `MATNEST`; monolithic
+   `MATAIJKOKKOS` on request.
+6. **Same manifold**: all components of a `MultiFormSpace` share one
+   `DiscreteManifold`.
+7. **Identity/diagonal fast path**: both `LinearProblem::identity()` and
+   automatic detection (`strategy = Auto`), with `strategy = Krylov` to force
+   a `KSP`.
+8. **Divergence**: solvers throw by default, with an option to return the
+   result instead.
+9. **`NonlinearOperator::attach` and `SnesResidual` are removed**; their
+   users move to `NonlinearProblem` / `NonlinearSolver`.
 10. **`inverse()`** keeps its API and is reimplemented on `LinearSolver`.
-    *Default: yes.*
-11. **Time integrators.** A `TS` wrapper (explicit RK, IMEX, adaptivity)
-    is out of this plan and gets its own plan later; this plan only makes
-    sure the problems fit it. *Default: separate plan.*
-12. **Field names.** Optional names on `MultiFormSpace`; without them the
-    fields are `"0"`, `"1"`, ... as in PETSc's `PCFIELDSPLIT`.
-    *Default: yes.*
-13. **`PointwiseMap`.** Make the pointwise nonlinear operator used by the
-    tests public (scalar functions of 0-form and n-form values, with
-    derivative), useful for reaction terms. *Default: public.*
+11. **Time integration** is done separately, in user libraries; DecLib++
+    does not wrap `TS`.
+12. **Field names**: optional names on `MultiFormSpace` fields, used for the
+    fieldsplit prefixes; default `"0"`, `"1"`, ...
+13. **Pointwise operations are public**, with the usual algebra
+    (addition, subtraction, multiplication, division, powers) and common
+    special functions (trigonometric, exponential, and so on); see B.6.
+14. **Capability contract**: every operator, including composed ones,
+    provides where relevant the action, adjoint action, assembly, adjoint
+    assembly, Jacobian (assembled and action) and Jacobian adjoint
+    (assembled and action); the adjoints are needed for future
+    differentiability work. See C.5.

@@ -143,7 +143,11 @@ operators, with exact and approximate Jacobians), `MultiFormSpace`,
 `MATNEST`), `LinearProblem`/`LinearSolver` on `KSP` (with an identity or
 diagonal left-hand side for explicit time stepping) and
 `NonlinearProblem`/`NonlinearSolver` on `SNES` are planned in
-`TODO-operators-solvers.md`, with open choices listed for Chris to confirm.
+`TODO-operators-solvers.md`, together with public pointwise algebra and
+special functions on forms, and a capability contract (action, adjoint
+action, assembly, adjoint assembly, Jacobian and Jacobian adjoint, each
+assembled and matrix-free) for every operator. Chris confirmed the plan's
+decisions on 2026-12-04.
 
 Done when: every item of that plan is merged with its tests and docs, and
 the plan file is deleted.
