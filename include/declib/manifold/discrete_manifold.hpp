@@ -79,7 +79,7 @@ public:
      * @brief The (cached) space of forms of type @p type on the boundary \f$\partial M\f$.
      *
      * See BoundaryFormSpace. Same as `space(type)->boundary_space()`.
-     * @throws TypeError for \f$n\f$-forms, or without DualBoundary::Extended.
+     * @throws TypeError for \f$n\f$-forms.
      */
     [[nodiscard]] SpacePtr boundary_space(const FormType& type) const;
 

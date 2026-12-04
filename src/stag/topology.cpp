@@ -244,12 +244,6 @@ Mat Topology<Dim>::incidence(CellSet cells) const
 }
 
 template <int Dim>
-DualBoundary Topology<Dim>::dual_boundary() const noexcept
-{
-    return options_.dual_boundary;
-}
-
-template <int Dim>
 int Topology<Dim>::stencil_width() const noexcept
 {
     return options_.stencil_width;

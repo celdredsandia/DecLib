@@ -66,8 +66,8 @@ Runtime form types
    parameter in the structured backend.
 
 Extended dual boundary
-   :cpp:enumerator:`declib::DualBoundary::Extended` is the default for
-   non-periodic grids.
+   On non-periodic grids the dual complex is always closed by extended dual
+   cells lying in the boundary.
 
 Boundary conditions
    Essential conditions are constrained dofs on the form space

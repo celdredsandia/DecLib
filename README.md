@@ -54,7 +54,10 @@ Implemented and tested on CPU (OpenMP backend):
   (`Trace`) and natural boundary data of dual-hosted ones, one value per
   boundary cell; the boundary star is a diagonal, assemblable operator
   between them with codimension-1 measures, and the boundary pairing makes
-  summation by parts exact with its boundary term.
+  summation by parts exact with its boundary term. The boundary exterior
+  derivative (`BoundaryExteriorDerivative`) acts on boundary spaces of both
+  complexes (d∘d = 0, tr d = d tr, Stokes on the boundary cells), and
+  essential conditions can be given as boundary forms.
 - Connections and the covariant exterior derivative d∇ for tangent-,
   cotangent- and R^r-valued forms. Forms use the global Cartesian frame, so
   the connection is trivial on every geometry and d∇ is d on each fiber

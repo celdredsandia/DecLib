@@ -131,8 +131,7 @@ private:
  *
  * For convenience either argument may also be a form of the domain space
  * behind its boundary space; it is then read through
- * Form::boundary_values() (its trace, or its natural boundary data). Needs
- * DualBoundary::Extended. On a grid that is periodic in every direction the
+ * Form::boundary_values() (its trace, or its natural boundary data). On a grid that is periodic in every direction the
  * boundary is empty and the pairing is zero.
  */
 class BoundaryTopologicalPairing {

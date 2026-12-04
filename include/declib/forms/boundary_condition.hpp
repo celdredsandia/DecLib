@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -11,6 +12,8 @@
 #include "declib/geometry/geometry.hpp"
 
 namespace declib {
+
+class Form;
 
 /// @brief Low or high end of a structured-grid axis.
 enum class Side {
@@ -67,8 +70,8 @@ private:
  * relative to a part of \f$\partial M\f$).
  *
  * Natural (weak) conditions are not expressed with this class: they are
- * values on the extended dual boundary cells, see DualBoundary::Extended
- * and Form::set_boundary_values().
+ * values on the extended dual boundary cells, see
+ * Form::set_boundary_values().
  */
 struct EssentialCondition {
     BoundaryRegion region = BoundaryRegion::all(); ///< Where the condition holds.
@@ -76,6 +79,18 @@ struct EssentialCondition {
     std::optional<FormFunction> value;
     /// @brief How @ref value is read; degree-1 forms in 2D must say. See FieldKind.
     FieldKind kind = FieldKind::Components;
+    /**
+     * @brief Prescribed values as a form on the boundary, instead of @ref value.
+     *
+     * A form of the constrained space's boundary_space() (one value per
+     * primal boundary cell, as Trace gives); the condition fixes the values
+     * on the cells in @ref region to it. Set at most one of @ref value and
+     * @ref boundary_value; see from_boundary_form().
+     */
+    std::shared_ptr<const Form> boundary_value;
+
+    /// @brief The condition that fixes the values in @p region to the boundary form @p g.
+    [[nodiscard]] static EssentialCondition from_boundary_form(BoundaryRegion region, const Form& g);
 };
 
 } // namespace declib

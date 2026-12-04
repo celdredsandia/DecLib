@@ -32,7 +32,7 @@ public:
      * @brief Build the trace on @p domain.
      * @param domain Space of \f$k\f$-forms, \f$k \le n-1\f$, hosted on the primal complex.
      * @throws TypeError for \f$n\f$-forms, forms hosted on the dual complex,
-     *         a boundary space, or without DualBoundary::Extended.
+     *         or a boundary space.
      */
     [[nodiscard]] static std::shared_ptr<const Trace> create(SpacePtr domain);
 

@@ -149,8 +149,11 @@ class EssentialCondition:
 
     region: BoundaryRegion = field(default_factory=BoundaryRegion.all)
     """Where the condition holds."""
-    value: Callable | None = None
-    """``value(*x)``, as for :meth:`FormSpace.from_function`; ``None`` means zero."""
+    value: Callable | Form | None = None
+    """``value(*x)``, as for :meth:`FormSpace.from_function`; or a form of the
+    constrained space's :meth:`~FormSpace.boundary_space` (one value per
+    primal boundary cell, as :class:`~declib.operators.Trace` gives); ``None``
+    means zero."""
     kind: FieldKind = FieldKind.COMPONENTS
     """How ``value`` is read; degree-1 forms in 2D must say, see :class:`FieldKind`."""
 
@@ -223,7 +226,7 @@ class FormSpace:
         :cpp:class:`declib::BoundaryFormSpace`): one value per primal
         boundary cell for forms hosted on the primal complex (traces), one
         value per boundary dual cell for forms hosted on the dual complex
-        (natural boundary data). Needs ``dual_boundary="extended"``.
+        (natural boundary data).
         """
         if self.is_boundary:
             raise TypeError("a boundary space has no boundary")
@@ -241,7 +244,8 @@ class FormSpace:
         forms on the dual complex take boundary data through the extended
         dual cells.
         """
-        impl = self._impl.with_essential([(c.region._impl, c.value, c.kind.value) for c in conditions])
+        impl = self._impl.with_essential([(c.region._impl, c.value._impl if isinstance(c.value, Form) else c.value,
+                                           c.kind.value) for c in conditions])
         space = FormSpace._from_impl(self.manifold, self.type, impl)
         space.essential_conditions = tuple(self.essential_conditions) + tuple(conditions)
         return space
