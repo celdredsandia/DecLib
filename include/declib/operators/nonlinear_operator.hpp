@@ -16,6 +16,8 @@
 
 namespace declib {
 
+class SnesResidual;
+
 /**
  * @brief A differentiable nonlinear map \f$F : V \to W\f$.
  *
@@ -43,14 +45,109 @@ public:
     [[nodiscard]] virtual OpPtr jacobian(const Form& x) const = 0;
 
     /**
-     * @brief Install residual \f$F(x) - b\f$ and Jacobian callbacks on @p snes.
+     * @brief Install the residual \f$R(x) = \sigma x + \tau F(x) - b\f$ and
+     *        its assembled Jacobian \f$\sigma I + \tau DF(x)\f$ on @p snes.
      *
-     * Requires domain() and range() to have the same layout.
+     * Starts with \f$\sigma = 0\f$, \f$\tau = 1\f$ (the residual
+     * \f$F(x) - b\f$) and a copy of @p b. The returned handle changes
+     * \f$b\f$, \f$\sigma\f$ and \f$\tau\f$ between solves, so one `SNES`
+     * serves a sequence of related equations, such as the stage equations
+     * \f$Y - h\,G(Y) = r\f$ of an implicit Runge–Kutta method
+     * (\f$\sigma = 1\f$, \f$\tau = -h\f$, \f$b = r\f$, \f$F = G\f$). State
+     * the operator holds by reference, such as the vector field of a
+     * LieDerivative, can change between solves too, for example to the time
+     * of the next stage.
+     *
+     * The `SNES` keeps the residual alive; the handle may be dropped.
+     * Attaching again replaces the previous residual. `SNES` options that
+     * act on the Jacobian, such as `-snes_mf_operator` (Jacobian-free
+     * Newton–Krylov preconditioned with the assembled Jacobian) or
+     * `-snes_lag_jacobian`, work as usual.
+     *
+     * @return The installed residual.
+     * @throws TypeError if domain() and range() have different layouts, or
+     *         @p b is not in range().
      */
-    void attach(SNES snes, const Form& b) const;
+    std::shared_ptr<SnesResidual> attach(SNES snes, const Form& b) const;
+
+    /// @brief attach(snes, b) with \f$b = 0\f$.
+    std::shared_ptr<SnesResidual> attach(SNES snes) const;
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;
+};
+
+/// @brief Shared pointer to an immutable NonlinearOperator.
+using NonlinearPtr = std::shared_ptr<const NonlinearOperator>;
+
+/**
+ * @brief The residual \f$R(x) = \sigma x + \tau F(x) - b\f$ that
+ *        NonlinearOperator::attach() installs on a `SNES`.
+ *
+ * Holds the operator \f$F\f$ and its own copy of \f$b\f$. Changes made
+ * through set_rhs(), rhs() and set_coefficients() are seen by the next
+ * residual and Jacobian evaluation. A Jacobian that the `SNES` lags (for
+ * example with `SNESSetLagJacobian()`) is not reassembled when the
+ * coefficients change; ask for a new one with `SNESSetLagJacobian(snes, -2)`.
+ *
+ * @code
+ * // Implicit midpoint for u' = -L(u): Y - (dt/2)(-L(Y)) = u, then u <- 2Y - u.
+ * auto R = L->attach(snes);
+ * R->set_coefficients(1, 0.5 * dt);
+ * for (int n = 0; n < steps; ++n) {
+ *     R->set_rhs(u);
+ *     Form Y = u.copy();
+ *     SNESSolve(snes, nullptr, Y.global_vec());
+ *     u.scale(-1).axpy(2, Y);
+ * }
+ * @endcode
+ */
+class SnesResidual {
+public:
+    /// @cond INTERNAL
+    SnesResidual(NonlinearPtr F, Form b);
+    /// @endcond
+
+    /// @brief The operator \f$F\f$.
+    [[nodiscard]] const NonlinearOperator& op() const noexcept { return *F_; }
+
+    /// @brief The right-hand side \f$b\f$, in the operator's range; may be changed in place.
+    [[nodiscard]] Form& rhs() noexcept { return b_; }
+
+    /// @brief The right-hand side \f$b\f$.
+    [[nodiscard]] const Form& rhs() const noexcept { return b_; }
+
+    /**
+     * @brief Copy the values of @p b into rhs().
+     * @throws TypeError unless @p b has the type of the operator's range.
+     */
+    void set_rhs(const Form& b);
+
+    /**
+     * @brief Set \f$\sigma\f$ (@p shift) and \f$\tau\f$ (@p scale).
+     * @throws TypeError if @p shift is not zero and the operator's domain
+     *         and range have different types (\f$\sigma x\f$ would not be in
+     *         the range).
+     */
+    void set_coefficients(Scalar shift, Scalar scale);
+
+    /// @brief \f$\sigma\f$, the coefficient of \f$x\f$.
+    [[nodiscard]] Scalar shift() const noexcept { return shift_; }
+
+    /// @brief \f$\tau\f$, the coefficient of \f$F(x)\f$.
+    [[nodiscard]] Scalar scale() const noexcept { return scale_; }
+
+    /// @brief \f$r = R(x)\f$, as the `SNES` evaluates it.
+    void residual(const Form& x, Form& r) const;
+
+    /// @brief \f$DR(x) = \sigma I + \tau DF(x)\f$; just \f$DF(x)\f$ when \f$\sigma = 0\f$, \f$\tau = 1\f$.
+    [[nodiscard]] OpPtr jacobian(const Form& x) const;
+
+private:
+    NonlinearPtr F_;
+    Form b_;
+    Scalar shift_ = 0;
+    Scalar scale_ = 1;
 };
 
 /**
@@ -80,9 +177,6 @@ public:
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;
 };
-
-/// @brief Shared pointer to an immutable NonlinearOperator.
-using NonlinearPtr = std::shared_ptr<const NonlinearOperator>;
 
 /// @brief Shared pointer to an immutable Functional.
 using FunctionalPtr = std::shared_ptr<const Functional>;
