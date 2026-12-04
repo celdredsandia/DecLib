@@ -79,8 +79,8 @@ except ImportError as _err:
     _import_error = _err
 
     def __getattr__(name: str):
-        if name.startswith("__"):
-            raise AttributeError(name)
+        if name not in __all__:  # lets `from declib import post` import the submodule
+            raise AttributeError(f"module 'declib' has no attribute {name!r}")
         raise ImportError(
             f"declib.{name} needs the compiled extension declib._core and petsc4py "
             f"({_import_error}); only declib.post works without them"
