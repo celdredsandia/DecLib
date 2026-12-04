@@ -476,3 +476,86 @@ def test_plot_3d(dl, tmp_path):
         post.plot_scalar_3d(d["F"])
     with pytest.raises(TypeError, match="plot_scalar_3d"):
         post.plot_vector_3d(d["p0"])
+
+
+# ---------------------------------------------------------------------------
+# Animations
+
+
+def write_series(dl, path, n, steps=4, cells=6):
+    """A travelling wave u (0-form) and a 1-form w saved at ``steps`` times on a periodic mesh."""
+    S = dl.Orientation.STRAIGHT
+    topo = dl.StagTopology((cells,) * n, boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+        for s in range(steps):
+            c = 0.1 * s
+            f.save(M.space(0, S).from_function(lambda *x, c=c: (1 + s) * math.sin(2 * math.pi * (x[0] - c))),
+                   "u", time=c)
+            if n > 1:
+                f.save(M.space(1, S).from_vector_field(
+                    lambda *x, c=c: (math.sin(2 * math.pi * (x[0] - c)),) + (1.0,) * (n - 1),
+                    kind=dl.FieldKind.ONE_FORM), "w", time=c)
+    return path
+
+
+def gif_frames(path):
+    from PIL import Image
+
+    with Image.open(path) as im:
+        return im.n_frames
+
+
+@pytest.mark.filterwarnings("ignore:Animation was deleted")
+def test_animate_1d_2d(dl, tmp_path):
+    pytest.importorskip("PIL")
+    from matplotlib.animation import FuncAnimation
+
+    p1 = write_series(dl, tmp_path / "a1.h5", 1)
+    assert post.default_plot(post.load_form(p1, "u", step=0)) is post.plot_1d
+    out = post.animate(p1, "u", tmp_path / "u1.gif", fps=4)
+    assert out == str(tmp_path / "u1.gif") and gif_frames(out) == 4
+    # Global limits: the y range covers every step (amplitude 1 + s, s = 0..3).
+    anim = post.animate(p1, "u", steps=[0, -1])
+    assert isinstance(anim, FuncAnimation)
+    lo, hi = anim._fig.axes[0].get_ylim()
+    assert lo < -3.9 and hi > 3.9
+    anim = post.animate(p1, "u", steps=slice(0, None, 2), clim="per_frame", title="step {step}")
+    assert anim._fig.axes[0].get_title() == "step 0"
+    plt.close("all")
+
+    p2 = write_series(dl, tmp_path / "a2.h5", 2)
+    assert post.default_plot(post.load_form(p2, "u", step=0)) is post.plot_scalar_2d
+    assert post.default_plot(post.load_form(p2, "w", step=0)) is post.plot_vector_2d
+    assert gif_frames(post.animate(p2, "u", tmp_path / "u2.gif", steps=slice(1, 3))) == 2
+    assert gif_frames(post.animate(p2, "w", tmp_path / "w2.gif", kind="one_form")) == 4
+    assert gif_frames(post.animate(p2, "w", tmp_path / "m2.gif", kind="one_form", style="magnitude",
+                                   clim=(0.0, 2.0))) == 4
+    anim = post.animate(p2, "u", clim=(-1.0, 1.0), title=lambda t: f"{t:.1f}")
+    qm = quadmesh(anim._fig.axes[0])
+    assert qm.get_clim() == (-1.0, 1.0)
+    assert anim._fig.axes[0].get_title() == "0.0"
+    plt.close("all")
+
+    with pytest.raises(ValueError, match="clim"):
+        post.animate(p1, "u", clim="bad")
+    with pytest.raises(ValueError, match="format"):
+        post.animate(p1, "u", tmp_path / "u.avi")
+    with pytest.raises(ValueError, match="no steps"):
+        post.animate(p1, "u", steps=[])
+    with pytest.raises(TypeError, match="plot must be"):
+        post.animate(p1, "u", plot=print)
+    plt.close("all")
+
+
+@pytest.mark.filterwarnings("ignore:Animation was deleted")
+def test_animate_3d(dl, tmp_path):
+    pytest.importorskip("pyvista")
+    pytest.importorskip("PIL")
+    p3 = write_series(dl, tmp_path / "a3.h5", 3, steps=3, cells=4)
+    assert post.default_plot(post.load_form(p3, "w", step=0)) is post.plot_vector_3d
+    assert gif_frames(post.animate(p3, "u", tmp_path / "u3.gif")) == 3
+    assert gif_frames(post.animate(p3, "w", tmp_path / "w3.gif", kind="one_form", stride=1)) == 3
+    with pytest.raises(ValueError, match="output file"):
+        post.animate(p3, "u")

@@ -22,9 +22,11 @@ Plotting:
   :func:`mesh_entities` gives the same geometry as arrays;
 - :func:`plot_1d` plots 0- and 1-forms in 1D, :func:`plot_scalar_2d` and
   :func:`plot_vector_2d` scalars and vectors in 2D (matplotlib), and
-  :func:`plot_scalar_3d` and :func:`plot_vector_3d` in 3D (pyvista).
+  :func:`plot_scalar_3d` and :func:`plot_vector_3d` in 3D (pyvista);
+- :func:`animate` turns any of these into an animation of a time series.
 """
 
+from declib.post.animation import animate, default_plot
 from declib.post.fields import (
     density,
     difference,
@@ -54,6 +56,8 @@ from declib.post.plot2d import plot_scalar_2d, plot_vector_2d
 from declib.post.plot3d import plot_scalar_3d, plot_vector_3d
 
 __all__ = [
+    "animate",
+    "default_plot",
     "BoundaryData",
     "FormData",
     "MeshData",

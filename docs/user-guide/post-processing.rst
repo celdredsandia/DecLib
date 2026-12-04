@@ -346,3 +346,43 @@ axis by default) or :math:`|v|` with any of the scalar styles
                 upward component, coloured by their length.
 
           ``plot_vector_3d(F, stride=2)`` for a 2-form
+
+Animations
+----------
+
+:func:`~declib.post.animation.animate` turns any of the field plots into an
+animation of a time series. It reads one step at a time and updates the
+artists of the first frame in place, so series larger than memory work.
+
+.. code-block:: python
+
+   post.animate("heat.h5", "q", "q.gif")                       # 2D scalar, all steps
+   post.animate("heat.h5", "grad_q", "grad.mp4", fps=20)       # saved proxy: arrows
+   post.animate("run.h5", "u", "u.gif", kind="one_form", style="magnitude", steps=slice(0, None, 5))
+   post.animate("run3d.h5", "rho", "rho.gif", style="isosurface", levels=4)
+   anim = post.animate("run1d.h5", "u")                         # 1D/2D without a file
+   anim.to_jshtml()                                             # in a notebook
+
+The plot function is chosen from the dimension and the form
+(:func:`~declib.post.animation.default_plot`: degree-1 forms,
+:math:`(n-1)`-forms and vector proxies are vectors) or given with
+``plot=``; other keywords go to it. ``clim="global"`` (the default) fixes
+the colour limits, the y range in 1D and the arrow scale to the range over
+all shown steps, which costs one extra pass over the file; ``"per_frame"``
+rescales every frame (1D and 2D) and a pair of floats fixes them. ``title``
+is a format string with ``t``, ``step`` and ``name``, or a function of the
+time. ``.gif`` files are written with pillow and ``.mp4`` files with
+ffmpeg (matplotlib's writer in 1D and 2D, imageio-ffmpeg in 3D). Without
+``output``, 1D and 2D animations are returned as a
+``matplotlib.animation.FuncAnimation``; 3D animations need a file.
+
+A complete example
+------------------
+
+``examples/plot_checkpoint.py`` reads the file written by
+``examples/checkpoint.py`` (the heat equation on the periodic unit square),
+prints the norms of every step, plots the mesh, the last step and the
+gradient, and writes an animation. It runs as part of the test suite.
+
+.. literalinclude:: ../../examples/plot_checkpoint.py
+   :language: python
