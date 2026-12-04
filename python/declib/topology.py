@@ -109,3 +109,13 @@ class StagTopology(Topology):
         out = cls.__new__(cls)
         out._impl = impl
         return out
+
+    @property
+    def cells(self) -> tuple[int, ...]:
+        """Elements per axis."""
+        return tuple(self._impl.stag_shape()[0])
+
+    @property
+    def periodic(self) -> tuple[bool, ...]:
+        """Whether each axis is periodic."""
+        return tuple(self._impl.stag_shape()[1])

@@ -251,6 +251,43 @@ Real spacing(const PyGeometry& g, int axis)
     throw TypeError("spacing() needs a UniformGeometry");
 }
 
+// Cells and periodicity of a structured topology, for declib.post.
+py::tuple stag_shape(const PyTopology& t)
+{
+    const auto get = [&]<int Dim>() -> py::tuple {
+        const auto* s = dynamic_cast<const stag::Topology<Dim>*>(t.p.get());
+        if (!s) throw TypeError("cells() needs a structured topology");
+        py::list cells, periodic;
+        for (int a = 0; a < Dim; ++a) {
+            cells.append(s->options().cells[a]);
+            periodic.append(s->periodic(a));
+        }
+        return py::make_tuple(cells, periodic);
+    };
+    switch (t.p->dimension()) {
+    case 1: return get.template operator()<1>();
+    case 2: return get.template operator()<2>();
+    default: return get.template operator()<3>();
+    }
+}
+
+// Lengths and origin of a uniform geometry.
+py::tuple uniform_extent(const PyGeometry& g)
+{
+    const auto get = [&]<int Dim>(const stag::UniformGeometry<Dim>* u) -> py::tuple {
+        py::list lengths, origin;
+        for (int a = 0; a < Dim; ++a) {
+            lengths.append(u->length(a));
+            origin.append(u->origin(a));
+        }
+        return py::make_tuple(lengths, origin);
+    };
+    if (auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(g.p.get())) return get(u);
+    throw TypeError("lengths() needs a UniformGeometry");
+}
+
 // omega(*x) returns a float or a sequence of components.
 FormFunction form_function(py::object omega)
 {
@@ -308,7 +345,8 @@ PYBIND11_MODULE(_core, m)
         .def("num_global", [](const PyTopology& t, const std::string& c, int k) { return t.p->num_global(cellset(c, k)); })
         .def("incidence", [](const PyTopology& t, const std::string& c, int k) {
             return wrap_owned(t.p->incidence(cellset(c, k)));
-        });
+        })
+        .def("stag_shape", &stag_shape);
     m.def("StagTopology", &make_stag_topology, py::arg("cells"), py::arg("boundary"), py::arg("stencil_width"), py::arg("comm") = py::none());
 
     py::class_<PyGeometry>(m, "Geometry")
@@ -316,7 +354,8 @@ PYBIND11_MODULE(_core, m)
             return g.p->dual_placement() == DualPlacement::Circumcentric ? "circumcentric" : "barycentric";
         })
         .def("is_orthogonal", [](const PyGeometry& g) { return g.p->is_orthogonal(); })
-        .def("spacing", &spacing);
+        .def("spacing", &spacing)
+        .def("uniform_extent", &uniform_extent);
     m.def("UniformGeometry", &make_uniform_geometry);
 
     py::class_<BoundaryRegion>(m, "BoundaryRegion")

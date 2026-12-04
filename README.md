@@ -68,6 +68,16 @@ Implemented and tested on CPU (OpenMP backend):
   restarts in append mode, files independent of the number of MPI ranks.
   Point values and vector proxies of k-forms at cell centres or vertices
   (`ProxyReconstruction`), and XDMF files for ParaView and VisIt.
+- Post-processing in Python without PETSc (`declib.post`, h5py and NumPy):
+  checkpoint files into NumPy arrays (repeated periodic plane dropped, time
+  series read step by step), densities, vector proxies identical to
+  `ProxyReconstruction`, norms, differences and exact restriction to
+  coarser meshes. Mesh plots of the primal and dual complexes (matplotlib in
+  1D/2D, pyvista in 3D) with interior and boundary cells, quadrature points,
+  tangents, normals and index labels. Field plots of 0- and 1-forms in 1D,
+  scalars and vectors (quiver or magnitude) in 2D with matplotlib, and in
+  3D with pyvista (slices, volume, isosurfaces, glyphs), and animations of
+  time series as GIF or MP4.
 - Python bindings (pybind11) with petsc4py interop.
 - A CMake package: `find_package(DecLib)` from an install prefix or a build
   tree gives the target `DecLib::declib` with its dependencies.

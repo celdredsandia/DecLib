@@ -105,7 +105,9 @@ machines with fewer cores.
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
    and second-order Poisson solves with inhomogeneous dual Dirichlet data.
 ``test_nonlinear.cpp``
-   SNES through ``NonlinearOperator::attach``, a Taylor test of the
+   SNES through ``NonlinearOperator::attach``, backward Euler steps that
+   change the attached residual's right-hand side and coefficients between
+   solves, the residual's Jacobian and type checks, a Taylor test of the
    Jacobian, and functional gradients.
 ``test_advection.cpp``
    Acceptance tests for the bilinear operators: the split advection operator is skew in the
@@ -159,6 +161,46 @@ Python interface, plus petsc4py interop and a Poisson solve with
 ``petsc4py.PETSc.KSP``. Its checkpoint tests (round trips, time series,
 append and truncate) are skipped without HDF5; the file layout test also
 needs ``h5py`` and is skipped without it.
+
+``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
+with the compiled extension and reads them back with h5py in 1D–3D, on both
+grid mappings, both orientations, every degree, scalar and rank-2 fibers,
+and periodic, bounded and mixed grids: linear forms on the primal complex
+and constant forms on either complex have the expected densities at the
+expected coordinates (this pins the stratum names, axis order, trimming and
+measures); ``post.proxy`` equals the C++ ``ProxyReconstruction`` for every
+reading and location; time series read by step, slice, list and time, and
+lazily, agree; boundary-space forms and natural boundary data load;
+``norms`` of constant forms give the domain volume; ``restrict`` of a fine
+de Rham map equals the coarse one; unknown format versions are refused; and
+``declib.post`` imports in a subprocess where the compiled extension and
+petsc4py are blocked. The file needs HDF5 and ``h5py`` and is skipped
+without them. The CTest ``example_plot_checkpoint_py`` runs
+``examples/plot_checkpoint.py`` on the file ``examples/checkpoint.py``
+wrote (a CTest fixture orders the two).
+
+``python/tests/test_post_plots.py`` covers the plots of :mod:`declib.post`
+with matplotlib's Agg backend and pyvista off screen, checking what is drawn
+rather than pixels. For meshes in 1D–3D, periodic, bounded and mixed: the
+number of cells of each complex and kind (one dual cell per primal cell,
+extended boundary dual cells paired with primal boundary cells, corner
+cells in two faces, storage slots at -1 or N), that dual :math:`n`-cells
+tile the domain, that quadrature weights sum to the cell measures, that
+tangents and normals follow ``orientation.py``, that ``plot_mesh`` draws
+exactly those cells for each ``which`` and ``part`` with the dual dashed in
+the overlay, and that its arrows and labels are the expected ones. For
+fields: ``plot_1d`` lines and stairs carry the values and densities on the
+right points and cells (periodic closure, half dual cells), the 2D colour
+plots hold the densities of the right cells, quiver arrows equal
+``post.proxy`` for both readings and locations, the 3D grids carry the
+values as point or cell data, glyphs have the right magnitudes, every
+pyvista dataset stays filled after the function returns and after an
+in-place update, and each function refuses the forms it does not plot. For
+animations: the default plot for each dimension and form, the number of
+frames written to GIF in 1D–3D for all steps, a slice and a list of steps,
+global colour limits covering every step, given limits and titles, and the
+errors for bad limits, formats, empty step lists and missing 3D output. It
+needs matplotlib (and pyvista for the 3D tests) and is skipped without them.
 
 Continuous integration
 ----------------------

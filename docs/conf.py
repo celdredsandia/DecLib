@@ -67,6 +67,8 @@ nitpick_ignore_regex = [
     ("cpp:identifier",
      r"(Vec|Mat|MatType|DM|IS|SNES|KSP|MPI_Comm|MATAIJKOKKOS|Petsc[A-Za-z]+|DMStag[A-Za-z]*|Kokkos(::.*)?)"),
     ("cpp:identifier", r"declib::stag"),
+    # Plotting libraries, imported only when a plot is drawn; no inventory.
+    ("py:class", r"(matplotlib|pyvista)\..*"),
 ]
 
 # Default role for `single backticks`: inline code.
@@ -161,7 +163,7 @@ intersphinx_mapping = {
 # don't flag references that only they can resolve.
 if os.environ.get("DECLIB_DOCS_OFFLINE") == "1":
     intersphinx_mapping = {}
-    nitpick_ignore_regex += [(r"py:(class|obj)", r"(collections\.abc\..*|enum\..*|True|False|None)")]
+    nitpick_ignore_regex += [(r"py:(class|obj)", r"(collections\.abc\..*|enum\..*|numpy\..*|os\..*|True|False|None)")]
 
 # -- HTML output --------------------------------------------------------------
 

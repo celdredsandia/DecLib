@@ -1,0 +1,358 @@
+"""Tests of declib.post: reading checkpoint files without DecLib++, densities, proxies and norms.
+
+The files are written with the compiled extension; declib.post reads them
+with h5py only.
+"""
+
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import declib as dl
+
+h5py = pytest.importorskip("h5py")
+from declib import post  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not dl.CheckpointFile.available(), reason="DecLib++ built without HDF5")
+
+B = dl.Boundary
+MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()]
+ORIENTATIONS = [dl.Orientation.STRAIGHT, dl.Orientation.TWISTED]
+CELLS = (4, 5, 6)
+LENGTHS = (1.0, 2.0, 3.0)
+ORIGIN = (0.5, 0.0, -1.0)
+
+
+def boundaries(n):
+    """Periodic, bounded, and mixed (bounded x and z, periodic y)."""
+    return [(B.PERIODIC,) * n, (B.GHOSTED,) * n, (B.GHOSTED, B.PERIODIC, B.GHOSTED)[:n]]
+
+
+def manifold(n, bnd, mapping):
+    topo = dl.StagTopology(CELLS[:n], boundary=bnd)
+    return dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]), mapping)
+
+
+def random_form(space, seed):
+    f = space.zeros()
+    f.vec.setArray(np.random.default_rng(seed).uniform(-1, 1, space.local_size))
+    return f
+
+
+def save(path, M, **forms):
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+        for name, form in forms.items():
+            f.save(form, name)
+
+
+def basis(n, k):
+    """Axis masks of the basis k-forms dx^I, in the order of FieldKind.COMPONENTS."""
+    return [m for m in range(1 << n) if bin(m).count("1") == k]
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_layout_coordinates_and_densities(tmp_path, n, mapping):
+    """A linear form on the primal complex and a constant one on either complex load exactly as expected.
+
+    The mean of a linear function over a box is its value at the centre, so the
+    density of a primal-hosted linear form equals the function at
+    ``coordinates``; a constant form has density equal to its coefficient on
+    every cell, half dual cells included. Together these pin the stratum
+    names, the axis order, the trimming and the measures.
+    """
+    rng = np.random.default_rng(n)
+    for bnd in boundaries(n):
+        M = manifold(n, bnd, mapping)
+        for k in range(n + 1):
+            for o in ORIENTATIONS:
+                for r in (1, 2):
+                    bundle = dl.Bundle.scalar() if r == 1 else dl.Bundle.trivial(2)
+                    V = M.space(k, o, bundle)
+                    m = math.comb(n, k)
+                    c = rng.uniform(-1, 1, (m, r))
+                    g = rng.uniform(-1, 1, (m, r, n))
+                    const = V.from_function(lambda *x: tuple(c.reshape(-1)), kind=dl.FieldKind.COMPONENTS) \
+                        if not (n == 2 and k == 1) else V.from_function(lambda *x: tuple(c.reshape(-1)),
+                                                                         kind=dl.FieldKind.ONE_FORM)
+                    lin = V.from_function(lambda *x: tuple((c + g @ np.array(x)).reshape(-1)), order=2,
+                                          kind=dl.FieldKind.COMPONENTS if not (n == 2 and k == 1)
+                                          else dl.FieldKind.ONE_FORM)
+                    path = tmp_path / "f.h5"
+                    save(path, M, const=const, lin=lin)
+                    a = post.load_form(path, "const")
+                    assert a.complex == V.complex.value and a.degree == k and a.bundle_rank == r
+                    assert a.orientation == o.value and a.times is None and a.num_steps == 1
+                    expected_strata = {post.cells.stratum_name(T, n): T for T in
+                                       post.cells.storage_strata(n, k, a.complex)}
+                    assert set(a.values) == set(expected_strata)
+                    da = post.density(a)
+                    for s, T in expected_strata.items():
+                        shape = tuple(CELLS[ax] if (T >> ax & 1) or bnd[ax] == B.PERIODIC else CELLS[ax] + 1
+                                      for ax in range(n))
+                        assert a[s].shape == (1,) + shape + (r,)
+                        b = basis(n, k).index(post.cells.cell_axes(T, n, a.complex))
+                        assert np.allclose(da[s][0], c[b], atol=1e-12)
+                    if a.complex == "primal":
+                        dl_ = post.density(post.load_form(path, "lin"))
+                        for s, T in expected_strata.items():
+                            X = np.stack(dl_.coordinates(s), axis=-1)
+                            b = basis(n, k).index(T)
+                            assert np.allclose(dl_[s][0], c[b] + X @ g[b].T, atol=1e-11)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_trim_periodic(tmp_path, n):
+    M = manifold(n, boundaries(n)[2], MAPPINGS[0])
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    u = random_form(V, 1)
+    save(tmp_path / "t.h5", M, u=u)
+    raw = post.load_form(tmp_path / "t.h5", "u", trim_periodic=False)
+    trimmed = post.load_form(tmp_path / "t.h5", "u")
+    assert not raw.trimmed and trimmed.trimmed
+    v, w = raw["vertex"], trimmed["vertex"]
+    for ax in range(n):
+        if ax == 1:  # the periodic axis repeats plane 0
+            assert v.shape[ax + 1] == CELLS[ax] + 1 and w.shape[ax + 1] == CELLS[ax]
+            assert np.array_equal(np.take(v, [0], axis=ax + 1), np.take(v, [CELLS[ax]], axis=ax + 1))
+        else:
+            assert v.shape[ax + 1] == w.shape[ax + 1] == CELLS[ax] + 1
+    assert np.array_equal(np.take(v, np.arange(w.shape[2]), axis=2) if n > 1 else v, w)
+    X = raw.coordinates("vertex")
+    assert all(x.shape == v.shape[1:-1] for x in X)
+    if n > 1:
+        assert X[1].max() == pytest.approx(ORIGIN[1] + LENGTHS[1])
+        assert raw.measures("vertex").shape == v.shape[1:-1]
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_proxy_matches_proxy_reconstruction(tmp_path, n, mapping):
+    """post.proxy equals the C++ ProxyReconstruction for every reading, location, type and boundary."""
+    seed = 0
+    for bnd in boundaries(n):
+        M = manifold(n, bnd, mapping)
+        for k in range(n + 1):
+            for o in ORIENTATIONS:
+                for r in (1, 2):
+                    V = M.space(k, o, dl.Bundle.scalar() if r == 1 else dl.Bundle.trivial(2))
+                    seed += 1
+                    f = random_form(V, seed)
+                    kinds = [kd for kd, ok in ((dl.FieldKind.ONE_FORM, k == 1),
+                                               (dl.FieldKind.N_MINUS_ONE_FORM, k == n - 1),
+                                               (dl.FieldKind.COMPONENTS, not (n == 2 and k == 1))) if ok]
+                    for kind in kinds:
+                        for at in (dl.ProxyLocation.CELLS, dl.ProxyLocation.VERTICES):
+                            path = tmp_path / "p.h5"
+                            save(path, M, f=f, p=dl.reconstruct_proxy(f, kind, at))
+                            expected = post.load_form(path, "p")
+                            got = post.proxy(post.load_form(path, "f"), kind.value, at.value)
+                            assert (got.complex, got.orientation, got.degree, got.bundle_rank) == \
+                                (expected.complex, expected.orientation, 0, expected.bundle_rank)
+                            (e,), (g,) = expected.values.values(), got.values.values()
+                            assert set(got.values) == set(expected.values)
+                            assert np.allclose(g, e, atol=1e-12)
+
+
+def test_proxy_kind_errors(tmp_path):
+    M = manifold(2, boundaries(2)[0], MAPPINGS[0])
+    save(tmp_path / "e.h5", M, u=random_form(M.space(1, dl.Orientation.STRAIGHT), 0),
+         p=random_form(M.space(0, dl.Orientation.STRAIGHT), 0))
+    u = post.load_form(tmp_path / "e.h5", "u")
+    with pytest.raises(TypeError, match="say which"):
+        post.proxy(u)
+    with pytest.raises(TypeError):
+        post.proxy(u, "components")
+    p = post.load_form(tmp_path / "e.h5", "p")
+    with pytest.raises(TypeError):
+        post.proxy(p, "one_form")
+    with pytest.raises(TypeError):
+        post.vector_field(p)
+    with pytest.raises(ValueError):
+        post.proxy(post.load_form(tmp_path / "e.h5", "u", trim_periodic=False), "one_form")
+
+
+def test_vector_field_and_magnitude(tmp_path):
+    M = manifold(2, boundaries(2)[1], MAPPINGS[0])
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    u = V1.from_vector_field(lambda x, y: (3.0, -4.0), kind=dl.FieldKind.ONE_FORM)
+    save(tmp_path / "v.h5", M, u=u, uc=dl.reconstruct_proxy(u, dl.FieldKind.ONE_FORM))
+    a = post.load_form(tmp_path / "v.h5", "u")
+    v = post.vector_field(a, "one_form")
+    saved = post.vector_field(post.load_form(tmp_path / "v.h5", "uc"))
+    for w in (v, saved):
+        ux, uy = post.vector_components(w)
+        assert np.allclose(ux, 3.0) and np.allclose(uy, -4.0)
+        assert np.allclose(post.magnitude(w).array(), 5.0)
+    # The same cochain read as fluxes, i_F vol = F_x dy - F_y dx: F = (u_y, -u_x).
+    fx, fy = post.vector_components(post.vector_field(a, "n_minus_one_form"))
+    assert np.allclose(fx, -4.0) and np.allclose(fy, -3.0)
+
+
+def test_time_series_and_lazy_reading(tmp_path):
+    M = manifold(2, boundaries(2)[2], MAPPINGS[1])
+    V = M.space(1, dl.Orientation.TWISTED, dl.Bundle.trivial(2))
+    u = random_form(V, 5)
+    path = tmp_path / "s.h5"
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+        for s in range(4):
+            v = u.copy()
+            v *= float(s)
+            f.save(v, "u", time=0.25 * s)
+    whole = post.load_form(path, "u")
+    assert whole.num_steps == 4 and np.allclose(whole.times, [0, 0.25, 0.5, 0.75])
+    first = post.load_form(path, "u", step=1)
+    for s, a in whole.values.items():
+        assert np.allclose(a[2], 2 * first[s][0]) and np.allclose(a[0], 0)
+    last = post.load_form(path, "u", step=-1)
+    assert last.steps.tolist() == [3] and last.times.tolist() == [0.75]
+    picked = post.load_form(path, "u", step=[3, 1])
+    assert picked.steps.tolist() == [3, 1]
+    assert np.allclose(picked["edge_x"][0], whole["edge_x"][3])
+    assert post.load_form(path, "u", step=slice(1, None, 2)).steps.tolist() == [1, 3]
+    assert post.load_form(path, "u", time=0.5).steps.tolist() == [2]
+    with pytest.raises(ValueError):
+        post.load_form(path, "u", time=0.3)
+    with pytest.raises(ValueError):
+        post.load_form(path, "u", step=4)
+    with post.open_series(path, "u") as series:
+        assert len(series) == 4 and np.allclose(series.times, whole.times)
+        for s, frame in enumerate(series):
+            assert frame.num_steps == 1 and np.allclose(frame["edge_y"][0], whole["edge_y"][s])
+    t, l2 = post.time_series(whole, "l2")
+    assert np.allclose(t, whole.times) and l2.shape == (4, 2)
+    assert np.allclose(l2[2], 2 * l2[1])
+    with post.open_series(path, "u") as series:
+        t2, l2b = post.time_series(series, "l2")
+    assert np.allclose(t2, t) and np.allclose(l2b, l2)
+    assert np.allclose(whole.select(-1).array("edge_x", component=0, step=0), whole["edge_x"][3, ..., 0])
+    info = post.list_forms(path)
+    assert info["u"]["steps"] == 4 and info["u"]["bundle_rank"] == 2 and info["u"]["complex"] == "primal"
+
+
+def test_boundary_forms_and_natural_data(tmp_path):
+    M = manifold(2, boundaries(2)[2], MAPPINGS[0])  # bounded x, periodic y
+    Bsp = M.boundary_space(0, dl.Orientation.STRAIGHT)
+    b = random_form(Bsp, 2)
+    W = M.space(1, dl.Orientation.TWISTED)  # dual-hosted
+    w = random_form(W, 3)
+    w.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: (1.0, 2.0), kind=dl.FieldKind.ONE_FORM)
+    path = tmp_path / "b.h5"
+    save(path, M, b=b, w=w)
+    meta, data = post.load_boundary_form(path, "b")
+    assert meta.values == {} and meta.degree == 0
+    assert data.cells.shape == (2 * CELLS[1], 4) and data.values.shape == (1, 2 * CELLS[1], 1)
+    X = data.coordinates()
+    assert set(np.round(X[:, 0], 12)) == {ORIGIN[0], ORIGIN[0] + LENGTHS[0]}
+    with pytest.raises(ValueError):
+        post.load_form(path, "b")
+    with pytest.raises(ValueError):
+        post.load_boundary_form(path, "w")
+    plain = post.load_form(path, "w")
+    assert plain.boundary is None
+    nat = post.load_form(path, "w", boundary_data=True).boundary
+    assert nat is not None and nat.values.shape[0] == 1 and nat.cells.shape[0] == nat.values.shape[1] > 0
+    assert np.all(np.isin(np.round(nat.coordinates()[:, 0], 12), [ORIGIN[0], ORIGIN[0] + LENGTHS[0]]))
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_norms(tmp_path, n, mapping):
+    for bnd in boundaries(n):
+        M = manifold(n, bnd, mapping)
+        vol = math.prod(LENGTHS[:n])
+        forms = {}
+        for o in ORIENTATIONS:
+            forms[f"one_{o.value}"] = M.space(0, o).from_function(lambda *x: 1.0)
+            forms[f"vol_{o.value}"] = M.space(n, o).from_function(lambda *x: 2.0)
+        save(tmp_path / "n.h5", M, **forms)
+        for o in ORIENTATIONS:
+            one = post.load_form(tmp_path / "n.h5", f"one_{o.value}")
+            assert post.norms(one, "integral")[0, 0] == pytest.approx(vol)
+            assert post.norms(one, "l2")[0, 0] == pytest.approx(math.sqrt(vol))
+            assert post.norms(one, "max")[0, 0] == pytest.approx(1.0)
+            w = post.load_form(tmp_path / "n.h5", f"vol_{o.value}")
+            assert post.norms(w, "integral")[0, 0] == pytest.approx(2 * vol)
+            assert post.norms(w, "max")[0, 0] == pytest.approx(2.0)
+            assert post.norms(w, "l2")[0, 0] == pytest.approx(2 * math.sqrt(vol))
+            assert np.allclose(post.difference(w, w).array(), 0)
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_restrict(tmp_path, n):
+    """Restricting a cochain is exact: the restricted fine de Rham map equals the coarse one."""
+    bnd = boundaries(n)[2]
+    fine, coarse = manifold(n, bnd, MAPPINGS[0]), None
+    topo = dl.StagTopology(tuple(c // 1 for c in (2, 5, 3)[:n]), boundary=bnd)
+    topo_f = dl.StagTopology(tuple(2 * c for c in (2, 5, 3)[:n]), boundary=bnd)
+    coarse = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
+    fine = dl.DiscreteManifold(topo_f, dl.UniformGeometry(topo_f, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
+    for k in range(n + 1):
+        kind = dl.FieldKind.ONE_FORM if (n == 2 and k == 1) else dl.FieldKind.COMPONENTS
+        m = math.comb(n, k)
+
+        def field(*x):
+            v = [sum((i + 1) * xi for i, xi in enumerate(x)) + b for b in range(m)]
+            return tuple(v) if m > 1 else v[0]
+
+        save(tmp_path / "c.h5", coarse, u=coarse.space(k, dl.Orientation.STRAIGHT).from_function(field, kind=kind))
+        save(tmp_path / "f.h5", fine, u=fine.space(k, dl.Orientation.STRAIGHT).from_function(field, kind=kind))
+        c = post.load_form(tmp_path / "c.h5", "u")
+        f = post.load_form(tmp_path / "f.h5", "u")
+        rf = post.restrict(f, c.mesh)
+        for s in c.values:
+            assert np.allclose(rf[s], c[s], atol=1e-12)
+    W = fine.space(0, dl.Orientation.TWISTED)
+    save(tmp_path / "d.h5", fine, w=random_form(W, 0))
+    with pytest.raises(ValueError):
+        post.restrict(post.load_form(tmp_path / "d.h5", "w"), c.mesh)
+
+
+def test_mesh_data(tmp_path):
+    M = manifold(3, boundaries(3)[2], MAPPINGS[1])
+    save(tmp_path / "m.h5", M)
+    m = post.load_mesh(tmp_path / "m.h5")
+    assert m == post.MeshData.from_manifold(M).__class__(**{**post.MeshData.from_manifold(M).__dict__,
+                                                            "name": "mesh"})
+    assert m.periodic == (False, True, False) and m.mapping == "twisted_on_primal"
+    assert m.host("straight") == "dual" and m.host("twisted") == "primal"
+    assert np.allclose(m.spacing, [L / N for L, N in zip(LENGTHS, CELLS)])
+    assert np.allclose(m.vertex_coordinates(0), ORIGIN[0] + np.linspace(0, LENGTHS[0], CELLS[0] + 1))
+    assert np.allclose(m.center_coordinates(2)[0], ORIGIN[2] + 0.5 * LENGTHS[2] / CELLS[2])
+    with pytest.raises(KeyError):
+        post.load_mesh(tmp_path / "m.h5", "other")
+    with pytest.raises(KeyError):
+        post.load_form(tmp_path / "m.h5", "missing")
+
+
+def test_unknown_format_version_is_refused(tmp_path):
+    M = manifold(1, boundaries(1)[0], MAPPINGS[0])
+    save(tmp_path / "v.h5", M, u=random_form(M.space(0, dl.Orientation.STRAIGHT), 0))
+    with h5py.File(tmp_path / "v.h5", "a") as h:
+        h.attrs["declib_format_version"] = 99
+    with pytest.raises(ValueError, match="version 99"):
+        post.load_form(tmp_path / "v.h5", "u")
+
+
+def test_post_imports_without_the_extension():
+    """declib.post needs only NumPy and h5py; the rest of declib then raises ImportError on use."""
+    code = (
+        "import sys; sys.modules['declib._core'] = None; sys.modules['petsc4py'] = None\n"
+        "import declib.post\n"
+        "from declib import post\n"
+        "import declib\n"
+        "try:\n"
+        "    declib.StagTopology\n"
+        "except ImportError as e:\n"
+        "    assert 'compiled extension' in str(e)\n"
+        "else:\n"
+        "    raise SystemExit('expected ImportError')\n"
+    )
+    python_dir = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=python_dir)

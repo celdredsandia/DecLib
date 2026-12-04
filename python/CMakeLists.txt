@@ -21,6 +21,12 @@ if(DECLIB_BUILD_TESTS)
   add_test(NAME example_checkpoint_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/checkpoint.py
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-  set_tests_properties(python_tests example_quickstart_py example_checkpoint_py PROPERTIES
+  # Plots the heat.h5 written by example_checkpoint_py.
+  add_test(NAME example_plot_checkpoint_py
+           COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/plot_checkpoint.py
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  set_tests_properties(example_checkpoint_py PROPERTIES FIXTURES_SETUP heat_h5)
+  set_tests_properties(example_plot_checkpoint_py PROPERTIES FIXTURES_REQUIRED heat_h5)
+  set_tests_properties(python_tests example_quickstart_py example_checkpoint_py example_plot_checkpoint_py PROPERTIES
                        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1")
 endif()

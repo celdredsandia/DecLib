@@ -407,6 +407,26 @@ def test_snes_attach():
     u -= ustar
     assert u.norm("max") < 1e-8
 
+    # Backward Euler steps Y + h F(Y) = u on the same SNES, through the residual handle.
+    R = F.attach(snes)
+    assert isinstance(R, dl.SnesResidual) and R.shift == 0 and R.scale == 1
+    h = 0.01
+    R.set_coefficients(1.0, h)
+    u = ustar.copy()
+    for _ in range(2):
+        R.set_rhs(u)
+        Y = u.copy()
+        snes.solve(None, Y.vec)
+        assert snes.getConvergedReason() > 0
+        r = F(Y)
+        r *= h
+        r += Y
+        r -= u
+        assert r.norm("max") < 1e-10
+        u = Y
+    with pytest.raises(TypeError):
+        R.set_rhs(M.space(1, dl.Orientation.STRAIGHT).zeros())
+
 
 @pytest.mark.parametrize("mapping", MAPPINGS)
 def test_covariant_exterior_derivative(mapping):
