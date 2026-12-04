@@ -396,7 +396,7 @@ class Form:
         The de Rham map of ``omega`` (read as ``kind``) on the cells of the
         ghost layers beyond every non-periodic boundary, the outer halves of
         the dual cells cut by it, and the primal cells in a boundary plane.
-        The extrusion interior product and :class:`LieDerivative` read them
+        The extrusion interior product and :class:`~declib.operators.LieDerivative` read them
         on the upwind side of faces; without them the exterior is zero.
         ``set_exterior_values(f)`` copies those of another form of the same
         space. Mirror of :cpp:func:`declib::Form::set_exterior_values`.
