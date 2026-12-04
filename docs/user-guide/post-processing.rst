@@ -144,3 +144,97 @@ convergence from the files of runs at several resolutions:
    coarse = post.load_form("run32.h5", "u", step=-1)
    fine = post.load_form("run64.h5", "u", step=-1)
    err = post.norms(post.difference(post.restrict(fine, coarse.mesh), coarse))
+
+Mesh plots
+----------
+
+:func:`~declib.post.mesh.plot_mesh` draws a mesh with matplotlib in 1D and
+2D and with pyvista in 3D. It takes a :class:`~declib.post.hdf5.MeshData`,
+the mesh of a ``FormData``, a checkpoint file with one mesh, or a live
+:class:`~declib.manifold.DiscreteManifold`:
+
+.. code-block:: python
+
+   post.plot_mesh("heat.h5")                                  # primal and dual, dual dashed
+   post.plot_mesh(M, which="dual", part="boundary")           # extended boundary dual cells only
+   post.plot_mesh(M, which="primal", quadrature=2, tangents=True, normals=True)
+   post.plot_mesh(M, labels="ijk", labels_on=("edges",), entities=("edges",))
+   post.plot_mesh(M3, off_screen=True, screenshot="mesh.png")  # 3D with pyvista
+
+The primal complex is blue and the dual complex orange, as in the diagrams
+of :doc:`structured-grids`. ``which`` picks ``"primal"``, ``"dual"`` or
+``"both"``; in the overlay the dual complex is dashed (pyvista has no
+dashed lines, so 3D dual edges are split into dashes; in 1D the dual line is
+also drawn just below the primal one). ``entities`` picks the families of
+cells drawn (``"vertices"``, ``"edges"``, ``"faces"``, ``"cells"``).
+
+.. figure:: figures/post-mesh-parts.png
+   :alt: Three plots of a 4 by 3 bounded grid. Left: the primal grid in
+         solid blue with dots at its vertices and the dual grid in dashed
+         orange with squares at its vertices, including half cells along the
+         boundary and dual vertices at the midpoints of the boundary edges.
+         Middle: only the interior cells of both. Right: only the boundary
+         cells, which are the primal edges and vertices on the boundary and
+         the extended dual cells lying in it.
+   :align: center
+
+   ``part`` splits each complex into interior and boundary cells.
+
+``part`` keeps the interior cells, the boundary cells or both, in either
+complex and in the overlay. Primal boundary cells are those lying in a
+boundary plane of a non-periodic axis. Dual boundary cells are the extended
+boundary dual cells, which lie in the boundary (see
+:doc:`boundary-conditions`); the dual half cells crossing a boundary plane
+count as interior, or as boundary with ``include_half_cells=True``. Boundary
+cells are drawn with a heavier line. A periodic mesh has no boundary. Along
+a periodic axis the dual cells around plane 0 wrap around the domain and are
+drawn as two halves, one at each end.
+
+.. figure:: figures/post-mesh-details.png
+   :alt: Left: a primal 4 by 3 grid with two quadrature points marked on
+         every edge, a short arrow along each edge at those points pointing
+         in the positive axis direction, and a normal arrow across each edge
+         pointing to plus x for y-edges and minus y for x-edges. Right: a
+         grid periodic in x with primal and dual edges labelled with their
+         element indices; the dual edges at the bottom and top boundaries
+         carry indices -1 and 3 along y.
+   :align: center
+
+   Quadrature points with tangents and normals, and labels.
+
+``quadrature=order`` marks the points of the tensor Gauss rule the de Rham
+map uses for that polynomial order (``max(1, (order + 2) // 2)`` points per
+axis the cell spans; ``True`` means the default order 4) on the families
+in ``quadrature_on``, primal and dual, half and boundary cells included.
+``tangents=True`` draws the unit tangent of each edge along its inner
+orientation, which is the positive axis for primal and dual edges alike.
+``normals=True`` draws the unit normal of each :math:`(n-1)`-cell along its
+outer orientation, :math:`(-1)^c e_c` for the missing axis :math:`c`: the
+normal of the flux reading ``FieldKind.N_MINUS_ONE_FORM``. In 2D this is
+:math:`+x` across :math:`y`-edges and :math:`-y` across :math:`x`-edges;
+in 3D :math:`+x`, :math:`-y` and :math:`+z` across the :math:`yz`,
+:math:`xz` and :math:`xy` faces. The signs come from
+:mod:`declib.post.orientation`, a port of
+``include/declib/stag/orientation.hpp``. Without ``quadrature`` the arrows
+are drawn at cell centres.
+
+``labels`` writes, on the families in ``labels_on``, the element index of
+the slot that stores each cell (``"ijk"``; dual cells carry the index of the
+primal cell they cross, extended boundary dual cells their :math:`-1` or
+:math:`N` slot, as in :doc:`structured-grids`), the flat index into the
+stratum's dataset in the file with :math:`x` fastest (``"natural"``), or the
+``DMStag`` slot name with the element index (``"stratum"``).
+
+.. figure:: figures/post-mesh-3d.png
+   :alt: A 3 by 2 by 2 bounded grid in 3D: blue primal edges and vertices,
+         dashed orange dual edges with dual vertices at the element centres
+         and on the boundary faces.
+   :align: center
+
+   A 3D mesh drawn with pyvista.
+
+:func:`~declib.post.cells.mesh_entities` returns the same geometry as
+arrays for one family of cells (corners of every box piece, centres, storage
+indices, interior/half/boundary kind, and with ``quadrature`` the points,
+weights, tangents and normals), for plots of one's own. The figures on this
+page are drawn by ``docs/user-guide/figures/make_post_figures.py``.

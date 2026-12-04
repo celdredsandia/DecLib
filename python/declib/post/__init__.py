@@ -14,6 +14,12 @@ Loading and analysis:
   turn cochains into point values;
 - :func:`norms`, :func:`difference`, :func:`restrict`, :func:`time_series`
   compare and summarise them.
+
+Plotting:
+
+- :func:`plot_mesh` draws the primal and dual complexes, their interior
+  and boundary cells, quadrature points, tangents, normals and labels;
+  :func:`mesh_entities` gives the same geometry as arrays.
 """
 
 from declib.post.fields import (
@@ -27,6 +33,7 @@ from declib.post.fields import (
     vector_components,
     vector_field,
 )
+from declib.post.cells import mesh_entities
 from declib.post.hdf5 import (
     BoundaryData,
     FormData,
@@ -38,6 +45,7 @@ from declib.post.hdf5 import (
     load_mesh,
     open_series,
 )
+from declib.post.mesh import plot_mesh
 
 __all__ = [
     "BoundaryData",
@@ -51,8 +59,10 @@ __all__ = [
     "load_form",
     "load_mesh",
     "magnitude",
+    "mesh_entities",
     "norms",
     "open_series",
+    "plot_mesh",
     "proxy",
     "restrict",
     "time_series",
