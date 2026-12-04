@@ -46,6 +46,10 @@ Implemented and tested on CPU (OpenMP backend):
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`).
+- Inflow data on non-periodic grids: exterior values of a form
+  (`set_exterior_values`, the de Rham map outside the domain), read by the
+  interior product on the upwind side of faces and by `LieDerivative` in
+  both Cartan terms; outflow faces reconstruct from inside.
 - The de Rham map of vector fields (`from_vector_field`): tangential line
   integrals for 1-forms and normal fluxes for (n−1)-forms, with the normal
   set by the edge or face orientation. In 2D a degree-1 form names which

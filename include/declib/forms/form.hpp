@@ -157,7 +157,66 @@ public:
     [[nodiscard]] Form boundary_lift() const;
 
     /**
-     * @brief A counter that changes whenever the owned values or the boundary data change.
+     * @brief Prescribe exterior values: data for the cells outside the domain.
+     *
+     * Writes the de Rham map of @p omega onto the cells of the ghost layers
+     * beyond every non-periodic boundary, into a vector kept beside the
+     * ghosted local vector (exterior_vec()). Dual cells cut by the boundary
+     * (the half cells) get the integral over their part outside the domain,
+     * and primal cells lying in a boundary plane get their full integral
+     * (operators that differentiate the data read them). Owned values,
+     * natural boundary data and ghost exchanges are not touched.
+     *
+     * The extrusion interior product reads exterior values as the densities
+     * of the cells outside the domain, on the upwind side of a face only:
+     * they are inflow data. Without them the exterior is zero. Operators
+     * that use them are affine in the owned values; their linearizations
+     * (jacobian(), assemble()) hold the linear part.
+     *
+     * @p omega is evaluated outside the domain, on the depth of the ghost
+     * layers (the topology's stencil width). Coordinates along periodic
+     * axes are wrapped into the domain.
+     *
+     * @throws TypeError on a grid without non-periodic axes, or a geometry
+     *         that cannot integrate outside the domain.
+     */
+    void set_exterior_values(const FormFunction& omega, Quadrature quad = {});
+
+    /**
+     * @brief Prescribe exterior values given as a field read as @p kind.
+     *
+     * As set_exterior_values(omega, quad), with @p omega read as @p kind
+     * (see FieldKind); degree-1 forms in 2D must use this overload.
+     */
+    void set_exterior_values(const FormFunction& omega, FieldKind kind, Quadrature quad = {});
+
+    /// @brief Copy the exterior values of @p other, a form of the same space (or clear them).
+    void set_exterior_values(const Form& other);
+
+    /// @brief Reset the exterior values to zero.
+    void clear_exterior_values();
+
+    /// @brief True if exterior values were set since the last clear_exterior_values().
+    [[nodiscard]] bool has_exterior_values() const noexcept { return exterior_ != nullptr; }
+
+    /**
+     * @brief The exterior values, laid out like the ghosted local vector, or null if none are set.
+     *
+     * Values at cells inside the domain are not meaningful. For backends
+     * and operators; set_exterior_values() is the public way to write them.
+     */
+    [[nodiscard]] Vec exterior_vec() const noexcept { return exterior_; }
+
+    /**
+     * @brief Writable exterior values, created (zero) if none are set.
+     *
+     * Marks the exterior values as changed. For operators that derive
+     * exterior values from others.
+     */
+    [[nodiscard]] Vec exterior_vec_mut();
+
+    /**
+     * @brief A counter that changes whenever the owned values, the boundary data or the exterior values change.
      *
      * Built from the `PetscObjectState` of the global vector. Operators
      * that freeze a form use it to know when cached matrices are stale.
@@ -173,7 +232,7 @@ public:
     /// @brief Set every value to @p a.
     Form& fill(Scalar a);
 
-    /// @brief A deep copy in the same space, boundary data included.
+    /// @brief A deep copy in the same space, boundary data and exterior values included.
     [[nodiscard]] Form copy() const;
 
     /// @brief Euclidean 2-norm of the coefficient vector.
@@ -195,6 +254,7 @@ private:
     mutable PetscObjectState local_state_ = -1;
     PetscObjectState boundary_revision_ = 0;
     bool has_boundary_ = false;
+    Vec exterior_ = nullptr;
 };
 
 } // namespace declib

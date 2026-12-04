@@ -60,6 +60,7 @@ public:
     void de_rham(const FormFunction& omega, Form& out, Quadrature quad = {}) const override;
     void de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
                           Quadrature quad = {}) const override;
+    void de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad = {}) const override;
 
 private:
     UniformGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options);

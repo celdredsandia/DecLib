@@ -71,7 +71,8 @@ namespace declib {
  * linear in the form for a fixed \f$X\f$ (InteriorScheme::is_linear_in_form()):
  * the centered or the upwind extrusion. The upwind side follows the sign of
  * @p X when @p X changes. Bundle-valued forms are handled as in
- * LieDerivative.
+ * LieDerivative. Exterior values of the argument (inflow data) are not
+ * read: this is the linear part of LieDerivative with inflow data.
  * @throws TypeError for WENO schemes, whose \f$L_X\f$ is nonlinear in the
  *         form (use LieDerivative), and for a custom bundle.
  */
@@ -94,7 +95,7 @@ namespace declib {
  * jacobian() is the Picard linearization: the reconstruction frozen at
  * \f$\alpha\f$ in both terms,
  * \f$\beta \mapsto d\, i_X^{(\alpha)} \beta + i_X^{(d\alpha)} d\beta\f$, built from
- * InteriorProduct::linearization(). Applied to \f$\alpha\f$ itself it gives
+ * InteriorProduct::linearization(). Without inflow data, applied to \f$\alpha\f$ itself it gives
  * exactly \f$L_X \alpha\f$. It is the exact Jacobian for the centered and
  * upwind reconstructions; for WENO it leaves out the derivative of the
  * weights, so Newton's method with it converges like a Picard iteration.
@@ -116,6 +117,16 @@ namespace declib {
  * order of the higher-order reconstructions at two for non-affine \f$X\f$.
  * It needs a uniform periodic grid. Custom bundles have no Lie derivative
  * and throw TypeError.
+ *
+ * **Inflow data.** On a non-periodic grid apply() reads the exterior values
+ * of \f$\alpha\f$ (Form::set_exterior_values()) as inflow data, on the
+ * upwind side of the boundary faces, and those of \f$X\f$ in the velocity
+ * interpolation; it derives the exterior values of \f$d\alpha\f$ from those
+ * of \f$\alpha\f$, so both terms see the data. That needs \f$\alpha\f$
+ * hosted on the primal complex and a topology stencil width of at least
+ * `scheme->stencil_width() + 1`, or apply() and jacobian() throw TypeError.
+ * apply() is then affine in \f$\alpha\f$; jacobian() (with the weights frozen
+ * at \f$\alpha\f$ and its exterior values) is its linear part.
  *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.

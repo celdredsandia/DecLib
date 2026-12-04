@@ -700,3 +700,33 @@ def test_lie_derivative_of_bundle_valued_forms():
     assert G(X).space is G.range
     with pytest.raises(TypeError):
         dl.VelocityGradient(M.space(1, dl.Orientation.STRAIGHT), M.space(0, dl.Orientation.STRAIGHT))
+
+
+def test_inflow_data_on_an_open_grid():
+    # A constant velocity on an open box: with exterior values (inflow data)
+    # L_X a matches the exact X . grad a up to the boundary; without them
+    # the inflow faces read zero.
+    topo = dl.StagTopology((32, 32), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    XS = M.space(1, dl.Orientation.TWISTED)
+    c = (0.7, -0.4)
+    X = XS.from_vector_field(lambda x, y: c, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    X.set_exterior_values(lambda x, y: c, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    assert X.has_exterior_values
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    f = lambda x, y: np.sin(2 * np.pi * x + 0.3) * np.cos(2 * np.pi * y)
+    want = V.from_function(lambda x, y: 2 * np.pi * (c[0] * np.cos(2 * np.pi * x + 0.3) * np.cos(2 * np.pi * y)
+                                                     - c[1] * np.sin(2 * np.pi * x + 0.3) * np.sin(2 * np.pi * y)))
+    L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))
+    a = V.from_function(f)
+    without = L(a)
+    without -= want
+    a.set_exterior_values(f)
+    with_data = L(a)
+    with_data -= want
+    assert with_data.norm("max") < 0.2 * without.norm("max")
+    b = V.zeros()
+    b.set_exterior_values(a)
+    assert b.has_exterior_values
+    b.clear_exterior_values()
+    assert not b.has_exterior_values

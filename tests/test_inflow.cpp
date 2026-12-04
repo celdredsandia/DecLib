@@ -1,0 +1,286 @@
+// Exterior values (inflow data) on non-periodic grids, read by the interior
+// product and the Lie derivative.
+#include "common.hpp"
+
+#include "declib/stag/detail/layout.hpp"
+
+using namespace declib;
+
+namespace {
+
+using Rep = VectorRepresentation;
+const Rep reps[] = {Rep::Flux, Rep::Vector};
+
+SpacePtr vector_space(const std::shared_ptr<const DiscreteManifold>& M, Rep r)
+{
+    const int n = M->dimension();
+    return r == Rep::Flux ? M->space(n - 1, Orientation::Twisted)
+                          : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+}
+
+FieldKind velocity_kind(Rep r) { return r == Rep::Flux ? FieldKind::NMinusOneForm : FieldKind::Components; }
+
+Form velocity(const SpacePtr& XS, const test::VectorField& U, Rep r, bool exterior)
+{
+    const int n = XS->manifold().dimension();
+    Form X = XS->from_vector_field(test::vector_of(U, n), velocity_kind(r), {6});
+    if (exterior) X.set_exterior_values(test::vector_of(U, n), velocity_kind(r), {6});
+    return X;
+}
+
+// The mapping that hosts forms of orientation o on the primal complex.
+GridMapping primal_for(Orientation o)
+{
+    return o == Orientation::Straight ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal();
+}
+
+std::vector<std::shared_ptr<const ExtrusionScheme>> all_schemes()
+{
+    return {ExtrusionScheme::centered(), ExtrusionScheme::upwind(), ExtrusionScheme::weno(3), ExtrusionScheme::weno(5)};
+}
+
+// Value of the exterior vector of f at element index (i, j, k), stratum `axes`, component c.
+Real exterior_at(const Form& f, unsigned axes, int i, int j, int k, int c = 0)
+{
+    const int n = f.space().manifold().dimension();
+    DM dm = f.space().dm();
+    const auto l = stag::detail::local_layout(dm);
+    const auto s = stag::detail::slots_of(dm, n);
+    const PetscScalar* a;
+    VecGetArrayRead(f.exterior_vec(), &a);
+    const Real v = a[l.index(i, j, k, s.s[stag::detail::stratum_index(axes, n)][c])];
+    VecRestoreArrayRead(f.exterior_vec(), &a);
+    return v;
+}
+
+Form lie_apply(const LieDerivative& L, const Form& a)
+{
+    Form y = L.range()->zeros();
+    L.apply(a, y);
+    return y;
+}
+
+// Constant velocity: L_X w has components X^b d_b w_I.
+struct Constant {
+    Real c[3] = {0.7, -0.45, 0.35};
+    test::VectorField field() const
+    {
+        return [*this](std::span<const Real> x, Real* v) {
+            for (std::size_t a = 0; a < x.size(); ++a) v[a] = c[a];
+        };
+    }
+    FormFunction lie(const test::TrigForm& w) const
+    {
+        return [*this, w](std::span<const Real> x, std::span<Scalar> out) {
+            for (int I = 0; I < test::binomial(w.n, w.k); ++I) {
+                out[I] = 0;
+                for (int b = 0; b < w.n; ++b) out[I] += c[b] * w.df(I, b, x);
+            }
+        };
+    }
+};
+
+// Relative max-norm error of L_X alpha, with or without inflow data, on an
+// open box of N cells per axis.
+Real lie_error(int n, int k, PetscInt N, Orientation o, Rep rep, const std::shared_ptr<const ExtrusionScheme>& s,
+               bool exterior)
+{
+    const auto M = test::make_manifold(n, N, false, primal_for(o), 1, PETSC_COMM_WORLD, s->stencil_width() + 1);
+    const Constant U;
+    const test::TrigForm w{n, k};
+    const auto XS = vector_space(M, rep);
+    const Form X = velocity(XS, U.field(), rep, exterior);
+    const auto V = M->space(k, o);
+    Form a = test::from_components(V, w.value(), {6});
+    if (exterior) a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+    const auto L = LieDerivative::create(X, V, s);
+    Form got = V->zeros();
+    L->apply(a, got);
+    const Form want = test::from_components(V, U.lie(w), {6});
+    return test::diff_max(got, want) / want.norm_max();
+}
+
+} // namespace
+
+TEST(Inflow, ExteriorValuesAreTheDeRhamMapOutsideTheDomain)
+{
+    // 1D, N cells on [0, 1], omega = 1 + x^2 (0-forms) or (1 + x^2) dx (1-forms).
+    const PetscInt N = 8;
+    const Real h = 1.0 / N;
+    const FormFunction omega = [](std::span<const Real> x, std::span<Scalar> out) { out[0] = 1 + x[0] * x[0]; };
+    auto F = [](Real x) { return x + x * x * x / 3; }; // antiderivative
+    for (const auto& m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+        const auto M = test::make_manifold(1, N, false, m, 1, PETSC_COMM_SELF, 2);
+        // Primal 0-form: point values outside and on the boundary points.
+        const auto P0 = M->space(0, m == GridMapping::straight_on_primal() ? Orientation::Straight : Orientation::Twisted);
+        Form p = P0->zeros();
+        EXPECT_FALSE(p.has_exterior_values());
+        p.set_exterior_values(omega, {6});
+        ASSERT_TRUE(p.has_exterior_values());
+        for (int i : {-2, -1, 0, static_cast<int>(N), static_cast<int>(N) + 1})
+            EXPECT_NEAR(exterior_at(p, 0u, i, 0, 0), 1 + (i * h) * (i * h), 1e-12) << i;
+        // Primal 1-form: integrals over the cells beyond the boundary.
+        Form q = M->space(1, P0->type().orientation)->zeros();
+        q.set_exterior_values(omega, {6});
+        for (int i : {-2, -1, static_cast<int>(N), static_cast<int>(N) + 1})
+            EXPECT_NEAR(exterior_at(q, 1u, i, 0, 0), F((i + 1) * h) - F(i * h), 1e-12) << i;
+        // Dual 1-form: the outer half of the cut cells, whole cells beyond.
+        const Orientation dual_o =
+            P0->type().orientation == Orientation::Straight ? Orientation::Twisted : Orientation::Straight;
+        const auto D1 = M->space(1, dual_o);
+        ASSERT_EQ(D1->cells().complex, Complex::Dual);
+        Form d = D1->zeros();
+        d.set_exterior_values(omega, {6});
+        const Real sgn = (exterior_at(d, 0u, -1, 0, 0) > 0) ? 1 : -1; // outer orientation may flip the sign
+        EXPECT_NEAR(sgn * exterior_at(d, 0u, 0, 0, 0), F(0) - F(-0.5 * h), 1e-12);
+        EXPECT_NEAR(sgn * exterior_at(d, 0u, -1, 0, 0), F(-0.5 * h) - F(-1.5 * h), 1e-12);
+        EXPECT_NEAR(sgn * exterior_at(d, 0u, N, 0, 0), F(1 + 0.5 * h) - F(1.0), 1e-12);
+        // Copies keep them, clearing drops them and changes the state.
+        const Form c = d.copy();
+        EXPECT_TRUE(c.has_exterior_values());
+        EXPECT_NEAR(exterior_at(c, 0u, -1, 0, 0), exterior_at(d, 0u, -1, 0, 0), 0);
+        const auto before = d.state();
+        d.clear_exterior_values();
+        EXPECT_FALSE(d.has_exterior_values());
+        EXPECT_NE(d.state(), before);
+    }
+    // A periodic grid has no exterior.
+    const auto Mp = test::make_manifold(1, N, true);
+    Form f = Mp->space(0, Orientation::Straight)->zeros();
+    EXPECT_THROW(f.set_exterior_values(omega), TypeError);
+}
+
+TEST(Inflow, InteriorProductReadsExteriorValues)
+{
+    // i_X alpha on an open box against the de Rham map of the exact interior
+    // product, every target included: with exterior values of X and alpha
+    // the schemes converge as on periodic grids (second order with the
+    // second-order velocity interpolation, first for upwind).
+    struct Case {
+        std::shared_ptr<const ExtrusionScheme> s;
+        Real min_rate;
+    };
+    const Case cases[] = {{ExtrusionScheme::centered(), 1.8},
+                          {ExtrusionScheme::upwind(), 0.9},
+                          {ExtrusionScheme::weno(3), 1.7},
+                          {ExtrusionScheme::weno(5), 1.8}};
+    const auto U = test::smooth_velocity();
+    for (int n = 1; n <= 2; ++n)
+        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+            for (Rep rep : reps)
+                for (int k = 1; k <= n; ++k)
+                    for (const auto& c : cases) {
+                        Real e[2];
+                        for (int l = 0; l < 2; ++l) {
+                            const PetscInt N = 64 << l; // 32 cells are pre-asymptotic for WENO5 at the boundary
+                            const auto M = test::make_manifold(n, N, false, primal_for(o), 1, PETSC_COMM_WORLD,
+                                                               c.s->stencil_width());
+                            const test::TrigForm w{n, k};
+                            const auto XS = vector_space(M, rep);
+                            const Form X = velocity(XS, U, rep, true);
+                            const auto V = M->space(k, o);
+                            Form a = test::from_components(V, w.value(), {6});
+                            a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+                            const auto ip = InteriorProduct::create(XS, V, c.s);
+                            const Form got = (*ip)(X, a);
+                            const Form want =
+                                test::from_components(ip->range(), test::interior_of(U, w.value(), n, k), {6});
+                            e[l] = test::diff_max(got, want) / want.norm_max();
+                        }
+                        EXPECT_GT(std::log2(e[0] / e[1]), c.min_rate)
+                            << n << "D k=" << k << (o == Orientation::Straight ? " straight " : " twisted ")
+                            << (rep == Rep::Flux ? "flux " : "vector ") << c.s->name() << " errors " << e[0] << " "
+                            << e[1];
+                    }
+}
+
+TEST(Inflow, LieDerivativeReadsInflowData)
+{
+    // L_X alpha for a constant X entering the box on some faces and leaving
+    // it on others. With inflow data every scheme is consistent up to the
+    // boundary: inflow faces read the data, outflow faces reconstruct from
+    // inside: the first WENO5 substencil is third order there, one-sided
+    // WENO3 second, which is first order relative to the values of
+    // k-forms, k >= 1 (they scale with h^k); both reach those rates from
+    // below. Without the data the inflow faces read zero: no convergence.
+    struct Case {
+        std::shared_ptr<const ExtrusionScheme> s;
+        Real min_rate;
+    };
+    const Case cases[] = {{ExtrusionScheme::centered(), 1.8},
+                          {ExtrusionScheme::upwind(), 0.9},
+                          {ExtrusionScheme::weno(3), 0.8},
+                          {ExtrusionScheme::weno(5), 1.8}};
+    for (int n = 1; n <= 2; ++n)
+        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+            for (Rep rep : reps)
+                for (int k = 0; k <= n; ++k)
+                    for (const auto& c : cases) {
+                        const std::string what = std::to_string(n) + "D k=" + std::to_string(k) +
+                                                 (o == Orientation::Straight ? " straight " : " twisted ") +
+                                                 (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
+                        const Real e1 = lie_error(n, k, 64, o, rep, c.s, true);
+                        const Real e2 = lie_error(n, k, 128, o, rep, c.s, true);
+                        EXPECT_GT(std::log2(e1 / e2), c.min_rate) << what << " errors " << e1 << " " << e2;
+                        if (c.s->name() == "extrusion-upwind") {
+                            const Real z = lie_error(n, k, 64, o, rep, c.s, false);
+                            EXPECT_GT(z, 0.1) << what << " without inflow data";
+                        }
+                    }
+}
+
+TEST(Inflow, LieDerivativeIsAffineInTheForm)
+{
+    // With inflow data L_X(alpha + beta) - L_X(alpha) is the Lie derivative
+    // of beta without data, which is the linear operator and the Jacobian.
+    const auto M = test::make_manifold(2, 12, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+    const auto XS = vector_space(M, Rep::Vector);
+    const Form X = velocity(XS, Constant{}.field(), Rep::Vector, true);
+    for (int k = 0; k <= 2; ++k)
+        for (const auto& s : {ExtrusionScheme::centered(), ExtrusionScheme::upwind()}) {
+            const auto V = M->space(k, Orientation::Straight);
+            const test::TrigForm w{2, k};
+            Form a = test::from_components(V, w.value(), {6});
+            a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+            const Form b = test::random_form(V);
+            Form ab = a.copy();
+            ab.axpy(1, b);
+            const auto L = LieDerivative::create(X, V, s);
+            const Form La = lie_apply(*L, a);
+            Form diff = lie_apply(*L, ab);
+            diff.axpy(-1, La);
+            const Form lin = (*lie_derivative(X, V, s))(b);
+            EXPECT_LT(test::diff_max(diff, lin), 1e-10) << "k=" << k << " " << s->name();
+            const Form jac = (*L->jacobian(a))(b);
+            EXPECT_LT(test::diff_max(diff, jac), 1e-10) << "k=" << k << " " << s->name();
+        }
+}
+
+TEST(Inflow, RejectsWhatItCannotDo)
+{
+    const auto U = Constant{}.field();
+    // Forms hosted on the dual complex.
+    {
+        const auto M = test::make_manifold(2, 8, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        const auto XS = vector_space(M, Rep::Vector);
+        const Form X = velocity(XS, U, Rep::Vector, true);
+        const auto V = M->space(2, Orientation::Twisted);
+        ASSERT_EQ(V->cells().complex, Complex::Dual);
+        Form a = V->zeros();
+        a.set_exterior_values(test::TrigForm{2, 2}.value(), {6});
+        const auto L = LieDerivative::create(X, V, ExtrusionScheme::upwind());
+        EXPECT_THROW((void)lie_apply(*L, a), TypeError);
+    }
+    // A stencil width too narrow for the exterior values of d alpha.
+    {
+        const auto M = test::make_manifold(2, 8, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        const auto XS = vector_space(M, Rep::Vector);
+        const Form X = velocity(XS, U, Rep::Vector, true);
+        const auto V = M->space(0, Orientation::Straight);
+        Form a = V->zeros();
+        a.set_exterior_values(test::TrigForm{2, 0}.value(), {6});
+        EXPECT_NO_THROW((void)lie_apply(*LieDerivative::create(X, V, ExtrusionScheme::weno(3)), a));
+        EXPECT_THROW((void)lie_apply(*LieDerivative::create(X, V, ExtrusionScheme::weno(5)), a), TypeError);
+    }
+}
+
