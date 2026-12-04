@@ -324,7 +324,29 @@ Nonlinear operators and functionals
 
 Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
 ``jacobian``. :cpp:func:`declib::NonlinearOperator::attach` installs the
-residual :math:`F(x) - b` and the assembled Jacobian on a PETSc ``SNES``.
-Python subclasses of ``declib.NonlinearOperator`` have the same ``attach``
-for a ``petsc4py.PETSc.SNES``. A :cpp:class:`declib::Functional` returns its
+residual :math:`R(x) = \sigma x + \tau F(x) - b` and its assembled
+Jacobian :math:`\sigma I + \tau DF(x)` on a PETSc ``SNES``, starting from
+:math:`\sigma = 0`, :math:`\tau = 1`, and returns the residual as a
+:cpp:class:`declib::SnesResidual`. Changing :math:`b`, :math:`\sigma` and
+:math:`\tau` through it between solves lets one ``SNES`` solve a sequence
+of related equations, such as the stages of an implicit time step: backward
+Euler for :math:`\partial_t u = -F(u)` solves :math:`Y + h F(Y) = u^n`.
+
+.. code-block:: cpp
+
+   auto R = F->attach(snes);
+   R->set_coefficients(1, h);         // R(Y) = Y + h F(Y) - b
+   for (int n = 0; n < steps; ++n) {
+       R->set_rhs(u);                 // b = u^n
+       SNESSolve(snes, nullptr, u.global_vec());
+   }
+
+State the operator holds by reference, such as the vector field of a
+:cpp:class:`declib::LieDerivative`, may change between solves as well, for
+example to the time of the next stage. ``SNES`` options act as usual:
+``-snes_mf_operator`` gives Jacobian-free Newton–Krylov preconditioned with
+the assembled Jacobian, which converges much faster than the Picard
+iteration of the frozen-WENO Jacobian alone. Python subclasses of
+``declib.NonlinearOperator`` have the same ``attach`` for a
+``petsc4py.PETSc.SNES``, returning a ``declib.SnesResidual``. A :cpp:class:`declib::Functional` returns its
 gradient in the dual space, through the metric-free pairing.
