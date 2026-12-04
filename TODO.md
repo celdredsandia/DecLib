@@ -109,6 +109,12 @@ simplicial meshes.
   weights, is not implemented yet; it would give Newton's method quadratic
   convergence in implicit WENO advection.
 
+- The fiber term of the Lie derivative on tangent and cotangent bundles
+  (`VelocityGradient` at the cell center times the cochain value) is second
+  order, which caps WENO at second order for non-affine velocities on those
+  bundles. A fourth-order cell average of G T, and one-sided stencils for
+  non-periodic grids (where `VelocityGradient` throws now), are left.
+
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 

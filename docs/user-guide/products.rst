@@ -297,6 +297,41 @@ the interior product.
    J = L.jacobian(q)
    Lu = dl.lie_derivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))
 
+Bundle-valued forms
+~~~~~~~~~~~~~~~~~~~
+
+Both accept forms valued in a bundle. Every geometry is a domain of
+:math:`\mathbb{R}^n` and fibers are stored in the global Cartesian frame (see
+:cpp:class:`declib::TrivialConnection`), so:
+
+- for scalar and **trivial** bundles :math:`L_X` acts on each fiber
+  component as on a scalar form (the WENO smoothness scale is computed per
+  component, so the components are reconstructed independently);
+- for the **tangent** and **cotangent** bundles the flow also drags the
+  frame, which adds a term acting on the fiber with the velocity gradient
+  :math:`G^a_b = \partial_b X^a`:
+
+  .. math::
+
+     (L_X T)^a = L_X (T^a) - G^a_b\, T^b, \qquad
+     (L_X \omega)_a = L_X (\omega_a) + G^b_a\, \omega_b,
+
+  so :math:`L_X Y = [X, Y]` for a vector field :math:`Y` and
+  :math:`L_X\, df = d(L_X f)` for the covector-valued 0-form :math:`df`.
+
+The discrete fiber term multiplies each cochain value by :math:`G` at the
+cell center, from :cpp:class:`declib::VelocityGradient` (central differences
+of the cell-center proxy of :math:`X`). It is exact for affine :math:`X`
+(translations, rotations, uniform strains) and second order otherwise, so
+for a non-affine :math:`X` it caps WENO at second order on tangent and
+cotangent bundles. It needs a uniform periodic grid. Custom bundles have no
+Lie derivative and throw.
+
+.. code-block:: cpp
+
+   auto T = M->space(FormType{1, Orientation::Straight, Bundle::tangent(2)});
+   auto L = LieDerivative::create(X, T, ExtrusionScheme::weno(5)); // includes -grad X . T
+
 Energy-conserving advection
 ---------------------------
 

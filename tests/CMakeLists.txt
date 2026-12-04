@@ -23,6 +23,7 @@ add_executable(declib_tests
   test_operators.cpp
   test_convergence.cpp
   test_interior.cpp
+  test_lie_bundles.cpp
   test_wedge.cpp
   test_boundary.cpp
   test_nonlinear.cpp

@@ -167,7 +167,8 @@ KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
 // Gathers the densities at the target p for direction d, the velocity u^b
 // there (zero if X is null) and the reconstruction weights lam. Returns u^b.
 // The WENO epsilon along b is eps times the mean over the domain of the squared
-// difference of neighbouring densities along b. It is of order h^2 for smooth
+// difference of neighbouring densities along b, for each fiber component on its
+// own (so the components of a trivial bundle are reconstructed independently). It is of order h^2 for smooth
 // data, which keeps WENO3 at third order near critical points, much smaller
 // than the jump squared at a discontinuity, and unchanged when alpha is
 // scaled or shifted.
@@ -181,7 +182,7 @@ KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const
 {
     const Scalar u = X ? velocity(g, d, p, X, mx) : Scalar(0);
     density(g, d, c, p, A, ma, cell);
-    recon(g.kind, g.eps * g.scale[d.b] + eps_floor, cell.v, cell.valid, u, lam);
+    recon(g.kind, g.eps * g.scale[d.b][c] + eps_floor, cell.v, cell.valid, u, lam);
     return u;
 }
 
@@ -244,8 +245,9 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
     Vec aloc = alpha->local_vec();
     DECLIB_PETSC(VecGetKokkosView(aloc, &a));
     DECLIB_PETSC(VecGetKokkosView(ma_, &ma));
-    // Per axis: sum of squared differences and their number.
-    PetscReal acc[6] = {0, 0, 0, 0, 0, 0};
+    // Per axis and component: sum of squared differences, then per axis their number.
+    constexpr int mc = stag::detail::max_components;
+    PetscReal acc[3 * mc + 3] = {};
     for (const auto& grp : groups_)
         for (int dd = 0; dd < grp.ndir; ++dd) {
             const IxDir d = grp.dirs[dd];
@@ -253,37 +255,40 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
             if (box.size() == 0) continue;
             Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                      {box.hi[0], box.hi[1], box.hi[2]});
-            PetscReal sum = 0, cnt = 0;
             const bool along = (d.a_mask >> d.b) & 1u;
-            Kokkos::parallel_reduce(
-                "declib::interior_scale", policy,
-                KOKKOS_LAMBDA(int i, int j, int k, PetscReal& s, PetscReal& n) {
-                    int p[3] = {i, j, k};
-                    int q[3] = {i, j, k};
-                    ++q[d.b];
-                    if (!in_box(g.al, q) || !full_index(g, d.b, p[d.b], along, d.alpha_dual != 0) ||
-                        !full_index(g, d.b, q[d.b], along, d.alpha_dual != 0))
-                        return;
-                    const Scalar ip = Scalar(1) / ma(g.mal.index(p[0], p[1], p[2], d.ma_slot));
-                    const Scalar iq = Scalar(1) / ma(g.mal.index(q[0], q[1], q[2], d.ma_slot));
-                    for (int c = 0; c < g.ncomp; ++c) {
-                        const PetscReal diff = a(g.al.index(q[0], q[1], q[2], d.a_slot[c])) * iq -
-                                               a(g.al.index(p[0], p[1], p[2], d.a_slot[c])) * ip;
+            for (int c = 0; c < g.ncomp; ++c) {
+                PetscReal sum = 0, cnt = 0;
+                const int slot = d.a_slot[c];
+                Kokkos::parallel_reduce(
+                    "declib::interior_scale", policy,
+                    KOKKOS_LAMBDA(int i, int j, int k, PetscReal& s, PetscReal& n) {
+                        int p[3] = {i, j, k};
+                        int q[3] = {i, j, k};
+                        ++q[d.b];
+                        if (!in_box(g.al, q) || !full_index(g, d.b, p[d.b], along, d.alpha_dual != 0) ||
+                            !full_index(g, d.b, q[d.b], along, d.alpha_dual != 0))
+                            return;
+                        const Scalar ip = Scalar(1) / ma(g.mal.index(p[0], p[1], p[2], d.ma_slot));
+                        const Scalar iq = Scalar(1) / ma(g.mal.index(q[0], q[1], q[2], d.ma_slot));
+                        const PetscReal diff =
+                            a(g.al.index(q[0], q[1], q[2], slot)) * iq - a(g.al.index(p[0], p[1], p[2], slot)) * ip;
                         s += diff * diff;
                         n += 1;
-                    }
-                },
-                sum, cnt);
-            acc[d.b] += sum;
-            acc[3 + d.b] += cnt;
+                    },
+                    sum, cnt);
+                acc[d.b * mc + c] += sum;
+                if (c == 0) acc[3 * mc + d.b] += cnt;
+            }
         }
     DECLIB_PETSC(VecRestoreKokkosView(aloc, &a));
     DECLIB_PETSC(VecRestoreKokkosView(ma_, &ma));
     MPI_Comm comm;
     DECLIB_PETSC(PetscObjectGetComm(reinterpret_cast<PetscObject>(adm_), &comm));
-    if (MPI_Allreduce(MPI_IN_PLACE, acc, 6, MPIU_REAL, MPI_SUM, comm) != MPI_SUCCESS)
+    if (MPI_Allreduce(MPI_IN_PLACE, acc, 3 * mc + 3, MPIU_REAL, MPI_SUM, comm) != MPI_SUCCESS)
         throw Error("interior product: MPI_Allreduce failed");
-    for (int b = 0; b < 3; ++b) g.scale[b] = acc[3 + b] > 0 ? Scalar(acc[b] / acc[3 + b]) : Scalar(0);
+    for (int b = 0; b < 3; ++b)
+        for (int c = 0; c < g.ncomp; ++c)
+            g.scale[b][c] = acc[3 * mc + b] > 0 ? Scalar(acc[b * mc + c] / acc[3 * mc + b]) : Scalar(0);
     return g;
 }
 

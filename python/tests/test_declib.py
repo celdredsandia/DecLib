@@ -669,3 +669,34 @@ def test_essential_condition_from_boundary_form():
     assert np.abs(systems[0][1] - systems[1][1]).max() < 1e-10
     with pytest.raises(TypeError):
         V0.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), M.boundary_space(1, dl.Orientation.STRAIGHT).zeros())])
+
+
+def test_lie_derivative_of_bundle_valued_forms():
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    # Trivial bundles: each component is advected like a scalar.
+    V = M.space(1, dl.Orientation.STRAIGHT, dl.Bundle.trivial(2))
+    S = M.space(1, dl.Orientation.STRAIGHT)
+    a = random_form(V, 4)
+    La = dl.LieDerivative(X, V, s)(a).to_numpy().reshape(-1, 2)
+    LS = dl.LieDerivative(X, S, s)
+    for c in range(2):
+        ac = S.zeros()
+        ac.vec.array[:] = a.to_numpy().reshape(-1, 2)[:, c]
+        assert abs(La[:, c] - LS(ac).to_numpy()).max() < 1e-12
+    # Tangent and cotangent bundles add the velocity-gradient term; its
+    # Picard Jacobian still reproduces L_X a at a.
+    for bundle in (dl.Bundle.tangent(2), dl.Bundle.cotangent(2)):
+        V = M.space(0, dl.Orientation.STRAIGHT, bundle)
+        L = dl.LieDerivative(X, V, s)
+        a = random_form(V, 5)
+        r = L.jacobian(a)(a)
+        r -= L(a)
+        assert r.norm("max") < 1e-12
+    G = dl.VelocityGradient(X.space, M.space(1, dl.Orientation.STRAIGHT))
+    assert G.range.type.bundle.rank == 4
+    assert G(X).space is G.range
+    with pytest.raises(TypeError):
+        dl.VelocityGradient(M.space(1, dl.Orientation.STRAIGHT), M.space(0, dl.Orientation.STRAIGHT))

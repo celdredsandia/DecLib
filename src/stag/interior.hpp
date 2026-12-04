@@ -82,8 +82,9 @@ struct IxGrid {
     int n = 0;
     int ncomp = 1;
     int kind = ReconCentered;
-    Real eps = 1;               // WENO epsilon along b = eps * scale[b]
-    Scalar scale[3] = {0, 0, 0}; // mean squared difference of neighbouring densities along b, set per call
+    Real eps = 1; // WENO epsilon along b for fiber component c = eps * scale[b][c]
+    // Mean squared difference of neighbouring densities of component c along b, set per call.
+    Scalar scale[3][stag::detail::max_components] = {};
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
