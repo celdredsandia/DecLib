@@ -116,8 +116,8 @@ Done when: WENO5 measures fifth order for every degree in
 
 `CheckpointFile` saves meshes and forms (single values and time series) to
 HDF5, `ProxyReconstruction` gives point values of k-forms, and
-`write_xdmf` describes the output for ParaView and VisIt. Two things are
-left:
+`write_xdmf` describes the output for ParaView and VisIt; `declib.post`
+reads the files in Python with h5py only. Left:
 
 - **Check the XDMF output in ParaView by hand.** The output was checked
   with VTK's XDMF2 reader only (3D grids and vector proxies are right; 2D
@@ -126,21 +126,20 @@ left:
   in ParaView, and add a screenshot to
   `docs/user-guide/checkpointing.rst`. Done when: the screenshot is in the
   docs, and any problem it shows is fixed.
-- **Datasets without the repeated periodic plane, and post-processing
-  tools.** Datasets have N+1 entries along every axis the stratum does not
-  extend along; on a periodic axis the last plane repeats plane 0, which
-  readers outside DecLib++ must drop. Write datasets of the true extent (N
-  along periodic axes) with a writer that selects the owned entries through
-  HDF5 hyperslabs instead of the DMDA `VecView`, bump
-  `declib_format_version` and keep reading version 1. Add a Python
-  post-processing package (`declib.post`) that opens a file with h5py only
-  (no MPI or PETSc), returns each form as NumPy arrays per stratum with
-  coordinates, reconstructs proxies offline, and plots slices and time
-  series with matplotlib. Done when: new files have no repeated plane, old
-  files still load, and `declib.post` reads and plots the example outputs,
-  with tests and a user-guide section.
-  The plotting and analysis helpers (loader, 1D/2D/3D plots, animations,
-  mesh plots) are planned in `TODO-plotting-analysis.py`.
+- **Datasets without the repeated periodic plane.** Datasets have N+1
+  entries along every axis the stratum does not extend along; on a periodic
+  axis the last plane repeats plane 0, which readers outside DecLib++ must
+  drop (`declib.post` does). Write datasets of the true extent (N along
+  periodic axes) with a writer that selects the owned entries through HDF5
+  hyperslabs instead of the DMDA `VecView`, bump `declib_format_version` and
+  keep reading version 1, in C++ and in `declib.post`. Done when: new files
+  have no repeated plane and old files still load.
+- **Plotting in `declib.post`.** Loading, densities, proxies and norms are
+  done; mesh plots (primal, dual, overlaid, boundary pieces, quadrature
+  points, tangents and normals, labels), 1D/2D matplotlib and 3D pyvista
+  field plots, and animations remain (planned in
+  `TODO-plotting-analysis.py`). Done when: they plot the example outputs,
+  with tests and the user-guide page.
 
 ## Open questions for Chris
 

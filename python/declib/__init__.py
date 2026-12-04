@@ -16,60 +16,76 @@ Examples
 1
 """
 
-from declib.core import Complex, Orientation
-from declib.forms import (
-    BoundaryRegion,
-    Bundle,
-    BundleKind,
-    EssentialCondition,
-    FieldKind,
-    Form,
-    FormSpace,
-    FormType,
-    Side,
-)
-from declib.geometry import DualPlacement, UniformGeometry
-from declib.io import CheckpointFile
-from declib.manifold import Connection, DiscreteManifold
-from declib.mapping import GridMapping
-from declib.operators import (
-    BilinearOperator,
-    BoundaryExteriorDerivative,
-    BoundaryHodgeStar,
-    BoundaryInnerProduct,
-    BoundaryTopologicalPairing,
-    CovariantExteriorDerivative,
-    CupProduct,
-    ExteriorDerivative,
-    ExtrusionScheme,
-    FiberProduct,
-    Functional,
-    HodgeScheme,
-    HodgeStar,
-    InnerProduct,
-    InteriorProduct,
-    LieDerivative,
-    LinearOperator,
-    NonlinearOperator,
-    SnesResidual,
-    ProxyLocation,
-    ProxyReconstruction,
-    TopologicalPairing,
-    Trace,
-    Reconstruction,
-    VectorRepresentation,
-    Wedge,
-    apply_essential,
-    boundary_projection,
-    codifferential,
-    hodge_laplacian,
-    identity,
-    inverse,
-    lie_derivative,
-    mass,
-    reconstruct_proxy,
-)
-from declib.topology import Boundary, CellSet, StagTopology
+# The compiled extension needs PETSc and petsc4py. Without them the package
+# still imports, so that declib.post (h5py and NumPy only) works on machines
+# without PETSc; the classes below then raise the original ImportError.
+try:
+    from declib.core import Complex, Orientation
+    from declib.forms import (
+        BoundaryRegion,
+        Bundle,
+        BundleKind,
+        EssentialCondition,
+        FieldKind,
+        Form,
+        FormSpace,
+        FormType,
+        Side,
+    )
+    from declib.geometry import DualPlacement, UniformGeometry
+    from declib.io import CheckpointFile
+    from declib.manifold import Connection, DiscreteManifold
+    from declib.mapping import GridMapping
+    from declib.operators import (
+        BilinearOperator,
+        BoundaryExteriorDerivative,
+        BoundaryHodgeStar,
+        BoundaryInnerProduct,
+        BoundaryTopologicalPairing,
+        CovariantExteriorDerivative,
+        CupProduct,
+        ExteriorDerivative,
+        ExtrusionScheme,
+        FiberProduct,
+        Functional,
+        HodgeScheme,
+        HodgeStar,
+        InnerProduct,
+        InteriorProduct,
+        LieDerivative,
+        LinearOperator,
+        NonlinearOperator,
+        SnesResidual,
+        ProxyLocation,
+        ProxyReconstruction,
+        TopologicalPairing,
+        Trace,
+        Reconstruction,
+        VectorRepresentation,
+        Wedge,
+        apply_essential,
+        boundary_projection,
+        codifferential,
+        hodge_laplacian,
+        identity,
+        inverse,
+        lie_derivative,
+        mass,
+        reconstruct_proxy,
+    )
+    from declib.topology import Boundary, CellSet, StagTopology
+except ImportError as _err:
+    if _err.name and _err.name.startswith("declib.") and _err.name != "declib._core":
+        raise  # a broken module of the package itself, not a missing dependency
+    _import_error = _err
+
+    def __getattr__(name: str):
+        if name not in __all__:  # lets `from declib import post` import the submodule
+            raise AttributeError(f"module 'declib' has no attribute {name!r}")
+        raise ImportError(
+            f"declib.{name} needs the compiled extension declib._core and petsc4py "
+            f"({_import_error}); only declib.post works without them"
+        ) from _import_error
 
 __version__ = "0.1.0"
 

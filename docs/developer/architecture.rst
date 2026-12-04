@@ -22,7 +22,9 @@ Each layer depends only on the layers below it.
    * - Layer
      - Contents
    * - Python
-     - pybind11 module ``declib._core`` plus the pure-Python ``declib`` package
+     - pybind11 module ``declib._core`` plus the pure-Python ``declib`` package;
+       ``declib.post`` reads checkpoint files with h5py and NumPy only and
+       does not need the extension
    * - Operators
      - :cpp:class:`declib::LinearOperator`, :cpp:class:`declib::BilinearOperator`,
        :cpp:class:`declib::NonlinearOperator`, :cpp:class:`declib::Functional`,

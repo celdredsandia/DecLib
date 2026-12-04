@@ -230,9 +230,9 @@ Every dataset has :math:`N+1` entries along every axis its stratum does not
 extend along. On a periodic axis the last plane repeats plane 0, as in a
 closed periodic array, and ``load`` ignores it. This repeated plane is a
 known limitation, kept because it lets PETSc's DMDA viewer do all the I/O:
-tools that read the files directly must drop it. Datasets without it, and
-post-processing tools that read files without DecLib++, are not
-implemented yet (see ``TODO.md``).
+tools that read the files directly must drop it. :mod:`declib.post` reads
+the files with h5py alone and drops it (see :doc:`post-processing`).
+Datasets without it are not implemented yet (see ``TODO.md``).
 
 Restrictions
 ------------

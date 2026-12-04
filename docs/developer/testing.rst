@@ -162,6 +162,21 @@ Python interface, plus petsc4py interop and a Poisson solve with
 append and truncate) are skipped without HDF5; the file layout test also
 needs ``h5py`` and is skipped without it.
 
+``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
+with the compiled extension and reads them back with h5py in 1D–3D, on both
+grid mappings, both orientations, every degree, scalar and rank-2 fibers,
+and periodic, bounded and mixed grids: linear forms on the primal complex
+and constant forms on either complex have the expected densities at the
+expected coordinates (this pins the stratum names, axis order, trimming and
+measures); ``post.proxy`` equals the C++ ``ProxyReconstruction`` for every
+reading and location; time series read by step, slice, list and time, and
+lazily, agree; boundary-space forms and natural boundary data load;
+``norms`` of constant forms give the domain volume; ``restrict`` of a fine
+de Rham map equals the coarse one; unknown format versions are refused; and
+``declib.post`` imports in a subprocess where the compiled extension and
+petsc4py are blocked. The file needs HDF5 and ``h5py`` and is skipped
+without them.
+
 Continuous integration
 ----------------------
 

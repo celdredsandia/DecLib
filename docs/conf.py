@@ -161,7 +161,7 @@ intersphinx_mapping = {
 # don't flag references that only they can resolve.
 if os.environ.get("DECLIB_DOCS_OFFLINE") == "1":
     intersphinx_mapping = {}
-    nitpick_ignore_regex += [(r"py:(class|obj)", r"(collections\.abc\..*|enum\..*|True|False|None)")]
+    nitpick_ignore_regex += [(r"py:(class|obj)", r"(collections\.abc\..*|enum\..*|numpy\..*|os\..*|True|False|None)")]
 
 # -- HTML output --------------------------------------------------------------
 
