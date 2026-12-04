@@ -171,12 +171,17 @@ KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
 // data, which keeps WENO3 at third order near critical points, much smaller
 // than the jump squared at a discontinuity, and unchanged when alpha is
 // scaled or shifted.
+// Floor of the WENO epsilon, for densities that do not change along b (scale
+// zero). The weights divide by (epsilon + beta)^2, so the floor must stay
+// representable when squared: 1e-300 underflowed to 0 and gave NaN weights.
+constexpr Scalar eps_floor = 1e-100;
+
 KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* X,
                                    const Scalar* A, const Scalar* mx, const Scalar* ma, IxCell& cell, Scalar* lam)
 {
     const Scalar u = X ? velocity(g, d, p, X, mx) : Scalar(0);
     density(g, d, c, p, A, ma, cell);
-    recon(g.kind, g.eps * g.scale[d.b] + Scalar(1e-300), cell.v, cell.valid, u, lam);
+    recon(g.kind, g.eps * g.scale[d.b] + eps_floor, cell.v, cell.valid, u, lam);
     return u;
 }
 
