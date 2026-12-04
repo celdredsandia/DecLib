@@ -655,26 +655,32 @@ class NonlinearOperator:
         self.apply(x, y)
         return y
 
-    def attach(self, snes, b: Form) -> None:
-        """Install residual :math:`F(x) - b` and Jacobian callbacks on a ``petsc4py.PETSc.SNES``.
+    def attach(self, snes, b: Form | None = None) -> SnesResidual:
+        """Install the residual :math:`R(x) = \\sigma x + \\tau F(x) - b` on a ``petsc4py.PETSc.SNES``.
 
-        The Jacobian is assembled from :meth:`jacobian` at every Newton
-        step. Requires ``domain`` and ``range`` to have the same layout.
+        Starts with :math:`\\sigma = 0`, :math:`\\tau = 1` and a copy of
+        ``b`` (zero if omitted). The Jacobian
+        :math:`\\sigma I + \\tau DF(x)` is assembled from :meth:`jacobian`
+        at every Newton step. The returned :class:`SnesResidual` changes
+        :math:`b`, :math:`\\sigma` and :math:`\\tau` between solves. Requires
+        ``domain`` and ``range`` to have the same layout. See
+        :cpp:func:`declib::NonlinearOperator::attach`.
         """
         if self.domain.global_size != self.range.global_size:
             raise TypeError("attach: domain and range have different sizes")
-        rhs = b.copy()
+        if b is None:
+            b = self.range.zeros()
+        elif not b.space.same_type_as(self.range):
+            raise TypeError(f"attach: right-hand side is a {b.type}, expected a {self.range.type}")
+        R = SnesResidual(self, b.copy())
 
         def residual(snes_, x, f):
-            fx = Form._wrap(self.domain, x)
-            ff = Form._wrap(self.range, f)
-            self.apply(fx, ff)
-            ff.axpy(-1.0, rhs)
+            R.residual(Form._wrap(self.domain, x), Form._wrap(self.range, f))
 
         def jacobian(snes_, x, J, P):
             from petsc4py import PETSc
 
-            A = self.jacobian(Form._wrap(self.domain, x)).assemble()
+            A = R._assemble_jacobian(Form._wrap(self.domain, x))
             A.copy(P, structure=PETSc.Mat.Structure.DIFFERENT_NONZERO_PATTERN)
             if J != P:
                 J.assemble()
@@ -683,6 +689,67 @@ class NonlinearOperator:
         P = self.jacobian(x0).assemble()
         snes.setFunction(residual, b.vec.duplicate())
         snes.setJacobian(jacobian, P, P)
+        snes.setAttr("declib_residual", R)  # keep the residual alive with the SNES
+        return R
+
+
+class SnesResidual:
+    """The residual :math:`R(x) = \\sigma x + \\tau F(x) - b` installed by :meth:`NonlinearOperator.attach`.
+
+    Mirror of :cpp:class:`declib::SnesResidual`. Changes to :attr:`rhs`
+    and the coefficients are seen by the next residual and Jacobian
+    evaluation; a Jacobian the ``SNES`` lags is not reassembled.
+    """
+
+    def __init__(self, op: NonlinearOperator, b: Form):
+        self.op = op
+        """The operator :math:`F`."""
+        self.rhs = b
+        """The right-hand side :math:`b`, in ``op.range``; may be changed in place."""
+        self._shift = 0.0
+        self._scale = 1.0
+
+    @property
+    def shift(self) -> float:
+        """:math:`\\sigma`, the coefficient of :math:`x`."""
+        return self._shift
+
+    @property
+    def scale(self) -> float:
+        """:math:`\\tau`, the coefficient of :math:`F(x)`."""
+        return self._scale
+
+    def set_rhs(self, b: Form) -> None:
+        """Copy the values of ``b`` into :attr:`rhs`."""
+        if not b.space.same_type_as(self.op.range):
+            raise TypeError(f"set_rhs: right-hand side is a {b.type}, expected a {self.op.range.type}")
+        b.vec.copy(self.rhs.vec)
+
+    def set_coefficients(self, shift: float, scale: float) -> None:
+        """Set :math:`\\sigma` (``shift``) and :math:`\\tau` (``scale``).
+
+        A non-zero shift needs ``op.domain`` and ``op.range`` of one type.
+        """
+        if shift != 0 and not self.op.domain.same_type_as(self.op.range):
+            raise TypeError("set_coefficients: a non-zero shift needs the domain and range to have the same type")
+        self._shift, self._scale = float(shift), float(scale)
+
+    def residual(self, x: Form, r: Form) -> None:
+        """Compute :math:`r = R(x)`."""
+        self.op.apply(x, r)
+        if self._scale != 1:
+            r *= self._scale
+        if self._shift != 0:
+            r.axpy(self._shift, x)
+        r.axpy(-1.0, self.rhs)
+
+    def _assemble_jacobian(self, x: Form):
+        A = self.op.jacobian(x).assemble()
+        if self._scale != 1:
+            A.scale(self._scale)
+        if self._shift != 0:
+            A.shift(self._shift)
+        return A
 
 
 class Functional:
