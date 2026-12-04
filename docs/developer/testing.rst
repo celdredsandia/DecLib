@@ -68,6 +68,16 @@ machines with fewer cores.
 ``test_hodge_star.cpp``
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
    :math:`\langle a, \star a \rangle`, half cells at the boundary.
+``test_material.cpp``
+   The material Hodge star and the weighted operators: unit and constant
+   materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`
+   and :math:`\star_w\star_w = \pm\bar w^2` for every average, degree,
+   orientation and mapping, second-order diamond averages, the series and
+   parallel values of layered piecewise-constant media, diagonal tensors in
+   both readings, symmetry of :math:`M_w L_w`, constant-weight scaling, the
+   weighted star conjugation, exact 1D two-layer solutions, second-order
+   convergence of a smooth weighted Laplacian, and coefficients read from
+   0-forms and checkpoint files (on the same and on coarser meshes).
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -161,6 +171,10 @@ Python interface, plus petsc4py interop and a Poisson solve with
 ``petsc4py.PETSc.KSP``. Its checkpoint tests (round trips, time series,
 append and truncate) are skipped without HDF5; the file layout test also
 needs ``h5py`` and is skipped without it.
+
+``python/tests/test_material.py`` checks the material star, the weighted
+operators and coefficients read from checkpoints through the Python
+interface.
 
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both

@@ -8,6 +8,7 @@
 
 #include "declib/core/types.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/geometry/material.hpp"
 #include "declib/operators/linear_operator.hpp"
 
 namespace declib {
@@ -50,6 +51,16 @@ enum class HodgeScheme {
  * primal cells and the dual cells that cross them (half cells at the
  * boundary). The extended dual cells that lie in the boundary are reached by
  * BoundaryHodgeStar instead.
+ *
+ * **Material star.** With a Material \f$w\f$ the star is
+ * \f$\star_w = w\star\f$: the Diagonal scheme multiplies the entry of every
+ * primal–dual pair by the pair's diamond average \f$\bar w_\sigma\f$
+ * (Material::pair_weights()),
+ * \f[ (\star_w)_{\sigma\sigma} = \bar w_\sigma \frac{|\star\sigma|}{|\sigma|}, \f]
+ * in both directions. Then \f$\star_w\star_w = (-1)^{k(n-k)} \bar w^2\f$,
+ * \f$\star_w^{-1} = \star_{1/w}\f$ (Material::reciprocal()) and
+ * \f$\langle \alpha, \star_w \alpha \rangle \ge 0\f$ hold exactly, and a
+ * constant \f$w = c\f$ gives \f$c\star\f$.
  */
 class HodgeStar final : public LinearOperator {
 public:
@@ -57,14 +68,23 @@ public:
      * @brief Build \f$\star\f$ on @p domain.
      * @param domain Space of \f$k\f$-forms of either orientation.
      * @param scheme Discretization.
+     * @param material Optional material coefficient (null: \f$w = 1\f$).
      * @return Operator with range `manifold.space(n-k, opposite orientation, same bundle)`.
-     * @throws TypeError if @p scheme does not support the geometry.
+     * @throws TypeError if @p scheme does not support the geometry, if
+     *         @p material lives on another geometry, or for a tensor
+     *         material on a degree with no proxy axis (see Material).
      */
     [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain,
-                                                                 HodgeScheme scheme = HodgeScheme::Diagonal);
+                                                                 HodgeScheme scheme = HodgeScheme::Diagonal,
+                                                                 MaterialPtr material = nullptr);
+
+    ~HodgeStar() override;
 
     /// @brief The discretization in use.
     [[nodiscard]] HodgeScheme scheme() const noexcept;
+
+    /// @brief The material coefficient, or null for \f$w = 1\f$.
+    [[nodiscard]] const MaterialPtr& material() const noexcept { return material_; }
 
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
@@ -74,11 +94,13 @@ public:
     [[nodiscard]] std::string name() const override;
 
 private:
-    HodgeStar(SpacePtr domain, HodgeScheme scheme);
+    HodgeStar(SpacePtr domain, HodgeScheme scheme, MaterialPtr material);
 
     SpacePtr domain_;
     SpacePtr range_;
     HodgeScheme scheme_;
+    MaterialPtr material_;
+    Vec weighted_num_ = nullptr; // measure(range) * pair weights, when weighted
     std::shared_ptr<const detail::StencilOp> stencil_;
 };
 

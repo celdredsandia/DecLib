@@ -29,6 +29,7 @@ add_executable(declib_tests
   test_advection.cpp
   test_checkpoint.cpp
   test_proxy.cpp
+  test_material.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.

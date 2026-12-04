@@ -60,6 +60,10 @@ public:
     void de_rham(const FormFunction& omega, Form& out, Quadrature quad = {}) const override;
     void de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
                           Quadrature quad = {}) const override;
+    [[nodiscard]] std::unique_ptr<CellField> pair_average(const Material& material, int ks,
+                                                          Complex straight_host) const override;
+    [[nodiscard]] std::function<void(std::span<const Real>, std::span<Real>)>
+    interpolant(const Form& f) const override;
 
 private:
     UniformGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options);

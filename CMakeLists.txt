@@ -74,6 +74,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/forms/boundary_space.cpp
     src/forms/form_space.cpp
     src/geometry/connection.cpp
+    src/geometry/material.cpp
     src/io/checkpoint.cpp
     src/io/hdf5_util.cpp
     src/io/stag_dmda.cpp

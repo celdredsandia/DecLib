@@ -19,6 +19,7 @@
 #include "declib/geometry/cell_field.hpp"
 #include "declib/geometry/connection.hpp"
 #include "declib/geometry/geometry.hpp"
+#include "declib/geometry/material.hpp"
 #include "declib/io/checkpoint.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/mapping/grid_mapping.hpp"

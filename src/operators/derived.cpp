@@ -20,21 +20,24 @@ OpPtr derivative(const SpacePtr& space)
 
 } // namespace
 
-OpPtr codifferential(SpacePtr space, HodgeScheme scheme)
+OpPtr codifferential(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
 {
     if (!space) throw Error("codifferential: null space");
     const int n = space->manifold().dimension();
     const int k = space->type().degree;
     if (k < 1) throw TypeError("codifferential: needs a k-form with k >= 1");
-    // delta = (-1)^(n(k+1)+1) star d star
-    const OpPtr s1 = HodgeStar::create(space, scheme);
+    // delta_w = (-1)^(n(k+1)+1) star_{1/w_{k-1}} d star_{w_k}
+    const MaterialPtr lower = materials[k - 1];
+    const OpPtr s1 = HodgeStar::create(space, scheme, materials[k]);
     const OpPtr d = derivative(s1->range());
-    const OpPtr s2 = HodgeStar::create(d->range(), scheme);
+    const OpPtr s2 = HodgeStar::create(d->range(), scheme, lower ? lower->reciprocal() : nullptr);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     return sign * (s2 * (d * s1));
 }
 
-OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
+OpPtr codifferential(SpacePtr space, HodgeScheme scheme) { return codifferential(std::move(space), MaterialSet{}, scheme); }
+
+OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
 {
     if (!space) throw Error("hodge_laplacian: null space");
     const int n = space->manifold().dimension();
@@ -42,10 +45,10 @@ OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
     OpPtr dd, dd2;
     if (k < n) {
         const OpPtr d = derivative(space);
-        dd = codifferential(d->range(), scheme) * d;
+        dd = codifferential(d->range(), materials, scheme) * d;
     }
     if (k > 0) {
-        OpPtr delta = codifferential(space, scheme);
+        OpPtr delta = codifferential(space, materials, scheme);
         // Relative complex: delta u is a (k-1)-form that vanishes on the
         // essential faces, so its boundary dofs there are zeroed. Otherwise
         // the zero dual boundary data would impose tr *u = 0 through delta u.
@@ -61,7 +64,19 @@ OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
     return dd ? dd : dd2;
 }
 
+OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
+{
+    return hodge_laplacian(std::move(space), MaterialSet{}, scheme);
+}
+
 OpPtr mass(SpacePtr space, HodgeScheme scheme) { return HodgeStar::create(std::move(space), scheme); }
+
+OpPtr mass(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
+{
+    if (!space) throw Error("mass: null space");
+    const int k = space->type().degree;
+    return HodgeStar::create(std::move(space), scheme, materials[k]);
+}
 
 OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme)
 {

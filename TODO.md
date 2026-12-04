@@ -49,6 +49,19 @@ Done when: both build on uniform and mapped geometries, the Galerkin star is
 symmetric positive definite, the inverse goes through `KSP`, and the Hodge
 Laplacian built from them converges at the expected order.
 
+## Material boundary star
+
+`HodgeStar` takes a `Material` (diagonal, scalar or diagonal tensor), and the
+weighted codifferential, Hodge Laplacian and mass take a `MaterialSet`.
+`BoundaryHodgeStar` has no material version yet: it needs the diamond
+average on the codimension-1 boundary diamonds (a primal boundary cell times
+its boundary dual cell, made of one part per boundary face), so weighted
+natural data can be converted the same way as now.
+
+Done when: `BoundaryHodgeStar::create` takes a `Material`, with the boundary
+analogues of the identities in `test_material.cpp`. Materials on DMPlex
+need `Geometry::pair_average` on simplicial diamonds.
+
 ## Rectilinear and mapped geometries
 
 `stag::UniformGeometry` is the only geometry. Still to do:

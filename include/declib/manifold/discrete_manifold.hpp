@@ -63,6 +63,9 @@ public:
     /// @brief The metric data.
     [[nodiscard]] const Geometry& geometry() const noexcept;
 
+    /// @brief The metric data, shared (for example to build a Material).
+    [[nodiscard]] const std::shared_ptr<const Geometry>& geometry_ptr() const noexcept;
+
     /// @brief Where straight and twisted forms live.
     [[nodiscard]] const GridMapping& mapping() const noexcept;
 

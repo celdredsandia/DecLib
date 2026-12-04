@@ -36,6 +36,8 @@ const Topology& DiscreteManifold::topology() const noexcept { return *topology_;
 
 const Geometry& DiscreteManifold::geometry() const noexcept { return *geometry_; }
 
+const std::shared_ptr<const Geometry>& DiscreteManifold::geometry_ptr() const noexcept { return geometry_; }
+
 const GridMapping& DiscreteManifold::mapping() const noexcept { return mapping_; }
 
 int DiscreteManifold::dimension() const noexcept { return topology_->dimension(); }
