@@ -105,7 +105,9 @@ machines with fewer cores.
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
    and second-order Poisson solves with inhomogeneous dual Dirichlet data.
 ``test_nonlinear.cpp``
-   SNES through ``NonlinearOperator::attach``, a Taylor test of the
+   SNES through ``NonlinearOperator::attach``, backward Euler steps that
+   change the attached residual's right-hand side and coefficients between
+   solves, the residual's Jacobian and type checks, a Taylor test of the
    Jacobian, and functional gradients.
 ``test_advection.cpp``
    Acceptance tests for the bilinear operators: the split advection operator is skew in the
