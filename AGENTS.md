@@ -50,6 +50,7 @@ cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc \
       -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe
 cmake --build build -j
 ctest --test-dir build --output-on-failure      # C++ on 1, 2, 4 ranks + pytest + examples
+tools/test-summary.sh build                     # tests run/passed/skipped inside each CTest entry
 ```
 
 - Run one C++ test: `./build/tests/declib_tests --gtest_filter='HodgeStar.*'`.

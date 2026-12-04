@@ -90,6 +90,10 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+      - name: Test summaries
+        if: always()
+        run: tools/test-summary.sh build
+
       - name: declib.post installed with pip, without DecLib++
         # A clean venv with no petsc4py and no compiled extension reads the
         # heat.h5 written by example_checkpoint_py.
