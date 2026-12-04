@@ -137,6 +137,7 @@ Norms and comparisons
 :func:`~declib.post.fields.norms` gives one value per step and component:
 the discrete :math:`L^2` norm of the diagonal Hodge star
 (:math:`\big(\sum_\sigma \omega_\sigma^2 |\star\sigma|/|\sigma|\big)^{1/2}`),
+the discrete :math:`L^1` norm (:math:`\sum_\sigma |\omega_\sigma|\,|\star\sigma|`),
 the largest density, or the integral of a 0-form or an :math:`n`-form.
 :func:`~declib.post.fields.time_series` applies a norm, or any function of a
 one-step ``FormData``, to every step of a form or of an

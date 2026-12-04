@@ -277,10 +277,14 @@ def test_norms(tmp_path, n, mapping):
             assert post.norms(one, "integral")[0, 0] == pytest.approx(vol)
             assert post.norms(one, "l2")[0, 0] == pytest.approx(math.sqrt(vol))
             assert post.norms(one, "max")[0, 0] == pytest.approx(1.0)
+            assert post.norms(one, "l1")[0, 0] == pytest.approx(vol)
             w = post.load_form(tmp_path / "n.h5", f"vol_{o.value}")
             assert post.norms(w, "integral")[0, 0] == pytest.approx(2 * vol)
             assert post.norms(w, "max")[0, 0] == pytest.approx(2.0)
             assert post.norms(w, "l2")[0, 0] == pytest.approx(2 * math.sqrt(vol))
+            assert post.norms(w, "l1")[0, 0] == pytest.approx(2 * vol)
+            neg = w.with_values({s: -v for s, v in w.values.items()})
+            assert post.norms(neg, "l1")[0, 0] == pytest.approx(2 * vol)  # absolute values
             assert np.allclose(post.difference(w, w).array(), 0)
 
 
