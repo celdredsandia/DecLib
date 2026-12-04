@@ -195,6 +195,18 @@ public:
      */
     [[nodiscard]] virtual std::function<void(std::span<const Real>, std::span<Real>)>
     interpolant(const Form& f) const;
+
+    /**
+     * @brief De Rham map onto the cells outside the domain.
+     *
+     * Integrates @p omega over the cells of the ghost layers beyond the
+     * non-periodic boundaries (over their outer part for dual cells cut by
+     * the boundary, over the whole cell for primal cells in a boundary
+     * plane) and writes the values into @p ext, a local vector of the
+     * space of @p form. Called by Form::set_exterior_values(), which is the
+     * public entry point. The default implementation throws TypeError.
+     */
+    virtual void de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad = {}) const;
 };
 
 } // namespace declib

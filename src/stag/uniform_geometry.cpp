@@ -169,10 +169,11 @@ const CellField& UniformGeometry<Dim>::measure(CellSet cells) const
                         if (cells.complex == Complex::Primal) {
                             if (in_primal) m *= spacing(ax);
                         } else if (!in_primal) {
-                            // Dual cell spans this axis; half cells on non-periodic boundary planes.
+                            // Dual cell spans this axis; half cells on non-periodic boundary planes,
+                            // full cells in the ghost layers beyond them.
                             Real h = spacing(ax);
                             if (!topology_->periodic(ax) &&
-                                (idx[ax] <= 0 || idx[ax] >= topology_->options().cells[ax]))
+                                (idx[ax] == 0 || idx[ax] == topology_->options().cells[ax]))
                                 h *= 0.5;
                             m *= h;
                         }
@@ -607,6 +608,96 @@ std::function<void(std::span<const Real>, std::span<Real>)> UniformGeometry<Dim>
             for (int c = 0; c < r; ++c) v[c] += w * (*data)[id * r + c];
         }
     };
+}
+
+template <int Dim>
+void UniformGeometry<Dim>::de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad) const
+{
+    const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&form.space());
+    if (!space) throw TypeError("UniformGeometry::de_rham_exterior: form is not on a structured grid of this dimension");
+    bool open = false;
+    for (int ax = 0; ax < Dim; ++ax) open = open || !topology_->periodic(ax);
+    if (!open) throw TypeError("exterior values need a non-periodic axis; the grid is periodic in every direction");
+    const FormType& t = form.type();
+    const Complex host = form.space().cells().complex;
+    const int r = t.bundle.rank();
+    const int nbasis = num_basis(Dim, t.degree);
+    const int npts = std::max(1, (quad.order + 2) / 2);
+    std::vector<double> qx, qw;
+    gauss_legendre(npts, qx, qw);
+
+    DM dm = space->dm();
+    const auto layout = detail::local_layout(dm);
+    const auto slots = detail::slots_of(dm, Dim);
+    PetscScalar* a;
+    DECLIB_PETSC(VecGetArray(ext, &a));
+    std::vector<Scalar> full(static_cast<std::size_t>(r)), inner(static_cast<std::size_t>(r));
+    for (const auto& s : space->strata()) {
+        const int si = detail::stratum_index(s.axes, Dim);
+        const unsigned cell_axes = host == Complex::Primal ? s.axes : complement(s.axes, Dim);
+        const int b = basis_index(cell_axes, Dim);
+        for (int k = layout.g0[2]; k < layout.g0[2] + layout.gn[2]; ++k)
+            for (int j = layout.g0[1]; j < layout.g0[1] + layout.gn[1]; ++j)
+                for (int i = layout.g0[0]; i < layout.g0[0] + layout.gn[0]; ++i) {
+                    int idx[3] = {i, j, k};
+                    // Only cells outside the domain, cut by the boundary or (primal) in a boundary plane.
+                    bool relevant = false, cut = false;
+                    for (int ax = 0; ax < Dim; ++ax) {
+                        const int N = static_cast<int>(topology_->options().cells[ax]);
+                        if (topology_->periodic(ax)) {
+                            idx[ax] = ((idx[ax] % N) + N) % N;
+                            continue;
+                        }
+                        const bool extends = (cell_axes >> ax) & 1u;
+                        const int e = idx[ax];
+                        if (host == Complex::Primal) {
+                            if (extends ? (e < 0 || e > N - 1) : (e < 0 || e > N)) relevant = true;
+                            else if (!extends && (e == 0 || e == N)) relevant = true;
+                        } else if (extends) {
+                            if (e < 0 || e > N) relevant = true;
+                            else if (e == 0 || e == N) relevant = cut = true;
+                        } else if (e < 0 || e > N - 1) {
+                            relevant = true;
+                        }
+                    }
+                    if (!relevant) continue;
+                    // Cell extent per axis, and its part inside the domain.
+                    double lo[3], hi[3], ilo[3], ihi[3];
+                    bool inside = true;
+                    for (int ax = 0; ax < Dim; ++ax) {
+                        const double h = spacing(ax);
+                        const double xi = origin(ax) + idx[ax] * h;
+                        const bool extends = (cell_axes >> ax) & 1u;
+                        if (!extends) {
+                            lo[ax] = hi[ax] = host == Complex::Primal ? xi : xi + 0.5 * h;
+                        } else if (host == Complex::Primal) {
+                            lo[ax] = xi;
+                            hi[ax] = xi + h;
+                        } else {
+                            lo[ax] = xi - 0.5 * h;
+                            hi[ax] = xi + 0.5 * h;
+                        }
+                        ilo[ax] = lo[ax];
+                        ihi[ax] = hi[ax];
+                        if (!topology_->periodic(ax)) {
+                            const double x0 = origin(ax), x1 = origin(ax) + length(ax);
+                            ilo[ax] = std::max(lo[ax], x0);
+                            ihi[ax] = std::min(hi[ax], x1);
+                            const double tol = 1e-12 * h;
+                            if (extends ? ihi[ax] <= ilo[ax] : (lo[ax] < x0 - tol || lo[ax] > x1 + tol)) inside = false;
+                        }
+                    }
+                    integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, full.data());
+                    // Dual cells: only the part outside the domain. Primal cells
+                    // are either outside or in a boundary plane: the whole cell.
+                    if (host == Complex::Dual && cut && inside) {
+                        integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, ilo, ihi, qx, qw, inner.data());
+                        for (int c = 0; c < r; ++c) full[c] -= inner[c];
+                    }
+                    for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = full[c];
+                }
+    }
+    DECLIB_PETSC(VecRestoreArray(ext, &a));
 }
 
 template class UniformGeometry<1>;

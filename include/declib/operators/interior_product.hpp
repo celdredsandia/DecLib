@@ -137,9 +137,18 @@ struct ExtrusionOptions {
  * \f$\alpha / |\sigma + b|\f$ reconstructed at \f$\sigma\f$. The reconstruction
  * is the only free choice: Reconstruction::Centered gives a bilinear,
  * second-order centered scheme; the upwind and WENO reconstructions give
- * the upwind finite-volume fluxes of the paper. Near a non-periodic boundary
- * WENO stencils that would leave the domain fall back to WENO3 and then to
- * first-order upwinding.
+ * the upwind finite-volume fluxes of the paper.
+ *
+ * On a non-periodic grid the cells beyond the boundary hold the exterior
+ * values of the forms (Form::set_exterior_values(), zero unless set). The
+ * upwind and WENO reconstructions read them on the upwind side of a face
+ * only: they are inflow data. Stencils that would read beyond the boundary
+ * on the downwind side fall back to what stays inside: the WENO5
+ * substencils that do (linear weights renormalized), then WENO3's linear
+ * extrapolation from the upwind side, then the upwind cell. The centered
+ * reconstruction reads the cells on both sides of every face. The velocity
+ * interpolation reads the exterior values of X on both sides; without them
+ * it falls back to lower orders near the boundary.
  *
  * Works for straight and twisted forms of every degree \f$k \ge 1\f$ on
  * either grid mapping, scalar or bundle-valued, with \f$X\f$ given as a flux

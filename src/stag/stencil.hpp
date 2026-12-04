@@ -38,6 +38,10 @@ struct StencilOp {
     // Compute owned entries of the local vector `yloc` from the ghosted local `xloc`.
     void apply_local(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
 
+    // Compute every ghosted entry of `yloc` whose stencil stays inside the
+    // ghosted box of `xloc`, and zero the others (unscaled stencils only).
+    void apply_ghosted(DM xdm, Vec xloc, DM ydm, Vec yloc) const;
+
     // y = S x on global forms.
     void apply(const Form& x, Form& y) const;
 

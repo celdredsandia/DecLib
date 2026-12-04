@@ -82,8 +82,9 @@ struct IxGrid {
     int n = 0;
     int ncomp = 1;
     int kind = ReconCentered;
-    Real eps = 1;               // WENO epsilon along b = eps * scale[b]
-    Scalar scale[3] = {0, 0, 0}; // mean squared difference of neighbouring densities along b, set per call
+    Real eps = 1; // WENO epsilon along b for fiber component c = eps * scale[b][c]
+    // Mean squared difference of neighbouring densities of component c along b, set per call.
+    Scalar scale[3][stag::detail::max_components] = {};
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
@@ -96,14 +97,18 @@ public:
     // Measure fields are ghosted local vectors owned by the geometry.
     InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt);
 
-    // out = i_X alpha, with the configured reconstruction.
-    void apply(const Form& X, const Form& alpha, Form& out) const;
+    // out = i_X alpha, with the configured reconstruction. The exterior
+    // values of X and of alpha are read where they are set and the flag is
+    // true; a false flag gives the part linear in that argument.
+    void apply(const Form& X, const Form& alpha, Form& out, bool x_exterior = true, bool alpha_exterior = true) const;
 
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
-    // (X, alpha_ref); alpha_ref is ignored by the centered reconstruction.
+    // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
+    // centered reconstruction. Exterior values enter no entry.
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type) const;
 
-    // Matrix of X -> i_X alpha (centered reconstruction only).
+    // Matrix of X -> i_X alpha (centered reconstruction only), with the
+    // exterior values of alpha and without those of X.
     Mat assemble_in_vector(const Form& alpha, MatType type) const;
 
 private:

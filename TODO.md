@@ -122,6 +122,21 @@ simplicial meshes.
   weights, is not implemented yet; it would give Newton's method quadratic
   convergence in implicit WENO advection.
 
+- The fiber term of the Lie derivative on tangent and cotangent bundles
+  (`VelocityGradient` at the cell center times the cochain value) is second
+  order, which caps WENO at second order for non-affine velocities on those
+  bundles. A fourth-order cell average of G T, and one-sided stencils for
+  non-periodic grids (where `VelocityGradient` throws now), are left.
+- Inflow data (exterior values) work for forms hosted on the primal
+  complex. Dual-hosted forms need the boundary fluxes on their half cells
+  (natural boundary data of i_X alpha from the upwind side) and throw in
+  `LieDerivative` now. At outflow faces WENO3 falls back to second-order
+  extrapolation and WENO5 to its third-order substencil; one-sided stencils
+  of full order would lift the consistency there. AdvectionModelDEC
+  measures the effect on an open box: a translated sine reaches L2 order 3.5
+  and L-infinity order 3 with WENO5 for 1- and 2-forms (an O(h^3) error in
+  the outflow strip), and 2.3 to 2.5 in L-infinity with WENO3.
+
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 
@@ -147,6 +162,23 @@ reads the files in Python with h5py only. Left:
   hyperslabs instead of the DMDA `VecView`, bump `declib_format_version` and
   keep reading version 1, in C++ and in `declib.post`. Done when: new files
   have no repeated plane and old files still load.
+
+## Composed operators, multi-form spaces and solvers
+
+`ComposedOperator` (any combination of linear, bilinear and nonlinear
+operators, with exact and approximate Jacobians), `MultiFormSpace`,
+`MultiForm` and `MultiOperator` (mixed spaces and block operators on
+`MATNEST`), `LinearProblem`/`LinearSolver` on `KSP` (with an identity or
+diagonal left-hand side for explicit time stepping) and
+`NonlinearProblem`/`NonlinearSolver` on `SNES` are planned in
+`TODO-operators-solvers.md`, together with public pointwise algebra and
+special functions on forms, and a capability contract (action, adjoint
+action, assembly, adjoint assembly, Jacobian and Jacobian adjoint, each
+assembled and matrix-free) for every operator. Chris confirmed the plan's
+decisions on 2026-12-04.
+
+Done when: every item of that plan is merged with its tests and docs, and
+the plan file is deleted.
 
 ## Open questions for Chris
 

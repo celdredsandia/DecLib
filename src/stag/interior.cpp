@@ -27,7 +27,22 @@ struct IxCell {
     Scalar ainv[ix_slots] = {};  // 1 / |T + b|
     Scalar v[ix_slots] = {};     // densities alpha / |T + b|
     unsigned valid = 0;          // bit m: slot m is a full cell inside the domain
+    unsigned ext = 0;            // bit m: slot m holds exterior data (outside the domain, or a cut cell)
 };
+
+// Where index i along axis a lies: inside the domain, on a cut (half) dual
+// cell, or beyond the boundary. `along` says whether a is in the storage
+// mask of the cells.
+enum IxClass : int { IxInside = 0, IxHalf = 1, IxBeyond = 2 };
+
+KOKKOS_INLINE_FUNCTION int classify(const IxGrid& g, int a, int i, bool along, bool dual)
+{
+    if (a >= g.n || g.periodic[a]) return IxInside;
+    const int N = g.N[a];
+    if (along) return (i >= 0 && i <= N - 1) ? IxInside : IxBeyond;
+    if (i < 0 || i > N) return IxBeyond;
+    return (dual && (i == 0 || i == N)) ? IxHalf : IxInside;
+}
 
 KOKKOS_INLINE_FUNCTION bool in_box(const LocalLayout& l, const int* idx)
 {
@@ -46,14 +61,20 @@ KOKKOS_INLINE_FUNCTION bool full_index(const IxGrid& g, int a, int i, bool along
     return dual ? (i >= 1 && i <= N - 1) : (i >= 0 && i <= N);
 }
 
-// Calls f(index into X, coefficient) for each point of the interpolation of
-// u^b to the target at p, so that u^b = sum coefficient * X[index]. Along
-// each axis it uses the highest order, up to the configured one, whose
-// stencil stays on full cells; order 2 is the fallback everywhere.
+// Calls f(index, cx, ce) for each point of the interpolation of u^b to the
+// target at p, so that u^b = sum cx * X[index] + ce * E[index], E the
+// exterior values of X. Without them (ext false) only full cells inside
+// the domain count, and along each axis the highest order, up to the
+// configured one, whose stencil stays on them is used; order 2 is the
+// fallback everywhere. With them every ghosted point is a full cell: its
+// value is the part inside (X) plus the part outside (E), over the measure
+// of the whole cell.
 template <class F>
-KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, const int* p, const Scalar* mx, F&& f)
+KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, const int* p, const Scalar* mx, bool ext,
+                                            F&& f)
 {
     int ord[3] = {0, 0, 0};
+    const bool along_dual = d.x_dual != 0;
     for (int a = 0; a < g.n; ++a)
         for (int o = g.vel_order; o > 0; --o) {
             const IxAxis& s = d.vel[a];
@@ -61,7 +82,7 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
             for (int q = 0; q < s.cnt[o] && ok; ++q) {
                 const int i = p[a] + s.lo[o] + q;
                 ok = i >= g.xl.g0[a] && i < g.xl.g0[a] + g.xl.gn[a] &&
-                     full_index(g, a, i, (d.x_mask >> a) & 1u, d.x_dual != 0);
+                     (ext || full_index(g, a, i, (d.x_mask >> a) & 1u, along_dual));
             }
             if (ok) {
                 ord[a] = o;
@@ -76,70 +97,117 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
                 if (!in_box(g.xl, jdx)) continue;
                 const Scalar w = d.rep_sign * s0.w[ord[0]][q0] * s1.w[ord[1]][q1] * s2.w[ord[2]][q2];
                 if (w == Scalar(0)) continue;
-                f(g.xl.index(jdx[0], jdx[1], jdx[2], d.x_slot),
-                  w / mx[g.mxl.index(jdx[0], jdx[1], jdx[2], d.mx_slot)]);
+                const int idx = g.xl.index(jdx[0], jdx[1], jdx[2], d.x_slot);
+                Scalar m = mx[g.mxl.index(jdx[0], jdx[1], jdx[2], d.mx_slot)];
+                if (!ext) {
+                    f(idx, w / m, Scalar(0));
+                    continue;
+                }
+                bool beyond = false, cut = false;
+                for (int a = 0; a < g.n; ++a) {
+                    const int cls = classify(g, a, jdx[a], (d.x_mask >> a) & 1u, along_dual);
+                    if (cls == IxBeyond) beyond = true;
+                    if (cls == IxHalf) {
+                        cut = true;
+                        m *= 2;
+                    }
+                }
+                f(idx, beyond ? Scalar(0) : w / m, (beyond || cut) ? w / m : Scalar(0));
             }
 }
 
-KOKKOS_INLINE_FUNCTION Scalar velocity(const IxGrid& g, const IxDir& d, const int* p, const Scalar* X, const Scalar* mx)
+KOKKOS_INLINE_FUNCTION Scalar velocity(const IxGrid& g, const IxDir& d, const int* p, const Scalar* X, const Scalar* XE,
+                                       const Scalar* mx)
 {
     Scalar u = 0;
-    velocity_points(g, d, p, mx, [&](int idx, Scalar c) { u += c * X[idx]; });
+    velocity_points(g, d, p, mx, XE != nullptr, [&](int idx, Scalar cx, Scalar ce) {
+        u += cx * X[idx];
+        if (XE) u += ce * XE[idx];
+    });
     return u;
 }
 
+// Densities of the cells T + b along b. Slots beyond the boundary hold the
+// exterior values AE (zero without them) and count as exterior data; with
+// AE a cut dual cell holds its inner part (alpha) plus its outer part (AE)
+// over the whole cell and counts as exterior data too, without AE it holds
+// the inner part over the half cell and is not a full cell. aidx is -1 for
+// slots that are not degrees of freedom.
 KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
-                                    const Scalar* ma, IxCell& cell)
+                                    const Scalar* AE, const Scalar* ma, IxCell& cell)
 {
     cell.valid = 0;
-    const int nb = g.N[d.b];
+    cell.ext = 0;
     for (int m = 0; m < ix_slots; ++m) {
         int jdx[3] = {p[0], p[1], p[2]};
         jdx[d.b] += d.left_off + m - 2;
-        if (!in_box(g.al, jdx)) {
-            cell.aidx[m] = -1;
-            cell.ainv[m] = 0;
-            cell.v[m] = 0;
-            continue;
+        cell.aidx[m] = -1;
+        cell.ainv[m] = 0;
+        cell.v[m] = 0;
+        if (!in_box(g.al, jdx)) continue;
+        const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
+        const Scalar inv = Scalar(1) / ma[g.mal.index(jdx[0], jdx[1], jdx[2], d.ma_slot)];
+        // The cells T + b extend along b: for primal hosts b is in their
+        // storage mask, for dual hosts it is not.
+        const int cls = classify(g, d.b, jdx[d.b], d.alpha_dual == 0, d.alpha_dual != 0);
+        if (cls == IxBeyond) {
+            cell.v[m] = AE ? AE[idx] * inv : Scalar(0);
+            cell.ext |= 1u << m;
+        } else if (cls == IxHalf && AE) {
+            cell.aidx[m] = idx;
+            cell.ainv[m] = inv / 2;
+            cell.v[m] = ((A ? A[idx] : Scalar(0)) + AE[idx]) * cell.ainv[m];
+            cell.ext |= 1u << m;
+        } else {
+            cell.aidx[m] = idx;
+            cell.ainv[m] = inv;
+            cell.v[m] = A ? A[idx] * inv : Scalar(0);
+            if (cls == IxInside) cell.valid |= 1u << m;
         }
-        cell.aidx[m] = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
-        cell.ainv[m] = Scalar(1) / ma[g.mal.index(jdx[0], jdx[1], jdx[2], d.ma_slot)];
-        cell.v[m] = A ? A[cell.aidx[m]] * cell.ainv[m] : Scalar(0);
-        const int jb = jdx[d.b];
-        const bool full = g.periodic[d.b] || (d.alpha_dual ? (jb >= 1 && jb <= nb - 1) : (jb >= 0 && jb <= nb - 1));
-        if (full) cell.valid |= 1u << m;
     }
 }
 
 // Reconstruction weights lam (over the six slots) of the density at the face
-// between slots 2 and 3, upwind with respect to u.
-KOKKOS_INLINE_FUNCTION void recon(int kind, Scalar eps, const Scalar* v, unsigned valid, Scalar u, Scalar* lam)
+// between slots 2 and 3, upwind with respect to u. A slot is usable if it is
+// a full cell inside the domain, or holds exterior data and lies on the
+// upwind side of the face (the upwind cell or beyond it): exterior data are
+// inflow data. Stencils that need an unusable slot fall back: WENO5 to its
+// substencils that are usable (linear weights renormalized), WENO3 to
+// one-sided linear extrapolation from the upwind cell and its upwind
+// neighbour, then to the upwind cell. The centered reconstruction averages
+// the two cells beside the face whatever they are.
+KOKKOS_INLINE_FUNCTION void recon(int kind, Scalar eps, const Scalar* v, unsigned valid, unsigned ext, Scalar u,
+                                  Scalar* lam)
 {
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
-    if (kind == ReconCentered) {
-        lam[2] = lam[3] = Scalar(0.5);
-        return;
-    }
     const bool right = u < 0;
     // Slot of the cell at offset j from the upwind cell, counted downwind.
     auto S = [right](int j) { return right ? 3 - j : 2 + j; };
-    auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0; };
-    if (kind == ReconWeno5 && ok(-2) && ok(-1) && ok(0) && ok(1) && ok(2)) {
-        // Jiang and Shu (1996).
-        const Scalar a = v[S(-2)], b = v[S(-1)], c = v[S(0)], d = v[S(1)], e = v[S(2)];
+    auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
+    if (kind == ReconCentered) {
+        // Independent of u, so that the reconstruction stays bilinear: it
+        // reads exterior data on both sides of a boundary face.
+        lam[2] = lam[3] = Scalar(0.5);
+        return;
+    }
+    if (kind == ReconWeno5 && ok(-2) && ok(-1) && ok(0)) {
+        // Jiang and Shu (1996), over the substencils that are usable.
+        const bool use1 = ok(1), use2 = use1 && ok(2);
+        const Scalar a = v[S(-2)], b = v[S(-1)], c = v[S(0)];
+        const Scalar d = use1 ? v[S(1)] : Scalar(0), e = use2 ? v[S(2)] : Scalar(0);
         const Scalar b0 = Scalar(13) / 12 * (a - 2 * b + c) * (a - 2 * b + c) + Scalar(0.25) * (a - 4 * b + 3 * c) * (a - 4 * b + 3 * c);
         const Scalar b1 = Scalar(13) / 12 * (b - 2 * c + d) * (b - 2 * c + d) + Scalar(0.25) * (b - d) * (b - d);
         const Scalar b2 = Scalar(13) / 12 * (c - 2 * d + e) * (c - 2 * d + e) + Scalar(0.25) * (3 * c - 4 * d + e) * (3 * c - 4 * d + e);
         const Scalar a0 = Scalar(0.1) / ((eps + b0) * (eps + b0));
-        const Scalar a1 = Scalar(0.6) / ((eps + b1) * (eps + b1));
-        const Scalar a2 = Scalar(0.3) / ((eps + b2) * (eps + b2));
+        const Scalar a1 = use1 ? Scalar(0.6) / ((eps + b1) * (eps + b1)) : Scalar(0);
+        const Scalar a2 = use2 ? Scalar(0.3) / ((eps + b2) * (eps + b2)) : Scalar(0);
         const Scalar s = a0 + a1 + a2;
         const Scalar w0 = a0 / s, w1 = a1 / s, w2 = a2 / s;
         lam[S(-2)] = w0 * Scalar(2) / 6;
         lam[S(-1)] = w0 * Scalar(-7) / 6 + w1 * Scalar(-1) / 6;
         lam[S(0)] = w0 * Scalar(11) / 6 + w1 * Scalar(5) / 6 + w2 * Scalar(2) / 6;
-        lam[S(1)] = w1 * Scalar(2) / 6 + w2 * Scalar(5) / 6;
-        lam[S(2)] = w2 * Scalar(-1) / 6;
+        if (use1) lam[S(1)] = w1 * Scalar(2) / 6 + w2 * Scalar(5) / 6;
+        if (use2) lam[S(2)] = w2 * Scalar(-1) / 6;
         return;
     }
     if (kind >= ReconWeno3 && ok(-1) && ok(0) && ok(1)) {
@@ -152,6 +220,11 @@ KOKKOS_INLINE_FUNCTION void recon(int kind, Scalar eps, const Scalar* v, unsigne
         lam[S(-1)] = -w0 / 2;
         lam[S(0)] = Scalar(1.5) * w0 + w1 / 2;
         lam[S(1)] = w1 / 2;
+        return;
+    }
+    if (kind >= ReconWeno3 && ok(-1) && ok(0)) {
+        lam[S(-1)] = Scalar(-0.5);
+        lam[S(0)] = Scalar(1.5);
         return;
     }
     lam[S(0)] = 1;
@@ -167,7 +240,8 @@ KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
 // Gathers the densities at the target p for direction d, the velocity u^b
 // there (zero if X is null) and the reconstruction weights lam. Returns u^b.
 // The WENO epsilon along b is eps times the mean over the domain of the squared
-// difference of neighbouring densities along b. It is of order h^2 for smooth
+// difference of neighbouring densities along b, for each fiber component on its
+// own (so the components of a trivial bundle are reconstructed independently). It is of order h^2 for smooth
 // data, which keeps WENO3 at third order near critical points, much smaller
 // than the jump squared at a discontinuity, and unchanged when alpha is
 // scaled or shifted.
@@ -177,11 +251,12 @@ KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
 constexpr Scalar eps_floor = 1e-100;
 
 KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* X,
-                                   const Scalar* A, const Scalar* mx, const Scalar* ma, IxCell& cell, Scalar* lam)
+                                   const Scalar* XE, const Scalar* A, const Scalar* AE, const Scalar* mx,
+                                   const Scalar* ma, IxCell& cell, Scalar* lam)
 {
-    const Scalar u = X ? velocity(g, d, p, X, mx) : Scalar(0);
-    density(g, d, c, p, A, ma, cell);
-    recon(g.kind, g.eps * g.scale[d.b] + eps_floor, cell.v, cell.valid, u, lam);
+    const Scalar u = X ? velocity(g, d, p, X, XE, mx) : Scalar(0);
+    density(g, d, c, p, A, AE, ma, cell);
+    recon(g.kind, g.eps * g.scale[d.b][c] + eps_floor, cell.v, cell.valid, cell.ext, u, lam);
     return u;
 }
 
@@ -244,8 +319,9 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
     Vec aloc = alpha->local_vec();
     DECLIB_PETSC(VecGetKokkosView(aloc, &a));
     DECLIB_PETSC(VecGetKokkosView(ma_, &ma));
-    // Per axis: sum of squared differences and their number.
-    PetscReal acc[6] = {0, 0, 0, 0, 0, 0};
+    // Per axis and component: sum of squared differences, then per axis their number.
+    constexpr int mc = stag::detail::max_components;
+    PetscReal acc[3 * mc + 3] = {};
     for (const auto& grp : groups_)
         for (int dd = 0; dd < grp.ndir; ++dd) {
             const IxDir d = grp.dirs[dd];
@@ -253,48 +329,57 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
             if (box.size() == 0) continue;
             Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                      {box.hi[0], box.hi[1], box.hi[2]});
-            PetscReal sum = 0, cnt = 0;
             const bool along = (d.a_mask >> d.b) & 1u;
-            Kokkos::parallel_reduce(
-                "declib::interior_scale", policy,
-                KOKKOS_LAMBDA(int i, int j, int k, PetscReal& s, PetscReal& n) {
-                    int p[3] = {i, j, k};
-                    int q[3] = {i, j, k};
-                    ++q[d.b];
-                    if (!in_box(g.al, q) || !full_index(g, d.b, p[d.b], along, d.alpha_dual != 0) ||
-                        !full_index(g, d.b, q[d.b], along, d.alpha_dual != 0))
-                        return;
-                    const Scalar ip = Scalar(1) / ma(g.mal.index(p[0], p[1], p[2], d.ma_slot));
-                    const Scalar iq = Scalar(1) / ma(g.mal.index(q[0], q[1], q[2], d.ma_slot));
-                    for (int c = 0; c < g.ncomp; ++c) {
-                        const PetscReal diff = a(g.al.index(q[0], q[1], q[2], d.a_slot[c])) * iq -
-                                               a(g.al.index(p[0], p[1], p[2], d.a_slot[c])) * ip;
+            for (int c = 0; c < g.ncomp; ++c) {
+                PetscReal sum = 0, cnt = 0;
+                const int slot = d.a_slot[c];
+                Kokkos::parallel_reduce(
+                    "declib::interior_scale", policy,
+                    KOKKOS_LAMBDA(int i, int j, int k, PetscReal& s, PetscReal& n) {
+                        int p[3] = {i, j, k};
+                        int q[3] = {i, j, k};
+                        ++q[d.b];
+                        if (!in_box(g.al, q) || !full_index(g, d.b, p[d.b], along, d.alpha_dual != 0) ||
+                            !full_index(g, d.b, q[d.b], along, d.alpha_dual != 0))
+                            return;
+                        const Scalar ip = Scalar(1) / ma(g.mal.index(p[0], p[1], p[2], d.ma_slot));
+                        const Scalar iq = Scalar(1) / ma(g.mal.index(q[0], q[1], q[2], d.ma_slot));
+                        const PetscReal diff =
+                            a(g.al.index(q[0], q[1], q[2], slot)) * iq - a(g.al.index(p[0], p[1], p[2], slot)) * ip;
                         s += diff * diff;
                         n += 1;
-                    }
-                },
-                sum, cnt);
-            acc[d.b] += sum;
-            acc[3 + d.b] += cnt;
+                    },
+                    sum, cnt);
+                acc[d.b * mc + c] += sum;
+                if (c == 0) acc[3 * mc + d.b] += cnt;
+            }
         }
     DECLIB_PETSC(VecRestoreKokkosView(aloc, &a));
     DECLIB_PETSC(VecRestoreKokkosView(ma_, &ma));
     MPI_Comm comm;
     DECLIB_PETSC(PetscObjectGetComm(reinterpret_cast<PetscObject>(adm_), &comm));
-    if (MPI_Allreduce(MPI_IN_PLACE, acc, 6, MPIU_REAL, MPI_SUM, comm) != MPI_SUCCESS)
+    if (MPI_Allreduce(MPI_IN_PLACE, acc, 3 * mc + 3, MPIU_REAL, MPI_SUM, comm) != MPI_SUCCESS)
         throw Error("interior product: MPI_Allreduce failed");
-    for (int b = 0; b < 3; ++b) g.scale[b] = acc[3 + b] > 0 ? Scalar(acc[b] / acc[3 + b]) : Scalar(0);
+    for (int b = 0; b < 3; ++b)
+        for (int c = 0; c < g.ncomp; ++c)
+            g.scale[b][c] = acc[3 * mc + b] > 0 ? Scalar(acc[b * mc + c] / acc[3 * mc + b]) : Scalar(0);
     return g;
 }
 
-void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out) const
+void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_exterior, bool alpha_exterior) const
 {
     using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
     using View = Kokkos::View<PetscScalar*, MemSpace>;
-    ConstView x, a, mx, ma, mt;
+    ConstView x, a, mx, ma, mt, xe, ae;
     View y;
     Vec xloc = X.local_vec();
     Vec aloc = alpha.local_vec();
+    Vec xext = x_exterior ? X.exterior_vec() : nullptr;
+    Vec aext = alpha_exterior ? alpha.exterior_vec() : nullptr;
+    if (xext) DECLIB_PETSC(VecGetKokkosView(xext, &xe));
+    if (aext) DECLIB_PETSC(VecGetKokkosView(aext, &ae));
+    const PetscScalar* xep = xext ? xe.data() : nullptr;
+    const PetscScalar* aep = aext ? ae.data() : nullptr;
     Vec yloc;
     DECLIB_PETSC(DMGetLocalVector(tdm_, &yloc));
     DECLIB_PETSC(VecSet(yloc, 0));
@@ -321,7 +406,7 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out) const
                         const IxDir& d = gr.dirs[dd];
                         IxCell cell;
                         Scalar lam[ix_slots];
-                        const Scalar u = face(g, d, c, p, x.data(), a.data(), mx.data(), ma.data(), cell, lam);
+                        const Scalar u = face(g, d, c, p, x.data(), xep, a.data(), aep, mx.data(), ma.data(), cell, lam);
                         Scalar val = u * dot6(lam, cell.v);
                         for (int ax = 0; ax < g.n; ++ax) {
                             if (!product_axis(g, gr, p, ax)) continue;
@@ -330,8 +415,10 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out) const
                             --pm[ax];
                             IxCell cp, cm;
                             Scalar lp[ix_slots], lm[ix_slots];
-                            const Scalar up = face(g, d, c, pp, x.data(), a.data(), mx.data(), ma.data(), cp, lp);
-                            const Scalar um = face(g, d, c, pm, x.data(), a.data(), mx.data(), ma.data(), cm, lm);
+                            const Scalar up =
+                                face(g, d, c, pp, x.data(), xep, a.data(), aep, mx.data(), ma.data(), cp, lp);
+                            const Scalar um =
+                                face(g, d, c, pm, x.data(), xep, a.data(), aep, mx.data(), ma.data(), cm, lm);
                             val += (up - um) * (dot6(lp, cp.v) - dot6(lm, cm.v)) / Scalar(48);
                         }
                         acc += d.sign * tm * val;
@@ -343,6 +430,8 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out) const
     Kokkos::fence();
     DECLIB_PETSC(VecRestoreKokkosView(xloc, &x));
     DECLIB_PETSC(VecRestoreKokkosView(aloc, &a));
+    if (xext) DECLIB_PETSC(VecRestoreKokkosView(xext, &xe));
+    if (aext) DECLIB_PETSC(VecRestoreKokkosView(aext, &ae));
     DECLIB_PETSC(VecRestoreKokkosView(mx_, &mx));
     DECLIB_PETSC(VecRestoreKokkosView(ma_, &ma));
     DECLIB_PETSC(VecRestoreKokkosView(mt_, &mt));
@@ -356,11 +445,15 @@ namespace {
 // Host access to ghosted local vectors for assembly.
 struct HostArrays {
     const PetscScalar *x = nullptr, *a = nullptr, *mx = nullptr, *ma = nullptr, *mt = nullptr;
-    Vec vx = nullptr, va = nullptr, vmx, vma, vmt;
-    HostArrays(Vec x_, Vec a_, Vec mx_, Vec ma_, Vec mt_) : vx(x_), va(a_), vmx(mx_), vma(ma_), vmt(mt_)
+    const PetscScalar *xe = nullptr, *ae = nullptr;
+    Vec vx = nullptr, va = nullptr, vmx, vma, vmt, vxe = nullptr, vae = nullptr;
+    HostArrays(Vec x_, Vec a_, Vec mx_, Vec ma_, Vec mt_, Vec xe_ = nullptr, Vec ae_ = nullptr)
+        : vx(x_), va(a_), vmx(mx_), vma(ma_), vmt(mt_), vxe(xe_), vae(ae_)
     {
         if (vx) DECLIB_PETSC(VecGetArrayRead(vx, &x));
         if (va) DECLIB_PETSC(VecGetArrayRead(va, &a));
+        if (vxe) DECLIB_PETSC(VecGetArrayRead(vxe, &xe));
+        if (vae) DECLIB_PETSC(VecGetArrayRead(vae, &ae));
         DECLIB_PETSC(VecGetArrayRead(vmx, &mx));
         DECLIB_PETSC(VecGetArrayRead(vma, &ma));
         DECLIB_PETSC(VecGetArrayRead(vmt, &mt));
@@ -369,6 +462,8 @@ struct HostArrays {
     {
         if (vx) VecRestoreArrayRead(vx, &x);
         if (va) VecRestoreArrayRead(va, &a);
+        if (vxe) VecRestoreArrayRead(vxe, &xe);
+        if (vae) VecRestoreArrayRead(vae, &ae);
         VecRestoreArrayRead(vmx, &mx);
         VecRestoreArrayRead(vma, &ma);
         VecRestoreArrayRead(vmt, &mt);
@@ -384,7 +479,10 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     const IxGrid g = grid_for(alpha_ref);
-    HostArrays h(X.local_vec(), alpha_ref ? alpha_ref->local_vec() : nullptr, mx_, ma_, mt_);
+    // The weights are frozen at alpha_ref with its exterior values; the
+    // entries are the derivatives with respect to the degrees of freedom.
+    HostArrays h(X.local_vec(), alpha_ref ? alpha_ref->local_vec() : nullptr, mx_, ma_, mt_, X.exterior_vec(),
+                 alpha_ref ? alpha_ref->exterior_vec() : nullptr);
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> v;
     // Adds coef * (reconstructed density) at a target, as matrix entries.
@@ -410,7 +508,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                             const Scalar w = d.sign * tm;
                             IxCell cell;
                             Scalar lam[ix_slots];
-                            const Scalar u = face(g, d, c, p, h.x, h.a, h.mx, h.ma, cell, lam);
+                            const Scalar u = face(g, d, c, p, h.x, h.xe, h.a, h.ae, h.mx, h.ma, cell, lam);
                             add(row, cell, lam, w * u);
                             for (int ax = 0; ax < g.n; ++ax) {
                                 if (!product_axis(g, grp, p, ax)) continue;
@@ -419,8 +517,8 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                                 --pm[ax];
                                 IxCell cp, cm;
                                 Scalar lp[ix_slots], lm[ix_slots];
-                                const Scalar up = face(g, d, c, pp, h.x, h.a, h.mx, h.ma, cp, lp);
-                                const Scalar um = face(g, d, c, pm, h.x, h.a, h.mx, h.ma, cm, lm);
+                                const Scalar up = face(g, d, c, pp, h.x, h.xe, h.a, h.ae, h.mx, h.ma, cp, lp);
+                                const Scalar um = face(g, d, c, pm, h.x, h.xe, h.a, h.ae, h.mx, h.ma, cm, lm);
                                 const Scalar du = w * (up - um) / Scalar(48);
                                 add(row, cp, lp, du);
                                 add(row, cm, lm, -du);
@@ -436,13 +534,13 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type) const
 {
     if (grid_.kind != ReconCentered)
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
-    HostArrays h(nullptr, alpha.local_vec(), mx_, ma_, mt_);
+    HostArrays h(nullptr, alpha.local_vec(), mx_, ma_, mt_, nullptr, alpha.exterior_vec());
     const IxGrid& g = grid_;
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> v;
     // Adds coef * u^b at the target q, as matrix entries.
     auto add = [&](int row, const IxDir& d, const int* q, Scalar coef) {
-        velocity_points(g, d, q, h.mx, [&](int idx, Scalar cx) {
+        velocity_points(g, d, q, h.mx, false, [&](int idx, Scalar cx, Scalar) {
             ri.push_back(row);
             ci.push_back(idx);
             v.push_back(coef * cx);
@@ -462,7 +560,7 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type) const
                             const Scalar w = d.sign * tm;
                             IxCell cell;
                             Scalar lam[ix_slots];
-                            (void)face(g, d, c, p, nullptr, h.a, h.mx, h.ma, cell, lam);
+                            (void)face(g, d, c, p, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, cell, lam);
                             add(row, d, p, w * dot6(lam, cell.v));
                             for (int ax = 0; ax < g.n; ++ax) {
                                 if (!product_axis(g, grp, p, ax)) continue;
@@ -471,8 +569,8 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type) const
                                 --pm[ax];
                                 IxCell cp, cm;
                                 Scalar lp[ix_slots], lm[ix_slots];
-                                (void)face(g, d, c, pp, nullptr, h.a, h.mx, h.ma, cp, lp);
-                                (void)face(g, d, c, pm, nullptr, h.a, h.mx, h.ma, cm, lm);
+                                (void)face(g, d, c, pp, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, cp, lp);
+                                (void)face(g, d, c, pm, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, cm, lm);
                                 const Scalar da = w * (dot6(lp, cp.v) - dot6(lm, cm.v)) / Scalar(48);
                                 add(row, d, pp, da);
                                 add(row, d, pm, -da);

@@ -137,6 +137,7 @@ jobs:
             -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe
           cmake --build build -j
           ctest --test-dir build --output-on-failure
+          tools/test-summary.sh build
 
       - name: Smoke-test SLEPc, MUMPS, hypre and HDF5
         run: |

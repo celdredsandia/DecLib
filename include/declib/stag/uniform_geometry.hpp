@@ -64,6 +64,7 @@ public:
                                                           Complex straight_host) const override;
     [[nodiscard]] std::function<void(std::span<const Real>, std::span<Real>)>
     interpolant(const Form& f) const override;
+    void de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad = {}) const override;
 
 private:
     UniformGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options);

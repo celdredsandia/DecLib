@@ -6,6 +6,10 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/velocity_gradient.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "detail/petsc.hpp"
+#include "stag/stencil.hpp"
 
 namespace declib {
 
@@ -16,6 +20,93 @@ OpPtr derivative(const SpacePtr& space)
 {
     if (space->type().bundle.is_trivial()) return ExteriorDerivative::create(space);
     return CovariantExteriorDerivative::create(space);
+}
+
+// The fiber term of L_X on forms valued in the tangent or cotangent bundle,
+// in the global Cartesian frame: y_sigma = -G_sigma x_sigma for vectors and
+// y_sigma = G_sigma^T x_sigma for covectors, with G_sigma = grad X at the
+// center of sigma (G^a_b = d_b X^a). Holds X by reference and reassembles
+// when X changes.
+class FiberTerm final : public LinearOperator {
+public:
+    FiberTerm(const Form& X, SpacePtr space)
+        : X_(&X), space_(std::move(space)), grad_(VelocityGradient::create(X.space_ptr(), space_)), G_(grad_->range())
+    {
+        cotangent_ = space_->type().bundle.kind() == BundleKind::Cotangent;
+    }
+    const SpacePtr& domain() const noexcept override { return space_; }
+    const SpacePtr& range() const noexcept override { return space_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(cached_matrix(), x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMultTranspose(cached_matrix(), y.global_vec(), x.global_vec()));
+    }
+    Mat assemble(MatType type) const override
+    {
+        namespace sd = stag::detail;
+        grad_->apply(*X_, G_);
+        const int n = space_->manifold().dimension();
+        DM vdm = space_->dm(), gdm = G_.space().dm();
+        const auto vl = sd::local_layout(vdm), gl = sd::local_layout(gdm);
+        const auto vs = sd::slots_of(vdm, n), gs = sd::slots_of(gdm, n);
+        const int k = space_->type().degree;
+        const int storage = space_->cells().complex == Complex::Primal ? k : n - k;
+        const PetscScalar* g = nullptr;
+        Vec gloc = G_.local_vec();
+        DECLIB_PETSC(VecGetArrayRead(gloc, &g));
+        std::vector<PetscInt> ri, ci;
+        std::vector<PetscScalar> v;
+        for (unsigned T = 0; T < (1u << n); ++T) {
+            if (std::popcount(T) != storage) continue;
+            const int s = sd::stratum_index(T, n);
+            const auto box = sd::owned_cells(vdm, T);
+            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii)
+                        for (int a = 0; a < n; ++a)
+                            for (int b = 0; b < n; ++b) {
+                                // Vectors: -d_b X^a; covectors: d_a X^b.
+                                const int comp = cotangent_ ? b * n + a : a * n + b;
+                                const Scalar Gab = g[gl.index(ii, jj, kk, gs.s[s][comp])];
+                                ri.push_back(vl.index(ii, jj, kk, vs.s[s][a]));
+                                ci.push_back(vl.index(ii, jj, kk, vs.s[s][b]));
+                                v.push_back(cotangent_ ? Gab : -Gab);
+                            }
+        }
+        DECLIB_PETSC(VecRestoreArrayRead(gloc, &g));
+        return detail::assemble_coo_local(vdm, vdm, ri, ci, v, type);
+    }
+    std::string name() const override { return cotangent_ ? "-(grad X)^T" : "grad X"; }
+
+protected:
+    PetscObjectState cache_key() const override { return X_->state(); }
+
+private:
+    const Form* X_;
+    SpacePtr space_;
+    std::shared_ptr<const VelocityGradient> grad_;
+    mutable Form G_;
+    bool cotangent_ = false;
+};
+
+// The fiber term for @p space, or null when L_X acts componentwise.
+// @throws TypeError for bundles without a natural Lie derivative.
+OpPtr fiber_term(const Form& X, const SpacePtr& space, const char* who)
+{
+    switch (space->type().bundle.kind()) {
+    case BundleKind::Scalar:
+    case BundleKind::Trivial: return nullptr;
+    case BundleKind::Tangent:
+    case BundleKind::Cotangent: return std::make_shared<const FiberTerm>(X, space);
+    case BundleKind::Custom: break;
+    }
+    throw TypeError(std::string(who) + ": the Lie derivative of forms valued in a custom bundle is not defined; "
+                                       "only scalar, trivial, tangent and cotangent bundles have one");
 }
 
 } // namespace
@@ -90,20 +181,56 @@ OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const Interi
     if (k >= 1) {
         // d i_X
         const OpPtr ix = InteriorProduct::create(X.space_ptr(), space, scheme)->fix_left(X);
-        di = OpPtr(ExteriorDerivative::create(ix->range())) * ix;
+        di = derivative(ix->range()) * ix;
     }
     if (k < n) {
         // i_X d
-        const OpPtr d = ExteriorDerivative::create(space);
+        const OpPtr d = derivative(space);
         id = InteriorProduct::create(X.space_ptr(), d->range(), scheme)->fix_left(X) * d;
     }
-    if (di && id) return di + id;
-    return di ? di : id;
+    const OpPtr f = fiber_term(X, space, "lie_derivative");
+    OpPtr L = di && id ? di + id : (di ? di : id);
+    return f ? L + f : L;
 }
 
 // ----------------------------------------------------------------- LieDerivative
 
 namespace {
+
+// Exterior values of d alpha from those of alpha: d of the de Rham
+// projection is the projection of d omega, cell by cell, wherever the
+// faces of a cell are in the ghost layers.
+void derive_exterior(const Form& alpha, Form& da)
+{
+    if (!alpha.has_exterior_values()) {
+        da.clear_exterior_values();
+        return;
+    }
+    const FormSpace& s = alpha.space();
+    const FormType& t = s.type();
+    const auto S = detail::exterior_derivative_stencil(s.manifold().dimension(), s.cells().complex, t.degree,
+                                                       t.bundle.rank());
+    S.apply_ghosted(s.dm(), alpha.exterior_vec(), da.space().dm(), da.exterior_vec_mut());
+}
+
+// Inflow data on alpha need it hosted on the primal complex, and one ghost
+// layer more than the scheme reads for d alpha.
+void check_exterior(const Form& alpha, const InteriorScheme& scheme, bool needs_derivative, const std::string& who)
+{
+    if (!alpha.has_exterior_values()) return;
+    const FormSpace& s = alpha.space();
+    if (s.cells().complex == Complex::Dual)
+        throw TypeError(who + ": exterior values (inflow data) of forms hosted on the dual complex are not "
+                              "supported yet; host the form on the primal complex (GridMapping::twisted_on_primal "
+                              "for twisted forms)");
+    const int w = s.manifold().topology().stencil_width();
+    if (needs_derivative && w < scheme.stencil_width() + 1)
+        throw TypeError(who + ": exterior values need a stencil width of at least " +
+                        std::to_string(scheme.stencil_width() + 1) + " (one more than scheme " + scheme.name() +
+                        " reads), for the exterior values of d alpha; create the topology with a wider "
+                        "stencil_width");
+}
+
 
 // beta -> d i_X^(alpha) beta + i_X^(d alpha) d beta, the reconstruction
 // frozen at alpha and at d alpha. Holds X and alpha by reference; d alpha is
@@ -152,6 +279,7 @@ private:
         const PetscObjectState s = alpha_->state();
         if (s == seen_) return;
         d_->apply(*alpha_, *da_);
+        derive_exterior(*alpha_, *da_);
         seen_ = s;
     }
 
@@ -172,12 +300,13 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     const int k = space_->type().degree;
     if (k >= 1) {
         ik_ = InteriorProduct::create(X.space_ptr(), space_, scheme_);
-        dm_ = ExteriorDerivative::create(ik_->range());
+        dm_ = derivative(ik_->range());
     }
     if (k < n) {
-        d_ = ExteriorDerivative::create(space_);
+        d_ = derivative(space_);
         ik1_ = InteriorProduct::create(X.space_ptr(), d_->range(), scheme_);
     }
+    fiber_ = fiber_term(X, space_, "LieDerivative");
 }
 
 std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpacePtr space,
@@ -199,6 +328,7 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
 {
     if (!alpha.space().same_type_as(*space_) || !y.space().same_type_as(*space_))
         throw TypeError(name() + ": forms do not match the space " + to_string(space_->type()));
+    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
     y.fill(0);
     if (ik_) {
         // d i_X alpha
@@ -210,18 +340,22 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
         // i_X d alpha
         Form da = d_->range()->zeros();
         d_->apply(alpha, da);
+        derive_exterior(alpha, da);
         Form t = space_->zeros();
         ik1_->apply(*X_, da, t);
         y.axpy(1, t);
     }
+    if (fiber_) fiber_->apply_add(alpha, y);
 }
 
 OpPtr LieDerivative::jacobian(const Form& alpha) const
 {
     if (!alpha.space().same_type_as(*space_))
         throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
-    return std::make_shared<const LieLinearization>(std::static_pointer_cast<const LieDerivative>(shared_from_this()),
-                                                    *X_, alpha, ik_, ik1_, d_, dm_);
+    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
+    const OpPtr J = std::make_shared<const LieLinearization>(
+        std::static_pointer_cast<const LieDerivative>(shared_from_this()), *X_, alpha, ik_, ik1_, d_, dm_);
+    return fiber_ ? J + fiber_ : J;
 }
 
 std::string LieDerivative::name() const { return "L_X(" + scheme_->name() + ")"; }

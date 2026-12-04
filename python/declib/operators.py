@@ -321,6 +321,34 @@ class ProxyReconstruction(LinearOperator):
         """Number of components per fiber value."""
 
 
+class VelocityGradient(LinearOperator):
+    r"""The velocity gradient :math:`\partial_b X^a` at the centers of the cells of a space.
+
+    Mirror of :cpp:class:`declib::VelocityGradient`. The domain is the space
+    of :math:`X` (a twisted :math:`(n-1)`-form or a straight vector-valued
+    0-form); the range has the cells, degree and orientation of ``target``
+    and values in ``Bundle.trivial(n * n)`` (scalar in 1D), with
+    :math:`\partial_b X^a` at component ``a * n + b``. The values are point
+    values at the cell centers. Second order on uniform grids and exact for
+    affine :math:`X`; periodic grids only. :class:`LieDerivative` uses it
+    for forms valued in the tangent and cotangent bundles.
+
+    Parameters
+    ----------
+    vector_space : FormSpace
+        Space of the vector field.
+    target : FormSpace
+        Space whose cells receive the gradient.
+    """
+
+    def __init__(self, vector_space: FormSpace, target: FormSpace):
+        self._impl = _core.VelocityGradient(vector_space._impl, target._impl)
+        M = target.manifold
+        n, t = M.dimension, target.type
+        self.domain = vector_space
+        self.range = M.space(t.degree, t.orientation, Bundle.scalar() if n == 1 else Bundle.trivial(n * n))
+
+
 def reconstruct_proxy(form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS) -> Form:
     """The proxy of ``form`` read as ``kind`` at ``at``, as a new form.
 
@@ -840,13 +868,21 @@ class LieDerivative(NonlinearOperator):
     reconstruction frozen at :math:`\\alpha`), exact for centered and upwind.
     ``X`` is held by reference, as for :class:`InteriorProduct`.
 
+    Bundle-valued forms use the global Cartesian frame: trivial bundles are
+    advected componentwise, and the tangent and cotangent bundles add the
+    fiber term :math:`-\\partial_b X^a\\, T^b` or
+    :math:`+\\partial_a X^b\\, \\omega_b` (from :class:`VelocityGradient`;
+    exact for affine :math:`X`, second order otherwise, periodic grids only).
+    Custom bundles raise ``TypeError``.
+
     Parameters
     ----------
     X : Form
         The vector field: a twisted scalar :math:`(n-1)`-form or a straight
         vector-valued 0-form.
     space : FormSpace
-        Space of scalar :math:`k`-forms.
+        Space of :math:`k`-forms, scalar or valued in a trivial, tangent or
+        cotangent bundle.
     scheme : ExtrusionScheme
         Interior product scheme.
     """

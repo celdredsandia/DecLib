@@ -91,6 +91,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/nonlinear_operator.cpp
     src/operators/pairing.cpp
     src/operators/proxy.cpp
+    src/operators/velocity_gradient.cpp
     src/operators/trace.cpp
     src/operators/wedge.cpp
     src/stag/boundary.cpp

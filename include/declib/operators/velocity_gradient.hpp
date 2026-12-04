@@ -1,0 +1,70 @@
+/**
+ * @file velocity_gradient.hpp
+ * @brief The gradient \f$\nabla X\f$ of a vector field at the centers of the cells of a space.
+ */
+#pragma once
+
+#include <memory>
+
+#include "declib/forms/form.hpp"
+#include "declib/forms/form_space.hpp"
+#include "declib/operators/linear_operator.hpp"
+
+namespace declib {
+
+/**
+ * @brief The velocity gradient \f$\partial_b X^a\f$ at the centers of the
+ *        storage cells of a target space.
+ *
+ * The Lie derivative of a form with values in the tangent or cotangent
+ * bundle has a term that acts on the fiber with \f$\nabla X\f$ (see
+ * LieDerivative); this operator supplies it. Its domain is the space of
+ * \f$X\f$: a twisted \f$(n-1)\f$-form (a flux) or a straight vector-valued
+ * 0-form, as for InteriorProduct. Its range has the cells, degree and
+ * orientation of @p target and values in Bundle::trivial(\f$n^2\f$), with
+ * \f$\partial_b X^a\f$ at component \f$a n + b\f$ (a scalar range in 1D).
+ * Its values are **point values** at the cell centers, not integrals over
+ * the cells.
+ *
+ * **Scheme.** \f$X\f$ is first read at the primal cell centers with
+ * ProxyReconstruction (FieldKind::NMinusOneForm for a flux,
+ * FieldKind::Components for a vector). Then, along each axis \f$b\f$, the
+ * derivative is a central difference of those values centered on the
+ * target cell's center: over two cells where the center lies on a line of
+ * cell centers, over one cell where it lies between two; along the other
+ * axes the values are averaged the same way. The result is second order
+ * accurate on uniform grids and exact for affine \f$X\f$.
+ *
+ * Its matrix is assembled once at creation. Only uniform geometries on
+ * periodic grids are supported.
+ */
+class VelocityGradient final : public LinearOperator {
+public:
+    /**
+     * @brief \f$\nabla X\f$ for \f$X\f$ in @p vector_space at the cells of @p target.
+     * @throws TypeError if @p vector_space does not hold a vector field (see
+     *         representation_of()), the spaces are on different manifolds,
+     *         either is a boundary space, the geometry is not uniform or a
+     *         boundary is not periodic.
+     */
+    [[nodiscard]] static std::shared_ptr<const VelocityGradient> create(SpacePtr vector_space, SpacePtr target);
+
+    ~VelocityGradient() override;
+    VelocityGradient(const VelocityGradient&) = delete;
+    VelocityGradient& operator=(const VelocityGradient&) = delete;
+
+    [[nodiscard]] const SpacePtr& domain() const noexcept override { return domain_; }
+    [[nodiscard]] const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override;
+    void apply_transpose(const Form& y, Form& x) const override;
+    [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    [[nodiscard]] std::string name() const override { return "velocity_gradient"; }
+
+private:
+    VelocityGradient(SpacePtr vector_space, SpacePtr target);
+
+    SpacePtr domain_, range_;
+    Mat A_ = nullptr;
+};
+
+} // namespace declib

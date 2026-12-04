@@ -1,0 +1,141 @@
+#include "declib/operators/velocity_gradient.hpp"
+
+#include <bit>
+#include <vector>
+
+#include "declib/core/error.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/interior_product.hpp"
+#include "declib/operators/proxy.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "declib/stag/uniform_geometry.hpp"
+#include "detail/petsc.hpp"
+#include "detail/spaces.hpp"
+#include "stag/stencil.hpp"
+
+namespace declib {
+
+namespace {
+
+namespace sd = stag::detail;
+
+Real spacing_of(const Geometry& g, int axis)
+{
+    if (const auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(&g)) return u->spacing(axis);
+    if (const auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(&g)) return u->spacing(axis);
+    if (const auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(&g)) return u->spacing(axis);
+    throw TypeError("VelocityGradient: only uniform geometries are supported");
+}
+
+struct Term {
+    int p;
+    Real w;
+};
+
+} // namespace
+
+VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
+    : domain_(std::move(vector_space))
+{
+    detail::require_domain_space(*domain_, "VelocityGradient");
+    detail::require_domain_space(*target, "VelocityGradient");
+    const DiscreteManifold& M = target->manifold();
+    if (&domain_->manifold() != &M) throw TypeError("VelocityGradient: spaces on different manifolds");
+    if (M.topology().backend() != Backend::Stag) throw TypeError("VelocityGradient: only structured grids are supported");
+    const int n = M.dimension();
+    const VectorRepresentation rep = representation_of(domain_->type(), n);
+    Real h[3] = {1, 1, 1};
+    for (int a = 0; a < n; ++a) h[a] = spacing_of(M.geometry(), a);
+
+    // X at the primal cell centers: n components, component a at slot a.
+    const auto P = ProxyReconstruction::create(
+        domain_, rep == VectorRepresentation::Flux ? FieldKind::NMinusOneForm : FieldKind::Components, ProxyLocation::Cells);
+    const FormType& t = target->type();
+    range_ = M.space(FormType{t.degree, t.orientation, n == 1 ? Bundle::scalar() : Bundle::trivial(n * n)});
+
+    DM pdm = P->range()->dm(), ydm = range_->dm();
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(ydm, &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < n; ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC)
+            throw TypeError("VelocityGradient: only periodic grids are supported; non-periodic boundaries are not "
+                            "implemented yet");
+    const auto pl = sd::local_layout(pdm), yl = sd::local_layout(ydm);
+    const auto ps = sd::slots_of(pdm, n), ys = sd::slots_of(ydm, n);
+    const unsigned all = (1u << n) - 1;
+    const int pstratum = sd::stratum_index(all, n);
+    const int storage = range_->cells().complex == Complex::Primal ? t.degree : n - t.degree;
+
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> vals;
+    for (unsigned T = 0; T <= all; ++T) {
+        if (std::popcount(T) != storage) continue;
+        // Element i of stratum T is centered at i_a + 1/2 along the axes in T
+        // (on the line of cell centers i_a) and at i_a along the others
+        // (between the cell centers i_a - 1 and i_a). Primal and dual cells
+        // stored there share that center.
+        const int ystratum = sd::stratum_index(T, n);
+        const auto box = sd::owned_cells(ydm, T);
+        for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+            for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                    const int tgt[3] = {ii, jj, kk};
+                    for (int b = 0; b < n; ++b) {
+                        std::vector<Term> terms[3];
+                        for (int c = 0; c < 3; ++c) {
+                            const int e = tgt[c];
+                            const bool on = (T >> c) & 1u;
+                            if (c >= n) terms[c] = {{0, 1}};
+                            else if (c == b && on) terms[c] = {{e + 1, 1 / (2 * h[c])}, {e - 1, -1 / (2 * h[c])}};
+                            else if (c == b) terms[c] = {{e, 1 / h[c]}, {e - 1, -1 / h[c]}};
+                            else if (on) terms[c] = {{e, 1}};
+                            else terms[c] = {{e - 1, 0.5}, {e, 0.5}};
+                        }
+                        for (const auto& tz : terms[2])
+                            for (const auto& ty : terms[1])
+                                for (const auto& tx : terms[0]) {
+                                    const Real w = tx.w * ty.w * tz.w;
+                                    for (int a = 0; a < n; ++a) {
+                                        ri.push_back(yl.index(ii, jj, kk, ys.s[ystratum][a * n + b]));
+                                        ci.push_back(pl.index(tx.p, ty.p, tz.p, ps.s[pstratum][a]));
+                                        vals.push_back(w);
+                                    }
+                                }
+                    }
+                }
+    }
+    Mat D = detail::assemble_coo_local(ydm, pdm, ri, ci, vals, MATAIJKOKKOS);
+    Mat Pm = P->assemble(MATAIJKOKKOS);
+    DECLIB_PETSC(MatMatMult(D, Pm, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &A_));
+    MatDestroy(&Pm);
+    MatDestroy(&D);
+}
+
+VelocityGradient::~VelocityGradient() { MatDestroy(&A_); }
+
+std::shared_ptr<const VelocityGradient> VelocityGradient::create(SpacePtr vector_space, SpacePtr target)
+{
+    if (!vector_space || !target) throw Error("VelocityGradient::create: null space");
+    return std::shared_ptr<const VelocityGradient>(new VelocityGradient(std::move(vector_space), std::move(target)));
+}
+
+void VelocityGradient::apply(const Form& x, Form& y) const
+{
+    check_args(x, y);
+    DECLIB_PETSC(MatMult(A_, x.global_vec(), y.global_vec()));
+}
+
+void VelocityGradient::apply_transpose(const Form& y, Form& x) const
+{
+    check_args(x, y);
+    DECLIB_PETSC(MatMultTranspose(A_, y.global_vec(), x.global_vec()));
+}
+
+Mat VelocityGradient::assemble(MatType type) const
+{
+    Mat B;
+    DECLIB_PETSC(MatConvert(A_, type, MAT_INITIAL_MATRIX, &B));
+    return B;
+}
+
+} // namespace declib

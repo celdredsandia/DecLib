@@ -481,6 +481,12 @@ PYBIND11_MODULE(_core, m)
         .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
         .def("has_boundary_values", [](const PyForm& f) { return f.p->has_boundary_values(); })
         .def("boundary_lift", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_lift())}; })
+        .def("set_exterior_values", [](PyForm& f, py::object omega, int order, const std::string& kind) {
+            f.p->set_exterior_values(form_function(std::move(omega)), field_kind_or_components(kind), Quadrature{order});
+        })
+        .def("set_exterior_values_from", [](PyForm& f, const PyForm& g) { f.p->set_exterior_values(*g.p); })
+        .def("clear_exterior_values", [](PyForm& f) { f.p->clear_exterior_values(); })
+        .def("has_exterior_values", [](const PyForm& f) { return f.p->has_exterior_values(); })
         .def("norm2", [](const PyForm& f) { return f.p->norm2(); })
         .def("norm_max", [](const PyForm& f) { return f.p->norm_max(); });
 
@@ -623,6 +629,10 @@ PYBIND11_MODULE(_core, m)
         if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
         return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
                                                 at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices)};
+    });
+
+    m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target) {
+        return PyOp{VelocityGradient::create(xs.p, target.p)};
     });
 
     py::class_<PyCheckpoint>(m, "CheckpointFile")

@@ -39,7 +39,7 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         if (!ref_)
-            kernel_->apply(*X_, x, y);
+            kernel_->apply(*X_, x, y, true, false);
         else
             DECLIB_PETSC(MatMult(cached_matrix(), x.global_vec(), y.global_vec()));
     }
@@ -66,7 +66,7 @@ public:
     }
     const SpacePtr& domain() const noexcept override { return ip_->left(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
-    void apply(const Form& x, Form& y) const override { kernel_->apply(x, *alpha_, y); }
+    void apply(const Form& x, Form& y) const override { kernel_->apply(x, *alpha_, y, false, true); }
     Mat assemble(MatType type) const override { return kernel_->assemble_in_vector(*alpha_, type); }
     std::string name() const override { return "i_(.) alpha"; }
 
