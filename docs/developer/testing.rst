@@ -186,8 +186,15 @@ cells in two faces, storage slots at -1 or N), that dual :math:`n`-cells
 tile the domain, that quadrature weights sum to the cell measures, that
 tangents and normals follow ``orientation.py``, that ``plot_mesh`` draws
 exactly those cells for each ``which`` and ``part`` with the dual dashed in
-the overlay, and that its arrows and labels are the expected ones. It needs
-matplotlib (and pyvista for the 3D test) and is skipped without them.
+the overlay, and that its arrows and labels are the expected ones. For
+fields: ``plot_1d`` lines and stairs carry the values and densities on the
+right points and cells (periodic closure, half dual cells), the 2D colour
+plots hold the densities of the right cells, quiver arrows equal
+``post.proxy`` for both readings and locations, the 3D grids carry the
+values as point or cell data, glyphs have the right magnitudes, every
+pyvista dataset stays filled after the function returns and after an
+in-place update, and each function refuses the forms it does not plot. It
+needs matplotlib (and pyvista for the 3D tests) and is skipped without them.
 
 Continuous integration
 ----------------------

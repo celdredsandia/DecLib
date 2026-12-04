@@ -19,7 +19,10 @@ Plotting:
 
 - :func:`plot_mesh` draws the primal and dual complexes, their interior
   and boundary cells, quadrature points, tangents, normals and labels;
-  :func:`mesh_entities` gives the same geometry as arrays.
+  :func:`mesh_entities` gives the same geometry as arrays;
+- :func:`plot_1d` plots 0- and 1-forms in 1D, :func:`plot_scalar_2d` and
+  :func:`plot_vector_2d` scalars and vectors in 2D (matplotlib), and
+  :func:`plot_scalar_3d` and :func:`plot_vector_3d` in 3D (pyvista).
 """
 
 from declib.post.fields import (
@@ -46,6 +49,9 @@ from declib.post.hdf5 import (
     open_series,
 )
 from declib.post.mesh import plot_mesh
+from declib.post.plot1d import plot_1d
+from declib.post.plot2d import plot_scalar_2d, plot_vector_2d
+from declib.post.plot3d import plot_scalar_3d, plot_vector_3d
 
 __all__ = [
     "BoundaryData",
@@ -62,7 +68,12 @@ __all__ = [
     "mesh_entities",
     "norms",
     "open_series",
+    "plot_1d",
     "plot_mesh",
+    "plot_scalar_2d",
+    "plot_scalar_3d",
+    "plot_vector_2d",
+    "plot_vector_3d",
     "proxy",
     "restrict",
     "time_series",

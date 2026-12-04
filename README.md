@@ -74,7 +74,9 @@ Implemented and tested on CPU (OpenMP backend):
   `ProxyReconstruction`, norms, differences and exact restriction to
   coarser meshes. Mesh plots of the primal and dual complexes (matplotlib in
   1D/2D, pyvista in 3D) with interior and boundary cells, quadrature points,
-  tangents, normals and index labels.
+  tangents, normals and index labels. Field plots of 0- and 1-forms in 1D,
+  scalars and vectors (quiver or magnitude) in 2D with matplotlib, and in
+  3D with pyvista (slices, volume, isosurfaces, glyphs).
 - Python bindings (pybind11) with petsc4py interop.
 - A CMake package: `find_package(DecLib)` from an install prefix or a build
   tree gives the target `DecLib::declib` with its dependencies.
