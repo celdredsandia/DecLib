@@ -157,6 +157,21 @@ public:
     [[nodiscard]] Form boundary_lift() const;
 
     /**
+     * @brief Give this form the natural boundary data of @p other, keeping
+     *        its own owned values.
+     *
+     * Copies the boundary cells of the ghosted local vector only. Solvers
+     * use it to put the boundary data of the unknown onto the forms that wrap
+     * PETSc's vectors (view_of()), whose boundary data is otherwise zero, so
+     * that a residual evaluated inside `SNES` is affine like apply() on the
+     * unknown itself. If @p other has no boundary data, this form's is
+     * cleared.
+     *
+     * @throws TypeError if @p other is not of this form's type.
+     */
+    void copy_boundary_values_from(const Form& other);
+
+    /**
      * @brief A counter that changes whenever the owned values or the boundary data change.
      *
      * Built from the `PetscObjectState` of the global vector. Operators

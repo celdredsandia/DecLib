@@ -160,7 +160,16 @@ public:
         DECLIB_PETSC(MatMatMult(a.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
         return convert(c, type);
     }
+    Mat assemble_transpose(MatType type) const override
+    {
+        // (A B)^T = B^T A^T, from the transposes of the factors.
+        MatHolder bt(B_->assemble_transpose(type)), at(A_->assemble_transpose(type));
+        Mat c;
+        DECLIB_PETSC(MatMatMult(bt.m, at.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
+        return convert(c, type);
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
+    bool is_identity() const noexcept override { return A_->is_identity() && B_->is_identity(); }
     std::string name() const override { return "(" + A_->name() + " * " + B_->name() + ")"; }
 
 private:
@@ -235,7 +244,14 @@ public:
         DECLIB_PETSC(MatScale(a.m, a_));
         return a.release();
     }
+    Mat assemble_transpose(MatType type) const override
+    {
+        MatHolder a(A_->assemble_transpose(type));
+        DECLIB_PETSC(MatScale(a.m, a_));
+        return a.release();
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
+    bool is_identity() const noexcept override { return a_ == Scalar(1) && A_->is_identity(); }
     std::string name() const override { return std::to_string(a_) + " " + A_->name(); }
 
 private:
@@ -267,7 +283,9 @@ public:
         DECLIB_PETSC(MatSetValuesCOO(A, ones.data(), INSERT_VALUES));
         return A;
     }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
     bool is_diagonal() const noexcept override { return true; }
+    bool is_identity() const noexcept override { return true; }
     std::string name() const override { return "I"; }
 
 private:
@@ -281,14 +299,10 @@ public:
     const SpacePtr& range() const noexcept override { return A_->domain(); }
     void apply(const Form& x, Form& y) const override { A_->apply_transpose(x, y); }
     void apply_transpose(const Form& y, Form& x) const override { A_->apply(y, x); }
-    Mat assemble(MatType type) const override
-    {
-        MatHolder a(A_->assemble(type));
-        Mat t;
-        DECLIB_PETSC(MatTranspose(a.m, MAT_INITIAL_MATRIX, &t));
-        return convert(t, type);
-    }
+    Mat assemble(MatType type) const override { return A_->assemble_transpose(type); }
+    Mat assemble_transpose(MatType type) const override { return A_->assemble(type); }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
+    bool is_identity() const noexcept override { return A_->is_identity(); }
     std::string name() const override { return A_->name() + "^T"; }
 
 private:
@@ -325,11 +339,16 @@ public:
     OpPtr pairing_adjoint() const override { return A_; }
     Mat assemble(MatType type) const override
     {
-        MatHolder a(A_->assemble(type));
-        Mat t;
-        DECLIB_PETSC(MatTranspose(a.m, MAT_INITIAL_MATRIX, &t));
+        Mat t = A_->assemble_transpose(type);
         DECLIB_PETSC(MatDiagonalScale(t, sv_.v, sw_.v));
-        return convert(t, type);
+        return t;
+    }
+    Mat assemble_transpose(MatType type) const override
+    {
+        // (S_V A^T S_W)^T = S_W A S_V.
+        Mat t = A_->assemble(type);
+        DECLIB_PETSC(MatDiagonalScale(t, sw_.v, sv_.v));
+        return t;
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     std::string name() const override { return A_->name() + "^dagger"; }
@@ -477,6 +496,32 @@ Mat LinearOperator::assemble(MatType type) const
     Mat A;
     DECLIB_PETSC(MatComputeOperator(s.m, type, &A));
     return A;
+}
+
+void LinearOperator::assemble_into(Mat A) const
+{
+    if (!A) throw Error(name() + ": assemble_into needs a matrix");
+    MatType type;
+    DECLIB_PETSC(MatGetType(A, &type));
+    MatHolder B(assemble(type));
+    PetscInt m, n, M, N;
+    DECLIB_PETSC(MatGetSize(A, &m, &n));
+    DECLIB_PETSC(MatGetSize(B.m, &M, &N));
+    if (m != M || n != N)
+        throw Error(name() + ": assemble_into got a " + std::to_string(m) + " x " + std::to_string(n) +
+                    " matrix, expected " + std::to_string(M) + " x " + std::to_string(N));
+    // The new pattern may differ from the old one (an upwind side that
+    // flipped); let the copy add entries instead of failing.
+    DECLIB_PETSC(MatSetOption(A, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE));
+    DECLIB_PETSC(MatCopy(B.m, A, DIFFERENT_NONZERO_PATTERN));
+}
+
+Mat LinearOperator::assemble_transpose(MatType type) const
+{
+    MatHolder a(assemble(type));
+    Mat t;
+    DECLIB_PETSC(MatTranspose(a.m, MAT_INITIAL_MATRIX, &t));
+    return convert(t, type);
 }
 
 std::string LinearOperator::name() const { return "LinearOperator"; }

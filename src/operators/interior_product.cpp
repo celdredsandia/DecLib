@@ -41,7 +41,11 @@ public:
         if (!ref_)
             kernel_->apply(*X_, x, y);
         else
-            DECLIB_PETSC(MatMult(cached_matrix(), x.global_vec(), y.global_vec()));
+            kernel_->apply_frozen(*X_, ref_, x, y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        kernel_->apply_transpose_in_form(*X_, ref_, y, x);
     }
     Mat assemble(MatType type) const override { return kernel_->assemble_in_form(*X_, ref_, type); }
     std::string name() const override { return ref_ ? "linearized i_X" : "i_X"; }
@@ -67,6 +71,10 @@ public:
     const SpacePtr& domain() const noexcept override { return ip_->left(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
     void apply(const Form& x, Form& y) const override { kernel_->apply(x, *alpha_, y); }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        kernel_->apply_transpose_in_vector(*alpha_, y, x);
+    }
     Mat assemble(MatType type) const override { return kernel_->assemble_in_vector(*alpha_, type); }
     std::string name() const override { return "i_(.) alpha"; }
 

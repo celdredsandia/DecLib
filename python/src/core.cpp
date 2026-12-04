@@ -149,7 +149,10 @@ public:
     void apply_transpose(const Form& y, Form& x) const override { op_->apply_transpose(y, x); }
     OpPtr pairing_adjoint() const override { return std::make_shared<const KeepAlive>(op_->pairing_adjoint(), keep_); }
     Mat assemble(MatType type) const override { return op_->assemble(type); }
+    void assemble_into(Mat A) const override { op_->assemble_into(A); }
+    Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
+    bool is_identity() const noexcept override { return op_->is_identity(); }
     std::string name() const override { return op_->name(); }
 
 private:
@@ -433,6 +436,7 @@ PYBIND11_MODULE(_core, m)
         .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
         .def("has_boundary_values", [](const PyForm& f) { return f.p->has_boundary_values(); })
         .def("boundary_lift", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_lift())}; })
+        .def("copy_boundary_values_from", [](PyForm& f, const PyForm& g) { f.p->copy_boundary_values_from(*g.p); })
         .def("norm2", [](const PyForm& f) { return f.p->norm2(); })
         .def("norm_max", [](const PyForm& f) { return f.p->norm_max(); });
 
@@ -443,7 +447,12 @@ PYBIND11_MODULE(_core, m)
         .def("shell", [](const PyOp& A) { return wrap_owned(A.p->shell()); })
         .def("assemble", [](const PyOp& A, const std::string& type) { return wrap_owned(A.p->assemble(type.c_str())); },
              py::arg("type") = std::string(MATAIJKOKKOS))
+        .def("assemble_transpose",
+             [](const PyOp& A, const std::string& type) { return wrap_owned(A.p->assemble_transpose(type.c_str())); },
+             py::arg("type") = std::string(MATAIJKOKKOS))
+        .def("assemble_into", [](const PyOp& A, const py::object& M) { A.p->assemble_into(as_mat(M)); })
         .def("is_diagonal", [](const PyOp& A) { return A.p->is_diagonal(); })
+        .def("is_identity", [](const PyOp& A) { return A.p->is_identity(); })
         .def("name", [](const PyOp& A) { return A.p->name(); });
 
     m.def("compose", [](const PyOp& A, const PyOp& B) { return PyOp{A.p * B.p}; });
@@ -501,6 +510,15 @@ PYBIND11_MODULE(_core, m)
         }))
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
+        .def("approximate_jacobian",
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p}); })
+        .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
+        .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
+            L.p->apply_jacobian(*a.p, *v.p, *y.p);
+        })
+        .def("apply_jacobian_transpose", [](const PyLie& L, const PyForm& a, const PyForm& w, PyForm& z) {
+            L.p->apply_jacobian_transpose(*a.p, *w.p, *z.p);
+        })
         .def("name", [](const PyLie& L) { return L.p->name(); });
 
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")

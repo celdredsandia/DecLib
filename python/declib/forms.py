@@ -396,6 +396,15 @@ class Form:
         out._impl = self._impl.boundary_lift()
         return out
 
+    def copy_boundary_values_from(self, other: Form) -> None:
+        """Take the natural boundary data of ``other``, keeping this form's own values.
+
+        Copies only the boundary cells of the ghosted local vector; clears the
+        data if ``other`` has none. Raises ``TypeError`` if ``other`` has a
+        different type. See :cpp:func:`declib::Form::copy_boundary_values_from`.
+        """
+        self._impl.copy_boundary_values_from(other._impl)
+
     def fill(self, a: float) -> Form:
         """Set every value to ``a``."""
         self._impl.fill(a)

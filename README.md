@@ -28,6 +28,11 @@ Implemented and tested on CPU (OpenMP backend):
 - Operator algebra: composition, sums, scaling, transpose, identity, exact
   diagonal inverses and Krylov (`KSP`) inverses, with type checks when
   operators are built.
+- One capability contract for every operator, checked by a single test:
+  action, matrix-free adjoint action (coefficient transpose and pairing
+  adjoint), assembly, assembled transpose, in-place reassembly, and for
+  nonlinear operators the Jacobian, Jacobian-vector and vector-Jacobian
+  products, with exact or approximate Jacobians.
 - Essential (Dirichlet-type) boundary conditions as constrained degrees of
   freedom, with the relative Hodge Laplacian dPδ + δd for k-forms, and
   natural boundary data on the extended dual boundary cells.
