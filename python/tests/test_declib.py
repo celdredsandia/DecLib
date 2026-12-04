@@ -603,3 +603,49 @@ def test_checkpoint_layout_and_xdmf(tmp_path):
     xdmf = (tmp_path / "layout.xmf").read_text()
     assert "2DCoRectMesh" in xdmf and 'Name="u"' in xdmf and 'Name="w_cells_0"' in xdmf
     assert 'Name="w"' not in xdmf
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_boundary_exterior_derivative(mapping):
+    M = manifold(3, 4, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED):
+        B0 = M.boundary_space(0, o)
+        d0 = dl.BoundaryExteriorDerivative(B0)
+        d1 = dl.BoundaryExteriorDerivative(d0.range)
+        assert d0.range.is_boundary and d0.range.type.degree == 1
+        a = random_form(B0, 3)
+        assert d1(d0(a)).norm("max") < 1e-12
+        # Stokes on the boundary: d of a linear function is exact.
+        f = B0.from_function(lambda x, y, z: 2 * x - y + 3 * z)
+        df = d0.range.from_function(lambda x, y, z: (2.0, -1.0, 3.0))
+        diff = d0(f)
+        diff -= df
+        assert diff.norm("max") < 1e-12
+    # tr d = d tr for primal-hosted forms.
+    primal = dl.Orientation.STRAIGHT if mapping == MAPPINGS[0] else dl.Orientation.TWISTED
+    V0 = M.space(0, primal)
+    u = random_form(V0, 4)
+    lhs = dl.Trace(M.space(1, primal))(dl.ExteriorDerivative(V0)(u))
+    rhs = dl.BoundaryExteriorDerivative(V0)(dl.Trace(V0)(u))
+    lhs -= rhs
+    assert lhs.norm("max") < 1e-12
+    with pytest.raises(TypeError):
+        dl.BoundaryExteriorDerivative(M.boundary_space(2, primal))
+
+
+def test_essential_condition_from_boundary_form():
+    M = manifold(2, 6, boundary=dl.Boundary.GHOSTED)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    f = lambda x, y: math.sin(2 * x) + y * y  # noqa: E731
+    g = dl.Trace(V0)(V0.from_function(f))
+    systems = []
+    for value in (f, g):
+        V = V0.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), value)])
+        A = dl.hodge_laplacian(V).assemble()
+        b, x = V.from_function(lambda x, y: 1.0), V.zeros()
+        dl.apply_essential(V, A, x, b)
+        systems.append((x.to_numpy(), b.to_numpy()))
+    assert np.abs(systems[0][0] - systems[1][0]).max() < 1e-12
+    assert np.abs(systems[0][1] - systems[1][1]).max() < 1e-10
+    with pytest.raises(TypeError):
+        V0.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), M.boundary_space(1, dl.Orientation.STRAIGHT).zeros())])

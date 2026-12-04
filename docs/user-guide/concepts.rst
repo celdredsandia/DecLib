@@ -40,10 +40,9 @@ edges, faces and volumes, each with an inner orientation. Every primal
 outer orientation induced by it. Dual cells are always indexed by the primal
 cell they cross.
 
-On a non-periodic grid, :cpp:enum:`declib::DualBoundary` says how the dual
-complex is closed. The default, ``Extended``, adds dual cells on the boundary
-itself, so the discrete Stokes theorem holds on the dual complex including
-boundary terms.
+On a non-periodic grid, the dual complex is closed by extended dual cells on
+the boundary itself, so the discrete Stokes theorem holds on the dual complex
+including boundary terms.
 
 Straight and twisted forms
 --------------------------

@@ -285,6 +285,5 @@ boundary star. Like the pairing it also takes domain forms.
    flux = Pb(one, q.boundary_values())
    l2 = dl.BoundaryInnerProduct(B0)(tu, tu)
 
-Boundary spaces need ``DualBoundary::Extended``. On a grid that is periodic
-in every direction the boundary is empty: boundary spaces have no values, the
+On a grid that is periodic in every direction the boundary is empty: boundary spaces have no values, the
 pairing and inner product are zero.

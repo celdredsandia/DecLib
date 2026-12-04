@@ -84,6 +84,23 @@ indices as a PETSc ``IS`` for other uses. A space hosted on the dual complex
 has no boundary degrees of freedom, so ``with_essential`` throws
 :cpp:class:`declib::TypeError` there.
 
+The prescribed values can also be given as a form on the boundary (see
+:ref:`forms-on-the-boundary`): a form :math:`g` of ``V->boundary_space()``,
+one value per primal boundary cell, as :cpp:class:`declib::Trace` gives.
+The condition then fixes the constrained values on its region to those of
+:math:`g`, for instance boundary data computed by another solver or by the
+boundary operators below:
+
+.. code-block:: cpp
+
+   Form g  = (*Trace::create(V0))(u_previous);            // or any boundary form
+   auto Vg = V0->with_essential({EssentialCondition::from_boundary_form(BoundaryRegion::all(), g)});
+
+.. code-block:: python
+
+   g = dl.Trace(V0)(u_previous)
+   Vg = V0.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), g)])
+
 Essential conditions on :math:`k`-forms
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -149,9 +166,8 @@ the function is a 1-form (tangential values) or an :math:`(n-1)`-form
 Natural conditions
 ------------------
 
-On a non-periodic axis, the dual complex is closed with extended dual cells
-(``DualBoundary::Extended``, the default). Dual cells crossing primal cells
-in a boundary plane are half cells, and further dual cells lie in the
+On a non-periodic axis, the dual complex is closed with extended dual cells.
+Dual cells crossing primal cells in a boundary plane are half cells, and further dual cells lie in the
 boundary itself: in 1D a boundary dual vertex at each end, in 2D a dual
 vertex at the centre of each boundary edge and a dual edge along the
 boundary around each boundary vertex, and so on.
@@ -264,6 +280,8 @@ upwinding. Boundary data enters advection through Cartan's formula,
 data, so the outer :math:`d` of the second term reads zeros. Assembled
 matrices hold the linear part of every operator, as described above.
 
+.. _forms-on-the-boundary:
+
 Forms on the boundary
 ---------------------
 
@@ -327,9 +345,34 @@ Like the numbering of domain forms, this depends on the decomposition;
 :cpp:class:`declib::CheckpointFile` stores boundary forms sorted by cell,
 independent of it.
 
-Domain operators (the exterior derivative, the Hodge star of the domain,
-interior products) do not accept boundary spaces. Not implemented yet: an
-exterior derivative on the boundary, essential conditions given as a
-boundary form (an ``EssentialCondition`` takes a function), boundary spaces
-on unstructured grids, and the ``Truncated`` dual boundary (see
-:doc:`structured-grids`).
+The boundary of a box is a closed :math:`(n-1)`-manifold, and
+:cpp:class:`declib::BoundaryExteriorDerivative` is its exterior derivative
+:math:`d_\partial`, from boundary :math:`k`-forms to boundary
+:math:`(k+1)`-forms (:math:`k \le n-2`). On a space hosted on the primal
+complex it is the incidence of the primal boundary cells, with the signs of
+the domain's :math:`d`, so it commutes with the trace exactly,
+:math:`d_\partial \operatorname{tr} = \operatorname{tr} d`. On a space hosted
+on the dual complex it is fixed by summation by parts on the closed
+boundary,
+:math:`\langle d_\partial a, b \rangle_\partial = (-1)^{k+1} \langle a, d_\partial b \rangle_\partial`
+for a primal-hosted :math:`k`-form :math:`a`, with no boundary term. Both
+satisfy :math:`d_\partial d_\partial = 0` and Stokes' theorem on their cells:
+:math:`d_\partial` of the de Rham map of :math:`\omega` is the de Rham map of
+:math:`d\omega`, including on the boundary dual cells that bend around edges
+and corners of the box.
+
+.. code-block:: cpp
+
+   auto B0 = M->boundary_space(0, Orientation::Straight);
+   auto dB = BoundaryExteriorDerivative::create(B0);      // boundary 0-forms -> boundary 1-forms
+   Form g  = B0->from_function(f);
+   Form dg = (*dB)(g);                                     // de Rham map of df on the boundary edges
+
+.. code-block:: python
+
+   B0 = M.boundary_space(0, dl.Orientation.STRAIGHT)
+   dg = dl.BoundaryExteriorDerivative(B0)(B0.from_function(f))
+
+The domain operators (the exterior derivative, the Hodge star of the
+domain, interior products) do not accept boundary spaces. Boundary spaces
+on unstructured grids are not implemented yet.

@@ -204,7 +204,7 @@ const InteriorProduct& as_interior(const PyBilinear& B)
 }
 
 PyTopology make_stag_topology(const std::vector<PetscInt>& cells, const std::vector<std::string>& bnd,
-                              const std::string& dual_boundary, int stencil_width, const py::object& comm)
+                              int stencil_width, const py::object& comm)
 {
     const auto build = [&]<int Dim>() -> PyTopology {
         typename stag::Topology<Dim>::Options o;
@@ -212,7 +212,6 @@ PyTopology make_stag_topology(const std::vector<PetscInt>& cells, const std::vec
             o.cells[a] = cells[a];
             o.boundary[a] = boundary(bnd[a]);
         }
-        o.dual_boundary = dual_boundary == "truncated" ? DualBoundary::Truncated : DualBoundary::Extended;
         o.stencil_width = stencil_width;
         return {stag::Topology<Dim>::create(as_comm(comm), o)};
     };
@@ -281,7 +280,10 @@ std::vector<EssentialCondition> conditions(const py::list& items)
         auto t = item.cast<py::tuple>();
         EssentialCondition c;
         c.region = t[0].cast<BoundaryRegion>();
-        if (!t[1].is_none()) c.value = form_function(py::reinterpret_borrow<py::object>(t[1]));
+        if (py::isinstance<PyForm>(t[1]))
+            c = EssentialCondition::from_boundary_form(c.region, *t[1].cast<PyForm>().p);
+        else if (!t[1].is_none())
+            c.value = form_function(py::reinterpret_borrow<py::object>(t[1]));
         if (t.size() > 2) c.kind = field_kind_or_components(t[2].cast<std::string>());
         out.push_back(std::move(c));
     }
@@ -302,16 +304,12 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyTopology>(m, "Topology")
         .def("dimension", [](const PyTopology& t) { return t.p->dimension(); })
-        .def("dual_boundary", [](const PyTopology& t) {
-            return t.p->dual_boundary() == DualBoundary::Extended ? "extended" : "truncated";
-        })
         .def("num_owned", [](const PyTopology& t, const std::string& c, int k) { return t.p->num_owned(cellset(c, k)); })
         .def("num_global", [](const PyTopology& t, const std::string& c, int k) { return t.p->num_global(cellset(c, k)); })
         .def("incidence", [](const PyTopology& t, const std::string& c, int k) {
             return wrap_owned(t.p->incidence(cellset(c, k)));
         });
-    m.def("StagTopology", &make_stag_topology, py::arg("cells"), py::arg("boundary"), py::arg("dual_boundary"),
-          py::arg("stencil_width"), py::arg("comm") = py::none());
+    m.def("StagTopology", &make_stag_topology, py::arg("cells"), py::arg("boundary"), py::arg("stencil_width"), py::arg("comm") = py::none());
 
     py::class_<PyGeometry>(m, "Geometry")
         .def("dual_placement", [](const PyGeometry& g) {
@@ -490,6 +488,7 @@ PYBIND11_MODULE(_core, m)
         return PyOp{BoundaryHodgeStar::create(s.p, scheme(sch))};
     });
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
+    m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });
 
     m.def("ProxyReconstruction", [](const PySpace& s, const std::string& kind, const std::string& at) {
         if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);

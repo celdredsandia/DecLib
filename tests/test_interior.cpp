@@ -155,6 +155,27 @@ TEST(InteriorProduct, WenoOrderWithConstantVelocity)
     }
 }
 
+TEST(InteriorProduct, WenoHandlesDensitiesConstantAlongADirection)
+{
+    // A density that does not change along b makes the WENO epsilon's scale
+    // zero there; the weights must stay finite and reproduce the constant.
+    const auto constant = [](std::span<const Real>, std::span<Scalar> o) { o[0] = 1.5, o[1] = -0.5; };
+    for (const auto& m : mappings)
+        for (bool periodic : {true, false})
+            for (int order : {3, 5}) {
+                const auto s = ExtrusionScheme::weno(order);
+                const auto M = test::make_manifold(2, 8, periodic, m, 1, PETSC_COMM_WORLD, s->stencil_width());
+                const auto XS = vector_space(M, Rep::Flux);
+                const auto V = M->space(1, Orientation::Twisted);
+                const Form X = XS->from_function(constant, FieldKind::NMinusOneForm);
+                const Form a = V->from_function(constant, FieldKind::NMinusOneForm);
+                const Form got = (*InteriorProduct::create(XS, V, s))(X, a);
+                const Form want = (*InteriorProduct::create(XS, V, ExtrusionScheme::upwind()))(X, a);
+                EXPECT_TRUE(std::isfinite(got.norm2())) << s->name() << " periodic=" << periodic;
+                EXPECT_LT(test::diff_max(got, want), 1e-12) << s->name() << " periodic=" << periodic;
+            }
+}
+
 TEST(InteriorProduct, HighOrderVelocityReachesTheReconstructionOrder)
 {
     // With velocity interpolation of order 6 (and the fourth-order product

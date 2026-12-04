@@ -56,8 +56,8 @@ struct Stratum {
  * | element             | `ELEMENT`                            | dual 0-cell            |
  *
  * On a non-periodic axis with \f$N\f$ elements there are \f$N+1\f$ vertex
- * planes. Dual cells crossing the boundary planes are half cells. With
- * DualBoundary::Extended the dual complex also has cells on the boundary
+ * planes. Dual cells crossing the boundary planes are half cells, and the
+ * dual complex is closed by extended dual cells lying on the boundary
  * itself; they are not degrees of freedom of any form space, and their
  * values (natural boundary data) are zero unless set.
  *
@@ -72,7 +72,6 @@ public:
     struct Options {
         std::array<PetscInt, Dim> cells{};                   ///< Elements per axis.
         std::array<Boundary, Dim> boundary{};                ///< Boundary type per axis; default Periodic.
-        DualBoundary dual_boundary = DualBoundary::Extended; ///< Dual closure on non-periodic axes.
         int stencil_width = 1;                               ///< Halo width in elements, at least 1.
         std::array<PetscInt, Dim> ranks{};                   ///< Ranks per axis; 0 lets PETSc decide.
         /**
@@ -150,7 +149,6 @@ public:
     [[nodiscard]] std::size_t num_local(CellSet cells) const override;
     [[nodiscard]] PetscInt num_global(CellSet cells) const override;
     [[nodiscard]] Mat incidence(CellSet cells) const override;
-    [[nodiscard]] DualBoundary dual_boundary() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
 
 private:

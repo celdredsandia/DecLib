@@ -134,8 +134,7 @@ public:
      * Holds the traces of forms hosted on the primal complex, or the
      * natural boundary data of forms hosted on the dual complex; see
      * BoundaryFormSpace and Form::boundary_values().
-     * @throws TypeError for \f$n\f$-forms, for a boundary space, or without
-     *         DualBoundary::Extended.
+     * @throws TypeError for \f$n\f$-forms or a boundary space.
      */
     [[nodiscard]] SpacePtr boundary_space() const;
 

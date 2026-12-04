@@ -109,6 +109,10 @@ forms use the covariant exterior derivative below.
    Form dw = (*d1)(w);
    auto dT = d1->pairing_adjoint();                   // d on twisted (n-2)-forms, sign (-1)^(k+1) = +1
 
+Forms on the boundary have their own exterior derivative,
+:cpp:class:`declib::BoundaryExteriorDerivative`, described in
+:doc:`boundary-conditions`; ``ExteriorDerivative`` rejects boundary spaces.
+
 .. _covariant-exterior-derivative:
 
 Connections and the covariant exterior derivative

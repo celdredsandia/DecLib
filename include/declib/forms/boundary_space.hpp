@@ -19,7 +19,7 @@ namespace declib {
  * The boundary \f$\partial M\f$ of a box is an \f$(n-1)\f$-dimensional
  * complex. Its primal cells are the primal cells of \f$M\f$ that lie in the
  * boundary faces; its dual cells are the extended dual cells that lie in the
- * boundary (DualBoundary::Extended). A primal cell \f$\sigma\f$ on an edge
+ * boundary. A primal cell \f$\sigma\f$ on an edge
  * or corner of the box lies in several faces and has one extended dual
  * partner \f$\sigma'_F\f$ in each; together they make up its dual cell
  * \f$\sigma'\f$ in \f$\partial M\f$, of measure
@@ -48,7 +48,7 @@ namespace declib {
  * Boundary spaces have no essential conditions and no boundary of their
  * own; the domain operators (exterior derivative, Hodge star, products)
  * reject them. On a grid that is periodic in every direction the space is
- * empty. Needs DualBoundary::Extended.
+ * empty.
  */
 class BoundaryFormSpace final : public FormSpace {
 public:

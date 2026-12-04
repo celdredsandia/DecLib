@@ -143,8 +143,7 @@ public:
      *   the faces of each boundary dual cell,
      *   \f$g_\sigma = \sum_F s_{\sigma,F}\, \beta_{\sigma'_F}\f$.
      *
-     * @throws TypeError for \f$n\f$-forms, forms already on the boundary, or
-     *         without DualBoundary::Extended.
+     * @throws TypeError for \f$n\f$-forms or forms already on the boundary.
      */
     [[nodiscard]] Form boundary_values() const;
 

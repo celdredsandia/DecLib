@@ -56,7 +56,7 @@ enum class FileMode {
  * - `/meshes/<mesh>` is a group whose attributes describe the mesh:
  *   `backend` ("stag"), `dim`, `cells`, `boundary` (one of "periodic",
  *   "ghosted", "none" per axis, comma separated), `dual_boundary`
- *   ("extended" or "truncated"), `stencil_width`, `mapping`
+ *   (always "extended"), `stencil_width`, `mapping`
  *   ("straight_on_primal" or "twisted_on_primal"), `geometry` ("uniform"),
  *   `lengths`, `origin`, and the decomposition that wrote it, `ranks` and
  *   `ownership_x`, `ownership_y`, `ownership_z` (elements per rank).

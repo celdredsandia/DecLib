@@ -34,6 +34,7 @@ from declib.manifold import Connection, DiscreteManifold
 from declib.mapping import GridMapping
 from declib.operators import (
     BilinearOperator,
+    BoundaryExteriorDerivative,
     BoundaryHodgeStar,
     BoundaryInnerProduct,
     BoundaryTopologicalPairing,
@@ -67,13 +68,14 @@ from declib.operators import (
     mass,
     reconstruct_proxy,
 )
-from declib.topology import Boundary, CellSet, DualBoundary, StagTopology
+from declib.topology import Boundary, CellSet, StagTopology
 
 __version__ = "0.1.0"
 
 __all__ = [
     "BilinearOperator",
     "Boundary",
+    "BoundaryExteriorDerivative",
     "BoundaryHodgeStar",
     "BoundaryInnerProduct",
     "BoundaryTopologicalPairing",
@@ -87,7 +89,6 @@ __all__ = [
     "CupProduct",
     "Complex",
     "DiscreteManifold",
-    "DualBoundary",
     "DualPlacement",
     "EssentialCondition",
     "FieldKind",
