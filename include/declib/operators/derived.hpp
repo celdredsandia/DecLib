@@ -70,9 +70,10 @@ namespace declib {
  * straight vector-valued 0-form, see representation_of(). The scheme must be
  * linear in the form for a fixed \f$X\f$ (InteriorScheme::is_linear_in_form()):
  * the centered or the upwind extrusion. The upwind side follows the sign of
- * @p X when @p X changes.
+ * @p X when @p X changes. Bundle-valued forms are handled as in
+ * LieDerivative.
  * @throws TypeError for WENO schemes, whose \f$L_X\f$ is nonlinear in the
- *         form; use LieDerivative.
+ *         form (use LieDerivative), and for a custom bundle.
  */
 [[nodiscard]] OpPtr lie_derivative(const Form& X, SpacePtr space,
                                    std::shared_ptr<const InteriorScheme> scheme);
@@ -98,6 +99,24 @@ namespace declib {
  * upwind reconstructions; for WENO it leaves out the derivative of the
  * weights, so Newton's method with it converges like a Picard iteration.
  *
+ * **Bundle-valued forms.** Forms take values in the global Cartesian frame
+ * (see TrivialConnection), so for scalar and trivial bundles \f$L_X\f$ acts
+ * on each fiber component. For the tangent and cotangent bundles the frame
+ * itself is dragged by the flow, which adds a term acting on the fiber with
+ * the velocity gradient \f$G^a_b = \partial_b X^a\f$:
+ * \f[
+ *   (L_X T)^a = L_X (T^a) - G^a_b\, T^b, \qquad
+ *   (L_X \omega)_a = L_X (\omega_a) + G^b_a\, \omega_b,
+ * \f]
+ * for a vector-valued form \f$T\f$ and a covector-valued form
+ * \f$\omega\f$ (so \f$L_X Y = [X, Y]\f$ for a vector field \f$Y\f$). The
+ * discrete term is \f$G\f$ at the cell center (VelocityGradient) times the
+ * cochain value: it is exact for affine \f$X\f$ (translations,
+ * rotations, uniform strains) and second order otherwise, which caps the
+ * order of the higher-order reconstructions at two for non-affine \f$X\f$.
+ * It needs a uniform periodic grid. Custom bundles have no Lie derivative
+ * and throw TypeError.
+ *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
  */
@@ -107,10 +126,13 @@ public:
      * @brief Build \f$L_X\f$ on @p space.
      * @param X Vector field: a twisted scalar \f$(n-1)\f$-form (a flux) or a
      *          straight vector-valued 0-form. Held by reference.
-     * @param space Space of scalar \f$k\f$-forms, \f$0 \le k \le n\f$.
+     * @param space Space of \f$k\f$-forms, \f$0 \le k \le n\f$, scalar or
+     *        valued in a trivial, tangent or cotangent bundle.
      * @param scheme Interior product scheme, for example
      *        ExtrusionScheme::upwind() or ExtrusionScheme::weno().
-     * @throws TypeError if the scheme does not support the types.
+     * @throws TypeError if the scheme does not support the types, for a
+     *         custom bundle, or for a tangent or cotangent bundle on a grid
+     *         VelocityGradient does not support.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
                                                                      std::shared_ptr<const InteriorScheme> scheme);
@@ -140,6 +162,7 @@ private:
     std::shared_ptr<const InteriorProduct> ik1_; // on (k+1)-forms, k < n
     OpPtr d_;                                    // d on k-forms, k < n
     OpPtr dm_;                                   // d on (k-1)-forms, k >= 1
+    OpPtr fiber_;                                // fiber term, tangent and cotangent bundles
 };
 
 } // namespace declib

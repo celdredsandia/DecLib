@@ -535,6 +535,10 @@ PYBIND11_MODULE(_core, m)
                                                 at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices)};
     });
 
+    m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target) {
+        return PyOp{VelocityGradient::create(xs.p, target.p)};
+    });
+
     py::class_<PyCheckpoint>(m, "CheckpointFile")
         .def_static("available", &CheckpointFile::available)
         .def(py::init([](const std::string& path, const std::string& mode, const py::object& comm) {

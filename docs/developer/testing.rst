@@ -95,6 +95,13 @@ machines with fewer cores.
    WENO Picard Jacobian (reproduces :math:`L_X \alpha`, follows changes of
    :math:`\alpha`, ``apply``, ``assemble`` and ``shell`` agree, exact pairing
    adjoint), and rates on 0-forms (1 for upwind, 2 for the others).
+``test_lie_bundles.cpp``
+   Bundle-valued Lie derivatives: trivial bundles match the scalar
+   :math:`L_X` per component for every reconstruction, :math:`L_X Y = [X, Y]`
+   exactly for affine :math:`X`, :math:`L_X\, df = d L_X f` at second order
+   on covector-valued 0-forms, Jacobians and the linear operator agree on
+   tangent and cotangent bundles, and the velocity gradient is exact for
+   affine fields and second order for smooth ones.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),
