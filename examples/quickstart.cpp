@@ -1,5 +1,5 @@
 // Quickstart: the Laplacian of a manufactured solution on the periodic unit
-// square, built from d and the Hodge star, then a Poisson solve with KSP.
+// square, built from d and the Hodge star, then a Poisson solve with LinearSolver.
 #include <cmath>
 #include <numbers>
 
@@ -38,15 +38,20 @@ int main(int argc, char** argv)
         PetscCall(PetscPrintf(PETSC_COMM_WORLD, "max |lap u + 8 pi^2 u| / (8 pi^2) = %.3e\n",
                               static_cast<double>(err.norm_max() / (8 * pi * pi))));
 
-        // Solve -lap u = g with the Hodge Laplacian plus a shift (the periodic
-        // Laplacian alone has constants in its kernel).
-        OpPtr A = hodge_laplacian(V0) + identity(V0);
+        // Solve -lap u = g. On the periodic square the Hodge Laplacian has
+        // the constants in its kernel: the solver removes them.
         Form g = V0->from_function([&](std::span<const Real> x, std::span<Scalar> v) {
-            v[0] = (8 * pi * pi + 1) * std::sin(2 * pi * x[0]) * std::sin(2 * pi * x[1]);
+            v[0] = 8 * pi * pi * std::sin(2 * pi * x[0]) * std::sin(2 * pi * x[1]);
         });
-        Form w = (*inverse(A, {.rtol = 1e-10}))(g);
+        auto problem = LinearProblem::create(hodge_laplacian(V0), g);
+        problem->set_null_space(NullSpace::constants(V0));
+        LinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-10});
+        solver.set_problem(problem);
+        Form w = V0->zeros();
+        const SolveResult r = solver.solve(w);
         w.axpy(-1, u);
-        PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Poisson solve: max error %.3e\n", static_cast<double>(w.norm_max())));
+        PetscCall(PetscPrintf(PETSC_COMM_WORLD, "Poisson solve: %d iterations, max error %.3e\n",
+                              static_cast<int>(r.iterations), static_cast<double>(w.norm_max())));
     }
     PetscCall(PetscFinalize());
     return 0;

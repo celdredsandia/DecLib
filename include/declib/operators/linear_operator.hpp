@@ -133,6 +133,20 @@ public:
      */
     [[nodiscard]] virtual bool is_identity() const noexcept { return false; }
 
+    /**
+     * @brief Summary of the state the coefficients depend on: it changes
+     *        whenever the coefficients may have changed.
+     *
+     * Operators built from a frozen form (BilinearOperator::fix_left(),
+     * fix_right()) return Form::state() of that form, so cached_matrix() is
+     * reassembled after the form changes, and LinearSolver refills its
+     * matrix. Products, sums, scalings, transposes and pairing adjoints
+     * return the sum of their operands' keys (states only increase, so the
+     * sum changes when any of them does). Operators whose coefficients are
+     * fixed at construction keep the default, 0.
+     */
+    [[nodiscard]] virtual PetscObjectState cache_key() const { return 0; }
+
     /// @brief Name used in error messages and `-mat_view` output.
     [[nodiscard]] virtual std::string name() const;
 
@@ -143,16 +157,6 @@ protected:
      * The default apply_transpose() multiplies by its transpose.
      */
     [[nodiscard]] Mat cached_matrix() const;
-
-    /**
-     * @brief Summary of the state the coefficients depend on.
-     *
-     * Operators built from a frozen form (BilinearOperator::fix_left(),
-     * fix_right()) return Form::state() of that form, so cached_matrix() is
-     * reassembled after the form changes. Operators whose coefficients are
-     * fixed at construction keep the default, 0.
-     */
-    [[nodiscard]] virtual PetscObjectState cache_key() const { return 0; }
 
     /// @brief Throw TypeError unless @p x and @p y belong to domain() and range().
     void check_args(const Form& x, const Form& y) const;

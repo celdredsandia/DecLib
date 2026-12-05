@@ -59,7 +59,11 @@ a Python ``TypeError``) before anything runs.
 
 :cpp:func:`declib::inverse` is exact for diagonal operators (such as the
 diagonal Hodge star) and a ``KSP`` solve otherwise, configured with
-:cpp:struct:`declib::KSPOptions` and the PETSc options database.
+:cpp:struct:`declib::KSPOptions` and the PETSc options database. It is a
+:cpp:class:`declib::LinearSolver` inside an operator; solve systems with
+boundary conditions, null spaces or block structure with
+:cpp:class:`declib::LinearProblem` and :cpp:class:`declib::LinearSolver`
+directly (:doc:`solvers`).
 
 The capability contract
 ~~~~~~~~~~~~~~~~~~~~~~~

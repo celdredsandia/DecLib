@@ -118,6 +118,14 @@ public:
     /// @brief The single block of a one-by-one operator (a zero operator if it is null). @throws TypeError otherwise.
     [[nodiscard]] OpPtr as_operator() const;
 
+    /**
+     * @brief The sum of the blocks' LinearOperator::cache_key(): changes
+     *        whenever a block's coefficients may have changed.
+     *
+     * LinearSolver uses it to decide when to refill its matrix.
+     */
+    [[nodiscard]] PetscObjectState cache_key() const;
+
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;
 

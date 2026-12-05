@@ -81,9 +81,10 @@ try:
         reconstruct_proxy,
     )
     from declib.topology import Boundary, CellSet, StagTopology
-    from declib import pointwise
+    from declib import pointwise, solvers
     from declib.composed import ComposedOperator, Expr, Linearization, Structure
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
+    from declib.solvers import LinearProblem, LinearSolver, NullSpace, SolveResult, SolverStrategy
 except ImportError as _err:
     if _err.name and _err.name.startswith("declib.") and _err.name != "declib._core":
         raise  # a broken module of the package itself, not a missing dependency
@@ -142,7 +143,10 @@ __all__ = [
     "LieDerivative",
     "Linearization",
     "LinearOperator",
+    "LinearProblem",
+    "LinearSolver",
     "NonlinearOperator",
+    "NullSpace",
     "SnesResidual",
     "Orientation",
     "PointwiseBinaryMap",
@@ -155,6 +159,8 @@ __all__ = [
     "Reconstruction",
     "VectorRepresentation",
     "Side",
+    "SolveResult",
+    "SolverStrategy",
     "StagTopology",
     "Structure",
     "UniformGeometry",
@@ -171,4 +177,5 @@ __all__ = [
     "mass",
     "pointwise",
     "reconstruct_proxy",
+    "solvers",
 ]

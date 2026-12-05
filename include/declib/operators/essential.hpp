@@ -47,6 +47,20 @@ void apply_essential(const FormSpace& space, Mat A, Form& x, Form& b);
 void apply_essential(const MultiFormSpace& space, Mat A, MultiForm& x, MultiForm& b);
 
 /**
+ * @brief Write the values prescribed by the essential conditions of
+ *        @p space into @p x, leaving its other values unchanged.
+ *
+ * The first step of apply_essential(), without a matrix: the de Rham map of
+ * each condition's function (or its boundary form) on the cells of its
+ * region, zero for a condition without a value.
+ * @throws TypeError if @p x does not belong to @p space.
+ */
+void set_essential_values(const FormSpace& space, Form& x);
+
+/// @brief set_essential_values() for every component of @p space. @throws TypeError if @p x does not belong to @p space.
+void set_essential_values(const MultiFormSpace& space, MultiForm& x);
+
+/**
  * @brief The projection \f$P\f$ that zeroes the degrees of freedom of @p space on @p regions.
  *
  * A diagonal operator on @p space with entries 0 on the cells that

@@ -126,6 +126,19 @@ void write_essential_values(const FormSpace& space, Form& x)
 
 } // namespace
 
+void set_essential_values(const FormSpace& space, Form& x)
+{
+    if (!x.space().same_type_as(space)) throw TypeError("set_essential_values: x must belong to the constrained space");
+    write_essential_values(space, x);
+}
+
+void set_essential_values(const MultiFormSpace& space, MultiForm& x)
+{
+    if (!x.space().same_type_as(space))
+        throw TypeError("set_essential_values: x must belong to the constrained multi-form space");
+    for (std::size_t i = 0; i < space.size(); ++i) write_essential_values(*space.component(i), x[i]);
+}
+
 namespace {
 
 // The union of the indices constrained by the conditions of `space`, in its

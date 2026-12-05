@@ -191,7 +191,13 @@ decisions on 2026-12-04. The groundwork and the capability contract (item 1 of
 its order of work), the pointwise algebra (item 2), `Expr` with
 `ComposedOperator` (item 3) and `MultiFormSpace`, `MultiForm`,
 `MultiOperator` with multi-output composed operators and block Jacobians
-(item 4) are done.
+(item 4) and `LinearProblem`/`LinearSolver` (item 5) are done.
+
+Linear solver follow-ups: `LinearSolver::solve_transpose` with essential
+conditions and (transpose) null spaces; refill the eliminated matrix in
+place (`assemble_into` plus elimination) when the operator of a problem with
+essential conditions changes, instead of assembling a new one; nested field
+splits for systems of more than two components.
 
 Pointwise follow-ups: fuse chains of pointwise operations into one kernel
 (`ComposedOperator` now sees the chains), and cache the cell measures per
