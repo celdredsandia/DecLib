@@ -115,7 +115,10 @@ every block column :math:`c`). PETSc cannot zero rows and columns of a
 ``MATNEST`` in one call, so a nest is eliminated block by block, and a null
 diagonal block of a constrained component becomes a unit diagonal on the
 constrained values. :cpp:func:`declib::MultiFormSpace::essential_is` gives
-the constrained monolithic indices.
+the constrained monolithic indices. A :cpp:class:`declib::FormSpace` converts
+to a one-component multi-form space wherever one is expected
+(:cpp:class:`declib::MultiSpacePtr`), so the functions on multi-forms also
+take a single space, as in ``MultiForm x(V)``.
 
 .. code-block:: cpp
 
