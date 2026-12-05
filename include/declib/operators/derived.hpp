@@ -139,30 +139,57 @@ struct MaterialSet {
  * @brief The velocity flux \f$X = F / \bar\rho\f$ of a mass flux \f$F\f$ and a density \f$\rho\f$.
  *
  * \f$F\f$ is a twisted scalar \f$(n-1)\f$-form, \f$F(T) = \int_T \rho\, u \cdot n\f$,
- * and \f$\rho\f$ a twisted scalar \f$n\f$-form. On each face \f$T\f$,
- * \f$X(T) = F(T) / \bar\rho(T)\f$ with \f$\bar\rho(T)\f$ the average of the
- * densities \f$\rho(\sigma) / |\sigma|\f$ of the two cells \f$\sigma\f$ on either
- * side: the centered reconstruction of the extrusion interior product, so
- * that \f$i_X \rho = F\f$ exactly for ExtrusionScheme::centered() with
- * second-order velocity interpolation. \f$X\f$ approximates
- * \f$\int_T u \cdot n\f$ to second order. On a non-periodic axis a boundary
- * face reads the exterior values of \f$\rho\f$ if it has them, and the
- * density of its one inner cell otherwise (where the centered
- * reconstruction reads zero outside, so that there
+ * and \f$\rho\f$ a twisted scalar \f$n\f$-form. \f$X\f$ approximates
+ * \f$\int_T u \cdot n\f$ on each face \f$T\f$, to the order of the face density
+ * \f$\bar\rho(T)\f$, which must not vanish.
+ *
+ * **Order 2** (the default): \f$X(T) = F(T) / \bar\rho(T)\f$ with
+ * \f$\bar\rho(T)\f$ the average of the densities \f$\rho(\sigma) / |\sigma|\f$ of
+ * the two cells \f$\sigma\f$ on either side: the centered reconstruction of
+ * the extrusion interior product, so that \f$i_X \rho = F\f$ exactly for
+ * ExtrusionScheme::centered() with second-order velocity interpolation. On
+ * a non-periodic axis a boundary face reads the exterior values of
+ * \f$\rho\f$ if it has them, and the density of its one inner cell otherwise
+ * (where the centered reconstruction reads zero outside, so that there
  * \f$i_X \rho = F / 2\f$). If \f$F\f$ has exterior values, so does \f$X\f$:
  * those of \f$F\f$ divided by the density of the cells beside each face
  * outside the domain (the outer parts of cut cells), interpolated linearly
- * to the face. \f$\bar\rho\f$ must not vanish.
+ * to the face.
+ *
+ * **Order 4**: \f$\bar\rho(T)\f$ is the average of \f$\rho\f$ over \f$T\f$
+ * to fourth order, interpolated along the normal of \f$T\f$ from the four
+ * nearest cells, \f$(-1, 7, 7, -1)/12\f$, and \f$X\f$ the average of
+ * \f$u \cdot n\f$ over \f$T\f$ times \f$|T|\f$, also to fourth order:
+ * \f[
+ *   X(T) = \frac{1}{\bar\rho(T)} \Big( F(T) - \frac{1}{48}
+ *          \sum_{c} \Delta_c \bar\rho\; \Delta_c \frac{F}{\bar\rho} \Big),
+ * \f]
+ * which removes the product term \f$\tfrac{h^2}{12} \partial_c \rho\, \partial_c u\f$ of
+ * \f$\langle \rho u \rangle = \langle \rho \rangle \langle u \rangle + \dots\f$ along each axis
+ * \f$c\f$ tangent to \f$T\f$, with \f$\Delta_c\f$ the central difference of
+ * the neighbouring faces (\f$2h\, \partial_c\f$; one-sided at the boundary).
+ * Near a non-periodic boundary the interpolation shifts to the four
+ * nearest cells on one side, reading cells beyond the boundary only from
+ * the exterior values of \f$\rho\f$; exterior values of \f$X\f$ are computed
+ * the same way from those of \f$F\f$. It needs a uniform geometry, a
+ * topology stencil width of at least 2 and, on a grid with a non-periodic
+ * axis, a density hosted on the primal complex (whole cells).
  */
-class DensityWeightedVelocity {
+class DensityWeightedVelocity : public std::enable_shared_from_this<DensityWeightedVelocity> {
 public:
     /**
      * @brief Build the map for fluxes in @p flux_space and densities in @p density_space.
+     * @param order Order of the face density, 2 or 4 (see above).
      * @throws TypeError unless @p flux_space holds twisted scalar \f$(n-1)\f$-forms
-     *         and @p density_space twisted scalar \f$n\f$-forms on the same manifold.
+     *         and @p density_space twisted scalar \f$n\f$-forms on the same manifold,
+     *         and, for order 4, the geometry and topology support it.
      */
     [[nodiscard]] static std::shared_ptr<const DensityWeightedVelocity> create(SpacePtr flux_space,
-                                                                               SpacePtr density_space);
+                                                                               SpacePtr density_space,
+                                                                               int order = 2);
+
+    /// @brief Order of the face density, 2 or 4.
+    [[nodiscard]] int order() const noexcept;
 
     /// @brief Space of \f$F\f$ and of \f$X\f$.
     [[nodiscard]] const SpacePtr& flux_space() const noexcept;
@@ -174,11 +201,25 @@ public:
     /// @brief \f$F / \bar\rho\f$ as a new form.
     [[nodiscard]] Form operator()(const Form& F, const Form& rho) const;
 
+    /**
+     * @brief The derivative \f$\delta\rho \mapsto \partial X / \partial \rho\; \delta\rho\f$ at
+     *        \f$(F, \rho)\f$, a linear operator from density_space() to flux_space().
+     *
+     * Exact; the exterior values of \f$\rho\f$ are data and enter no entry.
+     * Holds both forms by reference and follows their later changes.
+     */
+    [[nodiscard]] OpPtr jacobian(const Form& F, const Form& rho) const;
+
 private:
-    DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space);
+    DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space, int order);
     void exterior(const Form& F, const Form& rho, Form& X) const;
+    void apply4(const Form& F, const Form& rho, Form& X) const;
+    void sync_one(const Form& rho) const;
+    friend class DensityJacobian;
+    [[nodiscard]] Mat assemble_jacobian(const Form& F, const Form& rho, MatType type) const;
 
     SpacePtr flux_, density_;
+    int order_ = 2;
     std::shared_ptr<const InteriorProduct> ip_; // centered i_E on densities
     Form E_;                                    // de Rham map of the vector (1, ..., 1)
     mutable Form one_, num_, den_;              // the density 1; i_E rho; i_E 1
@@ -204,6 +245,14 @@ struct LieOptions {
      *        \f$F\f$ and the operator uses the velocity \f$F / \bar\rho\f$.
      */
     const Form* density = nullptr;
+    /**
+     * @brief The density is the form the operator acts on: \f$\alpha \mapsto
+     *        L_{F/\bar\alpha}\, \alpha\f$, with the vector field a mass flux \f$F\f$
+     *        (density must then be null).
+     */
+    bool advected_density = false;
+    /// @brief Order of the face density \f$\bar\rho\f$, 2 or 4 (DensityWeightedVelocity).
+    int density_order = 2;
 };
 
 /**
@@ -294,13 +343,27 @@ struct LieOptions {
  * twisted scalar \f$n\f$-form), @p X is a mass flux \f$F\f$ (a twisted
  * scalar \f$(n-1)\f$-form) and the operator is \f$L_{F/\bar\rho}\f$, with the
  * velocity flux of DensityWeightedVelocity: \f$F\f$ divided face by face by
- * the centered average \f$\bar\rho\f$ of the densities of \f$\rho\f$ on either
- * side. For the centered reconstruction with second-order velocity
- * interpolation \f$i_{F/\bar\rho}\, \rho = F\f$ exactly, so
- * \f$L_{F/\bar\rho}\, \rho = dF\f$. The velocity is recomputed when apply()
- * or a Jacobian method of this operator is called after \f$F\f$ or
- * \f$\rho\f$ changed; the Jacobians treat it as fixed, also when \f$\rho\f$ is
- * the form being differentiated.
+ * the face density \f$\bar\rho\f$ of LieOptions::density_order (the centered
+ * average of the two cells beside the face for order 2). For the centered
+ * reconstruction with second-order velocity interpolation and order 2
+ * \f$i_{F/\bar\rho}\, \rho = F\f$ exactly, so \f$L_{F/\bar\rho}\, \rho = dF\f$.
+ * The velocity is recomputed when apply() or a Jacobian method of this
+ * operator is called after \f$F\f$ or \f$\rho\f$ changed; the Jacobians
+ * treat it as fixed.
+ *
+ * **Advected density.** With LieOptions::advected_density the density is
+ * the form itself: on twisted scalar \f$n\f$-forms \f$\rho\f$ the operator is
+ * \f$\rho \mapsto L_{F/\bar\rho}\, \rho = d\, i_{F/\bar\rho}\, \rho\f$, nonlinear in
+ * \f$\rho\f$ for every scheme, and consistent with the mass flux: for the
+ * centered reconstruction and order 2 it is \f$dF\f$ on a periodic grid.
+ * The velocity is a node of composed(), so the Jacobians differentiate
+ * through \f$\bar\rho\f$ (DensityWeightedVelocity::jacobian()). They are exact
+ * for the centered reconstruction. For the upwind reconstruction the
+ * derivative of \f$i_X \rho\f$ in \f$X\f$ keeps the upwind side and the
+ * reconstruction fixed (InteriorProduct::approximate_jacobian_left()),
+ * which is exact away from \f$X = 0\f$; for WENO it also freezes the weights.
+ * Not on forms hosted on the dual complex of a grid with a non-periodic
+ * axis (cut cells).
  *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
@@ -320,9 +383,10 @@ public:
      *         custom bundle, for a tangent or cotangent bundle on a grid
      *         VelocityGradient does not support, for LieFiber::Adjoint
      *         unless @p space holds twisted covector-valued \f$n\f$-forms on a periodic
-     *         grid and @p X is in `space->dual_space()`, and for a density
+     *         grid and @p X is in `space->dual_space()`, for a density
      *         unless @p X is a scalar flux and the density a twisted scalar
-     *         \f$n\f$-form on the same manifold.
+     *         \f$n\f$-form on the same manifold, and for an advected density
+     *         unless @p space holds twisted scalar \f$n\f$-forms without cut cells.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
                                                                      std::shared_ptr<const InteriorScheme> scheme,
@@ -337,7 +401,8 @@ public:
     /// @brief The vector field \f$X\f$ as given (the mass flux with a density).
     [[nodiscard]] const Form& vector_field() const noexcept;
 
-    /// @brief The velocity the operator uses: \f$X\f$, or \f$F / \bar\rho\f$ with a density (as last computed).
+    /// @brief The velocity the operator uses: \f$X\f$, or \f$F / \bar\rho\f$ with a density (as last computed; with
+    ///        an advected density, at the form of the last apply() or Jacobian).
     [[nodiscard]] const Form& velocity() const noexcept;
 
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
@@ -346,7 +411,8 @@ public:
 
     /// @brief The Picard linearization at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
-    /// @brief True for the centered and upwind reconstructions, false for WENO (jacobian() is then Picard).
+    /// @brief True for the centered and upwind reconstructions, false for WENO (jacobian() is then Picard); with an
+    ///        advected density true for the centered reconstruction only.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
 
     /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().

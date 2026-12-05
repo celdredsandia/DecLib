@@ -707,6 +707,38 @@ def test_density_weighted_velocity():
     assert v.norm("max") < 1e-14 * X.norm("max")
 
 
+def test_fourth_order_and_advected_density():
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    FS, RS = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    rho = RS.from_function(lambda x, y: 1.5 + 0.5 * np.sin(2 * np.pi * x))
+    F = random_form(FS, 3)
+    w = dl.DensityWeightedVelocity(FS, RS, order=4)
+    assert w.order == 4
+    X = w(F, rho)
+    # The derivative in rho against a difference quotient.
+    v = random_form(RS, 4)
+    v *= 1e-3 * rho.norm("max")
+    rp = rho.copy()
+    rp += v
+    d = w(F, rp)
+    d -= X
+    d -= w.jacobian(F, rho)(v)
+    assert d.norm("max") < 1e-4 * X.norm("max")
+    # The advected density: at rho, the operator with density=rho.
+    s = dl.ExtrusionScheme(dl.Reconstruction.UPWIND)
+    La = dl.LieDerivative(F, RS, s, advected_density=True, density_order=4)
+    Lp = dl.LieDerivative(F, RS, s, density=rho, density_order=4)
+    r = La(rho)
+    r -= Lp(rho)
+    assert r.norm("max") < 1e-12 * (1 + Lp(rho).norm("max"))
+    assert "F/rho(alpha)" in La.name
+    with pytest.raises(TypeError):
+        dl.DensityWeightedVelocity(FS, RS, order=3)
+    with pytest.raises(TypeError):
+        dl.LieDerivative(F, RS, s, density=rho, advected_density=True)
+
+
 def test_inflow_data_on_an_open_grid():
     # A constant velocity on an open box: with exterior values (inflow data)
     # L_X a matches the exact X . grad a up to the boundary; without them

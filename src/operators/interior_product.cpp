@@ -99,6 +99,55 @@ private:
     const Form* alpha_;
 };
 
+// X -> i_X alpha with the upwind side and the WENO weights frozen at
+// (Xdir, alpha), as an assembled matrix that follows Xdir and alpha.
+class FrozenInVectorOp final : public LinearOperator {
+public:
+    FrozenInVectorOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
+                     const Form& Xdir, const Form& alpha)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), Xdir_(&Xdir), alpha_(&alpha)
+    {
+    }
+    ~FrozenInVectorOp() override { MatDestroy(&A_); }
+    const SpacePtr& domain() const noexcept override { return ip_->left(); }
+    const SpacePtr& range() const noexcept override { return ip_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
+    }
+    Mat assemble(MatType type) const override
+    {
+        Mat B;
+        DECLIB_PETSC(MatConvert(matrix(), type, MAT_INITIAL_MATRIX, &B));
+        return B;
+    }
+    std::string name() const override { return "i_(.) alpha (frozen)"; }
+
+private:
+    Mat matrix() const
+    {
+        const PetscObjectState s = Xdir_->state() + alpha_->state();
+        if (!A_ || s != seen_) {
+            MatDestroy(&A_);
+            A_ = kernel_->assemble_in_vector(*alpha_, MATAIJ, Xdir_);
+            seen_ = s;
+        }
+        return A_;
+    }
+
+    std::shared_ptr<const InteriorProduct> ip_;
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    const Form *Xdir_, *alpha_;
+    mutable Mat A_ = nullptr;
+    mutable PetscObjectState seen_ = -1;
+};
+
 void require(const Form& f, const SpacePtr& s, const std::string& who, const char* what)
 {
     if (!f.space().same_type_as(*s))
@@ -247,6 +296,15 @@ bool InteriorProduct::is_linear_in_left() const noexcept { return scheme_->is_bi
 bool InteriorProduct::is_linear_in_right() const noexcept { return scheme_->is_linear_in_form(); }
 
 OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
+
+OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alpha) const
+{
+    if (scheme_->is_bilinear()) return fix_right(alpha);
+    require(X, vector_space_, name(), "vector field");
+    require(alpha, form_space_, name(), "form");
+    return std::make_shared<const FrozenInVectorOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
+                                                    kernel_, X, alpha);
+}
 
 const InteriorScheme& InteriorProduct::scheme() const noexcept { return *scheme_; }
 const SpacePtr& InteriorProduct::left() const noexcept { return vector_space_; }

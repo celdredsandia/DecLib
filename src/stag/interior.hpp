@@ -117,8 +117,12 @@ public:
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false) const;
 
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
-    // exterior values of alpha and without those of X.
-    Mat assemble_in_vector(const Form& alpha, MatType type) const;
+    // exterior values of alpha and without those of X. With Xdir, any
+    // reconstruction: the derivative in X at Xdir of i_X alpha with the upwind
+    // side and the WENO weights frozen (from Xdir, with its exterior values,
+    // and alpha), plus for a smooth upwind switch the derivative of the
+    // switch (left out of the fourth-order product term).
+    Mat assemble_in_vector(const Form& alpha, MatType type, const Form* Xdir = nullptr) const;
 
     // Boundary fluxes for alpha hosted on the dual complex on a grid with
     // non-periodic axes. A dual k-cell cut in half by the boundary has a
@@ -162,9 +166,9 @@ public:
     // Matrix-free transposes of the two matrices above: x = A^T y, computed
     // by scattering the same entries with atomics and summing the ghost
     // contributions to their owners.
-    // With Xdir, the upwind side is chosen by Xdir instead of X (periodic
-    // grids, no exterior values): the transpose in alpha of the mixed
-    // operator below, with X the input z.
+    // With Xdir, the upwind side is chosen by Xdir (with its exterior values)
+    // instead of X: the transpose in alpha of the mixed operator below, with
+    // X the input z.
     void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
                                  bool exterior_layout = false, const Form* Xdir = nullptr) const;
     void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
@@ -172,11 +176,19 @@ public:
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
     // z -> i_z alpha whose reconstruction is frozen: the upwind side chosen
     // by Xdir and the WENO weights taken from alpha_ref. Bilinear in (alpha,
-    // c); z = A(alpha)^T c is in the layout of X. Periodic grids only (no
-    // exterior values). With alpha = alpha_ref and Xdir = X, A(alpha) X =
-    // i_X alpha. assemble_mixed() is its matrix (rows: X, columns: alpha);
-    // its transpose is apply_transpose_in_form(z, &alpha_ref, c, x, false, &Xdir).
-    void apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z) const;
+    // c); z = A(alpha)^T c is in the layout of X. On a grid with a
+    // non-periodic axis the reconstruction reads the exterior values of
+    // alpha_ref and Xdir (inflow data, and the upwind side at the boundary),
+    // and u^b(z) the owned values of z only (velocity interpolation without
+    // exterior values); with alpha_exterior the exterior values of alpha_ref
+    // also enter z as data, which makes it affine in alpha. No cut cells
+    // (forms hosted on the dual complex of such a grid). With alpha =
+    // alpha_ref and Xdir = X, A(alpha) X = i_X alpha on a periodic grid.
+    // assemble_mixed() is its matrix (rows: X, columns: alpha), without the
+    // data; its transpose is apply_transpose_in_form(z, &alpha_ref, c, x,
+    // false, &Xdir).
+    void apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,
+                     bool alpha_exterior = false) const;
     [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const;
 
 private:
