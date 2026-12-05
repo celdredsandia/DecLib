@@ -465,7 +465,10 @@ scheme with velocity order 2, :math:`i_X \rho = F` exactly and
 continuity equation with mass flux :math:`F`. :math:`X` approximates the
 flux of :math:`u` at second order. On a non-periodic boundary a face reads
 the exterior values of :math:`\rho` if it has them and the inner density
-otherwise. ``LieOptions::density`` makes :cpp:class:`declib::LieDerivative`
+otherwise. Exterior values of :math:`F` (inflow data for the velocity) give
+exterior values of :math:`X`, divided by the densities outside the domain
+interpolated to each face, so the velocity interpolation near the boundary
+stays second order. ``LieOptions::density`` makes :cpp:class:`declib::LieDerivative`
 take :math:`F` as its vector field and transport by :math:`F/\bar\rho`,
 recomputed when :math:`F` or :math:`\rho` change; the Jacobians hold the
 velocity fixed.

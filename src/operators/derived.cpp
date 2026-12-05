@@ -1,5 +1,7 @@
 #include "declib/operators/derived.hpp"
 
+#include <algorithm>
+
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/composed.hpp"
@@ -665,6 +667,98 @@ void DensityWeightedVelocity::apply(const Form& F, const Form& rho, Form& X) con
     ip_->apply(E_, rho, num_);
     DECLIB_PETSC(VecPointwiseMult(X.global_vec(), F.global_vec(), den_.global_vec()));
     DECLIB_PETSC(VecPointwiseDivide(X.global_vec(), X.global_vec(), num_.global_vec()));
+    exterior(F, rho, X);
+}
+
+// Exterior values of X from those of F, divided by face densities beyond the
+// boundary. Each cell beside a face counts by its part outside the domain
+// where it has one (the outer part of a cut cell, or a cell beyond the
+// boundary) and by its inner part otherwise, with density rho_c = R_c / M_c
+// (R from rho, M from the density 1). rho_bar is their linear interpolation
+// to the face, (M_R rho_L + M_L rho_R) / (M_L + M_R), which weights the
+// nearer centre more when a part is a half cell; a face with one such cell
+// takes its density, and one with none gets X = 0.
+void DensityWeightedVelocity::exterior(const Form& F, const Form& rho, Form& X) const
+{
+    namespace sd = stag::detail;
+    if (!F.has_exterior_values()) {
+        X.clear_exterior_values();
+        return;
+    }
+    const int n = flux_->manifold().dimension();
+    DM fdm = flux_->dm(), rdm = density_->dm();
+    const auto fl = sd::local_layout(fdm), rl = sd::local_layout(rdm);
+    const auto fs = sd::slots_of(fdm, n), rs = sd::slots_of(rdm, n);
+    // The two cells beside each face: the terms of d from fluxes to
+    // densities, read backwards.
+    struct Side {
+        int src;
+        int off[3];
+    };
+    struct FaceRow {
+        int dst;
+        std::vector<Side> sides;
+    };
+    std::vector<FaceRow> rows;
+    const auto d = detail::exterior_derivative_stencil(n, flux_->cells().complex, n - 1, 1);
+    for (const auto& row : d.rows)
+        for (const auto& t : row.terms) {
+            auto it = std::find_if(rows.begin(), rows.end(), [&](const FaceRow& r) { return r.dst == t.src; });
+            if (it == rows.end()) {
+                rows.push_back(FaceRow{t.src, {}});
+                it = rows.end() - 1;
+            }
+            it->sides.push_back(Side{row.dst, {-t.off[0], -t.off[1], -t.off[2]}});
+        }
+    Vec rloc = rho.local_vec(), oloc = one_.local_vec(), xe = X.exterior_vec_mut();
+    Vec rext = rho.exterior_vec(), oext = one_.exterior_vec(), fext = F.exterior_vec();
+    const PetscScalar *r = nullptr, *o = nullptr, *re = nullptr, *oe = nullptr, *f = nullptr;
+    PetscScalar* x = nullptr;
+    DECLIB_PETSC(VecGetArrayRead(rloc, &r));
+    DECLIB_PETSC(VecGetArrayRead(oloc, &o));
+    if (rext) DECLIB_PETSC(VecGetArrayRead(rext, &re));
+    if (oext) DECLIB_PETSC(VecGetArrayRead(oext, &oe));
+    DECLIB_PETSC(VecGetArrayRead(fext, &f));
+    DECLIB_PETSC(VecGetArray(xe, &x));
+    auto inside = [&](const int* q) {
+        for (int ax = 0; ax < 3; ++ax)
+            if (q[ax] < rl.g0[ax] || q[ax] >= rl.g0[ax] + rl.gn[ax]) return false;
+        return true;
+    };
+    for (const auto& row : rows) {
+        const int fslot = fs.s[row.dst][0];
+        if (fslot < 0) continue;
+        for (int k = fl.g0[2]; k < fl.g0[2] + fl.gn[2]; ++k)
+            for (int j = fl.g0[1]; j < fl.g0[1] + fl.gn[1]; ++j)
+                for (int i = fl.g0[0]; i < fl.g0[0] + fl.gn[0]; ++i) {
+                    Scalar M[2] = {0, 0}, D[2] = {0, 0};
+                    int found = 0;
+                    for (std::size_t sd_ = 0; sd_ < row.sides.size() && sd_ < 2; ++sd_) {
+                        const Side& sdd = row.sides[sd_];
+                        const int q[3] = {i + sdd.off[0], j + sdd.off[1], k + sdd.off[2]};
+                        if (!inside(q) || rs.s[sdd.src][0] < 0) continue;
+                        const int idx = rl.index(q[0], q[1], q[2], rs.s[sdd.src][0]);
+                        const bool outer = oe && oe[idx] != Scalar(0);
+                        const Scalar m = outer ? oe[idx] : o[idx];
+                        const Scalar rr = outer ? (re ? re[idx] : Scalar(0)) : r[idx];
+                        if (m == Scalar(0)) continue;
+                        M[found] = std::abs(m);
+                        D[found] = rr / m;
+                        ++found;
+                    }
+                    Scalar rb = 0;
+                    if (found == 1) rb = D[0];
+                    if (found == 2) rb = (M[1] * D[0] + M[0] * D[1]) / (M[0] + M[1]);
+                    const int fi = fl.index(i, j, k, fslot);
+                    x[fi] = rb != Scalar(0) ? f[fi] / rb : Scalar(0);
+                }
+    }
+    DECLIB_PETSC(VecRestoreArray(xe, &x));
+    DECLIB_PETSC(VecRestoreArrayRead(fext, &f));
+    if (oext) DECLIB_PETSC(VecRestoreArrayRead(oext, &oe));
+    if (rext) DECLIB_PETSC(VecRestoreArrayRead(rext, &re));
+    DECLIB_PETSC(VecRestoreArrayRead(oloc, &o));
+    DECLIB_PETSC(VecRestoreArrayRead(rloc, &r));
 }
 
 Form DensityWeightedVelocity::operator()(const Form& F, const Form& rho) const

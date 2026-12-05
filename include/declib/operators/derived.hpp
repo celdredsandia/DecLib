@@ -149,7 +149,10 @@ struct MaterialSet {
  * face reads the exterior values of \f$\rho\f$ if it has them, and the
  * density of its one inner cell otherwise (where the centered
  * reconstruction reads zero outside, so that there
- * \f$i_X \rho = F / 2\f$). \f$\bar\rho\f$ must not vanish.
+ * \f$i_X \rho = F / 2\f$). If \f$F\f$ has exterior values, so does \f$X\f$:
+ * those of \f$F\f$ divided by the density of the cells beside each face
+ * outside the domain (the outer parts of cut cells), interpolated linearly
+ * to the face. \f$\bar\rho\f$ must not vanish.
  */
 class DensityWeightedVelocity {
 public:
@@ -173,6 +176,7 @@ public:
 
 private:
     DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space);
+    void exterior(const Form& F, const Form& rho, Form& X) const;
 
     SpacePtr flux_, density_;
     std::shared_ptr<const InteriorProduct> ip_; // centered i_E on densities

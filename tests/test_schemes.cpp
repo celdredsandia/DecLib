@@ -486,3 +486,52 @@ TEST(DensityWeightedVelocity, Validation)
     EXPECT_THROW((void)LieDerivative::create(u, M->space(1, Orientation::Straight), ExtrusionScheme::centered(), o),
                  TypeError);
 }
+
+TEST(DensityWeightedVelocity, OpenGridsDivideTheExteriorFluxToo)
+{
+    // On an open box F and rho carry exterior values; X = F / rho_bar gets
+    // them too, so L_X of a 0-form with inflow data matches L_u to second
+    // order up to the boundary.
+    const auto U = test::smooth_velocity();
+    const auto rho_fn = [](std::span<const Real> x, std::span<Scalar> o) {
+        o[0] = 1.5 + 0.5 * std::cos(2 * test::pi * x[0]) * std::sin(2 * test::pi * x[1]);
+    };
+    const test::VectorField RU = [&](std::span<const Real> x, Real* v) {
+        U(x, v);
+        Scalar r;
+        rho_fn(x, std::span<Scalar>(&r, 1));
+        for (std::size_t a = 0; a < x.size(); ++a) v[a] *= r;
+    };
+    const auto f = [](std::span<const Real> x, std::span<Scalar> o) {
+        o[0] = std::sin(2 * test::pi * x[0] + 0.3) * std::cos(2 * test::pi * x[1]);
+    };
+    for (const auto& mapping : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+        Real err[2];
+        for (int r = 0; r < 2; ++r) {
+            const auto M = test::make_manifold(2, 16 << r, false, mapping, 1, PETSC_COMM_WORLD, 3);
+            const auto FS = M->space(1, Orientation::Twisted);
+            const auto RS = M->space(2, Orientation::Twisted);
+            const auto V = M->space(0, Orientation::Straight);
+            Form rho = RS->from_function(rho_fn, {6});
+            rho.set_exterior_values(rho_fn, {6});
+            Form F = FS->from_function(test::flux_of(RU, 2), FieldKind::NMinusOneForm, {6});
+            F.set_exterior_values(test::flux_of(RU, 2), FieldKind::NMinusOneForm, {6});
+            Form Xu = FS->from_function(test::flux_of(U, 2), FieldKind::NMinusOneForm, {6});
+            Xu.set_exterior_values(test::flux_of(U, 2), FieldKind::NMinusOneForm, {6});
+            Form a = V->from_function(f);
+            a.set_exterior_values(f);
+            const auto s = ExtrusionScheme::centered();
+            LieOptions o;
+            o.density = &rho;
+            Form got = V->zeros(), want = V->zeros();
+            LieDerivative::create(F, V, s, o)->apply(a, got);
+            LieDerivative::create(Xu, V, s)->apply(a, want);
+            EXPECT_TRUE(LieDerivative::create(F, V, s, o)->velocity().has_exterior_values());
+            err[r] = test::diff_max(got, want) / want.norm_max();
+        }
+        PetscPrintf(PETSC_COMM_WORLD, "  F/rho_bar on an open box, %s: %.3e -> %.3e\n", test::mapping_name(mapping), err[0],
+                    err[1]);
+        EXPECT_LT(err[0], 0.05);
+        EXPECT_GT(std::log2(err[0] / err[1]), 1.8);
+    }
+}
