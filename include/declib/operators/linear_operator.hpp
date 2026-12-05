@@ -17,6 +17,7 @@
 namespace declib {
 
 class LinearOperator;
+class Expr;
 
 /// @brief Shared pointer to an immutable LinearOperator.
 using OpPtr = std::shared_ptr<const LinearOperator>;
@@ -71,6 +72,9 @@ public:
 
     /// @brief Convenience: a new form \f$A x\f$ in range().
     [[nodiscard]] Form operator()(const Form& x) const;
+
+    /// @brief The expression node \f$A x\f$ (see Expr, ComposedOperator); Expr is declared with ComposedOperator.
+    [[nodiscard]] Expr operator()(const Expr& x) const;
 
     /**
      * @brief Adjoint under the duality pairing.

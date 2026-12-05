@@ -1,0 +1,203 @@
+"""Operator expressions and composed operators from Python (serial)."""
+
+import numpy as np
+import pytest
+
+import declib as dl
+from declib import pointwise as pw
+
+from test_contract import check_linear, manifold, random_form
+
+
+def positive_form(space, seed):
+    f = space.zeros()
+    f.vec.setArray(np.random.default_rng(seed).uniform(0.5, 1.5, space.local_size))
+    return f
+
+
+def max_diff(a, b):
+    d = a.copy()
+    d -= b
+    return d.norm("max")
+
+
+def check_nonlinear(F, x, tol=1e-11):
+    """Jacobian, approximate Jacobian and the Jacobian products agree; Taylor test if exact."""
+    J = F.jacobian(x)
+    check_linear(J, tol)
+    check_linear(F.approximate_jacobian(x), tol)
+    v, w = random_form(F.domain, 21), random_form(F.range, 22)
+    jv, jv2 = J(v), F.range.zeros()
+    F.apply_jacobian(x, v, jv2)
+    assert max_diff(jv, jv2) < tol * (1 + jv.norm("max"))
+    jt, jt2 = F.domain.zeros(), F.domain.zeros()
+    J.apply_transpose(w, jt)
+    F.apply_jacobian_transpose(x, w, jt2)
+    assert max_diff(jt, jt2) < tol * (1 + jt.norm("max"))
+    if F.has_exact_jacobian:
+        f0 = F(x)
+        r = []
+        for h in (1e-2, 5e-3, 2.5e-3):
+            xp = x.copy()
+            xp.axpy(h, v)
+            fp = F(xp)
+            fp -= f0
+            fp.axpy(-h, jv)
+            r.append(fp.norm("max"))
+        assert r[0] / r[1] > 3.5 and r[1] / r[2] > 3.5
+
+
+def test_apply_and_structure():
+    M = manifold(2, 6, stencil_width=3)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    w = dl.Wedge(V0, V1, dl.CupProduct())
+    f = dl.Expr.argument(V0, "f")
+    G = dl.ComposedOperator(pw.exp(f) * f + 3.0 * f - 1.0, [f])
+    H = dl.ComposedOperator(w(f, d0(f)) + 2.0 * d0(f), [f])
+    x = positive_form(V0, 1)
+    assert max_diff(G(x), pw.exp(x) * x + 3.0 * x - 1.0) < 1e-13 * 10
+    dx = d0(x)
+    want = w(x, dx)
+    want.axpy(2.0, dx)
+    assert max_diff(H(x), want) < 1e-12
+    assert G.structure is dl.Structure.NONLINEAR
+    p = random_form(V0, 2)
+    P = dl.Expr.parameter(p, "p")
+    g = dl.Expr.argument(V0, "g")
+    assert dl.ComposedOperator(d0(f), [f]).structure is dl.Structure.LINEAR
+    assert dl.ComposedOperator(f + P, [f]).structure is dl.Structure.AFFINE
+    assert dl.ComposedOperator(P * 2.0, [f]).structure is dl.Structure.CONSTANT
+    assert dl.ComposedOperator(f * g, [f, g]).structure is dl.Structure.BILINEAR
+    assert dl.ComposedOperator(f ** 2.0, [f]).structure is dl.Structure.NONLINEAR
+    with pytest.raises(TypeError):
+        f + d0(f)
+    with pytest.raises(TypeError):
+        dl.ComposedOperator(f + g, [f])
+
+
+def test_as_linear_is_the_lie_derivative():
+    M = manifold(2, 6, stencil_width=3)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    Xf = random_form(XS, 3)
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.UPWIND)
+    ik = dl.InteriorProduct(XS, V, scheme)
+    d = dl.ExteriorDerivative(V)
+    ik1 = dl.InteriorProduct(XS, d.range, scheme)
+    a, X = dl.Expr.argument(V, "a"), dl.Expr.parameter(Xf, "X")
+    G = dl.ComposedOperator(dl.ExteriorDerivative(ik.range)(ik(X, a)) + ik1(X, d(a)), [a])
+    A = G.as_linear()
+    check_linear(A)
+    L = dl.lie_derivative(Xf, V, scheme)
+    v = random_form(V, 4)
+    assert max_diff(A(v), L(v)) < 1e-13 * (1 + L(v).norm("max"))
+    Xf.vec.scale(-2.0)  # parameters are held by reference
+    L = dl.lie_derivative(Xf, V, scheme)
+    assert max_diff(A(v), L(v)) < 1e-13 * (1 + L(v).norm("max"))
+
+
+def test_as_bilinear_and_partials():
+    M = manifold(2, 6, stencil_width=3)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme())
+    X, a = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "a")
+    G = dl.ComposedOperator(ip(X, a), [X, a])
+    B = G.as_bilinear()
+    Xf, af = random_form(XS, 5), random_form(V, 6)
+    check_linear(B.fix_left(Xf))
+    check_linear(B.fix_right(af))
+    assert max_diff(B.fix_left(Xf)(af), ip(Xf, af)) < 1e-13
+    # Partial derivatives and one reverse sweep for both.
+    J0, J1 = G.jacobian([Xf, af], 0), G.jacobian([Xf, af], 1)
+    wv = random_form(G.range, 7)
+    z0, z1 = XS.zeros(), V.zeros()
+    G.apply_jacobian_transpose([Xf, af], wv, [z0, z1])
+    t0, t1 = XS.zeros(), V.zeros()
+    J0.apply_transpose(wv, t0)
+    J1.apply_transpose(wv, t1)
+    assert max_diff(z0, t0) < 1e-13 and max_diff(z1, t1) < 1e-13
+    z1b = V.zeros()
+    G.apply_jacobian_transpose([Xf, af], wv, [None, z1b])
+    assert max_diff(z1, z1b) == 0
+
+
+def test_nonlinear_jacobians():
+    M = manifold(2, 6, stencil_width=3)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    w00 = dl.Wedge(V0, V0, dl.CupProduct())
+    f = dl.Expr.argument(V0, "f")
+    ff = w00(f, f)
+    G = dl.ComposedOperator(pw.sin(ff) + pw.log(f) * f + 0.5 / f + pw.max(f, 1.0) + f ** 1.5, [f])
+    assert G.has_exact_jacobian
+    x = positive_form(V0, 8)
+    check_nonlinear(G.as_nonlinear(), x)
+    r = G.check_jacobian(x, random_form(V0, 9))
+    assert r[2] / r[3] > 3.5
+    r2 = G.as_nonlinear().check_jacobian(x, random_form(V0, 9))
+    assert r2 == pytest.approx(r, rel=1e-10)
+    # WENO: only an approximate Jacobian, equal to the linearization.
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    Xf, af = random_form(XS, 10), random_form(V, 11)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
+    a = dl.Expr.argument(V, "a")
+    H = dl.ComposedOperator(ip(dl.Expr.parameter(Xf), a), [a])
+    assert not H.has_exact_jacobian
+    with pytest.raises(TypeError):
+        H.jacobian(af)
+    J = H.jacobian(af, kind=dl.Linearization.APPROXIMATE)
+    v = random_form(V, 12)
+    assert max_diff(J(v), ip.linearization(Xf, af)(v)) < 1e-13
+    check_nonlinear(H.as_nonlinear(), af)
+
+
+def test_frozen_nodes():
+    V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
+    f = dl.Expr.argument(V0, "f")
+    G = dl.ComposedOperator(f + pw.exp(f).frozen(), [f])
+    x, v = positive_form(V0, 13), random_form(V0, 14)
+    assert max_diff(G.jacobian(x, kind=dl.Linearization.APPROXIMATE)(v), v) < 1e-14
+    assert max_diff(G.jacobian(x)(v), v + pw.exp(x) * v) < 1e-13
+
+
+def test_operators_as_nodes():
+    """Lie derivatives, pointwise maps and Python operators inside expressions."""
+    M = manifold(2, 6, stencil_width=3)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    Xf = random_form(XS, 15)
+    L = dl.LieDerivative(Xf, V0, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))
+    F = dl.PointwiseMap(V0, np.sin, np.cos)  # a Python callable
+
+    class Square(dl.NonlinearOperator):
+        def __init__(self):
+            self.domain = self.range = V0
+
+        def apply(self, x, y):
+            y.vec.pointwiseMult(x.vec, x.vec)
+
+        def jacobian(self, x):
+            return Twice(x)
+
+    class Twice(dl.LinearOperator):  # 2 diag(x), without a C++ handle
+        def __init__(self, x):
+            self.domain = self.range = V0
+            self._x = x
+
+        def apply(self, v, y):
+            y.vec.pointwiseMult(self._x.vec, v.vec)
+            y.vec.scale(2.0)
+
+        def apply_transpose(self, w, z):
+            self.apply(w, z)
+
+    f = dl.Expr.argument(V0, "f")
+    G = dl.ComposedOperator(L(f) + F(f) + Square()(f) + Twice(dl.pointwise.constant(V0, 1.0))(f), [f])
+    x = positive_form(V0, 16)
+    want = L(x) + pw.sin(x) + x * x
+    want.axpy(2.0, x)
+    assert max_diff(G(x), want) < 1e-12
+    check_nonlinear(G.as_nonlinear(), x)

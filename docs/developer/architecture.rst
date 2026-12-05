@@ -28,7 +28,8 @@ Each layer depends only on the layers below it.
    * - Operators
      - :cpp:class:`declib::LinearOperator`, :cpp:class:`declib::BilinearOperator`,
        :cpp:class:`declib::NonlinearOperator`, :cpp:class:`declib::Functional`,
-       and the concrete DEC operators
+       the concrete DEC operators, and :cpp:class:`declib::ComposedOperator`
+       (graphs of :cpp:class:`declib::Expr` nodes over all of them)
    * - Forms
      - :cpp:struct:`declib::FormType`, :cpp:class:`declib::Bundle`,
        :cpp:class:`declib::FormSpace`, :cpp:class:`declib::Form`

@@ -150,6 +150,18 @@ struct PyPointwiseBinary {
     std::shared_ptr<const PointwiseBinaryMap> p;
 };
 
+struct PyExpr {
+    Expr e;
+};
+
+struct PyComposed {
+    ComposedPtr p;
+};
+
+struct PyNonlinear {
+    NonlinearPtr p;
+};
+
 PointwiseFunction pointwise_function(const std::string& s)
 {
     static const std::map<std::string, PointwiseFunction> names = {
@@ -204,6 +216,171 @@ PyOp keep(OpPtr op, std::vector<std::shared_ptr<Form>> forms)
 {
     return PyOp{std::make_shared<const KeepAlive>(std::move(op), std::move(forms))};
 }
+
+Linearization linearization(const std::string& s)
+{
+    if (s == "exact") return Linearization::Exact;
+    if (s == "approximate") return Linearization::Approximate;
+    if (s == "frozen") return Linearization::Frozen;
+    throw py::value_error("unknown linearization " + s);
+}
+
+std::string structure_name(Structure s)
+{
+    switch (s) {
+    case Structure::Constant: return "constant";
+    case Structure::Linear: return "linear";
+    case Structure::Affine: return "affine";
+    case Structure::Bilinear: return "bilinear";
+    case Structure::Nonlinear: return "nonlinear";
+    }
+    return "nonlinear";
+}
+
+std::vector<const Form*> form_ptrs(const std::vector<PyForm>& x)
+{
+    std::vector<const Form*> r;
+    for (const auto& f : x) r.push_back(f.p.get());
+    return r;
+}
+
+std::vector<std::shared_ptr<Form>> form_refs(const std::vector<PyForm>& x)
+{
+    std::vector<std::shared_ptr<Form>> r;
+    for (const auto& f : x) r.push_back(f.p);
+    return r;
+}
+
+// A linear operator that keeps a Python object alive (a Python Jacobian
+// whose handle may be rebuilt at every access).
+class KeepPython final : public LinearOperator {
+public:
+    KeepPython(OpPtr op, py::object keep) : op_(std::move(op)), keep_(std::move(keep)) {}
+    ~KeepPython() override
+    {
+        py::gil_scoped_acquire gil;
+        keep_ = py::object();
+    }
+    const SpacePtr& domain() const noexcept override { return op_->domain(); }
+    const SpacePtr& range() const noexcept override { return op_->range(); }
+    void apply(const Form& x, Form& y) const override { op_->apply(x, y); }
+    void apply_transpose(const Form& y, Form& x) const override { op_->apply_transpose(y, x); }
+    Mat assemble(MatType type) const override { return op_->assemble(type); }
+    void assemble_into(Mat A) const override { op_->assemble_into(A); }
+    Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
+    bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
+    std::string name() const override { return op_->name(); }
+
+protected:
+    PetscObjectState cache_key() const override { return 0; }
+
+private:
+    OpPtr op_;
+    py::object keep_;
+};
+
+// A Python Form borrowing f (valid while f is), in the Python space `space`.
+py::object borrow_form(const Form& f, const py::object& space)
+{
+    static py::object form_class = py::module_::import("declib.forms").attr("Form");
+    PyForm h{std::shared_ptr<Form>(const_cast<Form*>(&f), [](Form*) {})};
+    return form_class.attr("_from_impl")(space, py::cast(h));
+}
+
+// A LinearOperator implemented in Python (a declib.LinearOperator subclass
+// without a C++ handle), called back for its action and transpose.
+class PythonLinear final : public LinearOperator {
+public:
+    explicit PythonLinear(py::object op) : op_(std::move(op))
+    {
+        domain_ = op_.attr("domain").attr("_impl").cast<PySpace>().p;
+        range_ = op_.attr("range").attr("_impl").cast<PySpace>().p;
+    }
+    ~PythonLinear() override
+    {
+        py::gil_scoped_acquire gil;
+        op_ = py::object();
+    }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        op_.attr("apply")(borrow_form(x, op_.attr("domain")), borrow_form(y, op_.attr("range")));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        op_.attr("apply_transpose")(borrow_form(y, op_.attr("range")), borrow_form(x, op_.attr("domain")));
+    }
+    std::string name() const override
+    {
+        return py::str(py::getattr(op_, "name", py::type::of(op_).attr("__name__"))).cast<std::string>();
+    }
+
+private:
+    py::object op_;
+    SpacePtr domain_, range_;
+};
+
+// The C++ operator of a Python LinearOperator: its handle, kept with the
+// Python object, or a callback adapter when it has none.
+OpPtr python_linear(const py::object& J)
+{
+    const py::object impl = py::getattr(J, "_impl", py::none());
+    if (!impl.is_none()) return std::make_shared<const KeepPython>(impl.cast<PyOp>().p, J);
+    return std::make_shared<const PythonLinear>(J);
+}
+
+// A NonlinearOperator implemented in Python (a declib.NonlinearOperator
+// subclass), so that it can be a node of a composed operator. Forms cross
+// as Python Forms that borrow the C++ forms.
+class PythonNonlinear final : public NonlinearOperator {
+public:
+    PythonNonlinear(py::object op, SpacePtr domain, SpacePtr range)
+        : op_(std::move(op)), domain_(std::move(domain)), range_(std::move(range))
+    {
+    }
+    ~PythonNonlinear() override
+    {
+        py::gil_scoped_acquire gil;
+        op_ = py::object();
+    }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override { op_.attr("apply")(in(x), out(y)); }
+    OpPtr jacobian(const Form& x) const override { return linear(op_.attr("jacobian")(in(x))); }
+    bool has_exact_jacobian() const noexcept override
+    {
+        try {
+            return op_.attr("has_exact_jacobian").cast<bool>();
+        } catch (...) {
+            return true;
+        }
+    }
+    OpPtr approximate_jacobian(const Form& x) const override
+    {
+        return linear(op_.attr("approximate_jacobian")(in(x)));
+    }
+    void apply_jacobian(const Form& x, const Form& v, Form& y) const override
+    {
+        op_.attr("apply_jacobian")(in(x), in(v), out(y));
+    }
+    void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const override
+    {
+        op_.attr("apply_jacobian_transpose")(in(x), in(w), out(z));
+    }
+    std::string name() const override
+    {
+        return py::str(py::getattr(op_, "name", py::type::of(op_).attr("__name__"))).cast<std::string>();
+    }
+
+private:
+    py::object in(const Form& f) const { return borrow_form(f, op_.attr("domain")); }
+    py::object out(Form& f) const { return borrow_form(f, op_.attr("range")); }
+    static OpPtr linear(const py::object& J) { return python_linear(J); }
+
+    py::object op_;
+    SpacePtr domain_, range_;
+};
 
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order)
 {
@@ -689,6 +866,100 @@ PYBIND11_MODULE(_core, m)
             G.p->derivative(arg, *x.p, *y.p, *d.p);
         })
         .def("name", [](const PyPointwiseBinary& G) { return G.p->name(); });
+
+    // Operator expressions and composed operators.
+    py::class_<PyExpr>(m, "Expr")
+        .def_static("argument", [](const PySpace& s, const std::string& name) { return PyExpr{Expr::argument(s.p, name)}; })
+        .def_static("parameter", [](const PyForm& f, const std::string& name) {
+            return PyExpr{Expr::parameter(std::shared_ptr<const Form>(f.p), name)};
+        })
+        .def_static("constant", [](const PyForm& f, const std::string& name) { return PyExpr{Expr::constant(f.p->copy(), name)}; })
+        .def_static("linear", [](const PyOp& A, const PyExpr& x) { return PyExpr{(*A.p)(x.e)}; })
+        .def_static("bilinear", [](const PyBilinear& B, const PyExpr& a, const PyExpr& b) { return PyExpr{(*B.p)(a.e, b.e)}; })
+        .def_static("nonlinear", [](const PyPointwise& F, const PyExpr& x) { return PyExpr{(*F.p)(x.e)}; })
+        // The Python Expr keeps the LieDerivative (and so X) alive.
+        .def_static("nonlinear", [](const PyLie& F, const PyExpr& x) { return PyExpr{(*F.p)(x.e)}; })
+        .def_static("nonlinear", [](const PyNonlinear& F, const PyExpr& x) { return PyExpr{(*F.p)(x.e)}; })
+        .def_static("python_linear", [](const py::object& op, const PyExpr& x) { return PyExpr{(*python_linear(op))(x.e)}; })
+        .def_static("python_nonlinear", [](const py::object& op, const PySpace& d, const PySpace& r, const PyExpr& x) {
+            const auto F = std::make_shared<const PythonNonlinear>(op, d.p, r.p);
+            return PyExpr{(*F)(x.e)};
+        })
+        .def_static("combination", [](const std::vector<Scalar>& c, const std::vector<PyExpr>& x) {
+            if (c.size() != x.size() || x.empty()) throw py::value_error("one coefficient per expression expected");
+            Expr r = c[0] * x[0].e;
+            for (std::size_t i = 1; i < x.size(); ++i) r = r + c[i] * x[i].e;
+            return PyExpr{r};
+        })
+        .def_static("add_scalar", [](const PyExpr& x, Scalar c) { return PyExpr{x.e + c}; })
+        .def_static("multiply", [](const PyExpr& x, const PyExpr& y) { return PyExpr{x.e * y.e}; })
+        .def_static("divide", [](const PyExpr& x, const PyExpr& y) { return PyExpr{x.e / y.e}; })
+        .def_static("divide_scalar", [](Scalar c, const PyExpr& x) { return PyExpr{c / x.e}; })
+        .def_static("unary", [](const std::string& f, const PyExpr& x) {
+            return PyExpr{(*PointwiseMap::create(x.e.space(), pointwise_function(f)))(x.e)};
+        })
+        .def_static("power", [](const PyExpr& x, Real p) { return PyExpr{pointwise::pow(x.e, p)}; })
+        .def_static("binary", [](const std::string& op, const PyExpr& x, const PyExpr& y) {
+            switch (pointwise_binary(op)) {
+            case PointwiseBinary::Power: return PyExpr{pointwise::pow(x.e, y.e)};
+            case PointwiseBinary::Atan2: return PyExpr{pointwise::atan2(x.e, y.e)};
+            case PointwiseBinary::Min: return PyExpr{pointwise::min(x.e, y.e)};
+            case PointwiseBinary::Max: return PyExpr{pointwise::max(x.e, y.e)};
+            case PointwiseBinary::Multiply: return PyExpr{x.e * y.e};
+            case PointwiseBinary::Divide: return PyExpr{x.e / y.e};
+            case PointwiseBinary::Add: return PyExpr{x.e + y.e};
+            case PointwiseBinary::Subtract: return PyExpr{x.e - y.e};
+            }
+            throw py::value_error("unknown operation " + op);
+        })
+        .def("linearized", [](const PyExpr& x, const std::string& rule) { return PyExpr{x.e.linearized(linearization(rule))}; })
+        .def("name", [](const PyExpr& x) { return x.e.name(); })
+        .def("is_argument", [](const PyExpr& x) { return x.e.is_argument(); });
+
+    py::class_<PyComposed>(m, "ComposedOperator")
+        .def(py::init([](const PyExpr& out, const std::vector<PyExpr>& args, const std::string& name) {
+            std::vector<Expr> a;
+            for (const auto& x : args) a.push_back(x.e);
+            return PyComposed{ComposedOperator::create(out.e, a, name)};
+        }))
+        .def("num_arguments", [](const PyComposed& G) { return G.p->num_arguments(); })
+        .def("apply", [](const PyComposed& G, const std::vector<PyForm>& x, PyForm& y) { G.p->apply(form_ptrs(x), *y.p); })
+        .def("jacobian", [](const PyComposed& G, const std::vector<PyForm>& x, int j, const std::string& kind) {
+            return keep(G.p->jacobian(form_ptrs(x), j, linearization(kind)), form_refs(x));
+        })
+        .def("apply_jacobian", [](const PyComposed& G, const PyForm& x, const PyForm& v, PyForm& y, const std::string& kind) {
+            G.p->apply_jacobian(*x.p, *v.p, *y.p, linearization(kind));
+        })
+        .def("apply_jacobian_transpose", [](const PyComposed& G, const std::vector<PyForm>& x, const PyForm& w,
+                                            const std::vector<std::optional<PyForm>>& z, const std::string& kind) {
+            std::vector<Form*> zp;
+            for (const auto& f : z) zp.push_back(f ? f->p.get() : nullptr);
+            G.p->apply_jacobian_transpose(form_ptrs(x), *w.p, zp, linearization(kind));
+        })
+        .def("structure", [](const PyComposed& G) { return structure_name(G.p->structure()); })
+        .def("has_exact_jacobian", [](const PyComposed& G) { return G.p->has_exact_jacobian(); })
+        .def("as_linear", [](const PyComposed& G) { return PyOp{G.p->as_linear()}; })
+        .def("as_bilinear", [](const PyComposed& G) { return PyBilinear{G.p->as_bilinear()}; })
+        .def("as_nonlinear", [](const PyComposed& G) { return PyNonlinear{G.p->as_nonlinear()}; })
+        .def("check_jacobian", [](const PyComposed& G, const PyForm& x, const PyForm& v, Real h0, int n, const std::string& kind) {
+            return G.p->check_jacobian(*x.p, *v.p, h0, n, linearization(kind));
+        })
+        .def("name", [](const PyComposed& G) { return G.p->name(); });
+
+    py::class_<PyNonlinear>(m, "NonlinearOperator")
+        .def("apply", [](const PyNonlinear& F, const PyForm& x, PyForm& y) { F.p->apply(*x.p, *y.p); })
+        .def("jacobian", [](const PyNonlinear& F, const PyForm& x) { return keep(F.p->jacobian(*x.p), {x.p}); })
+        .def("approximate_jacobian", [](const PyNonlinear& F, const PyForm& x) {
+            return keep(F.p->approximate_jacobian(*x.p), {x.p});
+        })
+        .def("has_exact_jacobian", [](const PyNonlinear& F) { return F.p->has_exact_jacobian(); })
+        .def("apply_jacobian", [](const PyNonlinear& F, const PyForm& x, const PyForm& v, PyForm& y) {
+            F.p->apply_jacobian(*x.p, *v.p, *y.p);
+        })
+        .def("apply_jacobian_transpose", [](const PyNonlinear& F, const PyForm& x, const PyForm& w, PyForm& z) {
+            F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p);
+        })
+        .def("name", [](const PyNonlinear& F) { return F.p->name(); });
 
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))

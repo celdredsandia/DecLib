@@ -1,0 +1,352 @@
+/**
+ * @file composed.hpp
+ * @brief Expressions of operators (Expr) and composed operators (ComposedOperator).
+ */
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "declib/core/types.hpp"
+#include "declib/forms/form.hpp"
+#include "declib/forms/form_space.hpp"
+#include "declib/operators/bilinear_operator.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
+
+namespace declib {
+
+/**
+ * @brief How a node of a composed operator is linearized.
+ *
+ * See ComposedOperator::jacobian().
+ */
+enum class Linearization {
+    Exact,       ///< The true derivative.
+    Approximate, ///< The operator's cheaper linearization (NonlinearOperator::approximate_jacobian(), BilinearOperator::approximate_jacobian_left() and approximate_jacobian_right()).
+    Frozen       ///< The derivative of the node is dropped: its inputs are treated as constants.
+};
+
+/// @brief The structure of a composed operator, found by analysing its graph.
+enum class Structure {
+    Constant,  ///< Does not depend on any argument.
+    Linear,    ///< Linear in its arguments, with no constant part.
+    Affine,    ///< Linear plus a part that depends on no argument.
+    Bilinear,  ///< Two arguments, linear in each, every term depending on both.
+    Nonlinear  ///< Anything else.
+};
+
+/// @cond INTERNAL
+namespace detail {
+struct ExprNode;
+}
+/// @endcond
+
+/**
+ * @brief A node of an operator expression: the building block of ComposedOperator.
+ *
+ * An Expr is a shared, immutable handle to a node of a directed acyclic
+ * graph. Its leaves are *arguments* (the unknowns of a composed operator,
+ * argument()) and *parameters* (forms held by reference, parameter(), or
+ * owned constants, constant()); its inner nodes apply an operator:
+ *
+ * | Expression | Node |
+ * |---|---|
+ * | `(*A)(x)` for a LinearOperator | \f$A x\f$ |
+ * | `(*B)(a, b)` for a BilinearOperator | \f$B(a, b)\f$ |
+ * | `(*F)(x)` for a NonlinearOperator | \f$F(x)\f$ |
+ * | `x + y`, `x - y`, `-x`, `2.0 * x`, `x / 2.0` | linear combinations (any degree) |
+ * | `x * y`, `x / y`, `x + 1.0`, `pointwise::exp(x)`, ... | pointwise operations (0-forms and n-forms, see PointwiseMap) |
+ *
+ * Every node knows the space of its value and checks the spaces of its
+ * inputs when it is built, throwing TypeError there. Using the same Expr
+ * twice shares the node: it is evaluated once per application.
+ *
+ * @code
+ * auto a = Expr::argument(V);               // the unknown
+ * auto X = Expr::parameter(flux);           // held by reference
+ * Expr L = (*d1)((*ip0)(X, a)) + (*ip1)(X, (*d0)(a));
+ * auto op = ComposedOperator::create(L, {a});
+ * @endcode
+ */
+class Expr {
+public:
+    /// @brief An empty handle; most operations throw on it.
+    Expr() = default;
+
+    /**
+     * @brief An argument (unknown) in @p space.
+     *
+     * Each call makes a distinct argument, identified by its node; list it
+     * among the arguments of ComposedOperator::create().
+     */
+    [[nodiscard]] static Expr argument(SpacePtr space, std::string name = {});
+
+    /// @brief A parameter: @p form held by reference, so later changes of it are seen.
+    [[nodiscard]] static Expr parameter(const Form& form, std::string name = {});
+
+    /// @brief A parameter that keeps @p form alive (for bindings and owned data).
+    [[nodiscard]] static Expr parameter(std::shared_ptr<const Form> form, std::string name = {});
+
+    /// @brief A constant: owns @p value.
+    [[nodiscard]] static Expr constant(Form value, std::string name = {});
+
+    /// @brief The space of the node's value.
+    [[nodiscard]] const SpacePtr& space() const;
+
+    /// @brief The node's name (argument and parameter names, or a description of the node).
+    [[nodiscard]] std::string name() const;
+
+    /// @brief True for an argument.
+    [[nodiscard]] bool is_argument() const noexcept;
+
+    /// @brief True when the handle is not empty.
+    [[nodiscard]] explicit operator bool() const noexcept { return node_ != nullptr; }
+
+    /**
+     * @brief This node with linearization rule @p rule, used by
+     *        approximate Jacobians (ComposedOperator::jacobian()).
+     *
+     * Returns a new node computing the same value from the same inputs.
+     * Arguments and parameters cannot carry a rule.
+     */
+    [[nodiscard]] Expr linearized(Linearization rule) const;
+
+    /// @brief linearized(Linearization::Frozen): the node is a constant for approximate Jacobians.
+    [[nodiscard]] Expr frozen() const { return linearized(Linearization::Frozen); }
+
+    /// @cond INTERNAL
+    explicit Expr(std::shared_ptr<const detail::ExprNode> node) : node_(std::move(node)) {}
+    [[nodiscard]] const std::shared_ptr<const detail::ExprNode>& node() const noexcept { return node_; }
+    /// @endcond
+
+private:
+    std::shared_ptr<const detail::ExprNode> node_;
+};
+
+/// @brief \f$x + y\f$ (same type, any degree).
+[[nodiscard]] Expr operator+(const Expr& x, const Expr& y);
+/// @brief \f$x - y\f$ (same type, any degree).
+[[nodiscard]] Expr operator-(const Expr& x, const Expr& y);
+/// @brief \f$-x\f$.
+[[nodiscard]] Expr operator-(const Expr& x);
+/// @brief \f$a x\f$.
+[[nodiscard]] Expr operator*(Scalar a, const Expr& x);
+/// @brief \f$a x\f$.
+[[nodiscard]] Expr operator*(const Expr& x, Scalar a);
+/// @brief \f$x / a\f$.
+[[nodiscard]] Expr operator/(const Expr& x, Scalar a);
+/// @brief Pointwise product (0-forms and n-forms).
+[[nodiscard]] Expr operator*(const Expr& x, const Expr& y);
+/// @brief Pointwise quotient (0-forms and n-forms).
+[[nodiscard]] Expr operator/(const Expr& x, const Expr& y);
+/// @brief \f$x + c\f$, with @p c the de Rham map of the constant (0-forms and n-forms).
+[[nodiscard]] Expr operator+(const Expr& x, Scalar c);
+/// @brief \f$c + x\f$ (0-forms and n-forms).
+[[nodiscard]] Expr operator+(Scalar c, const Expr& x);
+/// @brief \f$x - c\f$ (0-forms and n-forms).
+[[nodiscard]] Expr operator-(const Expr& x, Scalar c);
+/// @brief \f$c - x\f$ (0-forms and n-forms).
+[[nodiscard]] Expr operator-(Scalar c, const Expr& x);
+/// @brief \f$c / x\f$ (0-forms and n-forms).
+[[nodiscard]] Expr operator/(Scalar c, const Expr& x);
+
+namespace pointwise {
+[[nodiscard]] Expr exp(const Expr& x);                  ///< Node \f$e^x\f$.
+[[nodiscard]] Expr log(const Expr& x);                  ///< Node \f$\log x\f$.
+[[nodiscard]] Expr sqrt(const Expr& x);                 ///< Node \f$\sqrt x\f$.
+[[nodiscard]] Expr sin(const Expr& x);                  ///< Node \f$\sin x\f$.
+[[nodiscard]] Expr cos(const Expr& x);                  ///< Node \f$\cos x\f$.
+[[nodiscard]] Expr tan(const Expr& x);                  ///< Node \f$\tan x\f$.
+[[nodiscard]] Expr asin(const Expr& x);                 ///< Node \f$\arcsin x\f$.
+[[nodiscard]] Expr acos(const Expr& x);                 ///< Node \f$\arccos x\f$.
+[[nodiscard]] Expr atan(const Expr& x);                 ///< Node \f$\arctan x\f$.
+[[nodiscard]] Expr sinh(const Expr& x);                 ///< Node \f$\sinh x\f$.
+[[nodiscard]] Expr cosh(const Expr& x);                 ///< Node \f$\cosh x\f$.
+[[nodiscard]] Expr tanh(const Expr& x);                 ///< Node \f$\tanh x\f$.
+[[nodiscard]] Expr abs(const Expr& x);                  ///< Node \f$|x|\f$.
+[[nodiscard]] Expr pow(const Expr& x, Real p);          ///< Node \f$x^p\f$.
+[[nodiscard]] Expr pow(const Expr& x, const Expr& y);   ///< Node \f$x^y\f$.
+[[nodiscard]] Expr atan2(const Expr& y, const Expr& x); ///< Node \f$\operatorname{atan2}(y, x)\f$.
+[[nodiscard]] Expr min(const Expr& x, const Expr& y);   ///< Node \f$\min(x, y)\f$.
+[[nodiscard]] Expr max(const Expr& x, const Expr& y);   ///< Node \f$\max(x, y)\f$.
+} // namespace pointwise
+
+class ComposedOperator;
+
+/// @brief Shared pointer to an immutable ComposedOperator.
+using ComposedPtr = std::shared_ptr<const ComposedOperator>;
+
+/**
+ * @brief An operator built from an expression graph (Expr) of linear,
+ *        bilinear, nonlinear and pointwise operators.
+ *
+ * A composed operator has one output expression and one or more arguments
+ * (Expr::argument() leaves). It evaluates the graph in topological order,
+ * each shared node once, into intermediate forms it allocates at create().
+ *
+ * **Structure.** structure() classifies the graph from the polynomial
+ * degree of every node in every argument: linear operators and linear
+ * combinations keep degrees, a bilinear node adds the degrees of its inputs
+ * (an input it is not linear in, such as the form of a WENO
+ * InteriorProduct, makes it nonlinear), pointwise products multiply,
+ * every other nonlinear node is nonlinear. as_linear(), as_bilinear() and
+ * as_nonlinear() present the operator as the existing kinds.
+ *
+ * **Jacobians** are formed by the chain rule over the graph. The local
+ * derivative of a node with respect to one of its inputs is: the operator
+ * itself for a LinearOperator, the coefficient for a linear combination,
+ * BilinearOperator::fix_right() and fix_left() at the node's inputs for a
+ * bilinear node, NonlinearOperator::jacobian() for a nonlinear node, and
+ * the diagonal partial derivatives of pointwise operations. With
+ * Linearization::Exact every node must have an exact derivative
+ * (TypeError names the first that has not); with
+ * Linearization::Approximate each node uses its own rule
+ * (Expr::linearized()), by default exact where possible and approximate
+ * otherwise (NonlinearOperator::approximate_jacobian(),
+ * BilinearOperator::approximate_jacobian_left() and
+ * approximate_jacobian_right(), such as the Picard linearization of WENO
+ * interior products), and Frozen nodes contribute nothing.
+ *
+ * A Jacobian is a LinearOperator holding the linearization point by
+ * reference: it re-evaluates the intermediate values when an argument or a
+ * parameter changes. It applies by a forward (tangent) sweep over the
+ * graph, applies its transpose by a reverse (adjoint) sweep that sums the
+ * contributions of shared nodes, both matrix-free, and assembles from the
+ * operator algebra (compositions and sums of the local derivatives).
+ *
+ * **Boundary data.** Arguments and parameters are read as given, natural
+ * boundary data and exterior values included, so applying the composed
+ * operator is affine where its operators are; intermediate forms carry
+ * whatever the operators write. Jacobians, like every matrix of the
+ * library, hold the linear part.
+ *
+ * Parameters are read by reference. A composed operator keeps one set of
+ * intermediate forms per object (and each Jacobian its own), so it must
+ * not be applied from two threads at once.
+ */
+class ComposedOperator : public std::enable_shared_from_this<ComposedOperator> {
+public:
+    /**
+     * @brief Build the operator \f$(x_0, x_1, \dots) \mapsto\f$ @p output.
+     *
+     * @param output    The expression to evaluate.
+     * @param arguments The arguments, in order; each must be an
+     *                  Expr::argument(), listed once. Every argument the
+     *                  output depends on must be listed; listed arguments
+     *                  it does not depend on are allowed.
+     * @param name      Name used in error messages.
+     * @throws TypeError for an unlisted argument, a non-argument in the
+     *         list, or a repeated one.
+     */
+    [[nodiscard]] static ComposedPtr create(Expr output, std::vector<Expr> arguments,
+                                            std::string name = "composed");
+
+    ~ComposedOperator();
+    ComposedOperator(const ComposedOperator&) = delete;
+    ComposedOperator& operator=(const ComposedOperator&) = delete;
+
+    /// @brief Number of arguments.
+    [[nodiscard]] int num_arguments() const noexcept;
+
+    /// @brief Space of argument @p j.
+    [[nodiscard]] const SpacePtr& domain(int j = 0) const;
+
+    /// @brief Space of the output.
+    [[nodiscard]] const SpacePtr& range() const noexcept;
+
+    /// @brief \f$y = G(x)\f$ for a one-argument operator.
+    void apply(const Form& x, Form& y) const;
+
+    /// @brief \f$y = G(x_0, x_1, \dots)\f$; @p x holds one form per argument.
+    void apply(const std::vector<const Form*>& x, Form& y) const;
+
+    /// @brief \f$G(x)\f$ as a new form, for a one-argument operator.
+    [[nodiscard]] Form operator()(const Form& x) const;
+
+    /// @brief The Jacobian at @p x of a one-argument operator, held by reference.
+    [[nodiscard]] OpPtr jacobian(const Form& x, Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The partial derivative with respect to argument @p j at @p x
+     *        (one form per argument, held by reference).
+     *
+     * A zero operator if the output does not depend on argument @p j.
+     * @throws TypeError with Linearization::Exact if a node on the way has
+     *         no exact derivative; Linearization::Frozen is not a kind.
+     */
+    [[nodiscard]] OpPtr jacobian(const std::vector<const Form*>& x, int j,
+                                 Linearization kind = Linearization::Exact) const;
+
+    /// @brief \f$y = DG(x)\, v\f$ by a forward sweep, for a one-argument operator.
+    void apply_jacobian(const Form& x, const Form& v, Form& y, Linearization kind = Linearization::Exact) const;
+
+    /// @brief \f$z = DG(x)^T w\f$ by a reverse sweep, for a one-argument operator.
+    void apply_jacobian_transpose(const Form& x, const Form& w, Form& z,
+                                  Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief \f$z_j = (\partial G / \partial x_j)^T w\f$ for every argument
+     *        in one reverse sweep; @p z holds one form per argument (null
+     *        entries are skipped).
+     */
+    void apply_jacobian_transpose(const std::vector<const Form*>& x, const Form& w, const std::vector<Form*>& z,
+                                  Linearization kind = Linearization::Exact) const;
+
+    /// @brief The structure found by analysing the graph.
+    [[nodiscard]] Structure structure() const noexcept;
+
+    /// @brief True when every node that depends on an argument has an exact derivative.
+    [[nodiscard]] bool has_exact_jacobian() const noexcept;
+
+    /**
+     * @brief The operator as a LinearOperator.
+     *
+     * Its action evaluates the graph; assembly and transposes come from its
+     * Jacobian, which does not depend on the point. Follows changes of the
+     * parameters. @throws TypeError unless structure() is Linear with one argument.
+     */
+    [[nodiscard]] OpPtr as_linear() const;
+
+    /**
+     * @brief The operator as a BilinearOperator in its two arguments.
+     *
+     * fix_left(a) and fix_right(b) are the partial derivatives at the fixed
+     * argument. @throws TypeError unless structure() is Bilinear.
+     */
+    [[nodiscard]] BilinearPtr as_bilinear() const;
+
+    /**
+     * @brief The operator as a NonlinearOperator (one argument).
+     *
+     * Its jacobian() is exact when has_exact_jacobian(), approximate
+     * otherwise; approximate_jacobian() uses Linearization::Approximate.
+     * @throws TypeError unless the operator has one argument.
+     */
+    [[nodiscard]] NonlinearPtr as_nonlinear() const;
+
+    /**
+     * @brief Taylor remainders \f$|G(x + h v) - G(x) - h\, DG(x) v|_\infty\f$
+     *        for \f$h = h_0 2^{-i}\f$, \f$i < n\f$ (one-argument operators).
+     *
+     * They fall by about 4 per halving for an exact Jacobian and by about 2
+     * for a first-order approximation.
+     */
+    [[nodiscard]] std::vector<Real> check_jacobian(const Form& x, const Form& v, Real h0 = 1e-2, int n = 6,
+                                                   Linearization kind = Linearization::Exact) const;
+
+    /// @brief Name used in error messages.
+    [[nodiscard]] const std::string& name() const noexcept;
+
+    /// @cond INTERNAL
+    struct Impl;
+    [[nodiscard]] const Impl& impl() const noexcept { return *impl_; }
+    /// @endcond
+
+private:
+    explicit ComposedOperator(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace declib
