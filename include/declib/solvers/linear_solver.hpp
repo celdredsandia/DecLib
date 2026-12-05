@@ -75,6 +75,20 @@ private:
     std::vector<std::shared_ptr<MultiForm>> vectors_;
 };
 
+/**
+ * @brief The Schur complement \f$S = A_{11} - A_{10} A_{00}^{-1} A_{01}\f$
+ *        of a two-by-two block operator whose block \f$A_{00}\f$ is diagonal
+ *        (LinearOperator::is_diagonal()), as an operator that assembles
+ *        exactly, for LinearProblem::set_schur_preconditioner() and
+ *        NonlinearProblem::set_schur_preconditioner().
+ *
+ * Null blocks count as zero. The result follows later changes of the
+ * blocks (frozen forms, a Newton iterate).
+ * @throws TypeError unless @p A is two-by-two with a diagonal
+ *         \f$A_{00}\f$, or if \f$A_{11}\f$ and the product are both null.
+ */
+[[nodiscard]] OpPtr schur_complement(const MultiOpPtr& A);
+
 class LinearProblem;
 
 /// @brief Shared pointer to a LinearProblem.
@@ -196,12 +210,18 @@ public:
     /**
      * @brief The operator assembled to precondition the Schur complement of
      *        a two-component block system (`PCFieldSplitSetSchurPre` with
-     *        `PC_FIELDSPLIT_SCHUR_PRE_USER`), used with `-pc_fieldsplit_type schur`.
+     *        `PC_FIELDSPLIT_SCHUR_PRE_USER`).
+     *
+     * Setting one makes the field split a Schur factorization
+     * (`-pc_fieldsplit_type schur`); options can still change the type.
      *
      * For the mixed Hodge Laplacian with the diagonal star, the exact Schur
      * complement \f$-A_{10} A_{00}^{-1} A_{01}\f$ assembles through the
      * operator algebra, and the field split then converges in one outer
-     * iteration.
+     * iteration. Essential conditions of the second component are
+     * eliminated from it as from the system, and it is refilled when its
+     * cache_key() changes. schur_complement() builds the exact Schur
+     * complement when the first diagonal block is diagonal.
      * @throws TypeError unless the problem has two components and @p S maps
      *         the second to the second.
      */
@@ -249,6 +269,22 @@ struct LinearSolverOptions {
     bool initial_guess_nonzero = false;      ///< Start the iteration from the solution form's values.
     bool essential_conditions = true;        ///< Impose the essential conditions of the domain spaces.
     std::string mat_type;                    ///< Matrix type; empty: `MATAIJKOKKOS` for single forms, `MATNEST` for block systems, or `-<prefix>declib_mat_type`.
+    /**
+     * @brief How the components of a block system are grouped into the
+     *        splits of `PCFIELDSPLIT`, by component name; empty for one split
+     *        per component.
+     *
+     * Every component is in exactly one group. A group of one component is
+     * a split named after it; a group of several components is a split
+     * named after them, joined by `_` (`{"u", "p"}` gives `u_p`), whose own
+     * preconditioner is a nested `PCFIELDSPLIT` with one split per
+     * component, unless `-fieldsplit_u_p_pc_type` chooses another. So
+     * `{{"u", "p"}, {"T"}}` on a three-component system gives a two-way
+     * split, which `-pc_fieldsplit_type schur` can use, with options such as
+     * `-fieldsplit_u_p_pc_fieldsplit_type schur` and
+     * `-fieldsplit_u_p_fieldsplit_u_pc_type lu` for the nested one.
+     */
+    std::vector<std::vector<std::string>> field_splits;
 };
 
 /// @brief What a solve did.
@@ -273,7 +309,13 @@ struct SolveResult {
  * For block systems the matrix is a `MATNEST` by default and the
  * preconditioner is `PCFIELDSPLIT`, with one split per component named after
  * the MultiFormSpace components, so `-fieldsplit_<name>_pc_type` and
- * `-pc_fieldsplit_type schur` work by name.
+ * `-pc_fieldsplit_type schur` work by name; LinearSolverOptions::field_splits
+ * groups components into nested splits.
+ *
+ * When the operator changes, the matrices are refilled in place
+ * (LinearOperator::assemble_into()), with the essential conditions
+ * eliminated again, so the `KSP` keeps its matrices and products keep their
+ * symbolic phase.
  *
  * With SolverStrategy::Auto, an identity problem or operator is solved by a
  * copy and a diagonal one by a pointwise division, without a `KSP`; these
@@ -316,10 +358,23 @@ public:
     SolveResult solve(const MultiForm& b, MultiForm& x);
 
     /**
-     * @brief Solve \f$A^T x = b\f$ (single-form problems without essential
-     *        conditions), as needed by the transpose of inverse().
-     * @throws Error with essential conditions.
+     * @brief Solve the transposed system \f$A^T x = b\f$, with @p b in the
+     *        domain and @p x in the range: the transpose of the solution map,
+     *        as needed by the transpose of inverse() and by adjoints.
+     *
+     * With essential conditions the solution map is affine; this is the
+     * transpose of its linear part, which ignores the constrained values of
+     * the right-hand side and gives zero there: \f$x_I = A_{II}^{-T} b_I\f$
+     * and \f$x_C = 0\f$, with \f$C\f$ the constrained values and \f$I\f$
+     * the others. The null space and the transpose null space exchange
+     * roles: the right-hand side is made orthogonal to the null space of
+     * \f$A\f$, and the solution to that of \f$A^T\f$. Natural boundary data
+     * play no part.
+     * @throws TypeError if the forms do not match the transposed problem.
      */
+    SolveResult solve_transpose(const MultiForm& b, MultiForm& x);
+
+    /// @brief solve_transpose() for a single-form problem.
     SolveResult solve_transpose(const Form& b, Form& x);
 
 private:
@@ -331,6 +386,7 @@ private:
     [[nodiscard]] Mat assemble_op(const MultiOperator& A) const;
     [[nodiscard]] std::string mat_type() const;
     void setup_transpose();
+    void assemble_schur();
     SolveResult finish(KSP ksp) const;
 
     MPI_Comm comm_;
@@ -342,7 +398,7 @@ private:
     Mat amat_ = nullptr, pmat_ = nullptr, schur_mat_ = nullptr;
     Mat amat_t_ = nullptr, pmat_t_ = nullptr;
     Vec diag_ = nullptr;
-    PetscObjectState key_ = 0;
+    PetscObjectState key_ = 0, schur_key_ = 0;
     bool has_essential_ = false;
     IS essential_ = nullptr;
 };

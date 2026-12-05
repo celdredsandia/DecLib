@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -102,15 +103,29 @@ public:
      * The handle @p A stays valid, so a `KSP` or `SNES` holding it sees the
      * new values (its object state changes). Operators whose coefficients
      * depend on a frozen form (fix_left(), fix_right(), Jacobians) are
-     * refilled after that form changed. Composites keep the symbolic phase
-     * of their matrix products (`MatProduct`) and redo only the numeric
-     * phase while the sparsity patterns of their factors are unchanged. The
-     * default assembles a new matrix and moves it into @p A
-     * (`MatHeaderReplace`), which is always correct.
+     * refilled after that form changed. Products keep their assembled
+     * factors and the symbolic phase of the matrix product, and redo only
+     * the numeric phase while the sparsity patterns of the factors are
+     * unchanged (symbolic_products() counts the symbolic phases); sums and
+     * scalings refill their terms the same way. The default assembles a new
+     * matrix and copies its values into @p A, which grows when the pattern
+     * changed (an upwind side that flipped); this is always correct.
      *
      * @throws Error if @p A does not have the sizes of this operator.
      */
     virtual void assemble_into(Mat A) const;
+
+    /**
+     * @brief The number of symbolic matrix-product phases that assemble_into()
+     *        has run in this operator and its operands, for tests and
+     *        diagnostics.
+     *
+     * Each product runs one at its first refill (nested products
+     * included), and again only when a factor's sparsity pattern changed:
+     * a product refilled with unchanged factor patterns adds none. The
+     * default is 0.
+     */
+    [[nodiscard]] virtual std::size_t symbolic_products() const noexcept { return 0; }
 
     /**
      * @brief The assembled transpose \f$A^T\f$ of the coefficient matrix,

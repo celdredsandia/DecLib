@@ -57,6 +57,8 @@ FormSpace::FormSpace(std::shared_ptr<const DiscreteManifold> manifold, FormType 
     if (!manifold_) throw Error("FormSpace: null manifold");
 }
 
+FormSpace::~FormSpace() { VecDestroy(&measures_); }
+
 const DiscreteManifold& FormSpace::manifold() const noexcept { return *manifold_; }
 
 const std::shared_ptr<const DiscreteManifold>& FormSpace::manifold_ptr() const noexcept { return manifold_; }

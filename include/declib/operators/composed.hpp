@@ -364,6 +364,21 @@ public:
     /// @brief The structure found by analysing the graph.
     [[nodiscard]] Structure structure() const noexcept;
 
+    /**
+     * @brief The number of nodes of the evaluation graph: arguments,
+     *        parameters and operators, with every chain of pointwise
+     *        operations counted once.
+     *
+     * Built-in pointwise operations (pointwise::exp(), products, quotients,
+     * powers, ...) and linear combinations of 0-forms or \f$n\f$-forms
+     * whose intermediate results feed only the next operation are fused
+     * into one node, evaluated by one kernel without temporary forms, and
+     * differentiated in the same kernel. A node with its own linearization
+     * rule (Expr::linearized()), an output, or a value read twice ends a
+     * chain.
+     */
+    [[nodiscard]] std::size_t num_nodes() const noexcept;
+
     /// @brief True when every node that depends on an argument has an exact derivative.
     [[nodiscard]] bool has_exact_jacobian() const noexcept;
 

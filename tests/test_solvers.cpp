@@ -209,6 +209,12 @@ TEST(LinearSolver, MixedPoissonWithAnExactSchurComplement)
             PetscBool split;
             PetscObjectTypeCompare(reinterpret_cast<PetscObject>(pc), PCFIELDSPLIT, &split);
             EXPECT_TRUE(split);
+            // The split uses the assembled Schur complement.
+            PCFieldSplitSchurPreType pre;
+            Mat Sp = nullptr;
+            ASSERT_PETSC(PCFieldSplitGetSchurPre(pc, &pre, &Sp));
+            EXPECT_EQ(pre, PC_FIELDSPLIT_SCHUR_PRE_USER);
+            ASSERT_NE(Sp, nullptr);
             MultiForm x(A->domain());
             const SolveResult r = solver.solve(x);
             for (const char* opt : {"-mixed_pc_fieldsplit_type", "-mixed_pc_fieldsplit_schur_fact_type",
@@ -695,4 +701,453 @@ TEST(NonlinearSolver, DivergenceAndErrors)
     EXPECT_THROW((void)NonlinearProblem::create(ComposedOperator::create((*ExteriorDerivative::create(V))(a), {a}),
                                                 M->space(1, Orientation::Straight)->zeros()),
                  TypeError);
+}
+
+namespace {
+
+// dot(S b1, b2) - dot(b1, S^T b2) relative to the norms, for the solution map S of solver.
+template <class Solve, class SolveT>
+Real adjoint_gap(const Form& b1, const Form& b2, Solve solve, SolveT solve_t)
+{
+    Form x1 = b2.space_ptr()->zeros(), x2 = b1.space_ptr()->zeros();
+    solve(b1, x1);
+    solve_t(b2, x2);
+    const Real lhs = test::dot(x1, b2), rhs = test::dot(b1, x2);
+    return std::abs(lhs - rhs) / std::max<Real>(1e-300, x1.norm2() * b2.norm2() + b1.norm2() * x2.norm2());
+}
+
+} // namespace
+
+TEST(LinearSolver, TransposeSolvesWithEssentialConditions)
+{
+    // A = L D, not symmetric, with homogeneous essential conditions: the
+    // transposed solve is the adjoint of the solution map.
+    for (int n = 1; n <= 3; ++n)
+        for (bool matrix_free : {false, true}) {
+            SCOPED_TRACE(std::to_string(n) + "D" + (matrix_free ? " matrix-free" : ""));
+            const auto M = test::make_manifold(n, cells(n), false);
+            const FormFunction zero = [](std::span<const Real>, std::span<Scalar> o) { o[0] = 0; };
+            const auto V = M->space(0, Orientation::Straight)->with_essential({EssentialCondition{BoundaryRegion::all(), zero}});
+            Form w = pointwise::constant(V, 2);
+            w.axpy(0.5, test::random_form(V));
+            const OpPtr A = hodge_laplacian(V) * diagonal(std::move(w));
+            auto problem = LinearProblem::create(A, V->zeros());
+            if (matrix_free) problem->set_preconditioner(A);
+            LinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-13, .matrix_free = matrix_free});
+            solver.set_problem(problem);
+            const Form b1 = test::random_form(V), b2 = test::random_form(V);
+            EXPECT_LT(adjoint_gap(b1, b2, [&](const Form& b, Form& x) { solver.solve(b, x); },
+                                  [&](const Form& b, Form& x) { solver.solve_transpose(b, x); }),
+                      1e-9);
+            // The constrained values of the right-hand side are ignored, and
+            // those of the solution are zero.
+            IS C = MultiFormSpace::create({V})->essential_is();
+            Form y = V->zeros(), z = V->zeros();
+            solver.solve_transpose(b2, y);
+            Form b3 = b2.copy();
+            ASSERT_PETSC(VecISSet(b3.global_vec(), C, 7));
+            solver.solve_transpose(b3, z);
+            EXPECT_LT(test::diff_max(y, z), 1e-9 * std::max<Real>(1, y.norm_max()));
+            Form yc = y.copy();
+            ASSERT_PETSC(VecISSet(yc.global_vec(), C, 0));
+            EXPECT_EQ(test::diff_max(y, yc), 0);
+            // A^T y = b2 at the other dofs.
+            Form r = V->zeros();
+            A->apply_transpose(y, r);
+            r.axpy(-1, b2);
+            EXPECT_LT(max_outside(r, C), 1e-8 * std::max<Real>(1, b2.norm_max()));
+            ISDestroy(&C);
+        }
+}
+
+TEST(LinearSolver, TransposeSolvesWithNullSpacesAndBlocks)
+{
+    // The periodic Poisson problem, whose null spaces exchange roles.
+    for (int n = 1; n <= 3; ++n) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const auto M = test::make_manifold(n, cells(n), true);
+        const auto V = M->space(0, Orientation::Straight);
+        const OpPtr L = hodge_laplacian(V);
+        Form t = V->zeros();
+        ASSERT_PETSC(VecCopy((*HodgeStar::create(V))(pointwise::constant(V, 1)).global_vec(), t.global_vec()));
+        auto problem = LinearProblem::create(L, V->zeros());
+        const NullSpace N = NullSpace::constants(V), T = NullSpace::from_forms(std::vector<const Form*>{&t});
+        problem->set_null_space(N, T);
+        LinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-12});
+        solver.set_problem(problem);
+        // L^T y = b - (its part along the constants), y orthogonal to star 1.
+        const Form b = test::random_form(V);
+        Form y = V->zeros();
+        EXPECT_TRUE(solver.solve_transpose(b, y).converged);
+        const Form& c = N.vectors().front()->operator[](0);
+        Form want = b.copy();
+        want.axpy(-test::dot(c, b), c);
+        Form r = V->zeros();
+        L->apply_transpose(y, r);
+        EXPECT_LT(test::diff_max(r, want), 1e-8 * std::max<Real>(1, b.norm_max()));
+        const Form& tn = T.vectors().front()->operator[](0);
+        EXPECT_LT(std::abs(test::dot(tn, y)), 1e-8 * std::max<Real>(1, y.norm2()));
+    }
+    // A block system: the adjoint of the mixed Poisson solution map.
+    const auto M = test::make_manifold(2, 8, false);
+    const MultiOpPtr A = mixed_poisson(M, Orientation::Straight);
+    LinearSolver solver(PETSC_COMM_WORLD, {.prefix = "tmixed_", .rtol = 1e-13});
+    set_option("-tmixed_pc_type", "none");
+    set_option("-tmixed_ksp_type", "gmres");
+    set_option("-tmixed_ksp_gmres_restart", "400");
+    solver.set_problem(LinearProblem::create(A, MultiForm(A->range())));
+    const MultiForm b1 = test::random_multi(A->range()), b2 = test::random_multi(A->domain());
+    MultiForm x1(A->domain()), x2(A->range());
+    solver.solve(b1, x1);
+    solver.solve_transpose(b2, x2);
+    for (const char* o : {"-tmixed_pc_type", "-tmixed_ksp_type", "-tmixed_ksp_gmres_restart"}) clear_option(o);
+    const Real lhs = x1.dot(b2), rhs = b1.dot(x2);
+    EXPECT_NEAR(lhs, rhs, 1e-8 * (x1.norm2() * b2.norm2() + b1.norm2() * x2.norm2()));
+    MultiForm wrong(A->range());
+    EXPECT_THROW(solver.solve_transpose(b1, wrong), TypeError);
+}
+
+TEST(LinearSolver, RefillsInPlaceWithEssentialConditions)
+{
+    // As MatrixFollowsTheFrozenForm, with essential conditions: the KSP
+    // keeps its matrix, which is refilled and eliminated again.
+    const auto M = test::make_manifold(2, 8, false);
+    const FormFunction g = [](std::span<const Real> x, std::span<Scalar> o) { o[0] = bump(2, x); };
+    const auto V = M->space(0, Orientation::Straight)->with_essential({EssentialCondition{BoundaryRegion::all(), g}});
+    const auto w = Wedge::create(V, V, CupProduct::create());
+    Form a = pointwise::constant(V, 1);
+    const OpPtr A = hodge_laplacian(V) + w->fix_left(a);
+    const Form b = test::random_form(V);
+    LinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-12});
+    solver.set_problem(LinearProblem::create(A, b));
+    Form x = V->zeros();
+    solver.solve(x);
+    Mat before;
+    ASSERT_PETSC(KSPGetOperators(solver.ksp(), &before, nullptr));
+    a.scale(3);
+    Form y = V->zeros();
+    solver.solve(y);
+    Mat after;
+    ASSERT_PETSC(KSPGetOperators(solver.ksp(), &after, nullptr));
+    EXPECT_EQ(before, after);
+    Form want = y.copy();
+    set_essential_values(*V, want);
+    EXPECT_EQ(test::diff_max(y, want), 0);
+    Form res = (*A)(y);
+    res.axpy(-1, b);
+    IS C = MultiFormSpace::create({V})->essential_is();
+    EXPECT_LT(max_outside(res, C), 1e-8 * std::max<Real>(1, b.norm_max()));
+    ISDestroy(&C);
+    EXPECT_GT(test::diff_max(x, y), 1e-3);
+}
+
+namespace {
+
+// (sigma, u, T): mixed Poisson for (sigma, u), and T + u = f.
+MultiOpPtr mixed_with_tracer(const std::shared_ptr<const DiscreteManifold>& M, Orientation o)
+{
+    const MultiOpPtr P = mixed_poisson(M, o);
+    const auto Vs = P->domain()->component(0), Vu = P->domain()->component(1);
+    const auto W = MultiFormSpace::create({Vs, Vu, Vu}, {"sigma", "u", "T"});
+    return MultiOperator::create({{P->block(0, 0), P->block(0, 1), nullptr},
+                                  {P->block(1, 0), nullptr, nullptr},
+                                  {nullptr, identity(Vu), identity(Vu)}},
+                                 W);
+}
+
+} // namespace
+
+TEST(LinearSolver, NestedFieldSplits)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            SCOPED_TRACE(std::to_string(n) + "D " + test::mapping_name(m));
+            const auto M = test::make_manifold(n, cells(n), false, m);
+            const MultiOpPtr A = mixed_with_tracer(M, primal_of(m));
+            MultiForm b(A->range());
+            b[1] = test::random_form(A->range()->component(1));
+            b[2] = test::random_form(A->range()->component(2));
+            const std::vector<std::pair<const char*, const char*>> opts = {
+                {"-nest_ksp_type", "fgmres"},
+                {"-nest_pc_fieldsplit_type", "multiplicative"},
+                {"-nest_fieldsplit_sigma_u_ksp_type", "fgmres"},
+                {"-nest_fieldsplit_sigma_u_ksp_rtol", "1e-12"},
+                {"-nest_fieldsplit_sigma_u_pc_fieldsplit_type", "schur"},
+                {"-nest_fieldsplit_sigma_u_pc_fieldsplit_schur_fact_type", "full"},
+                {"-nest_fieldsplit_sigma_u_pc_fieldsplit_schur_precondition", "selfp"},
+                {"-nest_fieldsplit_sigma_u_fieldsplit_sigma_ksp_type", "preonly"},
+                {"-nest_fieldsplit_sigma_u_fieldsplit_sigma_pc_type", "jacobi"},
+                {"-nest_fieldsplit_sigma_u_fieldsplit_u_ksp_type", "gmres"},
+                {"-nest_fieldsplit_sigma_u_fieldsplit_u_ksp_rtol", "1e-13"},
+                {"-nest_fieldsplit_sigma_u_fieldsplit_u_ksp_gmres_restart", "300"},
+                {"-nest_fieldsplit_sigma_u_fieldsplit_u_pc_type", "jacobi"},
+                {"-nest_fieldsplit_T_ksp_type", "preonly"},
+                {"-nest_fieldsplit_T_pc_type", "jacobi"},
+            };
+            for (const auto& [k, v] : opts) set_option(k, v);
+            LinearSolver solver(PETSC_COMM_WORLD,
+                                {.prefix = "nest_", .rtol = 1e-9, .field_splits = {{"sigma", "u"}, {"T"}}});
+            solver.set_problem(LinearProblem::create(A, b));
+            MultiForm x(A->domain());
+            const SolveResult r = solver.solve(x);
+            for (const auto& [k, v] : opts) clear_option(k);
+            EXPECT_TRUE(r.converged);
+            EXPECT_LE(r.iterations, 3);
+            MultiForm res = (*A)(x);
+            res.axpy(-1, b);
+            EXPECT_LT(res.norm_max(), 1e-7 * std::max<Real>(1, b.norm_max()));
+            // Two outer splits, the first itself split by component.
+            PC pc;
+            ASSERT_PETSC(KSPGetPC(solver.ksp(), &pc));
+            PetscInt nsub;
+            KSP* sub;
+            ASSERT_PETSC(PCFieldSplitGetSubKSP(pc, &nsub, &sub));
+            ASSERT_EQ(nsub, 2);
+            PC inner;
+            ASSERT_PETSC(KSPGetPC(sub[0], &inner));
+            PetscBool split;
+            ASSERT_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(inner), PCFIELDSPLIT, &split));
+            EXPECT_TRUE(split);
+            PetscInt ninner;
+            KSP* isub;
+            ASSERT_PETSC(PCFieldSplitGetSubKSP(inner, &ninner, &isub));
+            EXPECT_EQ(ninner, 2);
+            ASSERT_PETSC(PetscFree(isub));
+            ASSERT_PETSC(PetscFree(sub));
+        }
+    // Groups must partition the components.
+    const auto M = test::make_manifold(2, 4, false);
+    const MultiOpPtr A = mixed_with_tracer(M, Orientation::Straight);
+    for (const std::vector<std::vector<std::string>>& g :
+         std::vector<std::vector<std::vector<std::string>>>{{{"sigma", "u"}}, {{"sigma", "u"}, {"u", "T"}}, {{"sigma", "p"}, {"u", "T"}}}) {
+        LinearSolver bad(PETSC_COMM_WORLD, {.field_splits = g});
+        EXPECT_THROW(bad.set_problem(LinearProblem::create(A, MultiForm(A->range()))), TypeError);
+    }
+}
+
+TEST(LinearSolver, SchurComplementHelper)
+{
+    const auto M = test::make_manifold(2, 8, false);
+    const MultiOpPtr A = mixed_poisson(M, Orientation::Straight);
+    const OpPtr S = schur_complement(A);
+    const Form v = test::random_form(S->domain());
+    EXPECT_LT(test::diff_max((*S)(v), (*schur_of(A))(v)), 1e-12 * std::max<Real>(1, (*schur_of(A))(v).norm_max()));
+    Mat a = S->assemble(), b = schur_of(A)->assemble();
+    EXPECT_LT(test::mat_diff_norm(a, b), 1e-12 * std::max<Real>(1, test::detail::mat_norm(b)));
+    MatDestroy(&a);
+    MatDestroy(&b);
+    // A non-diagonal first block, or not two-by-two.
+    const auto V = A->domain()->component(1);
+    EXPECT_THROW((void)schur_complement(MultiOperator::create({{hodge_laplacian(V)}})), TypeError);
+    const auto W = MultiFormSpace::create({V, V});
+    EXPECT_THROW((void)schur_complement(MultiOperator::create({{hodge_laplacian(V), identity(V)}, {identity(V), nullptr}}, W)),
+                 TypeError);
+}
+
+namespace {
+
+// The mixed form of sigma = -grad u, div sigma - k u^3 = f on the primal
+// complex: [star sigma + d^dagger star u, star d sigma - k u^3].
+ComposedPtr nonlinear_mixed(const std::shared_ptr<const DiscreteManifold>& M, Orientation o, Real k)
+{
+    const MultiOpPtr P = mixed_poisson(M, o);
+    const auto Vs = P->domain()->component(0), Vu = P->domain()->component(1);
+    const Expr s = Expr::argument(Vs, "sigma"), u = Expr::argument(Vu, "u");
+    const OpPtr star = HodgeStar::create(Vu);
+    return ComposedOperator::create({(*P->block(0, 0))(s) + (*P->block(0, 1))(u), (*P->block(1, 0))(s) - k * (*star)(u * u * u)},
+                                    {s, u}, "nonlinear mixed");
+}
+
+} // namespace
+
+TEST(NonlinearSolver, SchurPreconditionerFollowsTheIterate)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            SCOPED_TRACE(std::to_string(n) + "D " + test::mapping_name(m));
+            const auto M = test::make_manifold(n, cells(n), false, m);
+            const auto F = nonlinear_mixed(M, primal_of(m), 0.5);
+            MultiForm xs(F->domains());
+            xs[0] = test::random_form(F->domain(0));
+            xs[1] = test::random_form(F->domain(1));
+            MultiForm b(F->ranges());
+            F->apply(xs, b);
+            auto problem = NonlinearProblem::create(F, b);
+            int built = 0;
+            problem->set_schur_preconditioner([&](const MultiOpPtr& J) {
+                ++built;
+                return schur_complement(J);
+            });
+            const std::vector<std::pair<const char*, const char*>> opts = {
+                {"-nlmixed_ksp_type", "fgmres"},
+                {"-nlmixed_pc_fieldsplit_type", "schur"},
+                {"-nlmixed_pc_fieldsplit_schur_fact_type", "full"},
+                {"-nlmixed_fieldsplit_sigma_ksp_type", "preonly"},
+                {"-nlmixed_fieldsplit_sigma_pc_type", "jacobi"},
+                {"-nlmixed_fieldsplit_u_ksp_type", "gmres"},
+                {"-nlmixed_fieldsplit_u_ksp_rtol", "1e-13"},
+                {"-nlmixed_fieldsplit_u_ksp_gmres_restart", "300"},
+                {"-nlmixed_fieldsplit_u_pc_type", "jacobi"},
+            };
+            for (const auto& [k, v] : opts) set_option(k, v);
+            NonlinearSolver solver(PETSC_COMM_WORLD,
+                                   {.prefix = "nlmixed_", .rtol = 1e-11, .atol = 1e-12, .linear_rtol = 1e-10});
+            solver.set_problem(problem);
+            MultiForm x(F->domains());
+            const NonlinearSolveResult r = solver.solve(x);
+            EXPECT_TRUE(r.converged);
+            EXPECT_EQ(built, 1);
+            EXPECT_LT(test::multi_diff_max(x, xs), 1e-7 * std::max<Real>(1, xs.norm_max()));
+            // With the exact Schur complement, each linear solve takes one or two outer iterations.
+            EXPECT_LE(r.linear_iterations, 2 * r.iterations);
+            // The Schur matrix holds the Schur complement at the last iterate.
+            PC pc;
+            ASSERT_PETSC(KSPGetPC(solver.ksp(), &pc));
+            PCFieldSplitSchurPreType type;
+            Mat Sp;
+            ASSERT_PETSC(PCFieldSplitGetSchurPre(pc, &type, &Sp));
+            EXPECT_EQ(type, PC_FIELDSPLIT_SCHUR_PRE_USER);
+            ASSERT_NE(Sp, nullptr);
+            Mat want = schur_complement(problem->jacobian(x))->assemble();
+            EXPECT_LT(test::mat_diff_norm(Sp, want), 1e-5 * test::detail::mat_norm(want));
+            MatDestroy(&want);
+            for (const auto& [k, v] : opts) clear_option(k);
+        }
+    const auto M = test::make_manifold(2, 4, false);
+    const auto V = M->space(0, Orientation::Straight);
+    auto single = NonlinearProblem::create(cubic_reaction(V), V->zeros());
+    EXPECT_THROW(single->set_schur_preconditioner(schur_complement), TypeError);
+}
+
+TEST(NonlinearSolver, CoefficientChangesRefillInPlace)
+{
+    // M Y + tau F(Y) = M y for two step sizes tau: the solver keeps its
+    // matrices and the products their symbolic phase.
+    const auto M = test::make_manifold(2, 8, true);
+    const auto V = M->space(0, Orientation::Straight);
+    const auto F = cubic_reaction(V);
+    Form w = pointwise::constant(V, 2);
+    w.axpy(0.5, test::random_form(V));
+    const OpPtr Mass = diagonal(std::move(w));
+    const Form y = test::random_form(V);
+    auto problem = NonlinearProblem::create(F, (*Mass)(y));
+    problem->set_shift_operator(Mass);
+    problem->set_coefficients(1, 0.01);
+    NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-12, .atol = 1e-13, .linear_rtol = 1e-12});
+    solver.set_problem(problem);
+    const std::size_t version = problem->version();
+    Mat first = nullptr;
+    for (Real tau : {0.01, 0.05, 0.2}) {
+        SCOPED_TRACE(tau);
+        problem->set_coefficients(1, tau);
+        EXPECT_EQ(problem->version(), version);
+        Form Y = y.copy();
+        EXPECT_TRUE(solver.solve(Y).converged);
+        Form r = (*F->as_nonlinear())(Y);
+        r.scale(tau).axpy(1, (*Mass)(Y)).axpy(-1, (*Mass)(y));
+        EXPECT_LT(r.norm_max(), 1e-10);
+        Mat A;
+        ASSERT_PETSC(SNESGetJacobian(solver.snes(), &A, nullptr, nullptr, nullptr));
+        if (!first) first = A;
+        EXPECT_EQ(A, first);
+    }
+    // The Jacobian reads the coefficients.
+    const MultiForm x = test::random_multi(problem->domain());
+    const MultiOpPtr J = problem->jacobian(x);
+    const MultiForm v = test::random_multi(problem->domain());
+    const MultiForm j1 = (*J)(v);
+    problem->set_coefficients(1, 0.4);
+    MultiForm j2 = (*J)(v);
+    MultiForm want = (*F->jacobian(x))(v);
+    want.scale(0.4);
+    want[0].axpy(1, (*Mass)(v[0]));
+    EXPECT_LT(test::multi_diff_max(j2, want), 1e-12 * std::max<Real>(1, want.norm_max()));
+    EXPECT_GT(test::multi_diff_max(j1, j2), 1e-6);
+    // Removing the shift term changes the structure.
+    problem->set_coefficients(0, 1);
+    EXPECT_NE(problem->version(), version);
+}
+
+TEST(NonlinearSolver, PreconditionerBuilderFollowsTheIterate)
+{
+    // -lap u + u^3 = f with Jacobian-free Newton-Krylov, preconditioned by
+    // L + diag(3 u^2) built from the iterate.
+    const auto M = test::make_manifold(2, 8, false);
+    const FormFunction g = [](std::span<const Real> x, std::span<Scalar> o) { o[0] = 2 * bump(2, x); };
+    const auto V = M->space(0, Orientation::Straight)->with_essential({EssentialCondition{BoundaryRegion::all(), g}});
+    const auto F = cubic_reaction(V);
+    const Form ustar = test::from_components(V, g);
+    auto problem = NonlinearProblem::create(F, F->as_nonlinear()->operator()(ustar));
+    problem->set_jacobian(JacobianMode::FiniteDifference);
+    const OpPtr L = hodge_laplacian(V);
+    const auto cube = PointwiseMap::power(V, 3);
+    int built = 0;
+    problem->set_preconditioner_builder([&](const Form& x) -> OpPtr {
+        ++built;
+        return L + cube->jacobian(x);
+    });
+    EXPECT_FALSE(problem->preconditioner());
+    NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-12, .atol = 1e-13, .linear_rtol = 1e-10});
+    solver.set_problem(problem);
+    Form u = V->zeros();
+    u.fill(1);
+    const NonlinearSolveResult r = solver.solve(u);
+    EXPECT_TRUE(r.converged);
+    EXPECT_EQ(built, 1);
+    EXPECT_LT(test::diff_max(u, ustar), 1e-8 * ustar.norm_max());
+    // Pmat is L + diag(3 u^2) at the last iterate, with the essential conditions eliminated.
+    Mat P;
+    ASSERT_PETSC(SNESGetJacobian(solver.snes(), nullptr, &P, nullptr, nullptr));
+    Mat want = (L + cube->jacobian(u))->assemble();
+    const MultiSpacePtr W1 = V;
+    MultiForm z0(W1), z1(W1);
+    apply_essential(*W1, want, z0, z1);
+    EXPECT_LT(test::mat_diff_norm(P, want), 1e-5 * test::detail::mat_norm(want));
+    MatDestroy(&want);
+    // A fixed preconditioner replaces the builder and the other way round.
+    problem->set_preconditioner(L);
+    EXPECT_FALSE(problem->preconditioner_builder());
+    problem->set_preconditioner_builder([&](const MultiForm& x) {
+        return MultiOperator::create({{L + cube->jacobian(x[0])}}, problem->domain(), problem->range());
+    });
+    EXPECT_FALSE(problem->preconditioner());
+    Form u2 = V->zeros();
+    u2.fill(1);
+    EXPECT_TRUE(solver.solve(u2).converged);
+    EXPECT_LT(test::diff_max(u2, ustar), 1e-8 * ustar.norm_max());
+}
+
+TEST(NonlinearSolver, NestedFieldSplits)
+{
+    // (u, v, w): L u + u + v = a, v - u^3 = c, w - v = e, with (u, v) grouped.
+    const auto M = test::make_manifold(2, 8, true);
+    const auto V = M->space(0, Orientation::Straight);
+    const Expr u = Expr::argument(V, "u"), v = Expr::argument(V, "v"), w = Expr::argument(V, "w");
+    const auto F = ComposedOperator::create({(*hodge_laplacian(V))(u) + u + v, v - u * u * u, w - v}, {u, v, w});
+    MultiForm xs(F->domains());
+    for (std::size_t i = 0; i < 3; ++i) xs[i] = test::random_form(V);
+    MultiForm b(F->ranges());
+    F->apply(xs, b);
+    auto problem = NonlinearProblem::create(F, b);
+    NonlinearSolver solver(PETSC_COMM_WORLD, {.prefix = "nlnest_", .rtol = 1e-12, .atol = 1e-13, .linear_rtol = 1e-12,
+                                              .field_splits = {{"0", "1"}, {"2"}}});
+    set_option("-nlnest_ksp_type", "fgmres");
+    solver.set_problem(problem);
+    MultiForm x(F->domains());
+    const NonlinearSolveResult r = solver.solve(x);
+    clear_option("-nlnest_ksp_type");
+    EXPECT_TRUE(r.converged);
+    EXPECT_LT(test::multi_diff_max(x, xs), 1e-8);
+    PC pc;
+    ASSERT_PETSC(KSPGetPC(solver.ksp(), &pc));
+    PetscInt nsub;
+    KSP* sub;
+    ASSERT_PETSC(PCFieldSplitGetSubKSP(pc, &nsub, &sub));
+    ASSERT_EQ(nsub, 2);
+    PC inner;
+    ASSERT_PETSC(KSPGetPC(sub[0], &inner));
+    PetscBool split;
+    ASSERT_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(inner), PCFIELDSPLIT, &split));
+    EXPECT_TRUE(split);
+    ASSERT_PETSC(PetscFree(sub));
 }

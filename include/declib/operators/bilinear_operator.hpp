@@ -96,6 +96,21 @@ public:
     [[nodiscard]] virtual OpPtr approximate_jacobian_right(const Form& a, const Form& b) const;
 
     /**
+     * @brief True when approximate_jacobian_left() returns an operator,
+     *        false when the approximation drops the derivative with respect
+     *        to \f$a\f$.
+     *
+     * Approximate Jacobians of composed operators leave a block null when
+     * the approximation drops every path from an argument to an output. The
+     * default is is_linear_in_left(); override it with
+     * approximate_jacobian_left().
+     */
+    [[nodiscard]] virtual bool has_approximate_jacobian_left() const noexcept { return is_linear_in_left(); }
+
+    /// @brief As has_approximate_jacobian_left(), for approximate_jacobian_right(); the default is is_linear_in_right().
+    [[nodiscard]] virtual bool has_approximate_jacobian_right() const noexcept { return is_linear_in_right(); }
+
+    /**
      * @brief The Jacobian of \f$(a, b) \mapsto B(a, b)\f$ at \f$(a, b)\f$ as a
      *        1x2 block operator \f$[\,\partial_a B \;\; \partial_b B\,]\f$.
      *

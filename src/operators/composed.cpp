@@ -6,11 +6,14 @@
 #include <optional>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/pointwise.hpp"
+#include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
 
 namespace declib {
@@ -19,7 +22,7 @@ namespace declib {
 
 namespace detail {
 
-enum class NodeKind { Argument, Parameter, Linear, Bilinear, Nonlinear, Combination, Pointwise };
+enum class NodeKind { Argument, Parameter, Linear, Bilinear, Nonlinear, Combination, Pointwise, Fused };
 
 struct ExprNode {
     NodeKind kind = NodeKind::Parameter;
@@ -38,6 +41,8 @@ struct ExprNode {
     PointwiseBinary binop = PointwiseBinary::Add;
     // Combination: sum of coeffs[i] * inputs[i]
     std::vector<Scalar> coeffs;
+    // Fused: a chain of pointwise operations of the inputs, in one kernel
+    std::shared_ptr<const FusedKernel> fused;
 };
 
 } // namespace detail
@@ -291,6 +296,185 @@ int total(const std::vector<int>& m)
     return t;
 }
 
+// ---------------------------------------------------------------- fusion
+
+// Whether pointwise values make sense on V (0-forms and n-forms of the domain).
+bool pointwise_space(const SpacePtr& V)
+{
+    if (!V || V->is_boundary()) return false;
+    const int k = V->type().degree;
+    return k == 0 || k == V->manifold().dimension();
+}
+
+// Whether a node can join a fused chain: a built-in pointwise operation or
+// a linear combination on a space with pointwise values, without a
+// linearization rule of its own.
+bool fusable(const ExprNode& n)
+{
+    if (n.rule || !pointwise_space(n.space)) return false;
+    switch (n.kind) {
+    case NodeKind::Pointwise:
+    case NodeKind::Combination: return true;
+    case NodeKind::Nonlinear: {
+        const auto* p = dynamic_cast<const PointwiseMap*>(n.nonlinear.get());
+        return p && p->builtin() != -1;
+    }
+    default: return false;
+    }
+}
+
+// Replaces every chain of fusable nodes, whose inner nodes have one
+// consumer and are not outputs, by one Fused node: one kernel instead of a
+// kernel and a temporary form per operation. Other nodes keep their
+// identity unless an input changed.
+class Fuser {
+public:
+    explicit Fuser(const std::vector<NodePtr>& outputs)
+    {
+        std::unordered_set<const ExprNode*> seen;
+        std::function<void(const NodePtr&)> walk = [&](const NodePtr& n) {
+            if (!seen.insert(n.get()).second) return;
+            std::unordered_set<const ExprNode*> distinct;
+            for (const auto& c : n->inputs) distinct.insert(c.get());
+            for (const auto* c : distinct) ++uses_[c];
+            for (const auto& c : n->inputs) walk(c);
+        };
+        for (const auto& o : outputs) {
+            walk(o);
+            outputs_.insert(o.get());
+        }
+    }
+
+    NodePtr rewrite(const NodePtr& n)
+    {
+        if (auto it = done_.find(n.get()); it != done_.end()) return it->second;
+        NodePtr r;
+        if (fusable(*n)) r = fuse(n);
+        if (!r) r = plain(n);
+        done_.emplace(n.get(), r);
+        return r;
+    }
+
+private:
+    // The node with rewritten inputs (itself when none changed).
+    NodePtr plain(const NodePtr& n)
+    {
+        std::vector<NodePtr> in;
+        bool changed = false;
+        for (const auto& c : n->inputs) {
+            in.push_back(rewrite(c));
+            changed = changed || in.back() != c;
+        }
+        if (!changed) return n;
+        ExprNode copy = *n;
+        copy.inputs = std::move(in);
+        return std::make_shared<const ExprNode>(std::move(copy));
+    }
+
+    bool absorbed(const NodePtr& root, const NodePtr& c) const
+    {
+        if (!fusable(*c) || outputs_.count(c.get()) || !c->space->same_type_as(*root->space)) return false;
+        auto it = uses_.find(c.get());
+        return it != uses_.end() && it->second == 1;
+    }
+
+    struct Tape {
+        std::vector<detail::FusedInstruction> code;
+        std::vector<const ExprNode*> leaves;
+        std::vector<NodePtr> leaf_nodes;
+        std::vector<bool> busy;
+        int peak = 0;
+        bool overflow = false;
+        int alloc()
+        {
+            for (std::size_t r = 0; r < busy.size(); ++r)
+                if (!busy[r]) {
+                    busy[r] = true;
+                    return static_cast<int>(r);
+                }
+            busy.push_back(true);
+            peak = std::max(peak, static_cast<int>(busy.size()));
+            return static_cast<int>(busy.size()) - 1;
+        }
+        void release(int r) { busy[static_cast<std::size_t>(r)] = false; }
+        void push(detail::FusedInstruction t)
+        {
+            code.push_back(t);
+            if (static_cast<int>(code.size()) > detail::fused_max_instructions) overflow = true;
+        }
+    };
+
+    int emit(const NodePtr& root, const NodePtr& n, bool is_root, Tape& t)
+    {
+        using I = detail::FusedInstruction;
+        if (!is_root && !absorbed(root, n)) {
+            int k = 0;
+            while (k < static_cast<int>(t.leaves.size()) && t.leaves[static_cast<std::size_t>(k)] != n.get()) ++k;
+            if (k == static_cast<int>(t.leaves.size())) {
+                t.leaves.push_back(n.get());
+                t.leaf_nodes.push_back(n);
+            }
+            const int r = t.alloc();
+            t.push(I{I::Leaf, k, r, 0, 0, 0});
+            return r;
+        }
+        ++inner_;
+        switch (n->kind) {
+        case NodeKind::Combination: {
+            const int r = emit(root, n->inputs[0], false, t);
+            if (n->coeffs[0] != Scalar(1)) t.push(I{I::Scale, 0, r, r, 0, n->coeffs[0]});
+            for (std::size_t s = 1; s < n->inputs.size(); ++s) {
+                const int q = emit(root, n->inputs[s], false, t);
+                t.push(I{I::AddScaled, 0, r, q, 0, n->coeffs[s]});
+                t.release(q);
+            }
+            return r;
+        }
+        case NodeKind::Pointwise: {
+            const int a = emit(root, n->inputs[0], false, t);
+            const int b = emit(root, n->inputs[1], false, t);
+            t.push(I{I::Binary, static_cast<int>(n->binop), a, a, b, 0});
+            t.release(b);
+            return a;
+        }
+        default: { // a built-in PointwiseMap
+            const auto* p = dynamic_cast<const PointwiseMap*>(n->nonlinear.get());
+            const int a = emit(root, n->inputs[0], false, t);
+            if (p->builtin() == -2)
+                t.push(I{I::Power, 0, a, a, 0, p->exponent()});
+            else
+                t.push(I{I::Unary, p->builtin(), a, a, 0, 0});
+            return a;
+        }
+        }
+    }
+
+    NodePtr fuse(const NodePtr& root)
+    {
+        Tape t;
+        inner_ = 0;
+        const int result = emit(root, root, true, t);
+        if (inner_ < 2 || t.overflow || t.peak > detail::fused_max_registers ||
+            static_cast<int>(t.leaves.size()) > detail::fused_max_leaves)
+            return nullptr;
+        ExprNode n;
+        n.kind = NodeKind::Fused;
+        n.space = root->space;
+        n.name = "fused " + root->name;
+        for (const auto& leaf : t.leaf_nodes) n.inputs.push_back(rewrite(leaf));
+        n.fused = std::make_shared<const detail::FusedKernel>(root->space, std::move(t.code),
+                                                              static_cast<int>(t.leaves.size()), t.peak, result,
+                                                              n.name);
+        return std::make_shared<const ExprNode>(std::move(n));
+    }
+
+    std::unordered_map<const ExprNode*, int> uses_;
+    std::unordered_set<const ExprNode*> outputs_;
+    std::unordered_map<const ExprNode*, NodePtr> done_;
+    int inner_ = 0;
+};
+
+
 } // namespace
 
 struct ComposedOperator::Impl {
@@ -315,23 +499,80 @@ namespace {
 
 using Impl = ComposedOperator::Impl;
 
-// The values of every node at one point.
+// Forms handed out by space and returned when dead, so that nodes whose
+// values do not overlap in time share storage.
+class Pool {
+public:
+    Form* take(const SpacePtr& V)
+    {
+        auto& f = free_[V.get()];
+        if (!f.empty()) {
+            Form* p = f.back();
+            f.pop_back();
+            return p;
+        }
+        own_.push_back(std::make_unique<Form>(V->zeros()));
+        space_.push_back(V.get());
+        return own_.back().get();
+    }
+    void give(Form* p)
+    {
+        if (!p) return;
+        for (std::size_t i = 0; i < own_.size(); ++i)
+            if (own_[i].get() == p) {
+                free_[space_[i]].push_back(p);
+                return;
+            }
+    }
+    [[nodiscard]] std::size_t size() const noexcept { return own_.size(); }
+
+private:
+    std::vector<std::unique_ptr<Form>> own_;
+    std::vector<const FormSpace*> space_;
+    std::unordered_map<const FormSpace*, std::vector<Form*>> free_;
+};
+
+// The last node reading each node's value (N for outputs, -1 for none).
+std::vector<int> last_use(const Impl& g)
+{
+    std::vector<int> last(g.nodes.size(), -1);
+    for (std::size_t i = 0; i < g.nodes.size(); ++i)
+        for (int c : g.inputs[i]) last[static_cast<std::size_t>(c)] = std::max(last[static_cast<std::size_t>(c)], static_cast<int>(i));
+    for (int o : g.outs) last[static_cast<std::size_t>(o)] = static_cast<int>(g.nodes.size());
+    return last;
+}
+
+// Whether node kind k reads its inputs' values beyond its own evaluation
+// (its local derivatives hold them by reference).
+bool keeps_inputs(NodeKind k)
+{
+    return k == NodeKind::Bilinear || k == NodeKind::Nonlinear || k == NodeKind::Pointwise || k == NodeKind::Fused;
+}
+
+// The values of every node at one point. Nodes share storage when their
+// values do not overlap in time, except outputs and the nodes in `pinned`.
 struct Workspace {
-    std::vector<std::unique_ptr<Form>> own;
+    Pool pool;
+    std::vector<Form*> own;
     std::vector<const Form*> val;
 
-    explicit Workspace(const Impl& g)
+    Workspace(const Impl& g, const std::vector<bool>& pinned)
     {
-        own.resize(g.nodes.size());
-        val.assign(g.nodes.size(), nullptr);
-        for (std::size_t i = 0; i < g.nodes.size(); ++i) {
+        const std::size_t N = g.nodes.size();
+        own.assign(N, nullptr);
+        val.assign(N, nullptr);
+        const std::vector<int> last = last_use(g);
+        std::vector<std::vector<int>> dies(N);
+        for (std::size_t i = 0; i < N; ++i)
+            if (!pinned[i] && last[i] < static_cast<int>(N)) dies[static_cast<std::size_t>(std::max(last[i], static_cast<int>(i)))].push_back(static_cast<int>(i));
+        for (std::size_t i = 0; i < N; ++i) {
             const ExprNode& n = *g.nodes[i];
             if (n.kind == NodeKind::Parameter)
                 val[i] = n.form;
-            else if (n.kind != NodeKind::Argument) {
-                own[i] = std::make_unique<Form>(n.space->zeros());
-                val[i] = own[i].get();
-            }
+            else if (n.kind != NodeKind::Argument)
+                val[i] = own[i] = pool.take(n.space);
+            // Storage freed after node i is evaluated, never while it reads it.
+            for (int d : dies[i]) pool.give(own[static_cast<std::size_t>(d)]);
         }
     }
 
@@ -347,6 +588,12 @@ struct Workspace {
             case NodeKind::Bilinear: n.bilinear->apply(*val[in[0]], *val[in[1]], *own[i]); break;
             case NodeKind::Nonlinear: n.nonlinear->apply(*val[in[0]], *own[i]); break;
             case NodeKind::Pointwise: n.binary->apply(*val[in[0]], *val[in[1]], *own[i]); break;
+            case NodeKind::Fused: {
+                std::vector<Vec> x;
+                for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]->global_vec());
+                n.fused->run(x, own[i]->global_vec(), -1);
+                break;
+            }
             case NodeKind::Combination:
                 own[i]->fill(0);
                 for (std::size_t s = 0; s < in.size(); ++s) own[i]->axpy(n.coeffs[s], *val[in[s]]);
@@ -355,6 +602,16 @@ struct Workspace {
         }
     }
 };
+
+// The nodes whose values the local derivatives read.
+std::vector<bool> linearization_pins(const Impl& g)
+{
+    std::vector<bool> pinned(g.nodes.size(), false);
+    for (std::size_t i = 0; i < g.nodes.size(); ++i)
+        if (keeps_inputs(g.nodes[i]->kind))
+            for (int c : g.inputs[i]) pinned[static_cast<std::size_t>(c)] = true;
+    return pinned;
+}
 
 // A local derivative of a node with respect to one input: an operator, a
 // scalar (linear combinations), or nothing.
@@ -394,28 +651,136 @@ private:
     SpacePtr d_, r_;
 };
 
+// d fused / d leaf `which` = diag(t_which(x / m)), recomputed when a leaf changes.
+class FusedJacobian final : public LinearOperator {
+public:
+    FusedJacobian(std::shared_ptr<const detail::FusedKernel> K, std::vector<const Form*> x, int which)
+        : K_(std::move(K)), x_(std::move(x)), which_(which), d_(K_->space()->zeros())
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return K_->space(); }
+    const SpacePtr& range() const noexcept override { return K_->space(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        refresh();
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), d_.global_vec(), x.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
+    Mat assemble(MatType type) const override
+    {
+        refresh();
+        return detail::assemble_diagonal(d_.global_vec(), type);
+    }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
+    bool is_diagonal() const noexcept override { return true; }
+    std::string name() const override { return "D" + std::to_string(which_) + " " + K_->name(); }
+
+protected:
+    PetscObjectState cache_key() const override
+    {
+        PetscObjectState k = 0;
+        for (const Form* f : x_) k += f->state();
+        return k;
+    }
+
+private:
+    void refresh() const
+    {
+        std::vector<PetscObjectState> s;
+        for (const Form* f : x_) s.push_back(f->state());
+        if (fresh_ && s == seen_) return;
+        std::vector<Vec> v;
+        for (const Form* f : x_) v.push_back(f->global_vec());
+        K_->run(v, d_.global_vec(), which_);
+        seen_ = std::move(s);
+        fresh_ = true;
+    }
+    std::shared_ptr<const detail::FusedKernel> K_;
+    std::vector<const Form*> x_;
+    int which_;
+    mutable Form d_;
+    mutable std::vector<PetscObjectState> seen_;
+    mutable bool fresh_ = false;
+};
+
+// A local derivative that the Linearizer replaces at every rebuild: the
+// symbolic Jacobian is built once from these, so assembled products keep
+// their symbolic phase across Newton steps.
+struct SlotData {
+    OpPtr op;
+    std::uint64_t revision = 0;
+};
+
+class Slot final : public LinearOperator {
+public:
+    Slot(std::shared_ptr<SlotData> s, SpacePtr d, SpacePtr r) : s_(std::move(s)), d_(std::move(d)), r_(std::move(r)) {}
+    const SpacePtr& domain() const noexcept override { return d_; }
+    const SpacePtr& range() const noexcept override { return r_; }
+    void apply(const Form& x, Form& y) const override { op().apply(x, y); }
+    void apply_transpose(const Form& y, Form& x) const override { op().apply_transpose(y, x); }
+    OpPtr pairing_adjoint() const override { return op().pairing_adjoint(); }
+    Mat assemble(MatType type) const override { return op().assemble(type); }
+    void assemble_into(Mat A) const override { op().assemble_into(A); }
+    Mat assemble_transpose(MatType type) const override { return op().assemble_transpose(type); }
+    bool is_diagonal() const noexcept override { return s_->op && s_->op->is_diagonal(); }
+    std::size_t symbolic_products() const noexcept override { return s_->op ? s_->op->symbolic_products() : 0; }
+    std::string name() const override { return s_->op ? s_->op->name() : "slot"; }
+
+protected:
+    PetscObjectState cache_key() const override
+    {
+        return s_->revision + (s_->op ? s_->op->cache_key() : 0);
+    }
+
+private:
+    const LinearOperator& op() const
+    {
+        if (!s_->op) throw Error("composed Jacobian: used before its point was evaluated");
+        return *s_->op;
+    }
+    std::shared_ptr<SlotData> s_;
+    SpacePtr d_, r_;
+};
+
 // Values, local derivatives and sweeps at one point, for one kind of
 // linearization.
 class Linearizer {
 public:
-    Linearizer(const Impl& g, Linearization kind) : g_(g), kind_(kind), ws_(g)
+    Linearizer(const Impl& g, Linearization kind) : g_(g), kind_(kind), ws_(g, linearization_pins(g))
     {
         if (kind == Linearization::Frozen) throw Error(g.name + ": Linearization::Frozen is not a Jacobian kind");
         const std::size_t N = g.nodes.size();
         act_.assign(N, 0);
+        edge_.resize(N);
         local_.resize(N);
-        tan_.resize(N);
-        adj_.resize(N);
-        scratch_.resize(N);
+        slot_.resize(N);
+        last_ = last_use(g);
         for (std::size_t i = 0; i < N; ++i) {
             const ExprNode& n = *g.nodes[i];
+            const auto& in = g.inputs[i];
+            edge_[i].assign(in.size(), false);
+            local_[i].resize(in.size());
+            slot_[i].resize(in.size());
             if (n.kind == NodeKind::Argument) {
                 act_[i] = std::uint64_t(1) << g.arg_of[i];
                 continue;
             }
             if (rule(i) == Linearization::Frozen) continue;
-            for (int c : g.inputs[i]) act_[i] |= act_[static_cast<std::size_t>(c)];
-            if (act_[i] && rule(i) == Linearization::Exact && !g.exact[i])
+            const bool exact = rule(i) == Linearization::Exact;
+            for (std::size_t s = 0; s < in.size(); ++s) {
+                const auto c = static_cast<std::size_t>(in[s]);
+                if (!act_[c]) continue;
+                // The approximation of a bilinear node may drop an argument.
+                if (n.kind == NodeKind::Bilinear && !exact &&
+                    !(s == 0 ? n.bilinear->has_approximate_jacobian_left()
+                             : n.bilinear->has_approximate_jacobian_right()))
+                    continue;
+                edge_[i][s] = true;
+                act_[i] |= act_[c];
+                if (n.kind != NodeKind::Combination && n.kind != NodeKind::Linear)
+                    slot_[i][s] = std::make_shared<SlotData>();
+            }
+            if (act_[i] && exact && !g.exact[i])
                 throw TypeError(g.name + ": node " + n.name +
                                 " has no exact derivative; use Linearization::Approximate");
         }
@@ -426,15 +791,13 @@ public:
     {
         ws_.evaluate(g_, args);
         for (std::size_t i = 0; i < g_.nodes.size(); ++i) {
-            local_[i].clear();
             if (!act_[i] || g_.nodes[i]->kind == NodeKind::Argument) continue;
             const ExprNode& n = *g_.nodes[i];
             const auto& in = g_.inputs[i];
             const bool exact = rule(i) == Linearization::Exact;
-            local_[i].resize(in.size());
             for (std::size_t s = 0; s < in.size(); ++s) {
-                if (!act_[static_cast<std::size_t>(in[s])]) continue;
                 Local& L = local_[i][s];
+                if (!edge_[i][s]) continue;
                 const auto& v = ws_.val;
                 switch (n.kind) {
                 case NodeKind::Linear: L.op = n.linear; break;
@@ -457,7 +820,19 @@ public:
                 case NodeKind::Pointwise:
                     L.op = n.binary->jacobian(static_cast<int>(s), *v[in[0]], *v[in[1]]);
                     break;
+                case NodeKind::Fused: {
+                    std::vector<const Form*> x;
+                    for (int c : in) x.push_back(v[static_cast<std::size_t>(c)]);
+                    L.op = std::make_shared<const FusedJacobian>(n.fused, std::move(x), static_cast<int>(s));
+                    break;
+                }
                 default: break;
+                }
+                if (L.none())
+                    throw Error(g_.name + ": node " + n.name + " returned no derivative for input " + std::to_string(s));
+                if (const auto& slot = slot_[i][s]) {
+                    slot->op = L.op;
+                    ++slot->revision;
                 }
             }
         }
@@ -476,20 +851,22 @@ public:
         std::uint64_t seeds = 0;
         for (std::size_t j = 0; j < v.size(); ++j)
             if (v[j]) seeds |= std::uint64_t(1) << j;
-        std::vector<const Form*> t(g_.nodes.size(), nullptr);
-        for (std::size_t i = 0; i < g_.nodes.size(); ++i) {
+        const std::size_t N = g_.nodes.size();
+        std::vector<const Form*> t(N, nullptr);
+        std::vector<Form*> held(N, nullptr);
+        for (std::size_t i = 0; i < N; ++i) {
             if (!(act_[i] & seeds)) continue;
             if (g_.nodes[i]->kind == NodeKind::Argument) {
                 t[i] = v[static_cast<std::size_t>(g_.arg_of[i])];
                 continue;
             }
-            Form& ti = form(tan_, i);
+            Form& ti = *(held[i] = pool_.take(g_.nodes[i]->space));
             bool first = true;
             const auto& in = g_.inputs[i];
             for (std::size_t s = 0; s < in.size(); ++s) {
                 const Form* tc = t[static_cast<std::size_t>(in[s])];
                 const Local& L = local_[i][s];
-                if (!tc || L.none()) continue;
+                if (!tc || !edge_[i][s]) continue;
                 if (L.scalar) {
                     if (first)
                         DECLIB_PETSC(VecAXPBY(ti.global_vec(), L.c, 0, tc->global_vec()));
@@ -498,14 +875,23 @@ public:
                 } else if (first) {
                     L.op->apply(*tc, ti);
                 } else {
-                    Form& sc = form(scratch_, i);
-                    L.op->apply(*tc, sc);
-                    ti.axpy(1, sc);
+                    Form* sc = pool_.take(g_.nodes[i]->space);
+                    L.op->apply(*tc, *sc);
+                    ti.axpy(1, *sc);
+                    pool_.give(sc);
                 }
                 first = false;
             }
             if (first) ti.fill(0);
             t[i] = &ti;
+            // Tangents no later node reads.
+            for (int c : in) {
+                const auto cc = static_cast<std::size_t>(c);
+                if (held[cc] && last_[cc] == static_cast<int>(i)) {
+                    pool_.give(held[cc]);
+                    held[cc] = nullptr;
+                }
+            }
         }
         for (std::size_t k = 0; k < y.size(); ++k) {
             if (!y[k]) continue;
@@ -515,6 +901,7 @@ public:
             else
                 y[k]->fill(0);
         }
+        for (Form* h : held) pool_.give(h);
     }
 
     // y = (d out_0 / d x_j) v.
@@ -532,49 +919,56 @@ public:
     void vjp(const std::vector<const Form*>& w, const std::vector<Form*>& z)
     {
         const std::size_t N = g_.nodes.size();
-        std::vector<bool> set(N, false);
+        std::vector<Form*> adj(N, nullptr);
+        auto space = [&](std::size_t i) -> const SpacePtr& { return g_.nodes[i]->space; };
         for (std::size_t k = 0; k < w.size(); ++k) {
             const auto o = static_cast<std::size_t>(g_.outs[k]);
             if (!w[k] || !act_[o]) continue;
-            Form& ao = form(adj_, o);
-            if (!set[o])
-                DECLIB_PETSC(VecCopy(w[k]->global_vec(), ao.global_vec()));
-            else
-                ao.axpy(1, *w[k]);
-            set[o] = true;
+            if (!adj[o]) {
+                adj[o] = pool_.take(space(o));
+                DECLIB_PETSC(VecCopy(w[k]->global_vec(), adj[o]->global_vec()));
+            } else {
+                adj[o]->axpy(1, *w[k]);
+            }
         }
         for (std::size_t ii = N; ii-- > 0;) {
-            if (!set[ii] || g_.nodes[ii]->kind == NodeKind::Argument) continue;
-            const Form& ai = *adj_[ii];
+            if (!adj[ii] || g_.nodes[ii]->kind == NodeKind::Argument) continue;
+            const Form& ai = *adj[ii];
             const auto& in = g_.inputs[ii];
             for (std::size_t s = 0; s < in.size(); ++s) {
                 const auto c = static_cast<std::size_t>(in[s]);
                 const Local& L = local_[ii][s];
-                if (!act_[c] || L.none()) continue;
-                Form& ac = form(adj_, c);
+                if (!edge_[ii][s]) continue;
                 if (L.scalar) {
-                    if (!set[c])
-                        DECLIB_PETSC(VecAXPBY(ac.global_vec(), L.c, 0, ai.global_vec()));
-                    else
-                        ac.axpy(L.c, ai);
-                } else if (!set[c]) {
-                    L.op->apply_transpose(ai, ac);
+                    if (!adj[c]) {
+                        adj[c] = pool_.take(space(c));
+                        DECLIB_PETSC(VecAXPBY(adj[c]->global_vec(), L.c, 0, ai.global_vec()));
+                    } else {
+                        adj[c]->axpy(L.c, ai);
+                    }
+                } else if (!adj[c]) {
+                    adj[c] = pool_.take(space(c));
+                    L.op->apply_transpose(ai, *adj[c]);
                 } else {
-                    Form& sc = form(scratch_, c);
-                    L.op->apply_transpose(ai, sc);
-                    ac.axpy(1, sc);
+                    Form* sc = pool_.take(space(c));
+                    L.op->apply_transpose(ai, *sc);
+                    adj[c]->axpy(1, *sc);
+                    pool_.give(sc);
                 }
-                set[c] = true;
             }
+            // Every consumer of node ii came before in this sweep.
+            pool_.give(adj[ii]);
+            adj[ii] = nullptr;
         }
         for (std::size_t j = 0; j < z.size(); ++j) {
             if (!z[j]) continue;
             const auto a = static_cast<std::size_t>(g_.arg_node[j]);
-            if (set[a])
-                DECLIB_PETSC(VecCopy(adj_[a]->global_vec(), z[j]->global_vec()));
+            if (adj[a])
+                DECLIB_PETSC(VecCopy(adj[a]->global_vec(), z[j]->global_vec()));
             else
                 z[j]->fill(0);
         }
+        for (Form* a : adj) pool_.give(a);
     }
 
     // z = (d out_0 / d x)^T w for every argument with z[j].
@@ -585,7 +979,8 @@ public:
         vjp(ww, z);
     }
 
-    // d out_i / d x_j as an operator built from the algebra.
+    // d out_i / d x_j as an operator built from the algebra, once: its
+    // local derivatives are slots that every rebuild refills.
     [[nodiscard]] OpPtr symbolic(std::size_t oi, int j) const
     {
         const std::uint64_t bit = std::uint64_t(1) << j;
@@ -593,8 +988,9 @@ public:
         std::vector<bool> ident(g_.nodes.size(), false);
         for (std::size_t i = 0; i < g_.nodes.size(); ++i) {
             if (!(act_[i] & bit)) continue;
-            if (g_.nodes[i]->kind == NodeKind::Argument) {
-                D[i] = identity(g_.nodes[i]->space);
+            const ExprNode& n = *g_.nodes[i];
+            if (n.kind == NodeKind::Argument) {
+                D[i] = identity(n.space);
                 ident[i] = true;
                 continue;
             }
@@ -602,13 +998,16 @@ public:
             const auto& in = g_.inputs[i];
             for (std::size_t s = 0; s < in.size(); ++s) {
                 const auto c = static_cast<std::size_t>(in[s]);
-                const Local& L = local_[i][s];
-                if (!D[c] || L.none()) continue;
+                if (!D[c] || !edge_[i][s]) continue;
                 OpPtr term;
-                if (L.scalar)
-                    term = L.c == Scalar(1) ? D[c] : L.c * D[c];
-                else
-                    term = ident[c] ? L.op : L.op * D[c];
+                if (n.kind == NodeKind::Combination) {
+                    term = n.coeffs[s] == Scalar(1) ? D[c] : n.coeffs[s] * D[c];
+                } else {
+                    const OpPtr L = n.kind == NodeKind::Linear
+                                        ? n.linear
+                                        : std::make_shared<const Slot>(slot_[i][s], g_.nodes[c]->space, n.space);
+                    term = ident[c] ? L : L * D[c];
+                }
                 acc = acc ? acc + term : term;
             }
             D[i] = acc;
@@ -627,18 +1026,15 @@ private:
         return g_.exact[i] ? Linearization::Exact : Linearization::Approximate;
     }
 
-    Form& form(std::vector<std::unique_ptr<Form>>& pool, std::size_t i)
-    {
-        if (!pool[i]) pool[i] = std::make_unique<Form>(g_.nodes[i]->space->zeros());
-        return *pool[i];
-    }
-
     const Impl& g_;
     Linearization kind_;
     Workspace ws_;
     std::vector<std::uint64_t> act_;
+    std::vector<std::vector<bool>> edge_;
     std::vector<std::vector<Local>> local_;
-    std::vector<std::unique_ptr<Form>> tan_, adj_, scratch_;
+    std::vector<std::vector<std::shared_ptr<SlotData>>> slot_;
+    std::vector<int> last_;
+    Pool pool_;
 };
 
 void check_arguments(const Impl& g, const std::vector<const Form*>& x)
@@ -731,7 +1127,19 @@ public:
         P_->lin.vjp(w, z);
     }
     Mat assemble(MatType type) const override { return op()->assemble(type); }
+    void assemble_into(Mat A) const override { op()->assemble_into(A); }
     Mat assemble_transpose(MatType type) const override { return op()->assemble_transpose(type); }
+    std::size_t symbolic_products() const noexcept override { return sym_ ? sym_->symbolic_products() : 0; }
+    // Diagonal when every path of the block is (a star, a pointwise
+    // derivative): the Schur and inverse helpers rely on it.
+    bool is_diagonal() const noexcept override
+    {
+        try {
+            return op()->is_diagonal();
+        } catch (...) {
+            return false;
+        }
+    }
     std::string name() const override
     {
         return "D" + std::to_string(j_) + " " + P_->G->name() +
@@ -742,13 +1150,12 @@ protected:
     PetscObjectState cache_key() const override { return P_->key(); }
 
 private:
+    // The symbolic Jacobian is built once: its local derivatives are slots
+    // that every refresh refills.
     OpPtr op() const
     {
         P_->refresh();
-        if (!sym_ || sym_revision_ != P_->revision) {
-            sym_ = P_->lin.symbolic(i_, j_);
-            sym_revision_ = P_->revision;
-        }
+        if (!sym_) sym_ = P_->lin.symbolic(i_, j_);
         return sym_;
     }
 
@@ -756,7 +1163,6 @@ private:
     std::size_t i_;
     int j_;
     mutable OpPtr sym_;
-    mutable std::uint64_t sym_revision_ = 0;
 };
 
 OpPtr jacobian_block(ComposedPtr G, std::vector<const Form*> x, std::size_t i, int j, Linearization kind,
@@ -923,6 +1329,14 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
             throw TypeError(g->name + ": argument " + arguments[j].name() + " is listed twice");
         g->domains.push_back(arguments[j].space());
     }
+    // Chains of pointwise operations become single nodes.
+    std::vector<NodePtr> roots;
+    {
+        std::vector<NodePtr> original;
+        for (const auto& o : outputs) original.push_back(o.node());
+        Fuser fuser(original);
+        for (const auto& o : original) roots.push_back(fuser.rewrite(o));
+    }
     // Topological order by depth-first search (iterative, inputs first).
     std::unordered_map<const ExprNode*, int> index;
     std::function<int(const NodePtr&)> visit = [&](const NodePtr& n) -> int {
@@ -935,7 +1349,7 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
         index.emplace(n.get(), i);
         return i;
     };
-    for (const auto& o : outputs) g->outs.push_back(visit(o.node()));
+    for (const auto& o : roots) g->outs.push_back(visit(o));
     g->out = g->outs.front();
     const std::size_t N = g->nodes.size();
     g->arg_of.assign(N, -1);
@@ -1005,6 +1419,41 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
             else
                 poly[i] = zero;
             break;
+        case NodeKind::Fused: {
+            // The polynomial of the chain, instruction by instruction.
+            using I = detail::FusedInstruction;
+            std::vector<Poly> r(static_cast<std::size_t>(detail::fused_max_registers));
+            auto nonlinear_of = [&](const Poly& a) {
+                if (constant_poly(a)) return zero;
+                Poly q;
+                q.nonlinear = true;
+                return q;
+            };
+            for (const I& t : n.fused->tape()) {
+                auto& d = r[static_cast<std::size_t>(t.dst)];
+                const auto& a = r[static_cast<std::size_t>(t.a)];
+                const auto& b = r[static_cast<std::size_t>(t.b)];
+                switch (t.op) {
+                case I::Leaf: d = P(static_cast<std::size_t>(t.code)); break;
+                case I::Unary:
+                case I::Power: d = nonlinear_of(a); break;
+                case I::Binary:
+                    if (t.code == static_cast<int>(PointwiseBinary::Multiply))
+                        d = product(a, b);
+                    else if (t.code == static_cast<int>(PointwiseBinary::Add) ||
+                             t.code == static_cast<int>(PointwiseBinary::Subtract))
+                        d = sum(a, b);
+                    else
+                        d = nonlinear_of(sum(a, b));
+                    break;
+                case I::Scale: d = a; break;
+                case I::AddScaled: d = sum(d, a); break;
+                default: break;
+                }
+            }
+            poly[i] = r[static_cast<std::size_t>(n.fused->result())];
+            break;
+        }
         case NodeKind::Pointwise:
             if (n.binop == PointwiseBinary::Multiply)
                 poly[i] = product(P(0), P(1));
@@ -1050,7 +1499,7 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
         g->dom_multi.reset();
         g->ran_multi.reset();
     }
-    g->ws = std::make_shared<Workspace>(*g);
+    g->ws = std::make_shared<Workspace>(*g, std::vector<bool>(g->nodes.size(), false));
     return ComposedPtr(new ComposedOperator(std::move(g)));
 }
 
@@ -1094,6 +1543,8 @@ void ComposedOperator::require_single_output(const char* what) const
 const std::string& ComposedOperator::name() const noexcept { return impl_->name; }
 
 Structure ComposedOperator::structure() const noexcept { return impl_->structure; }
+
+std::size_t ComposedOperator::num_nodes() const noexcept { return impl_->nodes.size(); }
 
 bool ComposedOperator::has_exact_jacobian() const noexcept { return impl_->all_exact; }
 

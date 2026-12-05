@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 #include <utility>
 
 #include "declib/core/types.hpp"
@@ -180,6 +181,49 @@ private:
     GB gb_;
 };
 
+/// One instruction of a fused chain of pointwise operations (see FusedKernel).
+struct FusedInstruction {
+    enum Op : int {
+        Leaf,     ///< r[dst] = x_code / m
+        Unary,    ///< r[dst] = f_code(r[a]) (PointwiseFunction)
+        Power,    ///< r[dst] = r[a]^c
+        Binary,   ///< r[dst] = g_code(r[a], r[b]) (PointwiseBinary)
+        Scale,    ///< r[dst] = c r[a]
+        AddScaled ///< r[dst] = r[dst] + c r[a]
+    };
+    int op = Leaf;
+    int code = 0;
+    int dst = 0, a = 0, b = 0;
+    Scalar c = 0;
+};
+
+inline constexpr int fused_max_leaves = 8;
+inline constexpr int fused_max_instructions = 48;
+inline constexpr int fused_max_registers = 16;
+
+// A chain of built-in pointwise operations and linear combinations
+// evaluated by one kernel: out = m t(x_0 / m, ..., x_{L-1} / m), and the
+// diagonal partial derivatives d t / d x_k by forward-mode differentiation.
+class FusedKernel {
+public:
+    FusedKernel(SpacePtr space, std::vector<FusedInstruction> tape, int leaves, int registers, int result,
+                std::string name);
+    // which < 0: the value; which = k: the derivative with respect to leaf k.
+    void run(const std::vector<Vec>& leaves, Vec out, int which) const;
+    [[nodiscard]] int leaves() const noexcept { return leaves_; }
+    [[nodiscard]] const SpacePtr& space() const noexcept { return space_; }
+    [[nodiscard]] const std::vector<FusedInstruction>& tape() const noexcept { return tape_; }
+    [[nodiscard]] const std::string& name() const noexcept { return name_; }
+    [[nodiscard]] int result() const noexcept { return result_; }
+
+private:
+    SpacePtr space_;
+    Vec measures_ = nullptr; // kept by space_; null for 0-forms
+    std::vector<FusedInstruction> tape_;
+    int leaves_, registers_, result_;
+    std::string name_;
+};
+
 } // namespace detail
 /// @endcond
 
@@ -264,11 +308,20 @@ public:
 
     [[nodiscard]] std::string name() const override { return name_; }
 
+    /// @cond INTERNAL
+    // The built-in function (PointwiseFunction), -2 for power(), -1 for a
+    // custom functor; composed operators fuse built-in maps into one kernel.
+    [[nodiscard]] int builtin() const noexcept { return builtin_; }
+    [[nodiscard]] Real exponent() const noexcept { return exponent_; }
+    /// @endcond
+
 private:
     PointwiseMap(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name);
 
+    int builtin_ = -1;
+    Real exponent_ = 0;
     SpacePtr space_;
-    std::shared_ptr<const Form> measures_; // null for 0-forms
+    Vec measures_ = nullptr; // kept by space_; null for 0-forms
     std::shared_ptr<const detail::PointwiseKernel> kernel_;
     std::string name_;
 };
@@ -336,7 +389,7 @@ private:
     void check(const Form& f, const char* what) const;
 
     SpacePtr space_;
-    std::shared_ptr<const Form> measures_;
+    Vec measures_ = nullptr; // kept by space_; null for 0-forms
     std::shared_ptr<const detail::PointwiseBinaryKernel> kernel_;
     std::string name_;
 };

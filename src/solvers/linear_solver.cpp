@@ -85,6 +85,24 @@ void NullSpace::orthonormalize()
     }
 }
 
+// ---------------------------------------------------------------- Schur complement
+
+OpPtr schur_complement(const MultiOpPtr& A)
+{
+    if (!A || A->rows() != 2 || A->cols() != 2)
+        throw TypeError("schur_complement: needs a two-by-two block operator");
+    const OpPtr& A00 = A->block(0, 0);
+    if (!A00 || !A00->is_diagonal())
+        throw TypeError("schur_complement: the block (0, 0) of " + A->name() +
+                        " must be diagonal for an exact Schur complement");
+    const OpPtr &A01 = A->block(0, 1), &A10 = A->block(1, 0), &A11 = A->block(1, 1);
+    OpPtr product;
+    if (A01 && A10) product = A10 * (inverse(A00) * A01);
+    if (!product && !A11) throw TypeError("schur_complement: the Schur complement of " + A->name() + " is zero");
+    if (!product) return A11;
+    return A11 ? A11 - product : Scalar(-1) * product;
+}
+
 // ---------------------------------------------------------------- LinearProblem
 
 LinearProblem::~LinearProblem() = default;
@@ -322,13 +340,28 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     if (is_shell(pmat_)) {
         DECLIB_PETSC(PCSetType(pc, PCNONE));
     } else if (!problem_->is_single() && W->size() > 1) {
-        set_field_splits(pc, *W);
-        if (problem_->schur_preconditioner()) {
-            schur_mat_ = problem_->schur_preconditioner()->assemble(MATAIJKOKKOS);
-            DECLIB_PETSC(PCFieldSplitSetSchurPre(pc, PC_FIELDSPLIT_SCHUR_PRE_USER, schur_mat_));
+        set_field_splits(pc, *W, options_.field_splits);
+        if (problem_->schur_preconditioner() && options_.field_splits.empty()) {
+            assemble_schur();
+            set_schur_matrix(pc, schur_mat_, true);
         }
     }
     DECLIB_PETSC(KSPSetFromOptions(ksp_));
+    if (!is_shell(pmat_) && !problem_->is_single() && has_nested_splits(*W, options_.field_splits))
+        configure_nested_splits(ksp_, *W, options_.field_splits);
+}
+
+void LinearSolver::assemble_schur()
+{
+    const OpPtr& S = problem_->schur_preconditioner();
+    if (!schur_mat_) {
+        schur_mat_ = S->assemble(MATAIJKOKKOS);
+    } else {
+        S->assemble_into(schur_mat_);
+    }
+    schur_key_ = S->cache_key();
+    // The essential conditions of the second component, as in the system.
+    if (has_essential_) solver_detail::eliminate(single(problem_->domain()->component(1)), schur_mat_);
 }
 
 void LinearSolver::setup_matrices()
@@ -373,13 +406,17 @@ void LinearSolver::refresh()
         if (has_essential_) DECLIB_PETSC(VecISSet(diag_, essential_, 1));
         return;
     }
-    if (has_essential_) {
-        // Elimination changed the matrices; assemble them afresh.
-        setup_matrices();
-        return;
+    // Refill in place, then eliminate the essential conditions again: the
+    // KSP keeps its matrices and products keep their symbolic phase.
+    if (!options_.matrix_free) {
+        refill(A, amat_, mat_type());
+        eliminate(amat_);
     }
-    if (!options_.matrix_free) refill(A, amat_, mat_type());
-    if (P) refill(*P, pmat_, mat_type());
+    if (P) {
+        refill(*P, pmat_, mat_type());
+        eliminate(pmat_);
+    }
+    if (schur_mat_ && problem_->schur_preconditioner()->cache_key() != schur_key_) assemble_schur();
     DECLIB_PETSC(KSPSetOperators(ksp_, amat_, pmat_));
 }
 
@@ -496,58 +533,96 @@ void LinearSolver::setup_transpose()
     const auto& P = problem_->preconditioner();
     const std::string type = mat_type();
     auto assemble_t = [&](const MultiOperator& op) -> Mat {
-        if (op.rows() == 1 && op.cols() == 1 && type != MATNEST && op.block(0, 0))
-            return op.block(0, 0)->assemble_transpose(type.c_str());
-        return op.assemble_transpose(type.c_str());
+        Mat M = (op.rows() == 1 && op.cols() == 1 && type != MATNEST && op.block(0, 0))
+                    ? op.block(0, 0)->assemble_transpose(type.c_str())
+                    : op.assemble_transpose(type.c_str());
+        // The transposed system has the same constrained values.
+        eliminate(M);
+        return M;
     };
     DECLIB_PETSC(KSPCreate(comm_, &ksp_t_));
-    amat_t_ = options_.matrix_free ? transpose(problem_->op())->shell() : assemble_t(A);
+    if (options_.matrix_free) {
+        amat_t_ = transpose(problem_->op())->shell();
+        if (has_essential_) amat_t_ = masked_shell(amat_t_, essential_);
+    } else {
+        amat_t_ = assemble_t(A);
+    }
     if (P) {
         pmat_t_ = assemble_t(*P);
     } else {
         pmat_t_ = amat_t_;
         reference(pmat_t_);
     }
+    // The null spaces exchange roles.
+    set_null_spaces(comm_, amat_t_, problem_->transpose_null_space(), problem_->null_space());
     DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_, pmat_t_));
     if (!options_.prefix.empty()) DECLIB_PETSC(KSPSetOptionsPrefix(ksp_t_, options_.prefix.c_str()));
     DECLIB_PETSC(KSPSetTolerances(ksp_t_, options_.rtol, options_.atol, PETSC_DEFAULT, options_.max_it));
-    if (is_shell(pmat_t_)) {
-        PC pc;
-        DECLIB_PETSC(KSPGetPC(ksp_t_, &pc));
+    PC pc;
+    DECLIB_PETSC(KSPGetPC(ksp_t_, &pc));
+    if (is_shell(pmat_t_))
         DECLIB_PETSC(PCSetType(pc, PCNONE));
-    }
+    else if (!problem_->is_single() && problem_->domain()->size() > 1)
+        set_field_splits(pc, *problem_->range(), options_.field_splits);
     DECLIB_PETSC(KSPSetFromOptions(ksp_t_));
+    if (!is_shell(pmat_t_) && !problem_->is_single() && has_nested_splits(*problem_->range(), options_.field_splits))
+        configure_nested_splits(ksp_t_, *problem_->range(), options_.field_splits);
+}
+
+SolveResult LinearSolver::solve_transpose(const MultiForm& b, MultiForm& x)
+{
+    if (!problem_) throw Error("LinearSolver::solve_transpose: no problem set");
+    if (!b.space().same_type_as(*problem_->domain()))
+        throw TypeError("LinearSolver::solve_transpose: the right-hand side does not belong to the problem's domain");
+    if (!x.space().same_type_as(*problem_->range()))
+        throw TypeError("LinearSolver::solve_transpose: the solution does not belong to the problem's range");
+    // The transpose of the linear part of the solution map: the constrained
+    // values of b are ignored and those of x are zero.
+    auto finish_x = [&] {
+        if (has_essential_) DECLIB_PETSC(VecISSet(x.global_vec(), essential_, 0));
+    };
+    if (path_ == Path::Identity) {
+        if (b.global_vec() != x.global_vec()) DECLIB_PETSC(VecCopy(b.global_vec(), x.global_vec()));
+        finish_x();
+        return {};
+    }
+    refresh();
+    if (path_ == Path::Diagonal) {
+        DECLIB_PETSC(VecPointwiseDivide(x.global_vec(), b.global_vec(), diag_));
+        finish_x();
+        return {};
+    }
+    MultiForm r = b.copy();
+    if (has_essential_) DECLIB_PETSC(VecISSet(r.global_vec(), essential_, 0));
+    SolveResult result;
+#if PETSC_VERSION_GE(3, 26, 0)
+    // The eliminated matrix is the transpose of the eliminated transpose, and
+    // KSPSolveTranspose() uses the null spaces the other way round.
+    DECLIB_PETSC(KSPSolveTranspose(ksp_, r.global_vec(), x.global_vec()));
+    result = finish(ksp_);
+#else
+    // PETSc 3.22 crashes in PCApplyTranspose_BJacobi_Singleblock on Kokkos
+    // vectors (VecPlaceArray on a block vector created without an array), so
+    // solve with the assembled transpose instead.
+    if (!ksp_t_) setup_transpose();
+    DECLIB_PETSC(KSPSolve(ksp_t_, r.global_vec(), x.global_vec()));
+    result = finish(ksp_t_);
+#endif
+    finish_x();
+    return result;
 }
 
 SolveResult LinearSolver::solve_transpose(const Form& b, Form& x)
 {
     if (!problem_) throw Error("LinearSolver::solve_transpose: no problem set");
     if (problem_->domain()->size() != 1)
-        throw TypeError("LinearSolver::solve_transpose: needs a single-form problem");
-    if (has_essential_) throw Error("LinearSolver::solve_transpose: not implemented with essential conditions");
+        throw TypeError("LinearSolver::solve_transpose: the problem is a block system; pass multi-forms");
     if (!b.space().same_type_as(*problem_->domain()->component(0)) ||
         !x.space().same_type_as(*problem_->range()->component(0)))
         throw TypeError("LinearSolver::solve_transpose: forms do not match the transposed problem");
-    if (path_ == Path::Identity) {
-        if (b.global_vec() != x.global_vec()) DECLIB_PETSC(VecCopy(b.global_vec(), x.global_vec()));
-        return {};
-    }
-    refresh();
-    if (path_ == Path::Diagonal) {
-        DECLIB_PETSC(VecPointwiseDivide(x.global_vec(), b.global_vec(), diag_));
-        return {};
-    }
-#if PETSC_VERSION_GE(3, 26, 0)
-    DECLIB_PETSC(KSPSolveTranspose(ksp_, const_cast<Form&>(b).global_vec(), x.global_vec()));
-    return finish(ksp_);
-#else
-    // PETSc 3.22 crashes in PCApplyTranspose_BJacobi_Singleblock on Kokkos
-    // vectors (VecPlaceArray on a block vector created without an array), so
-    // solve with the assembled transpose instead.
-    if (!ksp_t_) setup_transpose();
-    DECLIB_PETSC(KSPSolve(ksp_t_, const_cast<Form&>(b).global_vec(), x.global_vec()));
-    return finish(ksp_t_);
-#endif
+    const MultiForm bm = MultiForm::view_of(problem_->domain(), const_cast<Form&>(b).global_vec());
+    MultiForm xm = MultiForm::view_of(problem_->range(), x.global_vec());
+    return solve_transpose(bm, xm);
 }
 
 } // namespace declib

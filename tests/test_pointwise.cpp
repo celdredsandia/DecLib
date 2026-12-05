@@ -322,3 +322,25 @@ TEST(Pointwise, TypeErrors)
     Form z = W0->zeros();
     EXPECT_THROW(PointwiseMap::create(V0, PointwiseFunction::Exp)->apply(x, z), TypeError);
 }
+
+TEST(Pointwise, CellMeasuresAreKeptBySpace)
+{
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = test::make_manifold(n, 4, false);
+        for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+            const auto V = M->space(n, o);
+            // Computed once per space; callers get copies.
+            const Vec cached = detail::cached_cell_measures(*V);
+            EXPECT_EQ(detail::cached_cell_measures(*V), cached);
+            Form m = pointwise::cell_measures(V);
+            const Form want = m.copy();
+            m.scale(2);
+            EXPECT_EQ(test::diff_max(pointwise::cell_measures(V), want), 0);
+            // Pointwise maps scale by them: exp of the constant 1 is e on the densities.
+            const Form e = pointwise::exp(pointwise::constant(V, 1));
+            Form ref = want.copy();
+            ref.scale(std::exp(Real(1)));
+            EXPECT_LT(test::diff_max(e, ref), 1e-14 * ref.norm_max());
+        }
+    }
+}

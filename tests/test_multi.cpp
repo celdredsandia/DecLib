@@ -434,9 +434,8 @@ TEST(Multi, ApproximateMultiOutputJacobians)
     EXPECT_THROW((void)G->jacobian(x), TypeError);
     const MultiOpPtr J = G->jacobian(x, Linearization::Approximate);
     // Output 0 depends on X, but the approximation drops that path: the
-    // block is there and acts as zero.
-    ASSERT_NE(J->block(0, 0), nullptr);
-    EXPECT_EQ((*J->block(0, 0))(test::random_form(XS)).norm_max(), 0);
+    // block is null, as for an output that does not depend on X at all.
+    EXPECT_EQ(J->block(0, 0), nullptr);
     EXPECT_EQ(J->block(1, 0), nullptr);
     EXPECT_LT(op_rel_diff(J->block(0, 1), ip->linearization(x[0], x[1])), 1e-13);
     EXPECT_LT(op_rel_diff(J->block(1, 1), identity(V)), 1e-14);
@@ -511,4 +510,27 @@ TEST(Multi, BilinearJacobians)
     EXPECT_EQ(Jw->block(0, 0), nullptr);
     EXPECT_LT(op_rel_diff(Jw->block(0, 1), we->linearization(X, b)), 1e-13);
     test::check_multi_contract(Jw, "WENO i_X approximate Jacobian");
+}
+
+TEST(Multi, FormSpacesConvertToOneComponentSpaces)
+{
+    const auto M = test::make_manifold(2, 4, true);
+    const auto V = M->space(0, Orientation::Straight);
+    // A FormSpace stands for its one-component multi-form space.
+    const MultiSpacePtr W = V;
+    ASSERT_TRUE(W);
+    EXPECT_EQ(W->size(), 1u);
+    EXPECT_EQ(W->name(0), "0");
+    EXPECT_TRUE(W->component(0)->same_type_as(*V));
+    EXPECT_FALSE(MultiSpacePtr(SpacePtr{}));
+    MultiForm x(V);
+    x[0] = test::random_form(V);
+    const MultiOpPtr I = identity(MultiSpacePtr(V));
+    EXPECT_TRUE(I->is_identity());
+    EXPECT_EQ(test::multi_diff_max((*I)(x), x), 0);
+    const OpPtr L = hodge_laplacian(V);
+    const MultiOpPtr A = MultiOperator::create({{L}}, V, V);
+    EXPECT_EQ(test::diff_max((*A)(x)[0], (*L)(x[0])), 0);
+    const NullSpace N = NullSpace::constants(MultiSpacePtr(V), 0);
+    EXPECT_EQ(N.size(), 1u);
 }

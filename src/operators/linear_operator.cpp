@@ -1,6 +1,7 @@
 #include "declib/operators/linear_operator.hpp"
 #include "declib/solvers/linear_solver.hpp"
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -119,6 +120,64 @@ void require_same(const FormSpace& a, const FormSpace& b, const char* what)
         throw TypeError(std::string(what) + ": " + to_string(a.type()) + " does not match " + to_string(b.type()));
 }
 
+// The type name of A, copied: refills may replace A's header (MatAXPY with
+// a new pattern) and free the original string.
+std::string type_of(Mat A)
+{
+    MatType t;
+    DECLIB_PETSC(MatGetType(A, &t));
+    return t;
+}
+
+PetscObjectState nonzero_state(Mat A)
+{
+    PetscObjectState s;
+    DECLIB_PETSC(MatGetNonzeroState(A, &s));
+    return s;
+}
+
+// Copies the values of src into A, whose pattern may differ (an upwind
+// side that flipped): A keeps its handle and grows when needed.
+void copy_values(Mat src, Mat A)
+{
+    DECLIB_PETSC(MatSetOption(A, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE));
+    DECLIB_PETSC(MatCopy(src, A, DIFFERENT_NONZERO_PATTERN));
+}
+
+// A matrix assembled to be refilled: refilled once at once, so that its
+// nonzero state is the one later refills leave (a parallel AIJ matrix
+// recomputes it at assembly, while a product or a conversion may leave
+// another value) and comparing states detects pattern changes. The refill
+// also sets up the caches of nested products.
+Mat kept(const LinearOperator& A, MatType type)
+{
+    Mat M = A.assemble(type);
+    try {
+        A.assemble_into(M);
+    } catch (...) {
+        MatDestroy(&M);
+        throw;
+    }
+    return M;
+}
+
+// The assembled factors and product of a composition, kept by
+// assemble_into() so that refills redo only the numeric phase of the
+// product while the factors' sparsity patterns stay the same.
+struct ProductCache {
+    Mat a = nullptr, b = nullptr, c = nullptr;
+    PetscObjectState sa = 0, sb = 0; // nonzero states of a and b at the symbolic phase
+    ProductCache() = default;
+    ProductCache(const ProductCache&) = delete;
+    ProductCache& operator=(const ProductCache&) = delete;
+    ~ProductCache()
+    {
+        MatDestroy(&a);
+        MatDestroy(&b);
+        MatDestroy(&c);
+    }
+};
+
 // ---------------------------------------------------------------- composites
 
 class Compose final : public LinearOperator {
@@ -163,6 +222,51 @@ public:
         DECLIB_PETSC(MatMatMult(a.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
         return convert(c, type);
     }
+    void assemble_into(Mat M) const override
+    {
+        if (!M) throw Error(name() + ": assemble_into needs a matrix");
+        const std::string type_name = type_of(M);
+        const MatType type = type_name.c_str();
+        if (B_->is_diagonal()) {
+            A_->assemble_into(M);
+            VecHolder d;
+            d.v = diagonal_of(*B_, type);
+            DECLIB_PETSC(MatDiagonalScale(M, nullptr, d.v));
+            return;
+        }
+        if (A_->is_diagonal()) {
+            B_->assemble_into(M);
+            VecHolder d;
+            d.v = diagonal_of(*A_, type);
+            DECLIB_PETSC(MatDiagonalScale(M, d.v, nullptr));
+            return;
+        }
+        // Keep the factors and the symbolic phase of the product; redo it
+        // only when a factor's sparsity pattern changed.
+        if (!cache_) cache_ = std::make_unique<ProductCache>();
+        ProductCache& p = *cache_;
+        bool symbolic = !p.c;
+        if (!p.a) {
+            p.a = kept(*A_, type);
+            p.b = kept(*B_, type);
+        } else {
+            A_->assemble_into(p.a);
+            B_->assemble_into(p.b);
+            symbolic = symbolic || nonzero_state(p.a) != p.sa || nonzero_state(p.b) != p.sb;
+        }
+        if (symbolic) {
+            // The states as the refills leave them: a parallel product may
+            // bump them, and the next assembly recomputes them.
+            p.sa = nonzero_state(p.a);
+            p.sb = nonzero_state(p.b);
+            DECLIB_PETSC(MatDestroy(&p.c));
+            DECLIB_PETSC(MatMatMult(p.a, p.b, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &p.c));
+            ++symbolic_count_;
+        } else {
+            DECLIB_PETSC(MatMatMult(p.a, p.b, MAT_REUSE_MATRIX, PETSC_DETERMINE, &p.c));
+        }
+        copy_values(p.c, M);
+    }
     Mat assemble_transpose(MatType type) const override
     {
         // (A B)^T = B^T A^T, from the transposes of the factors.
@@ -175,9 +279,15 @@ public:
     bool is_identity() const noexcept override { return A_->is_identity() && B_->is_identity(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
     std::string name() const override { return "(" + A_->name() + " * " + B_->name() + ")"; }
+    std::size_t symbolic_products() const noexcept override
+    {
+        return symbolic_count_ + A_->symbolic_products() + B_->symbolic_products();
+    }
 
 private:
     OpPtr A_, B_;
+    mutable std::unique_ptr<ProductCache> cache_;
+    mutable std::size_t symbolic_count_ = 0;
 };
 
 // a A + b B
@@ -215,8 +325,34 @@ public:
         DECLIB_PETSC(MatAXPY(a.m, b_, b.m, DIFFERENT_NONZERO_PATTERN));
         return a.release();
     }
+    void assemble_into(Mat M) const override
+    {
+        if (!M) throw Error(name() + ": assemble_into needs a matrix");
+        A_->assemble_into(M);
+        if (a_ != Scalar(1)) DECLIB_PETSC(MatScale(M, a_));
+        // Keep the second term's matrix, so that its own products keep
+        // their symbolic phase too.
+        if (!b_mat_.m)
+            b_mat_.m = kept(*B_, type_of(M).c_str());
+        else
+            B_->assemble_into(b_mat_.m);
+        // After a first sum M holds the pattern of the second term: while
+        // neither pattern changed since, the sum keeps M's pattern (an
+        // unknown pattern would build a new matrix and change it).
+        PetscInt64 id;
+        DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(M), &id));
+        const bool subset = id == target_id_ && nonzero_state(M) == target_state_ && nonzero_state(b_mat_.m) == b_state_;
+        DECLIB_PETSC(MatAXPY(M, b_, b_mat_.m, subset ? SUBSET_NONZERO_PATTERN : UNKNOWN_NONZERO_PATTERN));
+        target_id_ = id;
+        target_state_ = nonzero_state(M);
+        b_state_ = nonzero_state(b_mat_.m);
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
     PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
+    std::size_t symbolic_products() const noexcept override
+    {
+        return A_->symbolic_products() + B_->symbolic_products();
+    }
     std::string name() const override
     {
         return "(" + std::to_string(a_) + " " + A_->name() + " + " + std::to_string(b_) + " " + B_->name() + ")";
@@ -225,6 +361,9 @@ public:
 private:
     Scalar a_, b_;
     OpPtr A_, B_;
+    mutable MatHolder b_mat_;
+    mutable PetscInt64 target_id_ = -1;
+    mutable PetscObjectState target_state_ = 0, b_state_ = 0;
 };
 
 class Scaled final : public LinearOperator {
@@ -255,9 +394,15 @@ public:
         DECLIB_PETSC(MatScale(a.m, a_));
         return a.release();
     }
+    void assemble_into(Mat M) const override
+    {
+        A_->assemble_into(M);
+        DECLIB_PETSC(MatScale(M, a_));
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     bool is_identity() const noexcept override { return a_ == Scalar(1) && A_->is_identity(); }
     PetscObjectState cache_key() const override { return A_->cache_key(); }
+    std::size_t symbolic_products() const noexcept override { return A_->symbolic_products(); }
     std::string name() const override { return std::to_string(a_) + " " + A_->name(); }
 
 private:
@@ -374,8 +519,7 @@ public:
         if (A_->domain()->global_size() != A_->range()->global_size())
             throw TypeError("inverse: operator " + A_->name() + " is not square");
         if (A_->is_diagonal()) {
-            diag_.v = diagonal_of(*A_);
-            DECLIB_PETSC(VecReciprocal(diag_.v));
+            diagonal_ = true;
             return;
         }
         // Matrix-free operator with an assembled preconditioner, or the
@@ -395,15 +539,15 @@ public:
     const SpacePtr& range() const noexcept override { return A_->domain(); }
     void apply(const Form& x, Form& y) const override
     {
-        if (diag_.v) {
-            DECLIB_PETSC(VecPointwiseMult(y.global_vec(), diag_.v, x.global_vec()));
+        if (diagonal_) {
+            DECLIB_PETSC(VecPointwiseMult(y.global_vec(), reciprocal(), x.global_vec()));
             return;
         }
         run([&] { (void)solver_->solve(x, y); });
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
-        if (diag_.v) {
+        if (diagonal_) {
             apply(y, x);
             return;
         }
@@ -412,16 +556,31 @@ public:
     OpPtr pairing_adjoint() const override { return inverse(A_->pairing_adjoint(), options_); }
     Mat assemble(MatType type) const override
     {
-        if (!diag_.v) throw Error("inverse(" + A_->name() + ") is dense and cannot be assembled");
+        if (!diagonal_) throw Error("inverse(" + A_->name() + ") is dense and cannot be assembled");
         MatHolder a(A_->assemble(type));
         DECLIB_PETSC(MatZeroEntries(a.m));
-        DECLIB_PETSC(MatDiagonalSet(a.m, diag_.v, INSERT_VALUES));
+        DECLIB_PETSC(MatDiagonalSet(a.m, reciprocal(), INSERT_VALUES));
         return a.release();
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
+    PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return "inverse(" + A_->name() + ")"; }
 
 private:
+    // The reciprocal diagonal, recomputed when the operator's coefficients
+    // change (a Jacobian at a new Newton iterate).
+    Vec reciprocal() const
+    {
+        const PetscObjectState key = A_->cache_key();
+        if (!diag_.v || key != key_) {
+            VecDestroy(&diag_.v);
+            diag_.v = diagonal_of(*A_);
+            DECLIB_PETSC(VecReciprocal(diag_.v));
+            key_ = key;
+        }
+        return diag_.v;
+    }
+
     // Divergence errors name the inverse.
     template <class F>
     void run(F&& f) const
@@ -437,7 +596,9 @@ private:
 
     OpPtr A_;
     KSPOptions options_;
-    VecHolder diag_;
+    bool diagonal_ = false;
+    mutable VecHolder diag_;
+    mutable PetscObjectState key_ = 0;
     std::unique_ptr<LinearSolver> solver_;
 };
 
@@ -520,8 +681,7 @@ void LinearOperator::assemble_into(Mat A) const
                     " matrix, expected " + std::to_string(M) + " x " + std::to_string(N));
     // The new pattern may differ from the old one (an upwind side that
     // flipped); let the copy add entries instead of failing.
-    DECLIB_PETSC(MatSetOption(A, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE));
-    DECLIB_PETSC(MatCopy(B.m, A, DIFFERENT_NONZERO_PATTERN));
+    copy_values(B.m, A);
 }
 
 Mat LinearOperator::assemble_transpose(MatType type) const

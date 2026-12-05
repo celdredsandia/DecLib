@@ -297,6 +297,8 @@ public:
     [[nodiscard]] bool is_linear_in_right() const noexcept override;
     /// @brief The Picard linearization(a, b) (fix_left(a) for schemes linear in the form).
     [[nodiscard]] OpPtr approximate_jacobian_right(const Form& a, const Form& b) const override;
+    /// @brief True: every scheme has a Picard linearization in the form.
+    [[nodiscard]] bool has_approximate_jacobian_right() const noexcept override { return true; }
 
     [[nodiscard]] const SpacePtr& left() const noexcept override;
     [[nodiscard]] const SpacePtr& right() const noexcept override;
