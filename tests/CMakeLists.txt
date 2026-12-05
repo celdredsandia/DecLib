@@ -33,6 +33,7 @@ add_executable(declib_tests
   test_proxy.cpp
   test_contract.cpp
   test_material.cpp
+  test_pointwise.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.

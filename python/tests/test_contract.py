@@ -170,3 +170,22 @@ def test_copy_boundary_values_from():
     assert gap.norm("max") == 0
     with pytest.raises(TypeError):
         dst.copy_boundary_values_from(M.space(0, dl.Orientation.STRAIGHT).zeros())
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_pointwise_operators(n):
+    M = manifold(n, 4)
+    for k in (0, n):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        m = dl.pointwise.cell_measures(V)
+        x = random_form(V, 4)
+        x.vec.scale(0.25)
+        x.vec.shift(1.0)
+        x.vec.pointwiseMult(x.vec, m.vec)  # densities in [0.75, 1.25]
+        F = dl.PointwiseMap(V, "log")
+        check_linear(F.jacobian(x))
+        G = dl.PointwiseBinaryMap(V, "divide")
+        y = dl.pointwise.exp(x)
+        check_linear(G.jacobian(0, x, y))
+        check_linear(G.jacobian(1, x, y))
+        check_linear(dl.diagonal(y))

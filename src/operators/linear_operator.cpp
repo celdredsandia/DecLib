@@ -1,10 +1,12 @@
 #include "declib/operators/linear_operator.hpp"
 
 #include <utility>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/operators/pairing.hpp"
+#include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
 
 // ---------------------------------------------------------------- shell
@@ -610,6 +612,55 @@ OpPtr inverse(OpPtr A, KSPOptions options)
     if (!A) throw Error("inverse: null operator");
     return std::make_shared<const Inverse>(std::move(A), std::move(options));
 }
+
+namespace {
+
+class Diagonal final : public LinearOperator {
+public:
+    explicit Diagonal(Form d) : d_(std::move(d)) {}
+    const SpacePtr& domain() const noexcept override { return d_.space_ptr(); }
+    const SpacePtr& range() const noexcept override { return d_.space_ptr(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), d_.global_vec(), x.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
+    Mat assemble(MatType type) const override { return detail::assemble_diagonal(d_.global_vec(), type); }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
+    bool is_diagonal() const noexcept override { return true; }
+    std::string name() const override { return "diag"; }
+
+private:
+    Form d_;
+};
+
+} // namespace
+
+namespace detail {
+
+Mat assemble_diagonal(Vec d, MatType type)
+{
+    PetscInt lo, hi;
+    DECLIB_PETSC(VecGetOwnershipRange(d, &lo, &hi));
+    std::vector<PetscInt> idx(static_cast<std::size_t>(hi - lo));
+    for (PetscInt i = lo; i < hi; ++i) idx[static_cast<std::size_t>(i - lo)] = i;
+    std::vector<PetscScalar> vals(idx.size());
+    const PetscScalar* a;
+    DECLIB_PETSC(VecGetArrayRead(d, &a));
+    for (std::size_t i = 0; i < vals.size(); ++i) vals[i] = a[i];
+    DECLIB_PETSC(VecRestoreArrayRead(d, &a));
+    Mat A;
+    DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(d)), &A));
+    DECLIB_PETSC(MatSetSizes(A, hi - lo, hi - lo, PETSC_DETERMINE, PETSC_DETERMINE));
+    DECLIB_PETSC(MatSetType(A, type));
+    DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(idx.size()), idx.data(), idx.data()));
+    DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), INSERT_VALUES));
+    return A;
+}
+
+} // namespace detail
+
+OpPtr diagonal(Form d) { return std::make_shared<const Diagonal>(std::move(d)); }
 
 OpPtr identity(SpacePtr space)
 {

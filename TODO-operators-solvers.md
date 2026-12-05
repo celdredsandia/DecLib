@@ -844,8 +844,14 @@ docs, tests and Python mirror in the same pull request.
    Moved to later items: `BilinearOperator::jacobian` (returns a
    `MultiOperator`, so it comes with item 4) and the `MatProduct` reuse of
    C.3.
-2. **Pointwise algebra and special functions** (`PointwiseMap`, the
-   `declib::pointwise` functions on `Form`s), with Python.
+2. **Pointwise algebra and special functions** (done): `PointwiseMap`
+   (one argument, a `NonlinearOperator`), `PointwiseBinaryMap` (two
+   arguments, with diagonal partial Jacobians, ready to be graph nodes in
+   item 3), `declib::diagonal`, the `declib::pointwise` functions and the
+   arithmetic operators on `Form`s (cochain `+`, `-` and scalar multiples for
+   any degree, pointwise products, quotients and sums with scalars), with
+   Python (`declib.pointwise`, `Form` operators, Python callables on the
+   host). Not done here: fusing chains of pointwise nodes (with item 3).
 3. **`Expr` and `ComposedOperator`** with exact and approximate Jacobians,
    their adjoints (reverse sweep), pointwise nodes, single-space only
    (Jacobians as `OpPtr`), `LieDerivative` reimplemented.

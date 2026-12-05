@@ -296,6 +296,35 @@ TEST(Contract, BundleOperators)
         }
 }
 
+TEST(Contract, PointwiseOperators)
+{
+    // Pointwise maps, the partial derivatives of pointwise binary
+    // operations and diagonal operators, on unit cells (L = N) so that
+    // random directions keep the densities in range.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 4);
+                for (int k : {0, n})
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        const auto L = [&](const char* op) { return label(n, m, periodic, kname(op, k, o)); };
+                        Form x = test::random_form(V);
+                        // Densities in [0.75, 1.25].
+                        VecScale(x.global_vec(), 0.25);
+                        VecShift(x.global_vec(), 1);
+                        VecPointwiseMult(x.global_vec(), x.global_vec(), pointwise::cell_measures(V).global_vec());
+                        test::check_nonlinear_contract(*PointwiseMap::create(V, PointwiseFunction::Log), x, L("log"));
+                        test::check_nonlinear_contract(*PointwiseMap::power(V, -1.5), x, L("pow"));
+                        const auto G = PointwiseBinaryMap::create(V, PointwiseBinary::Divide);
+                        const Form y = pointwise::exp(x);
+                        check_linear_contract(G->jacobian(0, x, y), L("divide partial 0"));
+                        check_linear_contract(G->jacobian(1, x, y), L("divide partial 1"));
+                        check_linear_contract(diagonal(y.copy()), L("diagonal"));
+                    }
+            }
+}
+
 TEST(Contract, MatrixFreeTransposesNeedNoAssembly)
 {
     // The frozen wedge and interior product operators transpose without

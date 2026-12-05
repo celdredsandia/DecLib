@@ -34,7 +34,9 @@ machines with fewer cores.
    and the weighted mass, codifferential and Hodge Laplacian, the velocity
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
-   data) on open grids. Add every new operator here.
+   data) on open grids, pointwise maps, the partial derivatives of
+   pointwise binary operations and diagonal operators. Add every new
+   operator here.
 ``test_topology.cpp``
    Cell counts with and without periodicity, strata order and ``DMStag``
    locations, incidence matrices as transposes of :math:`d`.
@@ -100,6 +102,19 @@ machines with fewer cores.
    weighted star conjugation, exact 1D two-layer solutions, second-order
    convergence of a smooth weighted Laplacian, and coefficients read from
    0-forms and checkpoint files (on the same and on coarser meshes).
+``test_pointwise.cpp``
+   Pointwise algebra: cell measures summing to the domain volume (half and
+   quarter dual cells included) and constants as de Rham maps; every
+   built-in function and operation, the arithmetic operators and the
+   scalar mixes against the scalar function applied to 0-form values and
+   n-form densities, for 0-forms and n-forms of both orientations, a
+   tangent-valued 0-form, 1D–3D, both mappings, periodic and bounded grids;
+   the identities :math:`e^{\log x} = x`, :math:`\sin^2 + \cos^2 = 1`,
+   :math:`x \cdot (1/x) = 1`; outputs aliasing an argument; user Kokkos
+   functors; Jacobians (the contract and Taylor test for every function,
+   following later changes of :math:`x`, partial derivatives of every binary
+   operation against central differences); ``diagonal()``; and type errors
+   for other degrees, boundary spaces and mismatched types.
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -213,8 +228,14 @@ needs ``h5py`` and is skipped without it.
 ``python/tests/test_contract.py`` checks the capability contract through the
 Python interface (transposes, ``assemble_transpose``, ``assemble_into``,
 pairing adjoints, ``is_identity``, the Jacobian products of the Lie
-derivative and of a Python subclass of ``NonlinearOperator``, and
+derivative and of a Python subclass of ``NonlinearOperator``, pointwise
+Jacobians, diagonal operators, and
 ``copy_boundary_values_from``).
+
+``python/tests/test_pointwise.py`` checks the pointwise functions, the
+``Form`` arithmetic operators, Jacobians (Taylor test, central differences
+for binary operations), Python callables evaluated on the host,
+``diagonal`` and the type errors through the Python interface.
 
 ``python/tests/test_material.py`` checks the material star, the weighted
 operators and coefficients read from checkpoints through the Python

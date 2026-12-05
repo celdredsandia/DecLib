@@ -32,6 +32,7 @@
 #include "declib/operators/linear_operator.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
 #include "declib/operators/pairing.hpp"
+#include "declib/operators/pointwise.hpp"
 #include "declib/operators/proxy.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/operators/trace.hpp"
