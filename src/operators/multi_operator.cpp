@@ -187,6 +187,15 @@ const OpPtr& MultiOperator::block(std::size_t i, std::size_t j) const
     return blocks_[i][j];
 }
 
+PetscObjectState MultiOperator::cache_key() const
+{
+    PetscObjectState k = 0;
+    for (const auto& row : blocks_)
+        for (const auto& A : row)
+            if (A) k += A->cache_key();
+    return k;
+}
+
 std::string MultiOperator::name() const
 {
     return "MultiOperator(" + std::to_string(rows()) + "x" + std::to_string(cols()) + ")";

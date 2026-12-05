@@ -1,4 +1,4 @@
-foreach(example quickstart advection)
+foreach(example quickstart advection mixed_poisson)
   add_executable(${example} ${example}.cpp)
   target_link_libraries(${example} PRIVATE DecLib::declib)
   if(DECLIB_BUILD_TESTS)

@@ -881,9 +881,24 @@ docs, tests and Python mirror in the same pull request.
    (`MultiFormSpace::create({V})` builds one); in approximate Jacobians a
    block whose every path the approximation drops is present and acts as
    zero rather than null.
-5. **`LinearProblem`, `LinearSolver`**: identity/diagonal fast path, block
+5. **`LinearProblem`, `LinearSolver`** (done): identity/diagonal fast path, block
    systems with fieldsplit, null spaces, `inverse()` moved onto it,
    quickstart and mixed Poisson examples, explicit advection example.
+   Done as planned, plus: `LinearSolver::solve_transpose` (single forms),
+   `SolveResult`, `set_essential_values`, a public `cache_key` that
+   composite operators (sums, products, transposes, pairing adjoints) and
+   `MultiOperator` forward from their operands, and Python operators
+   solved matrix-free. Differences: single-form problems are 1x1 block
+   problems inside; the right-hand side is lifted with the full operator
+   (`apply_full`, which reads the solution form's boundary data, the
+   essential values and the constant part of an affine composed operator)
+   instead of a separate boundary lift; zero diagonal blocks of a
+   `MATNEST` become explicit zero diagonals (PETSc's Schur complement
+   otherwise falls back to host vectors); with essential conditions a
+   changed operator is reassembled and eliminated rather than refilled in
+   place; `inverse()` keeps `KSPOptions` and reports divergence as
+   `inverse(name): LinearSolver: KSP diverged (...)`. Not done:
+   `solve_transpose` ignores essential conditions and null spaces.
 6. **`NonlinearProblem`, `NonlinearSolver`**: Jacobian modes, essential and
    natural conditions, `attach`/`SnesResidual` replaced, advection example
    moved, nonlinear Poisson example.

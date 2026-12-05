@@ -37,6 +37,7 @@ add_executable(declib_tests
   test_skew.cpp
   test_composed.cpp
   test_multi.cpp
+  test_solvers.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.

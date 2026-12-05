@@ -31,7 +31,8 @@ Implemented and tested on CPU (OpenMP backend):
   coefficients from functions, per-cell values, 0-forms or checkpoint files,
   and the weighted codifferential, Hodge Laplacian and mass (`MaterialSet`).
 - Operator algebra: composition, sums, scaling, transpose, identity,
-  diagonal operators, exact diagonal inverses and Krylov (`KSP`) inverses, with type checks when
+  diagonal operators, exact diagonal inverses and Krylov (`KSP`) inverses (through
+  `LinearSolver`), with type checks when
   operators are built.
 - One capability contract for every operator, checked by a single test:
   action, matrix-free adjoint action (coefficient transpose and pairing
@@ -75,6 +76,13 @@ Implemented and tested on CPU (OpenMP backend):
   full operator contract, assembled as `MATNEST` or as one monolithic
   matrix, essential conditions on mixed systems, and block Jacobians of
   bilinear operators (`BilinearOperator::jacobian`).
+- Linear problems and solvers (`LinearProblem`, `LinearSolver`,
+  `NullSpace`) on PETSc `KSP`: essential conditions eliminated and natural
+  boundary data moved to the right-hand side automatically, null spaces and
+  transpose null spaces, block systems as `MATNEST` with `PCFIELDSPLIT`
+  splits named after the components and a user Schur complement
+  preconditioner, matrices refilled only when the operator changes, and no
+  `KSP` for identity and diagonal problems (explicit time stepping).
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in

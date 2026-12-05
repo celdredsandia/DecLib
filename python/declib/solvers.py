@@ -1,0 +1,302 @@
+"""Linear problems :math:`A x = b` and their solution on PETSc ``KSP``.
+
+A :class:`LinearProblem` holds what to solve (operator, right-hand side,
+preconditioner operator, null spaces); a :class:`LinearSolver` holds how
+(one ``KSP``, configured from the options database under its prefix).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import enum
+
+from declib import _core
+from declib.forms import Form, FormSpace, MultiForm, MultiFormSpace
+from declib.operators import LinearOperator, MultiOperator
+
+
+class NullSpace:
+    """A set of vectors spanning the kernel of an operator (or of its transpose).
+
+    Mirror of :cpp:class:`declib::NullSpace`. Build one with
+    :meth:`constants` or :meth:`from_forms`; the vectors are copied and
+    orthonormalized. :meth:`LinearProblem.set_null_space` attaches it.
+    """
+
+    def __init__(self):
+        self._impl = _core.NullSpace()
+        self._space = None
+
+    @classmethod
+    def _make(cls, impl, space) -> NullSpace:
+        out = cls.__new__(cls)
+        out._impl, out._space = impl, space
+        return out
+
+    @classmethod
+    def constants(cls, space: FormSpace | MultiFormSpace, component: int | str | None = None) -> NullSpace:
+        """The constants of ``space``: ones on 0-forms, the cell measures on :math:`n`-forms.
+
+        For a :class:`~declib.forms.MultiFormSpace`, the constants of
+        ``component`` (an index or a name), zero in the other components.
+        See :cpp:func:`declib::NullSpace::constants`. Raises ``TypeError``
+        unless the degree is 0 or :math:`n`.
+        """
+        if isinstance(space, MultiFormSpace):
+            if component is None:
+                raise TypeError("NullSpace.constants: name the component of a multi-form space")
+            i = space.index(component) if isinstance(component, str) else component
+            return cls._make(_core.NullSpace.constants_multi(space._impl, i), space)
+        if component is not None:
+            raise TypeError("NullSpace.constants: component applies only to multi-form spaces")
+        return cls._make(_core.NullSpace.constants(space._impl), MultiFormSpace([space]))
+
+    @classmethod
+    def from_forms(cls, forms: list[Form] | list[MultiForm]) -> NullSpace:
+        """The span of ``forms``, all of one space (for instance harmonic forms).
+
+        Raises ``TypeError`` for an empty list, mixed spaces or linearly
+        dependent forms.
+        """
+        forms = list(forms)
+        if not forms:
+            raise TypeError("NullSpace.from_forms: no forms")
+        if isinstance(forms[0], MultiForm):
+            return cls._make(_core.NullSpace.from_multi_forms([f._impl for f in forms]), forms[0].space)
+        return cls._make(_core.NullSpace.from_forms([f._impl for f in forms]), MultiFormSpace([forms[0].space]))
+
+    def __len__(self) -> int:
+        return self._impl.size()
+
+    @property
+    def vectors(self) -> list[MultiForm]:
+        """The orthonormalized vectors, as multi-forms (one component for a single form space)."""
+        return [MultiForm._from_impl(self._space, v) for v in self._impl.vectors()]
+
+
+def _operator_impl(A: LinearOperator):
+    impl = getattr(A, "_impl", None)
+    return impl if impl is not None else _core.python_operator(A)
+
+
+class LinearProblem:
+    """The data of a linear system :math:`A x = b`: what to solve, not how.
+
+    Mirror of :cpp:class:`declib::LinearProblem`. Boundary conditions come
+    from the spaces and forms: essential conditions of the domain spaces
+    are imposed by elimination, and natural boundary data of the solution
+    form passed to :meth:`LinearSolver.solve` (and the constant part of an
+    affine :class:`~declib.composed.ComposedOperator`) move to the
+    right-hand side.
+
+    Parameters
+    ----------
+    A : LinearOperator, MultiOperator or ComposedOperator
+        The operator: one form, a block system, or a linear or affine
+        composed operator.
+    b : Form or MultiForm
+        The right-hand side, in the range of ``A``; copied (see :attr:`rhs`).
+        A composed operator takes a :class:`~declib.forms.Form` when it has
+        one argument and one output, otherwise a
+        :class:`~declib.forms.MultiForm` of its outputs.
+    """
+
+    def __init__(self, A, b: Form | MultiForm):
+        from declib.composed import ComposedOperator
+
+        self._refs = (A,)
+        if isinstance(A, ComposedOperator):
+            if isinstance(b, MultiForm):
+                impl = _core.LinearProblem.from_composed(A._impl, b._impl)
+                self._set(impl, A.domain_space, A.range_space, False)
+            else:
+                impl = _core.LinearProblem.from_composed_single(A._impl, b._impl)
+                self._set(impl, MultiFormSpace([A.domains[0]]), MultiFormSpace([A.range]), True)
+        elif isinstance(A, MultiOperator):
+            self._set(_core.LinearProblem.from_multi(A._impl, b._impl), A.domain, A.range, False)
+        elif isinstance(b, MultiForm):
+            raise TypeError("LinearProblem: a LinearOperator takes a Form right-hand side")
+        else:
+            impl = _core.LinearProblem.from_operator(_operator_impl(A), b._impl)
+            self._set(impl, MultiFormSpace([A.domain]), MultiFormSpace([A.range]), True)
+
+    def _set(self, impl, domain: MultiFormSpace, range: MultiFormSpace, single: bool) -> None:
+        # The C++ problem may have built its own multi-form spaces; keep the
+        # Python component spaces with its handles.
+        self._impl = impl
+        self.domain = MultiFormSpace._from_impl(domain.components, impl.domain())
+        """Space of the solution (a multi-form space; one component for single-form problems)."""
+        self.range = MultiFormSpace._from_impl(range.components, impl.range())
+        """Space of the right-hand side."""
+        self.is_single = single
+        """Whether the solution is a :class:`~declib.forms.Form` (not a multi-form)."""
+        self._rhs = None
+
+    @classmethod
+    def identity(cls, space: FormSpace | MultiFormSpace) -> LinearProblem:
+        """The problem :math:`x = b` on ``space``, for explicit time stepping.
+
+        :meth:`LinearSolver.solve` copies the right-hand side into the
+        solution and sets the essential values, without a ``KSP``.
+        """
+        out = cls.__new__(cls)
+        out._refs = ()
+        if isinstance(space, MultiFormSpace):
+            out._set(_core.LinearProblem.identity_multi(space._impl), space, space, False)
+        else:
+            W = MultiFormSpace([space])
+            out._set(_core.LinearProblem.identity(space._impl), W, W, True)
+        return out
+
+    @property
+    def is_identity_problem(self) -> bool:
+        """Whether this problem came from :meth:`identity`."""
+        return self._impl.is_identity_problem()
+
+    @property
+    def rhs(self) -> Form | MultiForm:
+        """The right-hand side, which may be changed between solves (a view, not a copy)."""
+        if self._rhs is None:
+            m = MultiForm._from_impl(self.range, self._impl.rhs())
+            self._rhs = (m, m[0]) if self.is_single else (m, m)
+        return self._rhs[1]
+
+    def set_preconditioner(self, P: LinearOperator | MultiOperator) -> None:
+        """Assemble ``P`` for the preconditioner (``Pmat``) instead of :math:`A`.
+
+        Needed with ``matrix_free=True`` for anything but ``-pc_type none``.
+        """
+        self._refs += (P,)
+        if isinstance(P, MultiOperator):
+            self._impl.set_preconditioner_multi(P._impl)
+        else:
+            self._impl.set_preconditioner(_operator_impl(P))
+
+    def set_null_space(self, kernel: NullSpace, transpose: NullSpace | None = None) -> None:
+        """The kernel of :math:`A` and, for a non-symmetric :math:`A`, the kernel of :math:`A^T`.
+
+        The transpose null space makes a singular system consistent: the
+        solver removes it from the right-hand side. See
+        :cpp:func:`declib::LinearProblem::set_null_space`.
+        """
+        self._impl.set_null_space(kernel._impl, (transpose or NullSpace())._impl)
+
+    def set_schur_preconditioner(self, S: LinearOperator) -> None:
+        """The operator assembled to precondition the Schur complement of a two-component system.
+
+        Used with ``-pc_fieldsplit_type schur``; ``S`` maps the second
+        component to itself. With the exact Schur complement
+        :math:`-A_{10} A_{00}^{-1} A_{01}` the field split converges in one
+        outer iteration. See
+        :cpp:func:`declib::LinearProblem::set_schur_preconditioner`.
+        """
+        self._refs += (S,)
+        self._impl.set_schur_preconditioner(_operator_impl(S))
+
+
+class SolverStrategy(enum.Enum):
+    """How :class:`LinearSolver` solves; see :cpp:enum:`declib::SolverStrategy`."""
+
+    AUTO = "auto"
+    """Copy for an identity operator, pointwise division for a diagonal one, ``KSP`` otherwise."""
+    KRYLOV = "krylov"
+    """Always a ``KSP``."""
+
+
+@dataclasses.dataclass(frozen=True)
+class SolveResult:
+    """What a solve did; see :cpp:struct:`declib::SolveResult`."""
+
+    converged: bool
+    """True unless the ``KSP`` diverged."""
+    reason: int
+    """The ``KSPConvergedReason`` (0 when no ``KSP`` ran)."""
+    iterations: int
+    """Krylov iterations (0 for the identity and diagonal paths)."""
+    residual_norm: float
+    """Final residual norm reported by the ``KSP`` (0 when none ran)."""
+    used_ksp: bool
+    """False for the identity and diagonal paths."""
+
+
+class LinearSolver:
+    """Solves :class:`LinearProblem` instances with one PETSc ``KSP``.
+
+    Mirror of :cpp:class:`declib::LinearSolver`. The ``KSP`` is configured
+    from the options database under ``prefix``, so ``-ksp_type``,
+    ``-pc_type``, monitors and ``-ksp_view`` work. The matrix is assembled
+    when the problem is set and reassembled when the operator changes (a
+    frozen form or a parameter changed). Block systems use ``MATNEST`` and
+    ``PCFIELDSPLIT`` with one split per component, named after the
+    components, so ``-fieldsplit_<name>_pc_type`` works.
+
+    Parameters
+    ----------
+    comm : mpi4py.MPI.Comm or petsc4py.PETSc.Comm, optional
+        The communicator of the problems; the default is ``PETSC_COMM_WORLD``.
+    prefix : str
+        Options prefix of the ``KSP`` (and of ``-<prefix>declib_mat_type``).
+    rtol, atol : float
+        Relative and absolute tolerances.
+    max_it : int
+        Maximum number of iterations.
+    matrix_free : bool
+        Use the operator's shell as ``Amat``; the preconditioner operator (or
+        the operator) is assembled as ``Pmat``.
+    strategy : SolverStrategy
+        :attr:`SolverStrategy.AUTO` skips the ``KSP`` for identity and
+        diagonal operators.
+    throw_on_divergence : bool
+        Raise ``RuntimeError`` when the ``KSP`` diverges; otherwise report it in
+        the :class:`SolveResult`.
+    initial_guess_nonzero : bool
+        Start the iteration from the solution form's values.
+    essential_conditions : bool
+        Impose the essential conditions of the domain spaces.
+    mat_type : str
+        Matrix type; empty for ``aijkokkos`` (single forms) or ``nest`` (block
+        systems), unless ``-<prefix>declib_mat_type`` is set.
+    """
+
+    def __init__(self, comm=None, prefix: str = "", rtol: float = 1e-10, atol: float = 1e-50,
+                 max_it: int = 10000, matrix_free: bool = False, strategy: SolverStrategy = SolverStrategy.AUTO,
+                 throw_on_divergence: bool = True, initial_guess_nonzero: bool = False,
+                 essential_conditions: bool = True, mat_type: str = ""):
+        self._impl = _core.LinearSolver(comm, prefix, rtol, atol, max_it, matrix_free, SolverStrategy(strategy).value,
+                                        throw_on_divergence, initial_guess_nonzero, essential_conditions, mat_type)
+        self._problem = None
+
+    @property
+    def problem(self) -> LinearProblem | None:
+        """The problem; setting it assembles the matrix and configures the ``KSP``."""
+        return self._problem
+
+    @problem.setter
+    def problem(self, problem: LinearProblem) -> None:
+        self._impl.set_problem(problem._impl)
+        self._problem = problem
+
+    @property
+    def ksp(self):
+        """The ``petsc4py.PETSc.KSP``, or ``None`` before a problem is set and on the identity and diagonal paths."""
+        return self._impl.ksp()
+
+    def solve(self, x: Form | MultiForm, b: Form | MultiForm | None = None) -> SolveResult:
+        """Solve into ``x``, with the problem's right-hand side or with ``b``.
+
+        ``x`` provides the natural boundary data (and the initial guess with
+        ``initial_guess_nonzero``) and receives the solution, including the
+        prescribed essential values.
+        """
+        if self._problem is None:
+            raise RuntimeError("LinearSolver.solve: no problem set")
+        multi = isinstance(x, MultiForm)
+        if b is None:
+            r = self._impl.solve_multi(x._impl) if multi else self._impl.solve(x._impl)
+        else:
+            r = self._impl.solve_rhs_multi(b._impl, x._impl) if multi else self._impl.solve_rhs(b._impl, x._impl)
+        return SolveResult(**r)
+
+    def solve_transpose(self, x: Form, b: Form) -> SolveResult:
+        """Solve :math:`A^T x = b` for a single-form problem (no essential conditions)."""
+        return SolveResult(**self._impl.solve_transpose(b._impl, x._impl))

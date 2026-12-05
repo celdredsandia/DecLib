@@ -25,6 +25,12 @@ Each layer depends only on the layers below it.
      - pybind11 module ``declib._core`` plus the pure-Python ``declib`` package;
        ``declib.post`` reads checkpoint files with h5py and NumPy only and
        does not need the extension
+   * - Solvers
+     - :cpp:class:`declib::LinearProblem` (what to solve: operator,
+       right-hand side, preconditioner operator, null spaces) and
+       :cpp:class:`declib::LinearSolver` (how: one ``KSP``, ``MATNEST`` and
+       ``PCFIELDSPLIT`` for block systems, no ``KSP`` for identity and
+       diagonal problems)
    * - Operators
      - :cpp:class:`declib::LinearOperator`, :cpp:class:`declib::BilinearOperator`,
        :cpp:class:`declib::NonlinearOperator`, :cpp:class:`declib::Functional`,

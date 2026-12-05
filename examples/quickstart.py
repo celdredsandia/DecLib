@@ -28,3 +28,15 @@ err = u.copy()
 err *= -8 * math.pi**2
 err -= f
 print(f"max |lap u + 8 pi^2 u| / (8 pi^2) = {err.norm('max') / (8 * math.pi**2):.3e}")
+
+# Solve -lap u = g. On the periodic square the Hodge Laplacian has the
+# constants in its kernel: the solver removes them.
+g = V0.from_function(lambda x, y: 8 * math.pi**2 * u_exact(x, y))
+problem = dl.LinearProblem(dl.hodge_laplacian(V0), g)
+problem.set_null_space(dl.NullSpace.constants(V0))
+solver = dl.LinearSolver(rtol=1e-10)
+solver.problem = problem
+w = V0.zeros()
+result = solver.solve(w)
+w -= u
+print(f"Poisson solve: {result.iterations} iterations, max error {w.norm('max'):.3e}")

@@ -269,6 +269,10 @@ with zero owned values and the boundary data:
    rhs.axpy(-1.0, L(lift))
    dl.inverse(L).apply(rhs, u)
 
+:cpp:class:`declib::LinearSolver` does this lift itself: it reads the
+boundary data of the solution form and moves :math:`A(\mathrm{lift})` to the
+right-hand side (:doc:`solvers`).
+
 Changing the boundary data of a form changes :cpp:func:`declib::Form::state`,
 so operators that hold the form as a frozen argument rebuild their cached
 matrices.

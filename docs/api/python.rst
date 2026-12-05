@@ -26,5 +26,6 @@ Package
    operators
    pointwise
    composed
+   solvers
    io
    post

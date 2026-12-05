@@ -155,6 +155,18 @@ machines with fewer cores.
    approximate WENO Jacobians, ``as_multi_linear`` against the block
    algebra in 1D–3D); and ``BilinearOperator::jacobian`` and
    ``approximate_jacobian`` for wedges and interior products.
+``test_solvers.cpp``
+   Linear problems and solvers: essential conditions hold exactly and the
+   equations hold elsewhere (Poisson in 1D–3D, both mappings, assembled and
+   matrix-free with a preconditioner operator, a second solve after a
+   right-hand side change); natural boundary data at second order; the
+   periodic Poisson problem with a constant null space and a transpose null
+   space (an inconsistent right-hand side still converges); the mixed
+   Poisson problem with ``PCFIELDSPLIT`` and the exact Schur complement
+   (one outer iteration, agreement with the eliminated system and with a
+   monolithic solve) in 1D–3D and both mappings; identity and diagonal
+   problems solved without a ``KSP``; the matrix following a frozen form;
+   linear and affine composed operators; and divergence and type errors.
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -288,6 +300,13 @@ assembly, transposes, pairing adjoint) in 1D–3D, block algebra,
 ``block_diag`` and ``identity``, essential conditions on a mixed system,
 composed operators with several outputs (blocks, sweeps, Taylor test,
 ``as_multi_linear``) and bilinear Jacobians.
+
+``python/tests/test_solvers.py`` checks linear problems and solvers through
+the Python interface: Poisson with essential conditions at second order, the
+periodic Poisson problem with null spaces, ``NullSpace`` errors, identity and
+diagonal problems without a ``KSP``, the mixed Poisson field split with the
+exact Schur complement, a Python ``LinearOperator`` solved matrix-free, an
+affine composed operator and divergence reporting.
 
 ``python/tests/test_pointwise.py`` checks the pointwise functions, the
 ``Form`` arithmetic operators, Jacobians (Taylor test, central differences

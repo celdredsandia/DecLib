@@ -174,6 +174,29 @@ struct PyMultiOp {
     MultiOpPtr p;
 };
 
+struct PyNullSpace {
+    NullSpace n;
+};
+
+struct PyProblem {
+    LinearProblemPtr p;
+};
+
+struct PySolver {
+    std::shared_ptr<LinearSolver> s;
+};
+
+py::dict solve_result(const SolveResult& r)
+{
+    py::dict d;
+    d["converged"] = r.converged;
+    d["reason"] = r.reason;
+    d["iterations"] = r.iterations;
+    d["residual_norm"] = r.residual_norm;
+    d["used_ksp"] = r.used_ksp;
+    return d;
+}
+
 PointwiseFunction pointwise_function(const std::string& s)
 {
     static const std::map<std::string, PointwiseFunction> names = {
@@ -217,6 +240,7 @@ public:
     Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
     bool is_identity() const noexcept override { return op_->is_identity(); }
+    PetscObjectState cache_key() const override { return op_->cache_key(); }
     std::string name() const override { return op_->name(); }
 
 private:
@@ -1128,6 +1152,91 @@ PYBIND11_MODULE(_core, m)
         for (const auto& x : args) a.push_back(x.e);
         return PyComposed{ComposedOperator::create(o, a, name)};
     });
+
+    // Linear problems and solvers.
+    py::class_<PyNullSpace>(m, "NullSpace")
+        .def(py::init([] { return PyNullSpace{}; }))
+        .def_static("constants", [](const PySpace& s) { return PyNullSpace{NullSpace::constants(s.p)}; })
+        .def_static("constants_multi",
+                    [](const PyMultiSpace& W, std::size_t i) { return PyNullSpace{NullSpace::constants(W.p, i)}; })
+        .def_static("from_forms", [](const std::vector<PyForm>& f) { return PyNullSpace{NullSpace::from_forms(form_ptrs(f))}; })
+        .def_static("from_multi_forms", [](const std::vector<PyMultiForm>& f) {
+            std::vector<const MultiForm*> x;
+            for (const auto& g : f) x.push_back(g.p.get());
+            return PyNullSpace{NullSpace::from_forms(x)};
+        })
+        .def("size", [](const PyNullSpace& N) { return N.n.size(); })
+        .def("space", [](const PyNullSpace& N) -> std::optional<PyMultiSpace> {
+            if (!N.n.space()) return std::nullopt;
+            return PyMultiSpace{N.n.space()};
+        })
+        .def("vectors", [](const PyNullSpace& N) {
+            std::vector<PyMultiForm> v;
+            for (const auto& x : N.n.vectors()) v.push_back(PyMultiForm{x});
+            return v;
+        });
+
+    m.def("python_operator", [](const py::object& op) { return PyOp{python_linear(op)}; });
+
+    py::class_<PyProblem>(m, "LinearProblem")
+        .def_static("from_operator", [](const PyOp& A, const PyForm& b) { return PyProblem{LinearProblem::create(A.p, *b.p)}; })
+        .def_static("from_multi", [](const PyMultiOp& A, const PyMultiForm& b) {
+            return PyProblem{LinearProblem::create(A.p, *b.p)};
+        })
+        .def_static("from_composed", [](const PyComposed& G, const PyMultiForm& b) {
+            return PyProblem{LinearProblem::create(G.p, *b.p)};
+        })
+        .def_static("from_composed_single", [](const PyComposed& G, const PyForm& b) {
+            return PyProblem{LinearProblem::create(G.p, *b.p)};
+        })
+        .def_static("identity", [](const PySpace& s) { return PyProblem{LinearProblem::identity(s.p)}; })
+        .def_static("identity_multi", [](const PyMultiSpace& W) { return PyProblem{LinearProblem::identity(W.p)}; })
+        .def("rhs", [](const PyProblem& P) { return PyMultiForm{std::shared_ptr<MultiForm>(P.p, &P.p->rhs())}; })
+        .def("domain", [](const PyProblem& P) { return PyMultiSpace{P.p->domain()}; })
+        .def("range", [](const PyProblem& P) { return PyMultiSpace{P.p->range()}; })
+        .def("is_single", [](const PyProblem& P) { return P.p->is_single(); })
+        .def("is_identity_problem", [](const PyProblem& P) { return P.p->is_identity_problem(); })
+        .def("op", [](const PyProblem& P) -> std::optional<PyMultiOp> {
+            if (!P.p->op()) return std::nullopt;
+            return PyMultiOp{P.p->op()};
+        })
+        .def("set_preconditioner", [](PyProblem& P, const PyOp& A) { P.p->set_preconditioner(A.p); })
+        .def("set_preconditioner_multi", [](PyProblem& P, const PyMultiOp& A) { P.p->set_preconditioner(A.p); })
+        .def("set_null_space", [](PyProblem& P, const PyNullSpace& N, const PyNullSpace& T) { P.p->set_null_space(N.n, T.n); })
+        .def("set_schur_preconditioner", [](PyProblem& P, const PyOp& S) { P.p->set_schur_preconditioner(S.p); });
+
+    py::class_<PySolver>(m, "LinearSolver")
+        .def(py::init([](const py::object& comm, const std::string& prefix, Real rtol, Real atol, PetscInt max_it,
+                         bool matrix_free, const std::string& strategy, bool throw_on_divergence,
+                         bool initial_guess_nonzero, bool essential_conditions, const std::string& mat_type) {
+            LinearSolverOptions o;
+            o.prefix = prefix;
+            o.rtol = rtol;
+            o.atol = atol;
+            o.max_it = max_it;
+            o.matrix_free = matrix_free;
+            if (strategy == "auto") o.strategy = SolverStrategy::Auto;
+            else if (strategy == "krylov") o.strategy = SolverStrategy::Krylov;
+            else throw py::value_error("unknown solver strategy " + strategy);
+            o.throw_on_divergence = throw_on_divergence;
+            o.initial_guess_nonzero = initial_guess_nonzero;
+            o.essential_conditions = essential_conditions;
+            o.mat_type = mat_type;
+            return PySolver{std::make_shared<LinearSolver>(as_comm(comm), o)};
+        }))
+        .def("set_problem", [](PySolver& S, const PyProblem& P) { S.s->set_problem(P.p); })
+        .def("ksp", [](const PySolver& S) -> py::object {
+            KSP ksp = S.s->ksp();
+            if (!ksp) return py::none();
+            return py::reinterpret_steal<py::object>(PyPetscKSP_New(ksp));
+        })
+        .def("solve", [](PySolver& S, PyForm& x) { return solve_result(S.s->solve(*x.p)); })
+        .def("solve_multi", [](PySolver& S, PyMultiForm& x) { return solve_result(S.s->solve(*x.p)); })
+        .def("solve_rhs", [](PySolver& S, const PyForm& b, PyForm& x) { return solve_result(S.s->solve(*b.p, *x.p)); })
+        .def("solve_rhs_multi",
+             [](PySolver& S, const PyMultiForm& b, PyMultiForm& x) { return solve_result(S.s->solve(*b.p, *x.p)); })
+        .def("solve_transpose",
+             [](PySolver& S, const PyForm& b, PyForm& x) { return solve_result(S.s->solve_transpose(*b.p, *x.p)); });
 
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))

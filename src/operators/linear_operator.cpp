@@ -1,4 +1,5 @@
 #include "declib/operators/linear_operator.hpp"
+#include "declib/solvers/linear_solver.hpp"
 
 #include <utility>
 #include <vector>
@@ -172,6 +173,7 @@ public:
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
     bool is_identity() const noexcept override { return A_->is_identity() && B_->is_identity(); }
+    PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
     std::string name() const override { return "(" + A_->name() + " * " + B_->name() + ")"; }
 
 private:
@@ -214,6 +216,7 @@ public:
         return a.release();
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
+    PetscObjectState cache_key() const override { return A_->cache_key() + B_->cache_key(); }
     std::string name() const override
     {
         return "(" + std::to_string(a_) + " " + A_->name() + " + " + std::to_string(b_) + " " + B_->name() + ")";
@@ -254,6 +257,7 @@ public:
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     bool is_identity() const noexcept override { return a_ == Scalar(1) && A_->is_identity(); }
+    PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return std::to_string(a_) + " " + A_->name(); }
 
 private:
@@ -305,6 +309,7 @@ public:
     Mat assemble_transpose(MatType type) const override { return A_->assemble(type); }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     bool is_identity() const noexcept override { return A_->is_identity(); }
+    PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return A_->name() + "^T"; }
 
 private:
@@ -353,6 +358,7 @@ public:
         return t;
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
+    PetscObjectState cache_key() const override { return A_->cache_key(); }
     std::string name() const override { return A_->name() + "^dagger"; }
 
 private:
@@ -372,24 +378,18 @@ public:
             DECLIB_PETSC(VecReciprocal(diag_.v));
             return;
         }
-        DECLIB_PETSC(KSPCreate(PetscObjectComm(reinterpret_cast<PetscObject>(A_->domain()->dm())), &ksp_));
-        if (options_.preconditioner) {
-            // Matrix-free operator, assembled preconditioner.
-            amat_.m = A_->shell();
-            pmat_.m = options_.preconditioner->assemble(MATAIJKOKKOS);
-            DECLIB_PETSC(KSPSetOperators(ksp_, amat_.m, pmat_.m));
-        } else {
-            amat_.m = A_->assemble(MATAIJKOKKOS);
-            DECLIB_PETSC(KSPSetOperators(ksp_, amat_.m, amat_.m));
-        }
-        if (!options_.prefix.empty()) DECLIB_PETSC(KSPSetOptionsPrefix(ksp_, options_.prefix.c_str()));
-        DECLIB_PETSC(KSPSetTolerances(ksp_, options_.rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
-        DECLIB_PETSC(KSPSetFromOptions(ksp_));
-    }
-    ~Inverse() override
-    {
-        KSPDestroy(&ksp_);
-        KSPDestroy(&ksp_t_);
+        // Matrix-free operator with an assembled preconditioner, or the
+        // assembled operator; one KSP code path through LinearSolver.
+        auto problem = LinearProblem::create(A_, A_->range()->zeros());
+        if (options_.preconditioner) problem->set_preconditioner(options_.preconditioner);
+        LinearSolverOptions o;
+        o.prefix = options_.prefix;
+        o.rtol = options_.rtol;
+        o.matrix_free = options_.preconditioner != nullptr;
+        o.strategy = SolverStrategy::Krylov;
+        o.essential_conditions = false;
+        solver_ = std::make_unique<LinearSolver>(PetscObjectComm(reinterpret_cast<PetscObject>(A_->domain()->dm())), o);
+        solver_->set_problem(std::move(problem));
     }
     const SpacePtr& domain() const noexcept override { return A_->range(); }
     const SpacePtr& range() const noexcept override { return A_->domain(); }
@@ -399,8 +399,7 @@ public:
             DECLIB_PETSC(VecPointwiseMult(y.global_vec(), diag_.v, x.global_vec()));
             return;
         }
-        DECLIB_PETSC(KSPSolve(ksp_, x.global_vec(), y.global_vec()));
-        check(ksp_);
+        run([&] { (void)solver_->solve(x, y); });
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
@@ -408,17 +407,7 @@ public:
             apply(y, x);
             return;
         }
-#if PETSC_VERSION_GE(3, 26, 0)
-        DECLIB_PETSC(KSPSolveTranspose(ksp_, y.global_vec(), x.global_vec()));
-        check(ksp_);
-#else
-        // PETSc 3.22 crashes in PCApplyTranspose_BJacobi_Singleblock on
-        // Kokkos vectors (VecPlaceArray on a block vector created without an
-        // array), so solve with the assembled transpose instead.
-        if (!ksp_t_) setup_transpose();
-        DECLIB_PETSC(KSPSolve(ksp_t_, y.global_vec(), x.global_vec()));
-        check(ksp_t_);
-#endif
+        run([&] { (void)solver_->solve_transpose(y, x); });
     }
     OpPtr pairing_adjoint() const override { return inverse(A_->pairing_adjoint(), options_); }
     Mat assemble(MatType type) const override
@@ -433,38 +422,23 @@ public:
     std::string name() const override { return "inverse(" + A_->name() + ")"; }
 
 private:
-    // The transposed system A^T x = y as a KSP of its own, configured like ksp_.
-    void setup_transpose() const
+    // Divergence errors name the inverse.
+    template <class F>
+    void run(F&& f) const
     {
-        DECLIB_PETSC(KSPCreate(PetscObjectComm(reinterpret_cast<PetscObject>(A_->domain()->dm())), &ksp_t_));
-        if (options_.preconditioner) {
-            amat_t_.m = transpose(A_)->shell();
-            pmat_t_.m = options_.preconditioner->assemble_transpose(MATAIJKOKKOS);
-            DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_.m, pmat_t_.m));
-        } else {
-            amat_t_.m = A_->assemble_transpose(MATAIJKOKKOS);
-            DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_.m, amat_t_.m));
+        try {
+            f();
+        } catch (const PetscException&) {
+            throw;
+        } catch (const Error& e) {
+            throw Error("inverse(" + A_->name() + "): " + e.what());
         }
-        if (!options_.prefix.empty()) DECLIB_PETSC(KSPSetOptionsPrefix(ksp_t_, options_.prefix.c_str()));
-        DECLIB_PETSC(KSPSetTolerances(ksp_t_, options_.rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
-        DECLIB_PETSC(KSPSetFromOptions(ksp_t_));
-    }
-
-    void check(KSP ksp) const
-    {
-        KSPConvergedReason reason;
-        DECLIB_PETSC(KSPGetConvergedReason(ksp, &reason));
-        if (reason < 0)
-            throw Error("inverse(" + A_->name() + "): KSP diverged (" + KSPConvergedReasons[reason] + ")");
     }
 
     OpPtr A_;
     KSPOptions options_;
     VecHolder diag_;
-    MatHolder amat_, pmat_;
-    mutable MatHolder amat_t_, pmat_t_;
-    KSP ksp_ = nullptr;
-    mutable KSP ksp_t_ = nullptr;
+    std::unique_ptr<LinearSolver> solver_;
 };
 
 } // namespace
