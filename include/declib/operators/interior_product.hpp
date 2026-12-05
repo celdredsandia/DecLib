@@ -279,8 +279,10 @@ private:
     std::shared_ptr<const detail::InteriorKernel> kernel_;
 
 public:
-    /// @brief Internal: the structured-grid kernel (used by LieDerivative).
+    /// @cond INTERNAL
+    // The structured-grid kernel (used by LieDerivative's boundary closure).
     [[nodiscard]] const std::shared_ptr<const detail::InteriorKernel>& kernel() const noexcept { return kernel_; }
+    /// @endcond
 };
 
 /**
