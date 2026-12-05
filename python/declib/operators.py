@@ -111,9 +111,19 @@ class LinearOperator:
         """Refill ``mat``, returned earlier by :meth:`assemble`, with the current coefficients.
 
         The matrix object stays the same, so a ``KSP`` or ``SNES`` holding it
-        sees the new values. See :cpp:func:`declib::LinearOperator::assemble_into`.
+        sees the new values. Products keep their symbolic phase between
+        refills while the factors' sparsity patterns stay the same. See
+        :cpp:func:`declib::LinearOperator::assemble_into`.
         """
         self._impl.assemble_into(mat)
+
+    @property
+    def symbolic_products(self) -> int:
+        """Symbolic matrix-product phases run by :meth:`assemble_into` (for tests and diagnostics).
+
+        See :cpp:func:`declib::LinearOperator::symbolic_products`.
+        """
+        return self._impl.symbolic_products()
 
 
 def _check_same_spaces(a: LinearOperator, b: LinearOperator) -> None:

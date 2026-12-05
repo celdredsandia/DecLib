@@ -65,13 +65,19 @@ tolerances, the iteration limit, the matrix type, whether to start from the
 values of ``x`` and whether a diverged solve throws (the default) or is
 reported in the :cpp:struct:`declib::SolveResult`.
 
-The matrix is assembled when the problem is set. It is assembled again,
-and the preconditioner rebuilt, only when the operator's
-:cpp:func:`declib::LinearOperator::cache_key` changes, which happens when a
-form the operator holds by reference (a frozen argument of ``fix_left`` or a
-Jacobian point) changes. Composite operators (sums, products, transposes)
-report the keys of their operands, so a solver for
-:math:`L + \star\, (w \wedge \cdot)` follows changes of :math:`w`.
+The matrix is assembled when the problem is set. It is refilled in place
+(:cpp:func:`declib::LinearOperator::assemble_into`), with the essential
+conditions eliminated again, and the preconditioner rebuilt, only when the
+operator's :cpp:func:`declib::LinearOperator::cache_key` changes, which
+happens when a form the operator holds by reference (a frozen argument of
+``fix_left`` or a Jacobian point) changes. Composite operators (sums,
+products, transposes) report the keys of their operands, so a solver for
+:math:`L + \star\, (w \wedge \cdot)` follows changes of :math:`w`. The
+``KSP`` keeps the same ``Mat``, and the products inside the operator keep
+the symbolic phase of their matrix products (``MAT_REUSE_MATRIX``): only the
+numeric phase is redone while the factors' sparsity patterns stay the same
+(:cpp:func:`declib::LinearOperator::symbolic_products` counts the symbolic
+phases).
 
 With ``matrix_free``, the operator's shell is ``Amat`` and the preconditioner
 operator (:cpp:func:`declib::LinearProblem::set_preconditioner`), assembled, is
@@ -166,6 +172,25 @@ is :math:`\star 1`, the dual cell measures:
 The quickstart solves the periodic Poisson problem with the constants alone,
 which is enough for a consistent right-hand side.
 
+Transposed solves
+-----------------
+
+:cpp:func:`declib::LinearSolver::solve_transpose` solves :math:`A^T x = b`
+with the problem's matrix and preconditioner, for adjoint problems and
+sensitivities, on single forms and block systems alike. With essential
+conditions it solves the transpose of the eliminated system: the constrained
+values of :math:`b` are ignored and those of :math:`x` are zero, so the
+transposed solve is the adjoint of the solution map,
+:math:`\langle S b_1, b_2 \rangle = \langle b_1, S^T b_2 \rangle` for
+homogeneous conditions. The null spaces exchange roles: the transpose null
+space is removed from the iterates and the null space from the right-hand
+side.
+
+.. code-block:: python
+
+   solver.solve(x, b1)              # x = S b1
+   solver.solve_transpose(y, b2)    # y = S^T b2: x . b2 == b1 . y
+
 .. _block-systems:
 
 Block systems and field splits
@@ -183,7 +208,13 @@ the whole system.
 
 :cpp:func:`declib::LinearProblem::set_schur_preconditioner` gives the
 operator assembled to precondition the Schur complement
-(``PC_FIELDSPLIT_SCHUR_PRE_USER``). For the mixed Poisson problem,
+(``PC_FIELDSPLIT_SCHUR_PRE_USER``); setting one makes the field split a Schur
+factorization (``-pc_fieldsplit_type schur``), which options can still
+change. The essential conditions of the second component are eliminated from
+it, and it is refilled when its ``cache_key()`` changes.
+:cpp:func:`declib::schur_complement` builds the exact Schur complement
+:math:`A_{11} - A_{10} A_{00}^{-1} A_{01}` of a two-by-two block operator
+whose block :math:`A_{00}` is diagonal. For the mixed Poisson problem,
 
 .. math::
 
@@ -200,16 +231,16 @@ and the full factorization converges in one outer iteration:
    auto W = MultiFormSpace::create({Vs, d->range()}, {"sigma", "u"});
    MultiOpPtr A = MultiOperator::create({{s0, d->pairing_adjoint() * s1}, {s1 * d, nullptr}}, W);
    auto problem = LinearProblem::create(A, b);
-   problem->set_schur_preconditioner(-1.0 * (A->block(1, 0) * inverse(A->block(0, 0)) * A->block(0, 1)));
+   problem->set_schur_preconditioner(schur_complement(A));
    LinearSolver solver(PETSC_COMM_WORLD, {.prefix = "mixed_", .rtol = 1e-8});
-   solver.set_problem(problem);   // with -mixed_pc_fieldsplit_type schur -mixed_pc_fieldsplit_schur_fact_type full
+   solver.set_problem(problem);   // with -mixed_pc_fieldsplit_schur_fact_type full
 
 .. code-block:: python
 
    W = dl.MultiFormSpace([Vs, d.range], ["sigma", "u"])
    A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]], W)
    problem = dl.LinearProblem(A, b)
-   problem.set_schur_preconditioner(-1.0 * (A.block(1, 0) @ dl.inverse(A.block(0, 0)) @ A.block(0, 1)))
+   problem.set_schur_preconditioner(dl.schur_complement(A))
    solver = dl.LinearSolver(prefix="mixed_", rtol=1e-8)
    solver.problem = problem
 
@@ -225,6 +256,24 @@ non-singular.
 Zero diagonal blocks (the lower right block above) are stored as explicit
 zero diagonals in the ``MATNEST``, so the field split can form the Schur
 complement on the device.
+
+Nested field splits
+~~~~~~~~~~~~~~~~~~~
+
+With more than two components, the ``field_splits`` option
+(:cpp:member:`declib::LinearSolverOptions::field_splits`) groups them: each
+group is one outer split, named after its components joined by ``_``, and a
+group of several components is split again inside, one split per component.
+For a Stokes system with a tracer, ``{{"u", "p"}, {"c"}}`` gives the outer
+splits ``u_p`` and ``c``, and the inner splits are configured under
+``-fieldsplit_u_p_fieldsplit_u_`` and ``-fieldsplit_u_p_fieldsplit_p_``, so
+the velocity–pressure block can use a Schur factorization of its own
+(``-fieldsplit_u_p_pc_fieldsplit_type schur``) inside an additive or
+multiplicative outer split. Every component belongs to exactly one group.
+
+.. code-block:: python
+
+   solver = dl.LinearSolver(prefix="stokes_", field_splits=[["u", "p"], ["c"]])
 
 .. _nonlinear-problems:
 
@@ -324,8 +373,25 @@ assembled ``Pmat`` of every mode by a fixed linear operator.
 
 The Jacobian operators are built once per problem at an internal point,
 which each Jacobian evaluation moves to the Newton iterate before refilling
-the assembled matrices; changing :math:`\sigma`, :math:`\tau`, the shift
-operator or the mode rebuilds them at the next solve.
+the assembled matrices in place. The Jacobian reads :math:`\sigma` and
+:math:`\tau` when it is applied or assembled, so changing them between solves
+(a new step size) refills the same matrices; only making :math:`\sigma` zero
+or nonzero, a new shift operator or a new mode rebuilds them at the next
+solve.
+
+:cpp:func:`declib::NonlinearProblem::set_preconditioner_builder` gives a
+preconditioner operator that follows the Newton iterate: the builder is
+called once with the solver's linearization point and returns an operator
+holding it by reference, such as a Picard operator with coefficients frozen
+at the iterate or the Jacobian of a simpler model; it is assembled as
+``Pmat`` and refilled at every Newton step. For Jacobian-free Newton–Krylov
+on :math:`-\Delta u + u^3 = f`:
+
+.. code-block:: python
+
+   problem.jacobian_mode = dl.JacobianMode.FINITE_DIFFERENCE
+   cube = dl.PointwiseMap.power(V, 3)
+   problem.set_preconditioner_builder(lambda x: L + cube.jacobian(x))   # L + 3 diag(x^2)
 
 Boundary conditions in nonlinear problems
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -346,7 +412,21 @@ Block systems
 A composed operator with several arguments and outputs gives a block system
 on multi-forms. Its Jacobian is a ``MATNEST`` and the ``KSP`` of the ``SNES``
 uses ``PCFIELDSPLIT`` with splits named after the components, as for linear
-block systems (:ref:`block-systems`).
+block systems (:ref:`block-systems`), with the same ``field_splits`` groups
+(:cpp:member:`declib::NonlinearSolverOptions::field_splits`).
+
+:cpp:func:`declib::NonlinearProblem::set_schur_preconditioner` takes a
+builder of the Schur complement preconditioner of a two-component system:
+it is called once with the Jacobian operator the solver assembles as
+``Pmat``, which follows the iterate, and the operator it returns is
+assembled and refilled at every Newton step. :cpp:func:`declib::schur_complement`
+is such a builder; with it, a nonlinear mixed problem whose first diagonal
+block is a diagonal star takes one or two outer Krylov iterations per Newton
+step.
+
+.. code-block:: cpp
+
+   problem->set_schur_preconditioner(schur_complement);
 
 Examples
 ~~~~~~~~

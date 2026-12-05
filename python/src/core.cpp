@@ -399,10 +399,9 @@ public:
     void assemble_into(Mat A) const override { op_->assemble_into(A); }
     Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
+    std::size_t symbolic_products() const noexcept override { return op_->symbolic_products(); }
     std::string name() const override { return op_->name(); }
-
-protected:
-    PetscObjectState cache_key() const override { return 0; }
+    PetscObjectState cache_key() const override { return op_->cache_key(); }
 
 private:
     OpPtr op_;
@@ -458,6 +457,28 @@ OpPtr python_linear(const py::object& J)
     const py::object impl = py::getattr(J, "_impl", py::none());
     if (!impl.is_none()) return std::make_shared<const KeepPython>(impl.cast<PyOp>().p, J);
     return std::make_shared<const PythonLinear>(J);
+}
+
+// A Python callable held by a C++ callback: called and released with the GIL.
+struct PyCallable {
+    py::object f;
+    explicit PyCallable(py::object g) : f(std::move(g)) {}
+    PyCallable(const PyCallable&) = delete;
+    PyCallable& operator=(const PyCallable&) = delete;
+    ~PyCallable()
+    {
+        py::gil_scoped_acquire gil;
+        f = py::object();
+    }
+};
+
+// A Python operator (a MultiOperator handle, a LinearOperator or a Python
+// subclass) as a block operator between W and R.
+MultiOpPtr python_multi(const py::object& r, const MultiSpacePtr& W, const MultiSpacePtr& R)
+{
+    if (py::isinstance<PyMultiOp>(r)) return r.cast<PyMultiOp>().p;
+    if (r.is_none()) return nullptr;
+    return MultiOperator::create({{python_linear(r)}}, W, R);
 }
 
 // A NonlinearOperator implemented in Python (a declib.NonlinearOperator
@@ -860,6 +881,7 @@ PYBIND11_MODULE(_core, m)
              [](const PyOp& A, const std::string& type) { return wrap_owned(A.p->assemble_transpose(type.c_str())); },
              py::arg("type") = std::string(MATAIJKOKKOS))
         .def("assemble_into", [](const PyOp& A, const py::object& M) { A.p->assemble_into(as_mat(M)); })
+        .def("symbolic_products", [](const PyOp& A) { return A.p->symbolic_products(); })
         .def("is_diagonal", [](const PyOp& A) { return A.p->is_diagonal(); })
         .def("is_identity", [](const PyOp& A) { return A.p->is_identity(); })
         .def("name", [](const PyOp& A) { return A.p->name(); });
@@ -1099,6 +1121,7 @@ PYBIND11_MODULE(_core, m)
             G.p->apply_jacobian_transpose(form_ptrs(x), *w.p, zp, linearization(kind));
         })
         .def("structure", [](const PyComposed& G) { return structure_name(G.p->structure()); })
+        .def("num_nodes", [](const PyComposed& G) { return G.p->num_nodes(); })
         .def("has_exact_jacobian", [](const PyComposed& G) { return G.p->has_exact_jacobian(); })
         .def("as_linear", [](const PyComposed& G) { return PyOp{G.p->as_linear()}; })
         .def("as_bilinear", [](const PyComposed& G) { return PyBilinear{G.p->as_bilinear()}; })
@@ -1289,8 +1312,10 @@ PYBIND11_MODULE(_core, m)
     py::class_<PySolver>(m, "LinearSolver")
         .def(py::init([](const py::object& comm, const std::string& prefix, Real rtol, Real atol, PetscInt max_it,
                          bool matrix_free, const std::string& strategy, bool throw_on_divergence,
-                         bool initial_guess_nonzero, bool essential_conditions, const std::string& mat_type) {
+                         bool initial_guess_nonzero, bool essential_conditions, const std::string& mat_type,
+                         const std::vector<std::vector<std::string>>& field_splits) {
             LinearSolverOptions o;
+            o.field_splits = field_splits;
             o.prefix = prefix;
             o.rtol = rtol;
             o.atol = atol;
@@ -1317,7 +1342,11 @@ PYBIND11_MODULE(_core, m)
         .def("solve_rhs_multi",
              [](PySolver& S, const PyMultiForm& b, PyMultiForm& x) { return solve_result(S.s->solve(*b.p, *x.p)); })
         .def("solve_transpose",
-             [](PySolver& S, const PyForm& b, PyForm& x) { return solve_result(S.s->solve_transpose(*b.p, *x.p)); });
+             [](PySolver& S, const PyForm& b, PyForm& x) { return solve_result(S.s->solve_transpose(*b.p, *x.p)); })
+        .def("solve_transpose_multi", [](PySolver& S, const PyMultiForm& b, PyMultiForm& x) {
+            return solve_result(S.s->solve_transpose(*b.p, *x.p));
+        });
+    m.def("schur_complement", [](const PyMultiOp& A) { return PyOp{schur_complement(A.p)}; });
 
     py::class_<PyNlProblem>(m, "NonlinearProblem")
         .def_static("from_composed", [](const PyComposed& F, const PyMultiForm& b) {
@@ -1340,6 +1369,34 @@ PYBIND11_MODULE(_core, m)
         .def("set_preconditioner", [](PyNlProblem& P, std::optional<PyOp> A) { P.p->set_preconditioner(A ? A->p : OpPtr{}); })
         .def("set_preconditioner_multi", [](PyNlProblem& P, const PyMultiOp& A) { P.p->set_preconditioner(A.p); })
         .def("set_null_space", [](PyNlProblem& P, const PyNullSpace& N, const PyNullSpace& T) { P.p->set_null_space(N.n, T.n); })
+        // build(x: MultiForm handle) returns a MultiOperator handle or a LinearOperator.
+        .def("set_preconditioner_builder", [](PyNlProblem& P, const py::object& build) {
+            if (build.is_none()) {
+                P.p->set_preconditioner_builder(NonlinearProblem::PreconditionerBuilder{});
+                return;
+            }
+            auto f = std::make_shared<PyCallable>(build);
+            P.p->set_preconditioner_builder(
+                [f, W = P.p->domain(), R = P.p->range()](const MultiForm& x) -> MultiOpPtr {
+                    py::gil_scoped_acquire gil;
+                    // The solver's point, held by reference like a Jacobian's.
+                    std::shared_ptr<MultiForm> px(const_cast<MultiForm*>(&x), [](MultiForm*) {});
+                    return python_multi(f->f(PyMultiForm{px}), W, R);
+                });
+        })
+        // build(J: MultiOperator handle) returns a LinearOperator.
+        .def("set_schur_preconditioner", [](PyNlProblem& P, const py::object& build) {
+            if (build.is_none()) {
+                P.p->set_schur_preconditioner(NonlinearProblem::SchurBuilder{});
+                return;
+            }
+            auto f = std::make_shared<PyCallable>(build);
+            P.p->set_schur_preconditioner([f](const MultiOpPtr& J) -> OpPtr {
+                py::gil_scoped_acquire gil;
+                const py::object r = f->f(PyMultiOp{J});
+                return r.is_none() ? OpPtr{} : python_linear(r);
+            });
+        })
         .def("residual", [](const PyNlProblem& P, const PyMultiForm& x, PyMultiForm& r) { P.p->residual(*x.p, *r.p); })
         .def("jacobian", [](const PyNlProblem& P, const PyMultiForm& x, const std::string& kind) {
             return keep(P.p->jacobian(*x.p, linearization(kind)), {multi_ref(x)});
@@ -1347,8 +1404,10 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyNlSolver>(m, "NonlinearSolver")
         .def(py::init([](const py::object& comm, const std::string& prefix, Real rtol, Real atol, Real stol, PetscInt max_it,
-                         Real linear_rtol, bool throw_on_divergence, bool essential_conditions, const std::string& mat_type) {
+                         Real linear_rtol, bool throw_on_divergence, bool essential_conditions, const std::string& mat_type,
+                         const std::vector<std::vector<std::string>>& field_splits) {
             NonlinearSolverOptions o;
+            o.field_splits = field_splits;
             o.prefix = prefix;
             o.rtol = rtol;
             o.atol = atol;

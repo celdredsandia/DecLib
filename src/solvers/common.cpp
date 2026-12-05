@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "declib/core/error.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "detail/petsc.hpp"
@@ -165,14 +166,125 @@ void eliminate(const MultiSpacePtr& W, Mat A)
     apply_essential(*W, A, x, b);
 }
 
-void set_field_splits(PC pc, const MultiFormSpace& W)
+std::vector<std::vector<std::size_t>> split_indices(const MultiFormSpace& W, const SplitGroups& groups)
+{
+    std::vector<std::vector<std::size_t>> out;
+    if (groups.empty()) {
+        for (std::size_t i = 0; i < W.size(); ++i) out.push_back({i});
+        return out;
+    }
+    std::vector<int> seen(W.size(), 0);
+    for (const auto& g : groups) {
+        if (g.empty()) throw TypeError("field splits: an empty group");
+        std::vector<std::size_t> idx;
+        for (const auto& name : g) {
+            std::size_t i;
+            try {
+                i = W.index(name);
+            } catch (const Error&) {
+                throw TypeError("field splits: no component named " + name);
+            }
+            if (seen[i]++) throw TypeError("field splits: component " + name + " is in two groups");
+            idx.push_back(i);
+        }
+        // The monolithic layout orders the components; a group's index set
+        // follows that order so that MATNEST finds its blocks.
+        std::sort(idx.begin(), idx.end());
+        out.push_back(std::move(idx));
+    }
+    for (std::size_t i = 0; i < W.size(); ++i)
+        if (!seen[i]) throw TypeError("field splits: component " + W.name(i) + " is in no group");
+    return out;
+}
+
+std::string split_name(const MultiFormSpace& W, const std::vector<std::size_t>& group)
+{
+    std::string name;
+    for (std::size_t i : group) name += (name.empty() ? "" : "_") + W.name(i);
+    return name;
+}
+
+void set_field_splits(PC pc, const MultiFormSpace& W, const SplitGroups& groups)
 {
     DECLIB_PETSC(PCSetType(pc, PCFIELDSPLIT));
-    for (std::size_t i = 0; i < W.size(); ++i) {
-        IS is = W.global_is(i);
-        DECLIB_PETSC(PCFieldSplitSetIS(pc, W.name(i).c_str(), is));
+    for (const auto& g : split_indices(W, groups)) {
+        std::vector<IS> parts;
+        for (std::size_t i : g) parts.push_back(W.global_is(i));
+        IS is;
+        if (parts.size() == 1) {
+            is = parts.front();
+        } else {
+            DECLIB_PETSC(ISConcatenate(W.comm(), static_cast<PetscInt>(parts.size()), parts.data(), &is));
+            for (IS& p : parts) DECLIB_PETSC(ISDestroy(&p));
+        }
+        DECLIB_PETSC(PCFieldSplitSetIS(pc, split_name(W, g).c_str(), is));
         DECLIB_PETSC(ISDestroy(&is));
     }
+}
+
+void set_schur_matrix(PC pc, Mat S, bool select)
+{
+    PetscBool fieldsplit;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(pc), PCFIELDSPLIT, &fieldsplit));
+    if (!fieldsplit) return;
+    if (select) DECLIB_PETSC(PCFieldSplitSetType(pc, PC_COMPOSITE_SCHUR));
+    DECLIB_PETSC(PCFieldSplitSetSchurPre(pc, PC_FIELDSPLIT_SCHUR_PRE_USER, S));
+}
+
+bool has_nested_splits(const MultiFormSpace& W, const SplitGroups& groups)
+{
+    for (const auto& g : split_indices(W, groups))
+        if (g.size() > 1) return true;
+    return false;
+}
+
+void configure_nested_splits(KSP ksp, const MultiFormSpace& W, const SplitGroups& groups)
+{
+    // The sub-solvers of PCFIELDSPLIT exist once it is set up.
+    DECLIB_PETSC(KSPSetUp(ksp));
+    PC pc;
+    DECLIB_PETSC(KSPGetPC(ksp, &pc));
+    PetscBool fieldsplit;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(pc), PCFIELDSPLIT, &fieldsplit));
+    if (!fieldsplit) return;
+    const auto idx = split_indices(W, groups);
+    PetscInt nsub;
+    KSP* sub;
+    DECLIB_PETSC(PCFieldSplitGetSubKSP(pc, &nsub, &sub));
+    const MPI_Comm comm = W.comm();
+    for (std::size_t s = 0; s < idx.size() && static_cast<PetscInt>(s) < nsub; ++s) {
+        const auto& g = idx[s];
+        if (g.size() < 2) continue;
+        PC spc;
+        DECLIB_PETSC(KSPGetPC(sub[s], &spc));
+        const char* prefix;
+        DECLIB_PETSC(PCGetOptionsPrefix(spc, &prefix));
+        PetscBool chosen = PETSC_FALSE;
+        DECLIB_PETSC(PetscOptionsHasName(nullptr, prefix, "-pc_type", &chosen));
+        if (!chosen) DECLIB_PETSC(PCSetType(spc, PCFIELDSPLIT));
+        PetscBool nested;
+        DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(spc), PCFIELDSPLIT, &nested));
+        if (!nested) continue;
+        // The sub-system holds, on every rank, the group's components one
+        // after the other.
+        PetscInt local = 0;
+        for (std::size_t i : g) local += static_cast<PetscInt>(W.component(i)->local_size());
+        PetscInt first = 0;
+        MPI_Exscan(&local, &first, 1, MPIU_INT, MPI_SUM, comm);
+        int rank;
+        MPI_Comm_rank(comm, &rank);
+        if (rank == 0) first = 0;
+        for (std::size_t i : g) {
+            const auto n = static_cast<PetscInt>(W.component(i)->local_size());
+            IS is;
+            DECLIB_PETSC(ISCreateStride(comm, n, first, 1, &is));
+            DECLIB_PETSC(PCFieldSplitSetIS(spc, W.name(i).c_str(), is));
+            DECLIB_PETSC(ISDestroy(&is));
+            first += n;
+        }
+        DECLIB_PETSC(PCSetFromOptions(spc));
+    }
+    DECLIB_PETSC(PetscFree(sub));
 }
 
 void set_null_spaces(MPI_Comm comm, Mat A, const NullSpace& kernel, const NullSpace& transpose_kernel)

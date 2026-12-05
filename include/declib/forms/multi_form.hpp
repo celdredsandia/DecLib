@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <petscis.h>
@@ -21,8 +22,32 @@ namespace declib {
 class MultiFormSpace;
 class MultiForm;
 
-/// @brief Shared pointer to an immutable MultiFormSpace.
-using MultiSpacePtr = std::shared_ptr<const MultiFormSpace>;
+/**
+ * @brief Shared pointer to an immutable MultiFormSpace.
+ *
+ * A `std::shared_ptr<const MultiFormSpace>` that also converts implicitly
+ * from a SpacePtr: a single FormSpace stands for the one-component
+ * MultiFormSpace made of it (component name `"0"`), so every function that
+ * takes a MultiSpacePtr accepts a FormSpace too, for instance
+ * `MultiForm x(V)` or `identity(V)` on a multi-form interface. The
+ * conversion is collective on the space's communicator.
+ */
+class MultiSpacePtr : public std::shared_ptr<const MultiFormSpace> {
+public:
+    using std::shared_ptr<const MultiFormSpace>::shared_ptr;
+
+    /// @brief The null pointer.
+    MultiSpacePtr() noexcept = default;
+
+    /// @brief From a plain shared pointer.
+    MultiSpacePtr(std::shared_ptr<const MultiFormSpace> p) noexcept // NOLINT(google-explicit-constructor)
+        : std::shared_ptr<const MultiFormSpace>(std::move(p))
+    {
+    }
+
+    /// @brief The one-component multi-form space of @p space (null for a null @p space).
+    MultiSpacePtr(const SpacePtr& space); // NOLINT(google-explicit-constructor)
+};
 
 /**
  * @brief The product \f$V_0 \times V_1 \times \dots \times V_{m-1}\f$ of form

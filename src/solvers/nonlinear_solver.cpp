@@ -23,6 +23,17 @@ PetscErrorCode snes_residual(SNES, Vec x, Vec f, void* p)
     PetscFunctionReturn(PETSC_SUCCESS);
 }
 
+PetscErrorCode ksp_pre_solve(KSP ksp, Vec, Vec, void* p)
+{
+    PetscFunctionBeginUser;
+    try {
+        static_cast<declib::NonlinearSolver*>(p)->before_linear_solve(ksp);
+    } catch (const std::exception& e) {
+        SETERRQ(PETSC_COMM_SELF, PETSC_ERR_LIB, "%s", e.what());
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+}
+
 PetscErrorCode snes_jacobian(SNES, Vec x, Mat A, Mat P, void* p)
 {
     PetscFunctionBeginUser;
@@ -39,6 +50,120 @@ PetscErrorCode snes_jacobian(SNES, Vec x, Mat A, Mat P, void* p)
 namespace declib {
 
 using namespace solver_detail;
+
+// ---------------------------------------------------------------- coefficients
+
+namespace {
+
+using Coefficients = NonlinearProblem::Coefficients;
+
+// c A with c = sigma or tau read when applied or assembled, so that a new
+// coefficient refills the solver's matrices instead of rebuilding them.
+class CoefficientScaled final : public LinearOperator {
+public:
+    CoefficientScaled(std::shared_ptr<const Coefficients> c, bool sigma, OpPtr A)
+        : c_(std::move(c)), sigma_(sigma), A_(std::move(A))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return A_->domain(); }
+    const SpacePtr& range() const noexcept override { return A_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        A_->apply(x, y);
+        y.scale(coef());
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        A_->apply_transpose(y, x);
+        x.scale(coef());
+    }
+    OpPtr pairing_adjoint() const override
+    {
+        return std::make_shared<const CoefficientScaled>(c_, sigma_, A_->pairing_adjoint());
+    }
+    Mat assemble(MatType type) const override
+    {
+        Mat M = A_->assemble(type);
+        DECLIB_PETSC(MatScale(M, coef()));
+        return M;
+    }
+    void assemble_into(Mat M) const override
+    {
+        A_->assemble_into(M);
+        DECLIB_PETSC(MatScale(M, coef()));
+    }
+    Mat assemble_transpose(MatType type) const override
+    {
+        Mat M = A_->assemble_transpose(type);
+        DECLIB_PETSC(MatScale(M, coef()));
+        return M;
+    }
+    bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
+    PetscObjectState cache_key() const override { return A_->cache_key() + c_->state; }
+    std::size_t symbolic_products() const noexcept override { return A_->symbolic_products(); }
+    std::string name() const override { return std::string(sigma_ ? "sigma " : "tau ") + A_->name(); }
+
+private:
+    Scalar coef() const { return sigma_ ? c_->sigma : c_->tau; }
+    std::shared_ptr<const Coefficients> c_;
+    bool sigma_;
+    OpPtr A_;
+};
+
+// sigma S + tau J, block by block for assembly; its action applies J by
+// one sweep (composed Jacobians) instead of block by block.
+class ShiftedJacobian final : public MultiOperator {
+public:
+    static MultiOpPtr make(std::shared_ptr<const Coefficients> c, MultiOpPtr J, MultiOpPtr S)
+    {
+        std::vector<std::vector<OpPtr>> blocks(J->rows(), std::vector<OpPtr>(J->cols()));
+        for (std::size_t i = 0; i < J->rows(); ++i)
+            for (std::size_t j = 0; j < J->cols(); ++j) {
+                OpPtr b;
+                if (const OpPtr& Jij = J->block(i, j)) b = std::make_shared<const CoefficientScaled>(c, false, Jij);
+                if (S)
+                    if (const OpPtr& Sij = S->block(i, j)) {
+                        OpPtr t = std::make_shared<const CoefficientScaled>(c, true, Sij);
+                        b = b ? t + b : t;
+                    }
+                blocks[i][j] = std::move(b);
+            }
+        return MultiOpPtr(new ShiftedJacobian(std::move(blocks), std::move(c), std::move(J), std::move(S)));
+    }
+    void apply(const MultiForm& x, MultiForm& y) const override
+    {
+        J_->apply(x, y);
+        y.scale(c_->tau);
+        if (S_) {
+            MultiForm t(range());
+            S_->apply(x, t);
+            y.axpy(c_->sigma, t);
+        }
+    }
+    void apply_transpose(const MultiForm& y, MultiForm& x) const override
+    {
+        J_->apply_transpose(y, x);
+        x.scale(c_->tau);
+        if (S_) {
+            MultiForm t(domain());
+            S_->apply_transpose(y, t);
+            x.axpy(c_->sigma, t);
+        }
+    }
+    std::string name() const override { return "sigma S + tau " + J_->name(); }
+
+private:
+    ShiftedJacobian(std::vector<std::vector<OpPtr>> blocks, std::shared_ptr<const Coefficients> c, MultiOpPtr J,
+                    MultiOpPtr S)
+        : MultiOperator(std::move(blocks), J->domain(), J->range()), c_(std::move(c)), J_(std::move(J)),
+          S_(std::move(S))
+    {
+    }
+    std::shared_ptr<const Coefficients> c_;
+    MultiOpPtr J_, S_;
+};
+
+} // namespace
 
 // ---------------------------------------------------------------- NonlinearProblem
 
@@ -95,9 +220,12 @@ void NonlinearProblem::set_coefficients(Scalar sigma, Scalar tau)
     if (sigma != Scalar(0) && !S_ && !domain()->same_type_as(*range()))
         throw TypeError("NonlinearProblem::set_coefficients: a non-zero sigma needs a shift operator, or the domain "
                         "and range of " + F_->name() + " to have the same type");
-    sigma_ = sigma;
-    tau_ = tau;
-    ++version_;
+    // The Jacobians read the coefficients; only a shift term that appears
+    // or disappears changes their structure.
+    if ((sigma == Scalar(0)) != (coeffs_->sigma == Scalar(0))) ++version_;
+    coeffs_->sigma = sigma;
+    coeffs_->tau = tau;
+    ++coeffs_->state;
 }
 
 void NonlinearProblem::set_shift_operator(OpPtr S)
@@ -115,7 +243,7 @@ void NonlinearProblem::set_shift_operator(MultiOpPtr S)
 {
     if (S && (!S->domain()->same_type_as(*domain()) || !S->range()->same_type_as(*range())))
         throw TypeError("NonlinearProblem::set_shift_operator: " + S->name() + " does not map the domain to the range");
-    if (!S && sigma_ != Scalar(0) && !domain()->same_type_as(*range()))
+    if (!S && coeffs_->sigma != Scalar(0) && !domain()->same_type_as(*range()))
         throw TypeError("NonlinearProblem::set_shift_operator: sigma is not zero and the domain and range differ");
     S_ = std::move(S);
     ++version_;
@@ -153,6 +281,37 @@ void NonlinearProblem::set_preconditioner(MultiOpPtr P)
     if (P && (!P->domain()->same_type_as(*domain()) || !P->range()->same_type_as(*range())))
         throw TypeError("NonlinearProblem::set_preconditioner: " + P->name() + " does not map between the problem's spaces");
     precond_ = std::move(P);
+    if (precond_) precond_builder_ = nullptr;
+    ++version_;
+}
+
+void NonlinearProblem::set_preconditioner_builder(PreconditionerBuilder build)
+{
+    precond_builder_ = std::move(build);
+    if (precond_builder_) precond_ = nullptr;
+    ++version_;
+}
+
+void NonlinearProblem::set_preconditioner_builder(std::function<OpPtr(const Form& x)> build)
+{
+    if (!build) {
+        set_preconditioner_builder(PreconditionerBuilder{});
+        return;
+    }
+    if (domain()->size() != 1)
+        throw TypeError("NonlinearProblem::set_preconditioner_builder: the problem is a block system; build a "
+                        "MultiOperator from a MultiForm");
+    const MultiSpacePtr D = domain(), R = range();
+    set_preconditioner_builder(PreconditionerBuilder([build = std::move(build), D, R](const MultiForm& x) {
+        return MultiOperator::create({{build(x[0])}}, D, R);
+    }));
+}
+
+void NonlinearProblem::set_schur_preconditioner(SchurBuilder build)
+{
+    if (build && domain()->size() != 2)
+        throw TypeError("NonlinearProblem::set_schur_preconditioner: needs a two-component problem");
+    schur_ = std::move(build);
     ++version_;
 }
 
@@ -169,15 +328,16 @@ void NonlinearProblem::set_null_space(NullSpace kernel, NullSpace transpose_kern
 
 void NonlinearProblem::residual(const MultiForm& x, MultiForm& r) const
 {
+    const Scalar sigma = coeffs_->sigma, tau = coeffs_->tau;
     F_->apply(x, r);
-    if (tau_ != Scalar(1)) r.scale(tau_);
-    if (sigma_ != Scalar(0)) {
+    if (tau != Scalar(1)) r.scale(tau);
+    if (sigma != Scalar(0)) {
         if (S_) {
             MultiForm sx(range());
             S_->apply(x, sx);
-            r.axpy(sigma_, sx);
+            r.axpy(sigma, sx);
         } else {
-            DECLIB_PETSC(VecAXPY(r.global_vec(), sigma_, const_cast<MultiForm&>(x).global_vec()));
+            DECLIB_PETSC(VecAXPY(r.global_vec(), sigma, const_cast<MultiForm&>(x).global_vec()));
         }
     }
     r.axpy(-1, *rhs_);
@@ -185,10 +345,10 @@ void NonlinearProblem::residual(const MultiForm& x, MultiForm& r) const
 
 MultiOpPtr NonlinearProblem::jacobian(const MultiForm& x, Linearization kind) const
 {
-    MultiOpPtr J = F_->jacobian(x, kind);
-    if (tau_ != Scalar(1)) J = tau_ * J;
-    if (sigma_ != Scalar(0)) J = sigma_ * (S_ ? S_ : declib::identity(domain())) + J;
-    return J;
+    // The coefficients are read when the operator is used.
+    MultiOpPtr S;
+    if (coeffs_->sigma != Scalar(0)) S = S_ ? S_ : declib::identity(domain());
+    return ShiftedJacobian::make(coeffs_, F_->jacobian(x, kind), std::move(S));
 }
 
 // ---------------------------------------------------------------- NonlinearSolver
@@ -202,6 +362,7 @@ NonlinearSolver::~NonlinearSolver()
     SNESDestroy(&snes_);
     MatDestroy(&amat_);
     MatDestroy(&pmat_);
+    MatDestroy(&schur_mat_);
     ISDestroy(&essential_);
 }
 
@@ -224,8 +385,12 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     SNESDestroy(&snes_);
     MatDestroy(&amat_);
     MatDestroy(&pmat_);
+    MatDestroy(&schur_mat_);
     ISDestroy(&essential_);
     jac_a_ = jac_p_ = nullptr;
+    schur_op_ = nullptr;
+    nested_done_ = false;
+    configured_ = false;
     problem_ = std::move(problem);
     const auto& W = problem_->domain();
     point_ = std::make_unique<MultiForm>(W);
@@ -253,20 +418,50 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     DECLIB_PETSC(VecDuplicate(problem_->rhs().global_vec(), &r));
     DECLIB_PETSC(SNESSetFunction(snes_, r, snes_residual, this));
     DECLIB_PETSC(VecDestroy(&r));
-    build();
     KSP k = ksp();
     if (options_.linear_rtol > 0) DECLIB_PETSC(KSPSetTolerances(k, options_.linear_rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
     PC pc;
     DECLIB_PETSC(KSPGetPC(k, &pc));
-    if (!problem_->is_single() && W->size() > 1) set_field_splits(pc, *W);
+    if (!problem_->is_single() && W->size() > 1) set_field_splits(pc, *W, options_.field_splits);
+    build();
+    // Nested splits need the outer split set up, which happens in the
+    // first linear solve.
+    if (!problem_->is_single() && has_nested_splits(*W, options_.field_splits))
+        DECLIB_PETSC(KSPSetPreSolve(k, ksp_pre_solve, this));
     DECLIB_PETSC(SNESSetFromOptions(snes_));
+    configured_ = true;
+}
+
+void NonlinearSolver::before_linear_solve(KSP k)
+{
+    if (nested_done_ || is_shell(pmat_)) return;
+    configure_nested_splits(k, *problem_->domain(), options_.field_splits);
+    nested_done_ = true;
+}
+
+void NonlinearSolver::configure_pc(bool select)
+{
+    // The Schur complement preconditioner of a two-way split.
+    if (!schur_mat_) return;
+    PC pc;
+    DECLIB_PETSC(KSPGetPC(ksp(), &pc));
+    set_schur_matrix(pc, schur_mat_, select);
+}
+
+void NonlinearSolver::refill_schur()
+{
+    if (!schur_mat_) return;
+    schur_op_->assemble_into(schur_mat_);
+    if (has_essential_) eliminate(single(problem_->domain()->component(1)), schur_mat_);
 }
 
 void NonlinearSolver::build()
 {
     MatDestroy(&amat_);
     MatDestroy(&pmat_);
+    MatDestroy(&schur_mat_);
     jac_a_ = jac_p_ = nullptr;
+    schur_op_ = nullptr;
     fd_ = false;
     version_ = problem_->version();
     const std::string type = mat_type();
@@ -296,16 +491,39 @@ void NonlinearSolver::build()
         break;
     case JacobianMode::Auto: break;
     }
+    const auto& builder = problem_->preconditioner_builder();
     if (P) {
         jac_p_ = P;
         pmat_ = assembled(P);
         key_p_ = P->cache_key();
+    } else if (builder) {
+        // Built at the linearization point, so it follows the iterate.
+        jac_p_ = builder(*point_);
+        if (!jac_p_ || !jac_p_->domain()->same_type_as(*problem_->domain()) ||
+            !jac_p_->range()->same_type_as(*problem_->range()))
+            throw TypeError("NonlinearSolver: the preconditioner builder returned an operator that does not map "
+                            "between the problem's spaces");
+        pmat_ = assembled(jac_p_);
     } else if (mode == JacobianMode::Exact || mode == JacobianMode::Approximate) {
         pmat_ = amat_;
         reference(pmat_);
     } else {
         jac_p_ = problem_->jacobian(*point_, Linearization::Approximate);
         pmat_ = assembled(jac_p_);
+    }
+    // The Schur complement preconditioner, from the operator assembled as Pmat.
+    if (problem_->schur_preconditioner() && options_.field_splits.empty() && !is_shell(pmat_)) {
+        schur_op_ = problem_->schur_preconditioner()(jac_p_ ? jac_p_ : jac_a_);
+        const auto& W = problem_->domain();
+        if (!schur_op_ || !schur_op_->domain()->same_type_as(*W->component(1)) ||
+            !schur_op_->range()->same_type_as(*problem_->range()->component(1)))
+            throw TypeError("NonlinearSolver: the Schur complement builder returned an operator that does not map "
+                            "the second component to itself");
+        schur_mat_ = schur_op_->assemble(MATAIJKOKKOS);
+        if (has_essential_) eliminate(single(W->component(1)), schur_mat_);
+        // The first build selects the Schur factorization; a rebuild keeps
+        // the split type the options chose.
+        configure_pc(!configured_);
     }
     set_null_spaces(comm_, amat_, problem_->null_space(), problem_->transpose_null_space());
     DECLIB_PETSC(SNESSetJacobian(snes_, amat_, pmat_, snes_jacobian, this));
@@ -359,6 +577,7 @@ void NonlinearSolver::evaluate_jacobian(Vec x, Mat A, Mat P)
             if (fixed) key_p_ = Pop->cache_key();
         }
     }
+    refill_schur();
     // A finite-difference operator (ours or -snes_mf_operator's) takes the
     // new base point at assembly.
     if (fd_ || (A != amat_ && A != pmat_)) {
