@@ -186,6 +186,50 @@ struct PySolver {
     std::shared_ptr<LinearSolver> s;
 };
 
+struct PyNlProblem {
+    NonlinearProblemPtr p;
+};
+
+struct PyNlSolver {
+    std::shared_ptr<NonlinearSolver> s;
+};
+
+JacobianMode jacobian_mode(const std::string& s)
+{
+    static const std::map<std::string, JacobianMode> names = {
+        {"auto", JacobianMode::Auto},
+        {"exact", JacobianMode::Exact},
+        {"exact_matrix_free", JacobianMode::ExactMatrixFree},
+        {"finite_difference", JacobianMode::FiniteDifference},
+        {"approximate", JacobianMode::Approximate}};
+    const auto it = names.find(s);
+    if (it == names.end()) throw py::value_error("unknown Jacobian mode " + s);
+    return it->second;
+}
+
+std::string jacobian_mode_name(JacobianMode m)
+{
+    switch (m) {
+    case JacobianMode::Auto: return "auto";
+    case JacobianMode::Exact: return "exact";
+    case JacobianMode::ExactMatrixFree: return "exact_matrix_free";
+    case JacobianMode::FiniteDifference: return "finite_difference";
+    case JacobianMode::Approximate: return "approximate";
+    }
+    return "auto";
+}
+
+py::dict nonlinear_result(const NonlinearSolveResult& r)
+{
+    py::dict d;
+    d["converged"] = r.converged;
+    d["reason"] = r.reason;
+    d["iterations"] = r.iterations;
+    d["linear_iterations"] = r.linear_iterations;
+    d["residual_norm"] = r.residual_norm;
+    return d;
+}
+
 py::dict solve_result(const SolveResult& r)
 {
     py::dict d;
@@ -1237,6 +1281,61 @@ PYBIND11_MODULE(_core, m)
              [](PySolver& S, const PyMultiForm& b, PyMultiForm& x) { return solve_result(S.s->solve(*b.p, *x.p)); })
         .def("solve_transpose",
              [](PySolver& S, const PyForm& b, PyForm& x) { return solve_result(S.s->solve_transpose(*b.p, *x.p)); });
+
+    py::class_<PyNlProblem>(m, "NonlinearProblem")
+        .def_static("from_composed", [](const PyComposed& F, const PyMultiForm& b) {
+            return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
+        })
+        .def_static("from_composed_single", [](const PyComposed& F, const PyForm& b) {
+            return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
+        })
+        .def("rhs", [](const PyNlProblem& P) { return PyMultiForm{std::shared_ptr<MultiForm>(P.p, &P.p->rhs())}; })
+        .def("domain", [](const PyNlProblem& P) { return PyMultiSpace{P.p->domain()}; })
+        .def("range", [](const PyNlProblem& P) { return PyMultiSpace{P.p->range()}; })
+        .def("set_coefficients", [](PyNlProblem& P, Scalar sigma, Scalar tau) { P.p->set_coefficients(sigma, tau); })
+        .def("sigma", [](const PyNlProblem& P) { return P.p->sigma(); })
+        .def("tau", [](const PyNlProblem& P) { return P.p->tau(); })
+        .def("set_shift_operator", [](PyNlProblem& P, std::optional<PyOp> S) { P.p->set_shift_operator(S ? S->p : OpPtr{}); })
+        .def("set_shift_operator_multi", [](PyNlProblem& P, const PyMultiOp& S) { P.p->set_shift_operator(S.p); })
+        .def("set_jacobian", [](PyNlProblem& P, const std::string& mode) { P.p->set_jacobian(jacobian_mode(mode)); })
+        .def("jacobian_mode", [](const PyNlProblem& P) { return jacobian_mode_name(P.p->jacobian_mode()); })
+        .def("resolved_jacobian_mode", [](const PyNlProblem& P) { return jacobian_mode_name(P.p->resolved_jacobian_mode()); })
+        .def("set_preconditioner", [](PyNlProblem& P, std::optional<PyOp> A) { P.p->set_preconditioner(A ? A->p : OpPtr{}); })
+        .def("set_preconditioner_multi", [](PyNlProblem& P, const PyMultiOp& A) { P.p->set_preconditioner(A.p); })
+        .def("set_null_space", [](PyNlProblem& P, const PyNullSpace& N, const PyNullSpace& T) { P.p->set_null_space(N.n, T.n); })
+        .def("residual", [](const PyNlProblem& P, const PyMultiForm& x, PyMultiForm& r) { P.p->residual(*x.p, *r.p); })
+        .def("jacobian", [](const PyNlProblem& P, const PyMultiForm& x, const std::string& kind) {
+            return keep(P.p->jacobian(*x.p, linearization(kind)), {multi_ref(x)});
+        });
+
+    py::class_<PyNlSolver>(m, "NonlinearSolver")
+        .def(py::init([](const py::object& comm, const std::string& prefix, Real rtol, Real atol, Real stol, PetscInt max_it,
+                         Real linear_rtol, bool throw_on_divergence, bool essential_conditions, const std::string& mat_type) {
+            NonlinearSolverOptions o;
+            o.prefix = prefix;
+            o.rtol = rtol;
+            o.atol = atol;
+            o.stol = stol;
+            o.max_it = max_it;
+            o.linear_rtol = linear_rtol;
+            o.throw_on_divergence = throw_on_divergence;
+            o.essential_conditions = essential_conditions;
+            o.mat_type = mat_type;
+            return PyNlSolver{std::make_shared<NonlinearSolver>(as_comm(comm), o)};
+        }))
+        .def("set_problem", [](PyNlSolver& S, const PyNlProblem& P) { S.s->set_problem(P.p); })
+        .def("snes", [](const PyNlSolver& S) -> py::object {
+            SNES snes = S.s->snes();
+            if (!snes) return py::none();
+            return py::reinterpret_steal<py::object>(PyPetscSNES_New(snes));
+        })
+        .def("ksp", [](const PyNlSolver& S) -> py::object {
+            KSP ksp = S.s->ksp();
+            if (!ksp) return py::none();
+            return py::reinterpret_steal<py::object>(PyPetscKSP_New(ksp));
+        })
+        .def("solve", [](PyNlSolver& S, PyForm& x) { return nonlinear_result(S.s->solve(*x.p)); })
+        .def("solve_multi", [](PyNlSolver& S, PyMultiForm& x) { return nonlinear_result(S.s->solve(*x.p)); });
 
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))

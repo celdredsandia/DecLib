@@ -99,7 +99,9 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/velocity_gradient.cpp
     src/operators/trace.cpp
     src/operators/wedge.cpp
+    src/solvers/common.cpp
     src/solvers/linear_solver.cpp
+    src/solvers/nonlinear_solver.cpp
     src/stag/boundary.cpp
     src/stag/cup.cpp
     src/stag/form_space.cpp

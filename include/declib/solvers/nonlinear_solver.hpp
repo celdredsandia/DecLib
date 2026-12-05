@@ -1,0 +1,294 @@
+/**
+ * @file nonlinear_solver.hpp
+ * @brief Nonlinear problems \f$\sigma S x + \tau F(x) = b\f$ (NonlinearProblem) and their solution on PETSc `SNES` (NonlinearSolver).
+ */
+#pragma once
+
+#include <petscsnes.h>
+
+#include <memory>
+#include <string>
+
+#include "declib/core/types.hpp"
+#include "declib/forms/form.hpp"
+#include "declib/forms/multi_form.hpp"
+#include "declib/operators/composed.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "declib/operators/multi_operator.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
+#include "declib/solvers/linear_solver.hpp"
+
+namespace declib {
+
+/**
+ * @brief Which matrices a NonlinearSolver gives the `SNES` for the Jacobian.
+ *
+ * `Amat` is the operator of the Newton linear system, `Pmat` the matrix
+ * its preconditioner is built from. A preconditioner operator set with
+ * NonlinearProblem::set_preconditioner() replaces the assembled `Pmat` of
+ * every mode.
+ */
+enum class JacobianMode {
+    Auto,             ///< Exact when every node of \f$F\f$ has an exact derivative, FiniteDifference otherwise.
+    Exact,            ///< `Amat` = `Pmat` = the exact Jacobian, assembled (Newton).
+    ExactMatrixFree,  ///< `Amat` = the exact Jacobian, matrix-free; `Pmat` = the approximate Jacobian, assembled.
+    FiniteDifference, ///< `Amat` = finite differences of the residual (`MatCreateSNESMF`); `Pmat` = the approximate Jacobian, assembled (Jacobian-free Newton–Krylov).
+    Approximate       ///< `Amat` = `Pmat` = the approximate Jacobian, assembled (Picard or quasi-Newton).
+};
+
+class NonlinearProblem;
+
+/// @brief Shared pointer to a NonlinearProblem.
+using NonlinearProblemPtr = std::shared_ptr<NonlinearProblem>;
+
+/**
+ * @brief The data of a nonlinear system \f$R(x) = \sigma S x + \tau F(x) - b = 0\f$.
+ *
+ * \f$F\f$ is a ComposedOperator (any expression of linear, bilinear and
+ * nonlinear operators, with one or several arguments and outputs), a
+ * NonlinearOperator or a LinearOperator; \f$S\f$ is the identity unless
+ * set_shift_operator() gives another linear operator (a mass matrix, for
+ * implicit Runge–Kutta stages of \f$M u' = G(u)\f$). The coefficients
+ * \f$\sigma\f$, \f$\tau\f$ and the right-hand side \f$b\f$ may change
+ * between solves, so one problem serves every step of a time integrator.
+ *
+ * The Jacobian is \f$\sigma S + \tau\, DF(x)\f$, exact or approximate
+ * (ComposedOperator::jacobian()); set_jacobian() chooses how the solver
+ * uses it.
+ *
+ * Boundary conditions come from the spaces and forms, as for LinearProblem:
+ * the essential conditions of the domain spaces fix those values of the
+ * solution, and the natural boundary data and exterior values of the
+ * solution form passed to NonlinearSolver::solve() are read by every
+ * residual evaluation.
+ */
+class NonlinearProblem {
+public:
+    /**
+     * @brief \f$F(x) = b\f$ for a composed operator, on multi-forms of its arguments and outputs.
+     * @throws TypeError if @p b is not in the outputs of @p F or the system is not square.
+     */
+    [[nodiscard]] static NonlinearProblemPtr create(ComposedPtr F, const MultiForm& b);
+
+    /// @brief As create(ComposedPtr, const MultiForm&) for an operator of one argument and one output.
+    [[nodiscard]] static NonlinearProblemPtr create(ComposedPtr F, const Form& b);
+
+    /// @brief \f$F(x) = b\f$ for a nonlinear operator. @throws TypeError as create(ComposedPtr, const Form&).
+    [[nodiscard]] static NonlinearProblemPtr create(NonlinearPtr F, const Form& b);
+
+    /// @brief \f$A x = b\f$ for a linear operator (with a shift, an implicit step of a linear equation). @throws TypeError as create(ComposedPtr, const Form&).
+    [[nodiscard]] static NonlinearProblemPtr create(OpPtr A, const Form& b);
+
+    ~NonlinearProblem();
+    NonlinearProblem(const NonlinearProblem&) = delete;
+    NonlinearProblem& operator=(const NonlinearProblem&) = delete;
+
+    /// @brief The right-hand side \f$b\f$, in the range; may be changed between solves.
+    [[nodiscard]] MultiForm& rhs() noexcept { return *rhs_; }
+
+    /// @brief The right-hand side (const).
+    [[nodiscard]] const MultiForm& rhs() const noexcept { return *rhs_; }
+
+    /// @brief The space of the solution.
+    [[nodiscard]] const MultiSpacePtr& domain() const noexcept { return F_->domains(); }
+
+    /// @brief The space of the residual.
+    [[nodiscard]] const MultiSpacePtr& range() const noexcept { return F_->ranges(); }
+
+    /// @brief The operator \f$F\f$ (NonlinearOperator and LinearOperator problems hold it as a ComposedOperator).
+    [[nodiscard]] const ComposedPtr& op() const noexcept { return F_; }
+
+    /// @brief True when the problem was built on single forms (its solution is a Form).
+    [[nodiscard]] bool is_single() const noexcept { return single_; }
+
+    /**
+     * @brief Set \f$\sigma\f$ and \f$\tau\f$.
+     * @throws TypeError if @p sigma is not zero and there is no shift
+     *         operator while the domain and range have different types
+     *         (\f$\sigma x\f$ would not be in the range).
+     */
+    void set_coefficients(Scalar sigma, Scalar tau);
+
+    /// @brief \f$\sigma\f$, the coefficient of \f$S x\f$.
+    [[nodiscard]] Scalar sigma() const noexcept { return sigma_; }
+
+    /// @brief \f$\tau\f$, the coefficient of \f$F(x)\f$.
+    [[nodiscard]] Scalar tau() const noexcept { return tau_; }
+
+    /**
+     * @brief The shift operator \f$S\f$ (null: the identity).
+     * @throws TypeError if it does not map the domain to the range.
+     */
+    void set_shift_operator(OpPtr S);
+
+    /// @brief set_shift_operator() for block systems.
+    void set_shift_operator(MultiOpPtr S);
+
+    /// @brief The shift operator, or null for the identity.
+    [[nodiscard]] const MultiOpPtr& shift_operator() const noexcept { return S_; }
+
+    /**
+     * @brief How the solver uses the Jacobian.
+     * @throws TypeError for JacobianMode::Exact or JacobianMode::ExactMatrixFree
+     *         when \f$F\f$ has no exact Jacobian.
+     */
+    void set_jacobian(JacobianMode mode);
+
+    /// @brief The Jacobian mode as set (Auto unless changed).
+    [[nodiscard]] JacobianMode jacobian_mode() const noexcept { return mode_; }
+
+    /// @brief The mode Auto stands for: Exact or FiniteDifference.
+    [[nodiscard]] JacobianMode resolved_jacobian_mode() const noexcept;
+
+    /**
+     * @brief A linear operator assembled as `Pmat` in place of the Jacobian.
+     *
+     * It is refilled when its LinearOperator::cache_key() changes; it does
+     * not follow the Newton iterate.
+     * @throws TypeError if its spaces differ from those of the problem.
+     */
+    void set_preconditioner(OpPtr P);
+
+    /// @brief set_preconditioner() for block systems.
+    void set_preconditioner(MultiOpPtr P);
+
+    /// @brief The preconditioner operator, or null.
+    [[nodiscard]] const MultiOpPtr& preconditioner() const noexcept { return precond_; }
+
+    /// @brief The kernel of the Jacobian and of its transpose, as LinearProblem::set_null_space().
+    void set_null_space(NullSpace kernel, NullSpace transpose_kernel = {});
+
+    /// @brief The null space (empty if none).
+    [[nodiscard]] const NullSpace& null_space() const noexcept { return null_; }
+
+    /// @brief The transpose null space (empty if none).
+    [[nodiscard]] const NullSpace& transpose_null_space() const noexcept { return tnull_; }
+
+    /// @brief \f$r = \sigma S x + \tau F(x) - b\f$, reading the boundary data of @p x.
+    void residual(const MultiForm& x, MultiForm& r) const;
+
+    /**
+     * @brief The Jacobian \f$\sigma S + \tau\, DF(x)\f$ at @p x (held by
+     *        reference, so it follows later changes of @p x).
+     * @throws TypeError with Linearization::Exact if \f$F\f$ has no exact Jacobian.
+     */
+    [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
+
+    /// @brief Changes whenever the coefficients, the shift operator or the Jacobian mode change.
+    [[nodiscard]] std::size_t version() const noexcept { return version_; }
+
+private:
+    NonlinearProblem() = default;
+
+    ComposedPtr F_;
+    MultiOpPtr S_, precond_;
+    std::unique_ptr<MultiForm> rhs_;
+    NullSpace null_, tnull_;
+    Scalar sigma_ = 0, tau_ = 1;
+    JacobianMode mode_ = JacobianMode::Auto;
+    std::size_t version_ = 0;
+    bool single_ = false;
+};
+
+/// @brief Options of a NonlinearSolver.
+struct NonlinearSolverOptions {
+    std::string prefix;                 ///< Options prefix of the `SNES` (its `KSP` and `-<prefix>declib_mat_type` share it).
+    Real rtol = 1e-8;                   ///< Relative tolerance on the residual norm.
+    Real atol = 1e-50;                  ///< Absolute tolerance on the residual norm.
+    Real stol = 1e-8;                   ///< Tolerance on the relative step length.
+    PetscInt max_it = 50;               ///< Maximum number of Newton iterations.
+    Real linear_rtol = 0;               ///< Relative tolerance of the `KSP`; 0 keeps PETSc's default.
+    bool throw_on_divergence = true;    ///< Throw Error when the `SNES` diverges; otherwise report it in NonlinearSolveResult.
+    bool essential_conditions = true;   ///< Impose the essential conditions of the domain spaces.
+    std::string mat_type;               ///< Matrix type, as LinearSolverOptions::mat_type.
+};
+
+/// @brief What a nonlinear solve did.
+struct NonlinearSolveResult {
+    bool converged = true;          ///< True unless the `SNES` diverged.
+    int reason = 0;                 ///< The `SNESConvergedReason`.
+    PetscInt iterations = 0;        ///< Newton (or Picard) iterations.
+    PetscInt linear_iterations = 0; ///< Krylov iterations over all of them.
+    Real residual_norm = 0;         ///< Final residual norm.
+};
+
+/**
+ * @brief Solves NonlinearProblem%s with one PETSc `SNES`.
+ *
+ * The `SNES` (and its `KSP`) are configured from the options database under
+ * the prefix, so `-snes_type`, line searches, `-snes_monitor`,
+ * `-snes_lag_jacobian`, `-snes_mf_operator` and `-snes_test_jacobian` work.
+ * Block systems get a `MATNEST` Jacobian and `PCFIELDSPLIT` with splits named
+ * after the components, as LinearSolver.
+ *
+ * The Jacobian operator is built once per problem at an internal
+ * linearization point; each Jacobian evaluation copies the Newton iterate
+ * there and refills the assembled matrices.
+ *
+ * Essential conditions: the solution takes the prescribed values, the
+ * residual of a constrained value \f$i\f$ is \f$x_i - g_i\f$, and the
+ * assembled Jacobians have the rows and columns of the identity there (as
+ * apply_essential() makes them), so Newton keeps the values fixed.
+ */
+class NonlinearSolver {
+public:
+    /// @brief A solver on @p comm.
+    explicit NonlinearSolver(MPI_Comm comm = PETSC_COMM_WORLD, NonlinearSolverOptions options = {});
+    ~NonlinearSolver();
+    NonlinearSolver(const NonlinearSolver&) = delete;
+    NonlinearSolver& operator=(const NonlinearSolver&) = delete;
+
+    /// @brief The options.
+    [[nodiscard]] const NonlinearSolverOptions& options() const noexcept { return options_; }
+
+    /// @brief Set the problem: builds the Jacobian operators and matrices and configures the `SNES`.
+    void set_problem(NonlinearProblemPtr problem);
+
+    /// @brief The problem, or null.
+    [[nodiscard]] const NonlinearProblemPtr& problem() const noexcept { return problem_; }
+
+    /// @brief The `SNES` (null before set_problem()).
+    [[nodiscard]] SNES snes() const noexcept { return snes_; }
+
+    /// @brief The `KSP` of the `SNES` (null before set_problem()).
+    [[nodiscard]] KSP ksp() const;
+
+    /**
+     * @brief Solve, starting from @p x, which receives the solution.
+     *
+     * @p x also provides the natural boundary data and exterior values read
+     * by the residual.
+     * @throws Error if the `SNES` diverges and NonlinearSolverOptions::throw_on_divergence is set.
+     */
+    NonlinearSolveResult solve(MultiForm& x);
+
+    /// @brief solve() for a single-form problem.
+    NonlinearSolveResult solve(Form& x);
+
+    /// @cond INTERNAL
+    void evaluate_residual(Vec x, Vec f);
+    void evaluate_jacobian(Vec x, Mat A, Mat P);
+    /// @endcond
+
+private:
+    NonlinearSolveResult solve_impl(MultiForm& x, const std::vector<const Form*>& sources);
+    void build();
+    void copy_boundary_data(MultiForm& to) const;
+    [[nodiscard]] std::string mat_type() const;
+
+    MPI_Comm comm_;
+    NonlinearSolverOptions options_;
+    NonlinearProblemPtr problem_;
+    std::size_t version_ = 0;
+    SNES snes_ = nullptr;
+    Mat amat_ = nullptr, pmat_ = nullptr;
+    MultiOpPtr jac_a_, jac_p_;
+    std::unique_ptr<MultiForm> point_, g_;
+    std::vector<const Form*> sources_;
+    PetscObjectState key_a_ = 0, key_p_ = 0;
+    bool has_essential_ = false;
+    bool fd_ = false;
+    IS essential_ = nullptr;
+};
+
+} // namespace declib

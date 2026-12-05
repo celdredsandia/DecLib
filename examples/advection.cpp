@@ -8,6 +8,10 @@
 // is skew in the energy inner product, so implicit midpoint conserves
 // E = 1/2 <q, M q> to round-off. K^dagger is the exact pairing adjoint.
 //
+// Each step solves the stage equation Y + dt/2 A Y = q^n with a
+// NonlinearProblem (sigma = 1, tau = dt/2) and sets q^{n+1} = 2 Y - q^n.
+// The same loop works for a nonlinear A, such as a WENO Lie derivative.
+//
 // When DecLib++ is built with HDF5, q is saved every 10 steps to
 // advection.h5, with advection.xmf for ParaView or VisIt.
 #include <cmath>
@@ -42,17 +46,18 @@ int main(int argc, char** argv)
         OpPtr Mass = mass(V);
         OpPtr A = 0.5 * (K - inverse(Mass) * K->pairing_adjoint() * Mass);
 
-        // Implicit midpoint.
         const Real dt = 0.01;
-        OpPtr I = identity(V);
-        OpPtr step = inverse(I + (0.5 * dt) * A, {.rtol = 1e-14});
-        OpPtr rhs = I - (0.5 * dt) * A;
-
         Form q = V->from_function([](auto x, auto v) {
             v[0] = std::exp(-((x[0] - 0.3) * (x[0] - 0.3) + (x[1] - 0.5) * (x[1] - 0.5)) / 0.01);
         });
         auto energy = [&](const Form& f) { return 0.5 * (*TopologicalPairing::create(V))(f, (*Mass)(f)); };
         const Real e0 = energy(q);
+
+        // Implicit midpoint: Y + dt/2 A Y = q^n, then q^{n+1} = 2 Y - q^n.
+        auto problem = NonlinearProblem::create(A, q);
+        problem->set_coefficients(1, 0.5 * dt);
+        NonlinearSolver solver(PETSC_COMM_WORLD, {.prefix = "advection_", .rtol = 1e-14, .atol = 1e-15, .linear_rtol = 1e-14});
+        solver.set_problem(problem);
 
         std::shared_ptr<CheckpointFile> out;
         if (CheckpointFile::available()) {
@@ -62,7 +67,10 @@ int main(int argc, char** argv)
             out->save(q, "q", 0.0);
         }
         for (int n = 1; n <= 50; ++n) {
-            step->apply((*rhs)(q), q);
+            problem->rhs()[0] = q.copy();
+            Form Y = q.copy();
+            solver.solve(Y);
+            q.scale(-1).axpy(2, Y);
             if (out && n % 10 == 0) out->save(q, "q", n * dt);
         }
         if (out) {

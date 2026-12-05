@@ -167,6 +167,18 @@ machines with fewer cores.
    monolithic solve) in 1D–3D and both mappings; identity and diagonal
    problems solved without a ``KSP``; the matrix following a frozen form;
    linear and affine composed operators; and divergence and type errors.
+   Nonlinear problems and solvers: Newton for :math:`-\Delta u + u^3 = f`
+   with essential conditions converges quadratically (residual history) in
+   the exact, matrix-free exact and finite-difference modes, 1D–3D, both
+   mappings, with the prescribed values held exactly; a backward Euler step
+   of WENO5 advection, where Jacobian-free Newton–Krylov needs fewer
+   iterations than Picard and both reach the same solution; implicit
+   midpoint advection through a shifted linear operator, equal to the
+   linear step to round-off and energy conserving; natural boundary data
+   at second order and equal to the linear solve; a coupled two-component
+   system with ``PCFIELDSPLIT``; null spaces; a diagonal shift operator
+   with a fixed preconditioner operator in three modes; and divergence and
+   type errors.
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -222,10 +234,12 @@ machines with fewer cores.
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
    and second-order Poisson solves with inhomogeneous dual Dirichlet data.
 ``test_nonlinear.cpp``
-   SNES through ``NonlinearOperator::attach``, backward Euler steps that
-   change the attached residual's right-hand side and coefficients between
-   solves, the residual's Jacobian and type checks, a Taylor test of the
-   Jacobian, and functional gradients.
+   Newton for a C++ ``NonlinearOperator`` through ``NonlinearProblem``,
+   backward Euler steps that change the problem's right-hand side and
+   coefficients between solves (and a new step size, which rebuilds the
+   Jacobian), the problem's Jacobian and type checks (shift operators,
+   preconditioner spaces), a Taylor test of the Jacobian, and functional
+   gradients.
 ``test_advection.cpp``
    Acceptance tests for the bilinear operators: the split advection operator is skew in the
    energy inner product, implicit midpoint conserves energy to round-off on
@@ -306,7 +320,11 @@ the Python interface: Poisson with essential conditions at second order, the
 periodic Poisson problem with null spaces, ``NullSpace`` errors, identity and
 diagonal problems without a ``KSP``, the mixed Poisson field split with the
 exact Schur complement, a Python ``LinearOperator`` solved matrix-free, an
-affine composed operator and divergence reporting.
+affine composed operator and divergence reporting; and nonlinear problems:
+Newton with a Python ``NonlinearOperator`` and backward Euler steps, a
+composed problem with essential conditions in every Jacobian mode, WENO5
+advection (Jacobian-free Newton–Krylov against Picard), a coupled block
+system with a field split, and divergence reporting.
 
 ``python/tests/test_pointwise.py`` checks the pointwise functions, the
 ``Form`` arithmetic operators, Jacobians (Taylor test, central differences

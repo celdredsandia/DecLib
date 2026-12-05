@@ -42,6 +42,7 @@
 #include "declib/operators/trace.hpp"
 #include "declib/operators/wedge.hpp"
 #include "declib/solvers/linear_solver.hpp"
+#include "declib/solvers/nonlinear_solver.hpp"
 #include "declib/stag/form_space.hpp"
 #include "declib/stag/form_view.hpp"
 #include "declib/stag/index_box.hpp"

@@ -10,115 +10,11 @@
 #include "declib/operators/essential.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "detail/petsc.hpp"
-
-// PETSc's error macros call PetscError unqualified; the callbacks live
-// outside namespace declib so that nothing there can shadow it.
-namespace {
-
-// A matrix-free operator with essential conditions: (P A P + I - P) x,
-// with P zeroing the constrained dofs C, so the constrained rows and
-// columns are those of the identity (what apply_essential() does to an
-// assembled matrix).
-struct MaskedContext {
-    Mat inner = nullptr;
-    IS constrained = nullptr;
-    ~MaskedContext()
-    {
-        MatDestroy(&inner);
-        ISDestroy(&constrained);
-    }
-};
-
-PetscErrorCode masked_apply(Mat A, Vec x, Vec y, PetscBool transpose)
-{
-    MaskedContext* ctx;
-    Vec t, xc;
-    PetscFunctionBeginUser;
-    PetscCall(MatShellGetContext(A, &ctx));
-    PetscCall(VecDuplicate(x, &t));
-    PetscCall(VecCopy(x, t));
-    PetscCall(VecISSet(t, ctx->constrained, 0));
-    if (transpose)
-        PetscCall(MatMultTranspose(ctx->inner, t, y));
-    else
-        PetscCall(MatMult(ctx->inner, t, y));
-    PetscCall(VecDestroy(&t));
-    PetscCall(VecGetSubVector(x, ctx->constrained, &xc));
-    PetscCall(VecISCopy(y, ctx->constrained, SCATTER_FORWARD, xc));
-    PetscCall(VecRestoreSubVector(x, ctx->constrained, &xc));
-    PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-PetscErrorCode masked_mult(Mat A, Vec x, Vec y) { return masked_apply(A, x, y, PETSC_FALSE); }
-PetscErrorCode masked_mult_transpose(Mat A, Vec x, Vec y) { return masked_apply(A, x, y, PETSC_TRUE); }
-
-// From PETSc 3.23 the destroy callback (PetscCtxDestroyFn) receives the
-// address of the context pointer rather than the pointer itself.
-PetscErrorCode masked_destroy(void* p)
-{
-    PetscFunctionBeginUser;
-#if PETSC_VERSION_GE(3, 23, 0)
-    auto** ctx = static_cast<MaskedContext**>(p);
-    delete *ctx;
-    *ctx = nullptr;
-#else
-    delete static_cast<MaskedContext*>(p);
-#endif
-    PetscFunctionReturn(PETSC_SUCCESS);
-}
-
-} // namespace
+#include "solvers/common.hpp"
 
 namespace declib {
 
-namespace {
-
-Mat masked_shell(Mat inner, IS constrained)
-{
-    auto* ctx = new MaskedContext;
-    ctx->inner = inner;
-    DECLIB_PETSC(PetscObjectReference(reinterpret_cast<PetscObject>(constrained)));
-    ctx->constrained = constrained;
-    PetscInt m, n, M, N;
-    DECLIB_PETSC(MatGetLocalSize(inner, &m, &n));
-    DECLIB_PETSC(MatGetSize(inner, &M, &N));
-    Mat A;
-    const PetscErrorCode ierr = MatCreateShell(PetscObjectComm(reinterpret_cast<PetscObject>(inner)), m, n, M, N, ctx, &A);
-    if (ierr) {
-        delete ctx;
-        detail::throw_petsc(ierr, "MatCreateShell", __FILE__, __LINE__);
-    }
-    DECLIB_PETSC(MatShellSetContextDestroy(A, masked_destroy));
-    DECLIB_PETSC(MatShellSetOperation(A, MATOP_MULT, reinterpret_cast<void (*)(void)>(masked_mult)));
-    DECLIB_PETSC(MatShellSetOperation(A, MATOP_MULT_TRANSPOSE, reinterpret_cast<void (*)(void)>(masked_mult_transpose)));
-    DECLIB_PETSC(MatShellSetVecType(A, VECKOKKOS));
-    return A;
-}
-
-MultiSpacePtr single(const SpacePtr& V) { return MultiFormSpace::create({V}); }
-
-bool is_shell(Mat A)
-{
-    PetscBool shell;
-    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(A), MATSHELL, &shell));
-    return shell;
-}
-
-MatNullSpace make_null_space(MPI_Comm comm, const NullSpace& ns)
-{
-    std::vector<Vec> v;
-    for (const auto& f : ns.vectors()) v.push_back(f->global_vec());
-    MatNullSpace out;
-    DECLIB_PETSC(MatNullSpaceCreate(comm, PETSC_FALSE, static_cast<PetscInt>(v.size()), v.data(), &out));
-    return out;
-}
-
-void reference(Mat A)
-{
-    if (A) DECLIB_PETSC(PetscObjectReference(reinterpret_cast<PetscObject>(A)));
-}
-
-} // namespace
+using namespace solver_detail;
 
 // ---------------------------------------------------------------- NullSpace
 
@@ -358,47 +254,14 @@ LinearSolver::~LinearSolver()
 
 std::string LinearSolver::mat_type() const
 {
-    if (!options_.mat_type.empty()) return options_.mat_type;
-    char buf[64];
-    PetscBool set = PETSC_FALSE;
-    DECLIB_PETSC(PetscOptionsGetString(nullptr, options_.prefix.empty() ? nullptr : options_.prefix.c_str(),
-                                       "-declib_mat_type", buf, sizeof(buf), &set));
-    if (set) return buf;
-    return problem_->is_single() ? MATAIJKOKKOS : MATNEST;
+    return solver_detail::mat_type(options_.mat_type, options_.prefix, problem_->is_single());
 }
 
-Mat LinearSolver::assemble_op(const MultiOperator& A) const
-{
-    const std::string type = mat_type();
-    // One block: its own assembly has the same layout as the monolithic one.
-    if (A.rows() == 1 && A.cols() == 1 && type != MATNEST && A.block(0, 0)) return A.block(0, 0)->assemble(type.c_str());
-    Mat M = A.assemble(type.c_str());
-    if (type == MATNEST) {
-        // A null diagonal block becomes an explicit zero diagonal: the
-        // field-split Schur complement takes its vectors from that block,
-        // and PETSc would otherwise give it host vectors.
-        bool changed = false;
-        for (std::size_t i = 0; i < std::min(A.rows(), A.cols()); ++i) {
-            if (A.block(i, i) || A.domain()->component(i)->local_size() != A.range()->component(i)->local_size())
-                continue;
-            Mat Z = diagonal(A.domain()->component(i)->zeros())->assemble(MATAIJKOKKOS);
-            DECLIB_PETSC(MatNestSetSubMat(M, static_cast<PetscInt>(i), static_cast<PetscInt>(i), Z));
-            DECLIB_PETSC(MatDestroy(&Z));
-            changed = true;
-        }
-        if (changed) {
-            DECLIB_PETSC(MatAssemblyBegin(M, MAT_FINAL_ASSEMBLY));
-            DECLIB_PETSC(MatAssemblyEnd(M, MAT_FINAL_ASSEMBLY));
-        }
-    }
-    return M;
-}
+Mat LinearSolver::assemble_op(const MultiOperator& A) const { return solver_detail::assemble_op(A, mat_type()); }
 
 void LinearSolver::eliminate(Mat A) const
 {
-    if (!has_essential_) return;
-    MultiForm x(problem_->domain()), b(problem_->domain());
-    apply_essential(*problem_->domain(), A, x, b);
+    if (has_essential_) solver_detail::eliminate(problem_->domain(), A);
 }
 
 void LinearSolver::set_problem(LinearProblemPtr problem)
@@ -459,12 +322,7 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     if (is_shell(pmat_)) {
         DECLIB_PETSC(PCSetType(pc, PCNONE));
     } else if (!problem_->is_single() && W->size() > 1) {
-        DECLIB_PETSC(PCSetType(pc, PCFIELDSPLIT));
-        for (std::size_t i = 0; i < W->size(); ++i) {
-            IS is = W->global_is(i);
-            DECLIB_PETSC(PCFieldSplitSetIS(pc, W->name(i).c_str(), is));
-            DECLIB_PETSC(ISDestroy(&is));
-        }
+        set_field_splits(pc, *W);
         if (problem_->schur_preconditioner()) {
             schur_mat_ = problem_->schur_preconditioner()->assemble(MATAIJKOKKOS);
             DECLIB_PETSC(PCFieldSplitSetSchurPre(pc, PC_FIELDSPLIT_SCHUR_PRE_USER, schur_mat_));
@@ -493,16 +351,7 @@ void LinearSolver::setup_matrices()
         pmat_ = amat_;
         reference(pmat_);
     }
-    if (!problem_->null_space().empty()) {
-        MatNullSpace ns = make_null_space(comm_, problem_->null_space());
-        DECLIB_PETSC(MatSetNullSpace(amat_, ns));
-        DECLIB_PETSC(MatNullSpaceDestroy(&ns));
-    }
-    if (!problem_->transpose_null_space().empty()) {
-        MatNullSpace ns = make_null_space(comm_, problem_->transpose_null_space());
-        DECLIB_PETSC(MatSetTransposeNullSpace(amat_, ns));
-        DECLIB_PETSC(MatNullSpaceDestroy(&ns));
-    }
+    set_null_spaces(comm_, amat_, problem_->null_space(), problem_->transpose_null_space());
     DECLIB_PETSC(KSPSetOperators(ksp_, amat_, pmat_));
 }
 
@@ -529,15 +378,8 @@ void LinearSolver::refresh()
         setup_matrices();
         return;
     }
-    auto refill = [&](const MultiOperator& op, Mat M) {
-        if (is_shell(M)) return;
-        if (op.rows() == 1 && op.cols() == 1 && mat_type() != MATNEST && op.block(0, 0))
-            op.block(0, 0)->assemble_into(M);
-        else
-            op.assemble_into(M);
-    };
-    if (!options_.matrix_free) refill(A, amat_);
-    if (P) refill(*P, pmat_);
+    if (!options_.matrix_free) refill(A, amat_, mat_type());
+    if (P) refill(*P, pmat_, mat_type());
     DECLIB_PETSC(KSPSetOperators(ksp_, amat_, pmat_));
 }
 

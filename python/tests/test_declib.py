@@ -378,56 +378,6 @@ def test_natural_boundary_data():
     assert not u.has_boundary_values
 
 
-def test_snes_attach():
-    class Cubic(dl.NonlinearOperator):
-        def __init__(self, V):
-            self.domain = self.range = V
-            self.L = dl.hodge_laplacian(V)
-            self.w = dl.Wedge(V, V, dl.CupProduct())
-
-        def apply(self, x, y):
-            self.L.apply(x, y)
-            y.axpy(1.0, self.w(self.w(x, x), x))
-
-        def jacobian(self, x):
-            return self.L + 3.0 * self.w.fix_left(self.w(x, x))
-
-    M = manifold(2, 8)
-    V = M.space(0, dl.Orientation.STRAIGHT)
-    F = Cubic(V)
-    ustar = V.from_function(lambda x, y: 0.5 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y))
-    b = F(ustar)
-    snes = PETSc.SNES().create()
-    F.attach(snes, b)
-    snes.setTolerances(rtol=1e-12, atol=1e-12)
-    snes.getKSP().setTolerances(rtol=1e-12)
-    u = V.zeros()
-    snes.solve(None, u.vec)
-    assert snes.getConvergedReason() > 0
-    u -= ustar
-    assert u.norm("max") < 1e-8
-
-    # Backward Euler steps Y + h F(Y) = u on the same SNES, through the residual handle.
-    R = F.attach(snes)
-    assert isinstance(R, dl.SnesResidual) and R.shift == 0 and R.scale == 1
-    h = 0.01
-    R.set_coefficients(1.0, h)
-    u = ustar.copy()
-    for _ in range(2):
-        R.set_rhs(u)
-        Y = u.copy()
-        snes.solve(None, Y.vec)
-        assert snes.getConvergedReason() > 0
-        r = F(Y)
-        r *= h
-        r += Y
-        r -= u
-        assert r.norm("max") < 1e-10
-        u = Y
-    with pytest.raises(TypeError):
-        R.set_rhs(M.space(1, dl.Orientation.STRAIGHT).zeros())
-
-
 @pytest.mark.parametrize("mapping", MAPPINGS)
 def test_covariant_exterior_derivative(mapping):
     M = manifold(3, 4, boundary=dl.Boundary.GHOSTED, mapping=mapping)

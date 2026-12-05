@@ -1,4 +1,4 @@
-// Linear problems and linear solvers.
+// Linear and nonlinear problems and their solvers.
 #include "operator_contract.hpp"
 
 using namespace declib;
@@ -381,6 +381,7 @@ TEST(LinearSolver, DivergenceAndTypeErrors)
     LinearSolver strict(PETSC_COMM_WORLD, {.prefix = "strict_", .rtol = 1e-14, .max_it = 1});
     strict.set_problem(LinearProblem::create(L, b));
     Form x = V->zeros();
+    x.fill(1); // L + 3 I is not singular
     EXPECT_THROW(strict.solve(x), Error);
     LinearSolver lax(PETSC_COMM_WORLD, {.prefix = "lax_", .rtol = 1e-14, .max_it = 1, .throw_on_divergence = false});
     lax.set_problem(LinearProblem::create(L, b));
@@ -398,4 +399,300 @@ TEST(LinearSolver, DivergenceAndTypeErrors)
     EXPECT_THROW((void)NullSpace::from_forms(std::vector<const Form*>{&b, &b}), TypeError);
     LinearSolver none;
     EXPECT_THROW(none.solve(x), Error);
+}
+
+// ---------------------------------------------------------------- nonlinear
+
+namespace {
+
+// -lap u + u^3 on V, as a composed operator.
+ComposedPtr cubic_reaction(const SpacePtr& V)
+{
+    const Expr u = Expr::argument(V, "u");
+    return ComposedOperator::create((*hodge_laplacian(V))(u) + u * u * u, {u}, "cubic");
+}
+
+// Residual norms of the SNES iterations.
+std::vector<Real> history(SNES snes)
+{
+    const Real* h;
+    PetscInt n;
+    EXPECT_EQ(SNESGetConvergenceHistory(snes, const_cast<Real**>(&h), nullptr, &n), PETSC_SUCCESS);
+    return {h, h + n};
+}
+
+} // namespace
+
+TEST(NonlinearSolver, NewtonConvergesQuadratically)
+{
+    // -lap u + u^3 = f with essential conditions; f from a smooth u*, so the
+    // discrete solution is u* itself.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (JacobianMode mode : {JacobianMode::Exact, JacobianMode::ExactMatrixFree, JacobianMode::FiniteDifference}) {
+                SCOPED_TRACE(std::to_string(n) + "D " + test::mapping_name(m) + " mode " + std::to_string(int(mode)));
+                const auto M = test::make_manifold(n, cells(n), false, m);
+                const FormFunction g = [n](std::span<const Real> x, std::span<Scalar> o) { o[0] = 2 * bump(n, x); };
+                const auto V = M->space(0, primal_of(m))->with_essential({EssentialCondition{BoundaryRegion::all(), g}});
+                const auto F = cubic_reaction(V);
+                const Form ustar = test::from_components(V, g);
+                auto problem = NonlinearProblem::create(F, F->as_nonlinear()->operator()(ustar));
+                EXPECT_EQ(problem->resolved_jacobian_mode(), JacobianMode::Exact);
+                problem->set_jacobian(mode);
+                NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-13, .atol = 1e-13, .linear_rtol = 1e-13});
+                solver.set_problem(problem);
+                Real hist[64];
+                ASSERT_PETSC(SNESSetConvergenceHistory(solver.snes(), hist, nullptr, 64, PETSC_TRUE));
+                Form u = V->zeros();
+                const NonlinearSolveResult r = solver.solve(u);
+                EXPECT_TRUE(r.converged);
+                EXPECT_LE(r.iterations, 8);
+                EXPECT_LT(test::diff_max(u, ustar), 1e-9 * ustar.norm_max());
+                // The essential values hold exactly.
+                Form want = u.copy();
+                set_essential_values(*V, want);
+                EXPECT_EQ(test::diff_max(u, want), 0);
+                // Quadratic convergence: once the residual is small, each
+                // step squares it (relative to the first residual).
+                const std::vector<Real> h = history(solver.snes());
+                int quadratic = 0;
+                for (std::size_t k = 1; k + 1 < h.size(); ++k)
+                    if (h[k] < 1e-2 * h[0] && h[k + 1] > 1e-11 * h[0])
+                        quadratic += h[k + 1] / h[0] < 10 * (h[k] / h[0]) * (h[k] / h[0]);
+                EXPECT_GE(quadratic, 1) << "history of " << h.size();
+            }
+}
+
+TEST(NonlinearSolver, ImplicitWenoAdvection)
+{
+    // One backward Euler step q + dt L_X(q) = q^n with the WENO5 Lie
+    // derivative of a density: Picard (Approximate) converges linearly,
+    // Jacobian-free Newton-Krylov (Auto) faster, to the same solution.
+    for (int n = 1; n <= 2; ++n) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const auto M = test::make_manifold(n, n == 1 ? 24 : 12, true, GridMapping::straight_on_primal(), 1,
+                                           PETSC_COMM_WORLD, 3);
+        const auto XS = M->space(n - 1, Orientation::Twisted);
+        const Form X = test::from_components(XS, [n](std::span<const Real> x, std::span<Scalar> o) {
+            for (std::size_t c = 0; c < o.size(); ++c) o[c] = 0;
+            o[0] = n == 1 ? 1.0 : std::sin(2 * test::pi * x[1]);
+            if (n == 2) o[1] = 0.5;
+        });
+        const auto V = M->space(n, Orientation::Twisted);
+        const auto L = LieDerivative::create(X, V, ExtrusionScheme::weno(5));
+        const Form q0 = test::from_components(V, [n](std::span<const Real> x, std::span<Scalar> o) {
+            Real r2 = 0;
+            for (int a = 0; a < n; ++a) r2 += (x[a] - 0.5) * (x[a] - 0.5);
+            o[0] = 1 + std::exp(-r2 / 0.02);
+        });
+        const Real dt = 1.0 / (n == 1 ? 24 : 12); // CFL about 1
+        std::vector<Form> solutions;
+        std::vector<PetscInt> iterations;
+        for (JacobianMode mode : {JacobianMode::Approximate, JacobianMode::Auto}) {
+            auto problem = NonlinearProblem::create(L, q0);
+            problem->set_coefficients(1, dt);
+            problem->set_jacobian(mode);
+            if (mode == JacobianMode::Auto) EXPECT_EQ(problem->resolved_jacobian_mode(), JacobianMode::FiniteDifference);
+            NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-10, .atol = 1e-13, .stol = 0, .linear_rtol = 1e-10});
+            solver.set_problem(problem);
+            Form q = q0.copy();
+            const NonlinearSolveResult r = solver.solve(q);
+            EXPECT_TRUE(r.converged);
+            iterations.push_back(r.iterations);
+            // q + dt L(q) - q0 = 0
+            Form res = (*L)(q);
+            res.scale(dt).axpy(1, q).axpy(-1, q0);
+            EXPECT_LT(res.norm_max(), 1e-9 * q0.norm_max());
+            solutions.push_back(std::move(q));
+        }
+        EXPECT_LT(test::diff_max(solutions[0], solutions[1]), 1e-8 * q0.norm_max());
+        EXPECT_LT(iterations[1], iterations[0]) << "Picard " << iterations[0] << ", JFNK " << iterations[1];
+        // Exact Newton needs an exact Jacobian.
+        auto problem = NonlinearProblem::create(L, q0);
+        EXPECT_THROW(problem->set_jacobian(JacobianMode::Exact), TypeError);
+    }
+}
+
+TEST(NonlinearSolver, ImplicitMidpointMatchesTheLinearStep)
+{
+    // The energy-conserving advection of examples/advection.cpp through a
+    // NonlinearProblem (a linear operator, shifted) agrees with the inverse
+    // of I + dt/2 A to round-off, and conserves the energy.
+    const auto M = test::make_manifold(2, 16, true);
+    const auto P = M->space(0, Orientation::Twisted);
+    const Form psi = test::from_components(P, [](std::span<const Real> x, std::span<Scalar> o) {
+        o[0] = std::sin(2 * test::pi * x[0]) * std::sin(2 * test::pi * x[1]) / (2 * test::pi);
+    });
+    const Form X = (*ExteriorDerivative::create(P))(psi);
+    const auto V = M->space(0, Orientation::Straight);
+    const OpPtr d = ExteriorDerivative::create(V);
+    const auto ip = InteriorProduct::create(X.space_ptr(), d->range(), ExtrusionScheme::centered());
+    const OpPtr K = ip->fix_left(X) * d;
+    const OpPtr Mass = mass(V);
+    const OpPtr A = 0.5 * (K - inverse(Mass) * K->pairing_adjoint() * Mass);
+    const Real dt = 0.02;
+    const OpPtr I = identity(V);
+    const OpPtr step = inverse(I + (0.5 * dt) * A, {.rtol = 1e-14});
+    const OpPtr rhs = I - (0.5 * dt) * A;
+
+    Form q = test::from_components(V, [](std::span<const Real> x, std::span<Scalar> o) {
+        o[0] = std::exp(-((x[0] - 0.3) * (x[0] - 0.3) + (x[1] - 0.5) * (x[1] - 0.5)) / 0.01);
+    });
+    Form ql = q.copy();
+    auto energy = [&](const Form& f) { return 0.5 * (*TopologicalPairing::create(V))(f, (*Mass)(f)); };
+    const Real e0 = energy(q);
+    // Y + dt/2 A Y = q^n, then q^{n+1} = 2 Y - q^n.
+    auto problem = NonlinearProblem::create(A, q);
+    problem->set_coefficients(1, 0.5 * dt);
+    NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-14, .atol = 1e-15, .linear_rtol = 1e-14});
+    solver.set_problem(problem);
+    for (int s = 0; s < 5; ++s) {
+        problem->rhs()[0] = q.copy();
+        Form Y = q.copy();
+        solver.solve(Y);
+        q.scale(-1).axpy(2, Y);
+        step->apply((*rhs)(ql), ql);
+    }
+    EXPECT_LT(test::diff_max(q, ql), 1e-11 * ql.norm_max());
+    EXPECT_LT(std::abs(energy(q) - e0) / e0, 1e-11);
+}
+
+TEST(NonlinearSolver, NaturalBoundaryDataIsHonoured)
+{
+    // The Poisson problem of LinearSolver.NaturalBoundaryDataIsHonoured as a
+    // nonlinear problem: the residual reads the natural data of the solution
+    // form, and agrees with the linear solve.
+    auto solve = [](int n, PetscInt N, bool nonlinear) {
+        const auto M = test::make_manifold(n, N, false);
+        const auto V = M->space(0, Orientation::Twisted);
+        const FormFunction g = [n](std::span<const Real> x, std::span<Scalar> o) { o[0] = bump(n, x); };
+        const Form f = test::from_components(V, [n](std::span<const Real> x, std::span<Scalar> o) { o[0] = bump_source(n, x); });
+        Form u = V->zeros();
+        u.set_boundary_values(BoundaryRegion::all(), g);
+        if (nonlinear) {
+            NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-12, .atol = 1e-14, .linear_rtol = 1e-12});
+            solver.set_problem(NonlinearProblem::create(hodge_laplacian(V), f));
+            EXPECT_TRUE(solver.solve(u).converged);
+        } else {
+            LinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-12});
+            solver.set_problem(LinearProblem::create(hodge_laplacian(V), f));
+            solver.solve(u);
+        }
+        EXPECT_TRUE(u.has_boundary_values());
+        return std::make_pair(test::diff_max(u, test::from_components(V, g)), u.copy());
+    };
+    for (int n = 1; n <= 3; ++n) {
+        const PetscInt N = n == 3 ? 8 : 16;
+        const auto [e1, u1] = solve(n, N, true);
+        const auto [e2, u2] = solve(n, 2 * N, true);
+        const auto [el, ul] = solve(n, N, false);
+        const Real rate = std::log2(e1 / e2);
+        EXPECT_GT(rate, 1.8) << n << "D errors " << e1 << " " << e2;
+        Form d = u1.copy(); // the two solves have their own manifolds
+        ASSERT_PETSC(VecAXPY(d.global_vec(), -1, const_cast<Form&>(ul).global_vec()));
+        EXPECT_LT(d.norm_max(), 1e-8 * ul.norm_max());
+    }
+}
+
+TEST(NonlinearSolver, BlockSystemWithFieldSplit)
+{
+    // (u, v) in V0 x V0: L u + u + v = a, v - u^3 = c (so L u + u + u^3 is
+    // monotone), from a known solution.
+    for (int n = 1; n <= 3; ++n) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const auto M = test::make_manifold(n, cells(n), true);
+        const auto V = M->space(0, Orientation::Straight);
+        const Expr u = Expr::argument(V, "u"), v = Expr::argument(V, "v");
+        const auto F = ComposedOperator::create({(*hodge_laplacian(V))(u) + u + v, v - u * u * u}, {u, v}, "coupled");
+        MultiForm xs(F->domains());
+        xs[0] = test::random_form(V);
+        xs[1] = test::random_form(V);
+        MultiForm b(F->ranges());
+        F->apply(xs, b);
+        auto problem = NonlinearProblem::create(F, b);
+        NonlinearSolver solver(PETSC_COMM_WORLD, {.prefix = "coupled_", .rtol = 1e-12, .atol = 1e-13, .linear_rtol = 1e-12});
+        solver.set_problem(problem);
+        PC pc;
+        ASSERT_PETSC(KSPGetPC(solver.ksp(), &pc));
+        PetscBool split;
+        ASSERT_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(pc), PCFIELDSPLIT, &split));
+        EXPECT_TRUE(split);
+        MultiForm x(F->domains());
+        const NonlinearSolveResult r = solver.solve(x);
+        EXPECT_TRUE(r.converged);
+        EXPECT_LT(test::multi_diff_max(x, xs), 1e-8);
+    }
+}
+
+TEST(NonlinearSolver, NullSpaceAndShiftOperator)
+{
+    const auto M = test::make_manifold(2, 8, true);
+    const auto V = M->space(0, Orientation::Straight);
+    const OpPtr L = hodge_laplacian(V);
+    // A linear singular problem: one Newton step with the null spaces.
+    const Form u = test::random_form(V);
+    auto problem = NonlinearProblem::create(L, (*L)(u));
+    Form t = V->zeros();
+    ASSERT_PETSC(VecCopy((*HodgeStar::create(V))(pointwise::constant(V, 1)).global_vec(), t.global_vec()));
+    problem->set_null_space(NullSpace::constants(V), NullSpace::from_forms(std::vector<const Form*>{&t}));
+    NonlinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-10, .atol = 1e-12, .linear_rtol = 1e-12});
+    solver.set_problem(problem);
+    Form x = V->zeros();
+    EXPECT_TRUE(solver.solve(x).converged);
+    Form res = (*L)(x);
+    res.axpy(-1, (*L)(u));
+    EXPECT_LT(res.norm_max(), 1e-8 * (*L)(u).norm_max());
+
+    // M Y + dt F(Y) = M y with a diagonal M as the shift operator and a
+    // preconditioner operator that does not follow the iterate.
+    const auto F = cubic_reaction(V);
+    Form w = pointwise::constant(V, 2);
+    w.axpy(0.5, test::random_form(V)); // positive weights
+    const OpPtr Mass = diagonal(std::move(w));
+    const Form y = test::random_form(V);
+    auto pm = NonlinearProblem::create(F, (*Mass)(y));
+    pm->set_shift_operator(Mass);
+    pm->set_coefficients(1, 0.01);
+    pm->set_preconditioner(Mass + 0.01 * L);
+    for (JacobianMode mode : {JacobianMode::Exact, JacobianMode::Approximate, JacobianMode::FiniteDifference}) {
+        pm->set_jacobian(mode);
+        NonlinearSolver s(PETSC_COMM_WORLD, {.rtol = 1e-12, .atol = 1e-13, .linear_rtol = 1e-12});
+        s.set_problem(pm);
+        Form Y = y.copy();
+        EXPECT_TRUE(s.solve(Y).converged);
+        Form r = (*F->as_nonlinear())(Y);
+        r.scale(0.01).axpy(1, (*Mass)(Y)).axpy(-1, (*Mass)(y));
+        EXPECT_LT(r.norm_max(), 1e-10);
+    }
+}
+
+TEST(NonlinearSolver, DivergenceAndErrors)
+{
+    const auto M = test::make_manifold(2, 8, false);
+    const auto V = M->space(0, Orientation::Straight);
+    const auto F = cubic_reaction(V);
+    const Form b = test::random_form(V);
+    auto problem = NonlinearProblem::create(F, b);
+    NonlinearSolver strict(PETSC_COMM_WORLD, {.rtol = 1e-14, .atol = 1e-30, .stol = 0, .max_it = 1});
+    strict.set_problem(problem);
+    Form x = V->zeros();
+    x.fill(1); // L + 3 I is not singular
+    EXPECT_THROW(strict.solve(x), Error);
+    NonlinearSolver quiet(PETSC_COMM_WORLD, {.rtol = 1e-14, .atol = 1e-30, .stol = 0, .max_it = 1, .throw_on_divergence = false});
+    quiet.set_problem(problem);
+    Form y = V->zeros();
+    y.fill(1);
+    const NonlinearSolveResult r = quiet.solve(y);
+    EXPECT_FALSE(r.converged);
+    EXPECT_LT(r.reason, 0);
+    EXPECT_EQ(r.iterations, 1);
+    NonlinearSolver unset;
+    EXPECT_THROW(unset.solve(y), Error);
+    Form w = test::random_form(M->space(1, Orientation::Straight));
+    EXPECT_THROW(quiet.solve(w), TypeError);
+    // Not square.
+    const Expr a = Expr::argument(V);
+    EXPECT_THROW((void)NonlinearProblem::create(ComposedOperator::create((*ExteriorDerivative::create(V))(a), {a}),
+                                                M->space(1, Orientation::Straight)->zeros()),
+                 TypeError);
 }

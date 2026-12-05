@@ -43,7 +43,8 @@ Implemented and tested on CPU (OpenMP backend):
   freedom, with the relative Hodge Laplacian dPδ + δd for k-forms, and
   natural boundary data on the extended dual boundary cells.
 - Bilinear operators with frozen-argument linearizations, nonlinear operators
-  that attach to `SNES`, and functionals with gradients in the dual space.
+  with exact or approximate Jacobians, and functionals with gradients in the
+  dual space.
 - The cubical cup product as a wedge of straight forms (topological, exact
   Leibniz rule; plain or symmetrized), with scalar, dot and cross fiber
   products for bundle-valued forms.
@@ -83,6 +84,13 @@ Implemented and tested on CPU (OpenMP backend):
   splits named after the components and a user Schur complement
   preconditioner, matrices refilled only when the operator changes, and no
   `KSP` for identity and diagonal problems (explicit time stepping).
+- Nonlinear problems and solvers (`NonlinearProblem`, `NonlinearSolver`) on
+  PETSc `SNES`: residuals σ S x + τ F(x) − b with coefficients, shift
+  operator and right-hand side that change between solves (implicit time
+  steps), exact, matrix-free exact, Jacobian-free Newton–Krylov or
+  approximate (Picard) Jacobians chosen automatically, essential conditions
+  held fixed, natural boundary data read by every residual, and block
+  systems with field splits.
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in

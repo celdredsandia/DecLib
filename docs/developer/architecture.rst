@@ -30,7 +30,8 @@ Each layer depends only on the layers below it.
        right-hand side, preconditioner operator, null spaces) and
        :cpp:class:`declib::LinearSolver` (how: one ``KSP``, ``MATNEST`` and
        ``PCFIELDSPLIT`` for block systems, no ``KSP`` for identity and
-       diagonal problems)
+       diagonal problems); :cpp:class:`declib::NonlinearProblem` and
+       :cpp:class:`declib::NonlinearSolver` (one ``SNES``, Jacobian modes)
    * - Operators
      - :cpp:class:`declib::LinearOperator`, :cpp:class:`declib::BilinearOperator`,
        :cpp:class:`declib::NonlinearOperator`, :cpp:class:`declib::Functional`,
