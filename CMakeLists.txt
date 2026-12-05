@@ -73,6 +73,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/forms/form.cpp
     src/forms/boundary_space.cpp
     src/forms/form_space.cpp
+    src/forms/multi_form.cpp
     src/geometry/connection.cpp
     src/geometry/material.cpp
     src/io/checkpoint.cpp
@@ -93,6 +94,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/proxy.cpp
     src/operators/pointwise.cpp
     src/operators/composed.cpp
+    src/operators/multi_operator.cpp
     src/operators/velocity_gradient.cpp
     src/operators/trace.cpp
     src/operators/wedge.cpp

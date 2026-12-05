@@ -103,6 +103,36 @@ through a :cpp:class:`declib::Connection`. Every geometry is a domain of
 so the connection is trivial and the covariant exterior derivative acts
 componentwise; see :ref:`covariant-exterior-derivative`.
 
+Multi-form spaces
+-----------------
+
+Mixed problems have several unknowns, for instance a pressure 0-form and a
+velocity 1-form. A :cpp:class:`declib::MultiFormSpace` is the product
+:math:`W = V_0 \times V_1 \times \dots` of form spaces of one manifold, with
+optional component names (``"0"``, ``"1"``, ... by default). Its elements,
+:cpp:class:`declib::MultiForm`, keep all components in one monolithic PETSc
+vector in ``DMComposite`` ordering: on each rank the owned values of
+component 0, then those of component 1, and so on. Each component is a
+:cpp:class:`declib::Form` that views its slices of that vector without
+copying, so operators of single forms act on the components directly and
+KSP and SNES see one vector. Assigning a form to a component copies it in.
+
+.. figure:: figures/multi-form-layout.svg
+   :alt: The monolithic vector of a two-component multi-form on two ranks, the component views and the blocks of a block operator.
+
+   A multi-form space with a 0-form component :math:`p` and a 1-form
+   component :math:`u` on two ranks: the monolithic vector, the component
+   views into it, and a block operator assembled as ``MATNEST``.
+
+Linear maps between multi-form spaces are block operators,
+:cpp:class:`declib::MultiOperator`, whose block :math:`(i, j)` is a linear
+operator from component :math:`j` to component :math:`i`. They assemble as
+``MATNEST`` (the default, what ``PCFIELDSPLIT`` wants) or as one monolithic
+matrix. :cpp:func:`declib::MultiFormSpace::global_is` gives the index set
+of each component, for field splits. The Jacobians of operators with several
+arguments or outputs and of bilinear operators are block operators (see
+:doc:`linear-operators` and :doc:`products`).
+
 Operators
 ---------
 

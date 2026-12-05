@@ -452,3 +452,56 @@ The operators compose like any others. The Laplacian
 .. literalinclude:: ../../examples/quickstart.py
    :language: python
    :lines: 7-16
+
+.. _block-operators:
+
+Block operators
+---------------
+
+A :cpp:class:`declib::MultiOperator` maps a :cpp:class:`declib::MultiForm`
+to another (see :doc:`concepts`, "Multi-form spaces"):
+
+.. math::
+
+   (A x)_i = \sum_j A_{ij} x_j, \qquad A_{ij} : V_j \to W_i ,
+
+with each block a :cpp:class:`declib::LinearOperator` or null for a zero
+block. Spaces are taken from the blocks; a row or column of zero blocks needs
+its space passed explicitly. A block operator has the whole capability
+contract, block by block: the matrix-free transpose
+:math:`(A^T y)_j = \sum_i A_{ij}^T y_i`, the pairing adjoint
+:math:`(A^\dagger)_{ji} = A_{ij}^\dagger`, which satisfies
+:math:`\sum_i \langle (A x)_i, \beta_i \rangle = \sum_j \langle x_j, (A^\dagger \beta)_j \rangle`,
+a ``MATSHELL`` on the monolithic vectors, and assembly. ``assemble()``
+gives a ``MATNEST`` of the assembled blocks by default;
+``assemble(MATAIJKOKKOS)`` gives one monolithic matrix (for direct solvers
+or algebraic multigrid on the whole system), with the same action.
+``assemble_into`` refills either kind. Products, sums, scalar multiples and
+transposes of block operators are block operators;
+:cpp:func:`declib::block_diag` and ``identity(W)`` build the common ones.
+
+The mixed form of the Hodge Laplacian on :math:`(k-1)`-forms
+:math:`\sigma` and :math:`k`-forms :math:`u`, as a saddle-point system:
+
+.. code-block:: cpp
+
+   using namespace declib;
+   auto d  = ExteriorDerivative::create(V0);              // V0: (k-1)-forms
+   auto s0 = HodgeStar::create(V0), s1 = HodgeStar::create(d->range());
+   auto A  = MultiOperator::create({{s0, d->pairing_adjoint() * s1},
+                                    {s1 * d, nullptr}});
+   MultiForm x(A->domain());
+   x["1"] = u0.copy();                                     // copy a form into a component
+   MultiForm y = (*A)(x);
+   Mat nest = A->assemble();                               // MATNEST
+   Mat mono = A->assemble(MATAIJKOKKOS);                   // monolithic
+
+.. code-block:: python
+
+   d = dl.ExteriorDerivative(V0)
+   s0, s1 = dl.HodgeStar(V0), dl.HodgeStar(d.range)
+   A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]])
+   x = A.domain.zeros()
+   x[1] = u0
+   y = A(x)
+   nest, mono = A.assemble(), A.assemble("aijkokkos")

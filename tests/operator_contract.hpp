@@ -179,4 +179,88 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
     EXPECT_GE(quadratic, 4) << "Taylor test";
 }
 
+// ---------------------------------------------------------------- block operators
+
+inline MultiForm random_multi(const MultiSpacePtr& W)
+{
+    MultiForm x(W);
+    for (std::size_t i = 0; i < W->size(); ++i) x[i] = random_form(W->component(i));
+    return x;
+}
+
+inline Real multi_diff_max(const MultiForm& a, const MultiForm& b)
+{
+    Real r = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) r = std::max(r, diff_max(a[i], b[i]));
+    return r;
+}
+
+// The sum over components of the topological pairings.
+inline Scalar multi_pair(const MultiSpacePtr& W, const MultiForm& a, const MultiForm& b)
+{
+    Scalar s = 0;
+    for (std::size_t i = 0; i < W->size(); ++i) s += detail::pair(W->component(i), a[i], b[i]);
+    return s;
+}
+
+// Monolithic matrix-vector products agree with the block action.
+inline Real mat_action_diff(Mat M, const MultiForm& x, const MultiForm& y, bool transpose_ = false)
+{
+    MultiForm r(y.space_ptr());
+    if (transpose_)
+        MatMultTranspose(M, x.global_vec(), r.global_vec());
+    else
+        MatMult(M, x.global_vec(), r.global_vec());
+    return multi_diff_max(r, y);
+}
+
+// Action, shell, MATNEST and monolithic matrices, matrix-free and assembled
+// transposes, assemble_into() in both types and the pairing adjoint agree
+// for a block operator.
+inline void check_multi_contract(const MultiOpPtr& A, const std::string& what, ContractOptions o = {})
+{
+    SCOPED_TRACE(what + " (" + A->name() + ")");
+    const MultiForm x = random_multi(A->domain());
+    const MultiForm w = random_multi(A->range());
+    const MultiForm y = (*A)(x);
+    const Real ys = std::max<Real>(1, y.norm_max());
+    MultiForm z(A->domain());
+    A->apply_transpose(w, z);
+    const Real zs = std::max<Real>(1, z.norm_max());
+    EXPECT_NEAR(y.dot(w), x.dot(z), o.tol * std::max<Real>(1, y.norm2() * w.norm2() + x.norm2() * z.norm2()))
+        << "matrix-free transpose";
+
+    Mat S = A->shell();
+    EXPECT_LT(mat_action_diff(S, x, y), o.tol * ys) << "shell action";
+    EXPECT_LT(mat_action_diff(S, w, z, true), o.tol * zs) << "shell transpose";
+    MatDestroy(&S);
+
+    if (o.assembled) {
+        for (MatType type : {MATNEST, MATAIJKOKKOS}) {
+            SCOPED_TRACE(type);
+            Mat M = A->assemble(type);
+            EXPECT_LT(mat_action_diff(M, x, y), o.tol * ys) << "assembled action";
+            Mat T = A->assemble_transpose(type);
+            EXPECT_LT(mat_action_diff(T, w, z), o.tol * zs) << "assemble_transpose";
+            Mat R = A->assemble(type);
+            MatScale(R, 3);
+            A->assemble_into(R);
+            EXPECT_LT(mat_action_diff(R, x, y), o.tol * ys) << "assemble_into";
+            MatDestroy(&R);
+            MatDestroy(&T);
+            MatDestroy(&M);
+        }
+    }
+
+    if (o.pairing) {
+        const MultiOpPtr Ad = A->pairing_adjoint();
+        const MultiForm beta = random_multi(A->range()->dual_space());
+        const MultiForm ad = (*Ad)(beta);
+        const Scalar lhs = multi_pair(A->range(), y, beta);
+        const Scalar rhs = multi_pair(A->domain(), x, ad);
+        EXPECT_NEAR(lhs, rhs, o.tol * std::max<Real>(1, y.norm2() * beta.norm2() + x.norm2() * ad.norm2()))
+            << "pairing adjoint";
+    }
+}
+
 } // namespace declib::test

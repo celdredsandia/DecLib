@@ -66,7 +66,7 @@ nitpick_ignore = [
 # Types from PETSc, MPI and Kokkos have no Sphinx inventory to link to.
 nitpick_ignore_regex = [
     ("cpp:identifier",
-     r"(Vec|Mat|MatType|DM|IS|SNES|KSP|MPI_Comm|MATAIJKOKKOS|Petsc[A-Za-z]+|DMStag[A-Za-z]*|Kokkos(::.*)?)"),
+     r"(Vec|Mat|MatType|DM|IS|SNES|KSP|MPI_Comm|MATAIJKOKKOS|MATNEST|Petsc[A-Za-z]+|DMStag[A-Za-z]*|Kokkos(::.*)?)"),
     ("cpp:identifier", r"declib::stag"),
     # Plotting libraries, imported only when a plot is drawn; no inventory.
     ("py:class", r"(matplotlib|pyvista)\..*"),
@@ -153,6 +153,9 @@ napoleon_type_aliases = {
     "FieldKind": ":class:`~declib.forms.FieldKind`",
     "DiscreteManifold": ":class:`~declib.manifold.DiscreteManifold`",
     "ProxyLocation": ":class:`~declib.operators.ProxyLocation`",
+    "MultiFormSpace": ":class:`~declib.forms.MultiFormSpace`",
+    "MultiForm": ":class:`~declib.forms.MultiForm`",
+    "LinearOperator": ":class:`~declib.operators.LinearOperator`",
 }
 
 intersphinx_mapping = {

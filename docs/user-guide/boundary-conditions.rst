@@ -101,6 +101,37 @@ boundary operators below:
    g = dl.Trace(V0)(u_previous)
    Vg = V0.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), g)])
 
+Essential conditions on mixed systems
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The components of a :cpp:class:`declib::MultiFormSpace` keep their own
+essential conditions. ``apply_essential(W, A, x, b)`` imposes all of them on
+a system assembled from a :cpp:class:`declib::MultiOperator`, as a
+``MATNEST`` or a monolithic matrix, with the same result as for a single
+space: the prescribed values in :math:`x`, the constrained rows and columns
+of :math:`A` eliminated with a unit diagonal, and the known values moved to
+:math:`b`, also across blocks (:math:`b_k \mathrel{-}= A_{kc}\, x_c` for
+every block column :math:`c`). PETSc cannot zero rows and columns of a
+``MATNEST`` in one call, so a nest is eliminated block by block, and a null
+diagonal block of a constrained component becomes a unit diagonal on the
+constrained values. :cpp:func:`declib::MultiFormSpace::essential_is` gives
+the constrained monolithic indices.
+
+.. code-block:: cpp
+
+   auto W = MultiFormSpace::create({V_with_bc, Q}, {"u", "p"});
+   auto A = MultiOperator::create({{L, G}, {D, nullptr}}, W, W);
+   Mat  K = A->assemble();
+   MultiForm x(W), b(W);
+   apply_essential(*W, K, x, b);
+
+.. code-block:: python
+
+   W = dl.MultiFormSpace([V_with_bc, Q], ["u", "p"])
+   K = dl.MultiOperator([[L, G], [D, None]], W, W).assemble()
+   x, b = W.zeros(), W.zeros()
+   dl.apply_essential(W, K, x, b)
+
 Essential conditions on :math:`k`-forms
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

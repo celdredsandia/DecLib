@@ -12,7 +12,9 @@
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/operators/bilinear_operator.hpp"
+#include "declib/forms/multi_form.hpp"
 #include "declib/operators/linear_operator.hpp"
+#include "declib/operators/multi_operator.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
 
 namespace declib {
@@ -222,6 +224,14 @@ using ComposedPtr = std::shared_ptr<const ComposedOperator>;
  * whatever the operators write. Jacobians, like every matrix of the
  * library, hold the linear part.
  *
+ * **Several outputs.** create() also takes a list of outputs, which may
+ * share nodes. The operator then maps a MultiForm of arguments (domains())
+ * to a MultiForm of outputs (ranges()); its Jacobian is a MultiOperator
+ * whose block \f$(i, j)\f$ is \f$\partial G_i / \partial x_j\f$ (null when
+ * output \f$i\f$ does not depend on argument \f$j\f$), applied with one
+ * forward sweep and transposed with one reverse sweep over all blocks. The
+ * single-form interfaces need a single output.
+ *
  * Parameters are read by reference. A composed operator keeps one set of
  * intermediate forms per object (and each Jacobian its own), so it must
  * not be applied from two threads at once.
@@ -243,6 +253,16 @@ public:
     [[nodiscard]] static ComposedPtr create(Expr output, std::vector<Expr> arguments,
                                             std::string name = "composed");
 
+    /**
+     * @brief Build the operator \f$(x_0, x_1, \dots) \mapsto (G_0, G_1, \dots)\f$
+     *        with one output per entry of @p outputs.
+     *
+     * As create(output, arguments, name); the outputs may share nodes and
+     * may repeat. @throws TypeError also for an empty list of outputs.
+     */
+    [[nodiscard]] static ComposedPtr create(std::vector<Expr> outputs, std::vector<Expr> arguments,
+                                            std::string name = "composed");
+
     ~ComposedOperator();
     ComposedOperator(const ComposedOperator&) = delete;
     ComposedOperator& operator=(const ComposedOperator&) = delete;
@@ -253,8 +273,55 @@ public:
     /// @brief Space of argument @p j.
     [[nodiscard]] const SpacePtr& domain(int j = 0) const;
 
-    /// @brief Space of the output.
+    /// @brief Number of outputs.
+    [[nodiscard]] int num_outputs() const noexcept;
+
+    /// @brief Space of the (first) output.
     [[nodiscard]] const SpacePtr& range() const noexcept;
+
+    /// @brief Space of output @p i.
+    [[nodiscard]] const SpacePtr& range(int i) const;
+
+    /// @brief The product of the argument spaces. @throws TypeError when there are no arguments.
+    [[nodiscard]] const MultiSpacePtr& domains() const;
+
+    /// @brief The product of the output spaces.
+    [[nodiscard]] const MultiSpacePtr& ranges() const;
+
+    /// @brief \f$y_i = G_i(x_0, x_1, \dots)\f$ for every output.
+    void apply(const MultiForm& x, MultiForm& y) const;
+
+    /**
+     * @brief The Jacobian at @p x (held by reference) as a block operator,
+     *        block \f$(i, j) = \partial G_i / \partial x_j\f$, null where
+     *        output \f$i\f$ does not depend on argument \f$j\f$.
+     *
+     * Dependence is read from the graph: with Linearization::Approximate a
+     * block whose every path the approximation drops is present and acts as
+     * zero.
+     *
+     * Applies by one forward sweep and transposes by one reverse sweep;
+     * assembles block by block from the operator algebra. Follows later
+     * changes of @p x and of the parameters.
+     * @throws TypeError with Linearization::Exact if a node on the way has
+     *         no exact derivative.
+     */
+    [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
+
+    /// @brief \f$y = DG(x)\, v\f$ by one forward sweep.
+    void apply_jacobian(const MultiForm& x, const MultiForm& v, MultiForm& y,
+                        Linearization kind = Linearization::Exact) const;
+
+    /// @brief \f$z = DG(x)^T w\f$ by one reverse sweep.
+    void apply_jacobian_transpose(const MultiForm& x, const MultiForm& w, MultiForm& z,
+                                  Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief A linear operator of any number of arguments and outputs as a
+     *        MultiOperator: apply() evaluates the graph, transposes and
+     *        assembly come from its Jacobian. @throws TypeError unless structure() is Linear.
+     */
+    [[nodiscard]] MultiOpPtr as_multi_linear() const;
 
     /// @brief \f$y = G(x)\f$ for a one-argument operator.
     void apply(const Form& x, Form& y) const;
@@ -346,6 +413,7 @@ public:
 
 private:
     explicit ComposedOperator(std::unique_ptr<Impl> impl);
+    void require_single_output(const char* what) const;
     std::unique_ptr<Impl> impl_;
 };
 

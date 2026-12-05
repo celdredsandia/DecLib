@@ -21,6 +21,11 @@ The composed operator evaluates the graph, and differentiates it with a
 forward sweep (:meth:`ComposedOperator.apply_jacobian`), a reverse sweep
 (:meth:`ComposedOperator.apply_jacobian_transpose`) or symbolically
 (:meth:`ComposedOperator.jacobian`, which can be assembled).
+
+An operator may have several outputs; it then maps a
+:class:`~declib.forms.MultiForm` of its arguments to a
+:class:`~declib.forms.MultiForm` of its outputs, and its Jacobian is a
+:class:`~declib.operators.MultiOperator`.
 """
 
 from __future__ import annotations
@@ -29,8 +34,8 @@ import enum
 from collections.abc import Sequence
 
 from declib import _core
-from declib.forms import Form, FormSpace
-from declib.operators import BilinearOperator, LinearOperator, NonlinearOperator, _Wrapped
+from declib.forms import Form, FormSpace, MultiForm, MultiFormSpace
+from declib.operators import BilinearOperator, LinearOperator, MultiOperator, NonlinearOperator, _Wrapped
 
 __all__ = ["Expr", "ComposedOperator", "Linearization", "Structure"]
 
@@ -218,23 +223,59 @@ class ComposedOperator:
     listed in order; each must be an :meth:`Expr.argument`. Apply it with
     one form per argument (a single form for a one-argument operator).
 
+    With a list of outputs it computes all of them in one evaluation of the
+    graph, sharing common nodes. Such an operator maps a
+    :class:`~declib.forms.MultiForm` in :attr:`domain_space` to one in
+    :attr:`range_space`, and :meth:`jacobian` at a multi-form is a
+    :class:`~declib.operators.MultiOperator` with block :math:`(i, j) =
+    \\partial G_i / \\partial x_j`. The one-form interface
+    (:meth:`as_linear`, :meth:`as_nonlinear`, ...) needs a single output.
+
     Parameters
     ----------
-    output : Expr
-        The expression for the result.
+    output : Expr or list of Expr
+        The expression for the result, or one per output.
     arguments : list of Expr
         The arguments, in order.
     name : str
         Name used in error messages.
     """
 
-    def __init__(self, output: Expr, arguments: Sequence[Expr], name: str = "composed"):
-        self._impl = _core.ComposedOperator(output._impl, [a._impl for a in arguments], name)
+    def __init__(self, output: Expr | Sequence[Expr], arguments: Sequence[Expr], name: str = "composed"):
+        outputs = [output] if isinstance(output, Expr) else list(output)
+        args = [a._impl for a in arguments]
+        if isinstance(output, Expr):
+            self._impl = _core.ComposedOperator(output._impl, args, name)
+        else:
+            self._impl = _core.composed_multi([o._impl for o in outputs], args, name)
         self.domains = tuple(a.space for a in arguments)
         """Spaces of the arguments."""
-        self.range = output.space
-        """Space of the result."""
-        self._output = output
+        self.ranges = tuple(o.space for o in outputs)
+        """Spaces of the outputs."""
+        self.range = self.ranges[0]
+        """Space of the (first) output."""
+        self._outputs = outputs
+        self._domain_space = None
+        self._range_space = None
+
+    @property
+    def num_outputs(self) -> int:
+        """Number of outputs."""
+        return len(self.ranges)
+
+    @property
+    def domain_space(self) -> MultiFormSpace:
+        """The product of the argument spaces; see :cpp:func:`declib::ComposedOperator::domains`."""
+        if self._domain_space is None:
+            self._domain_space = MultiFormSpace._from_impl(self.domains, self._impl.domains())
+        return self._domain_space
+
+    @property
+    def range_space(self) -> MultiFormSpace:
+        """The product of the output spaces; see :cpp:func:`declib::ComposedOperator::ranges`."""
+        if self._range_space is None:
+            self._range_space = MultiFormSpace._from_impl(self.ranges, self._impl.ranges())
+        return self._range_space
 
     @property
     def num_arguments(self) -> int:
@@ -256,37 +297,73 @@ class ComposedOperator:
         """Whether every node that depends on an argument has an exact derivative."""
         return self._impl.has_exact_jacobian()
 
-    def apply(self, x: Form | Sequence[Form], y: Form) -> None:
-        """Compute :math:`y = G(x_0, x_1, \\dots)`."""
+    def apply(self, x: Form | Sequence[Form] | MultiForm, y: Form | MultiForm) -> None:
+        """Compute :math:`y = G(x_0, x_1, \\dots)`.
+
+        With multi-forms (any number of outputs) ``x`` is in
+        :attr:`domain_space` and ``y`` in :attr:`range_space`.
+        """
+        if isinstance(x, MultiForm):
+            self._impl.apply_multi(x._impl, y._impl)
+            return
         self._impl.apply([f._impl for f in _forms(x)], y._impl)
 
-    def __call__(self, *x: Form) -> Form:
-        y = self.range.zeros()
-        self.apply(list(x), y)
-        return y
+    def __call__(self, *x: Form | MultiForm) -> Form | MultiForm:
+        """Apply to one form per argument, or to one multi-form.
 
-    def jacobian(self, x: Form | Sequence[Form], argument: int = 0,
-                 kind: Linearization = Linearization.EXACT) -> LinearOperator:
+        Returns a form for a single output called with forms, otherwise a
+        multi-form of the outputs.
+        """
+        if len(x) == 1 and isinstance(x[0], MultiForm):
+            y = self.range_space.zeros()
+            self.apply(x[0], y)
+            return y
+        if self.num_outputs == 1:
+            y = self.range.zeros()
+            self.apply(list(x), y)
+            return y
+        xm = self.domain_space.zeros()
+        for i, f in enumerate(x):
+            xm[i] = f
+        return self(xm)
+
+    def jacobian(self, x: Form | Sequence[Form] | MultiForm, argument: int = 0,
+                 kind: Linearization = Linearization.EXACT) -> LinearOperator | MultiOperator:
         """The partial derivative with respect to ``argument`` at ``x``; follows later changes of ``x``.
 
         See :cpp:func:`declib::ComposedOperator::jacobian`. With
         :attr:`Linearization.EXACT` it raises ``TypeError`` if a node has no
-        exact derivative.
+        exact derivative. At a multi-form ``x`` it is the whole Jacobian as
+        a :class:`~declib.operators.MultiOperator` (``argument`` is not
+        used), with ``None`` blocks where an output does not depend on an
+        argument.
         """
+        if isinstance(x, MultiForm):
+            impl = self._impl.jacobian_multi(x._impl, kind.value)
+            return MultiOperator._from_impl(x.space, self.range_space, impl)
         return _Wrapped(self.domains[argument], self.range,
                         self._impl.jacobian([f._impl for f in _forms(x)], argument, kind.value))
 
-    def apply_jacobian(self, x: Form, v: Form, y: Form, kind: Linearization = Linearization.EXACT) -> None:
-        """:math:`y = DG(x)\\, v` by a forward sweep (one-argument operators)."""
+    def apply_jacobian(self, x: Form | MultiForm, v: Form | MultiForm, y: Form | MultiForm,
+                       kind: Linearization = Linearization.EXACT) -> None:
+        """:math:`y = DG(x)\\, v` by a forward sweep (forms for one-argument operators, or multi-forms)."""
+        if isinstance(x, MultiForm):
+            self._impl.apply_jacobian_multi(x._impl, v._impl, y._impl, kind.value)
+            return
         self._impl.apply_jacobian(x._impl, v._impl, y._impl, kind.value)
 
-    def apply_jacobian_transpose(self, x: Form | Sequence[Form], w: Form, z: Form | Sequence[Form | None],
+    def apply_jacobian_transpose(self, x: Form | Sequence[Form] | MultiForm, w: Form | MultiForm,
+                                 z: Form | Sequence[Form | None] | MultiForm,
                                  kind: Linearization = Linearization.EXACT) -> None:
-        """:math:`z_j = (\\partial G / \\partial x_j)^T w` for every argument by one reverse sweep.
+        """:math:`z_j = \\sum_i (\\partial G_i / \\partial x_j)^T w_i` for every argument by one reverse sweep.
 
         ``z`` holds one form per argument (``None`` skips one), or is a
-        single form for a one-argument operator.
+        single form for a one-argument operator, or ``x``, ``w`` and ``z``
+        are multi-forms.
         """
+        if isinstance(x, MultiForm):
+            self._impl.apply_jacobian_transpose_multi(x._impl, w._impl, z._impl, kind.value)
+            return
         zs = _forms(z) if isinstance(z, Form) else list(z)
         self._impl.apply_jacobian_transpose([f._impl for f in _forms(x)], w._impl,
                                             [None if f is None else f._impl for f in zs], kind.value)
@@ -298,6 +375,14 @@ class ComposedOperator:
     def as_bilinear(self) -> BilinearOperator:
         """The operator as a :class:`~declib.operators.BilinearOperator` (structure BILINEAR)."""
         return _ComposedBilinear(self)
+
+    def as_multi_linear(self) -> MultiOperator:
+        """A linear operator of any number of arguments and outputs as a :class:`~declib.operators.MultiOperator`.
+
+        Raises ``TypeError`` unless :attr:`structure` is ``LINEAR``. See
+        :cpp:func:`declib::ComposedOperator::as_multi_linear`.
+        """
+        return MultiOperator._from_impl(self.domain_space, self.range_space, self._impl.as_multi_linear())
 
     def as_nonlinear(self) -> NonlinearOperator:
         """The operator as a :class:`~declib.operators.NonlinearOperator` (one argument)."""

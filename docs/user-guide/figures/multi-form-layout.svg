@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380">
+<defs><marker id="arrow-1d4ed8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d4ed8"/></marker><marker id="arrow-c2410c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c2410c"/></marker></defs>
+<rect x="0" y="0" width="760" height="380" rx="8" fill="#ffffff"/>
+<text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111827" text-anchor="start" font-weight="bold">A multi-form space W = V<tspan dy="4" font-size="10.08">p</tspan><tspan dy="-4">​</tspan> × V<tspan dy="4" font-size="10.08">u</tspan><tspan dy="-4">​</tspan> on two ranks</text>
+<text x="40" y="66" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#4b5563" text-anchor="start" font-weight="normal">monolithic vector (DMComposite ordering)</text>
+<polygon points="40,80 64,80 64,110 40,110" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="64,80 88,80 88,110 64,110" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="88,80 112,80 112,110 88,110" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="112,80 136,80 136,110 112,110" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="136,80 160,80 160,110 136,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="160,80 184,80 184,110 160,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="184,80 208,80 208,110 184,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="208,80 232,80 232,110 208,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="232,80 256,80 256,110 232,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="256,80 280,80 280,110 256,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="280,80 304,80 304,110 280,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<line x1="40" y1="120" x2="304" y2="120" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="40" y1="115" x2="40" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="304" y1="115" x2="304" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<text x="172" y="138" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">rank 0</text>
+<polygon points="320,80 344,80 344,110 320,110" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="344,80 368,80 368,110 344,110" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="368,80 392,80 392,110 368,110" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="392,80 416,80 416,110 392,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="416,80 440,80 440,110 416,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="440,80 464,80 464,110 440,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="464,80 488,80 488,110 464,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="488,80 512,80 512,110 488,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="512,80 536,80 536,110 512,110" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<line x1="320" y1="120" x2="536" y2="120" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="320" y1="115" x2="320" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<line x1="536" y1="115" x2="536" y2="125" stroke="#4b5563" stroke-width="1.2" stroke-linecap="round"/>
+<text x="428" y="138" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">rank 1</text>
+<text x="146" y="215" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="start" font-weight="bold">view p (0-form)</text>
+<polygon points="40,200 64,200 64,222 40,222" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="64,200 88,200 88,222 64,222" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="88,200 112,200 112,222 88,222" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="112,200 136,200 136,222 112,222" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<line x1="88" y1="130" x2="88" y2="198" stroke="#1d4ed8" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 3" marker-end="url(#arrow-1d4ed8)"/>
+<polygon points="320,200 344,200 344,222 320,222" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="344,200 368,200 368,222 344,222" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<polygon points="368,200 392,200 392,222 368,222" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1"/>
+<line x1="356" y1="130" x2="356" y2="198" stroke="#1d4ed8" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 3" marker-end="url(#arrow-1d4ed8)"/>
+<text x="40" y="271" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="start" font-weight="bold">view u (1-form)</text>
+<polygon points="136,256 160,256 160,278 136,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="160,256 184,256 184,278 160,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="184,256 208,256 208,278 184,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="208,256 232,256 232,278 208,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="232,256 256,256 256,278 232,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="256,256 280,256 280,278 256,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="280,256 304,256 304,278 280,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<line x1="220" y1="226" x2="220" y2="254" stroke="#c2410c" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 3" marker-end="url(#arrow-c2410c)"/>
+<polygon points="392,256 416,256 416,278 392,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="416,256 440,256 440,278 416,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="440,256 464,256 464,278 440,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="464,256 488,256 488,278 464,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="488,256 512,256 512,278 488,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<polygon points="512,256 536,256 536,278 512,278" fill="#fde4d3" stroke="#c2410c" stroke-width="1"/>
+<line x1="464" y1="226" x2="464" y2="254" stroke="#c2410c" stroke-width="1" stroke-linecap="round" stroke-dasharray="3 3" marker-end="url(#arrow-c2410c)"/>
+<text x="40" y="316" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">Each component is a Form that views its slices of the monolithic storage, without</text>
+<text x="40" y="331" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">copies: a write through either side is seen by the other.</text>
+<text x="660" y="174" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">MultiOperator as MATNEST</text>
+<polygon points="600,196 660,196 660,256 600,256" fill="#dbe7fd" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="630" y="231" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="middle" font-weight="normal">A<tspan dy="4" font-size="9.36">pp</tspan><tspan dy="-4">​</tspan></text>
+<polygon points="660,196 720,196 720,256 660,256" fill="#eef2ff" stroke="#4b5563" stroke-width="1.2"/>
+<text x="690" y="231" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="middle" font-weight="normal">A<tspan dy="4" font-size="9.36">pu</tspan><tspan dy="-4">​</tspan></text>
+<polygon points="600,256 660,256 660,316 600,316" fill="#fde4d3" stroke="#4b5563" stroke-width="1.2"/>
+<text x="630" y="291" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="middle" font-weight="normal">A<tspan dy="4" font-size="9.36">up</tspan><tspan dy="-4">​</tspan></text>
+<polygon points="660,256 720,256 720,316 660,316" fill="#ffffff" stroke="#d1d5db" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="690" y="291" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#9ca3af" text-anchor="middle" font-weight="normal" font-style="italic">null</text>
+<text x="586" y="230" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="end" font-weight="bold">p</text>
+<text x="586" y="290" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="end" font-weight="bold">u</text>
+<text x="630" y="334" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="middle" font-weight="bold">p</text>
+<text x="690" y="334" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="middle" font-weight="bold">u</text>
+<text x="20" y="358" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">Block (i, j) is a LinearOperator from component j to component i; a null block is zero and not stored.</text>
+</svg>

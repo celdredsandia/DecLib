@@ -162,6 +162,18 @@ struct PyNonlinear {
     NonlinearPtr p;
 };
 
+struct PyMultiSpace {
+    MultiSpacePtr p;
+};
+
+struct PyMultiForm {
+    std::shared_ptr<MultiForm> p;
+};
+
+struct PyMultiOp {
+    MultiOpPtr p;
+};
+
 PointwiseFunction pointwise_function(const std::string& s)
 {
     static const std::map<std::string, PointwiseFunction> names = {
@@ -215,6 +227,51 @@ private:
 PyOp keep(OpPtr op, std::vector<std::shared_ptr<Form>> forms)
 {
     return PyOp{std::make_shared<const KeepAlive>(std::move(op), std::move(forms))};
+}
+
+// A block operator that keeps alive the forms it holds by reference
+// (Jacobians at a point). Every block keeps them too, so blocks taken out
+// of it stay valid; actions forward to the wrapped operator, which may use
+// faster sweeps than the blocks.
+class KeepAliveMulti final : public MultiOperator {
+public:
+    KeepAliveMulti(MultiOpPtr op, std::vector<std::shared_ptr<Form>> keep)
+        : MultiOperator(wrap_blocks(*op, keep), op->domain(), op->range()), op_(std::move(op)), keep_(std::move(keep))
+    {
+    }
+    void apply(const MultiForm& x, MultiForm& y) const override { op_->apply(x, y); }
+    void apply_transpose(const MultiForm& y, MultiForm& x) const override { op_->apply_transpose(y, x); }
+    std::string name() const override { return op_->name(); }
+
+private:
+    static std::vector<std::vector<OpPtr>> wrap_blocks(const MultiOperator& A, const std::vector<std::shared_ptr<Form>>& keep)
+    {
+        std::vector<std::vector<OpPtr>> b(A.rows(), std::vector<OpPtr>(A.cols()));
+        for (std::size_t i = 0; i < A.rows(); ++i)
+            for (std::size_t j = 0; j < A.cols(); ++j)
+                if (A.block(i, j)) b[i][j] = std::make_shared<const KeepAlive>(A.block(i, j), keep);
+        return b;
+    }
+    MultiOpPtr op_;
+    std::vector<std::shared_ptr<Form>> keep_;
+};
+
+PyMultiOp keep(MultiOpPtr op, std::vector<std::shared_ptr<Form>> forms)
+{
+    return PyMultiOp{std::make_shared<const KeepAliveMulti>(std::move(op), std::move(forms))};
+}
+
+// A handle that keeps the whole multi-form alive.
+std::shared_ptr<Form> multi_ref(const PyMultiForm& x) { return {x.p, &x.p->component(0)}; }
+
+std::vector<std::vector<OpPtr>> op_blocks(const std::vector<std::vector<std::optional<PyOp>>>& blocks)
+{
+    std::vector<std::vector<OpPtr>> b;
+    for (const auto& row : blocks) {
+        b.emplace_back();
+        for (const auto& A : row) b.back().push_back(A ? A->p : nullptr);
+    }
+    return b;
 }
 
 Linearization linearization(const std::string& s)
@@ -944,6 +1001,20 @@ PYBIND11_MODULE(_core, m)
         .def("check_jacobian", [](const PyComposed& G, const PyForm& x, const PyForm& v, Real h0, int n, const std::string& kind) {
             return G.p->check_jacobian(*x.p, *v.p, h0, n, linearization(kind));
         })
+        .def("num_outputs", [](const PyComposed& G) { return G.p->num_outputs(); })
+        .def("domains", [](const PyComposed& G) { return PyMultiSpace{G.p->domains()}; })
+        .def("ranges", [](const PyComposed& G) { return PyMultiSpace{G.p->ranges()}; })
+        .def("apply_multi", [](const PyComposed& G, const PyMultiForm& x, PyMultiForm& y) { G.p->apply(*x.p, *y.p); })
+        .def("jacobian_multi", [](const PyComposed& G, const PyMultiForm& x, const std::string& kind) {
+            return keep(G.p->jacobian(*x.p, linearization(kind)), {multi_ref(x)});
+        })
+        .def("apply_jacobian_multi", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v, PyMultiForm& y,
+                                        const std::string& kind) { G.p->apply_jacobian(*x.p, *v.p, *y.p, linearization(kind)); })
+        .def("apply_jacobian_transpose_multi", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& w,
+                                                  PyMultiForm& z, const std::string& kind) {
+            G.p->apply_jacobian_transpose(*x.p, *w.p, *z.p, linearization(kind));
+        })
+        .def("as_multi_linear", [](const PyComposed& G) { return PyMultiOp{G.p->as_multi_linear()}; })
         .def("name", [](const PyComposed& G) { return G.p->name(); });
 
     py::class_<PyNonlinear>(m, "NonlinearOperator")
@@ -960,6 +1031,103 @@ PYBIND11_MODULE(_core, m)
             F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p);
         })
         .def("name", [](const PyNonlinear& F) { return F.p->name(); });
+
+    // Multi-form spaces, multi-forms and block operators.
+    py::class_<PyMultiSpace>(m, "MultiFormSpace")
+        .def(py::init([](const std::vector<PySpace>& spaces, const std::vector<std::string>& names) {
+            std::vector<SpacePtr> c;
+            for (const auto& s : spaces) c.push_back(s.p);
+            return PyMultiSpace{MultiFormSpace::create(std::move(c), names)};
+        }))
+        .def("size", [](const PyMultiSpace& W) { return W.p->size(); })
+        .def("name", [](const PyMultiSpace& W, std::size_t i) { return W.p->name(i); })
+        .def("index", [](const PyMultiSpace& W, const std::string& n) { return W.p->index(n); })
+        .def("global_size", [](const PyMultiSpace& W) { return W.p->global_size(); })
+        .def("local_size", [](const PyMultiSpace& W) { return W.p->local_size(); })
+        .def("first_index", [](const PyMultiSpace& W) { return W.p->first_index(); })
+        .def("local_offset", [](const PyMultiSpace& W, std::size_t i) { return W.p->local_offset(i); })
+        .def("global_is", [](const PyMultiSpace& W, std::size_t i) { return wrap_owned(W.p->global_is(i)); })
+        .def("essential_is", [](const PyMultiSpace& W) { return wrap_owned(W.p->essential_is()); })
+        .def("monolithic_index", [](const PyMultiSpace& W, std::size_t i, PetscInt g) { return W.p->monolithic_index(i, g); })
+        .def("same_type_as", [](const PyMultiSpace& W, const PyMultiSpace& V) { return W.p->same_type_as(*V.p); })
+        .def("dual_space", [](const PyMultiSpace& W) { return PyMultiSpace{W.p->dual_space()}; })
+        .def("create_multi_form", [](const PyMultiSpace& W) { return PyMultiForm{std::make_shared<MultiForm>(W.p)}; })
+        .def("view_of", [](const PyMultiSpace& W, const py::object& v) {
+            Vec vec = PyPetscVec_Get(v.ptr());
+            if (!vec) throw py::error_already_set();
+            return PyMultiForm{std::make_shared<MultiForm>(MultiForm::view_of(W.p, vec))};
+        });
+
+    py::class_<PyMultiForm>(m, "MultiForm")
+        .def("global_vec", [](const PyMultiForm& x) { return wrap(x.p->global_vec()); })
+        .def("component", [](const PyMultiForm& x, std::size_t i) {
+            (void)x.p->space().component(i);
+            return PyForm{std::shared_ptr<Form>(x.p, &x.p->component(i))};
+        })
+        .def("set_component", [](PyMultiForm& x, std::size_t i, const PyForm& f) { x.p->component(i) = f.p->copy(); })
+        .def("copy", [](const PyMultiForm& x) { return PyMultiForm{std::make_shared<MultiForm>(x.p->copy())}; })
+        .def("copy_from", [](PyMultiForm& x, const PyMultiForm& y) {
+            if (!y.p->space().same_type_as(x.p->space())) throw TypeError("copy between multi-forms of different types");
+            VecCopy(y.p->global_vec(), x.p->global_vec());
+        })
+        .def("axpy", [](PyMultiForm& x, Scalar a, const PyMultiForm& y) { x.p->axpy(a, *y.p); })
+        .def("scale", [](PyMultiForm& x, Scalar a) { x.p->scale(a); })
+        .def("fill", [](PyMultiForm& x, Scalar a) { x.p->fill(a); })
+        .def("dot", [](const PyMultiForm& x, const PyMultiForm& y) { return x.p->dot(*y.p); })
+        .def("norm2", [](const PyMultiForm& x) { return x.p->norm2(); })
+        .def("norm_max", [](const PyMultiForm& x) { return x.p->norm_max(); });
+
+    py::class_<PyMultiOp>(m, "MultiOperator")
+        .def(py::init([](const std::vector<std::vector<std::optional<PyOp>>>& blocks, std::optional<PyMultiSpace> domain,
+                         std::optional<PyMultiSpace> range) {
+            return PyMultiOp{MultiOperator::create(op_blocks(blocks), domain ? domain->p : nullptr, range ? range->p : nullptr)};
+        }), py::arg("blocks"), py::arg("domain") = py::none(), py::arg("range") = py::none())
+        .def("domain", [](const PyMultiOp& A) { return PyMultiSpace{A.p->domain()}; })
+        .def("range", [](const PyMultiOp& A) { return PyMultiSpace{A.p->range()}; })
+        .def("rows", [](const PyMultiOp& A) { return A.p->rows(); })
+        .def("cols", [](const PyMultiOp& A) { return A.p->cols(); })
+        .def("block", [](const PyMultiOp& A, std::size_t i, std::size_t j) -> std::optional<PyOp> {
+            const OpPtr& b = A.p->block(i, j);
+            if (!b) return std::nullopt;
+            return PyOp{b};
+        })
+        .def("apply", [](const PyMultiOp& A, const PyMultiForm& x, PyMultiForm& y) { A.p->apply(*x.p, *y.p); })
+        .def("apply_transpose", [](const PyMultiOp& A, const PyMultiForm& y, PyMultiForm& x) { A.p->apply_transpose(*y.p, *x.p); })
+        .def("pairing_adjoint", [](const PyMultiOp& A) { return PyMultiOp{A.p->pairing_adjoint()}; })
+        .def("shell", [](const PyMultiOp& A) { return wrap_owned(A.p->shell()); })
+        .def("assemble", [](const PyMultiOp& A, const std::string& type) { return wrap_owned(A.p->assemble(type.c_str())); },
+             py::arg("type") = std::string(MATNEST))
+        .def("assemble_transpose",
+             [](const PyMultiOp& A, const std::string& type) { return wrap_owned(A.p->assemble_transpose(type.c_str())); },
+             py::arg("type") = std::string(MATNEST))
+        .def("assemble_into", [](const PyMultiOp& A, const py::object& M) { A.p->assemble_into(as_mat(M)); })
+        .def("is_diagonal", [](const PyMultiOp& A) { return A.p->is_diagonal(); })
+        .def("is_identity", [](const PyMultiOp& A) { return A.p->is_identity(); })
+        .def("as_operator", [](const PyMultiOp& A) { return PyOp{A.p->as_operator()}; })
+        .def("name", [](const PyMultiOp& A) { return A.p->name(); });
+    m.def("multi_compose", [](const PyMultiOp& A, const PyMultiOp& B) { return PyMultiOp{A.p * B.p}; });
+    m.def("multi_add", [](const PyMultiOp& A, const PyMultiOp& B) { return PyMultiOp{A.p + B.p}; });
+    m.def("multi_subtract", [](const PyMultiOp& A, const PyMultiOp& B) { return PyMultiOp{A.p - B.p}; });
+    m.def("multi_scale", [](Scalar a, const PyMultiOp& A) { return PyMultiOp{a * A.p}; });
+    m.def("multi_transpose", [](const PyMultiOp& A) { return PyMultiOp{transpose(A.p)}; });
+    m.def("multi_identity", [](const PyMultiSpace& W) { return PyMultiOp{identity(W.p)}; });
+    m.def("block_diag", [](const std::vector<PyOp>& ops) {
+        std::vector<OpPtr> b;
+        for (const auto& A : ops) b.push_back(A.p);
+        return PyMultiOp{block_diag(std::move(b))};
+    });
+    m.def("multi_apply_essential", [](const PyMultiSpace& W, const py::object& A, PyMultiForm& x, PyMultiForm& b) {
+        apply_essential(*W.p, as_mat(A), *x.p, *b.p);
+    });
+    m.def("bilinear_jacobian", [](const PyBilinear& B, const PyForm& a, const PyForm& b, bool approximate) {
+        return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p});
+    });
+    m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name) {
+        std::vector<Expr> o, a;
+        for (const auto& x : outs) o.push_back(x.e);
+        for (const auto& x : args) a.push_back(x.e);
+        return PyComposed{ComposedOperator::create(o, a, name)};
+    });
 
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))

@@ -802,6 +802,72 @@ def dual_storage():
     svg.write("dual-storage-1d.svg")
 
 
+def multi_form_layout():
+    """Monolithic vector of a two-component multi-form space on two ranks, and its MATNEST blocks."""
+    W, H = 760, 380
+    svg = Svg(W, H)
+    svg.text((20, 26), "A multi-form space W = V_{p} × V_{u} on two ranks", 14, INK, "start", "bold")
+    # Owned sizes per rank: p (a 0-form) and u (a 1-form).
+    sizes = [(4, 7), (3, 6)]
+    unit, x0, y0, h = 24, 40, 80, 30
+    svg.text((x0, y0 - 14), "monolithic vector (DMComposite ordering)", 12, MUTED, "start")
+    x = x0
+    starts = []
+    for r, (np_, nu) in enumerate(sizes):
+        rank_x = x
+        for name, n, stroke, fill in (("p", np_, PRIMAL, PRIMAL_FILL), ("u", nu, DUAL, DUAL_FILL)):
+            starts.append((r, name, x, n, stroke, fill))
+            for k in range(n):
+                cell = [(x + k * unit, y0), (x + (k + 1) * unit, y0), (x + (k + 1) * unit, y0 + h), (x + k * unit, y0 + h)]
+                svg.polygon(cell, fill, stroke, 1.0)
+            x += n * unit
+        svg.line((rank_x, y0 + h + 10), (x, y0 + h + 10), MUTED, 1.2)
+        svg.line((rank_x, y0 + h + 5), (rank_x, y0 + h + 15), MUTED, 1.2)
+        svg.line((x, y0 + h + 5), (x, y0 + h + 15), MUTED, 1.2)
+        svg.text(((rank_x + x) / 2, y0 + h + 28), f"rank {r}", 11, MUTED)
+        x += 16
+    # Component views: each rank's slice of each component, drawn under the
+    # storage it shares.
+    vy = 200
+    for name, label, stroke, fill, row in (("p", "view p (0-form)", PRIMAL, PRIMAL_FILL, 0),
+                                           ("u", "view u (1-form)", DUAL, DUAL_FILL, 1)):
+        y = vy + row * 56
+        lx = x0 + sizes[0][0] * unit + 10 if row == 0 else x0
+        svg.text((lx, y + 15), label, 11, stroke, "start", "bold")
+        for r, nm, sx, n, _, _ in starts:
+            if nm != name:
+                continue
+            for k in range(n):
+                cell = [(sx + k * unit, y), (sx + (k + 1) * unit, y), (sx + (k + 1) * unit, y + 22), (sx + k * unit, y + 22)]
+                svg.polygon(cell, fill, stroke, 1.0)
+            top = y0 + h + 20 if row == 0 else vy + 26
+            svg.line((sx + n * unit / 2, top), (sx + n * unit / 2, y - 2), stroke, 1.0, dash="3 3", arrow=True)
+    svg.text((x0, vy + 116), "Each component is a Form that views its slices of the monolithic storage, without", 11, MUTED, "start")
+    svg.text((x0, vy + 131), "copies: a write through either side is seen by the other.", 11, MUTED, "start")
+    # Block operator as MATNEST.
+    bx, by, bs = 600, 196, 60
+    svg.text((bx + bs, by - 22), "MultiOperator as MATNEST", 11, MUTED)
+    blocks = [("A_{pp}", PRIMAL_FILL, PRIMAL), ("A_{pu}", "#ffffff", MUTED),
+              ("A_{up}", "#ffffff", MUTED), ("0", "#ffffff", FAINT)]
+    for idx, (t, fill, stroke) in enumerate(blocks):
+        i, j = divmod(idx, 2)
+        cell = [(bx + j * bs, by + i * bs), (bx + (j + 1) * bs, by + i * bs),
+                (bx + (j + 1) * bs, by + (i + 1) * bs), (bx + j * bs, by + (i + 1) * bs)]
+        if t == "0":
+            svg.polygon(cell, fill, stroke, 1.0, dash="4 4")
+            svg.text((bx + (j + 0.5) * bs, by + (i + 0.5) * bs + 5), "null", 12, GRID, italic=True)
+        else:
+            svg.polygon(cell, fill if i == j else (DUAL_FILL if i == 1 else "#eef2ff"), stroke, 1.2)
+            svg.text((bx + (j + 0.5) * bs, by + (i + 0.5) * bs + 5), t, 13, INK)
+    svg.text((bx - 14, by + 0.5 * bs + 4), "p", 12, PRIMAL, "end", "bold")
+    svg.text((bx - 14, by + 1.5 * bs + 4), "u", 12, DUAL, "end", "bold")
+    svg.text((bx + 0.5 * bs, by + 2 * bs + 18), "p", 12, PRIMAL, "middle", "bold")
+    svg.text((bx + 1.5 * bs, by + 2 * bs + 18), "u", 12, DUAL, "middle", "bold")
+    svg.text((20, H - 22), "Block (i, j) is a LinearOperator from component j to component i; a null block is zero and not stored.",
+             11, MUTED, "start")
+    svg.write("multi-form-layout.svg")
+
+
 def main():
     layout_1d()
     layout_2d()
@@ -809,6 +875,7 @@ def main():
     primal_dual_grids()
     dual_boundary()
     dual_storage()
+    multi_form_layout()
     orientation_panels(1, "Orientations in 1D (cells stored at element i)", cells_1d, (250, 130),
                        "stag-orientation-1d.svg")
     orientation_panels(2, "Orientations in 2D (cells stored at element (i, j))", cells_2d, (270, 270),

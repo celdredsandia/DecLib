@@ -128,6 +128,7 @@ TEST(Contract, WedgeProducts)
                                                        "wedge " + std::to_string(k) + "," + std::to_string(l));
                         check_linear_contract(w->fix_left(a), what + " fix_left");
                         check_linear_contract(w->fix_right(b), what + " fix_right");
+                        test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
                     }
         }
 }
@@ -327,8 +328,9 @@ TEST(Contract, PointwiseOperators)
 
 TEST(Contract, ComposedOperators)
 {
-    // Composed operators as linear, bilinear and nonlinear operators, and
-    // the partial derivatives of an operator of two arguments.
+    // Composed operators as linear, bilinear and nonlinear operators, the
+    // partial derivatives of an operator of two arguments, and the block
+    // Jacobians of operators with several outputs.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (bool periodic : {true, false}) {
@@ -359,6 +361,18 @@ TEST(Contract, ComposedOperators)
                         const auto we = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5));
                         const auto nl = ComposedOperator::create((*d)((*we)(X, a)) + a, {a})->as_nonlinear();
                         test::check_nonlinear_contract(*nl, af, L(kname("d i_X(weno) + 1 on ", k, o)));
+                        // Block operators: Jacobians of several outputs, linear
+                        // operators of several outputs and bilinear Jacobians.
+                        const auto two = ComposedOperator::create({(*d)((*ce)(Xa, a)) - a * 0.5, (*ce)(Xa, a)}, {Xa, a});
+                        MultiForm xm(two->domains());
+                        xm[0] = Xf.copy();
+                        xm[1] = af.copy();
+                        test::check_multi_contract(two->jacobian(xm), L(kname("two-output Jacobian on ", k, o)));
+                        test::check_multi_contract(ComposedOperator::create({(*up)(X, a), 2.0 * a}, {a})->as_multi_linear(),
+                                                   L(kname("two-output linear on ", k, o)));
+                        test::check_multi_contract(ce->jacobian(Xf, af), L(kname("i_X Jacobian on ", k, o)));
+                        test::check_multi_contract(we->approximate_jacobian(Xf, af),
+                                                   L(kname("i_X(weno) approximate Jacobian on ", k, o)));
                     }
                 // Pointwise nodes and wedges with shared nodes, on 0-forms.
                 const auto V0 = M->space(0, Orientation::Straight);

@@ -9,6 +9,7 @@
 #include <petscmat.h>
 
 #include "declib/forms/form.hpp"
+#include "declib/forms/multi_form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/operators/linear_operator.hpp"
 
@@ -29,6 +30,21 @@ namespace declib {
  * @param b     Right-hand side; adjusted in place.
  */
 void apply_essential(const FormSpace& space, Mat A, Form& x, Form& b);
+
+/**
+ * @brief Impose the essential conditions of the components of @p space on a
+ *        block system $A x = b$.
+ *
+ * As apply_essential() for one space, for every component that carries
+ * conditions: the prescribed values are written into the component of
+ * @p x, and the constrained rows and columns of @p A (a `MATNEST` or a
+ * monolithic matrix from MultiOperator::assemble(), in the monolithic
+ * numbering) are eliminated with a unit diagonal, moving the known values to
+ * @p b. Symmetry of @p A is preserved.
+ *
+ * @throws TypeError if @p x or @p b do not belong to @p space.
+ */
+void apply_essential(const MultiFormSpace& space, Mat A, MultiForm& x, MultiForm& b);
 
 /**
  * @brief The projection \f$P\f$ that zeroes the degrees of freedom of @p space on @p regions.

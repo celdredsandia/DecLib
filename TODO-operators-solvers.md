@@ -863,9 +863,24 @@ docs, tests and Python mirror in the same pull request.
    subclasses of `LinearOperator` and `NonlinearOperator` as nodes (called
    back from C++). Not done here: the outputs are a single form (multiple
    outputs come with `MultiForm`), and pointwise chains are not fused.
-4. **`MultiFormSpace`, `MultiForm`, `MultiOperator`** and
+4. **`MultiFormSpace`, `MultiForm`, `MultiOperator`** (done) and
    `BilinearOperator::jacobian`, then multi-argument
-   composed operators with `MultiOperator` Jacobians.
+   composed operators with `MultiOperator` Jacobians. Done as planned,
+   plus: composed operators with several outputs (one graph evaluation,
+   one forward and one reverse sweep for all blocks, `as_multi_linear`);
+   `BilinearOperator::approximate_jacobian` (null blocks where the
+   approximation drops a dependence); `block_diag` and `identity(W)`.
+   Differences: `MultiFormSpace` computes the `DMComposite` ordering itself
+   (per-rank offsets and strided index sets) instead of building a
+   `DMComposite`; components are `Form` views over slices of the monolithic
+   `VECKOKKOS` vector, kept consistent with it through PETSc object states;
+   `MatZeroRowsColumns` is not supported on `MATNEST`, so `apply_essential`
+   eliminates a nest block by block (a null diagonal block of a constrained
+   component gets a unit diagonal on the constrained values). Not done: the
+   implicit conversion of a `FormSpace` to a one-component `MultiFormSpace`
+   (`MultiFormSpace::create({V})` builds one); in approximate Jacobians a
+   block whose every path the approximation drops is present and acts as
+   zero rather than null.
 5. **`LinearProblem`, `LinearSolver`**: identity/diagonal fast path, block
    systems with fieldsplit, null spaces, `inverse()` moved onto it,
    quickstart and mixed Poisson examples, explicit advection example.

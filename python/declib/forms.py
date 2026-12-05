@@ -506,3 +506,208 @@ class Form:
     def __rpow__(self, other) -> Form:
         from declib import pointwise
         return pointwise.pow(float(other), self)
+
+
+class MultiFormSpace:
+    """The product :math:`V_0 \\times V_1 \\times \\dots` of form spaces on one manifold.
+
+    Mirror of :cpp:class:`declib::MultiFormSpace`: the space of the unknowns
+    of a mixed problem. Its forms (:class:`MultiForm`) store all components
+    in one monolithic vector, in ``DMComposite`` ordering: on each rank the
+    owned values of component 0, then those of component 1, and so on. The
+    components are views into it.
+
+    A multi-form space is a sequence of its component spaces: ``len(W)``,
+    ``W[i]``, ``W["name"]`` and iteration work.
+
+    Parameters
+    ----------
+    spaces : list of FormSpace
+        The component spaces, in order; all on the same manifold.
+    names : list of str, optional
+        One unique name per component; the default is ``"0"``, ``"1"``, ...
+    """
+
+    def __init__(self, spaces: list[FormSpace], names: list[str] | None = None):
+        self.components = tuple(spaces)
+        """The component spaces."""
+        self._impl = _core.MultiFormSpace([s._impl for s in self.components], list(names or []))
+
+    @classmethod
+    def _from_impl(cls, components, impl) -> MultiFormSpace:
+        out = cls.__new__(cls)
+        out.components = tuple(components)
+        out._impl = impl
+        return out
+
+    def __len__(self) -> int:
+        return len(self.components)
+
+    def __iter__(self):
+        return iter(self.components)
+
+    def __getitem__(self, i: int | str) -> FormSpace:
+        return self.components[self.index(i) if isinstance(i, str) else i]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The component names."""
+        return tuple(self._impl.name(i) for i in range(len(self)))
+
+    def index(self, name: str) -> int:
+        """Index of the component called ``name``; raises ``TypeError`` for an unknown name."""
+        return self._impl.index(name)
+
+    @property
+    def manifold(self) -> DiscreteManifold:
+        """The manifold shared by all components."""
+        return self.components[0].manifold
+
+    @property
+    def global_size(self) -> int:
+        """Number of values over all ranks and components."""
+        return self._impl.global_size()
+
+    @property
+    def local_size(self) -> int:
+        """Number of values owned by this rank, over all components."""
+        return self._impl.local_size()
+
+    def global_is(self, i: int | str):
+        """Monolithic global indices of component ``i`` owned by this rank, as a ``petsc4py.PETSc.IS``.
+
+        For ``PCFIELDSPLIT`` and ``Vec.getSubVector``. See
+        :cpp:func:`declib::MultiFormSpace::global_is`.
+        """
+        return self._impl.global_is(self.index(i) if isinstance(i, str) else i)
+
+    def essential_is(self):
+        """Monolithic indices of the values constrained by the components' essential conditions (owned by this rank)."""
+        return self._impl.essential_is()
+
+    def monolithic_index(self, i: int, g: int) -> int:
+        """The monolithic index of global index ``g`` of component ``i``."""
+        return self._impl.monolithic_index(i, g)
+
+    def same_type_as(self, other: MultiFormSpace) -> bool:
+        """Same number of components, each of the same type."""
+        return len(self) == len(other) and all(a.same_type_as(b) for a, b in zip(self, other))
+
+    def dual_space(self) -> MultiFormSpace:
+        """The product of the components' dual spaces, with the same names."""
+        return MultiFormSpace._from_impl([s.dual_space() for s in self], self._impl.dual_space())
+
+    def zeros(self) -> MultiForm:
+        """A new multi-form with all values zero."""
+        return MultiForm(self)
+
+    def view_of(self, vec) -> MultiForm:
+        """A multi-form that uses the monolithic ``petsc4py.PETSc.Vec`` ``vec`` as its values, without copying."""
+        return MultiForm._wrap(self, vec)
+
+
+class MultiForm:
+    """An element of a :class:`MultiFormSpace`: one form per component.
+
+    Mirror of :cpp:class:`declib::MultiForm`. ``x[i]`` and ``x["name"]``
+    are :class:`Form` views into the monolithic vector :attr:`vec`, so
+    writes through either are seen by the other. Assigning a form to a
+    component, ``x[i] = f``, copies the values (and boundary data) of ``f``
+    into it.
+
+    Parameters
+    ----------
+    space : MultiFormSpace
+        Space of the new (zero) multi-form.
+    """
+
+    def __init__(self, space: MultiFormSpace):
+        self.space = space
+        self._impl = space._impl.create_multi_form()
+        self._components = None
+
+    @classmethod
+    def _wrap(cls, space: MultiFormSpace, vec) -> MultiForm:
+        out = cls.__new__(cls)
+        out.space = space
+        out._impl = space._impl.view_of(vec)
+        out._components = None
+        out._vec_ref = vec
+        return out
+
+    @classmethod
+    def _from_impl(cls, space: MultiFormSpace, impl) -> MultiForm:
+        out = cls.__new__(cls)
+        out.space = space
+        out._impl = impl
+        out._components = None
+        return out
+
+    def _views(self) -> list[Form]:
+        if self._components is None:
+            self._components = [Form._from_impl(s, self._impl.component(i)) for i, s in enumerate(self.space)]
+        return self._components
+
+    def __len__(self) -> int:
+        return len(self.space)
+
+    def __iter__(self):
+        return iter(self._views())
+
+    def _index(self, i: int | str) -> int:
+        return self.space.index(i) if isinstance(i, str) else i
+
+    def __getitem__(self, i: int | str) -> Form:
+        return self._views()[self._index(i)]
+
+    def __setitem__(self, i: int | str, f: Form) -> None:
+        self._impl.set_component(self._index(i), f._impl)
+
+    @property
+    def vec(self):
+        """The monolithic vector as a ``petsc4py.PETSc.Vec`` (shared, not copied)."""
+        return self._impl.global_vec()
+
+    def to_numpy(self):
+        """Host copy of the owned values, in monolithic ordering."""
+        return self.vec.getArray(readonly=True).copy()
+
+    def copy(self) -> MultiForm:
+        """A deep copy in the same space, boundary data of the components included."""
+        return MultiForm._from_impl(self.space, self._impl.copy())
+
+    def copy_from(self, x: MultiForm) -> None:
+        """Copy the values of ``x`` (same space type) into this multi-form."""
+        self._impl.copy_from(x._impl)
+
+    def axpy(self, a: float, x: MultiForm) -> MultiForm:
+        """``self += a * x``."""
+        self._impl.axpy(a, x._impl)
+        return self
+
+    def scale(self, a: float) -> MultiForm:
+        """``self *= a``."""
+        self._impl.scale(a)
+        return self
+
+    def fill(self, a: float) -> MultiForm:
+        """Set every value of every component to ``a``."""
+        self._impl.fill(a)
+        return self
+
+    def dot(self, x: MultiForm) -> float:
+        """The Euclidean dot product of the monolithic vectors."""
+        return self._impl.dot(x._impl)
+
+    def norm(self, kind: str = "2") -> float:
+        """Euclidean (``"2"``) or max (``"max"``) norm of the monolithic vector."""
+        return self._impl.norm2() if kind == "2" else self._impl.norm_max()
+
+    def __iadd__(self, other: MultiForm) -> MultiForm:
+        return self.axpy(1.0, other)
+
+    def __isub__(self, other: MultiForm) -> MultiForm:
+        return self.axpy(-1.0, other)
+
+    def __imul__(self, a: float) -> MultiForm:
+        return self.scale(a)

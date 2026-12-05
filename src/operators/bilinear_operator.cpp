@@ -1,6 +1,8 @@
 #include "declib/operators/bilinear_operator.hpp"
 
 #include "declib/core/error.hpp"
+#include "declib/forms/multi_form.hpp"
+#include "declib/operators/multi_operator.hpp"
 
 namespace declib {
 
@@ -79,6 +81,45 @@ OpPtr BilinearOperator::approximate_jacobian_left(const Form& /*a*/, const Form&
 OpPtr BilinearOperator::approximate_jacobian_right(const Form& a, const Form& /*b*/) const
 {
     return is_linear_in_right() ? fix_left(a) : nullptr;
+}
+
+namespace {
+
+void check_point(const BilinearOperator& B, const Form& a, const Form& b, const char* what)
+{
+    if (!a.space().same_type_as(*B.left()))
+        throw TypeError(B.name() + "::" + what + ": first argument is a " + to_string(a.type()) + ", expected a " +
+                        to_string(B.left()->type()));
+    if (!b.space().same_type_as(*B.right()))
+        throw TypeError(B.name() + "::" + what + ": second argument is a " + to_string(b.type()) + ", expected a " +
+                        to_string(B.right()->type()));
+}
+
+MultiOpPtr jacobian_blocks(const BilinearOperator& B, OpPtr da, OpPtr db)
+{
+    auto domain = MultiFormSpace::create({B.left(), B.right()}, {"left", "right"});
+    auto range = MultiFormSpace::create({B.range()});
+    return MultiOperator::create({{std::move(da), std::move(db)}}, std::move(domain), std::move(range));
+}
+
+} // namespace
+
+MultiOpPtr BilinearOperator::jacobian(const Form& a, const Form& b) const
+{
+    check_point(*this, a, b, "jacobian");
+    if (!is_linear_in_left())
+        throw TypeError(name() + "::jacobian: not linear in the first argument, so the exact derivative is not "
+                                 "available; use approximate_jacobian()");
+    if (!is_linear_in_right())
+        throw TypeError(name() + "::jacobian: not linear in the second argument, so the exact derivative is not "
+                                 "available; use approximate_jacobian()");
+    return jacobian_blocks(*this, fix_right(b), fix_left(a));
+}
+
+MultiOpPtr BilinearOperator::approximate_jacobian(const Form& a, const Form& b) const
+{
+    check_point(*this, a, b, "approximate_jacobian");
+    return jacobian_blocks(*this, approximate_jacobian_left(a, b), approximate_jacobian_right(a, b));
 }
 
 std::string BilinearOperator::name() const { return "BilinearOperator"; }
