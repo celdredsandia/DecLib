@@ -89,6 +89,21 @@ enum class Reconstruction {
     WENO5     ///< Fifth-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
 };
 
+/**
+ * @brief How upwind-biased reconstructions choose the upwind side of a face.
+ *
+ * The upwind, WENO3 and WENO5 reconstructions at a face are
+ * \f$\theta(u)\, \hat\alpha^- + (1 - \theta(u))\, \hat\alpha^+\f$, with
+ * \f$\hat\alpha^\mp\f$ the reconstructions from the left and from the
+ * right and \f$u\f$ the velocity component across the face. The centered
+ * reconstruction does not use it.
+ */
+enum class UpwindSwitch {
+    Sign,     ///< \f$\theta = 1\f$ for \f$u \ge 0\f$, 0 otherwise: the classical, discontinuous switch.
+    Tanh,     ///< \f$\theta = \tfrac12 (1 + \tanh(u/\delta))\f$: smooth in \f$u\f$.
+    Algebraic ///< \f$\theta = \tfrac12 (1 + u/\sqrt{u^2 + \delta^2})\f$: smooth, with algebraic tails.
+};
+
 /// @brief Construction options of an ExtrusionScheme.
 struct ExtrusionOptions {
     Reconstruction reconstruction = Reconstruction::Centered; ///< Face reconstruction.
@@ -115,6 +130,19 @@ struct ExtrusionOptions {
      * boundary the interpolation falls back to lower orders.
      */
     int velocity_order = 2;
+    /**
+     * @brief The upwind switch of the upwind and WENO reconstructions.
+     *
+     * A smooth switch makes \f$i_X \alpha\f$ a smooth function of \f$X\f$
+     * (useful when \f$X\f$ depends on the solution, or for Newton's method
+     * on it) and blends the two one-sided reconstructions where
+     * \f$|u| \lesssim \delta\f$, which is less dissipative there; both are
+     * consistent, so the order is kept. The inflow and outflow sides of
+     * non-periodic boundaries are still told apart by the sign of \f$u\f$.
+     */
+    UpwindSwitch upwind_switch = UpwindSwitch::Sign;
+    /// @brief The width \f$\delta > 0\f$ of a smooth upwind switch, in units of velocity.
+    Real switch_width = 0;
 };
 
 /**
@@ -177,7 +205,8 @@ public:
 
     /**
      * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3` or
-     *        `extrusion-weno5`, with `-u4` or `-u6` appended for a velocity order above 2.
+     *        `extrusion-weno5`, with `-u4` or `-u6` appended for a velocity order above 2
+     *        and `-tanh` or `-algebraic` for a smooth upwind switch.
      */
     [[nodiscard]] std::string name() const override;
     [[nodiscard]] bool supports(VectorRepresentation x, const FormType& form,

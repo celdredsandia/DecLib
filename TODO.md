@@ -149,6 +149,16 @@ simplicial meshes.
   indefinite. A closure for them (a boundary-modified energy norm, or
   boundary-adapted centered stencils) is left.
 
+- Scheme options (done): smooth upwind switches (`UpwindSwitch::Tanh`,
+  `Algebraic`), the adjoint fiber term for covector-valued volume forms
+  (`LieFiber::Adjoint`, which does no work on the velocity for every
+  scheme) and the density-weighted velocity F / rho_bar
+  (`DensityWeightedVelocity`, `LieOptions::density`). Left: the adjoint
+  fiber term on non-periodic grids (its transport term needs the cut-cell
+  and inflow closure in the adjoint), and a fourth-order face density for
+  F / rho_bar (the second-order one is what makes i_X rho = F exact for the
+  centered scheme, but caps the velocity at second order).
+
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 

@@ -34,6 +34,7 @@ namespace declib::detail {
 
 enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
+enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
 inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity stencil
@@ -85,6 +86,8 @@ struct IxGrid {
     Real eps = 1; // WENO epsilon along b for fiber component c = eps * scale[b][c]
     // Mean squared difference of neighbouring densities of component c along b, set per call.
     Scalar scale[3][stag::detail::max_components] = {};
+    int upwind_switch = UpwindSign; // how upwind-biased reconstructions blend the two sides
+    Real switch_width = 0;          // velocity scale delta of a smooth switch
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
@@ -159,9 +162,22 @@ public:
     // Matrix-free transposes of the two matrices above: x = A^T y, computed
     // by scattering the same entries with atomics and summing the ghost
     // contributions to their owners.
+    // With Xdir, the upwind side is chosen by Xdir instead of X (periodic
+    // grids, no exterior values): the transpose in alpha of the mixed
+    // operator below, with X the input z.
     void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
-                                 bool exterior_layout = false) const;
+                                 bool exterior_layout = false, const Form* Xdir = nullptr) const;
     void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
+
+    // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
+    // z -> i_z alpha whose reconstruction is frozen: the upwind side chosen
+    // by Xdir and the WENO weights taken from alpha_ref. Bilinear in (alpha,
+    // c); z = A(alpha)^T c is in the layout of X. Periodic grids only (no
+    // exterior values). With alpha = alpha_ref and Xdir = X, A(alpha) X =
+    // i_X alpha. assemble_mixed() is its matrix (rows: X, columns: alpha);
+    // its transpose is apply_transpose_in_form(z, &alpha_ref, c, x, false, &Xdir).
+    void apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z) const;
+    [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const;
 
 private:
     // The grid with `range` set from alpha (WENO reconstructions only).
@@ -183,8 +199,10 @@ private:
 
 // Build the kernel for X in `xspace` (a VelocityKind), alpha in `aspace` and
 // the result in `tspace`, with velocity interpolation of `velocity_order`
-// (2, 4 or 6).
+// (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
+// width `switch_width`.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
-                                    int velocity, int kind, Real eps, int velocity_order);
+                                    int velocity, int kind, Real eps, int velocity_order,
+                                    int upwind_switch = UpwindSign, Real switch_width = 0);
 
 } // namespace declib::detail

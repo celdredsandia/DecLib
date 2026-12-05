@@ -124,11 +124,27 @@ VectorRepresentation representation_of(const FormType& type, int n)
 
 // ---------------------------------------------------------------- scheme
 
+namespace {
+
+int upwind_switch_kind(UpwindSwitch s)
+{
+    switch (s) {
+    case UpwindSwitch::Tanh: return detail::UpwindTanh;
+    case UpwindSwitch::Algebraic: return detail::UpwindAlgebraic;
+    case UpwindSwitch::Sign: break;
+    }
+    return detail::UpwindSign;
+}
+
+} // namespace
+
 std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
 {
     if (options.weno_epsilon <= 0) throw Error("ExtrusionScheme: weno_epsilon must be positive");
     if (options.velocity_order != 2 && options.velocity_order != 4 && options.velocity_order != 6)
         throw Error("ExtrusionScheme: velocity_order must be 2, 4 or 6");
+    if (options.upwind_switch != UpwindSwitch::Sign && !(options.switch_width > 0))
+        throw Error("ExtrusionScheme: a smooth upwind switch needs a positive switch_width");
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
 
@@ -158,6 +174,10 @@ std::string ExtrusionScheme::name() const
     case Reconstruction::WENO5: s += "-weno5"; break;
     }
     if (options_.velocity_order != 2) s += "-u" + std::to_string(options_.velocity_order);
+    if (options_.reconstruction != Reconstruction::Centered) {
+        if (options_.upwind_switch == UpwindSwitch::Tanh) s += "-tanh";
+        if (options_.upwind_switch == UpwindSwitch::Algebraic) s += "-algebraic";
+    }
     return s;
 }
 
@@ -208,7 +228,8 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
     kernel_ = std::make_shared<const detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_), e ? e->options().weno_epsilon : Real(1),
-        e ? e->options().velocity_order : 2));
+        e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
+        e ? e->options().switch_width : Real(0)));
 }
 
 std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,

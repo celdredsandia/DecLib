@@ -140,6 +140,11 @@ struct PyMaterial {
 struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
+    std::shared_ptr<Form> density; // or null
+};
+
+struct PyDensityWeight {
+    std::shared_ptr<const DensityWeightedVelocity> p;
 };
 
 struct PyPointwise {
@@ -439,7 +444,8 @@ private:
     SpacePtr domain_, range_;
 };
 
-std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order)
+std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
+                                                      const std::string& sw = "sign", Real width = 0)
 {
     ExtrusionScheme::Options o;
     o.weno_epsilon = eps;
@@ -449,7 +455,19 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
     else throw py::value_error("unknown reconstruction " + s);
+    if (sw == "sign") o.upwind_switch = UpwindSwitch::Sign;
+    else if (sw == "tanh") o.upwind_switch = UpwindSwitch::Tanh;
+    else if (sw == "algebraic") o.upwind_switch = UpwindSwitch::Algebraic;
+    else throw py::value_error("unknown upwind switch " + sw);
+    o.switch_width = width;
     return ExtrusionScheme::create(o);
+}
+
+LieFiber lie_fiber(const std::string& s)
+{
+    if (s == "gradient") return LieFiber::Gradient;
+    if (s == "adjoint") return LieFiber::Adjoint;
+    throw py::value_error("unknown fiber term " + s + " (gradient or adjoint)");
 }
 
 // "" means "infer from the space" where a caller allows it.
@@ -853,8 +871,9 @@ PYBIND11_MODULE(_core, m)
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
-    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder) {
-        return PyBilinear{InteriorProduct::create(X.p, V.p, interior_scheme(recon, eps, vorder))};
+    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
+                                const std::string& sw, Real width) {
+        return PyBilinear{InteriorProduct::create(X.p, V.p, interior_scheme(recon, eps, vorder, sw, width))};
     });
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
@@ -865,14 +884,24 @@ PYBIND11_MODULE(_core, m)
                                                                        : CupProduct::Variant::Plain),
                                         fiber_product(fiber))};
     });
-    m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder)), {X.p});
+    m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
+                               const std::string& sw, Real width) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width)), {X.p});
     });
-    // The Lie derivative for any scheme; keeps X alive, and each Jacobian keeps X and alpha.
+    // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
-        .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder) {
-            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder)), X.p};
-        }))
+        .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
+                         const std::string& sw, Real width, const std::string& fiber, const PyForm* density) {
+            LieOptions o;
+            o.fiber = lie_fiber(fiber);
+            std::shared_ptr<Form> rho = density ? density->p : nullptr;
+            o.density = rho.get();
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width), o), X.p,
+                         rho};
+        }),
+             py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
+             py::arg("width"), py::arg("fiber"), py::arg("density") = nullptr)
+        .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
         .def("approximate_jacobian",
@@ -885,6 +914,14 @@ PYBIND11_MODULE(_core, m)
             L.p->apply_jacobian_transpose(*a.p, *w.p, *z.p);
         })
         .def("name", [](const PyLie& L) { return L.p->name(); });
+
+    py::class_<PyDensityWeight>(m, "DensityWeightedVelocity")
+        .def(py::init([](const PySpace& F, const PySpace& rho) {
+            return PyDensityWeight{DensityWeightedVelocity::create(F.p, rho.p)};
+        }))
+        .def("apply", [](const PyDensityWeight& w, const PyForm& F, const PyForm& rho, PyForm& X) {
+            w.p->apply(*F.p, *rho.p, *X.p);
+        });
 
     // Pointwise algebra.
     m.def("diagonal", [](const PyForm& d) { return PyOp{diagonal(d.p->copy())}; });

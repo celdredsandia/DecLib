@@ -5,6 +5,7 @@
 #include "declib/operators/composed.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/pairing.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
@@ -474,50 +475,294 @@ private:
     mutable Form da_;
 };
 
+// True if @p space lives on a grid with a non-periodic axis.
+bool has_open_axis(const FormSpace& space)
+{
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(space.dm(), &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < space.manifold().dimension(); ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
+    return false;
+}
+
+// The signs of the topological pairing of @p space, as a form of it.
+Form pairing_signs(const SpacePtr& space)
+{
+    Form f = space->zeros();
+    Vec s = TopologicalPairing::signs(*space);
+    const PetscErrorCode ierr = VecCopy(s, f.global_vec());
+    VecDestroy(&s);
+    if (ierr) detail::throw_petsc(ierr, "VecCopy", __FILE__, __LINE__);
+    return f;
+}
+
+// What the adjoint fiber term and its Jacobian share. With V the space of m,
+// W = V* that of u, T that of t = i_w m, D = d : T -> V and A_m the matrix
+// of w -> i_w m with the reconstruction frozen (upwind side from u, WENO
+// weights from m_ref),
+//
+//   <K_m w, u>_V = (S_V D A_m w) . u = w . A_m^T c,   c = D^T (S_V u),
+//
+// so K_m^dagger u = S_W A_m^T c and the fiber term is -S_W A_m^T c. The
+// kernel's mixed operator gives m -> A_m^T c, bilinear in (m, c). Holds u
+// by reference and recomputes c when it changes.
+struct AdjointFiberData {
+    AdjointFiberData(const Form& u, SpacePtr space, std::shared_ptr<const InteriorProduct> ik, OpPtr d)
+        : u_(&u), space_(std::move(space)), ik_(std::move(ik)), d_(std::move(d)), sv_(pairing_signs(space_)),
+          sw_(pairing_signs(u.space_ptr())), su_(space_->zeros()), c_(ik_->range()->zeros()),
+          z_(u.space_ptr()->zeros())
+    {
+    }
+    const detail::InteriorKernel& kernel() const { return *ik_->kernel(); }
+    const Form& c() const
+    {
+        const PetscObjectState s = u_->state();
+        if (s != seen_) {
+            DECLIB_PETSC(VecPointwiseMult(su_.global_vec(), sv_.global_vec(), u_->global_vec()));
+            d_->apply_transpose(su_, c_);
+            seen_ = s;
+        }
+        return c_;
+    }
+    // y = -S_W z_, with y in V (V and W share the layout).
+    void finish(Form& y) const
+    {
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), sw_.global_vec(), z_.global_vec()));
+        DECLIB_PETSC(VecScale(y.global_vec(), -1));
+    }
+
+    const Form* u_;
+    SpacePtr space_;
+    std::shared_ptr<const InteriorProduct> ik_;
+    OpPtr d_;
+    Form sv_, sw_;
+    mutable Form su_, c_, z_;
+    mutable PetscObjectState seen_ = -1;
+};
+
+// The Jacobian of AdjointFiber at m_ref: v -> -S_W A_v^T c with the
+// reconstruction frozen at (u, m_ref). Holds m_ref by reference.
+class AdjointFiberLinear final : public LinearOperator {
+public:
+    AdjointFiberLinear(std::shared_ptr<const AdjointFiberData> data, const Form& mref)
+        : data_(std::move(data)), mref_(&mref)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return data_->space_; }
+    const SpacePtr& range() const noexcept override { return data_->space_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        data_->kernel().apply_mixed(*data_->u_, *mref_, x, data_->c(), data_->z_);
+        data_->finish(y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        // (-S_W M)^T y = M^T (-S_W y): the kernel's transpose in the form,
+        // with -S_W y as the velocity values and the upwind side from u.
+        Form t = data_->u_->space_ptr()->zeros();
+        DECLIB_PETSC(VecPointwiseMult(t.global_vec(), data_->sw_.global_vec(), y.global_vec()));
+        DECLIB_PETSC(VecScale(t.global_vec(), -1));
+        data_->kernel().apply_transpose_in_form(t, mref_, data_->c(), x, false, data_->u_);
+    }
+    Mat assemble(MatType type) const override
+    {
+        Mat A = data_->kernel().assemble_mixed(*data_->u_, *mref_, data_->c(), type);
+        Vec s = nullptr;
+        PetscErrorCode ierr = VecDuplicate(data_->sw_.global_vec(), &s);
+        if (!ierr) ierr = VecAXPY(s, -1, data_->sw_.global_vec());
+        if (!ierr) ierr = MatDiagonalScale(A, s, nullptr);
+        VecDestroy(&s);
+        if (ierr) {
+            MatDestroy(&A);
+            detail::throw_petsc(ierr, "MatDiagonalScale", __FILE__, __LINE__);
+        }
+        return A;
+    }
+    std::string name() const override { return "-K_m^dagger u (frozen)"; }
+
+private:
+    std::shared_ptr<const AdjointFiberData> data_;
+    const Form* mref_;
+};
+
+// m -> -K_m^dagger u, the fiber term of L_u on covector-valued volume forms
+// that makes L_u skew-adjoint (see LieDerivative).
+class AdjointFiber final : public NonlinearOperator {
+public:
+    explicit AdjointFiber(std::shared_ptr<const AdjointFiberData> data) : data_(std::move(data)) {}
+    const SpacePtr& domain() const noexcept override { return data_->space_; }
+    const SpacePtr& range() const noexcept override { return data_->space_; }
+    void apply(const Form& m, Form& y) const override
+    {
+        data_->kernel().apply_mixed(*data_->u_, m, m, data_->c(), data_->z_);
+        data_->finish(y);
+    }
+    OpPtr jacobian(const Form& m) const override { return std::make_shared<const AdjointFiberLinear>(data_, m); }
+    bool has_exact_jacobian() const noexcept override { return data_->ik_->scheme().is_linear_in_form(); }
+    std::string name() const override { return "-K_m^dagger u"; }
+
+private:
+    std::shared_ptr<const AdjointFiberData> data_;
+};
+
 } // namespace
 
-LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme)
-    : X_(&X), space_(std::move(space)), scheme_(std::move(scheme))
+// ------------------------------------------------------- DensityWeightedVelocity
+
+DensityWeightedVelocity::DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space)
+    : flux_(std::move(flux_space)), density_(std::move(density_space)),
+      ip_(InteriorProduct::create(flux_, density_, ExtrusionScheme::centered())),
+      E_(flux_->from_vector_field(
+          [](std::span<const Real>, std::span<Scalar> o) { std::fill(o.begin(), o.end(), Scalar(1)); },
+          FieldKind::NMinusOneForm)),
+      one_(density_->from_function([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; })),
+      num_(ip_->range()->zeros()), den_(ip_->range()->zeros())
+{
+    ip_->apply(E_, one_, den_);
+}
+
+std::shared_ptr<const DensityWeightedVelocity> DensityWeightedVelocity::create(SpacePtr flux_space,
+                                                                               SpacePtr density_space)
+{
+    if (!flux_space || !density_space) throw Error("DensityWeightedVelocity: null space");
+    const int n = flux_space->manifold().dimension();
+    const FormType& ft = flux_space->type();
+    const FormType& rt = density_space->type();
+    if (ft.degree != n - 1 || ft.orientation != Orientation::Twisted || ft.bundle.kind() != BundleKind::Scalar)
+        throw TypeError("DensityWeightedVelocity: the flux must be a twisted scalar (n-1)-form, not " +
+                        to_string(ft));
+    if (rt.degree != n || rt.orientation != Orientation::Twisted || rt.bundle.kind() != BundleKind::Scalar)
+        throw TypeError("DensityWeightedVelocity: the density must be a twisted scalar n-form, not " +
+                        to_string(rt));
+    if (&flux_space->manifold() != &density_space->manifold())
+        throw TypeError("DensityWeightedVelocity: the flux and the density live on different manifolds");
+    return std::shared_ptr<const DensityWeightedVelocity>(
+        new DensityWeightedVelocity(std::move(flux_space), std::move(density_space)));
+}
+
+const SpacePtr& DensityWeightedVelocity::flux_space() const noexcept { return flux_; }
+
+const SpacePtr& DensityWeightedVelocity::density_space() const noexcept { return density_; }
+
+void DensityWeightedVelocity::apply(const Form& F, const Form& rho, Form& X) const
+{
+    if (!F.space().same_type_as(*flux_) || !X.space().same_type_as(*flux_) || !rho.space().same_type_as(*density_))
+        throw TypeError("DensityWeightedVelocity: the forms do not match the spaces");
+    // rho_bar on each face is (i_E rho) / (i_E 1): both carry the same
+    // measure and orientation sign, which cancel. The centered reconstruction
+    // does not depend on the direction of E. A boundary face reads exterior
+    // values in both or in neither: without, both see zero outside, and the
+    // ratio is the inner density.
+    if (rho.has_exterior_values() != one_.has_exterior_values()) {
+        if (rho.has_exterior_values())
+            one_.set_exterior_values([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; });
+        else
+            one_.clear_exterior_values();
+        ip_->apply(E_, one_, den_);
+    }
+    ip_->apply(E_, rho, num_);
+    DECLIB_PETSC(VecPointwiseMult(X.global_vec(), F.global_vec(), den_.global_vec()));
+    DECLIB_PETSC(VecPointwiseDivide(X.global_vec(), X.global_vec(), num_.global_vec()));
+}
+
+Form DensityWeightedVelocity::operator()(const Form& F, const Form& rho) const
+{
+    Form X = flux_->zeros();
+    apply(F, rho, X);
+    return X;
+}
+
+// ----------------------------------------------------------------- LieDerivative
+
+LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme,
+                             LieOptions options)
+    : X_(&X), options_(options), space_(std::move(space)), scheme_(std::move(scheme))
 {
     const int n = space_->manifold().dimension();
     const int k = space_->type().degree;
+    // With a density the operator transports by the velocity F / rho_bar,
+    // a form of its own that check() refreshes.
+    if (options_.density) {
+        weight_ = DensityWeightedVelocity::create(X.space_ptr(), options_.density->space_ptr());
+        velocity_ = std::make_shared<Form>(X.space_ptr()->zeros());
+        refresh_velocity();
+    }
+    const Form& U = velocity();
     // L_X alpha = d i_X alpha + i_X d alpha (+ fiber term), as a composed
     // operator in alpha with X as a parameter.
     const Expr alpha = Expr::argument(space_, "alpha");
-    const Expr x = Expr::parameter(X, "X");
+    const Expr x = Expr::parameter(U, "X");
     // Dual-hosted forms on a grid with a non-periodic axis close their cut
     // cells with nodes of their own (DualFluxDivergence, DualDerivative).
     const bool cut = has_cut_cells(*space_);
     Expr L;
+    std::shared_ptr<const AdjointFiberData> adjoint;
     if (k >= 1) {
-        const auto ik = InteriorProduct::create(X.space_ptr(), space_, scheme_);
+        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_);
         const OpPtr d = derivative(ik->range());
         if (cut)
-            L = (*std::make_shared<const DualFluxDivergence>(X, space_, ik, d))(alpha);
+            L = (*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha);
         else
             L = (*d)((*ik)(x, alpha));
+        if (options_.fiber == LieFiber::Adjoint) adjoint = std::make_shared<const AdjointFiberData>(U, space_, ik, d);
     }
     if (k < n) {
         const OpPtr d = derivative(space_);
-        const auto ik1 = InteriorProduct::create(X.space_ptr(), d->range(), scheme_);
+        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_);
         Expr t;
         if (cut)
             t = (*std::make_shared<const DualInteriorDerivative>(
-                X, ik1, std::make_shared<const DualDerivative>(X, ik1->kernel(), d)))(alpha);
+                U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha);
         else
             t = (*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha));
         L = L ? L + t : t;
         needs_derivative_ = true;
     }
-    if (const OpPtr fiber = fiber_term(X, space_, "LieDerivative")) L = L + (*fiber)(alpha);
-    G_ = ComposedOperator::create(L, {alpha}, "L_X(" + scheme_->name() + ")");
+    if (adjoint)
+        L = L + (*std::make_shared<const AdjointFiber>(adjoint))(alpha);
+    else if (const OpPtr fiber = fiber_term(U, space_, "LieDerivative"))
+        L = L + (*fiber)(alpha);
+    G_ = ComposedOperator::create(L, {alpha}, name());
 }
 
 std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpacePtr space,
-                                                           std::shared_ptr<const InteriorScheme> scheme)
+                                                           std::shared_ptr<const InteriorScheme> scheme,
+                                                           LieOptions options)
 {
     if (!space || !scheme) throw Error("LieDerivative: null argument");
-    return std::shared_ptr<const LieDerivative>(new LieDerivative(X, std::move(space), std::move(scheme)));
+    const int n = space->manifold().dimension();
+    if (options.fiber == LieFiber::Adjoint) {
+        const FormType& t = space->type();
+        if (t.bundle.kind() != BundleKind::Cotangent || t.degree != n || t.orientation != Orientation::Twisted ||
+            t.bundle.fiber_orientation() != Orientation::Straight)
+            throw TypeError("LieDerivative: the adjoint fiber term needs covector-valued twisted n-forms with "
+                            "straight fibers (whose dual space holds the velocity as a straight vector-valued "
+                            "0-form), not " +
+                            to_string(t));
+        if (!X.space().same_type_as(*space->dual_space()))
+            throw TypeError("LieDerivative: the adjoint fiber term needs the velocity in the dual space " +
+                            to_string(space->dual_space()->type()) + " of the form, not " +
+                            to_string(X.space().type()));
+        if (has_open_axis(*space)) throw TypeError("LieDerivative: the adjoint fiber term needs a periodic grid");
+        if (options.density)
+            throw TypeError("LieDerivative: the adjoint fiber term takes a velocity, not a mass flux with a density");
+    }
+    return std::shared_ptr<const LieDerivative>(new LieDerivative(X, std::move(space), std::move(scheme), options));
+}
+
+const LieOptions& LieDerivative::options() const noexcept { return options_; }
+
+const Form& LieDerivative::velocity() const noexcept { return velocity_ ? *velocity_ : *X_; }
+
+void LieDerivative::refresh_velocity() const
+{
+    if (!weight_) return;
+    const PetscObjectState s = X_->state() + options_.density->state();
+    if (s == velocity_seen_) return;
+    weight_->apply(*X_, *options_.density, *velocity_);
+    velocity_seen_ = s;
 }
 
 const InteriorScheme& LieDerivative::scheme() const noexcept { return *scheme_; }
@@ -530,6 +775,7 @@ const SpacePtr& LieDerivative::range() const noexcept { return space_; }
 
 void LieDerivative::check(const Form& alpha) const
 {
+    refresh_velocity();
     if (!alpha.space().same_type_as(*space_))
         throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
     check_exterior(alpha, *scheme_, needs_derivative_, name());
@@ -570,6 +816,12 @@ void LieDerivative::apply_jacobian_transpose(const Form& alpha, const Form& w, F
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }
 
-std::string LieDerivative::name() const { return "L_X(" + scheme_->name() + ")"; }
+std::string LieDerivative::name() const
+{
+    std::string s = "L_X(" + scheme_->name();
+    if (options_.fiber == LieFiber::Adjoint) s += ", adjoint fiber";
+    if (options_.density) s += ", F/rho";
+    return s + ")";
+}
 
 } // namespace declib

@@ -136,6 +136,73 @@ struct MaterialSet {
                                    std::shared_ptr<const InteriorScheme> scheme);
 
 /**
+ * @brief The velocity flux \f$X = F / \bar\rho\f$ of a mass flux \f$F\f$ and a density \f$\rho\f$.
+ *
+ * \f$F\f$ is a twisted scalar \f$(n-1)\f$-form, \f$F(T) = \int_T \rho\, u \cdot n\f$,
+ * and \f$\rho\f$ a twisted scalar \f$n\f$-form. On each face \f$T\f$,
+ * \f$X(T) = F(T) / \bar\rho(T)\f$ with \f$\bar\rho(T)\f$ the average of the
+ * densities \f$\rho(\sigma) / |\sigma|\f$ of the two cells \f$\sigma\f$ on either
+ * side: the centered reconstruction of the extrusion interior product, so
+ * that \f$i_X \rho = F\f$ exactly for ExtrusionScheme::centered() with
+ * second-order velocity interpolation. \f$X\f$ approximates
+ * \f$\int_T u \cdot n\f$ to second order. On a non-periodic axis a boundary
+ * face reads the exterior values of \f$\rho\f$ if it has them, and the
+ * density of its one inner cell otherwise (where the centered
+ * reconstruction reads zero outside, so that there
+ * \f$i_X \rho = F / 2\f$). \f$\bar\rho\f$ must not vanish.
+ */
+class DensityWeightedVelocity {
+public:
+    /**
+     * @brief Build the map for fluxes in @p flux_space and densities in @p density_space.
+     * @throws TypeError unless @p flux_space holds twisted scalar \f$(n-1)\f$-forms
+     *         and @p density_space twisted scalar \f$n\f$-forms on the same manifold.
+     */
+    [[nodiscard]] static std::shared_ptr<const DensityWeightedVelocity> create(SpacePtr flux_space,
+                                                                               SpacePtr density_space);
+
+    /// @brief Space of \f$F\f$ and of \f$X\f$.
+    [[nodiscard]] const SpacePtr& flux_space() const noexcept;
+    /// @brief Space of \f$\rho\f$.
+    [[nodiscard]] const SpacePtr& density_space() const noexcept;
+
+    /// @brief \f$X = F / \bar\rho\f$ into @p X (a form of flux_space()).
+    void apply(const Form& F, const Form& rho, Form& X) const;
+    /// @brief \f$F / \bar\rho\f$ as a new form.
+    [[nodiscard]] Form operator()(const Form& F, const Form& rho) const;
+
+private:
+    DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space);
+
+    SpacePtr flux_, density_;
+    std::shared_ptr<const InteriorProduct> ip_; // centered i_E on densities
+    Form E_;                                    // de Rham map of the vector (1, ..., 1)
+    mutable Form one_, num_, den_;              // the density 1; i_E rho; i_E 1
+};
+
+/**
+ * @brief The velocity of the fiber term of LieDerivative on tangent and cotangent bundles.
+ */
+enum class LieFiber {
+    Gradient, ///< \f$\mp G\f$ at the cell centers, from VelocityGradient (the default).
+    Adjoint,  ///< \f$-K_m^\dagger u\f$: the pairing adjoint of the transport term (covector-valued volume forms).
+};
+
+/**
+ * @brief Options of LieDerivative.
+ */
+struct LieOptions {
+    /// @brief How the fiber term on tangent and cotangent bundles is built.
+    LieFiber fiber = LieFiber::Gradient;
+    /**
+     * @brief Density \f$\rho\f$ (a twisted scalar \f$n\f$-form, held by
+     *        reference), or null. When set, the vector field is a mass flux
+     *        \f$F\f$ and the operator uses the velocity \f$F / \bar\rho\f$.
+     */
+    const Form* density = nullptr;
+};
+
+/**
  * @brief The Lie derivative \f$\alpha \mapsto L_X \alpha = d\, i_X \alpha + i_X\, d\alpha\f$ for any interior product scheme.
  *
  * Cartan's formula with the extrusion interior product of any
@@ -200,6 +267,37 @@ struct MaterialSet {
  * apply() is then affine in \f$\alpha\f$; jacobian() (with the weights frozen
  * at \f$\alpha\f$ and its exterior values) is its linear part.
  *
+ * **Adjoint fiber term.** For covector-valued volume forms \f$m\f$ (twisted
+ * \f$n\f$-forms with straight cotangent fibers, a momentum density) and \f$X = u\f$
+ * a vector-valued 0-form in `space->dual_space()`, LieOptions::fiber =
+ * LieFiber::Adjoint builds the fiber term as the pairing adjoint of the
+ * transport term instead of from VelocityGradient:
+ * \f[
+ *   L_u m = d\, i_u m - K_m^\dagger u, \qquad K_m w = d\, i_w m,
+ * \f]
+ * with the reconstruction of \f$K_m\f$ frozen at \f$(u, m)\f$ (the upwind
+ * side from \f$u\f$, the WENO weights from \f$m\f$), so that
+ * \f$d\, i_u m = K_m u\f$ and \f$\langle L_u m, u \rangle = \langle K_m u, u
+ * \rangle - \langle u, K_m u \rangle = 0\f$ for every scheme: the discrete
+ * \f$L_u\f$ does no work on \f$u\f$, as in the continuum, where
+ * \f$-K_m^\dagger u = m_c\, \nabla u^c\f$ is the velocity-gradient term. For
+ * the centered reconstruction \f$w \mapsto \langle L_u m, w \rangle\f$ is
+ * moreover antisymmetric in \f$(u, w)\f$ at fixed \f$m\f$. The term is linear
+ * in \f$m\f$ for the centered and upwind reconstructions; its Jacobian
+ * freezes the WENO weights, as for the transport term. Periodic grids only.
+ *
+ * **Density-weighted velocity.** With LieOptions::density = \f$\rho\f$ (a
+ * twisted scalar \f$n\f$-form), @p X is a mass flux \f$F\f$ (a twisted
+ * scalar \f$(n-1)\f$-form) and the operator is \f$L_{F/\bar\rho}\f$, with the
+ * velocity flux of DensityWeightedVelocity: \f$F\f$ divided face by face by
+ * the centered average \f$\bar\rho\f$ of the densities of \f$\rho\f$ on either
+ * side. For the centered reconstruction with second-order velocity
+ * interpolation \f$i_{F/\bar\rho}\, \rho = F\f$ exactly, so
+ * \f$L_{F/\bar\rho}\, \rho = dF\f$. The velocity is recomputed when apply()
+ * or a Jacobian method of this operator is called after \f$F\f$ or
+ * \f$\rho\f$ changed; the Jacobians treat it as fixed, also when \f$\rho\f$ is
+ * the form being differentiated.
+ *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
  */
@@ -213,18 +311,30 @@ public:
      *        valued in a trivial, tangent or cotangent bundle.
      * @param scheme Interior product scheme, for example
      *        ExtrusionScheme::upwind() or ExtrusionScheme::weno().
+     * @param options The fiber term and the density weighting, see above.
      * @throws TypeError if the scheme does not support the types, for a
-     *         custom bundle, or for a tangent or cotangent bundle on a grid
-     *         VelocityGradient does not support.
+     *         custom bundle, for a tangent or cotangent bundle on a grid
+     *         VelocityGradient does not support, for LieFiber::Adjoint
+     *         unless @p space holds twisted covector-valued \f$n\f$-forms on a periodic
+     *         grid and @p X is in `space->dual_space()`, and for a density
+     *         unless @p X is a scalar flux and the density a twisted scalar
+     *         \f$n\f$-form on the same manifold.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
-                                                                     std::shared_ptr<const InteriorScheme> scheme);
+                                                                     std::shared_ptr<const InteriorScheme> scheme,
+                                                                     LieOptions options = {});
+
+    /// @brief The options.
+    [[nodiscard]] const LieOptions& options() const noexcept;
 
     /// @brief The interior product scheme.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;
 
-    /// @brief The vector field \f$X\f$.
+    /// @brief The vector field \f$X\f$ as given (the mass flux with a density).
     [[nodiscard]] const Form& vector_field() const noexcept;
+
+    /// @brief The velocity the operator uses: \f$X\f$, or \f$F / \bar\rho\f$ with a density (as last computed).
+    [[nodiscard]] const Form& velocity() const noexcept;
 
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
@@ -249,11 +359,16 @@ public:
     [[nodiscard]] std::string name() const override;
 
 private:
-    LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme);
+    LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme, LieOptions options);
     void check(const Form& alpha) const;
+    void refresh_velocity() const;
     [[nodiscard]] Linearization kind() const noexcept;
 
     const Form* X_;
+    LieOptions options_;
+    std::shared_ptr<const DensityWeightedVelocity> weight_; // with a density
+    std::shared_ptr<Form> velocity_;                               // F / rho_bar, with a density
+    mutable PetscObjectState velocity_seen_ = -1;
     SpacePtr space_;
     std::shared_ptr<const InteriorScheme> scheme_;
     std::shared_ptr<const ComposedOperator> G_;
