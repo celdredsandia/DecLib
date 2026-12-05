@@ -624,7 +624,7 @@ class UpwindSwitch(enum.Enum):
     """How upwind-biased reconstructions blend the two sides. Mirror of :cpp:enum:`declib::UpwindSwitch`."""
 
     SIGN = "sign"
-    """The sign of the velocity: the upwind side only. Discontinuous at :math:`u = 0`."""
+    """The upwind side only, picked by the sign of the velocity. Discontinuous at :math:`u = 0`."""
     TANH = "tanh"
     """:math:`\\theta(u) = (1 + \\tanh(u / \\delta)) / 2`. Smooth."""
     ALGEBRAIC = "algebraic"
