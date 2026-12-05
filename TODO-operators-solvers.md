@@ -914,6 +914,28 @@ docs, tests and Python mirror in the same pull request.
    operator is a fixed linear operator (refilled when its `cache_key`
    changes), not one that follows the iterate; the Schur complement
    preconditioner of `LinearProblem` has no nonlinear counterpart yet.
+7. **Follow-ups** of steps 1–6, added by Chris on 2026-12-05:
+   - **Linear solver**: `LinearSolver::solve_transpose` with essential
+     conditions and (transpose) null spaces; refill the eliminated matrix
+     in place (`assemble_into` plus elimination) when the operator of a
+     problem with essential conditions changes, instead of assembling a new
+     one; nested field splits for systems of more than two components.
+   - **Nonlinear solver**: a Schur complement preconditioner for nonlinear
+     block systems (built from the Jacobian at the iterate); refill the
+     Jacobian matrices in place when only the coefficients change; a
+     preconditioner operator that follows the Newton iterate.
+   - **Composed operators**: keep the symbolic phase of the products in
+     assembled composed Jacobians (`MatProduct` reuse, C.3); evaluate
+     independent branches of a graph without a temporary per node (each
+     inner node owns one form now); in approximate Jacobians, make a block
+     null when the approximation drops every path from its argument to its
+     output (now it is present and acts as zero).
+   - **Pointwise operations**: fuse chains of pointwise operations into one
+     kernel (`ComposedOperator` now sees the chains), and cache the cell
+     measures per space instead of recomputing them for every
+     `PointwiseMap`.
+   - **Multi-form spaces**: implicit conversion of a `FormSpace` to a
+     one-component `MultiFormSpace` (D.1).
 
 ## L. Decisions (confirmed by Chris on 2026-12-04)
 
