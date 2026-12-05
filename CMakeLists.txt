@@ -83,6 +83,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/boundary.cpp
     src/operators/boundary_exterior_derivative.cpp
     src/operators/derived.cpp
+    src/operators/skew.cpp
     src/operators/essential.cpp
     src/operators/exterior_derivative.cpp
     src/operators/hodge_star.cpp

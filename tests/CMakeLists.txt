@@ -34,6 +34,7 @@ add_executable(declib_tests
   test_contract.cpp
   test_material.cpp
   test_pointwise.cpp
+  test_skew.cpp
   test_composed.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)

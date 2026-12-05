@@ -35,6 +35,7 @@
 #include "declib/operators/pointwise.hpp"
 #include "declib/operators/composed.hpp"
 #include "declib/operators/proxy.hpp"
+#include "declib/operators/skew.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/operators/trace.hpp"
 #include "declib/operators/wedge.hpp"
