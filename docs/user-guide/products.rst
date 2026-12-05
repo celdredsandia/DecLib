@@ -459,6 +459,37 @@ conserved to round-off. The test suite checks this; the program is
    :start-at: // The skew advection operator
    :end-at: OpPtr A =
 
+:cpp:class:`declib::SkewLieDerivative` builds this split form
+:math:`S = \tfrac12 (A - M^{-1} A^\dagger M)` from the centered
+:math:`L_X` for any degree on periodic grids. On a grid with a non-periodic
+axis it supports 0-forms hosted on the primal complex (scalar or trivial
+bundle) and adds the summation-by-parts boundary terms. With :math:`A_E`
+the centered :math:`L_X` whose exterior values are extrapolated linearly
+from the boundary vertex and the next one in, :math:`M A_E + A_E^T M = B`
+is nonzero only on the boundary vertices, and diagonal for a constant
+:math:`X`, where :math:`B_{ii} = X \cdot n` times the dual face of the
+vertex: the classical SBP(2,1) closure, one-sided first-order differences
+on the boundary rows and second order globally. The diagonal
+:math:`B_{ii} = 2 M_{ii} (A_E)_{ii}` splits by sign into outflow and inflow
+parts, and the inflow data :math:`g` are the exterior values of the
+argument on the boundary vertices:
+
+- ``SkewInflow::Sat``:
+  :math:`L\alpha = S\alpha + \tfrac12 M^{-1}(B_\text{out}\alpha +
+  B_\text{in}(2g - \alpha))`, whose energy rate is the outflow loss, the
+  data's inflow and a dissipative penalty
+  :math:`\tfrac12 (\alpha - g)^T B_\text{in} (\alpha - g) \le 0`
+  (``boundary_energy_rate()``);
+- ``SkewInflow::Strong``: :math:`S\alpha + \tfrac12 M^{-1} B_\text{out}\alpha`
+  with zero rows on the inflow vertices, which the caller sets to the data
+  with ``impose_inflow()`` after every stage.
+
+The closure is assembled once, by probing :math:`L_X` with extrapolated
+exterior values of a few colored sets of boundary vertices, so :math:`X` must
+stay fixed. For forms whose cells extend along an axis the extrapolation
+along it is constant, zeroth order locally, and a linear one makes
+:math:`B` indefinite, so other degrees are refused on non-periodic grids.
+
 Pointwise operations
 --------------------
 

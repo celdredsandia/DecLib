@@ -141,6 +141,13 @@ simplicial meshes.
   measures the effect on an open box: a translated sine reaches L2 order 3.5
   and L-infinity order 3 with WENO5 for 1- and 2-forms (an O(h^3) error in
   the outflow strip), and 2.3 to 2.5 in L-infinity with WENO3.
+- `SkewLieDerivative` (the energy-conserving split form with SAT or strong
+  inflow) supports only primal-hosted 0-forms on non-periodic grids. For
+  k-forms whose cells extend along an axis, extrapolating the exterior
+  values constantly along it keeps the summation-by-parts identity but is
+  zeroth order locally, and a linear extrapolation makes the boundary form
+  indefinite. A closure for them (a boundary-modified energy norm, or
+  boundary-adapted centered stencils) is left.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
