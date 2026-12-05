@@ -32,11 +32,15 @@ namespace declib {
  * derivative is a central difference of those values centered on the
  * target cell's center: over two cells where the center lies on a line of
  * cell centers, over one cell where it lies between two; along the other
- * axes the values are averaged the same way. The result is second order
- * accurate on uniform grids and exact for affine \f$X\f$.
+ * axes the values are averaged the same way. On a non-periodic axis, where
+ * those stencils would reach past the first or last cell center, they are
+ * replaced by the one-sided stencils through the three nearest centers
+ * (the derivative or value of the quadratic through them), so the boundary
+ * cells need no data from outside the box. The result is second order
+ * accurate on uniform grids and exact for affine \f$X\f$, up to the boundary.
  *
- * Its matrix is assembled once at creation. Only uniform geometries on
- * periodic grids are supported.
+ * Its matrix is assembled once at creation. Only uniform geometries are
+ * supported; a non-periodic axis needs at least 3 cells, and 2 on each rank.
  */
 class VelocityGradient final : public LinearOperator {
 public:
@@ -44,8 +48,8 @@ public:
      * @brief \f$\nabla X\f$ for \f$X\f$ in @p vector_space at the cells of @p target.
      * @throws TypeError if @p vector_space does not hold a vector field (see
      *         representation_of()), the spaces are on different manifolds,
-     *         either is a boundary space, the geometry is not uniform or a
-     *         boundary is not periodic.
+     *         either is a boundary space, the geometry is not uniform, or a
+     *         non-periodic axis has too few cells.
      */
     [[nodiscard]] static std::shared_ptr<const VelocityGradient> create(SpacePtr vector_space, SpacePtr target);
 

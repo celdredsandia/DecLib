@@ -125,8 +125,11 @@ simplicial meshes.
 - The fiber term of the Lie derivative on tangent and cotangent bundles
   (`VelocityGradient` at the cell center times the cochain value) is second
   order, which caps WENO at second order for non-affine velocities on those
-  bundles. A fourth-order cell average of G T, and one-sided stencils for
-  non-periodic grids (where `VelocityGradient` throws now), are left.
+  bundles. A fourth-order cell average of G T is left. On non-periodic
+  grids `VelocityGradient` uses one-sided stencils through the three
+  nearest cell centers at the boundary (exact for affine X, second order),
+  and `ProxyReconstruction` weights dual half cells so that cell-center
+  values stay exact for affine fields there.
 - Inflow data (exterior values) work for forms hosted on the primal
   complex. Dual-hosted forms need the boundary fluxes on their half cells
   (natural boundary data of i_X alpha from the upwind side) and throw in

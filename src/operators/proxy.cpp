@@ -127,6 +127,14 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
                         const int e = tgt[a];
                         if (at == ProxyLocation::Cells) {
                             if (spans) terms[a] = {{e, 1}};
+                            // A dual cell cut in half by a non-periodic
+                            // boundary has its center a quarter cell from
+                            // it, not half: weight it so the result is
+                            // still exact for affine fields.
+                            else if (!primal && bt[a] != DM_BOUNDARY_PERIODIC && e == 0)
+                                terms[a] = {{0, Real(2) / 3}, {1, Real(1) / 3}};
+                            else if (!primal && bt[a] != DM_BOUNDARY_PERIODIC && e == N[a] - 1)
+                                terms[a] = {{e, Real(1) / 3}, {e + 1, Real(2) / 3}};
                             else terms[a] = {{e, 0.5}, {e + 1, 0.5}};
                         } else if (!spans) {
                             terms[a] = {{e, 1}};

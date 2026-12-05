@@ -321,11 +321,13 @@ Both accept forms valued in a bundle. Every geometry is a domain of
 
 The discrete fiber term multiplies each cochain value by :math:`G` at the
 cell center, from :cpp:class:`declib::VelocityGradient` (central differences
-of the cell-center proxy of :math:`X`). It is exact for affine :math:`X`
+of the cell-center proxy of :math:`X`; one-sided through the three nearest
+centers at a non-periodic boundary). It is exact for affine :math:`X`
 (translations, rotations, uniform strains) and second order otherwise, so
 for a non-affine :math:`X` it caps WENO at second order on tangent and
-cotangent bundles. It needs a uniform periodic grid. Custom bundles have no
-Lie derivative and throw.
+cotangent bundles. It needs a uniform grid; on a non-periodic one, give the
+velocity and the form exterior values (inflow data) as for scalar forms.
+Custom bundles have no Lie derivative and throw.
 
 .. code-block:: cpp
 

@@ -58,8 +58,10 @@ enum class ProxyLocation {
  * their cell-center values average over the dual cells meeting at the dual
  * vertex. Both are second order accurate on uniform grids away from
  * non-periodic boundaries. There, a vertex value uses the one cell on the
- * inside, and dual half cells shift the average, so the error is first
- * order in the boundary layer.
+ * inside, so its error is first order in the boundary layer; a cell-center
+ * value weights a dual half cell (centered a quarter cell from the
+ * boundary) 2/3 against 1/3 for its neighbour, which keeps it exact for
+ * affine fields and second order.
  *
  * Its matrix is assembled once at creation; apply() is a matrix-vector
  * product. Only uniform geometries are supported.
