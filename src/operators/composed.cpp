@@ -303,7 +303,9 @@ struct ComposedOperator::Impl {
     std::vector<std::uint64_t> depends;
     std::vector<bool> exact;
     std::vector<int> params; // parameter nodes
-    int out = 0;
+    std::vector<int> outs; // output nodes
+    int out = 0;           // outs[0]
+    MultiSpacePtr dom_multi, ran_multi;
     Structure structure = Structure::Nonlinear;
     bool all_exact = true;
     std::shared_ptr<void> ws; // workspace of apply()
@@ -461,17 +463,24 @@ public:
         }
     }
 
-    [[nodiscard]] bool depends(int j) const { return (act_[static_cast<std::size_t>(g_.out)] >> j) & 1u; }
-
-    // y = (d out / d x_j) v, by a forward sweep.
-    void jvp(int j, const Form& v, Form& y)
+    // Whether output i depends on argument j (for this kind of linearization).
+    [[nodiscard]] bool depends(std::size_t i, int j) const
     {
-        const std::uint64_t bit = std::uint64_t(1) << j;
+        return (act_[static_cast<std::size_t>(g_.outs[i])] >> j) & 1u;
+    }
+
+    // y_i = sum_j (d out_i / d x_j) v_j by one forward sweep; null entries
+    // of v are zero directions, null entries of y are skipped.
+    void jvp(const std::vector<const Form*>& v, const std::vector<Form*>& y)
+    {
+        std::uint64_t seeds = 0;
+        for (std::size_t j = 0; j < v.size(); ++j)
+            if (v[j]) seeds |= std::uint64_t(1) << j;
         std::vector<const Form*> t(g_.nodes.size(), nullptr);
         for (std::size_t i = 0; i < g_.nodes.size(); ++i) {
-            if (!(act_[i] & bit)) continue;
+            if (!(act_[i] & seeds)) continue;
             if (g_.nodes[i]->kind == NodeKind::Argument) {
-                t[i] = &v;
+                t[i] = v[static_cast<std::size_t>(g_.arg_of[i])];
                 continue;
             }
             Form& ti = form(tan_, i);
@@ -498,22 +507,41 @@ public:
             if (first) ti.fill(0);
             t[i] = &ti;
         }
-        const Form* to = t[static_cast<std::size_t>(g_.out)];
-        if (to)
-            DECLIB_PETSC(VecCopy(to->global_vec(), y.global_vec()));
-        else
-            y.fill(0);
+        for (std::size_t k = 0; k < y.size(); ++k) {
+            if (!y[k]) continue;
+            const Form* to = t[static_cast<std::size_t>(g_.outs[k])];
+            if (to)
+                DECLIB_PETSC(VecCopy(to->global_vec(), y[k]->global_vec()));
+            else
+                y[k]->fill(0);
+        }
     }
 
-    // z_j = (d out / d x_j)^T w for every j with z[j], by a reverse sweep.
-    void vjp(const Form& w, const std::vector<Form*>& z)
+    // y = (d out_0 / d x_j) v.
+    void jvp(int j, const Form& v, Form& y)
+    {
+        std::vector<const Form*> vv(g_.domains.size(), nullptr);
+        vv[static_cast<std::size_t>(j)] = &v;
+        std::vector<Form*> yy(g_.outs.size(), nullptr);
+        yy[0] = &y;
+        jvp(vv, yy);
+    }
+
+    // z_j = sum_i (d out_i / d x_j)^T w_i for every j with z[j], by one
+    // reverse sweep; null entries of w are zero.
+    void vjp(const std::vector<const Form*>& w, const std::vector<Form*>& z)
     {
         const std::size_t N = g_.nodes.size();
         std::vector<bool> set(N, false);
-        const auto out = static_cast<std::size_t>(g_.out);
-        if (act_[out]) {
-            DECLIB_PETSC(VecCopy(w.global_vec(), form(adj_, out).global_vec()));
-            set[out] = true;
+        for (std::size_t k = 0; k < w.size(); ++k) {
+            const auto o = static_cast<std::size_t>(g_.outs[k]);
+            if (!w[k] || !act_[o]) continue;
+            Form& ao = form(adj_, o);
+            if (!set[o])
+                DECLIB_PETSC(VecCopy(w[k]->global_vec(), ao.global_vec()));
+            else
+                ao.axpy(1, *w[k]);
+            set[o] = true;
         }
         for (std::size_t ii = N; ii-- > 0;) {
             if (!set[ii] || g_.nodes[ii]->kind == NodeKind::Argument) continue;
@@ -549,8 +577,16 @@ public:
         }
     }
 
-    // d out / d x_j as an operator built from the algebra.
-    [[nodiscard]] OpPtr symbolic(int j) const
+    // z = (d out_0 / d x)^T w for every argument with z[j].
+    void vjp(const Form& w, const std::vector<Form*>& z)
+    {
+        std::vector<const Form*> ww(g_.outs.size(), nullptr);
+        ww[0] = &w;
+        vjp(ww, z);
+    }
+
+    // d out_i / d x_j as an operator built from the algebra.
+    [[nodiscard]] OpPtr symbolic(std::size_t oi, int j) const
     {
         const std::uint64_t bit = std::uint64_t(1) << j;
         std::vector<OpPtr> D(g_.nodes.size());
@@ -577,8 +613,9 @@ public:
             }
             D[i] = acc;
         }
-        const OpPtr& d = D[static_cast<std::size_t>(g_.out)];
-        return d ? d : std::make_shared<const Zero>(g_.domains[static_cast<std::size_t>(j)], g_.nodes[g_.out]->space);
+        const auto o = static_cast<std::size_t>(g_.outs[oi]);
+        const OpPtr& d = D[o];
+        return d ? d : std::make_shared<const Zero>(g_.domains[static_cast<std::size_t>(j)], g_.nodes[o]->space);
     }
 
 private:
@@ -627,68 +664,151 @@ std::vector<PetscObjectState> states(const Impl& g, const std::vector<const Form
     return s;
 }
 
-// A Jacobian (partial derivative with respect to argument j) at a point
-// held by reference, refreshed when an argument or parameter changes.
-class ComposedJacobian final : public LinearOperator {
-public:
-    ComposedJacobian(ComposedPtr G, std::vector<const Form*> x, int j, Linearization kind,
-                     std::vector<std::shared_ptr<Form>> owned = {})
-        : G_(std::move(G)), x_(std::move(x)), owned_(std::move(owned)), j_(j), lin_(G_->impl(), kind)
+// A linearization point held by reference (plus forms it owns), shared by
+// the blocks of a Jacobian and refreshed when an argument or parameter
+// changes.
+struct LinPoint {
+    LinPoint(ComposedPtr g, std::vector<const Form*> x_, Linearization kind, std::vector<std::shared_ptr<void>> own)
+        : G(std::move(g)), x(std::move(x_)), owned(std::move(own)), lin(G->impl(), kind)
     {
-        check_arguments(G_->impl(), x_);
+        check_arguments(G->impl(), x);
     }
-    const SpacePtr& domain() const noexcept override { return G_->impl().domains[static_cast<std::size_t>(j_)]; }
-    const SpacePtr& range() const noexcept override { return G_->range(); }
-    void apply(const Form& x, Form& y) const override
+    void refresh()
     {
-        check_args(x, y);
-        refresh();
-        lin_.jvp(j_, x, y);
+        auto s = states(G->impl(), x);
+        if (built && s == seen) return;
+        lin.build(x);
+        seen = std::move(s);
+        built = true;
+        ++revision;
     }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        refresh();
-        std::vector<Form*> z(x_.size(), nullptr);
-        z[static_cast<std::size_t>(j_)] = &x;
-        lin_.vjp(y, z);
-    }
-    Mat assemble(MatType type) const override { return op()->assemble(type); }
-    Mat assemble_transpose(MatType type) const override { return op()->assemble_transpose(type); }
-    std::string name() const override { return "D" + std::to_string(j_) + " " + G_->name(); }
-
-protected:
-    PetscObjectState cache_key() const override
+    [[nodiscard]] PetscObjectState key() const
     {
         PetscObjectState k = 0;
-        for (auto s : states(G_->impl(), x_)) k += s;
+        for (auto s : states(G->impl(), x)) k += s;
         return k;
     }
 
-private:
-    void refresh() const
+    ComposedPtr G;
+    std::vector<const Form*> x;
+    std::vector<std::shared_ptr<void>> owned;
+    Linearizer lin;
+    std::vector<PetscObjectState> seen;
+    bool built = false;
+    std::uint64_t revision = 0;
+};
+
+// Block (i, j) of a Jacobian: d output_i / d argument_j at a LinPoint.
+class ComposedJacobian final : public LinearOperator {
+public:
+    ComposedJacobian(std::shared_ptr<LinPoint> P, std::size_t i, int j) : P_(std::move(P)), i_(i), j_(j) {}
+    const SpacePtr& domain() const noexcept override
     {
-        auto s = states(G_->impl(), x_);
-        if (built_ && s == seen_) return;
-        lin_.build(x_);
-        sym_.reset();
-        seen_ = std::move(s);
-        built_ = true;
+        return P_->G->impl().domains[static_cast<std::size_t>(j_)];
     }
+    const SpacePtr& range() const noexcept override
+    {
+        const auto& g = P_->G->impl();
+        return g.nodes[static_cast<std::size_t>(g.outs[i_])]->space;
+    }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        P_->refresh();
+        std::vector<const Form*> v(P_->x.size(), nullptr);
+        v[static_cast<std::size_t>(j_)] = &x;
+        std::vector<Form*> yy(P_->G->impl().outs.size(), nullptr);
+        yy[i_] = &y;
+        P_->lin.jvp(v, yy);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        P_->refresh();
+        std::vector<const Form*> w(P_->G->impl().outs.size(), nullptr);
+        w[i_] = &y;
+        std::vector<Form*> z(P_->x.size(), nullptr);
+        z[static_cast<std::size_t>(j_)] = &x;
+        P_->lin.vjp(w, z);
+    }
+    Mat assemble(MatType type) const override { return op()->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return op()->assemble_transpose(type); }
+    std::string name() const override
+    {
+        return "D" + std::to_string(j_) + " " + P_->G->name() +
+               (P_->G->num_outputs() > 1 ? "[" + std::to_string(i_) + "]" : std::string());
+    }
+
+protected:
+    PetscObjectState cache_key() const override { return P_->key(); }
+
+private:
     OpPtr op() const
     {
-        refresh();
-        if (!sym_) sym_ = lin_.symbolic(j_);
+        P_->refresh();
+        if (!sym_ || sym_revision_ != P_->revision) {
+            sym_ = P_->lin.symbolic(i_, j_);
+            sym_revision_ = P_->revision;
+        }
         return sym_;
     }
 
-    ComposedPtr G_;
-    std::vector<const Form*> x_;
-    std::vector<std::shared_ptr<Form>> owned_;
+    std::shared_ptr<LinPoint> P_;
+    std::size_t i_;
     int j_;
-    mutable Linearizer lin_;
-    mutable std::vector<PetscObjectState> seen_;
-    mutable bool built_ = false;
     mutable OpPtr sym_;
+    mutable std::uint64_t sym_revision_ = 0;
+};
+
+OpPtr jacobian_block(ComposedPtr G, std::vector<const Form*> x, std::size_t i, int j, Linearization kind,
+                     std::vector<std::shared_ptr<void>> owned = {})
+{
+    auto P = std::make_shared<LinPoint>(std::move(G), std::move(x), kind, std::move(owned));
+    return std::make_shared<const ComposedJacobian>(std::move(P), i, j);
+}
+
+// The whole Jacobian as a block operator; its actions are one forward or
+// reverse sweep over all blocks. With `evaluate`, apply() evaluates the
+// graph instead (as_multi_linear()).
+class MultiJacobian final : public MultiOperator {
+public:
+    static MultiOpPtr make(std::shared_ptr<LinPoint> P, bool evaluate = false)
+    {
+        const auto& g = P->G->impl();
+        std::vector<std::vector<OpPtr>> blocks(g.outs.size(), std::vector<OpPtr>(g.domains.size()));
+        for (std::size_t i = 0; i < g.outs.size(); ++i)
+            for (std::size_t j = 0; j < g.domains.size(); ++j)
+                if (P->lin.depends(i, static_cast<int>(j)))
+                    blocks[i][j] = std::make_shared<const ComposedJacobian>(P, i, static_cast<int>(j));
+        return MultiOpPtr(new MultiJacobian(std::move(blocks), std::move(P), evaluate));
+    }
+    void apply(const MultiForm& x, MultiForm& y) const override
+    {
+        if (!x.space().same_type_as(*domain()) || !y.space().same_type_as(*range()))
+            throw TypeError(name() + ": multi-forms do not match the domain and range");
+        if (evaluate_) {
+            P_->G->apply(x, y);
+            return;
+        }
+        P_->refresh();
+        P_->lin.jvp(x.pointers(), y.pointers());
+    }
+    void apply_transpose(const MultiForm& y, MultiForm& x) const override
+    {
+        if (!x.space().same_type_as(*domain()) || !y.space().same_type_as(*range()))
+            throw TypeError(name() + ": multi-forms do not match the domain and range");
+        P_->refresh();
+        P_->lin.vjp(y.pointers(), x.pointers());
+    }
+    std::string name() const override { return (evaluate_ ? "" : "D ") + P_->G->name(); }
+
+private:
+    MultiJacobian(std::vector<std::vector<OpPtr>> blocks, std::shared_ptr<LinPoint> P, bool evaluate)
+        : MultiOperator(std::move(blocks), P->G->impl().dom_multi, P->G->impl().ran_multi), P_(std::move(P)),
+          evaluate_(evaluate)
+    {
+    }
+    std::shared_ptr<LinPoint> P_;
+    bool evaluate_;
 };
 
 // as_linear(): applies by evaluating the graph; everything else from the Jacobian.
@@ -697,8 +817,8 @@ public:
     explicit LinearView(ComposedPtr G) : G_(std::move(G))
     {
         zero_ = std::make_shared<Form>(G_->domain(0)->zeros());
-        J_ = std::make_shared<const ComposedJacobian>(G_, std::vector<const Form*>{zero_.get()}, 0,
-                                                      Linearization::Exact, std::vector{zero_});
+        J_ = jacobian_block(G_, std::vector<const Form*>{zero_.get()}, 0, 0, Linearization::Exact,
+                            std::vector<std::shared_ptr<void>>{zero_});
     }
     const SpacePtr& domain() const noexcept override { return G_->domain(0); }
     const SpacePtr& range() const noexcept override { return G_->range(); }
@@ -732,14 +852,14 @@ public:
     OpPtr fix_left(const Form& a) const override
     {
         auto z = std::make_shared<Form>(right()->zeros());
-        return std::make_shared<const ComposedJacobian>(G_, std::vector<const Form*>{&a, z.get()}, 1,
-                                                        Linearization::Exact, std::vector{z});
+        return jacobian_block(G_, std::vector<const Form*>{&a, z.get()}, 0, 1, Linearization::Exact,
+                              std::vector<std::shared_ptr<void>>{z});
     }
     OpPtr fix_right(const Form& b) const override
     {
         auto z = std::make_shared<Form>(left()->zeros());
-        return std::make_shared<const ComposedJacobian>(G_, std::vector<const Form*>{z.get(), &b}, 0,
-                                                        Linearization::Exact, std::vector{z});
+        return jacobian_block(G_, std::vector<const Form*>{z.get(), &b}, 0, 0, Linearization::Exact,
+                              std::vector<std::shared_ptr<void>>{z});
     }
     std::string name() const override { return G_->name(); }
 
@@ -784,7 +904,14 @@ ComposedOperator::~ComposedOperator() = default;
 
 ComposedPtr ComposedOperator::create(Expr output, std::vector<Expr> arguments, std::string name)
 {
-    if (!output) throw Error("ComposedOperator::create: empty output expression");
+    return create(std::vector<Expr>{std::move(output)}, std::move(arguments), std::move(name));
+}
+
+ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr> arguments, std::string name)
+{
+    if (outputs.empty()) throw TypeError("ComposedOperator::create: no output expression");
+    for (const auto& o : outputs)
+        if (!o) throw Error("ComposedOperator::create: empty output expression");
     auto g = std::make_unique<Impl>();
     g->name = std::move(name);
     if (arguments.size() > 64) throw TypeError(g->name + ": at most 64 arguments");
@@ -808,7 +935,8 @@ ComposedPtr ComposedOperator::create(Expr output, std::vector<Expr> arguments, s
         index.emplace(n.get(), i);
         return i;
     };
-    g->out = visit(output.node());
+    for (const auto& o : outputs) g->outs.push_back(visit(o.node()));
+    g->out = g->outs.front();
     const std::size_t N = g->nodes.size();
     g->arg_of.assign(N, -1);
     g->arg_node.assign(arguments.size(), -1);
@@ -890,7 +1018,8 @@ ComposedPtr ComposedOperator::create(Expr output, std::vector<Expr> arguments, s
         }
         if (g->depends[i] && !g->exact[i]) g->all_exact = false;
     }
-    const Poly& p = poly[static_cast<std::size_t>(g->out)];
+    Poly p = poly[static_cast<std::size_t>(g->outs.front())];
+    for (int o : g->outs) p = sum(p, poly[static_cast<std::size_t>(o)]);
     if (p.nonlinear) {
         g->structure = Structure::Nonlinear;
     } else if (constant_poly(p)) {
@@ -910,6 +1039,17 @@ ComposedPtr ComposedOperator::create(Expr output, std::vector<Expr> arguments, s
         else
             g->structure = Structure::Nonlinear;
     }
+    // The products of the argument and output spaces, for the multi-form
+    // interfaces (unset when the spaces are on different manifolds).
+    try {
+        if (!g->domains.empty()) g->dom_multi = MultiFormSpace::create(g->domains);
+        std::vector<SpacePtr> ranges;
+        for (int o : g->outs) ranges.push_back(g->nodes[static_cast<std::size_t>(o)]->space);
+        g->ran_multi = MultiFormSpace::create(ranges);
+    } catch (const TypeError&) {
+        g->dom_multi.reset();
+        g->ran_multi.reset();
+    }
     g->ws = std::make_shared<Workspace>(*g);
     return ComposedPtr(new ComposedOperator(std::move(g)));
 }
@@ -924,6 +1064,33 @@ const SpacePtr& ComposedOperator::domain(int j) const
 
 const SpacePtr& ComposedOperator::range() const noexcept { return impl_->nodes[impl_->out]->space; }
 
+const SpacePtr& ComposedOperator::range(int i) const
+{
+    if (i < 0 || i >= num_outputs()) throw Error(impl_->name + ": no output " + std::to_string(i));
+    return impl_->nodes[static_cast<std::size_t>(impl_->outs[static_cast<std::size_t>(i)])]->space;
+}
+
+int ComposedOperator::num_outputs() const noexcept { return static_cast<int>(impl_->outs.size()); }
+
+const MultiSpacePtr& ComposedOperator::domains() const
+{
+    if (!impl_->dom_multi)
+        throw TypeError(name() + ": the arguments do not form a multi-form space (none, or on different manifolds)");
+    return impl_->dom_multi;
+}
+
+const MultiSpacePtr& ComposedOperator::ranges() const
+{
+    if (!impl_->ran_multi) throw TypeError(name() + ": the outputs do not form a multi-form space (different manifolds)");
+    return impl_->ran_multi;
+}
+
+void ComposedOperator::require_single_output(const char* what) const
+{
+    if (num_outputs() != 1)
+        throw TypeError(name() + ": " + what + " needs a single output; use the MultiForm interfaces");
+}
+
 const std::string& ComposedOperator::name() const noexcept { return impl_->name; }
 
 Structure ComposedOperator::structure() const noexcept { return impl_->structure; }
@@ -932,6 +1099,7 @@ bool ComposedOperator::has_exact_jacobian() const noexcept { return impl_->all_e
 
 void ComposedOperator::apply(const std::vector<const Form*>& x, Form& y) const
 {
+    require_single_output("apply(x, y)");
     check_arguments(*impl_, x);
     if (!y.space().same_type_as(*range()))
         throw TypeError(name() + ": output is a " + to_string(y.type()) + ", expected a " + to_string(range()->type()));
@@ -951,8 +1119,9 @@ Form ComposedOperator::operator()(const Form& x) const
 
 OpPtr ComposedOperator::jacobian(const std::vector<const Form*>& x, int j, Linearization kind) const
 {
+    require_single_output("jacobian(x, j)");
     (void)domain(j);
-    return std::make_shared<const ComposedJacobian>(shared_from_this(), x, j, kind);
+    return jacobian_block(shared_from_this(), x, 0, j, kind);
 }
 
 OpPtr ComposedOperator::jacobian(const Form& x, Linearization kind) const
@@ -964,6 +1133,7 @@ OpPtr ComposedOperator::jacobian(const Form& x, Linearization kind) const
 void ComposedOperator::apply_jacobian(const Form& x, const Form& v, Form& y, Linearization kind) const
 {
     if (num_arguments() != 1) throw TypeError(name() + ": apply_jacobian needs a one-argument operator");
+    require_single_output("apply_jacobian(x, v, y)");
     const std::vector<const Form*> args{&x};
     check_arguments(*impl_, args);
     Linearizer lin(*impl_, kind);
@@ -974,6 +1144,7 @@ void ComposedOperator::apply_jacobian(const Form& x, const Form& v, Form& y, Lin
 void ComposedOperator::apply_jacobian_transpose(const std::vector<const Form*>& x, const Form& w,
                                                 const std::vector<Form*>& z, Linearization kind) const
 {
+    require_single_output("apply_jacobian_transpose(x, w, z)");
     check_arguments(*impl_, x);
     if (z.size() != x.size()) throw TypeError(name() + ": one output form per argument expected");
     Linearizer lin(*impl_, kind);
@@ -988,26 +1159,29 @@ void ComposedOperator::apply_jacobian_transpose(const Form& x, const Form& w, Fo
 
 OpPtr ComposedOperator::as_linear() const
 {
-    if (num_arguments() != 1 || structure() != Structure::Linear)
-        throw TypeError(name() + ": as_linear() needs a linear operator of one argument");
+    if (num_arguments() != 1 || num_outputs() != 1 || structure() != Structure::Linear)
+        throw TypeError(name() + ": as_linear() needs a linear operator of one argument and one output");
     return std::make_shared<const LinearView>(shared_from_this());
 }
 
 BilinearPtr ComposedOperator::as_bilinear() const
 {
-    if (structure() != Structure::Bilinear) throw TypeError(name() + ": as_bilinear() needs a bilinear operator");
+    if (structure() != Structure::Bilinear || num_outputs() != 1)
+        throw TypeError(name() + ": as_bilinear() needs a bilinear operator with one output");
     return std::make_shared<const BilinearView>(shared_from_this());
 }
 
 NonlinearPtr ComposedOperator::as_nonlinear() const
 {
-    if (num_arguments() != 1) throw TypeError(name() + ": as_nonlinear() needs a one-argument operator");
+    if (num_arguments() != 1 || num_outputs() != 1)
+        throw TypeError(name() + ": as_nonlinear() needs an operator of one argument and one output");
     return std::make_shared<const NonlinearView>(shared_from_this());
 }
 
 std::vector<Real> ComposedOperator::check_jacobian(const Form& x, const Form& v, Real h0, int n,
                                                    Linearization kind) const
 {
+    require_single_output("check_jacobian");
     const Form f0 = (*this)(x);
     Form jv = range()->zeros();
     apply_jacobian(x, v, jv, kind);
@@ -1021,6 +1195,61 @@ std::vector<Real> ComposedOperator::check_jacobian(const Form& x, const Form& v,
         r.push_back(fp.norm_max());
     }
     return r;
+}
+
+// ---------------------------------------------------------------- multi-form interfaces
+
+void ComposedOperator::apply(const MultiForm& x, MultiForm& y) const
+{
+    if (!x.space().same_type_as(*domains()) || !y.space().same_type_as(*ranges()))
+        throw TypeError(name() + ": multi-forms do not match the arguments and outputs");
+    const auto args = x.pointers();
+    check_arguments(*impl_, args);
+    auto& ws = *static_cast<Workspace*>(impl_->ws.get());
+    ws.evaluate(*impl_, args);
+    for (std::size_t i = 0; i < impl_->outs.size(); ++i)
+        DECLIB_PETSC(VecCopy(ws.val[static_cast<std::size_t>(impl_->outs[i])]->global_vec(), y[i].global_vec()));
+}
+
+MultiOpPtr ComposedOperator::jacobian(const MultiForm& x, Linearization kind) const
+{
+    if (!x.space().same_type_as(*domains())) throw TypeError(name() + ": the point does not match the arguments");
+    return MultiJacobian::make(std::make_shared<LinPoint>(shared_from_this(), x.pointers(), kind,
+                                                          std::vector<std::shared_ptr<void>>{}));
+}
+
+void ComposedOperator::apply_jacobian(const MultiForm& x, const MultiForm& v, MultiForm& y, Linearization kind) const
+{
+    if (!x.space().same_type_as(*domains()) || !v.space().same_type_as(*domains()) ||
+        !y.space().same_type_as(*ranges()))
+        throw TypeError(name() + ": multi-forms do not match the arguments and outputs");
+    const auto args = x.pointers();
+    check_arguments(*impl_, args);
+    Linearizer lin(*impl_, kind);
+    lin.build(args);
+    lin.jvp(v.pointers(), y.pointers());
+}
+
+void ComposedOperator::apply_jacobian_transpose(const MultiForm& x, const MultiForm& w, MultiForm& z,
+                                                Linearization kind) const
+{
+    if (!x.space().same_type_as(*domains()) || !z.space().same_type_as(*domains()) ||
+        !w.space().same_type_as(*ranges()))
+        throw TypeError(name() + ": multi-forms do not match the arguments and outputs");
+    const auto args = x.pointers();
+    check_arguments(*impl_, args);
+    Linearizer lin(*impl_, kind);
+    lin.build(args);
+    lin.vjp(w.pointers(), z.pointers());
+}
+
+MultiOpPtr ComposedOperator::as_multi_linear() const
+{
+    if (structure() != Structure::Linear) throw TypeError(name() + ": as_multi_linear() needs a linear operator");
+    auto zero = std::make_shared<MultiForm>(domains());
+    auto P = std::make_shared<LinPoint>(shared_from_this(), static_cast<const MultiForm&>(*zero).pointers(),
+                                        Linearization::Exact, std::vector<std::shared_ptr<void>>{zero});
+    return MultiJacobian::make(std::move(P), true);
 }
 
 } // namespace declib

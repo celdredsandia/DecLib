@@ -67,7 +67,14 @@ Implemented and tested on CPU (OpenMP backend):
   affine, bilinear, nonlinear), views as linear, bilinear and nonlinear
   operators, and exact or approximate Jacobians (per-node rules, frozen
   nodes) by forward sweeps, reverse sweeps (adjoints) and assembled from
-  the algebra. `LieDerivative` is one.
+  the algebra. `LieDerivative` is one. Operators may have several
+  outputs, with block Jacobians.
+- Mixed systems: products of form spaces (`MultiFormSpace`) whose elements
+  (`MultiForm`) keep all components in one monolithic vector with
+  zero-copy component views, block operators (`MultiOperator`) with the
+  full operator contract, assembled as `MATNEST` or as one monolithic
+  matrix, essential conditions on mixed systems, and block Jacobians of
+  bilinear operators (`BilinearOperator::jacobian`).
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in

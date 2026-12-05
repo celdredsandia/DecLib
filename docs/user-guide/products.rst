@@ -27,6 +27,28 @@ matrix is rebuilt the next time it is needed (see
 :cpp:func:`declib::Form::state`). The frozen form must outlive the operator.
 In Python the operator keeps the form alive itself.
 
+:cpp:func:`declib::BilinearOperator::jacobian` gives the whole derivative at
+:math:`(a, b)` as a 1x2 block operator
+:math:`[\,\partial_a B \;\; \partial_b B\,] = [\,B(\cdot, b) \;\; B(a, \cdot)\,]`
+(a :cpp:class:`declib::MultiOperator`, see :ref:`block-operators`) on the
+multi-form space :math:`U \times V` with components ``"left"`` and
+``"right"``. It throws ``TypeError`` when the operator is not linear in an
+argument (upwind and WENO interior products);
+:cpp:func:`declib::BilinearOperator::approximate_jacobian` then gives
+``[approximate_jacobian_left(a, b), approximate_jacobian_right(a, b)]``, with
+a null block where the approximation drops the dependence.
+
+.. code-block:: cpp
+
+   MultiOpPtr J = w->jacobian(a, b);      // [w(., b)  w(a, .)]
+   MultiForm v(J->domain());              // (da, db)
+   MultiForm dw = (*J)(v);                // w(da, b) + w(a, db)
+
+.. code-block:: python
+
+   J = w.jacobian(a, b)
+   dw = J(J.domain.zeros())
+
 Wedge product
 -------------
 
@@ -611,6 +633,40 @@ Jacobians with ``expr.linearized(rule)``; ``expr.frozen()`` drops the
 node's derivative entirely, treating it as a constant, which gives Picard
 linearizations and preconditioners. Rules do not affect exact Jacobians or
 the value of the operator.
+
+**Several outputs.** ``ComposedOperator::create({G0, G1, ...}, {arguments...})``
+builds an operator with several outputs, evaluated together in one pass over
+the graph so that shared nodes are computed once. It maps a
+:cpp:class:`declib::MultiForm` of the arguments
+(:cpp:func:`declib::ComposedOperator::domains`) to one of the outputs
+(:cpp:func:`declib::ComposedOperator::ranges`). Its Jacobian at a multi-form
+:math:`x` is a :cpp:class:`declib::MultiOperator` with block
+:math:`(i, j) = \partial G_i / \partial x_j`, null where output :math:`i`
+does not depend on argument :math:`j` in the graph. Its action is one forward
+sweep for all blocks, its transpose one reverse sweep, and its blocks
+assemble from the operator algebra as above, so the ``MATNEST`` of a coupled
+system comes straight from the expressions. ``apply_jacobian`` and
+``apply_jacobian_transpose`` take multi-forms too, and ``as_multi_linear()``
+turns a linear operator of any number of arguments and outputs into a block
+operator. The views of one form (``as_linear``, ``as_bilinear``,
+``as_nonlinear``, ``jacobian(x, j)``) need a single output.
+
+.. code-block:: cpp
+
+   // A coupled system in (p, u): G0 = p p + p/2, G1 = p ^ u + d p, G2 = d u.
+   Expr p = Expr::argument(V0, "p"), u = Expr::argument(V1, "u");
+   auto G = ComposedOperator::create({p * p + 0.5 * p, (*w)(p, u) + (*d0)(p), (*d1)(u)}, {p, u});
+   MultiForm x(G->domains()), y(G->ranges());
+   G->apply(x, y);
+   MultiOpPtr J = G->jacobian(x);         // 3x2; blocks (0, 1) and (2, 0) are null
+   Mat K = J->assemble();                 // MATNEST
+
+.. code-block:: python
+
+   p, u = dl.Expr.argument(V0, "p"), dl.Expr.argument(V1, "u")
+   G = dl.ComposedOperator([p * p + 0.5 * p, w(p, u) + d0(p), d1(u)], [p, u])
+   x = G.domain_space.zeros()
+   y, J = G(x), G.jacobian(x)
 
 Natural boundary data and exterior values are data of the argument forms:
 nodes that read the arguments directly see them, and the Jacobians are the

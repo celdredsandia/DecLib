@@ -38,7 +38,15 @@ machines with fewer cores.
    pointwise binary operations and diagonal operators, and composed
    operators (as linear, bilinear and nonlinear operators, partial
    derivatives of two arguments, approximate WENO Jacobians, pointwise and
-   wedge nodes with shared subexpressions). Add every new operator here.
+   wedge nodes with shared subexpressions), and block operators:
+   ``check_multi_contract`` checks a ``MultiOperator``'s transpose by
+   :math:`\langle A x, w \rangle = \langle x, A^T w \rangle`, its shell,
+   ``MATNEST`` and monolithic assembly, ``assemble_transpose`` and
+   ``assemble_into`` of both, and its pairing adjoint, for the Jacobians of
+   composed operators with two outputs, linear composed operators with two
+   outputs, and the Jacobians of the wedge and the centered interior
+   product and the approximate Jacobian of the WENO one. Add every new
+   operator here.
 ``test_topology.cpp``
    Cell counts with and without periodicity, strata order and ``DMStag``
    locations, incidence matrices as transposes of :math:`d`.
@@ -130,6 +138,23 @@ machines with fewer cores.
    two arguments, one reverse sweep for both, zero partials and Jacobians
    following the point; the Lie derivative's Jacobian against its terms and
    :math:`d L_X = L_X d`; and the type errors.
+``test_multi.cpp``
+   Multi-form spaces and block operators: components as zero-copy views of
+   the monolithic vector (writes in both directions, cached norms and ghost
+   values, assignment into a component, ``global_is`` sub-vectors), index
+   sets that partition the vector, space errors; the block operator
+   contract for the mixed Hodge Laplacian, its transpose and normal operator
+   in 1D–3D, both mappings and orientations, periodic and bounded grids;
+   block algebra (products, sums, identity, ``block_diag``, 1x1 operators,
+   zero rows); essential conditions on one component of a block diagonal
+   system against the single-space result, and nest against monolithic
+   elimination of a coupled system; composed operators with several
+   outputs (each output against the single-output operator, null blocks,
+   blocks against the single-output partials, one forward and one reverse
+   sweep against the blocks, a Taylor test, Jacobians following the point,
+   approximate WENO Jacobians, ``as_multi_linear`` against the block
+   algebra in 1D–3D); and ``BilinearOperator::jacobian`` and
+   ``approximate_jacobian`` for wedges and interior products.
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -255,6 +280,14 @@ through the Python interface: application, structure, ``as_linear`` against
 sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
+
+``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
+block operators through the Python interface: component views and
+assignment, the block operator contract (shell, ``MATNEST`` and monolithic
+assembly, transposes, pairing adjoint) in 1D–3D, block algebra,
+``block_diag`` and ``identity``, essential conditions on a mixed system,
+composed operators with several outputs (blocks, sweeps, Taylor test,
+``as_multi_linear``) and bilinear Jacobians.
 
 ``python/tests/test_pointwise.py`` checks the pointwise functions, the
 ``Form`` arithmetic operators, Jacobians (Taylor test, central differences

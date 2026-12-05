@@ -28,11 +28,15 @@ Each layer depends only on the layers below it.
    * - Operators
      - :cpp:class:`declib::LinearOperator`, :cpp:class:`declib::BilinearOperator`,
        :cpp:class:`declib::NonlinearOperator`, :cpp:class:`declib::Functional`,
-       the concrete DEC operators, and :cpp:class:`declib::ComposedOperator`
-       (graphs of :cpp:class:`declib::Expr` nodes over all of them)
+       the concrete DEC operators, :cpp:class:`declib::ComposedOperator`
+       (graphs of :cpp:class:`declib::Expr` nodes over all of them) and
+       block operators (:cpp:class:`declib::MultiOperator`)
    * - Forms
      - :cpp:struct:`declib::FormType`, :cpp:class:`declib::Bundle`,
-       :cpp:class:`declib::FormSpace`, :cpp:class:`declib::Form`
+       :cpp:class:`declib::FormSpace`, :cpp:class:`declib::Form`, and their
+       products :cpp:class:`declib::MultiFormSpace` and
+       :cpp:class:`declib::MultiForm` (components are views of one
+       monolithic vector)
    * - Discrete manifold
      - :cpp:class:`declib::DiscreteManifold` = :cpp:class:`declib::Topology` +
        :cpp:class:`declib::GridMapping` + :cpp:class:`declib::Geometry`

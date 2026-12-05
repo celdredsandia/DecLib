@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import builtins
 import enum
 
 from declib import _core
 from declib.core import Complex, Orientation
-from declib.forms import BoundaryRegion, Bundle, FieldKind, Form, FormSpace
+from declib.forms import BoundaryRegion, Bundle, FieldKind, Form, FormSpace, MultiForm, MultiFormSpace
 from declib.material import Material
 
 
@@ -133,8 +134,10 @@ def inverse(A: LinearOperator, rtol: float = 1e-10, prefix: str = "") -> LinearO
     return _Wrapped(A.range, A.domain, _core.inverse(A._impl, rtol, prefix))
 
 
-def identity(space: FormSpace) -> LinearOperator:
-    """The identity on ``space``."""
+def identity(space: FormSpace | MultiFormSpace) -> LinearOperator | MultiOperator:
+    """The identity on ``space``: a :class:`MultiOperator` for a :class:`~declib.forms.MultiFormSpace`."""
+    if isinstance(space, MultiFormSpace):
+        return MultiOperator._from_impl(space, space, _core.multi_identity(space._impl))
     return _Wrapped(space, space, _core.identity(space._impl))
 
 
@@ -507,6 +510,30 @@ class BilinearOperator:
     def fix_right(self, b: Form) -> LinearOperator:
         """The linear operator :math:`a \\mapsto B(a, b)`; follows later changes to ``b``."""
         return _Wrapped(self.left, self.range, self._impl.fix_right(b._impl))
+
+    def jacobian(self, a: Form, b: Form) -> MultiOperator:
+        """The Jacobian :math:`[\\partial_a B \\;\\; \\partial_b B]` at ``(a, b)`` as a 1x2 :class:`MultiOperator`.
+
+        Its blocks are :meth:`fix_right` ``(b)`` and :meth:`fix_left` ``(a)``;
+        its domain has components ``"left"`` and ``"right"``. Raises
+        ``TypeError`` when the operator is not linear in an argument (WENO
+        interior products); use :meth:`approximate_jacobian` then. Follows
+        later changes to ``a`` and ``b``. See
+        :cpp:func:`declib::BilinearOperator::jacobian`.
+        """
+        return self._block_jacobian(a, b, False)
+
+    def approximate_jacobian(self, a: Form, b: Form) -> MultiOperator:
+        """The approximate Jacobian at ``(a, b)``; a block the approximation drops is ``None``.
+
+        See :cpp:func:`declib::BilinearOperator::approximate_jacobian`.
+        """
+        return self._block_jacobian(a, b, True)
+
+    def _block_jacobian(self, a: Form, b: Form, approximate: bool) -> MultiOperator:
+        impl = _core.bilinear_jacobian(self._impl, a._impl, b._impl, approximate)
+        return MultiOperator._from_impl(MultiFormSpace._from_impl([self.left, self.right], impl.domain()),
+                                        MultiFormSpace._from_impl([self.range], impl.range()), impl)
 
 
 class FiberProduct(enum.Enum):
@@ -1019,15 +1046,170 @@ class LieDerivative(NonlinearOperator):
         return self._impl.name()
 
 
-def apply_essential(space: FormSpace, A, x: Form, b: Form) -> None:
+def apply_essential(space: FormSpace | MultiFormSpace, A, x: Form | MultiForm, b: Form | MultiForm) -> None:
     """Impose the essential conditions of ``space`` on the system :math:`A x = b`.
 
     Writes the prescribed values into ``x``, zeros the constrained rows and
     columns of the ``petsc4py.PETSc.Mat`` ``A`` (unit diagonal, so ``A``
     stays symmetric if it was) and moves the known values to ``b``. See
     :cpp:func:`declib::apply_essential`.
+
+    For a :class:`~declib.forms.MultiFormSpace`, ``x`` and ``b`` are
+    multi-forms and ``A`` is a ``MATNEST`` or monolithic matrix from
+    :meth:`MultiOperator.assemble`; the conditions of every component
+    apply.
     """
+    if isinstance(space, MultiFormSpace):
+        _core.multi_apply_essential(space._impl, A, x._impl, b._impl)
+        return
     _core.apply_essential(space._impl, A, x._impl, b._impl)
+
+
+class MultiOperator:
+    """A block operator :math:`A : V_0 \\times V_1 \\times \\dots \\to W_0 \\times W_1 \\times \\dots`.
+
+    Mirror of :cpp:class:`declib::MultiOperator`. Block :math:`(i, j)` is a
+    :class:`LinearOperator` from ``domain[j]`` to ``range[i]``, or ``None``
+    for a zero block. Call it on a :class:`~declib.forms.MultiForm`,
+    compose with ``@``, add, subtract, scale and transpose (:attr:`T`) as
+    for :class:`LinearOperator`. :meth:`assemble` gives a ``MATNEST`` by
+    default.
+
+    Parameters
+    ----------
+    blocks : list
+        The blocks by rows, each row a list of :class:`LinearOperator` or
+        ``None``; all rows have the same length.
+    domain, range : MultiFormSpace, optional
+        The spaces, needed when a column or a row has only zero blocks;
+        otherwise found from the blocks (with default component names).
+    """
+
+    def __init__(self, blocks, domain: MultiFormSpace | None = None, range: MultiFormSpace | None = None):
+        rows = [list(r) for r in blocks]
+        impl = _core.MultiOperator([[None if A is None else A._impl for A in r] for r in rows],
+                                   None if domain is None else domain._impl,
+                                   None if range is None else range._impl)
+        n = len(rows[0]) if rows else len(domain)
+        if domain is None:
+            domain = MultiFormSpace._from_impl(
+                [next(r[j].domain for r in rows if r[j] is not None) for j in builtins.range(n)], impl.domain())
+        if range is None:
+            range = MultiFormSpace._from_impl([next(A.range for A in r if A is not None) for r in rows], impl.range())
+        self.domain, self.range, self._impl = domain, range, impl
+
+    domain: MultiFormSpace
+    """Space of inputs."""
+    range: MultiFormSpace
+    """Space of outputs."""
+
+    @classmethod
+    def _from_impl(cls, domain: MultiFormSpace, range: MultiFormSpace, impl) -> MultiOperator:
+        out = cls.__new__(cls)
+        out.domain, out.range, out._impl = domain, range, impl
+        return out
+
+    @property
+    def rows(self) -> int:
+        """Number of block rows (components of the range)."""
+        return self._impl.rows()
+
+    @property
+    def cols(self) -> int:
+        """Number of block columns (components of the domain)."""
+        return self._impl.cols()
+
+    def block(self, i: int, j: int) -> LinearOperator | None:
+        """Block :math:`(i, j)`, or ``None`` for a zero block."""
+        b = self._impl.block(i, j)
+        return None if b is None else _Wrapped(self.domain[j], self.range[i], b)
+
+    def apply(self, x: MultiForm, y: MultiForm) -> None:
+        """Compute :math:`y = A x`."""
+        self._impl.apply(x._impl, y._impl)
+
+    def __call__(self, x: MultiForm) -> MultiForm:
+        y = self.range.zeros()
+        self.apply(x, y)
+        return y
+
+    def apply_transpose(self, y: MultiForm, x: MultiForm) -> None:
+        """Algebraic transpose :math:`x = A^T y`, matrix-free."""
+        self._impl.apply_transpose(y._impl, x._impl)
+
+    @property
+    def T(self) -> MultiOperator:
+        """The transpose, whose block :math:`(j, i)` is the transpose of block :math:`(i, j)`."""
+        return MultiOperator._from_impl(self.range, self.domain, _core.multi_transpose(self._impl))
+
+    def pairing_adjoint(self) -> MultiOperator:
+        """The adjoint under the sum of the components' duality pairings.
+
+        Block :math:`(j, i)` is the pairing adjoint of block :math:`(i, j)`;
+        maps ``range.dual_space()`` to ``domain.dual_space()``.
+        """
+        return MultiOperator._from_impl(self.range.dual_space(), self.domain.dual_space(),
+                                        self._impl.pairing_adjoint())
+
+    def shell(self):
+        """A matrix-free ``petsc4py.PETSc.Mat`` on the monolithic vectors."""
+        return self._impl.shell()
+
+    def assemble(self, mat_type: str = "nest"):
+        """An assembled ``petsc4py.PETSc.Mat``: ``"nest"`` (the default) or a monolithic type such as ``"aijkokkos"``."""
+        return self._impl.assemble(mat_type)
+
+    def assemble_transpose(self, mat_type: str = "nest"):
+        """The assembled transpose, of the given type."""
+        return self._impl.assemble_transpose(mat_type)
+
+    def assemble_into(self, mat) -> None:
+        """Refill ``mat``, returned earlier by :meth:`assemble`, with the current coefficients."""
+        self._impl.assemble_into(mat)
+
+    @property
+    def is_diagonal(self) -> bool:
+        """Whether the operator is square and block diagonal with diagonal blocks."""
+        return self._impl.is_diagonal()
+
+    @property
+    def is_identity(self) -> bool:
+        """Whether the operator is the identity on its space."""
+        return self._impl.is_identity()
+
+    def as_operator(self) -> LinearOperator:
+        """The single block of a 1x1 operator; raises ``TypeError`` otherwise."""
+        return _Wrapped(self.domain[0], self.range[0], self._impl.as_operator())
+
+    @property
+    def name(self) -> str:
+        """Name used in error messages."""
+        return self._impl.name()
+
+    def __matmul__(self, other: MultiOperator) -> MultiOperator:
+        return MultiOperator._from_impl(other.domain, self.range, _core.multi_compose(self._impl, other._impl))
+
+    def __add__(self, other: MultiOperator) -> MultiOperator:
+        return MultiOperator._from_impl(self.domain, self.range, _core.multi_add(self._impl, other._impl))
+
+    def __sub__(self, other: MultiOperator) -> MultiOperator:
+        return MultiOperator._from_impl(self.domain, self.range, _core.multi_subtract(self._impl, other._impl))
+
+    def __rmul__(self, a: float) -> MultiOperator:
+        return MultiOperator._from_impl(self.domain, self.range, _core.multi_scale(a, self._impl))
+
+    def __neg__(self) -> MultiOperator:
+        return (-1.0) * self
+
+
+def block_diag(ops: list[LinearOperator]) -> MultiOperator:
+    """The block diagonal operator with the given diagonal blocks.
+
+    See :cpp:func:`declib::block_diag`.
+    """
+    impl = _core.block_diag([A._impl for A in ops])
+    return MultiOperator._from_impl(MultiFormSpace._from_impl([A.domain for A in ops], impl.domain()),
+                                    MultiFormSpace._from_impl([A.range for A in ops], impl.range()), impl)
 
 
 def boundary_projection(space: FormSpace, regions: list[BoundaryRegion]) -> LinearOperator:

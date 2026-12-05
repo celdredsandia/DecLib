@@ -15,6 +15,7 @@
 namespace declib {
 
 class Expr;
+class MultiOperator;
 
 /**
  * @brief A bilinear map \f$B : U \times V \to W\f$ between form spaces.
@@ -93,6 +94,28 @@ public:
      * by reference.
      */
     [[nodiscard]] virtual OpPtr approximate_jacobian_right(const Form& a, const Form& b) const;
+
+    /**
+     * @brief The Jacobian of \f$(a, b) \mapsto B(a, b)\f$ at \f$(a, b)\f$ as a
+     *        1x2 block operator \f$[\,\partial_a B \;\; \partial_b B\,]\f$.
+     *
+     * The domain is the multi-form space \f$U \times V\f$ (components
+     * "left" and "right"), the range is \f$W\f$ (one component). The blocks
+     * are fix_right(b) and fix_left(a). Throws TypeError when the operator
+     * is not linear in one of its arguments (is_linear_in_left(),
+     * is_linear_in_right()); approximate_jacobian() covers that case. Holds
+     * @p a and @p b by reference.
+     */
+    [[nodiscard]] std::shared_ptr<const MultiOperator> jacobian(const Form& a, const Form& b) const;
+
+    /**
+     * @brief The approximate Jacobian at \f$(a, b)\f$: the 1x2 block operator
+     *        [approximate_jacobian_left(a, b), approximate_jacobian_right(a, b)].
+     *
+     * A block the approximation drops is null (a zero block). Same spaces as
+     * jacobian(). Holds @p a and @p b by reference.
+     */
+    [[nodiscard]] std::shared_ptr<const MultiOperator> approximate_jacobian(const Form& a, const Form& b) const;
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;

@@ -15,6 +15,14 @@
 
 namespace declib {
 
+class MultiForm;
+
+/// @cond INTERNAL
+namespace detail {
+struct ViewGroup;
+}
+/// @endcond
+
 /**
  * @brief A discrete form (cochain): one fiber value per cell of its space.
  *
@@ -26,6 +34,11 @@ namespace declib {
  *
  * Backends provide structured accessors on top of local_values(), for
  * example declib::stag::FormView.
+ *
+ * The components of a MultiForm are forms whose global vectors share
+ * memory with slices of the multi-form's monolithic vector. Assigning to
+ * such a component (`x[0] = std::move(f)`) copies the values, boundary data
+ * and exterior values of `f` into it, so the component stays a view.
  */
 class Form {
 public:
@@ -42,7 +55,9 @@ public:
     [[nodiscard]] static Form view_of(SpacePtr space, Vec vec);
 
     Form(Form&&) noexcept;            ///< Move; leaves the source empty.
-    Form& operator=(Form&&) noexcept; ///< Move assignment.
+    /// @brief Move assignment; copies the values instead into a component of a MultiForm.
+    /// @throws TypeError when assigning a form of another type to a component.
+    Form& operator=(Form&&);
     Form(const Form&) = delete;       ///< Use copy() instead.
     Form& operator=(const Form&) = delete;
     ~Form();
@@ -257,7 +272,10 @@ public:
     [[nodiscard]] Real norm_max() const;
 
 private:
+    friend class MultiForm;
     Form(SpacePtr space, Vec vec, bool owned);
+    Form(SpacePtr space, Vec vec, std::shared_ptr<detail::ViewGroup> group);
+    void sync() const noexcept;
 
     // Record that the boundary data in the local vector were written.
     void mark_boundary_values_set();
@@ -270,6 +288,7 @@ private:
     PetscObjectState boundary_revision_ = 0;
     bool has_boundary_ = false;
     Vec exterior_ = nullptr;
+    std::shared_ptr<detail::ViewGroup> group_; // set for the components of a MultiForm
 };
 
 } // namespace declib

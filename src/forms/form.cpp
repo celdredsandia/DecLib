@@ -11,6 +11,7 @@
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
+#include "forms/view_group.hpp"
 
 namespace declib {
 
@@ -28,6 +29,48 @@ Form::Form(SpacePtr space) : space_(std::move(space))
 
 Form::Form(SpacePtr space, Vec vec, bool owned) : space_(std::move(space)), global_(vec), owns_global_(owned) {}
 
+Form::Form(SpacePtr space, Vec vec, std::shared_ptr<detail::ViewGroup> group)
+    : space_(std::move(space)), global_(vec), owns_global_(true), group_(std::move(group))
+{
+}
+
+// ---------------------------------------------------------------- view groups
+
+detail::ViewGroup::~ViewGroup()
+{
+    for (Vec& c : children) VecDestroy(&c);
+    VecDestroy(&parent);
+}
+
+void detail::ViewGroup::record() noexcept
+{
+    PetscObjectStateGet(reinterpret_cast<PetscObject>(parent), &seen_parent);
+    seen_children.resize(children.size());
+    for (std::size_t i = 0; i < children.size(); ++i)
+        PetscObjectStateGet(reinterpret_cast<PetscObject>(children[i]), &seen_children[i]);
+}
+
+void detail::ViewGroup::sync() noexcept
+{
+    PetscObjectState p;
+    PetscObjectStateGet(reinterpret_cast<PetscObject>(parent), &p);
+    bool child_changed = false;
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        PetscObjectState c;
+        PetscObjectStateGet(reinterpret_cast<PetscObject>(children[i]), &c);
+        if (c != seen_children[i]) child_changed = true;
+    }
+    if (p != seen_parent)
+        for (Vec c : children) PetscObjectStateIncrease(reinterpret_cast<PetscObject>(c));
+    if (child_changed) PetscObjectStateIncrease(reinterpret_cast<PetscObject>(parent));
+    record();
+}
+
+void Form::sync() const noexcept
+{
+    if (group_) group_->sync();
+}
+
 Form Form::view_of(SpacePtr space, Vec vec)
 {
     if (!space || !vec) throw Error("Form::view_of: null space or vector");
@@ -42,7 +85,7 @@ Form Form::view_of(SpacePtr space, Vec vec)
 Form::Form(Form&& other) noexcept
     : space_(std::move(other.space_)), global_(other.global_), owns_global_(other.owns_global_),
       local_(other.local_), local_state_(other.local_state_), boundary_revision_(other.boundary_revision_),
-      has_boundary_(other.has_boundary_), exterior_(other.exterior_)
+      has_boundary_(other.has_boundary_), exterior_(other.exterior_), group_(std::move(other.group_))
 {
     other.global_ = nullptr;
     other.local_ = nullptr;
@@ -50,25 +93,38 @@ Form::Form(Form&& other) noexcept
     other.local_state_ = -1;
 }
 
-Form& Form::operator=(Form&& other) noexcept
+Form& Form::operator=(Form&& other)
 {
-    if (this != &other) {
-        VecDestroy(&local_);
-        VecDestroy(&exterior_);
-        if (owns_global_) VecDestroy(&global_);
-        space_ = std::move(other.space_);
-        global_ = other.global_;
-        owns_global_ = other.owns_global_;
-        local_ = other.local_;
-        local_state_ = other.local_state_;
-        boundary_revision_ = other.boundary_revision_;
-        has_boundary_ = other.has_boundary_;
-        exterior_ = other.exterior_;
-        other.global_ = nullptr;
-        other.local_ = nullptr;
-        other.exterior_ = nullptr;
-        other.local_state_ = -1;
+    if (this == &other) return *this;
+    if (group_) {
+        // A component of a MultiForm stays a view: copy into it.
+        if (!other.space().same_type_as(*space_))
+            throw TypeError("Form: cannot assign a " + to_string(other.type()) + " to a component that is a " +
+                            to_string(type()));
+        DECLIB_PETSC(VecCopy(other.global_vec(), global_vec()));
+        copy_boundary_values_from(other);
+        if (other.exterior_)
+            set_exterior_values(other);
+        else
+            clear_exterior_values();
+        return *this;
     }
+    VecDestroy(&local_);
+    VecDestroy(&exterior_);
+    if (owns_global_) VecDestroy(&global_);
+    space_ = std::move(other.space_);
+    global_ = other.global_;
+    owns_global_ = other.owns_global_;
+    local_ = other.local_;
+    local_state_ = other.local_state_;
+    boundary_revision_ = other.boundary_revision_;
+    has_boundary_ = other.has_boundary_;
+    exterior_ = other.exterior_;
+    group_ = std::move(other.group_);
+    other.global_ = nullptr;
+    other.local_ = nullptr;
+    other.exterior_ = nullptr;
+    other.local_state_ = -1;
     return *this;
 }
 
@@ -85,9 +141,17 @@ const SpacePtr& Form::space_ptr() const noexcept { return space_; }
 
 const FormType& Form::type() const noexcept { return space_->type(); }
 
-Vec Form::global_vec() noexcept { return global_; }
+Vec Form::global_vec() noexcept
+{
+    sync();
+    return global_;
+}
 
-Vec Form::global_vec() const noexcept { return global_; }
+Vec Form::global_vec() const noexcept
+{
+    sync();
+    return global_;
+}
 
 Vec Form::local_vec() const
 {
@@ -98,7 +162,7 @@ Vec Form::local_vec() const
         DECLIB_PETSC(VecSet(local_, 0));
     }
     PetscObjectState state;
-    DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(global_), &state));
+    DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(global_vec()), &state));
     if (state != local_state_) {
         DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_, INSERT_VALUES, local_));
         local_state_ = state;
@@ -135,7 +199,7 @@ Kokkos::View<Scalar*, MemSpace> Form::local_values_mut()
 void Form::commit_local()
 {
     if (!local_) return;
-    DECLIB_PETSC(DMLocalToGlobal(space_->dm(), local_, INSERT_VALUES, global_));
+    DECLIB_PETSC(DMLocalToGlobal(space_->dm(), local_, INSERT_VALUES, global_vec()));
     local_state_ = -1;
 }
 
@@ -171,7 +235,7 @@ void Form::clear_boundary_values()
     Vec g;
     DECLIB_PETSC(DMGetLocalVector(space_->dm(), &g));
     DECLIB_PETSC(VecSet(g, 0));
-    DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_, INSERT_VALUES, g));
+    DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_vec(), INSERT_VALUES, g));
     DECLIB_PETSC(VecCopy(g, l));
     DECLIB_PETSC(DMRestoreLocalVector(space_->dm(), &g));
     boundary_revision_ = next_revision++;
@@ -192,7 +256,7 @@ void Form::copy_boundary_values_from(const Form& other)
     DECLIB_PETSC(VecCopy(other.local_vec(), l));
     // Owned and ghost values come back from this form's global vector; only
     // the boundary cells, which no scatter writes, keep other's values.
-    DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_, INSERT_VALUES, l));
+    DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_vec(), INSERT_VALUES, l));
     mark_boundary_values_set();
 }
 
@@ -257,33 +321,33 @@ Vec Form::exterior_vec_mut()
 PetscObjectState Form::state() const
 {
     PetscObjectState s;
-    DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(global_), &s));
+    DECLIB_PETSC(PetscObjectStateGet(reinterpret_cast<PetscObject>(global_vec()), &s));
     return s + boundary_revision_;
 }
 
 Form& Form::axpy(Scalar a, const Form& x)
 {
     if (!x.space().same_type_as(*space_)) throw TypeError("Form::axpy: forms of different types");
-    DECLIB_PETSC(VecAXPY(global_, a, x.global_));
+    DECLIB_PETSC(VecAXPY(global_vec(), a, x.global_vec()));
     return *this;
 }
 
 Form& Form::scale(Scalar a)
 {
-    DECLIB_PETSC(VecScale(global_, a));
+    DECLIB_PETSC(VecScale(global_vec(), a));
     return *this;
 }
 
 Form& Form::fill(Scalar a)
 {
-    DECLIB_PETSC(VecSet(global_, a));
+    DECLIB_PETSC(VecSet(global_vec(), a));
     return *this;
 }
 
 Form Form::copy() const
 {
     Form f(space_);
-    DECLIB_PETSC(VecCopy(global_, f.global_));
+    DECLIB_PETSC(VecCopy(global_vec(), f.global_));
     if (has_boundary_) {
         DECLIB_PETSC(VecCopy(local_vec(), f.local_vec()));
         f.boundary_revision_ = next_revision++;
@@ -296,14 +360,14 @@ Form Form::copy() const
 Real Form::norm2() const
 {
     Real r;
-    DECLIB_PETSC(VecNorm(global_, NORM_2, &r));
+    DECLIB_PETSC(VecNorm(global_vec(), NORM_2, &r));
     return r;
 }
 
 Real Form::norm_max() const
 {
     Real r;
-    DECLIB_PETSC(VecNorm(global_, NORM_INFINITY, &r));
+    DECLIB_PETSC(VecNorm(global_vec(), NORM_INFINITY, &r));
     return r;
 }
 
