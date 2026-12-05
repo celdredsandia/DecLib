@@ -293,6 +293,17 @@ class ComposedOperator:
         return Structure(self._impl.structure())
 
     @property
+    def num_nodes(self) -> int:
+        """The number of nodes evaluated per application.
+
+        A chain of pointwise operations on 0- or :math:`n`-forms counts once,
+        as it runs as one fused kernel. A value read twice, an output
+        or a node with its own rule ends a chain. See
+        :cpp:func:`declib::ComposedOperator::num_nodes`.
+        """
+        return self._impl.num_nodes()
+
+    @property
     def has_exact_jacobian(self) -> bool:
         """Whether every node that depends on an argument has an exact derivative."""
         return self._impl.has_exact_jacobian()

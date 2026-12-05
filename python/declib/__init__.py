@@ -95,6 +95,7 @@ try:
         NullSpace,
         SolveResult,
         SolverStrategy,
+        schur_complement,
     )
 except ImportError as _err:
     if _err.name and _err.name.startswith("declib.") and _err.name != "declib._core":
@@ -193,5 +194,6 @@ __all__ = [
     "mass",
     "pointwise",
     "reconstruct_proxy",
+    "schur_complement",
     "solvers",
 ]
