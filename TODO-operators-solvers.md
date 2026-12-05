@@ -84,9 +84,10 @@ rely on:
   vector (`Form::set_boundary_values`), so applying an operator is affine
   and matrices hold only the linear part; `Form::boundary_lift()` gives the
   rest. Forms that wrap PETSc vectors (`Form::view_of`) have *zero* boundary
-  data. Consequence today: inside `SnesResidual` (and inside every
-  `MATSHELL`) natural boundary data is silently dropped. Section G fixes
-  this for the new problems.
+  data. Inside a `MATSHELL` that is the documented convention (matrices
+  hold the linear part); inside `SnesResidual` it silently drops the
+  boundary data from the residual. Section G fixes this for the new
+  problems, with `Form::copy_boundary_values_from` (added in step 1).
 - **Python**: `declib.operators` mirrors these classes; Python subclasses of
   `NonlinearOperator` work, and `NonlinearOperator.attach` is implemented in
   Python with petsc4py callbacks.
@@ -327,12 +328,15 @@ Newton iterations reassemble the Jacobian every step with the same
 sparsity. Today `Compose::assemble` calls `MatMatMult(..., MAT_INITIAL_MATRIX,
 ...)` each time, and `assemble()` always returns a new `Mat`. Add:
 
-- `virtual void LinearOperator::assemble_into(Mat A) const`: refill a
-  matrix previously returned by `assemble()` with the same pattern. The
-  default calls `assemble()` and copies with `MatCopy(...,
-  SAME_NONZERO_PATTERN)`; `Compose`, `Combination` and the stencil
-  operators override it, keeping a `MatProduct` (symbolic phase done once,
-  `MatProductNumeric` per call) and `MatSetValuesCOO` respectively.
+- `virtual void LinearOperator::assemble_into(Mat A) const` (done in step
+  1): refill a matrix previously returned by `assemble()`, keeping the PETSc
+  object. The default assembles anew and copies into `A`, letting `A` grow
+  when the pattern changed (an upwind side that flipped).
+- Still to do, when solvers show it matters: keep the symbolic phase of
+  composite products (`MatProduct`, `MatProductNumeric` per call) and refill
+  stencil operators with `MatSetValuesCOO`. This needs to know when a
+  factor's sparsity pattern is fixed: the frozen upwind and WENO interior
+  products drop zero weights, so their pattern follows the sign of `X`.
 - Solvers call `assemble()` once and `assemble_into()` afterwards.
 
 ### C.4 Checks
@@ -714,12 +718,13 @@ public:
   replace the residual on constrained dofs by `x_i - g_i` and the Jacobian
   rows by identity rows (`MatZeroRows` with unit diagonal after each
   assembly; shells wrap the same masking), so Newton keeps the values fixed.
-- **Natural boundary data**: today it is lost whenever an operator is
-  applied to a `Form::view_of` (inside `MATSHELL`s and `SnesResidual`). The
-  problems keep the user's solution `MultiForm`, whose components carry the
-  boundary data, and every residual or shell callback first copies that
-  ghost layer into the view forms it builds. This needs one new `Form`
-  method, `copy_boundary_values_from(const Form& other)` (ghost layer only,
+- **Natural boundary data**: today it is lost when a residual is
+  evaluated on a `Form::view_of` (inside `SnesResidual`). Shells and
+  matrices keep holding the linear part, by convention. The problems keep
+  the user's solution `MultiForm`, whose components carry the boundary data,
+  and every residual callback first copies that ghost layer into the view
+  forms it builds. This uses `Form::copy_boundary_values_from(const Form&
+  other)` (added in step 1; ghost layer only,
   no owned values), used by `MultiForm::view_of` and by the problem
   callbacks. Linear problems solve for the homogeneous part with the
   matrix and move `A lift(g)` (`Form::boundary_lift()`) to the right-hand
@@ -830,20 +835,22 @@ identities rather than numbers where possible (`AGENTS.md`).
 Each item is a pull request on its own new branch from `main`, with its
 docs, tests and Python mirror in the same pull request.
 
-1. **Groundwork and the capability contract**: `LinearOperator::assemble_into`
-   (with `MatProduct` reuse in `Compose`), `assemble_transpose`,
-   `is_identity`; matrix-free transposes for the frozen wedge and interior
-   product operators; `NonlinearOperator::approximate_jacobian`,
-   `has_exact_jacobian`, `apply_jacobian`, `apply_jacobian_transpose`;
-   `BilinearOperator::jacobian`; the contract test over every existing
-   operator; `Form::copy_boundary_values_from` and boundary data carried
-   through `MATSHELL` callbacks.
+1. **Groundwork and the capability contract** (done): `LinearOperator::assemble_into`,
+   `assemble_transpose`, `is_identity`; matrix-free transposes for the
+   frozen wedge and interior product operators, and a matrix-free apply of
+   the frozen-weight WENO linearization; `NonlinearOperator::approximate_jacobian`,
+   `has_exact_jacobian`, `apply_jacobian`, `apply_jacobian_transpose`; the
+   contract test over every existing operator; `Form::copy_boundary_values_from`.
+   Moved to later items: `BilinearOperator::jacobian` (returns a
+   `MultiOperator`, so it comes with item 4) and the `MatProduct` reuse of
+   C.3.
 2. **Pointwise algebra and special functions** (`PointwiseMap`, the
    `declib::pointwise` functions on `Form`s), with Python.
 3. **`Expr` and `ComposedOperator`** with exact and approximate Jacobians,
    their adjoints (reverse sweep), pointwise nodes, single-space only
    (Jacobians as `OpPtr`), `LieDerivative` reimplemented.
-4. **`MultiFormSpace`, `MultiForm`, `MultiOperator`**, then multi-argument
+4. **`MultiFormSpace`, `MultiForm`, `MultiOperator`** and
+   `BilinearOperator::jacobian`, then multi-argument
    composed operators with `MultiOperator` Jacobians.
 5. **`LinearProblem`, `LinearSolver`**: identity/diagonal fast path, block
    systems with fieldsplit, null spaces, `inverse()` moved onto it,

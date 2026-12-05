@@ -48,6 +48,7 @@ public:
         else
             kernel_->apply(x, *fixed_, y);
     }
+    void apply_transpose(const Form& y, Form& x) const override { kernel_->apply_transpose(*fixed_, left_, y, x); }
     Mat assemble(MatType type) const override { return kernel_->assemble(*fixed_, left_, type); }
     std::string name() const override { return left_ ? "(a ^ .)" : "(. ^ b)"; }
 

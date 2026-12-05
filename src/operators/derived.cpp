@@ -348,6 +348,8 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
     if (fiber_) fiber_->apply_add(alpha, y);
 }
 
+bool LieDerivative::has_exact_jacobian() const noexcept { return scheme_->is_linear_in_form(); }
+
 OpPtr LieDerivative::jacobian(const Form& alpha) const
 {
     if (!alpha.space().same_type_as(*space_))

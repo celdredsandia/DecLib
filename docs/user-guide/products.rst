@@ -411,7 +411,28 @@ Nonlinear operators and functionals
 -----------------------------------
 
 Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
-``jacobian``. :cpp:func:`declib::NonlinearOperator::attach` installs the
+``jacobian``. Every nonlinear operator then also provides
+
+- the Jacobian-vector product
+  :cpp:func:`declib::NonlinearOperator::apply_jacobian`,
+  :math:`y = DF(x)\, v`;
+- the vector-Jacobian product
+  :cpp:func:`declib::NonlinearOperator::apply_jacobian_transpose`,
+  :math:`z = DF(x)^T w`, the building block of reverse-mode (adjoint)
+  differentiation, matrix-free for the operators of the library;
+- the Jacobian and its adjoint assembled, through ``jacobian(x)->assemble()``
+  and ``jacobian(x)->assemble_transpose()``;
+- :cpp:func:`declib::NonlinearOperator::has_exact_jacobian`, false when
+  ``jacobian`` is an approximation (the Picard linearization of a WENO
+  :cpp:class:`declib::LieDerivative`), and
+  :cpp:func:`declib::NonlinearOperator::approximate_jacobian`, a cheaper
+  linearization for preconditioning (by default ``jacobian`` itself). The
+  adjoint of an approximate Jacobian is the adjoint of the approximation.
+
+Python subclasses get the same methods, defaulting to the transpose of
+their ``jacobian``.
+
+:cpp:func:`declib::NonlinearOperator::attach` installs the
 residual :math:`R(x) = \sigma x + \tau F(x) - b` and its assembled
 Jacobian :math:`\sigma I + \tau DF(x)` on a PETSc ``SNES``, starting from
 :math:`\sigma = 0`, :math:`\tau = 1`, and returns the residual as a

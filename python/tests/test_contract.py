@@ -1,0 +1,172 @@
+"""The operator capability contract from Python: action, adjoint action,
+assembly, adjoint assembly, Jacobian and Jacobian adjoint (serial)."""
+
+import math
+
+import numpy as np
+import pytest
+
+import declib as dl
+
+MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()]
+
+
+def manifold(n, N, boundary=dl.Boundary.PERIODIC, mapping=None, stencil_width=1):
+    topo = dl.StagTopology((N,) * n, boundary=boundary, stencil_width=stencil_width)
+    return dl.DiscreteManifold(topo, dl.UniformGeometry(topo), mapping)
+
+
+def random_form(space, seed=0):
+    f = space.zeros()
+    f.vec.setArray(np.random.default_rng(seed).uniform(-1, 1, space.local_size))
+    return f
+
+
+def check_linear(A, tol=1e-11):
+    """Every entry of the contract for a linear operator."""
+    x, w = random_form(A.domain, 1), random_form(A.range, 2)
+    y = A(x)
+    z = A.domain.zeros()
+    A.apply_transpose(w, z)
+    scale = 1 + y.vec.norm() * w.vec.norm() + x.vec.norm() * z.vec.norm()
+    assert abs(y.vec.dot(w.vec) - x.vec.dot(z.vec)) < tol * scale
+
+    M = A.assemble()
+    ya = A.range.zeros()
+    M.mult(x.vec, ya.vec)
+    ya -= y
+    assert ya.norm("max") < tol * (1 + y.norm("max"))
+
+    T = A.assemble_transpose()
+    zt = A.domain.zeros()
+    T.mult(w.vec, zt.vec)
+    zt -= z
+    assert zt.norm("max") < tol * (1 + z.norm("max"))
+
+    R = A.assemble()
+    R.scale(3.0)
+    A.assemble_into(R)
+    R.axpy(-1.0, M)
+    assert R.norm() < tol * (1 + M.norm())
+
+    beta = random_form(A.range.dual_space(), 3)
+    ad = A.pairing_adjoint()(beta)
+    lhs = dl.TopologicalPairing(A.range)(y, beta)
+    rhs = dl.TopologicalPairing(A.domain)(x, ad)
+    assert abs(lhs - rhs) < tol * (1 + abs(lhs))
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_linear_operators(n, mapping):
+    M = manifold(n, 4, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    for k in range(n + 1):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        if k < n:
+            check_linear(dl.ExteriorDerivative(V))
+        check_linear(dl.HodgeStar(V))
+        check_linear(dl.hodge_laplacian(V))
+        check_linear(dl.ExteriorDerivative(V).T if k < n else dl.identity(V))
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_frozen_products(n):
+    M = manifold(n, 12 if n == 1 else 6, stencil_width=3)
+    X = random_form(M.space(n - 1, dl.Orientation.TWISTED), 4)
+    for k in range(1, n + 1):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        a = random_form(V, 5)
+        ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme())
+        check_linear(ip.fix_left(X))
+        check_linear(ip.fix_right(a))
+        weno = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
+        check_linear(weno.linearization(X, a))
+    for k in range(n + 1):
+        for l in range(n + 1 - k):
+            Vk, Vl = M.space(k, dl.Orientation.STRAIGHT), M.space(l, dl.Orientation.STRAIGHT)
+            w = dl.Wedge(Vk, Vl, dl.CupProduct())
+            check_linear(w.fix_left(random_form(Vk, 6)))
+            check_linear(w.fix_right(random_form(Vl, 7)))
+
+
+def test_is_identity():
+    V = manifold(2, 4).space(1, dl.Orientation.STRAIGHT)
+    I = dl.identity(V)
+    assert I.is_identity and (I @ I).is_identity and (1.0 * I).is_identity
+    assert not (2.0 * I).is_identity
+    assert not dl.HodgeStar(V).is_identity
+
+
+@pytest.mark.parametrize("reconstruction", [dl.Reconstruction.CENTERED, dl.Reconstruction.WENO5])
+def test_lie_derivative_jacobian_products(reconstruction):
+    M = manifold(2, 6, stencil_width=3)
+    X = random_form(M.space(1, dl.Orientation.TWISTED), 8)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    L = dl.LieDerivative(X, V, dl.ExtrusionScheme(reconstruction))
+    assert L.has_exact_jacobian == (reconstruction is dl.Reconstruction.CENTERED)
+    a, v, w = random_form(V, 9), random_form(V, 10), random_form(V, 11)
+    J = L.jacobian(a)
+    jv, jv2 = J(v), V.zeros()
+    L.apply_jacobian(a, v, jv2)
+    jv2 -= jv
+    assert jv2.norm("max") < 1e-12 * (1 + jv.norm("max"))
+    jt = V.zeros()
+    L.apply_jacobian_transpose(a, w, jt)
+    assert abs(jv.vec.dot(w.vec) - v.vec.dot(jt.vec)) < 1e-11 * (1 + jv.vec.norm() * w.vec.norm())
+    check_linear(L.approximate_jacobian(a))
+
+
+def test_python_nonlinear_operator_defaults():
+    """A Python subclass gets the Jacobian products from its jacobian()."""
+    V = manifold(1, 8).space(0, dl.Orientation.STRAIGHT)
+
+    class Square(dl.NonlinearOperator):
+        def __init__(self):
+            self.domain = self.range = V
+
+        def apply(self, x, y):
+            y.vec.pointwiseMult(x.vec, x.vec)
+
+        def jacobian(self, x):
+            return _Diag(x)
+
+    class _Diag(dl.LinearOperator):
+        def __init__(self, x):
+            self.domain = self.range = V
+            self._x = x
+
+        def apply(self, v, y):
+            y.vec.pointwiseMult(self._x.vec, v.vec)
+            y.vec.scale(2.0)
+
+        def apply_transpose(self, w, z):
+            self.apply(w, z)
+
+    F = Square()
+    assert F.has_exact_jacobian
+    x, v = random_form(V, 12), random_form(V, 13)
+    y = V.zeros()
+    F.apply_jacobian(x, v, y)
+    expected = 2 * x.vec.getArray() * v.vec.getArray()
+    assert np.allclose(y.vec.getArray(), expected)
+    z = V.zeros()
+    F.apply_jacobian_transpose(x, v, z)
+    assert np.allclose(z.vec.getArray(), expected)
+
+
+def test_copy_boundary_values_from():
+    M = manifold(2, 4, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.TWISTED)
+    src = random_form(V, 14)
+    src.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1 + x + math.sin(y))
+    dst = random_form(V, 15)
+    before = dst.copy()
+    dst.copy_boundary_values_from(src)
+    assert dst.has_boundary_values
+    before -= dst
+    assert before.norm("max") == 0
+    gap = dst.boundary_values()
+    gap -= src.boundary_values()
+    assert gap.norm("max") == 0
+    with pytest.raises(TypeError):
+        dst.copy_boundary_values_from(M.space(0, dl.Orientation.STRAIGHT).zeros())

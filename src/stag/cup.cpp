@@ -112,6 +112,57 @@ Mat CupKernel::assemble(const Form& fixed, bool fixed_is_a, MatType type) const
     return assemble_coo_local(cdm_, fixed_is_a ? bdm_ : adm_, ri, ci, v, type);
 }
 
+void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& y, Form& x) const
+{
+    using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
+    using View = Kokkos::View<PetscScalar*, MemSpace>;
+    DM xdm = fixed_is_a ? bdm_ : adm_;
+    Vec floc = fixed.local_vec();
+    Vec yloc = y.local_vec();
+    Vec xloc;
+    DECLIB_PETSC(DMGetLocalVector(xdm, &xloc));
+    DECLIB_PETSC(VecSet(xloc, 0));
+    ConstView fv, yv;
+    View xv;
+    DECLIB_PETSC(VecGetKokkosView(floc, &fv));
+    DECLIB_PETSC(VecGetKokkosView(yloc, &yv));
+    DECLIB_PETSC(VecGetKokkosView(xloc, &xv));
+    const auto al = al_, bl = bl_, cl = cl_;
+    const bool fa = fixed_is_a;
+    for (const auto& r : rows_) {
+        const auto box = stag::detail::owned_cells(cdm_, r.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const auto terms = r.dterms;
+        const int nt = static_cast<int>(r.terms.size());
+        struct Slots {
+            int s[stag::detail::max_components];
+        } os;
+        for (int q = 0; q < stag::detail::max_components; ++q) os.s[q] = r.out_slot[q];
+        Kokkos::parallel_for(
+            "declib::cup_transpose", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                for (int t = 0; t < nt; ++t) {
+                    const CupTerm& T = terms(t);
+                    const int ia = al.index(i + T.a_off[0], j + T.a_off[1], k + T.a_off[2], T.a_slot);
+                    const int ib = bl.index(i + T.b_off[0], j + T.b_off[1], k + T.b_off[2], T.b_slot);
+                    const Scalar yc = yv(cl.index(i, j, k, os.s[T.out]));
+                    if (fa)
+                        Kokkos::atomic_add(&xv(ib), T.coef * fv(ia) * yc);
+                    else
+                        Kokkos::atomic_add(&xv(ia), T.coef * fv(ib) * yc);
+                }
+            });
+    }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(floc, &fv));
+    DECLIB_PETSC(VecRestoreKokkosView(yloc, &yv));
+    DECLIB_PETSC(VecRestoreKokkosView(xloc, &xv));
+    DECLIB_PETSC(VecSet(x.global_vec(), 0));
+    DECLIB_PETSC(DMLocalToGlobal(xdm, xloc, ADD_VALUES, x.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(xdm, &xloc));
+}
+
 CupKernel make_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpace& c, bool symmetrized,
                           const std::vector<FiberTerm>& fiber)
 {

@@ -111,6 +111,16 @@ public:
     // exterior values of alpha and without those of X.
     Mat assemble_in_vector(const Form& alpha, MatType type) const;
 
+    // Matrix-free apply of the first matrix: y = A x, with the reconstruction
+    // weights frozen at (X, alpha_ref).
+    void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y) const;
+
+    // Matrix-free transposes of the two matrices above: x = A^T y, computed
+    // by scattering the same entries with atomics and summing the ghost
+    // contributions to their owners.
+    void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x) const;
+    void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
+
 private:
     // The grid with `range` set from alpha (WENO reconstructions only).
     IxGrid grid_for(const Form* alpha) const;

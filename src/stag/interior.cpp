@@ -584,6 +584,236 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type) const
 
 namespace {
 
+// Scoped Kokkos views of a vector, read-only or writable.
+struct ReadView {
+    Vec v = nullptr;
+    Kokkos::View<const PetscScalar*, MemSpace> view;
+    explicit ReadView(Vec v_) : v(v_)
+    {
+        if (v) DECLIB_PETSC(VecGetKokkosView(v, &view));
+    }
+    ~ReadView()
+    {
+        if (v) VecRestoreKokkosView(v, &view);
+    }
+    const PetscScalar* data() const { return v ? view.data() : nullptr; }
+    ReadView(const ReadView&) = delete;
+    ReadView& operator=(const ReadView&) = delete;
+};
+
+// Zeroed local vector of `dm`, summed into `global` (ADD_VALUES over a
+// zeroed global vector) when the scope ends normally.
+struct TransposeTarget {
+    DM dm;
+    Vec local = nullptr;
+    Kokkos::View<PetscScalar*, MemSpace> view;
+    TransposeTarget(DM dm_) : dm(dm_)
+    {
+        DECLIB_PETSC(DMGetLocalVector(dm, &local));
+        DECLIB_PETSC(VecSet(local, 0));
+        DECLIB_PETSC(VecGetKokkosView(local, &view));
+    }
+    void finish(Vec global)
+    {
+        Kokkos::fence();
+        DECLIB_PETSC(VecRestoreKokkosView(local, &view));
+        DECLIB_PETSC(VecSet(global, 0));
+        DECLIB_PETSC(DMLocalToGlobal(dm, local, ADD_VALUES, global));
+        DECLIB_PETSC(DMRestoreLocalVector(dm, &local));
+        local = nullptr;
+    }
+    ~TransposeTarget()
+    {
+        if (!local) return;
+        VecRestoreKokkosView(local, &view);
+        DMRestoreLocalVector(dm, &local);
+    }
+    TransposeTarget(const TransposeTarget&) = delete;
+    TransposeTarget& operator=(const TransposeTarget&) = delete;
+};
+
+} // namespace
+
+void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y) const
+{
+    if (grid_.kind >= ReconWeno3 && !alpha_ref)
+        throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
+    const IxGrid g = grid_for(alpha_ref);
+    ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
+    ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    ReadView mxv(mx_), mav(ma_), mtv(mt_);
+    Vec yloc;
+    DECLIB_PETSC(DMGetLocalVector(tdm_, &yloc));
+    DECLIB_PETSC(VecSet(yloc, 0));
+    Kokkos::View<PetscScalar*, MemSpace> o;
+    DECLIB_PETSC(VecGetKokkosView(yloc, &o));
+    const PetscScalar *xd = xv.data(), *ad = av.data(), *in = inv.data(), *mx = mxv.data(), *ma = mav.data(),
+                      *mt = mtv.data();
+    const PetscScalar *xe = xev.data(), *ae = aev.data();
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const IxGroup gr = grp;
+        Kokkos::parallel_for(
+            "declib::interior_product_frozen", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                const int p[3] = {i, j, k};
+                const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                auto gather = [&](const IxCell& cell, const Scalar* lam) {
+                    Scalar s = 0;
+                    for (int m = 0; m < ix_slots; ++m) {
+                        if (lam[m] == Scalar(0) || cell.aidx[m] < 0) continue;
+                        s += lam[m] * cell.ainv[m] * in[cell.aidx[m]];
+                    }
+                    return s;
+                };
+                for (int c = 0; c < g.ncomp; ++c) {
+                    Scalar acc = 0;
+                    for (int dd = 0; dd < gr.ndir; ++dd) {
+                        const IxDir& d = gr.dirs[dd];
+                        IxCell cell;
+                        Scalar lam[ix_slots];
+                        const Scalar u = face(g, d, c, p, xd, xe, ad, ae, mx, ma, cell, lam);
+                        Scalar val = u * gather(cell, lam);
+                        for (int ax = 0; ax < g.n; ++ax) {
+                            if (!product_axis(g, gr, p, ax)) continue;
+                            int pp[3] = {i, j, k}, pm[3] = {i, j, k};
+                            ++pp[ax];
+                            --pm[ax];
+                            IxCell cp, cm;
+                            Scalar lp[ix_slots], lm[ix_slots];
+                            const Scalar up = face(g, d, c, pp, xd, xe, ad, ae, mx, ma, cp, lp);
+                            const Scalar um = face(g, d, c, pm, xd, xe, ad, ae, mx, ma, cm, lm);
+                            val += (up - um) * (gather(cp, lp) - gather(cm, lm)) / Scalar(48);
+                        }
+                        acc += d.sign * tm * val;
+                    }
+                    o(g.tl.index(i, j, k, gr.out_slot[c])) = acc;
+                }
+            });
+    }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(yloc, &o));
+    DECLIB_PETSC(DMLocalToGlobal(tdm_, yloc, INSERT_VALUES, y.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(tdm_, &yloc));
+}
+
+void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x) const
+{
+    if (grid_.kind >= ReconWeno3 && !alpha_ref)
+        throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
+    const IxGrid g = grid_for(alpha_ref);
+    ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), yv(y.local_vec());
+    ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    ReadView mxv(mx_), mav(ma_), mtv(mt_);
+    TransposeTarget out(adm_);
+    const auto o = out.view;
+    const PetscScalar *xd = xv.data(), *ad = av.data(), *yd = yv.data(), *mx = mxv.data(), *ma = mav.data(),
+                      *mt = mtv.data();
+    const PetscScalar *xe = xev.data(), *ae = aev.data();
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const IxGroup gr = grp;
+        Kokkos::parallel_for(
+            "declib::interior_product_transpose_form", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                const int p[3] = {i, j, k};
+                const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                auto scatter = [&](const IxCell& cell, const Scalar* lam, Scalar coef) {
+                    for (int m = 0; m < ix_slots; ++m) {
+                        if (lam[m] == Scalar(0) || cell.aidx[m] < 0) continue;
+                        Kokkos::atomic_add(&o(cell.aidx[m]), coef * lam[m] * cell.ainv[m]);
+                    }
+                };
+                for (int c = 0; c < g.ncomp; ++c) {
+                    const Scalar yt = yd[g.tl.index(i, j, k, gr.out_slot[c])];
+                    if (yt == Scalar(0)) continue;
+                    for (int dd = 0; dd < gr.ndir; ++dd) {
+                        const IxDir& d = gr.dirs[dd];
+                        const Scalar w = d.sign * tm * yt;
+                        IxCell cell;
+                        Scalar lam[ix_slots];
+                        const Scalar u = face(g, d, c, p, xd, xe, ad, ae, mx, ma, cell, lam);
+                        scatter(cell, lam, w * u);
+                        for (int ax = 0; ax < g.n; ++ax) {
+                            if (!product_axis(g, gr, p, ax)) continue;
+                            int pp[3] = {i, j, k}, pm[3] = {i, j, k};
+                            ++pp[ax];
+                            --pm[ax];
+                            IxCell cp, cm;
+                            Scalar lp[ix_slots], lm[ix_slots];
+                            const Scalar up = face(g, d, c, pp, xd, xe, ad, ae, mx, ma, cp, lp);
+                            const Scalar um = face(g, d, c, pm, xd, xe, ad, ae, mx, ma, cm, lm);
+                            const Scalar du = w * (up - um) / Scalar(48);
+                            scatter(cp, lp, du);
+                            scatter(cm, lm, -du);
+                        }
+                    }
+                }
+            });
+    }
+    out.finish(x.global_vec());
+}
+
+void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const
+{
+    if (grid_.kind != ReconCentered)
+        throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
+    const IxGrid g = grid_;
+    ReadView av(alpha.local_vec()), aev(alpha.exterior_vec()), yv(y.local_vec()), mxv(mx_), mav(ma_), mtv(mt_);
+    TransposeTarget out(xdm_);
+    const auto o = out.view;
+    const PetscScalar *ad = av.data(), *ae = aev.data(), *yd = yv.data(), *mx = mxv.data(), *ma = mav.data(), *mt = mtv.data();
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const IxGroup gr = grp;
+        Kokkos::parallel_for(
+            "declib::interior_product_transpose_vector", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                const int p[3] = {i, j, k};
+                const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                for (int c = 0; c < g.ncomp; ++c) {
+                    const Scalar yt = yd[g.tl.index(i, j, k, gr.out_slot[c])];
+                    if (yt == Scalar(0)) continue;
+                    for (int dd = 0; dd < gr.ndir; ++dd) {
+                        const IxDir& d = gr.dirs[dd];
+                        const Scalar w = d.sign * tm * yt;
+                        auto scatter = [&](const int* q, Scalar coef) {
+                            velocity_points(g, d, q, mx, false, [&](int idx, Scalar cx, Scalar) {
+                                Kokkos::atomic_add(&o(idx), coef * cx);
+                            });
+                        };
+                        IxCell cell;
+                        Scalar lam[ix_slots];
+                        (void)face(g, d, c, p, nullptr, nullptr, ad, ae, mx, ma, cell, lam);
+                        scatter(p, w * dot6(lam, cell.v));
+                        for (int ax = 0; ax < g.n; ++ax) {
+                            if (!product_axis(g, gr, p, ax)) continue;
+                            int pp[3] = {i, j, k}, pm[3] = {i, j, k};
+                            ++pp[ax];
+                            --pm[ax];
+                            IxCell cp, cm;
+                            Scalar lp[ix_slots], lm[ix_slots];
+                            (void)face(g, d, c, pp, nullptr, nullptr, ad, ae, mx, ma, cp, lp);
+                            (void)face(g, d, c, pm, nullptr, nullptr, ad, ae, mx, ma, cm, lm);
+                            const Scalar da = w * (dot6(lp, cp.v) - dot6(lm, cm.v)) / Scalar(48);
+                            scatter(pp, da);
+                            scatter(pm, -da);
+                        }
+                    }
+                }
+            });
+    }
+    out.finish(x.global_vec());
+}
+
+namespace {
+
 // Moment of x^m for a functional at position y: the point value, or the
 // average over [y - 1/2, y + 1/2].
 double moment(bool average, double y, int m)

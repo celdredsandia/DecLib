@@ -215,6 +215,8 @@ public:
 
     /// @brief The Picard linearization at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
+    /// @brief True for the centered and upwind reconstructions, false for WENO (jacobian() is then Picard).
+    [[nodiscard]] bool has_exact_jacobian() const noexcept override;
 
     [[nodiscard]] std::string name() const override;
 
