@@ -23,6 +23,32 @@ Form velocity(const SpacePtr& XS, const test::VectorField& U, Rep r)
                                  {6});
 }
 
+// X with its exterior values set too, for non-periodic grids.
+Form velocity_with_inflow(const SpacePtr& XS, const test::VectorField& U, Rep r)
+{
+    Form X = velocity(XS, U, r);
+    const int n = XS->manifold().dimension();
+    X.set_exterior_values(test::vector_of(U, n), r == Rep::Flux ? FieldKind::NMinusOneForm : FieldKind::Components, {6});
+    return X;
+}
+
+// Number of entries of f within 1e-10 of want(i), and the total, over all ranks.
+template <class Want>
+std::pair<PetscInt, PetscInt> count_exact(const Form& f, Want want)
+{
+    const PetscScalar* v;
+    PetscInt len;
+    VecGetLocalSize(f.global_vec(), &len);
+    VecGetArrayRead(f.global_vec(), &v);
+    PetscInt exact = 0;
+    for (PetscInt i = 0; i < len; ++i)
+        if (std::abs(v[i] - want(i)) < 1e-10) ++exact;
+    VecRestoreArrayRead(f.global_vec(), &v);
+    PetscInt counts[2] = {exact, len};
+    MPI_Allreduce(MPI_IN_PLACE, counts, 2, MPIU_INT, MPI_SUM, PETSC_COMM_WORLD);
+    return {counts[0], counts[1]};
+}
+
 std::vector<std::shared_ptr<const ExtrusionScheme>> all_schemes()
 {
     return {ExtrusionScheme::centered(), ExtrusionScheme::upwind(), ExtrusionScheme::weno(3), ExtrusionScheme::weno(5)};
@@ -102,6 +128,27 @@ TEST(VelocityGradient, ExactForAffineFields)
                         Real interior = 1;
                         for (int a = 0; a < n; ++a) interior *= Real(N - 3) / N;
                         EXPECT_GE(exact, PetscInt(interior * len)) << n << "D k=" << k << " " << test::mapping_name(m);
+                    }
+            }
+}
+
+TEST(VelocityGradient, ExactForAffineFieldsOnABoundedGrid)
+{
+    // On a non-periodic grid the boundary cells use one-sided stencils, so
+    // affine X gives B exactly everywhere, boundary cells included.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (Rep rep : reps) {
+                const auto M = test::make_manifold(n, n == 3 ? 5 : 8, false, m);
+                const Affine A{n};
+                const auto XS = vector_space(M, rep);
+                const Form X = velocity(XS, A.field(), rep);
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                        const Form g = (*VelocityGradient::create(XS, M->space(k, o)))(X);
+                        const auto [exact, len] = count_exact(g, [&](PetscInt i) { return A.B[i % (n * n)]; });
+                        EXPECT_EQ(exact, len) << n << "D k=" << k << " " << test::mapping_name(m)
+                                              << (rep == Rep::Flux ? " flux" : " vector");
                     }
             }
 }
@@ -218,19 +265,54 @@ TEST(LieDerivative, VectorFieldsGiveTheBracket)
             }
 }
 
+TEST(LieDerivative, VectorFieldsGiveTheBracketOnAnOpenBox)
+{
+    // As above, on a non-periodic box with inflow data for X and Y: affine X
+    // is no longer cut by a wrap, so [X, Y] = -B Y holds on every cell.
+    for (int n = 2; n <= 3; ++n)
+        for (const auto& s : all_schemes())
+            for (Rep rep : reps) {
+                const auto M = test::make_manifold(n, 8, false, GridMapping::straight_on_primal(), 1,
+                                                   PETSC_COMM_WORLD, s->stencil_width() + 1);
+                const Affine A{n};
+                const auto XS = vector_space(M, rep);
+                const Form X = velocity_with_inflow(XS, A.field(), rep);
+                const auto V = M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+                const Real Y[3] = {0.7, -0.4, 0.9};
+                const FormFunction y_fn = [Y, n](std::span<const Real>, std::span<Scalar> out) {
+                    for (int a = 0; a < n; ++a) out[a] = Y[a];
+                };
+                Form y = V->from_function(y_fn, FieldKind::Components);
+                y.set_exterior_values(y_fn, FieldKind::Components);
+                Form got = V->zeros();
+                LieDerivative::create(X, V, s)->apply(y, got);
+                const auto [exact, len] = count_exact(got, [&](PetscInt i) {
+                    const int a = static_cast<int>(i % n);
+                    Real want = 0;
+                    for (int b = 0; b < n; ++b) want -= A.B[a * n + b] * Y[b];
+                    return want;
+                });
+                EXPECT_EQ(exact, len) << n << "D " << s->name() << (rep == Rep::Flux ? " flux" : " vector");
+            }
+}
+
 TEST(LieDerivative, CovectorsCommuteWithTheGradient)
 {
     // For a function f, L_X df = d L_X f. Read df as a covector-valued 0-form
     // w_a = d_a f: then (L_X w)_a = d_a (X.grad f), which the discrete
     // operator reaches at second order for smooth X.
+    // On an open box, with inflow data for X and w, the same holds up to
+    // the boundary.
+    for (bool periodic : {true, false})
     for (int n = 2; n <= 3; ++n)
         for (Rep rep : reps) {
             auto error = [&](PetscInt N) {
-                const auto M = test::make_manifold(n, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD,
-                                                   ExtrusionScheme::weno(5)->stencil_width());
+                const auto M = test::make_manifold(n, N, periodic, GridMapping::straight_on_primal(), 1,
+                                                   PETSC_COMM_WORLD,
+                                                   ExtrusionScheme::weno(5)->stencil_width() + (periodic ? 0 : 1));
                 const auto U = test::smooth_velocity();
                 const auto XS = vector_space(M, rep);
-                const Form X = velocity(XS, U, rep);
+                const Form X = periodic ? velocity(XS, U, rep) : velocity_with_inflow(XS, U, rep);
                 const auto V = M->space(FormType{0, Orientation::Straight, Bundle::cotangent(n, Orientation::Straight)});
                 const test::TrigForm w{n, 0};
                 auto df = [w, n](std::span<const Real> x, std::span<Scalar> out) {
@@ -254,14 +336,16 @@ TEST(LieDerivative, CovectorsCommuteWithTheGradient)
                         out[a] = (g(std::span<const Real>(xp, n)) - g(std::span<const Real>(xm, n))) / (2 * e);
                     }
                 };
-                const Form a = V->from_function(df, FieldKind::Components);
+                Form a = V->from_function(df, FieldKind::Components);
+                if (!periodic) a.set_exterior_values(df, FieldKind::Components, {6});
                 Form got = V->zeros();
                 LieDerivative::create(X, V, ExtrusionScheme::weno(5))->apply(a, got);
                 const Form want = V->from_function(want_fn, FieldKind::Components);
                 return test::diff_max(got, want) / want.norm_max();
             };
             const Real e1 = error(16), e2 = error(32);
-            EXPECT_GT(std::log2(e1 / e2), 1.8) << n << "D errors " << e1 << " " << e2;
+            EXPECT_GT(std::log2(e1 / e2), 1.8)
+                << n << "D " << (periodic ? "periodic" : "open") << " errors " << e1 << " " << e2;
         }
 }
 
@@ -309,14 +393,10 @@ TEST(LieDerivative, BundleValidation)
     const auto M = test::make_manifold(2, 6, false);
     const auto XS = vector_space(M, Rep::Flux);
     const Form X = test::random_form(XS);
-    // The fiber term needs a periodic grid.
-    EXPECT_THROW((void)LieDerivative::create(X, M->space(FormType{1, Orientation::Straight, Bundle::tangent(2)}),
-                                             ExtrusionScheme::centered()),
-                 TypeError);
-    EXPECT_THROW((void)VelocityGradient::create(XS, M->space(0, Orientation::Straight)), TypeError);
-    // Trivial bundles need no gradient, so any grid works.
-    EXPECT_NO_THROW((void)LieDerivative::create(X, M->space(FormType{1, Orientation::Straight, Bundle::trivial(3)}),
-                                                ExtrusionScheme::centered()));
+    // Every bundle works on a non-periodic grid.
+    for (const auto& bundle : {Bundle::tangent(2), Bundle::cotangent(2, Orientation::Twisted), Bundle::trivial(3)})
+        EXPECT_NO_THROW((void)LieDerivative::create(X, M->space(FormType{1, Orientation::Straight, bundle}),
+                                                    ExtrusionScheme::centered()));
     // Not a vector field.
     const auto P = test::make_manifold(2, 6, true);
     EXPECT_THROW((void)VelocityGradient::create(P->space(1, Orientation::Straight), P->space(0, Orientation::Straight)),

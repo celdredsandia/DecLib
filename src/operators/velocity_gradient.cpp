@@ -54,12 +54,16 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
     range_ = M.space(FormType{t.degree, t.orientation, n == 1 ? Bundle::scalar() : Bundle::trivial(n * n)});
 
     DM pdm = P->range()->dm(), ydm = range_->dm();
+    PetscInt N[3] = {1, 1, 1};
     DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetGlobalSizes(ydm, &N[0], &N[1], &N[2]));
     DECLIB_PETSC(DMStagGetBoundaryTypes(ydm, &bt[0], &bt[1], &bt[2]));
-    for (int a = 0; a < n; ++a)
-        if (bt[a] != DM_BOUNDARY_PERIODIC)
-            throw TypeError("VelocityGradient: only periodic grids are supported; non-periodic boundaries are not "
-                            "implemented yet");
+    bool bounded[3] = {false, false, false};
+    for (int a = 0; a < n; ++a) {
+        bounded[a] = bt[a] != DM_BOUNDARY_PERIODIC;
+        if (bounded[a] && N[a] < 3)
+            throw TypeError("VelocityGradient: a non-periodic axis needs at least 3 cells for its one-sided stencils");
+    }
     const auto pl = sd::local_layout(pdm), yl = sd::local_layout(ydm);
     const auto ps = sd::slots_of(pdm, n), ys = sd::slots_of(ydm, n);
     const unsigned all = (1u << n) - 1;
@@ -85,11 +89,31 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
                         for (int c = 0; c < 3; ++c) {
                             const int e = tgt[c];
                             const bool on = (T >> c) & 1u;
+                            // On a non-periodic axis the centered stencils
+                            // would read past the last cell center at the
+                            // first and last targets; there they become the
+                            // one-sided stencils through the three nearest
+                            // centers (exact for quadratics).
+                            const bool lo = bounded[c] && e == 0;
+                            const bool hi = bounded[c] && (on ? e == N[c] - 1 : e == N[c]);
+                            const int m = c < n ? static_cast<int>(N[c]) : 1;
+                            const Real ih = 1 / h[c];
                             if (c >= n) terms[c] = {{0, 1}};
-                            else if (c == b && on) terms[c] = {{e + 1, 1 / (2 * h[c])}, {e - 1, -1 / (2 * h[c])}};
-                            else if (c == b) terms[c] = {{e, 1 / h[c]}, {e - 1, -1 / h[c]}};
+                            else if (c == b && on && lo) terms[c] = {{0, -1.5 * ih}, {1, 2 * ih}, {2, -0.5 * ih}};
+                            else if (c == b && on && hi)
+                                terms[c] = {{m - 1, 1.5 * ih}, {m - 2, -2 * ih}, {m - 3, 0.5 * ih}};
+                            else if (c == b && on) terms[c] = {{e + 1, 0.5 * ih}, {e - 1, -0.5 * ih}};
+                            else if (c == b && lo) terms[c] = {{0, -2 * ih}, {1, 3 * ih}, {2, -ih}};
+                            else if (c == b && hi) terms[c] = {{m - 1, 2 * ih}, {m - 2, -3 * ih}, {m - 3, ih}};
+                            else if (c == b) terms[c] = {{e, ih}, {e - 1, -ih}};
                             else if (on) terms[c] = {{e, 1}};
+                            else if (lo) terms[c] = {{0, 1.5}, {1, -0.5}};
+                            else if (hi) terms[c] = {{m - 1, 1.5}, {m - 2, -0.5}};
                             else terms[c] = {{e - 1, 0.5}, {e, 0.5}};
+                            for (const auto& tm : terms[c])
+                                if (c < n && (tm.p < pl.g0[c] || tm.p >= pl.g0[c] + pl.gn[c]))
+                                    throw TypeError("VelocityGradient: each rank needs at least 2 cells along a "
+                                                    "non-periodic axis, for the one-sided stencils at its boundary");
                         }
                         for (const auto& tz : terms[2])
                             for (const auto& ty : terms[1])

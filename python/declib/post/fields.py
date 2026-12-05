@@ -44,17 +44,28 @@ def _default_kind(n: int, k: int) -> str:
     return "components"
 
 
-def _average_to_cells(d: np.ndarray, axis: int, spans: bool, periodic: bool) -> np.ndarray:
+def _average_to_cells(d: np.ndarray, axis: int, spans: bool, periodic: bool, dual: bool = False) -> np.ndarray:
     if spans:
         return d
     if periodic:
         return 0.5 * (d + np.roll(d, -1, axis=axis))
     lo = np.take(d, np.arange(d.shape[axis] - 1), axis=axis)
     hi = np.take(d, np.arange(1, d.shape[axis]), axis=axis)
-    return 0.5 * (lo + hi)
+    out = 0.5 * (lo + hi)
+    if dual:
+        # A dual half cell at the boundary has its centre a quarter cell from
+        # it: weight it 2/3 against 1/3, which keeps the average exact for
+        # affine fields.
+        m = out.shape[axis]
+        idx = [slice(None)] * out.ndim
+        idx[axis] = 0
+        out[tuple(idx)] = (2.0 * np.take(d, 0, axis=axis) + np.take(d, 1, axis=axis)) / 3.0
+        idx[axis] = m - 1
+        out[tuple(idx)] = (np.take(d, m - 1, axis=axis) + 2.0 * np.take(d, m, axis=axis)) / 3.0
+    return out
 
 
-def _average_to_vertices(d: np.ndarray, axis: int, spans: bool, periodic: bool) -> np.ndarray:
+def _average_to_vertices(d: np.ndarray, axis: int, spans: bool, periodic: bool, dual: bool = False) -> np.ndarray:
     if not spans:
         return d
     if periodic:
@@ -72,9 +83,11 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
     A NumPy version of :cpp:class:`declib::ProxyReconstruction` with the same
     result: the value of each cell divided by its measure (:func:`density`) is
     averaged over the two neighbouring cells along each axis the cell does not
-    reach the target point along (one-sided at a non-periodic boundary). It is
-    exact for constant fields, second order on uniform grids and first order
-    in the layer next to a non-periodic boundary.
+    reach the target point along (one-sided at a non-periodic boundary, where
+    a dual half cell is weighted 2/3 against 1/3 for its neighbour). Cell
+    values are exact for affine fields and second order on uniform grids;
+    vertex values are first order in the layer next to a non-periodic
+    boundary.
 
     Parameters
     ----------
@@ -127,7 +140,7 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
             comp, sign = _cells.basis_index(A, n), 1.0
         for a in range(n):
             avg = _average_to_cells if location == "cells" else _average_to_vertices
-            d = avg(d, a + 1, bool(T >> a & 1), mesh.periodic[a])
+            d = avg(d, a + 1, bool(T >> a & 1), mesh.periodic[a], data.complex == "dual")
         out[..., comp * r:(comp + 1) * r] += sign * d
     complex_ = "dual" if location == "cells" else "primal"
     orientation = "straight" if mesh.host("straight") == complex_ else "twisted"

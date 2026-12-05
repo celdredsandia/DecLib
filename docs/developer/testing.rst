@@ -165,7 +165,9 @@ machines with fewer cores.
    derivative of a form entering and leaving the box consistent up to the
    boundary for every reconstruction, and not without the data; affinity
    (the linear operator and the Jacobian are the linear part); dual-hosted
-   forms and narrow stencils rejected.
+   forms closed by boundary fluxes (rates for every reconstruction, the
+   Jacobian is the linear part, the densities telescope to the boundary
+   flux); narrow stencils rejected.
 ``test_lie_bundles.cpp``
    Bundle-valued Lie derivatives: trivial bundles match the scalar
    :math:`L_X` per component for every reconstruction, :math:`L_X Y = [X, Y]`

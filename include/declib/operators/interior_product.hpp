@@ -284,6 +284,12 @@ private:
     std::shared_ptr<const InteriorScheme> scheme_;
     VectorRepresentation representation_ = VectorRepresentation::Flux;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
+
+public:
+    /// @cond INTERNAL
+    // The structured-grid kernel (used by LieDerivative's boundary closure).
+    [[nodiscard]] const std::shared_ptr<const detail::InteriorKernel>& kernel() const noexcept { return kernel_; }
+    /// @endcond
 };
 
 /**

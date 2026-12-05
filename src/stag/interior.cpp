@@ -11,6 +11,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
+#include "declib/stag/uniform_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
 #include "stag/stencil.hpp"
@@ -127,11 +128,64 @@ KOKKOS_INLINE_FUNCTION Scalar velocity(const IxGrid& g, const IxDir& d, const in
     return u;
 }
 
+// Stored measure of the cell at jdx over its whole measure: 2^-r for a cell
+// cut along r axes (the measure field halves the same planes beyond the
+// boundary).
+KOKKOS_INLINE_FUNCTION Scalar whole_factor(const IxGrid& g, const IxDir& d, const int* jdx)
+{
+    Scalar whole = 1;
+    for (int a = 0; a < g.n; ++a)
+        if (classify(g, a, jdx[a], ((d.a_mask >> a) & 1u) != 0, d.alpha_dual != 0) == IxHalf) whole /= 2;
+    return whole;
+}
+
+// Density of the part inside the domain of the cell at jdx, beyond the
+// boundary along b, from the exterior values AE, which are integrals over
+// whole cells. Along each other axis where the cell is cut, the faces read
+// it on their part inside the domain, a quarter cell from its centre: the
+// densities of the whole cells are interpolated there, (3/4, 1/4) with the
+// next cell inward.
+KOKKOS_INLINE_FUNCTION Scalar clipped_exterior(const IxGrid& g, const IxDir& d, const int* jdx, int c,
+                                               const Scalar* AE, const Scalar* ma)
+{
+    int cut[3] = {0, 0, 0}, step[3] = {0, 0, 0}, nc = 0;
+    for (int a = 0; a < g.n; ++a)
+        if (a != d.b && classify(g, a, jdx[a], ((d.a_mask >> a) & 1u) != 0, d.alpha_dual != 0) == IxHalf) {
+            cut[nc] = a;
+            step[nc] = jdx[a] == 0 ? 1 : -1;
+            ++nc;
+        }
+    Scalar s = 0;
+    for (int q = 0; q < (1 << nc); ++q) {
+        int kdx[3] = {jdx[0], jdx[1], jdx[2]};
+        Scalar w = 1;
+        for (int t = 0; t < nc; ++t) {
+            if ((q >> t) & 1) {
+                kdx[cut[t]] += step[t];
+                w *= Scalar(0.25);
+            } else {
+                w *= Scalar(0.75);
+            }
+        }
+        if (!in_box(g.al, kdx)) {
+            for (int a = 0; a < 3; ++a) kdx[a] = jdx[a];
+        }
+        const int idx = g.al.index(kdx[0], kdx[1], kdx[2], d.a_slot[c]);
+        s += w * AE[idx] * whole_factor(g, d, kdx) / ma[g.mal.index(kdx[0], kdx[1], kdx[2], d.ma_slot)];
+    }
+    return s;
+}
+
 // Densities of the cells T + b along b. Slots beyond the boundary hold the
 // exterior values AE (zero without them) and count as exterior data; with
-// AE a cut dual cell holds its inner part (alpha) plus its outer part (AE)
-// over the whole cell and counts as exterior data too, without AE it holds
-// the inner part over the half cell and is not a full cell. aidx is -1 for
+// AE a dual cell cut along b holds its inner part (alpha) plus its outer
+// part (AE) over the whole cell and counts as exterior data too, without AE
+// it holds the inner part over the half cell and is not a full cell. A cell
+// cut only along other axes holds its inner part. Along the other axes the
+// faces are cut where the cells are, so that slots beyond the boundary hold
+// the density of their part inside along those axes (clipped_exterior), and
+// a cell cut along b and along other axes holds the density interpolated
+// along b between its inner part and the next cell out. aidx is -1 for
 // slots that are not degrees of freedom.
 KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* A,
                                     const Scalar* AE, const Scalar* ma, IxCell& cell)
@@ -150,12 +204,32 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
         // The cells T + b extend along b: for primal hosts b is in their
         // storage mask, for dual hosts it is not.
         const int cls = classify(g, d.b, jdx[d.b], d.alpha_dual == 0, d.alpha_dual != 0);
-        if (cls == IxBeyond) {
-            cell.v[m] = AE ? AE[idx] * inv : Scalar(0);
+        bool beyond = cls == IxBeyond;
+        bool cut_other = false;
+        if (AE) {
+            for (int a = 0; a < g.n; ++a) {
+                const int ca = classify(g, a, jdx[a], ((d.a_mask >> a) & 1u) != 0, d.alpha_dual != 0);
+                if (ca == IxBeyond) beyond = true;
+                if (ca == IxHalf && a != d.b) cut_other = true;
+            }
+        }
+        if (beyond) {
+            cell.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+            cell.ext |= 1u << m;
+        } else if (cls == IxHalf && AE && cut_other) {
+            // Inner part at a quarter cell along b, the next cell out at a
+            // cell and a quarter: (4/5, 1/5) to the centre.
+            int jb[3] = {jdx[0], jdx[1], jdx[2]};
+            jb[d.b] += jdx[d.b] == 0 ? -1 : 1;
+            const bool out = in_box(g.al, jb);
+            cell.aidx[m] = idx;
+            cell.ainv[m] = out ? Scalar(0.8) * inv : inv;
+            cell.v[m] = (A ? A[idx] : Scalar(0)) * cell.ainv[m] +
+                        (out ? Scalar(0.2) * clipped_exterior(g, d, jb, c, AE, ma) : Scalar(0));
             cell.ext |= 1u << m;
         } else if (cls == IxHalf && AE) {
             cell.aidx[m] = idx;
-            cell.ainv[m] = inv / 2;
+            cell.ainv[m] = inv * whole_factor(g, d, jdx);
             cell.v[m] = ((A ? A[idx] : Scalar(0)) + AE[idx]) * cell.ainv[m];
             cell.ext |= 1u << m;
         } else {
@@ -299,6 +373,15 @@ const stag::detail::StagCellField& stag_field(const CellField& f)
     return *s;
 }
 
+// Spacing along axis a of a uniform geometry, 0 for any other.
+Real uniform_spacing(const Geometry& g, int a)
+{
+    if (const auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(&g)) return u->spacing(a);
+    if (const auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(&g)) return u->spacing(a);
+    if (const auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(&g)) return u->spacing(a);
+    return 0;
+}
+
 // Storage mask of the cell with form axes F on `complex`.
 unsigned storage_of(unsigned F, Complex complex, int n) { return complex == Complex::Primal ? F : stag::complement(F, n); }
 
@@ -366,7 +449,8 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
     return g;
 }
 
-void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_exterior, bool alpha_exterior) const
+void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_exterior, bool alpha_exterior,
+                           bool exterior_layout) const
 {
     using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
     using View = Kokkos::View<PetscScalar*, MemSpace>;
@@ -376,6 +460,12 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
     Vec aloc = alpha.local_vec();
     Vec xext = x_exterior ? X.exterior_vec() : nullptr;
     Vec aext = alpha_exterior ? alpha.exterior_vec() : nullptr;
+    Vec zero = nullptr;
+    if (!aext && exterior_layout) {
+        DECLIB_PETSC(DMGetLocalVector(adm_, &zero));
+        DECLIB_PETSC(VecSet(zero, 0));
+        aext = zero;
+    }
     if (xext) DECLIB_PETSC(VecGetKokkosView(xext, &xe));
     if (aext) DECLIB_PETSC(VecGetKokkosView(aext, &ae));
     const PetscScalar* xep = xext ? xe.data() : nullptr;
@@ -432,6 +522,7 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
     DECLIB_PETSC(VecRestoreKokkosView(aloc, &a));
     if (xext) DECLIB_PETSC(VecRestoreKokkosView(xext, &xe));
     if (aext) DECLIB_PETSC(VecRestoreKokkosView(aext, &ae));
+    if (zero) DECLIB_PETSC(DMRestoreLocalVector(adm_, &zero));
     DECLIB_PETSC(VecRestoreKokkosView(mx_, &mx));
     DECLIB_PETSC(VecRestoreKokkosView(ma_, &ma));
     DECLIB_PETSC(VecRestoreKokkosView(mt_, &mt));
@@ -474,15 +565,329 @@ struct HostArrays {
 
 } // namespace
 
-Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatType type) const
+namespace {
+
+// Weights of the value at the boundary from values at distances 1/2, 3/2,
+// 5/2 cells: point values (quadratic, linear or constant extrapolation).
+void point_weights(int m, Scalar* w)
+{
+    if (m >= 3) {
+        w[0] = Scalar(15) / 8, w[1] = Scalar(-10) / 8, w[2] = Scalar(3) / 8;
+    } else if (m == 2) {
+        w[0] = Scalar(1.5), w[1] = Scalar(-0.5), w[2] = 0;
+    } else {
+        w[0] = 1, w[1] = 0, w[2] = 0;
+    }
+}
+
+// Weights of the point value at the boundary from averages: over the outer
+// half [0, 1/2] of the cut cell and the cells [1/2, 3/2], [3/2, 5/2] beyond
+// it (half), or over the cells [1/2, 3/2], [3/2, 5/2], [5/2, 7/2] alone.
+void average_weights(int m, bool half, Scalar* w)
+{
+    if (half) {
+        if (m >= 3) w[0] = Scalar(23) / 15, w[1] = Scalar(-41) / 60, w[2] = Scalar(3) / 20;
+        else if (m == 2) w[0] = Scalar(4) / 3, w[1] = Scalar(-1) / 3, w[2] = 0;
+        else w[0] = 1, w[1] = 0, w[2] = 0;
+    } else if (m >= 3) {
+        w[0] = Scalar(71) / 24, w[1] = Scalar(-70) / 24, w[2] = Scalar(23) / 24;
+    } else if (m == 2) {
+        w[0] = 2, w[1] = -1, w[2] = 0;
+    } else {
+        w[0] = 1, w[1] = 0, w[2] = 0;
+    }
+}
+
+// The exterior value at q of a whole cell beyond the boundary, for a piece
+// that is cut along the axes in `cuts`, where it is the part inside the
+// domain, a quarter cell from the cell's centre: the values of the whole
+// cells are interpolated there, (3/4, 1/4) with the next cell inward. Still
+// an integral over the whole cell, to divide by its whole measure.
+Scalar clipped_value(const IxGrid& g, const PetscScalar* ae, const stag::detail::LocalLayout& L, int slot,
+                     const int* q, unsigned cuts)
+{
+    Scalar s = 0;
+    const int nq = 1 << g.n;
+    for (int bits = 0; bits < nq; ++bits) {
+        if (bits & ~static_cast<int>(cuts)) continue;
+        int kdx[3] = {q[0], q[1], q[2]};
+        Scalar w = 1;
+        for (int a = 0; a < g.n; ++a) {
+            if (!((cuts >> a) & 1u)) continue;
+            if ((bits >> a) & 1) {
+                kdx[a] += q[a] == 0 ? 1 : -1;
+                w *= Scalar(0.25);
+            } else {
+                w *= Scalar(0.75);
+            }
+        }
+        if (!in_box(L, kdx)) {
+            for (int a = 0; a < 3; ++a) kdx[a] = q[a];
+        }
+        s += w * ae[L.index(kdx[0], kdx[1], kdx[2], slot)];
+    }
+    return s;
+}
+
+// Axes other than `skip` along which a piece at p of cells extending along
+// `extent` is cut by the boundary.
+unsigned cut_axes(const IxGrid& g, const int* p, unsigned extent, unsigned skip)
+{
+    unsigned cuts = 0;
+    for (int a = 0; a < g.n; ++a)
+        if (!g.periodic[a] && !((skip >> a) & 1u) && ((extent >> a) & 1u) && (p[a] == 0 || p[a] == g.N[a]))
+            cuts |= 1u << a;
+    return cuts;
+}
+
+} // namespace
+
+void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, std::vector<PetscInt>& ri,
+                                   std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, PetscScalar* yloc,
+                                   PetscScalar* extloc) const
+{
+    const IxGrid& g = grid_;
+    for (int a = 0; a < g.n; ++a)
+        if (!g.periodic[a] && !(g.h[a] > 0))
+            throw TypeError("interior product: boundary fluxes of dual-hosted forms need a uniform geometry");
+    const bool ext_x = X.has_exterior_values();
+    // Flux: the exterior values of alpha (layout al); trace: those of the
+    // traced form, in the layout of the targets (tl).
+    HostArrays h(X.local_vec(), nullptr, mx_, ma_, mt_, ext_x ? X.exterior_vec() : nullptr,
+                 data ? data->exterior_vec() : nullptr);
+    // Outflow: the flux must be at least linear across the half cell, or its
+    // divergence there is inconsistent; the trace is always quadratic.
+    Scalar wout[3];
+    point_weights(g.kind == ReconUpwind && !trace ? 2 : 3, wout);
+    for (const auto& grp : groups_) {
+        for (int nu = 0; nu < g.n; ++nu) {
+            if (g.periodic[nu] || !((grp.dst_axes >> nu) & 1u)) continue;
+            // The direction across the boundary: its cells T + nu are the cut cells.
+            int dn = -1;
+            for (int dd = 0; dd < grp.ndir; ++dd)
+                if (grp.dirs[dd].b == nu) dn = dd;
+            if (dn < 0) continue;
+            const IxDir& dnu = grp.dirs[dn];
+            const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+            const int N = g.N[nu];
+            for (int side = 0; side < 2; ++side) {
+                const bool low = side == 0;
+                if (low ? box.lo[nu] != 0 : box.hi[nu] != N) continue;
+                // Inward step and the targets at h/2, 3h/2, 5h/2 from the boundary.
+                const int in = low ? 1 : -1;
+                const int t0 = low ? 0 : N - 1;
+                const int cut = low ? 0 : N; // index of the cut cells along nu
+                // Exterior cells along nu at 1, 2, 3 steps out: those extending
+                // along nu (the cut cells' row) and those normal to nu.
+                const int ext_along[3] = {low ? -1 : N + 1, low ? -2 : N + 2, low ? -3 : N + 3};
+                const int ext_normal[3] = {low ? -1 : N, low ? -2 : N + 1, low ? -3 : N + 2};
+                const Scalar inc = low ? -dnu.sign : dnu.sign; // incidence of the piece in the cut cell
+                int lo[3] = {box.lo[0], box.lo[1], box.lo[2]}, hi[3] = {box.hi[0], box.hi[1], box.hi[2]};
+                lo[nu] = 0;
+                hi[nu] = 1;
+                for (int kk = lo[2]; kk < hi[2]; ++kk)
+                    for (int jj = lo[1]; jj < hi[1]; ++jj)
+                        for (int ii = lo[0]; ii < hi[0]; ++ii) {
+                            int p0[3] = {ii, jj, kk}, p1[3] = {ii, jj, kk};
+                            p0[nu] = t0;
+                            p1[nu] = t0 + in;
+                            auto u_at = [&](const IxDir& d) {
+                                const Scalar u0 = velocity(g, d, p0, h.x, h.xe, h.mx);
+                                if (!in_box(g.tl, p1) || N < 2) return u0;
+                                return Scalar(1.5) * u0 - Scalar(0.5) * velocity(g, d, p1, h.x, h.xe, h.mx);
+                            };
+                            const Scalar un = u_at(dnu);
+                            const bool outflow = low ? un < 0 : un > 0;
+                            int ps[3] = {ii, jj, kk};
+                            ps[nu] = cut;
+                            if (trace && h.ae) {
+                                // The trace from the exterior values, at the parallel
+                                // cells 1/2, 3/2, 5/2 out: it completes the outer part on
+                                // every piece, and is the trace itself on inflow pieces.
+                                int m = 0;
+                                for (; m < 3; ++m) {
+                                    int q[3] = {ii, jj, kk};
+                                    q[nu] = ext_normal[m];
+                                    if (!in_box(g.tl, q)) break;
+                                }
+                                Scalar w[3];
+                                point_weights(m, w);
+                                // As densities: beyond the boundary the cells are whole even
+                                // where the piece is cut along another axis.
+                                const unsigned tcuts = cut_axes(g, ps, grp.span, 1u << nu);
+                                Scalar meas = 1;
+                                for (int a = 0; a < g.n; ++a)
+                                    if ((grp.span >> a) & 1u) meas *= g.h[a];
+                                const Scalar tm = h.mt[g.mtl.index(p0[0], p0[1], p0[2], grp.mt_slot)];
+                                for (int c = 0; c < g.ncomp; ++c) {
+                                    Scalar tr = 0;
+                                    for (int q = 0; q < m; ++q) {
+                                        int pq[3] = {ii, jj, kk};
+                                        pq[nu] = ext_normal[q];
+                                        tr += w[q] * clipped_value(g, h.ae, g.tl, grp.out_slot[c], pq, tcuts);
+                                    }
+                                    tr *= tm / meas;
+                                    const int row = g.al.index(ps[0], ps[1], ps[2], dnu.a_slot[c]);
+                                    if (extloc) extloc[row] -= inc * tr;
+                                    if (yloc && !outflow) yloc[row] += inc * tr;
+                                }
+                            }
+                            if (outflow) {
+                                for (int q = 0; q < 3; ++q) {
+                                    if (wout[q] == Scalar(0)) continue;
+                                    int pq[3] = {ii, jj, kk};
+                                    pq[nu] = t0 + q * in;
+                                    if (pq[nu] < 0 || pq[nu] > N - 1 || !in_box(g.tl, pq))
+                                        throw Error("interior product: the boundary fluxes of dual-hosted forms need 3 "
+                                                    "cells along a non-periodic axis, 2 of them on each rank");
+                                    for (int c = 0; c < g.ncomp; ++c) {
+                                        ri.push_back(g.al.index(ps[0], ps[1], ps[2], dnu.a_slot[c]));
+                                        ci.push_back(g.tl.index(pq[0], pq[1], pq[2], grp.out_slot[c]));
+                                        v.push_back(inc * wout[q]);
+                                    }
+                                }
+                                continue;
+                            }
+                            if (trace || !yloc || !h.ae) continue;
+                            // Inflow: |tau| sum_b sign_b u^b a_b from the exterior values.
+                            const Scalar tm = h.mt[g.mtl.index(p0[0], p0[1], p0[2], grp.mt_slot)];
+                            for (int dd = 0; dd < grp.ndir; ++dd) {
+                                const IxDir& d = grp.dirs[dd];
+                                const Scalar u = u_at(d);
+                                // Full measure of the cells T + b.
+                                const unsigned FS = stag::complement(d.a_mask, g.n);
+                                Scalar meas = 1;
+                                for (int a = 0; a < g.n; ++a)
+                                    if ((FS >> a) & 1u) meas *= g.h[a];
+                                // Across the boundary, the outer half of the cut cell
+                                // comes first, unless the cell is cut along another axis
+                                // too (its outer part is then not a half cell).
+                                bool half = d.b == nu;
+                                for (int a = 0; a < g.n && half; ++a)
+                                    if (a != nu && !g.periodic[a] && ((FS >> a) & 1u) && (ps[a] == 0 || ps[a] == g.N[a]))
+                                        half = false;
+                                int ext_cells[3];
+                                for (int q = 0; q < 3; ++q)
+                                    ext_cells[q] = d.b != nu ? ext_normal[q] : half ? (q == 0 ? cut : ext_along[q - 1])
+                                                                                    : ext_along[q];
+                                const int* ext = ext_cells;
+                                int m = 0;
+                                for (; m < 3; ++m) {
+                                    int q[3] = {ii, jj, kk};
+                                    q[nu] = ext[m];
+                                    if (!in_box(g.al, q)) break;
+                                    if (d.b != nu) {
+                                        q[d.b] += d.left_off + 1;
+                                        if (!in_box(g.al, q)) break;
+                                    }
+                                }
+                                if (m == 0)
+                                    throw Error("interior product: inflow data of dual-hosted forms need a ghost layer");
+                                const unsigned cuts = cut_axes(g, ps, FS, (1u << nu) | (1u << d.b));
+                                Scalar w[3];
+                                if (d.b == nu) average_weights(m, half, w);
+                                else point_weights(m, w);
+                                for (int c = 0; c < g.ncomp; ++c) {
+                                    Scalar dens = 0;
+                                    for (int q = 0; q < m; ++q) {
+                                        int pq[3] = {ii, jj, kk};
+                                        pq[nu] = ext[q];
+                                        if (d.b == nu) {
+                                            const Scalar f = half && q == 0 ? 2 : 1; // outer half: half measure
+                                            dens += f * w[q] * clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
+                                        } else {
+                                            // Centered along b: the two cells beside tau.
+                                            pq[d.b] += d.left_off;
+                                            Scalar s = clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
+                                            ++pq[d.b];
+                                            s += clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
+                                            dens += w[q] * s / 2;
+                                        }
+                                    }
+                                    yloc[g.al.index(ps[0], ps[1], ps[2], dnu.a_slot[c])] +=
+                                        inc * tm * d.sign * u * dens / meas;
+                                }
+                            }
+                        }
+            }
+        }
+    }
+}
+
+void InteriorKernel::add_boundary_fluxes(const Form& X, const Form& alpha, const Form& t, Form& y) const
+{
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    Vec yl;
+    DECLIB_PETSC(DMGetLocalVector(adm_, &yl));
+    DECLIB_PETSC(VecSet(yl, 0));
+    PetscScalar* ya;
+    DECLIB_PETSC(VecGetArray(yl, &ya));
+    boundary_walk(X, false, alpha.has_exterior_values() ? &alpha : nullptr, ri, ci, v, ya, nullptr);
+    const PetscScalar* ta;
+    Vec tl = t.local_vec();
+    DECLIB_PETSC(VecGetArrayRead(tl, &ta));
+    for (std::size_t e = 0; e < v.size(); ++e) ya[ri[e]] += v[e] * ta[ci[e]];
+    DECLIB_PETSC(VecRestoreArrayRead(tl, &ta));
+    DECLIB_PETSC(VecRestoreArray(yl, &ya));
+    DECLIB_PETSC(DMLocalToGlobal(adm_, yl, ADD_VALUES, y.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(adm_, &yl));
+}
+
+Mat InteriorKernel::assemble_boundary_closure(const Form& X, bool trace, MatType type) const
+{
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    boundary_walk(X, trace, nullptr, ri, ci, v, nullptr, nullptr);
+    return assemble_coo_local(adm_, tdm_, ri, ci, v, type);
+}
+
+void InteriorKernel::add_boundary_traces(const Form& X, const Form& alpha, Form& da) const
+{
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    Vec yl;
+    DECLIB_PETSC(DMGetLocalVector(adm_, &yl));
+    DECLIB_PETSC(VecSet(yl, 0));
+    PetscScalar *ya, *ea;
+    DECLIB_PETSC(VecGetArray(yl, &ya));
+    Vec ext = da.exterior_vec_mut();
+    DECLIB_PETSC(VecGetArray(ext, &ea));
+    boundary_walk(X, true, alpha.has_exterior_values() ? &alpha : nullptr, ri, ci, v, ya, ea);
+    DECLIB_PETSC(VecRestoreArray(ext, &ea));
+    const PetscScalar* ta;
+    Vec tl = alpha.local_vec();
+    DECLIB_PETSC(VecGetArrayRead(tl, &ta));
+    for (std::size_t e = 0; e < v.size(); ++e) ya[ri[e]] += v[e] * ta[ci[e]];
+    DECLIB_PETSC(VecRestoreArrayRead(tl, &ta));
+    DECLIB_PETSC(VecRestoreArray(yl, &ya));
+    DECLIB_PETSC(DMLocalToGlobal(adm_, yl, ADD_VALUES, da.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(adm_, &yl));
+}
+
+Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     const IxGrid g = grid_for(alpha_ref);
     // The weights are frozen at alpha_ref with its exterior values; the
     // entries are the derivatives with respect to the degrees of freedom.
-    HostArrays h(X.local_vec(), alpha_ref ? alpha_ref->local_vec() : nullptr, mx_, ma_, mt_, X.exterior_vec(),
-                 alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    Vec aext = alpha_ref ? alpha_ref->exterior_vec() : nullptr;
+    Vec zero = nullptr;
+    if (!aext && exterior_layout) {
+        DECLIB_PETSC(DMGetLocalVector(adm_, &zero));
+        DECLIB_PETSC(VecSet(zero, 0));
+        aext = zero;
+    }
+    struct ZeroGuard {
+        DM dm;
+        Vec* v;
+        ~ZeroGuard()
+        {
+            if (*v) DMRestoreLocalVector(dm, v);
+        }
+    } zero_guard{adm_, &zero};
+    HostArrays h(X.local_vec(), alpha_ref ? alpha_ref->local_vec() : nullptr, mx_, ma_, mt_, X.exterior_vec(), aext);
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> v;
     // Adds coef * (reconstructed density) at a target, as matrix entries.
@@ -601,6 +1006,25 @@ struct ReadView {
     ReadView& operator=(const ReadView&) = delete;
 };
 
+// A zeroed local vector of `dm` if `need`, else none: zero exterior values
+// for an exterior layout without data.
+struct ZeroLocal {
+    DM dm;
+    Vec v = nullptr;
+    ZeroLocal(DM dm_, bool need) : dm(dm_)
+    {
+        if (!need) return;
+        DECLIB_PETSC(DMGetLocalVector(dm, &v));
+        DECLIB_PETSC(VecSet(v, 0));
+    }
+    ~ZeroLocal()
+    {
+        if (v) DMRestoreLocalVector(dm, &v);
+    }
+    ZeroLocal(const ZeroLocal&) = delete;
+    ZeroLocal& operator=(const ZeroLocal&) = delete;
+};
+
 // Zeroed local vector of `dm`, summed into `global` (ADD_VALUES over a
 // zeroed global vector) when the scope ends normally.
 struct TransposeTarget {
@@ -634,13 +1058,15 @@ struct TransposeTarget {
 
 } // namespace
 
-void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y) const
+void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y, bool exterior_layout) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     const IxGrid g = grid_for(alpha_ref);
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    ZeroLocal zero(adm_, exterior_layout && !aev.data());
+    ReadView zv(zero.v);
     ReadView mxv(mx_), mav(ma_), mtv(mt_);
     Vec yloc;
     DECLIB_PETSC(DMGetLocalVector(tdm_, &yloc));
@@ -649,7 +1075,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
     DECLIB_PETSC(VecGetKokkosView(yloc, &o));
     const PetscScalar *xd = xv.data(), *ad = av.data(), *in = inv.data(), *mx = mxv.data(), *ma = mav.data(),
                       *mt = mtv.data();
-    const PetscScalar *xe = xev.data(), *ae = aev.data();
+    const PetscScalar *xe = xev.data(), *ae = aev.data() ? aev.data() : zv.data();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         if (box.size() == 0) continue;
@@ -699,19 +1125,21 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
     DECLIB_PETSC(DMRestoreLocalVector(tdm_, &yloc));
 }
 
-void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x) const
+void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x, bool exterior_layout) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     const IxGrid g = grid_for(alpha_ref);
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), yv(y.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    ZeroLocal zero(adm_, exterior_layout && !aev.data());
+    ReadView zv(zero.v);
     ReadView mxv(mx_), mav(ma_), mtv(mt_);
     TransposeTarget out(adm_);
     const auto o = out.view;
     const PetscScalar *xd = xv.data(), *ad = av.data(), *yd = yv.data(), *mx = mxv.data(), *ma = mav.data(),
                       *mt = mtv.data();
-    const PetscScalar *xe = xev.data(), *ae = aev.data();
+    const PetscScalar *xe = xev.data(), *ae = aev.data() ? aev.data() : zv.data();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         if (box.size() == 0) continue;
@@ -898,6 +1326,7 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         g.N[a] = info.N[a];
         g.periodic[a] = info.periodic[a];
     }
+    for (int a = 0; a < n; ++a) g.h[a] = uniform_spacing(geom, a);
     g.xl = stag::detail::local_layout(xspace.dm());
     g.al = stag::detail::local_layout(aspace.dm());
     g.tl = stag::detail::local_layout(tspace.dm());

@@ -29,9 +29,12 @@ int recon_kind(const InteriorScheme& s)
 // reconstruction frozen at (X, alpha_ref) (any scheme).
 class InFormOp final : public LinearOperator {
 public:
+    // `layout`, if given, is the form the operator linearizes at: when it has
+    // exterior values, cut dual cells are read as whole cells (as with the
+    // data, which only shift the result).
     InFormOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-             const Form& X, const Form* alpha_ref)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref)
+             const Form& X, const Form* alpha_ref, const Form* layout = nullptr)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout)
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->right(); }
@@ -39,25 +42,34 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         if (!ref_)
-            kernel_->apply(*X_, x, y, true, false);
+            kernel_->apply(*X_, x, y, true, false, exterior_layout());
         else
-            kernel_->apply_frozen(*X_, ref_, x, y);
+            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout());
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
-        kernel_->apply_transpose_in_form(*X_, ref_, y, x);
+        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout());
     }
-    Mat assemble(MatType type) const override { return kernel_->assemble_in_form(*X_, ref_, type); }
+    Mat assemble(MatType type) const override
+    {
+        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout());
+    }
     std::string name() const override { return ref_ ? "linearized i_X" : "i_X"; }
 
 protected:
-    PetscObjectState cache_key() const override { return X_->state() + (ref_ ? ref_->state() : 0); }
+    PetscObjectState cache_key() const override
+    {
+        return X_->state() + (ref_ ? ref_->state() : 0) + (layout_ ? layout_->state() : 0);
+    }
 
 private:
+    bool exterior_layout() const { return layout_ && layout_->has_exterior_values(); }
+
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form* X_;
     const Form* ref_;
+    const Form* layout_;
 };
 
 // X -> i_X alpha with alpha fixed (bilinear schemes).
@@ -252,8 +264,8 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
-    if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr);
-    return std::make_shared<const InFormOp>(self, kernel_, X, &alpha);
+    if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr, &alpha);
+    return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha);
 }
 
 std::shared_ptr<const InteriorProductAdjoint> InteriorProduct::adjoint() const

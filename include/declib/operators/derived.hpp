@@ -162,7 +162,9 @@ struct MaterialSet {
  * Linearization::Approximate (InteriorProduct::approximate_jacobian_right(),
  * which is InteriorProduct::linearization()) for WENO.
  * apply_jacobian() and apply_jacobian_transpose() are its forward and
- * reverse sweeps.
+ * reverse sweeps. For forms hosted on the dual complex of a grid with a
+ * non-periodic axis each of the two terms is one node, which adds the
+ * closure of the cut cells (see Inflow data below).
  *
  * **Bundle-valued forms.** Forms take values in the global Cartesian frame
  * (see TrivialConnection), so for scalar and trivial bundles \f$L_X\f$ acts
@@ -179,16 +181,22 @@ struct MaterialSet {
  * cochain value: it is exact for affine \f$X\f$ (translations,
  * rotations, uniform strains) and second order otherwise, which caps the
  * order of the higher-order reconstructions at two for non-affine \f$X\f$.
- * It needs a uniform periodic grid. Custom bundles have no Lie derivative
- * and throw TypeError.
+ * It needs a uniform grid; on non-periodic axes VelocityGradient uses
+ * one-sided stencils. Custom bundles have no Lie derivative and throw
+ * TypeError.
  *
  * **Inflow data.** On a non-periodic grid apply() reads the exterior values
  * of \f$\alpha\f$ (Form::set_exterior_values()) as inflow data, on the
  * upwind side of the boundary faces, and those of \f$X\f$ in the velocity
  * interpolation; it derives the exterior values of \f$d\alpha\f$ from those
- * of \f$\alpha\f$, so both terms see the data. That needs \f$\alpha\f$
- * hosted on the primal complex and a topology stencil width of at least
- * `scheme->stencil_width() + 1`, or apply() and jacobian() throw TypeError.
+ * of \f$\alpha\f$, so both terms see the data. That needs a topology
+ * stencil width of at least `scheme->stencil_width() + 1`, and 3 for forms
+ * hosted on the dual complex, or apply() and jacobian() throw TypeError.
+ * A dual-hosted form's cells are cut by the boundary: the pieces of their
+ * boundary in it carry i_X alpha from the inflow data on inflow faces and
+ * extrapolated from inside on outflow faces, and d alpha reads the trace of
+ * alpha from the data there. The error on the cut cells is first order
+ * relative to the values of k-forms, k >= 1 (zeroth for upwind).
  * apply() is then affine in \f$\alpha\f$; jacobian() (with the weights frozen
  * at \f$\alpha\f$ and its exterior values) is its linear part.
  *

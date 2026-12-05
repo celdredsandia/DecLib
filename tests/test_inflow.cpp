@@ -34,6 +34,12 @@ GridMapping primal_for(Orientation o)
     return o == Orientation::Straight ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal();
 }
 
+// The mapping that hosts forms of orientation o on the dual complex.
+GridMapping dual_for(Orientation o)
+{
+    return o == Orientation::Straight ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
+}
+
 std::vector<std::shared_ptr<const ExtrusionScheme>> all_schemes()
 {
     return {ExtrusionScheme::centered(), ExtrusionScheme::upwind(), ExtrusionScheme::weno(3), ExtrusionScheme::weno(5)};
@@ -83,14 +89,16 @@ struct Constant {
 // Relative max-norm error of L_X alpha, with or without inflow data, on an
 // open box of N cells per axis.
 Real lie_error(int n, int k, PetscInt N, Orientation o, Rep rep, const std::shared_ptr<const ExtrusionScheme>& s,
-               bool exterior)
+               bool exterior, bool dual = false)
 {
-    const auto M = test::make_manifold(n, N, false, primal_for(o), 1, PETSC_COMM_WORLD, s->stencil_width() + 1);
+    const auto M = test::make_manifold(n, N, false, dual ? dual_for(o) : primal_for(o), 1, PETSC_COMM_WORLD,
+                                       std::max(s->stencil_width() + 1, dual ? 3 : 0));
     const Constant U;
     const test::TrigForm w{n, k};
     const auto XS = vector_space(M, rep);
     const Form X = velocity(XS, U.field(), rep, exterior);
     const auto V = M->space(k, o);
+    EXPECT_EQ(V->cells().complex, dual ? Complex::Dual : Complex::Primal);
     Form a = test::from_components(V, w.value(), {6});
     if (exterior) a.set_exterior_values(w.value(), test::components_kind(*V), {6});
     const auto L = LieDerivative::create(X, V, s);
@@ -259,18 +267,6 @@ TEST(Inflow, LieDerivativeIsAffineInTheForm)
 TEST(Inflow, RejectsWhatItCannotDo)
 {
     const auto U = Constant{}.field();
-    // Forms hosted on the dual complex.
-    {
-        const auto M = test::make_manifold(2, 8, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
-        const auto XS = vector_space(M, Rep::Vector);
-        const Form X = velocity(XS, U, Rep::Vector, true);
-        const auto V = M->space(2, Orientation::Twisted);
-        ASSERT_EQ(V->cells().complex, Complex::Dual);
-        Form a = V->zeros();
-        a.set_exterior_values(test::TrigForm{2, 2}.value(), {6});
-        const auto L = LieDerivative::create(X, V, ExtrusionScheme::upwind());
-        EXPECT_THROW((void)lie_apply(*L, a), TypeError);
-    }
     // A stencil width too narrow for the exterior values of d alpha.
     {
         const auto M = test::make_manifold(2, 8, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
@@ -282,5 +278,119 @@ TEST(Inflow, RejectsWhatItCannotDo)
         EXPECT_NO_THROW((void)lie_apply(*LieDerivative::create(X, V, ExtrusionScheme::weno(3)), a));
         EXPECT_THROW((void)lie_apply(*LieDerivative::create(X, V, ExtrusionScheme::weno(5)), a), TypeError);
     }
+    // Dual-hosted forms extrapolate from three cells beyond the boundary.
+    {
+        const auto M = test::make_manifold(2, 8, false, dual_for(Orientation::Straight), 1, PETSC_COMM_WORLD, 2);
+        const auto XS = vector_space(M, Rep::Vector);
+        const Form X = velocity(XS, U, Rep::Vector, true);
+        const auto V = M->space(2, Orientation::Straight);
+        ASSERT_EQ(V->cells().complex, Complex::Dual);
+        Form a = V->zeros();
+        a.set_exterior_values(test::TrigForm{2, 2}.value(), {6});
+        EXPECT_THROW((void)lie_apply(*LieDerivative::create(X, V, ExtrusionScheme::upwind()), a), TypeError);
+    }
+}
+
+
+TEST(Inflow, LieDerivativeOfDualHostedForms)
+{
+    // A dual-hosted form's boundary cells are cut in half, and their faces in
+    // the boundary carry the flux i_X alpha there: from the inflow data on
+    // inflow faces, extrapolated from inside on outflow faces (quadratic,
+    // linear for upwind). On a half cell the flux through the inner face
+    // keeps the scheme's own error, which no longer cancels against the
+    // boundary face, so relative to the values of k-forms, k >= 1, the error
+    // there is first order (zeroth for upwind, which reads the cut cell's
+    // average a quarter cell from the inner face's position: bounded, and
+    // first order once integrated in time). 0-forms have no cut cells: d
+    // alpha reads the trace from the inflow data, and the rates are those
+    // of the outflow closure (second order; WENO5 third, from below).
+    struct Case {
+        std::shared_ptr<const ExtrusionScheme> s;
+        Real min_rate0; // 0-forms
+        Real min_rate;  // k-forms, k >= 1
+    };
+    const Case cases[] = {{ExtrusionScheme::centered(), 1.8, 0.9},
+                          {ExtrusionScheme::upwind(), 0.9, -0.1},
+                          {ExtrusionScheme::weno(3), 1.8, 0.9},
+                          {ExtrusionScheme::weno(5), 2.0, 0.9}};
+    for (int n = 1; n <= 2; ++n)
+        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+            for (Rep rep : reps)
+                for (int k = 0; k <= n; ++k)
+                    for (const auto& c : cases) {
+                        const std::string what = std::to_string(n) + "D k=" + std::to_string(k) +
+                                                 (o == Orientation::Straight ? " straight " : " twisted ") +
+                                                 (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
+                        const Real e1 = lie_error(n, k, 64, o, rep, c.s, true, true);
+                        const Real e2 = lie_error(n, k, 128, o, rep, c.s, true, true);
+                        EXPECT_GT(std::log2(e1 / e2), k == 0 ? c.min_rate0 : c.min_rate)
+                            << what << " errors " << e1 << " " << e2;
+                    }
+}
+
+TEST(Inflow, DualHostedJacobianIsTheLinearPart)
+{
+    // With inflow data L_X(alpha + beta) - L_X(alpha) is linear in beta, and
+    // the Jacobian holds it: the outflow boundary fluxes are linear in alpha,
+    // the inflow ones depend on the data only.
+    for (int n = 1; n <= 2; ++n)
+        for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+            const auto M = test::make_manifold(n, 12, false, dual_for(o), 1, PETSC_COMM_WORLD, 3);
+            const auto XS = vector_space(M, Rep::Vector);
+            const Form X = velocity(XS, Constant{}.field(), Rep::Vector, true);
+            for (int k = 1; k <= n; ++k)
+                for (const auto& s : {ExtrusionScheme::centered(), ExtrusionScheme::upwind()}) {
+                    const auto V = M->space(k, o);
+                    ASSERT_EQ(V->cells().complex, Complex::Dual);
+                    const test::TrigForm w{n, k};
+                    Form a = test::from_components(V, w.value(), {6});
+                    a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+                    const Form b = test::random_form(V);
+                    Form ab = a.copy();
+                    ab.axpy(1, b);
+                    const auto L = LieDerivative::create(X, V, s);
+                    const Form La = lie_apply(*L, a);
+                    Form diff = lie_apply(*L, ab);
+                    diff.axpy(-1, La);
+                    const OpPtr J = L->jacobian(a);
+                    const Form jac = (*J)(b);
+                    const std::string what = std::to_string(n) + "D k=" + std::to_string(k) + " " + s->name();
+                    EXPECT_LT(test::diff_max(diff, jac), 1e-10 * (1 + diff.norm_max())) << what;
+                    // Its matrix too.
+                    Mat A = J->assemble();
+                    Form y = V->zeros();
+                    MatMult(A, b.global_vec(), y.global_vec());
+                    EXPECT_LT(test::diff_max(y, jac), 1e-10 * (1 + jac.norm_max())) << what;
+                    MatDestroy(&A);
+                }
+        }
+}
+
+TEST(Inflow, DualHostedDensitiesBalanceTheBoundaryFlux)
+{
+    // For an n-form hosted on the dual complex, L_X alpha = d i_X alpha
+    // summed over all cells telescopes to the fluxes through the boundary
+    // faces: with zero inflow data and X leaving through every face, mass
+    // can only leave.
+    const auto M = test::make_manifold(2, 16, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+    const auto XS = vector_space(M, Rep::Vector);
+    // Outward: X = x - 1/2 (a uniform expansion).
+    const test::VectorField U = [](std::span<const Real> x, Real* v) {
+        for (std::size_t a = 0; a < x.size(); ++a) v[a] = x[a] - 0.5;
+    };
+    const Form X = velocity(XS, U, Rep::Vector, true);
+    const auto V = M->space(2, Orientation::Twisted);
+    ASSERT_EQ(V->cells().complex, Complex::Dual);
+    const FormFunction one = [](std::span<const Real>, std::span<Scalar> out) { out[0] = 1; };
+    Form a = V->from_function(one);
+    a.set_exterior_values([](std::span<const Real>, std::span<Scalar> out) { out[0] = 0; });
+    // Upwind: the centered reconstruction would read the zero data on the
+    // outflow faces too.
+    const Form La = lie_apply(*LieDerivative::create(X, V, ExtrusionScheme::upwind()), a);
+    // d/dt mass = -sum L_X alpha = -(outflow through the boundary) = -div X |box| = -2.
+    PetscScalar total;
+    VecSum(La.global_vec(), &total);
+    EXPECT_NEAR(total, 2, 1e-10);
 }
 

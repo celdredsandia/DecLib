@@ -89,6 +89,7 @@ struct IxGrid {
     int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
+    Real h[3] = {0, 0, 0}; // grid spacing on uniform geometries, 0 otherwise
     stag::detail::LocalLayout xl, al, tl, mxl, mal, mtl;
 };
 
@@ -99,31 +100,80 @@ public:
 
     // out = i_X alpha, with the configured reconstruction. The exterior
     // values of X and of alpha are read where they are set and the flag is
-    // true; a false flag gives the part linear in that argument.
-    void apply(const Form& X, const Form& alpha, Form& out, bool x_exterior = true, bool alpha_exterior = true) const;
+    // true; a false flag gives the part linear in that argument. With
+    // exterior_layout and no exterior values of alpha read, zero exterior
+    // values are read instead: cut dual cells count as whole cells, as with
+    // data, so that this is the part linear in alpha of the call with data.
+    void apply(const Form& X, const Form& alpha, Form& out, bool x_exterior = true, bool alpha_exterior = true,
+               bool exterior_layout = false) const;
 
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
     // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
-    // centered reconstruction. Exterior values enter no entry.
-    Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type) const;
+    // centered reconstruction. Exterior values enter no entry; exterior_layout
+    // as for apply().
+    Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false) const;
 
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
     // exterior values of alpha and without those of X.
     Mat assemble_in_vector(const Form& alpha, MatType type) const;
 
+    // Boundary fluxes for alpha hosted on the dual complex on a grid with
+    // non-periodic axes. A dual k-cell cut in half by the boundary has a
+    // face in the boundary: a boundary (k-1)-piece tau, where t = i_X alpha
+    // is not a degree of freedom. d t on the cut cell needs t(tau), so these
+    // add s t(tau) to y on each cut cell (s its incidence with tau):
+    //
+    // - Outflow pieces (u.n > 0 at tau, n the outward normal): t(tau)
+    //   extrapolated from the parallel targets at h/2, 3h/2, 5h/2 inside
+    //   (quadratic; linear for the upwind reconstruction). Linear in t.
+    // - Inflow pieces: t(tau) = |tau| sum_b sign_b u^b(tau) a_b(tau), with
+    //   the densities a_b at the boundary extrapolated from the exterior
+    //   values of alpha (up to three ghost layers deep). Independent of the
+    //   owned values of alpha.
+    //
+    // u^b(tau) is extrapolated linearly from the two nearest targets.
+    // add_boundary_fluxes() adds both parts to y; assemble_boundary_closure()
+    // gives the matrix of the outflow part, t -> y. Uniform geometries only.
+    //
+    // The same pieces carry the trace of a dual-hosted form, for its
+    // derivative: in this kernel for d alpha (targets: the cells of alpha,
+    // cells T + b: those of d alpha), d on a cut cell misses the piece of
+    // alpha in the boundary. add_boundary_traces() adds it to the inner part
+    // of d alpha (owned values) and takes the trace from the exterior values
+    // off the outer part (exterior values), so that d alpha holds the parts
+    // of d of alpha inside and outside the domain on each cut cell. The trace
+    // on inflow and in the outer part comes from the exterior values of
+    // alpha, on outflow pieces from alpha inside (quadratic extrapolation
+    // from the cells 1/2, 3/2, 5/2 away, as above); with trace true,
+    // assemble_boundary_closure() gives the matrix of that outflow part,
+    // alpha -> d alpha.
+    void add_boundary_fluxes(const Form& X, const Form& alpha, const Form& t, Form& y) const;
+    void add_boundary_traces(const Form& X, const Form& alpha, Form& da) const;
+    [[nodiscard]] Mat assemble_boundary_closure(const Form& X, bool trace, MatType type) const;
+
     // Matrix-free apply of the first matrix: y = A x, with the reconstruction
-    // weights frozen at (X, alpha_ref).
-    void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y) const;
+    // weights frozen at (X, alpha_ref); exterior_layout as for apply().
+    void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y,
+                      bool exterior_layout = false) const;
 
     // Matrix-free transposes of the two matrices above: x = A^T y, computed
     // by scattering the same entries with atomics and summing the ghost
     // contributions to their owners.
-    void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x) const;
+    void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
+                                 bool exterior_layout = false) const;
     void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
 
 private:
     // The grid with `range` set from alpha (WENO reconstructions only).
     IxGrid grid_for(const Form* alpha) const;
+    // Shared walk over the boundary pieces: outflow entries go to (ri, ci, v),
+    // inflow values are added to yloc (local layout of the cut cells), and
+    // for traces the outer-part correction to extloc. `data` holds the
+    // exterior values read (alpha's for fluxes, the traced form's for
+    // traces), or is null.
+    void boundary_walk(const Form& X, bool trace, const Form* data, std::vector<PetscInt>& ri,
+                       std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, PetscScalar* yloc,
+                       PetscScalar* extloc) const;
 
     IxGrid grid_;
     std::vector<IxGroup> groups_;
