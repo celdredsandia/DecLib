@@ -9,7 +9,7 @@ the result being multiplied back by :math:`|\\sigma_i|`. Vector-valued forms
 act componentwise; other degrees raise ``TypeError``. A float argument
 stands for the de Rham map of that constant (:func:`constant`).
 
-The operators ``+``, ``-``, ``*``, ``/`` and ``**`` on :class:`~declib.Form`
+The operators ``+``, ``-``, ``*``, ``/`` and ``**`` on :class:`~declib.forms.Form`
 use the same rules: sums, differences and scalar multiples are cochain
 operations (any degree), the others are pointwise.
 
@@ -58,11 +58,9 @@ __all__ = [
     "max",
 ]
 
-FUNCTIONS = ("exp", "log", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "abs")
-"""Names of the built-in functions of one argument."""
+_FUNCTIONS = ("exp", "log", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "abs")
 
-OPERATIONS = ("add", "subtract", "multiply", "divide", "pow", "atan2", "min", "max")
-"""Names of the built-in operations of two arguments."""
+_OPERATIONS = ("add", "subtract", "multiply", "divide", "pow", "atan2", "min", "max")
 
 
 def cell_measures(space: FormSpace) -> Form:
@@ -109,7 +107,9 @@ class PointwiseMap(NonlinearOperator):
     space : FormSpace
         Space of 0-forms or :math:`n`-forms; the domain and the range.
     f : str or callable
-        A built-in function (one of :data:`FUNCTIONS`), evaluated in C++, or
+        A built-in function (``"exp"``, ``"log"``, ``"sqrt"``, ``"sin"``,
+        ``"cos"``, ``"tan"``, ``"asin"``, ``"acos"``, ``"atan"``, ``"sinh"``,
+        ``"cosh"``, ``"tanh"`` or ``"abs"``), evaluated in C++, or
         a Python callable acting on NumPy arrays, evaluated on the host
         (slow; for prototyping).
     df : callable, optional
@@ -195,7 +195,8 @@ class PointwiseBinaryMap:
     space : FormSpace
         Space of 0-forms or :math:`n`-forms, of both arguments and the result.
     op : str
-        One of :data:`OPERATIONS`.
+        ``"add"``, ``"subtract"``, ``"multiply"``, ``"divide"``, ``"pow"``,
+        ``"atan2"``, ``"min"`` or ``"max"``.
     """
 
     def __init__(self, space: FormSpace, op: str):

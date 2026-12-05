@@ -129,7 +129,7 @@ def test_jacobians():
                                    * v.to_numpy(), rtol=1e-14)
         # Partial derivatives of binary operations, by central differences.
         y = density_form(V, 0.2, 0.8, 6)
-        for op in pw.OPERATIONS:
+        for op in pw._OPERATIONS:
             G = dl.PointwiseBinaryMap(V, op)
             for arg in (0, 1):
                 h = 1e-6
