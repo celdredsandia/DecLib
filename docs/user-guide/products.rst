@@ -293,8 +293,10 @@ exactly for every scheme: closed forms stay closed.
   ``InteriorProduct::linearization``. Applied to :math:`\alpha` it gives
   :math:`L_X \alpha` exactly. It is the exact Jacobian for centered and
   upwind; for WENO it leaves out the derivative of the weights, so Newton's
-  method with it (for example through ``attach`` on a ``SNES``) converges
-  like a Picard iteration.
+  method with it (:cpp:enumerator:`declib::JacobianMode::Approximate` in a
+  :cpp:class:`declib::NonlinearSolver`) converges like a Picard iteration;
+  the default, Jacobian-free Newton–Krylov preconditioned with it, converges
+  faster (:doc:`solvers`).
   It is a composed operator (see `Composed operators`_), so its Jacobian
   products are forward and reverse sweeps.
 - :cpp:func:`declib::lie_derivative` returns :math:`L_X` as a
@@ -768,30 +770,9 @@ Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
 Python subclasses get the same methods, defaulting to the transpose of
 their ``jacobian``.
 
-:cpp:func:`declib::NonlinearOperator::attach` installs the
-residual :math:`R(x) = \sigma x + \tau F(x) - b` and its assembled
-Jacobian :math:`\sigma I + \tau DF(x)` on a PETSc ``SNES``, starting from
-:math:`\sigma = 0`, :math:`\tau = 1`, and returns the residual as a
-:cpp:class:`declib::SnesResidual`. Changing :math:`b`, :math:`\sigma` and
-:math:`\tau` through it between solves lets one ``SNES`` solve a sequence
-of related equations, such as the stages of an implicit time step: backward
-Euler for :math:`\partial_t u = -F(u)` solves :math:`Y + h F(Y) = u^n`.
-
-.. code-block:: cpp
-
-   auto R = F->attach(snes);
-   R->set_coefficients(1, h);         // R(Y) = Y + h F(Y) - b
-   for (int n = 0; n < steps; ++n) {
-       R->set_rhs(u);                 // b = u^n
-       SNESSolve(snes, nullptr, u.global_vec());
-   }
-
-State the operator holds by reference, such as the vector field of a
-:cpp:class:`declib::LieDerivative`, may change between solves as well, for
-example to the time of the next stage. ``SNES`` options act as usual:
-``-snes_mf_operator`` gives Jacobian-free Newton–Krylov preconditioned with
-the assembled Jacobian, which converges much faster than the Picard
-iteration of the frozen-WENO Jacobian alone. Python subclasses of
-``declib.NonlinearOperator`` have the same ``attach`` for a
-``petsc4py.PETSc.SNES``, returning a ``declib.SnesResidual``. A :cpp:class:`declib::Functional` returns its
+:cpp:class:`declib::NonlinearProblem` and :cpp:class:`declib::NonlinearSolver`
+solve :math:`\sigma x + \tau F(x) = b` with PETSc ``SNES`` for any nonlinear
+or composed operator, with coefficients and right-hand side that change
+between solves, such as the stages of an implicit time step (see
+:doc:`solvers`). A :cpp:class:`declib::Functional` returns its
 gradient in the dual space, through the metric-free pairing.

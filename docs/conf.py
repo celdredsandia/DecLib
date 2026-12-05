@@ -159,6 +159,7 @@ napoleon_type_aliases = {
     "MultiOperator": ":class:`~declib.operators.MultiOperator`",
     "ComposedOperator": ":class:`~declib.composed.ComposedOperator`",
     "SolverStrategy": ":class:`~declib.solvers.SolverStrategy`",
+    "NonlinearOperator": ":class:`~declib.operators.NonlinearOperator`",
 }
 
 intersphinx_mapping = {

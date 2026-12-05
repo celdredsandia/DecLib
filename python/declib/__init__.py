@@ -59,7 +59,6 @@ try:
         LinearOperator,
         MultiOperator,
         NonlinearOperator,
-        SnesResidual,
         ProxyLocation,
         ProxyReconstruction,
         VelocityGradient,
@@ -84,7 +83,17 @@ try:
     from declib import pointwise, solvers
     from declib.composed import ComposedOperator, Expr, Linearization, Structure
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
-    from declib.solvers import LinearProblem, LinearSolver, NullSpace, SolveResult, SolverStrategy
+    from declib.solvers import (
+        JacobianMode,
+        LinearProblem,
+        LinearSolver,
+        NonlinearProblem,
+        NonlinearSolveResult,
+        NonlinearSolver,
+        NullSpace,
+        SolveResult,
+        SolverStrategy,
+    )
 except ImportError as _err:
     if _err.name and _err.name.startswith("declib.") and _err.name != "declib._core":
         raise  # a broken module of the package itself, not a missing dependency
@@ -140,14 +149,17 @@ __all__ = [
     "HodgeStar",
     "InnerProduct",
     "InteriorProduct",
+    "JacobianMode",
     "LieDerivative",
     "Linearization",
     "LinearOperator",
     "LinearProblem",
     "LinearSolver",
     "NonlinearOperator",
+    "NonlinearProblem",
+    "NonlinearSolveResult",
+    "NonlinearSolver",
     "NullSpace",
-    "SnesResidual",
     "Orientation",
     "PointwiseBinaryMap",
     "PointwiseMap",

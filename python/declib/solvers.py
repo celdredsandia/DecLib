@@ -1,8 +1,9 @@
-"""Linear problems :math:`A x = b` and their solution on PETSc ``KSP``.
+"""Linear and nonlinear problems and their solution on PETSc ``KSP`` and ``SNES``.
 
-A :class:`LinearProblem` holds what to solve (operator, right-hand side,
-preconditioner operator, null spaces); a :class:`LinearSolver` holds how
-(one ``KSP``, configured from the options database under its prefix).
+A :class:`LinearProblem` or :class:`NonlinearProblem` holds what to solve
+(operator, right-hand side, preconditioner operator, null spaces); a
+:class:`LinearSolver` or :class:`NonlinearSolver` holds how (one ``KSP`` or
+``SNES``, configured from the options database under its prefix).
 """
 
 from __future__ import annotations
@@ -300,3 +301,224 @@ class LinearSolver:
     def solve_transpose(self, x: Form, b: Form) -> SolveResult:
         """Solve :math:`A^T x = b` for a single-form problem (no essential conditions)."""
         return SolveResult(**self._impl.solve_transpose(b._impl, x._impl))
+
+
+class JacobianMode(enum.Enum):
+    """Which matrices :class:`NonlinearSolver` gives the ``SNES``; see :cpp:enum:`declib::JacobianMode`."""
+
+    AUTO = "auto"
+    """Exact when every node of :math:`F` has an exact derivative, finite differences otherwise."""
+    EXACT = "exact"
+    """The exact Jacobian, assembled, for both ``Amat`` and ``Pmat`` (Newton)."""
+    EXACT_MATRIX_FREE = "exact_matrix_free"
+    """The exact Jacobian matrix-free as ``Amat``; the approximate Jacobian assembled as ``Pmat``."""
+    FINITE_DIFFERENCE = "finite_difference"
+    """Finite differences of the residual as ``Amat``; the approximate Jacobian assembled as ``Pmat`` (Jacobian-free Newton–Krylov)."""
+    APPROXIMATE = "approximate"
+    """The approximate Jacobian, assembled, for both (Picard or quasi-Newton)."""
+
+
+class NonlinearProblem:
+    """The data of a nonlinear system :math:`R(x) = \\sigma S x + \\tau F(x) - b = 0`.
+
+    Mirror of :cpp:class:`declib::NonlinearProblem`. :math:`S` is the
+    identity unless :meth:`set_shift_operator` gives another operator;
+    :math:`\\sigma`, :math:`\\tau` and :attr:`rhs` may change between
+    solves, so one problem serves every step of a time integrator.
+    Essential conditions of the domain spaces fix those values of the
+    solution, and the natural boundary data of the solution form passed to
+    :meth:`NonlinearSolver.solve` are read by every residual evaluation.
+
+    Parameters
+    ----------
+    F : ComposedOperator, NonlinearOperator or LinearOperator
+        The operator; Python subclasses of :class:`~declib.operators.NonlinearOperator`
+        and :class:`~declib.operators.LinearOperator` work (called back from C++).
+    b : Form or MultiForm
+        The right-hand side, copied (see :attr:`rhs`): a
+        :class:`~declib.forms.MultiForm` of the outputs of a composed
+        operator with several arguments or outputs, a
+        :class:`~declib.forms.Form` otherwise.
+    """
+
+    def __init__(self, F, b: Form | MultiForm):
+        from declib.composed import ComposedOperator, Expr
+
+        self._refs = [F]
+        if not isinstance(F, ComposedOperator):
+            x = Expr.argument(F.domain, "x")
+            F = ComposedOperator(F(x), [x], getattr(F, "name", type(F).__name__))
+            self._refs.append(F)
+        self.op = F
+        """The operator as a :class:`~declib.composed.ComposedOperator`."""
+        if isinstance(b, MultiForm):
+            self._impl = _core.NonlinearProblem.from_composed(F._impl, b._impl)
+            self.is_single = False
+        else:
+            self._impl = _core.NonlinearProblem.from_composed_single(F._impl, b._impl)
+            self.is_single = True
+        self.domain = MultiFormSpace._from_impl(F.domains, self._impl.domain())
+        """Space of the solution."""
+        self.range = MultiFormSpace._from_impl(F.ranges, self._impl.range())
+        """Space of the residual."""
+        self._rhs = None
+
+    @property
+    def rhs(self) -> Form | MultiForm:
+        """The right-hand side :math:`b`, which may be changed between solves (a view, not a copy)."""
+        if self._rhs is None:
+            m = MultiForm._from_impl(self.range, self._impl.rhs())
+            self._rhs = m[0] if self.is_single else m
+        return self._rhs
+
+    @property
+    def sigma(self) -> float:
+        """:math:`\\sigma`, the coefficient of :math:`S x`."""
+        return self._impl.sigma()
+
+    @property
+    def tau(self) -> float:
+        """:math:`\\tau`, the coefficient of :math:`F(x)`."""
+        return self._impl.tau()
+
+    def set_coefficients(self, sigma: float, tau: float) -> None:
+        """Set :math:`\\sigma` and :math:`\\tau`; see :cpp:func:`declib::NonlinearProblem::set_coefficients`."""
+        self._impl.set_coefficients(sigma, tau)
+
+    def set_shift_operator(self, S: LinearOperator | MultiOperator | None) -> None:
+        """The shift operator :math:`S` (``None``: the identity), mapping the domain to the range."""
+        self._refs.append(S)
+        if isinstance(S, MultiOperator):
+            self._impl.set_shift_operator_multi(S._impl)
+        else:
+            self._impl.set_shift_operator(None if S is None else _operator_impl(S))
+
+    @property
+    def jacobian_mode(self) -> JacobianMode:
+        """How the solver uses the Jacobian; setting an exact mode raises ``TypeError`` when :math:`F` has no exact Jacobian."""
+        return JacobianMode(self._impl.jacobian_mode())
+
+    @jacobian_mode.setter
+    def jacobian_mode(self, mode: JacobianMode) -> None:
+        self._impl.set_jacobian(JacobianMode(mode).value)
+
+    @property
+    def resolved_jacobian_mode(self) -> JacobianMode:
+        """The mode :attr:`JacobianMode.AUTO` stands for: exact or finite differences."""
+        return JacobianMode(self._impl.resolved_jacobian_mode())
+
+    def set_preconditioner(self, P: LinearOperator | MultiOperator | None) -> None:
+        """A linear operator assembled as ``Pmat`` in place of the Jacobian (it does not follow the iterate)."""
+        self._refs.append(P)
+        if isinstance(P, MultiOperator):
+            self._impl.set_preconditioner_multi(P._impl)
+        else:
+            self._impl.set_preconditioner(None if P is None else _operator_impl(P))
+
+    def set_null_space(self, kernel: NullSpace, transpose: NullSpace | None = None) -> None:
+        """The kernel of the Jacobian and of its transpose, as :meth:`LinearProblem.set_null_space`."""
+        self._impl.set_null_space(kernel._impl, (transpose or NullSpace())._impl)
+
+    def _multi(self, x: Form | MultiForm, space: MultiFormSpace) -> MultiForm:
+        if isinstance(x, MultiForm):
+            return x
+        m = space.zeros()
+        m[0] = x
+        return m
+
+    def residual(self, x: Form | MultiForm) -> Form | MultiForm:
+        """:math:`R(x)`, reading the boundary data of ``x``."""
+        r = self.range.zeros()
+        self._impl.residual(self._multi(x, self.domain)._impl, r._impl)
+        return r[0] if self.is_single else r
+
+    def jacobian(self, x: MultiForm, kind=None) -> MultiOperator:
+        """The Jacobian :math:`\\sigma S + \\tau DF(x)` at the multi-form ``x`` (held by reference).
+
+        ``kind`` is a :class:`~declib.composed.Linearization`, exact by default.
+        """
+        from declib.composed import Linearization
+
+        kind = Linearization.EXACT if kind is None else kind
+        return MultiOperator._from_impl(self.domain, self.range, self._impl.jacobian(x._impl, kind.value))
+
+
+@dataclasses.dataclass(frozen=True)
+class NonlinearSolveResult:
+    """What a nonlinear solve did; see :cpp:struct:`declib::NonlinearSolveResult`."""
+
+    converged: bool
+    """True unless the ``SNES`` diverged."""
+    reason: int
+    """The ``SNESConvergedReason``."""
+    iterations: int
+    """Newton (or Picard) iterations."""
+    linear_iterations: int
+    """Krylov iterations over all of them."""
+    residual_norm: float
+    """Final residual norm."""
+
+
+class NonlinearSolver:
+    """Solves :class:`NonlinearProblem` instances with one PETSc ``SNES``.
+
+    Mirror of :cpp:class:`declib::NonlinearSolver`. The ``SNES`` and its
+    ``KSP`` are configured from the options database under ``prefix``, so
+    ``-snes_type``, line searches, ``-snes_monitor``,
+    ``-snes_mf_operator`` and ``-snes_test_jacobian`` work. Block systems
+    get ``PCFIELDSPLIT`` with splits named after the components.
+
+    Parameters
+    ----------
+    comm : mpi4py.MPI.Comm or petsc4py.PETSc.Comm, optional
+        The communicator; the default is ``PETSC_COMM_WORLD``.
+    prefix : str
+        Options prefix of the ``SNES``.
+    rtol, atol, stol : float
+        Relative and absolute residual tolerances, and the step tolerance.
+    max_it : int
+        Maximum number of nonlinear iterations.
+    linear_rtol : float
+        Relative tolerance of the ``KSP``; 0 keeps PETSc's default.
+    throw_on_divergence : bool
+        Raise ``RuntimeError`` when the ``SNES`` diverges; otherwise report it
+        in the :class:`NonlinearSolveResult`.
+    essential_conditions : bool
+        Impose the essential conditions of the domain spaces.
+    mat_type : str
+        Matrix type, as for :class:`LinearSolver`.
+    """
+
+    def __init__(self, comm=None, prefix: str = "", rtol: float = 1e-8, atol: float = 1e-50, stol: float = 1e-8,
+                 max_it: int = 50, linear_rtol: float = 0.0, throw_on_divergence: bool = True,
+                 essential_conditions: bool = True, mat_type: str = ""):
+        self._impl = _core.NonlinearSolver(comm, prefix, rtol, atol, stol, max_it, linear_rtol, throw_on_divergence,
+                                           essential_conditions, mat_type)
+        self._problem = None
+
+    @property
+    def problem(self) -> NonlinearProblem | None:
+        """The problem; setting it builds the Jacobian matrices and configures the ``SNES``."""
+        return self._problem
+
+    @problem.setter
+    def problem(self, problem: NonlinearProblem) -> None:
+        self._impl.set_problem(problem._impl)
+        self._problem = problem
+
+    @property
+    def snes(self):
+        """The ``petsc4py.PETSc.SNES``, or ``None`` before a problem is set."""
+        return self._impl.snes()
+
+    @property
+    def ksp(self):
+        """The ``petsc4py.PETSc.KSP`` of the ``SNES``, or ``None`` before a problem is set."""
+        return self._impl.ksp()
+
+    def solve(self, x: Form | MultiForm) -> NonlinearSolveResult:
+        """Solve, starting from ``x``, which receives the solution and provides the natural boundary data."""
+        if self._problem is None:
+            raise RuntimeError("NonlinearSolver.solve: no problem set")
+        r = self._impl.solve_multi(x._impl) if isinstance(x, MultiForm) else self._impl.solve(x._impl)
+        return NonlinearSolveResult(**r)

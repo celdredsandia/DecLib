@@ -7,7 +7,10 @@ operator, the right-hand side, an optional operator to precondition with,
 null spaces and a Schur complement preconditioner. A
 :cpp:class:`declib::LinearSolver` holds one PETSc ``KSP`` and solves problems
 with it. Several solvers can share a problem, and a solver can be given a new
-problem; both are cheap to keep for the length of a run.
+problem; both are cheap to keep for the length of a run. Nonlinear systems
+work the same way, with :cpp:class:`declib::NonlinearProblem` and
+:cpp:class:`declib::NonlinearSolver` on a PETSc ``SNES`` (see
+:ref:`nonlinear-problems`).
 
 .. contents::
    :local:
@@ -222,3 +225,139 @@ non-singular.
 Zero diagonal blocks (the lower right block above) are stored as explicit
 zero diagonals in the ``MATNEST``, so the field split can form the Schur
 complement on the device.
+
+.. _nonlinear-problems:
+
+Nonlinear problems
+------------------
+
+A :cpp:class:`declib::NonlinearProblem` is the residual equation
+
+.. math::
+
+   R(x) = \sigma S x + \tau F(x) - b = 0,
+
+where :math:`F` is a :cpp:class:`declib::ComposedOperator` (one or several
+arguments and outputs), a :cpp:class:`declib::NonlinearOperator` or a
+:cpp:class:`declib::LinearOperator`, and :math:`S` is the identity unless
+:cpp:func:`declib::NonlinearProblem::set_shift_operator` gives a mass matrix
+or another linear operator. It starts with :math:`\sigma = 0`,
+:math:`\tau = 1`. The coefficients and the right-hand side change between
+solves, so one problem and one solver serve every step of an implicit time
+integrator: backward Euler for :math:`\partial_t u = -F(u)` solves
+:math:`Y + h F(Y) = u^n` (:math:`\sigma = 1`, :math:`\tau = h`,
+:math:`b = u^n`), and an implicit Runge–Kutta stage of
+:math:`M \partial_t u = G(u)` solves :math:`M Y - h a_{ii} G(Y) = r`.
+
+A :cpp:class:`declib::NonlinearSolver` holds one ``SNES``, configured with
+``SNESSetFromOptions`` under its prefix, so ``-snes_type``, line searches,
+``-snes_monitor``, ``-snes_lag_jacobian``, ``-snes_mf_operator`` and
+``-snes_test_jacobian`` work; ``snes()`` and ``ksp()`` give the PETSc
+objects. ``solve(x)`` starts from :math:`x` and overwrites it with the
+solution.
+
+.. code-block:: cpp
+
+   const Expr u = Expr::argument(V, "u");
+   auto F = ComposedOperator::create((*hodge_laplacian(V))(u) + u * u * u, {u});
+   auto problem = NonlinearProblem::create(F, f);          // -lap u + u^3 = f
+   NonlinearSolver solver(PETSC_COMM_WORLD, {.prefix = "poisson_", .rtol = 1e-12});
+   solver.set_problem(problem);
+   Form x = V->zeros();
+   NonlinearSolveResult r = solver.solve(x);               // r.iterations, r.linear_iterations, ...
+
+   problem->set_coefficients(1, h);                        // backward Euler: Y + h F(Y) = u^n
+   problem->rhs()[0] = un.copy();
+   solver.solve(Y);
+
+.. code-block:: python
+
+   u = dl.Expr.argument(V, "u")
+   F = dl.ComposedOperator(dl.hodge_laplacian(V)(u) + u * u * u, [u])
+   problem = dl.NonlinearProblem(F, f)
+   solver = dl.NonlinearSolver(prefix="poisson_", rtol=1e-12)
+   solver.problem = problem
+   x = V.zeros()
+   result = solver.solve(x)              # result.iterations, result.linear_iterations, ...
+   solver.snes                           # the petsc4py.PETSc.SNES
+
+Python subclasses of :py:class:`~declib.operators.NonlinearOperator` and
+:py:class:`~declib.operators.LinearOperator` can be the operator; they are
+called back from C++ for every residual and Jacobian.
+
+Jacobians
+~~~~~~~~~
+
+The Jacobian is :math:`\sigma S + \tau\, DF(x)`, exact or approximate as
+:cpp:func:`declib::ComposedOperator::jacobian` builds it. The
+:cpp:enum:`declib::JacobianMode` chooses the matrices the ``SNES`` gets:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Mode
+     - ``Amat`` (Newton operator)
+     - ``Pmat`` (preconditioner)
+   * - ``Exact``
+     - exact Jacobian, assembled
+     - the same matrix
+   * - ``ExactMatrixFree``
+     - exact Jacobian, matrix-free
+     - approximate Jacobian, assembled
+   * - ``FiniteDifference``
+     - finite differences of the residual (``MatCreateSNESMF``)
+     - approximate Jacobian, assembled
+   * - ``Approximate``
+     - approximate Jacobian, assembled
+     - the same matrix
+
+The default, ``Auto``, is ``Exact`` when every node of :math:`F` has an exact
+derivative and ``FiniteDifference`` otherwise: Jacobian-free Newton–Krylov
+preconditioned with the approximate Jacobian, which keeps Newton's
+convergence for WENO advection without differentiating the WENO weights.
+``Approximate`` is a Picard iteration there. In a backward Euler step of
+WENO5 advection at a CFL number of about 1, Jacobian-free Newton–Krylov
+needs fewer iterations than Picard to reach the same solution.
+:cpp:func:`declib::NonlinearProblem::set_preconditioner` replaces the
+assembled ``Pmat`` of every mode by a fixed linear operator.
+
+The Jacobian operators are built once per problem at an internal point,
+which each Jacobian evaluation moves to the Newton iterate before refilling
+the assembled matrices; changing :math:`\sigma`, :math:`\tau`, the shift
+operator or the mode rebuilds them at the next solve.
+
+Boundary conditions in nonlinear problems
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Essential conditions of the domain spaces hold the prescribed values: the
+solution starts from them, the residual of a constrained value :math:`i` is
+:math:`x_i - g_i`, and the assembled Jacobians have the rows and columns of
+the identity there (as :cpp:func:`declib::apply_essential` makes them), so
+Newton keeps the values fixed and a symmetric Jacobian stays symmetric. The
+natural boundary data and exterior values of the solution form passed to
+``solve`` are read by every residual evaluation, so a Poisson problem with
+natural data solved as a nonlinear problem converges at second order and
+agrees with the linear solve.
+
+Block systems
+~~~~~~~~~~~~~
+
+A composed operator with several arguments and outputs gives a block system
+on multi-forms. Its Jacobian is a ``MATNEST`` and the ``KSP`` of the ``SNES``
+uses ``PCFIELDSPLIT`` with splits named after the components, as for linear
+block systems (:ref:`block-systems`).
+
+Examples
+~~~~~~~~
+
+``examples/nonlinear_poisson.py`` solves :math:`-\Delta u + u^3 = f` with
+essential conditions by Newton's method: five iterations, with the residual
+norm falling as :math:`10^{-2} \to 10^{-6} \to 10^{-11}` at the end, and a
+second-order error (rate 2.00). ``examples/advection.cpp`` runs the
+energy-conserving implicit midpoint method by solving the stage equation
+:math:`Y + \tfrac{\Delta t}{2} A Y = q^n` with a ``NonlinearProblem`` built
+from the linear operator :math:`A` (:math:`\sigma = 1`,
+:math:`\tau = \Delta t/2`); the energy changes by about :math:`10^{-15}`
+over 50 steps.
+

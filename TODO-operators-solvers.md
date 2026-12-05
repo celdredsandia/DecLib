@@ -899,9 +899,21 @@ docs, tests and Python mirror in the same pull request.
    place; `inverse()` keeps `KSPOptions` and reports divergence as
    `inverse(name): LinearSolver: KSP diverged (...)`. Not done:
    `solve_transpose` ignores essential conditions and null spaces.
-6. **`NonlinearProblem`, `NonlinearSolver`**: Jacobian modes, essential and
+6. **`NonlinearProblem`, `NonlinearSolver`** (done): Jacobian modes, essential and
    natural conditions, `attach`/`SnesResidual` replaced, advection example
-   moved, nonlinear Poisson example.
+   moved, nonlinear Poisson example. Done as planned, plus:
+   `NonlinearProblem::create` from a `LinearOperator` (a shifted linear
+   step), `resolved_jacobian_mode()`, `version()`, and helpers shared with
+   `LinearSolver` (assembly, elimination, masked shells, null spaces, field
+   splits). Differences: `NonlinearOperator` and `LinearOperator` problems
+   are wrapped in a one-argument `ComposedOperator`; `NonlinearSolver`
+   exposes `ksp()` instead of a `LinearSolver&` (the `KSP` of the `SNES` is
+   set up with the same field splits and null spaces); changing the
+   coefficients, the shift operator or the mode rebuilds the Jacobian
+   matrices at the next solve rather than refilling them; a preconditioner
+   operator is a fixed linear operator (refilled when its `cache_key`
+   changes), not one that follows the iterate; the Schur complement
+   preconditioner of `LinearProblem` has no nonlinear counterpart yet.
 
 ## L. Decisions (confirmed by Chris on 2026-12-04)
 

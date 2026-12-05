@@ -222,3 +222,147 @@ def test_divergence():
     assert not r.converged and r.reason < 0 and r.iterations == 2
     with pytest.raises(TypeError):
         dl.LinearProblem(dl.ExteriorDerivative(V0), random_form(M.space(1, dl.Orientation.STRAIGHT)))
+
+
+# ---------------------------------------------------------------- nonlinear
+
+
+class Cubic(dl.NonlinearOperator):
+    """F(u) = L u + u^3, implemented in Python."""
+
+    def __init__(self, V):
+        self.domain = self.range = V
+        self.L = dl.hodge_laplacian(V)
+        self.w = dl.Wedge(V, V, dl.CupProduct())
+
+    def apply(self, x, y):
+        self.L.apply(x, y)
+        y.axpy(1.0, self.w(self.w(x, x), x))
+
+    def jacobian(self, x):
+        return self.L + 3.0 * self.w.fix_left(self.w(x, x))
+
+
+def test_newton_with_a_python_operator():
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    F = Cubic(V)
+    ustar = V.from_function(lambda x, y: 0.5 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y))
+    problem = dl.NonlinearProblem(F, F(ustar))
+    assert problem.resolved_jacobian_mode == dl.JacobianMode.EXACT
+    solver = dl.NonlinearSolver(rtol=1e-12, atol=1e-12, linear_rtol=1e-12)
+    solver.problem = problem
+    assert isinstance(solver.snes, PETSc.SNES) and isinstance(solver.ksp, PETSc.KSP)
+    u = V.zeros()
+    r = solver.solve(u)
+    assert r.converged and r.iterations <= 10 and r.linear_iterations > 0
+    assert diff(u, ustar) < 1e-8
+
+    # Backward Euler steps Y + h F(Y) = u with the same solver.
+    assert problem.sigma == 0 and problem.tau == 1
+    h = 0.01
+    problem.set_coefficients(1.0, h)
+    u = ustar.copy()
+    for _ in range(2):
+        problem.rhs.vec.setArray(u.vec.getArray(readonly=True))
+        Y = u.copy()
+        assert solver.solve(Y).converged
+        res = F(Y)
+        res *= h
+        res += Y
+        res -= u
+        assert res.norm("max") < 1e-10
+        assert diff(problem.residual(Y), res) < 1e-13
+        u = Y
+    with pytest.raises(TypeError):
+        dl.NonlinearProblem(F, M.space(1, dl.Orientation.STRAIGHT).zeros())
+
+
+def test_composed_problem_with_essential_conditions():
+    def g(x, y):
+        return 1.0 + x * y
+
+    M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.STRAIGHT).with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), g)])
+    u = dl.Expr.argument(V, "u")
+    F = dl.ComposedOperator(dl.hodge_laplacian(V)(u) + u * u * u, [u])
+    ustar = V.from_function(g)
+    for mode in (dl.JacobianMode.EXACT, dl.JacobianMode.EXACT_MATRIX_FREE, dl.JacobianMode.FINITE_DIFFERENCE,
+                 dl.JacobianMode.APPROXIMATE):
+        problem = dl.NonlinearProblem(F, F(ustar))
+        problem.jacobian_mode = mode
+        solver = dl.NonlinearSolver(rtol=1e-12, atol=1e-13, linear_rtol=1e-12)
+        solver.problem = problem
+        x = V.zeros()
+        assert solver.solve(x).converged
+        assert diff(x, ustar) < 1e-8
+
+
+def test_weno_advection_modes():
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    M = manifold(2, 12, stencil_width=scheme.stencil_width)
+    P = M.space(0, dl.Orientation.TWISTED)
+    X = dl.ExteriorDerivative(P)(P.from_function(lambda x, y: math.sin(2 * math.pi * x) * math.sin(2 * math.pi * y)
+                                                 / (2 * math.pi)))
+    V = M.space(2, dl.Orientation.TWISTED)
+    L = dl.LieDerivative(X, V, scheme)
+    q0 = V.from_function(lambda x, y: 1 + math.exp(-((x - 0.5) ** 2 + (y - 0.5) ** 2) / 0.02))
+    problem = dl.NonlinearProblem(L, q0)
+    assert problem.resolved_jacobian_mode == dl.JacobianMode.FINITE_DIFFERENCE
+    with pytest.raises(TypeError):
+        problem.jacobian_mode = dl.JacobianMode.EXACT
+    problem.set_coefficients(1.0, 1.0 / 12)
+    its = {}
+    for mode in (dl.JacobianMode.APPROXIMATE, dl.JacobianMode.AUTO):
+        problem.jacobian_mode = mode
+        solver = dl.NonlinearSolver(rtol=1e-10, atol=1e-13, stol=0.0, linear_rtol=1e-10)
+        solver.problem = problem
+        q = q0.copy()
+        its[mode] = solver.solve(q).iterations
+        res = L(q)
+        res *= 1.0 / 12
+        res += q
+        res -= q0
+        assert res.norm("max") < 1e-9 * q0.norm("max")
+    assert its[dl.JacobianMode.AUTO] < its[dl.JacobianMode.APPROXIMATE]
+
+
+def test_nonlinear_block_system():
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    u, v = dl.Expr.argument(V, "u"), dl.Expr.argument(V, "v")
+    F = dl.ComposedOperator([dl.hodge_laplacian(V)(u) + u + v, v - u * u * u], [u, v])
+    xs = F.domain_space.zeros()
+    xs[0] = random_form(V, 1)
+    xs[1] = random_form(V, 2)
+    b = F.range_space.zeros()
+    F.apply(xs, b)
+    problem = dl.NonlinearProblem(F, b)
+    solver = dl.NonlinearSolver(rtol=1e-12, atol=1e-13, linear_rtol=1e-12)
+    solver.problem = problem
+    assert solver.ksp.getPC().getType() == "fieldsplit"
+    x = F.domain_space.zeros()
+    assert solver.solve(x).converged
+    d = x.copy()
+    d -= xs
+    assert d.norm("max") < 1e-8
+    J = problem.jacobian(xs)
+    assert J.rows == 2 and J.cols == 2
+
+
+def test_nonlinear_divergence():
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    problem = dl.NonlinearProblem(Cubic(V), random_form(V))
+    solver = dl.NonlinearSolver(rtol=1e-14, atol=1e-30, stol=0.0, max_it=1)
+    solver.problem = problem
+    x = V.zeros()
+    x.fill(1.0)
+    with pytest.raises(RuntimeError, match="diverged"):
+        solver.solve(x)
+    quiet = dl.NonlinearSolver(rtol=1e-14, atol=1e-30, stol=0.0, max_it=1, throw_on_divergence=False)
+    quiet.problem = problem
+    y = V.zeros()
+    y.fill(1.0)
+    r = quiet.solve(y)
+    assert not r.converged and r.iterations == 1
