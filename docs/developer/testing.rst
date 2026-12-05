@@ -35,8 +35,10 @@ machines with fewer cores.
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
    data) on open grids, pointwise maps, the partial derivatives of
-   pointwise binary operations and diagonal operators. Add every new
-   operator here.
+   pointwise binary operations and diagonal operators, and composed
+   operators (as linear, bilinear and nonlinear operators, partial
+   derivatives of two arguments, approximate WENO Jacobians, pointwise and
+   wedge nodes with shared subexpressions). Add every new operator here.
 ``test_topology.cpp``
    Cell counts with and without periodicity, strata order and ``DMStag``
    locations, incidence matrices as transposes of :math:`d`.
@@ -115,6 +117,19 @@ machines with fewer cores.
    following later changes of :math:`x`, partial derivatives of every binary
    operation against central differences); ``diagonal()``; and type errors
    for other degrees, boundary spaces and mismatched types.
+``test_composed.cpp``
+   Operator expressions and composed operators: application against the
+   hand composition; the structure analysis (constant, linear, affine,
+   bilinear, nonlinear, and the interior product schemes); ``as_linear``
+   against ``lie_derivative`` (action, matrix, ``assemble_into`` after the
+   parameter changes) in 1D–3D on periodic and bounded grids;
+   ``as_bilinear`` against ``fix_left``/``fix_right``; Taylor tests of exact
+   Jacobians with shared nodes, wedges, pointwise nodes and a vector-field
+   argument; the approximate WENO Jacobian equal to
+   ``InteriorProduct::linearization``; frozen nodes; partial derivatives of
+   two arguments, one reverse sweep for both, zero partials and Jacobians
+   following the point; the Lie derivative's Jacobian against its terms and
+   :math:`d L_X = L_X d`; and the type errors.
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -233,6 +248,13 @@ pairing adjoints, ``is_identity``, the Jacobian products of the Lie
 derivative and of a Python subclass of ``NonlinearOperator``, pointwise
 Jacobians, diagonal operators, and
 ``copy_boundary_values_from``).
+
+``python/tests/test_composed.py`` checks expressions and composed operators
+through the Python interface: application, structure, ``as_linear`` against
+``lie_derivative``, ``as_bilinear`` and partial derivatives with one reverse
+sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
+frozen nodes, and Lie derivatives, Python callables and Python subclasses of
+``LinearOperator`` and ``NonlinearOperator`` as nodes.
 
 ``python/tests/test_pointwise.py`` checks the pointwise functions, the
 ``Form`` arithmetic operators, Jacobians (Taylor test, central differences

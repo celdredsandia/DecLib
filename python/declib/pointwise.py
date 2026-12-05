@@ -9,6 +9,9 @@ the result being multiplied back by :math:`|\\sigma_i|`. Vector-valued forms
 act componentwise; other degrees raise ``TypeError``. A float argument
 stands for the de Rham map of that constant (:func:`constant`).
 
+Every function also accepts :class:`~declib.composed.Expr` arguments, and
+then builds a node of a composed operator instead of computing a form.
+
 The operators ``+``, ``-``, ``*``, ``/`` and ``**`` on :class:`~declib.forms.Form`
 use the same rules: sums, differences and scalar multiples are cochain
 operations (any degree), the others are pointwise.
@@ -226,11 +229,23 @@ class PointwiseBinaryMap:
         self._impl.derivative(argument, x._impl, y._impl, d._impl)
 
 
+def _is_expr(x) -> bool:
+    from declib.composed import Expr
+
+    return isinstance(x, Expr)
+
+
 def _unary(name: str, x: Form) -> Form:
+    if _is_expr(x):
+        return x._unary(name)
     return PointwiseMap(x.space, name)(x)
 
 
 def _binary(name: str, x: Form, y: Form) -> Form:
+    if _is_expr(x):
+        return x._binary(name, y)
+    if _is_expr(y):
+        return y._binary_reversed(name, x)
     return PointwiseBinaryMap(x.space, name)(x, y)
 
 
@@ -300,7 +315,14 @@ def abs(x: Form) -> Form:  # noqa: A001 - mirrors declib::pointwise::abs
 
 
 def pow(x: Form | float, y: Form | float) -> Form:  # noqa: A001 - mirrors declib::pointwise::pow
-    """:math:`x^y` for a form and a float exponent, two forms, or a float base and a form."""
+    """:math:`x^y` for a form and a float exponent, two forms, or a float base and a form.
+
+    Accepts :class:`~declib.composed.Expr` in place of forms, building a node.
+    """
+    if _is_expr(x) and not _is_expr(y) and not isinstance(y, Form):
+        return x._power(float(y))
+    if _is_expr(x) or _is_expr(y):
+        return _binary("pow", x, y)
     if isinstance(x, Form) and not isinstance(y, Form):
         return PointwiseMap.power(x.space, float(y))(x)
     if isinstance(x, Form):
@@ -315,9 +337,9 @@ def atan2(y: Form, x: Form) -> Form:
 
 def min(x: Form, y: Form | float) -> Form:  # noqa: A001 - mirrors declib::pointwise::min
     """Pointwise minimum with a form or a constant (derivative to ``x`` at ties)."""
-    return _binary("min", x, y if isinstance(y, Form) else constant(x.space, float(y)))
+    return _binary("min", x, y if isinstance(y, Form) or _is_expr(y) else constant(x.space, float(y)))
 
 
 def max(x: Form, y: Form | float) -> Form:  # noqa: A001 - mirrors declib::pointwise::max
     """Pointwise maximum with a form or a constant (derivative to ``x`` at ties)."""
-    return _binary("max", x, y if isinstance(y, Form) else constant(x.space, float(y)))
+    return _binary("max", x, y if isinstance(y, Form) or _is_expr(y) else constant(x.space, float(y)))

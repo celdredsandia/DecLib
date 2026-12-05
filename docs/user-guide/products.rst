@@ -4,7 +4,8 @@ Bilinear and nonlinear operators: wedge products, interior products and Lie deri
 This page covers the operators of exterior calculus that are not linear: the
 wedge product, the interior product and its exact pairing adjoint, the Lie
 derivative, pointwise algebra and special functions on 0-forms and
-n-forms, and the interfaces for nonlinear operators and functionals.
+n-forms, composed operators built from all of these, and the interfaces
+for nonlinear operators and functionals.
 Natural boundary data on the extended dual complex is described in
 :doc:`boundary-conditions`.
 
@@ -272,6 +273,8 @@ exactly for every scheme: closed forms stay closed.
   upwind; for WENO it leaves out the derivative of the weights, so Newton's
   method with it (for example through ``attach`` on a ``SNES``) converges
   like a Picard iteration.
+  It is a composed operator (see `Composed operators`_), so its Jacobian
+  products are forward and reverse sweeps.
 - :cpp:func:`declib::lie_derivative` returns :math:`L_X` as a
   :cpp:class:`declib::LinearOperator`, with matrices, for the schemes that
   are linear in the form: centered and upwind
@@ -515,6 +518,139 @@ scalar are pointwise.
    # A Python function, evaluated on the host with NumPy (slow):
    cube = dl.PointwiseMap(V, lambda s: s**3, lambda s: 3 * s**2)
 
+Composed operators
+------------------
+
+A :cpp:class:`declib::ComposedOperator` is an operator given by an
+expression of other operators: linear, bilinear and nonlinear operators,
+linear combinations and pointwise operations, combined freely. The
+expression is a graph of :cpp:class:`declib::Expr` nodes. Its leaves are
+*arguments*, the unknowns (``Expr::argument(space)``), and *parameters*,
+forms held by reference (``Expr::parameter(form)``) or owned constants
+(``Expr::constant(form)``). Calling an operator on expressions builds a
+node instead of computing a form:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Expression
+     - Node
+   * - ``(*A)(x)``, ``(*B)(a, b)``, ``(*F)(x)``
+     - a linear, bilinear or nonlinear operator applied
+   * - ``x + y``, ``x - y``, ``-x``, ``2.0 * x``, ``x / 2.0``
+     - linear combinations (any degree)
+   * - ``x * y``, ``x / y``, ``x + 1.0``, ``pointwise::exp(x)``, ``pow(x, p)``
+     - pointwise operations (0-forms and :math:`n`-forms only)
+
+Spaces are checked when a node is built, which throws ``TypeError`` for a
+mismatch, so a composed operator that exists is well typed. Using the same
+expression twice shares its node: it is evaluated once per application.
+``ComposedOperator::create(output, {arguments...})`` lists the arguments in
+order; an argument the output does not depend on is allowed, and a node that
+depends on an unlisted argument is a ``TypeError``.
+
+**Structure.** The graph is analysed when the operator is built, tracking the
+polynomial degree of every node in the arguments (linear operators keep the
+degree, combinations take the union, bilinear operators and pointwise
+products add degrees; anything else that depends on an argument is
+nonlinear). :cpp:func:`declib::ComposedOperator::structure` reports
+``Constant``, ``Linear``, ``Affine`` (linear plus a part independent of the
+arguments), ``Bilinear`` (two arguments, linear in each, every term
+depending on both) or ``Nonlinear``. The operator then has views:
+
+- ``as_linear()``, a :cpp:class:`declib::LinearOperator` for a linear
+  operator of one argument: its action evaluates the graph; transposes and
+  assembly come from its Jacobian, which does not depend on the point.
+- ``as_bilinear()``, a :cpp:class:`declib::BilinearOperator`, whose
+  ``fix_left(a)`` and ``fix_right(b)`` are the partial derivatives at the
+  fixed argument.
+- ``as_nonlinear()``, a :cpp:class:`declib::NonlinearOperator` for any
+  operator of one argument.
+
+Interior products count as bilinear only when the scheme is
+(``InteriorScheme::is_bilinear``, centered): the upwind side depends on the
+sign of :math:`X`, and WENO weights also on the form, so those are
+nonlinear in the corresponding argument
+(:cpp:func:`declib::BilinearOperator::is_linear_in_left`,
+:cpp:func:`declib::BilinearOperator::is_linear_in_right`).
+
+**Jacobians.** The partial derivative with respect to argument :math:`j` is
+built by the chain rule from the local derivative of every node: the
+operator itself for a linear node, ``fix_right(b)`` and ``fix_left(a)`` for a
+bilinear node, ``jacobian(x)`` for a nonlinear node, the diagonal partial
+derivatives for a pointwise node. It is available three ways, which agree:
+
+- :cpp:func:`declib::ComposedOperator::apply_jacobian`, a forward sweep
+  through the graph (Jacobian-vector product);
+- :cpp:func:`declib::ComposedOperator::apply_jacobian_transpose`, a reverse
+  sweep (vector-Jacobian product, the adjoint used for reverse-mode
+  differentiation), which accumulates over shared nodes and gives the
+  transposed partial derivatives for every argument at once;
+- :cpp:func:`declib::ComposedOperator::jacobian`, an
+  :cpp:type:`declib::OpPtr` holding the point by reference, whose action and
+  transpose are the sweeps and whose matrix is assembled from the algebra of
+  the local operators (sums and products of their matrices). It follows later
+  changes of the arguments and parameters, and ``assemble_into`` refills a
+  matrix after such a change.
+
+**Exact and approximate linearizations.** ``jacobian(x, kind)`` takes a
+:cpp:enum:`declib::Linearization`. ``Exact`` (the default) is the true
+derivative and throws ``TypeError`` naming a node that has none, such as an
+interior product with WENO weights in its form argument;
+:cpp:func:`declib::ComposedOperator::has_exact_jacobian` says whether every
+node has one. ``Approximate`` uses the exact derivative where a node has one
+and otherwise the node's cheaper linearization:
+``NonlinearOperator::approximate_jacobian`` or
+``BilinearOperator::approximate_jacobian_left`` and
+``approximate_jacobian_right`` (for the interior product, the
+reconstruction frozen at the current form,
+``InteriorProduct::linearization``; a nonlinear dependence with no
+approximation is dropped). A node can override this choice for approximate
+Jacobians with ``expr.linearized(rule)``; ``expr.frozen()`` drops the
+node's derivative entirely, treating it as a constant, which gives Picard
+linearizations and preconditioners. Rules do not affect exact Jacobians or
+the value of the operator.
+
+Natural boundary data and exterior values are data of the argument forms:
+nodes that read the arguments directly see them, and the Jacobians are the
+linear part, as for the operators they are built from.
+:cpp:class:`declib::LieDerivative` is a composed operator
+(``LieDerivative::composed``) with the form as argument and :math:`X` as a
+parameter.
+
+.. code-block:: cpp
+
+   using namespace declib;
+   // G(f) = exp(f) f and H(f) = f ^ d f, on straight 0-forms.
+   auto w = Wedge::create(V0, V1, CupProduct::create());
+   auto d0 = ExteriorDerivative::create(V0);
+   Expr f = Expr::argument(V0, "f");
+   auto G = ComposedOperator::create(pointwise::exp(f) * f, {f});
+   auto H = ComposedOperator::create((*w)(f, (*d0)(f)), {f});
+
+   // L(a) = d i_X a + i_X d a + nu a, upwind, as a linear operator.
+   Expr a = Expr::argument(V1, "a"), X = Expr::parameter(flux, "X");
+   auto L = ComposedOperator::create((*d1)((*ip1)(X, a)) + (*ip2)(X, (*dV)(a)) + nu * a, {a});
+   OpPtr A = L->as_linear();            // assemble, transpose, pairing adjoint
+   OpPtr J = G->jacobian(u);            // exact, assemblable
+   G->apply_jacobian_transpose(u, r, z); // reverse sweep: z = DG(u)^T r
+
+.. code-block:: python
+
+   from declib import pointwise as pw
+   f = dl.Expr.argument(V0, "f")
+   G = dl.ComposedOperator(pw.exp(f) * f + 2.0 * f, [f])
+   J = G.jacobian(u)                      # exact
+   Jp = G.jacobian(u, kind=dl.Linearization.APPROXIMATE)
+   G.apply_jacobian_transpose(u, r, z)   # reverse sweep: z = DG(u)^T r
+   F = G.as_nonlinear()
+
+In Python every operator class builds nodes when called on an ``Expr``,
+including Python subclasses of ``LinearOperator`` and ``NonlinearOperator``
+(called back from C++ for their action, Jacobian and transposes), and the
+functions of ``declib.pointwise`` accept ``Expr`` arguments.
+
 Nonlinear operators and functionals
 -----------------------------------
 
@@ -536,6 +672,11 @@ Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
   :cpp:func:`declib::NonlinearOperator::approximate_jacobian`, a cheaper
   linearization for preconditioning (by default ``jacobian`` itself). The
   adjoint of an approximate Jacobian is the adjoint of the approximation.
+
+- :cpp:func:`declib::NonlinearOperator::check_jacobian`, the Taylor
+  remainders :math:`|F(x + h v) - F(x) - h\, DF(x) v|` for halving
+  :math:`h`, which fall by about 4 per halving for an exact Jacobian; for
+  debugging Jacobians.
 
 Python subclasses get the same methods, defaulting to the transpose of
 their ``jacobian``.

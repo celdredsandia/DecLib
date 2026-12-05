@@ -10,6 +10,7 @@
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/operators/composed.hpp"
 #include "declib/operators/hodge_star.hpp"
 #include "declib/operators/interior_product.hpp"
 #include "declib/operators/linear_operator.hpp"
@@ -155,6 +156,16 @@ struct MaterialSet {
  * upwind reconstructions; for WENO it leaves out the derivative of the
  * weights, so Newton's method with it converges like a Picard iteration.
  *
+ * The operator is a ComposedOperator (composed()) with \f$\alpha\f$ as
+ * argument and \f$X\f$ as parameter; jacobian() is its Jacobian with
+ * Linearization::Exact for the centered and upwind reconstructions and
+ * Linearization::Approximate (InteriorProduct::approximate_jacobian_right(),
+ * which is InteriorProduct::linearization()) for WENO.
+ * apply_jacobian() and apply_jacobian_transpose() are its forward and
+ * reverse sweeps. For forms hosted on the dual complex of a grid with a
+ * non-periodic axis each of the two terms is one node, which adds the
+ * closure of the cut cells (see Inflow data below).
+ *
  * **Bundle-valued forms.** Forms take values in the global Cartesian frame
  * (see TrivialConnection), so for scalar and trivial bundles \f$L_X\f$ acts
  * on each fiber component. For the tangent and cotangent bundles the frame
@@ -224,19 +235,29 @@ public:
     /// @brief True for the centered and upwind reconstructions, false for WENO (jacobian() is then Picard).
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
 
+    /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().
+    void apply_jacobian(const Form& alpha, const Form& v, Form& y) const override;
+    /// @brief \f$J(\alpha)^T w\f$ by a reverse sweep of composed().
+    void apply_jacobian_transpose(const Form& alpha, const Form& w, Form& z) const override;
+
+    /**
+     * @brief The composed operator \f$\alpha \mapsto d\, i_X \alpha + i_X\, d\alpha\f$
+     *        (plus the fiber term) that implements apply() and the Jacobians.
+     */
+    [[nodiscard]] const ComposedOperator& composed() const noexcept;
+
     [[nodiscard]] std::string name() const override;
 
 private:
     LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme);
+    void check(const Form& alpha) const;
+    [[nodiscard]] Linearization kind() const noexcept;
 
     const Form* X_;
     SpacePtr space_;
     std::shared_ptr<const InteriorScheme> scheme_;
-    std::shared_ptr<const InteriorProduct> ik_;  // on k-forms, k >= 1
-    std::shared_ptr<const InteriorProduct> ik1_; // on (k+1)-forms, k < n
-    OpPtr d_;                                    // d on k-forms, k < n
-    OpPtr dm_;                                   // d on (k-1)-forms, k >= 1
-    OpPtr fiber_;                                // fiber term, tangent and cotangent bundles
+    std::shared_ptr<const ComposedOperator> G_;
+    bool needs_derivative_ = false; // k < n: the i_X d term
 };
 
 } // namespace declib

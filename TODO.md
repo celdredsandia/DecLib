@@ -181,11 +181,18 @@ special functions on forms, and a capability contract (action, adjoint
 action, assembly, adjoint assembly, Jacobian and Jacobian adjoint, each
 assembled and matrix-free) for every operator. Chris confirmed the plan's
 decisions on 2026-12-04. The groundwork and the capability contract (item 1 of
-its order of work) and the pointwise algebra (item 2) are done.
+its order of work), the pointwise algebra (item 2) and `Expr` with
+`ComposedOperator` (item 3) are done.
 
 Pointwise follow-ups: fuse chains of pointwise operations into one kernel
-(once `ComposedOperator` sees the chain), and cache the cell measures per
+(`ComposedOperator` now sees the chains), and cache the cell measures per
 space instead of recomputing them for every `PointwiseMap`.
+
+Composed-operator follow-ups: multiple outputs and `MultiOperator`
+Jacobians (with `MultiForm`, item 4); keep the symbolic phase of the
+products in assembled composed Jacobians (`MatProduct` reuse, plan C.3);
+evaluate independent branches of a graph without a temporary per node
+(each inner node owns one form now).
 
 Done when: every item of that plan is merged with its tests and docs, and
 the plan file is deleted.

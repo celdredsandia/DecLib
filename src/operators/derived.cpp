@@ -1,9 +1,8 @@
 #include "declib/operators/derived.hpp"
 
-#include <optional>
-
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/composed.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/velocity_gradient.hpp"
@@ -217,14 +216,21 @@ void derive_exterior(const Form& alpha, Form& da)
 // True if L_X of alpha needs the boundary fluxes of a dual-hosted form: alpha
 // is hosted on the dual complex, has inflow data and the grid has a
 // non-periodic axis.
-bool needs_boundary_fluxes(const Form& alpha)
+// True if @p space is hosted on the dual complex of a grid with a
+// non-periodic axis: its boundary cells are cut by the boundary.
+bool has_cut_cells(const FormSpace& space)
 {
-    if (!alpha.has_exterior_values() || alpha.space().cells().complex != Complex::Dual) return false;
+    if (space.cells().complex != Complex::Dual) return false;
     DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
-    DECLIB_PETSC(DMStagGetBoundaryTypes(alpha.space().dm(), &bt[0], &bt[1], &bt[2]));
-    for (int a = 0; a < alpha.space().manifold().dimension(); ++a)
+    DECLIB_PETSC(DMStagGetBoundaryTypes(space.dm(), &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < space.manifold().dimension(); ++a)
         if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
     return false;
+}
+
+bool needs_boundary_fluxes(const Form& alpha)
+{
+    return alpha.has_exterior_values() && has_cut_cells(alpha.space());
 }
 
 // Inflow data on alpha need one ghost layer more than the scheme reads for
@@ -280,38 +286,124 @@ private:
     bool trace_;
 };
 
-// beta -> d i_X^(alpha) beta + i_X^(d alpha) d beta, the reconstruction
-// frozen at alpha and at d alpha. Holds X and alpha by reference; d alpha is
-// recomputed when alpha changes.
-class LieLinearization final : public LinearOperator {
+// d followed by derive_exterior: d alpha with the exterior values of d alpha
+// derived from those of alpha. Linear, with d's transpose and matrix
+// (exterior values are data, not part of the linear part). @p d may carry
+// more linear terms with d's spaces (DualDerivative's Jacobian).
+class DerivativeWithExterior final : public LinearOperator {
 public:
-    LieLinearization(std::shared_ptr<const LieDerivative> L, const Form& X, const Form& alpha,
-                     const std::shared_ptr<const InteriorProduct>& ik, const std::shared_ptr<const InteriorProduct>& ik1,
-                     OpPtr d, OpPtr dm)
-        : L_(std::move(L)), alpha_(&alpha), d_(std::move(d))
+    explicit DerivativeWithExterior(OpPtr d) : d_(std::move(d)) {}
+    const SpacePtr& domain() const noexcept override { return d_->domain(); }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
+    void apply(const Form& x, Form& y) const override
     {
-        OpPtr di, id;
-        if (ik) {
-            const OpPtr lin = ik->linearization(X, alpha);
-            di = dm * lin;
-            if (needs_boundary_fluxes(alpha))
-                di = di + OpPtr(std::make_shared<const BoundaryClosure>(ik->kernel(), X, ik->range(), dm->range(),
-                                                                        false)) *
-                              lin;
-        }
-        if (ik1) {
-            da_.emplace(d_->range());
-            ik1_ = ik1;
-            OpPtr dd = d_;
-            if (needs_boundary_fluxes(alpha))
-                dd = dd + OpPtr(std::make_shared<const BoundaryClosure>(ik1->kernel(), X, alpha.space_ptr(),
-                                                                        d_->range(), true));
-            id = ik1->linearization(X, *da_) * dd;
-        }
-        op_ = di && id ? di + id : (di ? di : id);
+        d_->apply(x, y);
+        derive_exterior(x, y);
     }
-    const SpacePtr& domain() const noexcept override { return L_->domain(); }
-    const SpacePtr& range() const noexcept override { return L_->range(); }
+    void apply_transpose(const Form& y, Form& x) const override { d_->apply_transpose(y, x); }
+    Mat assemble(MatType type) const override { return d_->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return d_->assemble_transpose(type); }
+    std::string name() const override { return d_->name(); }
+
+private:
+    OpPtr d_;
+};
+
+// The nodes of L_X for a dual-hosted form on a grid with a non-periodic
+// axis, one per term (DualFluxDivergence, DualInteriorDerivative). With
+// inflow data on alpha they add the closure of its cut cells; without, they
+// give the plain terms. Whether alpha has inflow data is only known when
+// they are applied, so they are nonlinear nodes whose Jacobian is the
+// linear part at alpha.
+
+// alpha -> d i_X alpha, plus the boundary fluxes of the cut cells (see
+// detail::InteriorKernel::add_boundary_fluxes): the d i_X term in one node,
+// since the fluxes need both t = i_X alpha and the inflow data of alpha.
+// Holds X by reference.
+class DualFluxDivergence final : public NonlinearOperator {
+public:
+    DualFluxDivergence(const Form& X, SpacePtr space, std::shared_ptr<const InteriorProduct> ik, OpPtr d)
+        : X_(&X), space_(std::move(space)), ik_(std::move(ik)), d_(std::move(d)), t_(ik_->range()->zeros()),
+          closure_(std::make_shared<const BoundaryClosure>(ik_->kernel(), X, ik_->range(), d_->range(), false))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return space_; }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
+    void apply(const Form& alpha, Form& y) const override
+    {
+        ik_->apply(*X_, alpha, t_);
+        d_->apply(t_, y);
+        if (needs_boundary_fluxes(alpha)) ik_->kernel()->add_boundary_fluxes(*X_, alpha, t_, y);
+    }
+    // (d + closure) i_X^(alpha): the reconstruction frozen at alpha.
+    OpPtr jacobian(const Form& alpha) const override
+    {
+        const OpPtr lin = ik_->linearization(*X_, alpha);
+        return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * lin;
+    }
+    bool has_exact_jacobian() const noexcept override { return ik_->scheme().is_linear_in_form(); }
+    std::string name() const override { return "d i_X (cut cells)"; }
+
+private:
+    const Form* X_;
+    SpacePtr space_;
+    std::shared_ptr<const InteriorProduct> ik_;
+    OpPtr d_;
+    mutable Form t_;
+    OpPtr closure_;
+};
+
+// alpha -> d alpha with its exterior values (DerivativeWithExterior), plus
+// the trace of alpha on the pieces of the cut cells in the boundary (see
+// detail::InteriorKernel::add_boundary_traces, from the kernel of
+// i_X on d alpha). Holds X by reference.
+class DualDerivative final : public NonlinearOperator {
+public:
+    DualDerivative(const Form& X, std::shared_ptr<const detail::InteriorKernel> kernel, OpPtr d)
+        : X_(&X), kernel_(std::move(kernel)), d_(std::move(d)),
+          trace_(std::make_shared<const BoundaryClosure>(kernel_, X, d_->domain(), d_->range(), true))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return d_->domain(); }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
+    void apply(const Form& alpha, Form& y) const override
+    {
+        d_->apply(alpha, y);
+        // y is the node's own form, reused: the traces subtract from its
+        // exterior values, so they start from zero.
+        if (alpha.has_exterior_values()) DECLIB_PETSC(VecSet(y.exterior_vec_mut(), 0));
+        derive_exterior(alpha, y);
+        if (needs_boundary_fluxes(alpha)) kernel_->add_boundary_traces(*X_, alpha, y);
+    }
+    // d (+ the outflow traces), as a DerivativeWithExterior: the tangents it
+    // maps carry no stale exterior values into i_X.
+    OpPtr jacobian(const Form& alpha) const override
+    {
+        return std::make_shared<const DerivativeWithExterior>(needs_boundary_fluxes(alpha) ? d_ + trace_ : d_);
+    }
+    std::string name() const override { return d_->name() + " (cut cells)"; }
+
+private:
+    const Form* X_;
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    OpPtr d_;
+    OpPtr trace_;
+};
+
+// The Jacobian of DualInteriorDerivative at alpha: i_X frozen at
+// d alpha (with its exterior values and traces, which set how the cut cells
+// are read) after the Jacobian of DualDerivative. Holds X and alpha by
+// reference and recomputes d alpha when either changes.
+class DualInteriorJacobian final : public LinearOperator {
+public:
+    DualInteriorJacobian(const Form& X, const Form& alpha, NonlinearPtr dnode,
+                         const std::shared_ptr<const InteriorProduct>& ik1)
+        : X_(&X), alpha_(&alpha), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
+    {
+        op_ = ik1->linearization(X, da_) * dnode_->jacobian(alpha);
+    }
+    const SpacePtr& domain() const noexcept override { return op_->domain(); }
+    const SpacePtr& range() const noexcept override { return op_->range(); }
     void apply(const Form& x, Form& y) const override
     {
         refresh();
@@ -327,30 +419,59 @@ public:
         refresh();
         return op_->assemble(type);
     }
-    std::string name() const override { return "D" + L_->name(); }
-
-protected:
-    PetscObjectState cache_key() const override { return L_->vector_field().state() + alpha_->state(); }
+    Mat assemble_transpose(MatType type) const override
+    {
+        refresh();
+        return op_->assemble_transpose(type);
+    }
+    std::string name() const override { return "linearized i_X d (cut cells)"; }
 
 private:
     void refresh() const
     {
-        if (!da_) return;
-        const PetscObjectState s = alpha_->state();
+        const PetscObjectState s = alpha_->state() + X_->state();
         if (s == seen_) return;
-        d_->apply(*alpha_, *da_);
-        derive_exterior(*alpha_, *da_);
-        if (needs_boundary_fluxes(*alpha_)) ik1_->kernel()->add_boundary_traces(L_->vector_field(), *alpha_, *da_);
+        dnode_->apply(*alpha_, da_);
         seen_ = s;
     }
 
-    std::shared_ptr<const LieDerivative> L_;
+    const Form* X_;
     const Form* alpha_;
-    OpPtr d_;
-    std::shared_ptr<const InteriorProduct> ik1_;
-    mutable std::optional<Form> da_;
+    NonlinearPtr dnode_;
+    mutable Form da_;
     mutable PetscObjectState seen_ = -1;
     OpPtr op_;
+};
+
+// alpha -> i_X d alpha, with d alpha from DualDerivative: the i_X d term in
+// one node, since i_X reads the cut cells of d alpha by its exterior values
+// (InteriorProduct::linearization() at d alpha, not fix_left()). Holds X by
+// reference.
+class DualInteriorDerivative final : public NonlinearOperator {
+public:
+    DualInteriorDerivative(const Form& X, std::shared_ptr<const InteriorProduct> ik1, NonlinearPtr dnode)
+        : X_(&X), ik1_(std::move(ik1)), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return dnode_->domain(); }
+    const SpacePtr& range() const noexcept override { return ik1_->range(); }
+    void apply(const Form& alpha, Form& y) const override
+    {
+        dnode_->apply(alpha, da_);
+        ik1_->apply(*X_, da_, y);
+    }
+    OpPtr jacobian(const Form& alpha) const override
+    {
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_);
+    }
+    bool has_exact_jacobian() const noexcept override { return ik1_->scheme().is_linear_in_form(); }
+    std::string name() const override { return "i_X d (cut cells)"; }
+
+private:
+    const Form* X_;
+    std::shared_ptr<const InteriorProduct> ik1_;
+    NonlinearPtr dnode_;
+    mutable Form da_;
 };
 
 } // namespace
@@ -360,15 +481,36 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
 {
     const int n = space_->manifold().dimension();
     const int k = space_->type().degree;
+    // L_X alpha = d i_X alpha + i_X d alpha (+ fiber term), as a composed
+    // operator in alpha with X as a parameter.
+    const Expr alpha = Expr::argument(space_, "alpha");
+    const Expr x = Expr::parameter(X, "X");
+    // Dual-hosted forms on a grid with a non-periodic axis close their cut
+    // cells with nodes of their own (DualFluxDivergence, DualDerivative).
+    const bool cut = has_cut_cells(*space_);
+    Expr L;
     if (k >= 1) {
-        ik_ = InteriorProduct::create(X.space_ptr(), space_, scheme_);
-        dm_ = derivative(ik_->range());
+        const auto ik = InteriorProduct::create(X.space_ptr(), space_, scheme_);
+        const OpPtr d = derivative(ik->range());
+        if (cut)
+            L = (*std::make_shared<const DualFluxDivergence>(X, space_, ik, d))(alpha);
+        else
+            L = (*d)((*ik)(x, alpha));
     }
     if (k < n) {
-        d_ = derivative(space_);
-        ik1_ = InteriorProduct::create(X.space_ptr(), d_->range(), scheme_);
+        const OpPtr d = derivative(space_);
+        const auto ik1 = InteriorProduct::create(X.space_ptr(), d->range(), scheme_);
+        Expr t;
+        if (cut)
+            t = (*std::make_shared<const DualInteriorDerivative>(
+                X, ik1, std::make_shared<const DualDerivative>(X, ik1->kernel(), d)))(alpha);
+        else
+            t = (*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha));
+        L = L ? L + t : t;
+        needs_derivative_ = true;
     }
-    fiber_ = fiber_term(X, space_, "LieDerivative");
+    if (const OpPtr fiber = fiber_term(X, space_, "LieDerivative")) L = L + (*fiber)(alpha);
+    G_ = ComposedOperator::create(L, {alpha}, "L_X(" + scheme_->name() + ")");
 }
 
 std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpacePtr space,
@@ -386,45 +528,47 @@ const SpacePtr& LieDerivative::domain() const noexcept { return space_; }
 
 const SpacePtr& LieDerivative::range() const noexcept { return space_; }
 
+void LieDerivative::check(const Form& alpha) const
+{
+    if (!alpha.space().same_type_as(*space_))
+        throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
+    check_exterior(alpha, *scheme_, needs_derivative_, name());
+}
+
 void LieDerivative::apply(const Form& alpha, Form& y) const
 {
-    if (!alpha.space().same_type_as(*space_) || !y.space().same_type_as(*space_))
+    check(alpha);
+    if (!y.space().same_type_as(*space_))
         throw TypeError(name() + ": forms do not match the space " + to_string(space_->type()));
-    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
-    y.fill(0);
-    if (ik_) {
-        // d i_X alpha
-        Form t = ik_->range()->zeros();
-        ik_->apply(*X_, alpha, t);
-        dm_->apply(t, y);
-        // The flux through the faces of cut dual cells that lie in the boundary.
-        if (needs_boundary_fluxes(alpha)) ik_->kernel()->add_boundary_fluxes(*X_, alpha, t, y);
-    }
-    if (ik1_) {
-        // i_X d alpha
-        Form da = d_->range()->zeros();
-        d_->apply(alpha, da);
-        derive_exterior(alpha, da);
-        // d on cut dual cells: the piece of alpha in the boundary.
-        if (needs_boundary_fluxes(alpha)) ik1_->kernel()->add_boundary_traces(*X_, alpha, da);
-        Form t = space_->zeros();
-        ik1_->apply(*X_, da, t);
-        y.axpy(1, t);
-    }
-    if (fiber_) fiber_->apply_add(alpha, y);
+    G_->apply(alpha, y);
 }
 
 bool LieDerivative::has_exact_jacobian() const noexcept { return scheme_->is_linear_in_form(); }
 
+Linearization LieDerivative::kind() const noexcept
+{
+    return has_exact_jacobian() ? Linearization::Exact : Linearization::Approximate;
+}
+
 OpPtr LieDerivative::jacobian(const Form& alpha) const
 {
-    if (!alpha.space().same_type_as(*space_))
-        throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
-    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
-    const OpPtr J = std::make_shared<const LieLinearization>(
-        std::static_pointer_cast<const LieDerivative>(shared_from_this()), *X_, alpha, ik_, ik1_, d_, dm_);
-    return fiber_ ? J + fiber_ : J;
+    check(alpha);
+    return G_->jacobian(alpha, kind());
 }
+
+void LieDerivative::apply_jacobian(const Form& alpha, const Form& v, Form& y) const
+{
+    check(alpha);
+    G_->apply_jacobian(alpha, v, y, kind());
+}
+
+void LieDerivative::apply_jacobian_transpose(const Form& alpha, const Form& w, Form& z) const
+{
+    check(alpha);
+    G_->apply_jacobian_transpose(alpha, w, z, kind());
+}
+
+const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }
 
 std::string LieDerivative::name() const { return "L_X(" + scheme_->name() + ")"; }
 

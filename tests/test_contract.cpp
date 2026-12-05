@@ -327,6 +327,54 @@ TEST(Contract, PointwiseOperators)
             }
 }
 
+TEST(Contract, ComposedOperators)
+{
+    // Composed operators as linear, bilinear and nonlinear operators, and
+    // the partial derivatives of an operator of two arguments.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const Form Xf = test::random_form(XS);
+                const Expr X = Expr::parameter(Xf, "X"), Xa = Expr::argument(XS, "X");
+                const auto L = [&](const std::string& what) { return label(n, m, periodic, "composed " + what); };
+                for (int k = 1; k <= n; ++k)
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        const Form af = test::random_form(V);
+                        const Expr a = Expr::argument(V, "a");
+                        const auto up = InteriorProduct::create(XS, V, ExtrusionScheme::upwind());
+                        const auto ce = InteriorProduct::create(XS, V, ExtrusionScheme::centered());
+                        const auto d = ExteriorDerivative::create(up->range());
+                        const auto lin = ComposedOperator::create((*d)((*up)(X, a)) + 2.0 * a, {a});
+                        check_linear_contract(lin->as_linear(), L(kname("d i_X + 2 on ", k, o)));
+                        // Not bilinear: the a/2 term does not depend on X.
+                        const auto bil = ComposedOperator::create((*d)((*ce)(Xa, a)) - a * 0.5, {Xa, a});
+                        EXPECT_EQ(bil->structure(), Structure::Nonlinear);
+                        const auto bi = ComposedOperator::create((*d)((*ce)(Xa, a)), {Xa, a})->as_bilinear();
+                        check_linear_contract(bi->fix_left(Xf), L(kname("d i_X fix_left on ", k, o)));
+                        check_linear_contract(bi->fix_right(af), L(kname("d i_X fix_right on ", k, o)));
+                        const std::vector<const Form*> x{&Xf, &af};
+                        check_linear_contract(bil->jacobian(x, 0), L(kname("d i_X - a/2 partial X on ", k, o)));
+                        check_linear_contract(bil->jacobian(x, 1), L(kname("d i_X - a/2 partial a on ", k, o)));
+                        const auto we = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5));
+                        const auto nl = ComposedOperator::create((*d)((*we)(X, a)) + a, {a})->as_nonlinear();
+                        test::check_nonlinear_contract(*nl, af, L(kname("d i_X(weno) + 1 on ", k, o)));
+                    }
+                // Pointwise nodes and wedges with shared nodes, on 0-forms.
+                const auto V0 = M->space(0, Orientation::Straight);
+                const auto w00 = Wedge::create(V0, V0, CupProduct::create());
+                Form x = test::random_form(V0);
+                VecScale(x.global_vec(), 0.25);
+                VecShift(x.global_vec(), 1);
+                const Expr f = Expr::argument(V0, "f");
+                const Expr ff = (*w00)(f, f);
+                const auto G = ComposedOperator::create(pointwise::log(ff) * f + ff / f, {f});
+                test::check_nonlinear_contract(*G->as_nonlinear(), x, L("pointwise and wedge"));
+            }
+}
+
 TEST(Contract, MatrixFreeTransposesNeedNoAssembly)
 {
     // The frozen wedge and interior product operators transpose without

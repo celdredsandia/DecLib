@@ -221,6 +221,12 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
 
 VectorRepresentation InteriorProduct::representation() const noexcept { return representation_; }
 
+bool InteriorProduct::is_linear_in_left() const noexcept { return scheme_->is_bilinear(); }
+
+bool InteriorProduct::is_linear_in_right() const noexcept { return scheme_->is_linear_in_form(); }
+
+OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
+
 const InteriorScheme& InteriorProduct::scheme() const noexcept { return *scheme_; }
 const SpacePtr& InteriorProduct::left() const noexcept { return vector_space_; }
 const SpacePtr& InteriorProduct::right() const noexcept { return form_space_; }

@@ -78,6 +78,7 @@ try:
     )
     from declib.topology import Boundary, CellSet, StagTopology
     from declib import pointwise
+    from declib.composed import ComposedOperator, Expr, Linearization, Structure
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
 except ImportError as _err:
     if _err.name and _err.name.startswith("declib.") and _err.name != "declib._core":
@@ -115,8 +116,10 @@ __all__ = [
     "EssentialCondition",
     "FieldKind",
     "CoefficientAverage",
+    "ComposedOperator",
     "MaterialSeries",
     "Material",
+    "Expr",
     "ExteriorDerivative",
     "ExtrusionScheme",
     "FiberProduct",
@@ -130,6 +133,7 @@ __all__ = [
     "InnerProduct",
     "InteriorProduct",
     "LieDerivative",
+    "Linearization",
     "LinearOperator",
     "NonlinearOperator",
     "SnesResidual",
@@ -145,6 +149,7 @@ __all__ = [
     "VectorRepresentation",
     "Side",
     "StagTopology",
+    "Structure",
     "UniformGeometry",
     "Wedge",
     "apply_essential",

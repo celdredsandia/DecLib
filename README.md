@@ -61,6 +61,13 @@ Implemented and tested on CPU (OpenMP backend):
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
   functors (`PointwiseMap`, `PointwiseBinaryMap`, `declib::pointwise`), with
   exact diagonal Jacobians.
+- Composed operators (`Expr`, `ComposedOperator`): any expression of
+  linear, bilinear and nonlinear operators, linear combinations and
+  pointwise operations, with its structure found from the graph (linear,
+  affine, bilinear, nonlinear), views as linear, bilinear and nonlinear
+  operators, and exact or approximate Jacobians (per-node rules, frozen
+  nodes) by forward sweeps, reverse sweeps (adjoints) and assembled from
+  the algebra. `LieDerivative` is one.
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in

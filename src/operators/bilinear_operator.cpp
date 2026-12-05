@@ -71,6 +71,16 @@ OpPtr BilinearOperator::fix_right(const Form& b) const
     return std::make_shared<const FixedArgument>(shared_from_this(), b, false);
 }
 
+OpPtr BilinearOperator::approximate_jacobian_left(const Form& /*a*/, const Form& b) const
+{
+    return is_linear_in_left() ? fix_right(b) : nullptr;
+}
+
+OpPtr BilinearOperator::approximate_jacobian_right(const Form& a, const Form& /*b*/) const
+{
+    return is_linear_in_right() ? fix_left(a) : nullptr;
+}
+
 std::string BilinearOperator::name() const { return "BilinearOperator"; }
 
 } // namespace declib

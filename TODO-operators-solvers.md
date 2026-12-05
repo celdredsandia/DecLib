@@ -852,9 +852,17 @@ docs, tests and Python mirror in the same pull request.
    any degree, pointwise products, quotients and sums with scalars), with
    Python (`declib.pointwise`, `Form` operators, Python callables on the
    host). Not done here: fusing chains of pointwise nodes (with item 3).
-3. **`Expr` and `ComposedOperator`** with exact and approximate Jacobians,
+3. **`Expr` and `ComposedOperator`** (done) with exact and approximate Jacobians,
    their adjoints (reverse sweep), pointwise nodes, single-space only
-   (Jacobians as `OpPtr`), `LieDerivative` reimplemented.
+   (Jacobians as `OpPtr`), `LieDerivative` reimplemented. Done as planned,
+   plus: several arguments with one `OpPtr` partial derivative each and one
+   reverse sweep for all of them; `BilinearOperator::is_linear_in_left`,
+   `is_linear_in_right`, `approximate_jacobian_left` and
+   `approximate_jacobian_right` (the interior product's is its
+   linearization); `NonlinearOperator::check_jacobian` (C.4); Python
+   subclasses of `LinearOperator` and `NonlinearOperator` as nodes (called
+   back from C++). Not done here: the outputs are a single form (multiple
+   outputs come with `MultiForm`), and pointwise chains are not fused.
 4. **`MultiFormSpace`, `MultiForm`, `MultiOperator`** and
    `BilinearOperator::jacobian`, then multi-argument
    composed operators with `MultiOperator` Jacobians.

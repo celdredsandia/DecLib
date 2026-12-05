@@ -14,6 +14,8 @@
 
 namespace declib {
 
+class Expr;
+
 /**
  * @brief A bilinear map \f$B : U \times V \to W\f$ between form spaces.
  *
@@ -46,6 +48,9 @@ public:
     /// @brief Convenience: a new form \f$B(a, b)\f$ in range().
     [[nodiscard]] Form operator()(const Form& a, const Form& b) const;
 
+    /// @brief The expression node \f$B(a, b)\f$ (see Expr, ComposedOperator); Expr is declared with ComposedOperator.
+    [[nodiscard]] Expr operator()(const Expr& a, const Expr& b) const;
+
     /**
      * @brief The linear operator \f$b \mapsto B(a, b)\f$.
      *
@@ -56,6 +61,38 @@ public:
 
     /// @brief The linear operator \f$a \mapsto B(a, b)\f$. Holds @p b by reference.
     [[nodiscard]] virtual OpPtr fix_right(const Form& b) const;
+
+    /**
+     * @brief True when \f$B(a, b)\f$ is linear in \f$a\f$ for fixed \f$b\f$,
+     *        so that fix_right() is the exact derivative with respect to \f$a\f$.
+     *
+     * Composed operators (ComposedOperator) use it for their structure and
+     * exact Jacobians. The default is true.
+     */
+    [[nodiscard]] virtual bool is_linear_in_left() const noexcept { return true; }
+
+    /// @brief True when \f$B(a, b)\f$ is linear in \f$b\f$, so that fix_left() is exact. The default is true.
+    [[nodiscard]] virtual bool is_linear_in_right() const noexcept { return true; }
+
+    /**
+     * @brief An approximate derivative with respect to \f$a\f$ at \f$(a, b)\f$,
+     *        or null when the approximation drops it (treats \f$a\f$ as constant).
+     *
+     * Used by the approximate Jacobians of composed operators. The default
+     * is fix_right(b) when is_linear_in_left(), null otherwise. Holds its
+     * arguments by reference.
+     */
+    [[nodiscard]] virtual OpPtr approximate_jacobian_left(const Form& a, const Form& b) const;
+
+    /**
+     * @brief An approximate derivative with respect to \f$b\f$ at \f$(a, b)\f$,
+     *        or null when the approximation drops it.
+     *
+     * The default is fix_left(a) when is_linear_in_right(), null otherwise;
+     * InteriorProduct returns its Picard linearization(). Holds its arguments
+     * by reference.
+     */
+    [[nodiscard]] virtual OpPtr approximate_jacobian_right(const Form& a, const Form& b) const;
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;
