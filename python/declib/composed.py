@@ -1,0 +1,353 @@
+"""Operator expressions and composed operators.
+
+Mirror of the C++ :cpp:class:`declib::Expr` and
+:cpp:class:`declib::ComposedOperator`. An :class:`Expr` is a node of a
+graph whose leaves are arguments (the unknowns) and parameters (forms
+held by reference); calling an operator on an :class:`Expr` builds a node
+instead of computing a form:
+
+>>> import declib as dl
+>>> from declib import pointwise as pw
+>>> topo = dl.StagTopology(cells=(8, 8))
+>>> M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+>>> V0 = M.space(0, dl.Orientation.STRAIGHT)
+>>> d0 = dl.ExteriorDerivative(V0)
+>>> f = dl.Expr.argument(V0, "f")
+>>> G = dl.ComposedOperator(pw.exp(f) * f + 2.0 * f, [f])
+>>> G.structure
+<Structure.NONLINEAR: 'nonlinear'>
+
+The composed operator evaluates the graph, and differentiates it with a
+forward sweep (:meth:`ComposedOperator.apply_jacobian`), a reverse sweep
+(:meth:`ComposedOperator.apply_jacobian_transpose`) or symbolically
+(:meth:`ComposedOperator.jacobian`, which can be assembled).
+"""
+
+from __future__ import annotations
+
+import enum
+from collections.abc import Sequence
+
+from declib import _core
+from declib.forms import Form, FormSpace
+from declib.operators import BilinearOperator, LinearOperator, NonlinearOperator, _Wrapped
+
+__all__ = ["Expr", "ComposedOperator", "Linearization", "Structure"]
+
+
+class Linearization(enum.Enum):
+    """How a node is linearized; mirror of :cpp:enum:`declib::Linearization`."""
+
+    EXACT = "exact"
+    """The true derivative."""
+    APPROXIMATE = "approximate"
+    """The operator's cheaper linearization (for example the frozen WENO weights)."""
+    FROZEN = "frozen"
+    """The derivative of the node is dropped in approximate Jacobians."""
+
+
+class Structure(enum.Enum):
+    """The structure of a composed operator; mirror of :cpp:enum:`declib::Structure`."""
+
+    CONSTANT = "constant"
+    """Does not depend on any argument."""
+    LINEAR = "linear"
+    """Linear in its arguments, with no constant part."""
+    AFFINE = "affine"
+    """Linear plus a part that depends on no argument."""
+    BILINEAR = "bilinear"
+    """Two arguments, linear in each, every term depending on both."""
+    NONLINEAR = "nonlinear"
+    """Anything else."""
+
+
+class Expr:
+    """A node of an operator expression; mirror of :cpp:class:`declib::Expr`.
+
+    Build leaves with :meth:`argument`, :meth:`parameter` and
+    :meth:`constant`, and inner nodes by calling a
+    :class:`~declib.operators.LinearOperator`,
+    :class:`~declib.operators.BilinearOperator` or
+    :class:`~declib.operators.NonlinearOperator` on expressions, with
+    ``+``, ``-``, scalar ``*`` and ``/`` (linear combinations, any degree),
+    with ``*``, ``/``, ``**`` between expressions or a float added to an
+    expression (pointwise, 0-forms and :math:`n`-forms), and with the
+    functions of :mod:`declib.pointwise`. Spaces are checked when a node is
+    built (``TypeError``). Using the same expression twice shares its node.
+    """
+
+    space: FormSpace
+    """Space of the node's value."""
+
+    def __init__(self):
+        raise TypeError("build expressions with Expr.argument, Expr.parameter, Expr.constant or operators")
+
+    @classmethod
+    def _make(cls, impl, space: FormSpace, refs: tuple = ()) -> Expr:
+        out = cls.__new__(cls)
+        out._impl, out.space, out._refs = impl, space, refs
+        return out
+
+    @staticmethod
+    def argument(space: FormSpace, name: str = "") -> Expr:
+        """A new argument (unknown) in ``space``; list it among the arguments of :class:`ComposedOperator`."""
+        return Expr._make(_core.Expr.argument(space._impl, name), space)
+
+    @staticmethod
+    def parameter(form: Form, name: str = "") -> Expr:
+        """A parameter: ``form`` held by reference, so later changes of it are seen."""
+        return Expr._make(_core.Expr.parameter(form._impl, name), form.space, (form,))
+
+    @staticmethod
+    def constant(form: Form, name: str = "") -> Expr:
+        """A constant: a copy of ``form``."""
+        return Expr._make(_core.Expr.constant(form._impl, name), form.space)
+
+    @property
+    def name(self) -> str:
+        """The node's name."""
+        return self._impl.name()
+
+    @property
+    def is_argument(self) -> bool:
+        """Whether the node is an argument."""
+        return self._impl.is_argument()
+
+    def linearized(self, rule: Linearization) -> Expr:
+        """This node with linearization rule ``rule`` for approximate Jacobians (a new node)."""
+        return Expr._make(self._impl.linearized(rule.value), self.space, self._refs)
+
+    def frozen(self) -> Expr:
+        """``linearized(Linearization.FROZEN)``: a constant for approximate Jacobians."""
+        return self.linearized(Linearization.FROZEN)
+
+    # Node builders used by the operators' __call__ and by declib.pointwise.
+    def _apply_linear(self, op: LinearOperator) -> Expr:
+        # A C++ handle when the operator has one; otherwise its Python
+        # apply() and apply_transpose() are called back from C++.
+        return Expr._make(_core.Expr.python_linear(op, self._impl), op.range, self._refs + (op,))
+
+    def _apply_nonlinear(self, op: NonlinearOperator) -> Expr:
+        impl = getattr(op, "_impl", None)
+        if isinstance(impl, (_core.PointwiseMap, _core.LieDerivative, _core.NonlinearOperator)):
+            node = _core.Expr.nonlinear(impl, self._impl)
+        else:  # implemented in Python: called back from C++
+            node = _core.Expr.python_nonlinear(op, op.domain._impl, op.range._impl, self._impl)
+        return Expr._make(node, op.range, self._refs + (op,))
+
+    @staticmethod
+    def _apply_bilinear(op: BilinearOperator, a: Expr, b: Expr) -> Expr:
+        return Expr._make(_core.Expr.bilinear(op._impl, a._impl, b._impl), op.range, a._refs + b._refs + (op,))
+
+    def _unary(self, f: str) -> Expr:
+        return Expr._make(_core.Expr.unary(f, self._impl), self.space, self._refs)
+
+    def _power(self, p: float) -> Expr:
+        return Expr._make(_core.Expr.power(self._impl, float(p)), self.space, self._refs)
+
+    def _as_expr(self, other: Expr | Form | float) -> Expr:
+        if isinstance(other, Expr):
+            return other
+        if isinstance(other, Form):
+            return Expr.constant(other)
+        from declib import pointwise
+
+        return Expr.constant(pointwise.constant(self.space, float(other)), str(other))
+
+    def _binary(self, op: str, other: Expr | Form | float) -> Expr:
+        other = self._as_expr(other)
+        return Expr._make(_core.Expr.binary(op, self._impl, other._impl), self.space, self._refs + other._refs)
+
+    def _binary_reversed(self, op: str, other: Form | float) -> Expr:
+        return self._as_expr(other)._binary(op, self)
+
+    def _combine(self, coeffs: Sequence[float], exprs: Sequence[Expr]) -> Expr:
+        refs = tuple(r for e in exprs for r in e._refs)
+        return Expr._make(_core.Expr.combination([float(c) for c in coeffs], [e._impl for e in exprs]),
+                          self.space, refs)
+
+    def __add__(self, other) -> Expr:
+        if isinstance(other, Expr):
+            return self._combine((1, 1), (self, other))
+        return Expr._make(_core.Expr.add_scalar(self._impl, float(other)), self.space, self._refs)
+
+    def __radd__(self, other) -> Expr:
+        return self.__add__(other)
+
+    def __sub__(self, other) -> Expr:
+        if isinstance(other, Expr):
+            return self._combine((1, -1), (self, other))
+        return self.__add__(-float(other))
+
+    def __rsub__(self, other) -> Expr:
+        return (-self).__add__(other)
+
+    def __neg__(self) -> Expr:
+        return self._combine((-1,), (self,))
+
+    def __mul__(self, other) -> Expr:
+        if isinstance(other, Expr):
+            return self._binary("multiply", other)
+        return self._combine((float(other),), (self,))
+
+    def __rmul__(self, other) -> Expr:
+        return self.__mul__(other)
+
+    def __truediv__(self, other) -> Expr:
+        if isinstance(other, Expr):
+            return self._binary("divide", other)
+        return self._combine((1.0 / float(other),), (self,))
+
+    def __rtruediv__(self, other) -> Expr:
+        return Expr._make(_core.Expr.divide_scalar(float(other), self._impl), self.space, self._refs)
+
+    def __pow__(self, other) -> Expr:
+        if isinstance(other, Expr):
+            return self._binary("pow", other)
+        return self._power(float(other))
+
+
+def _forms(x: Form | Sequence[Form]) -> list[Form]:
+    return [x] if isinstance(x, Form) else list(x)
+
+
+class ComposedOperator:
+    """An operator given by an expression of other operators.
+
+    Mirror of :cpp:class:`declib::ComposedOperator`. Its arguments are
+    listed in order; each must be an :meth:`Expr.argument`. Apply it with
+    one form per argument (a single form for a one-argument operator).
+
+    Parameters
+    ----------
+    output : Expr
+        The expression for the result.
+    arguments : list of Expr
+        The arguments, in order.
+    name : str
+        Name used in error messages.
+    """
+
+    def __init__(self, output: Expr, arguments: Sequence[Expr], name: str = "composed"):
+        self._impl = _core.ComposedOperator(output._impl, [a._impl for a in arguments], name)
+        self.domains = tuple(a.space for a in arguments)
+        """Spaces of the arguments."""
+        self.range = output.space
+        """Space of the result."""
+        self._output = output
+
+    @property
+    def num_arguments(self) -> int:
+        """Number of arguments."""
+        return len(self.domains)
+
+    @property
+    def name(self) -> str:
+        """Name used in error messages."""
+        return self._impl.name()
+
+    @property
+    def structure(self) -> Structure:
+        """The structure found by analysing the graph."""
+        return Structure(self._impl.structure())
+
+    @property
+    def has_exact_jacobian(self) -> bool:
+        """Whether every node that depends on an argument has an exact derivative."""
+        return self._impl.has_exact_jacobian()
+
+    def apply(self, x: Form | Sequence[Form], y: Form) -> None:
+        """Compute :math:`y = G(x_0, x_1, \\dots)`."""
+        self._impl.apply([f._impl for f in _forms(x)], y._impl)
+
+    def __call__(self, *x: Form) -> Form:
+        y = self.range.zeros()
+        self.apply(list(x), y)
+        return y
+
+    def jacobian(self, x: Form | Sequence[Form], argument: int = 0,
+                 kind: Linearization = Linearization.EXACT) -> LinearOperator:
+        """The partial derivative with respect to ``argument`` at ``x``; follows later changes of ``x``.
+
+        See :cpp:func:`declib::ComposedOperator::jacobian`. With
+        :attr:`Linearization.EXACT` it raises ``TypeError`` if a node has no
+        exact derivative.
+        """
+        return _Wrapped(self.domains[argument], self.range,
+                        self._impl.jacobian([f._impl for f in _forms(x)], argument, kind.value))
+
+    def apply_jacobian(self, x: Form, v: Form, y: Form, kind: Linearization = Linearization.EXACT) -> None:
+        """:math:`y = DG(x)\\, v` by a forward sweep (one-argument operators)."""
+        self._impl.apply_jacobian(x._impl, v._impl, y._impl, kind.value)
+
+    def apply_jacobian_transpose(self, x: Form | Sequence[Form], w: Form, z: Form | Sequence[Form | None],
+                                 kind: Linearization = Linearization.EXACT) -> None:
+        """:math:`z_j = (\\partial G / \\partial x_j)^T w` for every argument by one reverse sweep.
+
+        ``z`` holds one form per argument (``None`` skips one), or is a
+        single form for a one-argument operator.
+        """
+        zs = _forms(z) if isinstance(z, Form) else list(z)
+        self._impl.apply_jacobian_transpose([f._impl for f in _forms(x)], w._impl,
+                                            [None if f is None else f._impl for f in zs], kind.value)
+
+    def as_linear(self) -> LinearOperator:
+        """The operator as a :class:`~declib.operators.LinearOperator` (structure LINEAR, one argument)."""
+        return _ComposedLinear(self)
+
+    def as_bilinear(self) -> BilinearOperator:
+        """The operator as a :class:`~declib.operators.BilinearOperator` (structure BILINEAR)."""
+        return _ComposedBilinear(self)
+
+    def as_nonlinear(self) -> NonlinearOperator:
+        """The operator as a :class:`~declib.operators.NonlinearOperator` (one argument)."""
+        return _ComposedNonlinear(self)
+
+    def check_jacobian(self, x: Form, v: Form, h0: float = 1e-2, n: int = 6,
+                       kind: Linearization = Linearization.EXACT) -> list[float]:
+        """Taylor remainders :math:`|G(x + h v) - G(x) - h\\, DG(x) v|_\\infty` for :math:`h = h_0 2^{-i}`.
+
+        They fall by about 4 per halving for an exact Jacobian.
+        """
+        return self._impl.check_jacobian(x._impl, v._impl, h0, n, kind.value)
+
+
+class _ComposedLinear(LinearOperator):
+    def __init__(self, G: ComposedOperator):
+        self.domain, self.range, self._G = G.domains[0], G.range, G
+        self._impl = G._impl.as_linear()
+
+
+class _ComposedBilinear(BilinearOperator):
+    def __init__(self, G: ComposedOperator):
+        self.left, self.right, self.range, self._G = G.domains[0], G.domains[1], G.range, G
+        self._impl = G._impl.as_bilinear()
+
+
+class _ComposedNonlinear(NonlinearOperator):
+    def __init__(self, G: ComposedOperator):
+        self.domain, self.range, self._G = G.domains[0], G.range, G
+        self._impl = G._impl.as_nonlinear()
+
+    def apply(self, x: Form, y: Form) -> None:
+        self._impl.apply(x._impl, y._impl)
+
+    def jacobian(self, x: Form) -> LinearOperator:
+        return _Wrapped(self.domain, self.range, self._impl.jacobian(x._impl))
+
+    @property
+    def has_exact_jacobian(self) -> bool:
+        return self._impl.has_exact_jacobian()
+
+    def approximate_jacobian(self, x: Form) -> LinearOperator:
+        return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
+
+    def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
+        self._impl.apply_jacobian(x._impl, v._impl, y._impl)
+
+    def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
+        self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
+
+    @property
+    def name(self) -> str:
+        return self._impl.name()

@@ -29,6 +29,9 @@ class LinearOperator:
         self._impl.apply(x._impl, y._impl)
 
     def __call__(self, x: Form) -> Form:
+        """Apply to a form, or build an expression node when ``x`` is an :class:`~declib.composed.Expr`."""
+        if not isinstance(x, Form):
+            return x._apply_linear(self)
         y = self.range.zeros()
         self.apply(x, y)
         return y
@@ -488,6 +491,11 @@ class BilinearOperator:
     """Space of the result."""
 
     def __call__(self, a: Form, b: Form) -> Form:
+        """Apply to two forms, or build an expression node when they are :class:`~declib.composed.Expr`."""
+        if not isinstance(a, Form) or not isinstance(b, Form):
+            from declib.composed import Expr
+
+            return Expr._apply_bilinear(self, a, b)
         c = self.range.zeros()
         self._impl.apply(a._impl, b._impl, c._impl)
         return c
@@ -748,7 +756,30 @@ class NonlinearOperator:
         """
         self.jacobian(x).apply_transpose(w, z)
 
+    def check_jacobian(self, x: Form, v: Form, h0: float = 1e-2, n: int = 6) -> list[float]:
+        """Taylor remainders :math:`|F(x + h v) - F(x) - h\\, DF(x) v|_\\infty` for :math:`h = h_0 2^{-i}`, :math:`i < n`.
+
+        They fall by about 4 per halving when the Jacobian is exact. See
+        :cpp:func:`declib::NonlinearOperator::check_jacobian`.
+        """
+        f0 = self(x)
+        jv = self.range.zeros()
+        self.apply_jacobian(x, v, jv)
+        out, h = [], h0
+        for _ in range(n):
+            xp = x.copy()
+            xp.axpy(h, v)
+            fp = self(xp)
+            fp.axpy(-1.0, f0)
+            fp.axpy(-h, jv)
+            out.append(fp.norm("max"))
+            h /= 2
+        return out
+
     def __call__(self, x: Form) -> Form:
+        """Apply to a form, or build an expression node when ``x`` is an :class:`~declib.composed.Expr`."""
+        if not isinstance(x, Form):
+            return x._apply_nonlinear(self)
         y = self.range.zeros()
         self.apply(x, y)
         return y

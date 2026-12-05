@@ -25,5 +25,6 @@ Package
    forms
    operators
    pointwise
+   composed
    io
    post

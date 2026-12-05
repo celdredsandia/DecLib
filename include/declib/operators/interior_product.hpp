@@ -262,6 +262,13 @@ public:
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;
 
+    /// @brief True for bilinear schemes (centered): linear in \f$X\f$.
+    [[nodiscard]] bool is_linear_in_left() const noexcept override;
+    /// @brief True for schemes linear in the form (centered, upwind).
+    [[nodiscard]] bool is_linear_in_right() const noexcept override;
+    /// @brief The Picard linearization(a, b) (fix_left(a) for schemes linear in the form).
+    [[nodiscard]] OpPtr approximate_jacobian_right(const Form& a, const Form& b) const override;
+
     [[nodiscard]] const SpacePtr& left() const noexcept override;
     [[nodiscard]] const SpacePtr& right() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;

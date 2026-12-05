@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <petscsnes.h>
 
@@ -17,6 +18,7 @@
 namespace declib {
 
 class SnesResidual;
+class Expr;
 
 /**
  * @brief A differentiable nonlinear map \f$F : V \to W\f$.
@@ -39,6 +41,9 @@ public:
 
     /// @brief \f$F(x)\f$ as a new form of range().
     [[nodiscard]] Form operator()(const Form& x) const;
+
+    /// @brief The expression node \f$F(x)\f$ (see Expr, ComposedOperator); Expr is declared with ComposedOperator.
+    [[nodiscard]] Expr operator()(const Expr& x) const;
 
     /**
      * @brief The linearization \f$DF(x)\f$.
@@ -84,6 +89,15 @@ public:
      * of the library.
      */
     virtual void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const;
+
+    /**
+     * @brief Taylor remainders \f$|F(x + h v) - F(x) - h\, DF(x) v|_\infty\f$
+     *        for \f$h = h_0 2^{-i}\f$, \f$i < n\f$, with apply_jacobian().
+     *
+     * They fall by about 4 per halving when the Jacobian is exact and by
+     * about 2 for a first-order approximation; for debugging Jacobians.
+     */
+    [[nodiscard]] std::vector<Real> check_jacobian(const Form& x, const Form& v, Real h0 = 1e-2, int n = 6) const;
 
     /**
      * @brief Install the residual \f$R(x) = \sigma x + \tau F(x) - b\f$ and

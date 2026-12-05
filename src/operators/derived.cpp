@@ -4,6 +4,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/composed.hpp"
 #include "declib/operators/essential.hpp"
 #include "declib/operators/exterior_derivative.hpp"
 #include "declib/operators/velocity_gradient.hpp"
@@ -232,63 +233,26 @@ void check_exterior(const Form& alpha, const InteriorScheme& scheme, bool needs_
 }
 
 
-// beta -> d i_X^(alpha) beta + i_X^(d alpha) d beta, the reconstruction
-// frozen at alpha and at d alpha. Holds X and alpha by reference; d alpha is
-// recomputed when alpha changes.
-class LieLinearization final : public LinearOperator {
+// d followed by derive_exterior: d alpha with the exterior values of d alpha
+// derived from those of alpha. Linear, with d's transpose and matrix
+// (exterior values are data, not part of the linear part).
+class DerivativeWithExterior final : public LinearOperator {
 public:
-    LieLinearization(std::shared_ptr<const LieDerivative> L, const Form& X, const Form& alpha,
-                     const std::shared_ptr<const InteriorProduct>& ik, const std::shared_ptr<const InteriorProduct>& ik1,
-                     OpPtr d, OpPtr dm)
-        : L_(std::move(L)), alpha_(&alpha), d_(std::move(d))
-    {
-        OpPtr di, id;
-        if (ik) di = dm * ik->linearization(X, alpha);
-        if (ik1) {
-            da_.emplace(d_->range());
-            id = ik1->linearization(X, *da_) * d_;
-        }
-        op_ = di && id ? di + id : (di ? di : id);
-    }
-    const SpacePtr& domain() const noexcept override { return L_->domain(); }
-    const SpacePtr& range() const noexcept override { return L_->range(); }
+    explicit DerivativeWithExterior(OpPtr d) : d_(std::move(d)) {}
+    const SpacePtr& domain() const noexcept override { return d_->domain(); }
+    const SpacePtr& range() const noexcept override { return d_->range(); }
     void apply(const Form& x, Form& y) const override
     {
-        refresh();
-        op_->apply(x, y);
+        d_->apply(x, y);
+        derive_exterior(x, y);
     }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        refresh();
-        op_->apply_transpose(y, x);
-    }
-    Mat assemble(MatType type) const override
-    {
-        refresh();
-        return op_->assemble(type);
-    }
-    std::string name() const override { return "D" + L_->name(); }
-
-protected:
-    PetscObjectState cache_key() const override { return L_->vector_field().state() + alpha_->state(); }
+    void apply_transpose(const Form& y, Form& x) const override { d_->apply_transpose(y, x); }
+    Mat assemble(MatType type) const override { return d_->assemble(type); }
+    Mat assemble_transpose(MatType type) const override { return d_->assemble_transpose(type); }
+    std::string name() const override { return d_->name(); }
 
 private:
-    void refresh() const
-    {
-        if (!da_) return;
-        const PetscObjectState s = alpha_->state();
-        if (s == seen_) return;
-        d_->apply(*alpha_, *da_);
-        derive_exterior(*alpha_, *da_);
-        seen_ = s;
-    }
-
-    std::shared_ptr<const LieDerivative> L_;
-    const Form* alpha_;
     OpPtr d_;
-    mutable std::optional<Form> da_;
-    mutable PetscObjectState seen_ = -1;
-    OpPtr op_;
 };
 
 } // namespace
@@ -298,15 +262,24 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
 {
     const int n = space_->manifold().dimension();
     const int k = space_->type().degree;
+    // L_X alpha = d i_X alpha + i_X d alpha (+ fiber term), as a composed
+    // operator in alpha with X as a parameter.
+    const Expr alpha = Expr::argument(space_, "alpha");
+    const Expr x = Expr::parameter(X, "X");
+    Expr L;
     if (k >= 1) {
-        ik_ = InteriorProduct::create(X.space_ptr(), space_, scheme_);
-        dm_ = derivative(ik_->range());
+        const auto ik = InteriorProduct::create(X.space_ptr(), space_, scheme_);
+        L = (*derivative(ik->range()))((*ik)(x, alpha));
     }
     if (k < n) {
-        d_ = derivative(space_);
-        ik1_ = InteriorProduct::create(X.space_ptr(), d_->range(), scheme_);
+        const auto dext = std::make_shared<const DerivativeWithExterior>(derivative(space_));
+        const auto ik1 = InteriorProduct::create(X.space_ptr(), dext->range(), scheme_);
+        const Expr t = (*ik1)(x, (*dext)(alpha));
+        L = L ? L + t : t;
+        needs_derivative_ = true;
     }
-    fiber_ = fiber_term(X, space_, "LieDerivative");
+    if (const OpPtr fiber = fiber_term(X, space_, "LieDerivative")) L = L + (*fiber)(alpha);
+    G_ = ComposedOperator::create(L, {alpha}, "L_X(" + scheme_->name() + ")");
 }
 
 std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpacePtr space,
@@ -324,41 +297,47 @@ const SpacePtr& LieDerivative::domain() const noexcept { return space_; }
 
 const SpacePtr& LieDerivative::range() const noexcept { return space_; }
 
+void LieDerivative::check(const Form& alpha) const
+{
+    if (!alpha.space().same_type_as(*space_))
+        throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
+    check_exterior(alpha, *scheme_, needs_derivative_, name());
+}
+
 void LieDerivative::apply(const Form& alpha, Form& y) const
 {
-    if (!alpha.space().same_type_as(*space_) || !y.space().same_type_as(*space_))
+    check(alpha);
+    if (!y.space().same_type_as(*space_))
         throw TypeError(name() + ": forms do not match the space " + to_string(space_->type()));
-    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
-    y.fill(0);
-    if (ik_) {
-        // d i_X alpha
-        Form t = ik_->range()->zeros();
-        ik_->apply(*X_, alpha, t);
-        dm_->apply(t, y);
-    }
-    if (ik1_) {
-        // i_X d alpha
-        Form da = d_->range()->zeros();
-        d_->apply(alpha, da);
-        derive_exterior(alpha, da);
-        Form t = space_->zeros();
-        ik1_->apply(*X_, da, t);
-        y.axpy(1, t);
-    }
-    if (fiber_) fiber_->apply_add(alpha, y);
+    G_->apply(alpha, y);
 }
 
 bool LieDerivative::has_exact_jacobian() const noexcept { return scheme_->is_linear_in_form(); }
 
+Linearization LieDerivative::kind() const noexcept
+{
+    return has_exact_jacobian() ? Linearization::Exact : Linearization::Approximate;
+}
+
 OpPtr LieDerivative::jacobian(const Form& alpha) const
 {
-    if (!alpha.space().same_type_as(*space_))
-        throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
-    check_exterior(alpha, *scheme_, ik1_ != nullptr, name());
-    const OpPtr J = std::make_shared<const LieLinearization>(
-        std::static_pointer_cast<const LieDerivative>(shared_from_this()), *X_, alpha, ik_, ik1_, d_, dm_);
-    return fiber_ ? J + fiber_ : J;
+    check(alpha);
+    return G_->jacobian(alpha, kind());
 }
+
+void LieDerivative::apply_jacobian(const Form& alpha, const Form& v, Form& y) const
+{
+    check(alpha);
+    G_->apply_jacobian(alpha, v, y, kind());
+}
+
+void LieDerivative::apply_jacobian_transpose(const Form& alpha, const Form& w, Form& z) const
+{
+    check(alpha);
+    G_->apply_jacobian_transpose(alpha, w, z, kind());
+}
+
+const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }
 
 std::string LieDerivative::name() const { return "L_X(" + scheme_->name() + ")"; }
 
