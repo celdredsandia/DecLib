@@ -365,13 +365,37 @@ outside the domain, and :math:`X`'s as its values there:
 :math:`d\alpha` from those of :math:`\alpha` (the exterior derivative of the
 de Rham map is the de Rham map of :math:`d\omega`), so both Cartan terms get
 inflow data. That needs one ghost layer more than the scheme reads: a
-``stencil_width`` of ``scheme->stencil_width() + 1``. It needs the form
-hosted on the primal complex (straight forms with ``straight_on_primal``,
-twisted forms with ``twisted_on_primal``): dual-hosted forms would need
-boundary fluxes on their half cells, and throw. Applying the Lie
+``stencil_width`` of ``scheme->stencil_width() + 1``. Applying the Lie
 derivative is then affine in the form; the linear operators
 (``lie_derivative``, ``fix_left``, the Jacobian) are its linear part and
 ignore the form's exterior values.
+
+Forms hosted on the dual complex (straight forms with
+``twisted_on_primal``, twisted forms with ``straight_on_primal``) have
+cells cut in half by the boundary. Their boundary pieces in it close the
+scheme:
+
+- the pieces carry the flux :math:`i_X\alpha`. On inflow faces it comes
+  from the inflow data (the outer half of the cut cell and the cells beyond
+  it, extrapolated to the boundary); on outflow faces it is extrapolated
+  from the faces parallel to the boundary at :math:`h/2, 3h/2, 5h/2`
+  (quadratic; linear for upwind, which keeps the divergence on the half
+  cell consistent). The outflow part is linear in :math:`\alpha` and part
+  of the Jacobian;
+- :math:`d\alpha` on a cut cell reads the trace of :math:`\alpha` on its
+  piece, extrapolated from the inflow data beyond the boundary;
+- where a face is cut along another axis too (near corners and edges), the
+  densities beyond the boundary are interpolated to its part inside the
+  domain.
+
+On a half cell the flux through the inner face keeps the scheme's own
+error, which no longer cancels against the boundary piece, so relative to
+the values of :math:`k`-forms, :math:`k \ge 1`, the error on the cut cells is
+first order (zeroth for upwind, whose cut-cell average sits a quarter cell
+from the face; that is bounded, and first order once integrated in time).
+0-forms have no cut cells and keep the order of the outflow closure. The
+extrapolations read three cells beyond the boundary, so dual-hosted forms
+need a ``stencil_width`` of at least 3.
 
 Without exterior values the exterior is zero: upwind-biased schemes see
 zero inflow. Time-dependent inflow data are set before each evaluation.

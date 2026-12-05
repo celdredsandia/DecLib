@@ -272,7 +272,7 @@ TEST(LieDerivative, VectorFieldsGiveTheBracketOnAnOpenBox)
     for (int n = 2; n <= 3; ++n)
         for (const auto& s : all_schemes())
             for (Rep rep : reps) {
-                const auto M = test::make_manifold(n, n == 3 ? 6 : 8, false, GridMapping::straight_on_primal(), 1,
+                const auto M = test::make_manifold(n, 8, false, GridMapping::straight_on_primal(), 1,
                                                    PETSC_COMM_WORLD, s->stencil_width() + 1);
                 const Affine A{n};
                 const auto XS = vector_space(M, rep);

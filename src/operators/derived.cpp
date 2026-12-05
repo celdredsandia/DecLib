@@ -9,6 +9,7 @@
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
+#include "stag/interior.hpp"
 #include "stag/stencil.hpp"
 
 namespace declib {
@@ -213,24 +214,71 @@ void derive_exterior(const Form& alpha, Form& da)
     S.apply_ghosted(s.dm(), alpha.exterior_vec(), da.space().dm(), da.exterior_vec_mut());
 }
 
-// Inflow data on alpha need it hosted on the primal complex, and one ghost
-// layer more than the scheme reads for d alpha.
+// True if L_X of alpha needs the boundary fluxes of a dual-hosted form: alpha
+// is hosted on the dual complex, has inflow data and the grid has a
+// non-periodic axis.
+bool needs_boundary_fluxes(const Form& alpha)
+{
+    if (!alpha.has_exterior_values() || alpha.space().cells().complex != Complex::Dual) return false;
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(alpha.space().dm(), &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < alpha.space().manifold().dimension(); ++a)
+        if (bt[a] != DM_BOUNDARY_PERIODIC) return true;
+    return false;
+}
+
+// Inflow data on alpha need one ghost layer more than the scheme reads for
+// d alpha, and dual-hosted forms three: their boundary fluxes and traces
+// extrapolate from three cells beyond the boundary.
 void check_exterior(const Form& alpha, const InteriorScheme& scheme, bool needs_derivative, const std::string& who)
 {
     if (!alpha.has_exterior_values()) return;
     const FormSpace& s = alpha.space();
-    if (s.cells().complex == Complex::Dual)
-        throw TypeError(who + ": exterior values (inflow data) of forms hosted on the dual complex are not "
-                              "supported yet; host the form on the primal complex (GridMapping::twisted_on_primal "
-                              "for twisted forms)");
     const int w = s.manifold().topology().stencil_width();
-    if (needs_derivative && w < scheme.stencil_width() + 1)
-        throw TypeError(who + ": exterior values need a stencil width of at least " +
-                        std::to_string(scheme.stencil_width() + 1) + " (one more than scheme " + scheme.name() +
-                        " reads), for the exterior values of d alpha; create the topology with a wider "
-                        "stencil_width");
+    int need = needs_derivative ? scheme.stencil_width() + 1 : 0;
+    if (needs_boundary_fluxes(alpha)) need = std::max(need, 3);
+    if (w < need)
+        throw TypeError(who + ": exterior values need a stencil width of at least " + std::to_string(need) +
+                        " (one more than scheme " + scheme.name() +
+                        " reads, for the exterior values of d alpha, and 3 for dual-hosted forms); create the "
+                        "topology with a wider stencil_width");
 }
 
+
+// The outflow part of the boundary fluxes of a dual-hosted form, t -> y with
+// t = i_X alpha (see detail::InteriorKernel::add_boundary_fluxes). Holds X
+// by reference and reassembles when it changes.
+class BoundaryClosure final : public LinearOperator {
+public:
+    BoundaryClosure(std::shared_ptr<const detail::InteriorKernel> kernel, const Form& X, SpacePtr t, SpacePtr y,
+                    bool trace)
+        : kernel_(std::move(kernel)), X_(&X), t_(std::move(t)), y_(std::move(y)), trace_(trace)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return t_; }
+    const SpacePtr& range() const noexcept override { return y_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(cached_matrix(), x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMultTranspose(cached_matrix(), y.global_vec(), x.global_vec()));
+    }
+    Mat assemble(MatType type) const override { return kernel_->assemble_boundary_closure(*X_, trace_, type); }
+    std::string name() const override { return trace_ ? "boundary_trace" : "boundary_closure"; }
+
+protected:
+    PetscObjectState cache_key() const override { return X_->state(); }
+
+private:
+    std::shared_ptr<const detail::InteriorKernel> kernel_;
+    const Form* X_;
+    SpacePtr t_, y_;
+    bool trace_;
+};
 
 // beta -> d i_X^(alpha) beta + i_X^(d alpha) d beta, the reconstruction
 // frozen at alpha and at d alpha. Holds X and alpha by reference; d alpha is
@@ -243,10 +291,22 @@ public:
         : L_(std::move(L)), alpha_(&alpha), d_(std::move(d))
     {
         OpPtr di, id;
-        if (ik) di = dm * ik->linearization(X, alpha);
+        if (ik) {
+            const OpPtr lin = ik->linearization(X, alpha);
+            di = dm * lin;
+            if (needs_boundary_fluxes(alpha))
+                di = di + OpPtr(std::make_shared<const BoundaryClosure>(ik->kernel(), X, ik->range(), dm->range(),
+                                                                        false)) *
+                              lin;
+        }
         if (ik1) {
             da_.emplace(d_->range());
-            id = ik1->linearization(X, *da_) * d_;
+            ik1_ = ik1;
+            OpPtr dd = d_;
+            if (needs_boundary_fluxes(alpha))
+                dd = dd + OpPtr(std::make_shared<const BoundaryClosure>(ik1->kernel(), X, alpha.space_ptr(),
+                                                                        d_->range(), true));
+            id = ik1->linearization(X, *da_) * dd;
         }
         op_ = di && id ? di + id : (di ? di : id);
     }
@@ -280,12 +340,14 @@ private:
         if (s == seen_) return;
         d_->apply(*alpha_, *da_);
         derive_exterior(*alpha_, *da_);
+        if (needs_boundary_fluxes(*alpha_)) ik1_->kernel()->add_boundary_traces(L_->vector_field(), *alpha_, *da_);
         seen_ = s;
     }
 
     std::shared_ptr<const LieDerivative> L_;
     const Form* alpha_;
     OpPtr d_;
+    std::shared_ptr<const InteriorProduct> ik1_;
     mutable std::optional<Form> da_;
     mutable PetscObjectState seen_ = -1;
     OpPtr op_;
@@ -335,12 +397,16 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
         Form t = ik_->range()->zeros();
         ik_->apply(*X_, alpha, t);
         dm_->apply(t, y);
+        // The flux through the faces of cut dual cells that lie in the boundary.
+        if (needs_boundary_fluxes(alpha)) ik_->kernel()->add_boundary_fluxes(*X_, alpha, t, y);
     }
     if (ik1_) {
         // i_X d alpha
         Form da = d_->range()->zeros();
         d_->apply(alpha, da);
         derive_exterior(alpha, da);
+        // d on cut dual cells: the piece of alpha in the boundary.
+        if (needs_boundary_fluxes(alpha)) ik1_->kernel()->add_boundary_traces(*X_, alpha, da);
         Form t = space_->zeros();
         ik1_->apply(*X_, da, t);
         y.axpy(1, t);
