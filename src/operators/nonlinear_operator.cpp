@@ -139,6 +139,22 @@ std::shared_ptr<SnesResidual> NonlinearOperator::attach(SNES snes, const Form& b
     return R;
 }
 
+OpPtr NonlinearOperator::approximate_jacobian(const Form& x) const { return jacobian(x); }
+
+void NonlinearOperator::apply_jacobian(const Form& x, const Form& v, Form& y) const { jacobian(x)->apply(v, y); }
+
+void NonlinearOperator::apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const
+{
+    jacobian(x)->apply_transpose(w, z);
+}
+
+Form NonlinearOperator::operator()(const Form& x) const
+{
+    Form y = range()->zeros();
+    apply(x, y);
+    return y;
+}
+
 std::string NonlinearOperator::name() const { return "NonlinearOperator"; }
 
 std::string Functional::name() const { return "Functional"; }

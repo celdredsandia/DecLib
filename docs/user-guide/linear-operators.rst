@@ -50,6 +50,9 @@ a Python ``TypeError``) before anything runs.
    * - Identity
      - :cpp:func:`declib::identity`
      - :py:func:`declib.operators.identity`
+   * - Diagonal :math:`y_i = d_i x_i`
+     - :cpp:func:`declib::diagonal`
+     - :py:func:`declib.operators.diagonal`
    * - Inverse
      - :cpp:func:`declib::inverse`
      - :py:func:`declib.operators.inverse`
@@ -57,6 +60,52 @@ a Python ``TypeError``) before anything runs.
 :cpp:func:`declib::inverse` is exact for diagonal operators (such as the
 diagonal Hodge star) and a ``KSP`` solve otherwise, configured with
 :cpp:struct:`declib::KSPOptions` and the PETSc options database.
+
+The capability contract
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Every operator of the library, including the composites above, provides the
+same set of capabilities, and one test (``tests/test_contract.cpp``) checks
+them all against each other for every operator:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Capability
+     - C++
+     - Python
+   * - Action
+     - ``A->apply(x, y)``
+     - ``A(x)``, ``A.apply(x, y)``
+   * - Adjoint action (coefficient transpose)
+     - :cpp:func:`declib::LinearOperator::apply_transpose`
+     - ``A.apply_transpose(y, x)``
+   * - Adjoint action (pairing adjoint)
+     - ``A->pairing_adjoint()->apply(b, a)``
+     - ``A.pairing_adjoint()(b)``
+   * - Assembly
+     - :cpp:func:`declib::LinearOperator::assemble`
+     - ``A.assemble()``
+   * - Adjoint assembly
+     - :cpp:func:`declib::LinearOperator::assemble_transpose`
+     - ``A.assemble_transpose()``
+   * - Reassembly in place
+     - :cpp:func:`declib::LinearOperator::assemble_into`
+     - ``A.assemble_into(mat)``
+
+The adjoint actions are matrix-free wherever the action is: the exterior
+derivative, the Hodge stars, the trace and the frozen-argument wedge and
+interior products (including the frozen-weight linearization of WENO) all
+have transposed kernels, so reverse-mode differentiation through them never
+assembles a matrix. ``assemble_into`` refills a matrix returned earlier by
+``assemble``, keeping the same PETSc object, which is what a ``KSP`` or
+``SNES`` holding it needs after a frozen form changed; if the sparsity
+pattern changed too (an upwind side that flipped), the matrix grows to the
+new pattern. :cpp:func:`declib::LinearOperator::is_identity` is true for
+:cpp:func:`declib::identity` and its compositions and unit multiples.
+Nonlinear operators add their Jacobian, its action and its adjoint action,
+see :doc:`products`.
 
 Exterior derivative
 -------------------

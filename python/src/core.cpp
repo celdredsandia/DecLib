@@ -142,6 +142,41 @@ struct PyLie {
     std::shared_ptr<Form> X;
 };
 
+struct PyPointwise {
+    std::shared_ptr<const PointwiseMap> p;
+};
+
+struct PyPointwiseBinary {
+    std::shared_ptr<const PointwiseBinaryMap> p;
+};
+
+PointwiseFunction pointwise_function(const std::string& s)
+{
+    static const std::map<std::string, PointwiseFunction> names = {
+        {"exp", PointwiseFunction::Exp},   {"log", PointwiseFunction::Log},   {"sqrt", PointwiseFunction::Sqrt},
+        {"sin", PointwiseFunction::Sin},   {"cos", PointwiseFunction::Cos},   {"tan", PointwiseFunction::Tan},
+        {"asin", PointwiseFunction::Asin}, {"acos", PointwiseFunction::Acos}, {"atan", PointwiseFunction::Atan},
+        {"sinh", PointwiseFunction::Sinh}, {"cosh", PointwiseFunction::Cosh}, {"tanh", PointwiseFunction::Tanh},
+        {"abs", PointwiseFunction::Abs}};
+    const auto it = names.find(s);
+    if (it == names.end()) throw py::value_error("unknown pointwise function '" + s + "'");
+    return it->second;
+}
+
+PointwiseBinary pointwise_binary(const std::string& s)
+{
+    static const std::map<std::string, PointwiseBinary> names = {
+        {"add", PointwiseBinary::Add},     {"subtract", PointwiseBinary::Subtract},
+        {"multiply", PointwiseBinary::Multiply}, {"divide", PointwiseBinary::Divide},
+        {"pow", PointwiseBinary::Power},   {"atan2", PointwiseBinary::Atan2},
+        {"min", PointwiseBinary::Min},     {"max", PointwiseBinary::Max}};
+    const auto it = names.find(s);
+    if (it == names.end()) throw py::value_error("unknown pointwise operation '" + s + "'");
+    return it->second;
+}
+
+PyForm new_form(Form f) { return PyForm{std::make_shared<Form>(std::move(f))}; }
+
 // An operator that keeps alive the forms it holds by reference (fix_left,
 // fix_right, linearization, lie_derivative), so Python may drop them.
 class KeepAlive final : public LinearOperator {
@@ -154,7 +189,10 @@ public:
     void apply_transpose(const Form& y, Form& x) const override { op_->apply_transpose(y, x); }
     OpPtr pairing_adjoint() const override { return std::make_shared<const KeepAlive>(op_->pairing_adjoint(), keep_); }
     Mat assemble(MatType type) const override { return op_->assemble(type); }
+    void assemble_into(Mat A) const override { op_->assemble_into(A); }
+    Mat assemble_transpose(MatType type) const override { return op_->assemble_transpose(type); }
     bool is_diagonal() const noexcept override { return op_->is_diagonal(); }
+    bool is_identity() const noexcept override { return op_->is_identity(); }
     std::string name() const override { return op_->name(); }
 
 private:
@@ -481,6 +519,7 @@ PYBIND11_MODULE(_core, m)
         .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
         .def("has_boundary_values", [](const PyForm& f) { return f.p->has_boundary_values(); })
         .def("boundary_lift", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_lift())}; })
+        .def("copy_boundary_values_from", [](PyForm& f, const PyForm& g) { f.p->copy_boundary_values_from(*g.p); })
         .def("set_exterior_values", [](PyForm& f, py::object omega, int order, const std::string& kind) {
             f.p->set_exterior_values(form_function(std::move(omega)), field_kind_or_components(kind), Quadrature{order});
         })
@@ -497,7 +536,12 @@ PYBIND11_MODULE(_core, m)
         .def("shell", [](const PyOp& A) { return wrap_owned(A.p->shell()); })
         .def("assemble", [](const PyOp& A, const std::string& type) { return wrap_owned(A.p->assemble(type.c_str())); },
              py::arg("type") = std::string(MATAIJKOKKOS))
+        .def("assemble_transpose",
+             [](const PyOp& A, const std::string& type) { return wrap_owned(A.p->assemble_transpose(type.c_str())); },
+             py::arg("type") = std::string(MATAIJKOKKOS))
+        .def("assemble_into", [](const PyOp& A, const py::object& M) { A.p->assemble_into(as_mat(M)); })
         .def("is_diagonal", [](const PyOp& A) { return A.p->is_diagonal(); })
+        .def("is_identity", [](const PyOp& A) { return A.p->is_identity(); })
         .def("name", [](const PyOp& A) { return A.p->name(); });
 
     m.def("compose", [](const PyOp& A, const PyOp& B) { return PyOp{A.p * B.p}; });
@@ -597,7 +641,54 @@ PYBIND11_MODULE(_core, m)
         }))
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
+        .def("approximate_jacobian",
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p}); })
+        .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
+        .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
+            L.p->apply_jacobian(*a.p, *v.p, *y.p);
+        })
+        .def("apply_jacobian_transpose", [](const PyLie& L, const PyForm& a, const PyForm& w, PyForm& z) {
+            L.p->apply_jacobian_transpose(*a.p, *w.p, *z.p);
+        })
         .def("name", [](const PyLie& L) { return L.p->name(); });
+
+    // Pointwise algebra.
+    m.def("diagonal", [](const PyForm& d) { return PyOp{diagonal(d.p->copy())}; });
+    m.def("cell_measures", [](const PySpace& V) { return new_form(pointwise::cell_measures(V.p)); });
+    m.def("pointwise_constant", [](const PySpace& V, Scalar c) { return new_form(pointwise::constant(V.p, c)); });
+    m.def("form_add", [](const PyForm& x, const PyForm& y) { return new_form(*x.p + *y.p); });
+    m.def("form_subtract", [](const PyForm& x, const PyForm& y) { return new_form(*x.p - *y.p); });
+    m.def("form_scale", [](Scalar a, const PyForm& x) { return new_form(a * *x.p); });
+    m.def("form_add_scalar", [](const PyForm& x, Scalar c) { return new_form(*x.p + c); });
+    py::class_<PyPointwise>(m, "PointwiseMap")
+        .def(py::init([](const PySpace& V, const std::string& f) {
+            return PyPointwise{PointwiseMap::create(V.p, pointwise_function(f))};
+        }))
+        .def_static("power", [](const PySpace& V, Real p) { return PyPointwise{PointwiseMap::power(V.p, p)}; })
+        .def("apply", [](const PyPointwise& F, const PyForm& x, PyForm& y) { F.p->apply(*x.p, *y.p); })
+        .def("jacobian", [](const PyPointwise& F, const PyForm& x) { return keep(F.p->jacobian(*x.p), {x.p}); })
+        .def("apply_jacobian", [](const PyPointwise& F, const PyForm& x, const PyForm& v, PyForm& y) {
+            F.p->apply_jacobian(*x.p, *v.p, *y.p);
+        })
+        .def("apply_jacobian_transpose", [](const PyPointwise& F, const PyForm& x, const PyForm& w, PyForm& z) {
+            F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p);
+        })
+        .def("derivative", [](const PyPointwise& F, const PyForm& x, PyForm& d) { F.p->derivative(*x.p, *d.p); })
+        .def("name", [](const PyPointwise& F) { return F.p->name(); });
+    py::class_<PyPointwiseBinary>(m, "PointwiseBinaryMap")
+        .def(py::init([](const PySpace& V, const std::string& op) {
+            return PyPointwiseBinary{PointwiseBinaryMap::create(V.p, pointwise_binary(op))};
+        }))
+        .def("apply", [](const PyPointwiseBinary& G, const PyForm& x, const PyForm& y, PyForm& z) {
+            G.p->apply(*x.p, *y.p, *z.p);
+        })
+        .def("jacobian", [](const PyPointwiseBinary& G, int arg, const PyForm& x, const PyForm& y) {
+            return keep(G.p->jacobian(arg, *x.p, *y.p), {x.p, y.p});
+        })
+        .def("derivative", [](const PyPointwiseBinary& G, int arg, const PyForm& x, const PyForm& y, PyForm& d) {
+            G.p->derivative(arg, *x.p, *y.p, *d.p);
+        })
+        .def("name", [](const PyPointwiseBinary& G) { return G.p->name(); });
 
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))

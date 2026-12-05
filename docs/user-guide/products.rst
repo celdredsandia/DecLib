@@ -3,7 +3,8 @@ Bilinear and nonlinear operators: wedge products, interior products and Lie deri
 
 This page covers the operators of exterior calculus that are not linear: the
 wedge product, the interior product and its exact pairing adjoint, the Lie
-derivative, and the interfaces for nonlinear operators and functionals.
+derivative, pointwise algebra and special functions on 0-forms and
+n-forms, and the interfaces for nonlinear operators and functionals.
 Natural boundary data on the extended dual complex is described in
 :doc:`boundary-conditions`.
 
@@ -433,11 +434,113 @@ conserved to round-off. The test suite checks this; the program is
    :start-at: // The skew advection operator
    :end-at: OpPtr A =
 
+Pointwise operations
+--------------------
+
+A cochain value is a point value only for 0-forms (primal or dual, values
+at vertices), and an integral of a density only for :math:`n`-forms.
+Pointwise algebra and special functions are defined on exactly those: a
+function :math:`f` acts on the values of a 0-form and on the densities of
+an :math:`n`-form, with the result multiplied back by the cell measure,
+
+.. math::
+
+   F(x)_i = f(x_i) \quad (k = 0), \qquad
+   F(x)_i = |\sigma_i|\, f\!\left(\frac{x_i}{|\sigma_i|}\right) \quad (k = n),
+
+so that the de Rham map of a constant :math:`c` goes to that of
+:math:`f(c)` on both. Two arguments combine the same way,
+:math:`z_i = |\sigma_i|\, g(x_i / |\sigma_i|, y_i / |\sigma_i|)`; both must
+have the same type. The measures (half and quarter dual cells at the
+boundary included) are :cpp:func:`declib::pointwise::cell_measures`.
+Vector-valued forms act componentwise. Every other degree, and spaces on the
+boundary, raise ``TypeError`` when the operation is built: a product of
+forms of other degrees is a wedge product. The result has no natural
+boundary data or exterior values, and those of the arguments are not read.
+
+The functions are :cpp:class:`declib::PointwiseMap` (one argument, a
+:cpp:class:`declib::NonlinearOperator`) and
+:cpp:class:`declib::PointwiseBinaryMap` (two arguments), each evaluated by
+one Kokkos kernel over the owned values:
+
+- built in, one argument: ``exp``, ``log``, ``sqrt``, ``sin``, ``cos``,
+  ``tan``, ``asin``, ``acos``, ``atan``, ``sinh``, ``cosh``, ``tanh``,
+  ``abs`` (:cpp:enum:`declib::PointwiseFunction`) and the power
+  :math:`x^p` (:cpp:func:`declib::PointwiseMap::power`);
+- built in, two arguments: sum, difference, product, quotient, power
+  :math:`a^b`, ``atan2``, ``min`` and ``max``
+  (:cpp:enum:`declib::PointwiseBinary`);
+- your own: any Kokkos-callable functor with its derivative (or partial
+  derivatives), ``PointwiseMap::create(space, f, df, name)``.
+
+Domain errors are not checked (the logarithm of a negative density is NaN).
+``abs`` uses the derivative 1 at 0, and ``min`` and ``max`` give the
+derivative to the first argument where the arguments are equal.
+
+**Jacobians.** The Jacobian of a pointwise map is the diagonal operator
+:math:`\operatorname{diag}(f'(x_i / |\sigma_i|))` (the measures cancel),
+and :cpp:func:`declib::PointwiseBinaryMap::jacobian` gives the diagonal
+partial derivative with respect to either argument. They are exact,
+diagonal, their own transposes, assemble to diagonal matrices, and hold
+their arguments by reference like the frozen operators above.
+:cpp:func:`declib::diagonal` builds such an operator from any form.
+
+**On forms.** ``declib::pointwise`` has the same functions on forms,
+returning new forms, and a scalar argument stands for the de Rham map of
+that constant (:cpp:func:`declib::pointwise::constant`). The arithmetic
+operators on :cpp:class:`declib::Form` follow the same rules: sums,
+differences, negation and scalar multiples are the cochain operations and
+accept any degree, while products and quotients of two forms and sums with a
+scalar are pointwise.
+
+.. code-block:: cpp
+
+   using namespace declib;
+   const auto V = M->space(0, Orientation::Straight);
+   Form u = V->from_function(omega);
+   Form r = u * (1.0 - u);                     // logistic reaction
+   Form e = pointwise::exp(-2.0 * u) + 1.0;
+   auto F = PointwiseMap::create(V, PointwiseFunction::Tanh);
+   OpPtr J = F->jacobian(u);                   // diag(1 - tanh(u)^2)
+   auto cube = PointwiseMap::create(
+       V, KOKKOS_LAMBDA(Scalar s) { return s * s * s; },
+       KOKKOS_LAMBDA(Scalar s) { return 3 * s * s; }, "cube");
+
+.. code-block:: python
+
+   from declib import pointwise as pw
+   r = u * (1.0 - u)
+   e = pw.exp(-2.0 * u) + 1.0
+   J = dl.PointwiseMap(V, "tanh").jacobian(u)
+   # A Python function, evaluated on the host with NumPy (slow):
+   cube = dl.PointwiseMap(V, lambda s: s**3, lambda s: 3 * s**2)
+
 Nonlinear operators and functionals
 -----------------------------------
 
 Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
-``jacobian``. :cpp:func:`declib::NonlinearOperator::attach` installs the
+``jacobian``. Every nonlinear operator then also provides
+
+- the Jacobian-vector product
+  :cpp:func:`declib::NonlinearOperator::apply_jacobian`,
+  :math:`y = DF(x)\, v`;
+- the vector-Jacobian product
+  :cpp:func:`declib::NonlinearOperator::apply_jacobian_transpose`,
+  :math:`z = DF(x)^T w`, the building block of reverse-mode (adjoint)
+  differentiation, matrix-free for the operators of the library;
+- the Jacobian and its adjoint assembled, through ``jacobian(x)->assemble()``
+  and ``jacobian(x)->assemble_transpose()``;
+- :cpp:func:`declib::NonlinearOperator::has_exact_jacobian`, false when
+  ``jacobian`` is an approximation (the Picard linearization of a WENO
+  :cpp:class:`declib::LieDerivative`), and
+  :cpp:func:`declib::NonlinearOperator::approximate_jacobian`, a cheaper
+  linearization for preconditioning (by default ``jacobian`` itself). The
+  adjoint of an approximate Jacobian is the adjoint of the approximation.
+
+Python subclasses get the same methods, defaulting to the transpose of
+their ``jacobian``.
+
+:cpp:func:`declib::NonlinearOperator::attach` installs the
 residual :math:`R(x) = \sigma x + \tau F(x) - b` and its assembled
 Jacobian :math:`\sigma I + \tau DF(x)` on a PETSc ``SNES``, starting from
 :math:`\sigma = 0`, :math:`\tau = 1`, and returns the residual as a

@@ -125,7 +125,7 @@ public:
     //
     // - Outflow pieces (u.n > 0 at tau, n the outward normal): t(tau)
     //   extrapolated from the parallel targets at h/2, 3h/2, 5h/2 inside
-    //   (quadratic; constant for the upwind reconstruction). Linear in t.
+    //   (quadratic; linear for the upwind reconstruction). Linear in t.
     // - Inflow pieces: t(tau) = |tau| sum_b sign_b u^b(tau) a_b(tau), with
     //   the densities a_b at the boundary extrapolated from the exterior
     //   values of alpha (up to three ghost layers deep). Independent of the
@@ -150,6 +150,18 @@ public:
     void add_boundary_fluxes(const Form& X, const Form& alpha, const Form& t, Form& y) const;
     void add_boundary_traces(const Form& X, const Form& alpha, Form& da) const;
     [[nodiscard]] Mat assemble_boundary_closure(const Form& X, bool trace, MatType type) const;
+
+    // Matrix-free apply of the first matrix: y = A x, with the reconstruction
+    // weights frozen at (X, alpha_ref); exterior_layout as for apply().
+    void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y,
+                      bool exterior_layout = false) const;
+
+    // Matrix-free transposes of the two matrices above: x = A^T y, computed
+    // by scattering the same entries with atomics and summing the ghost
+    // contributions to their owners.
+    void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
+                                 bool exterior_layout = false) const;
+    void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
 
 private:
     // The grid with `range` set from alpha (WENO reconstructions only).

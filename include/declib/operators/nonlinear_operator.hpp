@@ -37,12 +37,53 @@ public:
     /// @brief \f$y = F(x)\f$.
     virtual void apply(const Form& x, Form& y) const = 0;
 
+    /// @brief \f$F(x)\f$ as a new form of range().
+    [[nodiscard]] Form operator()(const Form& x) const;
+
     /**
      * @brief The linearization \f$DF(x)\f$.
      *
      * Holds @p x by reference, so it follows later updates of @p x.
      */
     [[nodiscard]] virtual OpPtr jacobian(const Form& x) const = 0;
+
+    /**
+     * @brief True when jacobian() is the exact derivative \f$DF(x)\f$.
+     *
+     * False for operators whose jacobian() is an approximation, such as
+     * the Picard linearization of a LieDerivative with a WENO
+     * reconstruction. Solvers use it to choose between Newton's method with
+     * the assembled Jacobian and a Jacobian-free method preconditioned with
+     * it. The default is true.
+     */
+    [[nodiscard]] virtual bool has_exact_jacobian() const noexcept { return true; }
+
+    /**
+     * @brief A cheaper linearization at @p x, for preconditioning.
+     *
+     * Holds @p x by reference, like jacobian(). The default returns
+     * jacobian(@p x). Its adjoints are those of the approximation, not of
+     * \f$DF(x)\f$.
+     */
+    [[nodiscard]] virtual OpPtr approximate_jacobian(const Form& x) const;
+
+    /**
+     * @brief The Jacobian-vector product \f$y = DF(x)\, v\f$.
+     *
+     * The default applies jacobian(@p x); operators override it when the
+     * product is cheaper than building the linearization.
+     */
+    virtual void apply_jacobian(const Form& x, const Form& v, Form& y) const;
+
+    /**
+     * @brief The vector-Jacobian product \f$z = DF(x)^T w\f$, the
+     *        building block of reverse-mode differentiation.
+     *
+     * @p w is in range() and @p z in domain(). The default applies the
+     * transpose of jacobian(@p x), which is matrix-free for every operator
+     * of the library.
+     */
+    virtual void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const;
 
     /**
      * @brief Install the residual \f$R(x) = \sigma x + \tau F(x) - b\f$ and

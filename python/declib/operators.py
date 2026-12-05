@@ -43,6 +43,14 @@ class LinearOperator:
         return self._impl.is_diagonal()
 
     @property
+    def is_identity(self) -> bool:
+        """Whether this operator is the identity on its space.
+
+        See :cpp:func:`declib::LinearOperator::is_identity`.
+        """
+        return self._impl.is_identity()
+
+    @property
     def name(self) -> str:
         """Name used in error messages."""
         return self._impl.name()
@@ -88,6 +96,21 @@ class LinearOperator:
         """An assembled ``petsc4py.PETSc.Mat`` of the given type."""
         return self._impl.assemble(mat_type)
 
+    def assemble_transpose(self, mat_type: str = "aijkokkos"):
+        """The assembled transpose :math:`A^T` as a ``petsc4py.PETSc.Mat``.
+
+        See :cpp:func:`declib::LinearOperator::assemble_transpose`.
+        """
+        return self._impl.assemble_transpose(mat_type)
+
+    def assemble_into(self, mat) -> None:
+        """Refill ``mat``, returned earlier by :meth:`assemble`, with the current coefficients.
+
+        The matrix object stays the same, so a ``KSP`` or ``SNES`` holding it
+        sees the new values. See :cpp:func:`declib::LinearOperator::assemble_into`.
+        """
+        self._impl.assemble_into(mat)
+
 
 def _check_same_spaces(a: LinearOperator, b: LinearOperator) -> None:
     if not (a.domain.same_type_as(b.domain) and a.range.same_type_as(b.range)):
@@ -110,6 +133,15 @@ def inverse(A: LinearOperator, rtol: float = 1e-10, prefix: str = "") -> LinearO
 def identity(space: FormSpace) -> LinearOperator:
     """The identity on ``space``."""
     return _Wrapped(space, space, _core.identity(space._impl))
+
+
+def diagonal(d: Form) -> LinearOperator:
+    """The diagonal operator :math:`y_i = d_i x_i` on the space of ``d``.
+
+    Holds a copy of ``d``. Its own transpose, diagonal, and assembled as a
+    diagonal matrix; :func:`inverse` of it is exact. See :cpp:func:`declib::diagonal`.
+    """
+    return _Wrapped(d.space, d.space, _core.diagonal(d._impl))
 
 
 class ExteriorDerivative(LinearOperator):
@@ -685,6 +717,37 @@ class NonlinearOperator:
         """The linearization :math:`DF(x)`."""
         raise NotImplementedError
 
+    @property
+    def has_exact_jacobian(self) -> bool:
+        """Whether :meth:`jacobian` is the exact derivative (default ``True``).
+
+        See :cpp:func:`declib::NonlinearOperator::has_exact_jacobian`.
+        """
+        return True
+
+    def approximate_jacobian(self, x: Form) -> LinearOperator:
+        """A cheaper linearization at ``x``, for preconditioning; defaults to :meth:`jacobian`.
+
+        See :cpp:func:`declib::NonlinearOperator::approximate_jacobian`.
+        """
+        return self.jacobian(x)
+
+    def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
+        """The Jacobian-vector product :math:`y = DF(x)\\, v`.
+
+        See :cpp:func:`declib::NonlinearOperator::apply_jacobian`.
+        """
+        self.jacobian(x).apply(v, y)
+
+    def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
+        """The vector-Jacobian product :math:`z = DF(x)^T w`, for reverse-mode differentiation.
+
+        ``w`` is in ``range`` and ``z`` in ``domain``. The default applies
+        the transpose of :meth:`jacobian`; override it when a cheaper product
+        exists. See :cpp:func:`declib::NonlinearOperator::apply_jacobian_transpose`.
+        """
+        self.jacobian(x).apply_transpose(w, z)
+
     def __call__(self, x: Form) -> Form:
         y = self.range.zeros()
         self.apply(x, y)
@@ -901,6 +964,23 @@ class LieDerivative(NonlinearOperator):
     def jacobian(self, x: Form) -> LinearOperator:
         """The Picard linearization at ``x``; follows later changes of ``x``."""
         return _Wrapped(self.domain, self.range, self._impl.jacobian(x._impl))
+
+    @property
+    def has_exact_jacobian(self) -> bool:
+        """``True`` for the centered and upwind schemes; ``False`` for WENO, whose Jacobian is Picard."""
+        return self._impl.has_exact_jacobian()
+
+    def approximate_jacobian(self, x: Form) -> LinearOperator:
+        """The Picard linearization at ``x`` (the same as :meth:`jacobian`)."""
+        return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
+
+    def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
+        """:math:`y = DL_X(x)\\, v` with the Picard linearization."""
+        self._impl.apply_jacobian(x._impl, v._impl, y._impl)
+
+    def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
+        """:math:`z = DL_X(x)^T w` with the Picard linearization, matrix-free."""
+        self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
 
     @property
     def name(self) -> str:

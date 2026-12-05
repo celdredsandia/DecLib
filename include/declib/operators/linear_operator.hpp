@@ -59,8 +59,14 @@ public:
     /// @brief \f$y \mathrel{+}= a A x\f$. The default calls apply() into a temporary.
     virtual void apply_add(const Form& x, Form& y, Scalar a = 1) const;
 
-    /// @brief Algebraic transpose \f$x = A^T y\f$ of the coefficient matrix.
-    /// The default multiplies by the transpose of the cached assembled matrix.
+    /**
+     * @brief Algebraic transpose \f$x = A^T y\f$ of the coefficient matrix.
+     *
+     * Every operator of the library with a matrix-free apply() also has a
+     * matrix-free transpose. The default, for operators that do not
+     * override it, multiplies by the transpose of the cached assembled
+     * matrix.
+     */
     virtual void apply_transpose(const Form& y, Form& x) const;
 
     /// @brief Convenience: a new form \f$A x\f$ in range().
@@ -85,8 +91,43 @@ public:
     /// @brief An assembled sparse matrix of type @p type. Owned by the caller.
     [[nodiscard]] virtual Mat assemble(MatType type = MATAIJKOKKOS) const;
 
+    /**
+     * @brief Refill @p A, a matrix returned earlier by assemble() of this
+     *        operator, with the current coefficients.
+     *
+     * The handle @p A stays valid, so a `KSP` or `SNES` holding it sees the
+     * new values (its object state changes). Operators whose coefficients
+     * depend on a frozen form (fix_left(), fix_right(), Jacobians) are
+     * refilled after that form changed. Composites keep the symbolic phase
+     * of their matrix products (`MatProduct`) and redo only the numeric
+     * phase while the sparsity patterns of their factors are unchanged. The
+     * default assembles a new matrix and moves it into @p A
+     * (`MatHeaderReplace`), which is always correct.
+     *
+     * @throws Error if @p A does not have the sizes of this operator.
+     */
+    virtual void assemble_into(Mat A) const;
+
+    /**
+     * @brief The assembled transpose \f$A^T\f$ of the coefficient matrix,
+     *        of type @p type. Owned by the caller.
+     *
+     * transpose() assembles through it, and pairing_adjoint() assembles
+     * \f$S_V A^T S_W\f$ from it. The default transposes assemble()
+     * (`MatTranspose`).
+     */
+    [[nodiscard]] virtual Mat assemble_transpose(MatType type = MATAIJKOKKOS) const;
+
     /// @brief True when the coefficient matrix is diagonal; inverse() is then exact.
     [[nodiscard]] virtual bool is_diagonal() const noexcept { return false; }
+
+    /**
+     * @brief True when this operator is the identity on its space.
+     *
+     * True for identity(), and for compositions and unit multiples of it.
+     * Solvers use it to skip the solve with an identity left-hand side.
+     */
+    [[nodiscard]] virtual bool is_identity() const noexcept { return false; }
 
     /// @brief Name used in error messages and `-mat_view` output.
     [[nodiscard]] virtual std::string name() const;
@@ -153,6 +194,16 @@ struct KSPOptions {
 
 /// @brief The identity on @p space.
 [[nodiscard]] OpPtr identity(SpacePtr space);
+
+/**
+ * @brief The diagonal operator \f$y_i = d_i x_i\f$ on the space of @p d.
+ *
+ * Holds @p d (pass a copy() to keep using the form). Its own transpose,
+ * `is_diagonal()`, and assembled as a diagonal matrix; inverse() of it is
+ * exact. Used for the Jacobians of pointwise maps (PointwiseMap) and for
+ * diagonal left-hand sides.
+ */
+[[nodiscard]] OpPtr diagonal(Form d);
 
 /// @brief The algebraic transpose \f$A^T : W \to V\f$ as an operator.
 [[nodiscard]] OpPtr transpose(OpPtr A);

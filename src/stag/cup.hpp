@@ -44,6 +44,9 @@ public:
     // Matrix of the argument that is not fixed.
     Mat assemble(const Form& fixed, bool fixed_is_a, MatType type) const;
 
+    // Matrix-free transpose of that matrix: x = A^T y.
+    void apply_transpose(const Form& fixed, bool fixed_is_a, const Form& y, Form& x) const;
+
 private:
     int ncomp_;
     std::vector<CupRow> rows_;

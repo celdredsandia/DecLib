@@ -24,5 +24,6 @@ Package
    manifold
    forms
    operators
+   pointwise
    io
    post

@@ -1,0 +1,422 @@
+/**
+ * @file pointwise.hpp
+ * @brief Pointwise algebra and special functions on 0-forms and n-forms.
+ */
+#pragma once
+
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "declib/core/types.hpp"
+#include "declib/forms/form.hpp"
+#include "declib/forms/form_space.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
+
+namespace declib {
+
+/**
+ * @brief Built-in functions of one argument for PointwiseMap.
+ *
+ * Domain errors are not checked: the logarithm of a negative value, for
+ * example, gives NaN as in `std::log`. Abs is not differentiable at 0 and
+ * uses the derivative from the right there (1).
+ */
+enum class PointwiseFunction {
+    Exp,  ///< \f$e^x\f$.
+    Log,  ///< Natural logarithm.
+    Sqrt, ///< \f$\sqrt{x}\f$.
+    Sin,  ///< \f$\sin x\f$.
+    Cos,  ///< \f$\cos x\f$.
+    Tan,  ///< \f$\tan x\f$.
+    Asin, ///< \f$\arcsin x\f$.
+    Acos, ///< \f$\arccos x\f$.
+    Atan, ///< \f$\arctan x\f$.
+    Sinh, ///< \f$\sinh x\f$.
+    Cosh, ///< \f$\cosh x\f$.
+    Tanh, ///< \f$\tanh x\f$.
+    Abs   ///< \f$|x|\f$.
+};
+
+/**
+ * @brief Built-in operations of two arguments for PointwiseBinaryMap.
+ *
+ * Min and Max are not differentiable where the arguments are equal; there
+ * the derivative goes to the first argument. Power is \f$a^b\f$; its
+ * derivative with respect to \f$b\f$ is taken as 0 where \f$a = 0\f$.
+ */
+enum class PointwiseBinary {
+    Add,      ///< \f$a + b\f$.
+    Subtract, ///< \f$a - b\f$.
+    Multiply, ///< \f$a b\f$.
+    Divide,   ///< \f$a / b\f$.
+    Power,    ///< \f$a^b\f$.
+    Atan2,    ///< \f$\operatorname{atan2}(a, b)\f$, the angle of the point \f$(b, a)\f$.
+    Min,      ///< \f$\min(a, b)\f$.
+    Max       ///< \f$\max(a, b)\f$.
+};
+
+/// @cond INTERNAL
+namespace detail {
+
+// Device pointers to the owned values of up to three inputs and an output,
+// held for the lifetime of the object. Any input may be null; the output
+// may be one of the inputs.
+class PointwiseArrays {
+public:
+    PointwiseArrays(Vec m, Vec x, Vec y, Vec out);
+    ~PointwiseArrays();
+    PointwiseArrays(const PointwiseArrays&) = delete;
+    PointwiseArrays& operator=(const PointwiseArrays&) = delete;
+
+    const Scalar* m = nullptr;
+    const Scalar* x = nullptr;
+    const Scalar* y = nullptr;
+    Scalar* out = nullptr;
+    PetscInt size = 0;
+
+private:
+    Vec vm_, vx_, vy_, vout_;
+    Kokkos::View<const Scalar*, MemSpace> km_, kx_, ky_;
+    Kokkos::View<Scalar*, MemSpace> kout_;
+};
+
+// The evaluation of a pointwise map: out = m f(x / m) (value) or
+// out = f'(x / m) (derivative), m = 1 where null.
+class PointwiseKernel {
+public:
+    virtual ~PointwiseKernel() = default;
+    virtual void run(Vec m, Vec x, Vec out, bool derivative) const = 0;
+};
+
+// The same for two arguments: which = 0 for the value m g(x/m, y/m),
+// 1 and 2 for the partial derivatives g_a and g_b at (x/m, y/m).
+class PointwiseBinaryKernel {
+public:
+    virtual ~PointwiseBinaryKernel() = default;
+    virtual void run(Vec m, Vec x, Vec y, Vec out, int which) const = 0;
+};
+
+template <class F, class DF>
+void pointwise_unary_loop(const PointwiseArrays& a, F f, DF df, bool derivative)
+{
+    const Scalar* m = a.m;
+    const Scalar* x = a.x;
+    Scalar* out = a.out;
+    const Kokkos::RangePolicy<ExecSpace> policy(0, a.size);
+    if (derivative)
+        Kokkos::parallel_for(
+            "declib::pointwise_derivative", policy, KOKKOS_LAMBDA(PetscInt i) {
+                const Scalar s = m ? m[i] : Scalar(1);
+                out[i] = df(x[i] / s);
+            });
+    else
+        Kokkos::parallel_for(
+            "declib::pointwise", policy, KOKKOS_LAMBDA(PetscInt i) {
+                const Scalar s = m ? m[i] : Scalar(1);
+                out[i] = s * f(x[i] / s);
+            });
+    Kokkos::fence();
+}
+
+template <class G, class GA, class GB>
+void pointwise_binary_loop(const PointwiseArrays& a, G g, GA ga, GB gb, int which)
+{
+    const Scalar* m = a.m;
+    const Scalar* x = a.x;
+    const Scalar* y = a.y;
+    Scalar* out = a.out;
+    const Kokkos::RangePolicy<ExecSpace> policy(0, a.size);
+    if (which == 0)
+        Kokkos::parallel_for(
+            "declib::pointwise_binary", policy, KOKKOS_LAMBDA(PetscInt i) {
+                const Scalar s = m ? m[i] : Scalar(1);
+                out[i] = s * g(x[i] / s, y[i] / s);
+            });
+    else if (which == 1)
+        Kokkos::parallel_for(
+            "declib::pointwise_binary_da", policy, KOKKOS_LAMBDA(PetscInt i) {
+                const Scalar s = m ? m[i] : Scalar(1);
+                out[i] = ga(x[i] / s, y[i] / s);
+            });
+    else
+        Kokkos::parallel_for(
+            "declib::pointwise_binary_db", policy, KOKKOS_LAMBDA(PetscInt i) {
+                const Scalar s = m ? m[i] : Scalar(1);
+                out[i] = gb(x[i] / s, y[i] / s);
+            });
+    Kokkos::fence();
+}
+
+template <class F, class DF>
+class UnaryKernel final : public PointwiseKernel {
+public:
+    UnaryKernel(F f, DF df) : f_(std::move(f)), df_(std::move(df)) {}
+    void run(Vec m, Vec x, Vec out, bool derivative) const override
+    {
+        const PointwiseArrays a(m, x, nullptr, out);
+        pointwise_unary_loop(a, f_, df_, derivative);
+    }
+
+private:
+    F f_;
+    DF df_;
+};
+
+template <class G, class GA, class GB>
+class BinaryKernel final : public PointwiseBinaryKernel {
+public:
+    BinaryKernel(G g, GA ga, GB gb) : g_(std::move(g)), ga_(std::move(ga)), gb_(std::move(gb)) {}
+    void run(Vec m, Vec x, Vec y, Vec out, int which) const override
+    {
+        const PointwiseArrays a(m, x, y, out);
+        pointwise_binary_loop(a, g_, ga_, gb_, which);
+    }
+
+private:
+    G g_;
+    GA ga_;
+    GB gb_;
+};
+
+} // namespace detail
+/// @endcond
+
+/**
+ * @brief A function applied to every value of a 0-form or every density of
+ *        an n-form: \f$F(x)_i = f(x_i)\f$ or \f$F(x)_i = |\sigma_i|\, f(x_i / |\sigma_i|)\f$.
+ *
+ * A pointwise value is meaningful only where a cochain value is a point
+ * value or a density. On 0-forms (primal or dual) \f$f\f$ acts on the
+ * values; on \f$n\f$-forms it acts on the densities \f$x_i / |\sigma_i|\f$
+ * (cell_measures()) and the result is multiplied back by \f$|\sigma_i|\f$,
+ * so that the de Rham map of a constant \f$c\f$ goes to that of \f$f(c)\f$
+ * on both. Vector-valued forms act componentwise. Other degrees and
+ * boundary spaces throw TypeError.
+ *
+ * The domain and the range are the same space. The map acts on the owned
+ * values only: the output has no natural boundary data and no exterior
+ * values, and the input's are ignored.
+ *
+ * **Jacobian.** The diagonal operator \f$\operatorname{diag}(f'(x_i /
+ * |\sigma_i|))\f$ (the density scaling cancels): exact, `is_diagonal()`, its
+ * own transpose, and assembled as a diagonal matrix. jacobian() holds @p x
+ * by reference and follows later changes of it.
+ *
+ * **Own functions.** create(space, f, df, name) takes any pair of functors
+ * callable in Kokkos kernels (`KOKKOS_LAMBDA` or a struct with a
+ * `KOKKOS_INLINE_FUNCTION` call operator), the function and its derivative.
+ *
+ * @code
+ * auto F = PointwiseMap::create(V, PointwiseFunction::Exp);
+ * Form y = (*F)(x);                  // exp of the values (or densities) of x
+ * auto G = PointwiseMap::create(V,
+ *     KOKKOS_LAMBDA(Scalar u) { return u * u * u; },
+ *     KOKKOS_LAMBDA(Scalar u) { return 3 * u * u; }, "cube");
+ * @endcode
+ */
+class PointwiseMap final : public NonlinearOperator {
+public:
+    /// @brief A built-in function on @p space.
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> create(SpacePtr space, PointwiseFunction f);
+
+    /// @brief \f$x \mapsto x^p\f$ on @p space; its derivative is \f$p x^{p-1}\f$.
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> power(SpacePtr space, Real p);
+
+    /**
+     * @brief The function @p f, with derivative @p df, on @p space.
+     *
+     * Both take and return a Scalar and must be callable in Kokkos kernels.
+     */
+    template <class F, class DF>
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> create(SpacePtr space, F f, DF df,
+                                                                    std::string name = "pointwise")
+    {
+        return from_kernel(std::move(space),
+                           std::make_shared<const detail::UnaryKernel<F, DF>>(std::move(f), std::move(df)),
+                           std::move(name));
+    }
+
+    /// @cond INTERNAL
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap>
+    from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name);
+    /// @endcond
+
+    [[nodiscard]] const SpacePtr& domain() const noexcept override { return space_; }
+    [[nodiscard]] const SpacePtr& range() const noexcept override { return space_; }
+    void apply(const Form& x, Form& y) const override;
+
+    /// @brief The diagonal Jacobian at @p x (held by reference).
+    [[nodiscard]] OpPtr jacobian(const Form& x) const override;
+
+    /// @brief \f$y = \operatorname{diag}(f') v\f$ without building an operator.
+    void apply_jacobian(const Form& x, const Form& v, Form& y) const override;
+
+    /// @brief \f$z = \operatorname{diag}(f') w\f$, the Jacobian being symmetric.
+    void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const override;
+
+    /**
+     * @brief The diagonal of the Jacobian at @p x: \f$d_i = f'(x_i)\f$ or
+     *        \f$f'(x_i / |\sigma_i|)\f$, written into @p d (a form of the same space).
+     */
+    void derivative(const Form& x, Form& d) const;
+
+    [[nodiscard]] std::string name() const override { return name_; }
+
+private:
+    PointwiseMap(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name);
+
+    SpacePtr space_;
+    std::shared_ptr<const Form> measures_; // null for 0-forms
+    std::shared_ptr<const detail::PointwiseKernel> kernel_;
+    std::string name_;
+};
+
+/**
+ * @brief An operation of two forms of the same space, applied pointwise:
+ *        \f$z_i = g(x_i, y_i)\f$ on 0-forms,
+ *        \f$z_i = |\sigma_i|\, g(x_i / |\sigma_i|, y_i / |\sigma_i|)\f$ on n-forms.
+ *
+ * The forms it accepts, and the treatment of boundary data, are those of
+ * PointwiseMap. jacobian(argument, x, y) is the diagonal partial derivative
+ * with respect to one argument (\f$g_a\f$ or \f$g_b\f$ at the values or
+ * densities); both are exact. They hold @p x and @p y by reference.
+ */
+class PointwiseBinaryMap : public std::enable_shared_from_this<PointwiseBinaryMap> {
+public:
+    /// @brief A built-in operation on @p space.
+    [[nodiscard]] static std::shared_ptr<const PointwiseBinaryMap> create(SpacePtr space, PointwiseBinary op);
+
+    /**
+     * @brief The operation @p g, with partial derivatives @p ga and @p gb, on @p space.
+     *
+     * All three take two Scalars, return a Scalar and must be callable in
+     * Kokkos kernels.
+     */
+    template <class G, class GA, class GB>
+    [[nodiscard]] static std::shared_ptr<const PointwiseBinaryMap> create(SpacePtr space, G g, GA ga, GB gb,
+                                                                          std::string name = "pointwise")
+    {
+        return from_kernel(std::move(space),
+                           std::make_shared<const detail::BinaryKernel<G, GA, GB>>(std::move(g), std::move(ga),
+                                                                                   std::move(gb)),
+                           std::move(name));
+    }
+
+    /// @cond INTERNAL
+    [[nodiscard]] static std::shared_ptr<const PointwiseBinaryMap>
+    from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseBinaryKernel> kernel, std::string name);
+    /// @endcond
+
+    /// @brief The space of both arguments and of the result.
+    [[nodiscard]] const SpacePtr& space() const noexcept { return space_; }
+
+    /// @brief \f$z = g(x, y)\f$. @p z may be @p x or @p y.
+    void apply(const Form& x, const Form& y, Form& z) const;
+
+    /// @brief \f$g(x, y)\f$ as a new form.
+    [[nodiscard]] Form operator()(const Form& x, const Form& y) const;
+
+    /**
+     * @brief The partial derivative with respect to argument @p argument
+     *        (0 for \f$x\f$, 1 for \f$y\f$) at \f$(x, y)\f$, a diagonal operator.
+     */
+    [[nodiscard]] OpPtr jacobian(int argument, const Form& x, const Form& y) const;
+
+    /// @brief The diagonal of jacobian(argument, x, y), written into @p d.
+    void derivative(int argument, const Form& x, const Form& y, Form& d) const;
+
+    /// @brief Name used in error messages.
+    [[nodiscard]] const std::string& name() const noexcept { return name_; }
+
+private:
+    PointwiseBinaryMap(SpacePtr space, std::shared_ptr<const detail::PointwiseBinaryKernel> kernel,
+                       std::string name);
+    void check(const Form& f, const char* what) const;
+
+    SpacePtr space_;
+    std::shared_ptr<const Form> measures_;
+    std::shared_ptr<const detail::PointwiseBinaryKernel> kernel_;
+    std::string name_;
+};
+
+/**
+ * @brief Pointwise functions of forms.
+ *
+ * Each function returns a new form of the space of its argument; see
+ * PointwiseMap for the forms they accept (0-forms and n-forms) and how
+ * n-forms are read as densities. A Scalar argument stands for the de Rham
+ * map of that constant (see constant()).
+ */
+namespace pointwise {
+
+/// @brief The measure \f$|\sigma_i|\f$ of the cell of every value of an n-form (1 for a 0-form).
+[[nodiscard]] Form cell_measures(SpacePtr space);
+
+/// @brief The de Rham map of the constant @p c: \f$c\f$ on a 0-form, \f$c\,|\sigma_i|\f$ on an n-form.
+[[nodiscard]] Form constant(SpacePtr space, Scalar c);
+
+[[nodiscard]] Form exp(const Form& x);  ///< \f$e^x\f$.
+[[nodiscard]] Form log(const Form& x);  ///< Natural logarithm.
+[[nodiscard]] Form sqrt(const Form& x); ///< Square root.
+[[nodiscard]] Form sin(const Form& x);  ///< Sine.
+[[nodiscard]] Form cos(const Form& x);  ///< Cosine.
+[[nodiscard]] Form tan(const Form& x);  ///< Tangent.
+[[nodiscard]] Form asin(const Form& x); ///< Arcsine.
+[[nodiscard]] Form acos(const Form& x); ///< Arccosine.
+[[nodiscard]] Form atan(const Form& x); ///< Arctangent.
+[[nodiscard]] Form sinh(const Form& x); ///< Hyperbolic sine.
+[[nodiscard]] Form cosh(const Form& x); ///< Hyperbolic cosine.
+[[nodiscard]] Form tanh(const Form& x); ///< Hyperbolic tangent.
+[[nodiscard]] Form abs(const Form& x);  ///< Absolute value.
+
+[[nodiscard]] Form pow(const Form& x, Real p);        ///< \f$x^p\f$.
+[[nodiscard]] Form pow(const Form& x, const Form& y); ///< \f$x^y\f$.
+[[nodiscard]] Form pow(Scalar c, const Form& y);      ///< \f$c^y\f$.
+[[nodiscard]] Form atan2(const Form& y, const Form& x); ///< \f$\operatorname{atan2}(y, x)\f$.
+[[nodiscard]] Form min(const Form& x, const Form& y); ///< Pointwise minimum.
+[[nodiscard]] Form min(const Form& x, Scalar c);      ///< Pointwise minimum with a constant.
+[[nodiscard]] Form max(const Form& x, const Form& y); ///< Pointwise maximum.
+[[nodiscard]] Form max(const Form& x, Scalar c);      ///< Pointwise maximum with a constant.
+
+} // namespace pointwise
+
+// Arithmetic on forms. Sums, differences, negation and multiples by a
+// scalar are the vector operations of cochains and accept forms of any
+// degree (of the same type for sums). Products and quotients of two forms,
+// and sums with a scalar, are pointwise (PointwiseBinaryMap): they accept
+// 0-forms and n-forms only, and a scalar stands for the de Rham map of that
+// constant. Each operator returns a new form without boundary data.
+
+/// @brief \f$x + y\f$, the cochain sum (any degree, same type).
+[[nodiscard]] Form operator+(const Form& x, const Form& y);
+/// @brief \f$x - y\f$, the cochain difference (any degree, same type).
+[[nodiscard]] Form operator-(const Form& x, const Form& y);
+/// @brief \f$-x\f$ (any degree).
+[[nodiscard]] Form operator-(const Form& x);
+/// @brief \f$a x\f$ (any degree).
+[[nodiscard]] Form operator*(Scalar a, const Form& x);
+/// @brief \f$a x\f$ (any degree).
+[[nodiscard]] Form operator*(const Form& x, Scalar a);
+/// @brief \f$x / a\f$ (any degree).
+[[nodiscard]] Form operator/(const Form& x, Scalar a);
+/// @brief The pointwise product (0-forms and n-forms; see PointwiseBinaryMap).
+[[nodiscard]] Form operator*(const Form& x, const Form& y);
+/// @brief The pointwise quotient (0-forms and n-forms; see PointwiseBinaryMap).
+[[nodiscard]] Form operator/(const Form& x, const Form& y);
+/**
+ * @brief \f$x + c\f$ pointwise: adds @p c to the values of a 0-form and to
+ *        the densities of an n-form (other degrees throw TypeError).
+ */
+[[nodiscard]] Form operator+(const Form& x, Scalar c);
+/// @brief \f$c + x\f$ pointwise, as operator+(const Form&, Scalar).
+[[nodiscard]] Form operator+(Scalar c, const Form& x);
+/// @brief \f$x - c\f$ pointwise, as operator+(const Form&, Scalar).
+[[nodiscard]] Form operator-(const Form& x, Scalar c);
+/// @brief \f$c - x\f$ pointwise, as operator+(const Form&, Scalar).
+[[nodiscard]] Form operator-(Scalar c, const Form& x);
+/// @brief \f$c / x\f$ pointwise (0-forms and n-forms).
+[[nodiscard]] Form operator/(Scalar c, const Form& x);
+
+} // namespace declib

@@ -1,10 +1,12 @@
 #include "declib/operators/linear_operator.hpp"
 
 #include <utility>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/operators/pairing.hpp"
+#include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
 
 // ---------------------------------------------------------------- shell
@@ -160,7 +162,16 @@ public:
         DECLIB_PETSC(MatMatMult(a.m, b.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
         return convert(c, type);
     }
+    Mat assemble_transpose(MatType type) const override
+    {
+        // (A B)^T = B^T A^T, from the transposes of the factors.
+        MatHolder bt(B_->assemble_transpose(type)), at(A_->assemble_transpose(type));
+        Mat c;
+        DECLIB_PETSC(MatMatMult(bt.m, at.m, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &c));
+        return convert(c, type);
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal() && B_->is_diagonal(); }
+    bool is_identity() const noexcept override { return A_->is_identity() && B_->is_identity(); }
     std::string name() const override { return "(" + A_->name() + " * " + B_->name() + ")"; }
 
 private:
@@ -235,7 +246,14 @@ public:
         DECLIB_PETSC(MatScale(a.m, a_));
         return a.release();
     }
+    Mat assemble_transpose(MatType type) const override
+    {
+        MatHolder a(A_->assemble_transpose(type));
+        DECLIB_PETSC(MatScale(a.m, a_));
+        return a.release();
+    }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
+    bool is_identity() const noexcept override { return a_ == Scalar(1) && A_->is_identity(); }
     std::string name() const override { return std::to_string(a_) + " " + A_->name(); }
 
 private:
@@ -267,7 +285,9 @@ public:
         DECLIB_PETSC(MatSetValuesCOO(A, ones.data(), INSERT_VALUES));
         return A;
     }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
     bool is_diagonal() const noexcept override { return true; }
+    bool is_identity() const noexcept override { return true; }
     std::string name() const override { return "I"; }
 
 private:
@@ -281,14 +301,10 @@ public:
     const SpacePtr& range() const noexcept override { return A_->domain(); }
     void apply(const Form& x, Form& y) const override { A_->apply_transpose(x, y); }
     void apply_transpose(const Form& y, Form& x) const override { A_->apply(y, x); }
-    Mat assemble(MatType type) const override
-    {
-        MatHolder a(A_->assemble(type));
-        Mat t;
-        DECLIB_PETSC(MatTranspose(a.m, MAT_INITIAL_MATRIX, &t));
-        return convert(t, type);
-    }
+    Mat assemble(MatType type) const override { return A_->assemble_transpose(type); }
+    Mat assemble_transpose(MatType type) const override { return A_->assemble(type); }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
+    bool is_identity() const noexcept override { return A_->is_identity(); }
     std::string name() const override { return A_->name() + "^T"; }
 
 private:
@@ -325,11 +341,16 @@ public:
     OpPtr pairing_adjoint() const override { return A_; }
     Mat assemble(MatType type) const override
     {
-        MatHolder a(A_->assemble(type));
-        Mat t;
-        DECLIB_PETSC(MatTranspose(a.m, MAT_INITIAL_MATRIX, &t));
+        Mat t = A_->assemble_transpose(type);
         DECLIB_PETSC(MatDiagonalScale(t, sv_.v, sw_.v));
-        return convert(t, type);
+        return t;
+    }
+    Mat assemble_transpose(MatType type) const override
+    {
+        // (S_V A^T S_W)^T = S_W A S_V.
+        Mat t = A_->assemble(type);
+        DECLIB_PETSC(MatDiagonalScale(t, sw_.v, sv_.v));
+        return t;
     }
     bool is_diagonal() const noexcept override { return A_->is_diagonal(); }
     std::string name() const override { return A_->name() + "^dagger"; }
@@ -365,7 +386,11 @@ public:
         DECLIB_PETSC(KSPSetTolerances(ksp_, options_.rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
         DECLIB_PETSC(KSPSetFromOptions(ksp_));
     }
-    ~Inverse() override { KSPDestroy(&ksp_); }
+    ~Inverse() override
+    {
+        KSPDestroy(&ksp_);
+        KSPDestroy(&ksp_t_);
+    }
     const SpacePtr& domain() const noexcept override { return A_->range(); }
     const SpacePtr& range() const noexcept override { return A_->domain(); }
     void apply(const Form& x, Form& y) const override
@@ -375,7 +400,7 @@ public:
             return;
         }
         DECLIB_PETSC(KSPSolve(ksp_, x.global_vec(), y.global_vec()));
-        check();
+        check(ksp_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
@@ -383,8 +408,17 @@ public:
             apply(y, x);
             return;
         }
+#if PETSC_VERSION_GE(3, 26, 0)
         DECLIB_PETSC(KSPSolveTranspose(ksp_, y.global_vec(), x.global_vec()));
-        check();
+        check(ksp_);
+#else
+        // PETSc 3.22 crashes in PCApplyTranspose_BJacobi_Singleblock on
+        // Kokkos vectors (VecPlaceArray on a block vector created without an
+        // array), so solve with the assembled transpose instead.
+        if (!ksp_t_) setup_transpose();
+        DECLIB_PETSC(KSPSolve(ksp_t_, y.global_vec(), x.global_vec()));
+        check(ksp_t_);
+#endif
     }
     OpPtr pairing_adjoint() const override { return inverse(A_->pairing_adjoint(), options_); }
     Mat assemble(MatType type) const override
@@ -399,10 +433,27 @@ public:
     std::string name() const override { return "inverse(" + A_->name() + ")"; }
 
 private:
-    void check() const
+    // The transposed system A^T x = y as a KSP of its own, configured like ksp_.
+    void setup_transpose() const
+    {
+        DECLIB_PETSC(KSPCreate(PetscObjectComm(reinterpret_cast<PetscObject>(A_->domain()->dm())), &ksp_t_));
+        if (options_.preconditioner) {
+            amat_t_.m = transpose(A_)->shell();
+            pmat_t_.m = options_.preconditioner->assemble_transpose(MATAIJKOKKOS);
+            DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_.m, pmat_t_.m));
+        } else {
+            amat_t_.m = A_->assemble_transpose(MATAIJKOKKOS);
+            DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_.m, amat_t_.m));
+        }
+        if (!options_.prefix.empty()) DECLIB_PETSC(KSPSetOptionsPrefix(ksp_t_, options_.prefix.c_str()));
+        DECLIB_PETSC(KSPSetTolerances(ksp_t_, options_.rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
+        DECLIB_PETSC(KSPSetFromOptions(ksp_t_));
+    }
+
+    void check(KSP ksp) const
     {
         KSPConvergedReason reason;
-        DECLIB_PETSC(KSPGetConvergedReason(ksp_, &reason));
+        DECLIB_PETSC(KSPGetConvergedReason(ksp, &reason));
         if (reason < 0)
             throw Error("inverse(" + A_->name() + "): KSP diverged (" + KSPConvergedReasons[reason] + ")");
     }
@@ -411,7 +462,9 @@ private:
     KSPOptions options_;
     VecHolder diag_;
     MatHolder amat_, pmat_;
+    mutable MatHolder amat_t_, pmat_t_;
     KSP ksp_ = nullptr;
+    mutable KSP ksp_t_ = nullptr;
 };
 
 } // namespace
@@ -479,6 +532,32 @@ Mat LinearOperator::assemble(MatType type) const
     return A;
 }
 
+void LinearOperator::assemble_into(Mat A) const
+{
+    if (!A) throw Error(name() + ": assemble_into needs a matrix");
+    MatType type;
+    DECLIB_PETSC(MatGetType(A, &type));
+    MatHolder B(assemble(type));
+    PetscInt m, n, M, N;
+    DECLIB_PETSC(MatGetSize(A, &m, &n));
+    DECLIB_PETSC(MatGetSize(B.m, &M, &N));
+    if (m != M || n != N)
+        throw Error(name() + ": assemble_into got a " + std::to_string(m) + " x " + std::to_string(n) +
+                    " matrix, expected " + std::to_string(M) + " x " + std::to_string(N));
+    // The new pattern may differ from the old one (an upwind side that
+    // flipped); let the copy add entries instead of failing.
+    DECLIB_PETSC(MatSetOption(A, MAT_NEW_NONZERO_ALLOCATION_ERR, PETSC_FALSE));
+    DECLIB_PETSC(MatCopy(B.m, A, DIFFERENT_NONZERO_PATTERN));
+}
+
+Mat LinearOperator::assemble_transpose(MatType type) const
+{
+    MatHolder a(assemble(type));
+    Mat t;
+    DECLIB_PETSC(MatTranspose(a.m, MAT_INITIAL_MATRIX, &t));
+    return convert(t, type);
+}
+
 std::string LinearOperator::name() const { return "LinearOperator"; }
 
 Mat LinearOperator::cached_matrix() const
@@ -533,6 +612,55 @@ OpPtr inverse(OpPtr A, KSPOptions options)
     if (!A) throw Error("inverse: null operator");
     return std::make_shared<const Inverse>(std::move(A), std::move(options));
 }
+
+namespace {
+
+class Diagonal final : public LinearOperator {
+public:
+    explicit Diagonal(Form d) : d_(std::move(d)) {}
+    const SpacePtr& domain() const noexcept override { return d_.space_ptr(); }
+    const SpacePtr& range() const noexcept override { return d_.space_ptr(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), d_.global_vec(), x.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
+    Mat assemble(MatType type) const override { return detail::assemble_diagonal(d_.global_vec(), type); }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
+    bool is_diagonal() const noexcept override { return true; }
+    std::string name() const override { return "diag"; }
+
+private:
+    Form d_;
+};
+
+} // namespace
+
+namespace detail {
+
+Mat assemble_diagonal(Vec d, MatType type)
+{
+    PetscInt lo, hi;
+    DECLIB_PETSC(VecGetOwnershipRange(d, &lo, &hi));
+    std::vector<PetscInt> idx(static_cast<std::size_t>(hi - lo));
+    for (PetscInt i = lo; i < hi; ++i) idx[static_cast<std::size_t>(i - lo)] = i;
+    std::vector<PetscScalar> vals(idx.size());
+    const PetscScalar* a;
+    DECLIB_PETSC(VecGetArrayRead(d, &a));
+    for (std::size_t i = 0; i < vals.size(); ++i) vals[i] = a[i];
+    DECLIB_PETSC(VecRestoreArrayRead(d, &a));
+    Mat A;
+    DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(d)), &A));
+    DECLIB_PETSC(MatSetSizes(A, hi - lo, hi - lo, PETSC_DETERMINE, PETSC_DETERMINE));
+    DECLIB_PETSC(MatSetType(A, type));
+    DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(idx.size()), idx.data(), idx.data()));
+    DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), INSERT_VALUES));
+    return A;
+}
+
+} // namespace detail
+
+OpPtr diagonal(Form d) { return std::make_shared<const Diagonal>(std::move(d)); }
 
 OpPtr identity(SpacePtr space)
 {

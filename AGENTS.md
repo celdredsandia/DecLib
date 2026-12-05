@@ -170,6 +170,27 @@ stages or milestones in the README, the docs, docstrings or code comments;
 remaining work belongs in `TODO.md`. A declared but unimplemented interface
 says "not implemented yet" in its documentation and throws when it is built.
 
+## Operator capability contract
+
+Every operator provides, where relevant, its action, adjoint action
+(`apply_transpose`, and `pairing_adjoint` through it), assembly
+(`assemble`, `assemble_into`), adjoint assembly (`assemble_transpose`),
+and for nonlinear operators the Jacobian (`jacobian`, `apply_jacobian`,
+assembled through the Jacobian) and the Jacobian adjoint
+(`apply_jacobian_transpose`, `assemble_transpose` of the Jacobian). The
+adjoints matter for future differentiability work, so:
+
+- An adjoint action must be matrix-free whenever the action is: write a
+  transposed kernel (scatter the forward stencil with atomics and sum ghost
+  contributions with `DMLocalToGlobal(..., ADD_VALUES, ...)`), do not rely on
+  the default `apply_transpose`, which multiplies by the cached assembled
+  matrix.
+- A nonlinear operator whose `jacobian` is not exact says so through
+  `has_exact_jacobian()`; its adjoints are those of the approximation.
+- Add every new operator to `tests/test_contract.cpp`
+  (`check_linear_contract`, `check_nonlinear_contract`) in the pull request
+  that adds it, and expose the same methods in Python.
+
 ## Tests
 
 - Every change comes with tests. Prefer checking a discrete identity

@@ -178,6 +178,24 @@ void Form::clear_boundary_values()
     has_boundary_ = false;
 }
 
+void Form::copy_boundary_values_from(const Form& other)
+{
+    if (!other.space().same_type_as(*space_))
+        throw TypeError("Form::copy_boundary_values_from: a " + to_string(other.type()) + " cannot give boundary data to a " +
+                        to_string(type()));
+    if (&other == this) return;
+    if (!other.has_boundary_) {
+        clear_boundary_values();
+        return;
+    }
+    Vec l = local_vec();
+    DECLIB_PETSC(VecCopy(other.local_vec(), l));
+    // Owned and ghost values come back from this form's global vector; only
+    // the boundary cells, which no scatter writes, keep other's values.
+    DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_, INSERT_VALUES, l));
+    mark_boundary_values_set();
+}
+
 Form Form::boundary_lift() const
 {
     Form f(space_);

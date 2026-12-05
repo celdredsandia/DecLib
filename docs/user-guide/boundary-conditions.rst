@@ -215,7 +215,9 @@ keeps its boundary term exactly,
 
 Applying an operator to a form with boundary data is affine. Assembled and
 shell matrices hold the linear part, and forms that wrap PETSc vectors carry
-no boundary data. To solve :math:`A x = b` with boundary data :math:`g`,
+no boundary data until :cpp:func:`declib::Form::copy_boundary_values_from`
+gives them the data of another form (keeping their own values), which is how
+a nonlinear residual evaluated inside ``SNES`` stays affine. To solve :math:`A x = b` with boundary data :math:`g`,
 solve :math:`A x_0 = b - A\,\mathrm{lift}(g)` with the matrix, where
 :cpp:func:`declib::Form::boundary_lift` gives :math:`\mathrm{lift}(g)`, a form
 with zero owned values and the boundary data:
