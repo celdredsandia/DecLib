@@ -50,6 +50,9 @@ a Python ``TypeError``) before anything runs.
    * - Identity
      - :cpp:func:`declib::identity`
      - :py:func:`declib.operators.identity`
+   * - Diagonal :math:`y_i = d_i x_i`
+     - :cpp:func:`declib::diagonal`
+     - :py:func:`declib.operators.diagonal`
    * - Inverse
      - :cpp:func:`declib::inverse`
      - :py:func:`declib.operators.inverse`

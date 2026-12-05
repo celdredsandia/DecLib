@@ -68,6 +68,7 @@ try:
         apply_essential,
         boundary_projection,
         codifferential,
+        diagonal,
         hodge_laplacian,
         identity,
         inverse,
@@ -76,6 +77,8 @@ try:
         reconstruct_proxy,
     )
     from declib.topology import Boundary, CellSet, StagTopology
+    from declib import pointwise
+    from declib.pointwise import PointwiseBinaryMap, PointwiseMap
 except ImportError as _err:
     if _err.name and _err.name.startswith("declib.") and _err.name != "declib._core":
         raise  # a broken module of the package itself, not a missing dependency
@@ -131,6 +134,8 @@ __all__ = [
     "NonlinearOperator",
     "SnesResidual",
     "Orientation",
+    "PointwiseBinaryMap",
+    "PointwiseMap",
     "ProxyLocation",
     "ProxyReconstruction",
     "VelocityGradient",
@@ -145,10 +150,12 @@ __all__ = [
     "apply_essential",
     "boundary_projection",
     "codifferential",
+    "diagonal",
     "hodge_laplacian",
     "identity",
     "inverse",
     "lie_derivative",
     "mass",
+    "pointwise",
     "reconstruct_proxy",
 ]

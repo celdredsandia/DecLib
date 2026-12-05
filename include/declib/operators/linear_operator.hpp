@@ -195,6 +195,16 @@ struct KSPOptions {
 /// @brief The identity on @p space.
 [[nodiscard]] OpPtr identity(SpacePtr space);
 
+/**
+ * @brief The diagonal operator \f$y_i = d_i x_i\f$ on the space of @p d.
+ *
+ * Holds @p d (pass a copy() to keep using the form). Its own transpose,
+ * `is_diagonal()`, and assembled as a diagonal matrix; inverse() of it is
+ * exact. Used for the Jacobians of pointwise maps (PointwiseMap) and for
+ * diagonal left-hand sides.
+ */
+[[nodiscard]] OpPtr diagonal(Form d);
+
 /// @brief The algebraic transpose \f$A^T : W \to V\f$ as an operator.
 [[nodiscard]] OpPtr transpose(OpPtr A);
 

@@ -30,8 +30,8 @@ Implemented and tested on CPU (OpenMP backend):
   each primal–dual diamond (point, arithmetic, harmonic or layered), with
   coefficients from functions, per-cell values, 0-forms or checkpoint files,
   and the weighted codifferential, Hodge Laplacian and mass (`MaterialSet`).
-- Operator algebra: composition, sums, scaling, transpose, identity, exact
-  diagonal inverses and Krylov (`KSP`) inverses, with type checks when
+- Operator algebra: composition, sums, scaling, transpose, identity,
+  diagonal operators, exact diagonal inverses and Krylov (`KSP`) inverses, with type checks when
   operators are built.
 - One capability contract for every operator, checked by a single test:
   action, matrix-free adjoint action (coefficient transpose and pairing
@@ -56,6 +56,11 @@ Implemented and tested on CPU (OpenMP backend):
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`).
+- Pointwise algebra and special functions on 0-forms (values) and n-forms
+  (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
+  hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
+  functors (`PointwiseMap`, `PointwiseBinaryMap`, `declib::pointwise`), with
+  exact diagonal Jacobians.
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in

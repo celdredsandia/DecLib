@@ -176,7 +176,11 @@ special functions on forms, and a capability contract (action, adjoint
 action, assembly, adjoint assembly, Jacobian and Jacobian adjoint, each
 assembled and matrix-free) for every operator. Chris confirmed the plan's
 decisions on 2026-12-04. The groundwork and the capability contract (item 1 of
-its order of work) are done.
+its order of work) and the pointwise algebra (item 2) are done.
+
+Pointwise follow-ups: fuse chains of pointwise operations into one kernel
+(once `ComposedOperator` sees the chain), and cache the cell measures per
+space instead of recomputing them for every `PointwiseMap`.
 
 Done when: every item of that plan is merged with its tests and docs, and
 the plan file is deleted.

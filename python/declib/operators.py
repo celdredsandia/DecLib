@@ -135,6 +135,15 @@ def identity(space: FormSpace) -> LinearOperator:
     return _Wrapped(space, space, _core.identity(space._impl))
 
 
+def diagonal(d: Form) -> LinearOperator:
+    """The diagonal operator :math:`y_i = d_i x_i` on the space of ``d``.
+
+    Holds a copy of ``d``. Its own transpose, diagonal, and assembled as a
+    diagonal matrix; :func:`inverse` of it is exact. See :cpp:func:`declib::diagonal`.
+    """
+    return _Wrapped(d.space, d.space, _core.diagonal(d._impl))
+
+
 class ExteriorDerivative(LinearOperator):
     """Exterior derivative :math:`d : \\Lambda^k \\to \\Lambda^{k+1}`.
 

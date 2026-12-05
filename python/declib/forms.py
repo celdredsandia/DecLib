@@ -456,3 +456,53 @@ class Form:
     def __imul__(self, a: float) -> Form:
         self._impl.scale(a)
         return self
+
+    # Arithmetic. Sums, differences, negation and scalar multiples are the
+    # cochain operations (any degree); products, quotients, powers and sums
+    # with a scalar are pointwise (0-forms and n-forms), see declib.pointwise.
+
+    def __add__(self, other) -> Form:
+        if isinstance(other, Form):
+            return Form._from_impl(self.space, _core.form_add(self._impl, other._impl))
+        return Form._from_impl(self.space, _core.form_add_scalar(self._impl, float(other)))
+
+    def __radd__(self, other) -> Form:
+        return self.__add__(other)
+
+    def __sub__(self, other) -> Form:
+        if isinstance(other, Form):
+            return Form._from_impl(self.space, _core.form_subtract(self._impl, other._impl))
+        return Form._from_impl(self.space, _core.form_add_scalar(self._impl, -float(other)))
+
+    def __rsub__(self, other) -> Form:
+        return (-self).__add__(other)
+
+    def __neg__(self) -> Form:
+        return Form._from_impl(self.space, _core.form_scale(-1.0, self._impl))
+
+    def __mul__(self, other) -> Form:
+        if isinstance(other, Form):
+            from declib import pointwise
+            return pointwise._binary("multiply", self, other)
+        return Form._from_impl(self.space, _core.form_scale(float(other), self._impl))
+
+    def __rmul__(self, other) -> Form:
+        return self.__mul__(other)
+
+    def __truediv__(self, other) -> Form:
+        if isinstance(other, Form):
+            from declib import pointwise
+            return pointwise._binary("divide", self, other)
+        return Form._from_impl(self.space, _core.form_scale(1.0 / float(other), self._impl))
+
+    def __rtruediv__(self, other) -> Form:
+        from declib import pointwise
+        return pointwise._binary("divide", pointwise.constant(self.space, float(other)), self)
+
+    def __pow__(self, other) -> Form:
+        from declib import pointwise
+        return pointwise.pow(self, other)
+
+    def __rpow__(self, other) -> Form:
+        from declib import pointwise
+        return pointwise.pow(float(other), self)

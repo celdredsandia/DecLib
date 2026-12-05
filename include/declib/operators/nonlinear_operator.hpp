@@ -37,6 +37,9 @@ public:
     /// @brief \f$y = F(x)\f$.
     virtual void apply(const Form& x, Form& y) const = 0;
 
+    /// @brief \f$F(x)\f$ as a new form of range().
+    [[nodiscard]] Form operator()(const Form& x) const;
+
     /**
      * @brief The linearization \f$DF(x)\f$.
      *

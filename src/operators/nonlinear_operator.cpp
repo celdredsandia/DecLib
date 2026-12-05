@@ -148,6 +148,13 @@ void NonlinearOperator::apply_jacobian_transpose(const Form& x, const Form& w, F
     jacobian(x)->apply_transpose(w, z);
 }
 
+Form NonlinearOperator::operator()(const Form& x) const
+{
+    Form y = range()->zeros();
+    apply(x, y);
+    return y;
+}
+
 std::string NonlinearOperator::name() const { return "NonlinearOperator"; }
 
 std::string Functional::name() const { return "Functional"; }
