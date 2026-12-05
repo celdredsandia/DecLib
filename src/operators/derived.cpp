@@ -980,40 +980,6 @@ struct FaceArrays {
     const PetscScalar *f = nullptr, *r = nullptr, *o = nullptr, *fx = nullptr, *rx = nullptr, *ox = nullptr;
 };
 
-// A linear operator given by an assembled matrix.
-class RectMatrixOp final : public LinearOperator {
-public:
-    RectMatrixOp(SpacePtr domain, SpacePtr range, Mat A, std::string name)
-        : domain_(std::move(domain)), range_(std::move(range)), A_(A), name_(std::move(name))
-    {
-    }
-    ~RectMatrixOp() override { MatDestroy(&A_); }
-    const SpacePtr& domain() const noexcept override { return domain_; }
-    const SpacePtr& range() const noexcept override { return range_; }
-    void apply(const Form& x, Form& y) const override
-    {
-        check_args(x, y);
-        DECLIB_PETSC(MatMult(A_, x.global_vec(), y.global_vec()));
-    }
-    void apply_transpose(const Form& y, Form& x) const override
-    {
-        check_args(x, y);
-        DECLIB_PETSC(MatMultTranspose(A_, y.global_vec(), x.global_vec()));
-    }
-    Mat assemble(MatType type) const override
-    {
-        Mat B;
-        DECLIB_PETSC(MatConvert(A_, type, MAT_INITIAL_MATRIX, &B));
-        return B;
-    }
-    std::string name() const override { return name_; }
-
-private:
-    SpacePtr domain_, range_;
-    Mat A_;
-    std::string name_;
-};
-
 } // namespace
 
 // The derivative of F / rho_bar in rho, reassembled when F or rho changes.
@@ -1036,12 +1002,9 @@ public:
         check_args(x, y);
         DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
     }
-    Mat assemble(MatType type) const override
-    {
-        Mat B;
-        DECLIB_PETSC(MatConvert(matrix(), type, MAT_INITIAL_MATRIX, &B));
-        return B;
-    }
+    // Assembled in the requested type rather than converted: some PETSc
+    // versions cannot multiply a matrix converted to a Kokkos type.
+    Mat assemble(MatType type) const override { return w_->assemble_jacobian(*F_, *rho_, type); }
     std::string name() const override { return "d(F / rho_bar) / d rho"; }
 
 private:
@@ -1050,7 +1013,7 @@ private:
         const PetscObjectState s = F_->state() + rho_->state();
         if (!A_ || s != seen_) {
             MatDestroy(&A_);
-            A_ = w_->assemble_jacobian(*F_, *rho_, MATAIJ);
+            A_ = w_->assemble_jacobian(*F_, *rho_, MATAIJKOKKOS);
             seen_ = s;
         }
         return A_;

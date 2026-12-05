@@ -121,12 +121,9 @@ public:
         check_args(x, y);
         DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
     }
-    Mat assemble(MatType type) const override
-    {
-        Mat B;
-        DECLIB_PETSC(MatConvert(matrix(), type, MAT_INITIAL_MATRIX, &B));
-        return B;
-    }
+    // Assembled in the requested type rather than converted: some PETSc
+    // versions cannot multiply a matrix converted to a Kokkos type.
+    Mat assemble(MatType type) const override { return kernel_->assemble_in_vector(*alpha_, type, Xdir_); }
     std::string name() const override { return "i_(.) alpha (frozen)"; }
 
 private:
@@ -135,7 +132,7 @@ private:
         const PetscObjectState s = Xdir_->state() + alpha_->state();
         if (!A_ || s != seen_) {
             MatDestroy(&A_);
-            A_ = kernel_->assemble_in_vector(*alpha_, MATAIJ, Xdir_);
+            A_ = kernel_->assemble_in_vector(*alpha_, MATAIJKOKKOS, Xdir_);
             seen_ = s;
         }
         return A_;
