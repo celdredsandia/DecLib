@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <array>
 #include <memory>
 
 #include "declib/core/types.hpp"
@@ -17,6 +18,32 @@
 namespace declib {
 
 /**
+ * @brief Material coefficients per form degree, for the weighted operators.
+ *
+ * Entry \f$j\f$ is the Material \f$w_j\f$ of the weighted inner product
+ * \f$(\alpha, \beta)_{w_j} = \int \alpha \wedge \star_{w_j} \beta\f$ of
+ * \f$j\f$-forms of the orientation of the space an operator is built on;
+ * a null entry means \f$w_j = 1\f$. A \f$k\f$-form operator reads
+ * \f$w_{k-1}\f$, \f$w_k\f$ and \f$w_{k+1}\f$.
+ */
+struct MaterialSet {
+    std::array<MaterialPtr, 4> by_degree{}; ///< \f$w_0, \dots, w_n\f$ (\f$n \le 3\f$).
+
+    /// @brief \f$w_j\f$, or null (\f$w_j = 1\f$) when @p j is out of range or unset.
+    [[nodiscard]] MaterialPtr operator[](int j) const
+    {
+        return j >= 0 && j < static_cast<int>(by_degree.size()) ? by_degree[static_cast<std::size_t>(j)] : nullptr;
+    }
+
+    /// @brief Set \f$w_j\f$ and return *this, for chaining.
+    MaterialSet& set(int j, MaterialPtr w)
+    {
+        by_degree.at(static_cast<std::size_t>(j)) = std::move(w);
+        return *this;
+    }
+};
+
+/**
  * @brief Codifferential \f$\delta = (-1)^{n(k+1)+1} \star^{-1} d \star\f$ on @p space.
  *
  * Maps \f$k\f$-forms to \f$(k-1)\f$-forms of the same orientation. On
@@ -24,6 +51,18 @@ namespace declib {
  * CovariantExteriorDerivative.
  */
 [[nodiscard]] OpPtr codifferential(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/**
+ * @brief Weighted codifferential \f$\delta_w = (-1)^{n(k+1)+1} \star_{w_{k-1}}^{-1} d \star_{w_k}\f$ on @p space.
+ *
+ * The adjoint of \f$d\f$ for the weighted inner products of
+ * @p materials: in the continuum
+ * \f$\delta_w v = w_{k-1}^{-1} \delta(w_k v)\f$. The inverse star is the
+ * material star of Material::reciprocal() on the opposite complex, so it is
+ * exact. With all weights 1 it is codifferential(space, scheme).
+ */
+[[nodiscard]] OpPtr codifferential(SpacePtr space, const MaterialSet& materials,
+                                   HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
  * @brief Hodge Laplacian \f$\Delta = d\delta + \delta d\f$ on @p space, with
@@ -56,12 +95,28 @@ namespace declib {
 [[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
+ * @brief Weighted Hodge Laplacian \f$L_w = d\,\delta_w + \delta_w d\f$ on @p space.
+ *
+ * \f[ L_w u = w_k^{-1}\delta(w_{k+1} du) + d\big(w_{k-1}^{-1}\delta(w_k u)\big) \f]
+ * in the continuum, with codifferential(space, materials, scheme) for
+ * \f$\delta_w\f$. \f$M_k L_w\f$, with \f$M_k\f$ = mass(space, materials),
+ * is symmetric. Essential conditions give the relative Laplacian
+ * \f$d P \delta_w + \delta_w d\f$ exactly as for hodge_laplacian(space, scheme).
+ * With all weights 1 it is hodge_laplacian(space, scheme).
+ */
+[[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials,
+                                    HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/**
  * @brief Mass matrix \f$M : V \to V^*\f$ of the \f$L^2\f$ inner product.
  *
  * \f$(\alpha, \beta) = \langle \alpha, M \beta \rangle\f$; \f$M\f$ is
  * \f$\star\f$ up to sign.
  */
 [[nodiscard]] OpPtr mass(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/// @brief Mass matrix of the weighted inner product, \f$\star_{w_k}\f$ up to sign (\f$w_k\f$ from @p materials).
+[[nodiscard]] OpPtr mass(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
  * @brief Lie derivative \f$L_X = d\, i_X + i_X\, d\f$ on @p space, by Cartan's formula, as a linear operator.

@@ -25,6 +25,11 @@ Implemented and tested on CPU (OpenMP backend):
   that integrates a smooth form over cells.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
+- Material Hodge stars: diagonal stars weighted by a positive, spatially
+  varying scalar or diagonal-tensor coefficient (`Material`), averaged over
+  each primal–dual diamond (point, arithmetic, harmonic or layered), with
+  coefficients from functions, per-cell values, 0-forms or checkpoint files,
+  and the weighted codifferential, Hodge Laplacian and mass (`MaterialSet`).
 - Operator algebra: composition, sums, scaling, transpose, identity, exact
   diagonal inverses and Krylov (`KSP`) inverses, with type checks when
   operators are built.

@@ -20,6 +20,7 @@ Package
    topology
    mapping
    geometry
+   material
    manifold
    forms
    operators
