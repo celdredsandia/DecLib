@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <array>
 #include <memory>
 
 #include "declib/core/types.hpp"
@@ -17,6 +18,32 @@
 namespace declib {
 
 /**
+ * @brief Material coefficients per form degree, for the weighted operators.
+ *
+ * Entry \f$j\f$ is the Material \f$w_j\f$ of the weighted inner product
+ * \f$(\alpha, \beta)_{w_j} = \int \alpha \wedge \star_{w_j} \beta\f$ of
+ * \f$j\f$-forms of the orientation of the space an operator is built on;
+ * a null entry means \f$w_j = 1\f$. A \f$k\f$-form operator reads
+ * \f$w_{k-1}\f$, \f$w_k\f$ and \f$w_{k+1}\f$.
+ */
+struct MaterialSet {
+    std::array<MaterialPtr, 4> by_degree{}; ///< \f$w_0, \dots, w_n\f$ (\f$n \le 3\f$).
+
+    /// @brief \f$w_j\f$, or null (\f$w_j = 1\f$) when @p j is out of range or unset.
+    [[nodiscard]] MaterialPtr operator[](int j) const
+    {
+        return j >= 0 && j < static_cast<int>(by_degree.size()) ? by_degree[static_cast<std::size_t>(j)] : nullptr;
+    }
+
+    /// @brief Set \f$w_j\f$ and return *this, for chaining.
+    MaterialSet& set(int j, MaterialPtr w)
+    {
+        by_degree.at(static_cast<std::size_t>(j)) = std::move(w);
+        return *this;
+    }
+};
+
+/**
  * @brief Codifferential \f$\delta = (-1)^{n(k+1)+1} \star^{-1} d \star\f$ on @p space.
  *
  * Maps \f$k\f$-forms to \f$(k-1)\f$-forms of the same orientation. On
@@ -24,6 +51,18 @@ namespace declib {
  * CovariantExteriorDerivative.
  */
 [[nodiscard]] OpPtr codifferential(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/**
+ * @brief Weighted codifferential \f$\delta_w = (-1)^{n(k+1)+1} \star_{w_{k-1}}^{-1} d \star_{w_k}\f$ on @p space.
+ *
+ * The adjoint of \f$d\f$ for the weighted inner products of
+ * @p materials: in the continuum
+ * \f$\delta_w v = w_{k-1}^{-1} \delta(w_k v)\f$. The inverse star is the
+ * material star of Material::reciprocal() on the opposite complex, so it is
+ * exact. With all weights 1 it is codifferential(space, scheme).
+ */
+[[nodiscard]] OpPtr codifferential(SpacePtr space, const MaterialSet& materials,
+                                   HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
  * @brief Hodge Laplacian \f$\Delta = d\delta + \delta d\f$ on @p space, with
@@ -56,12 +95,28 @@ namespace declib {
 [[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
+ * @brief Weighted Hodge Laplacian \f$L_w = d\,\delta_w + \delta_w d\f$ on @p space.
+ *
+ * \f[ L_w u = w_k^{-1}\delta(w_{k+1} du) + d\big(w_{k-1}^{-1}\delta(w_k u)\big) \f]
+ * in the continuum, with codifferential(space, materials, scheme) for
+ * \f$\delta_w\f$. \f$M_k L_w\f$, with \f$M_k\f$ = mass(space, materials),
+ * is symmetric. Essential conditions give the relative Laplacian
+ * \f$d P \delta_w + \delta_w d\f$ exactly as for hodge_laplacian(space, scheme).
+ * With all weights 1 it is hodge_laplacian(space, scheme).
+ */
+[[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials,
+                                    HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/**
  * @brief Mass matrix \f$M : V \to V^*\f$ of the \f$L^2\f$ inner product.
  *
  * \f$(\alpha, \beta) = \langle \alpha, M \beta \rangle\f$; \f$M\f$ is
  * \f$\star\f$ up to sign.
  */
 [[nodiscard]] OpPtr mass(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/// @brief Mass matrix of the weighted inner product, \f$\star_{w_k}\f$ up to sign (\f$w_k\f$ from @p materials).
+[[nodiscard]] OpPtr mass(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
  * @brief Lie derivative \f$L_X = d\, i_X + i_X\, d\f$ on @p space, by Cartan's formula, as a linear operator.
@@ -70,9 +125,11 @@ namespace declib {
  * straight vector-valued 0-form, see representation_of(). The scheme must be
  * linear in the form for a fixed \f$X\f$ (InteriorScheme::is_linear_in_form()):
  * the centered or the upwind extrusion. The upwind side follows the sign of
- * @p X when @p X changes.
+ * @p X when @p X changes. Bundle-valued forms are handled as in
+ * LieDerivative. Exterior values of the argument (inflow data) are not
+ * read: this is the linear part of LieDerivative with inflow data.
  * @throws TypeError for WENO schemes, whose \f$L_X\f$ is nonlinear in the
- *         form; use LieDerivative.
+ *         form (use LieDerivative), and for a custom bundle.
  */
 [[nodiscard]] OpPtr lie_derivative(const Form& X, SpacePtr space,
                                    std::shared_ptr<const InteriorScheme> scheme);
@@ -93,10 +150,38 @@ namespace declib {
  * jacobian() is the Picard linearization: the reconstruction frozen at
  * \f$\alpha\f$ in both terms,
  * \f$\beta \mapsto d\, i_X^{(\alpha)} \beta + i_X^{(d\alpha)} d\beta\f$, built from
- * InteriorProduct::linearization(). Applied to \f$\alpha\f$ itself it gives
+ * InteriorProduct::linearization(). Without inflow data, applied to \f$\alpha\f$ itself it gives
  * exactly \f$L_X \alpha\f$. It is the exact Jacobian for the centered and
  * upwind reconstructions; for WENO it leaves out the derivative of the
  * weights, so Newton's method with it converges like a Picard iteration.
+ *
+ * **Bundle-valued forms.** Forms take values in the global Cartesian frame
+ * (see TrivialConnection), so for scalar and trivial bundles \f$L_X\f$ acts
+ * on each fiber component. For the tangent and cotangent bundles the frame
+ * itself is dragged by the flow, which adds a term acting on the fiber with
+ * the velocity gradient \f$G^a_b = \partial_b X^a\f$:
+ * \f[
+ *   (L_X T)^a = L_X (T^a) - G^a_b\, T^b, \qquad
+ *   (L_X \omega)_a = L_X (\omega_a) + G^b_a\, \omega_b,
+ * \f]
+ * for a vector-valued form \f$T\f$ and a covector-valued form
+ * \f$\omega\f$ (so \f$L_X Y = [X, Y]\f$ for a vector field \f$Y\f$). The
+ * discrete term is \f$G\f$ at the cell center (VelocityGradient) times the
+ * cochain value: it is exact for affine \f$X\f$ (translations,
+ * rotations, uniform strains) and second order otherwise, which caps the
+ * order of the higher-order reconstructions at two for non-affine \f$X\f$.
+ * It needs a uniform periodic grid. Custom bundles have no Lie derivative
+ * and throw TypeError.
+ *
+ * **Inflow data.** On a non-periodic grid apply() reads the exterior values
+ * of \f$\alpha\f$ (Form::set_exterior_values()) as inflow data, on the
+ * upwind side of the boundary faces, and those of \f$X\f$ in the velocity
+ * interpolation; it derives the exterior values of \f$d\alpha\f$ from those
+ * of \f$\alpha\f$, so both terms see the data. That needs \f$\alpha\f$
+ * hosted on the primal complex and a topology stencil width of at least
+ * `scheme->stencil_width() + 1`, or apply() and jacobian() throw TypeError.
+ * apply() is then affine in \f$\alpha\f$; jacobian() (with the weights frozen
+ * at \f$\alpha\f$ and its exterior values) is its linear part.
  *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
@@ -107,10 +192,13 @@ public:
      * @brief Build \f$L_X\f$ on @p space.
      * @param X Vector field: a twisted scalar \f$(n-1)\f$-form (a flux) or a
      *          straight vector-valued 0-form. Held by reference.
-     * @param space Space of scalar \f$k\f$-forms, \f$0 \le k \le n\f$.
+     * @param space Space of \f$k\f$-forms, \f$0 \le k \le n\f$, scalar or
+     *        valued in a trivial, tangent or cotangent bundle.
      * @param scheme Interior product scheme, for example
      *        ExtrusionScheme::upwind() or ExtrusionScheme::weno().
-     * @throws TypeError if the scheme does not support the types.
+     * @throws TypeError if the scheme does not support the types, for a
+     *         custom bundle, or for a tangent or cotangent bundle on a grid
+     *         VelocityGradient does not support.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
                                                                      std::shared_ptr<const InteriorScheme> scheme);
@@ -142,6 +230,7 @@ private:
     std::shared_ptr<const InteriorProduct> ik1_; // on (k+1)-forms, k < n
     OpPtr d_;                                    // d on k-forms, k < n
     OpPtr dm_;                                   // d on (k-1)-forms, k >= 1
+    OpPtr fiber_;                                // fiber term, tangent and cotangent bundles
 };
 
 } // namespace declib

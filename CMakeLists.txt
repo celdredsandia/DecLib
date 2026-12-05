@@ -74,6 +74,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/forms/boundary_space.cpp
     src/forms/form_space.cpp
     src/geometry/connection.cpp
+    src/geometry/material.cpp
     src/io/checkpoint.cpp
     src/io/hdf5_util.cpp
     src/io/stag_dmda.cpp
@@ -90,6 +91,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/nonlinear_operator.cpp
     src/operators/pairing.cpp
     src/operators/proxy.cpp
+    src/operators/velocity_gradient.cpp
     src/operators/trace.cpp
     src/operators/wedge.cpp
     src/stag/boundary.cpp

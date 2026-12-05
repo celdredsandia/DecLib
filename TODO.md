@@ -49,6 +49,19 @@ Done when: both build on uniform and mapped geometries, the Galerkin star is
 symmetric positive definite, the inverse goes through `KSP`, and the Hodge
 Laplacian built from them converges at the expected order.
 
+## Material boundary star
+
+`HodgeStar` takes a `Material` (diagonal, scalar or diagonal tensor), and the
+weighted codifferential, Hodge Laplacian and mass take a `MaterialSet`.
+`BoundaryHodgeStar` has no material version yet: it needs the diamond
+average on the codimension-1 boundary diamonds (a primal boundary cell times
+its boundary dual cell, made of one part per boundary face), so weighted
+natural data can be converted the same way as now.
+
+Done when: `BoundaryHodgeStar::create` takes a `Material`, with the boundary
+analogues of the identities in `test_material.cpp`. Materials on DMPlex
+need `Geometry::pair_average` on simplicial diamonds.
+
 ## Rectilinear and mapped geometries
 
 `stag::UniformGeometry` is the only geometry. Still to do:
@@ -108,6 +121,21 @@ simplicial meshes.
   (weights frozen). The exact Jacobian, with the derivative of the WENO
   weights, is not implemented yet; it would give Newton's method quadratic
   convergence in implicit WENO advection.
+
+- The fiber term of the Lie derivative on tangent and cotangent bundles
+  (`VelocityGradient` at the cell center times the cochain value) is second
+  order, which caps WENO at second order for non-affine velocities on those
+  bundles. A fourth-order cell average of G T, and one-sided stencils for
+  non-periodic grids (where `VelocityGradient` throws now), are left.
+- Inflow data (exterior values) work for forms hosted on the primal
+  complex. Dual-hosted forms need the boundary fluxes on their half cells
+  (natural boundary data of i_X alpha from the upwind side) and throw in
+  `LieDerivative` now. At outflow faces WENO3 falls back to second-order
+  extrapolation and WENO5 to its third-order substencil; one-sided stencils
+  of full order would lift the consistency there. AdvectionModelDEC
+  measures the effect on an open box: a translated sine reaches L2 order 3.5
+  and L-infinity order 3 with WENO5 for 1- and 2-forms (an O(h^3) error in
+  the outflow strip), and 2.3 to 2.5 in L-infinity with WENO3.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).

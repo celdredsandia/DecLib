@@ -270,6 +270,123 @@ implemented yet.
    s1 = dl.HodgeStar(V1)                  # straight 1-forms -> twisted (n-1)-forms
    s1_inv = dl.inverse(s1)                # exact: the star is diagonal
 
+Material Hodge star
+-------------------
+
+A material coefficient (permittivity, conductivity, density, inverse
+permeability, ...) enters exterior calculus through the star:
+:math:`\star_w = w\star`, so that the weighted inner product of
+:math:`j`-forms is :math:`(\alpha, \beta)_{w} = \int \alpha \wedge \star_w \beta`.
+:cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`, or
+the diagonal entries of a diagonal tensor, and
+:cpp:func:`declib::HodgeStar::create` takes it as an optional third argument.
+The diagonal scheme multiplies the entry of every primal–dual pair
+:math:`(\sigma, \star\sigma)` by one averaged value :math:`\bar w_\sigma`,
+
+.. math::
+
+   (\star_w)_{\sigma\sigma} = \bar w_\sigma \frac{|\star\sigma|}{|\sigma|},
+
+and uses the same :math:`\bar w_\sigma` on the star of the opposite complex.
+So, exactly:
+
+- :math:`\star_w` with :math:`w = 1` is the plain star, and :math:`w = c` gives :math:`c\star`;
+- :math:`\star_{1/w}\star_w = (-1)^{k(n-k)}`, with
+  :cpp:func:`declib::Material::reciprocal` the material of :math:`1/w`
+  (the same averages, inverted), and :math:`\star_w\star_w = \pm\bar w^2`;
+- :math:`\langle \alpha, \star_w\alpha \rangle \ge 0`.
+
+**Diamond averages.** :math:`\bar w_\sigma` is an average over the pair's
+diamond, the region spanned by :math:`\sigma` and :math:`\star\sigma` (on a
+structured grid the box :math:`\sigma \times (\star\sigma \cap M)`, half a
+box at a physical boundary), chosen with
+:cpp:enum:`declib::CoefficientAverage`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Average
+     - :math:`\bar w_\sigma`
+   * - ``Point``
+     - :math:`w` at the pair centre :math:`\sigma \cap \star\sigma`.
+   * - ``Arithmetic``
+     - The mean over the diamond.
+   * - ``Harmonic``
+     - The harmonic mean over the diamond.
+   * - ``Layered`` (default)
+     - The harmonic mean along the cell that holds the straight form of the
+       pair, of the arithmetic mean across the cell that holds the twisted
+       form: :math:`\big(\mathrm{mean}_s (\mathrm{mean}_t\, w)^{-1}\big)^{-1}`.
+       "In series along the integration cell, in parallel across the flux
+       cell", as in the finite integration technique.
+
+All four are within :math:`O(h^2)` of the pointwise coefficient for a smooth
+:math:`w` (:math:`O(h)` on the half diamonds at a physical boundary, whose
+centroid is off the pair centre), and the weighted Hodge Laplacian built from
+them converges at second order (``test_material.cpp``). For a
+piecewise-constant coefficient, given per primal :math:`n`-cell with
+:cpp:func:`declib::Material::from_cells`, interfaces lie on primal cell
+faces, and ``Layered`` gives the exact series and parallel combinations of
+layered media: a 1D two-layer problem is solved exactly. Straight forms on
+the primal complex never cross a primal plane along their extent, so there
+``Layered`` reduces to the parallel value; straight forms on the dual complex
+(the twisted-on-primal mapping) do cross it and get the series value.
+
+**Which member is in series.** The coefficient maps a field intensity,
+integrated along one member of the pair, to a flux, integrated over the
+other (:math:`D = \varepsilon E`: :math:`E` along primal edges, :math:`D`
+over dual faces), and ``Layered`` is harmonic along the intensity member.
+By default (``MaterialSeries::Straight``) that is the straight member: the
+coefficient multiplies the straight form. A coefficient that enters through
+its reciprocal maps the straight form as a flux to the twisted form as an
+intensity, for example :math:`H = B/\mu` with :math:`B` a straight 2-form,
+or :math:`1/\sigma` on the straight flux of a diffusion problem whose
+gradient is twisted. Build it with ``MaterialOptions::series =
+MaterialSeries::Twisted`` and pass its reciprocal(): ``Layered`` is then
+harmonic in :math:`\mu` along the dual edge and arithmetic across the face,
+the physical series and parallel combinations. reciprocal() always gives the
+exact inverse of the pair weights, whatever the series side.
+
+**Diagonal tensors.** A tensor :math:`K = \mathrm{diag}(K_1, \dots, K_n)` acts
+on the vector proxy of a form, so it applies to stars whose pairs have a
+one-dimensional member. The pair's weight is :math:`\bar K_i`, with :math:`i`
+the axis of the cell holding the straight form (reading
+``FieldKind::OneForm``: a 1-form, proxy tangent to the edge) or of the cell
+holding the twisted form (``FieldKind::NMinusOneForm``: an
+:math:`(n-1)`-form, proxy normal to the face). In 2D both readings apply to
+degree-1 forms and give different stars, so the reading is part of the
+material. A tensor on the star of 0-forms or :math:`n`-forms throws.
+
+**Coefficients from data.** :cpp:func:`declib::Material::from_form` builds a
+material from a 0-form: hosted on the dual complex (values at cell centres)
+it is piecewise constant per cell, hosted on the primal complex (values at
+vertices) it is interpolated multilinearly. The 0-form may live on a coarser
+mesh whose cells are unions of the target's cells, so one coefficient serves
+every level of a refinement study.
+:cpp:func:`declib::Material::cell_values` samples a material at the cell
+centres as such a 0-form, and :cpp:func:`declib::Material::from_checkpoint`
+reads one back from a :cpp:class:`declib::CheckpointFile`.
+
+.. code-block:: cpp
+
+   auto eps = Material::from_function(M->geometry_ptr(),
+       [](std::span<const Real> x, std::span<Real> v) { v[0] = 2 + std::sin(x[0]); });
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), HodgeScheme::Diagonal, eps);
+   MaterialSet w;                       // w_j per degree j; unset means 1
+   w.set(1, eps).set(2, mu->reciprocal());
+   OpPtr L = hodge_laplacian(M->space(1, Orientation::Straight), w);
+
+.. code-block:: python
+
+   eps = dl.Material.from_function(M.geometry, lambda x, y: 2 + math.sin(x))
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), material=eps)
+   L = dl.hodge_laplacian(M.space(1, dl.Orientation.STRAIGHT), materials={1: eps})
+   kappa = dl.Material.from_cells(M.geometry, lambda x, y: 1.0 if x < 0.5 else 10.0)
+
+The boundary star :cpp:class:`declib::BoundaryHodgeStar` has no material
+version yet.
+
 Derived operators
 -----------------
 
@@ -293,6 +410,17 @@ Derived operators
      - :math:`M = \star`, the inner product (:cpp:class:`declib::InnerProduct`,
        see :doc:`pairings`)
      - :cpp:func:`declib::mass`
+   * - Weighted codifferential
+     - :math:`\delta_w = (-1)^{n(k+1)+1} \star_{w_{k-1}}^{-1} d \star_{w_k}`,
+       the adjoint of :math:`d` for the weighted inner products
+     - :cpp:func:`declib::codifferential` with a :cpp:struct:`declib::MaterialSet`
+   * - Weighted Hodge Laplacian
+     - :math:`L_w = d\delta_w + \delta_w d`, in the continuum
+       :math:`w_k^{-1}\delta(w_{k+1}du) + d(w_{k-1}^{-1}\delta(w_k u))`
+     - :cpp:func:`declib::hodge_laplacian` with a :cpp:struct:`declib::MaterialSet`
+   * - Weighted mass matrix
+     - :math:`M_w = \star_{w_k}`
+     - :cpp:func:`declib::mass` with a :cpp:struct:`declib::MaterialSet`
 
 The codifferential is the exact adjoint of :math:`d` in the inner product,
 :math:`(d\alpha, \beta) = (\alpha, \delta\beta)`, whenever the natural
@@ -303,6 +431,17 @@ order for every form degree in 1D, 2D and 3D on periodic grids, and for
 essential conditions on every degree on bounded grids, under both grid
 mappings. With essential conditions it is the Laplacian of the relative
 complex; see :doc:`boundary-conditions`.
+
+The weighted operators take a :cpp:struct:`declib::MaterialSet`, one
+:cpp:class:`declib::Material` :math:`w_j` per degree (unset entries mean
+:math:`w_j = 1`); a :math:`k`-form operator reads :math:`w_{k-1}`,
+:math:`w_k` and :math:`w_{k+1}`. Exactly: :math:`M_w L_w` is symmetric and
+positive semi-definite for natural and periodic conditions; constant weights
+scale the two halves, :math:`L_w = (w_{k+1}/w_k)\,\delta d + (w_k/w_{k-1})\,d\delta`;
+and :math:`\star_{w_k} L_w = \pm L_{w'} \star_{w_k}` with
+:math:`w' = (1/w_{k+1}, 1/w_k, 1/w_{k-1})` on the :math:`(n-k)`-forms of the
+opposite orientation, so a weighted twisted problem is the star conjugate of
+a weighted straight one. With all weights 1 they are the plain operators.
 
 The operators compose like any others. The Laplacian
 :math:`\nabla^2 u = \star^{-1} d \star d u` of a 0-form, written out:

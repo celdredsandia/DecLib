@@ -39,7 +39,7 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         if (!ref_)
-            kernel_->apply(*X_, x, y);
+            kernel_->apply(*X_, x, y, true, false);
         else
             kernel_->apply_frozen(*X_, ref_, x, y);
     }
@@ -70,7 +70,7 @@ public:
     }
     const SpacePtr& domain() const noexcept override { return ip_->left(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
-    void apply(const Form& x, Form& y) const override { kernel_->apply(x, *alpha_, y); }
+    void apply(const Form& x, Form& y) const override { kernel_->apply(x, *alpha_, y, false, true); }
     void apply_transpose(const Form& y, Form& x) const override
     {
         kernel_->apply_transpose_in_vector(*alpha_, y, x);

@@ -42,10 +42,11 @@ Form Form::view_of(SpacePtr space, Vec vec)
 Form::Form(Form&& other) noexcept
     : space_(std::move(other.space_)), global_(other.global_), owns_global_(other.owns_global_),
       local_(other.local_), local_state_(other.local_state_), boundary_revision_(other.boundary_revision_),
-      has_boundary_(other.has_boundary_)
+      has_boundary_(other.has_boundary_), exterior_(other.exterior_)
 {
     other.global_ = nullptr;
     other.local_ = nullptr;
+    other.exterior_ = nullptr;
     other.local_state_ = -1;
 }
 
@@ -53,6 +54,7 @@ Form& Form::operator=(Form&& other) noexcept
 {
     if (this != &other) {
         VecDestroy(&local_);
+        VecDestroy(&exterior_);
         if (owns_global_) VecDestroy(&global_);
         space_ = std::move(other.space_);
         global_ = other.global_;
@@ -61,8 +63,10 @@ Form& Form::operator=(Form&& other) noexcept
         local_state_ = other.local_state_;
         boundary_revision_ = other.boundary_revision_;
         has_boundary_ = other.has_boundary_;
+        exterior_ = other.exterior_;
         other.global_ = nullptr;
         other.local_ = nullptr;
+        other.exterior_ = nullptr;
         other.local_state_ = -1;
     }
     return *this;
@@ -71,6 +75,7 @@ Form& Form::operator=(Form&& other) noexcept
 Form::~Form()
 {
     VecDestroy(&local_);
+    VecDestroy(&exterior_);
     if (owns_global_) VecDestroy(&global_);
 }
 
@@ -209,6 +214,46 @@ Form Form::boundary_lift() const
     return f;
 }
 
+void Form::set_exterior_values(const FormFunction& omega, Quadrature quad)
+{
+    set_exterior_values(omega, FieldKind::Components, quad);
+}
+
+void Form::set_exterior_values(const FormFunction& omega, FieldKind kind, Quadrature quad)
+{
+    const FormFunction components = components_of(omega, kind, space_->type(), space_->manifold().dimension());
+    space_->manifold().geometry().de_rham_exterior(components, *this, exterior_vec_mut(), quad);
+}
+
+void Form::set_exterior_values(const Form& other)
+{
+    if (&other == this) return;
+    if (!other.space().same_type_as(*space_) || &other.space().manifold() != &space_->manifold())
+        throw TypeError("Form::set_exterior_values: the form is in another space");
+    if (!other.exterior_) {
+        clear_exterior_values();
+        return;
+    }
+    DECLIB_PETSC(VecCopy(other.exterior_, exterior_vec_mut()));
+}
+
+void Form::clear_exterior_values()
+{
+    if (!exterior_) return;
+    VecDestroy(&exterior_);
+    boundary_revision_ = next_revision++;
+}
+
+Vec Form::exterior_vec_mut()
+{
+    if (!exterior_) {
+        DECLIB_PETSC(DMCreateLocalVector(space_->dm(), &exterior_));
+        DECLIB_PETSC(VecSet(exterior_, 0));
+    }
+    boundary_revision_ = next_revision++;
+    return exterior_;
+}
+
 PetscObjectState Form::state() const
 {
     PetscObjectState s;
@@ -244,6 +289,7 @@ Form Form::copy() const
         f.boundary_revision_ = next_revision++;
         f.has_boundary_ = true;
     }
+    if (exterior_) f.set_exterior_values(*this);
     return f;
 }
 
@@ -259,6 +305,15 @@ Real Form::norm_max() const
     Real r;
     DECLIB_PETSC(VecNorm(global_, NORM_INFINITY, &r));
     return r;
+}
+
+} // namespace declib
+
+namespace declib {
+
+void Geometry::de_rham_exterior(const FormFunction&, const Form&, Vec, Quadrature) const
+{
+    throw TypeError("this geometry cannot integrate outside the domain, so it takes no exterior values");
 }
 
 } // namespace declib

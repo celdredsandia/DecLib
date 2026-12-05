@@ -33,6 +33,7 @@ try:
         Side,
     )
     from declib.geometry import DualPlacement, UniformGeometry
+    from declib.material import CoefficientAverage, Material, MaterialSeries
     from declib.io import CheckpointFile
     from declib.manifold import Connection, DiscreteManifold
     from declib.mapping import GridMapping
@@ -58,6 +59,7 @@ try:
         SnesResidual,
         ProxyLocation,
         ProxyReconstruction,
+        VelocityGradient,
         TopologicalPairing,
         Trace,
         Reconstruction,
@@ -109,6 +111,9 @@ __all__ = [
     "DualPlacement",
     "EssentialCondition",
     "FieldKind",
+    "CoefficientAverage",
+    "MaterialSeries",
+    "Material",
     "ExteriorDerivative",
     "ExtrusionScheme",
     "FiberProduct",
@@ -128,6 +133,7 @@ __all__ = [
     "Orientation",
     "ProxyLocation",
     "ProxyReconstruction",
+    "VelocityGradient",
     "TopologicalPairing",
     "Trace",
     "Reconstruction",

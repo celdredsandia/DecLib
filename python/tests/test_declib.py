@@ -669,3 +669,64 @@ def test_essential_condition_from_boundary_form():
     assert np.abs(systems[0][1] - systems[1][1]).max() < 1e-10
     with pytest.raises(TypeError):
         V0.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), M.boundary_space(1, dl.Orientation.STRAIGHT).zeros())])
+
+
+def test_lie_derivative_of_bundle_valued_forms():
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    # Trivial bundles: each component is advected like a scalar.
+    V = M.space(1, dl.Orientation.STRAIGHT, dl.Bundle.trivial(2))
+    S = M.space(1, dl.Orientation.STRAIGHT)
+    a = random_form(V, 4)
+    La = dl.LieDerivative(X, V, s)(a).to_numpy().reshape(-1, 2)
+    LS = dl.LieDerivative(X, S, s)
+    for c in range(2):
+        ac = S.zeros()
+        ac.vec.array[:] = a.to_numpy().reshape(-1, 2)[:, c]
+        assert abs(La[:, c] - LS(ac).to_numpy()).max() < 1e-12
+    # Tangent and cotangent bundles add the velocity-gradient term; its
+    # Picard Jacobian still reproduces L_X a at a.
+    for bundle in (dl.Bundle.tangent(2), dl.Bundle.cotangent(2)):
+        V = M.space(0, dl.Orientation.STRAIGHT, bundle)
+        L = dl.LieDerivative(X, V, s)
+        a = random_form(V, 5)
+        r = L.jacobian(a)(a)
+        r -= L(a)
+        assert r.norm("max") < 1e-12
+    G = dl.VelocityGradient(X.space, M.space(1, dl.Orientation.STRAIGHT))
+    assert G.range.type.bundle.rank == 4
+    assert G(X).space is G.range
+    with pytest.raises(TypeError):
+        dl.VelocityGradient(M.space(1, dl.Orientation.STRAIGHT), M.space(0, dl.Orientation.STRAIGHT))
+
+
+def test_inflow_data_on_an_open_grid():
+    # A constant velocity on an open box: with exterior values (inflow data)
+    # L_X a matches the exact X . grad a up to the boundary; without them
+    # the inflow faces read zero.
+    topo = dl.StagTopology((32, 32), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    XS = M.space(1, dl.Orientation.TWISTED)
+    c = (0.7, -0.4)
+    X = XS.from_vector_field(lambda x, y: c, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    X.set_exterior_values(lambda x, y: c, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    assert X.has_exterior_values
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    f = lambda x, y: np.sin(2 * np.pi * x + 0.3) * np.cos(2 * np.pi * y)
+    want = V.from_function(lambda x, y: 2 * np.pi * (c[0] * np.cos(2 * np.pi * x + 0.3) * np.cos(2 * np.pi * y)
+                                                     - c[1] * np.sin(2 * np.pi * x + 0.3) * np.sin(2 * np.pi * y)))
+    L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))
+    a = V.from_function(f)
+    without = L(a)
+    without -= want
+    a.set_exterior_values(f)
+    with_data = L(a)
+    with_data -= want
+    assert with_data.norm("max") < 0.2 * without.norm("max")
+    b = V.zeros()
+    b.set_exterior_values(a)
+    assert b.has_exterior_values
+    b.clear_exterior_values()
+    assert not b.has_exterior_values

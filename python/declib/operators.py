@@ -7,6 +7,7 @@ import enum
 from declib import _core
 from declib.core import Complex, Orientation
 from declib.forms import BoundaryRegion, Bundle, FieldKind, Form, FormSpace
+from declib.material import Material
 
 
 class LinearOperator:
@@ -200,15 +201,21 @@ class HodgeStar(LinearOperator):
         Space of :math:`k`-forms of either orientation.
     scheme : HodgeScheme, default HodgeScheme.DIAGONAL
         Discretization.
+    material : declib.material.Material, optional
+        Material coefficient :math:`w`: the star becomes
+        :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
+        per primal–dual pair (see :class:`~declib.material.Material`).
     """
 
-    def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+    def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+                 material: Material | None = None):
         t = domain.type
         n = domain.manifold.dimension
         self.domain = domain
         self.range = domain.manifold.space(n - t.degree, t.orientation.opposite(), t.bundle)
         self.scheme = scheme
-        self._impl = _core.HodgeStar(domain._impl, scheme.value)
+        self.material = material
+        self._impl = _core.HodgeStar(domain._impl, scheme.value, material._impl if material else None)
 
 
 class TopologicalPairing:
@@ -335,6 +342,34 @@ class ProxyReconstruction(LinearOperator):
         """Where the values are reconstructed."""
         self.components = m
         """Number of components per fiber value."""
+
+
+class VelocityGradient(LinearOperator):
+    r"""The velocity gradient :math:`\partial_b X^a` at the centers of the cells of a space.
+
+    Mirror of :cpp:class:`declib::VelocityGradient`. The domain is the space
+    of :math:`X` (a twisted :math:`(n-1)`-form or a straight vector-valued
+    0-form); the range has the cells, degree and orientation of ``target``
+    and values in ``Bundle.trivial(n * n)`` (scalar in 1D), with
+    :math:`\partial_b X^a` at component ``a * n + b``. The values are point
+    values at the cell centers. Second order on uniform grids and exact for
+    affine :math:`X`; periodic grids only. :class:`LieDerivative` uses it
+    for forms valued in the tangent and cotangent bundles.
+
+    Parameters
+    ----------
+    vector_space : FormSpace
+        Space of the vector field.
+    target : FormSpace
+        Space whose cells receive the gradient.
+    """
+
+    def __init__(self, vector_space: FormSpace, target: FormSpace):
+        self._impl = _core.VelocityGradient(vector_space._impl, target._impl)
+        M = target.manifold
+        n, t = M.dimension, target.type
+        self.domain = vector_space
+        self.range = M.space(t.degree, t.orientation, Bundle.scalar() if n == 1 else Bundle.trivial(n * n))
 
 
 def reconstruct_proxy(form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS) -> Form:
@@ -825,14 +860,26 @@ class Functional:
         raise NotImplementedError
 
 
-def codifferential(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> LinearOperator:
-    """Codifferential :math:`\\delta = (-1)^{n(k+1)+1} \\star d \\star` on ``space``."""
+def _materials(materials: dict[int, Material] | None) -> dict:
+    return {int(j): w._impl for j, w in (materials or {}).items() if w is not None}
+
+
+def codifferential(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+                   materials: dict[int, Material] | None = None) -> LinearOperator:
+    """Codifferential :math:`\\delta = (-1)^{n(k+1)+1} \\star d \\star` on ``space``.
+
+    With ``materials`` (a dict from degree :math:`j` to the
+    :class:`~declib.material.Material` :math:`w_j`) it is the weighted codifferential
+    :math:`\\delta_w = \\pm \\star_{w_{k-1}}^{-1} d \\star_{w_k}`. Mirror of
+    :cpp:func:`declib::codifferential`.
+    """
     t = space.type
     target = space.manifold.space(t.degree - 1, t.orientation, t.bundle)
-    return _Wrapped(space, target, _core.codifferential(space._impl, scheme.value))
+    return _Wrapped(space, target, _core.codifferential(space._impl, scheme.value, _materials(materials)))
 
 
-def hodge_laplacian(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> LinearOperator:
+def hodge_laplacian(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+                    materials: dict[int, Material] | None = None) -> LinearOperator:
     """Hodge Laplacian :math:`\\Delta = d\\delta + \\delta d` on ``space``.
 
     With essential conditions on a :math:`k`-form space, :math:`k \\ge 1`, it
@@ -840,13 +887,19 @@ def hodge_laplacian(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL
     :math:`d P \\delta + \\delta d`, where :func:`boundary_projection` zeroes
     :math:`\\delta u` on the essential faces; :func:`apply_essential` then fixes
     :math:`u` there. Mirror of :cpp:func:`declib::hodge_laplacian`.
+
+    With ``materials`` (degree :math:`j` to :class:`~declib.material.Material`
+    :math:`w_j`; missing degrees mean :math:`w_j = 1`) it is the weighted
+    Laplacian :math:`L_w = d \\delta_w + \\delta_w d`, whose product with
+    ``mass(space, materials=materials)`` is symmetric.
     """
-    return _Wrapped(space, space, _core.hodge_laplacian(space._impl, scheme.value))
+    return _Wrapped(space, space, _core.hodge_laplacian(space._impl, scheme.value, _materials(materials)))
 
 
-def mass(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL) -> LinearOperator:
-    """Mass matrix :math:`M : V \\to V^*` of the :math:`L^2` inner product."""
-    return _Wrapped(space, space.dual_space(), _core.mass(space._impl, scheme.value))
+def mass(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+         materials: dict[int, Material] | None = None) -> LinearOperator:
+    """Mass matrix :math:`M : V \\to V^*` of the :math:`L^2` inner product (weighted by :math:`w_k` of ``materials``)."""
+    return _Wrapped(space, space.dual_space(), _core.mass(space._impl, scheme.value, _materials(materials)))
 
 
 def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> LinearOperator:
@@ -869,13 +922,21 @@ class LieDerivative(NonlinearOperator):
     reconstruction frozen at :math:`\\alpha`), exact for centered and upwind.
     ``X`` is held by reference, as for :class:`InteriorProduct`.
 
+    Bundle-valued forms use the global Cartesian frame: trivial bundles are
+    advected componentwise, and the tangent and cotangent bundles add the
+    fiber term :math:`-\\partial_b X^a\\, T^b` or
+    :math:`+\\partial_a X^b\\, \\omega_b` (from :class:`VelocityGradient`;
+    exact for affine :math:`X`, second order otherwise, periodic grids only).
+    Custom bundles raise ``TypeError``.
+
     Parameters
     ----------
     X : Form
         The vector field: a twisted scalar :math:`(n-1)`-form or a straight
         vector-valued 0-form.
     space : FormSpace
-        Space of scalar :math:`k`-forms.
+        Space of :math:`k`-forms, scalar or valued in a trivial, tangent or
+        cotangent bundle.
     scheme : ExtrusionScheme
         Interior product scheme.
     """

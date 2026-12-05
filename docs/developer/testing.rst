@@ -30,7 +30,11 @@ machines with fewer cores.
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
-   ``Form::copy_boundary_values_from``. Add every new operator here.
+   ``Form::copy_boundary_values_from``. It also covers material Hodge stars
+   and the weighted mass, codifferential and Hodge Laplacian, the velocity
+   gradient, Lie derivatives of tangent- and cotangent-valued forms, and
+   interior products and Lie derivatives with exterior values (inflow
+   data) on open grids. Add every new operator here.
 ``test_topology.cpp``
    Cell counts with and without periodicity, strata order and ``DMStag``
    locations, incidence matrices as transposes of :math:`d`.
@@ -86,6 +90,16 @@ machines with fewer cores.
 ``test_hodge_star.cpp``
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
    :math:`\langle a, \star a \rangle`, half cells at the boundary.
+``test_material.cpp``
+   The material Hodge star and the weighted operators: unit and constant
+   materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`
+   and :math:`\star_w\star_w = \pm\bar w^2` for every average, degree,
+   orientation and mapping, second-order diamond averages, the series and
+   parallel values of layered piecewise-constant media, diagonal tensors in
+   both readings, symmetry of :math:`M_w L_w`, constant-weight scaling, the
+   weighted star conjugation, exact 1D two-layer solutions, second-order
+   convergence of a smooth weighted Laplacian, and coefficients read from
+   0-forms and checkpoint files (on the same and on coarser meshes).
 ``test_operators.cpp``
    Composite operators (codifferential, Hodge Laplacian, sums, transposes,
    the boundary projection) against their assembled matrices and
@@ -113,6 +127,22 @@ machines with fewer cores.
    WENO Picard Jacobian (reproduces :math:`L_X \alpha`, follows changes of
    :math:`\alpha`, ``apply``, ``assemble`` and ``shell`` agree, exact pairing
    adjoint), and rates on 0-forms (1 for upwind, 2 for the others).
+``test_inflow.cpp``
+   Exterior values (inflow data) on open grids: the de Rham map outside the
+   domain (cells beyond, outer halves of cut dual cells, boundary planes),
+   copies and clearing; the interior product with exterior values of
+   :math:`X` and :math:`\alpha` converging as on periodic grids; the Lie
+   derivative of a form entering and leaving the box consistent up to the
+   boundary for every reconstruction, and not without the data; affinity
+   (the linear operator and the Jacobian are the linear part); dual-hosted
+   forms and narrow stencils rejected.
+``test_lie_bundles.cpp``
+   Bundle-valued Lie derivatives: trivial bundles match the scalar
+   :math:`L_X` per component for every reconstruction, :math:`L_X Y = [X, Y]`
+   exactly for affine :math:`X`, :math:`L_X\, df = d L_X f` at second order
+   on covector-valued 0-forms, Jacobians and the linear operator agree on
+   tangent and cotangent bundles, and the velocity gradient is exact for
+   affine fields and second order for smooth ones.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),
@@ -186,6 +216,10 @@ pairing adjoints, ``is_identity``, the Jacobian products of the Lie
 derivative and of a Python subclass of ``NonlinearOperator``, and
 ``copy_boundary_values_from``).
 
+``python/tests/test_material.py`` checks the material star, the weighted
+operators and coefficients read from checkpoints through the Python
+interface.
+
 ``python/tests/test_post.py`` covers :mod:`declib.post`. It writes files
 with the compiled extension and reads them back with h5py in 1D–3D, on both
 grid mappings, both orientations, every degree, scalar and rank-2 fibers,
@@ -234,3 +268,11 @@ Continuous integration
 The ``CI`` workflow builds PETSc with Kokkos (OpenMP backend), HDF5 and
 petsc4py, caches the installation, then builds DecLib++ with the bindings
 (``-DDECLIB_ENABLE_HDF5=ON``) and runs CTest. GPU backends are not tested in CI yet.
+
+CTest prints a test's output only when it fails, and each CTest entry runs
+many tests (``declib_tests_np*`` the whole GoogleTest binary, ``python_tests``
+the whole pytest suite). After CTest, the ``Test summaries`` step runs
+``tools/test-summary.sh build``, which prints from
+``build/Testing/Temporary/LastTest.log`` how many tests each entry ran,
+passed, skipped or failed, with the names of skipped tests and pytest's skip
+reasons (``-rs``). Run it locally after ``ctest`` the same way.

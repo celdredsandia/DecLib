@@ -9,6 +9,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -130,6 +131,10 @@ struct PyBilinear {
 
 struct PyCheckpoint {
     std::shared_ptr<CheckpointFile> p;
+};
+
+struct PyMaterial {
+    MaterialPtr p;
 };
 
 struct PyLie {
@@ -292,6 +297,49 @@ py::tuple uniform_extent(const PyGeometry& g)
 }
 
 // omega(*x) returns a float or a sequence of components.
+CoefficientFunction coefficient_function(py::object f)
+{
+    return [f](std::span<const Real> x, std::span<Real> out) {
+        py::gil_scoped_acquire gil;
+        py::tuple args(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i) args[i] = py::float_(x[i]);
+        py::object r = f(*args);
+        if (py::isinstance<py::float_>(r) || py::isinstance<py::int_>(r)) {
+            if (out.size() != 1) throw TypeError("coefficient returned one value, expected " + std::to_string(out.size()));
+            out[0] = r.cast<Real>();
+            return;
+        }
+        const auto v = r.cast<std::vector<Real>>();
+        if (v.size() != out.size())
+            throw TypeError("coefficient returned " + std::to_string(v.size()) + " values, expected " +
+                            std::to_string(out.size()));
+        std::copy(v.begin(), v.end(), out.begin());
+    };
+}
+
+Material::Options material_options(const std::string& average, const std::string& reading, int order,
+                                   const std::string& series)
+{
+    Material::Options o;
+    if (series == "straight")
+        o.series = MaterialSeries::Straight;
+    else if (series == "twisted")
+        o.series = MaterialSeries::Twisted;
+    else
+        throw TypeError("material series must be 'straight' or 'twisted', not '" + series + "'");
+    o.average = coefficient_average_from_string(average);
+    o.reading = field_kind_or_components(reading);
+    o.quadrature = Quadrature{order};
+    return o;
+}
+
+MaterialSet material_set(const std::map<int, PyMaterial>& m)
+{
+    MaterialSet w;
+    for (const auto& [j, mat] : m) w.set(j, mat.p);
+    return w;
+}
+
 FormFunction form_function(py::object omega)
 {
     return [omega](std::span<const Real> x, std::span<Scalar> out) {
@@ -437,6 +485,12 @@ PYBIND11_MODULE(_core, m)
         .def("has_boundary_values", [](const PyForm& f) { return f.p->has_boundary_values(); })
         .def("boundary_lift", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_lift())}; })
         .def("copy_boundary_values_from", [](PyForm& f, const PyForm& g) { f.p->copy_boundary_values_from(*g.p); })
+        .def("set_exterior_values", [](PyForm& f, py::object omega, int order, const std::string& kind) {
+            f.p->set_exterior_values(form_function(std::move(omega)), field_kind_or_components(kind), Quadrature{order});
+        })
+        .def("set_exterior_values_from", [](PyForm& f, const PyForm& g) { f.p->set_exterior_values(*g.p); })
+        .def("clear_exterior_values", [](PyForm& f) { f.p->clear_exterior_values(); })
+        .def("has_exterior_values", [](const PyForm& f) { return f.p->has_exterior_values(); })
         .def("norm2", [](const PyForm& f) { return f.p->norm2(); })
         .def("norm_max", [](const PyForm& f) { return f.p->norm_max(); });
 
@@ -467,10 +521,52 @@ PYBIND11_MODULE(_core, m)
     m.def("ExteriorDerivative", [](const PySpace& s) { return PyOp{ExteriorDerivative::create(s.p)}; });
     m.def("CovariantExteriorDerivative",
           [](const PySpace& s) { return PyOp{CovariantExteriorDerivative::create(s.p)}; });
-    m.def("HodgeStar", [](const PySpace& s, const std::string& sch) { return PyOp{HodgeStar::create(s.p, scheme(sch))}; });
-    m.def("codifferential", [](const PySpace& s, const std::string& sch) { return PyOp{codifferential(s.p, scheme(sch))}; });
-    m.def("hodge_laplacian", [](const PySpace& s, const std::string& sch) { return PyOp{hodge_laplacian(s.p, scheme(sch))}; });
-    m.def("mass", [](const PySpace& s, const std::string& sch) { return PyOp{mass(s.p, scheme(sch))}; });
+    m.def("HodgeStar", [](const PySpace& s, const std::string& sch, std::optional<PyMaterial> w) {
+        return PyOp{HodgeStar::create(s.p, scheme(sch), w ? w->p : nullptr)};
+    }, py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
+    m.def("codifferential", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
+        return PyOp{codifferential(s.p, material_set(w), scheme(sch))};
+    }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    m.def("hodge_laplacian", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
+        return PyOp{hodge_laplacian(s.p, material_set(w), scheme(sch))};
+    }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    m.def("mass", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
+        return PyOp{mass(s.p, material_set(w), scheme(sch))};
+    }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    py::class_<PyMaterial>(m, "Material")
+        .def("components", [](const PyMaterial& w) { return w.p->components(); })
+        .def("is_piecewise_constant", [](const PyMaterial& w) { return w.p->is_piecewise_constant(); })
+        .def("is_reciprocal", [](const PyMaterial& w) { return w.p->is_reciprocal(); })
+        .def("average", [](const PyMaterial& w) { return to_string(w.p->average()); })
+        .def("name", [](const PyMaterial& w) { return w.p->name(); })
+        .def("reciprocal", [](const PyMaterial& w) { return PyMaterial{w.p->reciprocal()}; })
+        .def("evaluate", [](const PyMaterial& w, const std::vector<Real>& x) {
+            std::vector<Real> v(static_cast<std::size_t>(w.p->components()));
+            w.p->evaluate(x, v);
+            return v;
+        })
+        .def("cell_values", [](const PyMaterial& w, const PyManifold& M) {
+            return PyForm{std::make_shared<Form>(w.p->cell_values(*M.p))};
+        });
+    m.def("material_constant", [](const PyGeometry& g, Real c) { return PyMaterial{Material::constant(g.p, c)}; });
+    m.def("material_from_function", [](const PyGeometry& g, py::object f, int comps, const std::string& avg,
+                                       const std::string& reading, int order, const std::string& series) {
+        return PyMaterial{Material::from_function(g.p, coefficient_function(std::move(f)), comps,
+                                                  material_options(avg, reading, order, series))};
+    });
+    m.def("material_from_cells", [](const PyGeometry& g, py::object f, int comps, const std::string& avg,
+                                    const std::string& reading, int order, const std::string& series) {
+        return PyMaterial{Material::from_cells(g.p, coefficient_function(std::move(f)), comps,
+                                               material_options(avg, reading, order, series))};
+    });
+    m.def("material_from_form", [](const PyGeometry& g, const PyForm& f, const std::string& avg,
+                                   const std::string& reading, int order, const std::string& series) {
+        return PyMaterial{Material::from_form(g.p, *f.p, material_options(avg, reading, order, series))};
+    });
+    m.def("material_from_checkpoint", [](const PyGeometry& g, PyCheckpoint& file, const std::string& name,
+                                         const std::string& avg, const std::string& reading, int order, const std::string& series) {
+        return PyMaterial{Material::from_checkpoint(g.p, *file.p, name, material_options(avg, reading, order, series))};
+    });
     m.def("apply_essential", [](const PySpace& s, const py::object& A, PyForm& x, PyForm& b) {
         apply_essential(*s.p, as_mat(A), *x.p, *b.p);
     });
@@ -551,6 +647,10 @@ PYBIND11_MODULE(_core, m)
         if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
         return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
                                                 at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices)};
+    });
+
+    m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target) {
+        return PyOp{VelocityGradient::create(xs.p, target.p)};
     });
 
     py::class_<PyCheckpoint>(m, "CheckpointFile")

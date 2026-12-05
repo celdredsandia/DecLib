@@ -23,6 +23,8 @@ add_executable(declib_tests
   test_operators.cpp
   test_convergence.cpp
   test_interior.cpp
+  test_lie_bundles.cpp
+  test_inflow.cpp
   test_wedge.cpp
   test_boundary.cpp
   test_nonlinear.cpp
@@ -30,6 +32,7 @@ add_executable(declib_tests
   test_checkpoint.cpp
   test_proxy.cpp
   test_contract.cpp
+  test_material.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.

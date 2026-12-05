@@ -25,6 +25,11 @@ Implemented and tested on CPU (OpenMP backend):
   that integrates a smooth form over cells.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
+- Material Hodge stars: diagonal stars weighted by a positive, spatially
+  varying scalar or diagonal-tensor coefficient (`Material`), averaged over
+  each primal–dual diamond (point, arithmetic, harmonic or layered), with
+  coefficients from functions, per-cell values, 0-forms or checkpoint files,
+  and the weighted codifferential, Hodge Laplacian and mass (`MaterialSet`).
 - Operator algebra: composition, sums, scaling, transpose, identity, exact
   diagonal inverses and Krylov (`KSP`) inverses, with type checks when
   operators are built.
@@ -47,7 +52,14 @@ Implemented and tested on CPU (OpenMP backend):
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
-  or 6, so WENO3 and WENO5 reach third and fifth order.
+  or 6, so WENO3 and WENO5 reach third and fifth order. Bundle-valued
+  forms are advected componentwise (trivial bundles) or with the
+  velocity-gradient term of the tangent and cotangent bundles
+  (`VelocityGradient`).
+- Inflow data on non-periodic grids: exterior values of a form
+  (`set_exterior_values`, the de Rham map outside the domain), read by the
+  interior product on the upwind side of faces and by `LieDerivative` in
+  both Cartan terms; outflow faces reconstruct from inside.
 - The de Rham map of vector fields (`from_vector_field`): tangential line
   integrals for 1-forms and normal fluxes for (n−1)-forms, with the normal
   set by the edge or face orientation. In 2D a degree-1 form names which

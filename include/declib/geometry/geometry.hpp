@@ -5,6 +5,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <span>
 
 #include "declib/core/types.hpp"
@@ -15,6 +16,7 @@
 namespace declib {
 
 class BoundaryRegion;
+class Material;
 struct FormType;
 
 class Form;
@@ -156,6 +158,55 @@ public:
      */
     virtual void de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
                                   Quadrature quad = {}) const = 0;
+
+    /**
+     * @brief Diamond averages of a material coefficient, one per primal–dual pair.
+     *
+     * Computes \f$\bar w_\sigma\f$ (see CoefficientAverage) for every pair of
+     * a primal \f$ks\f$-cell \f$\sigma\f$ and its dual cell, inverted if
+     * @p material is a reciprocal. Called by Material::pair_weights(), which
+     * is the public entry point and caches the result.
+     *
+     * @param material The coefficient, its average and tensor reading.
+     * @param ks Dimension of the primal cells of the pairs.
+     * @param straight_host The complex that holds the straight form of the pairs.
+     * @return A CellField on the primal \f$ks\f$-cells, laid out like measure().
+     * @throws TypeError if the geometry does not support materials, or for a
+     *         tensor material on pairs with no proxy axis for its reading.
+     */
+    [[nodiscard]] virtual std::unique_ptr<CellField> pair_average(const Material& material, int ks,
+                                                                  Complex straight_host) const;
+
+    /**
+     * @brief A function that evaluates a 0-form of this geometry at any point.
+     *
+     * A 0-form hosted on the dual complex (values at the centres of the
+     * primal \f$n\f$-cells) is read as piecewise constant per primal
+     * \f$n\f$-cell; one hosted on the primal complex (values at the
+     * vertices) is interpolated multilinearly. Fiber components (a trivial
+     * bundle of rank \f$r\f$) give \f$r\f$ values per point. Collective: every
+     * rank gets a copy of all values, so the function can be evaluated
+     * anywhere, for example on the points of a finer grid.
+     *
+     * @param f A 0-form on this geometry.
+     * @return The interpolant, writing \f$r\f$ values.
+     * @throws TypeError if @p f is not a 0-form of this geometry or the
+     *         geometry does not support it.
+     */
+    [[nodiscard]] virtual std::function<void(std::span<const Real>, std::span<Real>)>
+    interpolant(const Form& f) const;
+
+    /**
+     * @brief De Rham map onto the cells outside the domain.
+     *
+     * Integrates @p omega over the cells of the ghost layers beyond the
+     * non-periodic boundaries (over their outer part for dual cells cut by
+     * the boundary, over the whole cell for primal cells in a boundary
+     * plane) and writes the values into @p ext, a local vector of the
+     * space of @p form. Called by Form::set_exterior_values(), which is the
+     * public entry point. The default implementation throws TypeError.
+     */
+    virtual void de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad = {}) const;
 };
 
 } // namespace declib

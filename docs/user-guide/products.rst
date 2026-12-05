@@ -113,9 +113,9 @@ reconstruction is the only free choice, made with
        side with the Jiang–Shu weights. Third and fifth order, provided the
        velocity order is high enough (see below); non-oscillatory at
        discontinuities. Need a topology with ``stencil_width`` 2 or 3. Near
-       a non-periodic boundary the stencil falls back to WENO3 and then to
-       first-order upwinding. The weights depend on the form, so the product
-       is nonlinear in it; ``linearization(X, alpha)`` freezes them.
+       a non-periodic boundary see `Inflow data`_. The weights depend on
+       the form, so the product is nonlinear in it; ``linearization(X,
+       alpha)`` freezes them.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -296,6 +296,94 @@ the interior product.
    Lq = L(q)
    J = L.jacobian(q)
    Lu = dl.lie_derivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))
+
+Bundle-valued forms
+~~~~~~~~~~~~~~~~~~~
+
+Both accept forms valued in a bundle. Every geometry is a domain of
+:math:`\mathbb{R}^n` and fibers are stored in the global Cartesian frame (see
+:cpp:class:`declib::TrivialConnection`), so:
+
+- for scalar and **trivial** bundles :math:`L_X` acts on each fiber
+  component as on a scalar form (the WENO smoothness scale is computed per
+  component, so the components are reconstructed independently);
+- for the **tangent** and **cotangent** bundles the flow also drags the
+  frame, which adds a term acting on the fiber with the velocity gradient
+  :math:`G^a_b = \partial_b X^a`:
+
+  .. math::
+
+     (L_X T)^a = L_X (T^a) - G^a_b\, T^b, \qquad
+     (L_X \omega)_a = L_X (\omega_a) + G^b_a\, \omega_b,
+
+  so :math:`L_X Y = [X, Y]` for a vector field :math:`Y` and
+  :math:`L_X\, df = d(L_X f)` for the covector-valued 0-form :math:`df`.
+
+The discrete fiber term multiplies each cochain value by :math:`G` at the
+cell center, from :cpp:class:`declib::VelocityGradient` (central differences
+of the cell-center proxy of :math:`X`). It is exact for affine :math:`X`
+(translations, rotations, uniform strains) and second order otherwise, so
+for a non-affine :math:`X` it caps WENO at second order on tangent and
+cotangent bundles. It needs a uniform periodic grid. Custom bundles have no
+Lie derivative and throw.
+
+.. code-block:: cpp
+
+   auto T = M->space(FormType{1, Orientation::Straight, Bundle::tangent(2)});
+   auto L = LieDerivative::create(X, T, ExtrusionScheme::weno(5)); // includes -grad X . T
+
+Inflow data
+~~~~~~~~~~~
+
+On a non-periodic grid the cells beyond the boundary carry no degrees of
+freedom. A form can still hold values for them, *exterior values*
+(:cpp:func:`declib::Form::set_exterior_values`): the de Rham map of a
+continuous form over the cells of the ghost layers beyond each non-periodic
+boundary, over the outer half of the dual cells cut by it, and over the
+primal cells lying in a boundary plane. They are kept beside the ghosted
+local vector, zero unless set, and never seen by solvers.
+
+The extrusion interior product reads them as the densities of the cells
+outside the domain, and :math:`X`'s as its values there:
+
+- the upwind and WENO reconstructions use exterior densities only on the
+  upwind side of a face, so they are **inflow data**. Where the flow leaves
+  the domain the stencils stay inside: WENO5 keeps the substencils that do
+  (its linear weights renormalized, third order at the last face), WENO3
+  extrapolates linearly from the upwind cell and its upwind neighbour
+  (second order), then the upwind cell is used;
+- the centered reconstruction averages the two cells beside every face,
+  whatever they are, so it stays bilinear and reads exterior values on
+  both sides; give it the exact exterior (for example a manufactured
+  solution) or use an upwind-biased scheme where the flow leaves;
+- the velocity interpolation reads the exterior values of :math:`X` on both
+  sides, so it keeps its order up to the boundary.
+
+:cpp:class:`declib::LieDerivative` derives the exterior values of
+:math:`d\alpha` from those of :math:`\alpha` (the exterior derivative of the
+de Rham map is the de Rham map of :math:`d\omega`), so both Cartan terms get
+inflow data. That needs one ghost layer more than the scheme reads: a
+``stencil_width`` of ``scheme->stencil_width() + 1``. It needs the form
+hosted on the primal complex (straight forms with ``straight_on_primal``,
+twisted forms with ``twisted_on_primal``): dual-hosted forms would need
+boundary fluxes on their half cells, and throw. Applying the Lie
+derivative is then affine in the form; the linear operators
+(``lie_derivative``, ``fix_left``, the Jacobian) are its linear part and
+ignore the form's exterior values.
+
+Without exterior values the exterior is zero: upwind-biased schemes see
+zero inflow. Time-dependent inflow data are set before each evaluation.
+
+.. code-block:: cpp
+
+   // Open box, one ghost layer more than WENO5 reads.
+   //   o.boundary.fill(stag::Boundary::Ghosted); o.stencil_width = 4;
+   Form X = XS->from_vector_field(u, FieldKind::Components);
+   X.set_exterior_values(u, FieldKind::Components);   // velocity outside
+   Form a = V->from_function(g);
+   a.set_exterior_values(g);                           // inflow data
+   auto L = LieDerivative::create(X, V, ExtrusionScheme::weno(5));
+   L->apply(a, out);
 
 Energy-conserving advection
 ---------------------------
