@@ -139,7 +139,7 @@ TEST(VelocityGradient, ExactForAffineFieldsOnABoundedGrid)
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (Rep rep : reps) {
-                const auto M = test::make_manifold(n, n == 3 ? 5 : 7, false, m);
+                const auto M = test::make_manifold(n, n == 3 ? 5 : 8, false, m);
                 const Affine A{n};
                 const auto XS = vector_space(M, rep);
                 const Form X = velocity(XS, A.field(), rep);

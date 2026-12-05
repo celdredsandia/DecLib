@@ -1006,6 +1006,25 @@ struct ReadView {
     ReadView& operator=(const ReadView&) = delete;
 };
 
+// A zeroed local vector of `dm` if `need`, else none: zero exterior values
+// for an exterior layout without data.
+struct ZeroLocal {
+    DM dm;
+    Vec v = nullptr;
+    ZeroLocal(DM dm_, bool need) : dm(dm_)
+    {
+        if (!need) return;
+        DECLIB_PETSC(DMGetLocalVector(dm, &v));
+        DECLIB_PETSC(VecSet(v, 0));
+    }
+    ~ZeroLocal()
+    {
+        if (v) DMRestoreLocalVector(dm, &v);
+    }
+    ZeroLocal(const ZeroLocal&) = delete;
+    ZeroLocal& operator=(const ZeroLocal&) = delete;
+};
+
 // Zeroed local vector of `dm`, summed into `global` (ADD_VALUES over a
 // zeroed global vector) when the scope ends normally.
 struct TransposeTarget {
@@ -1039,13 +1058,15 @@ struct TransposeTarget {
 
 } // namespace
 
-void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y) const
+void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y, bool exterior_layout) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     const IxGrid g = grid_for(alpha_ref);
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    ZeroLocal zero(adm_, exterior_layout && !aev.data());
+    ReadView zv(zero.v);
     ReadView mxv(mx_), mav(ma_), mtv(mt_);
     Vec yloc;
     DECLIB_PETSC(DMGetLocalVector(tdm_, &yloc));
@@ -1054,7 +1075,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
     DECLIB_PETSC(VecGetKokkosView(yloc, &o));
     const PetscScalar *xd = xv.data(), *ad = av.data(), *in = inv.data(), *mx = mxv.data(), *ma = mav.data(),
                       *mt = mtv.data();
-    const PetscScalar *xe = xev.data(), *ae = aev.data();
+    const PetscScalar *xe = xev.data(), *ae = aev.data() ? aev.data() : zv.data();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         if (box.size() == 0) continue;
@@ -1104,19 +1125,21 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
     DECLIB_PETSC(DMRestoreLocalVector(tdm_, &yloc));
 }
 
-void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x) const
+void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x, bool exterior_layout) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     const IxGrid g = grid_for(alpha_ref);
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), yv(y.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
+    ZeroLocal zero(adm_, exterior_layout && !aev.data());
+    ReadView zv(zero.v);
     ReadView mxv(mx_), mav(ma_), mtv(mt_);
     TransposeTarget out(adm_);
     const auto o = out.view;
     const PetscScalar *xd = xv.data(), *ad = av.data(), *yd = yv.data(), *mx = mxv.data(), *ma = mav.data(),
                       *mt = mtv.data();
-    const PetscScalar *xe = xev.data(), *ae = aev.data();
+    const PetscScalar *xe = xev.data(), *ae = aev.data() ? aev.data() : zv.data();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         if (box.size() == 0) continue;

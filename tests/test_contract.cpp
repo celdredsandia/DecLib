@@ -190,46 +190,49 @@ TEST(Contract, InflowData)
     // Exterior values make the interior product and the Lie derivative
     // affine; their linear operators and Jacobians are the linear part,
     // with the reconstruction frozen at the reference form's exterior data.
+    // Forms hosted on either complex: dual-hosted ones add the boundary
+    // closure of their cut cells.
     const auto U = test::smooth_velocity();
     for (int n = 1; n <= 2; ++n)
-        for (Orientation o : orientations) {
-            const GridMapping m = o == Orientation::Straight ? GridMapping::straight_on_primal()
-                                                             : GridMapping::twisted_on_primal();
-            const auto M = test::make_manifold(n, n == 1 ? 16 : 8, false, m, 1, PETSC_COMM_WORLD, 4);
-            for (bool flux : {true, false}) {
-                const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
-                                     : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
-                const FieldKind kind = flux ? FieldKind::NMinusOneForm : FieldKind::Components;
-                Form X = test::random_form(XS);
-                X.set_exterior_values(test::vector_of(U, n), kind, {4});
-                for (int k = 1; k <= n; ++k) {
-                    const auto V = M->space(k, o);
-                    const test::TrigForm w{n, k};
-                    Form a = test::random_form(V);
-                    a.set_exterior_values(w.value(), test::components_kind(*V), {4});
-                    const std::string base =
-                        label(n, m, false, std::string("inflow ") + (flux ? "flux " : "vector ") + kname("i_X on ", k, o));
-                    const auto c = InteriorProduct::create(XS, V, ExtrusionScheme::centered());
-                    check_linear_contract(c->fix_left(X), base + " centered fix_left");
-                    check_linear_contract(c->fix_right(a), base + " centered fix_right");
-                    check_linear_contract(InteriorProduct::create(XS, V, ExtrusionScheme::upwind())->fix_left(X),
-                                          base + " upwind fix_left");
-                    check_linear_contract(InteriorProduct::create(XS, V, ExtrusionScheme::weno(5))->linearization(X, a),
-                                          base + " weno5 linearization");
-                }
-                if (!flux) continue;
-                for (int k = 0; k <= n; ++k) {
-                    const auto V = M->space(k, o);
-                    const test::TrigForm w{n, k};
-                    Form a = test::random_form(V);
-                    a.set_exterior_values(w.value(), test::components_kind(*V), {4});
-                    for (auto scheme : {ExtrusionScheme::upwind(), ExtrusionScheme::weno(5)})
-                        test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), a,
-                                                       label(n, m, false, "inflow Lie derivative k=" +
-                                                                              std::to_string(k) + " " + scheme->name()));
+        for (Orientation o : orientations)
+            for (bool dual : {false, true}) {
+                const GridMapping m = (o == Orientation::Straight) != dual ? GridMapping::straight_on_primal()
+                                                                           : GridMapping::twisted_on_primal();
+                const auto M = test::make_manifold(n, n == 1 ? 16 : 8, false, m, 1, PETSC_COMM_WORLD, 4);
+                for (bool flux : {true, false}) {
+                    const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
+                                         : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+                    const FieldKind kind = flux ? FieldKind::NMinusOneForm : FieldKind::Components;
+                    Form X = test::random_form(XS);
+                    X.set_exterior_values(test::vector_of(U, n), kind, {4});
+                    for (int k = 1; k <= n; ++k) {
+                        const auto V = M->space(k, o);
+                        const test::TrigForm w{n, k};
+                        Form a = test::random_form(V);
+                        a.set_exterior_values(w.value(), test::components_kind(*V), {4});
+                        const std::string base =
+                            label(n, m, false, std::string("inflow ") + (flux ? "flux " : "vector ") + kname("i_X on ", k, o));
+                        const auto c = InteriorProduct::create(XS, V, ExtrusionScheme::centered());
+                        check_linear_contract(c->fix_left(X), base + " centered fix_left");
+                        check_linear_contract(c->fix_right(a), base + " centered fix_right");
+                        check_linear_contract(InteriorProduct::create(XS, V, ExtrusionScheme::upwind())->fix_left(X),
+                                              base + " upwind fix_left");
+                        check_linear_contract(InteriorProduct::create(XS, V, ExtrusionScheme::weno(5))->linearization(X, a),
+                                              base + " weno5 linearization");
+                    }
+                    if (!flux) continue;
+                    for (int k = 0; k <= n; ++k) {
+                        const auto V = M->space(k, o);
+                        const test::TrigForm w{n, k};
+                        Form a = test::random_form(V);
+                        a.set_exterior_values(w.value(), test::components_kind(*V), {4});
+                        for (auto scheme : {ExtrusionScheme::upwind(), ExtrusionScheme::weno(5)})
+                            test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), a,
+                                                           label(n, m, false, "inflow Lie derivative k=" +
+                                                                                  std::to_string(k) + " " + scheme->name()));
+                    }
                 }
             }
-        }
 }
 
 TEST(Contract, MaterialOperators)
@@ -266,10 +269,9 @@ TEST(Contract, MaterialOperators)
 TEST(Contract, BundleOperators)
 {
     // The velocity gradient and Lie derivatives of tangent- and
-    // cotangent-valued forms (periodic grids only: the velocity gradient
-    // does not implement boundaries yet).
+    // cotangent-valued forms, on periodic and open grids.
     for (int n = 1; n <= 3; ++n)
-        for (bool periodic : {true}) {
+        for (bool periodic : {true, false}) {
             const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
                                                PETSC_COMM_WORLD, 3);
             for (bool flux : {true, false}) {

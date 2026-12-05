@@ -44,11 +44,11 @@ public:
         if (!ref_)
             kernel_->apply(*X_, x, y, true, false, exterior_layout());
         else
-            kernel_->apply_frozen(*X_, ref_, x, y);
+            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout());
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
-        kernel_->apply_transpose_in_form(*X_, ref_, y, x);
+        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout());
     }
     Mat assemble(MatType type) const override
     {
