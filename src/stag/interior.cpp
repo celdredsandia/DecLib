@@ -250,20 +250,13 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
 // one-sided linear extrapolation from the upwind cell and its upwind
 // neighbour, then to the upwind cell. The centered reconstruction averages
 // the two cells beside the face whatever they are.
-KOKKOS_INLINE_FUNCTION void recon(int kind, Scalar eps, const Scalar* v, unsigned valid, unsigned ext, Scalar u,
-                                  Scalar* lam)
+KOKKOS_INLINE_FUNCTION void recon_side(int kind, Scalar eps, const Scalar* v, unsigned valid, unsigned ext, bool right,
+                                       Scalar* lam)
 {
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
-    const bool right = u < 0;
     // Slot of the cell at offset j from the upwind cell, counted downwind.
     auto S = [right](int j) { return right ? 3 - j : 2 + j; };
     auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
-    if (kind == ReconCentered) {
-        // Independent of u, so that the reconstruction stays bilinear: it
-        // reads exterior data on both sides of a boundary face.
-        lam[2] = lam[3] = Scalar(0.5);
-        return;
-    }
     if (kind == ReconWeno5 && ok(-2) && ok(-1) && ok(0)) {
         // Jiang and Shu (1996), over the substencils that are usable.
         const bool use1 = ok(1), use2 = use1 && ok(2);
@@ -304,6 +297,41 @@ KOKKOS_INLINE_FUNCTION void recon(int kind, Scalar eps, const Scalar* v, unsigne
     lam[S(0)] = 1;
 }
 
+// Weight theta(u) of the reconstruction from the left (u > 0) in the upwind
+// switch: the step 1(u > 0) for UpwindSign (theta(0) = 1, the left cell),
+// (1 + tanh(u / delta)) / 2 for UpwindTanh and (1 + u / sqrt(u^2 + delta^2)) / 2
+// for UpwindAlgebraic.
+KOKKOS_INLINE_FUNCTION Scalar upwind_weight(int sw, Real delta, Scalar u)
+{
+    if (sw == UpwindTanh) return Scalar(0.5) * (Scalar(1) + Kokkos::tanh(u / delta));
+    if (sw == UpwindAlgebraic) return Scalar(0.5) * (Scalar(1) + u / Kokkos::sqrt(u * u + delta * delta));
+    return u < 0 ? Scalar(0) : Scalar(1);
+}
+
+// The reconstruction at the face between slots 2 and 3 for velocity u: the
+// centered average, or theta(u) times the reconstruction from the left plus
+// (1 - theta(u)) times the one from the right (recon_side()).
+KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Scalar eps, const Scalar* v, unsigned valid, unsigned ext, Scalar u,
+                                  Scalar* lam)
+{
+    if (g.kind == ReconCentered) {
+        // Independent of u, so that the reconstruction stays bilinear: it
+        // reads exterior data on both sides of a boundary face.
+        for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+        lam[2] = lam[3] = Scalar(0.5);
+        return;
+    }
+    const Scalar th = upwind_weight(g.upwind_switch, g.switch_width, u);
+    if (th == Scalar(1) || th == Scalar(0)) {
+        recon_side(g.kind, eps, v, valid, ext, th == Scalar(0), lam);
+        return;
+    }
+    Scalar lr[ix_slots];
+    recon_side(g.kind, eps, v, valid, ext, false, lam);
+    recon_side(g.kind, eps, v, valid, ext, true, lr);
+    for (int m = 0; m < ix_slots; ++m) lam[m] = th * lam[m] + (Scalar(1) - th) * lr[m];
+}
+
 KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
 {
     Scalar s = 0;
@@ -330,8 +358,21 @@ KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const
 {
     const Scalar u = X ? velocity(g, d, p, X, XE, mx) : Scalar(0);
     density(g, d, c, p, A, AE, ma, cell);
-    recon(g.kind, g.eps * g.scale[d.b][c] + eps_floor, cell.v, cell.valid, cell.ext, u, lam);
+    recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell.v, cell.valid, cell.ext, u, lam);
     return u;
+}
+
+// face() with the upwind side chosen by the velocity XD (no exterior values)
+// instead of X: the reconstruction is that of i_XD alpha. Returns u^b of X
+// (zero if X is null).
+KOKKOS_INLINE_FUNCTION Scalar face_dir(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* X,
+                                       const Scalar* XD, const Scalar* A, const Scalar* mx, const Scalar* ma,
+                                       IxCell& cell, Scalar* lam)
+{
+    const Scalar ud = velocity(g, d, p, XD, nullptr, mx);
+    density(g, d, c, p, A, nullptr, ma, cell);
+    recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell.v, cell.valid, cell.ext, ud, lam);
+    return X ? velocity(g, d, p, X, nullptr, mx) : Scalar(0);
 }
 
 // True if the product correction along axis a applies at p: the target and
@@ -1125,7 +1166,8 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
     DECLIB_PETSC(DMRestoreLocalVector(tdm_, &yloc));
 }
 
-void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x, bool exterior_layout) const
+void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x, bool exterior_layout,
+                                             const Form* Xdir) const
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
@@ -1134,12 +1176,12 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
     ZeroLocal zero(adm_, exterior_layout && !aev.data());
     ReadView zv(zero.v);
-    ReadView mxv(mx_), mav(ma_), mtv(mt_);
+    ReadView mxv(mx_), mav(ma_), mtv(mt_), xdv(Xdir ? Xdir->local_vec() : nullptr);
     TransposeTarget out(adm_);
     const auto o = out.view;
     const PetscScalar *xd = xv.data(), *ad = av.data(), *yd = yv.data(), *mx = mxv.data(), *ma = mav.data(),
                       *mt = mtv.data();
-    const PetscScalar *xe = xev.data(), *ae = aev.data() ? aev.data() : zv.data();
+    const PetscScalar *xe = xev.data(), *ae = aev.data() ? aev.data() : zv.data(), *xdir = xdv.data();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         if (box.size() == 0) continue;
@@ -1164,7 +1206,8 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
                         const Scalar w = d.sign * tm * yt;
                         IxCell cell;
                         Scalar lam[ix_slots];
-                        const Scalar u = face(g, d, c, p, xd, xe, ad, ae, mx, ma, cell, lam);
+                        const Scalar u = xdir ? face_dir(g, d, c, p, xd, xdir, ad, mx, ma, cell, lam)
+                                              : face(g, d, c, p, xd, xe, ad, ae, mx, ma, cell, lam);
                         scatter(cell, lam, w * u);
                         for (int ax = 0; ax < g.n; ++ax) {
                             if (!product_axis(g, gr, p, ax)) continue;
@@ -1173,8 +1216,10 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
                             --pm[ax];
                             IxCell cp, cm;
                             Scalar lp[ix_slots], lm[ix_slots];
-                            const Scalar up = face(g, d, c, pp, xd, xe, ad, ae, mx, ma, cp, lp);
-                            const Scalar um = face(g, d, c, pm, xd, xe, ad, ae, mx, ma, cm, lm);
+                            const Scalar up = xdir ? face_dir(g, d, c, pp, xd, xdir, ad, mx, ma, cp, lp)
+                                                   : face(g, d, c, pp, xd, xe, ad, ae, mx, ma, cp, lp);
+                            const Scalar um = xdir ? face_dir(g, d, c, pm, xd, xdir, ad, mx, ma, cm, lm)
+                                                   : face(g, d, c, pm, xd, xe, ad, ae, mx, ma, cm, lm);
                             const Scalar du = w * (up - um) / Scalar(48);
                             scatter(cp, lp, du);
                             scatter(cm, lm, -du);
@@ -1240,6 +1285,129 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
     out.finish(x.global_vec());
 }
 
+void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z) const
+{
+    const IxGrid g = grid_for(&alpha_ref);
+    ReadView xdv(Xdir.local_vec()), rv(alpha_ref.local_vec()), av(alpha.local_vec()), cv(c.local_vec());
+    ReadView mxv(mx_), mav(ma_), mtv(mt_);
+    TransposeTarget out(xdm_);
+    const auto o = out.view;
+    const PetscScalar *xdir = xdv.data(), *rd = rv.data(), *ad = av.data(), *cd = cv.data(), *mx = mxv.data(),
+                      *ma = mav.data(), *mt = mtv.data();
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const IxGroup gr = grp;
+        Kokkos::parallel_for(
+            "declib::interior_product_mixed", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                const int p[3] = {i, j, k};
+                const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                // The density of alpha reconstructed with the frozen weights.
+                auto gather = [&](const IxCell& cell, const Scalar* lam) {
+                    Scalar s = 0;
+                    for (int m = 0; m < ix_slots; ++m) {
+                        if (lam[m] == Scalar(0) || cell.aidx[m] < 0) continue;
+                        s += lam[m] * cell.ainv[m] * ad[cell.aidx[m]];
+                    }
+                    return s;
+                };
+                for (int cc = 0; cc < g.ncomp; ++cc) {
+                    const Scalar ct = cd[g.tl.index(i, j, k, gr.out_slot[cc])];
+                    if (ct == Scalar(0)) continue;
+                    for (int dd = 0; dd < gr.ndir; ++dd) {
+                        const IxDir& d = gr.dirs[dd];
+                        const Scalar w = d.sign * tm * ct;
+                        auto scatter = [&](const int* q, Scalar coef) {
+                            velocity_points(g, d, q, mx, false, [&](int idx, Scalar cx, Scalar) {
+                                Kokkos::atomic_add(&o(idx), coef * cx);
+                            });
+                        };
+                        IxCell cell;
+                        Scalar lam[ix_slots];
+                        (void)face_dir(g, d, cc, p, nullptr, xdir, rd, mx, ma, cell, lam);
+                        scatter(p, w * gather(cell, lam));
+                        for (int ax = 0; ax < g.n; ++ax) {
+                            if (!product_axis(g, gr, p, ax)) continue;
+                            int pp[3] = {i, j, k}, pm[3] = {i, j, k};
+                            ++pp[ax];
+                            --pm[ax];
+                            IxCell cp, cm;
+                            Scalar lp[ix_slots], lm[ix_slots];
+                            (void)face_dir(g, d, cc, pp, nullptr, xdir, rd, mx, ma, cp, lp);
+                            (void)face_dir(g, d, cc, pm, nullptr, xdir, rd, mx, ma, cm, lm);
+                            const Scalar da = w * (gather(cp, lp) - gather(cm, lm)) / Scalar(48);
+                            scatter(pp, da);
+                            scatter(pm, -da);
+                        }
+                    }
+                }
+            });
+    }
+    out.finish(z.global_vec());
+}
+
+Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const
+{
+    const IxGrid g = grid_for(&alpha_ref);
+    HostArrays h(Xdir.local_vec(), alpha_ref.local_vec(), mx_, ma_, mt_);
+    const PetscScalar* cd;
+    Vec cloc = c.local_vec();
+    DECLIB_PETSC(VecGetArrayRead(cloc, &cd));
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    // Adds coef * u^b(z at q) * (density of alpha), as entries (z dof, alpha dof).
+    auto add = [&](const IxDir& d, const int* q, const IxCell& cell, const Scalar* lam, Scalar coef) {
+        velocity_points(g, d, q, h.mx, false, [&](int idx, Scalar cx, Scalar) {
+            for (int m = 0; m < ix_slots; ++m) {
+                if (lam[m] == Scalar(0) || cell.aidx[m] < 0) continue;
+                ri.push_back(idx);
+                ci.push_back(cell.aidx[m]);
+                v.push_back(coef * cx * lam[m] * cell.ainv[m]);
+            }
+        });
+    };
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    const Scalar tm = h.mt[g.mtl.index(i, j, k, grp.mt_slot)];
+                    for (int cc = 0; cc < g.ncomp; ++cc) {
+                        const Scalar ct = cd[g.tl.index(i, j, k, grp.out_slot[cc])];
+                        if (ct == Scalar(0)) continue;
+                        for (int dd = 0; dd < grp.ndir; ++dd) {
+                            const IxDir& d = grp.dirs[dd];
+                            const Scalar w = d.sign * tm * ct;
+                            IxCell cell;
+                            Scalar lam[ix_slots];
+                            (void)face_dir(g, d, cc, p, nullptr, h.x, h.a, h.mx, h.ma, cell, lam);
+                            add(d, p, cell, lam, w);
+                            for (int ax = 0; ax < g.n; ++ax) {
+                                if (!product_axis(g, grp, p, ax)) continue;
+                                int pp[3] = {i, j, k}, pm[3] = {i, j, k};
+                                ++pp[ax];
+                                --pm[ax];
+                                IxCell cp, cm;
+                                Scalar lp[ix_slots], lm[ix_slots];
+                                (void)face_dir(g, d, cc, pp, nullptr, h.x, h.a, h.mx, h.ma, cp, lp);
+                                (void)face_dir(g, d, cc, pm, nullptr, h.x, h.a, h.mx, h.ma, cm, lm);
+                                const Scalar q = w / Scalar(48);
+                                add(d, pp, cp, lp, q);
+                                add(d, pp, cm, lm, -q);
+                                add(d, pm, cp, lp, -q);
+                                add(d, pm, cm, lm, q);
+                            }
+                        }
+                    }
+                }
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(cloc, &cd));
+    return assemble_coo_local(xdm_, adm_, ri, ci, v, type);
+}
+
 namespace {
 
 // Moment of x^m for a functional at position y: the point value, or the
@@ -1295,7 +1463,8 @@ void axis_stencil(int order, bool source_average, bool target_average, double ds
 } // namespace
 
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
-                                    int velocity, int kind, Real eps, int velocity_order)
+                                    int velocity, int kind, Real eps, int velocity_order, int upwind_switch,
+                                    Real switch_width)
 {
     const DiscreteManifold& M = aspace.manifold();
     const int n = M.dimension();
@@ -1322,6 +1491,8 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     g.eps = eps;
     g.vel_order = velocity_order / 2 - 1;
     g.product = velocity_order > 2 ? 1 : 0;
+    g.upwind_switch = upwind_switch;
+    g.switch_width = switch_width;
     for (int a = 0; a < 3; ++a) {
         g.N[a] = info.N[a];
         g.periodic[a] = info.periodic[a];

@@ -36,6 +36,7 @@ add_executable(declib_tests
   test_pointwise.cpp
   test_skew.cpp
   test_composed.cpp
+  test_schemes.cpp
   test_multi.cpp
   test_solvers.cpp
 )

@@ -216,6 +216,47 @@ scheme bilinear, so its adjoint stays exact and energy-conserving advection
 still conserves energy. The scheme's ``stencil_width`` grows to 3
 (order 4) or 4 (order 6).
 
+Upwind switch
+~~~~~~~~~~~~~
+
+The upwind and WENO reconstructions are upwind-biased: they reconstruct
+:math:`\hat\alpha_b` from the side :math:`u^b` comes from. By default the
+side is picked by the sign of :math:`u^b`, which makes :math:`i_X \alpha` a
+non-smooth function of :math:`X` where :math:`u^b` changes sign: its
+one-sided derivatives there are the left and right reconstructions. A
+smooth switch (``ExtrusionOptions::upwind_switch``,
+:cpp:enum:`declib::UpwindSwitch`) blends the two,
+
+.. math::
+
+   \hat\alpha_b = \theta(u^b)\, \hat\alpha_b^{\,\mathrm{left}}
+       + \bigl(1 - \theta(u^b)\bigr)\, \hat\alpha_b^{\,\mathrm{right}},
+
+with :math:`\theta` the step :math:`\mathbf{1}(u > 0)` for ``Sign``,
+:math:`\tfrac12 (1 + \tanh(u/\delta))` for ``Tanh`` and
+:math:`\tfrac12 (1 + u / \sqrt{u^2 + \delta^2})` for ``Algebraic``.
+:math:`\delta` (``switch_width``, positive) is an absolute velocity scale,
+in the units of :math:`u^b`. Far from :math:`u^b = 0` compared with
+:math:`\delta` both smooth switches pick one side (``Tanh`` to round-off
+once :math:`|u| \gtrsim 20\delta`, ``Algebraic`` with algebraic tails).
+Both one-sided reconstructions have the scheme's order, so a smooth switch
+keeps it. The upwind reconstruction stays linear in the form; WENO weights
+are still taken per side. The centered reconstruction ignores the switch,
+and on a non-periodic boundary the inflow or outflow choice still follows
+the sign. The scheme name gets ``-tanh`` or ``-algebraic``.
+
+.. code-block:: cpp
+
+   ExtrusionOptions o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.upwind_switch  = UpwindSwitch::Tanh;
+   o.switch_width   = 0.05;               // velocity scale delta
+   auto s = ExtrusionScheme::create(o);   // "extrusion-weno5-tanh"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.05)
+
 Convergence
 ~~~~~~~~~~~
 
@@ -361,6 +402,90 @@ Custom bundles have no Lie derivative and throw.
 
    auto T = M->space(FormType{1, Orientation::Straight, Bundle::tangent(2)});
    auto L = LieDerivative::create(X, T, ExtrusionScheme::weno(5)); // includes -grad X . T
+
+Adjoint fiber term
+~~~~~~~~~~~~~~~~~~
+
+For a covector-valued volume form :math:`m` (a twisted :math:`n`-form with
+straight cotangent fibers, such as a momentum density) and a velocity
+:math:`u` given as a vector-valued 0-form in ``space->dual_space()``, the
+fiber term can instead be built as the adjoint of the transport term
+(``LieOptions::fiber = LieFiber::Adjoint``):
+
+.. math::
+
+   L_u m = d\, i_u m - K_m^\dagger u, \qquad K_m w = d\, i_w m,
+
+with the reconstruction of :math:`K_m` frozen at :math:`(u, m)` (the upwind
+side from :math:`u`, the WENO weights from :math:`m`) and
+:math:`K_m^\dagger` the adjoint for the topological pairing. Then
+:math:`d\, i_u m = K_m u`, so
+
+.. math::
+
+   \langle L_u m, u \rangle = \langle K_m u, u \rangle - \langle u, K_m u \rangle = 0
+
+to round-off for every reconstruction and upwind switch: the discrete Lie
+derivative does no work on :math:`u`, as in the continuum, where
+:math:`-K_m^\dagger u = m_c\, \nabla u^c` is the velocity-gradient term
+above. For the centered reconstruction :math:`K_m` does not depend on
+:math:`u`, and :math:`(u, w) \mapsto \langle L_u m, w \rangle` is
+antisymmetric. The term is linear in :math:`m` for the centered and upwind
+reconstructions; the Jacobian freezes the WENO weights. It converges at
+second order for centered and WENO (first for upwind) and needs no uniform
+grid, but only periodic grids are supported.
+
+.. code-block:: cpp
+
+   auto V = M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
+   Form u = V->dual_space()->from_function(u_fn, FieldKind::Components);
+   LieOptions o;
+   o.fiber = LieFiber::Adjoint;
+   auto L = LieDerivative::create(u, V, ExtrusionScheme::weno(5), o); // <L_u m, u> = 0
+
+.. code-block:: python
+
+   L = dl.LieDerivative(u, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5), fiber="adjoint")
+
+Density-weighted velocity
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A mass flux :math:`F` (a twisted scalar :math:`(n-1)`-form,
+:math:`F(T) = \int_T \rho\, u \cdot n`) and a density :math:`\rho` (a twisted
+scalar :math:`n`-form) give the velocity flux
+
+.. math::
+
+   X(T) = F(T) / \bar\rho(T),
+
+with :math:`\bar\rho(T)` the average of the densities
+:math:`\rho(\sigma)/|\sigma|` of the two cells beside the face
+(:cpp:class:`declib::DensityWeightedVelocity`). That is the centered
+reconstruction of the extrusion interior product, so for the centered
+scheme with velocity order 2, :math:`i_X \rho = F` exactly and
+:math:`L_X \rho = dF`: transport of :math:`\rho` by :math:`X` is the
+continuity equation with mass flux :math:`F`. :math:`X` approximates the
+flux of :math:`u` at second order. On a non-periodic boundary a face reads
+the exterior values of :math:`\rho` if it has them and the inner density
+otherwise. Exterior values of :math:`F` (inflow data for the velocity) give
+exterior values of :math:`X`, divided by the densities outside the domain
+interpolated to each face, so the velocity interpolation near the boundary
+stays second order. ``LieOptions::density`` makes :cpp:class:`declib::LieDerivative`
+take :math:`F` as its vector field and transport by :math:`F/\bar\rho`,
+recomputed when :math:`F` or :math:`\rho` change; the Jacobians hold the
+velocity fixed.
+
+.. code-block:: cpp
+
+   LieOptions o;
+   o.density = &rho;                                          // held by reference
+   auto L = LieDerivative::create(F, V, ExtrusionScheme::weno(5), o); // L_{F/rho_bar}
+   Form X = (*DensityWeightedVelocity::create(F.space_ptr(), rho.space_ptr()))(F, rho);
+
+.. code-block:: python
+
+   L = dl.LieDerivative(F, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5), density=rho)
+   X = dl.DensityWeightedVelocity(F.space, rho.space)(F, rho)
 
 Inflow data
 ~~~~~~~~~~~

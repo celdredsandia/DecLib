@@ -652,6 +652,61 @@ def test_lie_derivative_of_bundle_valued_forms():
         dl.VelocityGradient(M.space(1, dl.Orientation.STRAIGHT), M.space(0, dl.Orientation.STRAIGHT))
 
 
+def test_smooth_upwind_switch():
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.1)
+    assert s.name == "extrusion-weno5-tanh"
+    assert dl.ExtrusionScheme(upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.1).name == "extrusion-centered"
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.UPWIND, upwind_switch=dl.UpwindSwitch.ALGEBRAIC)
+    # Far from u = 0 compared with the width the switch is the sign.
+    M = manifold(1, 32)
+    X = M.space(0, dl.Orientation.TWISTED).from_function(lambda x: 0.7 + 0.2 * np.sin(2 * np.pi * x))
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = random_form(V, 1)
+    sign = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))(X, a)
+    tanh = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND, upwind_switch=dl.UpwindSwitch.TANH,
+                                                             switch_width=1e-3))(X, a)
+    tanh -= sign
+    assert tanh.norm("max") < 1e-12
+
+
+def test_adjoint_fiber_does_no_work():
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    V = M.space(2, dl.Orientation.TWISTED, dl.Bundle.cotangent(2))
+    u = random_form(V.dual_space(), 1)
+    m = random_form(V, 2)
+    for s in (dl.ExtrusionScheme(), dl.ExtrusionScheme(dl.Reconstruction.WENO5)):
+        L = dl.LieDerivative(u, V, s, fiber="adjoint")
+        Lm = L(m)
+        assert abs(dl.TopologicalPairing(V)(Lm, u)) < 1e-11 * Lm.norm("max")
+        assert "adjoint" in L.name
+    with pytest.raises(ValueError):
+        dl.LieDerivative(u, V, dl.ExtrusionScheme(), fiber="other")
+    with pytest.raises(TypeError):
+        dl.LieDerivative(u, M.space(2, dl.Orientation.TWISTED), dl.ExtrusionScheme(), fiber="adjoint")
+
+
+def test_density_weighted_velocity():
+    M = manifold(2, 8)
+    FS, RS = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    rho = RS.from_function(lambda x, y: 1.5 + 0.5 * np.sin(2 * np.pi * x))
+    F = random_form(FS, 3)
+    X = dl.DensityWeightedVelocity(FS, RS)(F, rho)
+    s = dl.ExtrusionScheme()
+    # i_X rho = F for the centered scheme, and L_{F/rho_bar} rho = dF.
+    r = dl.InteriorProduct(FS, RS, s)(X, rho)
+    r -= F
+    assert r.norm("max") < 1e-12 * F.norm("max")
+    L = dl.LieDerivative(F, RS, s, density=rho)
+    r = L(rho)
+    r -= dl.ExteriorDerivative(FS)(F)
+    assert r.norm("max") < 1e-11 * F.norm("max")
+    v = L.velocity()
+    v -= X
+    assert v.norm("max") < 1e-14 * X.norm("max")
+
+
 def test_inflow_data_on_an_open_grid():
     # A constant velocity on an open box: with exterior values (inflow data)
     # L_X a matches the exact X . grad a up to the boundary; without them

@@ -620,6 +620,17 @@ class Reconstruction(enum.Enum):
     """Fifth-order WENO from the upwind side."""
 
 
+class UpwindSwitch(enum.Enum):
+    """How upwind-biased reconstructions blend the two sides. Mirror of :cpp:enum:`declib::UpwindSwitch`."""
+
+    SIGN = "sign"
+    """The upwind side only, picked by the sign of the velocity. Discontinuous at :math:`u = 0`."""
+    TANH = "tanh"
+    """:math:`\\theta(u) = (1 + \\tanh(u / \\delta)) / 2`. Smooth."""
+    ALGEBRAIC = "algebraic"
+    """:math:`\\theta(u) = (1 + u / \\sqrt{u^2 + \\delta^2}) / 2`. Smooth, with algebraic tails."""
+
+
 class ExtrusionScheme:
     """The extrusion interior product of Mullen, Memari, de Goes and Desbrun.
 
@@ -637,21 +648,41 @@ class ExtrusionScheme:
         :cpp:member:`declib::ExtrusionOptions::weno_epsilon`.
     velocity_order : int
         Order of the centered velocity interpolation: 2, 4 or 6.
+    upwind_switch : UpwindSwitch
+        How the upwind and WENO reconstructions blend the reconstructions
+        from either side of a face with the velocity :math:`u` there:
+        :math:`\\theta(u)` times the one from the left plus
+        :math:`1 - \\theta(u)` times the one from the right. See
+        :cpp:member:`declib::ExtrusionOptions::upwind_switch`.
+    switch_width : float
+        Velocity scale :math:`\\delta` of a smooth switch (positive).
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
-                 weno_epsilon: float = 1.0, velocity_order: int = 2):
+                 weno_epsilon: float = 1.0, velocity_order: int = 2,
+                 upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
+        if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
+            raise ValueError("a smooth upwind switch needs a positive switch_width")
         self.reconstruction = reconstruction
         self.weno_epsilon = weno_epsilon
         self.velocity_order = velocity_order
+        self.upwind_switch = upwind_switch
+        self.switch_width = switch_width
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order."""
+        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order and
+        ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered)."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
+        if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
+            suffix += "-" + self.upwind_switch.value
         return "extrusion-" + self.reconstruction.value + suffix
+
+    def _args(self) -> tuple:
+        return (self.reconstruction.value, self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
+                self.switch_width)
 
     @property
     def stencil_width(self) -> int:
@@ -698,9 +729,7 @@ class InteriorProduct(BilinearOperator):
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
-        self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl,
-                                           scheme.reconstruction.value, scheme.weno_epsilon,
-                                           scheme.velocity_order)
+        self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args())
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -880,8 +909,7 @@ def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> Linear
     form (centered or upwind, see :attr:`ExtrusionScheme.is_linear_in_form`);
     use :class:`LieDerivative` for WENO. Mirror of :cpp:func:`declib::lie_derivative`.
     """
-    return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl, scheme.reconstruction.value,
-                                                       scheme.weno_epsilon, scheme.velocity_order))
+    return _Wrapped(space, space, _core.lie_derivative(X._impl, space._impl, *scheme._args()))
 
 
 class LieDerivative(NonlinearOperator):
@@ -900,24 +928,47 @@ class LieDerivative(NonlinearOperator):
     exact for affine :math:`X`, second order otherwise, periodic grids only).
     Custom bundles raise ``TypeError``.
 
+    With ``fiber="adjoint"``, for covector-valued twisted :math:`n`-forms
+    :math:`m` and ``X`` a velocity :math:`u` in ``space.dual_space()``, the
+    fiber term is :math:`-K_m^\\dagger u`, the pairing adjoint of the
+    transport term :math:`K_m w = d\\, i_w m` (reconstruction frozen at
+    :math:`(u, m)`), so that :math:`\\langle L_u m, u \\rangle = 0` for every
+    scheme. Periodic grids only.
+
+    With a ``density`` :math:`\\rho` (a twisted scalar :math:`n`-form), ``X``
+    is a mass flux :math:`F` and the operator transports by
+    :math:`F / \\bar\\rho` (:class:`DensityWeightedVelocity`), recomputed when
+    :math:`F` or :math:`\\rho` change.
+
     Parameters
     ----------
     X : Form
         The vector field: a twisted scalar :math:`(n-1)`-form or a straight
-        vector-valued 0-form.
+        vector-valued 0-form; the mass flux with a ``density``.
     space : FormSpace
         Space of :math:`k`-forms, scalar or valued in a trivial, tangent or
         cotangent bundle.
     scheme : ExtrusionScheme
         Interior product scheme.
+    fiber : str
+        ``"gradient"`` (the default) or ``"adjoint"``: how the fiber term of
+        the tangent and cotangent bundles is built.
+    density : Form, optional
+        The density :math:`\\rho`, held by reference.
     """
 
-    def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme):
+    def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
+                 density: Form | None = None):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
-        self._impl = _core.LieDerivative(X._impl, space._impl, scheme.reconstruction.value,
-                                         scheme.weno_epsilon, scheme.velocity_order)
+        self._density = density
+        self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
+                                         density._impl if density is not None else None)
+
+    def velocity(self) -> Form:
+        """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""
+        return Form._from_impl(self._X.space, self._impl.velocity())
 
     def apply(self, x: Form, y: Form) -> None:
         """Compute :math:`y = L_X x`."""
@@ -948,6 +999,36 @@ class LieDerivative(NonlinearOperator):
     def name(self) -> str:
         """Name used in error messages."""
         return self._impl.name()
+
+
+class DensityWeightedVelocity:
+    """The velocity flux :math:`X = F / \\bar\\rho` of a mass flux :math:`F` and a density :math:`\\rho`.
+
+    Mirror of :cpp:class:`declib::DensityWeightedVelocity`: on each face,
+    :math:`F` divided by the average of the densities of :math:`\\rho` on
+    either side, so that :math:`i_X \\rho = F` for the centered scheme.
+
+    Parameters
+    ----------
+    flux_space : FormSpace
+        Twisted scalar :math:`(n-1)`-forms.
+    density_space : FormSpace
+        Twisted scalar :math:`n`-forms.
+    """
+
+    def __init__(self, flux_space: FormSpace, density_space: FormSpace):
+        self.flux_space, self.density_space = flux_space, density_space
+        self._impl = _core.DensityWeightedVelocity(flux_space._impl, density_space._impl)
+
+    def apply(self, F: Form, rho: Form, X: Form) -> None:
+        """Compute :math:`X = F / \\bar\\rho`."""
+        self._impl.apply(F._impl, rho._impl, X._impl)
+
+    def __call__(self, F: Form, rho: Form) -> Form:
+        """:math:`F / \\bar\\rho` as a new form."""
+        X = self.flux_space.zeros()
+        self.apply(F, rho, X)
+        return X
 
 
 def apply_essential(space: FormSpace | MultiFormSpace, A, x: Form | MultiForm, b: Form | MultiForm) -> None:
