@@ -43,13 +43,17 @@ inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, 
     }
 }
 
-// A structured manifold on [0, L_0] x ... with its own cell count, length
-// and boundary per axis (anisotropic spacing h_a = L_a / N_a).
+// A structured manifold on [0, L_0] x ... with its own cell count, length,
+// boundary and uniform complex per axis (spacing h_a = L_a / N_a, or
+// L_a / (N_a + 1) with uniform dual cells on a bounded axis).
 inline std::shared_ptr<const DiscreteManifold> make_box_manifold(int n, std::array<PetscInt, 3> cells,
                                                                  std::array<Real, 3> lengths,
                                                                  std::array<bool, 3> periodic,
                                                                  GridMapping mapping = GridMapping::straight_on_primal(),
-                                                                 int stencil_width = 1)
+                                                                 int stencil_width = 1,
+                                                                 std::array<Complex, 3> uniform = {Complex::Primal,
+                                                                                                   Complex::Primal,
+                                                                                                   Complex::Primal})
 {
     auto build = [&]<int Dim>() {
         typename stag::Topology<Dim>::Options o;
@@ -58,6 +62,7 @@ inline std::shared_ptr<const DiscreteManifold> make_box_manifold(int n, std::arr
             o.cells[a] = cells[a];
             o.boundary[a] = periodic[a] ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
             g.lengths[a] = lengths[a];
+            g.uniform[a] = uniform[a];
         }
         o.stencil_width = stencil_width;
         auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);

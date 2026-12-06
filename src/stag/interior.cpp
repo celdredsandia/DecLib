@@ -1,6 +1,7 @@
 // petscvec_kokkos.hpp must precede every other PETSc header.
 #include <petscvec_kokkos.hpp>
 
+#include "stag/axes.hpp"
 #include "stag/interior.hpp"
 
 #include <algorithm>
@@ -1528,6 +1529,7 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     const Complex xc = xspace.cells().complex;
     const int k = aspace.type().degree;
     const Geometry& geom = M.geometry();
+    stag::detail::require_primal_uniform(geom, "interior product");
     const auto& fx = stag_field(geom.measure(xspace.cells()));
     const auto& fa = stag_field(geom.measure(aspace.cells()));
     const auto& ft = stag_field(geom.measure(tspace.cells()));

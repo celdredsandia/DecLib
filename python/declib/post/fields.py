@@ -87,7 +87,8 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
     a dual half cell is weighted 2/3 against 1/3 for its neighbour). Cell
     values are exact for affine fields and second order on uniform grids;
     vertex values are first order in the layer next to a non-periodic
-    boundary.
+    boundary. A mesh with uniform dual cells on a non-periodic axis raises
+    ``TypeError`` (not implemented yet, as in C++).
 
     Parameters
     ----------
@@ -112,6 +113,9 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
         vector component ``b`` and fiber component ``c``.
     """
     _require_trimmed(data, "proxy")
+    if any(data.mesh.dual_uniform(a) for a in range(data.dim)):
+        raise TypeError("proxy: uniform dual cells on a non-periodic axis (irregular primal cells at the "
+                        "boundary) are not implemented yet")
     n, k, r = data.dim, data.degree, data.bundle_rank
     kind = _default_kind(n, k) if kind is None else kind
     if kind not in KINDS:

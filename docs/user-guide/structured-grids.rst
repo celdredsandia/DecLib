@@ -331,7 +331,8 @@ in both cases.
    complex adds cells lying in :math:`\partial M`.
 
 On a non-periodic axis the dual complex is closed with extended dual cells:
-dual cells crossing primal cells in a boundary plane are half cells, and further dual cells lie in the
+dual cells crossing primal cells in a boundary plane end at the boundary (half cells with uniform
+primal cells, see `Geometries`_), and further dual cells lie in the
 boundary itself. Each primal :math:`k`-cell inside the domain or on its
 boundary is paired with the dual :math:`(n-k)`-cell crossing it, and each
 primal :math:`k`-cell in a boundary face is also paired with an extended
@@ -400,22 +401,65 @@ Geometries
 ----------
 
 :cpp:class:`declib::stag::RectilinearGeometry` is a tensor-product geometry
-with its own uniform spacing along each axis: axis :math:`a` has
-:math:`N_a` primal cells of width :math:`h_a = L_a / N_a`, independent of the
-other axes, so cells are boxes :math:`h_x \times h_y \times h_z`. Equal
-spacings give the uniform grid. It is orthogonal, and its dual vertices sit at
-the centres of the primal cells.
+with its own uniform spacing :math:`h_a` along each axis, independent of the
+other axes, so interior cells are boxes :math:`h_x \times h_y \times h_z`.
+Equal spacings give the uniform grid. It is orthogonal: every dual vertex
+lies inside its primal element, and the primal and dual cells that cross meet
+at right angles.
 
 Every metric quantity is a product of one-dimensional ones. Along each axis a
-:cpp:struct:`declib::stag::AxisGrid` gives the primal vertices
-:math:`x_i = x_0 + i h`, the dual vertices :math:`c_i = x_i + h/2`, and the
-widths of the cells: :math:`h` for primal cells, and for the dual cell
-:math:`[c_{i-1}, c_i]` crossing vertex :math:`i`, :math:`h` or, when a
-non-periodic boundary cuts it at :math:`x_0` or :math:`x_N`, the half cell
-:math:`h/2` inside the domain. A primal cell's measure is the product of
-:math:`h_a` over the axes it spans, and a dual cell's the product of its
-widths over the axes it spans. Kernels read the axis grids through
-:cpp:func:`declib::stag::axis_grids`.
+:cpp:struct:`declib::stag::AxisGrid` gives the primal vertex planes
+:math:`x_i`, the dual vertex planes :math:`c_i` (one inside each element), the
+width of each primal cell :math:`[x_i, x_{i+1}]` and of each dual cell
+:math:`[c_{i-1}, c_i]` crossing vertex :math:`i` (cut at the walls of a
+non-periodic axis). A primal cell's measure is the product of its widths over
+the axes it spans, and so is a dual cell's. Kernels read the axis grids
+through :cpp:func:`declib::stag::axis_grids`.
+
+The option ``uniform`` chooses, per non-periodic axis, which complex has the
+uniform cells; on a periodic axis both complexes are uniform and the option
+is ignored. With :math:`N` elements on :math:`[x_0, x_0 + L]`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 39 39
+
+   * -
+     - uniform primal cells (default)
+     - uniform dual cells
+   * - spacing
+     - :math:`h = L / N`
+     - :math:`h = L / (N + 1)`
+   * - primal vertices :math:`x_i`
+     - :math:`x_0 + i h`
+     - :math:`x_0`, then :math:`x_0 + (i + \tfrac12) h` for
+       :math:`0 < i < N`, and :math:`x_0 + L`
+   * - dual vertices :math:`c_i`
+     - :math:`x_0 + (i + \tfrac12) h`, the element midpoints
+     - :math:`x_0 + (i + 1) h`
+   * - primal cell widths
+     - :math:`h`
+     - :math:`h`, and :math:`3h/2` for the two boundary elements
+   * - dual cell widths
+     - :math:`h`, and :math:`h/2` for the half cells at the walls
+     - :math:`h` everywhere, a distance :math:`h` from the wall to the
+       first dual vertex
+
+.. figure:: figures/rectilinear-layouts.svg
+   :alt: One bounded axis with four elements in both layouts: half dual cells at the walls with uniform primal cells, and boundary primal cells of three halves of h with uniform dual cells.
+
+   One bounded axis with :math:`N = 4` in both layouts. With uniform dual
+   cells no dual cell is cut by a wall, but the dual vertex of a boundary
+   element is off its centre.
+
+Ghost layers mirror the interior across each wall in both layouts. Uniform
+dual cells suit forms hosted on the dual complex, which then have no half
+cells at the walls; the off-centre dual vertex of the boundary elements makes
+the diagonal Hodge star locally first order in one layer of cells per wall,
+and solutions stay second order (measured in ``tests/test_geometry.cpp``;
+convergence is approached from below for forms hosted on the primal complex).
+The axes can be mixed freely: for example uniform dual cells along a bounded
+:math:`z` and uniform primal cells along :math:`x` and :math:`y`.
 
 .. code-block:: cpp
 
@@ -430,11 +474,25 @@ widths over the axes it spans. Kernels read the axis grids through
    geom = dl.RectilinearGeometry(topo, lengths=(2.0, 1.0, 0.5))
    hz = geom.spacing(2)
 
-The option ``uniform`` names, per axis, the complex whose cells are uniform.
-Uniform primal cells (the layout above) are the default and the only layout
-implemented; uniform dual cells on a non-periodic axis are not implemented
-yet and throw ``TypeError``. On a periodic axis both complexes are uniform
-and the option is ignored.
+The interior product, the Lie derivative, :cpp:class:`declib::ProxyReconstruction`,
+:cpp:class:`declib::VelocityGradient` and the fourth-order
+:cpp:class:`declib::DensityWeightedVelocity` still assume uniform cells next to
+a wall: on a mesh with uniform dual cells on a non-periodic axis they throw
+``TypeError`` (not implemented yet).
+
+.. code-block:: cpp
+
+   // Periodic x and y, bounded z with uniform dual cells: h_z = 0.5 / 9.
+   auto topo_b = stag::Topology<3>::create(
+       PETSC_COMM_WORLD, {.cells = {32, 16, 8},
+                          .boundary = {stag::Boundary::Periodic, stag::Boundary::Periodic, stag::Boundary::Ghosted}});
+   auto geom_d = stag::RectilinearGeometry<3>::create(
+       topo_b, {.lengths = {2.0, 1.0, 0.5}, .uniform = {Complex::Primal, Complex::Primal, Complex::Dual}});
+
+.. code-block:: python
+
+   topo_b = dl.StagTopology((32, 16, 8), boundary=(dl.Boundary.PERIODIC, dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
+   geom_d = dl.RectilinearGeometry(topo_b, lengths=(2.0, 1.0, 0.5), uniform=("primal", "primal", "dual"))
 
 The Hodge Laplacian converges at second order on anisotropic grids, for
 every degree and on both mappings, like on uniform ones (measured in

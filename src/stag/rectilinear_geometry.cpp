@@ -129,14 +129,13 @@ RectilinearGeometry<Dim>::RectilinearGeometry(std::shared_ptr<const Topology<Dim
         if (options_.lengths[a] < 0) throw Error("RectilinearGeometry: lengths must be positive");
         const bool periodic = topology_->periodic(a);
         if (periodic) options_.uniform[a] = Complex::Primal;
-        if (options_.uniform[a] == Complex::Dual)
-            throw TypeError("RectilinearGeometry: uniform dual cells on a non-periodic axis are not implemented yet");
         AxisGrid& g = axes_[a];
         g.N = static_cast<int>(topology_->options().cells[a]);
         g.periodic = periodic;
+        g.uniform = options_.uniform[a];
         g.origin = options_.origin[a];
         g.length = options_.lengths[a];
-        g.h = g.length / static_cast<Real>(g.N);
+        g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
     }
 }
 
@@ -561,13 +560,12 @@ std::function<void(std::span<const Real>, std::span<Real>)> RectilinearGeometry<
     // Number of value points per axis: cells, or vertices (N + 1 unless periodic).
     std::array<int, 3> np{1, 1, 1}, N{1, 1, 1};
     std::array<bool, 3> per{false, false, false};
-    std::array<double, 3> o{0, 0, 0}, h{1, 1, 1};
+    std::array<AxisGrid, 3> g{};
     for (int ax = 0; ax < Dim; ++ax) {
         N[ax] = static_cast<int>(topology_->options().cells[ax]);
         per[ax] = topology_->periodic(ax);
         np[ax] = on_cells || per[ax] ? N[ax] : N[ax] + 1;
-        o[ax] = origin(ax);
-        h[ax] = spacing(ax);
+        g[ax] = axes_[ax];
     }
     const std::size_t total = static_cast<std::size_t>(np[0]) * np[1] * np[2];
     auto data = std::make_shared<std::vector<double>>(total * r, 0.0);
@@ -594,22 +592,24 @@ std::function<void(std::span<const Real>, std::span<Real>)> RectilinearGeometry<
         int idx[3][2] = {{0, 0}, {0, 0}, {0, 0}};
         double wt[3][2] = {{1, 0}, {1, 0}, {1, 0}};
         for (int ax = 0; ax < Dim; ++ax) {
-            const double t = (x[ax] - o[ax]) / h[ax];
+            const AxisGrid& ag = g[ax];
             if (on_cells) {
-                int c = static_cast<int>(std::floor(t));
+                int c = ag.cell_of(x[ax]);
                 if (per[ax]) c = ((c % N[ax]) + N[ax]) % N[ax];
                 else c = std::clamp(c, 0, N[ax] - 1);
                 idx[ax][0] = c;
             } else {
-                int i0 = static_cast<int>(std::floor(t));
-                double s = t - i0;
+                int i0 = ag.cell_of(x[ax]);
+                double s = 0;
                 if (per[ax]) {
+                    s = (x[ax] - ag.vertex(i0)) / ag.h;
                     i0 = ((i0 % N[ax]) + N[ax]) % N[ax];
                     idx[ax][0] = i0;
                     idx[ax][1] = (i0 + 1) % N[ax];
                 } else {
-                    if (i0 < 0) { i0 = 0; s = 0; }
-                    if (i0 > N[ax] - 1) { i0 = N[ax] - 1; s = 1; }
+                    i0 = std::clamp(i0, 0, N[ax] - 1);
+                    s = (x[ax] - ag.vertex(i0)) / (ag.vertex(i0 + 1) - ag.vertex(i0));
+                    s = std::clamp(s, 0.0, 1.0);
                     idx[ax][0] = i0;
                     idx[ax][1] = i0 + 1;
                 }

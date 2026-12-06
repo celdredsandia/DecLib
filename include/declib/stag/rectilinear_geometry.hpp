@@ -20,19 +20,25 @@ namespace declib::stag {
 /**
  * @brief Rectilinear (tensor-product) geometry with uniform spacing along each axis.
  *
- * Axis \f$a\f$ has its own spacing \f$h_a = L_a / N_a\f$, so the cells are
- * boxes with \f$h_x\f$, \f$h_y\f$ and \f$h_z\f$ independent. Every metric
- * quantity is a product of one-dimensional quantities, one AxisGrid per
- * axis (see axis()). The geometry is orthogonal, with circumcentric dual
- * vertices at the centres of the primal cells. On a non-periodic axis the
- * dual cells crossing the boundary planes are half cells, so their
- * measures carry a factor \f$1/2\f$ per such axis. Equal spacings on every
- * axis give the uniform grid.
+ * Axis \f$a\f$ has its own spacing \f$h_a\f$, independent of the other
+ * axes. Every metric quantity is a product of one-dimensional quantities,
+ * one AxisGrid per axis (see axis()). The geometry is orthogonal.
  *
  * Options::uniform says which complex has the uniform cells along each
- * axis. Only Complex::Primal (the layout described above) is implemented
- * yet; Complex::Dual on a non-periodic axis throws. It is ignored on
- * periodic axes, where both complexes are uniform.
+ * axis (ignored on periodic axes, where both complexes are uniform):
+ *
+ * - Complex::Primal (the default): \f$h_a = L_a / N_a\f$, dual vertices at
+ *   the centres of the primal cells, and on a non-periodic axis the dual
+ *   cells crossing the boundary planes are half cells, so their measures
+ *   carry a factor \f$1/2\f$ per such axis.
+ * - Complex::Dual: \f$h_a = L_a / (N_a + 1)\f$, every dual cell (its part
+ *   inside the domain) has width \f$h_a\f$ along the axis, and the primal
+ *   cells next to the boundary have width \f$3h_a/2\f$, with their dual
+ *   vertex \f$h_a\f$ from the boundary instead of at their centre.
+ *
+ * dual_placement() reports Circumcentric: it holds everywhere except in the
+ * boundary primal cells of a dual-uniform axis. Equal spacings on every
+ * axis give the uniform grid.
  *
  * Mapped (curvilinear) geometries, and stretched spacing along an axis,
  * are not implemented yet.
@@ -61,8 +67,6 @@ public:
     /**
      * @brief Attach a rectilinear geometry to @p topology.
      * @throws Error for a null topology or a negative length.
-     * @throws TypeError for Complex::Dual in Options::uniform on a
-     *         non-periodic axis (not implemented yet).
      */
     [[nodiscard]] static std::shared_ptr<const RectilinearGeometry>
     create(std::shared_ptr<const Topology<Dim>> topology, const Options& options = {});

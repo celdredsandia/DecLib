@@ -166,8 +166,9 @@ describes its meshes and the forms a plotting tool can show, referencing
 the datasets of the HDF5 file without copying them:
 
 - every 2D or 3D mesh becomes a co-rectilinear grid (``2DCoRectMesh`` or
-  ``3DCoRectMesh``), with a temporal collection when any of its forms is a
-  time series;
+  ``3DCoRectMesh``), or a rectilinear grid listing its vertex planes
+  (``2DRectMesh`` or ``3DRectMesh``) when an axis has uniform dual cells,
+  with a temporal collection when any of its forms is a time series;
 - forms stored on vertices become node data and forms stored on primal
   :math:`n`-cells become cell data: 0-forms, :math:`n`-forms and the
   proxies above;

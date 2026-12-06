@@ -868,11 +868,65 @@ def multi_form_layout():
     svg.write("multi-form-layout.svg")
 
 
+def rectilinear_layouts():
+    """One bounded axis with N = 4 elements in both layouts of RectilinearGeometry."""
+    W, H = 760, 330
+    svg = Svg(W, H)
+    svg.text((20, 26), "The two layouts of a bounded axis (N = 4 elements on [0, L])", 14, INK, "start", "bold")
+    L, N, scale, x0 = 1.0, 4, 560, 150
+    layouts = {
+        "primal": (95, "uniform primal cells: h = L/N", [i / N for i in range(N + 1)],
+                   [(i + 0.5) / N for i in range(N)]),
+        "dual": (225, "uniform dual cells: h = L/(N+1)", [0.0] + [(i + 0.5) / (N + 1) for i in range(1, N)] + [L],
+                 [(i + 1) / (N + 1) for i in range(N)]),
+    }
+    for name, (y, title, xs, cs) in layouts.items():
+        Q = proj1((x0, y), scale)
+        svg.text((20, y - 38), title, 13, INK, "start", "bold")
+        svg.text((20, y + 5), "primal", 12, PRIMAL, "start", "bold")
+        svg.text((20, y + 50), "dual", 12, DUAL, "start", "bold")
+        # Primal edges and vertices.
+        svg.line(Q(0), Q(L), PRIMAL, 2.2)
+        for i, x in enumerate(xs):
+            svg.circle(Q(x), 4, PRIMAL)
+            dx = -12 if i == 0 else (12 if i == len(xs) - 1 else 0)
+            svg.text(add(Q(x), (dx, -12)), f"x_{{{i}}}", 11, MUTED)
+        # Dual vertices and edges, drawn below, cut at the walls.
+        D = proj1((x0, y + 45), scale)
+        bounds = [0.0] + cs + [L]
+        for j in range(len(bounds) - 1):
+            a, b = bounds[j], bounds[j + 1]
+            svg.line(add(D(a), (2 if j else 0, 0)), add(D(b), (-2 if j < len(bounds) - 2 else 0, 0)), DUAL, 2.0,
+                     dash="6 3")
+        for i, c in enumerate(cs):
+            svg.circle(D(c), 4, DUAL)
+            svg.text(add(D(c), (0, 18)), f"c_{{{i}}}", 11, MUTED)
+            svg.line(Q(c), D(c), FAINT, 1, dash="2 3")
+        for x in (0.0, L):
+            svg.line(add(Q(x), (0, -26)), add(D(x), (0, 26)), INK, 1.4)
+        # Width labels: first and second cell of each family.
+        h = L / N if name == "primal" else L / (N + 1)
+        pw = [xs[i + 1] - xs[i] for i in range(N)]
+        dw = [bounds[j + 1] - bounds[j] for j in range(len(bounds) - 1)]
+        for i in (0, 1, N - 1):
+            r = pw[i] / h
+            t = "h" if abs(r - 1) < 1e-12 else "3h/2"
+            svg.text(add(Q(0.5 * (xs[i] + xs[i + 1])), (0, -10)), t, 11, PRIMAL)
+        for j in (0, 1, len(dw) - 1):
+            r = dw[j] / h
+            t = "h" if abs(r - 1) < 1e-12 else "h/2"
+            svg.text(add(D(0.5 * (bounds[j] + bounds[j + 1])), (0, -8)), t, 11, DUAL)
+    svg.text((20, H - 18), "The walls (black) cut dual cells in the first layout and leave irregular primal cells in the second;"
+             " ghost layers mirror the interior.", 11, MUTED, "start")
+    svg.write("rectilinear-layouts.svg")
+
+
 def main():
     layout_1d()
     layout_2d()
     layout_3d()
     primal_dual_grids()
+    rectilinear_layouts()
     dual_boundary()
     dual_storage()
     multi_form_layout()

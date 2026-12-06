@@ -9,6 +9,7 @@
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "stag/axes.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
@@ -81,6 +82,7 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
     const Orientation o = M.mapping().host(Orientation::Straight) == target ? Orientation::Straight : Orientation::Twisted;
     range_ = M.space(0, o, m_ * r == 1 ? Bundle::scalar() : Bundle::trivial(m_ * r));
 
+    stag::detail::require_primal_uniform(M.geometry(), "ProxyReconstruction");
     Real h[3] = {1, 1, 1};
     for (int a = 0; a < n; ++a) h[a] = spacing_of(M.geometry(), a);
     DM xdm = domain_->dm(), ydm = range_->dm();

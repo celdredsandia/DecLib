@@ -9,6 +9,7 @@
 #include "declib/operators/proxy.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "stag/axes.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
@@ -42,6 +43,7 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
     if (M.topology().backend() != Backend::Stag) throw TypeError("VelocityGradient: only structured grids are supported");
     const int n = M.dimension();
     const VectorRepresentation rep = representation_of(domain_->type(), n);
+    stag::detail::require_primal_uniform(M.geometry(), "VelocityGradient");
     Real h[3] = {1, 1, 1};
     for (int a = 0; a < n; ++a) h[a] = spacing_of(M.geometry(), a);
 

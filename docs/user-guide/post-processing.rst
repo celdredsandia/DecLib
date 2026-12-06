@@ -72,7 +72,10 @@ which is where the dual cell stored there crosses it (an element centre for
 a dual vertex, a face centre for the dual edge through that face).
 :meth:`~declib.post.hdf5.FormData.measures` gives the measure of each cell
 behind a value, primal or dual; dual cells crossing a boundary plane of a
-non-periodic axis are half cells along that axis.
+non-periodic axis end at the boundary (half cells along that axis, unless it
+has uniform dual cells, whose boundary elements are :math:`3h/2` wide; meshes
+of both layouts load, and :func:`~declib.post.fields.proxy` refuses the second
+for now).
 
 Only the requested steps are read from disk. For series too large for
 memory, :func:`~declib.post.hdf5.open_series` keeps the file open and reads
