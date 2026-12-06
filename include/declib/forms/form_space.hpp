@@ -24,6 +24,11 @@ class DiscreteManifold;
 class Form;
 class FormSpace;
 
+namespace detail {
+/// The cell measures of a 0-form or n-form space, computed once and kept by the space (pointwise operations).
+Vec cached_cell_measures(const FormSpace& space);
+} // namespace detail
+
 /// @brief Shared pointer to an immutable FormSpace.
 using SpacePtr = std::shared_ptr<const FormSpace>;
 
@@ -40,7 +45,7 @@ using SpacePtr = std::shared_ptr<const FormSpace>;
  */
 class FormSpace : public std::enable_shared_from_this<FormSpace> {
 public:
-    virtual ~FormSpace() = default;
+    virtual ~FormSpace();
 
     /// @brief The manifold this space is defined on.
     [[nodiscard]] const DiscreteManifold& manifold() const noexcept;
@@ -178,8 +183,11 @@ protected:
     virtual void de_rham(const FormFunction& components, Form& out, Quadrature quad) const;
 
 private:
+    friend Vec detail::cached_cell_measures(const FormSpace& space);
+
     std::shared_ptr<const DiscreteManifold> manifold_;
     FormType type_;
+    mutable Vec measures_ = nullptr; // cell measures, computed on first use by pointwise operations
 
 protected:
     /// @brief Essential conditions, set by clone_with() implementations.

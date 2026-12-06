@@ -310,6 +310,10 @@ public:
      * reference; an assembled matrix, rebuilt when either changes.
      */
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& X, const Form& alpha) const override;
+    /// @brief True: every scheme has a Picard linearization in the form.
+    [[nodiscard]] bool has_approximate_jacobian_right() const noexcept override { return true; }
+    /// @brief True: every scheme has the frozen derivative in the velocity (approximate_jacobian_left()).
+    [[nodiscard]] bool has_approximate_jacobian_left() const noexcept override { return true; }
 
     [[nodiscard]] const SpacePtr& left() const noexcept override;
     [[nodiscard]] const SpacePtr& right() const noexcept override;

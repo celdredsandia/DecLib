@@ -695,7 +695,9 @@ so that the de Rham map of a constant :math:`c` goes to that of
 :math:`f(c)` on both. Two arguments combine the same way,
 :math:`z_i = |\sigma_i|\, g(x_i / |\sigma_i|, y_i / |\sigma_i|)`; both must
 have the same type. The measures (half and quarter dual cells at the
-boundary included) are :cpp:func:`declib::pointwise::cell_measures`.
+boundary included) are :cpp:func:`declib::pointwise::cell_measures`; a
+space computes them once and keeps them, so pointwise operations on
+:math:`n`-forms read a stored vector.
 Vector-valued forms act componentwise. Every other degree, and spaces on the
 boundary, raise ``TypeError`` when the operation is built: a product of
 forms of other degrees is a wedge product. The result has no natural
@@ -867,7 +869,10 @@ system comes straight from the expressions. ``apply_jacobian`` and
 ``apply_jacobian_transpose`` take multi-forms too, and ``as_multi_linear()``
 turns a linear operator of any number of arguments and outputs into a block
 operator. The views of one form (``as_linear``, ``as_bilinear``,
-``as_nonlinear``, ``jacobian(x, j)``) need a single output.
+``as_nonlinear``, ``jacobian(x, j)``) need a single output. A block of an
+approximate Jacobian is null also when the approximation drops every path
+from the argument to the output (frozen nodes, or a dependence with no
+approximation), so the ``MATNEST`` holds no zero blocks.
 
 .. code-block:: cpp
 
@@ -919,6 +924,22 @@ parameter.
    Jp = G.jacobian(u, kind=dl.Linearization.APPROXIMATE)
    G.apply_jacobian_transpose(u, r, z)   # reverse sweep: z = DG(u)^T r
    F = G.as_nonlinear()
+
+**Evaluation.** Chains of pointwise operations and linear combinations on
+0-forms or :math:`n`-forms of one type run as one fused Kokkos kernel: in
+:math:`e^{2u + 1} - u` the scaling, the shift, the exponential and the
+difference are one pass over the values, and its Jacobian a diagonal
+operator computed in one pass by forward-mode differentiation of the chain.
+A value read twice, an output, or a node with its own linearization rule
+ends a chain, so the shared node and the rules keep their meaning;
+:cpp:func:`declib::ComposedOperator::num_nodes` counts the nodes evaluated.
+Intermediate forms are taken from a pool and returned as soon as their last
+reader has run, so a long expression needs about as many temporaries as its
+widest level, not one per node. Assembled Jacobians are built once as an
+operator expression whose local derivatives are refilled at each new point,
+and ``assemble_into`` keeps the symbolic phase of the matrix products (see
+:cpp:func:`declib::LinearOperator::symbolic_products`): a Newton step redoes
+only the numeric phase.
 
 In Python every operator class builds nodes when called on an ``Expr``,
 including Python subclasses of ``LinearOperator`` and ``NonlinearOperator``

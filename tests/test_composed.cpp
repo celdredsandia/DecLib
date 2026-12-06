@@ -20,6 +20,14 @@ Form positive_form(const SpacePtr& V)
     return x;
 }
 
+// A form whose pointwise values (densities on n-forms) are in [0.5, 1.5].
+Form positive_density(const SpacePtr& V)
+{
+    Form x = positive_form(V);
+    VecPointwiseMult(x.global_vec(), x.global_vec(), pointwise::cell_measures(V).global_vec());
+    return x;
+}
+
 Real mat_rel_diff(const OpPtr& A, const OpPtr& B)
 {
     Mat a = A->assemble(), b = B->assemble();
@@ -342,4 +350,126 @@ TEST(Composed, TypeErrors)
     EXPECT_THROW((void)H->as_nonlinear(), TypeError);
     EXPECT_THROW((void)H->as_linear(), TypeError);
     EXPECT_THROW((void)H->domain(2), Error);
+}
+
+TEST(Composed, PointwiseChainsAreFused)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (int k : {0, n}) {
+            SCOPED_TRACE(std::to_string(n) + "D " + std::to_string(k) + "-forms");
+            const auto M = grid(n);
+            const auto V = M->space(k, Orientation::Straight);
+            const Expr u = Expr::argument(V, "u"), v = Expr::argument(V, "v");
+            // The same expression; with an explicit rule on every node, no
+            // chain is fused (the reference).
+            auto build = [&](bool fuse) {
+                auto r = [&](const Expr& e) { return fuse ? e : e.linearized(Linearization::Exact); };
+                const Expr e1 = r(pointwise::exp(r(u * v)));
+                const Expr e2 = r(2.0 * r(pointwise::sin(r(u * u))));
+                const Expr e3 = r(u / r(1.0 + r(v * v)));
+                const Expr e4 = r(pointwise::pow(u, 3.0));
+                return ComposedOperator::create(r(r(r(e1 + e2) - e3) + e4), {u, v});
+            };
+            const ComposedPtr G = build(true), R = build(false);
+            // u, v, the constant 1 and one fused node.
+            EXPECT_EQ(G->num_nodes(), 4u);
+            EXPECT_GT(R->num_nodes(), 10u);
+            EXPECT_EQ(G->structure(), Structure::Nonlinear);
+            EXPECT_TRUE(G->has_exact_jacobian());
+            MultiForm x(G->domains());
+            x[0] = positive_density(V);
+            x[1] = positive_density(V);
+            MultiForm y(G->ranges()), yr(G->ranges());
+            G->apply(x, y);
+            R->apply(x, yr);
+            EXPECT_LT(test::multi_diff_max(y, yr), 1e-13 * std::max<Real>(1, yr.norm_max()));
+            // The Jacobian blocks are the diagonal partial derivatives.
+            const MultiOpPtr J = G->jacobian(x), JR = R->jacobian(x);
+            for (std::size_t j = 0; j < 2; ++j) {
+                ASSERT_NE(J->block(0, j), nullptr);
+                EXPECT_LT(apply_rel_diff(J->block(0, j), JR->block(0, j)), 1e-13);
+                EXPECT_LT(mat_rel_diff(J->block(0, j), JR->block(0, j)), 1e-13);
+                const Form w = test::random_form(V);
+                EXPECT_LT(test::diff_max(transpose(J->block(0, j), w), transpose(JR->block(0, j), w)),
+                          1e-13 * std::max<Real>(1, transpose(JR->block(0, j), w).norm_max()));
+            }
+            test::check_multi_contract(J, "fused Jacobian");
+            // The Jacobian follows the point.
+            x[0].axpy(0.1, positive_density(V));
+            EXPECT_LT(apply_rel_diff(J->block(0, 0), JR->block(0, 0)), 1e-13);
+            // A one-argument chain passes the Taylor test.
+            const auto H = ComposedOperator::create(pointwise::exp(u * u) * u - pointwise::sqrt(u), {u});
+            EXPECT_EQ(H->num_nodes(), 2u);
+            const auto t = H->check_jacobian(positive_density(V), positive_density(V));
+            EXPECT_GT(t[2] / t[3], 3.5);
+        }
+}
+
+TEST(Composed, FusedChainsKeepTheStructure)
+{
+    const auto M = grid(2);
+    const auto V = M->space(0, Orientation::Straight);
+    const Expr u = Expr::argument(V, "u"), v = Expr::argument(V, "v");
+    const Form a = test::random_form(V), b = test::random_form(V);
+    // Bilinear: one fused node.
+    const auto B = ComposedOperator::create(u * v + 3.0 * (v * u), {u, v});
+    EXPECT_EQ(B->num_nodes(), 3u);
+    EXPECT_EQ(B->structure(), Structure::Bilinear);
+    Form want = a * b;
+    want.scale(4);
+    EXPECT_LT(test::diff_max((*B->as_bilinear())(a, b), want), 1e-13 * want.norm_max());
+    EXPECT_LT(apply_rel_diff(B->as_bilinear()->fix_left(a), diagonal(4.0 * a)), 1e-13);
+    // Linear and affine chains.
+    const auto L = ComposedOperator::create(2.0 * u - 0.5 * u, {u});
+    EXPECT_EQ(L->num_nodes(), 2u);
+    EXPECT_EQ(L->structure(), Structure::Linear);
+    EXPECT_LT(apply_rel_diff(L->as_linear(), 1.5 * identity(V)), 1e-14);
+    const auto A = ComposedOperator::create(2.0 * u + 1.0, {u});
+    EXPECT_EQ(A->structure(), Structure::Affine);
+    // A value read twice ends a chain: u * u is its own node.
+    const Expr t = u * u;
+    const auto T = ComposedOperator::create(pointwise::exp(t) + t, {u});
+    EXPECT_EQ(T->num_nodes(), 3u);
+    want = pointwise::exp(a * a) + a * a;
+    EXPECT_LT(test::diff_max((*T)(a), want), 1e-13 * want.norm_max());
+    // So does an output, and a node with its own rule.
+    const auto O = ComposedOperator::create({t, pointwise::exp(t) + 1.0}, {u});
+    EXPECT_EQ(O->num_nodes(), 4u);
+    const auto F = ComposedOperator::create(pointwise::exp(u * u).frozen() + u, {u});
+    EXPECT_EQ(F->num_nodes(), 4u);
+    // 1-forms have no pointwise values: their combinations are not fused.
+    const auto V1 = M->space(1, Orientation::Straight);
+    const Expr q = Expr::argument(V1, "q");
+    EXPECT_EQ(ComposedOperator::create(q + 2.0 * q, {q})->num_nodes(), 3u);
+}
+
+TEST(Composed, AssembledJacobiansKeepTheirSymbolicProducts)
+{
+    // F(u) = delta (u ^ d u): its Jacobian delta (fix_right(du) + fix_left(u) d)
+    // has products whose patterns do not depend on u.
+    for (int n = 1; n <= 3; ++n) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const auto M = grid(n);
+        const auto V0 = M->space(0, Orientation::Straight);
+        const auto d0 = ExteriorDerivative::create(V0);
+        const auto w = Wedge::create(V0, d0->range(), CupProduct::create());
+        const Expr u = Expr::argument(V0, "u");
+        const auto F = ComposedOperator::create((*codifferential(d0->range()))((*w)(u, (*d0)(u))), {u});
+        Form x = positive_form(V0);
+        const OpPtr J = F->jacobian(x);
+        Mat A = J->assemble();
+        // The first refill sets up the products, nested ones included.
+        J->assemble_into(A);
+        const std::size_t first = J->symbolic_products();
+        EXPECT_GT(first, 0u);
+        for (int step = 0; step < 3; ++step) {
+            x.axpy(0.2, test::random_form(V0));
+            J->assemble_into(A);
+            EXPECT_EQ(J->symbolic_products(), first);
+            Mat B = J->assemble();
+            EXPECT_LT(test::mat_diff_norm(A, B), 1e-12 * std::max<Real>(1, test::detail::mat_norm(B)));
+            MatDestroy(&B);
+        }
+        MatDestroy(&A);
+    }
 }

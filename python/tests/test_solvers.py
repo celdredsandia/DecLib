@@ -366,3 +366,183 @@ def test_nonlinear_divergence():
     y.fill(1.0)
     r = quiet.solve(y)
     assert not r.converged and r.iterations == 1
+
+
+def test_transpose_solve_with_essential_conditions():
+    # A = L D is not symmetric; the transposed solve is the adjoint of the solution map.
+    M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.STRAIGHT).with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), lambda x, y: 0.0)])
+    w = dl.pointwise.constant(V, 2.0)
+    w.axpy(0.5, random_form(V, 1))
+    A = dl.hodge_laplacian(V) @ dl.diagonal(w)
+    solver = dl.LinearSolver(rtol=1e-13)
+    solver.problem = dl.LinearProblem(A, V.zeros())
+    b1, b2 = random_form(V, 2), random_form(V, 3)
+    x1, x2 = V.zeros(), V.zeros()
+    assert solver.solve(x1, b1).converged
+    assert solver.solve_transpose(x2, b2).converged
+    lhs, rhs = x1.vec.dot(b2.vec), b1.vec.dot(x2.vec)
+    assert abs(lhs - rhs) < 1e-9 * (x1.vec.norm() * b2.vec.norm() + b1.vec.norm() * x2.vec.norm())
+    # The constrained values of the solution are zero.
+    assert diff(x2.boundary_values(), x2.boundary_values().space.zeros()) == 0
+
+
+def test_transpose_solve_of_a_block_system():
+    M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    I = dl.identity(V)
+    A = dl.MultiOperator([[L + I, 0.5 * I], [None, L + 2.0 * I]])
+    solver = dl.LinearSolver(rtol=1e-12)
+    solver.problem = dl.LinearProblem(A, A.range.zeros())
+    b = A.range.zeros()
+    b[0], b[1] = random_form(V, 4), random_form(V, 5)
+    x = A.domain.zeros()
+    assert solver.solve_transpose(x, b).converged
+    At = A.T
+    res = At(x)
+    res -= b
+    assert res.norm("max") < 1e-9 * b.norm("max")
+
+
+def test_nested_field_splits():
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    I = dl.identity(V)
+    W = dl.MultiFormSpace([V, V, V], ["u", "p", "c"])
+    A = dl.MultiOperator([[L + I, 0.1 * I, None], [0.1 * I, L + I, None], [None, 0.2 * I, L + 3.0 * I]], W)
+    b = W.zeros()
+    for i in range(3):
+        b[i] = random_form(V, 6 + i)
+    solver = dl.LinearSolver(prefix="pynest_", rtol=1e-10, field_splits=[["u", "p"], ["c"]])
+    solver.problem = dl.LinearProblem(A, b)
+    pc = solver.ksp.getPC()
+    assert pc.getType() == "fieldsplit"
+    x = W.zeros()
+    assert solver.solve(x).converged
+    outer = pc.getFieldSplitSubKSP()
+    assert [k.getOptionsPrefix() for k in outer] == ["pynest_fieldsplit_u_p_", "pynest_fieldsplit_c_"]
+    assert outer[0].getPC().getType() == "fieldsplit"
+    inner = outer[0].getPC().getFieldSplitSubKSP()
+    assert [k.getOptionsPrefix() for k in inner] == ["pynest_fieldsplit_u_p_fieldsplit_u_",
+                                                     "pynest_fieldsplit_u_p_fieldsplit_p_"]
+    res = A(x)
+    res -= b
+    assert res.norm("max") < 1e-8 * b.norm("max")
+    with pytest.raises(TypeError):
+        bad = dl.LinearSolver(field_splits=[["u"], ["c"]])
+        bad.problem = dl.LinearProblem(A, b)
+
+
+def mixed_poisson(mapping, N=8):
+    M = manifold(2, N, boundary=dl.Boundary.GHOSTED, mapping=mapping)
+    Vs = M.space(1, primal_of(mapping))
+    d = dl.ExteriorDerivative(Vs)
+    s0, s1 = dl.HodgeStar(Vs), dl.HodgeStar(d.range)
+    W = dl.MultiFormSpace([Vs, d.range], ["sigma", "u"])
+    return dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]], W), s1
+
+
+def test_schur_complement_helper():
+    A, _ = mixed_poisson(dl.GridMapping.straight_on_primal())
+    S = dl.schur_complement(A)
+    want = -1.0 * (A.block(1, 0) @ dl.inverse(A.block(0, 0)) @ A.block(0, 1))
+    u = random_form(A.domain[1], 9)
+    assert diff(S(u), want(u)) < 1e-12 * want(u).norm("max")
+    assert S.domain.same_type_as(A.domain[1]) and S.range.same_type_as(A.range[1])
+    # A first diagonal block that is not diagonal has no exact Schur complement.
+    B = dl.MultiOperator([[A.block(0, 0) @ dl.hodge_laplacian(A.domain[0]), A.block(0, 1)], [A.block(1, 0), None]])
+    with pytest.raises(TypeError):
+        dl.schur_complement(B)
+
+
+def test_nonlinear_schur_preconditioner_follows_the_iterate():
+    A, s1 = mixed_poisson(dl.GridMapping.straight_on_primal())
+    W = A.domain
+    s, u = dl.Expr.argument(W[0], "sigma"), dl.Expr.argument(W[1], "u")
+    F = dl.ComposedOperator([A.block(0, 0)(s) + A.block(0, 1)(u), A.block(1, 0)(s) - 0.5 * s1(u * u * u)], [s, u])
+    xs = F.domain_space.zeros()
+    xs[0], xs[1] = random_form(W[0], 10), random_form(W[1], 11)
+    b = F.range_space.zeros()
+    F.apply(xs, b)
+    problem = dl.NonlinearProblem(F, b)
+    built = []
+
+    def build(J):
+        built.append(J)
+        return dl.schur_complement(J)
+
+    problem.set_schur_preconditioner(build)
+    opts = PETSc.Options()
+    settings = {
+        "pynl_ksp_type": "fgmres",
+        "pynl_pc_fieldsplit_schur_fact_type": "full",
+        "pynl_fieldsplit_sigma_ksp_type": "preonly",
+        "pynl_fieldsplit_sigma_pc_type": "jacobi",
+        "pynl_fieldsplit_u_ksp_type": "gmres",
+        "pynl_fieldsplit_u_ksp_rtol": "1e-13",
+        "pynl_fieldsplit_u_ksp_gmres_restart": "300",
+        "pynl_fieldsplit_u_pc_type": "jacobi",
+    }
+    for k, v in settings.items():
+        opts[k] = v
+    try:
+        solver = dl.NonlinearSolver(prefix="pynl_", rtol=1e-11, atol=1e-12, linear_rtol=1e-10)
+        solver.problem = problem
+        x = F.domain_space.zeros()
+        r = solver.solve(x)
+    finally:
+        for k in settings:
+            opts.delValue(k)
+    assert r.converged and len(built) == 1
+    assert r.linear_iterations <= 2 * r.iterations
+    d = x.copy()
+    d -= xs
+    assert d.norm("max") < 1e-7 * max(1.0, xs.norm("max"))
+    V0 = manifold(2, 4).space(0, dl.Orientation.STRAIGHT)
+    single = dl.NonlinearProblem(Cubic(V0), V0.zeros())
+    with pytest.raises(TypeError):
+        single.set_schur_preconditioner(dl.schur_complement)
+
+
+def test_preconditioner_builder_follows_the_iterate():
+    M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    F = Cubic(V)
+    us = random_form(V, 12)
+    us.fill(0.0)
+    us.axpy(1.0, dl.pointwise.constant(V, 1.5))
+    us.axpy(0.3, random_form(V, 12))
+    b = V.zeros()
+    F.apply(us, b)
+    problem = dl.NonlinearProblem(F, b)
+    problem.jacobian_mode = dl.JacobianMode.FINITE_DIFFERENCE
+    cube = dl.PointwiseMap.power(V, 3)
+    built = []
+
+    def build(x):
+        built.append(x)
+        return F.L + cube.jacobian(x)
+
+    problem.set_preconditioner_builder(build)
+    solver = dl.NonlinearSolver(rtol=1e-12, atol=1e-13, linear_rtol=1e-10)
+    solver.problem = problem
+    x = V.zeros()
+    x.fill(1.0)
+    r = solver.solve(x)
+    assert r.converged and len(built) == 1
+    assert isinstance(built[0], dl.Form)
+    assert diff(x, us) < 1e-8 * us.norm("max")
+
+
+def test_composed_chains_are_fused():
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    u = dl.Expr.argument(V, "u")
+    # The argument and one fused kernel.
+    G = dl.ComposedOperator(dl.pointwise.exp(2.0 * u) * u - u, [u])
+    assert G.num_nodes == 2
+    a = random_form(V, 13)
+    want = dl.pointwise.exp(2.0 * a) * a - a
+    assert diff(G(a), want) < 1e-13 * want.norm("max")

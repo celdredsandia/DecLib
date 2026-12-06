@@ -438,6 +438,7 @@ public:
     {
         return ip_->approximate_jacobian_right(a, b);
     }
+    bool has_approximate_jacobian_right() const noexcept override { return true; }
     std::string name() const override { return "drops-left " + ip_->name(); }
 
 private:
@@ -463,12 +464,13 @@ TEST(Multi, ApproximateMultiOutputJacobians)
     EXPECT_LT(op_rel_diff(J->block(0, 0), ip->approximate_jacobian_left(x[0], x[1])), 1e-13);
     EXPECT_EQ(J->block(1, 0), nullptr);
     // An operator whose approximation drops the path through X: output 0
-    // depends on X, so the block is there and acts as zero.
+    // depends on X, but the block is null, as for an output that does not
+    // depend on X at all.
     const auto drop = std::make_shared<const DropsLeft>(ip);
     const auto Gd = ComposedOperator::create({(*drop)(X, a), a}, {X, a});
     const MultiOpPtr Jd = Gd->jacobian(x, Linearization::Approximate);
-    ASSERT_NE(Jd->block(0, 0), nullptr);
-    EXPECT_EQ((*Jd->block(0, 0))(test::random_form(XS)).norm_max(), 0);
+    EXPECT_EQ(Jd->block(0, 0), nullptr);
+    EXPECT_LT(op_rel_diff(Jd->block(0, 1), ip->linearization(x[0], x[1])), 1e-13);
     EXPECT_LT(op_rel_diff(J->block(0, 1), ip->linearization(x[0], x[1])), 1e-13);
     EXPECT_LT(op_rel_diff(J->block(1, 1), identity(V)), 1e-14);
     test::check_multi_contract(J, "approximate multi-output Jacobian");
@@ -543,4 +545,27 @@ TEST(Multi, BilinearJacobians)
     EXPECT_LT(op_rel_diff(Jw->block(0, 0), we->approximate_jacobian_left(X, b)), 1e-13);
     EXPECT_LT(op_rel_diff(Jw->block(0, 1), we->linearization(X, b)), 1e-13);
     test::check_multi_contract(Jw, "WENO i_X approximate Jacobian");
+}
+
+TEST(Multi, FormSpacesConvertToOneComponentSpaces)
+{
+    const auto M = test::make_manifold(2, 4, true);
+    const auto V = M->space(0, Orientation::Straight);
+    // A FormSpace stands for its one-component multi-form space.
+    const MultiSpacePtr W = V;
+    ASSERT_TRUE(W);
+    EXPECT_EQ(W->size(), 1u);
+    EXPECT_EQ(W->name(0), "0");
+    EXPECT_TRUE(W->component(0)->same_type_as(*V));
+    EXPECT_FALSE(MultiSpacePtr(SpacePtr{}));
+    MultiForm x(V);
+    x[0] = test::random_form(V);
+    const MultiOpPtr I = identity(MultiSpacePtr(V));
+    EXPECT_TRUE(I->is_identity());
+    EXPECT_EQ(test::multi_diff_max((*I)(x), x), 0);
+    const OpPtr L = hodge_laplacian(V);
+    const MultiOpPtr A = MultiOperator::create({{L}}, V, V);
+    EXPECT_EQ(test::diff_max((*A)(x)[0], (*L)(x[0])), 0);
+    const NullSpace N = NullSpace::constants(MultiSpacePtr(V), 0);
+    EXPECT_EQ(N.size(), 1u);
 }

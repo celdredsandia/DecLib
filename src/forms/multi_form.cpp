@@ -15,6 +15,11 @@ namespace declib {
 
 // ---------------------------------------------------------------- MultiFormSpace
 
+MultiSpacePtr::MultiSpacePtr(const SpacePtr& space)
+{
+    if (space) *this = MultiFormSpace::create({space});
+}
+
 MultiSpacePtr MultiFormSpace::create(std::vector<SpacePtr> components, std::vector<std::string> names)
 {
     return MultiSpacePtr(new MultiFormSpace(std::move(components), std::move(names)));

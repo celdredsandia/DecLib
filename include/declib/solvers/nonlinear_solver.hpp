@@ -6,6 +6,7 @@
 
 #include <petscsnes.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -103,6 +104,12 @@ public:
 
     /**
      * @brief Set \f$\sigma\f$ and \f$\tau\f$.
+     *
+     * The Jacobian operators read the coefficients when they are applied or
+     * assembled, so a change keeps the solver's matrices and refills them
+     * in place at the next Newton step (a new time step size, for
+     * instance). Only switching \f$\sigma\f$ between zero and non-zero
+     * changes the structure of the Jacobian, and version().
      * @throws TypeError if @p sigma is not zero and there is no shift
      *         operator while the domain and range have different types
      *         (\f$\sigma x\f$ would not be in the range).
@@ -110,10 +117,10 @@ public:
     void set_coefficients(Scalar sigma, Scalar tau);
 
     /// @brief \f$\sigma\f$, the coefficient of \f$S x\f$.
-    [[nodiscard]] Scalar sigma() const noexcept { return sigma_; }
+    [[nodiscard]] Scalar sigma() const noexcept { return coeffs_->sigma; }
 
     /// @brief \f$\tau\f$, the coefficient of \f$F(x)\f$.
-    [[nodiscard]] Scalar tau() const noexcept { return tau_; }
+    [[nodiscard]] Scalar tau() const noexcept { return coeffs_->tau; }
 
     /**
      * @brief The shift operator \f$S\f$ (null: the identity).
@@ -144,7 +151,8 @@ public:
      * @brief A linear operator assembled as `Pmat` in place of the Jacobian.
      *
      * It is refilled when its LinearOperator::cache_key() changes; it does
-     * not follow the Newton iterate.
+     * not follow the Newton iterate (set_preconditioner_builder() does).
+     * Replaces a preconditioner builder.
      * @throws TypeError if its spaces differ from those of the problem.
      */
     void set_preconditioner(OpPtr P);
@@ -154,6 +162,54 @@ public:
 
     /// @brief The preconditioner operator, or null.
     [[nodiscard]] const MultiOpPtr& preconditioner() const noexcept { return precond_; }
+
+    /// @brief Builds a preconditioner operator at a point of the domain (see set_preconditioner_builder()).
+    using PreconditionerBuilder = std::function<MultiOpPtr(const MultiForm& x)>;
+
+    /**
+     * @brief A preconditioner operator that follows the Newton iterate:
+     *        @p build is called once with the solver's linearization point,
+     *        and the operator it returns, which holds that point by
+     *        reference (as Jacobians do), is assembled as `Pmat` and refilled
+     *        at every Newton step.
+     *
+     * For instance a Picard operator with coefficients frozen at the
+     * iterate, or the Jacobian of a simpler model. Replaces a fixed
+     * preconditioner; null removes it.
+     * @throws TypeError (at the solve) if the operator does not map between the problem's spaces.
+     */
+    void set_preconditioner_builder(PreconditionerBuilder build);
+
+    /// @brief set_preconditioner_builder() for a single-form problem: @p build receives the point as a Form.
+    void set_preconditioner_builder(std::function<OpPtr(const Form& x)> build);
+
+    /// @brief The preconditioner builder, or null.
+    [[nodiscard]] const PreconditionerBuilder& preconditioner_builder() const noexcept { return precond_builder_; }
+
+    /// @brief Builds the Schur complement preconditioner from the Jacobian (see set_schur_preconditioner()).
+    using SchurBuilder = std::function<OpPtr(const MultiOpPtr& J)>;
+
+    /**
+     * @brief The Schur complement preconditioner of a two-component problem,
+     *        built from the Jacobian at the iterate
+     *        (`PC_FIELDSPLIT_SCHUR_PRE_USER`).
+     *
+     * Setting one makes the field split a Schur factorization
+     * (`-pc_fieldsplit_type schur`); options can still change the type.
+     *
+     * @p build is called once with the Jacobian operator that the solver
+     * assembles as `Pmat` (the approximate Jacobian, the exact one, or the
+     * preconditioner operator), which follows the Newton iterate; the
+     * operator it returns is assembled and refilled at every Newton step,
+     * with the essential conditions of the second component eliminated.
+     * schur_complement() is such a builder: the exact Schur complement when
+     * the first diagonal block is diagonal. Null removes it.
+     * @throws TypeError unless the problem has two components.
+     */
+    void set_schur_preconditioner(SchurBuilder build);
+
+    /// @brief The Schur complement builder, or null.
+    [[nodiscard]] const SchurBuilder& schur_preconditioner() const noexcept { return schur_; }
 
     /// @brief The kernel of the Jacobian and of its transpose, as LinearProblem::set_null_space().
     void set_null_space(NullSpace kernel, NullSpace transpose_kernel = {});
@@ -174,17 +230,31 @@ public:
      */
     [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
 
-    /// @brief Changes whenever the coefficients, the shift operator or the Jacobian mode change.
+    /**
+     * @brief Changes whenever the structure of the Jacobian changes (the shift
+     *        operator, the Jacobian mode, the preconditioners, the null
+     *        spaces, or \f$\sigma\f$ switching between zero and non-zero),
+     *        so that the solver builds its matrices again.
+     */
     [[nodiscard]] std::size_t version() const noexcept { return version_; }
 
+    /// @cond INTERNAL
+    struct Coefficients {
+        Scalar sigma = 0, tau = 1;
+        PetscObjectState state = 0;
+    };
+    /// @endcond
+
 private:
-    NonlinearProblem() = default;
+    NonlinearProblem() : coeffs_(std::make_shared<Coefficients>()) {}
 
     ComposedPtr F_;
     MultiOpPtr S_, precond_;
+    PreconditionerBuilder precond_builder_;
+    SchurBuilder schur_;
     std::unique_ptr<MultiForm> rhs_;
     NullSpace null_, tnull_;
-    Scalar sigma_ = 0, tau_ = 1;
+    std::shared_ptr<Coefficients> coeffs_;
     JacobianMode mode_ = JacobianMode::Auto;
     std::size_t version_ = 0;
     bool single_ = false;
@@ -201,6 +271,7 @@ struct NonlinearSolverOptions {
     bool throw_on_divergence = true;    ///< Throw Error when the `SNES` diverges; otherwise report it in NonlinearSolveResult.
     bool essential_conditions = true;   ///< Impose the essential conditions of the domain spaces.
     std::string mat_type;               ///< Matrix type, as LinearSolverOptions::mat_type.
+    std::vector<std::vector<std::string>> field_splits; ///< Component groups of the field splits, as LinearSolverOptions::field_splits.
 };
 
 /// @brief What a nonlinear solve did.
@@ -223,7 +294,10 @@ struct NonlinearSolveResult {
  *
  * The Jacobian operator is built once per problem at an internal
  * linearization point; each Jacobian evaluation copies the Newton iterate
- * there and refills the assembled matrices.
+ * there and refills the assembled matrices in place (as do the matrices of
+ * a preconditioner builder and of a Schur complement builder), so the
+ * products in composed Jacobians keep their symbolic phase. Changing the
+ * coefficients \f$\sigma\f$ and \f$\tau\f$ keeps the matrices too.
  *
  * Essential conditions: the solution takes the prescribed values, the
  * residual of a constrained value \f$i\f$ is \f$x_i - g_i\f$, and the
@@ -268,11 +342,14 @@ public:
     /// @cond INTERNAL
     void evaluate_residual(Vec x, Vec f);
     void evaluate_jacobian(Vec x, Mat A, Mat P);
+    void before_linear_solve(KSP ksp);
     /// @endcond
 
 private:
     NonlinearSolveResult solve_impl(MultiForm& x, const std::vector<const Form*>& sources);
     void build();
+    void configure_pc(bool select);
+    void refill_schur();
     void copy_boundary_data(MultiForm& to) const;
     [[nodiscard]] std::string mat_type() const;
 
@@ -281,8 +358,11 @@ private:
     NonlinearProblemPtr problem_;
     std::size_t version_ = 0;
     SNES snes_ = nullptr;
-    Mat amat_ = nullptr, pmat_ = nullptr;
+    Mat amat_ = nullptr, pmat_ = nullptr, schur_mat_ = nullptr;
     MultiOpPtr jac_a_, jac_p_;
+    OpPtr schur_op_;
+    bool nested_done_ = false;
+    bool configured_ = false; // SNESSetFromOptions has run for this problem
     std::unique_ptr<MultiForm> point_, g_;
     std::vector<const Form*> sources_;
     PetscObjectState key_a_ = 0, key_p_ = 0;

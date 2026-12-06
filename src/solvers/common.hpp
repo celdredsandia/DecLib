@@ -6,6 +6,7 @@
 #include <petscksp.h>
 
 #include <string>
+#include <vector>
 
 #include "declib/forms/multi_form.hpp"
 #include "declib/operators/multi_operator.hpp"
@@ -40,8 +41,29 @@ void refill(const MultiOperator& A, Mat M, const std::string& type);
 /// Zero the rows and columns of the essential dofs of W in A, with a unit diagonal.
 void eliminate(const MultiSpacePtr& W, Mat A);
 
-/// One PCFIELDSPLIT split per component of W, named after it.
-void set_field_splits(PC pc, const MultiFormSpace& W);
+/// Component groups of field splits, by component name (see LinearSolverOptions::field_splits).
+using SplitGroups = std::vector<std::vector<std::string>>;
+
+/// The groups as sorted component indices: one per component when groups is empty. @throws TypeError unless they partition the components.
+std::vector<std::vector<std::size_t>> split_indices(const MultiFormSpace& W, const SplitGroups& groups);
+
+/// The name of a group's split: its component names joined by "_".
+std::string split_name(const MultiFormSpace& W, const std::vector<std::size_t>& group);
+
+/// One PCFIELDSPLIT split per group (per component when groups is empty), named after it.
+void set_field_splits(PC pc, const MultiFormSpace& W, const SplitGroups& groups = {});
+
+// Hands S to a field split as its user Schur complement preconditioner.
+// PETSc ignores PCFieldSplitSetSchurPre unless the split is already a
+// Schur factorization, so `select` first makes it one (before the options,
+// which may still change it).
+void set_schur_matrix(PC pc, Mat S, bool select);
+
+/// Whether a group has several components (and so a nested split).
+bool has_nested_splits(const MultiFormSpace& W, const SplitGroups& groups);
+
+/// Sets up ksp (KSPSetUp) and gives every group of several components its own split per component, unless the options choose another preconditioner for it.
+void configure_nested_splits(KSP ksp, const MultiFormSpace& W, const SplitGroups& groups);
 
 /// Attach the null space and the transpose null space (if not empty) to A.
 void set_null_spaces(MPI_Comm comm, Mat A, const NullSpace& kernel, const NullSpace& transpose_kernel);

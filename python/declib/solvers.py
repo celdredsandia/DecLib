@@ -185,14 +185,36 @@ class LinearProblem:
     def set_schur_preconditioner(self, S: LinearOperator) -> None:
         """The operator assembled to precondition the Schur complement of a two-component system.
 
-        Used with ``-pc_fieldsplit_type schur``; ``S`` maps the second
-        component to itself. With the exact Schur complement
-        :math:`-A_{10} A_{00}^{-1} A_{01}` the field split converges in one
-        outer iteration. See
+        Setting one makes the field split a Schur factorization
+        (``-pc_fieldsplit_type schur``; options can still change it); ``S``
+        maps the second component to itself. With the exact Schur complement
+        :math:`A_{11} - A_{10} A_{00}^{-1} A_{01}` (:func:`schur_complement`)
+        the field split converges in one outer iteration. Essential
+        conditions of the second component are eliminated from it, and it is
+        refilled when it changes. See
         :cpp:func:`declib::LinearProblem::set_schur_preconditioner`.
         """
         self._refs += (S,)
         self._impl.set_schur_preconditioner(_operator_impl(S))
+
+
+def schur_complement(A: MultiOperator) -> LinearOperator:
+    """The Schur complement :math:`A_{11} - A_{10} A_{00}^{-1} A_{01}` of a two-by-two block operator.
+
+    :math:`A_{00}` must be diagonal, so that the result assembles exactly;
+    null blocks count as zero, and the result follows later changes of the
+    blocks. A Schur complement preconditioner for
+    :meth:`LinearProblem.set_schur_preconditioner`, and a builder for
+    :meth:`NonlinearProblem.set_schur_preconditioner`. See
+    :cpp:func:`declib::schur_complement`.
+    """
+    from declib.operators import _Wrapped
+
+    return _Wrapped(A.domain[1], A.range[1], _core.schur_complement(A._impl))
+
+
+def _splits(field_splits) -> list[list[str]]:
+    return [] if not field_splits else [list(g) for g in field_splits]
 
 
 class SolverStrategy(enum.Enum):
@@ -257,14 +279,22 @@ class LinearSolver:
     mat_type : str
         Matrix type; empty for ``aijkokkos`` (single forms) or ``nest`` (block
         systems), unless ``-<prefix>declib_mat_type`` is set.
+    field_splits : list of list of str, optional
+        Groups of component names, one outer split each (named after its
+        components joined by ``_``); a group of several components is split
+        again inside, one split per component, so that
+        ``-fieldsplit_u_p_fieldsplit_u_pc_type`` works. Every component in
+        exactly one group; by default one split per component. See
+        :cpp:member:`declib::LinearSolverOptions::field_splits`.
     """
 
     def __init__(self, comm=None, prefix: str = "", rtol: float = 1e-10, atol: float = 1e-50,
                  max_it: int = 10000, matrix_free: bool = False, strategy: SolverStrategy = SolverStrategy.AUTO,
                  throw_on_divergence: bool = True, initial_guess_nonzero: bool = False,
-                 essential_conditions: bool = True, mat_type: str = ""):
+                 essential_conditions: bool = True, mat_type: str = "", field_splits=None):
         self._impl = _core.LinearSolver(comm, prefix, rtol, atol, max_it, matrix_free, SolverStrategy(strategy).value,
-                                        throw_on_divergence, initial_guess_nonzero, essential_conditions, mat_type)
+                                        throw_on_divergence, initial_guess_nonzero, essential_conditions, mat_type,
+                                        _splits(field_splits))
         self._problem = None
 
     @property
@@ -298,8 +328,18 @@ class LinearSolver:
             r = self._impl.solve_rhs_multi(b._impl, x._impl) if multi else self._impl.solve_rhs(b._impl, x._impl)
         return SolveResult(**r)
 
-    def solve_transpose(self, x: Form, b: Form) -> SolveResult:
-        """Solve :math:`A^T x = b` for a single-form problem (no essential conditions)."""
+    def solve_transpose(self, x: Form | MultiForm, b: Form | MultiForm) -> SolveResult:
+        """Solve :math:`A^T x = b` with the problem's operator and preconditioner.
+
+        With essential conditions, the transpose of the eliminated system:
+        ``b`` is read off the constrained values and ``x`` is zero there.
+        The null spaces swap roles. See
+        :cpp:func:`declib::LinearSolver::solve_transpose`.
+        """
+        if self._problem is None:
+            raise RuntimeError("LinearSolver.solve_transpose: no problem set")
+        if isinstance(x, MultiForm):
+            return SolveResult(**self._impl.solve_transpose_multi(b._impl, x._impl))
         return SolveResult(**self._impl.solve_transpose(b._impl, x._impl))
 
 
@@ -419,6 +459,59 @@ class NonlinearProblem:
         """The kernel of the Jacobian and of its transpose, as :meth:`LinearProblem.set_null_space`."""
         self._impl.set_null_space(kernel._impl, (transpose or NullSpace())._impl)
 
+    def set_preconditioner_builder(self, build) -> None:
+        """A preconditioner operator that follows the Newton iterate.
+
+        ``build(x)`` is called once with the solver's linearization point (a
+        :class:`~declib.forms.Form` for a single-form problem, a
+        :class:`~declib.forms.MultiForm` otherwise) and returns a
+        :class:`~declib.operators.LinearOperator` or
+        :class:`~declib.operators.MultiOperator` that holds ``x`` by
+        reference (a Jacobian or a frozen form of it); it is assembled as
+        ``Pmat`` and refilled at every Newton step. Replaces a fixed
+        preconditioner; ``None`` removes it. See
+        :cpp:func:`declib::NonlinearProblem::set_preconditioner_builder`.
+        """
+        if build is None:
+            self._impl.set_preconditioner_builder(None)
+            return
+
+        def call(x_impl):
+            x = MultiForm._from_impl(self.domain, x_impl)
+            P = build(x[0] if self.is_single else x)
+            if P is None:
+                return None
+            self._refs.append(P)
+            return P._impl if isinstance(P, MultiOperator) else P
+
+        self._impl.set_preconditioner_builder(call)
+
+    def set_schur_preconditioner(self, build) -> None:
+        """The Schur complement preconditioner of a two-component problem, built from the Jacobian.
+
+        ``build(J)`` is called once with the Jacobian
+        :class:`~declib.operators.MultiOperator` that the solver assembles as
+        ``Pmat``, which follows the Newton iterate, and returns a
+        :class:`~declib.operators.LinearOperator` from the second component
+        to itself; it is assembled and refilled at every Newton step.
+        :func:`schur_complement` is such a builder. Setting one makes the
+        field split a Schur factorization (``-pc_fieldsplit_type schur``);
+        ``None`` removes it. Raises ``TypeError`` unless the problem has two
+        components. See
+        :cpp:func:`declib::NonlinearProblem::set_schur_preconditioner`.
+        """
+        if build is None:
+            self._impl.set_schur_preconditioner(None)
+            return
+
+        def call(J_impl):
+            S = build(MultiOperator._from_impl(self.domain, self.range, J_impl))
+            if S is not None:
+                self._refs.append(S)
+            return S
+
+        self._impl.set_schur_preconditioner(call)
+
     def _multi(self, x: Form | MultiForm, space: MultiFormSpace) -> MultiForm:
         if isinstance(x, MultiForm):
             return x
@@ -487,13 +580,15 @@ class NonlinearSolver:
         Impose the essential conditions of the domain spaces.
     mat_type : str
         Matrix type, as for :class:`LinearSolver`.
+    field_splits : list of list of str, optional
+        Groups of components for the field split, as for :class:`LinearSolver`.
     """
 
     def __init__(self, comm=None, prefix: str = "", rtol: float = 1e-8, atol: float = 1e-50, stol: float = 1e-8,
                  max_it: int = 50, linear_rtol: float = 0.0, throw_on_divergence: bool = True,
-                 essential_conditions: bool = True, mat_type: str = ""):
+                 essential_conditions: bool = True, mat_type: str = "", field_splits=None):
         self._impl = _core.NonlinearSolver(comm, prefix, rtol, atol, stol, max_it, linear_rtol, throw_on_divergence,
-                                           essential_conditions, mat_type)
+                                           essential_conditions, mat_type, _splits(field_splits))
         self._problem = None
 
     @property

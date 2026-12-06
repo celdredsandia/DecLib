@@ -51,6 +51,24 @@ PointwiseArrays::~PointwiseArrays()
     VecRestoreKokkosView(vout_, &kout_);
 }
 
+Vec cached_cell_measures(const FormSpace& V)
+{
+    if (!V.measures_) {
+        // star_n maps the n-form to the 0-form on the partner vertices, and
+        // star_0 back: (star_0 1)_i = |sigma_i| / |partner vertex| = |sigma_i|.
+        const SpacePtr space = V.shared_from_this();
+        const auto partner = HodgeStar::create(space)->range();
+        const auto star0 = HodgeStar::create(partner);
+        Form one = partner->zeros();
+        one.fill(1);
+        Form m = space->zeros();
+        star0->apply(one, m);
+        DECLIB_PETSC(VecDuplicate(m.global_vec(), &V.measures_));
+        DECLIB_PETSC(VecCopy(m.global_vec(), V.measures_));
+    }
+    return V.measures_;
+}
+
 } // namespace detail
 
 namespace {
@@ -160,9 +178,9 @@ const char* binary_name(PointwiseBinary op)
     return "pointwise";
 }
 
-// Checks that pointwise values make sense on V and returns its measures
-// (null for 0-forms).
-std::shared_ptr<const Form> measures_for(const SpacePtr& V, const std::string& who)
+// Checks that pointwise values make sense on V and returns its measures,
+// kept by the space (null for 0-forms).
+Vec measures_for(const SpacePtr& V, const std::string& who)
 {
     if (!V) throw Error(who + ": null space");
     if (V->is_boundary()) throw TypeError(who + ": acts on forms of the domain, got a space on the boundary");
@@ -172,7 +190,7 @@ std::shared_ptr<const Form> measures_for(const SpacePtr& V, const std::string& w
         throw TypeError(who + ": pointwise values need 0-forms or " + std::to_string(n) + "-forms, got a " +
                         to_string(V->type()) + "; products of other degrees are wedge products");
     if (k == 0) return nullptr;
-    return std::make_shared<const Form>(pointwise::cell_measures(V));
+    return detail::cached_cell_measures(*V);
 }
 
 void require_space(const SpacePtr& V, const Form& f, const std::string& who, const char* what)
@@ -272,9 +290,171 @@ private:
     mutable bool fresh_ = false;
 };
 
-Vec measure_vec(const std::shared_ptr<const Form>& m) { return m ? m->global_vec() : nullptr; }
+// ---------------------------------------------------------------- fused chains
+
+KOKKOS_INLINE_FUNCTION void unary_eval(int code, Scalar x, Scalar& f, Scalar& df)
+{
+    switch (code) {
+#define DECLIB_CASE(NAME)                                          \
+    case static_cast<int>(PointwiseFunction::NAME):                \
+        f = NAME##F{}(x);                                          \
+        df = NAME##D{}(x);                                         \
+        break;
+        DECLIB_CASE(Exp)
+        DECLIB_CASE(Log)
+        DECLIB_CASE(Sqrt)
+        DECLIB_CASE(Sin)
+        DECLIB_CASE(Cos)
+        DECLIB_CASE(Tan)
+        DECLIB_CASE(Asin)
+        DECLIB_CASE(Acos)
+        DECLIB_CASE(Atan)
+        DECLIB_CASE(Sinh)
+        DECLIB_CASE(Cosh)
+        DECLIB_CASE(Tanh)
+        DECLIB_CASE(Abs)
+#undef DECLIB_CASE
+    default: f = df = Scalar(0); break;
+    }
+}
+
+KOKKOS_INLINE_FUNCTION void binary_eval(int code, Scalar a, Scalar b, Scalar& g, Scalar& ga, Scalar& gb)
+{
+    switch (code) {
+#define DECLIB_CASE(ENUM, NAME)                                    \
+    case static_cast<int>(PointwiseBinary::ENUM):                  \
+        g = NAME##G_{}(a, b);                                      \
+        ga = NAME##A_{}(a, b);                                     \
+        gb = NAME##B_{}(a, b);                                     \
+        break;
+        DECLIB_CASE(Add, Add)
+        DECLIB_CASE(Subtract, Sub)
+        DECLIB_CASE(Multiply, Mul)
+        DECLIB_CASE(Divide, Div)
+        DECLIB_CASE(Power, Pow)
+        DECLIB_CASE(Atan2, Atan2)
+        DECLIB_CASE(Min, Min)
+        DECLIB_CASE(Max, Max)
+#undef DECLIB_CASE
+    default: g = ga = gb = Scalar(0); break;
+    }
+}
+
+// One element of a fused chain; with D, the derivative with respect to
+// leaf `which` by forward mode (a zero tangent never multiplies a
+// derivative, so a non-finite derivative of an inactive input stays out).
+template <bool D>
+struct FusedFunctor {
+    using I = detail::FusedInstruction;
+    Kokkos::Array<I, detail::fused_max_instructions> tape;
+    Kokkos::Array<const Scalar*, detail::fused_max_leaves> x;
+    const Scalar* m = nullptr;
+    Scalar* out = nullptr;
+    int n = 0, result = 0, which = -1;
+
+    KOKKOS_INLINE_FUNCTION void operator()(PetscInt i) const
+    {
+        Scalar v[detail::fused_max_registers];
+        Scalar d[detail::fused_max_registers];
+        const Scalar s = m ? m[i] : Scalar(1);
+        for (int k = 0; k < n; ++k) {
+            const I& t = tape[k];
+            switch (t.op) {
+            case I::Leaf:
+                v[t.dst] = x[t.code][i] / s;
+                if (D) d[t.dst] = t.code == which ? Scalar(1) : Scalar(0);
+                break;
+            case I::Unary: {
+                Scalar f, df;
+                unary_eval(t.code, v[t.a], f, df);
+                if (D) d[t.dst] = d[t.a] != Scalar(0) ? df * d[t.a] : Scalar(0);
+                v[t.dst] = f;
+                break;
+            }
+            case I::Power: {
+                const Scalar f = PowF{t.c}(v[t.a]);
+                if (D) d[t.dst] = d[t.a] != Scalar(0) ? PowD{t.c}(v[t.a]) * d[t.a] : Scalar(0);
+                v[t.dst] = f;
+                break;
+            }
+            case I::Binary: {
+                Scalar g, ga, gb;
+                binary_eval(t.code, v[t.a], v[t.b], g, ga, gb);
+                if (D)
+                    d[t.dst] = (d[t.a] != Scalar(0) ? ga * d[t.a] : Scalar(0)) +
+                               (d[t.b] != Scalar(0) ? gb * d[t.b] : Scalar(0));
+                v[t.dst] = g;
+                break;
+            }
+            case I::Scale:
+                if (D) d[t.dst] = t.c * d[t.a];
+                v[t.dst] = t.c * v[t.a];
+                break;
+            case I::AddScaled:
+                if (D) d[t.dst] += t.c * d[t.a];
+                v[t.dst] += t.c * v[t.a];
+                break;
+            default: break;
+            }
+        }
+        out[i] = D ? d[result] : s * v[result];
+    }
+};
 
 } // namespace
+
+namespace detail {
+
+FusedKernel::FusedKernel(SpacePtr space, std::vector<FusedInstruction> tape, int leaves, int registers, int result,
+                         std::string name)
+    : space_(std::move(space)), tape_(std::move(tape)), leaves_(leaves), registers_(registers), result_(result),
+      name_(std::move(name))
+{
+    if (static_cast<int>(tape_.size()) > fused_max_instructions || leaves_ > fused_max_leaves ||
+        registers_ > fused_max_registers)
+        throw Error("FusedKernel: the chain is too long to fuse");
+    measures_ = measures_for(space_, "fused " + name_);
+}
+
+void FusedKernel::run(const std::vector<Vec>& leaves, Vec out, int which) const
+{
+    if (static_cast<int>(leaves.size()) != leaves_) throw Error("FusedKernel: wrong number of inputs");
+    using CView = Kokkos::View<const Scalar*, MemSpace>;
+    std::vector<CView> views(leaves.size());
+    Kokkos::View<Scalar*, MemSpace> o;
+    CView mv;
+    for (std::size_t k = 0; k < leaves.size(); ++k) {
+        if (leaves[k] == out) throw Error("FusedKernel: the output aliases an input");
+        DECLIB_PETSC(VecGetKokkosView(leaves[k], &views[k]));
+    }
+    if (measures_) DECLIB_PETSC(VecGetKokkosView(measures_, &mv));
+    DECLIB_PETSC(VecGetKokkosView(out, &o));
+    auto fill = [&](auto& f) {
+        for (std::size_t k = 0; k < tape_.size(); ++k) f.tape[k] = tape_[k];
+        for (std::size_t k = 0; k < views.size(); ++k) f.x[k] = views[k].data();
+        f.m = measures_ ? mv.data() : nullptr;
+        f.out = o.data();
+        f.n = static_cast<int>(tape_.size());
+        f.result = result_;
+        f.which = which;
+    };
+    const Kokkos::RangePolicy<ExecSpace> policy(0, static_cast<PetscInt>(o.extent(0)));
+    if (which < 0) {
+        FusedFunctor<false> f;
+        fill(f);
+        Kokkos::parallel_for("declib::pointwise_fused", policy, f);
+    } else {
+        FusedFunctor<true> f;
+        fill(f);
+        Kokkos::parallel_for("declib::pointwise_fused_derivative", policy, f);
+    }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(out, &o));
+    if (measures_) DECLIB_PETSC(VecRestoreKokkosView(measures_, &mv));
+    for (std::size_t k = 0; k < leaves.size(); ++k) DECLIB_PETSC(VecRestoreKokkosView(leaves[k], &views[k]));
+}
+
+} // namespace detail
 
 // ---------------------------------------------------------------- PointwiseMap
 
@@ -311,26 +491,32 @@ std::shared_ptr<const PointwiseMap> PointwiseMap::create(SpacePtr space, Pointwi
     case PointwiseFunction::Abs: k = unary<AbsF, AbsD>(); break;
     }
     if (!k) throw Error("PointwiseMap::create: unknown function");
-    return from_kernel(std::move(space), std::move(k), function_name(f));
+    std::shared_ptr<PointwiseMap> m(new PointwiseMap(std::move(space), std::move(k), function_name(f)));
+    m->builtin_ = static_cast<int>(f);
+    return m;
 }
 
 std::shared_ptr<const PointwiseMap> PointwiseMap::power(SpacePtr space, Real p)
 {
-    return from_kernel(std::move(space), unary<PowF, PowD>(PowF{p}, PowD{p}), "pow(" + std::to_string(p) + ")");
+    std::shared_ptr<PointwiseMap> m(new PointwiseMap(std::move(space), unary<PowF, PowD>(PowF{p}, PowD{p}),
+                                                     "pow(" + std::to_string(p) + ")"));
+    m->builtin_ = -2;
+    m->exponent_ = p;
+    return m;
 }
 
 void PointwiseMap::apply(const Form& x, Form& y) const
 {
     require_space(space_, x, name_, "input");
     require_space(space_, y, name_, "output");
-    kernel_->run(measure_vec(measures_), x.global_vec(), y.global_vec(), false);
+    kernel_->run(measures_, x.global_vec(), y.global_vec(), false);
 }
 
 void PointwiseMap::derivative(const Form& x, Form& d) const
 {
     require_space(space_, x, name_, "input");
     require_space(space_, d, name_, "output");
-    kernel_->run(measure_vec(measures_), x.global_vec(), d.global_vec(), true);
+    kernel_->run(measures_, x.global_vec(), d.global_vec(), true);
 }
 
 OpPtr PointwiseMap::jacobian(const Form& x) const
@@ -396,7 +582,7 @@ void PointwiseBinaryMap::apply(const Form& x, const Form& y, Form& z) const
     check(x, "first argument");
     check(y, "second argument");
     check(z, "output");
-    kernel_->run(measure_vec(measures_), x.global_vec(), y.global_vec(), z.global_vec(), 0);
+    kernel_->run(measures_, x.global_vec(), y.global_vec(), z.global_vec(), 0);
 }
 
 Form PointwiseBinaryMap::operator()(const Form& x, const Form& y) const
@@ -412,7 +598,7 @@ void PointwiseBinaryMap::derivative(int argument, const Form& x, const Form& y, 
     check(x, "first argument");
     check(y, "second argument");
     check(d, "output");
-    kernel_->run(measure_vec(measures_), x.global_vec(), y.global_vec(), d.global_vec(), argument + 1);
+    kernel_->run(measures_, x.global_vec(), y.global_vec(), d.global_vec(), argument + 1);
 }
 
 OpPtr PointwiseBinaryMap::jacobian(int argument, const Form& x, const Form& y) const
@@ -433,22 +619,15 @@ Form cell_measures(SpacePtr space)
     if (space->is_boundary()) throw TypeError("cell_measures: acts on forms of the domain");
     const int k = space->type().degree;
     const int n = space->manifold().dimension();
+    Form m = space->zeros();
     if (k == 0) {
-        Form one = space->zeros();
-        one.fill(1);
-        return one;
+        m.fill(1);
+        return m;
     }
     if (k != n)
         throw TypeError("cell_measures: needs a 0-form or an " + std::to_string(n) + "-form space, got a " +
                         to_string(space->type()));
-    // star_n maps the n-form to the 0-form on the partner vertices, and
-    // star_0 back: (star_0 1)_i = |sigma_i| / |partner vertex| = |sigma_i|.
-    const auto partner = HodgeStar::create(space)->range();
-    const auto star0 = HodgeStar::create(partner);
-    Form one = partner->zeros();
-    one.fill(1);
-    Form m = space->zeros();
-    star0->apply(one, m);
+    DECLIB_PETSC(VecCopy(detail::cached_cell_measures(*space), m.global_vec()));
     return m;
 }
 
