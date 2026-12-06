@@ -150,13 +150,33 @@ public:
      * imposed on assembled systems by apply_essential().
      *
      * @throws TypeError if the forms of this space have no cells on the
-     *         boundary (for example forms hosted on the dual complex), or if
-     *         a region names a periodic axis.
+     *         boundary (for example forms hosted on the dual complex), if
+     *         a region names a periodic axis or overlaps a region of a
+     *         natural condition, or if @ref EssentialCondition::codifferential_value
+     *         is given for a 0-form.
      */
     [[nodiscard]] SpacePtr with_essential(std::vector<EssentialCondition> conditions) const;
 
     /// @brief Essential conditions of this space.
     [[nodiscard]] std::span<const EssentialCondition> essential_conditions() const noexcept;
+
+    /**
+     * @brief A copy of this space with natural boundary conditions (data on
+     *        the extended dual boundary cells, see NaturalCondition).
+     *
+     * The returned space has the same type and layout, and keeps the
+     * conditions it had; the new ones are added.
+     *
+     * @throws TypeError for a boundary space, a region that names a periodic
+     *         axis or overlaps a region of an essential condition, a field
+     *         that does not fit the complex hosting the forms or their degree
+     *         (see NaturalCondition), or a function whose FieldKind does not
+     *         fit the form it describes.
+     */
+    [[nodiscard]] SpacePtr with_natural(std::vector<NaturalCondition> conditions) const;
+
+    /// @brief Natural conditions of this space.
+    [[nodiscard]] std::span<const NaturalCondition> natural_conditions() const noexcept;
 
     /**
      * @brief Global indices of the locally owned values fixed by @p region.
@@ -168,10 +188,17 @@ protected:
     /// @brief Called by backend implementations.
     FormSpace(std::shared_ptr<const DiscreteManifold> manifold, FormType type);
 
-    /// @brief A copy of the backend space carrying @p conditions.
-    [[nodiscard]] virtual SpacePtr clone_with(std::vector<EssentialCondition> conditions) const = 0;
+    /// @brief A copy of the backend space carrying @p essential and @p natural conditions.
+    [[nodiscard]] virtual SpacePtr clone_with(std::vector<EssentialCondition> essential,
+                                              std::vector<NaturalCondition> natural) const = 0;
 
-    /// @brief Check that @p region can constrain this space; throws TypeError otherwise.
+    /**
+     * @brief Check that @p region names a part of the boundary of this
+     *        space's grid; throws TypeError otherwise.
+     *
+     * Does not look at the complex hosting the forms: with_essential() and
+     * boundary_indices() check that themselves.
+     */
     virtual void validate_region(const BoundaryRegion& region) const = 0;
 
     /**
@@ -192,6 +219,8 @@ private:
 protected:
     /// @brief Essential conditions, set by clone_with() implementations.
     std::vector<EssentialCondition> essential_;
+    /// @brief Natural conditions, set by clone_with() implementations.
+    std::vector<NaturalCondition> natural_;
 };
 
 } // namespace declib

@@ -1,6 +1,6 @@
 /**
  * @file essential.hpp
- * @brief Imposing essential boundary conditions on assembled systems.
+ * @brief Imposing essential boundary conditions on assembled systems, and writing declared boundary data into forms.
  */
 #pragma once
 
@@ -59,6 +59,30 @@ void set_essential_values(const FormSpace& space, Form& x);
 
 /// @brief set_essential_values() for every component of @p space. @throws TypeError if @p x does not belong to @p space.
 void set_essential_values(const MultiFormSpace& space, MultiForm& x);
+
+/**
+ * @brief Write the natural boundary data \f$\mathrm{tr}\,u\f$ declared by
+ *        the natural conditions of @p space into the boundary data of @p x.
+ *
+ * For a space hosted on the dual complex: Form::set_boundary_values() on
+ * the region of every condition, with NaturalCondition::value (zero for a
+ * condition without one); the values of @p x and its data elsewhere are
+ * unchanged. The other fields of a natural condition are data of
+ * intermediate forms and are not written. Does nothing for a space hosted
+ * on the primal complex. LinearSolver calls it on the solution and on the
+ * form it lifts.
+ * @throws TypeError if @p x does not belong to @p space.
+ */
+void set_natural_values(const FormSpace& space, Form& x);
+
+/// @brief set_natural_values() for every component of @p space. @throws TypeError if @p x does not belong to @p space.
+void set_natural_values(const MultiFormSpace& space, MultiForm& x);
+
+/// @brief True if a natural condition of @p space carries data that set_natural_values() writes (a dual-hosted space).
+[[nodiscard]] bool has_natural_values(const FormSpace& space) noexcept;
+
+/// @brief True if a component of @p space has natural values, see has_natural_values(const FormSpace&).
+[[nodiscard]] bool has_natural_values(const MultiFormSpace& space) noexcept;
 
 /**
  * @brief The projection \f$P\f$ that zeroes the degrees of freedom of @p space on @p regions.

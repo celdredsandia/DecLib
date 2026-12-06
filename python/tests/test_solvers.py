@@ -546,3 +546,54 @@ def test_composed_chains_are_fused():
     a = random_form(V, 13)
     want = dl.pointwise.exp(2.0 * a) * a - a
     assert diff(G(a), want) < 1e-13 * want.norm("max")
+
+
+def test_natural_conditions_on_the_space():
+    a, b = 0.9 * math.pi, 1.3 * math.pi
+
+    def u(x, y):
+        return math.sin(a * x + 0.3) * math.sin(b * y + 0.4)
+
+    def star_du(x, y):
+        # *(u_x dx + u_y dy) = -u_y dx + u_x dy
+        ux = a * math.cos(a * x + 0.3) * math.sin(b * y + 0.4)
+        uy = b * math.sin(a * x + 0.3) * math.cos(b * y + 0.4)
+        return [-uy, ux]
+
+    lam = a * a + b * b
+
+    def error(N, orientation):
+        M = manifold(2, N, boundary=dl.Boundary.GHOSTED)
+        V = M.space(0, orientation)
+        if V.complex == dl.Complex.PRIMAL:
+            # tr u on the low faces, the flux tr *du on the high faces.
+            V = V.with_essential([dl.EssentialCondition(dl.BoundaryRegion.face(axis, dl.Side.LOW), u) for axis in (0, 1)])
+            V = V.with_natural([dl.NaturalCondition(dl.BoundaryRegion.face(axis, dl.Side.HIGH), star_derivative_value=star_du,
+                                                    star_derivative_kind=dl.FieldKind.ONE_FORM) for axis in (0, 1)])
+        else:
+            V = V.with_natural([dl.NaturalCondition(value=u)])
+        assert len(V.natural_conditions) in (1, 2)
+        x_ = dl.Expr.argument(V, "u")
+        G = dl.ComposedOperator(dl.hodge_laplacian(x_), [x_])
+        problem = dl.LinearProblem(G, V.from_function(lambda x, y: lam * u(x, y)))
+        solver = dl.LinearSolver(rtol=1e-12)
+        solver.problem = problem
+        x = V.zeros()
+        assert solver.solve(x).converged
+        exact = V.from_function(u)
+        if V.complex == dl.Complex.DUAL:
+            # The solver writes the declared data into the solution.
+            assert diff(x.boundary_values(), V.boundary_space().from_function(u)) < 1e-12
+        return diff(x, exact)
+
+    for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED):
+        assert math.log2(error(16, o) / error(32, o)) > 1.8
+
+    M = manifold(2, 8, boundary=dl.Boundary.GHOSTED)
+    with pytest.raises(TypeError):
+        M.space(0, dl.Orientation.STRAIGHT).with_natural([dl.NaturalCondition(value=u)])
+    terms = dl.hodge_laplacian_terms(dl.Expr.argument(M.space(1, dl.Orientation.STRAIGHT)))
+    assert terms.codifferential.space.type.degree == 0
+    assert terms.derivative_of_codifferential is not None and terms.codifferential_of_derivative is not None
+    s = dl.codifferential(dl.Expr.argument(M.space(2, dl.Orientation.STRAIGHT)))
+    assert s.space.type.degree == 1

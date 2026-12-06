@@ -135,6 +135,13 @@ operators (:doc:`boundary-conditions`):
   side, so the lift of :doc:`boundary-conditions` is automatic. A Poisson
   problem for dual 0-forms with natural data converges at second order (rates
   1.98, 2.00 and 2.00 in 1, 2 and 3 dimensions).
+* **Natural conditions** of the domain spaces
+  (:cpp:func:`declib::FormSpace::with_natural`) declare such data on the
+  space: the solver writes their ``value`` into the lift and into the
+  solution (:cpp:func:`declib::set_natural_values`), and the Hodge
+  Laplacian of an expression adds the data of intermediate forms as the
+  constant part of an affine composed operator, which the solver also moves
+  to the right-hand side (see :doc:`boundary-conditions`).
 
 .. code-block:: python
 

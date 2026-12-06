@@ -70,9 +70,6 @@ template <int Dim>
 void FormSpace<Dim>::validate_region(const BoundaryRegion& region) const
 {
     if (!region.label_name().empty()) throw TypeError("structured grids have no labelled boundary regions");
-    if (cells().complex != Complex::Primal)
-        throw TypeError("essential conditions need forms hosted on the primal complex; forms on the dual "
-                        "complex take boundary data through the extended dual cells");
     if (region.axis()) {
         const int a = *region.axis();
         if (a < 0 || a >= Dim) throw TypeError("boundary region axis out of range");
@@ -87,6 +84,9 @@ void FormSpace<Dim>::validate_region(const BoundaryRegion& region) const
 template <int Dim>
 IS FormSpace<Dim>::boundary_indices(const BoundaryRegion& region) const
 {
+    if (cells().complex != Complex::Primal)
+        throw TypeError("essential conditions need forms hosted on the primal complex; forms on the dual "
+                        "complex take boundary data through the extended dual cells");
     validate_region(region);
     const auto layout = detail::local_layout(dm_);
     const auto slots = detail::slots_of(dm_, Dim);
@@ -125,10 +125,12 @@ IS FormSpace<Dim>::boundary_indices(const BoundaryRegion& region) const
 }
 
 template <int Dim>
-SpacePtr FormSpace<Dim>::clone_with(std::vector<EssentialCondition> conditions) const
+SpacePtr FormSpace<Dim>::clone_with(std::vector<EssentialCondition> essential,
+                                    std::vector<NaturalCondition> natural) const
 {
     auto copy = std::shared_ptr<FormSpace<Dim>>(new FormSpace<Dim>(*this));
-    copy->essential_ = std::move(conditions);
+    copy->essential_ = std::move(essential);
+    copy->natural_ = std::move(natural);
     return copy;
 }
 

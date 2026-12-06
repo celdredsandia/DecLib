@@ -49,7 +49,8 @@ public:
     [[nodiscard]] IS boundary_indices(const BoundaryRegion& region) const override;
 
 protected:
-    [[nodiscard]] SpacePtr clone_with(std::vector<EssentialCondition> conditions) const override;
+    [[nodiscard]] SpacePtr clone_with(std::vector<EssentialCondition> essential,
+                                      std::vector<NaturalCondition> natural) const override;
     void validate_region(const BoundaryRegion& region) const override;
 
 private:

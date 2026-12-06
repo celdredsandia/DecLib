@@ -298,6 +298,7 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     const auto& W = problem_->domain();
 
     has_essential_ = false;
+    has_natural_ = has_natural_values(*W);
     if (options_.essential_conditions) {
         essential_ = W->essential_is();
         PetscInt n;
@@ -451,20 +452,23 @@ SolveResult LinearSolver::solve_impl(const MultiForm& b, MultiForm& x, const std
     if (path_ == Path::Identity) {
         if (b.global_vec() != x.global_vec()) DECLIB_PETSC(VecCopy(b.global_vec(), x.global_vec()));
         if (has_essential_) set_essential_values(*W, x);
+        if (has_natural_) set_natural_values(*W, x);
         return {};
     }
     refresh();
     if (path_ == Path::Diagonal) {
         DECLIB_PETSC(VecPointwiseDivide(x.global_vec(), b.global_vec(), diag_));
         if (has_essential_) set_essential_values(*W, x);
+        if (has_natural_) set_natural_values(*W, x);
         return {};
     }
 
     // The right-hand side of the linear part: b - A(x0), where x0 carries the
     // essential values, the natural boundary data and exterior values of the
-    // solution, and the constant part of an affine composed operator.
+    // solution (and the natural values its spaces declare), and the constant
+    // part of an affine composed operator.
     MultiForm r = b.copy();
-    bool lift = has_essential_ || problem_->composed();
+    bool lift = has_essential_ || has_natural_ || problem_->composed();
     for (const Form* s : sources) lift = lift || (s && (s->has_boundary_values() || s->has_exterior_values()));
     if (lift) {
         MultiForm x0(W);
@@ -475,6 +479,7 @@ SolveResult LinearSolver::solve_impl(const MultiForm& b, MultiForm& x, const std
             if (s->has_exterior_values()) x0[i].set_exterior_values(*s);
         }
         if (has_essential_) set_essential_values(*W, x0);
+        if (has_natural_) set_natural_values(*W, x0);
         MultiForm ax(problem_->range());
         problem_->apply_full(x0, ax);
         r.axpy(-1, ax);
@@ -490,6 +495,7 @@ SolveResult LinearSolver::solve_impl(const MultiForm& b, MultiForm& x, const std
     SolveResult result = finish(ksp_);
     // The Krylov iteration reproduces the prescribed values only to round-off.
     if (has_essential_) set_essential_values(*W, x);
+    if (has_natural_) set_natural_values(*W, x);
     return result;
 }
 
@@ -527,7 +533,10 @@ SolveResult LinearSolver::solve(const Form& b, Form& x)
                         to_string(problem_->range()->component(0)->type()));
     const MultiForm bm = MultiForm::view_of(problem_->range(), const_cast<Form&>(b).global_vec());
     MultiForm xm = MultiForm::view_of(problem_->domain(), x.global_vec());
-    return solve_impl(bm, xm, {&x});
+    const SolveResult result = solve_impl(bm, xm, {&x});
+    // The view carries no boundary data: write the declared ones into x itself.
+    if (has_natural_) set_natural_values(*problem_->domain()->component(0), x);
+    return result;
 }
 
 void LinearSolver::setup_transpose()

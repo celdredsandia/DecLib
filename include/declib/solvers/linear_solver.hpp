@@ -112,7 +112,10 @@ using LinearProblemPtr = std::shared_ptr<LinearProblem>;
  *   does, which keeps a symmetric matrix symmetric. The domain and range
  *   components that carry conditions must have the same sizes;
  * - **natural boundary data** and exterior values from the solution form
- *   passed to LinearSolver::solve(): the matrix holds the linear part of
+ *   passed to LinearSolver::solve(), and the natural values that the
+ *   natural conditions of the domain spaces declare
+ *   (FormSpace::with_natural(), written with set_natural_values() into the
+ *   lift and into the solution): the matrix holds the linear part of
  *   \f$A\f$, and the solver moves the rest,
  *   \f$A(\mathrm{lift}) \f$ with Form::boundary_lift(), to the right-hand side;
  * - the **constant part** of an affine ComposedOperator likewise moves to
@@ -405,6 +408,7 @@ private:
     Vec diag_ = nullptr;
     PetscObjectState key_ = 0, schur_key_ = 0;
     bool has_essential_ = false;
+    bool has_natural_ = false; // a domain component declares natural values (set_natural_values())
     IS essential_ = nullptr;
 };
 

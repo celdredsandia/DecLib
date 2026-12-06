@@ -749,6 +749,32 @@ std::vector<EssentialCondition> conditions(const py::list& items)
         else if (!t[1].is_none())
             c.value = form_function(py::reinterpret_borrow<py::object>(t[1]));
         if (t.size() > 2) c.kind = field_kind_or_components(t[2].cast<std::string>());
+        if (t.size() > 4 && !t[3].is_none()) {
+            c.codifferential_value = form_function(py::reinterpret_borrow<py::object>(t[3]));
+            c.codifferential_kind = field_kind_or_components(t[4].cast<std::string>());
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+// (region, star_value, star_kind, star_derivative_value, star_derivative_kind,
+//  value, kind, codifferential_value, codifferential_kind) tuples.
+std::vector<NaturalCondition> natural_conditions(const py::list& items)
+{
+    std::vector<NaturalCondition> out;
+    for (const auto& item : items) {
+        auto t = item.cast<py::tuple>();
+        NaturalCondition c;
+        c.region = t[0].cast<BoundaryRegion>();
+        const auto read = [&](std::size_t i, std::optional<FormFunction>& f, FieldKind& kind) {
+            if (!t[i].is_none()) f = form_function(py::reinterpret_borrow<py::object>(t[i]));
+            kind = field_kind_or_components(t[i + 1].cast<std::string>());
+        };
+        read(1, c.star_value, c.star_kind);
+        read(3, c.star_derivative_value, c.star_derivative_kind);
+        read(5, c.value, c.kind);
+        read(7, c.codifferential_value, c.codifferential_kind);
         out.push_back(std::move(c));
     }
     return out;
@@ -838,6 +864,10 @@ PYBIND11_MODULE(_core, m)
         })
         .def("with_essential", [](const PySpace& s, const py::list& c) { return PySpace{s.p->with_essential(conditions(c))}; })
         .def("num_essential", [](const PySpace& s) { return s.p->essential_conditions().size(); })
+        .def("with_natural", [](const PySpace& s, const py::list& c) {
+            return PySpace{s.p->with_natural(natural_conditions(c))};
+        })
+        .def("num_natural", [](const PySpace& s) { return s.p->natural_conditions().size(); })
         .def("boundary_indices", [](const PySpace& s, const BoundaryRegion& r) { return wrap_owned(s.p->boundary_indices(r)); });
 
     py::class_<PyForm>(m, "Form")
@@ -907,6 +937,19 @@ PYBIND11_MODULE(_core, m)
     m.def("hodge_laplacian", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
         return PyOp{hodge_laplacian(s.p, material_set(w), scheme(sch))};
     }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    m.def("expr_codifferential", [](const PyExpr& u, const std::string& sch, const std::map<int, PyMaterial>& w) {
+        return PyExpr{codifferential(u.e, material_set(w), scheme(sch))};
+    });
+    m.def("expr_hodge_laplacian", [](const PyExpr& u, const std::string& sch, const std::map<int, PyMaterial>& w) {
+        return PyExpr{hodge_laplacian(u.e, material_set(w), scheme(sch))};
+    });
+    m.def("expr_hodge_laplacian_terms", [](const PyExpr& u, const std::string& sch, const std::map<int, PyMaterial>& w) {
+        const auto t = hodge_laplacian_terms(u.e, material_set(w), scheme(sch));
+        const auto wrap_expr = [](const Expr& e) -> py::object { return e ? py::cast(PyExpr{e}) : py::none(); };
+        return py::make_tuple(wrap_expr(t.codifferential), wrap_expr(t.derivative_of_codifferential),
+                              wrap_expr(t.codifferential_of_derivative));
+    });
+    m.def("set_natural_values", [](const PySpace& s, PyForm& x) { set_natural_values(*s.p, *x.p); });
     m.def("mass", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
         return PyOp{mass(s.p, material_set(w), scheme(sch))};
     }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});

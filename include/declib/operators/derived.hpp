@@ -92,6 +92,11 @@ struct MaterialSet {
  * \f$\mathrm{tr}\star u = 0\f$ too, and the solution would not converge.
  * For \f$k = 0\f$ the two coincide. The rows of the constrained dofs of
  * \f$u\f$ are meant to be replaced by apply_essential().
+ *
+ * This is a linear operator: the data that the conditions of @p space
+ * declare (EssentialCondition::codifferential_value, NaturalCondition)
+ * do not enter it. hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme)
+ * is the affine operator with them, whose linear part this is.
  */
 [[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
 
@@ -107,6 +112,104 @@ struct MaterialSet {
  */
 [[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials,
                                     HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/**
+ * @brief The codifferential \f$\delta_w u\f$ of an expression, with the
+ *        natural boundary data of its space.
+ *
+ * As codifferential(SpacePtr, const MaterialSet&, HodgeScheme) on
+ * `u.space()`, as an expression node. For \f$u\f$ hosted on the primal
+ * complex the dual \f$d\f$ inside reads the extended dual boundary cells of
+ * \f$\star_{w_k} u\f$; the NaturalCondition::star_value of the natural
+ * conditions of `u.space()` give them their data, so
+ * \f[ \delta_w u = \pm\star_{w_{k-1}}^{-1}\big(d \star_{w_k} u + d\, \ell(\mathrm{tr}\star_w u)\big), \f]
+ * with \f$\ell\f$ the lift of the data (Form::boundary_lift()), an affine
+ * expression whose constant part a ComposedOperator, LinearProblem and
+ * LinearSolver handle as such. Without data it is linear. For \f$u\f$ hosted
+ * on the dual complex, \f$\star u\f$ is hosted on the primal complex and
+ * no data enter.
+ * @throws TypeError for 0-forms.
+ */
+[[nodiscard]] Expr codifferential(const Expr& u, const MaterialSet& materials = {},
+                                  HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/**
+ * @brief The terms of the Hodge Laplacian of an expression, with the
+ *        boundary data that the conditions of its space declare.
+ *
+ * See hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme). Empty
+ * members are terms that vanish for the degree: there is no
+ * codifferential of a 0-form and no derivative of an \f$n\f$-form.
+ */
+struct HodgeLaplacianTerms {
+    /// @brief \f$\sigma = \delta_w u\f$ with \f$\mathrm{tr}\star_w u\f$, as codifferential(const Expr&, const MaterialSet&, HodgeScheme); empty for \f$k = 0\f$.
+    Expr codifferential;
+    /// @brief \f$d(P\sigma + g_\sigma)\f$ (primal complex) or \f$d\sigma\f$ with \f$\mathrm{tr}\,\delta_w u\f$ (dual complex); empty for \f$k = 0\f$.
+    Expr derivative_of_codifferential;
+    /// @brief \f$\delta_w du\f$ with \f$\mathrm{tr}\star_w du\f$; empty for \f$k = n\f$.
+    Expr codifferential_of_derivative;
+};
+
+/**
+ * @brief The terms of hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme), for mixed formulations.
+ *
+ * A mixed formulation takes \f$\sigma = \delta_w u\f$ as an unknown, and
+ * needs the codifferential and the \f$\delta_w d\f$ term with the same
+ * boundary data as the Laplacian:
+ * @code
+ * auto s = Expr::argument(S), u = Expr::argument(V);
+ * auto t = hodge_laplacian_terms(u, materials);
+ * auto G = ComposedOperator::create({-(*W0)(s) + (*W0)(t.codifferential),
+ *                                    (*W1)((*d)(s)) + (*W1)(t.codifferential_of_derivative)}, {s, u});
+ * @endcode
+ * @throws TypeError as hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme).
+ */
+[[nodiscard]] HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials = {},
+                                                        HodgeScheme scheme = HodgeScheme::Diagonal);
+
+/**
+ * @brief The Hodge Laplacian \f$L_w u = d\,\delta_w u + \delta_w d u\f$ of an
+ *        expression, with the boundary data that the conditions of its
+ *        space declare: an affine expression whose constant part
+ *        LinearProblem and LinearSolver move to the right-hand side.
+ *
+ * `u.space()` is a space of \f$k\f$-forms. Its conditions give all four
+ * traces of the Hodge Laplacian problem:
+ *
+ * | trace | \f$u\f$ hosted on the primal complex | \f$u\f$ hosted on the dual complex |
+ * |---|---|---|
+ * | \f$\mathrm{tr}\,u\f$ | EssentialCondition::value (degrees of freedom) | NaturalCondition::value (the solution's data) |
+ * | \f$\mathrm{tr}\,\delta_w u\f$ | EssentialCondition::codifferential_value | NaturalCondition::codifferential_value |
+ * | \f$\mathrm{tr}\star_w u\f$ | NaturalCondition::star_value | not implemented yet |
+ * | \f$\mathrm{tr}\star_w du\f$ | NaturalCondition::star_derivative_value | not implemented yet |
+ *
+ * On the primal complex, with essential conditions on the regions
+ * \f$\Gamma_E\f$:
+ * \f[ L_w u = d\big(P\,\delta_w u + g_\sigma\big) + \delta_w d u, \f]
+ * where \f$P\f$ = boundary_projection() zeroes the dofs of
+ * \f$\sigma = \delta_w u\f$ on \f$\Gamma_E\f$ and \f$g_\sigma\f$ holds the
+ * EssentialCondition::codifferential_value there (zero elsewhere), and both
+ * codifferentials read the natural data of \f$\star_w u\f$ and
+ * \f$\star_w du\f$ on the other faces (codifferential(const Expr&, const MaterialSet&, HodgeScheme)).
+ * The constrained dofs of \f$u\f$ are fixed by the solver
+ * (LinearSolver, or apply_essential()), as for hodge_laplacian(SpacePtr, HodgeScheme).
+ *
+ * On the dual complex, \f$\delta_w u\f$ is hosted on the dual complex
+ * and the outer \f$d\f$ reads its data, the
+ * NaturalCondition::codifferential_value. The data of \f$u\f$ itself
+ * (NaturalCondition::value) are the boundary data of the argument, which
+ * LinearSolver writes into the solution (set_natural_values()) and the
+ * dual \f$d\f$ reads; apply the expression to a form that carries them.
+ *
+ * The linear part is hodge_laplacian(u.space(), materials, scheme): the
+ * Jacobian of `ComposedOperator::create(hodge_laplacian(u), {u})` assembles
+ * to the same matrix. With the diagonal star the solution converges at
+ * second order for every degree, as in the tests of
+ * `test_natural_conditions.cpp`.
+ * @throws TypeError if `u` is empty.
+ */
+[[nodiscard]] Expr hodge_laplacian(const Expr& u, const MaterialSet& materials = {},
+                                   HodgeScheme scheme = HodgeScheme::Diagonal);
 
 /**
  * @brief Mass matrix \f$M : V \to V^*\f$ of the \f$L^2\f$ inner product.

@@ -62,6 +62,21 @@ Done when: `BoundaryHodgeStar::create` takes a `Material`, with the boundary
 analogues of the identities in `test_material.cpp`. Materials on DMPlex
 need `Geometry::pair_average` on simplicial diamonds.
 
+## Natural conditions on forms hosted on the dual complex
+
+`NaturalCondition` gives tr ⋆u and tr ⋆du for forms hosted on the primal
+complex, and tr u and tr δu for forms hosted on the dual complex. Prescribing
+tr ⋆u or tr ⋆du of a form hosted on the dual complex means constraining the
+boundary dofs of the primal-hosted ⋆u inside the codifferential, which is not
+implemented yet (`with_natural` throws); solvers solve for v = ⋆u instead.
+The diagonal star on the half cells also limits the data of δu on the dual
+complex to L2 order 3/2 (max order 1); a boundary-corrected star would
+restore order 2.
+
+Done when: `with_natural` accepts `star_value` and `star_derivative_value`
+on dual-hosted spaces, with the convergence tests of
+`test_natural_conditions.cpp` extended to them.
+
 ## Rectilinear and mapped geometries
 
 `stag::UniformGeometry` is the only geometry. Still to do:

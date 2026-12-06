@@ -156,6 +156,49 @@ class EssentialCondition:
     means zero."""
     kind: FieldKind = FieldKind.COMPONENTS
     """How ``value`` is read; degree-1 forms in 2D must say, see :class:`FieldKind`."""
+    codifferential_value: Callable | None = None
+    """:math:`\\mathrm{tr}\\,\\delta_w u`, a :math:`(k-1)`-form of the same orientation,
+    read by :func:`declib.operators.hodge_laplacian` of an expression; ``None``
+    means zero. Only for :math:`k \\ge 1`."""
+    codifferential_kind: FieldKind = FieldKind.COMPONENTS
+    """How ``codifferential_value`` is read."""
+
+
+@dataclass
+class NaturalCondition:
+    """Data on the extended dual boundary cells of the forms of the Hodge Laplacian.
+
+    Mirror of :cpp:struct:`declib::NaturalCondition`. For a :math:`k`-form
+    :math:`u` hosted on the primal complex the data are
+    :math:`\\mathrm{tr}\\star_w u` (``star_value``, an :math:`(n-k)`-form of the
+    opposite orientation) and :math:`\\mathrm{tr}\\star_w du`
+    (``star_derivative_value``); for :math:`u` hosted on the dual complex,
+    :math:`\\mathrm{tr}\\,u` (``value``, written into the solution by
+    :class:`~declib.solvers.LinearSolver`) and :math:`\\mathrm{tr}\\,\\delta_w u`
+    (``codifferential_value``). Functions are read as by
+    :meth:`FormSpace.from_function`; ``None`` means zero. Attach with
+    :meth:`FormSpace.with_natural`; :func:`declib.operators.hodge_laplacian`
+    and :func:`declib.operators.codifferential` of an expression read them.
+    """
+
+    region: BoundaryRegion = field(default_factory=BoundaryRegion.all)
+    """Where the condition holds."""
+    star_value: Callable | None = None
+    """:math:`\\mathrm{tr}\\star_w u` (primal complex, :math:`k \\ge 1`)."""
+    star_kind: FieldKind = FieldKind.COMPONENTS
+    """How ``star_value`` is read."""
+    star_derivative_value: Callable | None = None
+    """:math:`\\mathrm{tr}\\star_w du` (primal complex, :math:`k < n`)."""
+    star_derivative_kind: FieldKind = FieldKind.COMPONENTS
+    """How ``star_derivative_value`` is read."""
+    value: Callable | None = None
+    """:math:`\\mathrm{tr}\\,u` (dual complex, :math:`k < n`)."""
+    kind: FieldKind = FieldKind.COMPONENTS
+    """How ``value`` is read."""
+    codifferential_value: Callable | None = None
+    """:math:`\\mathrm{tr}\\,\\delta_w u` (dual complex, :math:`k \\ge 1`)."""
+    codifferential_kind: FieldKind = FieldKind.COMPONENTS
+    """How ``codifferential_value`` is read."""
 
 
 class FormSpace:
@@ -245,13 +288,34 @@ class FormSpace:
         dual cells.
         """
         impl = self._impl.with_essential([(c.region._impl, c.value._impl if isinstance(c.value, Form) else c.value,
-                                           c.kind.value) for c in conditions])
+                                           c.kind.value, c.codifferential_value, c.codifferential_kind.value)
+                                          for c in conditions])
         space = FormSpace._from_impl(self.manifold, self.type, impl)
         space.essential_conditions = tuple(self.essential_conditions) + tuple(conditions)
+        space.natural_conditions = tuple(self.natural_conditions)
         return space
 
     essential_conditions: tuple[EssentialCondition, ...] = ()
     """Conditions attached with :meth:`with_essential`."""
+
+    def with_natural(self, conditions: list[NaturalCondition]) -> FormSpace:
+        """A copy of this space with natural conditions (boundary data) added.
+
+        Mirror of :cpp:func:`declib::FormSpace::with_natural`. Raises
+        ``TypeError`` for a field that does not fit the complex hosting the
+        forms or their degree, a periodic axis, or a region overlapping an
+        essential condition.
+        """
+        impl = self._impl.with_natural([(c.region._impl, c.star_value, c.star_kind.value, c.star_derivative_value,
+                                         c.star_derivative_kind.value, c.value, c.kind.value, c.codifferential_value,
+                                         c.codifferential_kind.value) for c in conditions])
+        space = FormSpace._from_impl(self.manifold, self.type, impl)
+        space.essential_conditions = tuple(self.essential_conditions)
+        space.natural_conditions = tuple(self.natural_conditions) + tuple(conditions)
+        return space
+
+    natural_conditions: tuple[NaturalCondition, ...] = ()
+    """Conditions attached with :meth:`with_natural`."""
 
     def boundary_indices(self, region: BoundaryRegion):
         """Global indices of the values on ``region`` owned by this rank, as a ``petsc4py.PETSc.IS``."""
