@@ -187,14 +187,14 @@ IS BoundaryFormSpace::boundary_indices(const BoundaryRegion&) const
     throw TypeError("BoundaryFormSpace: a boundary space has no boundary");
 }
 
-SpacePtr BoundaryFormSpace::clone_with(std::vector<EssentialCondition>) const
+SpacePtr BoundaryFormSpace::clone_with(std::vector<EssentialCondition>, std::vector<NaturalCondition>) const
 {
-    throw TypeError("BoundaryFormSpace: boundary spaces take no essential conditions");
+    throw TypeError("BoundaryFormSpace: boundary spaces take no boundary conditions");
 }
 
 void BoundaryFormSpace::validate_region(const BoundaryRegion&) const
 {
-    throw TypeError("BoundaryFormSpace: boundary spaces take no essential conditions");
+    throw TypeError("BoundaryFormSpace: boundary spaces take no boundary conditions");
 }
 
 void BoundaryFormSpace::de_rham(const FormFunction& components, Form& out, Quadrature quad) const

@@ -396,6 +396,7 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     point_ = std::make_unique<MultiForm>(W);
 
     has_essential_ = false;
+    has_natural_ = has_natural_values(*W);
     if (options_.essential_conditions) {
         essential_ = W->essential_is();
         PetscInt n;
@@ -537,6 +538,7 @@ void NonlinearSolver::copy_boundary_data(MultiForm& to) const
         if (s->has_boundary_values()) to[i].copy_boundary_values_from(*s);
         if (s->has_exterior_values()) to[i].set_exterior_values(*s);
     }
+    if (has_natural_) set_natural_values(*problem_->domain(), to);
 }
 
 void NonlinearSolver::evaluate_residual(Vec x, Vec f)
@@ -617,6 +619,7 @@ NonlinearSolveResult NonlinearSolver::solve_impl(MultiForm& x, const std::vector
     r.converged = reason > 0;
     // The iteration reproduces the prescribed values only to round-off.
     if (has_essential_) set_essential_values(*W, x);
+    if (has_natural_) set_natural_values(*W, x);
     if (!r.converged && options_.throw_on_divergence)
         throw Error("NonlinearSolver: SNES diverged (" + std::string(SNESConvergedReasons[reason]) + ") after " +
                     std::to_string(r.iterations) + " iterations, residual norm " + std::to_string(r.residual_norm));
@@ -639,7 +642,10 @@ NonlinearSolveResult NonlinearSolver::solve(Form& x)
         throw TypeError("NonlinearSolver::solve: the solution is a " + to_string(x.type()) + ", expected a " +
                         to_string(problem_->domain()->component(0)->type()));
     MultiForm xm = MultiForm::view_of(problem_->domain(), x.global_vec());
-    return solve_impl(xm, {&x});
+    const NonlinearSolveResult result = solve_impl(xm, {&x});
+    // The view carries no boundary data: write the declared ones into x itself.
+    if (has_natural_) set_natural_values(*problem_->domain()->component(0), x);
+    return result;
 }
 
 } // namespace declib

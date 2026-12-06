@@ -428,6 +428,11 @@ Derived operators
    * - Weighted mass matrix
      - :math:`M_w = \star_{w_k}`
      - :cpp:func:`declib::mass` with a :cpp:struct:`declib::MaterialSet`
+   * - Hodge Laplacian of an expression
+     - :math:`L_w u` with the boundary data of the conditions of the space of
+       :math:`u` (an affine expression, see :doc:`boundary-conditions`)
+     - :cpp:func:`declib::hodge_laplacian`, :cpp:func:`declib::hodge_laplacian_terms`
+       and :cpp:func:`declib::codifferential` with an :cpp:class:`declib::Expr`
 
 The codifferential is the exact adjoint of :math:`d` in the inner product,
 :math:`(d\alpha, \beta) = (\alpha, \delta\beta)`, whenever the natural

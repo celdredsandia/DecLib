@@ -23,7 +23,8 @@ complex that hosts it:
      - :cpp:func:`declib::FormSpace::with_essential`,
        :cpp:func:`declib::apply_essential`
      - :cpp:func:`declib::Form::set_boundary_values`,
-       :cpp:func:`declib::Form::boundary_lift`
+       :cpp:func:`declib::Form::boundary_lift`,
+       :cpp:func:`declib::FormSpace::with_natural`
    * - Default
      - no constraint
      - zero data
@@ -196,6 +197,118 @@ the function is a 1-form (tangential values) or an :math:`(n-1)`-form
 .. code-block:: python
 
    Vc = V1.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), u, dl.FieldKind.ONE_FORM)])
+
+Boundary data of the Hodge Laplacian on spaces
+----------------------------------------------
+
+The Hodge Laplacian problem of a :math:`k`-form has four traces: on an
+essential face :math:`\operatorname{tr} u` and
+:math:`\operatorname{tr}\delta_w u`, on a natural face
+:math:`\operatorname{tr}\star_w u` and :math:`\operatorname{tr}\star_w du`.
+They can all be declared on the space of :math:`u`, with essential
+conditions and with natural conditions
+(:cpp:struct:`declib::NaturalCondition`,
+:cpp:func:`declib::FormSpace::with_natural`), and the Hodge Laplacian of an
+expression, :cpp:func:`declib::hodge_laplacian` with an
+:cpp:class:`declib::Expr` argument, reads them:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 39 39
+
+   * - Trace
+     - :math:`u` hosted on the primal complex
+     - :math:`u` hosted on the dual complex
+   * - :math:`\operatorname{tr} u`
+     - ``EssentialCondition::value`` (constrained dofs)
+     - ``NaturalCondition::value`` (boundary data of :math:`u`)
+   * - :math:`\operatorname{tr}\delta_w u`
+     - ``EssentialCondition::codifferential_value`` (dofs of :math:`\delta u`)
+     - ``NaturalCondition::codifferential_value`` (boundary data of :math:`\delta u`)
+   * - :math:`\operatorname{tr}\star_w u`
+     - ``NaturalCondition::star_value`` (boundary data of :math:`\star u`)
+     - not implemented yet; solve for :math:`v = \star u`
+   * - :math:`\operatorname{tr}\star_w du`
+     - ``NaturalCondition::star_derivative_value`` (boundary data of :math:`\star du`)
+     - not implemented yet
+
+A natural condition is always data on extended dual boundary cells, as in
+the table at the top of this page: of the intermediate forms :math:`\star u`
+and :math:`\star du` for a form hosted on the primal complex, of :math:`u`
+and :math:`\delta u` for one hosted on the dual complex. Each function is
+read as a form of the type of the form whose cells it fills
+(:math:`\star u` is an :math:`(n-k)`-form of the opposite orientation,
+:math:`\delta u` a :math:`(k-1)`-form), with a
+:cpp:enum:`declib::FieldKind` where a degree-1 form in 2D needs one. With a
+:cpp:struct:`declib::MaterialSet` the data are the weighted traces: the
+weighted flux :math:`\operatorname{tr}\star_w u` and
+:math:`\operatorname{tr}\delta_w u`. A region carries essential or natural
+conditions, not both, and a field that does not fit the complex or the
+degree throws :cpp:class:`declib::TypeError`.
+
+``hodge_laplacian(u, materials)`` for an expression :math:`u` is
+
+.. math::
+
+   L_w u = d\big(P\,\delta_w u + g_\sigma\big) + \delta_w d u
+
+on the primal complex, with :math:`g_\sigma` the prescribed
+:math:`\operatorname{tr}\delta_w u` on the essential faces, and both
+codifferentials reading the data of :math:`\star_w u` and
+:math:`\star_w du`. Each data term enters as :math:`d` of the lift of the
+data, a constant node (:cpp:func:`declib::Expr::constant`), so the
+expression is affine and its linear part is the assembled
+``hodge_laplacian(space)``. :cpp:class:`declib::LinearProblem` moves the
+constant part to the right-hand side, and :cpp:class:`declib::LinearSolver`
+writes ``NaturalCondition::value`` into the solution and its lift
+(:cpp:func:`declib::set_natural_values`), so a solve needs no hand-built
+right-hand side terms:
+
+.. code-block:: cpp
+
+   auto V = M->space(1, Orientation::Straight)
+                ->with_essential({EssentialCondition{.region = BoundaryRegion::face(0, Side::Low),
+                                                     .value = g, .kind = FieldKind::OneForm,
+                                                     .codifferential_value = g_delta}})
+                ->with_natural({NaturalCondition{.region = BoundaryRegion::face(0, Side::High),
+                                                 .star_value = g_star, .star_kind = FieldKind::OneForm,
+                                                 .star_derivative_value = g_star_d}});
+   auto u = Expr::argument(V);
+   auto problem = LinearProblem::create(ComposedOperator::create(hodge_laplacian(u, materials), {u}), f);
+   LinearSolver solver;
+   solver.set_problem(problem);
+   Form x = V->zeros();
+   solver.solve(x);
+
+.. code-block:: python
+
+   V = (M.space(1, dl.Orientation.STRAIGHT)
+        .with_essential([dl.EssentialCondition(dl.BoundaryRegion.face(0, dl.Side.LOW), g, dl.FieldKind.ONE_FORM,
+                                               codifferential_value=g_delta)])
+        .with_natural([dl.NaturalCondition(dl.BoundaryRegion.face(0, dl.Side.HIGH), star_value=g_star,
+                                           star_kind=dl.FieldKind.ONE_FORM, star_derivative_value=g_star_d)]))
+   u = dl.Expr.argument(V)
+   problem = dl.LinearProblem(dl.ComposedOperator(dl.hodge_laplacian(u), [u]), f)
+
+A mixed formulation, with :math:`\sigma = \delta_w u` as an unknown, takes
+the codifferential and the :math:`\delta_w d` term with the same data from
+:cpp:func:`declib::hodge_laplacian_terms`; the space of :math:`\sigma` then
+carries :math:`\operatorname{tr}\delta_w u` itself, as an essential value
+(primal complex) or a natural ``value`` (dual complex). The plain
+``hodge_laplacian(space)`` and ``codifferential(space)`` stay linear and
+ignore the data.
+
+With nonzero data the solution converges at second order in the
+:math:`L^2` and max norms for forms hosted on the primal complex with
+natural data on one axis, in 1D, 2D and 3D under both grid mappings. Two
+effects of the diagonal star on the half and quarter dual cells at the
+boundary show with nonzero data: natural data on two or more axes leave a
+first-order max-norm error at the corners for :math:`k \ge 1` (the
+:math:`L^2` rate stays 2), and on the dual complex the data of
+:math:`\delta u` (:math:`k \ge 1`) bring the :math:`L^2` rate to
+:math:`3/2` and the max rate to 1 (in 2D the :math:`L^2` rates of a 1-form
+are 1.34, 1.42 and 1.46 from 16 to 128 cells). Dual 0-forms converge at
+second order.
 
 Natural conditions
 ------------------

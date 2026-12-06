@@ -164,6 +164,141 @@ OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
     return hodge_laplacian(std::move(space), MaterialSet{}, scheme);
 }
 
+namespace {
+
+// Natural data on the extended dual boundary cells of an intermediate form:
+// one function per region.
+struct DualData {
+    BoundaryRegion region;
+    FormFunction function;
+    FieldKind kind;
+};
+
+// d applied to the form of `space` that holds `data` on its boundary cells
+// and zeros elsewhere: the constant part of d on a form with that data, as
+// an expression node; empty without data.
+Expr data_term(const OpPtr& d, const std::vector<DualData>& data, const char* name)
+{
+    if (data.empty()) return {};
+    Form z = d->domain()->zeros();
+    for (const auto& c : data) z.set_boundary_values(c.region, c.function, c.kind);
+    return Expr::constant((*d)(z), name);
+}
+
+// delta_w x with the data of *_w x, as in codifferential(SpacePtr, ...).
+Expr codifferential_with(const Expr& x, const MaterialSet& materials, HodgeScheme scheme,
+                         const std::vector<DualData>& star_data)
+{
+    const SpacePtr& space = x.space();
+    const int n = space->manifold().dimension();
+    const int k = space->type().degree;
+    if (k < 1) throw TypeError("codifferential: needs a k-form with k >= 1");
+    const MaterialPtr lower = materials[k - 1];
+    const OpPtr s1 = HodgeStar::create(space, scheme, materials[k]);
+    const OpPtr d = derivative(s1->range());
+    const OpPtr s2 = HodgeStar::create(d->range(), scheme, lower ? lower->reciprocal() : nullptr);
+    const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
+    Expr inner = (*d)((*s1)(x));
+    if (Expr c = data_term(d, star_data, "d lift(tr *u)")) inner = inner + c;
+    return sign * (*s2)(inner);
+}
+
+bool hosted_on_primal(const SpacePtr& space, const char* who)
+{
+    if (space->is_boundary()) throw TypeError(std::string(who) + ": needs a space of forms on the domain");
+    return space->cells().complex == Complex::Primal;
+}
+
+std::vector<DualData> star_data(const SpacePtr& space, bool derivative_data)
+{
+    std::vector<DualData> out;
+    if (!hosted_on_primal(space, "codifferential")) return out;
+    for (const auto& c : space->natural_conditions()) {
+        const auto& f = derivative_data ? c.star_derivative_value : c.star_value;
+        if (f) out.push_back({c.region, *f, derivative_data ? c.star_derivative_kind : c.star_kind});
+    }
+    return out;
+}
+
+// g_sigma: the essential codifferential values on the (k-1)-dofs of the
+// essential regions, zero elsewhere; null when no condition has one.
+std::optional<Form> essential_codifferential_values(const FormSpace& V, const SpacePtr& low)
+{
+    bool any = false;
+    for (const auto& c : V.essential_conditions()) any = any || c.codifferential_value.has_value();
+    if (!any) return std::nullopt;
+    Form g = low->zeros();
+    for (const auto& c : V.essential_conditions()) {
+        IS is = low->boundary_indices(c.region);
+        if (c.codifferential_value) {
+            Form gf = low->from_function(*c.codifferential_value, c.codifferential_kind);
+            Vec sub;
+            DECLIB_PETSC(VecGetSubVector(gf.global_vec(), is, &sub));
+            DECLIB_PETSC(VecISCopy(g.global_vec(), is, SCATTER_FORWARD, sub));
+            DECLIB_PETSC(VecRestoreSubVector(gf.global_vec(), is, &sub));
+        } else {
+            DECLIB_PETSC(VecISSet(g.global_vec(), is, 0));
+        }
+        DECLIB_PETSC(ISDestroy(&is));
+    }
+    return g;
+}
+
+} // namespace
+
+Expr codifferential(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+{
+    if (!u) throw TypeError("codifferential: empty expression");
+    return codifferential_with(u, materials, scheme, star_data(u.space(), false));
+}
+
+HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+{
+    if (!u) throw TypeError("hodge_laplacian: empty expression");
+    const SpacePtr& V = u.space();
+    const bool primal = hosted_on_primal(V, "hodge_laplacian");
+    const int n = V->manifold().dimension();
+    const int k = V->type().degree;
+    HodgeLaplacianTerms t;
+    if (k > 0) {
+        t.codifferential = codifferential(u, materials, scheme);
+        Expr sigma = t.codifferential;
+        const SpacePtr low = sigma.space();
+        const OpPtr d = derivative(low);
+        const auto conditions = V->essential_conditions();
+        if (primal && !conditions.empty()) {
+            // Relative complex: delta u takes the prescribed values on the
+            // essential faces (zero unless codifferential_value says otherwise).
+            std::vector<BoundaryRegion> regions;
+            for (const auto& c : conditions) regions.push_back(c.region);
+            sigma = (*boundary_projection(low, regions))(sigma);
+            if (auto g = essential_codifferential_values(*V, low))
+                sigma = sigma + Expr::constant(std::move(*g), "tr delta u");
+        }
+        t.derivative_of_codifferential = (*d)(sigma);
+        if (!primal) {
+            std::vector<DualData> data;
+            for (const auto& c : V->natural_conditions())
+                if (c.codifferential_value) data.push_back({c.region, *c.codifferential_value, c.codifferential_kind});
+            if (Expr c = data_term(d, data, "d lift(tr delta u)"))
+                t.derivative_of_codifferential = t.derivative_of_codifferential + c;
+        }
+    }
+    if (k < n) {
+        const Expr du = (*derivative(V))(u);
+        t.codifferential_of_derivative = codifferential_with(du, materials, scheme, star_data(V, true));
+    }
+    return t;
+}
+
+Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+{
+    const HodgeLaplacianTerms t = hodge_laplacian_terms(u, materials, scheme);
+    if (t.derivative_of_codifferential && t.codifferential_of_derivative)
+        return t.derivative_of_codifferential + t.codifferential_of_derivative;
+    return t.derivative_of_codifferential ? t.derivative_of_codifferential : t.codifferential_of_derivative;
+}
+
 OpPtr mass(SpacePtr space, HodgeScheme scheme) { return HodgeStar::create(std::move(space), scheme); }
 
 OpPtr mass(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)

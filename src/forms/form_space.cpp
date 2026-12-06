@@ -128,10 +128,44 @@ SpacePtr FormSpace::boundary_space() const
     return manifold_->boundary_space(type_);
 }
 
+namespace {
+
+// True when the two regions share boundary cells of a face: all() overlaps
+// everything, faces overlap only themselves (neighbouring faces share edges,
+// which is allowed). Label regions are compared by name.
+bool overlaps(const BoundaryRegion& a, const BoundaryRegion& b)
+{
+    if (a.is_all() || b.is_all()) return true;
+    if (a.axis() && b.axis()) return *a.axis() == *b.axis() && a.side() == b.side();
+    return a.label_name() == b.label_name();
+}
+
+void check_kind(const std::optional<FormFunction>& f, FieldKind kind, const FormType& type, int n)
+{
+    if (f) (void)components_of(*f, kind, type, n);
+}
+
+} // namespace
+
 SpacePtr FormSpace::with_essential(std::vector<EssentialCondition> conditions) const
 {
+    const int n = manifold_->dimension();
+    if (!is_boundary() && cells().complex != Complex::Primal)
+        throw TypeError("essential conditions need forms hosted on the primal complex; forms on the dual "
+                        "complex take boundary data through the extended dual cells (FormSpace::with_natural)");
     for (const auto& c : conditions) {
         validate_region(c.region);
+        for (const auto& nat : natural_)
+            if (overlaps(c.region, nat.region))
+                throw TypeError("FormSpace::with_essential: a region of an essential condition overlaps a region "
+                                "of a natural condition");
+        if (c.codifferential_value) {
+            if (type_.degree < 1)
+                throw TypeError("FormSpace::with_essential: a 0-form has no codifferential; "
+                                "codifferential_value needs a k-form with k >= 1");
+            check_kind(c.codifferential_value, c.codifferential_kind,
+                       FormType{type_.degree - 1, type_.orientation, type_.bundle}, n);
+        }
         if (c.value && c.boundary_value)
             throw TypeError("FormSpace::with_essential: give the prescribed values as a function or as a boundary "
                             "form, not both");
@@ -143,10 +177,59 @@ SpacePtr FormSpace::with_essential(std::vector<EssentialCondition> conditions) c
     }
     auto all = essential_;
     all.insert(all.end(), conditions.begin(), conditions.end());
-    return clone_with(std::move(all));
+    return clone_with(std::move(all), natural_);
 }
 
 std::span<const EssentialCondition> FormSpace::essential_conditions() const noexcept { return essential_; }
+
+SpacePtr FormSpace::with_natural(std::vector<NaturalCondition> conditions) const
+{
+    if (is_boundary()) throw TypeError("FormSpace::with_natural: boundary spaces take no boundary conditions");
+    const int n = manifold_->dimension();
+    const int k = type_.degree;
+    const bool primal = cells().complex == Complex::Primal;
+    const auto& o = type_.orientation;
+    const auto& bundle = type_.bundle;
+    for (const auto& c : conditions) {
+        validate_region(c.region);
+        for (const auto& e : essential_)
+            if (overlaps(c.region, e.region))
+                throw TypeError("FormSpace::with_natural: a region of a natural condition overlaps a region of an "
+                                "essential condition");
+        const auto misplaced = [&](const char* field, const char* why) {
+            return TypeError(std::string("FormSpace::with_natural: ") + field + " " + why + " (space of " +
+                             to_string(type_) + "s hosted on the " + (primal ? "primal" : "dual") + " complex)");
+        };
+        if (primal) {
+            if (c.value)
+                throw misplaced("value", "is data of forms hosted on the dual complex; prescribe tr u of a form "
+                                         "hosted on the primal complex with an EssentialCondition");
+            if (c.codifferential_value)
+                throw misplaced("codifferential_value",
+                                "is data of forms hosted on the dual complex; prescribe tr delta u of a form "
+                                "hosted on the primal complex with EssentialCondition::codifferential_value");
+            if (c.star_value && k < 1) throw misplaced("star_value", "needs k >= 1 (a 0-form has no codifferential)");
+            if (c.star_derivative_value && k >= n) throw misplaced("star_derivative_value", "needs k < n (du = 0)");
+            check_kind(c.star_value, c.star_kind, FormType{n - k, opposite(o), bundle}, n);
+            check_kind(c.star_derivative_value, c.star_derivative_kind, FormType{n - k - 1, opposite(o), bundle}, n);
+        } else {
+            if (c.star_value || c.star_derivative_value)
+                throw misplaced(c.star_value ? "star_value" : "star_derivative_value",
+                                "would be an essential condition on the star of a form hosted on the dual complex, "
+                                "which is not implemented yet; solve for v = *u instead");
+            if (c.value && k >= n) throw misplaced("value", "needs k < n (an n-form has no boundary values)");
+            if (c.codifferential_value && k < 1)
+                throw misplaced("codifferential_value", "needs k >= 1 (a 0-form has no codifferential)");
+            check_kind(c.value, c.kind, type_, n);
+            check_kind(c.codifferential_value, c.codifferential_kind, FormType{k - 1, o, bundle}, n);
+        }
+    }
+    auto all = natural_;
+    all.insert(all.end(), conditions.begin(), conditions.end());
+    return clone_with(essential_, std::move(all));
+}
+
+std::span<const NaturalCondition> FormSpace::natural_conditions() const noexcept { return natural_; }
 
 } // namespace declib
 

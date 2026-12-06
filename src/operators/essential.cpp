@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "declib/core/error.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
 
@@ -137,6 +138,40 @@ void set_essential_values(const MultiFormSpace& space, MultiForm& x)
     if (!x.space().same_type_as(space))
         throw TypeError("set_essential_values: x must belong to the constrained multi-form space");
     for (std::size_t i = 0; i < space.size(); ++i) write_essential_values(*space.component(i), x[i]);
+}
+
+bool has_natural_values(const FormSpace& space) noexcept
+{
+    return !space.is_boundary() && space.cells().complex == Complex::Dual && !space.natural_conditions().empty();
+}
+
+bool has_natural_values(const MultiFormSpace& space) noexcept
+{
+    for (std::size_t i = 0; i < space.size(); ++i)
+        if (has_natural_values(*space.component(i))) return true;
+    return false;
+}
+
+void set_natural_values(const FormSpace& space, Form& x)
+{
+    if (!x.space().same_type_as(space)) throw TypeError("set_natural_values: x must belong to the space");
+    if (!has_natural_values(space)) return;
+    for (const auto& c : space.natural_conditions()) {
+        if (c.value)
+            x.set_boundary_values(c.region, *c.value, c.kind);
+        else // zero data; any kind that fits the type reads the zero function as zero
+            x.set_boundary_values(
+                c.region, [](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(0)); },
+                space.type().degree == 1 && space.manifold().dimension() == 2 ? FieldKind::OneForm
+                                                                               : FieldKind::Components);
+    }
+}
+
+void set_natural_values(const MultiFormSpace& space, MultiForm& x)
+{
+    if (!x.space().same_type_as(space))
+        throw TypeError("set_natural_values: x must belong to the multi-form space");
+    for (std::size_t i = 0; i < space.size(); ++i) set_natural_values(*space.component(i), x[i]);
 }
 
 namespace {

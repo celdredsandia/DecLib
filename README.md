@@ -41,7 +41,10 @@ Implemented and tested on CPU (OpenMP backend):
   products, with exact or approximate Jacobians.
 - Essential (Dirichlet-type) boundary conditions as constrained degrees of
   freedom, with the relative Hodge Laplacian dPδ + δd for k-forms, and
-  natural boundary data on the extended dual boundary cells.
+  natural boundary data on the extended dual boundary cells. All four traces
+  of the Hodge Laplacian problem (tr u, tr δu, tr ⋆u, tr ⋆du, weighted with
+  materials) can be declared on the space, and the Hodge Laplacian of an
+  expression reads them as the constant part of an affine operator.
 - Bilinear operators with frozen-argument linearizations, nonlinear operators
   with exact or approximate Jacobians, and functionals with gradients in the
   dual space.

@@ -60,8 +60,9 @@ using NonlinearProblemPtr = std::shared_ptr<NonlinearProblem>;
  * Boundary conditions come from the spaces and forms, as for LinearProblem:
  * the essential conditions of the domain spaces fix those values of the
  * solution, and the natural boundary data and exterior values of the
- * solution form passed to NonlinearSolver::solve() are read by every
- * residual evaluation.
+ * solution form passed to NonlinearSolver::solve(), with the natural values
+ * its spaces declare (set_natural_values()), are read by every residual
+ * evaluation.
  */
 class NonlinearProblem {
 public:
@@ -367,6 +368,7 @@ private:
     std::vector<const Form*> sources_;
     PetscObjectState key_a_ = 0, key_p_ = 0;
     bool has_essential_ = false;
+    bool has_natural_ = false; // a domain component declares natural values (set_natural_values())
     bool fd_ = false;
     IS essential_ = nullptr;
 };

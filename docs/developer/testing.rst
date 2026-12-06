@@ -155,6 +155,19 @@ machines with fewer cores.
    approximate WENO Jacobians, ``as_multi_linear`` against the block
    algebra in 1D–3D); and ``BilinearOperator::jacobian`` and
    ``approximate_jacobian`` for wedges and interior products.
+``test_natural_conditions.cpp``
+   Boundary data of the Hodge Laplacian declared on spaces: validation of
+   ``with_natural`` and of ``EssentialCondition::codifferential_value``
+   (fields that do not fit the complex or the degree, overlapping regions,
+   periodic axes); the affine Hodge Laplacian of an expression has the
+   assembled ``hodge_laplacian(space)`` as its linear part and the data as
+   its constant part (1D–3D, both orientations, with and without
+   materials); its codifferential terms match boundary data set by hand on
+   the intermediate forms; ``LinearSolver`` writes the declared data into
+   the solution; and solutions with nonzero data for all four traces
+   converge at the expected rates (second order in :math:`L^2` and max norms
+   on the primal complex, :math:`3/2` and 1 for the half cells of the dual
+   complex), with and without materials.
 ``test_solvers.cpp``
    Linear problems and solvers: essential conditions hold exactly and the
    equations hold elsewhere (Poisson in 1D–3D, both mappings, assembled and

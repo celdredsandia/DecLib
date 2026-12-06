@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import dataclasses
 import enum
 
 from declib import _core
@@ -874,22 +875,77 @@ def _materials(materials: dict[int, Material] | None) -> dict:
     return {int(j): w._impl for j, w in (materials or {}).items() if w is not None}
 
 
-def codifferential(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
-                   materials: dict[int, Material] | None = None) -> LinearOperator:
+def codifferential(space, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+                   materials: dict[int, Material] | None = None):
     """Codifferential :math:`\\delta = (-1)^{n(k+1)+1} \\star d \\star` on ``space``.
 
     With ``materials`` (a dict from degree :math:`j` to the
     :class:`~declib.material.Material` :math:`w_j`) it is the weighted codifferential
     :math:`\\delta_w = \\pm \\star_{w_{k-1}}^{-1} d \\star_{w_k}`. Mirror of
     :cpp:func:`declib::codifferential`.
+
+    Given an :class:`~declib.composed.Expr` instead of a space, returns the
+    expression :math:`\\delta_w u`, which reads the
+    :math:`\\mathrm{tr}\\star_w u` data of the
+    :class:`~declib.forms.NaturalCondition` of its space (an affine expression).
     """
+    if not isinstance(space, FormSpace):
+        return _expr_result(_core.expr_codifferential(space._impl, scheme.value, _materials(materials)), space,
+                            space.space.type.degree - 1)
     t = space.type
     target = space.manifold.space(t.degree - 1, t.orientation, t.bundle)
     return _Wrapped(space, target, _core.codifferential(space._impl, scheme.value, _materials(materials)))
 
 
-def hodge_laplacian(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
-                    materials: dict[int, Material] | None = None) -> LinearOperator:
+def _expr_result(impl, u, degree: int):
+    from declib.composed import Expr
+
+    t = u.space.type
+    return Expr._make(impl, u.space.manifold.space(degree, t.orientation, t.bundle), u._refs)
+
+
+@dataclasses.dataclass
+class HodgeLaplacianTerms:
+    """The terms of the Hodge Laplacian of an expression; mirror of :cpp:struct:`declib::HodgeLaplacianTerms`.
+
+    Members are :class:`~declib.composed.Expr` nodes, ``None`` where the
+    term vanishes for the degree.
+    """
+
+    codifferential: object
+    """:math:`\\sigma = \\delta_w u` with :math:`\\mathrm{tr}\\star_w u`; ``None`` for 0-forms."""
+    derivative_of_codifferential: object
+    """:math:`d(P\\sigma + g_\\sigma)` or :math:`d\\sigma` with :math:`\\mathrm{tr}\\,\\delta_w u`; ``None`` for 0-forms."""
+    codifferential_of_derivative: object
+    """:math:`\\delta_w du` with :math:`\\mathrm{tr}\\star_w du`; ``None`` for :math:`n`-forms."""
+
+
+def hodge_laplacian_terms(u, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+                          materials: dict[int, Material] | None = None) -> HodgeLaplacianTerms:
+    """The terms of :func:`hodge_laplacian` of the expression ``u``, for mixed formulations.
+
+    Mirror of :cpp:func:`declib::hodge_laplacian_terms`.
+    """
+    k = u.space.type.degree
+    c, dc, cd = _core.expr_hodge_laplacian_terms(u._impl, scheme.value, _materials(materials))
+    return HodgeLaplacianTerms(
+        _expr_result(c, u, k - 1) if c is not None else None,
+        _expr_result(dc, u, k) if dc is not None else None,
+        _expr_result(cd, u, k) if cd is not None else None,
+    )
+
+
+def set_natural_values(space: FormSpace, x: Form) -> None:
+    """Write the :math:`\\mathrm{tr}\\,u` data of the natural conditions of ``space`` into ``x``.
+
+    For a space hosted on the dual complex; see
+    :cpp:func:`declib::set_natural_values`.
+    """
+    _core.set_natural_values(space._impl, x._impl)
+
+
+def hodge_laplacian(space, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+                    materials: dict[int, Material] | None = None):
     """Hodge Laplacian :math:`\\Delta = d\\delta + \\delta d` on ``space``.
 
     With essential conditions on a :math:`k`-form space, :math:`k \\ge 1`, it
@@ -902,7 +958,21 @@ def hodge_laplacian(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL
     :math:`w_j`; missing degrees mean :math:`w_j = 1`) it is the weighted
     Laplacian :math:`L_w = d \\delta_w + \\delta_w d`, whose product with
     ``mass(space, materials=materials)`` is symmetric.
+
+    Given an :class:`~declib.composed.Expr` ``u`` instead of a space, returns
+    the affine expression of the Laplacian with the boundary data of the
+    conditions of ``u.space``: :math:`\\mathrm{tr}\\,\\delta_w u` from
+    :class:`~declib.forms.EssentialCondition` and
+    :class:`~declib.forms.NaturalCondition`, :math:`\\mathrm{tr}\\star_w u`
+    and :math:`\\mathrm{tr}\\star_w du` from natural conditions. Build a
+    :class:`~declib.composed.ComposedOperator` from it and solve with
+    :class:`~declib.solvers.LinearProblem`, which moves the constant part to
+    the right-hand side. Mirror of
+    :cpp:func:`declib::hodge_laplacian`.
     """
+    if not isinstance(space, FormSpace):
+        return _expr_result(_core.expr_hodge_laplacian(space._impl, scheme.value, _materials(materials)), space,
+                            space.space.type.degree)
     return _Wrapped(space, space, _core.hodge_laplacian(space._impl, scheme.value, _materials(materials)))
 
 
