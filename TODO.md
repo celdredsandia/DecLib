@@ -137,6 +137,14 @@ simplicial meshes.
   weights, is not implemented yet; it would give Newton's method quadratic
   convergence in implicit WENO advection.
 
+- `LieDerivative::vector_field_jacobian()` (the frozen derivative in the
+  vector field, for Lie–Poisson brackets) is not defined with a density or
+  on cut cells, and ignores the exterior values of its argument (the adjoint
+  fiber term of `apply()` reads those of X on open grids). With a smooth
+  upwind switch it differentiates the switch, so applied to X it differs
+  from `apply()` where |X| is below the switch width; a variant with the
+  switch value frozen would make it homogeneous.
+
 - The fiber term of the Lie derivative on tangent and cotangent bundles
   (`VelocityGradient` at the cell center times the cochain value) is second
   order, which caps WENO at second order for non-affine velocities on those
