@@ -148,8 +148,7 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, non-diagonal Hodge stars, the interior product and proxies on meshes
-with uniform dual cells on bounded axes, mapped geometries,
+forms, non-diagonal Hodge stars, mapped geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 

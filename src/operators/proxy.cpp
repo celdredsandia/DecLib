@@ -1,5 +1,6 @@
 #include "declib/operators/proxy.hpp"
 
+#include <array>
 #include <bit>
 #include <vector>
 
@@ -9,7 +10,7 @@
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
-#include "stag/axes.hpp"
+#include "stag/moments.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
@@ -37,9 +38,9 @@ int basis_index(unsigned axes, int n)
     return idx;
 }
 
-Real spacing_of(const Geometry& g, int axis)
+std::array<stag::AxisGrid, 3> grids_of(const Geometry& g)
 {
-    if (const auto axes = stag::axis_grids(g)) return (*axes)[axis].h;
+    if (const auto axes = stag::axis_grids(g)) return *axes;
     throw TypeError("ProxyReconstruction: only rectilinear geometries are supported; others are not implemented yet");
 }
 
@@ -82,9 +83,7 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
     const Orientation o = M.mapping().host(Orientation::Straight) == target ? Orientation::Straight : Orientation::Twisted;
     range_ = M.space(0, o, m_ * r == 1 ? Bundle::scalar() : Bundle::trivial(m_ * r));
 
-    stag::detail::require_primal_uniform(M.geometry(), "ProxyReconstruction");
-    Real h[3] = {1, 1, 1};
-    for (int a = 0; a < n; ++a) h[a] = spacing_of(M.geometry(), a);
+    const std::array<stag::AxisGrid, 3> G = grids_of(M.geometry());
     DM xdm = domain_->dm(), ydm = range_->dm();
     PetscInt N[3] = {1, 1, 1};
     DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
@@ -123,28 +122,38 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
                             terms[a] = {{0, 1}};
                             continue;
                         }
+                        // Along a the target sits at a dual vertex (cells) or a
+                        // primal vertex; the source cells at the midpoints of
+                        // their parts inside the domain (or at their points if
+                        // they do not extend along a). One collocated source,
+                        // or linear interpolation between the two around the
+                        // target (exact for affine fields): the one source
+                        // inside at a boundary vertex.
                         const bool spans = (T >> a) & 1u;
+                        const bool extends = (A >> a) & 1u;
                         const int e = tgt[a];
+                        const bool open = bt[a] != DM_BOUNDARY_PERIODIC;
+                        int p0 = e, p1 = e;
                         if (at == ProxyLocation::Cells) {
-                            if (spans) terms[a] = {{e, 1}};
-                            // A dual cell cut in half by a non-periodic
-                            // boundary has its center a quarter cell from
-                            // it, not half: weight it so the result is
-                            // still exact for affine fields.
-                            else if (!primal && bt[a] != DM_BOUNDARY_PERIODIC && e == 0)
-                                terms[a] = {{0, Real(2) / 3}, {1, Real(1) / 3}};
-                            else if (!primal && bt[a] != DM_BOUNDARY_PERIODIC && e == N[a] - 1)
-                                terms[a] = {{e, Real(1) / 3}, {e + 1, Real(2) / 3}};
-                            else terms[a] = {{e, 0.5}, {e + 1, 0.5}};
-                        } else if (!spans) {
-                            terms[a] = {{e, 1}};
-                        } else if (bt[a] != DM_BOUNDARY_PERIODIC && e == 0) {
-                            terms[a] = {{0, 1}};
-                        } else if (bt[a] != DM_BOUNDARY_PERIODIC && e == N[a]) {
-                            terms[a] = {{e - 1, 1}};
-                        } else {
-                            terms[a] = {{e - 1, 0.5}, {e, 0.5}};
+                            if (!spans) p1 = e + 1;
+                            else if (open && G[a].dual_uniform() && (e == 0 || e == N[a] - 1) && N[a] > 1)
+                                p1 = e == 0 ? 1 : e - 1; // the dual vertex lies h from the boundary, off the centre
+                        } else if (spans) {
+                            p0 = e - 1;
+                            if (open && e == 0) p0 = 0;
+                            if (open && e == N[a]) p1 = e - 1;
                         }
+                        if (p0 == p1) {
+                            terms[a] = {{p0, 1}};
+                            continue;
+                        }
+                        const Real x = at == ProxyLocation::Cells ? G[a].centre(e) : G[a].vertex(e);
+                        Real lo0, hi0, lo1, hi1;
+                        sd::cell_extent(G[a], p0, extends, !primal, false, lo0, hi0);
+                        sd::cell_extent(G[a], p1, extends, !primal, false, lo1, hi1);
+                        const Real m0 = Real(0.5) * (lo0 + hi0), m1 = Real(0.5) * (lo1 + hi1);
+                        const Real w1 = (x - m0) / (m1 - m0);
+                        terms[a] = {{p0, 1 - w1}, {p1, w1}};
                     }
                     for (const auto& tz : terms[2])
                         for (const auto& ty : terms[1])
@@ -153,9 +162,9 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
                                 Real measure = 1;
                                 for (int a = 0; a < n; ++a) {
                                     if (!((A >> a) & 1u)) continue;
-                                    Real len = h[a];
-                                    if (!primal && bt[a] != DM_BOUNDARY_PERIODIC && (p[a] == 0 || p[a] == N[a])) len *= 0.5;
-                                    measure *= len;
+                                    Real lo, hi;
+                                    sd::cell_extent(G[a], p[a], true, !primal, false, lo, hi);
+                                    measure *= hi - lo;
                                 }
                                 const Real coef = sign * tx.w * ty.w * tz.w / measure;
                                 for (int c = 0; c < r; ++c) {

@@ -60,9 +60,14 @@ def test_rectilinear_geometry():
         ones = star.domain.zeros()
         ones.vec.set(1.0)
         assert star(ones).vec.sum() == pytest.approx(1.5)
-    # Operators that assume uniform cells at the walls refuse the layout for now.
-    with pytest.raises(TypeError, match="not implemented yet"):
-        dl.ProxyReconstruction(Md.space(1, dl.Orientation.STRAIGHT), dl.FieldKind.ONE_FORM)
+    # Proxies read the cells' positions: exact for an affine field at the dual
+    # vertices, the boundary ones h from the walls included.
+    def affine(x, y, z):
+        return 1.0 + 2.0 * x - 0.5 * y + 0.25 * z
+
+    R = dl.ProxyReconstruction(Md.space(3, dl.Orientation.STRAIGHT), dl.FieldKind.COMPONENTS)
+    got = R(Md.space(3, dl.Orientation.STRAIGHT).from_function(affine))
+    assert np.allclose(got.to_numpy(), R.range.from_function(affine).to_numpy(), atol=1e-12)
 
 
 def test_spaces_are_cached_and_typed():

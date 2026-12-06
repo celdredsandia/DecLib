@@ -649,6 +649,40 @@ need a ``stencil_width`` of at least 3.
 Without exterior values the exterior is zero: upwind-biased schemes see
 zero inflow. Time-dependent inflow data are set before each evaluation.
 
+With uniform dual cells on a bounded axis (see :doc:`structured-grids`) the
+primal cells against the walls are :math:`3h/2` wide and their dual vertices
+lie :math:`h` from the wall. The roles of the two complexes swap:
+
+- **primal-hosted forms** now have the irregular cells. Within a few faces
+  of the wall the reconstructions are built from the cells' actual extents:
+  the centered one from the polynomial through the cells around the face
+  (matched so that differences of neighbouring faces stay second order),
+  WENO3 and WENO5 from the non-uniform candidate polynomials, their linear
+  weights and the Jiang-Shu smoothness indicators on the actual widths; the
+  velocity interpolation of order 2, 4 or 6 uses Lagrange weights at the
+  actual positions (shifted inwards where the centred stencil would leave
+  the data); the fourth-order product correction uses the actual widths.
+  Centered, WENO3 and WENO5 keep the rates they have with uniform primal
+  cells. Upwind reads the piecewise constant density of a :math:`3h/2` cell
+  at a face :math:`h/4` off its centre, so for :math:`k \ge 1` its Lie
+  derivative has a bounded error next to the wall that does not shrink with
+  :math:`h` (as on the half cells above; first order once integrated in
+  time);
+- **dual-hosted forms** see cells of width :math:`h` up to the wall: the
+  inner part of a cut cell is a whole cell of width :math:`h`, and so is its
+  outer part, which the reconstructions read before the cells beyond it.
+  The boundary pieces extrapolate from the faces at :math:`h, 2h, 3h`. The
+  trace of :math:`\alpha` now splits the cut cells of :math:`d\alpha` into
+  two parts, so its extrapolation error enters 0-forms (second order rather
+  than third for WENO5); :math:`k`-forms, :math:`k \ge 1`, stay first order
+  next to the wall.
+
+Everything else (the fixed-argument operators, adjoints, linearizations,
+assembled matrices, :cpp:class:`declib::ProxyReconstruction`,
+:cpp:class:`declib::VelocityGradient` and the fourth-order
+:cpp:class:`declib::DensityWeightedVelocity`) reads the same positions, so
+the two layouts can be mixed freely across axes.
+
 .. code-block:: cpp
 
    // Open box, one ghost layer more than WENO5 reads.

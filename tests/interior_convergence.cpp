@@ -1,14 +1,18 @@
 // Convergence study of the extrusion interior product and the Lie
 // derivative: prints the relative max-norm error and observed rate for each
 // dimension, form degree, velocity representation, reconstruction and
-// velocity order on the periodic unit cube. Not part of CTest; run
+// velocity order on the periodic unit cube, or on an open box with inflow
+// data. Not part of CTest; run
 //
-//     ./build/tests/declib_interior_convergence [dims] [mapping] [N] [recon] [eps]
+//     ./build/tests/declib_interior_convergence [dims] [mapping] [N] [recon] [eps] [grid] [lengths]
 //
 // with dims a subset of "123" (default all), mapping "straight" or
 // "twisted" (default straight), N the coarsest grid (three grids N, 2N,
 // 4N; 0 for the defaults), recon one of centered, weno3, weno5 (default
-// all) and eps the WENO epsilon coefficient (default 1).
+// all), eps the WENO epsilon coefficient (default 1), grid "periodic"
+// (default), "primal" (open box, uniform primal cells) or "dual" (open box,
+// uniform dual cells; 3h/2 primal cells at the walls), and lengths "unit"
+// (default) or "aniso" (box lengths 1, 0.5, 2: dx != dy != dz).
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -22,6 +26,9 @@ namespace {
 enum class Rep { Flux, Vector };
 
 Real weno_epsilon = 1;
+bool periodic = true;
+Complex uniform = Complex::Primal;
+bool aniso = false;
 
 const char* rep_name(Rep r) { return r == Rep::Flux ? "flux" : "vector"; }
 
@@ -37,16 +44,22 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
     o.velocity_order = vorder;
     o.weno_epsilon = weno_epsilon;
     const auto s = ExtrusionScheme::create(o);
-    const auto M = test::make_manifold(n, N, true, m, 1, PETSC_COMM_WORLD, s->stencil_width());
+    const Real L[3] = {1, aniso ? Real(0.5) : Real(1), aniso ? Real(2) : Real(1)};
+    const auto M = test::make_box_manifold(n, {N, N, N}, {L[0], L[1], L[2]}, {periodic, periodic, periodic}, m,
+                                           s->stencil_width() + (periodic ? 0 : 1), {uniform, uniform, uniform});
     const auto U = test::smooth_velocity();
     // The velocity is a flux (twisted (n-1)-form) or a straight tangent vector 0-form.
     const SpacePtr XS = rep == Rep::Flux ? M->space(n - 1, Orientation::Twisted)
                                          : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
-    const Form X = XS->from_vector_field(test::vector_of(U, n),
-                                         rep == Rep::Flux ? FieldKind::NMinusOneForm : FieldKind::Components, {6});
+    const FieldKind xk = rep == Rep::Flux ? FieldKind::NMinusOneForm : FieldKind::Components;
+    Form X = XS->from_vector_field(test::vector_of(U, n), xk, {6});
     const test::TrigForm w{n, k};
     const auto V = M->space(k, Orientation::Straight);
-    const Form a = test::from_components(V, w.value(), {6});
+    Form a = test::from_components(V, w.value(), {6});
+    if (!periodic) {
+        X.set_exterior_values(test::vector_of(U, n), xk, {6});
+        a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+    }
     Errors e;
     // L_X alpha = i_X d alpha + d i_X alpha; R(d i_X alpha) = d R(i_X alpha) exactly.
     Form lie = V->zeros(), want_lie = V->zeros();
@@ -65,6 +78,11 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
         const test::TrigForm w1{n, k};
         lie.axpy(1, (*ip)(X, (*d)(a)));
         want_lie.axpy(1, test::from_components(V, test::interior_of(U, w1.derivative(), n, k + 1), {6}));
+    }
+    if (!periodic) {
+        // With inflow data (and the cut cells of dual-hosted forms) through the operator itself.
+        lie = V->zeros();
+        LieDerivative::create(X, V, s)->apply(a, lie);
     }
     e.lie = test::diff_max(lie, want_lie) / want_lie.norm_max();
     return e;
@@ -92,6 +110,10 @@ int main(int argc, char** argv)
         const PetscInt base = argc > 3 ? std::atoi(argv[3]) : 0; // coarsest grid, 0 for the defaults
         const std::string only = argc > 4 ? argv[4] : "";         // reconstruction to run, empty for all
         weno_epsilon = argc > 5 ? std::atof(argv[5]) : 1;
+        const std::string grid = argc > 6 ? argv[6] : "periodic";
+        periodic = grid == "periodic";
+        uniform = grid == "dual" ? Complex::Dual : Complex::Primal;
+        aniso = argc > 7 && std::strcmp(argv[7], "aniso") == 0;
         const GridMapping m = twisted ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
         PetscPrintf(PETSC_COMM_WORLD, "%-3s %-2s %-6s %-9s %-2s | %-28s | %-28s\n", "n", "k", "X", "recon", "u",
                     "i_X alpha: errors, rates", "L_X alpha: errors, rates");

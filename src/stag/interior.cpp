@@ -1,7 +1,6 @@
 // petscvec_kokkos.hpp must precede every other PETSc header.
 #include <petscvec_kokkos.hpp>
 
-#include "stag/axes.hpp"
 #include "stag/interior.hpp"
 
 #include <algorithm>
@@ -15,6 +14,7 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
+#include "stag/moments.hpp"
 #include "stag/stencil.hpp"
 
 namespace declib::detail {
@@ -30,6 +30,14 @@ struct IxCell {
     Scalar v[ix_slots] = {};     // densities alpha / |T + b|
     unsigned valid = 0;          // bit m: slot m is a full cell inside the domain
     unsigned ext = 0;            // bit m: slot m holds exterior data (outside the domain, or a cut cell)
+    // Next to the boundary of an axis b with uniform dual cells: the extent
+    // along b of the cell behind each slot and the position of the face, for
+    // reconstructions from the actual cell widths.
+    int irregular = 0;
+    Real lo[ix_slots] = {}, hi[ix_slots] = {};
+    Real xf = 0;
+    Real h = 0;      // width of the uniform cells along b
+    int inward = 1;  // +1 if the domain lies to the right of the face (next to the low boundary), else -1
 };
 
 // Where index i along axis a lies: inside the domain, on a cut (half) dual
@@ -91,13 +99,58 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
                 break;
             }
         }
-    const IxAxis &s0 = d.vel[0], &s1 = d.vel[1], &s2 = d.vel[2];
-    for (int q2 = 0; q2 < s2.cnt[ord[2]]; ++q2)
-        for (int q1 = 0; q1 < s1.cnt[ord[1]]; ++q1)
-            for (int q0 = 0; q0 < s0.cnt[ord[0]]; ++q0) {
-                const int jdx[3] = {p[0] + s0.lo[ord[0]] + q0, p[1] + s1.lo[ord[1]] + q1, p[2] + s2.lo[ord[2]] + q2};
+    // The stencil along each axis: the uniform one, or next to the boundary
+    // of an axis with uniform dual cells one of 2, 4 or 6 points (the highest
+    // order whose points are usable, centred on the target if it can be,
+    // else shifted inward) with weights from the positions of the points.
+    int slo[3], scnt[3];
+    Scalar wa[3][ix_vel_pts];
+    for (int a = 0; a < 3; ++a) {
+        const IxAxis& s = d.vel[a];
+        slo[a] = s.lo[ord[a]];
+        scnt[a] = s.cnt[ord[a]];
+        for (int q = 0; q < scnt[a]; ++q) wa[a][q] = s.w[ord[a]][q];
+        if (a >= g.n || !g.ax[a].dual_uniform()) continue;
+        const int N = g.N[a];
+        if (p[a] > 4 && p[a] < N - 4) continue;
+        const stag::AxisGrid& G = g.ax[a];
+        const bool src_dual = d.x_dual != 0, src_along = ((d.x_mask >> a) & 1u) != 0;
+        const bool src_ext = src_dual ? !src_along : src_along;
+        Real tlo, thi;
+        stag::detail::cell_extent(G, p[a], ((d.t_span >> a) & 1u) != 0, d.t_dual != 0, false, tlo, thi);
+        const Real tc = Real(0.5) * (tlo + thi);
+        const int inward = 2 * p[a] < N ? 1 : -1;
+        auto usable = [&](int j) {
+            return j >= g.xl.g0[a] && j < g.xl.g0[a] + g.xl.gn[a] && (ext || full_index(g, a, j, src_along, src_dual));
+        };
+        bool done = false;
+        for (int o = g.vel_order; o >= 0 && !done; --o) {
+            const int cnt = 2 * (o + 1);
+            Real lo0, hi0;
+            stag::detail::cell_extent(G, p[a], src_ext, src_dual, true, lo0, hi0);
+            const int base = -cnt / 2 + (Real(0.5) * (lo0 + hi0) <= tc ? 1 : 0);
+            for (int sh = 0; sh <= cnt && !done; ++sh) {
+                const int l = base + inward * sh;
+                bool ok = true;
+                for (int q = 0; q < cnt && ok; ++q) ok = usable(p[a] + l + q);
+                if (!ok) continue;
+                Real lo[ix_vel_pts], hi[ix_vel_pts], w[ix_vel_pts];
+                for (int q = 0; q < cnt; ++q)
+                    stag::detail::cell_extent(G, p[a] + l + q, src_ext, src_dual, true, lo[q], hi[q]);
+                if (!stag::detail::moment_weights(cnt, lo, hi, tlo, thi, 0, w)) continue;
+                slo[a] = l;
+                scnt[a] = cnt;
+                for (int q = 0; q < cnt; ++q) wa[a][q] = w[q];
+                done = true;
+            }
+        }
+    }
+    for (int q2 = 0; q2 < scnt[2]; ++q2)
+        for (int q1 = 0; q1 < scnt[1]; ++q1)
+            for (int q0 = 0; q0 < scnt[0]; ++q0) {
+                const int jdx[3] = {p[0] + slo[0] + q0, p[1] + slo[1] + q1, p[2] + slo[2] + q2};
                 if (!in_box(g.xl, jdx)) continue;
-                const Scalar w = d.rep_sign * s0.w[ord[0]][q0] * s1.w[ord[1]][q1] * s2.w[ord[2]][q2];
+                const Scalar w = d.rep_sign * wa[0][q0] * wa[1][q1] * wa[2][q2];
                 if (w == Scalar(0)) continue;
                 const int idx = g.xl.index(jdx[0], jdx[1], jdx[2], d.x_slot);
                 Scalar m = mx[g.mxl.index(jdx[0], jdx[1], jdx[2], d.mx_slot)];
@@ -129,6 +182,49 @@ KOKKOS_INLINE_FUNCTION Scalar velocity(const IxGrid& g, const IxDir& d, const in
     return u;
 }
 
+// Whole width [c_{j-1}, c_j] of the dual cell crossing primal vertex j.
+KOKKOS_INLINE_FUNCTION Real whole_dual_width(const stag::AxisGrid& G, int j) { return G.centre(j) - G.centre(j - 1); }
+
+// The density of the part inside the domain of a dual cell cut by the
+// boundary at index j (0 or N) along axis a, a quarter cell from the whole
+// cell's centre, interpolated between the whole cell (win) and the next cell
+// inward (wnext): (3/4, 1/4) with uniform primal cells, from the positions of
+// the cells with uniform dual cells.
+KOKKOS_INLINE_FUNCTION void cut_weights(const stag::AxisGrid& G, int j, Scalar& win, Scalar& wnext)
+{
+    if (!G.dual_uniform()) {
+        win = Scalar(0.75);
+        wnext = Scalar(0.25);
+        return;
+    }
+    Real wl, wh, il, ih, nl, nh;
+    stag::detail::cell_extent(G, j, true, true, true, wl, wh);
+    stag::detail::cell_extent(G, j, true, true, false, il, ih);
+    stag::detail::cell_extent(G, j == 0 ? 1 : j - 1, true, true, true, nl, nh);
+    const Real cw = Real(0.5) * (wl + wh), ci = Real(0.5) * (il + ih), cn = Real(0.5) * (nl + nh);
+    wnext = (ci - cw) / (cn - cw);
+    win = Scalar(1) - wnext;
+}
+
+// The density at the centre of a whole dual cell cut by the boundary at
+// index j along b, interpolated between its inner part (win) and the next
+// cell out (wout): (4/5, 1/5) with uniform primal cells.
+KOKKOS_INLINE_FUNCTION void corner_weights(const stag::AxisGrid& G, int j, Scalar& win, Scalar& wout)
+{
+    if (!G.dual_uniform()) {
+        win = Scalar(0.8);
+        wout = Scalar(0.2);
+        return;
+    }
+    Real wl, wh, il, ih, ol, oh;
+    stag::detail::cell_extent(G, j, true, true, true, wl, wh);
+    stag::detail::cell_extent(G, j, true, true, false, il, ih);
+    stag::detail::cell_extent(G, j == 0 ? -1 : j + 1, true, true, true, ol, oh);
+    const Real cw = Real(0.5) * (wl + wh), ci = Real(0.5) * (il + ih), co = Real(0.5) * (ol + oh);
+    wout = (ci - cw) / (ci - co);
+    win = Scalar(1) - wout;
+}
+
 // Stored measure of the cell at jdx over its whole measure: 2^-r for a cell
 // cut along r axes (the measure field halves the same planes beyond the
 // boundary).
@@ -150,10 +246,12 @@ KOKKOS_INLINE_FUNCTION Scalar clipped_exterior(const IxGrid& g, const IxDir& d, 
                                                const Scalar* AE, const Scalar* ma)
 {
     int cut[3] = {0, 0, 0}, step[3] = {0, 0, 0}, nc = 0;
+    Scalar win[3] = {1, 1, 1}, wnext[3] = {0, 0, 0};
     for (int a = 0; a < g.n; ++a)
         if (a != d.b && classify(g, a, jdx[a], ((d.a_mask >> a) & 1u) != 0, d.alpha_dual != 0) == IxHalf) {
             cut[nc] = a;
             step[nc] = jdx[a] == 0 ? 1 : -1;
+            cut_weights(g.ax[a], jdx[a], win[nc], wnext[nc]);
             ++nc;
         }
     Scalar s = 0;
@@ -163,9 +261,9 @@ KOKKOS_INLINE_FUNCTION Scalar clipped_exterior(const IxGrid& g, const IxDir& d, 
         for (int t = 0; t < nc; ++t) {
             if ((q >> t) & 1) {
                 kdx[cut[t]] += step[t];
-                w *= Scalar(0.25);
+                w *= wnext[t];
             } else {
-                w *= Scalar(0.75);
+                w *= win[t];
             }
         }
         if (!in_box(g.al, kdx)) {
@@ -193,12 +291,73 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
 {
     cell.valid = 0;
     cell.ext = 0;
+    const stag::AxisGrid& G = g.ax[d.b];
+    const bool dual_uniform = d.b < g.n && G.dual_uniform();
+    {
+        const int j0 = p[d.b] + d.left_off - 2;
+        cell.irregular = dual_uniform && (j0 <= 1 || j0 + ix_slots - 1 >= g.N[d.b] - 1) ? 1 : 0;
+        if (cell.irregular) {
+            cell.xf = d.alpha_dual ? G.centre(p[d.b]) : G.vertex(p[d.b]);
+            cell.h = G.h;
+            cell.inward = 2 * p[d.b] < g.N[d.b] ? 1 : -1;
+        }
+    }
+    // With uniform dual cells the dual cells cut along b are a whole cell of
+    // width h inside and a whole cell outside: the slots beyond the boundary
+    // read the outer part first (the exterior value of the cut cell, over a
+    // cell as wide as its inner part), then the exterior cells, so that the
+    // slots are cells of width h in a row (shift_out).
+    const bool shift_out = dual_uniform && d.alpha_dual != 0;
     for (int m = 0; m < ix_slots; ++m) {
         int jdx[3] = {p[0], p[1], p[2]};
         jdx[d.b] += d.left_off + m - 2;
         cell.aidx[m] = -1;
         cell.ainv[m] = 0;
         cell.v[m] = 0;
+        bool outer = false;
+        if (shift_out && (jdx[d.b] < 0 || jdx[d.b] > g.N[d.b])) {
+            const int j = jdx[d.b], N = g.N[d.b];
+            if (cell.irregular) {
+                cell.lo[m] = j < 0 ? G.origin + j * G.h : G.origin + G.length + (j - N - 1) * G.h;
+                cell.hi[m] = cell.lo[m] + G.h;
+            }
+            outer = j == -1 || j == N + 1;
+            jdx[d.b] += j < 0 ? 1 : -1;
+            cell.ext |= 1u << m;
+            if (!AE || !in_box(g.al, jdx)) continue;
+            bool corner = false;
+            for (int a = 0; a < g.n; ++a)
+                if (a != d.b && classify(g, a, jdx[a], ((d.a_mask >> a) & 1u) != 0, true) == IxHalf) corner = true;
+            if (!outer) {
+                cell.v[m] = clipped_exterior(g, d, jdx, c, AE, ma);
+            } else if (!corner) {
+                // The exterior value of the cut cell is its outer part, as
+                // wide as the inner part: whole_factor() undone along b.
+                cell.v[m] = Scalar(2) * clipped_exterior(g, d, jdx, c, AE, ma);
+            } else {
+                // Cut along another axis too, its exterior value also holds
+                // the parts beyond the other walls: the outer part's density
+                // extrapolated from the next cells out, all of width h along b
+                // (exact for quadratics).
+                const int out = j < 0 ? -1 : 1;
+                Scalar e[3];
+                int cnt = 0;
+                for (; cnt < 3; ++cnt) {
+                    int jq[3] = {jdx[0], jdx[1], jdx[2]};
+                    jq[d.b] += (cnt + 1) * out;
+                    if (!in_box(g.al, jq)) break;
+                    e[cnt] = clipped_exterior(g, d, jq, c, AE, ma);
+                }
+                if (cnt == 3) cell.v[m] = 3 * e[0] - 3 * e[1] + e[2];
+                else if (cnt == 2) cell.v[m] = 2 * e[0] - e[1];
+                else if (cnt == 1) cell.v[m] = e[0];
+            }
+            continue;
+        }
+        // The cells T + b extend along b; the whole extent, unless the slot
+        // holds the inner part of a cut cell (below).
+        if (cell.irregular)
+            stag::detail::cell_extent(G, jdx[d.b], true, d.alpha_dual != 0, true, cell.lo[m], cell.hi[m]);
         if (!in_box(g.al, jdx)) continue;
         const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
         const Scalar inv = Scalar(1) / ma[g.mal.index(jdx[0], jdx[1], jdx[2], d.ma_slot)];
@@ -217,18 +376,20 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
         if (beyond) {
             cell.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
             cell.ext |= 1u << m;
-        } else if (cls == IxHalf && AE && cut_other) {
+        } else if (cls == IxHalf && AE && cut_other && !shift_out) {
             // Inner part at a quarter cell along b, the next cell out at a
             // cell and a quarter: (4/5, 1/5) to the centre.
             int jb[3] = {jdx[0], jdx[1], jdx[2]};
             jb[d.b] += jdx[d.b] == 0 ? -1 : 1;
             const bool out = in_box(g.al, jb);
+            Scalar win, wout;
+            corner_weights(G, jdx[d.b], win, wout);
             cell.aidx[m] = idx;
-            cell.ainv[m] = out ? Scalar(0.8) * inv : inv;
+            cell.ainv[m] = out ? win * inv : inv;
             cell.v[m] = (A ? A[idx] : Scalar(0)) * cell.ainv[m] +
-                        (out ? Scalar(0.2) * clipped_exterior(g, d, jb, c, AE, ma) : Scalar(0));
+                        (out ? wout * clipped_exterior(g, d, jb, c, AE, ma) : Scalar(0));
             cell.ext |= 1u << m;
-        } else if (cls == IxHalf && AE) {
+        } else if (cls == IxHalf && AE && !shift_out) {
             cell.aidx[m] = idx;
             cell.ainv[m] = inv * whole_factor(g, d, jdx);
             cell.v[m] = ((A ? A[idx] : Scalar(0)) + AE[idx]) * cell.ainv[m];
@@ -238,6 +399,12 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
             cell.ainv[m] = inv;
             cell.v[m] = A ? A[idx] * inv : Scalar(0);
             if (cls == IxInside) cell.valid |= 1u << m;
+            // With uniform dual cells the inner part of a cut cell is a whole
+            // cell of width h, as usable as any other.
+            if (cls == IxHalf && dual_uniform) {
+                cell.valid |= 1u << m;
+                stag::detail::cell_extent(G, jdx[d.b], true, true, false, cell.lo[m], cell.hi[m]);
+            }
         }
     }
 }
@@ -251,9 +418,102 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
 // one-sided linear extrapolation from the upwind cell and its upwind
 // neighbour, then to the upwind cell. The centered reconstruction averages
 // the two cells beside the face whatever they are.
-KOKKOS_INLINE_FUNCTION void recon_side(int kind, Scalar eps, const Scalar* v, unsigned valid, unsigned ext, bool right,
-                                       Scalar* lam)
+// The same reconstructions from the cells' actual extents (cell.lo, cell.hi)
+// at the face cell.xf: the candidate polynomials matching the cell averages,
+// the linear weights that combine them into the polynomial of the whole
+// stencil, and the smoothness indicators
+//   beta = sum_{l >= 1} D^(2l-1) int_U (p^(l))^2 dx
+// over the upwind cell U of width D (Jiang and Shu's definition, which gives
+// their formulas on uniform cells).
+KOKKOS_INLINE_FUNCTION void recon_side_irregular(int kind, Scalar eps, const IxCell& cell, bool right, Scalar* lam)
 {
+    using stag::detail::moment_weights;
+    for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+    const Scalar* v = cell.v;
+    const unsigned valid = cell.valid, ext = cell.ext;
+    auto S = [right](int j) { return right ? 3 - j : 2 + j; };
+    auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
+    // Weights at the face of the polynomial matching the cells j0 .. j0 + cnt - 1
+    // (offsets from the upwind cell), or with deriv > 0 its derivative at the
+    // centre of the upwind cell.
+    const Real ul = cell.lo[S(0)], uh = cell.hi[S(0)], D = uh - ul, um = Real(0.5) * (ul + uh);
+    auto poly = [&](int j0, int cnt, int deriv, Real* w) {
+        Real lo[5], hi[5];
+        for (int q = 0; q < cnt; ++q) {
+            lo[q] = cell.lo[S(j0 + q)];
+            hi[q] = cell.hi[S(j0 + q)];
+        }
+        const Real x = deriv ? um : cell.xf;
+        moment_weights(cnt, lo, hi, x, x, deriv, w);
+    };
+    auto value = [&](int j0, int cnt, const Real* w) {
+        Scalar s = 0;
+        for (int q = 0; q < cnt; ++q) s += w[q] * v[S(j0 + q)];
+        return s;
+    };
+    if (kind == ReconWeno5 && ok(-2) && ok(-1) && ok(0)) {
+        const bool use1 = ok(1), use2 = use1 && ok(2);
+        Real C[3][3], W[5];
+        for (int k = 0; k < 3; ++k) poly(k - 2, 3, 0, C[k]);
+        poly(-2, 5, 0, W);
+        const Real d0 = W[0] / C[0][0], d2 = W[4] / C[2][2], d1 = Real(1) - d0 - d2;
+        Scalar beta[3];
+        for (int k = 0; k < 3; ++k) {
+            Real w1[3], w2[3];
+            poly(k - 2, 3, 1, w1);
+            poly(k - 2, 3, 2, w2);
+            const Scalar p1 = value(k - 2, 3, w1), p2 = value(k - 2, 3, w2);
+            beta[k] = D * D * (p1 * p1 + p2 * p2 * D * D / 12) + D * D * D * D * p2 * p2;
+        }
+        const Scalar a0 = d0 / ((eps + beta[0]) * (eps + beta[0]));
+        const Scalar a1 = use1 ? d1 / ((eps + beta[1]) * (eps + beta[1])) : Scalar(0);
+        const Scalar a2 = use2 ? d2 / ((eps + beta[2]) * (eps + beta[2])) : Scalar(0);
+        const Scalar sum = a0 + a1 + a2;
+        const Scalar w[3] = {a0 / sum, a1 / sum, a2 / sum};
+        for (int k = 0; k < 3; ++k)
+            if (w[k] != Scalar(0))
+                for (int q = 0; q < 3; ++q) lam[S(k - 2 + q)] += w[k] * C[k][q];
+        return;
+    }
+    if (kind >= ReconWeno3 && ok(-1) && ok(0) && ok(1)) {
+        Real C[2][2], W[3];
+        for (int k = 0; k < 2; ++k) poly(k - 1, 2, 0, C[k]);
+        poly(-1, 3, 0, W);
+        const Real d0 = W[0] / C[0][0], d1 = Real(1) - d0;
+        Scalar beta[2];
+        for (int k = 0; k < 2; ++k) {
+            Real w1[2];
+            poly(k - 1, 2, 1, w1);
+            const Scalar p1 = value(k - 1, 2, w1);
+            beta[k] = D * D * p1 * p1;
+        }
+        const Scalar a0 = d0 / ((eps + beta[0]) * (eps + beta[0]));
+        const Scalar a1 = d1 / ((eps + beta[1]) * (eps + beta[1]));
+        const Scalar w0 = a0 / (a0 + a1), w1 = a1 / (a0 + a1);
+        for (int q = 0; q < 2; ++q) {
+            lam[S(-1 + q)] += w0 * C[0][q];
+            lam[S(q)] += w1 * C[1][q];
+        }
+        return;
+    }
+    if (kind >= ReconWeno3 && ok(-1) && ok(0)) {
+        Real C[2];
+        poly(-1, 2, 0, C);
+        lam[S(-1)] = C[0];
+        lam[S(0)] = C[1];
+        return;
+    }
+    lam[S(0)] = 1;
+}
+
+KOKKOS_INLINE_FUNCTION void recon_side(int kind, Scalar eps, const IxCell& cell, bool right, Scalar* lam)
+{
+    if (cell.irregular) {
+        recon_side_irregular(kind, eps, cell, right, lam);
+        return;
+    }
+    const Scalar* v = cell.v;
+    const unsigned valid = cell.valid, ext = cell.ext;
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
     // Slot of the cell at offset j from the upwind cell, counted downwind.
     auto S = [right](int j) { return right ? 3 - j : 2 + j; };
@@ -326,24 +586,44 @@ KOKKOS_INLINE_FUNCTION Scalar upwind_slope(int sw, Real delta, Scalar u)
 // The reconstruction at the face between slots 2 and 3 for velocity u: the
 // centered average, or theta(u) times the reconstruction from the left plus
 // (1 - theta(u)) times the one from the right (recon_side()).
-KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Scalar eps, const Scalar* v, unsigned valid, unsigned ext, Scalar u,
-                                  Scalar* lam)
+KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Scalar eps, const IxCell& cell, Scalar u, Scalar* lam)
 {
     if (g.kind == ReconCentered) {
         // Independent of u, so that the reconstruction stays bilinear: it
-        // reads exterior data on both sides of a boundary face.
+        // reads exterior data on both sides of a boundary face. The average
+        // of the two cells, or next to irregular cells the linear function
+        // through their averages.
         for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
         lam[2] = lam[3] = Scalar(0.5);
+        if (cell.irregular) {
+            // On uniform cells the average of the two cells is the value at
+            // the face plus h^2/6 times the second derivative; next to
+            // irregular cells three cells (the third on the inner side) give
+            // the same, so that differences of neighbouring faces stay
+            // second order.
+            const int s3 = cell.inward > 0 ? 4 : 1;
+            const Real lo[3] = {cell.lo[2], cell.lo[3], cell.lo[s3]}, hi[3] = {cell.hi[2], cell.hi[3], cell.hi[s3]};
+            Real w[3];
+            if ((cell.aidx[s3] >= 0 || ((cell.ext >> s3) & 1u)) &&
+                stag::detail::moment_weights(3, lo, hi, cell.xf, cell.xf, 0, w, cell.h * cell.h / 6)) {
+                lam[2] = w[0];
+                lam[3] = w[1];
+                lam[s3] = w[2];
+            } else if (stag::detail::moment_weights(2, lo, hi, cell.xf, cell.xf, 0, w)) {
+                lam[2] = w[0];
+                lam[3] = w[1];
+            }
+        }
         return;
     }
     const Scalar th = upwind_weight(g.upwind_switch, g.switch_width, u);
     if (th == Scalar(1) || th == Scalar(0)) {
-        recon_side(g.kind, eps, v, valid, ext, th == Scalar(0), lam);
+        recon_side(g.kind, eps, cell, th == Scalar(0), lam);
         return;
     }
     Scalar lr[ix_slots];
-    recon_side(g.kind, eps, v, valid, ext, false, lam);
-    recon_side(g.kind, eps, v, valid, ext, true, lr);
+    recon_side(g.kind, eps, cell, false, lam);
+    recon_side(g.kind, eps, cell, true, lr);
     for (int m = 0; m < ix_slots; ++m) lam[m] = th * lam[m] + (Scalar(1) - th) * lr[m];
 }
 
@@ -373,7 +653,7 @@ KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const
 {
     const Scalar u = X ? velocity(g, d, p, X, XE, mx) : Scalar(0);
     density(g, d, c, p, A, AE, ma, cell);
-    recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell.v, cell.valid, cell.ext, u, lam);
+    recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell, u, lam);
     return u;
 }
 
@@ -387,7 +667,7 @@ KOKKOS_INLINE_FUNCTION Scalar face_dir(const IxGrid& g, const IxDir& d, int c, c
 {
     const Scalar ud = velocity(g, d, p, XD, XDE, mx);
     density(g, d, c, p, A, AE, ma, cell);
-    recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell.v, cell.valid, cell.ext, ud, lam);
+    recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell, ud, lam);
     return X ? velocity(g, d, p, X, nullptr, mx) : Scalar(0);
 }
 
@@ -400,6 +680,21 @@ KOKKOS_INLINE_FUNCTION bool product_axis(const IxGrid& g, const IxGroup& gr, con
     for (int s = -1; s <= 1; ++s)
         if (!full_index(g, a, p[a] + s, along, gr.t_dual != 0)) return false;
     return true;
+}
+
+// The product correction along axis a at p from x, the product of the central
+// differences of u^b and of the density: x h_a^2 / 12 over the squared
+// distance of the neighbouring targets, x / 48 on uniform cells.
+KOKKOS_INLINE_FUNCTION Scalar product_term(const IxGrid& g, const IxGroup& gr, const int* p, int a, Scalar x)
+{
+    if (!g.ax[a].dual_uniform()) return x / Scalar(48);
+    const bool dual = gr.t_dual != 0;
+    Real lo, hi, ml, mh, pl, ph;
+    stag::detail::cell_extent(g.ax[a], p[a], true, dual, false, lo, hi);
+    stag::detail::cell_extent(g.ax[a], p[a] - 1, true, dual, false, ml, mh);
+    stag::detail::cell_extent(g.ax[a], p[a] + 1, true, dual, false, pl, ph);
+    const Real w = hi - lo, dist = Real(0.5) * (pl + ph - ml - mh);
+    return x * Scalar(w * w / (12 * dist * dist));
 }
 
 stag::detail::Box owned_box(DM dm, unsigned axes) { return stag::detail::owned_cells(dm, axes); }
@@ -564,7 +859,7 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
                                 face(g, d, c, pp, x.data(), xep, a.data(), aep, mx.data(), ma.data(), cp, lp);
                             const Scalar um =
                                 face(g, d, c, pm, x.data(), xep, a.data(), aep, mx.data(), ma.data(), cm, lm);
-                            val += (up - um) * (dot6(lp, cp.v) - dot6(lm, cm.v)) / Scalar(48);
+                            val += product_term(g, gr, p, ax, (up - um) * (dot6(lp, cp.v) - dot6(lm, cm.v)));
                         }
                         acc += d.sign * tm * val;
                     }
@@ -669,19 +964,54 @@ Scalar clipped_value(const IxGrid& g, const PetscScalar* ae, const stag::detail:
         Scalar w = 1;
         for (int a = 0; a < g.n; ++a) {
             if (!((cuts >> a) & 1u)) continue;
+            Scalar win, wnext;
+            cut_weights(g.ax[a], q[a], win, wnext);
             if ((bits >> a) & 1) {
                 kdx[a] += q[a] == 0 ? 1 : -1;
-                w *= Scalar(0.25);
+                w *= wnext;
             } else {
-                w *= Scalar(0.75);
+                w *= win;
             }
         }
         if (!in_box(L, kdx)) {
             for (int a = 0; a < 3; ++a) kdx[a] = q[a];
         }
+        // With uniform dual cells the whole cells interpolated differ in
+        // width: scale each to the width of the cell at q.
+        for (int a = 0; a < g.n; ++a)
+            if (((cuts >> a) & 1u) && kdx[a] != q[a] && g.ax[a].dual_uniform())
+                w *= whole_dual_width(g.ax[a], q[a]) / whole_dual_width(g.ax[a], kdx[a]);
         s += w * ae[L.index(kdx[0], kdx[1], kdx[2], slot)];
     }
     return s;
+}
+
+// Weights of the point value at the wall xw from point values at pos[0..m)
+// (m <= 3): point_weights() with uniform primal cells along the axis,
+// polynomial extrapolation from the positions with uniform dual cells.
+void wall_point_weights(const stag::AxisGrid& G, int m, const Real* pos, Real xw, Scalar* w)
+{
+    if (!G.dual_uniform()) {
+        point_weights(m, w);
+        return;
+    }
+    Real ww[3] = {0, 0, 0};
+    stag::detail::moment_weights(std::min(m, 3), pos, pos, xw, xw, 0, ww);
+    for (int q = 0; q < 3; ++q) w[q] = q < m ? Scalar(ww[q]) : Scalar(0);
+}
+
+// Weights of the point value at the wall xw from averages over [lo[q], hi[q]]
+// (m <= 3): average_weights() with uniform primal cells along the axis.
+void wall_average_weights(const stag::AxisGrid& G, int m, bool half, const Real* lo, const Real* hi, Real xw,
+                          Scalar* w)
+{
+    if (!G.dual_uniform()) {
+        average_weights(m, half, w);
+        return;
+    }
+    Real ww[3] = {0, 0, 0};
+    stag::detail::moment_weights(std::min(m, 3), lo, hi, xw, xw, 0, ww);
+    for (int q = 0; q < 3; ++q) w[q] = q < m ? Scalar(ww[q]) : Scalar(0);
 }
 
 // Axes other than `skip` along which a piece at p of cells extending along
@@ -712,8 +1042,10 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                  data ? data->exterior_vec() : nullptr);
     // Outflow: the flux must be at least linear across the half cell, or its
     // divergence there is inconsistent; the trace is always quadratic.
-    Scalar wout[3];
-    point_weights(g.kind == ReconUpwind && !trace ? 2 : 3, wout);
+    const int mout = g.kind == ReconUpwind && !trace ? 2 : 3;
+    // Whole width along a of the cells at index j that extend along a (dual
+    // cells): h with uniform primal cells.
+    auto width = [&](int a, int j) { return g.ax[a].dual_uniform() ? whole_dual_width(g.ax[a], j) : g.h[a]; };
     for (const auto& grp : groups_) {
         for (int nu = 0; nu < g.n; ++nu) {
             if (g.periodic[nu] || !((grp.dst_axes >> nu) & 1u)) continue;
@@ -725,12 +1057,28 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
             const IxDir& dnu = grp.dirs[dn];
             const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
             const int N = g.N[nu];
+            const stag::AxisGrid& G = g.ax[nu];
             for (int side = 0; side < 2; ++side) {
                 const bool low = side == 0;
                 if (low ? box.lo[nu] != 0 : box.hi[nu] != N) continue;
-                // Inward step and the targets at h/2, 3h/2, 5h/2 from the boundary.
+                // Inward step and the targets at h/2, 3h/2, 5h/2 from the
+                // boundary (h, 2h, 3h with uniform dual cells).
                 const int in = low ? 1 : -1;
                 const int t0 = low ? 0 : N - 1;
+                const Real xw = low ? G.origin : G.origin + G.length;
+                Scalar wout[3];
+                {
+                    const Real pos[3] = {G.centre(t0), G.centre(t0 + in), G.centre(t0 + 2 * in)};
+                    wall_point_weights(G, mout, pos, xw, wout);
+                }
+                Scalar wu[2] = {Scalar(1.5), Scalar(-0.5)};
+                if (G.dual_uniform()) {
+                    const Real pos[2] = {G.centre(t0), G.centre(t0 + in)};
+                    Real ww[2];
+                    stag::detail::moment_weights(2, pos, pos, xw, xw, 0, ww);
+                    wu[0] = ww[0];
+                    wu[1] = ww[1];
+                }
                 const int cut = low ? 0 : N; // index of the cut cells along nu
                 // Exterior cells along nu at 1, 2, 3 steps out: those extending
                 // along nu (the cut cells' row) and those normal to nu.
@@ -749,7 +1097,7 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                             auto u_at = [&](const IxDir& d) {
                                 const Scalar u0 = velocity(g, d, p0, h.x, h.xe, h.mx);
                                 if (!in_box(g.tl, p1) || N < 2) return u0;
-                                return Scalar(1.5) * u0 - Scalar(0.5) * velocity(g, d, p1, h.x, h.xe, h.mx);
+                                return wu[0] * u0 + wu[1] * velocity(g, d, p1, h.x, h.xe, h.mx);
                             };
                             const Scalar un = u_at(dnu);
                             const bool outflow = low ? un < 0 : un > 0;
@@ -766,13 +1114,17 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                     if (!in_box(g.tl, q)) break;
                                 }
                                 Scalar w[3];
-                                point_weights(m, w);
+                                {
+                                    const Real pos[3] = {G.centre(ext_normal[0]), G.centre(ext_normal[1]),
+                                                         G.centre(ext_normal[2])};
+                                    wall_point_weights(G, m, pos, xw, w);
+                                }
                                 // As densities: beyond the boundary the cells are whole even
                                 // where the piece is cut along another axis.
                                 const unsigned tcuts = cut_axes(g, ps, grp.span, 1u << nu);
                                 Scalar meas = 1;
                                 for (int a = 0; a < g.n; ++a)
-                                    if ((grp.span >> a) & 1u) meas *= g.h[a];
+                                    if ((grp.span >> a) & 1u) meas *= width(a, ps[a]);
                                 const Scalar tm = h.mt[g.mtl.index(p0[0], p0[1], p0[2], grp.mt_slot)];
                                 for (int c = 0; c < g.ncomp; ++c) {
                                     Scalar tr = 0;
@@ -811,9 +1163,11 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                 const Scalar u = u_at(d);
                                 // Full measure of the cells T + b.
                                 const unsigned FS = stag::complement(d.a_mask, g.n);
+                                // Along nu h; along b != nu the first of the two cells beside tau.
                                 Scalar meas = 1;
                                 for (int a = 0; a < g.n; ++a)
-                                    if ((FS >> a) & 1u) meas *= g.h[a];
+                                    if ((FS >> a) & 1u)
+                                        meas *= a == nu ? g.h[a] : width(a, a == d.b ? ps[a] + d.left_off : ps[a]);
                                 // Across the boundary, the outer half of the cut cell
                                 // comes first, unless the cell is cut along another axis
                                 // too (its outer part is then not a half cell).
@@ -839,24 +1193,64 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                 if (m == 0)
                                     throw Error("interior product: inflow data of dual-hosted forms need a ghost layer");
                                 const unsigned cuts = cut_axes(g, ps, FS, (1u << nu) | (1u << d.b));
+                                // The pieces along nu: their outward extents (b == nu: the outer
+                                // part of the cut cell, then whole cells), or the points where the
+                                // cells normal to nu sit; with fac the ratio of h to their widths.
+                                Real plo[3], phi[3];
+                                Scalar fac[3] = {1, 1, 1};
+                                for (int q = 0; q < 3; ++q) {
+                                    if (d.b != nu) {
+                                        plo[q] = phi[q] = G.centre(ext[q]);
+                                        continue;
+                                    }
+                                    stag::detail::cell_extent(G, ext[q], true, true, true, plo[q], phi[q]);
+                                    if (half && q == 0) {
+                                        if (low) phi[q] = xw;
+                                        else plo[q] = xw;
+                                    }
+                                    if (half && q == 0) fac[q] = 2;
+                                    if (G.dual_uniform()) fac[q] = G.h / (phi[q] - plo[q]);
+                                }
                                 Scalar w[3];
-                                if (d.b == nu) average_weights(m, half, w);
-                                else point_weights(m, w);
+                                if (d.b == nu) wall_average_weights(G, m, half, plo, phi, xw, w);
+                                else wall_point_weights(G, m, plo, xw, w);
+                                // Centered along b != nu: the two cells beside tau, the second
+                                // scaled to the width of the first.
+                                Scalar wb[2] = {Scalar(0.5), Scalar(0.5)}, rb = 1;
+                                if (d.b != nu && g.ax[d.b].dual_uniform()) {
+                                    const stag::AxisGrid& Gb = g.ax[d.b];
+                                    const int j0 = ps[d.b] + d.left_off;
+                                    Real lo[2], hi[2], ww[2];
+                                    stag::detail::cell_extent(Gb, j0, true, true, true, lo[0], hi[0]);
+                                    stag::detail::cell_extent(Gb, j0 + 1, true, true, true, lo[1], hi[1]);
+                                    const Real xt = Gb.centre(ps[d.b]);
+                                    if (stag::detail::moment_weights(2, lo, hi, xt, xt, 0, ww)) {
+                                        wb[0] = ww[0];
+                                        wb[1] = ww[1];
+                                    }
+                                    rb = (hi[0] - lo[0]) / (hi[1] - lo[1]);
+                                }
                                 for (int c = 0; c < g.ncomp; ++c) {
                                     Scalar dens = 0;
                                     for (int q = 0; q < m; ++q) {
                                         int pq[3] = {ii, jj, kk};
                                         pq[nu] = ext[q];
                                         if (d.b == nu) {
-                                            const Scalar f = half && q == 0 ? 2 : 1; // outer half: half measure
-                                            dens += f * w[q] * clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
-                                        } else {
+                                            // The outer half has half the measure.
+                                            dens += fac[q] * w[q] * clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
+                                        } else if (!g.ax[d.b].dual_uniform()) {
                                             // Centered along b: the two cells beside tau.
                                             pq[d.b] += d.left_off;
                                             Scalar s = clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
                                             ++pq[d.b];
                                             s += clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
                                             dens += w[q] * s / 2;
+                                        } else {
+                                            pq[d.b] += d.left_off;
+                                            Scalar s = wb[0] * clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
+                                            ++pq[d.b];
+                                            s += wb[1] * rb * clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
+                                            dens += w[q] * s;
                                         }
                                     }
                                     yloc[g.al.index(ps[0], ps[1], ps[2], dnu.a_slot[c])] +=
@@ -979,7 +1373,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                                 Scalar lp[ix_slots], lm[ix_slots];
                                 const Scalar up = face(g, d, c, pp, h.x, h.xe, h.a, h.ae, h.mx, h.ma, cp, lp);
                                 const Scalar um = face(g, d, c, pm, h.x, h.xe, h.a, h.ae, h.mx, h.ma, cm, lm);
-                                const Scalar du = w * (up - um) / Scalar(48);
+                                const Scalar du = product_term(g, grp, p, ax, w * (up - um));
                                 add(row, cp, lp, du);
                                 add(row, cm, lm, -du);
                             }
@@ -1014,14 +1408,14 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
         const Scalar ud = velocity(g, d, q, xd, xdx, h.mx);
         density(g, d, c, q, h.a, h.ae, h.ma, cell);
         const Scalar eps = g.eps * g.scale[d.b][c] + eps_floor;
-        recon(g, eps, cell.v, cell.valid, cell.ext, ud, lam);
+        recon(g, eps, cell, ud, lam);
         Scalar a = dot6(lam, cell.v);
         if (slope && g.kind != ReconCentered) {
             const Scalar ts = upwind_slope(g.upwind_switch, g.switch_width, ud);
             if (ts != Scalar(0)) {
                 Scalar ll[ix_slots], lr[ix_slots];
-                recon_side(g.kind, eps, cell.v, cell.valid, cell.ext, false, ll);
-                recon_side(g.kind, eps, cell.v, cell.valid, cell.ext, true, lr);
+                recon_side(g.kind, eps, cell, false, ll);
+                recon_side(g.kind, eps, cell, true, lr);
                 a += ud * ts * (dot6(ll, cell.v) - dot6(lr, cell.v));
             }
         }
@@ -1055,7 +1449,7 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
                                 int pp[3] = {i, j, k}, pm[3] = {i, j, k};
                                 ++pp[ax];
                                 --pm[ax];
-                                const Scalar da = w * (coef(d, c, pp, false) - coef(d, c, pm, false)) / Scalar(48);
+                                const Scalar da = product_term(g, grp, p, ax, w * (coef(d, c, pp, false) - coef(d, c, pm, false)));
                                 add(row, d, pp, da);
                                 add(row, d, pm, -da);
                             }
@@ -1192,7 +1586,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
                             Scalar lp[ix_slots], lm[ix_slots];
                             const Scalar up = face(g, d, c, pp, xd, xe, ad, ae, mx, ma, cp, lp);
                             const Scalar um = face(g, d, c, pm, xd, xe, ad, ae, mx, ma, cm, lm);
-                            val += (up - um) * (gather(cp, lp) - gather(cm, lm)) / Scalar(48);
+                            val += product_term(g, gr, p, ax, (up - um) * (gather(cp, lp) - gather(cm, lm)));
                         }
                         acc += d.sign * tm * val;
                     }
@@ -1262,7 +1656,7 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
                                                    : face(g, d, c, pp, xd, xe, ad, ae, mx, ma, cp, lp);
                             const Scalar um = xdir ? face_dir(g, d, c, pm, xd, xdir, xdire, ad, ae, mx, ma, cm, lm)
                                                    : face(g, d, c, pm, xd, xe, ad, ae, mx, ma, cm, lm);
-                            const Scalar du = w * (up - um) / Scalar(48);
+                            const Scalar du = product_term(g, gr, p, ax, w * (up - um));
                             scatter(cp, lp, du);
                             scatter(cm, lm, -du);
                         }
@@ -1316,7 +1710,7 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
                             Scalar lp[ix_slots], lm[ix_slots];
                             (void)face(g, d, c, pp, nullptr, nullptr, ad, ae, mx, ma, cp, lp);
                             (void)face(g, d, c, pm, nullptr, nullptr, ad, ae, mx, ma, cm, lm);
-                            const Scalar da = w * (dot6(lp, cp.v) - dot6(lm, cm.v)) / Scalar(48);
+                            const Scalar da = product_term(g, gr, p, ax, w * (dot6(lp, cp.v) - dot6(lm, cm.v)));
                             scatter(pp, da);
                             scatter(pm, -da);
                         }
@@ -1386,7 +1780,7 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
                             Scalar lp[ix_slots], lm[ix_slots];
                             (void)face_dir(g, d, cc, pp, nullptr, xdir, xdire, rd, re, mx, ma, cp, lp);
                             (void)face_dir(g, d, cc, pm, nullptr, xdir, xdire, rd, re, mx, ma, cm, lm);
-                            const Scalar da = w * (gather(cp, lp) - gather(cm, lm)) / Scalar(48);
+                            const Scalar da = product_term(g, gr, p, ax, w * (gather(cp, lp) - gather(cm, lm)));
                             scatter(pp, da);
                             scatter(pm, -da);
                         }
@@ -1443,7 +1837,7 @@ Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, cons
                                 Scalar lp[ix_slots], lm[ix_slots];
                                 (void)face_dir(g, d, cc, pp, nullptr, h.x, h.xe, h.a, h.ae, h.mx, h.ma, cp, lp);
                                 (void)face_dir(g, d, cc, pm, nullptr, h.x, h.xe, h.a, h.ae, h.mx, h.ma, cm, lm);
-                                const Scalar q = w / Scalar(48);
+                                const Scalar q = product_term(g, grp, p, ax, w);
                                 add(d, pp, cp, lp, q);
                                 add(d, pp, cm, lm, -q);
                                 add(d, pm, cp, lp, -q);
@@ -1529,7 +1923,6 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     const Complex xc = xspace.cells().complex;
     const int k = aspace.type().degree;
     const Geometry& geom = M.geometry();
-    stag::detail::require_primal_uniform(geom, "interior product");
     const auto& fx = stag_field(geom.measure(xspace.cells()));
     const auto& fa = stag_field(geom.measure(aspace.cells()));
     const auto& ft = stag_field(geom.measure(tspace.cells()));
@@ -1548,6 +1941,11 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         g.periodic[a] = info.periodic[a];
     }
     for (int a = 0; a < n; ++a) g.h[a] = uniform_spacing(geom, a);
+    if (const auto axes = stag::axis_grids(geom))
+        for (int a = 0; a < n; ++a) {
+            g.ax[a] = (*axes)[a];
+            if (g.ax[a].dual_uniform()) g.irregular = 1;
+        }
     g.xl = stag::detail::local_layout(xspace.dm());
     g.al = stag::detail::local_layout(aspace.dm());
     g.tl = stag::detail::local_layout(tspace.dm());
@@ -1599,6 +1997,8 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
             d.x_mask = MX;
             d.x_dual = xc == Complex::Dual ? 1 : 0;
             d.rep_sign = velocity == VelocityFlux ? Scalar((b % 2 == 0) ? 1 : -1) : Scalar(1);
+            d.t_span = FT;
+            d.t_dual = grp.t_dual;
             // Interpolation to the target: a point value along b and along
             // the axes T does not extend along, its average along the others.
             for (int a = 0; a < n; ++a) {

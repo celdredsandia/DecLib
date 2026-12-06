@@ -134,10 +134,11 @@ def test_trim_periodic(tmp_path, n):
 @pytest.mark.parametrize("mapping", MAPPINGS)
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_proxy_matches_proxy_reconstruction(tmp_path, n, mapping):
-    """post.proxy equals the C++ ProxyReconstruction for every reading, location, type and boundary."""
+    """post.proxy equals the C++ ProxyReconstruction for every reading, location, type and boundary,
+    with uniform primal cells and with uniform dual cells on the bounded axes."""
     seed = 0
-    for bnd in boundaries(n):
-        M = manifold(n, bnd, mapping)
+    for bnd, uniform in [(b, u) for b in boundaries(n) for u in (None, ("dual",) * n)]:
+        M = manifold(n, bnd, mapping) if uniform is None else manifold(n, bnd, mapping, uniform=uniform)
         for k in range(n + 1):
             for o in ORIENTATIONS:
                 for r in (1, 2):
@@ -384,8 +385,17 @@ def test_dual_uniform_layout(tmp_path, n, mapping):
                     assert np.allclose(lin[s][0, ..., 0], c[b] + X @ g[b], atol=1e-11)
         one = post.load_form(tmp_path / "d.h5", f"c0{o.value}")
         assert post.norms(one, "integral")[0, 0] == pytest.approx(vol * forms[f"c0{o.value}"][1][0])
-    with pytest.raises(TypeError, match="not implemented yet"):
-        post.proxy(post.load_form(tmp_path / "d.h5", f"c{n}straight"))
+    # The proxy of the linear primal-hosted n-form is exact at the dual vertices (h from the walls along x
+    # and z; it reads no neighbour along the periodic y axis, across which the field is not periodic).
+    for o in ORIENTATIONS:
+        k = n
+        if post.load_form(tmp_path / "d.h5", f"l{k}{o.value}").complex != "primal":
+            continue
+        p = post.proxy(post.load_form(tmp_path / "d.h5", f"l{k}{o.value}"), "components")
+        c, g = forms[f"l{k}{o.value}"][1:]
+        (v,) = p.values.values()
+        X = np.stack(np.meshgrid(*[m.center_coordinates(a) for a in range(n)], indexing="ij"), axis=-1)
+        assert np.allclose(v[0, ..., 0], c[0] + X @ g[0], atol=1e-11)
 
 
 def test_mesh_data(tmp_path):
