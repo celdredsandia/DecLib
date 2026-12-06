@@ -33,8 +33,15 @@ def keep(pl, *objs) -> None:
 
 
 def image_grid(mesh: MeshData):
-    """A ``pyvista.ImageData`` with the mesh's vertices as points and elements as cells."""
+    """A pyvista grid with the mesh's vertices as points and elements as cells.
+
+    A ``pyvista.ImageData`` when every axis has uniform primal cells, a
+    ``pyvista.RectilinearGrid`` otherwise; both take point and cell data in
+    the same (x fastest) order.
+    """
     pv = _pv()
+    if any(mesh.dual_uniform(a) for a in range(mesh.dim)):
+        return pv.RectilinearGrid(*(mesh.vertex_coordinates(a) for a in range(mesh.dim)))
     return pv.ImageData(dimensions=tuple(N + 1 for N in mesh.cells), spacing=mesh.spacing, origin=mesh.origin)
 
 

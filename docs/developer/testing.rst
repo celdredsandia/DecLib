@@ -104,11 +104,14 @@ machines with fewer cores.
    :math:`\langle a, \star a \rangle`, half cells at the boundary.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
-   (different spacing along each axis), periodic, bounded and mixed: every
-   cell measure is the product of its widths and each family tiles the
-   domain, coordinates and axis grids, the ``uniform`` option, the star
-   identities, and second-order convergence of the Hodge Laplacian
-   (periodic, every degree) and of the Poisson problem (bounded), on both
+   (different spacing along each axis), periodic, bounded and mixed, with
+   uniform primal cells, uniform dual cells and a mix of both: every cell
+   measure is the product of its widths (checked against the layout formulas)
+   and each family tiles the domain, coordinates, ghost mirroring and axis
+   grids, the ``uniform`` option, the interpolant, Stokes' theorem, the star identities, the
+   ``TypeError`` of the operators not yet available with uniform dual cells,
+   and second-order convergence of the Hodge Laplacian (periodic, every
+   degree) and of the Poisson problem (bounded, every layout), on both
    mappings.
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant

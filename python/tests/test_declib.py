@@ -40,10 +40,11 @@ def test_rectilinear_geometry():
     assert [geom.spacing(a) for a in range(3)] == pytest.approx([0.25, 0.1, 0.5])
     assert geom.uniform == ("primal", "primal", "primal")
     assert geom.is_orthogonal
-    # Ignored on a periodic axis; not implemented yet on a bounded one.
+    # Ignored on a periodic axis; h = L / (N + 1) on a bounded one.
     assert dl.RectilinearGeometry(topo, uniform=("primal", "dual", "primal")).uniform[1] == "primal"
-    with pytest.raises(TypeError, match="not implemented yet"):
-        dl.RectilinearGeometry(topo, uniform=("dual", "primal", "primal"))
+    gd = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), uniform=("dual", "primal", "dual"))
+    assert gd.uniform == ("dual", "primal", "dual")
+    assert [gd.spacing(a) for a in range(3)] == pytest.approx([0.2, 0.1, 3.0 / 7])
     with pytest.raises(ValueError):
         dl.RectilinearGeometry(topo, uniform=("primal", "middle", "primal"))
     # The dual n-cells tile the box.
@@ -52,6 +53,16 @@ def test_rectilinear_geometry():
     ones = star.domain.zeros()
     ones.vec.set(1.0)
     assert star(ones).vec.sum() == pytest.approx(1.5)
+    # So do they with uniform dual cells, and so do the primal n-cells.
+    Md = dl.DiscreteManifold(topo, gd)
+    for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED):
+        star = dl.HodgeStar(Md.space(0, o))
+        ones = star.domain.zeros()
+        ones.vec.set(1.0)
+        assert star(ones).vec.sum() == pytest.approx(1.5)
+    # Operators that assume uniform cells at the walls refuse the layout for now.
+    with pytest.raises(TypeError, match="not implemented yet"):
+        dl.ProxyReconstruction(Md.space(1, dl.Orientation.STRAIGHT), dl.FieldKind.ONE_FORM)
 
 
 def test_spaces_are_cached_and_typed():

@@ -53,24 +53,57 @@ class MeshData:
     uniform: tuple[str, ...] | None = None
     """The complex with uniform cells per axis, ``"primal"`` or ``"dual"``
     (``None``: ``"primal"`` on every axis, as in files of format version 1).
-    Only ``"primal"`` is supported."""
+    ``"dual"`` only matters on a non-periodic axis."""
 
     def __post_init__(self):
-        if self.uniform is not None and any(u != "primal" for u in self.uniform):
-            raise ValueError("meshes with uniform dual cells are not supported yet")
+        if self.uniform is not None:
+            if len(self.uniform) != self.dim or any(u not in ("primal", "dual") for u in self.uniform):
+                raise ValueError(f"uniform must hold 'primal' or 'dual' per axis, got {self.uniform!r}")
+
+    def dual_uniform(self, axis: int) -> bool:
+        """Whether ``axis`` is non-periodic with uniform dual cells (irregular primal cells at the walls)."""
+        return self.uniform is not None and self.uniform[axis] == "dual" and not self.periodic[axis]
 
     @property
     def spacing(self) -> tuple[float, ...]:
-        """Cell size :math:`h = L / N` per axis."""
-        return tuple(L / N for L, N in zip(self.lengths, self.cells))
+        """Uniform cell size :math:`h` per axis, :math:`L / N` (or :math:`L / (N + 1)` with uniform dual cells)."""
+        return tuple(L / (N + 1 if self.dual_uniform(a) else N)
+                     for a, (L, N) in enumerate(zip(self.lengths, self.cells)))
+
+    def vertex(self, axis: int, i) -> np.ndarray:
+        """Primal vertex plane :math:`x_i` along ``axis`` for (an array of) indices ``i``, ghost indices included."""
+        i = np.asarray(i, dtype=float)
+        o, h, N = self.origin[axis], self.spacing[axis], self.cells[axis]
+        if not self.dual_uniform(axis):
+            return o + h * i
+        x = o + h * (i + 0.5)
+        x = np.where(i < 0, o + h * (i - 0.5), x)
+        x = np.where(i > N, o + h * (i + 1.5), x)
+        x = np.where(i == 0, o, x)
+        return np.where(i == N, o + self.lengths[axis], x)
+
+    def centre(self, axis: int, i) -> np.ndarray:
+        """Dual vertex plane :math:`c_i` along ``axis`` (inside element ``i``), ghost indices included.
+
+        With uniform primal cells it is the element midpoint; with uniform
+        dual cells it is :math:`o + (i + 1) h`, a distance :math:`h` from the
+        wall for the boundary elements.
+        """
+        i = np.asarray(i, dtype=float)
+        o, h, N = self.origin[axis], self.spacing[axis], self.cells[axis]
+        if not self.dual_uniform(axis):
+            return o + h * (i + 0.5)
+        c = o + h * (i + 1)
+        c = np.where(i < 0, o + h * i, c)
+        return np.where(i >= N, o + h * (i + 2), c)
 
     def vertex_coordinates(self, axis: int) -> np.ndarray:
         """The :math:`N+1` vertex planes :math:`x_0, \\dots, x_N` along ``axis`` (also on a periodic axis)."""
-        return self.origin[axis] + self.spacing[axis] * np.arange(self.cells[axis] + 1)
+        return self.vertex(axis, np.arange(self.cells[axis] + 1))
 
     def center_coordinates(self, axis: int) -> np.ndarray:
-        """The :math:`N` element centres along ``axis``, which are also the dual vertex planes."""
-        return self.origin[axis] + self.spacing[axis] * (np.arange(self.cells[axis]) + 0.5)
+        """The :math:`N` dual vertex planes :math:`c_i` along ``axis``, one inside each element."""
+        return self.centre(axis, np.arange(self.cells[axis]))
 
     def host(self, orientation: str) -> str:
         """Complex (``"primal"`` or ``"dual"``) hosting forms of ``orientation`` (``"straight"`` or ``"twisted"``)."""
@@ -107,13 +140,13 @@ class BoundaryData:
     values: np.ndarray
 
     def coordinates(self) -> np.ndarray:
-        """Centre of each primal boundary cell, shape (cells, dim)."""
-        h = np.asarray(self.mesh.spacing)
-        o = np.asarray(self.mesh.origin)
+        """Point representing each primal boundary cell (its dual vertex plane along the spanned axes), shape (cells, dim)."""
         n = self.mesh.dim
-        idx = self.cells[:, 1:1 + n].astype(float)
+        idx = self.cells[:, 1:1 + n]
         spans = (self.cells[:, :1] >> np.arange(n)) & 1
-        return o + h * (idx + 0.5 * spans)
+        cols = [np.where(spans[:, a] == 1, self.mesh.centre(a, idx[:, a]), self.mesh.vertex(a, idx[:, a]))
+                for a in range(n)]
+        return np.stack(cols, axis=1) if n else np.zeros((len(idx), 0))
 
 
 @dataclass

@@ -11,6 +11,7 @@
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "stag/axes.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "stag/stencil.hpp"
@@ -1191,6 +1192,7 @@ std::shared_ptr<const DensityWeightedVelocity> DensityWeightedVelocity::create(S
         throw TypeError("DensityWeightedVelocity: the order of the face density must be 2 or 4, not " +
                         std::to_string(order));
     if (order == 4) {
+        stag::detail::require_primal_uniform(density_space->manifold().geometry(), "DensityWeightedVelocity");
         if (!is_rectilinear(*density_space))
             throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a rectilinear geometry");
         PetscInt sw = 0;

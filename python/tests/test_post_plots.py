@@ -20,8 +20,9 @@ from matplotlib.collections import LineCollection, PolyCollection  # noqa: E402
 from declib.post.mesh import plot_mesh  # noqa: E402
 
 
-def mesh(n, periodic, cells=(4, 3, 2), lengths=(2.0, 1.5, 1.0)):
-    return MeshData("m", n, tuple(cells[:n]), tuple(lengths[:n]), (0.0,) * n, tuple(periodic[:n]))
+def mesh(n, periodic, cells=(4, 3, 2), lengths=(2.0, 1.5, 1.0), uniform=None):
+    return MeshData("m", n, tuple(cells[:n]), tuple(lengths[:n]), (0.0,) * n, tuple(periodic[:n]),
+                    uniform=None if uniform is None else (uniform,) * n)
 
 
 def box_measure(piece, axes, n):
@@ -32,10 +33,11 @@ def box_measure(piece, axes, n):
 PERIODICITIES = [(False, False, False), (True, True, True), (False, True, False)]
 
 
+@pytest.mark.parametrize("uniform", [None, "dual"])
 @pytest.mark.parametrize("periodic", PERIODICITIES)
 @pytest.mark.parametrize("n", [1, 2, 3])
-def test_mesh_entities_counts_and_measures(n, periodic):
-    m = mesh(n, periodic)
+def test_mesh_entities_counts_and_measures(n, periodic, uniform):
+    m = mesh(n, periodic, uniform=uniform)
     vol = math.prod(m.lengths)
     for k in range(n + 1):
         p = C.mesh_entities(m, "primal", k)
@@ -197,6 +199,26 @@ def test_plot_mesh_3d():
     assert sum(d.n_lines for d in meshes if d is not None and d.n_lines) == \
         len(C.mesh_entities(m, "primal", 1, "boundary")["pieces"])
     pl.close()
+
+
+def test_dual_uniform_meshes_plot():
+    """Meshes with uniform dual cells draw their irregular boundary elements where they are."""
+    m = mesh(2, (False, True), uniform="dual")
+    fig, ax = plt.subplots()
+    plot_mesh(m, which="both", ax=ax)
+    segs = np.concatenate([c.get_segments() for c in ax.collections if isinstance(c, LineCollection)])
+    xs = np.unique(np.round(segs[:, :, 0], 12))
+    # Primal vertex planes at 0, 3h/2, 5h/2, 7h/2, L and dual planes at h, 2h, 3h, 4h (h = L / 5).
+    h = 2.0 / 5
+    for x in (0, 1.5 * h, 2.5 * h, 3.5 * h, 2.0, h, 2 * h, 3 * h, 4 * h):
+        assert np.isclose(xs, x).any(), x
+    plt.close(fig)
+    pv = pytest.importorskip("pyvista")
+    from declib.post.plot3d import image_grid
+    g = image_grid(mesh(3, (False, True, False), uniform="dual"))
+    assert isinstance(g, pv.RectilinearGrid)
+    assert np.allclose(g.x, [0, 0.6, 1.0, 1.4, 2.0])  # h = 2 / 5
+    assert isinstance(image_grid(mesh(3, (False, True, False))), pv.ImageData)
 
 
 def test_plot_mesh_from_file_and_manifold(tmp_path):

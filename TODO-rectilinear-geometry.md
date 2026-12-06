@@ -526,9 +526,13 @@ Each step is its own pull request on a new branch, with its tests and docs.
    every consumer, Python, checkpoint attribute and format version,
    `declib.post`. Anisotropic grids added to the existing tests. No
    change in numbers.
-2. **Dual-uniform layout:** `AxisGrid` positions and widths, ghost mirror,
+2. **(Done.) Dual-uniform layout:** `AxisGrid` positions and widths, ghost mirror,
    all geometry methods; identity and convergence tests on both layouts
-   (I.1–I.3); docs and diagrams of the layouts.
+   (I.1–I.3); docs and diagrams of the layouts. The consumers of step 3
+   throw `TypeError` on dual-uniform bounded axes until then. Measured: the
+   Poisson problem stays second order on both layouts (approached from
+   below for primal-hosted unknowns, 1.70 -> 1.86 in 2D mixed), so no
+   corrected star entry was added.
 3. **Extrusion and its relatives on irregular boundary cells:** the
    per-index tables (E.2–E.5), proxy, velocity gradient, face density;
    `interior_convergence` options; I.4.

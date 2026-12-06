@@ -71,13 +71,13 @@ def extent(mesh, mask: int) -> tuple[int, ...]:
 
 
 def axis_coordinates(mesh, mask: int, axis: int) -> np.ndarray:
-    """Coordinates along ``axis`` of the centres of the primal cells of stratum ``mask``."""
-    h = mesh.spacing[axis]
-    n = extent(mesh, mask)[axis]
-    i = np.arange(n, dtype=float)
-    if mask >> axis & 1:
-        i += 0.5
-    return mesh.origin[axis] + h * i
+    """Coordinates along ``axis`` of the points representing the cells of stratum ``mask``.
+
+    Along a spanned axis this is the dual vertex plane inside the primal
+    cell (its midpoint with uniform primal cells), otherwise the vertex plane.
+    """
+    i = np.arange(extent(mesh, mask)[axis])
+    return mesh.centre(axis, i) if mask >> axis & 1 else mesh.vertex(axis, i)
 
 
 def coordinates(mesh, mask: int) -> tuple[np.ndarray, ...]:
@@ -94,22 +94,24 @@ def axis_lengths(mesh, mask: int, axis: int, complex: str) -> np.ndarray:
     """Length along ``axis`` of each cell stored on stratum ``mask`` (1 where the cell does not extend along it).
 
     Primal cells extend along the axes of ``mask``, dual cells along the
-    others; a dual cell crossing a boundary plane of a non-periodic axis is a
-    half cell along that axis.
+    others; a dual cell crossing a boundary plane of a non-periodic axis is
+    cut off at the wall along that axis.
     """
-    h = mesh.spacing[axis]
     n = extent(mesh, mask)[axis]
     spans = bool(mask >> axis & 1)
+    i = np.arange(n)
     if complex == "primal":
-        return np.full(n, h if spans else 1.0)
+        return mesh.vertex(axis, i + 1) - mesh.vertex(axis, i) if spans else np.ones(n)
     if complex != "dual":
         raise ValueError(f"complex must be 'primal' or 'dual', got {complex!r}")
     if spans:
         return np.ones(n)
-    out = np.full(n, h)
+    lo = mesh.centre(axis, i - 1)
+    hi = mesh.centre(axis, i)
     if not mesh.periodic[axis]:
-        out[0] = out[-1] = 0.5 * h
-    return out
+        lo = np.maximum(lo, mesh.origin[axis])
+        hi = np.minimum(hi, mesh.origin[axis] + mesh.lengths[axis])
+    return hi - lo
 
 
 def measures(mesh, mask: int, complex: str) -> np.ndarray:
@@ -162,20 +164,21 @@ def _intervals(mesh, axis: int, i: int, spans_primal: bool, complex: str):
     axis. A dual cell crossing plane 0 of a periodic axis wraps around the
     domain and comes back as two pieces, one at each end.
     """
-    h, o, N = mesh.spacing[axis], mesh.origin[axis], mesh.cells[axis]
+    o, L, N = mesh.origin[axis], mesh.lengths[axis], mesh.cells[axis]
+    x = lambda j: float(mesh.vertex(axis, j))
+    c = lambda j: float(mesh.centre(axis, j))
     if complex == "primal":
         if spans_primal:
-            return [(o + i * h, o + (i + 1) * h)]
-        return [(o + i * h, o + i * h)]
-    if spans_primal:  # the dual cell sits at the primal cell's centre along this axis
-        c = o + (i + 0.5) * h
-        return [(c, c)]
-    lo, hi = o + (i - 0.5) * h, o + (i + 0.5) * h
+            return [(x(i), x(i + 1))]
+        return [(x(i), x(i))]
+    if spans_primal:  # the dual cell sits at the dual vertex plane inside the primal cell
+        return [(c(i), c(i))]
+    lo, hi = c(i - 1), c(i)
     if mesh.periodic[axis]:
         if i == 0:
-            return [(o, o + 0.5 * h), (o + (N - 0.5) * h, o + N * h)]
+            return [(o, c(0)), (c(N - 1), o + L)]
         return [(lo, hi)]
-    return [(max(lo, o), min(hi, o + N * h))]
+    return [(max(lo, o), min(hi, o + L))]
 
 
 def _on_boundary_plane(mesh, mask: int, idx) -> list[tuple[int, int]]:
@@ -317,8 +320,6 @@ def mesh_entities(mesh, complex: str, k: int, part: str = "all", include_half_ce
     if part not in ("all", "interior", "boundary"):
         raise ValueError(f"part must be 'all', 'interior' or 'boundary', got {part!r}")
     n = mesh.dim
-    h = np.asarray(mesh.spacing)
-    origin = np.asarray(mesh.origin)
     pieces, piece_cell, centers, storage, primal, kinds, axes_list = [], [], [], [], [], [], []
     for cell in cell_boxes(mesh, complex, k):
         is_bnd = cell["kind"] == "boundary" or (include_half_cells and cell["kind"] == "half")
@@ -330,7 +331,8 @@ def mesh_entities(mesh, complex: str, k: int, part: str = "all", include_half_ce
             piece_cell.append(c)
         pm = cell["primal"]
         spans = np.array([pm[0] >> a & 1 for a in range(n)], dtype=float)
-        centers.append(origin + h * (np.array(pm[1:1 + n], dtype=float) + 0.5 * spans))
+        centers.append(np.array([mesh.centre(a, pm[1 + a]) if spans[a] else mesh.vertex(a, pm[1 + a])
+                                 for a in range(n)], dtype=float))
         storage.append(cell["storage"])
         primal.append(pm)
         kinds.append(cell["kind"])

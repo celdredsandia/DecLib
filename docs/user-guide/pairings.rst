@@ -8,7 +8,7 @@ and is built from a topological pairing and a Hodge star.
 
 On a grid with boundaries each comes twice. The pairing and inner product
 of the *domain* act on the form spaces of :math:`M` and sum over primal
-cells and the dual cells that cross them (half cells at the boundary). The
+cells and the dual cells that cross them (cut at the boundary). The
 pairing and inner product of the *boundary* act on the boundary form
 spaces of :math:`\partial M`, whose cells are the primal cells that lie in
 the boundary and the extended dual cells that lie in the boundary, the cells

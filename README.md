@@ -22,8 +22,10 @@ Implemented and tested on CPU (OpenMP backend):
   orientation hosted on the primal grid (`GridMapping::straight_on_primal()`
   or `GridMapping::twisted_on_primal()`).
 - Rectilinear Cartesian geometry (`RectilinearGeometry`), with its own uniform
-  spacing along each axis: cell measures, coordinates, and the de Rham map
-  that integrates a smooth form over cells.
+  spacing along each axis and, on each bounded axis, uniform primal cells
+  (half dual cells at the walls) or uniform dual cells (irregular boundary
+  elements): cell measures, coordinates, and the de Rham map that integrates
+  a smooth form over cells.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
@@ -146,8 +148,8 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, non-diagonal Hodge stars, uniform dual cells on bounded axes, mapped
-geometries,
+forms, non-diagonal Hodge stars, the interior product and proxies on meshes
+with uniform dual cells on bounded axes, mapped geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 

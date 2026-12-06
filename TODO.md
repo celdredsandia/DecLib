@@ -9,8 +9,10 @@ move finished capabilities into the status list of `README.md` (see
 Interfaces that are declared but not implemented throw when they are built:
 `HodgeScheme::Galerkin` and `HodgeScheme::HighOrder`,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products with twisted arguments, `RectilinearGeometry` with uniform
-dual cells on a non-periodic axis, and `Backend::Plex` spaces.
+identity, wedge products with twisted arguments, the interior product, Lie
+derivative, `ProxyReconstruction`, `VelocityGradient` and the fourth-order
+`DensityWeightedVelocity` on a mesh with uniform dual cells on a non-periodic
+axis, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -88,11 +90,13 @@ high-order Hodge stars; its decisions are recorded at its end. Stretched
 (non-uniform) tensor-product spacing will be done with curvilinear grids.
 
 `stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
-primal cells) is the only geometry; it replaced `UniformGeometry`
-(step 1 of the plan). Still to do:
+primal or uniform dual cells per bounded axis) is the only geometry; it
+replaced `UniformGeometry` (steps 1 and 2 of the plan). Still to do:
 
-- uniform dual cells on bounded axes, the extrusion near irregular boundary
-  cells and the high-order Hodge stars (steps 2-5 of the plan);
+- the extrusion, proxies, velocity gradient and fourth-order face density
+  near the irregular boundary cells of uniform dual cells (they throw
+  `TypeError` there now), and the high-order Hodge stars (steps 3-5 of the
+  plan);
 - stretched (non-uniform) tensor-product spacing, as part of curvilinear grids;
 - mapped (curvilinear) geometry from a smooth map of the reference grid.
 
