@@ -2,7 +2,7 @@
 
 This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that exists now, how they are tested and
-documented, and the choices left open. When the work is done this file is
+documented, and the decisions taken on it (section L). When the work is done this file is
 deleted and the matching items of `TODO.md` are removed or narrowed.
 
 Scope, as requested:
@@ -36,7 +36,7 @@ Contents
 - I. Tests
 - J. Documentation
 - K. Order of work
-- L. Open questions for Chris (defaults to confirm)
+- L. Decisions
 
 ---
 
@@ -179,7 +179,7 @@ one, with its two irregular cells against the walls. This is the only
 layout in which every inner dual cell has the same width; see L.2.
 
 On a periodic axis both layouts are the same uniform grid, so `uniform` is
-ignored there (see L.2 for whether to reject a non-default value instead).
+ignored there (L.2).
 
 ### B.4 Ghost layers
 
@@ -329,7 +329,7 @@ points (0-cells) need nothing, which is why `H0`/`H0bar` are diagonal. The
 one exception is `H1bar`, which PAM leaves diagonal although its source
 spans an axis. I read component `d` of a straight 1-form as the edge along
 axis `d` (the shift in `compute_H1` is along `d`), which makes `H1` this
-rule too; this is worth a quick confirmation (L.4).
+rule too (L.4).
 
 The stencils are symmetric with positive symbols (`(26 - 2 cos t)/24 >= 1`,
 and `>= 1` for the 6th-order one), so each star is symmetric positive
@@ -360,12 +360,16 @@ spanning the complement `A^c`:
 - **Direction and inverse:** each primal-dual pair gets one stencil star,
   and the opposite direction is its exact inverse (a solve), so that
   `star star = (-1)^{k(n-k)}`, `codifferential` is the exact adjoint of
-  `d` and every identity that holds for the diagonal star still holds. The
-  stencil goes on the direction whose source cells span more axes (ties,
-  the middle degree in even dimension, on the straight-to-twisted
-  direction), which reproduces PAM's `H1`, `H2` and `H2bar`; `H0` becomes
-  the inverse of `H2bar` instead of a diagonal. The alternative, PAM's own
-  practice, is an independent stencil in both directions; see L.4.
+  `d` and every identity that holds for the diagonal star still holds
+  (Chris, L.4: keep the codifferential exact). **The user chooses, for each
+  primal-dual pair (each primal cell dimension `ks`), which direction is
+  the sparse stencil star and which is the dense one (the inverse
+  solve).** The default puts the stencil on the direction whose source
+  cells span more axes (ties, the middle degree in even dimension, on the
+  primal-to-dual direction), which reproduces PAM's `H1`, `H2` and
+  `H2bar`; `H0` then becomes the inverse of `H2bar` instead of a diagonal.
+  Independent stencils in both directions (PAM's own practice) are not
+  offered.
 - **Bundles:** the same stencil per fiber component.
 - **Anisotropy:** the 1D coefficients are dimensionless, so different
   `h_a` per axis change only the measure ratio.
@@ -374,7 +378,7 @@ spanning the complement `A^c`:
 
 Near a non-periodic wall the stencil reaches irregular cells (half dual
 cells on a primal-uniform axis, `3h/2` primal cells on a dual-uniform
-axis) and cells outside the domain. Recommended treatment (L.3):
+axis) and cells outside the domain. Chosen treatment (L.3):
 **symmetric truncation**. Rows and columns of cells whose stencil would
 reach an irregular or outside cell keep only the diagonal (second-order)
 entry, and the couplings to them are removed from their neighbours'
@@ -395,9 +399,19 @@ symmetry; summation-by-parts closures could keep both and are a TODO item.
       HodgeScheme scheme = HodgeScheme::Diagonal;
       int order = 4;                                    // 2, 4, 6 for HighOrder
       HighOrderVariant variant = HighOrderVariant::Pam; // or Full
+      // Per primal cell dimension ks = 0..3: the complex whose cells are
+      // the source of the sparse stencil star of that primal-dual pair
+      // (Primal: primal -> dual is the stencil, dual -> primal its inverse
+      // solve; Dual: the reverse). nullopt: the default rule of G.2.
+      std::array<std::optional<Complex>, 4> sparse_from{};
       HodgeOptions(HodgeScheme s = HodgeScheme::Diagonal);
   };
   ```
+
+  The choice is per pair, so one `HodgeOptions` passed to
+  `codifferential` or `hodge_laplacian` fixes every star they build
+  consistently, and the Hodge star of a pair and the star of the opposite
+  direction always agree on which one is the solve.
 
   `HodgeStar::create`, `codifferential`, `hodge_laplacian`, `mass` and
   the Python mirrors take `HodgeOptions`. Order 2 is the diagonal star.
@@ -414,7 +428,7 @@ symmetry; summation-by-parts closures could keep both and are a TODO item.
   the scalings swapped: matrix-free, as the capability contract asks.
 - **Assembly:** COO from the tensor product of the 1D tables (exact
   sparsity: up to `5^|axes|` entries per row).
-- **Inverse direction:** a `LinearOperator` that applies the inverse with
+- **Dense direction:** a `LinearOperator` that applies the inverse with
   `KSPCG` + Jacobi on the assembled stencil star (condition number below
   1.2 per axis for the 4th-order stencils, below 1.6 in 3D, so a handful
   of iterations), with the
@@ -471,7 +485,9 @@ bounded cases cover primal-uniform, dual-uniform and mixed axes.
    conservation and energy identities unchanged.
 5. **High-order stars** (`test_hodge_star.cpp`): symmetry and positive
    definiteness (matrix and `x^T S x`), `star star = ±1` through the
-   inverse, matrix-free transpose against the assembled transpose, PAM's
+   inverse for both choices of `sparse_from` on every pair (and
+   `codifferential` the exact adjoint of `d` with either), matrix-free
+   transpose against the assembled transpose, PAM's
    2D `H1`, `H2`, `H2bar` reproduced entry for entry by the `Pam` variant
    with additive combination (as a check of the stencils, L.4), and
    convergence: star of the de Rham map against the de Rham map of the
@@ -523,48 +539,29 @@ Each step is its own pull request on a new branch, with its tests and docs.
    on both layouts, measured rates, docs; delete this file and update
    `TODO.md`.
 
-## L. Open questions for Chris (defaults to confirm)
+## L. Decisions
 
-1. **Replace or keep `UniformGeometry`.** Default: remove it (C++ and
-   Python) in step 1; `RectilinearGeometry` with default options is the
-   same geometry, and old checkpoints still load. Alternative: keep
-   `UniformGeometry` as a factory that returns a primal-uniform
-   `RectilinearGeometry`.
-2. **The dual-uniform layout.** Default: `h = L / (N + 1)`, irregular
+Chris answered the open questions in review on 2026-12-06:
+
+1. **`UniformGeometry` is removed** (C++ and Python) in step 1.
+   `RectilinearGeometry`'s default options reproduce the existing geometry
+   exactly, and old checkpoints still load.
+2. **Dual-uniform layout as proposed:** `h = L / (N + 1)`, irregular
    primal cells of `3h/2` at the walls, the dual vertex of each boundary
-   cell at `h` from the wall (not at the cell's centre), as in B.3; the
-   per-axis option is named `uniform` and takes `Complex::Primal` or
-   `Complex::Dual`, and is ignored on periodic axes. Sub-questions: reject
-   `Complex::Dual` on a periodic axis instead of ignoring it? Add a
-   corrected star entry for the off-centre boundary cells only if the
-   measured rates need it?
-3. **Boundaries for the high-order star.** Default: symmetric truncation
-   to the diagonal entry in a band of one or two cells per wall (keeps the
-   star symmetric positive definite, second order there), with
-   summation-by-parts closures as a TODO item. Alternative: one-sided
-   high-order rows (full order, not symmetric).
-4. **High-order star variants.** Defaults:
-   - variant `Pam` (deconvolve along the source axes only, as in the
-     linked code) as the default, plus a `Full` variant that also
-     convolves to the target cell average, which is consistent with the de
-     Rham map at full order for every degree;
-   - tensor-product combination across axes (truly 6th order), not
-     PAM's additive one (the same at 4th order);
-   - one stencil per primal-dual pair, on the direction whose source spans
-     more axes, with the opposite direction its exact inverse (a solve),
-     so `star star = ±1` and the adjointness of `codifferential` stay
-     exact. PAM instead uses independent stencils both ways (no solve,
-     but `star star = ±1 + O(h^p)` and `codifferential` no longer the
-     exact adjoint of `d`); offer that as an option?
-   - and to confirm my reading of PAM's `H1`: component `d` of a
-     straight 1-form lives on the edges along axis `d`, so `H1`
-     deconvolves along the edge.
-5. **API for the order.** Default: `HodgeOptions { scheme, order,
-   variant }` implicitly constructible from `HodgeScheme`, so existing
-   calls compile unchanged. Alternative: enum values `HighOrder4`,
-   `HighOrder6`.
-6. **Arbitrary stretched spacing.** Default: not now; `AxisGrid` is
-   closed form (uniform plus one irregular cell per wall), and general
-   tensor-product spacing stays in `TODO.md`. The geometry methods would
-   accept it easily; the reconstructions and the high-order stars are what
-   would need non-uniform weights everywhere.
+   cell at `h` from the wall. The per-axis option `uniform` is *ignored* on
+   periodic axes (not rejected). A corrected star entry for the off-centre
+   boundary cells is added only if the measured rates need it.
+3. **Symmetric truncation** at walls for the high-order star;
+   summation-by-parts closures go to `TODO.md`.
+4. **Exact codifferential:** one stencil star per primal-dual pair with the
+   opposite direction its exact inverse, and the user chooses, per pair,
+   which direction is sparse and which is the dense inverse solve
+   (`HodgeOptions::sparse_from`, G.4). No independent two-way stencils.
+   The other points of this question drew no objection and stay as
+   proposed: variant `Pam` by default plus `Full`; tensor-product
+   combination across axes; component `d` of a straight 1-form on the
+   edges along axis `d` (PAM's `H1` deconvolves along the edge).
+5. **`HodgeOptions`** implicitly constructible from `HodgeScheme`, as
+   proposed.
+6. **Stretched spacing** is out of scope here; it will be part of a
+   general curvilinear grid task later (`TODO.md`).

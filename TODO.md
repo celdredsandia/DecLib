@@ -83,11 +83,13 @@ on dual-hosted spaces, with the convergence tests of
 
 `TODO-rectilinear-geometry.md` plans the rectilinear geometry (per-axis
 spacing, primal- or dual-uniform layouts on bounded axes) together with the
-high-order Hodge stars; the decisions at its end are open.
+high-order Hodge stars; its decisions are recorded at its end. Stretched
+(non-uniform) tensor-product spacing will be done with curvilinear grids.
 
 `stag::UniformGeometry` is the only geometry. Still to do:
 
-- rectilinear geometry, with tensor-product (non-uniform) spacing;
+- rectilinear geometry with uniform spacing per axis (planned, above);
+- stretched (non-uniform) tensor-product spacing, as part of curvilinear grids;
 - mapped (curvilinear) geometry from a smooth map of the reference grid.
 
 Both keep the `Geometry` interface. Mapped geometries are not orthogonal,
