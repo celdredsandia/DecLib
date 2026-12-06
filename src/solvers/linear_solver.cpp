@@ -349,6 +349,9 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     DECLIB_PETSC(KSPSetFromOptions(ksp_));
     if (!is_shell(pmat_) && !problem_->is_single() && has_nested_splits(*W, options_.field_splits))
         configure_nested_splits(ksp_, *W, options_.field_splits);
+    // A singular block system makes its Schur complement singular too.
+    if (!is_shell(pmat_) && !problem_->is_single() && W->size() == 2)
+        set_schur_null_spaces(ksp_, problem_->null_space(), problem_->transpose_null_space());
 }
 
 void LinearSolver::assemble_schur()
@@ -567,6 +570,8 @@ void LinearSolver::setup_transpose()
     DECLIB_PETSC(KSPSetFromOptions(ksp_t_));
     if (!is_shell(pmat_t_) && !problem_->is_single() && has_nested_splits(*problem_->range(), options_.field_splits))
         configure_nested_splits(ksp_t_, *problem_->range(), options_.field_splits);
+    if (!is_shell(pmat_t_) && !problem_->is_single() && problem_->range()->size() == 2)
+        set_schur_null_spaces(ksp_t_, problem_->transpose_null_space(), problem_->null_space());
 }
 
 SolveResult LinearSolver::solve_transpose(const MultiForm& b, MultiForm& x)

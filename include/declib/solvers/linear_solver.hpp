@@ -197,6 +197,11 @@ public:
      * Hodge Laplacian of 0-forms, \f$\star^{-1} d^T \star d\f$, the kernel is
      * the constants and the kernel of the transpose is \f$\star\f$ applied
      * to them (the dual cell measures).
+     *
+     * For a two-component system with a Schur factorization, LinearSolver
+     * also gives the second components of the vectors to the Schur
+     * complement (which is singular too: \f$(a, b)\f$ in the kernel gives
+     * \f$S b = 0\f$ when \f$A_{00}\f$ is nonsingular).
      * @throws TypeError if the spaces differ from the domain and range.
      */
     void set_null_space(NullSpace kernel, NullSpace transpose_kernel = {});

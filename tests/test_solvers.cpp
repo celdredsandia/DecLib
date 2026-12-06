@@ -243,6 +243,74 @@ TEST(LinearSolver, MixedPoissonWithAnExactSchurComplement)
         }
 }
 
+// A singular block system has a singular Schur complement: on a periodic
+// grid the mixed Poisson system has the kernel (0, constants), and the
+// solver gives the Schur complement the u parts of the null space, so its
+// inner solve (here GMRES with algebraic multigrid) converges.
+TEST(LinearSolver, SchurComplementGetsTheNullSpace)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            SCOPED_TRACE(std::to_string(n) + "D " + test::mapping_name(m));
+            const auto M = test::make_manifold(n, cells(n), true, m);
+            const MultiOpPtr A = mixed_poisson(M, primal_of(m));
+            // A consistent right-hand side: A of a random multi-form.
+            MultiForm x0(A->domain());
+            x0[0] = test::random_form(A->domain()->component(0));
+            x0[1] = test::random_form(A->domain()->component(1));
+            const MultiForm b = (*A)(x0);
+            auto problem = LinearProblem::create(A, b);
+            problem->set_schur_preconditioner(schur_of(A));
+            // (0, constants) is also in the kernel of the transpose.
+            problem->set_null_space(NullSpace::constants(A->domain(), 1), NullSpace::constants(A->range(), 1));
+            set_option("-sn_pc_fieldsplit_schur_fact_type", "full");
+            set_option("-sn_fieldsplit_sigma_ksp_type", "preonly");
+            set_option("-sn_fieldsplit_sigma_pc_type", "jacobi");
+            set_option("-sn_fieldsplit_u_ksp_type", "gmres");
+            set_option("-sn_fieldsplit_u_ksp_rtol", "1e-12");
+            set_option("-sn_fieldsplit_u_pc_type", "gamg");
+            set_option("-sn_ksp_type", "fgmres");
+            LinearSolver solver(PETSC_COMM_WORLD, {.prefix = "sn_", .rtol = 1e-10, .throw_on_divergence = false});
+            solver.set_problem(problem);
+            for (const char* opt : {"-sn_pc_fieldsplit_schur_fact_type", "-sn_fieldsplit_sigma_ksp_type",
+                                    "-sn_fieldsplit_sigma_pc_type", "-sn_fieldsplit_u_ksp_type",
+                                    "-sn_fieldsplit_u_ksp_rtol", "-sn_fieldsplit_u_pc_type", "-sn_ksp_type"})
+                clear_option(opt);
+            // The Schur complement and its preconditioner carry the constants.
+            PC pc;
+            ASSERT_PETSC(KSPGetPC(solver.ksp(), &pc));
+            PetscInt nsub = 0;
+            KSP* sub = nullptr;
+            ASSERT_PETSC(PCFieldSplitSchurGetSubKSP(pc, &nsub, &sub));
+            ASSERT_EQ(nsub, 2);
+            Mat S, Sp;
+            ASSERT_PETSC(KSPGetOperators(sub[1], &S, &Sp));
+            ASSERT_PETSC(PetscFree(sub));
+            const Form one = pointwise::constant(A->domain()->component(1), 1);
+            for (Mat mat : {S, Sp}) {
+                MatNullSpace ns = nullptr, tns = nullptr;
+                ASSERT_PETSC(MatGetNullSpace(mat, &ns));
+                ASSERT_PETSC(MatGetTransposeNullSpace(mat, &tns));
+                ASSERT_NE(ns, nullptr);
+                ASSERT_NE(tns, nullptr);
+                PetscBool has_const;
+                PetscInt nvec;
+                const Vec* vecs;
+                ASSERT_PETSC(MatNullSpaceGetVecs(ns, &has_const, &nvec, &vecs));
+                ASSERT_EQ(nvec, 1);
+                Scalar c;
+                ASSERT_PETSC(VecDot(vecs[0], one.global_vec(), &c));
+                EXPECT_NEAR(std::abs(c), one.norm2(), 1e-10 * one.norm2());
+            }
+            MultiForm x(A->domain());
+            const SolveResult r = solver.solve(x);
+            EXPECT_TRUE(r.converged) << "reason " << r.reason << " after " << r.iterations;
+            MultiForm res = (*A)(x);
+            res.axpy(-1, b);
+            EXPECT_LT(res.norm_max(), 1e-7 * std::max<Real>(1, b.norm_max()));
+        }
+}
+
 TEST(LinearSolver, IdentityAndDiagonalProblemsNeedNoKSP)
 {
     for (int n = 1; n <= 3; ++n)

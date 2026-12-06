@@ -68,4 +68,11 @@ void configure_nested_splits(KSP ksp, const MultiFormSpace& W, const SplitGroups
 /// Attach the null space and the transpose null space (if not empty) to A.
 void set_null_spaces(MPI_Comm comm, Mat A, const NullSpace& kernel, const NullSpace& transpose_kernel);
 
+/// If ksp's preconditioner is a two-way Schur field split, give the Schur
+/// complement (its operator and preconditioner matrices) the second
+/// components of the kernel and transpose kernel vectors as its null
+/// spaces: if (a, b) is in the kernel of A and A00 is nonsingular, then
+/// a = -A00^{-1} A01 b and S b = 0. Sets up ksp (KSPSetUp) when needed.
+void set_schur_null_spaces(KSP ksp, const NullSpace& kernel, const NullSpace& transpose_kernel);
+
 } // namespace declib::solver_detail

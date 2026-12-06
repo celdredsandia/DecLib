@@ -172,6 +172,15 @@ is :math:`\star 1`, the dual cell measures:
 The quickstart solves the periodic Poisson problem with the constants alone,
 which is enough for a consistent right-hand side.
 
+A singular block system has a singular Schur complement. For a two-component
+problem preconditioned with a Schur factorization, the solver gives the Schur
+complement and its preconditioner matrix the second components of the null
+space and transpose null space vectors: if :math:`(a, b)` is in the kernel
+and :math:`A_{00}` is nonsingular, then :math:`a = -A_{00}^{-1} A_{01} b` and
+:math:`S b = 0`. The inner solve of the Schur complement then converges, with
+algebraic multigrid too, for the mixed Hodge Laplacian on a periodic grid,
+whose kernel is :math:`(0, h)` for the harmonic forms :math:`h`.
+
 Transposed solves
 -----------------
 
