@@ -204,7 +204,7 @@ def test_plot_mesh_from_file_and_manifold(tmp_path):
     if not dl.CheckpointFile.available():
         pytest.skip("DecLib++ built without HDF5")
     topo = dl.StagTopology((3, 2), boundary=dl.Boundary.GHOSTED)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(3.0, 2.0)))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(3.0, 2.0)))
     with dl.CheckpointFile(tmp_path / "m.h5", "w") as f:
         f.save(M, "mesh")
     a = n_segments(plot_mesh(tmp_path / "m.h5"))
@@ -230,7 +230,7 @@ def dl():
 def write(dl, path, n, cells, bnd, mapping=None, **forms):
     """Save forms built by callables M -> Form on one mesh; returns {name: FormData}."""
     topo = dl.StagTopology(cells, boundary=bnd)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(1.0,) * n), mapping)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.0,) * n), mapping)
     with dl.CheckpointFile(path, "w") as f:
         f.save(M, "mesh")
         for name, make in forms.items():
@@ -386,7 +386,7 @@ def test_plot_2d_update_in_place(dl, tmp_path):
     S = dl.Orientation.STRAIGHT
     path = tmp_path / "t.h5"
     topo = dl.StagTopology((4, 4), boundary=dl.Boundary.GHOSTED)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     with dl.CheckpointFile(path, "w") as f:
         f.save(M, "mesh")
         for s in range(2):
@@ -486,7 +486,7 @@ def write_series(dl, path, n, steps=4, cells=6):
     """A travelling wave u (0-form) and a 1-form w saved at ``steps`` times on a periodic mesh."""
     S = dl.Orientation.STRAIGHT
     topo = dl.StagTopology((cells,) * n, boundary=dl.Boundary.PERIODIC)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     with dl.CheckpointFile(path, "w") as f:
         f.save(M, "mesh")
         for s in range(steps):

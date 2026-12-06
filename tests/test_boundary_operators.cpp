@@ -25,9 +25,9 @@ std::shared_ptr<const DiscreteManifold> box_manifold(int n, std::array<PetscInt,
         for (int a = 0; a < Dim; ++a) o.cells[a] = N[a];
         o.boundary.fill(stag::Boundary::Ghosted);
         auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
-        typename stag::UniformGeometry<Dim>::Options g;
+        typename stag::RectilinearGeometry<Dim>::Options g;
         for (int a = 0; a < Dim; ++a) g.lengths[a] = L[a];
-        return DiscreteManifold::create(topo, stag::UniformGeometry<Dim>::create(topo, g), m);
+        return DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, g), m);
     };
     switch (n) {
     case 1: return build.template operator()<1>();

@@ -14,7 +14,7 @@ int main(int argc, char** argv)
         constexpr double pi = std::numbers::pi;
 
         auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, {.cells = {64, 64}});
-        auto geom = stag::UniformGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
+        auto geom = stag::RectilinearGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
         auto M = DiscreteManifold::create(topo, geom);
 
         auto V0 = M->space(0, Orientation::Straight);  // primal vertices

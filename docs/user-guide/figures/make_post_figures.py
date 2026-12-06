@@ -80,7 +80,7 @@ def field_figures():
 
     def mesh(n, N, bnd):
         topo = dl.StagTopology((N,) * n, boundary=bnd)
-        return dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+        return dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
 
     # 1D: primal and dual 0- and 1-forms on a bounded grid.
     M = mesh(1, 10, dl.Boundary.GHOSTED)

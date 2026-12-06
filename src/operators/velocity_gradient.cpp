@@ -8,7 +8,7 @@
 #include "declib/operators/interior_product.hpp"
 #include "declib/operators/proxy.hpp"
 #include "declib/stag/detail/layout.hpp"
-#include "declib/stag/uniform_geometry.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
@@ -21,10 +21,8 @@ namespace sd = stag::detail;
 
 Real spacing_of(const Geometry& g, int axis)
 {
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(&g)) return u->spacing(axis);
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(&g)) return u->spacing(axis);
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(&g)) return u->spacing(axis);
-    throw TypeError("VelocityGradient: only uniform geometries are supported");
+    if (const auto axes = stag::axis_grids(g)) return (*axes)[axis].h;
+    throw TypeError("VelocityGradient: only rectilinear geometries are supported");
 }
 
 struct Term {

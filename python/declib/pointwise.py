@@ -21,7 +21,7 @@ Examples
 >>> import declib as dl
 >>> from declib import pointwise as pw
 >>> topo = dl.StagTopology(cells=(8, 8))
->>> M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+>>> M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
 >>> V = M.space(0, dl.Orientation.STRAIGHT)
 >>> x = pw.constant(V, 0.5)
 >>> y = pw.exp(-x * x) + 1.0

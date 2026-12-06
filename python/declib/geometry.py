@@ -38,10 +38,12 @@ class Geometry:
         return self._impl.is_orthogonal()
 
 
-class UniformGeometry(Geometry):
-    """Uniformly spaced Cartesian geometry on a :class:`~declib.topology.StagTopology`.
+class RectilinearGeometry(Geometry):
+    """Cartesian geometry with its own uniform spacing along each axis.
 
-    Mirror of :cpp:class:`declib::stag::UniformGeometry`.
+    Mirror of :cpp:class:`declib::stag::RectilinearGeometry`. Axis ``a`` has
+    spacing :math:`h_a = L_a / N_a`, independent of the other axes; equal
+    spacings give the uniform grid.
 
     Parameters
     ----------
@@ -51,34 +53,48 @@ class UniformGeometry(Geometry):
         Domain extent per axis; defaults to the unit box.
     origin : sequence of float, optional
         Low corner; defaults to the origin.
+    uniform : sequence of str, optional
+        The complex with uniform cells along each axis, ``"primal"`` or
+        ``"dual"``; defaults to ``"primal"`` everywhere. Ignored on periodic
+        axes. ``"dual"`` on a non-periodic axis is not implemented yet and
+        raises :class:`TypeError`.
     """
 
     def __init__(self, topology: StagTopology, lengths: Sequence[float] | None = None,
-                 origin: Sequence[float] | None = None):
+                 origin: Sequence[float] | None = None, uniform: Sequence[str] | None = None):
         n = topology.dimension
         lengths = tuple(lengths) if lengths is not None else (1.0,) * n
         origin = tuple(origin) if origin is not None else (0.0,) * n
-        if len(lengths) != n or len(origin) != n:
-            raise ValueError(f"lengths and origin need {n} entries")
+        uniform = tuple(uniform) if uniform is not None else ("primal",) * n
+        if len(lengths) != n or len(origin) != n or len(uniform) != n:
+            raise ValueError(f"lengths, origin and uniform need {n} entries")
+        for u in uniform:
+            if u not in ("primal", "dual"):
+                raise ValueError(f"uniform entries must be 'primal' or 'dual', not {u!r}")
         self.topology = topology
-        self._impl = _core.UniformGeometry(topology._impl, lengths, origin)
+        self._impl = _core.RectilinearGeometry(topology._impl, lengths, origin, list(uniform))
 
     @classmethod
-    def _from_impl(cls, topology: StagTopology, impl) -> UniformGeometry:
+    def _from_impl(cls, topology: StagTopology, impl) -> RectilinearGeometry:
         out = cls.__new__(cls)
         out.topology, out._impl = topology, impl
         return out
 
     def spacing(self, axis: int) -> float:
-        """Grid spacing :math:`h_i = L_i / N_i` along ``axis``."""
+        """Width :math:`h_a` of the uniform cells along ``axis``."""
         return self._impl.spacing(axis)
 
     @property
     def lengths(self) -> tuple[float, ...]:
-        """Domain extent :math:`L_i` per axis."""
-        return tuple(self._impl.uniform_extent()[0])
+        """Domain extent :math:`L_a` per axis."""
+        return tuple(self._impl.rectilinear_extent()[0])
 
     @property
     def origin(self) -> tuple[float, ...]:
         """Low corner of the domain."""
-        return tuple(self._impl.uniform_extent()[1])
+        return tuple(self._impl.rectilinear_extent()[1])
+
+    @property
+    def uniform(self) -> tuple[str, ...]:
+        """The complex with uniform cells along each axis (``"primal"`` on periodic axes)."""
+        return tuple(self._impl.rectilinear_extent()[2])

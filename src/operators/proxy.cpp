@@ -8,7 +8,7 @@
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
-#include "declib/stag/uniform_geometry.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
@@ -38,10 +38,8 @@ int basis_index(unsigned axes, int n)
 
 Real spacing_of(const Geometry& g, int axis)
 {
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(&g)) return u->spacing(axis);
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(&g)) return u->spacing(axis);
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(&g)) return u->spacing(axis);
-    throw TypeError("ProxyReconstruction: only uniform geometries are supported; others are not implemented yet");
+    if (const auto axes = stag::axis_grids(g)) return (*axes)[axis].h;
+    throw TypeError("ProxyReconstruction: only rectilinear geometries are supported; others are not implemented yet");
 }
 
 struct Term {

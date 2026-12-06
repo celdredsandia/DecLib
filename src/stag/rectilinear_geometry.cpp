@@ -1,4 +1,4 @@
-#include "declib/stag/uniform_geometry.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -95,55 +95,100 @@ int num_basis(int n, int k)
     return nb;
 }
 
+// Extent along one axis of the cell with index i hosted on `host`: the
+// primal extent [x_i, x_{i+1}] or the dual extent [c_{i-1}, c_i] when the
+// cell extends along the axis, else the point x_i (primal) or c_i (dual).
+void cell_extent(const AxisGrid& g, int i, bool extends, Complex host, double& lo, double& hi)
+{
+    if (!extends) {
+        lo = hi = host == Complex::Primal ? g.vertex(i) : g.centre(i);
+    } else if (host == Complex::Primal) {
+        lo = g.vertex(i);
+        hi = g.vertex(i + 1);
+    } else {
+        lo = g.centre(i - 1);
+        hi = g.centre(i);
+    }
+}
+
+// The part of [lo, hi] inside the domain along the axis (unchanged on a periodic axis).
+void clip_to_domain(const AxisGrid& g, double& lo, double& hi)
+{
+    lo = std::max(lo, static_cast<double>(g.low()));
+    hi = std::min(hi, static_cast<double>(g.high()));
+}
+
 } // namespace
 
 template <int Dim>
-UniformGeometry<Dim>::UniformGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options)
+RectilinearGeometry<Dim>::RectilinearGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options)
     : topology_(std::move(topology)), options_(options)
 {
     for (int a = 0; a < Dim; ++a) {
         if (options_.lengths[a] == 0) options_.lengths[a] = 1;
-        if (options_.lengths[a] < 0) throw Error("UniformGeometry: lengths must be positive");
+        if (options_.lengths[a] < 0) throw Error("RectilinearGeometry: lengths must be positive");
+        const bool periodic = topology_->periodic(a);
+        if (periodic) options_.uniform[a] = Complex::Primal;
+        if (options_.uniform[a] == Complex::Dual)
+            throw TypeError("RectilinearGeometry: uniform dual cells on a non-periodic axis are not implemented yet");
+        AxisGrid& g = axes_[a];
+        g.N = static_cast<int>(topology_->options().cells[a]);
+        g.periodic = periodic;
+        g.origin = options_.origin[a];
+        g.length = options_.lengths[a];
+        g.h = g.length / static_cast<Real>(g.N);
     }
 }
 
 template <int Dim>
-std::shared_ptr<const UniformGeometry<Dim>> UniformGeometry<Dim>::create(std::shared_ptr<const Topology<Dim>> topology,
+std::shared_ptr<const RectilinearGeometry<Dim>> RectilinearGeometry<Dim>::create(std::shared_ptr<const Topology<Dim>> topology,
                                                                          const Options& options)
 {
-    if (!topology) throw Error("UniformGeometry: null topology");
-    return std::shared_ptr<const UniformGeometry<Dim>>(new UniformGeometry<Dim>(std::move(topology), options));
+    if (!topology) throw Error("RectilinearGeometry: null topology");
+    return std::shared_ptr<const RectilinearGeometry<Dim>>(new RectilinearGeometry<Dim>(std::move(topology), options));
 }
 
 template <int Dim>
-UniformGeometry<Dim>::~UniformGeometry() = default;
+RectilinearGeometry<Dim>::~RectilinearGeometry() = default;
 
 template <int Dim>
-Real UniformGeometry<Dim>::spacing(int axis) const
+Real RectilinearGeometry<Dim>::spacing(int axis) const
 {
-    return options_.lengths.at(axis) / static_cast<Real>(topology_->options().cells.at(axis));
+    return axes_.at(axis).h;
 }
 
 template <int Dim>
-Real UniformGeometry<Dim>::length(int axis) const
+Real RectilinearGeometry<Dim>::length(int axis) const
 {
     return options_.lengths.at(axis);
 }
 
 template <int Dim>
-Real UniformGeometry<Dim>::origin(int axis) const
+Real RectilinearGeometry<Dim>::origin(int axis) const
 {
     return options_.origin.at(axis);
 }
 
 template <int Dim>
-const declib::Topology& UniformGeometry<Dim>::topology() const noexcept
+Complex RectilinearGeometry<Dim>::uniform_complex(int axis) const
+{
+    return options_.uniform.at(axis);
+}
+
+template <int Dim>
+const AxisGrid& RectilinearGeometry<Dim>::axis(int axis) const
+{
+    return axes_.at(axis);
+}
+
+template <int Dim>
+const declib::Topology& RectilinearGeometry<Dim>::topology() const noexcept
 {
     return *topology_;
 }
 
 template <int Dim>
-const CellField& UniformGeometry<Dim>::measure(CellSet cells) const
+const CellField& RectilinearGeometry<Dim>::measure(CellSet cells) const
 {
     std::lock_guard lock(mutex_);
     const auto key = std::make_pair(static_cast<int>(cells.complex), cells.k);
@@ -167,15 +212,11 @@ const CellField& UniformGeometry<Dim>::measure(CellSet cells) const
                     for (int ax = 0; ax < Dim; ++ax) {
                         const bool in_primal = (s.axes >> ax) & 1u;
                         if (cells.complex == Complex::Primal) {
-                            if (in_primal) m *= spacing(ax);
+                            if (in_primal) m *= axes_[ax].primal_width(idx[ax]);
                         } else if (!in_primal) {
-                            // Dual cell spans this axis; half cells on non-periodic boundary planes,
-                            // full cells in the ghost layers beyond them.
-                            Real h = spacing(ax);
-                            if (!topology_->periodic(ax) &&
-                                (idx[ax] == 0 || idx[ax] == topology_->options().cells[ax]))
-                                h *= 0.5;
-                            m *= h;
+                            // The part inside the domain for cut dual cells,
+                            // whole cells in the ghost layers beyond them.
+                            m *= axes_[ax].dual_width(idx[ax]);
                         }
                     }
                     a[layout.index(i, j, k, slot)] = m;
@@ -188,7 +229,7 @@ const CellField& UniformGeometry<Dim>::measure(CellSet cells) const
 }
 
 template <int Dim>
-const CellField& UniformGeometry<Dim>::coordinates(Complex complex) const
+const CellField& RectilinearGeometry<Dim>::coordinates(Complex complex) const
 {
     std::lock_guard lock(mutex_);
     const int key = static_cast<int>(complex);
@@ -209,7 +250,7 @@ const CellField& UniformGeometry<Dim>::coordinates(Complex complex) const
                 const int idx[3] = {i, j, k};
                 for (int ax = 0; ax < Dim; ++ax)
                     a[layout.index(i, j, k, slots.s[si][ax])] =
-                        origin(ax) + (idx[ax] + (complex == Complex::Dual ? 0.5 : 0.0)) * spacing(ax);
+                        complex == Complex::Dual ? axes_[ax].centre(idx[ax]) : axes_[ax].vertex(idx[ax]);
             }
     DECLIB_PETSC(VecRestoreArray(field->local_vec(), &a));
     const CellField& ref = *field;
@@ -218,10 +259,10 @@ const CellField& UniformGeometry<Dim>::coordinates(Complex complex) const
 }
 
 template <int Dim>
-void UniformGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrature quad) const
+void RectilinearGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrature quad) const
 {
     const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&out.space());
-    if (!space) throw TypeError("UniformGeometry::de_rham: form is not on a structured grid of this dimension");
+    if (!space) throw TypeError("RectilinearGeometry::de_rham: form is not on a structured grid of this dimension");
     const FormType& t = out.type();
     const Complex host = out.space().cells().complex;
     const int r = t.bundle.rank();
@@ -253,21 +294,9 @@ void UniformGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrat
                     // Cell extent per axis: [lo, hi] (lo == hi on axes it does not span).
                     double lo[3], hi[3];
                     for (int ax = 0; ax < Dim; ++ax) {
-                        const double h = spacing(ax);
-                        const double xi = origin(ax) + idx[ax] * h;
-                        if (!((cell_axes >> ax) & 1u)) {
-                            lo[ax] = hi[ax] = host == Complex::Primal ? xi : xi + 0.5 * h;
-                        } else if (host == Complex::Primal) {
-                            lo[ax] = xi;
-                            hi[ax] = xi + h;
-                        } else {
-                            lo[ax] = xi - 0.5 * h;
-                            hi[ax] = xi + 0.5 * h;
-                            if (!topology_->periodic(ax)) {
-                                lo[ax] = std::max(lo[ax], origin(ax));
-                                hi[ax] = std::min(hi[ax], origin(ax) + length(ax));
-                            }
-                        }
+                        const bool extends = (cell_axes >> ax) & 1u;
+                        cell_extent(axes_[ax], idx[ax], extends, host, lo[ax], hi[ax]);
+                        if (extends && host == Complex::Dual) clip_to_domain(axes_[ax], lo[ax], hi[ax]);
                     }
                     std::vector<Scalar> acc(static_cast<std::size_t>(r), 0);
                     integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
@@ -280,11 +309,11 @@ void UniformGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrat
 }
 
 template <int Dim>
-void UniformGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
+void RectilinearGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
                                             Quadrature quad) const
 {
     const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&out.space());
-    if (!space) throw TypeError("UniformGeometry::de_rham_boundary: form is not on a structured grid of this dimension");
+    if (!space) throw TypeError("RectilinearGeometry::de_rham_boundary: form is not on a structured grid of this dimension");
     if (out.space().cells().complex != Complex::Dual)
         throw TypeError("natural boundary data needs a form hosted on the dual complex");
     if (!region.label_name().empty()) throw TypeError("structured grids have no labelled boundary regions");
@@ -343,19 +372,13 @@ void UniformGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const Bou
                         const int idx[3] = {i, j, k};
                         double lo[3], hi[3];
                         for (int ax = 0; ax < Dim; ++ax) {
-                            const double h = spacing(ax);
-                            const double xi = origin(ax) + idx[ax] * h;
+                            const AxisGrid& g = axes_[ax];
                             if (ax == nb) {
-                                lo[ax] = hi[ax] = side == Side::Low ? origin(ax) : origin(ax) + length(ax);
-                            } else if (!((cell_axes >> ax) & 1u)) {
-                                lo[ax] = hi[ax] = xi + 0.5 * h;
+                                lo[ax] = hi[ax] = side == Side::Low ? g.low() : g.high();
                             } else {
-                                lo[ax] = xi - 0.5 * h;
-                                hi[ax] = xi + 0.5 * h;
-                                if (!topology_->periodic(ax)) {
-                                    lo[ax] = std::max(lo[ax], origin(ax));
-                                    hi[ax] = std::min(hi[ax], origin(ax) + length(ax));
-                                }
+                                const bool extends = (cell_axes >> ax) & 1u;
+                                cell_extent(g, idx[ax], extends, Complex::Dual, lo[ax], hi[ax]);
+                                if (extends) clip_to_domain(g, lo[ax], hi[ax]);
                             }
                         }
                         integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
@@ -375,7 +398,7 @@ struct AxisPoint {
 };
 
 template <int Dim>
-std::unique_ptr<CellField> UniformGeometry<Dim>::pair_average(const Material& material, int ks,
+std::unique_ptr<CellField> RectilinearGeometry<Dim>::pair_average(const Material& material, int ks,
                                                               Complex straight_host) const
 {
     if (&material.geometry() != this) throw TypeError("Material: the material lives on another geometry");
@@ -428,7 +451,7 @@ std::unique_ptr<CellField> UniformGeometry<Dim>::pair_average(const Material& ma
                     int c = cell[ax];
                     const int N = static_cast<int>(cells[ax]);
                     if (topology_->periodic(ax)) c = ((c % N) + N) % N;
-                    xv[ax] = origin(ax) + (c + 0.5) * spacing(ax);
+                    xv[ax] = axes_[ax].centre(c);
                 } else {
                     xv[ax] = wrap(ax, x[ax]);
                 }
@@ -450,8 +473,8 @@ std::unique_ptr<CellField> UniformGeometry<Dim>::pair_average(const Material& ma
                     bool empty = false;
                     double centre[3] = {0, 0, 0};
                     for (int ax = 0; ax < Dim; ++ax) {
-                        const double h = spacing(ax);
-                        const double xi = origin(ax) + idx[ax] * h;
+                        const AxisGrid& ag = axes_[ax];
+                        const double xi = ag.vertex(idx[ax]);
                         const int N = static_cast<int>(cells[ax]);
                         auto& p = pts[ax];
                         p.clear();
@@ -459,16 +482,17 @@ std::unique_ptr<CellField> UniformGeometry<Dim>::pair_average(const Material& ma
                             for (int q = 0; q < npts; ++q) p.push_back({lo + qx[q] * (hi - lo), qw[q] * (hi - lo), cell});
                         };
                         if ((s.axes >> ax) & 1u) {
-                            // The primal cell spans [x_i, x_i + h].
-                            centre[ax] = xi + 0.5 * h;
+                            // The primal cell spans [x_i, x_{i+1}].
+                            const double xn = ag.vertex(idx[ax] + 1);
+                            centre[ax] = 0.5 * (xi + xn);
                             if (!topology_->periodic(ax) && (idx[ax] < 0 || idx[ax] >= N)) empty = true;
-                            else add(xi, xi + h, idx[ax]);
+                            else add(xi, xn, idx[ax]);
                         } else {
-                            // The dual cell spans [x_i - h/2, x_i + h/2], cut at the boundary.
+                            // The dual cell spans [c_{i-1}, c_i], cut at the boundary.
                             centre[ax] = xi;
                             const bool per = topology_->periodic(ax);
-                            if (per || (idx[ax] >= 1 && idx[ax] <= N)) add(xi - 0.5 * h, xi, idx[ax] - 1);
-                            if (per || (idx[ax] >= 0 && idx[ax] <= N - 1)) add(xi, xi + 0.5 * h, idx[ax]);
+                            if (per || (idx[ax] >= 1 && idx[ax] <= N)) add(ag.centre(idx[ax] - 1), xi, idx[ax] - 1);
+                            if (per || (idx[ax] >= 0 && idx[ax] <= N - 1)) add(xi, ag.centre(idx[ax]), idx[ax]);
                             if (p.empty()) empty = true;
                         }
                     }
@@ -526,12 +550,12 @@ std::unique_ptr<CellField> UniformGeometry<Dim>::pair_average(const Material& ma
 }
 
 template <int Dim>
-std::function<void(std::span<const Real>, std::span<Real>)> UniformGeometry<Dim>::interpolant(const Form& f) const
+std::function<void(std::span<const Real>, std::span<Real>)> RectilinearGeometry<Dim>::interpolant(const Form& f) const
 {
     const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&f.space());
     if (!space || &f.space().manifold().geometry() != this)
-        throw TypeError("UniformGeometry::interpolant: the form is not on this geometry");
-    if (f.type().degree != 0) throw TypeError("UniformGeometry::interpolant: needs a 0-form");
+        throw TypeError("RectilinearGeometry::interpolant: the form is not on this geometry");
+    if (f.type().degree != 0) throw TypeError("RectilinearGeometry::interpolant: needs a 0-form");
     const bool on_cells = f.space().cells().complex == Complex::Dual;
     const int r = f.type().bundle.rank();
     // Number of value points per axis: cells, or vertices (N + 1 unless periodic).
@@ -611,10 +635,10 @@ std::function<void(std::span<const Real>, std::span<Real>)> UniformGeometry<Dim>
 }
 
 template <int Dim>
-void UniformGeometry<Dim>::de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad) const
+void RectilinearGeometry<Dim>::de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad) const
 {
     const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&form.space());
-    if (!space) throw TypeError("UniformGeometry::de_rham_exterior: form is not on a structured grid of this dimension");
+    if (!space) throw TypeError("RectilinearGeometry::de_rham_exterior: form is not on a structured grid of this dimension");
     bool open = false;
     for (int ax = 0; ax < Dim; ++ax) open = open || !topology_->periodic(ax);
     if (!open) throw TypeError("exterior values need a non-periodic axis; the grid is periodic in every direction");
@@ -665,25 +689,15 @@ void UniformGeometry<Dim>::de_rham_exterior(const FormFunction& omega, const For
                     double lo[3], hi[3], ilo[3], ihi[3];
                     bool inside = true;
                     for (int ax = 0; ax < Dim; ++ax) {
-                        const double h = spacing(ax);
-                        const double xi = origin(ax) + idx[ax] * h;
+                        const AxisGrid& g = axes_[ax];
                         const bool extends = (cell_axes >> ax) & 1u;
-                        if (!extends) {
-                            lo[ax] = hi[ax] = host == Complex::Primal ? xi : xi + 0.5 * h;
-                        } else if (host == Complex::Primal) {
-                            lo[ax] = xi;
-                            hi[ax] = xi + h;
-                        } else {
-                            lo[ax] = xi - 0.5 * h;
-                            hi[ax] = xi + 0.5 * h;
-                        }
+                        cell_extent(g, idx[ax], extends, host, lo[ax], hi[ax]);
                         ilo[ax] = lo[ax];
                         ihi[ax] = hi[ax];
                         if (!topology_->periodic(ax)) {
-                            const double x0 = origin(ax), x1 = origin(ax) + length(ax);
-                            ilo[ax] = std::max(lo[ax], x0);
-                            ihi[ax] = std::min(hi[ax], x1);
-                            const double tol = 1e-12 * h;
+                            const double x0 = g.low(), x1 = g.high();
+                            clip_to_domain(g, ilo[ax], ihi[ax]);
+                            const double tol = 1e-12 * g.h;
                             if (extends ? ihi[ax] <= ilo[ax] : (lo[ax] < x0 - tol || lo[ax] > x1 + tol)) inside = false;
                         }
                     }
@@ -700,8 +714,28 @@ void UniformGeometry<Dim>::de_rham_exterior(const FormFunction& omega, const For
     DECLIB_PETSC(VecRestoreArray(ext, &a));
 }
 
-template class UniformGeometry<1>;
-template class UniformGeometry<2>;
-template class UniformGeometry<3>;
+template class RectilinearGeometry<1>;
+template class RectilinearGeometry<2>;
+template class RectilinearGeometry<3>;
+
+namespace {
+
+template <int Dim>
+bool copy_axes(const declib::Geometry& geometry, std::array<AxisGrid, 3>& out)
+{
+    const auto* g = dynamic_cast<const RectilinearGeometry<Dim>*>(&geometry);
+    if (!g) return false;
+    for (int a = 0; a < Dim; ++a) out[a] = g->axis(a);
+    return true;
+}
+
+} // namespace
+
+std::optional<std::array<AxisGrid, 3>> axis_grids(const declib::Geometry& geometry)
+{
+    std::array<AxisGrid, 3> out{};
+    if (copy_axes<1>(geometry, out) || copy_axes<2>(geometry, out) || copy_axes<3>(geometry, out)) return out;
+    return std::nullopt;
+}
 
 } // namespace declib::stag

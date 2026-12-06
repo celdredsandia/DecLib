@@ -11,7 +11,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
-#include "declib/stag/uniform_geometry.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
 #include "stag/stencil.hpp"
@@ -429,12 +429,10 @@ const stag::detail::StagCellField& stag_field(const CellField& f)
     return *s;
 }
 
-// Spacing along axis a of a uniform geometry, 0 for any other.
+// Spacing along axis a of a rectilinear geometry, 0 for any other.
 Real uniform_spacing(const Geometry& g, int a)
 {
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(&g)) return u->spacing(a);
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(&g)) return u->spacing(a);
-    if (const auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(&g)) return u->spacing(a);
+    if (const auto axes = stag::axis_grids(g)) return (*axes)[a].h;
     return 0;
 }
 
@@ -705,7 +703,7 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
     const IxGrid& g = grid_;
     for (int a = 0; a < g.n; ++a)
         if (!g.periodic[a] && !(g.h[a] > 0))
-            throw TypeError("interior product: boundary fluxes of dual-hosted forms need a uniform geometry");
+            throw TypeError("interior product: boundary fluxes of dual-hosted forms need a rectilinear geometry");
     const bool ext_x = X.has_exterior_values();
     // Flux: the exterior values of alpha (layout al); trace: those of the
     // traced form, in the layout of the targets (tl).

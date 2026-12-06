@@ -64,7 +64,7 @@ enum class ProxyLocation {
  * affine fields and second order.
  *
  * Its matrix is assembled once at creation; apply() is a matrix-vector
- * product. Only uniform geometries are supported.
+ * product. Only rectilinear geometries are supported.
  */
 class ProxyReconstruction final : public LinearOperator {
 public:

@@ -212,11 +212,13 @@ File layout
 
 The file layout is documented in the reference of
 :cpp:class:`declib::CheckpointFile` and versioned by the root attribute
-``declib_format_version`` (currently 1). A file with a newer version than
-the library knows is refused. In short:
+``declib_format_version`` (currently 2). A file with a newer version than
+the library knows is refused; files of version 1, which predate the
+``uniform`` attribute, load with uniform primal cells. In short:
 
 - ``/meshes/<mesh>`` is a group whose attributes describe the mesh: cells,
-  boundaries, lengths, origin, mapping, and the decomposition that wrote it;
+  boundaries, lengths, origin, the complex with uniform cells per axis
+  (``uniform``), mapping, and the decomposition that wrote it;
 - ``/forms/<form>`` is a group whose attributes give the form's mesh and
   type, with one dataset per stratum named after the primal cells that
   store the values (``vertex``, ``edge_x``, ..., ``face_xy``, ...,
@@ -237,7 +239,7 @@ Datasets without it are not implemented yet (see ``TODO.md``).
 Restrictions
 ------------
 
-Only structured grids with a uniform geometry are saved; saving another
+Only structured grids with a rectilinear geometry are saved; saving another
 manifold throws ``TypeError``. Unstructured grids (DMPlex) are not
 implemented yet. Every member function is collective on the file's
 communicator.

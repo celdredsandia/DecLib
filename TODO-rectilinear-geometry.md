@@ -521,7 +521,7 @@ bounded cases cover primal-uniform, dual-uniform and mixed axes.
 
 Each step is its own pull request on a new branch, with its tests and docs.
 
-1. **`RectilinearGeometry` replaces `UniformGeometry`**, primal-uniform
+1. **(Done.) `RectilinearGeometry` replaces `UniformGeometry`**, primal-uniform
    only: `AxisGrid`, the rewritten geometry methods, `axis_grids()` in
    every consumer, Python, checkpoint attribute and format version,
    `declib.post`. Anisotropic grids added to the existing tests. No

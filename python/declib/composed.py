@@ -9,7 +9,7 @@ instead of computing a form:
 >>> import declib as dl
 >>> from declib import pointwise as pw
 >>> topo = dl.StagTopology(cells=(8, 8))
->>> M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+>>> M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
 >>> V0 = M.space(0, dl.Orientation.STRAIGHT)
 >>> d0 = dl.ExteriorDerivative(V0)
 >>> f = dl.Expr.argument(V0, "f")

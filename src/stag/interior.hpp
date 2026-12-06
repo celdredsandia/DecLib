@@ -92,7 +92,7 @@ struct IxGrid {
     int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
-    Real h[3] = {0, 0, 0}; // grid spacing on uniform geometries, 0 otherwise
+    Real h[3] = {0, 0, 0}; // grid spacing on rectilinear geometries, 0 otherwise
     stag::detail::LocalLayout xl, al, tl, mxl, mal, mtl;
 };
 
@@ -140,7 +140,7 @@ public:
     //
     // u^b(tau) is extrapolated linearly from the two nearest targets.
     // add_boundary_fluxes() adds both parts to y; assemble_boundary_closure()
-    // gives the matrix of the outflow part, t -> y. Uniform geometries only.
+    // gives the matrix of the outflow part, t -> y. Rectilinear geometries only.
     //
     // The same pieces carry the trace of a dual-hosted form, for its
     // derivative: in this kernel for d alpha (targets: the cells of alpha,

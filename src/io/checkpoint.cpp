@@ -27,7 +27,7 @@ namespace {
 
 namespace h = io::detail;
 
-constexpr long long format_version = 1;
+constexpr long long format_version = 2;
 const char* const axis_letters = "xyz";
 
 // ------------------------------------------------------------ names
@@ -101,6 +101,7 @@ struct MeshInfo {
     long long stencil_width = 1;
     Real lengths[3] = {1, 1, 1};
     Real origin[3] = {0, 0, 0};
+    Complex uniform[3] = {Complex::Primal, Complex::Primal, Complex::Primal};
     bool straight_on_primal = true;
     std::vector<long long> ranks;
     std::vector<long long> ownership[3];
@@ -117,7 +118,7 @@ bool same_mesh(const MeshInfo& a, const MeshInfo& b)
         return false;
     for (int i = 0; i < a.dim; ++i)
         if (a.cells[i] != b.cells[i] || a.boundary[i] != b.boundary[i] || !same_real(a.lengths[i], b.lengths[i]) ||
-            !same_real(a.origin[i], b.origin[i]))
+            !same_real(a.origin[i], b.origin[i]) || a.uniform[i] != b.uniform[i])
             return false;
     return true;
 }
@@ -127,9 +128,9 @@ bool fill_info(const DiscreteManifold& M, MeshInfo& info)
 {
     const auto* topo = dynamic_cast<const stag::Topology<Dim>*>(&M.topology());
     if (!topo) return false;
-    const auto* geom = dynamic_cast<const stag::UniformGeometry<Dim>*>(&M.geometry());
+    const auto* geom = dynamic_cast<const stag::RectilinearGeometry<Dim>*>(&M.geometry());
     if (!geom)
-        throw TypeError("CheckpointFile: only meshes with a UniformGeometry can be saved; other geometries are not "
+        throw TypeError("CheckpointFile: only meshes with a RectilinearGeometry can be saved; other geometries are not "
                         "implemented yet");
     const auto& o = topo->options();
     info.dim = Dim;
@@ -139,6 +140,7 @@ bool fill_info(const DiscreteManifold& M, MeshInfo& info)
         info.boundary[a] = o.boundary[a];
         info.lengths[a] = geom->length(a);
         info.origin[a] = geom->origin(a);
+        info.uniform[a] = geom->uniform_complex(a);
         info.ranks.push_back(static_cast<long long>(own[a].size()));
         info.ownership[a].assign(own[a].begin(), own[a].end());
     }
@@ -165,8 +167,11 @@ void write_mesh(PetscViewer v, const std::string& g, const MeshInfo& m)
     h::write_attr(v, g, "dual_boundary", std::string("extended")); // the only dual closure; kept for the layout
     h::write_attr(v, g, "stencil_width", m.stencil_width);
     h::write_attr(v, g, "mapping", std::string(m.straight_on_primal ? "straight_on_primal" : "twisted_on_primal"));
-    h::write_attr(v, g, "geometry", std::string("uniform"));
+    h::write_attr(v, g, "geometry", std::string("rectilinear"));
     h::write_array_attr(v, g, "lengths", std::span<const Real>(m.lengths, static_cast<std::size_t>(m.dim)));
+    std::string u;
+    for (int a = 0; a < m.dim; ++a) u += std::string(a ? "," : "") + (m.uniform[a] == Complex::Dual ? "dual" : "primal");
+    h::write_attr(v, g, "uniform", u);
     h::write_array_attr(v, g, "origin", std::span<const Real>(m.origin, static_cast<std::size_t>(m.dim)));
     h::write_array_attr(v, g, "ranks", std::span<const long long>(m.ranks));
     for (int a = 0; a < m.dim; ++a)
@@ -178,7 +183,10 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
     if (!h::has_group(v, g)) throw Error("checkpoint file: no mesh " + g);
     MeshInfo m;
     if (h::read_string_attr(v, g, "backend") != "stag") throw Error("checkpoint file: unsupported backend in " + g);
-    if (h::read_string_attr(v, g, "geometry") != "uniform") throw Error("checkpoint file: unsupported geometry in " + g);
+    // Format version 1 wrote "uniform": a rectilinear geometry with uniform primal cells.
+    const std::string geometry = h::read_string_attr(v, g, "geometry");
+    if (geometry != "uniform" && geometry != "rectilinear")
+        throw Error("checkpoint file: unsupported geometry in " + g);
     m.dim = static_cast<int>(h::read_int_attr(v, g, "dim"));
     if (m.dim < 1 || m.dim > 3) throw Error("checkpoint file: bad dimension in " + g);
     const auto cells = h::read_int_array_attr(v, g, "cells");
@@ -193,6 +201,15 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
         m.lengths[a] = lengths[static_cast<std::size_t>(a)];
         m.origin[a] = origin[static_cast<std::size_t>(a)];
         m.boundary[a] = boundary_of(bnd[static_cast<std::size_t>(a)]);
+    }
+    if (geometry == "rectilinear") {
+        const auto uni = split(h::read_string_attr(v, g, "uniform"), ',');
+        if (uni.size() != cells.size()) throw Error("checkpoint file: inconsistent mesh attributes in " + g);
+        for (int a = 0; a < m.dim; ++a) {
+            const std::string& c = uni[static_cast<std::size_t>(a)];
+            if (c != "primal" && c != "dual") throw Error("checkpoint file: bad uniform complex in " + g);
+            m.uniform[a] = c == "dual" ? Complex::Dual : Complex::Primal;
+        }
     }
     if (h::read_string_attr(v, g, "dual_boundary") != "extended")
         throw Error("checkpoint file: unsupported dual boundary in " + g);
@@ -219,12 +236,13 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
     }
     o.stencil_width = static_cast<int>(m.stencil_width);
     auto topo = stag::Topology<Dim>::create(comm, o);
-    typename stag::UniformGeometry<Dim>::Options go;
+    typename stag::RectilinearGeometry<Dim>::Options go;
     for (int a = 0; a < Dim; ++a) {
         go.lengths[a] = m.lengths[a];
         go.origin[a] = m.origin[a];
+        go.uniform[a] = m.uniform[a];
     }
-    auto geom = stag::UniformGeometry<Dim>::create(topo, go);
+    auto geom = stag::RectilinearGeometry<Dim>::create(topo, go);
     return DiscreteManifold::create(topo, geom,
                                     m.straight_on_primal ? GridMapping::straight_on_primal()
                                                          : GridMapping::twisted_on_primal());

@@ -9,7 +9,8 @@ move finished capabilities into the status list of `README.md` (see
 Interfaces that are declared but not implemented throw when they are built:
 `HodgeScheme::Galerkin` and `HodgeScheme::HighOrder`,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
+identity, wedge products with twisted arguments, `RectilinearGeometry` with uniform
+dual cells on a non-periodic axis, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -86,9 +87,12 @@ spacing, primal- or dual-uniform layouts on bounded axes) together with the
 high-order Hodge stars; its decisions are recorded at its end. Stretched
 (non-uniform) tensor-product spacing will be done with curvilinear grids.
 
-`stag::UniformGeometry` is the only geometry. Still to do:
+`stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
+primal cells) is the only geometry; it replaced `UniformGeometry`
+(step 1 of the plan). Still to do:
 
-- rectilinear geometry with uniform spacing per axis (planned, above);
+- uniform dual cells on bounded axes, the extrusion near irregular boundary
+  cells and the high-order Hodge stars (steps 2-5 of the plan);
 - stretched (non-uniform) tensor-product spacing, as part of curvilinear grids;
 - mapped (curvilinear) geometry from a smooth map of the reference grid.
 
@@ -219,8 +223,9 @@ reads the files in Python with h5py only. Left:
   axis the last plane repeats plane 0, which readers outside DecLib++ must
   drop (`declib.post` does). Write datasets of the true extent (N along
   periodic axes) with a writer that selects the owned entries through HDF5
-  hyperslabs instead of the DMDA `VecView`, bump `declib_format_version` and
-  keep reading version 1, in C++ and in `declib.post`. Done when: new files
+  hyperslabs instead of the DMDA `VecView`, bump `declib_format_version` to 3
+  and keep reading versions 1 and 2 (both repeat the plane), in C++ and in
+  `declib.post`. Done when: new files
   have no repeated plane and old files still load.
 
 ## Open questions for Chris

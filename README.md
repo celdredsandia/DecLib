@@ -21,7 +21,8 @@ Implemented and tested on CPU (OpenMP backend):
 - Straight (inner-oriented) and twisted (outer-oriented) forms, with either
   orientation hosted on the primal grid (`GridMapping::straight_on_primal()`
   or `GridMapping::twisted_on_primal()`).
-- Uniform Cartesian geometry: cell measures, coordinates, and the de Rham map
+- Rectilinear Cartesian geometry (`RectilinearGeometry`), with its own uniform
+  spacing along each axis: cell measures, coordinates, and the de Rham map
   that integrates a smooth form over cells.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
@@ -145,7 +146,8 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, non-diagonal Hodge stars, rectilinear and mapped geometries,
+forms, non-diagonal Hodge stars, uniform dual cells on bounded axes, mapped
+geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
@@ -158,7 +160,7 @@ The Laplacian ∇²u = ⋆⁻¹ d ⋆ d u of a 0-form on the periodic unit squar
 
 using namespace declib;
 auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, {.cells = {64, 64}});
-auto geom = stag::UniformGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
+auto geom = stag::RectilinearGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
 auto M    = DiscreteManifold::create(topo, geom);
 
 auto V0  = M->space(0, Orientation::Straight);   // values on primal vertices
@@ -177,7 +179,7 @@ Mat  A = lap->assemble();    // or as a PETSc matrix
 import declib as dl
 
 topo = dl.StagTopology((64, 64))
-M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
 S, T = dl.Orientation.STRAIGHT, dl.Orientation.TWISTED
 V0, V1, tV1 = M.space(0, S), M.space(1, S), M.space(1, T)
 

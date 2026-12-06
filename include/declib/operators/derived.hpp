@@ -274,7 +274,7 @@ struct HodgeLaplacianTerms {
  * Near a non-periodic boundary the interpolation shifts to the four
  * nearest cells on one side, reading cells beyond the boundary only from
  * the exterior values of \f$\rho\f$; exterior values of \f$X\f$ are computed
- * the same way from those of \f$F\f$. It needs a uniform geometry, a
+ * the same way from those of \f$F\f$. It needs a rectilinear geometry, a
  * topology stencil width of at least 2 and, on a grid with a non-periodic
  * axis, a density hosted on the primal complex (whole cells).
  */

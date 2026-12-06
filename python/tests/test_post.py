@@ -34,7 +34,7 @@ def boundaries(n):
 
 def manifold(n, bnd, mapping):
     topo = dl.StagTopology(CELLS[:n], boundary=bnd)
-    return dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]), mapping)
+    return dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]), mapping)
 
 
 def random_form(space, seed):
@@ -295,8 +295,8 @@ def test_restrict(tmp_path, n):
     fine, coarse = manifold(n, bnd, MAPPINGS[0]), None
     topo = dl.StagTopology(tuple(c // 1 for c in (2, 5, 3)[:n]), boundary=bnd)
     topo_f = dl.StagTopology(tuple(2 * c for c in (2, 5, 3)[:n]), boundary=bnd)
-    coarse = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
-    fine = dl.DiscreteManifold(topo_f, dl.UniformGeometry(topo_f, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
+    coarse = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
+    fine = dl.DiscreteManifold(topo_f, dl.RectilinearGeometry(topo_f, lengths=LENGTHS[:n], origin=ORIGIN[:n]))
     for k in range(n + 1):
         kind = dl.FieldKind.ONE_FORM if (n == 2 and k == 1) else dl.FieldKind.COMPONENTS
         m = math.comb(n, k)
@@ -333,6 +333,31 @@ def test_mesh_data(tmp_path):
         post.load_mesh(tmp_path / "m.h5", "other")
     with pytest.raises(KeyError):
         post.load_form(tmp_path / "m.h5", "missing")
+
+
+def test_format_version_1_loads(tmp_path):
+    """Files written before the uniform attribute load with uniform primal cells."""
+    M = manifold(2, boundaries(2)[2], MAPPINGS[0])
+    u = random_form(M.space(0, dl.Orientation.STRAIGHT), 3)
+    save(tmp_path / "v1.h5", M, u=u)
+    with h5py.File(tmp_path / "v1.h5", "r") as h:
+        assert int(h.attrs["declib_format_version"]) == 2
+        g = h["meshes"]["mesh"]
+        assert post.hdf5._str(g.attrs["geometry"]) == "rectilinear"
+        assert post.hdf5._str(g.attrs["uniform"]) == "primal,primal"
+    with h5py.File(tmp_path / "v1.h5", "a") as h:
+        h.attrs["declib_format_version"] = 1
+        g = h["meshes"]["mesh"]
+        g.attrs["geometry"] = np.bytes_(b"uniform")  # fixed length, as PETSc writes strings
+        del g.attrs["uniform"]
+    m = post.load_mesh(tmp_path / "v1.h5")
+    assert m.uniform is None and m.lengths == LENGTHS[:2]
+    with dl.CheckpointFile(tmp_path / "v1.h5", "r") as f:
+        M2 = f.load_manifold("mesh")
+        assert M2.geometry.uniform == ("primal", "primal")
+        assert M2.geometry.lengths == LENGTHS[:2]
+        v = f.load(M2.space(0, dl.Orientation.STRAIGHT), "u")
+        assert np.allclose(v.vec.getArray(), u.vec.getArray())
 
 
 def test_unknown_format_version_is_refused(tmp_path):

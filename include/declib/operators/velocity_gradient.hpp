@@ -39,7 +39,7 @@ namespace declib {
  * cells need no data from outside the box. The result is second order
  * accurate on uniform grids and exact for affine \f$X\f$, up to the boundary.
  *
- * Its matrix is assembled once at creation. Only uniform geometries are
+ * Its matrix is assembled once at creation. Only rectilinear geometries are
  * supported; a non-periodic axis needs at least 3 cells, and 2 on each rank.
  */
 class VelocityGradient final : public LinearOperator {

@@ -546,7 +546,7 @@ to the four nearest cells on one side (reading cells beyond the boundary
 only from the exterior values of :math:`\rho`) and the differences become
 one-sided, so :math:`X` stays fourth order up to the boundary, with or
 without exterior values; exterior values of :math:`X` are computed the same
-way. It needs a uniform geometry, a topology stencil width of at least 2,
+way. It needs a rectilinear geometry, a topology stencil width of at least 2,
 and on a grid with a non-periodic axis a density on the primal complex.
 :math:`i_X \rho = F` then no longer holds exactly, only to fourth order.
 

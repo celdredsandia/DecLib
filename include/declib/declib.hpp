@@ -48,7 +48,7 @@
 #include "declib/stag/index_box.hpp"
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
-#include "declib/stag/uniform_geometry.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "declib/topology/cell_set.hpp"
 #include "declib/topology/topology.hpp"
 
