@@ -39,7 +39,7 @@ struct Result {
 Result solve(PetscInt N)
 {
     auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, {.cells = {N, N}, .boundary = {stag::Boundary::Ghosted, stag::Boundary::Ghosted}});
-    auto geom = stag::UniformGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
+    auto geom = stag::RectilinearGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
     auto M = DiscreteManifold::create(topo, geom);
 
     auto Vs = M->space(1, Orientation::Straight);

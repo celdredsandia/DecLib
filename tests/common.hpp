@@ -31,10 +31,37 @@ inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, 
         o.boundary.fill(b);
         o.stencil_width = stencil_width;
         auto topo = stag::Topology<Dim>::create(comm, o);
-        typename stag::UniformGeometry<Dim>::Options g;
+        typename stag::RectilinearGeometry<Dim>::Options g;
         g.lengths.fill(L);
-        auto geom = stag::UniformGeometry<Dim>::create(topo, g);
+        auto geom = stag::RectilinearGeometry<Dim>::create(topo, g);
         return DiscreteManifold::create(topo, geom, mapping);
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
+// A structured manifold on [0, L_0] x ... with its own cell count, length
+// and boundary per axis (anisotropic spacing h_a = L_a / N_a).
+inline std::shared_ptr<const DiscreteManifold> make_box_manifold(int n, std::array<PetscInt, 3> cells,
+                                                                 std::array<Real, 3> lengths,
+                                                                 std::array<bool, 3> periodic,
+                                                                 GridMapping mapping = GridMapping::straight_on_primal(),
+                                                                 int stencil_width = 1)
+{
+    auto build = [&]<int Dim>() {
+        typename stag::Topology<Dim>::Options o;
+        typename stag::RectilinearGeometry<Dim>::Options g;
+        for (int a = 0; a < Dim; ++a) {
+            o.cells[a] = cells[a];
+            o.boundary[a] = periodic[a] ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
+            g.lengths[a] = lengths[a];
+        }
+        o.stencil_width = stencil_width;
+        auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
+        return DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, g), mapping);
     };
     switch (n) {
     case 1: return build.template operator()<1>();

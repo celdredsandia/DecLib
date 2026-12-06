@@ -1,0 +1,123 @@
+/**
+ * @file rectilinear_geometry.hpp
+ * @brief Cartesian geometry with its own uniform spacing along each axis.
+ */
+#pragma once
+
+#include <array>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+
+#include "declib/core/types.hpp"
+#include "declib/geometry/geometry.hpp"
+#include "declib/stag/axis_grid.hpp"
+#include "declib/stag/topology.hpp"
+
+namespace declib::stag {
+
+/**
+ * @brief Rectilinear (tensor-product) geometry with uniform spacing along each axis.
+ *
+ * Axis \f$a\f$ has its own spacing \f$h_a = L_a / N_a\f$, so the cells are
+ * boxes with \f$h_x\f$, \f$h_y\f$ and \f$h_z\f$ independent. Every metric
+ * quantity is a product of one-dimensional quantities, one AxisGrid per
+ * axis (see axis()). The geometry is orthogonal, with circumcentric dual
+ * vertices at the centres of the primal cells. On a non-periodic axis the
+ * dual cells crossing the boundary planes are half cells, so their
+ * measures carry a factor \f$1/2\f$ per such axis. Equal spacings on every
+ * axis give the uniform grid.
+ *
+ * Options::uniform says which complex has the uniform cells along each
+ * axis. Only Complex::Primal (the layout described above) is implemented
+ * yet; Complex::Dual on a non-periodic axis throws. It is ignored on
+ * periodic axes, where both complexes are uniform.
+ *
+ * Mapped (curvilinear) geometries, and stretched spacing along an axis,
+ * are not implemented yet.
+ *
+ * @tparam Dim Grid dimension (1, 2 or 3).
+ */
+template <int Dim>
+class RectilinearGeometry final : public declib::Geometry {
+public:
+    /// @brief Creation options. The defaults give the unit box with uniform primal cells.
+    struct Options {
+        std::array<Real, Dim> lengths{}; ///< Domain extent \f$L_a\f$ per axis; zero entries mean 1.
+        std::array<Real, Dim> origin{};  ///< Coordinates of the low corner.
+        /// Complex with uniform cells along each axis; ignored on periodic axes.
+        std::array<Complex, Dim> uniform = default_uniform();
+
+        /// @brief Complex::Primal on every axis.
+        static constexpr std::array<Complex, Dim> default_uniform()
+        {
+            std::array<Complex, Dim> u{};
+            u.fill(Complex::Primal);
+            return u;
+        }
+    };
+
+    /**
+     * @brief Attach a rectilinear geometry to @p topology.
+     * @throws Error for a null topology or a negative length.
+     * @throws TypeError for Complex::Dual in Options::uniform on a
+     *         non-periodic axis (not implemented yet).
+     */
+    [[nodiscard]] static std::shared_ptr<const RectilinearGeometry>
+    create(std::shared_ptr<const Topology<Dim>> topology, const Options& options = {});
+
+    ~RectilinearGeometry() override;
+
+    /// @brief Width \f$h_a\f$ of the uniform cells along @p axis.
+    [[nodiscard]] Real spacing(int axis) const;
+
+    /// @brief Domain extent \f$L_a\f$ along @p axis.
+    [[nodiscard]] Real length(int axis) const;
+
+    /// @brief Low corner coordinate along @p axis.
+    [[nodiscard]] Real origin(int axis) const;
+
+    /// @brief The complex with uniform cells along @p axis (Complex::Primal on periodic axes).
+    [[nodiscard]] Complex uniform_complex(int axis) const;
+
+    /// @brief The one-dimensional grid along @p axis.
+    [[nodiscard]] const AxisGrid& axis(int axis) const;
+
+    [[nodiscard]] const declib::Topology& topology() const noexcept override;
+    [[nodiscard]] DualPlacement dual_placement() const noexcept override { return DualPlacement::Circumcentric; }
+    [[nodiscard]] const CellField& measure(CellSet cells) const override;
+    [[nodiscard]] const CellField& coordinates(Complex complex) const override;
+    [[nodiscard]] bool is_orthogonal() const noexcept override { return true; }
+    void de_rham(const FormFunction& omega, Form& out, Quadrature quad = {}) const override;
+    void de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
+                          Quadrature quad = {}) const override;
+    [[nodiscard]] std::unique_ptr<CellField> pair_average(const Material& material, int ks,
+                                                          Complex straight_host) const override;
+    [[nodiscard]] std::function<void(std::span<const Real>, std::span<Real>)>
+    interpolant(const Form& f) const override;
+    void de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad = {}) const override;
+
+private:
+    RectilinearGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options);
+
+    std::shared_ptr<const Topology<Dim>> topology_;
+    Options options_;
+    std::array<AxisGrid, Dim> axes_;
+    mutable std::mutex mutex_;
+    mutable std::map<std::pair<int, int>, std::unique_ptr<CellField>> measures_;
+    mutable std::map<int, std::unique_ptr<CellField>> coordinates_;
+};
+
+/**
+ * @brief The axis grids of a rectilinear geometry of any dimension.
+ *
+ * Entries beyond the geometry's dimension are default AxisGrid values.
+ * Kernels use this to read positions and widths without knowing the
+ * dimension at compile time.
+ *
+ * @return The grids, or nothing if @p geometry is not a RectilinearGeometry.
+ */
+[[nodiscard]] std::optional<std::array<AxisGrid, 3>> axis_grids(const declib::Geometry& geometry);
+
+} // namespace declib::stag

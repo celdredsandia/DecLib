@@ -39,7 +39,7 @@ def save_step(f, q, d0, t):
 
 # First run: 30 steps, saved every 10.
 topo = dl.StagTopology((32, 32))
-M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(1.0, 1.0)))
+M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.0, 1.0)))
 d0, lap = laplacian(M)
 q = M.space(0, S).from_function(lambda x, y: math.cos(2 * math.pi * x) * math.cos(2 * math.pi * y))
 dt = 0.2 * (1 / 32) ** 2

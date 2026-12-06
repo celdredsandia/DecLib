@@ -608,17 +608,19 @@ PyTopology make_stag_topology(const std::vector<PetscInt>& cells, const std::vec
     }
 }
 
-PyGeometry make_uniform_geometry(const PyTopology& t, const std::vector<Real>& lengths, const std::vector<Real>& origin)
+PyGeometry make_rectilinear_geometry(const PyTopology& t, const std::vector<Real>& lengths,
+                                     const std::vector<Real>& origin, const std::vector<std::string>& uniform)
 {
     const auto build = [&]<int Dim>() -> PyGeometry {
         auto topo = std::dynamic_pointer_cast<const stag::Topology<Dim>>(t.p);
-        if (!topo) throw TypeError("UniformGeometry needs a structured topology");
-        typename stag::UniformGeometry<Dim>::Options o;
+        if (!topo) throw TypeError("RectilinearGeometry needs a structured topology");
+        typename stag::RectilinearGeometry<Dim>::Options o;
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
+            o.uniform[a] = complex_of(uniform.at(a));
         }
-        return {stag::UniformGeometry<Dim>::create(topo, o)};
+        return {stag::RectilinearGeometry<Dim>::create(topo, o)};
     };
     switch (t.p->dimension()) {
     case 1: return build.template operator()<1>();
@@ -629,10 +631,11 @@ PyGeometry make_uniform_geometry(const PyTopology& t, const std::vector<Real>& l
 
 Real spacing(const PyGeometry& g, int axis)
 {
-    if (auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(g.p.get())) return u->spacing(axis);
-    if (auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(g.p.get())) return u->spacing(axis);
-    if (auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(g.p.get())) return u->spacing(axis);
-    throw TypeError("spacing() needs a UniformGeometry");
+    if (const auto axes = stag::axis_grids(*g.p)) {
+        if (axis < 0 || axis >= g.p->topology().dimension()) throw py::index_error("axis out of range");
+        return (*axes)[axis].h;
+    }
+    throw TypeError("spacing() needs a RectilinearGeometry");
 }
 
 // Cells and periodicity of a structured topology, for declib.post.
@@ -655,21 +658,22 @@ py::tuple stag_shape(const PyTopology& t)
     }
 }
 
-// Lengths and origin of a uniform geometry.
-py::tuple uniform_extent(const PyGeometry& g)
+// Lengths, origin and uniform complexes of a rectilinear geometry.
+py::tuple rectilinear_extent(const PyGeometry& g)
 {
-    const auto get = [&]<int Dim>(const stag::UniformGeometry<Dim>* u) -> py::tuple {
-        py::list lengths, origin;
+    const auto get = [&]<int Dim>(const stag::RectilinearGeometry<Dim>* u) -> py::tuple {
+        py::list lengths, origin, uniform;
         for (int a = 0; a < Dim; ++a) {
             lengths.append(u->length(a));
             origin.append(u->origin(a));
+            uniform.append(u->uniform_complex(a) == Complex::Dual ? "dual" : "primal");
         }
-        return py::make_tuple(lengths, origin);
+        return py::make_tuple(lengths, origin, uniform);
     };
-    if (auto* u = dynamic_cast<const stag::UniformGeometry<1>*>(g.p.get())) return get(u);
-    if (auto* u = dynamic_cast<const stag::UniformGeometry<2>*>(g.p.get())) return get(u);
-    if (auto* u = dynamic_cast<const stag::UniformGeometry<3>*>(g.p.get())) return get(u);
-    throw TypeError("lengths() needs a UniformGeometry");
+    if (auto* u = dynamic_cast<const stag::RectilinearGeometry<1>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::RectilinearGeometry<2>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::RectilinearGeometry<3>*>(g.p.get())) return get(u);
+    throw TypeError("lengths() needs a RectilinearGeometry");
 }
 
 // omega(*x) returns a float or a sequence of components.
@@ -808,8 +812,8 @@ PYBIND11_MODULE(_core, m)
         })
         .def("is_orthogonal", [](const PyGeometry& g) { return g.p->is_orthogonal(); })
         .def("spacing", &spacing)
-        .def("uniform_extent", &uniform_extent);
-    m.def("UniformGeometry", &make_uniform_geometry);
+        .def("rectilinear_extent", &rectilinear_extent);
+    m.def("RectilinearGeometry", &make_rectilinear_geometry);
 
     py::class_<BoundaryRegion>(m, "BoundaryRegion")
         .def_static("all", &BoundaryRegion::all)

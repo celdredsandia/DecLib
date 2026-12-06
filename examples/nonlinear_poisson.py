@@ -31,7 +31,7 @@ def source(x, y):
 
 def solve(N):
     topo = dl.StagTopology((N, N), boundary=dl.Boundary.GHOSTED)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(1.0, 1.0)))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.0, 1.0)))
     V = M.space(0, dl.Orientation.STRAIGHT).with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), u_exact)])
     u = dl.Expr.argument(V, "u")
     F = dl.ComposedOperator(dl.hodge_laplacian(V)(u) + u * u * u, [u], "nonlinear Poisson")

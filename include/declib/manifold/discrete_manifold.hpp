@@ -34,7 +34,7 @@ namespace declib {
  *
  * @code{.cpp}
  * auto topo = declib::stag::Topology<2>::create(PETSC_COMM_WORLD, {.cells = {128, 128}});
- * auto geom = declib::stag::UniformGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
+ * auto geom = declib::stag::RectilinearGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
  * auto M    = declib::DiscreteManifold::create(topo, geom);
  * auto V0   = M->space(0, declib::Orientation::Straight);
  * @endcode

@@ -5,7 +5,7 @@ import math
 import declib as dl
 
 topo = dl.StagTopology((64, 64))
-geom = dl.UniformGeometry(topo, lengths=(1.0, 1.0))
+geom = dl.RectilinearGeometry(topo, lengths=(1.0, 1.0))
 M = dl.DiscreteManifold(topo, geom)
 
 S, T = dl.Orientation.STRAIGHT, dl.Orientation.TWISTED

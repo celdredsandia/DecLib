@@ -229,7 +229,7 @@ TEST(Checkpoint, SavedDecompositionIsReused)
     for (int i = 0; i < size; ++i) o.ownership[0].push_back(i + 1);
     o.ownership[0].back() += 11 - size * (size + 1) / 2;
     auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, o);
-    auto M = DiscreteManifold::create(topo, stag::UniformGeometry<2>::create(topo, {.lengths = {2.0, 1.0}, .origin = {-1, 0}}));
+    auto M = DiscreteManifold::create(topo, stag::RectilinearGeometry<2>::create(topo, {.lengths = {2.0, 1.0}, .origin = {-1, 0}}));
     {
         auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Write);
         f->save(*M, "box");
@@ -241,7 +241,7 @@ TEST(Checkpoint, SavedDecompositionIsReused)
     ASSERT_NE(t2, nullptr);
     EXPECT_EQ(t2->ownership_ranges()[0], o.ownership[0]);
     EXPECT_EQ(t2->options().boundary[0], stag::Boundary::Ghosted);
-    const auto* g2 = dynamic_cast<const stag::UniformGeometry<2>*>(&M2->geometry());
+    const auto* g2 = dynamic_cast<const stag::RectilinearGeometry<2>*>(&M2->geometry());
     ASSERT_NE(g2, nullptr);
     EXPECT_DOUBLE_EQ(g2->length(0), 2.0);
     EXPECT_DOUBLE_EQ(g2->origin(0), -1.0);

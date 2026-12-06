@@ -8,7 +8,7 @@ Examples
 --------
 >>> import declib as dl
 >>> topo = dl.StagTopology(cells=(64, 64))
->>> geom = dl.UniformGeometry(topo, lengths=(1.0, 1.0))
+>>> geom = dl.RectilinearGeometry(topo, lengths=(1.0, 1.0))
 >>> M = dl.DiscreteManifold(topo, geom)
 >>> V0 = M.space(0, dl.Orientation.STRAIGHT)
 >>> d0 = dl.ExteriorDerivative(V0)
@@ -35,7 +35,7 @@ try:
         NaturalCondition,
         Side,
     )
-    from declib.geometry import DualPlacement, UniformGeometry
+    from declib.geometry import DualPlacement, RectilinearGeometry
     from declib.material import CoefficientAverage, Material, MaterialSeries
     from declib.io import CheckpointFile
     from declib.manifold import Connection, DiscreteManifold
@@ -186,7 +186,7 @@ __all__ = [
     "SolverStrategy",
     "StagTopology",
     "Structure",
-    "UniformGeometry",
+    "RectilinearGeometry",
     "Wedge",
     "apply_essential",
     "block_diag",

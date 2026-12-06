@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from declib import _core
 from declib.core import Orientation
 from declib.forms import Bundle, BundleKind, Form, FormSpace, FormType
-from declib.geometry import UniformGeometry
+from declib.geometry import RectilinearGeometry
 from declib.manifold import DiscreteManifold
 from declib.mapping import GridMapping
 from declib.topology import StagTopology
@@ -133,7 +133,7 @@ class CheckpointFile:
         """
         topo_impl, geom_impl, man_impl, straight_on_primal = self._impl.load_manifold(name, list(ranks or []))
         topo = StagTopology._from_impl(topo_impl)
-        geom = UniformGeometry._from_impl(topo, geom_impl)
+        geom = RectilinearGeometry._from_impl(topo, geom_impl)
         mapping = GridMapping.straight_on_primal() if straight_on_primal else GridMapping.twisted_on_primal()
         M = DiscreteManifold._from_impl(topo, geom, mapping, man_impl)
         self._manifolds[name] = M

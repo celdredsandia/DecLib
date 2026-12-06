@@ -14,7 +14,7 @@ decomposition serves every form type.
    auto topo = stag::Topology<3>::create(PETSC_COMM_WORLD,
        {.cells = {64, 64, 64},
         .boundary = {stag::Boundary::Periodic, stag::Boundary::Periodic, stag::Boundary::Ghosted}});
-   auto geom = stag::UniformGeometry<3>::create(topo, {.lengths = {1.0, 1.0, 0.5}});
+   auto geom = stag::RectilinearGeometry<3>::create(topo, {.lengths = {1.0, 1.0, 0.5}});
 
 Storage
 -------
@@ -399,6 +399,44 @@ own numbering, described in :doc:`boundary-conditions`.
 Geometries
 ----------
 
-:cpp:class:`declib::stag::UniformGeometry` is the only geometry so far.
-Rectilinear (tensor-product spacing) and mapped (curvilinear) geometries are
-not implemented yet and will share its interface.
+:cpp:class:`declib::stag::RectilinearGeometry` is a tensor-product geometry
+with its own uniform spacing along each axis: axis :math:`a` has
+:math:`N_a` primal cells of width :math:`h_a = L_a / N_a`, independent of the
+other axes, so cells are boxes :math:`h_x \times h_y \times h_z`. Equal
+spacings give the uniform grid. It is orthogonal, and its dual vertices sit at
+the centres of the primal cells.
+
+Every metric quantity is a product of one-dimensional ones. Along each axis a
+:cpp:struct:`declib::stag::AxisGrid` gives the primal vertices
+:math:`x_i = x_0 + i h`, the dual vertices :math:`c_i = x_i + h/2`, and the
+widths of the cells: :math:`h` for primal cells, and for the dual cell
+:math:`[c_{i-1}, c_i]` crossing vertex :math:`i`, :math:`h` or, when a
+non-periodic boundary cuts it at :math:`x_0` or :math:`x_N`, the half cell
+:math:`h/2` inside the domain. A primal cell's measure is the product of
+:math:`h_a` over the axes it spans, and a dual cell's the product of its
+widths over the axes it spans. Kernels read the axis grids through
+:cpp:func:`declib::stag::axis_grids`.
+
+.. code-block:: cpp
+
+   // 2:1:0.5 box with 32 x 16 x 8 cells: h = 1/16 along every axis.
+   auto topo = stag::Topology<3>::create(PETSC_COMM_WORLD, {.cells = {32, 16, 8}});
+   auto geom = stag::RectilinearGeometry<3>::create(topo, {.lengths = {2.0, 1.0, 0.5}});
+   Real hz = geom->spacing(2);
+
+.. code-block:: python
+
+   topo = dl.StagTopology((32, 16, 8))
+   geom = dl.RectilinearGeometry(topo, lengths=(2.0, 1.0, 0.5))
+   hz = geom.spacing(2)
+
+The option ``uniform`` names, per axis, the complex whose cells are uniform.
+Uniform primal cells (the layout above) are the default and the only layout
+implemented; uniform dual cells on a non-periodic axis are not implemented
+yet and throw ``TypeError``. On a periodic axis both complexes are uniform
+and the option is ignored.
+
+The Hodge Laplacian converges at second order on anisotropic grids, for
+every degree and on both mappings, like on uniform ones (measured in
+``tests/test_geometry.cpp``). Mapped (curvilinear) geometries, and stretched
+spacing along an axis, are not implemented yet.

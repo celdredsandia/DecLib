@@ -12,7 +12,7 @@ import numpy as np
 from declib.post import cells as _cells
 
 #: Versions of the checkpoint layout this module reads.
-SUPPORTED_FORMAT_VERSIONS = (1,)
+SUPPORTED_FORMAT_VERSIONS = (1, 2)
 
 
 def _h5py():
@@ -29,7 +29,7 @@ def _str(v) -> str:
 
 @dataclass(frozen=True)
 class MeshData:
-    """A structured mesh with a uniform geometry, as saved in a checkpoint file.
+    """A structured mesh with a rectilinear geometry, as saved in a checkpoint file.
 
     All tuples are ordered by axis (x, y, z) and have :attr:`dim` entries.
     Build one with :func:`load_mesh`, take it from a :class:`FormData`
@@ -50,6 +50,14 @@ class MeshData:
     """Whether each axis is periodic."""
     mapping: str = "straight_on_primal"
     """``"straight_on_primal"`` or ``"twisted_on_primal"``."""
+    uniform: tuple[str, ...] | None = None
+    """The complex with uniform cells per axis, ``"primal"`` or ``"dual"``
+    (``None``: ``"primal"`` on every axis, as in files of format version 1).
+    Only ``"primal"`` is supported."""
+
+    def __post_init__(self):
+        if self.uniform is not None and any(u != "primal" for u in self.uniform):
+            raise ValueError("meshes with uniform dual cells are not supported yet")
 
     @property
     def spacing(self) -> tuple[float, ...]:
@@ -73,14 +81,14 @@ class MeshData:
     def from_manifold(cls, manifold) -> MeshData:
         """Describe a live :class:`declib.manifold.DiscreteManifold` (needs the compiled extension).
 
-        Only structured topologies with a uniform geometry are described.
+        Only structured topologies with a rectilinear geometry are described.
         """
         from declib.mapping import GridMapping
 
         topo, geom = manifold.topology, manifold.geometry
         mapping = "straight_on_primal" if manifold.mapping == GridMapping.straight_on_primal() else "twisted_on_primal"
         return cls(name="", dim=manifold.dimension, cells=topo.cells, lengths=geom.lengths,
-                   origin=geom.origin, periodic=topo.periodic, mapping=mapping)
+                   origin=geom.origin, periodic=topo.periodic, mapping=mapping, uniform=geom.uniform)
 
 
 @dataclass
@@ -268,8 +276,12 @@ def _positions(steps, n: int) -> np.ndarray:
 def _mesh_from_group(name: str, g) -> MeshData:
     if _str(g.attrs.get("backend", "stag")) != "stag":
         raise ValueError(f"mesh {name!r}: only structured (stag) meshes are supported")
-    if _str(g.attrs.get("geometry", "uniform")) != "uniform":
-        raise ValueError(f"mesh {name!r}: only uniform geometries are supported")
+    geometry = _str(g.attrs.get("geometry", "uniform"))
+    if geometry not in ("uniform", "rectilinear"):
+        raise ValueError(f"mesh {name!r}: only rectilinear geometries are supported")
+    uniform = None
+    if "uniform" in g.attrs:
+        uniform = tuple(u.strip() for u in _str(g.attrs["uniform"]).split(","))
     dim = int(g.attrs["dim"])
     bnd = _str(g.attrs["boundary"]).split(",")
     return MeshData(
@@ -280,6 +292,7 @@ def _mesh_from_group(name: str, g) -> MeshData:
         origin=tuple(float(v) for v in np.atleast_1d(g.attrs["origin"])),
         periodic=tuple(b.strip() == "periodic" for b in bnd),
         mapping=_str(g.attrs["mapping"]),
+        uniform=uniform,
     )
 
 
@@ -387,7 +400,7 @@ def _read_form(h, name: str, step=None, time=None, trim_periodic=True, boundary_
         sname = _cells.stratum_name(mask, mesh.dim)
         raw = _read_steps(g[sname], idx) if timed else g[sname][...][None]
         a = _orient(raw, mesh.dim, rank)
-        if trim_periodic and version == 1:
+        if trim_periodic and version in (1, 2):  # both repeat the periodic plane
             a = _trim(a, mesh, mask, f"{os.fspath(h.filename)}:{name}/{sname}")
         values[sname] = a
     bnd = None

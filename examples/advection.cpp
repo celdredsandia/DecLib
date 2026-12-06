@@ -27,7 +27,7 @@ int main(int argc, char** argv)
     if (PetscInitialize(&argc, &argv, nullptr, nullptr)) return 1;
     {
         auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, {.cells = {32, 32}});
-        auto geom = stag::UniformGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
+        auto geom = stag::RectilinearGeometry<2>::create(topo, {.lengths = {1.0, 1.0}});
         auto M = DiscreteManifold::create(topo, geom);
 
         // Divergence-free flux from a streamfunction (a twisted 0-form).

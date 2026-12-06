@@ -24,7 +24,7 @@ import declib as dl
 N = 64
 scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
 topo = dl.StagTopology((N, N), stencil_width=scheme.stencil_width)
-M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(1.0, 1.0)))
+M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.0, 1.0)))
 
 # Divergence-free flux from a streamfunction (a twisted 0-form).
 P = M.space(0, dl.Orientation.TWISTED)

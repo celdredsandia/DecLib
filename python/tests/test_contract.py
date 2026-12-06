@@ -13,7 +13,7 @@ MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_prima
 
 def manifold(n, N, boundary=dl.Boundary.PERIODIC, mapping=None, stencil_width=1):
     topo = dl.StagTopology((N,) * n, boundary=boundary, stencil_width=stencil_width)
-    return dl.DiscreteManifold(topo, dl.UniformGeometry(topo), mapping)
+    return dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
 
 
 def random_form(space, seed=0):

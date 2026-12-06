@@ -51,14 +51,15 @@ enum class FileMode {
  * declib::Form u_last = in->load(M2->space(0, declib::Orientation::Straight), "u");  // last step
  * @endcode
  *
- * **File layout.** Version 1 of the layout:
- * - `/` carries the attributes `declib_format_version` (1) and `declib_version`.
+ * **File layout.** Version 2 of the layout:
+ * - `/` carries the attributes `declib_format_version` (2) and `declib_version`.
  * - `/meshes/<mesh>` is a group whose attributes describe the mesh:
  *   `backend` ("stag"), `dim`, `cells`, `boundary` (one of "periodic",
  *   "ghosted", "none" per axis, comma separated), `dual_boundary`
  *   (always "extended"), `stencil_width`, `mapping`
- *   ("straight_on_primal" or "twisted_on_primal"), `geometry` ("uniform"),
- *   `lengths`, `origin`, and the decomposition that wrote it, `ranks` and
+ *   ("straight_on_primal" or "twisted_on_primal"), `geometry`
+ *   ("rectilinear"), `lengths`, `origin`, `uniform` (the complex with
+ *   uniform cells, "primal" or "dual" per axis, comma separated), and the decomposition that wrote it, `ranks` and
  *   `ownership_x`, `ownership_y`, `ownership_z` (elements per rank).
  * - `/forms/<form>` is a group with the attributes `mesh`, `degree`,
  *   `orientation`, `complex`, `bundle_kind`, `bundle_rank`,
@@ -92,8 +93,12 @@ enum class FileMode {
  *
  * Essential conditions belong to spaces and are not saved: a form saved
  * from a space with conditions loads into a space with or without them.
- * Only uniform geometries and trivial connections exist, so a mesh is fully
- * described by the attributes above.
+ * Only rectilinear geometries and trivial connections exist, so a mesh is
+ * fully described by the attributes above.
+ *
+ * Files of version 1 load too: their meshes have `geometry` "uniform" and
+ * no `uniform` attribute, and load as rectilinear geometries with uniform
+ * primal cells.
  *
  * Every member function is collective on the file's communicator.
  *
@@ -136,7 +141,7 @@ public:
      * Saving a mesh again under the same name is allowed when it is the
      * same mesh (as after a restart in FileMode::Append), and does nothing.
      * @throws Error if a different mesh is saved under @p name.
-     * @throws TypeError for a manifold that is not a structured grid with a uniform geometry.
+     * @throws TypeError for a manifold that is not a structured grid with a rectilinear geometry.
      */
     void save(const DiscreteManifold& M, const std::string& name);
 

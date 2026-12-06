@@ -73,7 +73,7 @@ TEST(Connection, AttachedConnectionsWin)
     stag::Topology<2>::Options o;
     o.cells = {4, 4};
     const auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, o);
-    const auto geom = stag::UniformGeometry<2>::create(topo, {});
+    const auto geom = stag::RectilinearGeometry<2>::create(topo, {});
     const auto c = TrivialConnection::create(Bundle::tangent(2));
     const auto M = DiscreteManifold::create(topo, geom, GridMapping::straight_on_primal(), {c});
     EXPECT_EQ(M->connection(Bundle::tangent(2)).get(), c.get());
@@ -187,11 +187,11 @@ TEST(CovariantExteriorDerivative, DoesNotDependOnTheGeometry)
     o.cells = {5, 4};
     o.boundary.fill(stag::Boundary::Ghosted);
     const auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, o);
-    stag::UniformGeometry<2>::Options g1, g2;
+    stag::RectilinearGeometry<2>::Options g1, g2;
     g1.lengths = {1.0, 1.0};
     g2.lengths = {3.0, 0.25};
-    const auto M1 = DiscreteManifold::create(topo, stag::UniformGeometry<2>::create(topo, g1));
-    const auto M2 = DiscreteManifold::create(topo, stag::UniformGeometry<2>::create(topo, g2));
+    const auto M1 = DiscreteManifold::create(topo, stag::RectilinearGeometry<2>::create(topo, g1));
+    const auto M2 = DiscreteManifold::create(topo, stag::RectilinearGeometry<2>::create(topo, g2));
     for (int k = 0; k < 2; ++k) {
         const auto d1 = CovariantExteriorDerivative::create(M1->space(k, Orientation::Straight, Bundle::tangent(2)));
         const auto d2 = CovariantExteriorDerivative::create(M2->space(k, Orientation::Straight, Bundle::tangent(2)));

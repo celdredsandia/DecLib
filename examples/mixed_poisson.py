@@ -44,7 +44,7 @@ def u_exact(x, y):
 
 def solve(N):
     topo = dl.StagTopology((N, N), boundary=dl.Boundary.GHOSTED)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(1.0, 1.0)))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.0, 1.0)))
     Vs = M.space(1, dl.Orientation.STRAIGHT)
     d = dl.ExteriorDerivative(Vs)
     s0, s1 = dl.HodgeStar(Vs), dl.HodgeStar(d.range)

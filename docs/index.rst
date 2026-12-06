@@ -18,7 +18,7 @@ forms, on top of:
    import declib as dl
 
    topo = dl.StagTopology((128, 128))
-   M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+   M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
    V0 = M.space(0, dl.Orientation.STRAIGHT)
    lap = dl.hodge_laplacian(V0)
 

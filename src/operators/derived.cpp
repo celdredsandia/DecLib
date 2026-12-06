@@ -10,7 +10,7 @@
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
-#include "declib/stag/uniform_geometry.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "stag/stencil.hpp"
@@ -815,11 +815,9 @@ private:
 
 namespace {
 
-bool is_uniform(const FormSpace& s)
+bool is_rectilinear(const FormSpace& s)
 {
-    const Geometry& g = s.manifold().geometry();
-    return dynamic_cast<const stag::UniformGeometry<1>*>(&g) || dynamic_cast<const stag::UniformGeometry<2>*>(&g) ||
-           dynamic_cast<const stag::UniformGeometry<3>*>(&g);
+    return stag::axis_grids(s.manifold().geometry()).has_value();
 }
 
 // One stratum of faces of the fourth-order face density: the slot of its
@@ -1193,8 +1191,8 @@ std::shared_ptr<const DensityWeightedVelocity> DensityWeightedVelocity::create(S
         throw TypeError("DensityWeightedVelocity: the order of the face density must be 2 or 4, not " +
                         std::to_string(order));
     if (order == 4) {
-        if (!is_uniform(*density_space))
-            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a uniform geometry");
+        if (!is_rectilinear(*density_space))
+            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a rectilinear geometry");
         PetscInt sw = 0;
         DECLIB_PETSC(DMStagGetStencilWidth(density_space->dm(), &sw));
         if (sw < 2)

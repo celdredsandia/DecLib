@@ -14,7 +14,7 @@ ORIENTATIONS = [dl.Orientation.STRAIGHT, dl.Orientation.TWISTED]
 
 def manifold(n, N=4, boundary=dl.Boundary.GHOSTED, mapping=None, L=1.0):
     topo = dl.StagTopology((N,) * n, boundary=boundary)
-    return dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(L,) * n), mapping)
+    return dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(L,) * n), mapping)
 
 
 def spaces():

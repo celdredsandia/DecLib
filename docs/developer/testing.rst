@@ -102,6 +102,14 @@ machines with fewer cores.
 ``test_hodge_star.cpp``
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
    :math:`\langle a, \star a \rangle`, half cells at the boundary.
+``test_geometry.cpp``
+   :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
+   (different spacing along each axis), periodic, bounded and mixed: every
+   cell measure is the product of its widths and each family tiles the
+   domain, coordinates and axis grids, the ``uniform`` option, the star
+   identities, and second-order convergence of the Hodge Laplacian
+   (periodic, every degree) and of the Poisson problem (bounded), on both
+   mappings.
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant
    materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`

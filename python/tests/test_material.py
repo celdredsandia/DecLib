@@ -12,7 +12,7 @@ MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_prima
 
 def manifold(n, N, boundary=dl.Boundary.PERIODIC, mapping=None):
     topo = dl.StagTopology((N,) * n, boundary=boundary)
-    geom = dl.UniformGeometry(topo)
+    geom = dl.RectilinearGeometry(topo)
     return dl.DiscreteManifold(topo, geom, mapping)
 
 

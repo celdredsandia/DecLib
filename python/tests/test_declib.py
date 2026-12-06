@@ -13,7 +13,7 @@ MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_prima
 
 def manifold(n, N, boundary=dl.Boundary.PERIODIC, mapping=None):
     topo = dl.StagTopology((N,) * n, boundary=boundary)
-    geom = dl.UniformGeometry(topo)
+    geom = dl.RectilinearGeometry(topo)
     return dl.DiscreteManifold(topo, geom, mapping)
 
 
@@ -31,6 +31,27 @@ def test_topology_counts():
     assert topo.num_global(dl.CellSet(dl.Complex.PRIMAL, 1)) == 40
     B = topo.incidence(dl.CellSet(dl.Complex.PRIMAL, 1))
     assert B.getSize() == (25, 40)
+
+
+def test_rectilinear_geometry():
+    topo = dl.StagTopology((4, 5, 6), boundary=(dl.Boundary.GHOSTED, dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
+    geom = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), origin=(0.0, -1.0, 2.0))
+    assert geom.lengths == (1.0, 0.5, 3.0) and geom.origin == (0.0, -1.0, 2.0)
+    assert [geom.spacing(a) for a in range(3)] == pytest.approx([0.25, 0.1, 0.5])
+    assert geom.uniform == ("primal", "primal", "primal")
+    assert geom.is_orthogonal
+    # Ignored on a periodic axis; not implemented yet on a bounded one.
+    assert dl.RectilinearGeometry(topo, uniform=("primal", "dual", "primal")).uniform[1] == "primal"
+    with pytest.raises(TypeError, match="not implemented yet"):
+        dl.RectilinearGeometry(topo, uniform=("dual", "primal", "primal"))
+    with pytest.raises(ValueError):
+        dl.RectilinearGeometry(topo, uniform=("primal", "middle", "primal"))
+    # The dual n-cells tile the box.
+    M = dl.DiscreteManifold(topo, geom)
+    star = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT))
+    ones = star.domain.zeros()
+    ones.vec.set(1.0)
+    assert star(ones).vec.sum() == pytest.approx(1.5)
 
 
 def test_spaces_are_cached_and_typed():
@@ -244,7 +265,7 @@ def test_interior_product_adjoint_and_fixed_arguments():
 
 def test_weno_interior_product():
     topo = dl.StagTopology((32,), boundary=dl.Boundary.PERIODIC, stencil_width=3)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     X = M.space(0, dl.Orientation.TWISTED).from_function(lambda x: 1.0)
     V1 = M.space(1, dl.Orientation.STRAIGHT)
     a = V1.from_function(lambda x: math.cos(2 * math.pi * x), order=8)
@@ -260,7 +281,7 @@ def test_weno_interior_product():
 
 def test_vector_field_representations():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     V = M.space(2, dl.Orientation.STRAIGHT)
     a = random_form(V, 8)
     s = dl.ExtrusionScheme(velocity_order=6)
@@ -328,7 +349,7 @@ def test_lie_derivative_commutes_with_d():
 @pytest.mark.parametrize("recon", ["UPWIND", "WENO3", "WENO5"])
 def test_lie_derivative_upwind_and_weno(recon):
     topo = dl.StagTopology((10, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
     s = dl.ExtrusionScheme(getattr(dl.Reconstruction, recon))
     for k in (0, 1, 2):
@@ -513,7 +534,7 @@ def test_checkpoint_round_trip_and_time_series(tmp_path):
 
 def test_proxy_reconstruction():
     topo = dl.StagTopology((16, 16))
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     V1 = M.space(1, dl.Orientation.STRAIGHT)
     tV1 = M.space(1, dl.Orientation.TWISTED)
 
@@ -541,7 +562,7 @@ def test_proxy_reconstruction():
 def test_checkpoint_layout_and_xdmf(tmp_path):
     h5py = pytest.importorskip("h5py")
     topo = dl.StagTopology((4, 3), boundary=(dl.Boundary.GHOSTED, dl.Boundary.PERIODIC))
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo, lengths=(2.0, 1.0)))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(2.0, 1.0)))
     V0 = M.space(0, dl.Orientation.STRAIGHT)
     u = V0.from_function(lambda x, y: x + 10 * y)
     V1 = M.space(1, dl.Orientation.STRAIGHT)
@@ -554,7 +575,7 @@ def test_checkpoint_layout_and_xdmf(tmp_path):
         f.save(dl.reconstruct_proxy(w, dl.FieldKind.ONE_FORM), "w_cells")
         f.write_xdmf(tmp_path / "layout.xmf")
     with h5py.File(path, "r") as h:
-        assert h.attrs["declib_format_version"] == 1
+        assert h.attrs["declib_format_version"] == 2
         mesh = h["meshes/mesh"]
         assert list(mesh.attrs["cells"]) == [4, 3]
         assert mesh.attrs["boundary"].decode() == "ghosted,periodic"
@@ -623,7 +644,7 @@ def test_essential_condition_from_boundary_form():
 
 def test_lie_derivative_of_bundle_valued_forms():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
     s = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
     # Trivial bundles: each component is advected like a scalar.
@@ -672,7 +693,7 @@ def test_smooth_upwind_switch():
 
 def test_adjoint_fiber_does_no_work():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     V = M.space(2, dl.Orientation.TWISTED, dl.Bundle.cotangent(2))
     u = random_form(V.dual_space(), 1)
     m = random_form(V, 2)
@@ -709,7 +730,7 @@ def test_density_weighted_velocity():
 
 def test_fourth_order_and_advected_density():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     FS, RS = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
     rho = RS.from_function(lambda x, y: 1.5 + 0.5 * np.sin(2 * np.pi * x))
     F = random_form(FS, 3)
@@ -744,7 +765,7 @@ def test_inflow_data_on_an_open_grid():
     # L_X a matches the exact X . grad a up to the boundary; without them
     # the inflow faces read zero.
     topo = dl.StagTopology((32, 32), boundary=dl.Boundary.GHOSTED, stencil_width=2)
-    M = dl.DiscreteManifold(topo, dl.UniformGeometry(topo))
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     XS = M.space(1, dl.Orientation.TWISTED)
     c = (0.7, -0.4)
     X = XS.from_vector_field(lambda x, y: c, kind=dl.FieldKind.N_MINUS_ONE_FORM)
