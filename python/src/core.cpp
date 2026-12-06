@@ -959,16 +959,20 @@ PYBIND11_MODULE(_core, m)
     // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
         .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                         const std::string& sw, Real width, const std::string& fiber, const PyForm* density) {
+                         const std::string& sw, Real width, const std::string& fiber, const PyForm* density,
+                         bool advected, int order) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
             o.density = rho.get();
+            o.advected_density = advected;
+            o.density_order = order;
             return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width), o), X.p,
                          rho};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
-             py::arg("width"), py::arg("fiber"), py::arg("density") = nullptr)
+             py::arg("width"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
+             py::arg("order") = 2)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
@@ -984,11 +988,16 @@ PYBIND11_MODULE(_core, m)
         .def("name", [](const PyLie& L) { return L.p->name(); });
 
     py::class_<PyDensityWeight>(m, "DensityWeightedVelocity")
-        .def(py::init([](const PySpace& F, const PySpace& rho) {
-            return PyDensityWeight{DensityWeightedVelocity::create(F.p, rho.p)};
-        }))
+        .def(py::init([](const PySpace& F, const PySpace& rho, int order) {
+                 return PyDensityWeight{DensityWeightedVelocity::create(F.p, rho.p, order)};
+             }),
+             py::arg("F"), py::arg("rho"), py::arg("order") = 2)
+        .def("order", [](const PyDensityWeight& w) { return w.p->order(); })
         .def("apply", [](const PyDensityWeight& w, const PyForm& F, const PyForm& rho, PyForm& X) {
             w.p->apply(*F.p, *rho.p, *X.p);
+        })
+        .def("jacobian", [](const PyDensityWeight& w, const PyForm& F, const PyForm& rho) {
+            return keep(w.p->jacobian(*F.p, *rho.p), {F.p, rho.p});
         });
 
     // Pointwise algebra.

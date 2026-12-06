@@ -10,6 +10,7 @@
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "declib/stag/uniform_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "stag/stencil.hpp"
@@ -522,9 +523,74 @@ struct AdjointFiberData {
         if (s != seen_) {
             DECLIB_PETSC(VecPointwiseMult(su_.global_vec(), sv_.global_vec(), u_->global_vec()));
             d_->apply_transpose(su_, c_);
+            if (u_->has_exterior_values()) add_exterior(c_);
             seen_ = s;
         }
         return c_;
+    }
+    // On a grid with a non-periodic axis a boundary face of D also bounds a
+    // cell beyond the boundary: c there takes S_V u of that cell from the
+    // exterior values of u, as D^T would on the unbounded grid, so that the
+    // fiber term stays consistent at the boundary cells.
+    void add_exterior(Form& c) const
+    {
+        namespace sd = stag::detail;
+        const int n = space_->manifold().dimension();
+        const int r = space_->type().bundle.rank();
+        DM vdm = space_->dm(), udm = u_->space().dm(), tdm = c.space().dm();
+        const auto vl = sd::local_layout(vdm), ul = sd::local_layout(udm), tl = sd::local_layout(tdm);
+        const auto vs = sd::slots_of(vdm, n), us = sd::slots_of(udm, n), ts = sd::slots_of(tdm, n);
+        PetscInt N[3] = {1, 1, 1};
+        DECLIB_PETSC(DMStagGetGlobalSizes(vdm, &N[0], &N[1], &N[2]));
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(vdm, &bt[0], &bt[1], &bt[2]));
+        const unsigned full = (1u << n) - 1u;
+        const int cs = sd::stratum_index(full, n);
+        // The signs S_V are constant on the cells, per component.
+        Scalar sv[sd::max_components] = {};
+        {
+            const sd::Box own = sd::owned_cells(vdm, full);
+            const PetscScalar* a = nullptr;
+            Vec svl = sv_.local_vec();
+            DECLIB_PETSC(VecGetArrayRead(svl, &a));
+            if (own.size() > 0)
+                for (int k = 0; k < r; ++k) sv[k] = a[vl.index(own.lo[0], own.lo[1], own.lo[2], vs.s[cs][k])];
+            DECLIB_PETSC(VecRestoreArrayRead(svl, &a));
+        }
+        const auto D = detail::exterior_derivative_stencil(n, space_->cells().complex, n - 1, 1);
+        Vec cloc = nullptr;
+        DECLIB_PETSC(DMGetLocalVector(tdm, &cloc));
+        DECLIB_PETSC(VecSet(cloc, 0));
+        PetscScalar* y = nullptr;
+        const PetscScalar* ue = nullptr;
+        Vec uev = u_->exterior_vec();
+        DECLIB_PETSC(VecGetArray(cloc, &y));
+        DECLIB_PETSC(VecGetArrayRead(uev, &ue));
+        for (const auto& row : D.rows)
+            for (const auto& t : row.terms) {
+                unsigned fmask = 0;
+                for (unsigned m = 0; m <= full; ++m)
+                    if (sd::stratum_index(m, n) == t.src) fmask = m;
+                const sd::Box box = sd::owned_cells(tdm, fmask);
+                for (int k = box.lo[2]; k < box.hi[2]; ++k)
+                    for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                        for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                            const int q[3] = {i - t.off[0], j - t.off[1], k - t.off[2]};
+                            bool beyond = false, in_box = true;
+                            for (int a = 0; a < 3; ++a) {
+                                if (a < n && bt[a] != DM_BOUNDARY_PERIODIC && (q[a] < 0 || q[a] >= N[a])) beyond = true;
+                                if (q[a] < ul.g0[a] || q[a] >= ul.g0[a] + ul.gn[a]) in_box = false;
+                            }
+                            if (!beyond || !in_box) continue;
+                            for (int cmp = 0; cmp < r; ++cmp)
+                                y[tl.index(i, j, k, ts.s[t.src][cmp])] +=
+                                    t.coef * sv[cmp] * ue[ul.index(q[0], q[1], q[2], us.s[cs][cmp])];
+                        }
+            }
+        DECLIB_PETSC(VecRestoreArrayRead(uev, &ue));
+        DECLIB_PETSC(VecRestoreArray(cloc, &y));
+        DECLIB_PETSC(DMLocalToGlobal(tdm, cloc, ADD_VALUES, c.global_vec()));
+        DECLIB_PETSC(DMRestoreLocalVector(tdm, &cloc));
     }
     // y = -S_W z_, with y in V (V and W share the layout).
     void finish(Form& y) const
@@ -598,7 +664,8 @@ public:
     const SpacePtr& range() const noexcept override { return data_->space_; }
     void apply(const Form& m, Form& y) const override
     {
-        data_->kernel().apply_mixed(*data_->u_, m, m, data_->c(), data_->z_);
+        // The exterior values of m (inflow data) enter as in the transport term.
+        data_->kernel().apply_mixed(*data_->u_, m, m, data_->c(), data_->z_, true);
         data_->finish(y);
     }
     OpPtr jacobian(const Form& m) const override { return std::make_shared<const AdjointFiberLinear>(data_, m); }
@@ -611,10 +678,357 @@ private:
 
 } // namespace
 
+namespace {
+
+bool is_uniform(const FormSpace& s)
+{
+    const Geometry& g = s.manifold().geometry();
+    return dynamic_cast<const stag::UniformGeometry<1>*>(&g) || dynamic_cast<const stag::UniformGeometry<2>*>(&g) ||
+           dynamic_cast<const stag::UniformGeometry<3>*>(&g);
+}
+
+// One stratum of faces of the fourth-order face density: the slot of its
+// fluxes, its storage mask, its normal axis b and the offsets of the cells
+// on its low and high sides along b.
+struct FaceStratum {
+    int fslot = -1;
+    unsigned mask = 0;
+    int b = 0;
+    int lo[3] = {0, 0, 0};
+};
+
+// What the fourth-order face density reads from the grid.
+struct FaceGrid {
+    int n = 1;
+    int N[3] = {1, 1, 1};
+    int periodic[3] = {1, 1, 1};
+    stag::detail::LocalLayout fl, rl;
+    int rslot = 0;
+    std::vector<FaceStratum> strata;
+
+    bool in_box(const stag::detail::LocalLayout& l, const int* q) const
+    {
+        for (int a = 0; a < 3; ++a)
+            if (q[a] < l.g0[a] || q[a] >= l.g0[a] + l.gn[a]) return false;
+        return true;
+    }
+    // A cell of the density (hosted on the primal complex where an axis is open) inside the domain.
+    bool cell_inside(const int* q) const
+    {
+        for (int a = 0; a < n; ++a)
+            if (!periodic[a] && (q[a] < 0 || q[a] >= N[a])) return false;
+        return true;
+    }
+    // A face with normal b inside the domain (its boundary included).
+    bool face_inside(const int* p, int b) const
+    {
+        for (int a = 0; a < n; ++a)
+            if (!periodic[a] && (p[a] < 0 || p[a] > (a == b ? N[a] : N[a] - 1))) return false;
+        return true;
+    }
+};
+
+FaceGrid face_grid(const FormSpace& flux, const FormSpace& density)
+{
+    namespace sd = stag::detail;
+    FaceGrid g;
+    g.n = flux.manifold().dimension();
+    DM fdm = flux.dm(), rdm = density.dm();
+    PetscInt N[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetGlobalSizes(rdm, &N[0], &N[1], &N[2]));
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(rdm, &bt[0], &bt[1], &bt[2]));
+    for (int a = 0; a < g.n; ++a) {
+        g.N[a] = static_cast<int>(N[a]);
+        g.periodic[a] = bt[a] == DM_BOUNDARY_PERIODIC ? 1 : 0;
+    }
+    g.fl = sd::local_layout(fdm);
+    g.rl = sd::local_layout(rdm);
+    const auto fs = sd::slots_of(fdm, g.n), rs = sd::slots_of(rdm, g.n);
+    // The two cells beside each face: the terms of d from fluxes to densities.
+    const auto d = detail::exterior_derivative_stencil(g.n, flux.cells().complex, g.n - 1, 1);
+    for (const auto& row : d.rows) {
+        g.rslot = rs.s[row.dst][0];
+        for (const auto& t : row.terms) {
+            auto it = std::find_if(g.strata.begin(), g.strata.end(),
+                                   [&](const FaceStratum& s) { return s.fslot == fs.s[t.src][0]; });
+            // The cell at -t.off from the face; keep the one lower along the axis where the two differ.
+            const int off[3] = {-t.off[0], -t.off[1], -t.off[2]};
+            if (it == g.strata.end()) {
+                FaceStratum s;
+                s.fslot = fs.s[t.src][0];
+                for (unsigned m = 0; m < (1u << g.n); ++m)
+                    if (sd::stratum_index(m, g.n) == t.src) s.mask = m;
+                s.b = -1;
+                for (int a = 0; a < 3; ++a) s.lo[a] = off[a];
+                g.strata.push_back(s);
+                continue;
+            }
+            for (int a = 0; a < 3; ++a)
+                if (off[a] != it->lo[a]) {
+                    it->b = a;
+                    if (off[a] < it->lo[a]) it->lo[a] = off[a];
+                }
+        }
+    }
+    return g;
+}
+
+// Weights (over twelve) of the average over a face from the averages over
+// four cells of equal width, the face p cells from the low end of the four.
+constexpr Scalar face_weights[5][4] = {
+    {25, -23, 13, -3}, {3, 13, -5, 1}, {-1, 7, 7, -1}, {1, -5, 13, 3}, {-3, 13, -23, 25}};
+
+// The face density as sum w[m] * R[idx[m]] of cell integrals R (cnt cells).
+struct FaceWindow {
+    int cnt = 0;
+    int idx[4] = {};
+    Scalar w[4] = {};
+    bool inner[4] = {}; // the cell is inside the domain (else exterior data)
+};
+
+// Densities and fluxes of the fourth-order face density, over the ghosted
+// local layout of the fluxes.
+struct FaceDensities {
+    std::vector<Scalar> rho, q; // face density, F / rho_bar
+    std::vector<char> ok;       // both are defined
+    std::vector<FaceWindow> win;
+};
+
+class FourthOrderFaces {
+public:
+    FourthOrderFaces(const FaceGrid& g, const PetscScalar* r, const PetscScalar* o, const PetscScalar* re,
+                     const PetscScalar* oe, const PetscScalar* f, const PetscScalar* fe)
+        : g_(g), r_(r), o_(o), re_(re), oe_(oe), f_(f), fe_(fe)
+    {
+        const auto& l = g_.fl;
+        const std::size_t size = static_cast<std::size_t>(l.gn[0]) * l.gn[1] * l.gn[2] * l.epe;
+        d_.rho.assign(size, 0);
+        d_.q.assign(size, 0);
+        d_.ok.assign(size, 0);
+        d_.win.assign(size, FaceWindow{});
+        for (const auto& s : g_.strata)
+            for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
+                for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
+                    for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
+                        const int p[3] = {i, j, k};
+                        const int fi = l.index(i, j, k, s.fslot);
+                        const bool inside = g_.face_inside(p, s.b);
+                        if (!inside && !fe_) continue;
+                        FaceWindow w;
+                        if (!window(s, p, w)) continue;
+                        Scalar rb = 0;
+                        for (int m = 0; m < w.cnt; ++m) rb += w.w[m] * R(w.idx[m], w.inner[m]);
+                        if (rb == Scalar(0)) continue;
+                        d_.win[static_cast<std::size_t>(fi)] = w;
+                        d_.rho[static_cast<std::size_t>(fi)] = rb;
+                        d_.q[static_cast<std::size_t>(fi)] = (inside ? f_[fi] : fe_[fi]) / rb;
+                        d_.ok[static_cast<std::size_t>(fi)] = 1;
+                    }
+    }
+
+    // X at the face fi (position p of stratum s), and with dx the derivative
+    // dX / d rho_bar(g) for each face g it reads, as (g, value) pairs.
+    Scalar velocity(const FaceStratum& s, const int* p, std::vector<std::pair<int, Scalar>>* dx) const
+    {
+        const auto& l = g_.fl;
+        const int fi = l.index(p[0], p[1], p[2], s.fslot);
+        if (!d_.ok[static_cast<std::size_t>(fi)]) return 0;
+        const Scalar rf = d_.rho[static_cast<std::size_t>(fi)];
+        const Scalar F = rf * d_.q[static_cast<std::size_t>(fi)];
+        Scalar C = 0;
+        // Differences along each axis tangent to the face: up to three faces
+        // g with coefficients delta, Delta_c v = sum delta v_g.
+        struct Diff {
+            int cnt = 0;
+            int g[3] = {};
+            Scalar delta[3] = {};
+        };
+        Diff diffs[3];
+        for (int c = 0; c < g_.n; ++c) {
+            if (c == s.b) continue;
+            auto at = [&](int step) {
+                int q[3] = {p[0], p[1], p[2]};
+                q[c] += step;
+                if (!g_.in_box(l, q)) return -1;
+                const int gi = l.index(q[0], q[1], q[2], s.fslot);
+                return d_.ok[static_cast<std::size_t>(gi)] ? gi : -1;
+            };
+            const int m1 = at(-1), p1 = at(1);
+            Diff& D = diffs[c];
+            if (m1 >= 0 && p1 >= 0) {
+                D = Diff{2, {p1, m1, 0}, {1, -1, 0}};
+            } else if (p1 >= 0 && at(2) >= 0) {
+                D = Diff{3, {fi, p1, at(2)}, {-3, 4, -1}};
+            } else if (m1 >= 0 && at(-2) >= 0) {
+                D = Diff{3, {fi, m1, at(-2)}, {3, -4, 1}};
+            } else {
+                continue;
+            }
+            Scalar dr = 0, dq = 0;
+            for (int t = 0; t < D.cnt; ++t) {
+                dr += D.delta[t] * d_.rho[static_cast<std::size_t>(D.g[t])];
+                dq += D.delta[t] * d_.q[static_cast<std::size_t>(D.g[t])];
+            }
+            C += dr * dq / Scalar(48);
+            if (dx) {
+                // dC / d rho_g = delta_g (Delta q - Delta rho q_g / rho_g) / 48.
+                for (int t = 0; t < D.cnt; ++t) {
+                    const std::size_t gg = static_cast<std::size_t>(D.g[t]);
+                    const Scalar dC = D.delta[t] * (dq - dr * d_.q[gg] / d_.rho[gg]) / Scalar(48);
+                    dx->emplace_back(D.g[t], -dC / rf);
+                }
+            }
+        }
+        const Scalar X = (F - C) / rf;
+        if (dx) dx->emplace_back(fi, -X / rf);
+        return X;
+    }
+
+    const FaceDensities& densities() const { return d_; }
+
+private:
+    // R / M of the cell at idx: inside, or exterior data.
+    Scalar R(int idx, bool inner) const { return inner ? r_[idx] / o_[idx] : re_[idx] / oe_[idx]; }
+
+    // The cells of the face density at p: four cells along b, centred if
+    // they are usable, else shifted towards the side that has them, else the
+    // two cells beside the face, else the one that is usable.
+    bool window(const FaceStratum& s, const int* p, FaceWindow& w) const
+    {
+        auto cell = [&](int j, int& idx, bool& inner) {
+            int q[3] = {p[0] + s.lo[0], p[1] + s.lo[1], p[2] + s.lo[2]};
+            q[s.b] += j;
+            if (!g_.in_box(g_.rl, q)) return false;
+            idx = g_.rl.index(q[0], q[1], q[2], g_.rslot);
+            inner = g_.cell_inside(q);
+            if (inner) return o_[idx] != Scalar(0);
+            return re_ != nullptr && oe_ != nullptr && oe_[idx] != Scalar(0);
+        };
+        // Cell j = 0 is the low neighbour, 1 the high one.
+        static constexpr int order[5] = {2, 1, 3, 0, 4};
+        for (int p0 : order) {
+            FaceWindow t;
+            bool ok = true;
+            for (int m = 0; m < 4 && ok; ++m) {
+                ok = cell(1 - p0 + m, t.idx[m], t.inner[m]);
+                t.w[m] = face_weights[p0][m] / Scalar(12);
+            }
+            if (ok) {
+                t.cnt = 4;
+                w = t;
+                return true;
+            }
+        }
+        FaceWindow t;
+        const bool a = cell(0, t.idx[0], t.inner[0]);
+        int ib = 0;
+        bool inb = false;
+        const bool b = cell(1, ib, inb);
+        if (a && b) {
+            t.cnt = 2;
+            t.idx[1] = ib;
+            t.inner[1] = inb;
+            t.w[0] = t.w[1] = Scalar(0.5);
+        } else if (a || b) {
+            t.cnt = 1;
+            if (b) {
+                t.idx[0] = ib;
+                t.inner[0] = inb;
+            }
+            t.w[0] = 1;
+        } else {
+            return false;
+        }
+        w = t;
+        return true;
+    }
+
+    const FaceGrid& g_;
+    const PetscScalar *r_, *o_, *re_, *oe_, *f_, *fe_;
+    FaceDensities d_;
+};
+
+// Host views of what the fourth-order face density reads.
+struct FaceArrays {
+    FaceArrays(const Form& F, const Form& rho, const Form& one)
+        : fl(F.local_vec()), rl(rho.local_vec()), ol(one.local_vec()),
+          fe(F.has_exterior_values() ? F.exterior_vec() : nullptr),
+          re(rho.has_exterior_values() ? rho.exterior_vec() : nullptr),
+          oe(one.has_exterior_values() ? one.exterior_vec() : nullptr)
+    {
+        DECLIB_PETSC(VecGetArrayRead(fl, &f));
+        DECLIB_PETSC(VecGetArrayRead(rl, &r));
+        DECLIB_PETSC(VecGetArrayRead(ol, &o));
+        if (fe) DECLIB_PETSC(VecGetArrayRead(fe, &fx));
+        if (re) DECLIB_PETSC(VecGetArrayRead(re, &rx));
+        if (oe) DECLIB_PETSC(VecGetArrayRead(oe, &ox));
+    }
+    ~FaceArrays()
+    {
+        if (oe) VecRestoreArrayRead(oe, &ox);
+        if (re) VecRestoreArrayRead(re, &rx);
+        if (fe) VecRestoreArrayRead(fe, &fx);
+        VecRestoreArrayRead(ol, &o);
+        VecRestoreArrayRead(rl, &r);
+        VecRestoreArrayRead(fl, &f);
+    }
+    FaceArrays(const FaceArrays&) = delete;
+    FaceArrays& operator=(const FaceArrays&) = delete;
+
+    Vec fl, rl, ol, fe, re, oe;
+    const PetscScalar *f = nullptr, *r = nullptr, *o = nullptr, *fx = nullptr, *rx = nullptr, *ox = nullptr;
+};
+
+} // namespace
+
+// The derivative of F / rho_bar in rho, reassembled when F or rho changes.
+class DensityJacobian final : public LinearOperator {
+public:
+    DensityJacobian(std::shared_ptr<const DensityWeightedVelocity> w, const Form& F, const Form& rho)
+        : w_(std::move(w)), F_(&F), rho_(&rho)
+    {
+    }
+    ~DensityJacobian() override { MatDestroy(&A_); }
+    const SpacePtr& domain() const noexcept override { return w_->density_space(); }
+    const SpacePtr& range() const noexcept override { return w_->flux_space(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
+    }
+    // Assembled in the requested type rather than converted: some PETSc
+    // versions cannot multiply a matrix converted to a Kokkos type.
+    Mat assemble(MatType type) const override { return w_->assemble_jacobian(*F_, *rho_, type); }
+    std::string name() const override { return "d(F / rho_bar) / d rho"; }
+
+private:
+    Mat matrix() const
+    {
+        const PetscObjectState s = F_->state() + rho_->state();
+        if (!A_ || s != seen_) {
+            MatDestroy(&A_);
+            A_ = w_->assemble_jacobian(*F_, *rho_, MATAIJKOKKOS);
+            seen_ = s;
+        }
+        return A_;
+    }
+
+    std::shared_ptr<const DensityWeightedVelocity> w_;
+    const Form *F_, *rho_;
+    mutable Mat A_ = nullptr;
+    mutable PetscObjectState seen_ = -1;
+};
+
 // ------------------------------------------------------- DensityWeightedVelocity
 
-DensityWeightedVelocity::DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space)
-    : flux_(std::move(flux_space)), density_(std::move(density_space)),
+DensityWeightedVelocity::DensityWeightedVelocity(SpacePtr flux_space, SpacePtr density_space, int order)
+    : flux_(std::move(flux_space)), density_(std::move(density_space)), order_(order),
       ip_(InteriorProduct::create(flux_, density_, ExtrusionScheme::centered())),
       E_(flux_->from_vector_field(
           [](std::span<const Real>, std::span<Scalar> o) { std::fill(o.begin(), o.end(), Scalar(1)); },
@@ -626,7 +1040,7 @@ DensityWeightedVelocity::DensityWeightedVelocity(SpacePtr flux_space, SpacePtr d
 }
 
 std::shared_ptr<const DensityWeightedVelocity> DensityWeightedVelocity::create(SpacePtr flux_space,
-                                                                               SpacePtr density_space)
+                                                                               SpacePtr density_space, int order)
 {
     if (!flux_space || !density_space) throw Error("DensityWeightedVelocity: null space");
     const int n = flux_space->manifold().dimension();
@@ -640,34 +1054,168 @@ std::shared_ptr<const DensityWeightedVelocity> DensityWeightedVelocity::create(S
                         to_string(rt));
     if (&flux_space->manifold() != &density_space->manifold())
         throw TypeError("DensityWeightedVelocity: the flux and the density live on different manifolds");
+    if (order != 2 && order != 4)
+        throw TypeError("DensityWeightedVelocity: the order of the face density must be 2 or 4, not " +
+                        std::to_string(order));
+    if (order == 4) {
+        if (!is_uniform(*density_space))
+            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a uniform geometry");
+        PetscInt sw = 0;
+        DECLIB_PETSC(DMStagGetStencilWidth(density_space->dm(), &sw));
+        if (sw < 2)
+            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a topology stencil "
+                            "width of at least 2, not " +
+                            std::to_string(sw));
+        if (has_open_axis(*density_space) && density_space->cells().complex != Complex::Primal)
+            throw TypeError("DensityWeightedVelocity: on a grid with a non-periodic axis the fourth-order face "
+                            "density needs a density hosted on the primal complex (whole cells)");
+    }
     return std::shared_ptr<const DensityWeightedVelocity>(
-        new DensityWeightedVelocity(std::move(flux_space), std::move(density_space)));
+        new DensityWeightedVelocity(std::move(flux_space), std::move(density_space), order));
 }
+
+int DensityWeightedVelocity::order() const noexcept { return order_; }
 
 const SpacePtr& DensityWeightedVelocity::flux_space() const noexcept { return flux_; }
 
 const SpacePtr& DensityWeightedVelocity::density_space() const noexcept { return density_; }
 
+void DensityWeightedVelocity::sync_one(const Form& rho) const
+{
+    // A boundary face reads exterior values in both or in neither.
+    if (rho.has_exterior_values() == one_.has_exterior_values()) return;
+    if (rho.has_exterior_values())
+        one_.set_exterior_values([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; });
+    else
+        one_.clear_exterior_values();
+    ip_->apply(E_, one_, den_);
+}
+
 void DensityWeightedVelocity::apply(const Form& F, const Form& rho, Form& X) const
 {
     if (!F.space().same_type_as(*flux_) || !X.space().same_type_as(*flux_) || !rho.space().same_type_as(*density_))
         throw TypeError("DensityWeightedVelocity: the forms do not match the spaces");
+    sync_one(rho);
+    if (order_ == 4) {
+        apply4(F, rho, X);
+        return;
+    }
     // rho_bar on each face is (i_E rho) / (i_E 1): both carry the same
     // measure and orientation sign, which cancel. The centered reconstruction
-    // does not depend on the direction of E. A boundary face reads exterior
-    // values in both or in neither: without, both see zero outside, and the
-    // ratio is the inner density.
-    if (rho.has_exterior_values() != one_.has_exterior_values()) {
-        if (rho.has_exterior_values())
-            one_.set_exterior_values([](std::span<const Real>, std::span<Scalar> o) { o[0] = 1; });
-        else
-            one_.clear_exterior_values();
-        ip_->apply(E_, one_, den_);
-    }
+    // does not depend on the direction of E. Without exterior values both
+    // see zero outside, and the ratio is the inner density.
     ip_->apply(E_, rho, num_);
     DECLIB_PETSC(VecPointwiseMult(X.global_vec(), F.global_vec(), den_.global_vec()));
     DECLIB_PETSC(VecPointwiseDivide(X.global_vec(), X.global_vec(), num_.global_vec()));
     exterior(F, rho, X);
+}
+
+void DensityWeightedVelocity::apply4(const Form& F, const Form& rho, Form& X) const
+{
+    const FaceGrid g = face_grid(*flux_, *density_);
+    FaceArrays h(F, rho, one_);
+    const FourthOrderFaces faces(g, h.r, h.o, h.rx, h.ox, h.f, h.fx);
+    DM fdm = flux_->dm();
+    Vec xloc = nullptr;
+    DECLIB_PETSC(DMGetLocalVector(fdm, &xloc));
+    DECLIB_PETSC(VecSet(xloc, 0));
+    PetscScalar* x = nullptr;
+    PetscScalar* xe = nullptr;
+    Vec xev = nullptr;
+    if (F.has_exterior_values()) {
+        xev = X.exterior_vec_mut();
+        DECLIB_PETSC(VecSet(xev, 0));
+        DECLIB_PETSC(VecGetArray(xev, &xe));
+    }
+    DECLIB_PETSC(VecGetArray(xloc, &x));
+    const auto& l = g.fl;
+    for (const auto& s : g.strata) {
+        const stag::detail::Box box = stag::detail::owned_cells(fdm, s.mask);
+        for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
+            for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
+                for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    const int fi = l.index(i, j, k, s.fslot);
+                    if (!g.face_inside(p, s.b)) {
+                        if (xe) xe[fi] = faces.velocity(s, p, nullptr);
+                        continue;
+                    }
+                    bool owned = true;
+                    for (int a = 0; a < 3; ++a) owned = owned && p[a] >= box.lo[a] && p[a] < box.hi[a];
+                    if (owned) x[fi] = faces.velocity(s, p, nullptr);
+                }
+    }
+    DECLIB_PETSC(VecRestoreArray(xloc, &x));
+    if (xe) DECLIB_PETSC(VecRestoreArray(xev, &xe));
+    if (!xev) X.clear_exterior_values();
+    DECLIB_PETSC(DMLocalToGlobal(fdm, xloc, INSERT_VALUES, X.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(fdm, &xloc));
+}
+
+OpPtr DensityWeightedVelocity::jacobian(const Form& F, const Form& rho) const
+{
+    if (!F.space().same_type_as(*flux_) || !rho.space().same_type_as(*density_))
+        throw TypeError("DensityWeightedVelocity: the forms do not match the spaces");
+    return std::make_shared<const DensityJacobian>(shared_from_this(), F, rho);
+}
+
+Mat DensityWeightedVelocity::assemble_jacobian(const Form& F, const Form& rho, MatType type) const
+{
+    sync_one(rho);
+    if (order_ == 2) {
+        // X = F (i_E 1) / (i_E rho): dX = -(X / i_E rho) i_E d rho.
+        Form X = flux_->zeros();
+        apply(F, rho, X); // also sets num_ = i_E rho
+        {
+            PetscScalar* x = nullptr;
+            const PetscScalar* nm = nullptr;
+            PetscInt cnt = 0;
+            DECLIB_PETSC(VecGetLocalSize(X.global_vec(), &cnt));
+            DECLIB_PETSC(VecGetArray(X.global_vec(), &x));
+            DECLIB_PETSC(VecGetArrayRead(num_.global_vec(), &nm));
+            for (PetscInt i = 0; i < cnt; ++i) x[i] = nm[i] != Scalar(0) ? -x[i] / nm[i] : Scalar(0);
+            DECLIB_PETSC(VecRestoreArrayRead(num_.global_vec(), &nm));
+            DECLIB_PETSC(VecRestoreArray(X.global_vec(), &x));
+        }
+        Mat A = ip_->fix_left(E_)->assemble(type);
+        const PetscErrorCode ierr = MatDiagonalScale(A, X.global_vec(), nullptr);
+        if (ierr) {
+            MatDestroy(&A);
+            detail::throw_petsc(ierr, "MatDiagonalScale", __FILE__, __LINE__);
+        }
+        return A;
+    }
+    const FaceGrid g = face_grid(*flux_, *density_);
+    FaceArrays h(F, rho, one_);
+    const FourthOrderFaces faces(g, h.r, h.o, h.rx, h.ox, h.f, h.fx);
+    const auto& win = faces.densities().win;
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    std::vector<std::pair<int, Scalar>> dx;
+    const auto& l = g.fl;
+    DM fdm = flux_->dm();
+    for (const auto& s : g.strata) {
+        const stag::detail::Box box = stag::detail::owned_cells(fdm, s.mask);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    const int fi = l.index(i, j, k, s.fslot);
+                    dx.clear();
+                    (void)faces.velocity(s, p, &dx);
+                    // rho_bar(g) = sum w R / M over the cells of its window; cells outside are data.
+                    for (const auto& [gi, dv] : dx) {
+                        const FaceWindow& w = win[static_cast<std::size_t>(gi)];
+                        for (int m = 0; m < w.cnt; ++m) {
+                            if (!w.inner[m]) continue;
+                            ri.push_back(fi);
+                            ci.push_back(w.idx[m]);
+                            v.push_back(dv * w.w[m] / h.o[w.idx[m]]);
+                        }
+                    }
+                }
+    }
+    return detail::assemble_coo_local(fdm, density_->dm(), ri, ci, v, type);
 }
 
 // Exterior values of X from those of F, divided by face densities beyond the
@@ -768,6 +1316,39 @@ Form DensityWeightedVelocity::operator()(const Form& F, const Form& rho) const
     return X;
 }
 
+namespace {
+
+// rho -> F / rho_bar(rho), the velocity of L_X with an advected density.
+// Holds F by reference; also copies its result to `out` (velocity()).
+class AdvectedVelocity final : public NonlinearOperator {
+public:
+    AdvectedVelocity(std::shared_ptr<const DensityWeightedVelocity> w, const Form& F, std::shared_ptr<Form> out)
+        : w_(std::move(w)), F_(&F), out_(std::move(out))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return w_->density_space(); }
+    const SpacePtr& range() const noexcept override { return w_->flux_space(); }
+    void apply(const Form& rho, Form& y) const override
+    {
+        w_->apply(*F_, rho, y);
+        DECLIB_PETSC(VecCopy(y.global_vec(), out_->global_vec()));
+        if (y.has_exterior_values())
+            out_->set_exterior_values(y);
+        else
+            out_->clear_exterior_values();
+    }
+    OpPtr jacobian(const Form& rho) const override { return w_->jacobian(*F_, rho); }
+    bool has_exact_jacobian() const noexcept override { return true; }
+    std::string name() const override { return "F / rho_bar"; }
+
+private:
+    std::shared_ptr<const DensityWeightedVelocity> w_;
+    const Form* F_;
+    std::shared_ptr<Form> out_;
+};
+
+} // namespace
+
 // ----------------------------------------------------------------- LieDerivative
 
 LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme,
@@ -778,8 +1359,10 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     const int k = space_->type().degree;
     // With a density the operator transports by the velocity F / rho_bar,
     // a form of its own that check() refreshes.
-    if (options_.density) {
-        weight_ = DensityWeightedVelocity::create(X.space_ptr(), options_.density->space_ptr());
+    // With an advected density it is a node of the graph, in alpha.
+    if (options_.density || options_.advected_density) {
+        weight_ = DensityWeightedVelocity::create(
+            X.space_ptr(), options_.advected_density ? space_ : options_.density->space_ptr(), options_.density_order);
         velocity_ = std::make_shared<Form>(X.space_ptr()->zeros());
         refresh_velocity();
     }
@@ -787,7 +1370,9 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // L_X alpha = d i_X alpha + i_X d alpha (+ fiber term), as a composed
     // operator in alpha with X as a parameter.
     const Expr alpha = Expr::argument(space_, "alpha");
-    const Expr x = Expr::parameter(U, "X");
+    const Expr x = options_.advected_density
+                       ? (*std::make_shared<const AdvectedVelocity>(weight_, X, velocity_))(alpha)
+                       : Expr::parameter(U, "X");
     // Dual-hosted forms on a grid with a non-periodic axis close their cut
     // cells with nodes of their own (DualFluxDivergence, DualDerivative).
     const bool cut = has_cut_cells(*space_);
@@ -839,9 +1424,28 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
             throw TypeError("LieDerivative: the adjoint fiber term needs the velocity in the dual space " +
                             to_string(space->dual_space()->type()) + " of the form, not " +
                             to_string(X.space().type()));
-        if (has_open_axis(*space)) throw TypeError("LieDerivative: the adjoint fiber term needs a periodic grid");
-        if (options.density)
+        if (has_open_axis(*space)) {
+            if (space->cells().complex != Complex::Primal)
+                throw TypeError("LieDerivative: on a grid with a non-periodic axis the adjoint fiber term needs the "
+                                "form hosted on the primal complex (no cut cells), as with "
+                                "GridMapping::twisted_on_primal()");
+            const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
+            if (!e || e->options().velocity_order != 2)
+                throw TypeError("LieDerivative: on a grid with a non-periodic axis the adjoint fiber term needs "
+                                "second-order velocity interpolation");
+        }
+        if (options.density || options.advected_density)
             throw TypeError("LieDerivative: the adjoint fiber term takes a velocity, not a mass flux with a density");
+    }
+    if (options.advected_density) {
+        const FormType& t = space->type();
+        if (options.density)
+            throw TypeError("LieDerivative: an advected density is the form itself; leave LieOptions::density null");
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("LieDerivative: an advected density needs twisted scalar n-forms, not " + to_string(t));
+        if (has_cut_cells(*space))
+            throw TypeError("LieDerivative: an advected density hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) is not supported");
     }
     return std::shared_ptr<const LieDerivative>(new LieDerivative(X, std::move(space), std::move(scheme), options));
 }
@@ -852,7 +1456,7 @@ const Form& LieDerivative::velocity() const noexcept { return velocity_ ? *veloc
 
 void LieDerivative::refresh_velocity() const
 {
-    if (!weight_) return;
+    if (!weight_ || !options_.density) return;
     const PetscObjectState s = X_->state() + options_.density->state();
     if (s == velocity_seen_) return;
     weight_->apply(*X_, *options_.density, *velocity_);
@@ -883,7 +1487,12 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
     G_->apply(alpha, y);
 }
 
-bool LieDerivative::has_exact_jacobian() const noexcept { return scheme_->is_linear_in_form(); }
+bool LieDerivative::has_exact_jacobian() const noexcept
+{
+    // With an advected density the velocity depends on alpha, and i_X alpha
+    // is linear in X for the centered reconstruction only.
+    return options_.advected_density ? scheme_->is_bilinear() : scheme_->is_linear_in_form();
+}
 
 Linearization LieDerivative::kind() const noexcept
 {
@@ -915,6 +1524,9 @@ std::string LieDerivative::name() const
     std::string s = "L_X(" + scheme_->name();
     if (options_.fiber == LieFiber::Adjoint) s += ", adjoint fiber";
     if (options_.density) s += ", F/rho";
+    if (options_.advected_density) s += ", F/rho(alpha)";
+    if ((options_.density || options_.advected_density) && options_.density_order != 2)
+        s += ", rho_bar order " + std::to_string(options_.density_order);
     return s + ")";
 }
 
