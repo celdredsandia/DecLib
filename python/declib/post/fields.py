@@ -77,6 +77,56 @@ def _average_to_vertices(d: np.ndarray, axis: int, spans: bool, periodic: bool, 
     return np.concatenate([first, mid, last], axis=axis)
 
 
+def _interp(d: np.ndarray, axis: int, src: np.ndarray, x: np.ndarray, pairs: np.ndarray) -> np.ndarray:
+    """Linear interpolation along ``axis`` to the points ``x`` between the sources ``pairs[:, 0]`` and
+    ``pairs[:, 1]`` at the positions ``src`` (one source where the two indices agree)."""
+    i0, i1 = pairs[:, 0], pairs[:, 1]
+    span = src[i1] - src[i0]
+    w = np.where(i0 == i1, 0.0, (x - src[i0]) / np.where(span == 0, 1.0, span))
+    shape = [1] * d.ndim
+    shape[axis] = len(x)
+    w = w.reshape(shape)
+    return (1 - w) * np.take(d, i0, axis=axis) + w * np.take(d, i1, axis=axis)
+
+
+def _source_positions(mesh, a: int, count: int, extends: bool, dual: bool) -> np.ndarray:
+    """Positions along axis ``a`` of the sources 0 .. count-1: the midpoints of the cells' parts inside the
+    domain, or their points where they do not extend along ``a``."""
+    i = np.arange(count)
+    if not dual:
+        return 0.5 * (mesh.vertex(a, i) + mesh.vertex(a, i + 1)) if extends else mesh.vertex(a, i)
+    if not extends:
+        return mesh.centre(a, i)
+    lo = np.maximum(mesh.centre(a, i - 1), mesh.origin[a])
+    hi = np.minimum(mesh.centre(a, i), mesh.origin[a] + mesh.lengths[a])
+    return 0.5 * (lo + hi)
+
+
+def _positional(d: np.ndarray, axis: int, mesh, a: int, spans: bool, dual: bool, cells: bool) -> np.ndarray:
+    """The averages of :func:`_average_to_cells` and :func:`_average_to_vertices` along a non-periodic axis with
+    uniform dual cells, from the positions (as ProxyReconstruction in C++)."""
+    N = mesh.cells[a]
+    extends = spans != dual  # primal cells extend along the axes they are stored on, dual ones along the others
+    count = d.shape[axis]
+    src = _source_positions(mesh, a, count, extends, dual)
+    if cells:
+        e = np.arange(N)
+        x = mesh.centre(a, e)
+        if spans:
+            # Collocated, except where the dual vertex is off the midpoint of a boundary element.
+            other = np.where(e == 0, 1, np.where(e == N - 1, N - 2, e))
+            other = np.where(np.abs(src[e] - x) > 1e-12 * mesh.spacing[a], other, e)
+            pairs = np.stack([e, other], axis=1)
+        else:
+            pairs = np.stack([e, e + 1], axis=1)
+        return _interp(d, axis, src, x, pairs)
+    if not spans:
+        return d
+    e = np.arange(N + 1)
+    pairs = np.stack([np.maximum(e - 1, 0), np.minimum(e, N - 1)], axis=1)
+    return _interp(d, axis, src, mesh.vertex(a, e), pairs)
+
+
 def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> FormData:
     """Point values of a cochain at the element centres or the vertices.
 
@@ -84,11 +134,12 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
     result: the value of each cell divided by its measure (:func:`density`) is
     averaged over the two neighbouring cells along each axis the cell does not
     reach the target point along (one-sided at a non-periodic boundary, where
-    a dual half cell is weighted 2/3 against 1/3 for its neighbour). Cell
-    values are exact for affine fields and second order on uniform grids;
-    vertex values are first order in the layer next to a non-periodic
-    boundary. A mesh with uniform dual cells on a non-periodic axis raises
-    ``TypeError`` (not implemented yet, as in C++).
+    a dual half cell is weighted 2/3 against 1/3 for its neighbour). Along a
+    non-periodic axis with uniform dual cells the values are interpolated
+    linearly between the midpoints of the cells' parts inside the domain,
+    from their positions. Cell values are exact for affine fields and second
+    order; vertex values are first order in the layer next to a non-periodic
+    boundary.
 
     Parameters
     ----------
@@ -113,9 +164,6 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
         vector component ``b`` and fiber component ``c``.
     """
     _require_trimmed(data, "proxy")
-    if any(data.mesh.dual_uniform(a) for a in range(data.dim)):
-        raise TypeError("proxy: uniform dual cells on a non-periodic axis (irregular primal cells at the "
-                        "boundary) are not implemented yet")
     n, k, r = data.dim, data.degree, data.bundle_rank
     kind = _default_kind(n, k) if kind is None else kind
     if kind not in KINDS:
@@ -143,6 +191,9 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
         else:
             comp, sign = _cells.basis_index(A, n), 1.0
         for a in range(n):
+            if mesh.dual_uniform(a):
+                d = _positional(d, a + 1, mesh, a, bool(T >> a & 1), data.complex == "dual", location == "cells")
+                continue
             avg = _average_to_cells if location == "cells" else _average_to_vertices
             d = avg(d, a + 1, bool(T >> a & 1), mesh.periodic[a], data.complex == "dual")
         out[..., comp * r:(comp + 1) * r] += sign * d

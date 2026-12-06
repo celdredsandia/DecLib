@@ -74,8 +74,8 @@ a dual vertex, a face centre for the dual edge through that face).
 behind a value, primal or dual; dual cells crossing a boundary plane of a
 non-periodic axis end at the boundary (half cells along that axis, unless it
 has uniform dual cells, whose boundary elements are :math:`3h/2` wide; meshes
-of both layouts load, and :func:`~declib.post.fields.proxy` refuses the second
-for now).
+of both layouts load, and :func:`~declib.post.fields.proxy` interpolates from
+the actual positions on the second, as the C++ reconstruction does).
 
 Only the requested steps are read from disk. For series too large for
 memory, :func:`~declib.post.hdf5.open_series` keeps the file open and reads

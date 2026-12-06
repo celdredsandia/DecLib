@@ -109,7 +109,7 @@ machines with fewer cores.
    measure is the product of its widths (checked against the layout formulas)
    and each family tiles the domain, coordinates, ghost mirroring and axis
    grids, the ``uniform`` option, the interpolant, Stokes' theorem, the star identities, the
-   ``TypeError`` of the operators not yet available with uniform dual cells,
+   operators that read cell positions building on uniform dual cells,
    and second-order convergence of the Hodge Laplacian (periodic, every
    degree) and of the Poisson problem (bounded, every layout), on both
    mappings.
@@ -229,7 +229,9 @@ machines with fewer cores.
    ``LieDerivative`` against ``lie_derivative`` for centered and upwind, the
    WENO Picard Jacobian (reproduces :math:`L_X \alpha`, follows changes of
    :math:`\alpha`, ``apply``, ``assemble`` and ``shell`` agree, exact pairing
-   adjoint), and rates on 0-forms (1 for upwind, 2 for the others).
+   adjoint), and rates on 0-forms (1 for upwind, 2 for the others). The
+   identities run on periodic grids and on bounded grids with uniform
+   primal and with uniform dual cells (``test::grid_kinds``).
 ``test_inflow.cpp``
    Exterior values (inflow data) on open grids: the de Rham map outside the
    domain (cells beyond, outer halves of cut dual cells, boundary planes),
@@ -240,14 +242,18 @@ machines with fewer cores.
    (the linear operator and the Jacobian are the linear part); dual-hosted
    forms closed by boundary fluxes (rates for every reconstruction, the
    Jacobian is the linear part, the densities telescope to the boundary
-   flux); narrow stencils rejected.
+   flux); narrow stencils rejected. The rates are checked with uniform
+   primal and with uniform dual cells, with the thresholds of the cells that
+   are irregular at the wall on each layout (half dual cells, or
+   :math:`3h/2` primal cells).
 ``test_lie_bundles.cpp``
    Bundle-valued Lie derivatives: trivial bundles match the scalar
    :math:`L_X` per component for every reconstruction, :math:`L_X Y = [X, Y]`
    exactly for affine :math:`X`, :math:`L_X\, df = d L_X f` at second order
    on covector-valued 0-forms, Jacobians and the linear operator agree on
    tangent and cotangent bundles, and the velocity gradient is exact for
-   affine fields and second order for smooth ones.
+   affine fields (on bounded grids with either layout) and second order for
+   smooth ones.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
    graded commutativity of the symmetrized one, convergence rates (1 and 2),
@@ -275,8 +281,9 @@ machines with fewer cores.
    with the right fiber rank), rejected readings, exact values for constant
    fields everywhere (1D–3D, every degree and reading, both orientations,
    periodic and bounded, scalar and rank-2 fibers), second-order
-   convergence on periodic grids and at least first order with boundaries,
-   and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
+   convergence on periodic grids and at least first order with boundaries
+   (both layouts), exact cell values for multilinear fields with boundaries
+   (both layouts), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
    agreeing.
 ``test_checkpoint.cpp``
    ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
@@ -295,8 +302,10 @@ machines with fewer cores.
    Not a test: ``build/tests/declib_interior_convergence`` prints the error
    and rate of :math:`i_X \alpha` and :math:`L_X \alpha` for every
    dimension, degree, vector representation, reconstruction and velocity
-   order. Arguments select the dimensions, mapping, grids, reconstruction
-   and WENO :math:`\epsilon` coefficient.
+   order. Arguments select the dimensions, mapping, grids, reconstruction,
+   WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
+   with inflow data and uniform primal or uniform dual cells) and
+   anisotropic box lengths.
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and

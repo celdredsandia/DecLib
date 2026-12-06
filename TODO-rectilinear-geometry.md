@@ -533,9 +533,19 @@ Each step is its own pull request on a new branch, with its tests and docs.
    Poisson problem stays second order on both layouts (approached from
    below for primal-hosted unknowns, 1.70 -> 1.86 in 2D mixed), so no
    corrected star entry was added.
-3. **Extrusion and its relatives on irregular boundary cells:** the
-   per-index tables (E.2–E.5), proxy, velocity gradient, face density;
-   `interior_convergence` options; I.4.
+3. **(Done.) Extrusion and its relatives on irregular boundary cells:**
+   position-based weights within a few faces of a dual-uniform wall
+   (computed in the kernels from `AxisGrid`, not tabulated: the uniform
+   weights stay literal elsewhere, so uniform primal cells are unchanged),
+   proxy, velocity gradient, face density, the NumPy proxy;
+   `interior_convergence` takes a grid (periodic, primal, dual) and
+   anisotropic lengths; the tests run on both layouts. Measured: centered,
+   WENO3 and WENO5 keep their rates for primal-hosted forms; upwind's Lie
+   derivative of primal-hosted k-forms (k >= 1) has a bounded error next to
+   the walls (zeroth order, like the half cells of dual-hosted forms with
+   uniform primal cells); dual-hosted k-forms stay first order next to the
+   walls, and dual-hosted 0-forms drop from third to second order for WENO5
+   (the trace splits the cut cells of d alpha). Recorded in `TODO.md`.
 4. **High-order Hodge stars, periodic:** `HodgeOptions`, the 1D tables,
    the sweep kernel, transpose, assembly, the inverse direction, Python;
    I.5 (periodic), I.6.

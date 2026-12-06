@@ -791,8 +791,10 @@ TEST(FourthOrderFaceDensity, ConvergesToTheVelocity)
     // up to the boundary of an open box (with or without exterior values).
     const auto U = test::smooth_velocity();
     const auto RU = mass_flux_field(U);
-    for (int n = 1; n <= 2; ++n)
-        for (int periodic = 1; periodic >= 0; --periodic)
+    // Open boxes with uniform dual cells too: the face weights from the
+    // cells' extents (3h/2 next to the boundary).
+    for (const auto& [periodic, uniform] : test::grid_kinds)
+        for (int n = 1; n <= 2; ++n)
             for (int ext = 0; ext <= 1 - periodic; ++ext)
                 for (const auto& mapping : {GridMapping::twisted_on_primal(), GridMapping::straight_on_primal()}) {
                     // Open grids need the density on the primal complex.
@@ -800,7 +802,7 @@ TEST(FourthOrderFaceDensity, ConvergesToTheVelocity)
                     Real err[2];
                     for (int r = 0; r < 2; ++r) {
                         const PetscInt N = (n == 1 ? 32 : 16) << r;
-                        const auto M = test::make_manifold(n, N, periodic, mapping, 1, PETSC_COMM_WORLD, 3);
+                        const auto M = test::make_manifold(n, N, periodic, mapping, 1, PETSC_COMM_WORLD, 3, uniform);
                         const auto FS = M->space(n - 1, Orientation::Twisted);
                         const auto RS = M->space(n, Orientation::Twisted);
                         const Form rho = density_form(RS, ext);
@@ -813,7 +815,8 @@ TEST(FourthOrderFaceDensity, ConvergesToTheVelocity)
                         err[r] = test::diff_max(X, want) / want.norm_max();
                     }
                     const std::string what = std::to_string(n) + "D " + test::mapping_name(mapping) +
-                                             (periodic ? " periodic" : " open") + (ext ? " with exterior values" : "");
+                                             (periodic ? " periodic" : " open") + (ext ? " with exterior values" : "") +
+                                             (uniform == Complex::Dual ? ", uniform dual cells" : "");
                     PetscPrintf(PETSC_COMM_WORLD, "  fourth-order rho_bar, %s: %.3e -> %.3e\n", what.c_str(), err[0],
                                 err[1]);
                     EXPECT_GT(std::log2(err[0] / err[1]), 3.6) << what << ": " << err[0] << " " << err[1];
@@ -862,24 +865,25 @@ TEST(FourthOrderFaceDensity, JacobianIsTheDerivative)
     const auto RU = mass_flux_field(test::smooth_velocity());
     for (int order : {2, 4})
         for (int n = 1; n <= 2; ++n)
-            for (int periodic = 1; periodic >= 0; --periodic)
+            for (const auto& [periodic, uniform] : test::grid_kinds)
                 for (int ext = 0; ext <= 1 - periodic; ++ext) {
                     const auto M = test::make_manifold(n, n == 1 ? 16 : 8, periodic, GridMapping::twisted_on_primal(),
-                                                       1, PETSC_COMM_WORLD, 3);
+                                                       1, PETSC_COMM_WORLD, 3, uniform);
                     const auto FS = M->space(n - 1, Orientation::Twisted);
                     const auto RS = M->space(n, Orientation::Twisted);
                     const Form rho = density_form(RS, ext);
                     const Form F = flux_form(FS, RU, n, ext);
                     const auto w = DensityWeightedVelocity::create(FS, RS, order);
                     const std::string what = "order " + std::to_string(order) + ", " + std::to_string(n) + "D" +
-                                             (periodic ? " periodic" : " open") + (ext ? " with exterior values" : "");
+                                             (periodic ? " periodic" : " open") + (ext ? " with exterior values" : "") +
+                                             (uniform == Complex::Dual ? ", uniform dual cells" : "");
                     const OpPtr J = w->jacobian(F, rho);
                     test::check_linear_contract(J, what);
                     const Form v = test::random_form(RS);
                     const Form X0 = (*w)(F, rho), jv = (*J)(v);
                     Real prev = -1;
                     int quadratic = 0;
-                    for (Real h = 1e-2; h > 1e-4; h /= 2) {
+                    for (Real h = 1e-2; h > 3e-5; h /= 2) { // asymptotic from about 1e-3 with uniform dual cells
                         Form rp = rho.copy();
                         rp.axpy(h, v);
                         Form Xp = (*w)(F, rp);

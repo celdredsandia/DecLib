@@ -18,11 +18,19 @@ namespace declib::test {
 
 inline constexpr Real pi = std::numbers::pi_v<Real>;
 
+// Grid kinds for operator identities: periodic, and bounded with uniform
+// primal or uniform dual cells along every axis.
+struct GridKind {
+    bool periodic;
+    Complex uniform;
+};
+inline constexpr GridKind grid_kinds[] = {{true, Complex::Primal}, {false, Complex::Primal}, {false, Complex::Dual}};
+
 // A structured manifold on [0, L]^n with N cells per axis.
 inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, bool periodic,
                                                              GridMapping mapping = GridMapping::straight_on_primal(),
                                                              Real L = 1, MPI_Comm comm = PETSC_COMM_WORLD,
-                                                             int stencil_width = 1)
+                                                             int stencil_width = 1, Complex uniform = Complex::Primal)
 {
     const auto b = periodic ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
     auto build = [&]<int Dim>() {
@@ -33,6 +41,7 @@ inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, 
         auto topo = stag::Topology<Dim>::create(comm, o);
         typename stag::RectilinearGeometry<Dim>::Options g;
         g.lengths.fill(L);
+        g.uniform.fill(uniform);
         auto geom = stag::RectilinearGeometry<Dim>::create(topo, g);
         return DiscreteManifold::create(topo, geom, mapping);
     };

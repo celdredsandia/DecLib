@@ -226,28 +226,26 @@ TEST(RectilinearGeometry, UniformOption)
     EXPECT_THROW((void)stag::RectilinearGeometry<2>::create(topo, {.lengths = {1.0, -1.0}}), Error);
 }
 
-// The operators that still assume uniform cells next to a wall refuse
-// meshes with uniform dual cells on a bounded axis instead of returning
-// wrong values.
-TEST(RectilinearGeometry, DualUniformGuards)
+// Every operator works with uniform dual cells on a bounded axis, mixed with
+// uniform primal cells on another (their convergence is tested with each
+// operator).
+TEST(RectilinearGeometry, OperatorsWorkWithUniformDualCells)
 {
     for (const Layout& u : {Layout{D, P, P}, Layout{P, D, P}}) {
         const auto M = test::make_box_manifold(2, {8, 8, 1}, lengths, {false, false, true},
                                                GridMapping::straight_on_primal(), 3, u);
         const auto flux = M->space(1, Orientation::Twisted);
         const auto V = M->space(1, Orientation::Straight);
-        EXPECT_THROW((void)ProxyReconstruction::create(V, FieldKind::OneForm), TypeError);
-        EXPECT_THROW((void)InteriorProduct::create(flux, V, ExtrusionScheme::centered(2)), TypeError);
-        EXPECT_THROW((void)VelocityGradient::create(flux, V), TypeError);
-        // Operators that only use measures work.
+        EXPECT_NO_THROW((void)ProxyReconstruction::create(V, FieldKind::OneForm));
+        EXPECT_NO_THROW((void)InteriorProduct::create(flux, V, ExtrusionScheme::centered(2)));
+        EXPECT_NO_THROW((void)VelocityGradient::create(flux, V));
+        // The fourth-order face density needs the density on the primal complex.
+        const auto Mt = test::make_box_manifold(2, {8, 8, 1}, lengths, {false, false, true},
+                                                GridMapping::twisted_on_primal(), 3, u);
+        EXPECT_NO_THROW((void)DensityWeightedVelocity::create(Mt->space(1, Orientation::Twisted),
+                                                              Mt->space(2, Orientation::Twisted), 4));
         EXPECT_NO_THROW((void)HodgeStar::create(V));
     }
-    // Periodic axes ignore the option, so the same request works there.
-    const auto Mp = test::make_box_manifold(2, {8, 8, 1}, lengths, {true, true, true},
-                                            GridMapping::straight_on_primal(), 3, {D, D, P});
-    EXPECT_NO_THROW((void)ProxyReconstruction::create(Mp->space(1, Orientation::Straight), FieldKind::OneForm));
-    EXPECT_NO_THROW((void)InteriorProduct::create(Mp->space(1, Orientation::Twisted),
-                                                  Mp->space(1, Orientation::Straight), ExtrusionScheme::centered(2)));
 }
 
 // The interpolant of a 0-form on both layouts: multilinear interpolation of

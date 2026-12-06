@@ -135,22 +135,25 @@ TEST(VelocityGradient, ExactForAffineFields)
 TEST(VelocityGradient, ExactForAffineFieldsOnABoundedGrid)
 {
     // On a non-periodic grid the boundary cells use one-sided stencils, so
-    // affine X gives B exactly everywhere, boundary cells included.
-    for (int n = 1; n <= 3; ++n)
-        for (const auto& m : mappings)
-            for (Rep rep : reps) {
-                const auto M = test::make_manifold(n, n == 3 ? 5 : 8, false, m);
-                const Affine A{n};
-                const auto XS = vector_space(M, rep);
-                const Form X = velocity(XS, A.field(), rep);
-                for (int k = 0; k <= n; ++k)
-                    for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
-                        const Form g = (*VelocityGradient::create(XS, M->space(k, o)))(X);
-                        const auto [exact, len] = count_exact(g, [&](PetscInt i) { return A.B[i % (n * n)]; });
-                        EXPECT_EQ(exact, len) << n << "D k=" << k << " " << test::mapping_name(m)
-                                              << (rep == Rep::Flux ? " flux" : " vector");
-                    }
-            }
+    // affine X gives B exactly everywhere, boundary cells included, with
+    // uniform primal or uniform dual cells (weights from the positions).
+    for (Complex uniform : {Complex::Primal, Complex::Dual})
+        for (int n = 1; n <= 3; ++n)
+            for (const auto& m : mappings)
+                for (Rep rep : reps) {
+                    const auto M = test::make_manifold(n, n == 3 ? 5 : 8, false, m, 1, PETSC_COMM_WORLD, 1, uniform);
+                    const Affine A{n};
+                    const auto XS = vector_space(M, rep);
+                    const Form X = velocity(XS, A.field(), rep);
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                            const Form g = (*VelocityGradient::create(XS, M->space(k, o)))(X);
+                            const auto [exact, len] = count_exact(g, [&](PetscInt i) { return A.B[i % (n * n)]; });
+                            EXPECT_EQ(exact, len) << n << "D k=" << k << " " << test::mapping_name(m)
+                                                  << (rep == Rep::Flux ? " flux" : " vector")
+                                                  << (uniform == Complex::Dual ? " uniform dual" : "");
+                        }
+                }
 }
 
 TEST(VelocityGradient, SecondOrderForSmoothFields)

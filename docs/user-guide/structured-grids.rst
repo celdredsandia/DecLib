@@ -474,11 +474,13 @@ The axes can be mixed freely: for example uniform dual cells along a bounded
    geom = dl.RectilinearGeometry(topo, lengths=(2.0, 1.0, 0.5))
    hz = geom.spacing(2)
 
-The interior product, the Lie derivative, :cpp:class:`declib::ProxyReconstruction`,
-:cpp:class:`declib::VelocityGradient` and the fourth-order
-:cpp:class:`declib::DensityWeightedVelocity` still assume uniform cells next to
-a wall: on a mesh with uniform dual cells on a non-periodic axis they throw
-``TypeError`` (not implemented yet).
+Every operator works on both layouts. The ones that read cell positions
+near a wall (the interior product, the Lie derivative,
+:cpp:class:`declib::ProxyReconstruction`, :cpp:class:`declib::VelocityGradient`
+and the fourth-order :cpp:class:`declib::DensityWeightedVelocity`) build
+their weights from the actual positions within a few cells of a wall with
+uniform dual cells, and use the uniform weights elsewhere; see
+:doc:`products` for the rates on each layout.
 
 .. code-block:: cpp
 
