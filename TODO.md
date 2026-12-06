@@ -38,6 +38,8 @@ associativity where they hold) and their convergence rates.
 
 ## Non-diagonal Hodge stars
 
+`HodgeScheme::HighOrder` is planned in `TODO-rectilinear-geometry.md`.
+
 - `HodgeScheme::Galerkin`: the mass matrix of tensor-product Whitney forms on
   each cell. It is symmetric positive definite on any mapped geometry, and
   its inverse is a solve.
@@ -78,6 +80,10 @@ on dual-hosted spaces, with the convergence tests of
 `test_natural_conditions.cpp` extended to them.
 
 ## Rectilinear and mapped geometries
+
+`TODO-rectilinear-geometry.md` plans the rectilinear geometry (per-axis
+spacing, primal- or dual-uniform layouts on bounded axes) together with the
+high-order Hodge stars; the decisions at its end are open.
 
 `stag::UniformGeometry` is the only geometry. Still to do:
 
