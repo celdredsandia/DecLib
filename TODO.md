@@ -40,6 +40,8 @@ associativity where they hold) and their convergence rates.
 ## Non-diagonal Hodge stars
 
 `HodgeScheme::HighOrder` is planned in `TODO-rectilinear-geometry.md`.
+`HodgeScheme::Galerkin` and three more low-order non-diagonal stars for
+curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
 
 - `HodgeScheme::Galerkin`: the mass matrix of tensor-product Whitney forms on
   each cell. It is symmetric positive definite on any mapped geometry, and
@@ -84,8 +86,13 @@ on dual-hosted spaces, with the convergence tests of
 
 `TODO-rectilinear-geometry.md` plans the rectilinear geometry (per-axis
 spacing, primal- or dual-uniform layouts on bounded axes) together with the
-high-order Hodge stars; its decisions are recorded at its end. Stretched
-(non-uniform) tensor-product spacing will be done with curvilinear grids.
+high-order Hodge stars; its decisions are recorded at its end.
+`TODO-curvilinear-geometry.md` plans curvilinear (mapped) geometries from an
+analytic map, vertex coordinates or CG/DG coordinate fields, stretched
+tensor-product spacing, four low-order non-diagonal Hodge stars (Galerkin,
+barycentric, discrete geometric, metric-averaged) and extrusion
+reconstructions on curvilinear grids; its open questions are in its
+section N. High-order Hodge stars on curvilinear grids come after it.
 
 `stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
 primal cells) is the only geometry; it replaced `UniformGeometry`
