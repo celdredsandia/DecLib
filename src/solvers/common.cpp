@@ -301,4 +301,75 @@ void set_null_spaces(MPI_Comm comm, Mat A, const NullSpace& kernel, const NullSp
     }
 }
 
+namespace {
+
+// The second components of the vectors of ns, orthonormalized, as a null
+// space on comm; null if they all vanish.
+MatNullSpace second_component_null_space(MPI_Comm comm, const NullSpace& ns)
+{
+    std::vector<Vec> q;
+    for (const auto& f : ns.vectors()) {
+        Vec c;
+        DECLIB_PETSC(VecDuplicate(f->component(1).global_vec(), &c));
+        DECLIB_PETSC(VecCopy(f->component(1).global_vec(), c));
+        for (Vec p : q) {
+            PetscScalar a;
+            DECLIB_PETSC(VecDot(c, p, &a));
+            DECLIB_PETSC(VecAXPY(c, -a, p));
+        }
+        PetscReal nrm;
+        DECLIB_PETSC(VecNorm(c, NORM_2, &nrm));
+        // A part that is (numerically) in the span of the others adds nothing.
+        if (nrm > 1e-12) {
+            DECLIB_PETSC(VecScale(c, 1 / nrm));
+            q.push_back(c);
+        } else {
+            DECLIB_PETSC(VecDestroy(&c));
+        }
+    }
+    if (q.empty()) return nullptr;
+    MatNullSpace out;
+    DECLIB_PETSC(MatNullSpaceCreate(comm, PETSC_FALSE, static_cast<PetscInt>(q.size()), q.data(), &out));
+    for (Vec& c : q) DECLIB_PETSC(VecDestroy(&c));
+    return out;
+}
+
+} // namespace
+
+void set_schur_null_spaces(KSP ksp, const NullSpace& kernel, const NullSpace& transpose_kernel)
+{
+    if (kernel.empty() && transpose_kernel.empty()) return;
+    const NullSpace& any = kernel.empty() ? transpose_kernel : kernel;
+    if (!any.space() || any.space()->size() != 2) return;
+    PC pc;
+    DECLIB_PETSC(KSPGetPC(ksp, &pc));
+    PetscBool fieldsplit;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(pc), PCFIELDSPLIT, &fieldsplit));
+    if (!fieldsplit) return;
+    PCCompositeType type;
+    DECLIB_PETSC(PCFieldSplitGetType(pc, &type));
+    if (type != PC_COMPOSITE_SCHUR) return;
+    // The Schur complement and its solver exist once the split is set up.
+    DECLIB_PETSC(KSPSetUp(ksp));
+    PetscInt nsub = 0;
+    KSP* sub = nullptr;
+    DECLIB_PETSC(PCFieldSplitSchurGetSubKSP(pc, &nsub, &sub));
+    if (nsub == 2) {
+        const MPI_Comm comm = any.space()->comm();
+        MatNullSpace ns = second_component_null_space(comm, kernel);
+        MatNullSpace tns = second_component_null_space(comm, transpose_kernel);
+        Mat S, Sp;
+        DECLIB_PETSC(KSPGetOperators(sub[1], &S, &Sp));
+        for (Mat m : {S, Sp}) {
+            if (!m) continue;
+            if (ns) DECLIB_PETSC(MatSetNullSpace(m, ns));
+            if (tns) DECLIB_PETSC(MatSetTransposeNullSpace(m, tns));
+            if (m == S && S == Sp) break;
+        }
+        DECLIB_PETSC(MatNullSpaceDestroy(&ns));
+        DECLIB_PETSC(MatNullSpaceDestroy(&tns));
+    }
+    DECLIB_PETSC(PetscFree(sub));
+}
+
 } // namespace declib::solver_detail
