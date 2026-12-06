@@ -36,7 +36,11 @@ multi-form space :math:`U \times V` with components ``"left"`` and
 argument (upwind and WENO interior products);
 :cpp:func:`declib::BilinearOperator::approximate_jacobian` then gives
 ``[approximate_jacobian_left(a, b), approximate_jacobian_right(a, b)]``, with
-a null block where the approximation drops the dependence.
+a null block where the approximation drops the dependence. For interior
+products both blocks freeze the reconstruction at :math:`(X, \alpha)`: the
+Picard linearization in :math:`\alpha`, and in :math:`X` the derivative with
+the upwind side and the WENO weights fixed (plus the derivative of a smooth
+upwind switch), which is exact away from :math:`X = 0` for upwind.
 
 .. code-block:: cpp
 
@@ -433,7 +437,18 @@ above. For the centered reconstruction :math:`K_m` does not depend on
 antisymmetric. The term is linear in :math:`m` for the centered and upwind
 reconstructions; the Jacobian freezes the WENO weights. It converges at
 second order for centered and WENO (first for upwind) and needs no uniform
-grid, but only periodic grids are supported.
+grid.
+
+On a grid with a non-periodic axis the form must be hosted on the primal
+complex (``GridMapping::twisted_on_primal()``, no cut cells) and the scheme
+must use second-order velocity interpolation. The frozen reconstruction
+reads the exterior values of :math:`m` as inflow data, as the transport term
+does, and each boundary face of the pairing, which also bounds a cell beyond
+the boundary, reads :math:`u` there from the exterior values of :math:`u`;
+without them the fiber term is inconsistent on the boundary cells. Without
+exterior values of :math:`u` and :math:`m`, :math:`\langle L_u m, u \rangle = 0`
+still holds; the data add boundary terms only. On an open box the term is
+as accurate as the velocity-gradient one, up to the boundary.
 
 .. code-block:: cpp
 
@@ -475,6 +490,44 @@ take :math:`F` as its vector field and transport by :math:`F/\bar\rho`,
 recomputed when :math:`F` or :math:`\rho` change; the Jacobians hold the
 velocity fixed.
 
+**Fourth-order face density.** With order 4
+(``DensityWeightedVelocity::create(flux_space, density_space, 4)``,
+``LieOptions::density_order = 4``), :math:`\bar\rho(T)` is the average of
+:math:`\rho` over the face to fourth order, interpolated along its normal
+from the four nearest cells with weights :math:`(-1, 7, 7, -1)/12`, and
+:math:`X(T)` the average of :math:`u \cdot n` over the face to fourth order:
+
+.. math::
+
+   X(T) = \frac{1}{\bar\rho(T)} \Big( F(T) - \frac{1}{48} \sum_c
+          \Delta_c \bar\rho\, \Delta_c \frac{F}{\bar\rho} \Big),
+
+which removes the product term :math:`\tfrac{h^2}{12} \partial_c \rho\,
+\partial_c u` of :math:`\langle \rho u \rangle` along each axis :math:`c`
+tangent to the face, with :math:`\Delta_c` the central difference of the
+neighbouring faces. Near a non-periodic boundary the interpolation shifts
+to the four nearest cells on one side (reading cells beyond the boundary
+only from the exterior values of :math:`\rho`) and the differences become
+one-sided, so :math:`X` stays fourth order up to the boundary, with or
+without exterior values; exterior values of :math:`X` are computed the same
+way. It needs a uniform geometry, a topology stencil width of at least 2,
+and on a grid with a non-periodic axis a density on the primal complex.
+:math:`i_X \rho = F` then no longer holds exactly, only to fourth order.
+
+**Advected density.** With ``LieOptions::advected_density`` the density is
+the form being transported: on twisted scalar :math:`n`-forms the operator
+is :math:`\rho \mapsto L_{F/\bar\rho}\, \rho`, nonlinear in :math:`\rho`
+for every scheme and consistent with the mass flux (for the centered scheme
+and order 2 it is :math:`dF` on a periodic grid). The velocity is a node of
+the composed operator, so the Jacobians differentiate through
+:math:`\bar\rho` (``DensityWeightedVelocity::jacobian()``). They are exact
+for the centered scheme. For the upwind-biased schemes the derivative of
+:math:`i_X \rho` in :math:`X` keeps the reconstruction frozen
+(``InteriorProduct::approximate_jacobian_left()``, which includes the
+derivative of a smooth upwind switch): exact away from :math:`X = 0` for
+upwind, Picard in the WENO weights. Not for densities hosted on the dual
+complex of a grid with a non-periodic axis.
+
 .. code-block:: cpp
 
    LieOptions o;
@@ -482,10 +535,17 @@ velocity fixed.
    auto L = LieDerivative::create(F, V, ExtrusionScheme::weno(5), o); // L_{F/rho_bar}
    Form X = (*DensityWeightedVelocity::create(F.space_ptr(), rho.space_ptr()))(F, rho);
 
+   LieOptions a;
+   a.advected_density = true;                                 // rho is the argument
+   a.density_order = 4;
+   auto Lrho = LieDerivative::create(F, rho.space_ptr(), ExtrusionScheme::weno(5), a);
+
 .. code-block:: python
 
    L = dl.LieDerivative(F, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5), density=rho)
-   X = dl.DensityWeightedVelocity(F.space, rho.space)(F, rho)
+   X = dl.DensityWeightedVelocity(F.space, rho.space, order=4)(F, rho)
+   Lrho = dl.LieDerivative(F, rho.space, dl.ExtrusionScheme(dl.Reconstruction.WENO5),
+                           advected_density=True, density_order=4)
 
 Inflow data
 ~~~~~~~~~~~

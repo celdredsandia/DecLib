@@ -943,12 +943,17 @@ class LieDerivative(NonlinearOperator):
     fiber term is :math:`-K_m^\\dagger u`, the pairing adjoint of the
     transport term :math:`K_m w = d\\, i_w m` (reconstruction frozen at
     :math:`(u, m)`), so that :math:`\\langle L_u m, u \\rangle = 0` for every
-    scheme. Periodic grids only.
+    scheme. On a grid with a non-periodic axis it needs the form on the
+    primal complex and second-order velocity interpolation, and reads the
+    exterior values of ``X`` beyond the boundary faces.
 
     With a ``density`` :math:`\\rho` (a twisted scalar :math:`n`-form), ``X``
     is a mass flux :math:`F` and the operator transports by
     :math:`F / \\bar\\rho` (:class:`DensityWeightedVelocity`), recomputed when
-    :math:`F` or :math:`\\rho` change.
+    :math:`F` or :math:`\\rho` change. With ``advected_density=True`` the
+    density is the form itself (twisted scalar :math:`n`-forms):
+    :math:`\\rho \\mapsto L_{F/\\bar\\rho}\\, \\rho`, whose Jacobian differentiates
+    through :math:`\\bar\\rho`.
 
     Parameters
     ----------
@@ -965,16 +970,22 @@ class LieDerivative(NonlinearOperator):
         the tangent and cotangent bundles is built.
     density : Form, optional
         The density :math:`\\rho`, held by reference.
+    advected_density : bool
+        The density is the form the operator acts on (``density`` must then
+        be ``None``).
+    density_order : int
+        Order of the face density :math:`\\bar\\rho`, 2 or 4.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
-                 density: Form | None = None):
+                 density: Form | None = None, advected_density: bool = False, density_order: int = 2):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
-                                         density._impl if density is not None else None)
+                                         density._impl if density is not None else None, advected_density,
+                                         density_order)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""
@@ -990,7 +1001,10 @@ class LieDerivative(NonlinearOperator):
 
     @property
     def has_exact_jacobian(self) -> bool:
-        """``True`` for the centered and upwind schemes; ``False`` for WENO, whose Jacobian is Picard."""
+        """``True`` for the centered and upwind schemes, ``False`` for WENO (Picard).
+
+        With an advected density only the centered scheme has an exact Jacobian.
+        """
         return self._impl.has_exact_jacobian()
 
     def approximate_jacobian(self, x: Form) -> LinearOperator:
@@ -1018,17 +1032,33 @@ class DensityWeightedVelocity:
     :math:`F` divided by the average of the densities of :math:`\\rho` on
     either side, so that :math:`i_X \\rho = F` for the centered scheme.
 
+    With ``order=4`` the face density is a fourth-order average over the
+    face and :math:`X` the fourth-order average of :math:`u \\cdot n` (uniform
+    geometries, a stencil width of at least 2, and on open grids a density on
+    the primal complex).
+
     Parameters
     ----------
     flux_space : FormSpace
         Twisted scalar :math:`(n-1)`-forms.
     density_space : FormSpace
         Twisted scalar :math:`n`-forms.
+    order : int
+        Order of the face density, 2 or 4.
     """
 
-    def __init__(self, flux_space: FormSpace, density_space: FormSpace):
+    def __init__(self, flux_space: FormSpace, density_space: FormSpace, order: int = 2):
         self.flux_space, self.density_space = flux_space, density_space
-        self._impl = _core.DensityWeightedVelocity(flux_space._impl, density_space._impl)
+        self._impl = _core.DensityWeightedVelocity(flux_space._impl, density_space._impl, order)
+
+    @property
+    def order(self) -> int:
+        """Order of the face density, 2 or 4."""
+        return self._impl.order()
+
+    def jacobian(self, F: Form, rho: Form) -> LinearOperator:
+        """The derivative :math:`\\partial X / \\partial \\rho` at ``(F, rho)``; follows later changes of both."""
+        return _Wrapped(self.density_space, self.flux_space, self._impl.jacobian(F._impl, rho._impl))
 
     def apply(self, F: Form, rho: Form, X: Form) -> None:
         """Compute :math:`X = F / \\bar\\rho`."""

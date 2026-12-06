@@ -297,8 +297,23 @@ public:
     [[nodiscard]] bool is_linear_in_right() const noexcept override;
     /// @brief The Picard linearization(a, b) (fix_left(a) for schemes linear in the form).
     [[nodiscard]] OpPtr approximate_jacobian_right(const Form& a, const Form& b) const override;
+    /**
+     * @brief The derivative in \f$X\f$ of \f$i_X \alpha\f$ at @p X with the upwind side
+     *        and the WENO weights frozen at (@p X, @p alpha): fix_right(alpha) for
+     *        bilinear schemes.
+     *
+     * For an upwind-biased reconstruction with a smooth upwind switch it
+     * includes the derivative of the switch (except in the fourth-order
+     * product term of velocity interpolation of order 4 or 6), so that for
+     * the upwind reconstruction it is exact away from \f$X = 0\f$; for WENO it
+     * leaves out the derivative of the weights. Holds both forms by
+     * reference; an assembled matrix, rebuilt when either changes.
+     */
+    [[nodiscard]] OpPtr approximate_jacobian_left(const Form& X, const Form& alpha) const override;
     /// @brief True: every scheme has a Picard linearization in the form.
     [[nodiscard]] bool has_approximate_jacobian_right() const noexcept override { return true; }
+    /// @brief True: every scheme has the frozen derivative in the velocity (approximate_jacobian_left()).
+    [[nodiscard]] bool has_approximate_jacobian_left() const noexcept override { return true; }
 
     [[nodiscard]] const SpacePtr& left() const noexcept override;
     [[nodiscard]] const SpacePtr& right() const noexcept override;

@@ -152,12 +152,19 @@ simplicial meshes.
 - Scheme options (done): smooth upwind switches (`UpwindSwitch::Tanh`,
   `Algebraic`), the adjoint fiber term for covector-valued volume forms
   (`LieFiber::Adjoint`, which does no work on the velocity for every
-  scheme) and the density-weighted velocity F / rho_bar
-  (`DensityWeightedVelocity`, `LieOptions::density`). Left: the adjoint
-  fiber term on non-periodic grids (its transport term needs the cut-cell
-  and inflow closure in the adjoint), and a fourth-order face density for
-  F / rho_bar (the second-order one is what makes i_X rho = F exact for the
-  centered scheme, but caps the velocity at second order).
+  scheme), also on non-periodic grids for forms on the primal complex with
+  second-order velocity interpolation, the density-weighted velocity
+  F / rho_bar (`DensityWeightedVelocity`, `LieOptions::density`) with a
+  second- or fourth-order face density (`LieOptions::density_order`), and
+  the advected density (`LieOptions::advected_density`: rho is the form
+  itself, with the Jacobian through rho_bar). Left: the adjoint fiber term
+  on forms hosted on the dual complex of an open grid (the cut-cell closure
+  of its transport term in the adjoint) and with velocity interpolation of
+  order 4 or 6 there (the faces beyond the boundary would have to enter the
+  adjoint, or the fiber term is inconsistent on the boundary cells); the
+  fourth-order face density and the advected density for densities hosted
+  on the dual complex of an open grid (cut cells); and the exact derivative
+  of the WENO weights in the advected density.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).

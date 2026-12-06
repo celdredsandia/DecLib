@@ -102,8 +102,11 @@ public:
      *
      * Approximate Jacobians of composed operators leave a block null when
      * the approximation drops every path from an argument to an output. The
-     * default is is_linear_in_left(); override it with
-     * approximate_jacobian_left().
+     * default is is_linear_in_left(), which matches the default
+     * approximate_jacobian_left(): an operator that overrides
+     * approximate_jacobian_left() to return an operator where it is not
+     * linear in \f$a\f$ must override this too, or composed operators treat
+     * the derivative as dropped.
      */
     [[nodiscard]] virtual bool has_approximate_jacobian_left() const noexcept { return is_linear_in_left(); }
 

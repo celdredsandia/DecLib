@@ -196,7 +196,8 @@ def test_bilinear_jacobians():
     with pytest.raises(TypeError):
         weno.jacobian(X, b)
     Jw = weno.approximate_jacobian(X, b)
-    assert Jw.block(0, 0) is None
+    # The X block freezes the reconstruction (approximate_jacobian_left).
+    assert Jw.block(0, 0) is not None
     vb = random_form(V1, 15)
     d = Jw.block(0, 1)(vb)
     d -= weno.linearization(X, b)(vb)

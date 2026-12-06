@@ -421,6 +421,32 @@ TEST(Multi, ComposedOperatorsWithSeveralOutputs)
     EXPECT_THROW((void)ComposedOperator::create(std::vector<Expr>{}, {u}), TypeError);
 }
 
+namespace {
+
+// A WENO interior product whose approximate Jacobian drops the derivative in
+// X (the default approximate_jacobian_left of an operator not linear in X).
+class DropsLeft final : public BilinearOperator {
+public:
+    explicit DropsLeft(std::shared_ptr<const InteriorProduct> ip) : ip_(std::move(ip)) {}
+    const SpacePtr& left() const noexcept override { return ip_->left(); }
+    const SpacePtr& right() const noexcept override { return ip_->right(); }
+    const SpacePtr& range() const noexcept override { return ip_->range(); }
+    void apply(const Form& a, const Form& b, Form& c) const override { ip_->apply(a, b, c); }
+    bool is_linear_in_left() const noexcept override { return false; }
+    bool is_linear_in_right() const noexcept override { return false; }
+    OpPtr approximate_jacobian_right(const Form& a, const Form& b) const override
+    {
+        return ip_->approximate_jacobian_right(a, b);
+    }
+    bool has_approximate_jacobian_right() const noexcept override { return true; }
+    std::string name() const override { return "drops-left " + ip_->name(); }
+
+private:
+    std::shared_ptr<const InteriorProduct> ip_;
+};
+
+} // namespace
+
 TEST(Multi, ApproximateMultiOutputJacobians)
 {
     const auto M = coupled_grid();
@@ -433,10 +459,18 @@ TEST(Multi, ApproximateMultiOutputJacobians)
     const MultiForm x = test::random_multi(G->domains());
     EXPECT_THROW((void)G->jacobian(x), TypeError);
     const MultiOpPtr J = G->jacobian(x, Linearization::Approximate);
-    // Output 0 depends on X, but the approximation drops that path: the
-    // block is null, as for an output that does not depend on X at all.
-    EXPECT_EQ(J->block(0, 0), nullptr);
+    // Output 0 depends on X through the frozen derivative in X.
+    ASSERT_NE(J->block(0, 0), nullptr);
+    EXPECT_LT(op_rel_diff(J->block(0, 0), ip->approximate_jacobian_left(x[0], x[1])), 1e-13);
     EXPECT_EQ(J->block(1, 0), nullptr);
+    // An operator whose approximation drops the path through X: output 0
+    // depends on X, but the block is null, as for an output that does not
+    // depend on X at all.
+    const auto drop = std::make_shared<const DropsLeft>(ip);
+    const auto Gd = ComposedOperator::create({(*drop)(X, a), a}, {X, a});
+    const MultiOpPtr Jd = Gd->jacobian(x, Linearization::Approximate);
+    EXPECT_EQ(Jd->block(0, 0), nullptr);
+    EXPECT_LT(op_rel_diff(Jd->block(0, 1), ip->linearization(x[0], x[1])), 1e-13);
     EXPECT_LT(op_rel_diff(J->block(0, 1), ip->linearization(x[0], x[1])), 1e-13);
     EXPECT_LT(op_rel_diff(J->block(1, 1), identity(V)), 1e-14);
     test::check_multi_contract(J, "approximate multi-output Jacobian");
@@ -500,14 +534,15 @@ TEST(Multi, BilinearJacobians)
     EXPECT_LT(multi_rel_diff((*Ja)(v), jv), 1e-14);
     EXPECT_THROW((void)w->jacobian(b, a), TypeError);
     // Centered interior products are bilinear; WENO ones only have the
-    // approximate Jacobian, whose X block is dropped.
+    // approximate Jacobian, whose X block freezes the reconstruction.
     const Form X = test::random_form(XS);
     const auto ce = InteriorProduct::create(XS, V1, ExtrusionScheme::centered());
     test::check_multi_contract(ce->jacobian(X, b), "centered i_X Jacobian");
     const auto we = InteriorProduct::create(XS, V1, ExtrusionScheme::weno(5));
     EXPECT_THROW((void)we->jacobian(X, b), TypeError);
     const MultiOpPtr Jw = we->approximate_jacobian(X, b);
-    EXPECT_EQ(Jw->block(0, 0), nullptr);
+    ASSERT_NE(Jw->block(0, 0), nullptr);
+    EXPECT_LT(op_rel_diff(Jw->block(0, 0), we->approximate_jacobian_left(X, b)), 1e-13);
     EXPECT_LT(op_rel_diff(Jw->block(0, 1), we->linearization(X, b)), 1e-13);
     test::check_multi_contract(Jw, "WENO i_X approximate Jacobian");
 }
