@@ -524,6 +524,45 @@ public:
     void apply_jacobian_transpose(const Form& alpha, const Form& w, Form& z) const override;
 
     /**
+     * @brief The derivative of \f$L_X \alpha\f$ in the vector field at fixed
+     *        \f$\alpha\f$, with the reconstruction frozen at \f$(X, \alpha)\f$:
+     *        the linear map \f$w \mapsto d\, i_w \alpha + i_w\, d\alpha\f$ plus
+     *        the derivative of the fiber term.
+     *
+     * Its domain is the space of \f$X\f$ and its range the space of the form.
+     * The interior products are InteriorProduct::approximate_jacobian_left()
+     * at \f$(X, \alpha)\f$ and \f$(X, d\alpha)\f$: the upwind side from \f$X\f$
+     * and the WENO weights from the forms, exact for the centered
+     * reconstruction. The fiber term contributes
+     * - LieFiber::Gradient: \f$w \mapsto -\nabla w\, T\f$ for vectors and
+     *   \f$(\nabla w)^T \omega\f$ for covectors (VelocityGradient of \f$w\f$
+     *   at the cell centers, times the cochain value);
+     * - LieFiber::Adjoint: \f$-K_m^\dagger\f$ with \f$K_m w = d\, i_w m\f$,
+     *   so the map is \f$K_m - K_m^\dagger\f$, which is skew in the pairing.
+     *
+     * So, for \f$X\f$ without exterior values, applying the map to \f$X\f$
+     * gives apply() of \f$\alpha\f$ exactly for the centered reconstruction
+     * and for the upwind and WENO reconstructions with the sign switch (the
+     * frozen reconstruction is the one apply() uses). With a smooth upwind
+     * switch the map also differentiates the switch
+     * (InteriorProduct::approximate_jacobian_left()), which adds a term
+     * where \f$|X|\f$ is below the switch width. The map is
+     * linear: the exterior values of its argument are not read, while the
+     * exterior values of \f$\alpha\f$ (inflow data) enter as in apply().
+     * Its pairing adjoint (LinearOperator::pairing_adjoint()) gives the
+     * "diamond" terms of Lie–Poisson brackets,
+     * \f$\langle L_w \alpha, \beta \rangle = \langle w, J^\dagger \beta \rangle\f$.
+     *
+     * Holds @p alpha and \f$X\f$ by reference and follows their changes.
+     * Works on periodic and non-periodic grids, for forms without cut cells.
+     *
+     * @throws TypeError with a density (LieOptions::density or
+     *         LieOptions::advected_density), or for forms hosted on the dual
+     *         complex of a grid with a non-periodic axis.
+     */
+    [[nodiscard]] OpPtr vector_field_jacobian(const Form& alpha) const;
+
+    /**
      * @brief The composed operator \f$\alpha \mapsto d\, i_X \alpha + i_X\, d\alpha\f$
      *        (plus the fiber term) that implements apply() and the Jacobians.
      */

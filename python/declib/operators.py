@@ -1005,7 +1005,7 @@ class LieDerivative(NonlinearOperator):
     advected componentwise, and the tangent and cotangent bundles add the
     fiber term :math:`-\\partial_b X^a\\, T^b` or
     :math:`+\\partial_a X^b\\, \\omega_b` (from :class:`VelocityGradient`;
-    exact for affine :math:`X`, second order otherwise, periodic grids only).
+    exact for affine :math:`X`, second order otherwise; one-sided stencils on non-periodic axes).
     Custom bundles raise ``TypeError``.
 
     With ``fiber="adjoint"``, for covector-valued twisted :math:`n`-forms
@@ -1080,6 +1080,16 @@ class LieDerivative(NonlinearOperator):
     def approximate_jacobian(self, x: Form) -> LinearOperator:
         """The Picard linearization at ``x`` (the same as :meth:`jacobian`)."""
         return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
+
+    def vector_field_jacobian(self, x: Form) -> LinearOperator:
+        """The derivative :math:`w \\mapsto L_w x` in the vector field, reconstruction frozen at ``(X, x)``.
+
+        Mirror of ``LieDerivative::vector_field_jacobian`` in C++: a linear map from the
+        space of ``X`` to the space of ``x``; applied to ``X`` (without exterior values) it gives
+        :meth:`apply` of ``x``, and its :meth:`~LinearOperator.pairing_adjoint` gives the diamond terms
+        of Lie-Poisson brackets. Follows later changes of ``X`` and ``x``. Not with a density.
+        """
+        return _Wrapped(self._X.space, self.range, self._impl.vector_field_jacobian(x._impl))
 
     def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
         """:math:`y = DL_X(x)\\, v` with the Picard linearization."""

@@ -462,6 +462,42 @@ as accurate as the velocity-gradient one, up to the boundary.
 
    L = dl.LieDerivative(u, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5), fiber="adjoint")
 
+Derivative in the vector field
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``LieDerivative::vector_field_jacobian(alpha)`` is the derivative of
+:math:`L_X \alpha` in the vector field at fixed :math:`\alpha`, with the
+reconstruction frozen at :math:`(X, \alpha)`: the linear map
+
+.. math::
+
+   w \mapsto d\, i_w \alpha + i_w\, d\alpha + (\text{fiber term})
+
+from the space of :math:`X` to the space of :math:`\alpha`, built from
+``InteriorProduct::approximate_jacobian_left`` (upwind side from :math:`X`,
+WENO weights from the forms). The fiber term contributes
+:math:`(\nabla w)^T \omega` for covectors (:math:`-\nabla w\, T` for
+vectors) with ``LieFiber::Gradient``, and :math:`-K_m^\dagger` with
+``LieFiber::Adjoint``, so that the map is then :math:`K_m - K_m^\dagger`,
+skew in the pairing. Applied to :math:`X` (without exterior values) it gives
+:math:`L_X \alpha` exactly for the centered reconstruction and for upwind and
+WENO with the sign switch; a smooth upwind switch is differentiated as well.
+Its pairing adjoint is the "diamond" term of Lie–Poisson brackets,
+:math:`\langle L_w \alpha, \beta \rangle = \langle w, J^\dagger \beta \rangle`,
+so a bracket built from the map and its adjoint is skew for every scheme.
+It holds :math:`X` and :math:`\alpha` by reference, works on periodic and
+open grids for forms without cut cells, and is not defined with a density.
+
+.. code-block:: cpp
+
+   auto L = LieDerivative::create(u, V, ExtrusionScheme::weno(3), o);
+   OpPtr T = L->vector_field_jacobian(m);   // w -> L_w m, frozen at (u, m)
+   OpPtr Td = T->pairing_adjoint();         // the diamond term
+
+.. code-block:: python
+
+   T = L.vector_field_jacobian(m)
+
 Density-weighted velocity
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 

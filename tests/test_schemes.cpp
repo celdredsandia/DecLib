@@ -402,6 +402,171 @@ TEST(AdjointFiber, Validation)
     EXPECT_NE(LieDerivative::create(u, V, s, adjoint_fiber())->name().find("adjoint"), std::string::npos);
 }
 
+// ------------------------------------------------------- derivative in the vector field
+
+namespace {
+
+// A form space and a vector field for LieDerivative::vector_field_jacobian():
+// scalar 0- and n-forms and 1-forms with a velocity or a flux, and momentum
+// densities with each fiber term.
+struct VectorFieldCase {
+    std::string what;
+    SpacePtr space;
+    Form X;
+    LieOptions options;
+};
+
+std::vector<VectorFieldCase> vector_field_cases(const std::shared_ptr<const DiscreteManifold>& M)
+{
+    const int n = M->dimension();
+    const auto V = momentum_space(M);
+    const auto U = V->dual_space();
+    const Form u = U->from_function(test::vector_of(test::smooth_velocity(), n), FieldKind::Components);
+    const Form F =
+        M->space(n - 1, Orientation::Twisted)->from_function(test::flux_of(test::smooth_velocity(), n), FieldKind::NMinusOneForm);
+    std::vector<VectorFieldCase> c;
+    c.push_back({"density, velocity", M->space(n, Orientation::Twisted), u.copy(), {}});
+    c.push_back({"density, flux", M->space(n, Orientation::Twisted), F.copy(), {}});
+    c.push_back({"0-form, velocity", M->space(0, Orientation::Straight), u.copy(), {}});
+    if (n >= 2) c.push_back({"1-form, velocity", M->space(1, Orientation::Straight), u.copy(), {}});
+    c.push_back({"momentum, gradient fiber", V, u.copy(), {}});
+    c.push_back({"momentum, adjoint fiber", V, u.copy(), adjoint_fiber()});
+    c.push_back({"vector 0-form, gradient fiber",
+                 M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)}), u.copy(), {}});
+    return c;
+}
+
+// Periodic grids with the straight mapping, open grids with the twisted one
+// (forms on the primal complex: no cut cells for the densities).
+std::shared_ptr<const DiscreteManifold> vector_field_grid(int n, bool periodic, int width)
+{
+    return test::make_manifold(n, n == 1 ? 16 : 8, periodic,
+                               periodic ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal(), 1,
+                               PETSC_COMM_WORLD, width);
+}
+
+bool cut_cells(const FormSpace& V) { return V.cells().complex == Complex::Dual; }
+
+} // namespace
+
+TEST(VectorFieldJacobian, AppliedToTheVectorFieldGivesTheLieDerivative)
+{
+    // The reconstruction is frozen at (X, alpha), so J(alpha) X = L_X alpha exactly, for every scheme
+    // with the sign switch (a smooth switch is differentiated too).
+    for (int n = 1; n <= 2; ++n)
+        for (bool periodic : {true, false})
+            for (const auto& s : adjoint_schemes()) {
+                if (!periodic && s->options().velocity_order != 2) continue;
+                if (s->options().upwind_switch != UpwindSwitch::Sign) continue;
+                const auto M = vector_field_grid(n, periodic, s->stencil_width() + 1);
+                for (const auto& c : vector_field_cases(M)) {
+                    if (!periodic && cut_cells(*c.space)) continue;
+                    const auto L = LieDerivative::create(c.X, c.space, s, c.options);
+                    const Form a = test::random_form(c.space);
+                    Form want = c.space->zeros();
+                    L->apply(a, want);
+                    const auto J = L->vector_field_jacobian(a);
+                    EXPECT_TRUE(J->domain()->same_type_as(c.X.space()));
+                    EXPECT_LT(test::diff_max((*J)(c.X), want), 1e-12 * (1 + want.norm_max()))
+                        << n << "D " << (periodic ? "periodic " : "open ") << c.what << " " << L->name();
+                }
+            }
+}
+
+TEST(VectorFieldJacobian, KeepsTheOperatorContract)
+{
+    for (int n = 1; n <= 2; ++n)
+        for (bool periodic : {true, false})
+            for (const auto& s : {ExtrusionScheme::upwind(), ExtrusionScheme::weno(3)}) {
+                const auto M = vector_field_grid(n, periodic, s->stencil_width() + 1);
+                for (const auto& c : vector_field_cases(M)) {
+                    if (!periodic && cut_cells(*c.space)) continue;
+                    const auto L = LieDerivative::create(c.X, c.space, s, c.options);
+                    const Form a = test::random_form(c.space);
+                    test::check_linear_contract(L->vector_field_jacobian(a),
+                                                std::to_string(n) + "D " + (periodic ? "periodic " : "open ") + c.what);
+                }
+            }
+}
+
+TEST(VectorFieldJacobian, CenteredIsTheDerivativeInTheVectorField)
+{
+    // With the centered reconstruction L_X alpha is linear in X, so J(alpha) w = L_w alpha for any w.
+    for (int n = 1; n <= 2; ++n)
+        for (bool periodic : {true, false}) {
+            const auto M = vector_field_grid(n, periodic, 3);
+            for (const auto& c : vector_field_cases(M)) {
+                if (!periodic && cut_cells(*c.space)) continue;
+                const auto L = LieDerivative::create(c.X, c.space, ExtrusionScheme::centered(), c.options);
+                const Form a = test::random_form(c.space);
+                const Form w = test::random_form(c.X.space_ptr());
+                Form want = c.space->zeros();
+                LieDerivative::create(w, c.space, ExtrusionScheme::centered(), c.options)->apply(a, want);
+                EXPECT_LT(test::diff_max((*L->vector_field_jacobian(a))(w), want), 1e-12 * (1 + want.norm_max()))
+                    << n << "D " << (periodic ? "periodic " : "open ") << c.what;
+            }
+        }
+}
+
+TEST(VectorFieldJacobian, AdjointFiberIsSkew)
+{
+    // K_m - K_m^dagger: <J w1, w2> = -<J w2, w1> for every scheme, on periodic and open grids.
+    for (int n = 1; n <= 2; ++n)
+        for (bool periodic : {true, false})
+            for (const auto& s : adjoint_schemes()) {
+                if (!periodic && s->options().velocity_order != 2) continue;
+                const auto M = vector_field_grid(n, periodic, s->stencil_width() + 1);
+                const auto V = momentum_space(M);
+                const Form u = V->dual_space()->from_function(test::vector_of(test::smooth_velocity(), n),
+                                                              FieldKind::Components);
+                const Form m = test::random_form(V);
+                const auto J = LieDerivative::create(u, V, s, adjoint_fiber())->vector_field_jacobian(m);
+                const Form w1 = test::random_form(V->dual_space()), w2 = test::random_form(V->dual_space());
+                const auto P = TopologicalPairing::create(V);
+                const Real a = (*P)((*J)(w1), w2), b = (*P)((*J)(w2), w1);
+                EXPECT_LT(std::abs(a + b), 1e-12 * (std::abs(a) + 1)) << n << "D " << s->name();
+            }
+}
+
+TEST(VectorFieldJacobian, FollowsTheFormAndTheVectorField)
+{
+    const auto M = vector_field_grid(2, true, ExtrusionScheme::weno(5)->stencil_width());
+    for (const auto& c : vector_field_cases(M)) {
+        Form X = c.X.copy();
+        const auto L = LieDerivative::create(X, c.space, ExtrusionScheme::weno(5), c.options);
+        Form a = test::random_form(c.space);
+        const auto J = L->vector_field_jacobian(a);
+        (void)(*J)(X);
+        // New form and vector field: J follows both.
+        VecCopy(test::random_form(c.space).global_vec(), a.global_vec());
+        VecScale(X.global_vec(), -0.5);
+        Form want = c.space->zeros();
+        L->apply(a, want);
+        EXPECT_LT(test::diff_max((*J)(X), want), 1e-12 * (1 + want.norm_max())) << c.what;
+    }
+}
+
+TEST(VectorFieldJacobian, Validation)
+{
+    // Not with a density, and not on cut cells.
+    const auto M = test::make_manifold(2, 6, true);
+    const auto R = M->space(2, Orientation::Twisted);
+    const Form F = test::random_form(M->space(1, Orientation::Twisted));
+    const Form rho = test::random_form(R);
+    LieOptions o;
+    o.density = &rho;
+    const auto L = LieDerivative::create(F, R, ExtrusionScheme::centered(), o);
+    EXPECT_THROW((void)L->vector_field_jacobian(rho), TypeError);
+    const auto B = test::make_manifold(2, 6, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+    const auto RB = B->space(2, Orientation::Twisted); // dual-hosted: cut cells
+    const Form FB = test::random_form(B->space(1, Orientation::Twisted));
+    const auto LB = LieDerivative::create(FB, RB, ExtrusionScheme::centered());
+    EXPECT_THROW((void)LB->vector_field_jacobian(test::random_form(RB)), TypeError);
+    // A form of another space.
+    const auto LP = LieDerivative::create(F, R, ExtrusionScheme::centered());
+    EXPECT_THROW((void)LP->vector_field_jacobian(test::random_form(M->space(0, Orientation::Straight))), TypeError);
+}
+
 // ------------------------------------------------------- density-weighted velocity
 
 TEST(DensityWeightedVelocity, CenteredTransportGivesTheMassFlux)

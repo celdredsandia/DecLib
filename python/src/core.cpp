@@ -1043,6 +1043,8 @@ PYBIND11_MODULE(_core, m)
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
         .def("approximate_jacobian",
              [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p}); })
+        .def("vector_field_jacobian",
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);

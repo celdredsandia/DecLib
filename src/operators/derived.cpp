@@ -1486,6 +1486,188 @@ private:
 
 // ----------------------------------------------------------------- LieDerivative
 
+namespace {
+
+// w -> (grad w)^T omega for covectors and -(grad w) T for vectors: the
+// derivative in the vector field of the fiber term, cell by cell, with the
+// velocity gradient at the cell centers (VelocityGradient). Holds the form
+// by reference and reassembles when it changes.
+class FiberVectorFieldJacobian final : public LinearOperator {
+public:
+    FiberVectorFieldJacobian(const Form& alpha, SpacePtr vector_space)
+        : alpha_(&alpha), space_(alpha.space_ptr()), grad_(VelocityGradient::create(std::move(vector_space), space_))
+    {
+        cotangent_ = space_->type().bundle.kind() == BundleKind::Cotangent;
+    }
+    const SpacePtr& domain() const noexcept override { return grad_->domain(); }
+    const SpacePtr& range() const noexcept override { return space_; }
+    void apply(const Form& w, Form& y) const override
+    {
+        check_args(w, y);
+        Form g = grad_->range()->zeros();
+        grad_->apply(w, g);
+        DECLIB_PETSC(MatMult(contraction_matrix(), g.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& w) const override
+    {
+        check_args(w, y);
+        Form g = grad_->range()->zeros();
+        DECLIB_PETSC(MatMultTranspose(contraction_matrix(), y.global_vec(), g.global_vec()));
+        grad_->apply_transpose(g, w);
+    }
+    Mat assemble(MatType type) const override
+    {
+        Mat C = contraction(type);
+        Mat G = grad_->assemble(type);
+        Mat A = nullptr;
+        DECLIB_PETSC(MatMatMult(C, G, MAT_INITIAL_MATRIX, PETSC_DETERMINE, &A));
+        DECLIB_PETSC(MatDestroy(&C));
+        DECLIB_PETSC(MatDestroy(&G));
+        return A;
+    }
+    PetscObjectState cache_key() const override { return alpha_->state(); }
+    std::string name() const override { return cotangent_ ? "(grad w)^T m" : "-(grad w) T"; }
+
+private:
+    // The contraction with the form, from the gradient's range to the form's
+    // space; apply() composes it with the gradient.
+    Mat contraction(MatType type) const
+    {
+        namespace sd = stag::detail;
+        const int n = space_->manifold().dimension();
+        const SpacePtr& gspace = grad_->range();
+        DM vdm = space_->dm(), gdm = gspace->dm();
+        const auto vl = sd::local_layout(vdm), gl = sd::local_layout(gdm);
+        const auto vs = sd::slots_of(vdm, n), gs = sd::slots_of(gdm, n);
+        const int k = space_->type().degree;
+        const int storage = space_->cells().complex == Complex::Primal ? k : n - k;
+        const PetscScalar* a = nullptr;
+        Vec aloc = alpha_->local_vec();
+        DECLIB_PETSC(VecGetArrayRead(aloc, &a));
+        std::vector<PetscInt> ri, ci;
+        std::vector<PetscScalar> v;
+        for (unsigned T = 0; T < (1u << n); ++T) {
+            if (std::popcount(T) != storage) continue;
+            const int s = sd::stratum_index(T, n);
+            const auto box = sd::owned_cells(vdm, T);
+            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii)
+                        for (int c = 0; c < n; ++c)
+                            for (int b = 0; b < n; ++b) {
+                                // Covectors: y_c += d_c w^b omega_b; vectors: y_c -= d_b w^c T^b.
+                                const int comp = cotangent_ ? b * n + c : c * n + b;
+                                const Scalar ab = a[vl.index(ii, jj, kk, vs.s[s][b])];
+                                ri.push_back(vl.index(ii, jj, kk, vs.s[s][c]));
+                                ci.push_back(gl.index(ii, jj, kk, gs.s[s][comp]));
+                                v.push_back(cotangent_ ? ab : -ab);
+                            }
+        }
+        DECLIB_PETSC(VecRestoreArrayRead(aloc, &a));
+        return detail::assemble_coo_local(vdm, gdm, ri, ci, v, type);
+    }
+
+    Mat contraction_matrix() const
+    {
+        const PetscObjectState key = alpha_->state();
+        if (!C_ || key != key_) {
+            if (C_) DECLIB_PETSC(MatDestroy(&C_));
+            C_ = contraction(MATAIJ);
+            key_ = key;
+        }
+        return C_;
+    }
+
+public:
+    ~FiberVectorFieldJacobian() override
+    {
+        if (C_) MatDestroy(&C_);
+    }
+
+private:
+    const Form* alpha_;
+    SpacePtr space_;
+    std::shared_ptr<const VelocityGradient> grad_;
+    bool cotangent_ = false;
+    mutable Mat C_ = nullptr;
+    mutable PetscObjectState key_ = -1;
+};
+
+// w -> d i_w alpha + i_w d alpha (+ the fiber term's derivative) with the
+// reconstruction frozen at (X, alpha); refreshes d alpha when alpha changes.
+class LieVectorFieldJacobian final : public LinearOperator {
+public:
+    LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
+                           LieFiber fiber)
+        : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
+    {
+        const int n = range_->manifold().dimension();
+        const int k = range_->type().degree;
+        OpPtr transport;
+        if (k >= 1) {
+            const auto ik = InteriorProduct::create(domain_, range_, scheme);
+            transport = derivative(ik->range()) * ik->approximate_jacobian_left(X, alpha);
+        }
+        if (k < n) {
+            d_ = derivative(range_);
+            da_ = std::make_unique<Form>(d_->range()->zeros());
+            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme);
+            const OpPtr t = ik1->approximate_jacobian_left(X, *da_);
+            transport = transport ? transport + t : t;
+        }
+        op_ = transport;
+        const BundleKind kind = range_->type().bundle.kind();
+        if (kind == BundleKind::Tangent || kind == BundleKind::Cotangent) {
+            if (fiber == LieFiber::Adjoint)
+                op_ = transport - transport->pairing_adjoint();
+            else
+                op_ = transport + std::make_shared<const FiberVectorFieldJacobian>(alpha, domain_);
+        }
+    }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& w, Form& y) const override
+    {
+        refresh();
+        op_->apply(w, y);
+    }
+    void apply_transpose(const Form& y, Form& w) const override
+    {
+        refresh();
+        op_->apply_transpose(y, w);
+    }
+    Mat assemble(MatType type) const override
+    {
+        refresh();
+        return op_->assemble(type);
+    }
+    PetscObjectState cache_key() const override
+    {
+        refresh();
+        return op_->cache_key() + alpha_->state();
+    }
+    std::string name() const override { return "LieDerivative::vector_field_jacobian"; }
+
+private:
+    void refresh() const
+    {
+        if (!d_) return;
+        const PetscObjectState s = alpha_->state();
+        if (s == seen_) return;
+        d_->apply(*alpha_, *da_);
+        derive_exterior(*alpha_, *da_);
+        seen_ = s;
+    }
+
+    const Form* alpha_;
+    SpacePtr domain_, range_;
+    OpPtr op_, d_;
+    std::unique_ptr<Form> da_;
+    mutable PetscObjectState seen_ = -1;
+};
+
+} // namespace
+
 LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme,
                              LieOptions options)
     : X_(&X), options_(options), space_(std::move(space)), scheme_(std::move(scheme))
@@ -1650,6 +1832,18 @@ void LieDerivative::apply_jacobian_transpose(const Form& alpha, const Form& w, F
 {
     check(alpha);
     G_->apply_jacobian_transpose(alpha, w, z, kind());
+}
+
+OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
+{
+    check(alpha);
+    if (options_.density || options_.advected_density)
+        throw TypeError("LieDerivative::vector_field_jacobian: not defined with a density (the vector field is then a "
+                        "mass flux divided by the face density)");
+    if (has_cut_cells(*space_))
+        throw TypeError("LieDerivative::vector_field_jacobian: forms hosted on the dual complex of a grid with a "
+                        "non-periodic axis (cut cells) are not supported");
+    return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber);
 }
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }

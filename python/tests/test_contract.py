@@ -189,3 +189,20 @@ def test_pointwise_operators(n):
         check_linear(G.jacobian(0, x, y))
         check_linear(G.jacobian(1, x, y))
         check_linear(dl.diagonal(y))
+
+
+@pytest.mark.parametrize("fiber", ["gradient", "adjoint"])
+def test_lie_derivative_vector_field_jacobian(fiber):
+    """The derivative in the vector field gives L_X m when applied to X, and keeps the linear contract."""
+    M = manifold(2, 8, stencil_width=4)
+    V = M.space(2, dl.Orientation.TWISTED, dl.Bundle.cotangent(2, dl.Orientation.STRAIGHT))
+    u = random_form(V.dual_space(), 12)
+    m = random_form(V, 13)
+    L = dl.LieDerivative(u, V, dl.ExtrusionScheme(dl.Reconstruction.WENO3), fiber=fiber)
+    J = L.vector_field_jacobian(m)
+    want = V.zeros()
+    L.apply(m, want)
+    got = J(u)
+    got -= want
+    assert got.norm("max") < 1e-12 * (1 + want.norm("max"))
+    check_linear(J)
