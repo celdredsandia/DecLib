@@ -123,7 +123,7 @@ Status and remaining work
 
 Everything described in the user guide is implemented and tested on CPU
 (OpenMP). Interfaces that are declared but not implemented, such as
-``HodgeScheme::Galerkin`` and connections with non-identity transport, throw
+connections with non-identity transport, throw
 when they are built. The list of remaining work, with the test that marks
 each item done, is kept in
 `TODO.md <https://github.com/celdredsandia/declib/blob/main/TODO.md>`_ at the

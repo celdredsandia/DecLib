@@ -109,6 +109,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/layout.cpp
     src/stag/stencil.cpp
     src/stag/hodge_high_order.cpp
+    src/stag/galerkin.cpp
     src/stag/topology.cpp
     src/stag/analytic_geometry.cpp
     src/stag/grid_mapped_geometry.cpp

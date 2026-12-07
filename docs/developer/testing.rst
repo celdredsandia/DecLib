@@ -30,8 +30,11 @@ machines with fewer cores.
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
-   ``Form::copy_boundary_values_from``. It also covers material Hodge stars
-   and the weighted mass, codifferential and Hodge Laplacian, the velocity
+   ``Form::copy_boundary_values_from``. It also covers material Hodge stars,
+   both directions of the Galerkin stars (with and without a material, on
+   rectilinear grids of every kind and a non-orthogonal analytic map, and
+   bundle-valued) with their codifferentials and Hodge Laplacians, and
+   the weighted mass, codifferential and Hodge Laplacian, the velocity
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
    data) on open grids, pointwise maps, the partial derivatives of
@@ -111,6 +114,25 @@ machines with fewer cores.
    orders 4 and 6 and of the Hodge Laplacian on periodic grids, the
    measured wall rates of the star and the second-order Poisson problem on
    bounded grids, and the ``TypeError`` cases.
+``test_galerkin_star.cpp``
+   The Galerkin Hodge star on rectilinear grids (periodic, bounded with
+   uniform dual cells) and mapped geometries (a periodic analytic sine
+   perturbation, its bounded CG2 interpolant with barycentric duals, a polar
+   annulus): it builds where the diagonal star refuses;
+   :math:`\star\star = \pm 1` through the inverse, symmetry and positivity
+   in the pairing, and the codifferential as the exact adjoint of
+   :math:`d`, for both choices of the sparse direction, both mappings and
+   orientations and every degree; assembled (two matrix types) and
+   transposed actions; the :math:`[1, 4, 1]/6` rows on uniform grids;
+   convergence of the star of the de Rham map on curved maps (second order
+   periodic, first order next to walls in the max norm) and second-order
+   Poisson problems (primal-hosted Dirichlet, dual-hosted natural) with
+   :math:`\star_0 L = -\tilde d \star_1 d` checked on the way; a constant
+   diagonal tensor reproducing a linear change of variables in both
+   readings, constant scalars and reciprocals; and piecewise-constant
+   materials (the exact 1D nodal mass matrix, identities in 2D and 3D,
+   tensor errors). ``mapped_common.hpp`` holds the maps and manifold
+   builders it shares with ``test_mapped_geometry.cpp``.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
@@ -130,7 +152,8 @@ machines with fewer cores.
    annulus (exact areas and arc lengths) and a perturbed periodic square,
    the finite-difference Jacobian, the interpolant inverts the map, the
    diagonal star on an orthogonal stretched map (:math:`\star\star = \pm 1`)
-   and the ``TypeError`` cases on a non-orthogonal one, rejection of
+   and the ``TypeError`` cases on a non-orthogonal one (the Galerkin star is
+   tested in ``test_galerkin_star.cpp``), rejection of
    orientation-reversing, non shift-periodic and falsely orthogonal maps,
    and the checkpoint round trip with the map check and the XDMF output
    (reloading without the map gives the degree-2

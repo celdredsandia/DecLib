@@ -29,9 +29,22 @@ enum class HodgeScheme {
      */
     Diagonal,
     /**
-     * Mass matrix of tensor-product Whitney forms on each cell. Symmetric
-     * positive definite on any mapped geometry, but not diagonal, so its
-     * inverse is a solve. Not implemented yet.
+     * Mass matrix of the lowest-order tensor-product Whitney forms of the
+     * source complex, pulled back by the map of the geometry:
+     * \f[ (\star\alpha)_i = s_i \sum_j (W_i, w\,W_j)_{L^2}\,\alpha_j , \f]
+     * with \f$s_i\f$ the sign of the diagonal star on the source cell
+     * \f$i\f$ and \f$w\f$ the material. The Whitney forms of primal
+     * sources live on the primal \f$n\f$-cells, those of dual sources on
+     * the dual \f$n\f$-cells (the reference dual boxes, cut at the walls,
+     * mapped by the geometry). Symmetric positive definite up to the row
+     * signs on any rectilinear or structured mapped geometry, orthogonal or
+     * not. Of each primal-dual pair one direction is this sparse matrix and
+     * the other its inverse, a Krylov solve (HodgeOptions::sparse_from;
+     * primal sources are sparse by default), so
+     * \f$\star\star = (-1)^{k(n-k)}\f$ and the codifferential is the exact
+     * adjoint of \f$d\f$. On a uniform grid it is the tensor product of
+     * \f$[1, 4, 1]/6\f$ across the source cells and the identity along
+     * them; it is second order on smooth maps.
      */
     Galerkin,
     /**
@@ -87,9 +100,26 @@ struct HodgeOptions {
      * stencil and dual \f$\to\f$ primal its inverse, a solve;
      * Complex::Dual the reverse). Unset: the direction whose source cells
      * span more axes, primal \f$\to\f$ dual on a tie (\f$k_s = n/2\f$),
-     * which gives PAM's \f$H_1\f$, \f$H_2\f$ and \f$\bar H_2\f$.
+     * which gives PAM's \f$H_1\f$, \f$H_2\f$ and \f$\bar H_2\f$ for
+     * HodgeScheme::HighOrder; Complex::Primal for every pair for
+     * HodgeScheme::Galerkin.
      */
     std::array<std::optional<Complex>, 4> sparse_from{};
+    /**
+     * Gauss points per axis on each piece of a source cell (between two
+     * primal planes) for HodgeScheme::Galerkin; 0 picks the default: 2 on
+     * rectilinear geometries (exact), \f$p + 2\f$ for coordinates of
+     * degree \f$p\f$ (stag::PolynomialGeometry), 5 for other maps.
+     */
+    int quadrature_points = 0;
+    /**
+     * Krylov solver of the inverse direction of a non-diagonal pair
+     * (HodgeScheme::HighOrder or HodgeScheme::Galerkin), relative tolerance
+     * \f$10^{-12}\f$ by default. With no KSPOptions::preconditioner the
+     * high-order scheme preconditions with the diagonal star and the
+     * Galerkin scheme with its assembled matrix.
+     */
+    KSPOptions inverse_solver = default_inverse_solver();
 
     /// @brief Options for @p s with the defaults above.
     HodgeOptions(HodgeScheme s = HodgeScheme::Diagonal) : scheme(s) {} // NOLINT(google-explicit-constructor)
@@ -103,6 +133,22 @@ struct HodgeOptions {
         return o;
     }
 
+    /// @brief The Galerkin star with @p quadrature_points Gauss points per axis (0: the default).
+    static HodgeOptions galerkin(int quadrature_points = 0)
+    {
+        HodgeOptions o(HodgeScheme::Galerkin);
+        o.quadrature_points = quadrature_points;
+        return o;
+    }
+
+    /// @brief The default inverse_solver: KSPOptions with a relative tolerance of \f$10^{-12}\f$.
+    static KSPOptions default_inverse_solver()
+    {
+        KSPOptions k;
+        k.rtol = 1e-12;
+        return k;
+    }
+
     /**
      * @brief The complex that is the source of the sparse star of the pair
      *        of primal \f$k_s\f$-cells in dimension @p n (sparse_from, or
@@ -112,6 +158,7 @@ struct HodgeOptions {
     {
         if (ks >= 0 && ks < 4 && sparse_from[static_cast<std::size_t>(ks)])
             return *sparse_from[static_cast<std::size_t>(ks)];
+        if (scheme == HodgeScheme::Galerkin) return Complex::Primal;
         return ks >= n - ks ? Complex::Primal : Complex::Dual;
     }
 
@@ -147,7 +194,18 @@ struct HodgeOptions {
  * in both directions. Then \f$\star_w\star_w = (-1)^{k(n-k)} \bar w^2\f$,
  * \f$\star_w^{-1} = \star_{1/w}\f$ (Material::reciprocal()) and
  * \f$\langle \alpha, \star_w \alpha \rangle \ge 0\f$ hold exactly, and a
- * constant \f$w = c\f$ gives \f$c\star\f$.
+ * constant \f$w = c\f$ gives \f$c\star\f$. The Galerkin scheme puts
+ * \f$w\f$ inside the mass matrix instead: a scalar multiplies the
+ * integrand, and a diagonal tensor acts on the physical proxy of the
+ * source forms (the vector \f$J^{-T}\hat e_a\f$ of a 1-form, the Piola
+ * flux \f$J\hat F/\det J\f$ of an \f$(n-1)\f$-form), chosen by the
+ * reading as for the Diagonal scheme. Piecewise-constant materials are
+ * read at the centre of each primal \f$n\f$-cell, so a dual cell sees the
+ * values of the primal cells it crosses. The inverse direction of a pair
+ * is the inverse of the sparse star of the reciprocal material, so both
+ * directions approximate \f$w\star\f$ and
+ * \f$\star_w^{-1} = \star_{1/w}\f$ holds exactly, as for the Diagonal
+ * scheme.
  */
 class HodgeStar final : public LinearOperator {
 public:
@@ -160,6 +218,9 @@ public:
      * @throws TypeError if the scheme does not support the geometry, if
      *         @p material lives on another geometry, or for a tensor
      *         material on a degree with no proxy axis (see Material); for
+     *         HodgeScheme::Diagonal with a non-orthogonal geometry; for
+     *         HodgeScheme::Galerkin with a geometry other than a rectilinear
+     *         or structured mapped one, or a topology stencil width of 0; for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
      *         6 and, at orders 4 and 6, with a material, a
      *         non-rectilinear geometry or a topology stencil width below
@@ -177,8 +238,9 @@ public:
     [[nodiscard]] const HodgeOptions& options() const noexcept { return options_; }
 
     /**
-     * @brief True if this direction is the sparse stencil of a high-order
-     *        pair (or a diagonal star); false for the inverse, a solve.
+     * @brief True if this direction is the sparse stencil or matrix of a
+     *        high-order or Galerkin pair (or a diagonal star); false for the
+     *        inverse, a solve.
      */
     [[nodiscard]] bool is_sparse() const noexcept { return !inverse_; }
 
@@ -189,13 +251,15 @@ public:
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
     void apply_transpose(const Form& y, Form& x) const override;
-    /// @throws TypeError for the inverse direction of a high-order pair (a dense matrix).
+    /// @throws TypeError for the inverse direction of a high-order or Galerkin pair (a dense matrix).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override;
     [[nodiscard]] std::string name() const override;
 
 private:
     HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material);
+    void build_galerkin();
+    [[nodiscard]] Mat assemble_galerkin(MatType type) const;
 
     SpacePtr domain_;
     SpacePtr range_;
@@ -205,6 +269,9 @@ private:
     Vec weighted_num_ = nullptr; // measure(range) * pair weights, when weighted
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
+    Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)
+    int galerkin_proxy_ = 0;                            // 0 none, 1 one-form, 2 flux (detail::GalerkinProxy)
+    int galerkin_points_ = 2;                           // Gauss points per axis
 };
 
 /**

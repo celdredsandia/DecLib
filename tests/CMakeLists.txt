@@ -20,6 +20,7 @@ add_executable(declib_tests
   test_topology.cpp
   test_exterior_derivative.cpp
   test_hodge_star.cpp
+  test_galerkin_star.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp

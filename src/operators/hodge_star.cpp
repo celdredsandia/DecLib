@@ -5,6 +5,7 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "stag/galerkin.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/stencil.hpp"
 
@@ -37,35 +38,46 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     const DiscreteManifold& M = domain_->manifold();
     const Geometry& G = M.geometry();
     const int n = M.dimension();
-    if (options_.scheme == HodgeScheme::Galerkin)
-        throw TypeError("HodgeStar: the Galerkin scheme is not implemented yet");
     if (options_.scheme == HodgeScheme::HighOrder && options_.order != 2 && options_.order != 4 && options_.order != 6)
         throw TypeError("HodgeStar: the order of the high-order scheme must be 2, 4 or 6, not " +
                         std::to_string(options_.order));
-    if (!G.is_orthogonal()) throw TypeError("HodgeStar: the Diagonal scheme needs an orthogonal geometry");
+    if (options_.is_diagonal() && !G.is_orthogonal())
+        throw TypeError("HodgeStar: the Diagonal scheme needs an orthogonal geometry");
     if (M.topology().backend() != Backend::Stag) throw Error("HodgeStar: only structured grids are supported");
     range_ = M.space(n - t.degree, opposite(t.orientation), t.bundle);
 
     const CellSet from = domain_->cells();
     const CellSet to = range_->cells();
-    const bool high = !options_.is_diagonal();
-    if (high) {
-        check_high_order(*domain_, options_, material_);
+    if (material_ && &material_->geometry() != &G)
+        throw TypeError("HodgeStar: the material lives on another geometry");
+    const bool galerkin = options_.scheme == HodgeScheme::Galerkin;
+    const bool high = !options_.is_diagonal() && !galerkin;
+    if (high) check_high_order(*domain_, options_, material_);
+    if (high || galerkin) {
         const int ks = from.complex == Complex::Primal ? t.degree : n - t.degree;
         if (options_.sparse_source(ks, n) != from.complex) {
-            // The inverse direction: star star = (-1)^{k(n-k)} with the stencil of the range.
+            // The inverse direction: star star = (-1)^{k(n-k)} with the sparse star of the range.
             const int k = t.degree;
             const Scalar sign = (k * (n - k)) % 2 ? -1 : 1;
-            // The stencil is a small perturbation of the diagonal star (its
-            // condition number stays below 2 after diagonal scaling), so a
-            // matrix-free Krylov solve preconditioned by the diagonal star
-            // converges in a few iterations and never assembles the stencil.
-            KSPOptions ko;
-            ko.rtol = 1e-12;
-            ko.preconditioner = HodgeStar::create(range_);
-            inverse_ = sign * inverse(HodgeStar::create(range_, options_), ko);
+            // The high-order stencil is a small perturbation of the diagonal
+            // star (its condition number stays below 2 after diagonal
+            // scaling), so a matrix-free Krylov solve preconditioned by the
+            // diagonal star converges in a few iterations and never
+            // assembles the stencil. The Galerkin mass matrix is assembled
+            // anyway and preconditions itself.
+            KSPOptions ko = options_.inverse_solver;
+            if (high && !ko.preconditioner) ko.preconditioner = HodgeStar::create(range_);
+            // With a material the inverse direction inverts the star of the
+            // reciprocal material, so that both directions approximate w star
+            // and star_w^{-1} = star_{1/w} as for the diagonal star.
+            const MaterialPtr back = material_ ? material_->reciprocal() : nullptr;
+            inverse_ = sign * inverse(HodgeStar::create(range_, options_, back), ko);
             return;
         }
+    }
+    if (galerkin) {
+        build_galerkin();
+        return;
     }
 
     // Both forms sit on the same primal strata; the star is the ratio of the
@@ -83,7 +95,6 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     op.scale_num = G.measure(to).local_vec();
     op.scale_den = G.measure(from).local_vec();
     if (material_) {
-        if (&material_->geometry() != &G) throw TypeError("HodgeStar: the material lives on another geometry");
         const int ks = from.complex == Complex::Primal ? t.degree : n - t.degree;
         const Complex straight_host = t.orientation == Orientation::Straight ? from.complex : opposite(from.complex);
         const CellField& w = material_->pair_weights(ks, straight_host);
@@ -97,13 +108,51 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     stencil_ = std::make_shared<const detail::StencilOp>(std::move(op));
 }
 
+void HodgeStar::build_galerkin()
+{
+    const FormType& t = domain_->type();
+    const int n = domain_->manifold().dimension();
+    const Geometry& G = domain_->manifold().geometry();
+    galerkin_proxy_ = 0;
+    if (material_ && material_->is_tensor()) {
+        // The pair's straight form has degree k (straight source) or n - k;
+        // the reading names the degree whose proxy the tensor acts on.
+        const bool straight = t.orientation == Orientation::Straight;
+        const int ds = straight ? t.degree : n - t.degree;
+        const bool one = material_->reading() == FieldKind::OneForm;
+        if (ds != (one ? 1 : n - 1))
+            throw TypeError("HodgeStar: a diagonal tensor read as " +
+                            std::string(one ? "a 1-form" : "an (n-1)-form") + " does not apply to the star of " +
+                            std::to_string(t.degree) + "-forms of this orientation; use a scalar coefficient");
+        // A straight source is the form of the reading; a twisted source is its star.
+        galerkin_proxy_ = (straight == one) ? 1 : 2;
+    }
+    const int q = options_.quadrature_points > 0 ? options_.quadrature_points : detail::galerkin_default_points(G);
+    galerkin_points_ = q;
+    galerkin_ = assemble_galerkin(MATAIJKOKKOS);
+}
+
+Mat HodgeStar::assemble_galerkin(MatType type) const
+{
+    const FormType& t = domain_->type();
+    const auto proxy = galerkin_proxy_ == 1   ? detail::GalerkinProxy::OneForm
+                       : galerkin_proxy_ == 2 ? detail::GalerkinProxy::Flux
+                                              : detail::GalerkinProxy::None;
+    return detail::galerkin_star(domain_->dm(), range_->dm(), domain_->manifold().geometry(), domain_->cells().complex,
+                                 t.degree, t.bundle.rank(), galerkin_points_, material_.get(), proxy, type);
+}
+
 std::shared_ptr<const HodgeStar> HodgeStar::create(SpacePtr domain, HodgeOptions options, MaterialPtr material)
 {
     if (!domain) throw Error("HodgeStar::create: null space");
     return std::shared_ptr<const HodgeStar>(new HodgeStar(std::move(domain), options, std::move(material)));
 }
 
-HodgeStar::~HodgeStar() { VecDestroy(&weighted_num_); }
+HodgeStar::~HodgeStar()
+{
+    VecDestroy(&weighted_num_);
+    MatDestroy(&galerkin_);
+}
 
 HodgeScheme HodgeStar::scheme() const noexcept { return options_.scheme; }
 
@@ -122,6 +171,10 @@ void HodgeStar::apply(const Form& x, Form& y) const
         high_->apply(x, y);
         return;
     }
+    if (galerkin_) {
+        DECLIB_PETSC(MatMult(galerkin_, x.global_vec(), y.global_vec()));
+        return;
+    }
     stencil_->apply(x, y);
 }
 
@@ -131,6 +184,10 @@ void HodgeStar::apply_transpose(const Form& y, Form& x) const
         inverse_->apply_transpose(y, x);
         return;
     }
+    if (galerkin_) {
+        DECLIB_PETSC(MatMultTranspose(galerkin_, y.global_vec(), x.global_vec()));
+        return;
+    }
     LinearOperator::apply_transpose(y, x);
 }
 
@@ -138,7 +195,8 @@ Mat HodgeStar::assemble(MatType type) const
 {
     if (inverse_)
         throw TypeError("HodgeStar: " + name() +
-                        " is the inverse of a sparse high-order star (a dense matrix) and cannot be assembled");
+                        " is the inverse of a sparse star (a dense matrix) and cannot be assembled");
+    if (galerkin_) return assemble_galerkin(type);
     if (high_) return high_->assemble(domain_->dm(), range_->dm(), type);
     return stencil_->assemble(domain_->dm(), range_->dm(), type);
 }
@@ -148,7 +206,10 @@ bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && options_.is_d
 std::string HodgeStar::name() const
 {
     std::string s = "star" + std::to_string(domain_->type().degree);
-    if (!options_.is_diagonal()) s += "_ho" + std::to_string(options_.order) + (inverse_ ? "_inv" : "");
+    if (options_.scheme == HodgeScheme::Galerkin)
+        s += std::string("_galerkin") + (inverse_ ? "_inv" : "");
+    else if (!options_.is_diagonal())
+        s += "_ho" + std::to_string(options_.order) + (inverse_ ? "_inv" : "");
     return material_ ? s + "[" + material_->name() + "]" : s;
 }
 
