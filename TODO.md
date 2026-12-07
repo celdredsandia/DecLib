@@ -48,6 +48,10 @@ inverse, symmetric truncation at walls on both layouts).
 mapped geometries, in both directions, with scalar and diagonal tensor
 materials. The discrete geometric and metric-averaged stars are steps 4 and
 5 of `TODO-curvilinear-geometry.md`.
+`TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
+mimetic Galerkin difference basis (the Whitney star is its order-2 member),
+on rectilinear and mapped geometries, high order up to walls; its open
+questions are in its section J.
 
 - Galerkin star: assembled once on the host from batched Jacobian calls;
   the device metric data of plan B.3 (with distributed CG nodes) would
@@ -134,7 +138,8 @@ on dual-hosted spaces, with the convergence tests of
 analytic map, vertex coordinates or CG coordinate fields of degree 1-3,
 stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
-reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
+reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it
+(`TODO-mgd-hodge-star.md`).
 
 Steps 1 to 3 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
 `stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
