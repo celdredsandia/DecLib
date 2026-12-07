@@ -7,8 +7,8 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::Galerkin`, `HodgeScheme::HighOrder` on non-periodic axes,
-with a material or on `BoundaryHodgeStar`,
+`HodgeScheme::Galerkin`, `HodgeScheme::HighOrder` with a material or on
+`BoundaryHodgeStar`,
 `CovariantExteriorDerivative` with a connection whose transport is not the
 identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
@@ -39,10 +39,9 @@ associativity where they hold) and their convergence rates.
 
 ## Non-diagonal Hodge stars
 
-`HodgeScheme::HighOrder` works on periodic rectilinear grids (orders 4 and
-6, `Pam` and `Full` variants, one sparse stencil per primal-dual pair and
-its Krylov inverse); bounded axes are step 5 of
-`TODO-rectilinear-geometry.md`.
+`HodgeScheme::HighOrder` works on rectilinear grids (orders 4 and 6, `Pam`
+and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
+inverse, symmetric truncation at walls on both layouts).
 `HodgeScheme::Galerkin` and two more low-order non-diagonal stars for
 curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
 
@@ -54,6 +53,22 @@ curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
   likely answer.
 - `HodgeScheme::HighOrder` for `SkewLieDerivative`, which needs a diagonal
   star.
+- Summation-by-parts closures for `HodgeScheme::HighOrder` at walls: the
+  symmetric truncation keeps the star symmetric positive definite but is
+  first order in the max norm next to the walls (like the diagonal star),
+  so the stars are high order only in the interior and Poisson stays
+  second order on bounded grids. Closures that keep both symmetry and
+  order would lift that. Future research: a 1D study showed that, with the
+  cell measures fixed, symmetric wall blocks cannot be pointwise accurate to
+  half the interior order (row-wise exactness for linears conflicts with the
+  second moment of the interior stencil), and blocks accurate only in a
+  quadrature (weak) sense gave no gain over truncation in 1D Poisson,
+  becoming worse or indefinite at higher quadrature degree. Summation-by-parts
+  operators reach boundary accuracy partly by choosing their own boundary
+  norm weights; here that norm is fixed by the primal and dual measures, so
+  a gain needs a geometry redesign near walls (modified wall measures or a
+  different dual-cell definition) together with the closure. Scripts and
+  results: `tools/studies/sbp-wall-closures/`.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
@@ -94,9 +109,6 @@ on dual-hosted spaces, with the convergence tests of
 
 ## Rectilinear and mapped geometries
 
-`TODO-rectilinear-geometry.md` plans the rectilinear geometry (per-axis
-spacing, primal- or dual-uniform layouts on bounded axes) together with the
-high-order Hodge stars; its decisions are recorded at its end.
 `TODO-curvilinear-geometry.md` plans curvilinear (mapped) geometries from an
 analytic map, vertex coordinates or CG coordinate fields of degree 1-3,
 stretched tensor-product spacing, three low-order non-diagonal Hodge stars
@@ -105,11 +117,15 @@ reconstructions on curvilinear grids; its decisions are in its section N. High-o
 
 `stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
 primal or uniform dual cells per bounded axis) is the only geometry; it
-replaced `UniformGeometry` (steps 1 and 2 of the plan); every operator
-works on both layouts (step 3). Still to do:
+replaced `UniformGeometry`, and every operator works on both layouts,
+including the high-order Hodge stars. Decisions recorded from the plan
+(2026-12-06): the dual-uniform layout has `h = L / (N + 1)`, `3h/2` primal
+cells at the walls with their dual vertex `h` from the wall, and `uniform`
+is ignored on periodic axes; the measured rates needed no corrected star
+entry for the off-centre boundary cells; the high-order stars use
+symmetric truncation at walls and one sparse stencil per pair with its
+exact inverse (`HodgeOptions::sparse_from`). Still to do:
 
-- the high-order Hodge stars on bounded grids (step 5 of the plan; the
-  periodic stars are step 4, done);
 - on uniform dual cells, upwind's Lie derivative of primal-hosted
   `k`-forms, `k >= 1`, keeps a bounded, non-shrinking error next to the
   walls (its piecewise constant density on the `3h/2` cells), and WENO5 of

@@ -108,6 +108,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/interior.cpp
     src/stag/layout.cpp
     src/stag/stencil.cpp
+    src/stag/hodge_high_order.cpp
     src/stag/topology.cpp
     src/stag/rectilinear_geometry.cpp
   )
