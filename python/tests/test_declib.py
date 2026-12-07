@@ -838,11 +838,21 @@ def test_high_order_hodge_star(n):
         assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
 
 
+def test_high_order_hodge_star_bounded():
+    # Symmetric truncation at the walls keeps star star = +-1 on both layouts.
+    for uniform in ("primal", "dual"):
+        topo = dl.StagTopology((8, 6), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, uniform=(uniform,) * 2))
+        for k in range(3):
+            h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.FULL)
+            s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)
+            x = random_form(s.domain)
+            y = dl.HodgeStar(s.range, h)(s(x))
+            y.axpy(-(-1) ** (k * (2 - k)), x)
+            assert y.norm("max") < 1e-9
+
+
 def test_high_order_hodge_star_errors():
-    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.GHOSTED, stencil_width=2)
-    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
-    with pytest.raises(TypeError):
-        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(4))
     topo = dl.StagTopology((6, 6), boundary=dl.Boundary.PERIODIC)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     with pytest.raises(TypeError):

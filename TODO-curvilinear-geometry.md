@@ -1,9 +1,9 @@
 # Plan: curvilinear geometries, low-order non-diagonal Hodge stars and block-stencil extrusions
 
 This file is a plan, not documentation. It describes what to change, how
-the changes build on the code that exists now (and on
-`TODO-rectilinear-geometry.md`, whose `HodgeOptions::sparse_from` mechanism
-it reuses), how they are tested and documented, and which questions are
+the changes build on the code that exists now (including the
+`HodgeOptions::sparse_from` mechanism of the high-order stars, which it
+reuses), how they are tested and documented, and which questions are
 decided (section N, Chris's answers in review on 2026-12-07). When the work is done this
 file is deleted and the matching items of `TODO.md` are removed or
 narrowed.
@@ -66,9 +66,8 @@ Contents
   `stag::AxisGrid` (`stag::detail::axis_grids()` is the one entry point for
   kernels that need positions). Primal- and dual-uniform layouts on bounded
   axes, the extrusion next to the irregular boundary cells and the
-  high-order stars on periodic grids have landed (PRs #50, #52–#54); the
-  high-order stars on bounded grids are the last step of
-  `TODO-rectilinear-geometry.md`.
+  high-order stars on periodic and bounded grids have landed (PRs #50,
+  #52–#55).
 - **The `Geometry` interface** (`include/declib/geometry/geometry.hpp`)
   already has what a mapped geometry needs to provide: `measure`,
   `coordinates`, `dual_placement`, `is_orthogonal`, `de_rham`,

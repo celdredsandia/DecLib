@@ -42,38 +42,6 @@ RowData row_data(const StencilRow& row, int ncomp, const stag::detail::Slots& xs
     return r;
 }
 
-// Device copy of a wide row (the high-order Hodge stars): up to 125 terms,
-// all reading the same source stratum, with compact offsets.
-constexpr int max_wide_terms = 125;
-
-struct WideRow {
-    int nterms = 0;
-    signed char off[max_wide_terms][3] = {};
-    Scalar coef[max_wide_terms] = {};
-    int xslot[stag::detail::max_components] = {};
-    int yslot[stag::detail::max_components] = {};
-    int sslot = -1;
-};
-
-WideRow wide_row(const StencilRow& row, int ncomp, const stag::detail::Slots& xs, const stag::detail::Slots& ys,
-                 const stag::detail::Slots* ss)
-{
-    WideRow r;
-    if (row.terms.size() > static_cast<std::size_t>(max_wide_terms)) throw Error("stencil has too many terms");
-    r.nterms = static_cast<int>(row.terms.size());
-    for (int t = 0; t < r.nterms; ++t) {
-        if (row.terms[t].src != row.terms[0].src) throw Error("wide stencil rows must read one source stratum");
-        for (int a = 0; a < 3; ++a) r.off[t][a] = static_cast<signed char>(row.terms[t].off[a]);
-        r.coef[t] = row.terms[t].coef;
-    }
-    for (int c = 0; c < ncomp; ++c) {
-        r.xslot[c] = xs.s[row.terms[0].src][c];
-        r.yslot[c] = ys.s[row.dst][c];
-    }
-    if (ss) r.sslot = ss->s[row.dst][0];
-    return r;
-}
-
 DM dm_of(Vec v)
 {
     DM dm;
@@ -119,23 +87,6 @@ void StencilOp::apply_local(DM xdm, Vec xloc, DM ydm, Vec yloc) const
     for (const auto& row : rows) {
         const auto box = stag::detail::owned_cells(ydm, row.dst_axes);
         if (box.size() == 0) continue;
-        if (row.terms.size() > static_cast<std::size_t>(max_terms)) {
-            const WideRow r = wide_row(row, nc, xs, ys, scaled ? &ss : nullptr);
-            Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
-                                                                     {box.hi[0], box.hi[1], box.hi[2]});
-            Kokkos::parallel_for(
-                "declib::stencil_wide", policy, KOKKOS_LAMBDA(int i, int j, int k) {
-                    for (int c = 0; c < nc; ++c) {
-                        Scalar acc = 0;
-                        for (int t = 0; t < r.nterms; ++t)
-                            acc +=
-                                r.coef[t] * x(xl.index(i + r.off[t][0], j + r.off[t][1], k + r.off[t][2], r.xslot[c]));
-                        if (scaled) acc *= num(sl.index(i, j, k, r.sslot)) / den(sl.index(i, j, k, r.sslot));
-                        y(yl.index(i, j, k, r.yslot[c])) = acc;
-                    }
-                });
-            continue;
-        }
         const RowData r = row_data(row, nc, xs, ys, scaled ? &ss : nullptr);
         Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                  {box.hi[0], box.hi[1], box.hi[2]});
@@ -326,55 +277,6 @@ StencilOp hodge_stencil(int n, Complex host, int k, int ncomp)
         row.terms.push_back(
             StencilTerm{row.dst, {0, 0, 0}, Scalar(stag::complement_sign(form_axes, n))});
         op.rows.push_back(std::move(row));
-    }
-    return op;
-}
-
-namespace {
-
-// One-dimensional weights at offsets -r..r: cell average -> point value.
-std::vector<Scalar> deconvolution_weights(int order)
-{
-    if (order == 4) return {-1.0 / 24, 26.0 / 24, -1.0 / 24};
-    return {9.0 / 1920, -116.0 / 1920, 2134.0 / 1920, -116.0 / 1920, 9.0 / 1920};
-}
-
-// One-dimensional weights at offsets -r..r: point value -> cell average.
-std::vector<Scalar> convolution_weights(int order)
-{
-    if (order == 4) return {1.0 / 24, 22.0 / 24, 1.0 / 24};
-    return {-17.0 / 5760, 308.0 / 5760, 5178.0 / 5760, 308.0 / 5760, -17.0 / 5760};
-}
-
-} // namespace
-
-StencilOp high_order_hodge_stencil(int n, Complex host, int k, int ncomp, int order, bool full)
-{
-    if (order != 4 && order != 6) throw TypeError("high-order Hodge star: the order must be 4 or 6");
-    StencilOp op = hodge_stencil(n, host, k, ncomp);
-    const std::vector<Scalar> dec = deconvolution_weights(order);
-    const std::vector<Scalar> con = convolution_weights(order);
-    const int r = order / 2 - 1;
-    for (auto& row : op.rows) {
-        const StencilTerm centre = row.terms.front();
-        const unsigned src_axes = host == Complex::Primal ? row.dst_axes : stag::complement(row.dst_axes, n);
-        std::vector<StencilTerm> terms{centre};
-        for (int b = 0; b < n; ++b) {
-            const bool along_src = (src_axes >> b) & 1u;
-            if (!along_src && !full) continue;
-            const std::vector<Scalar>& w = along_src ? dec : con;
-            std::vector<StencilTerm> next;
-            next.reserve(terms.size() * w.size());
-            for (const auto& t : terms)
-                for (int o = -r; o <= r; ++o) {
-                    StencilTerm u = t;
-                    u.off[b] += o;
-                    u.coef *= w[static_cast<std::size_t>(o + r)];
-                    next.push_back(u);
-                }
-            terms = std::move(next);
-        }
-        row.terms = std::move(terms);
     }
     return op;
 }

@@ -329,17 +329,36 @@ preconditioned by the diagonal star, which converges in a few iterations.
 The stencil assembles (up to :math:`5^n` entries per row); its inverse is
 dense, and ``assemble()`` on it throws ``TypeError``.
 
+**Walls.** On a non-periodic axis the stencil is **symmetrically
+truncated**. Along each axis the one-dimensional factor is a graph on the
+cells of one family: a coupling between two cells is kept only if both are
+regular (inside the domain, of the uniform width and centred where their
+neighbours expect them), and the weight of every removed coupling moves to
+the diagonal. So the factor stays symmetric, strictly diagonally dominant
+with a positive diagonal (hence positive definite), and reproduces
+constants; the irregular cells next to a wall (the half dual cells on
+uniform primal cells, the :math:`3h/2` primal cells and the cut dual cells
+on uniform dual cells) keep only the diagonal entry, the diagonal star.
+Every identity above (:math:`\star\star = \pm 1`, symmetry and positivity,
+the adjoint codifferential) holds unchanged on bounded grids of both
+layouts.
+
 **Accuracy.** On periodic grids, the star of the de Rham map against the
 de Rham map of the continuum star converges at orders 4 and 6 for every
 degree with ``Full`` (both directions), and with ``Pam`` for 0-forms and
 :math:`n`-forms (second order for the degrees in between); the Hodge
-Laplacian built from ``Full`` stars converges at the order of the stars
-(``test_hodge_star.cpp``).
+Laplacian built from ``Full`` stars converges at the order of the stars.
+On bounded grids the cells next to the walls are first order in the max
+norm, as with the diagonal star, and about order 3/2 in the
+root-mean-square, with errors close to the diagonal star's; the Poisson
+problem stays second order on both layouts and both mappings (third order
+for values at cell centres on uniform primal cells), as with the diagonal
+star, with similar or smaller errors (``test_hodge_star.cpp``). Higher
+order up to the walls needs summation-by-parts closures (``TODO.md``).
 
-**Limits.** Every axis must be periodic so far (a bounded axis throws
-``TypeError``; the boundary treatment comes next). Order 6 needs a topology
-stencil width of 2. Materials and the boundary star have no high-order
-version yet. Order 2 is the diagonal star.
+**Limits.** Order 6 needs a topology stencil width of 2. Materials and the
+boundary star have no high-order version yet. Order 2 is the diagonal
+star.
 
 .. code-block:: cpp
 

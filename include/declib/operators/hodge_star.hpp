@@ -17,7 +17,8 @@ namespace declib {
 
 namespace detail {
 struct StencilOp;
-}
+struct HighOrderStar;
+} // namespace detail
 
 /// @brief Discretization of the Hodge star.
 enum class HodgeScheme {
@@ -43,8 +44,11 @@ enum class HodgeScheme {
      * scalings. Of each primal-dual pair one direction is this sparse
      * stencil and the other its exact inverse, a Krylov solve
      * (HodgeOptions::sparse_from), so \f$\star\star = (-1)^{k(n-k)}\f$ and
-     * the codifferential is the exact adjoint of \f$d\f$. Periodic axes
-     * only so far; non-periodic axes are not implemented yet.
+     * the codifferential is the exact adjoint of \f$d\f$. On non-periodic
+     * axes the stencil is symmetrically truncated: couplings to the
+     * irregular cells next to a wall are removed and their weight moved to
+     * the diagonal, so the star stays symmetric positive definite and
+     * reduces to the diagonal star at those cells.
      */
     HighOrder
 };
@@ -157,9 +161,9 @@ public:
      *         @p material lives on another geometry, or for a tensor
      *         material on a degree with no proxy axis (see Material); for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
-     *         6 and, at orders 4 and 6, with a material, a non-periodic
-     *         axis, a non-rectilinear geometry or a topology stencil width
-     *         below `order / 2 - 1`.
+     *         6 and, at orders 4 and 6, with a material, a
+     *         non-rectilinear geometry or a topology stencil width below
+     *         `order / 2 - 1`.
      */
     [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain, HodgeOptions options = {},
                                                                  MaterialPtr material = nullptr);
@@ -200,6 +204,7 @@ private:
     OpPtr inverse_;              // the inverse direction: (-1)^{k(n-k)} (star of the range)^{-1}
     Vec weighted_num_ = nullptr; // measure(range) * pair weights, when weighted
     std::shared_ptr<const detail::StencilOp> stencil_;
+    std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
 };
 
 /**
