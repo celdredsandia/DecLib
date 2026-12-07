@@ -213,7 +213,59 @@ class HodgeScheme(enum.Enum):
     GALERKIN = "galerkin"
     """Whitney-form mass matrix; any mapped geometry."""
     HIGH_ORDER = "high_order"
-    """Reserved."""
+    """Order 4 or 6 stars on rectilinear geometries (periodic axes so far); see :class:`HodgeOptions`."""
+
+
+class HighOrderVariant(enum.Enum):
+    """Target of the high-order Hodge star. Mirror of :cpp:enum:`declib::HighOrderVariant`."""
+
+    PAM = "pam"
+    """Deconvolve along the source cell's axes only, giving the point value at the target cell's centre times its measure."""
+    FULL = "full"
+    """Also convolve along the target cell's axes, giving the integral over the target cell to the order."""
+
+
+@dataclasses.dataclass
+class HodgeOptions:
+    """Discretization of a Hodge star. Mirror of :cpp:struct:`declib::HodgeOptions`.
+
+    Every function that takes a ``scheme`` accepts either a
+    :class:`HodgeScheme` or a :class:`HodgeOptions`.
+    """
+
+    scheme: HodgeScheme = HodgeScheme.DIAGONAL
+    """The discretization."""
+    order: int = 4
+    """2, 4 or 6 for :attr:`HodgeScheme.HIGH_ORDER` (2 is the diagonal star)."""
+    variant: HighOrderVariant = HighOrderVariant.PAM
+    """The target of the high-order star."""
+    sparse_from: tuple = (None, None, None, None)
+    """Per primal cell dimension :math:`k_s = 0, \\dots, 3`: the :class:`~declib.core.Complex` whose
+    cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
+    its inverse, a Krylov solve), or ``None`` for the default (the direction whose source cells span
+    more axes, primal to dual on a tie)."""
+
+    @classmethod
+    def high_order(cls, order: int = 4, variant: HighOrderVariant = HighOrderVariant.PAM) -> HodgeOptions:
+        """The high-order star of ``order`` and ``variant``."""
+        return cls(HodgeScheme.HIGH_ORDER, order, variant)
+
+    def _to_core(self) -> dict:
+        def complex_name(c):
+            if c is None:
+                return None
+            return c.value if isinstance(c, Complex) else str(c)
+
+        sparse = [complex_name(c) for c in self.sparse_from]
+        return {"scheme": self.scheme.value, "order": int(self.order), "variant": self.variant.value,
+                "sparse_from": sparse}
+
+
+def _hodge(scheme) -> dict:
+    """The core options dict of a :class:`HodgeScheme` or :class:`HodgeOptions`."""
+    if isinstance(scheme, HodgeScheme):
+        scheme = HodgeOptions(scheme)
+    return scheme._to_core()
 
 
 class HodgeStar(LinearOperator):
@@ -225,15 +277,17 @@ class HodgeStar(LinearOperator):
     ----------
     domain : FormSpace
         Space of :math:`k`-forms of either orientation.
-    scheme : HodgeScheme, default HodgeScheme.DIAGONAL
-        Discretization.
+    scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
+        Discretization. With :meth:`HodgeOptions.high_order`, the direction
+        of each primal-dual pair that is not the sparse stencil is its exact
+        inverse (a Krylov solve, not assemblable).
     material : declib.material.Material, optional
         Material coefficient :math:`w`: the star becomes
         :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
         per primal–dual pair (see :class:`~declib.material.Material`).
     """
 
-    def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+    def __init__(self, domain: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
                  material: Material | None = None):
         t = domain.type
         n = domain.manifold.dimension
@@ -241,7 +295,7 @@ class HodgeStar(LinearOperator):
         self.range = domain.manifold.space(n - t.degree, t.orientation.opposite(), t.bundle)
         self.scheme = scheme
         self.material = material
-        self._impl = _core.HodgeStar(domain._impl, scheme.value, material._impl if material else None)
+        self._impl = _core.HodgeStar(domain._impl, _hodge(scheme), material._impl if material else None)
 
 
 class TopologicalPairing:
@@ -274,9 +328,9 @@ class InnerProduct:
     with the diagonal star; :attr:`mass` is the star as a linear operator.
     """
 
-    def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+    def __init__(self, space: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL):
         self.space = space
-        self._impl = _core.InnerProduct(space._impl, scheme.value)
+        self._impl = _core.InnerProduct(space._impl, _hodge(scheme))
         t = space.type
         rng = space.manifold.space(space.manifold.dimension - t.degree, t.orientation.opposite(), t.bundle)
         self.mass = _Wrapped(space, rng, self._impl.mass())
@@ -875,7 +929,7 @@ def _materials(materials: dict[int, Material] | None) -> dict:
     return {int(j): w._impl for j, w in (materials or {}).items() if w is not None}
 
 
-def codifferential(space, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+def codifferential(space, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
                    materials: dict[int, Material] | None = None):
     """Codifferential :math:`\\delta = (-1)^{n(k+1)+1} \\star d \\star` on ``space``.
 
@@ -890,11 +944,11 @@ def codifferential(space, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
     :class:`~declib.forms.NaturalCondition` of its space (an affine expression).
     """
     if not isinstance(space, FormSpace):
-        return _expr_result(_core.expr_codifferential(space._impl, scheme.value, _materials(materials)), space,
+        return _expr_result(_core.expr_codifferential(space._impl, _hodge(scheme), _materials(materials)), space,
                             space.space.type.degree - 1)
     t = space.type
     target = space.manifold.space(t.degree - 1, t.orientation, t.bundle)
-    return _Wrapped(space, target, _core.codifferential(space._impl, scheme.value, _materials(materials)))
+    return _Wrapped(space, target, _core.codifferential(space._impl, _hodge(scheme), _materials(materials)))
 
 
 def _expr_result(impl, u, degree: int):
@@ -920,14 +974,14 @@ class HodgeLaplacianTerms:
     """:math:`\\delta_w du` with :math:`\\mathrm{tr}\\star_w du`; ``None`` for :math:`n`-forms."""
 
 
-def hodge_laplacian_terms(u, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+def hodge_laplacian_terms(u, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
                           materials: dict[int, Material] | None = None) -> HodgeLaplacianTerms:
     """The terms of :func:`hodge_laplacian` of the expression ``u``, for mixed formulations.
 
     Mirror of :cpp:func:`declib::hodge_laplacian_terms`.
     """
     k = u.space.type.degree
-    c, dc, cd = _core.expr_hodge_laplacian_terms(u._impl, scheme.value, _materials(materials))
+    c, dc, cd = _core.expr_hodge_laplacian_terms(u._impl, _hodge(scheme), _materials(materials))
     return HodgeLaplacianTerms(
         _expr_result(c, u, k - 1) if c is not None else None,
         _expr_result(dc, u, k) if dc is not None else None,
@@ -944,7 +998,7 @@ def set_natural_values(space: FormSpace, x: Form) -> None:
     _core.set_natural_values(space._impl, x._impl)
 
 
-def hodge_laplacian(space, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+def hodge_laplacian(space, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
                     materials: dict[int, Material] | None = None):
     """Hodge Laplacian :math:`\\Delta = d\\delta + \\delta d` on ``space``.
 
@@ -971,15 +1025,15 @@ def hodge_laplacian(space, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
     :cpp:func:`declib::hodge_laplacian`.
     """
     if not isinstance(space, FormSpace):
-        return _expr_result(_core.expr_hodge_laplacian(space._impl, scheme.value, _materials(materials)), space,
+        return _expr_result(_core.expr_hodge_laplacian(space._impl, _hodge(scheme), _materials(materials)), space,
                             space.space.type.degree)
-    return _Wrapped(space, space, _core.hodge_laplacian(space._impl, scheme.value, _materials(materials)))
+    return _Wrapped(space, space, _core.hodge_laplacian(space._impl, _hodge(scheme), _materials(materials)))
 
 
-def mass(space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL,
+def mass(space: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
          materials: dict[int, Material] | None = None) -> LinearOperator:
     """Mass matrix :math:`M : V \\to V^*` of the :math:`L^2` inner product (weighted by :math:`w_k` of ``materials``)."""
-    return _Wrapped(space, space.dual_space(), _core.mass(space._impl, scheme.value, _materials(materials)))
+    return _Wrapped(space, space.dual_space(), _core.mass(space._impl, _hodge(scheme), _materials(materials)))
 
 
 def lie_derivative(X: Form, space: FormSpace, scheme: ExtrusionScheme) -> LinearOperator:

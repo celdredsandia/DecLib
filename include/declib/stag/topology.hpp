@@ -56,7 +56,8 @@ struct Stratum {
  * | element             | `ELEMENT`                            | dual 0-cell            |
  *
  * On a non-periodic axis with \f$N\f$ elements there are \f$N+1\f$ vertex
- * planes. Dual cells crossing the boundary planes are half cells, and the
+ * planes. Dual cells crossing the boundary planes end there (half cells
+ * with RectilinearGeometry's default layout), and the
  * dual complex is closed by extended dual cells lying on the boundary
  * itself; they are not degrees of freedom of any form space, and their
  * values (natural boundary data) are zero unless set.

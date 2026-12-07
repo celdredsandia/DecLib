@@ -7,10 +7,10 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::Galerkin` and `HodgeScheme::HighOrder`,
+`HodgeScheme::Galerkin`, `HodgeScheme::HighOrder` on non-periodic axes,
+with a material or on `BoundaryHodgeStar`,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products with twisted arguments, `RectilinearGeometry` with uniform
-dual cells on a non-periodic axis, and `Backend::Plex` spaces.
+identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -39,14 +39,24 @@ associativity where they hold) and their convergence rates.
 
 ## Non-diagonal Hodge stars
 
-`HodgeScheme::HighOrder` is planned in `TODO-rectilinear-geometry.md`.
-`HodgeScheme::Galerkin` and three more low-order non-diagonal stars for
+`HodgeScheme::HighOrder` works on periodic rectilinear grids (orders 4 and
+6, `Pam` and `Full` variants, one sparse stencil per primal-dual pair and
+its Krylov inverse); bounded axes are step 5 of
+`TODO-rectilinear-geometry.md`.
+`HodgeScheme::Galerkin` and two more low-order non-diagonal stars for
 curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
 
 - `HodgeScheme::Galerkin`: the mass matrix of tensor-product Whitney forms on
   each cell. It is symmetric positive definite on any mapped geometry, and
   its inverse is a solve.
-- `HodgeScheme::HighOrder`: wider-stencil, higher-order stars.
+- `HodgeScheme::HighOrder` with a `Material`: the diamond weights do not
+  commute with the stencil; a symmetric `W^{1/2} S W^{1/2}` form is the
+  likely answer.
+- `HodgeScheme::HighOrder` for `SkewLieDerivative`, which needs a diagonal
+  star.
+- The transpose of the sparse high-order star uses its assembled matrix
+  (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
+  the assembly.
 - The same schemes for `BoundaryHodgeStar` (codimension-1 Whitney forms on
   the boundary faces).
 
@@ -88,18 +98,24 @@ on dual-hosted spaces, with the convergence tests of
 spacing, primal- or dual-uniform layouts on bounded axes) together with the
 high-order Hodge stars; its decisions are recorded at its end.
 `TODO-curvilinear-geometry.md` plans curvilinear (mapped) geometries from an
-analytic map, vertex coordinates or CG/DG coordinate fields, stretched
-tensor-product spacing, four low-order non-diagonal Hodge stars (Galerkin,
-barycentric, discrete geometric, metric-averaged) and extrusion
-reconstructions on curvilinear grids; its open questions are in its
-section N. High-order Hodge stars on curvilinear grids come after it.
+analytic map, vertex coordinates or CG coordinate fields of degree 1-3,
+stretched tensor-product spacing, three low-order non-diagonal Hodge stars
+(Galerkin, discrete geometric, metric-averaged) and extrusion
+reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
 
 `stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
-primal cells) is the only geometry; it replaced `UniformGeometry`
-(step 1 of the plan). Still to do:
+primal or uniform dual cells per bounded axis) is the only geometry; it
+replaced `UniformGeometry` (steps 1 and 2 of the plan); every operator
+works on both layouts (step 3). Still to do:
 
-- uniform dual cells on bounded axes, the extrusion near irregular boundary
-  cells and the high-order Hodge stars (steps 2-5 of the plan);
+- the high-order Hodge stars on bounded grids (step 5 of the plan; the
+  periodic stars are step 4, done);
+- on uniform dual cells, upwind's Lie derivative of primal-hosted
+  `k`-forms, `k >= 1`, keeps a bounded, non-shrinking error next to the
+  walls (its piecewise constant density on the `3h/2` cells), and WENO5 of
+  dual-hosted 0-forms is second order there (the trace that splits the cut
+  cells of `d alpha`); a higher-order trace or upwind cell value would lift
+  both;
 - stretched (non-uniform) tensor-product spacing, as part of curvilinear grids;
 - mapped (curvilinear) geometry from a smooth map of the reference grid.
 

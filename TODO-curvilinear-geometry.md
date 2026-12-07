@@ -4,7 +4,7 @@ This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that exists now (and on
 `TODO-rectilinear-geometry.md`, whose `HodgeOptions::sparse_from` mechanism
 it reuses), how they are tested and documented, and which questions are
-open (section N, each with a suggested default). When the work is done this
+decided (section N, Chris's answers in review on 2026-12-07). When the work is done this
 file is deleted and the matching items of `TODO.md` are removed or
 narrowed.
 
@@ -13,19 +13,18 @@ Scope, as requested:
 1. **Curvilinear mesh geometry**, described by one of
    (a) an analytic map of the reference grid,
    (b) vertex coordinates with straight edges (and bilinear or planar faces),
-   (c) a continuous (CG) or discontinuous (DG) polynomial coordinate field of
-   degree 2 or 3.
+   (c) a continuous (CG) Lagrange coordinate field of degree 1, 2 or 3.
    (a) and (c) have curved edges and faces, so the de Rham map and the
    reconstructions used for output integrate with tangents and normals that
    change from one quadrature point to the next.
-2. **Hodge stars for curvilinear geometry**, four nearest-neighbour
-   low-order schemes (the request says "three" and lists four; all four are
-   planned):
+2. **Hodge stars for curvilinear geometry**, three nearest-neighbour
+   low-order schemes (the request listed a fourth, the barycentric star on
+   the barycentric dual; it was dropped in review because it is not
+   symmetric in general, N.1):
    1. Galerkin star from Whitney forms,
-   2. barycentric star on the barycentric dual,
-   3. discrete geometric star of Codecasa, Specogna and Trevisan (M2AN 50(3),
+   2. discrete geometric star of Codecasa, Specogna and Trevisan (M2AN 50(3),
       2016, doi:10.1051/m2an/2015077),
-   4. geometry-based (metric-averaged) star of Toy and Nair (MWR 145(3),
+   3. geometry-based (metric-averaged) star of Toy and Nair (MWR 145(3),
       2017, doi:10.1175/MWR-D-16-0250.1).
 
    Every scheme gets a material version. None is diagonal, so the user
@@ -49,14 +48,14 @@ Contents
 - D. Geometry from vertex coordinates (1b)
 - E. Geometry from polynomial coordinate fields (1c)
 - F. De Rham maps, reconstructions and output on curved cells
-- G. Non-diagonal Hodge star framework (shared by the four schemes)
-- H. The four low-order Hodge stars
+- G. Non-diagonal Hodge star framework (shared by the three schemes)
+- H. The three low-order Hodge stars
 - I. Extrusion reconstructions on curvilinear grids
 - J. Everything else
 - K. Tests
 - L. Downstream codes: HodgeLaplacianDEC, AdvectionModelDEC, GEMINA-DEC
 - M. Documentation and order of work
-- N. Open questions, with suggested defaults
+- N. Decisions
 
 ---
 
@@ -65,19 +64,25 @@ Contents
 - **One geometry**, `stag::RectilinearGeometry<Dim>`: per-axis uniform
   spacing, `is_orthogonal() == true`, all metric data from the per-axis
   `stag::AxisGrid` (`stag::detail::axis_grids()` is the one entry point for
-  kernels that need positions). Steps 2–5 of the rectilinear plan
-  (dual-uniform layout, extrusion near irregular boundary cells, high-order
-  stars) are still to come.
+  kernels that need positions). Primal- and dual-uniform layouts on bounded
+  axes, the extrusion next to the irregular boundary cells and the
+  high-order stars on periodic grids have landed (PRs #50, #52–#54); the
+  high-order stars on bounded grids are the last step of
+  `TODO-rectilinear-geometry.md`.
 - **The `Geometry` interface** (`include/declib/geometry/geometry.hpp`)
   already has what a mapped geometry needs to provide: `measure`,
   `coordinates`, `dual_placement`, `is_orthogonal`, `de_rham`,
   `de_rham_boundary`, `de_rham_exterior`, `pair_average` and `interpolant`.
-  `DualPlacement` has `Circumcentric` and `Barycentric`.
+  `DualPlacement` has `Circumcentric` and `Barycentric`; mapped geometries
+  add `ReferenceCentre` (the images of reference cell centres, the
+  default, N.3).
 - **Hodge stars:** `HodgeScheme::Diagonal` (measure ratios times the sign
-  stencil) is the only implemented one; `Galerkin` and `HighOrder` are
-  declared and throw. The rectilinear plan introduces `HodgeOptions` with
-  `sparse_from` (per primal cell dimension, which complex is the source of
-  the sparse star) and the KSP inverse for the opposite direction.
+  stencil) and `HodgeScheme::HighOrder` (periodic rectilinear grids) are
+  implemented; `Galerkin` is declared and throws. `HodgeOptions`
+  (`include/declib/operators/hodge_star.hpp`) carries `sparse_from` (per
+  primal cell dimension, which complex is the source of the sparse star)
+  and the high-order star applies the opposite direction as a Krylov
+  inverse: the mechanism this plan reuses.
 - **Metric-free pieces**, unchanged on any geometry: `ExteriorDerivative`,
   `TopologicalPairing`, `Trace`, boundary d, the cubical cup product,
   `CovariantExteriorDerivative` with the trivial connection, essential
@@ -113,7 +118,9 @@ pulling back to reference cells:
   images of the reference dual cells. A dual cell crosses several primal
   cells, so it is integrated piecewise, one piece per primal cell it meets
   (it has kinks at primal faces when `Phi` is only C0 across cells, as in
-  1b and CG 1c). Other placements are an open question (N.3);
+  1b and 1c). This is the default placement; the alternative places dual
+  vertices at the physical barycentres of cells, faces and edges, with
+  dual cells built from those points (N.3);
 - the extended dual boundary cells are the images of the reference ones,
   so they lie on the curved boundary.
 
@@ -132,18 +139,19 @@ public:
     // Kernels never call a host callback: the data they need is precomputed (B.3).
     const MetricData& metric() const;
     bool is_orthogonal() const noexcept override;   // true only when declared/detected (C.3)
-    DualPlacement dual_placement() const noexcept override; // Barycentric (in reference coordinates)
+    DualPlacement dual_placement() const noexcept override; // N.3: ReferenceCentre (default) or Barycentric
 };
 
 namespace stag {
 template <int Dim> class AnalyticGeometry;   // 1a: Phi given as a function
 template <int Dim> class VertexGeometry;     // 1b: vertex coordinates, multilinear cells
-template <int Dim> class PolynomialGeometry; // 1c: CG or DG Lagrange coordinates, degree 1..3
+template <int Dim> class PolynomialGeometry; // 1c: CG Lagrange coordinates, degree 1..3
 }
 ```
 
 `VertexGeometry` is `PolynomialGeometry` of degree 1 with CG nodes, so 1b
-and 1c share one implementation and one name may be enough (N.2).
+and 1c share one implementation; `VertexGeometry` is a thin constructor
+(N.2).
 
 ### B.2 Periodic axes
 
@@ -216,7 +224,7 @@ a 3D twisted channel.
   a bilinear (ruled) surface, not a plane; the request says "planar
   faces", so this is open (N.6): the default reads the face as the
   bilinear surface (the only choice that keeps cells watertight and
-  `Phi` continuous), and the star of section H.3 uses only face vector
+  `Phi` continuous; decided, N.6), and the star of section H.2 uses only face vector
   areas, which do not depend on that choice.
 - Accuracy: Phi is C0 with jumps of `J` across cells, of size `O(h)`
   times the second derivatives of the underlying smooth map (smaller for
@@ -224,6 +232,10 @@ a 3D twisted channel.
   perturbations). This matters for the extrusion (section I).
 
 ## E. Geometry from polynomial coordinate fields (1c)
+
+CG only, degrees 1, 2 and 3 (N.7); DG coordinates were dropped in review.
+
+- **CG, degree 1:** the vertex geometry of D.
 
 - **CG, degree 2:** Lagrange nodes at vertices, edge midpoints, face
   centres and cell centres, which are exactly the DMStag strata: a
@@ -233,15 +245,10 @@ a 3D twisted channel.
   (`m` times 1, 2, 4, 8 dofs per stratum), in DMStag's per-stratum dof
   counts, with a fixed node ordering relative to the stratum orientation of
   `orientation.hpp` (so neighbours agree).
-- **DG, degrees 1–3:** `(p+1)^n` nodes per cell on the cell stratum only.
-  Allows maps that are discontinuous across cells; DecLib needs the
-  geometry to be watertight (shared faces must coincide), so DG input is
-  checked for continuity up to a tolerance and is mainly a convenience for
-  data coming from DG codes and for periodic seams (N.7).
 - Input from an analytic map (interpolation at the nodes, the usual way to
   build curved test meshes) and from arrays, in C++ and Python.
-- Gauss–Lobatto or equispaced nodes (N.7: Gauss–Lobatto default for
-  degree 3; for degree 2 they coincide).
+- Gauss–Lobatto nodes for degree 3 (for degree 2 they coincide with
+  equispaced ones), N.7.
 
 ## F. De Rham maps, reconstructions and output on curved cells
 
@@ -300,7 +307,7 @@ the nearest node) to find `xi` for a physical point.
 ### F.4 Checkpoints, XDMF and `declib.post`
 
 - **Checkpoint:** geometry kind `"mapped"` with the coordinate field (CG
-  or DG nodes, degree, node family, periods); format version bump
+  nodes, degree, node family, periods); format version bump
   (coordinated with the rectilinear plan, which reserves v3 for another
   change). An analytic map cannot be serialized: it is saved as its CG
   interpolant of a chosen degree (default 2) and reloads as a
@@ -313,7 +320,7 @@ the nearest node) to find `xi` for a physical point.
   curved primal and dual cells by sampling the map, and field plots use the
   Piola proxies of F.3.
 
-## G. Non-diagonal Hodge star framework (shared by the four schemes)
+## G. Non-diagonal Hodge star framework (shared by the three schemes)
 
 ### G.1 Options
 
@@ -323,10 +330,9 @@ the nearest node) to find `xi` for a physical point.
 enum class HodgeScheme {
     Diagonal,          // measure ratios; needs is_orthogonal() (N.4)
     Galerkin,          // H.1, Whitney mass matrices
-    Barycentric,       // H.2
-    DiscreteGeometric, // H.3, Codecasa–Specogna–Trevisan
-    MetricAveraged,    // H.4, Toy–Nair
-    HighOrder          // rectilinear plan; curvilinear later
+    DiscreteGeometric, // H.2, Codecasa–Specogna–Trevisan
+    MetricAveraged,    // H.3, Toy–Nair
+    HighOrder          // rectilinear grids; curvilinear later
 };
 struct HodgeOptions {
     HodgeScheme scheme;
@@ -337,24 +343,25 @@ struct HodgeOptions {
 };
 ```
 
-If the curvilinear work starts before step 4 of the rectilinear plan,
-it introduces `HodgeOptions` with the same fields and that step reuses it.
+`HodgeOptions` and `sparse_from` exist already (rectilinear step 4); this
+adds the schemes and the two new fields.
 
 ### G.2 Direction and inverse
 
 Each scheme defines a sparse matrix from either side of a primal–dual
 pair (the construction applied to the primal cells, or the same
 construction with the roles of the primal and dual complexes swapped,
-H.1–H.4). For each pair, `sparse_from[ks]` selects which one is built; the
+H.1–H.3). For each pair, `sparse_from[ks]` selects which one is built; the
 opposite direction is its exact inverse applied with KSP, so
 `star star = (-1)^{k(n-k)}` and `codifferential = star^{-1} d^T star`
 (up to sign) stay exact adjoints of `d`. Default `sparse_from`: `Primal`
-for every pair (the classical choice: the primal mass matrix is the sparse
-one), N.9.
+for every pair and every curvilinear scheme (the classical choice: the
+primal mass matrix is the sparse one), N.9. The high-order rectilinear
+star keeps its own default rule.
 
 ### G.3 Assembly and application
 
-- Galerkin, barycentric and discrete geometric stars are **sums of
+- Galerkin and discrete geometric stars are **sums of
   cell-local matrices** (`S = sum_c P_c^T S_c P_c`, one small dense block
   per primal n-cell, or per dual n-cell for the swapped direction). They
   are computed by a Kokkos kernel from the metric data (B.3) and assembled
@@ -365,22 +372,21 @@ one), N.9.
   `apply_transpose` as `MatMult`/`MatMultTranspose`, so the capability
   contract holds with a matrix-free transpose of the assembled operator).
   A matrix-free cell-local kernel can come later if profiling asks for it.
-- **Dense direction:** `KSPCG` with Jacobi (symmetric schemes) or
-  `KSPGMRES` (if the barycentric star is not symmetric, H.2), tolerance and
-  type from `inverse_solver`; `assemble()` throws `TypeError` as for every
+- **Dense direction:** `KSPCG` with Jacobi (all three schemes are
+  symmetric), tolerance and type from `inverse_solver`; `assemble()` throws `TypeError` as for every
   dense inverse; `apply_transpose` is a transpose solve.
-- `is_diagonal()` false; `is_symmetric()` (new query) true for Galerkin,
-  discrete geometric and metric-averaged, measured for barycentric.
+- `is_diagonal()` false; `is_symmetric()` (new query) true for all three.
 
 ### G.4 Materials
 
-All four schemes take a `Material` whose coefficient may now be a **full
+All three schemes take a `Material` whose coefficient may now be a **full
 symmetric positive definite tensor field** in the physical frame (on a
 curvilinear grid even an isotropic medium does not stay diagonal in the
-grid frame). It enters inside the cell integrals (H.1–H.3) or at the
-metric points (H.4): `W_i . eps W_j` instead of `W_i . W_j`. Inputs: a
+grid frame). It enters inside the cell integrals (H.1, H.2) or at the
+metric points (H.3): `W_i . eps W_j` instead of `W_i . W_j`. Inputs: a
 function of `x` evaluated at the quadrature points, or piecewise constant
-per primal n-cell (for interfaces along cell faces), N.11. Reciprocal
+per primal n-cell (for interfaces along cell faces); both are supported
+(N.11). Reciprocal
 materials (`1/eps`) use the inverse tensor. The existing diamond averages
 (`CoefficientAverage`) stay for the diagonal star only.
 
@@ -391,7 +397,7 @@ path, and `Compose::assemble` of products with a dense inverse keep their
 current checks; on curvilinear grids they throw a clear `TypeError` that
 points to the alternatives (mixed formulations, J.3).
 
-## H. The four low-order Hodge stars
+## H. The three low-order Hodge stars
 
 For each: definition, both directions, degrees, material version, what it
 reduces to on a uniform Cartesian grid (a sanity check in the tests), and
@@ -416,30 +422,10 @@ expected accuracy (to be measured).
   the spanned ones.
 - **Properties:** symmetric positive definite on any valid map.
   Not consistent for constant fields on generic (non-affine) hexahedra
-  (the reason Codecasa et al. give for H.3); expected first-order local
+  (the reason Codecasa et al. give for H.2); expected first-order local
   consistency there and second order on smooth maps.
 
-### H.2 Barycentric star
-
-- **Definition** (the Auchmann–Kurz construction generalized to
-  hexahedra): `S_ij = int_{dual cell i} star_eps W_j`, the Whitney
-  reconstruction of the primal cochain, mapped to physical space, with the
-  physical Hodge star applied pointwise, integrated over the dual cells of
-  the barycentric dual (here the images of the reference dual cells,
-  N.3). Nearest-neighbour: a dual cell meets only the primal n-cells
-  around its primal cell.
-- **Degrees:** all. `k = 0` and `k = n` are diagonal (the dual-cell
-  measure and the inverse primal measure).
-- **Swapped direction:** dual Whitney forms integrated over primal cells.
-- **Material:** `eps` in the pointwise star.
-- **Uniform Cartesian grid:** per axis across the cell, `[1, 6, 1]/8`
-  (the integral of a hat function over a dual cell of width h).
-- **Properties:** consistent (exact for fields whose Whitney
-  reconstruction is exact). Symmetric on uniform and affine grids, not in
-  general on curved cells; whether to offer a symmetrized variant
-  `(S + S^T)/2` (which loses exactness on non-affine cells) is N.12.
-
-### H.3 Discrete geometric star (Codecasa, Specogna, Trevisan 2016)
+### H.2 Discrete geometric star (Codecasa, Specogna, Trevisan 2016)
 
 - **Definition:** on each primal n-cell, piecewise-uniform basis functions
   built from geometric vectors only: primal edge vectors `e_i`, face
@@ -458,8 +444,8 @@ expected accuracy (to be measured).
   scheme for 1b without deciding how a non-planar face looks (D).
 - **Degrees:** the paper covers edges and faces in 3D (1- and 2-forms, both
   complexes). 0- and n-forms use the barycentric dual measures (diagonal).
-  The 2D version (edges only, with `sum e_i (x) e~_i = |v| I`) is our own
-  transcription and is checked by the patch test (N.13).
+  The 2D version (edges only, with `sum e_i (x) e~_i = |v| I`) is derived
+  here and verified by the patch test (N.13).
 - **Swapped direction:** the dual basis functions of the paper
   (`w^{e~}`, `w^{f~}`), which it defines on the same cell.
 - **Material:** full tensors and bianisotropic couplings in the paper;
@@ -468,7 +454,7 @@ expected accuracy (to be measured).
   for uniform fields** on any hexahedron (patch test). Uniform Cartesian
   reduction to be measured and documented.
 
-### H.4 Metric-averaged star (Toy and Nair 2017)
+### H.3 Metric-averaged star (Toy and Nair 2017)
 
 - **Definition** (2D, from the paper): on the C grid, the contravariant
   flux component through a face from the covariant components on the
@@ -516,7 +502,7 @@ measures and the reference velocity. Exact structure (conservation, the
 energy identities, the Lie derivative and its Picard Jacobian) carries
 over unchanged, and it costs nothing new. Accuracy: full order when
 `Phi^* alpha` is smooth across cells, which holds for analytic maps (1a)
-and smooth CG maps; for piecewise maps (1b, CG/DG 1c) the pulled-back
+and smooth CG maps; for piecewise maps (1b, low-degree 1c) the pulled-back
 density jumps by the jump of `J` across cells, which limits the order of
 the wide stencils (to about 1–2 on 1b grids; measured in the tests).
 
@@ -538,8 +524,10 @@ space from multi-dimensional stencils, as the request anticipates:
 - **WENO3 / WENO5:** multi-resolution WENO (Zhu and Qiu, nested central
   stencils `1, 3^n, 5^n`), which needs only centred blocks, has positive
   linear weights on any mesh and reduces to the existing behaviour on a
-  uniform grid; alternatives are Dumbser–Käser style multi-dimensional
-  WENO with directional stencils (N.14). Smoothness indicators from the
+  uniform grid. Dumbser–Käser style multi-dimensional WENO with
+  directional (star-shaped) stencils is offered as a second option
+  (`WenoStencil {MultiResolution, Directional}`, default
+  `MultiResolution`), N.14. Smoothness indicators from the
   polynomial derivatives integrated over the cell, `epsilon` scaled as
   now (`weno_epsilon`).
 - **Extrusion integral:** `int_sigma i_X alpha_rec` by quadrature on the
@@ -555,7 +543,7 @@ space from multi-dimensional stencils, as the request anticipates:
 
 `ExtrusionOptions` gains `ReconstructionSpace {Reference, Physical}`
 (default: `Reference` for analytic and CG maps of degree ≥ 2,
-`Physical` for vertex and DG geometries, N.15). On rectilinear grids
+`Physical` for vertex (degree-1) geometries, N.15). On rectilinear grids
 both give the current numbers (a test). `LieDerivative`,
 `DensityWeightedVelocity`, `VelocityGradient` (gradient of the mapped
 proxy, by the chain rule `J^{-T} grad_xi`) and the adjoint fiber terms
@@ -564,12 +552,13 @@ follow.
 ## J. Everything else
 
 1. **Diagonal star on non-orthogonal grids:** rejected with `TypeError`
+   (decided, N.4)
    (it is inconsistent there). The default scheme stays `Diagonal`, so
    curvilinear users choose a scheme explicitly and nothing changes
    silently (N.4).
 2. **Boundary Hodge star** (`BoundaryHodgeStar`) on curved boundary faces:
    the codimension-1 version of each scheme (Galerkin with boundary
-   Whitney forms, barycentric on boundary dual cells, discrete geometric on
+   Whitney forms, discrete geometric on
    faces, metric-averaged with the boundary metric), and `Trace`/natural
    data unchanged in structure. Natural conditions read the curved
    extended dual cells (F.1).
@@ -613,23 +602,23 @@ periodic and bounded axes, at least 4 cells per axis, 1, 2 and 4 ranks.
    `star star = ±1`, adjointness of `codifferential`, apply / assemble /
    transpose agreement, capability contract.
 3. **Patch tests:** constant fields reproduced exactly by the discrete
-   geometric star on random hexahedra; barycentric on affine; Galerkin and
+   geometric star on random hexahedra; Galerkin and
    metric-averaged measured (not exact).
-4. **Reductions on uniform grids:** Galerkin `[1,4,1]/6`, barycentric
-   `[1,6,1]/8`, metric-averaged = diagonal; documented table.
+4. **Reductions on uniform grids:** Galerkin `[1,4,1]/6`, metric-averaged =
+   diagonal, discrete geometric measured; documented table.
 5. **Convergence:** star of the de Rham map against the de Rham map of
    the continuum star, Hodge Laplacian and Poisson (primal- and
    dual-hosted, essential and natural conditions) on the perturbed-sine,
    annulus and twisted-channel maps, for 1a, 1b (from the same maps, and
-   randomly perturbed) and CG 2/3; rates recorded in the docs, target 2 on
+   randomly perturbed) and CG 2/3, with both dual placements; rates recorded in the docs, target 2 on
    smooth maps (this closes the `TODO.md` item "Hodge Laplacian and
    Poisson converge at second order on a curvilinear grid").
 6. **Materials:** constant tensor material reproduces a linear change of
    variables; discontinuous material along cell faces.
 7. **Extrusion:** `interior_convergence` gains `--geometry` (map choice,
    kind) and `--space reference|physical`: rates of every reconstruction
-   and velocity order for k = 0..n; conservation and energy identities;
-   both spaces agree with the current numbers on rectilinear grids.
+   and velocity order for k = 0..n, with both WENO stencil options;
+   conservation and energy identities; both spaces agree with the current numbers on rectilinear grids.
 8. **Python:** mirrors, NumPy maps, checkpoint load in `declib.post`.
 
 ## L. Downstream codes: HodgeLaplacianDEC, AdvectionModelDEC, GEMINA-DEC
@@ -638,7 +627,7 @@ These live in their own repositories, which this DecLib thread cannot
 read or write; each item is done in a thread with that repository
 attached, after the DecLib steps it depends on are merged.
 
-**HodgeLaplacianDEC** (after M steps 1–7):
+**HodgeLaplacianDEC** (after M steps 1–6):
 - input options for the three geometry kinds and the common maps of C;
 - the Hodge star scheme and `sparse_from` per pair as run options;
 - convergence tests of the Hodge Laplacian source problem and of the
@@ -648,19 +637,18 @@ attached, after the DecLib steps it depends on are merged.
 - examples: annulus, perturbed square/cube, curved channel; plots with
   `declib.post`.
 
-**AdvectionModelDEC** (after M steps 1–3, 8–9):
+**AdvectionModelDEC** (after M steps 1–3, 7–8):
 - the same geometry options; reconstruction space option;
 - convergence tests: translation and rotation (solid body on an annulus)
   for scalar and bundle-valued forms, all reconstructions and velocity
   orders, both reconstruction spaces; conservation to round-off;
 - examples: rotation on an annulus, deformational flow on a perturbed grid.
 
-**GEMINA-DEC** (after M steps 1–9; N.16 asks what is wanted):
+**GEMINA-DEC** (after M steps 1–8; scope confirmed, N.16):
 - curvilinear meshes in its model configurations;
 - structure checks on curvilinear meshes: energy (Hamiltonian) and
   entropy (metriplectic) conservation to round-off need symmetric stars,
-  so only the symmetric schemes (Galerkin, discrete geometric,
-  metric-averaged; barycentric only if symmetric) are allowed there;
+  which all three schemes are;
 - differentiability: adjoints of the new stars including the dense
   inverse (transpose solves), and, if wanted, derivatives with respect to
   the geometry (mesh node positions or map parameters);
@@ -671,7 +659,7 @@ attached, after the DecLib steps it depends on are merged.
 Documentation as `AGENTS.md` asks, in the pull request of each step:
 `structured-grids.rst` (mapped geometries, the dual as image of the
 reference dual, periodic seams, diagrams of curved primal/dual cells in
-`make_figures.py`), `linear-operators.rst` (the four stars, both
+`make_figures.py`), `linear-operators.rst` (the three stars, both
 directions, the uniform-grid reduction table, measured rates, materials),
 `products.rst` (extrusion in reference and physical space, block stencils),
 `boundary-conditions.rst` (curved boundaries), `checkpointing.rst` and
@@ -683,72 +671,61 @@ Each step is its own pull request on a new branch:
 1. `MappedGeometry` + `AnalyticGeometry`: metric data, measures, de Rham
    (all variants), interpolant, stretched orthogonal maps (B.4), Python,
    checkpoint (interpolant save), K.1.
-2. `PolynomialGeometry` (vertex / CG 2–3 / DG), periodic seams, Piola
+2. `PolynomialGeometry` (CG degrees 1–3, `VertexGeometry`), the
+   barycentric dual placement, periodic seams, Piola
    proxies, XDMF curvilinear output, `declib.post` curved plots, K.1, K.8.
 3. Star framework (G) and the Galerkin star, both directions, materials,
    KSP inverse, contract; K.2–K.6 for Galerkin.
-4. Barycentric star.
-5. Discrete geometric star.
-6. Metric-averaged star.
-7. Boundary stars on curved boundaries, full tensor materials, mixed-form
+4. Discrete geometric star (including the 2D derivation).
+5. Metric-averaged star.
+6. Boundary stars on curved boundaries, full tensor materials, mixed-form
    solver documentation and example (J.2–J.4).
-8. Extrusion in reference space on mapped grids (I.2), velocity
+7. Extrusion in reference space on mapped grids (I.2), velocity
    conversion, Lie derivative; K.7 (reference).
-9. Physical-space block-stencil reconstructions (I.3), velocity gradient,
+8. Physical-space block-stencil reconstructions (I.3), both WENO stencil
+   options, velocity gradient,
    density-weighted velocity; K.7 (physical); delete this file and update
    `TODO.md`.
 
-Steps 3–6 and 8–9 are independent once 1–2 are in. Downstream items (L)
+Steps 3–5 and 7–8 are independent once 1–2 are in. Downstream items (L)
 follow the steps they list.
 
-## N. Open questions, with suggested defaults
+## N. Decisions
 
-1. **Scope of the request:** four low-order stars (the text says three).
-   *Default: all four, as listed.*
-2. **One class for 1b and 1c?** *Default: `VertexGeometry` is a thin
-   constructor of `PolynomialGeometry` (degree 1, CG), one implementation.*
-3. **Dual vertex placement:** images of reference cell centres (cheap,
-   dual cells are images of reference dual cells) or physical barycentres
-   of cells, faces and edges (the "barycentric dual" in the strict sense;
-   dual cells then not images of the reference dual). *Default: images of
-   the reference centres for everything, including the barycentric star;
-   physical barycentres later if the barycentric star needs them.*
-4. **Diagonal star on non-orthogonal grids:** reject or allow with a
-   warning? *Default: reject with `TypeError`; stretched (orthogonal) maps
-   keep it.* The default `HodgeScheme` stays `Diagonal` (no silent change
-   of scheme on curvilinear grids).
-5. **Jacobian of an analytic map:** required or finite-difference
-   default? *Default: optional, 6th-order central difference when absent.*
-6. **"Planar faces" in 1b (3D):** non-coplanar quad faces as bilinear
-   surfaces, or flatten (planar fit) and accept gaps? *Default: bilinear
-   (trilinear cells), watertight.*
-7. **High-order coordinates:** CG degrees 2 and 3 on DMStag strata, DG as
-   input format with a continuity check; Gauss–Lobatto nodes for degree 3.
-   *Default: as stated; DG input in step 2 only if needed by a downstream
-   code.*
-8. **Checkpointing an analytic map:** save its CG interpolant (degree 2)
-   and reload as `PolynomialGeometry` unless the map is passed again.
-   *Default: as stated.*
-9. **Default `sparse_from`:** `Primal` (primal mass matrix sparse, dual to
-   primal is the solve) for every pair and every scheme. *Default: as
-   stated.*
-10. **Embedded surfaces (m > n), multi-block grids, cubed sphere** (Toy
-    and Nair's own setting): *Default: out of scope; the interface carries
-    `physical_dimension()` so they can come later; listed in `TODO.md`.*
-11. **Material input:** function of `x` at quadrature points, or
-    piecewise constant per primal n-cell? *Default: both.*
-12. **Barycentric star symmetry:** offer `(S + S^T)/2` if `S` is not
-    symmetric on curved cells? *Default: implement as defined, measure,
-    and decide with the numbers.*
-13. **Discrete geometric star in 2D:** the paper is 3D only; we derive
-    the 2D version. *Default: derive and verify by the patch test.*
-14. **Multi-dimensional WENO:** multi-resolution WENO (Zhu–Qiu, nested
-    centred blocks) or Dumbser–Käser directional stencils. *Default:
-    multi-resolution WENO.*
-15. **Default reconstruction space:** reference for analytic and smooth CG
-    maps, physical for vertex and DG geometries. *Default: as stated, user
-    can override.*
-16. **GEMINA-DEC:** which models and tests should move to curvilinear
-    meshes, and whether shape derivatives (with respect to mesh nodes or
-    map parameters) are wanted for its differentiable workflows.
-    *Default: the items in section L, without shape derivatives.*
+Chris answered every question in review on 2026-12-07:
+
+1. **Stars:** the Galerkin, discrete geometric and metric-averaged stars.
+   The barycentric star is **dropped**, because it is not symmetric in
+   general.
+2. **1b and 1c share one class:** `VertexGeometry` is a thin constructor of
+   `PolynomialGeometry` (degree 1, CG).
+3. **Dual vertex placement:** both are provided, images of reference cell
+   centres (default) and physical barycentres of cells, faces and edges.
+4. **Diagonal star on non-orthogonal grids:** rejected with `TypeError`;
+   stretched (orthogonal) maps keep it, and the default scheme stays
+   `Diagonal` (no silent change of scheme).
+5. **Jacobian of an analytic map:** optional, a 6th-order central
+   difference when absent.
+6. **Faces in 1b (3D):** multilinear cells (bilinear faces), so the
+   geometry stays watertight.
+7. **Coordinates:** CG only, degrees 1, 2 and 3; DG is dropped.
+   Gauss–Lobatto nodes for degree 3.
+8. **Checkpointing an analytic map:** as proposed, its CG interpolant
+   (degree 2), reloaded as `PolynomialGeometry` unless the map is passed
+   again.
+9. **Default `sparse_from`:** `Primal` for every pair and every curvilinear
+   scheme, as proposed.
+10. **Embedded surfaces (m > n), multi-block grids, cubed sphere:** out of
+    scope for now; the interface keeps `physical_dimension()` and
+    `TODO.md` lists them.
+11. **Material input:** both a function of `x` at quadrature points and
+    piecewise constant per primal n-cell.
+12. **Barycentric star symmetry:** moot, the star is dropped (1).
+13. **Discrete geometric star in 2D:** derive it and verify it by the patch
+    test.
+14. **Multi-dimensional WENO:** both, multi-resolution WENO (Zhu–Qiu,
+    default) and Dumbser–Käser directional stencils, as options.
+15. **Default reconstruction space:** as proposed, reference for analytic
+    and smooth CG maps (degree 2 and 3), physical for vertex geometries,
+    user can override.
+16. **GEMINA-DEC:** the items in section L, without shape derivatives.

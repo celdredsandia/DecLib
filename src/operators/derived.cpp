@@ -11,6 +11,7 @@
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "stag/moments.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "stag/stencil.hpp"
@@ -115,7 +116,7 @@ OpPtr fiber_term(const Form& X, const SpacePtr& space, const char* who)
 
 } // namespace
 
-OpPtr codifferential(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
+OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("codifferential: null space");
     const int n = space->manifold().dimension();
@@ -130,9 +131,12 @@ OpPtr codifferential(SpacePtr space, const MaterialSet& materials, HodgeScheme s
     return sign * (s2 * (d * s1));
 }
 
-OpPtr codifferential(SpacePtr space, HodgeScheme scheme) { return codifferential(std::move(space), MaterialSet{}, scheme); }
+OpPtr codifferential(SpacePtr space, const HodgeOptions& scheme)
+{
+    return codifferential(std::move(space), MaterialSet{}, scheme);
+}
 
-OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
+OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("hodge_laplacian: null space");
     const int n = space->manifold().dimension();
@@ -159,7 +163,7 @@ OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, HodgeScheme 
     return dd ? dd : dd2;
 }
 
-OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
+OpPtr hodge_laplacian(SpacePtr space, const HodgeOptions& scheme)
 {
     return hodge_laplacian(std::move(space), MaterialSet{}, scheme);
 }
@@ -186,7 +190,7 @@ Expr data_term(const OpPtr& d, const std::vector<DualData>& data, const char* na
 }
 
 // delta_w x with the data of *_w x, as in codifferential(SpacePtr, ...).
-Expr codifferential_with(const Expr& x, const MaterialSet& materials, HodgeScheme scheme,
+Expr codifferential_with(const Expr& x, const MaterialSet& materials, const HodgeOptions& scheme,
                          const std::vector<DualData>& star_data)
 {
     const SpacePtr& space = x.space();
@@ -246,13 +250,13 @@ std::optional<Form> essential_codifferential_values(const FormSpace& V, const Sp
 
 } // namespace
 
-Expr codifferential(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+Expr codifferential(const Expr& u, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!u) throw TypeError("codifferential: empty expression");
     return codifferential_with(u, materials, scheme, star_data(u.space(), false));
 }
 
-HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!u) throw TypeError("hodge_laplacian: empty expression");
     const SpacePtr& V = u.space();
@@ -291,7 +295,7 @@ HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& mate
     return t;
 }
 
-Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     const HodgeLaplacianTerms t = hodge_laplacian_terms(u, materials, scheme);
     if (t.derivative_of_codifferential && t.codifferential_of_derivative)
@@ -299,9 +303,9 @@ Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, HodgeScheme sc
     return t.derivative_of_codifferential ? t.derivative_of_codifferential : t.codifferential_of_derivative;
 }
 
-OpPtr mass(SpacePtr space, HodgeScheme scheme) { return HodgeStar::create(std::move(space), scheme); }
+OpPtr mass(SpacePtr space, const HodgeOptions& scheme) { return HodgeStar::create(std::move(space), scheme); }
 
-OpPtr mass(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
+OpPtr mass(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("mass: null space");
     const int k = space->type().degree;
@@ -835,6 +839,7 @@ struct FaceGrid {
     int n = 1;
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
+    stag::AxisGrid ax[3]; // positions of the primal vertices, which bound the density's cells
     stag::detail::LocalLayout fl, rl;
     int rslot = 0;
     std::vector<FaceStratum> strata;
@@ -877,6 +882,8 @@ FaceGrid face_grid(const FormSpace& flux, const FormSpace& density)
     }
     g.fl = sd::local_layout(fdm);
     g.rl = sd::local_layout(rdm);
+    if (const auto axes = stag::axis_grids(density.manifold().geometry()))
+        for (int a = 0; a < 3; ++a) g.ax[a] = (*axes)[a];
     const auto fs = sd::slots_of(fdm, g.n), rs = sd::slots_of(rdm, g.n);
     // The two cells beside each face: the terms of d from fluxes to densities.
     const auto d = detail::exterior_derivative_stencil(g.n, flux.cells().complex, g.n - 1, 1);
@@ -977,6 +984,9 @@ public:
             int g[3] = {};
             Scalar delta[3] = {};
         };
+        // eps: the coefficients of the differences of q (delta, unless the
+        // faces' widths differ).
+        Scalar eps[3] = {};
         Diff diffs[3];
         for (int c = 0; c < g_.n; ++c) {
             if (c == s.b) continue;
@@ -989,26 +999,56 @@ public:
             };
             const int m1 = at(-1), p1 = at(1);
             Diff& D = diffs[c];
+            int steps[3] = {0, 0, 0};
             if (m1 >= 0 && p1 >= 0) {
                 D = Diff{2, {p1, m1, 0}, {1, -1, 0}};
+                steps[0] = 1;
+                steps[1] = -1;
             } else if (p1 >= 0 && at(2) >= 0) {
                 D = Diff{3, {fi, p1, at(2)}, {-3, 4, -1}};
+                steps[1] = 1;
+                steps[2] = 2;
             } else if (m1 >= 0 && at(-2) >= 0) {
                 D = Diff{3, {fi, m1, at(-2)}, {3, -4, 1}};
+                steps[1] = -1;
+                steps[2] = -2;
             } else {
                 continue;
+            }
+            // C = sum_c w_c^2 / 12 rho' (q / w_c)' w_c over the face of width
+            // w_c (q = F / rho_bar holds the face's measure): with uniform
+            // cells Delta = 2 w_c f', so Delta rho Delta q / 48. With uniform
+            // dual cells, delta = w_c times the weights of the derivative at
+            // the face's centre from the faces' averages, and eps = delta
+            // scaled by the ratio of the face's width to theirs.
+            Scalar div = 48;
+            for (int t = 0; t < D.cnt; ++t) eps[t] = D.delta[t];
+            const stag::AxisGrid& G = g_.ax[c];
+            if (G.dual_uniform()) {
+                Real lo[3], hi[3], w[3];
+                for (int t = 0; t < D.cnt; ++t) {
+                    lo[t] = G.vertex(p[c] + steps[t]);
+                    hi[t] = G.vertex(p[c] + steps[t] + 1);
+                }
+                const Real x0 = G.vertex(p[c]), x1 = G.vertex(p[c] + 1), xm = Real(0.5) * (x0 + x1);
+                stag::detail::moment_weights(D.cnt, lo, hi, xm, xm, 1, w);
+                for (int t = 0; t < D.cnt; ++t) {
+                    D.delta[t] = w[t] * (x1 - x0);
+                    eps[t] = D.delta[t] * (x1 - x0) / (hi[t] - lo[t]);
+                }
+                div = 12;
             }
             Scalar dr = 0, dq = 0;
             for (int t = 0; t < D.cnt; ++t) {
                 dr += D.delta[t] * d_.rho[static_cast<std::size_t>(D.g[t])];
-                dq += D.delta[t] * d_.q[static_cast<std::size_t>(D.g[t])];
+                dq += eps[t] * d_.q[static_cast<std::size_t>(D.g[t])];
             }
-            C += dr * dq / Scalar(48);
+            C += dr * dq / div;
             if (dx) {
-                // dC / d rho_g = delta_g (Delta q - Delta rho q_g / rho_g) / 48.
+                // dC / d rho_g = (delta_g Delta q - eps_g Delta rho q_g / rho_g) / div.
                 for (int t = 0; t < D.cnt; ++t) {
                     const std::size_t gg = static_cast<std::size_t>(D.g[t]);
-                    const Scalar dC = D.delta[t] * (dq - dr * d_.q[gg] / d_.rho[gg]) / Scalar(48);
+                    const Scalar dC = (D.delta[t] * dq - eps[t] * dr * d_.q[gg] / d_.rho[gg]) / div;
                     dx->emplace_back(D.g[t], -dC / rf);
                 }
             }
@@ -1049,6 +1089,7 @@ private:
             }
             if (ok) {
                 t.cnt = 4;
+                if (g_.ax[s.b].dual_uniform()) positional(s, p, 1 - p0, t);
                 w = t;
                 return true;
             }
@@ -1063,6 +1104,7 @@ private:
             t.idx[1] = ib;
             t.inner[1] = inb;
             t.w[0] = t.w[1] = Scalar(0.5);
+            if (g_.ax[s.b].dual_uniform()) positional(s, p, 0, t);
         } else if (a || b) {
             t.cnt = 1;
             if (b) {
@@ -1075,6 +1117,24 @@ private:
         }
         w = t;
         return true;
+    }
+
+    // With uniform dual cells along b the cells next to the boundary are
+    // 3h/2 wide: the weights of the face average of the polynomial matching
+    // the averages over the cells j0 .. j0 + cnt - 1 (j = 0 is the low
+    // neighbour of the face), at their positions.
+    void positional(const FaceStratum& s, const int* p, int j0, FaceWindow& t) const
+    {
+        const stag::AxisGrid& G = g_.ax[s.b];
+        const int q0 = p[s.b] + s.lo[s.b];
+        Real lo[4], hi[4], w[4];
+        for (int m = 0; m < t.cnt; ++m) {
+            lo[m] = G.vertex(q0 + j0 + m);
+            hi[m] = G.vertex(q0 + j0 + m + 1);
+        }
+        const Real xf = G.vertex(q0 + 1);
+        if (stag::detail::moment_weights(t.cnt, lo, hi, xf, xf, 0, w))
+            for (int m = 0; m < t.cnt; ++m) t.w[m] = w[m];
     }
 
     const FaceGrid& g_;

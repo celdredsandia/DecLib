@@ -464,3 +464,41 @@ TEST(Checkpoint, ProxiesAndXdmf)
         std::remove(xdmf.c_str());
     }
 }
+
+// With uniform dual cells on a bounded axis the vertex planes are listed per
+// axis (a rectilinear XDMF mesh), and the layout survives a round trip.
+TEST(Checkpoint, DualUniformLayout)
+{
+    REQUIRE_HDF5();
+    TempFile tmp("dualuniform");
+    const std::string xdmf = "declib_ckpt_dualuniform_np" + std::to_string(world_size()) + ".xmf";
+    const auto M = test::make_box_manifold(2, {4, 6, 1}, {1.0, 0.5, 1.0}, {false, true, true},
+                                           GridMapping::straight_on_primal(), 1,
+                                           {Complex::Dual, Complex::Dual, Complex::Primal});
+    Form p = smooth_form(M->space(0, Orientation::Straight), 4);
+    {
+        auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Write);
+        f->save(*M, "mesh");
+        f->save(p, "p");
+        f->write_xdmf(xdmf);
+    }
+    {
+        auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Read);
+        EXPECT_EQ(vdiff(f->load(M->space(0, Orientation::Straight), "p"), p), 0);
+        // A primal-uniform mesh of the same size is a different mesh.
+        const auto Mp = test::make_box_manifold(2, {4, 6, 1}, {1.0, 0.5, 1.0}, {false, true, true});
+        EXPECT_THROW((void)f->load(Mp->space(0, Orientation::Straight), "p"), Error);
+    }
+    if (world_rank() == 0) {
+        std::ifstream in(xdmf);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string s = ss.str();
+        EXPECT_NE(s.find("2DRectMesh\" Dimensions=\"7 5\""), std::string::npos) << s;
+        EXPECT_NE(s.find("GeometryType=\"VXVY\""), std::string::npos);
+        // x: h = 1/5, walls at 0 and 1, interior vertices at (i + 1/2) h.
+        EXPECT_NE(s.find(">0 0.30000000000000004 0.5 0.70000000000000007 1<"), std::string::npos) << s;
+        EXPECT_NE(s.find("Name=\"p\""), std::string::npos);
+        std::remove(xdmf.c_str());
+    }
+}

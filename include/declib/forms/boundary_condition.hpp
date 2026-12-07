@@ -73,7 +73,7 @@ private:
  * the trace of the codifferential, \f$\mathrm{tr}\,\delta_w u\f$
  * (@ref codifferential_value): the values of the \f$(k-1)\f$-form
  * \f$\delta_w u\f$ on the primal boundary cells of @ref region, which
- * hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme) reads; empty
+ * hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&) reads; empty
  * means \f$\mathrm{tr}\,\delta_w u = 0\f$ there.
  *
  * Natural conditions are values on the extended dual boundary cells, see
@@ -98,7 +98,7 @@ struct EssentialCondition {
      * @brief \f$\mathrm{tr}\,\delta_w u\f$: the \f$(k-1)\f$-form (same orientation and
      *        bundle) that \f$\delta_w u\f$ takes on the primal boundary cells of @ref region.
      *
-     * Read by hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme);
+     * Read by hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&);
      * empty means zero. Only for \f$k \ge 1\f$.
      */
     std::optional<FormFunction> codifferential_value;
@@ -121,9 +121,9 @@ struct EssentialCondition {
  * | \f$u\f$ hosted on | data | read by |
  * |---|---|---|
  * | primal complex | \f$\mathrm{tr}\star_{w_k} u\f$ (@ref star_value) | the dual \f$d\f$ in \f$\delta_w u\f$ |
- * | primal complex | \f$\mathrm{tr}\star_{w_{k+1}} du\f$ (@ref star_derivative_value) | the dual \f$d\f$ in \f$\delta_w du\f$ |
- * | dual complex | \f$\mathrm{tr}\,u\f$ (@ref value) | \f$du\f$: LinearSolver writes it into the solution |
- * | dual complex | \f$\mathrm{tr}\,\delta_w u\f$ (@ref codifferential_value) | \f$d(\delta_w u)\f$ |
+ * | primal complex | \f$\mathrm{tr}\star_{w_{k+1}} du\f$ (@ref star_derivative_value) | the dual \f$d\f$ in \f$\delta_w
+ * du\f$ | | dual complex | \f$\mathrm{tr}\,u\f$ (@ref value) | \f$du\f$: LinearSolver writes it into the solution | |
+ * dual complex | \f$\mathrm{tr}\,\delta_w u\f$ (@ref codifferential_value) | \f$d(\delta_w u)\f$ |
  *
  * The material stars \f$\star_{w_j}\f$ are those of the MaterialSet the
  * operator is built with, so with a material the data are the weighted
@@ -136,8 +136,8 @@ struct EssentialCondition {
  * homogeneous data, which is also what a region without a condition gets.
  *
  * Attach conditions with FormSpace::with_natural(). The operators that read
- * them are hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme),
- * codifferential(const Expr&, const MaterialSet&, HodgeScheme) and
+ * them are hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&),
+ * codifferential(const Expr&, const MaterialSet&, const HodgeOptions&) and
  * hodge_laplacian_terms(), which add the data as the constant part of an
  * affine expression, and LinearSolver, which writes @ref value into the
  * solution as set_natural_values() does. On a form hosted on the primal

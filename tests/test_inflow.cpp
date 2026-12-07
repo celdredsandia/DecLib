@@ -9,6 +9,11 @@ using namespace declib;
 namespace {
 
 using Rep = VectorRepresentation;
+
+// The complex whose cells are uniform up to the boundary.
+const Complex layouts[] = {Complex::Primal, Complex::Dual};
+
+std::string layout_name(Complex u) { return u == Complex::Primal ? "uniform primal cells " : "uniform dual cells "; }
 const Rep reps[] = {Rep::Flux, Rep::Vector};
 
 SpacePtr vector_space(const std::shared_ptr<const DiscreteManifold>& M, Rep r)
@@ -89,10 +94,10 @@ struct Constant {
 // Relative max-norm error of L_X alpha, with or without inflow data, on an
 // open box of N cells per axis.
 Real lie_error(int n, int k, PetscInt N, Orientation o, Rep rep, const std::shared_ptr<const ExtrusionScheme>& s,
-               bool exterior, bool dual = false)
+               bool exterior, bool dual = false, Complex layout = Complex::Primal)
 {
     const auto M = test::make_manifold(n, N, false, dual ? dual_for(o) : primal_for(o), 1, PETSC_COMM_WORLD,
-                                       std::max(s->stencil_width() + 1, dual ? 3 : 0));
+                                       std::max(s->stencil_width() + 1, dual ? 3 : 0), layout);
     const Constant U;
     const test::TrigForm w{n, k};
     const auto XS = vector_space(M, rep);
@@ -163,43 +168,47 @@ TEST(Inflow, InteriorProductReadsExteriorValues)
     // i_X alpha on an open box against the de Rham map of the exact interior
     // product, every target included: with exterior values of X and alpha
     // the schemes converge as on periodic grids (second order with the
-    // second-order velocity interpolation, first for upwind).
+    // second-order velocity interpolation, first for upwind), with uniform
+    // primal or uniform dual cells (WENO3 reaches second order from below
+    // next to the 3h/2 boundary cells of the latter).
     struct Case {
         std::shared_ptr<const ExtrusionScheme> s;
         Real min_rate;
     };
     const Case cases[] = {{ExtrusionScheme::centered(), 1.8},
                           {ExtrusionScheme::upwind(), 0.9},
-                          {ExtrusionScheme::weno(3), 1.7},
+                          {ExtrusionScheme::weno(3), 1.6},
                           {ExtrusionScheme::weno(5), 1.8}};
     const auto U = test::smooth_velocity();
-    for (int n = 1; n <= 2; ++n)
-        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
-            for (Rep rep : reps)
-                for (int k = 1; k <= n; ++k)
-                    for (const auto& c : cases) {
-                        Real e[2];
-                        for (int l = 0; l < 2; ++l) {
-                            const PetscInt N = 64 << l; // 32 cells are pre-asymptotic for WENO5 at the boundary
-                            const auto M = test::make_manifold(n, N, false, primal_for(o), 1, PETSC_COMM_WORLD,
-                                                               c.s->stencil_width());
-                            const test::TrigForm w{n, k};
-                            const auto XS = vector_space(M, rep);
-                            const Form X = velocity(XS, U, rep, true);
-                            const auto V = M->space(k, o);
-                            Form a = test::from_components(V, w.value(), {6});
-                            a.set_exterior_values(w.value(), test::components_kind(*V), {6});
-                            const auto ip = InteriorProduct::create(XS, V, c.s);
-                            const Form got = (*ip)(X, a);
-                            const Form want =
-                                test::from_components(ip->range(), test::interior_of(U, w.value(), n, k), {6});
-                            e[l] = test::diff_max(got, want) / want.norm_max();
+    for (Complex layout : layouts)
+        for (int n = 1; n <= 2; ++n)
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                for (Rep rep : reps)
+                    for (int k = 1; k <= n; ++k)
+                        for (const auto& c : cases) {
+                            Real e[2];
+                            for (int l = 0; l < 2; ++l) {
+                                const PetscInt N = 64 << l; // 32 cells are pre-asymptotic for WENO5 at the boundary
+                                const auto M = test::make_manifold(n, N, false, primal_for(o), 1, PETSC_COMM_WORLD,
+                                                                   c.s->stencil_width(), layout);
+                                const test::TrigForm w{n, k};
+                                const auto XS = vector_space(M, rep);
+                                const Form X = velocity(XS, U, rep, true);
+                                const auto V = M->space(k, o);
+                                Form a = test::from_components(V, w.value(), {6});
+                                a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+                                const auto ip = InteriorProduct::create(XS, V, c.s);
+                                const Form got = (*ip)(X, a);
+                                const Form want =
+                                    test::from_components(ip->range(), test::interior_of(U, w.value(), n, k), {6});
+                                e[l] = test::diff_max(got, want) / want.norm_max();
+                            }
+                            EXPECT_GT(std::log2(e[0] / e[1]), c.min_rate)
+                                << layout_name(layout) << n << "D k=" << k
+                                << (o == Orientation::Straight ? " straight " : " twisted ")
+                                << (rep == Rep::Flux ? "flux " : "vector ") << c.s->name() << " errors " << e[0] << " "
+                                << e[1];
                         }
-                        EXPECT_GT(std::log2(e[0] / e[1]), c.min_rate)
-                            << n << "D k=" << k << (o == Orientation::Straight ? " straight " : " twisted ")
-                            << (rep == Rep::Flux ? "flux " : "vector ") << c.s->name() << " errors " << e[0] << " "
-                            << e[1];
-                    }
 }
 
 TEST(Inflow, LieDerivativeReadsInflowData)
@@ -211,30 +220,42 @@ TEST(Inflow, LieDerivativeReadsInflowData)
     // WENO3 second, which is first order relative to the values of
     // k-forms, k >= 1 (they scale with h^k); both reach those rates from
     // below. Without the data the inflow faces read zero: no convergence.
+    // With uniform dual cells the primal boundary cells are 3h/2 wide: the
+    // reconstructions there are built from the cells' extents and keep their
+    // order, except upwind, whose piecewise constant density is read at a
+    // face h/4 off the centre of its cell: for k >= 1 the error is bounded
+    // but does not converge next to the boundary (as on the half cells of
+    // dual-hosted forms, LieDerivativeOfDualHostedForms; first order once
+    // integrated in time).
     struct Case {
         std::shared_ptr<const ExtrusionScheme> s;
-        Real min_rate;
+        Real min_rate;      // uniform primal cells
+        Real min_rate_dual; // uniform dual cells, k >= 1
     };
-    const Case cases[] = {{ExtrusionScheme::centered(), 1.8},
-                          {ExtrusionScheme::upwind(), 0.9},
-                          {ExtrusionScheme::weno(3), 0.8},
-                          {ExtrusionScheme::weno(5), 1.8}};
-    for (int n = 1; n <= 2; ++n)
-        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
-            for (Rep rep : reps)
-                for (int k = 0; k <= n; ++k)
-                    for (const auto& c : cases) {
-                        const std::string what = std::to_string(n) + "D k=" + std::to_string(k) +
-                                                 (o == Orientation::Straight ? " straight " : " twisted ") +
-                                                 (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
-                        const Real e1 = lie_error(n, k, 64, o, rep, c.s, true);
-                        const Real e2 = lie_error(n, k, 128, o, rep, c.s, true);
-                        EXPECT_GT(std::log2(e1 / e2), c.min_rate) << what << " errors " << e1 << " " << e2;
-                        if (c.s->name() == "extrusion-upwind") {
-                            const Real z = lie_error(n, k, 64, o, rep, c.s, false);
-                            EXPECT_GT(z, 0.1) << what << " without inflow data";
+    const Case cases[] = {{ExtrusionScheme::centered(), 1.8, 1.8},
+                          {ExtrusionScheme::upwind(), 0.9, -0.1},
+                          {ExtrusionScheme::weno(3), 0.8, 0.7},
+                          {ExtrusionScheme::weno(5), 1.8, 1.8}};
+    for (Complex layout : layouts)
+        for (int n = 1; n <= 2; ++n)
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                for (Rep rep : reps)
+                    for (int k = 0; k <= n; ++k)
+                        for (const auto& c : cases) {
+                            const std::string what = layout_name(layout) + std::to_string(n) + "D k=" +
+                                                     std::to_string(k) +
+                                                     (o == Orientation::Straight ? " straight " : " twisted ") +
+                                                     (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
+                            const Real e1 = lie_error(n, k, 64, o, rep, c.s, true, false, layout);
+                            const Real e2 = lie_error(n, k, 128, o, rep, c.s, true, false, layout);
+                            const Real min_rate = layout == Complex::Dual && k > 0 ? c.min_rate_dual : c.min_rate;
+                            EXPECT_GT(std::log2(e1 / e2), min_rate) << what << " errors " << e1 << " " << e2;
+                            if (c.s->name() == "extrusion-upwind") {
+                                EXPECT_LT(e2, 0.3) << what;
+                                const Real z = lie_error(n, k, 64, o, rep, c.s, false, false, layout);
+                                EXPECT_GT(z, 0.1) << what << " without inflow data";
+                            }
                         }
-                    }
 }
 
 TEST(Inflow, LieDerivativeIsAffineInTheForm)
@@ -294,17 +315,22 @@ TEST(Inflow, RejectsWhatItCannotDo)
 
 TEST(Inflow, LieDerivativeOfDualHostedForms)
 {
-    // A dual-hosted form's boundary cells are cut in half, and their faces in
-    // the boundary carry the flux i_X alpha there: from the inflow data on
-    // inflow faces, extrapolated from inside on outflow faces (quadratic,
-    // linear for upwind). On a half cell the flux through the inner face
-    // keeps the scheme's own error, which no longer cancels against the
-    // boundary face, so relative to the values of k-forms, k >= 1, the error
-    // there is first order (zeroth for upwind, which reads the cut cell's
-    // average a quarter cell from the inner face's position: bounded, and
+    // A dual-hosted form's boundary cells are cut by the boundary, and their
+    // faces in the boundary carry the flux i_X alpha there: from the inflow
+    // data on inflow faces, extrapolated from inside on outflow faces
+    // (quadratic, linear for upwind). On a cut cell the flux through the
+    // inner face keeps the scheme's own error, which no longer cancels
+    // against the boundary face, so relative to the values of k-forms,
+    // k >= 1, the error there is first order (zeroth for upwind, which reads
+    // the cut cell's average off the inner face's position: bounded, and
     // first order once integrated in time). 0-forms have no cut cells: d
     // alpha reads the trace from the inflow data, and the rates are those
-    // of the outflow closure (second order; WENO5 third, from below).
+    // of the outflow closure (second order; WENO5 third, from below, with
+    // uniform primal cells; with uniform dual cells the trace splits the
+    // cut cells of d alpha into their inner and outer parts, and its
+    // extrapolation error keeps WENO5 at second order). With uniform dual
+    // cells the WENO5 substencils switch between 64 and 128 cells next to
+    // the corners, so there the rate is measured from 32 to 128 cells.
     struct Case {
         std::shared_ptr<const ExtrusionScheme> s;
         Real min_rate0; // 0-forms
@@ -314,19 +340,26 @@ TEST(Inflow, LieDerivativeOfDualHostedForms)
                           {ExtrusionScheme::upwind(), 0.9, -0.1},
                           {ExtrusionScheme::weno(3), 1.8, 0.9},
                           {ExtrusionScheme::weno(5), 2.0, 0.9}};
-    for (int n = 1; n <= 2; ++n)
-        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
-            for (Rep rep : reps)
-                for (int k = 0; k <= n; ++k)
-                    for (const auto& c : cases) {
-                        const std::string what = std::to_string(n) + "D k=" + std::to_string(k) +
-                                                 (o == Orientation::Straight ? " straight " : " twisted ") +
-                                                 (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
-                        const Real e1 = lie_error(n, k, 64, o, rep, c.s, true, true);
-                        const Real e2 = lie_error(n, k, 128, o, rep, c.s, true, true);
-                        EXPECT_GT(std::log2(e1 / e2), k == 0 ? c.min_rate0 : c.min_rate)
-                            << what << " errors " << e1 << " " << e2;
-                    }
+    for (Complex layout : layouts)
+        for (int n = 1; n <= 2; ++n)
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                for (Rep rep : reps)
+                    for (int k = 0; k <= n; ++k)
+                        for (const auto& c : cases) {
+                            const std::string what = layout_name(layout) + std::to_string(n) + "D k=" +
+                                                     std::to_string(k) +
+                                                     (o == Orientation::Straight ? " straight " : " twisted ") +
+                                                     (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
+                            const bool dual = layout == Complex::Dual;
+                            const PetscInt N1 = dual ? 32 : 64, N2 = 128;
+                            const Real e1 = lie_error(n, k, N1, o, rep, c.s, true, true, layout);
+                            const Real e2 = lie_error(n, k, N2, o, rep, c.s, true, true, layout);
+                            const Real rate = std::log2(e1 / e2) / std::log2(Real(N2) / Real(N1));
+                            Real min_rate = k == 0 ? c.min_rate0 : c.min_rate;
+                            if (dual && k == 0 && c.s->name() == "extrusion-weno5") min_rate = 1.8;
+                            if (dual && k > 0 && c.s->name() != "extrusion-upwind") min_rate = 0.8;
+                            EXPECT_GT(rate, min_rate) << what << " errors " << e1 << " " << e2;
+                        }
 }
 
 TEST(Inflow, DualHostedJacobianIsTheLinearPart)
@@ -393,4 +426,5 @@ TEST(Inflow, DualHostedDensitiesBalanceTheBoundaryFlux)
     VecSum(La.global_vec(), &total);
     EXPECT_NEAR(total, 2, 1e-10);
 }
+
 

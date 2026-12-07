@@ -107,6 +107,26 @@ struct MeshInfo {
     std::vector<long long> ownership[3];
 
     [[nodiscard]] bool periodic(int a) const { return boundary[a] == stag::Boundary::Periodic; }
+
+    // The axis grid of axis a, as RectilinearGeometry builds it.
+    [[nodiscard]] stag::AxisGrid axis(int a) const
+    {
+        stag::AxisGrid g;
+        g.N = static_cast<int>(cells[a]);
+        g.periodic = periodic(a);
+        g.uniform = g.periodic ? Complex::Primal : uniform[a];
+        g.origin = origin[a];
+        g.length = lengths[a];
+        g.h = lengths[a] / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+        return g;
+    }
+
+    [[nodiscard]] bool dual_uniform() const
+    {
+        for (int a = 0; a < dim; ++a)
+            if (axis(a).dual_uniform()) return true;
+        return false;
+    }
 };
 
 bool same_real(Real a, Real b) { return std::abs(a - b) <= 1e-12 * std::max<Real>({Real(1), std::abs(a), std::abs(b)}); }
@@ -933,15 +953,29 @@ void CheckpointFile::write_xdmf(const std::string& xdmf_path) const
                               const std::string& gname) {
             o << indent << "<Grid Name=\"" << gname << "\" GridType=\"Uniform\">\n";
             if (t) o << indent << "  <Time Value=\"" << std::setprecision(17) << *t << "\"/>\n";
-            o << indent << "  <Topology TopologyType=\"" << m.dim << "DCoRectMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
-            o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "ORIGIN_DXDYDZ" : "ORIGIN_DXDY") << "\">\n";
-            o << indent << "    <DataItem Dimensions=\"" << m.dim << "\" NumberType=\"Float\" Precision=\"8\" Format=\"XML\">";
-            for (int a = m.dim - 1; a >= 0; --a) o << std::setprecision(17) << m.origin[a] << (a ? " " : "");
-            o << "</DataItem>\n";
-            o << indent << "    <DataItem Dimensions=\"" << m.dim << "\" NumberType=\"Float\" Precision=\"8\" Format=\"XML\">";
-            for (int a = m.dim - 1; a >= 0; --a)
-                o << std::setprecision(17) << m.lengths[a] / static_cast<Real>(m.cells[a]) << (a ? " " : "");
-            o << "</DataItem>\n" << indent << "  </Geometry>\n";
+            if (m.dual_uniform()) {
+                // Irregular boundary cells: list the vertex planes of every axis (x first).
+                o << indent << "  <Topology TopologyType=\"" << m.dim << "DRectMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
+                o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "VXVYVZ" : "VXVY") << "\">\n";
+                for (int a = 0; a < m.dim; ++a) {
+                    const stag::AxisGrid ag = m.axis(a);
+                    o << indent << "    <DataItem Dimensions=\"" << ag.N + 1
+                      << "\" NumberType=\"Float\" Precision=\"8\" Format=\"XML\">";
+                    for (int i = 0; i <= ag.N; ++i) o << std::setprecision(17) << ag.vertex(i) << (i < ag.N ? " " : "");
+                    o << "</DataItem>\n";
+                }
+                o << indent << "  </Geometry>\n";
+            } else {
+                o << indent << "  <Topology TopologyType=\"" << m.dim << "DCoRectMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
+                o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "ORIGIN_DXDYDZ" : "ORIGIN_DXDY") << "\">\n";
+                o << indent << "    <DataItem Dimensions=\"" << m.dim << "\" NumberType=\"Float\" Precision=\"8\" Format=\"XML\">";
+                for (int a = m.dim - 1; a >= 0; --a) o << std::setprecision(17) << m.origin[a] << (a ? " " : "");
+                o << "</DataItem>\n";
+                o << indent << "    <DataItem Dimensions=\"" << m.dim << "\" NumberType=\"Float\" Precision=\"8\" Format=\"XML\">";
+                for (int a = m.dim - 1; a >= 0; --a)
+                    o << std::setprecision(17) << m.lengths[a] / static_cast<Real>(m.cells[a]) << (a ? " " : "");
+                o << "</DataItem>\n" << indent << "  </Geometry>\n";
+            }
             for (const auto& a : attrs) {
                 long long step = -1;
                 if (!a.times.empty()) {

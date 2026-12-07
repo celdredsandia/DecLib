@@ -44,6 +44,18 @@ FormFunction smooth(int values)
     };
 }
 
+// Multilinear components g_b(x) = prod_a (1 + (0.3 + 0.2 b) x_a - 0.1 a).
+FormFunction multilinear(int values)
+{
+    return [values](std::span<const Real> x, std::span<Scalar> out) {
+        for (int b = 0; b < values; ++b) {
+            Real v = 1;
+            for (std::size_t a = 0; a < x.size(); ++a) v *= 1 + (0.3 + 0.2 * b) * x[a] - 0.1 * static_cast<Real>(a);
+            out[static_cast<std::size_t>(b)] = v;
+        }
+    };
+}
+
 FormFunction constant(int values)
 {
     return [values](std::span<const Real>, std::span<Scalar> out) {
@@ -58,9 +70,10 @@ int components(const Case& c)
 
 // Max error of the reconstruction of the de Rham map of `field` against `field` at the targets.
 Real proxy_error(const Case& c, PetscInt N, bool periodic, Orientation o, ProxyLocation at, int rank,
-                 const FormFunction& field)
+                 const FormFunction& field, Complex uniform = Complex::Primal)
 {
-    auto M = test::make_manifold(c.n, N, periodic, GridMapping::straight_on_primal(), 1.0);
+    auto M =
+        test::make_manifold(c.n, N, periodic, GridMapping::straight_on_primal(), 1.0, PETSC_COMM_WORLD, 1, uniform);
     auto V = M->space(c.k, o, rank == 1 ? Bundle::scalar() : Bundle::trivial(rank));
     Form w = V->from_function(field, c.kind, {8});
     auto R = ProxyReconstruction::create(V, c.kind, at);
@@ -102,12 +115,14 @@ TEST(Proxy, RejectsReadingsThatDoNotFit)
 TEST(Proxy, ConstantFieldsAreExactEverywhere)
 {
     for (const auto& c : cases())
-        for (bool periodic : {true, false})
+        for (const auto& [periodic, uniform] : test::grid_kinds)
             for (Orientation o : {Orientation::Straight, Orientation::Twisted})
                 for (ProxyLocation at : {ProxyLocation::Cells, ProxyLocation::Vertices})
                     for (int rank : {1, 2}) {
-                        const Real e = proxy_error(c, 6, periodic, o, at, rank, constant(components(c) * rank));
+                        const Real e =
+                            proxy_error(c, 6, periodic, o, at, rank, constant(components(c) * rank), uniform);
                         EXPECT_LT(e, 1e-12) << "n=" << c.n << " k=" << c.k << " periodic=" << periodic
+                                            << " uniform dual=" << (uniform == Complex::Dual)
                                             << " twisted=" << (o == Orientation::Twisted)
                                             << " vertices=" << (at == ProxyLocation::Vertices) << " r=" << rank;
                     }
@@ -129,20 +144,40 @@ TEST(Proxy, SecondOrderOnPeriodicGrids)
             }
 }
 
+TEST(Proxy, CellProxiesAreExactForMultilinearFieldsWithBoundaries)
+{
+    // At the dual vertices the reconstruction interpolates linearly between
+    // the midpoints of the cells' parts inside the domain, along each axis:
+    // exact for multilinear fields with uniform primal cells (half dual
+    // cells at the boundary) and with uniform dual cells (3h/2 primal cells,
+    // dual vertices h from the boundary).
+    for (Complex uniform : {Complex::Primal, Complex::Dual})
+        for (const auto& c : cases())
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                const Real e =
+                    proxy_error(c, 6, false, o, ProxyLocation::Cells, 1, multilinear(components(c)), uniform);
+                EXPECT_LT(e, 1e-12) << "n=" << c.n << " k=" << c.k << " twisted=" << (o == Orientation::Twisted)
+                                    << " uniform dual=" << (uniform == Complex::Dual);
+            }
+}
+
 TEST(Proxy, AtLeastFirstOrderWithBoundaries)
 {
-    for (const auto& c : cases())
-        for (Orientation o : {Orientation::Straight, Orientation::Twisted})
-            for (ProxyLocation at : {ProxyLocation::Cells, ProxyLocation::Vertices}) {
-                const PetscInt N = c.n == 3 ? 8 : 16;
-                const auto f = smooth(components(c));
-                const Real e1 = proxy_error(c, N, false, o, at, 1, f);
-                const Real e2 = proxy_error(c, 2 * N, false, o, at, 1, f);
-                if (e1 < 1e-13) continue;
-                EXPECT_GT(std::log2(e1 / e2), 0.9) << "n=" << c.n << " k=" << c.k
-                                                   << " twisted=" << (o == Orientation::Twisted)
-                                                   << " vertices=" << (at == ProxyLocation::Vertices);
-            }
+    for (Complex uniform : {Complex::Primal, Complex::Dual})
+        for (const auto& c : cases())
+            for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                for (ProxyLocation at : {ProxyLocation::Cells, ProxyLocation::Vertices}) {
+                    // The boundary vertices read the one cell beside them, whose midpoint is
+                    // 3h/4 away with uniform dual cells: first order from 16 cells on.
+                    const PetscInt N = c.n == 3 && uniform == Complex::Primal ? 8 : 16;
+                    const auto f = smooth(components(c));
+                    const Real e1 = proxy_error(c, N, false, o, at, 1, f, uniform);
+                    const Real e2 = proxy_error(c, 2 * N, false, o, at, 1, f, uniform);
+                    if (e1 < 1e-13) continue;
+                    EXPECT_GT(std::log2(e1 / e2), 0.9) << "uniform dual=" << (uniform == Complex::Dual) << " n=" << c.n
+                                                       << " k=" << c.k << " twisted=" << (o == Orientation::Twisted)
+                                                       << " vertices=" << (at == ProxyLocation::Vertices);
+                }
 }
 
 TEST(Proxy, AssembledMatrixMatchesApply)

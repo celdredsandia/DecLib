@@ -314,7 +314,8 @@ Natural conditions
 ------------------
 
 On a non-periodic axis, the dual complex is closed with extended dual cells.
-Dual cells crossing primal cells in a boundary plane are half cells, and further dual cells lie in the
+Dual cells crossing primal cells in a boundary plane end at the boundary (half cells, unless the
+axis has uniform dual cells; see :doc:`structured-grids`), and further dual cells lie in the
 boundary itself: in 1D a boundary dual vertex at each end, in 2D a dual
 vertex at the centre of each boundary edge and a dual edge along the
 boundary around each boundary vertex, and so on.

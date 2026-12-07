@@ -40,10 +40,11 @@ def test_rectilinear_geometry():
     assert [geom.spacing(a) for a in range(3)] == pytest.approx([0.25, 0.1, 0.5])
     assert geom.uniform == ("primal", "primal", "primal")
     assert geom.is_orthogonal
-    # Ignored on a periodic axis; not implemented yet on a bounded one.
+    # Ignored on a periodic axis; h = L / (N + 1) on a bounded one.
     assert dl.RectilinearGeometry(topo, uniform=("primal", "dual", "primal")).uniform[1] == "primal"
-    with pytest.raises(TypeError, match="not implemented yet"):
-        dl.RectilinearGeometry(topo, uniform=("dual", "primal", "primal"))
+    gd = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), uniform=("dual", "primal", "dual"))
+    assert gd.uniform == ("dual", "primal", "dual")
+    assert [gd.spacing(a) for a in range(3)] == pytest.approx([0.2, 0.1, 3.0 / 7])
     with pytest.raises(ValueError):
         dl.RectilinearGeometry(topo, uniform=("primal", "middle", "primal"))
     # The dual n-cells tile the box.
@@ -52,6 +53,21 @@ def test_rectilinear_geometry():
     ones = star.domain.zeros()
     ones.vec.set(1.0)
     assert star(ones).vec.sum() == pytest.approx(1.5)
+    # So do they with uniform dual cells, and so do the primal n-cells.
+    Md = dl.DiscreteManifold(topo, gd)
+    for o in (dl.Orientation.STRAIGHT, dl.Orientation.TWISTED):
+        star = dl.HodgeStar(Md.space(0, o))
+        ones = star.domain.zeros()
+        ones.vec.set(1.0)
+        assert star(ones).vec.sum() == pytest.approx(1.5)
+    # Proxies read the cells' positions: exact for an affine field at the dual
+    # vertices, the boundary ones h from the walls included.
+    def affine(x, y, z):
+        return 1.0 + 2.0 * x - 0.5 * y + 0.25 * z
+
+    R = dl.ProxyReconstruction(Md.space(3, dl.Orientation.STRAIGHT), dl.FieldKind.COMPONENTS)
+    got = R(Md.space(3, dl.Orientation.STRAIGHT).from_function(affine))
+    assert np.allclose(got.to_numpy(), R.range.from_function(affine).to_numpy(), atol=1e-12)
 
 
 def test_spaces_are_cached_and_typed():
@@ -788,3 +804,48 @@ def test_inflow_data_on_an_open_grid():
     assert b.has_exterior_values
     b.clear_exterior_values()
     assert not b.has_exterior_values
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_high_order_hodge_star(n):
+    topo = dl.StagTopology((6,) * n, boundary=dl.Boundary.PERIODIC, stencil_width=2)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    for order in (4, 6):
+        for variant in dl.HighOrderVariant:
+            h = dl.HodgeOptions.high_order(order, variant)
+            for k in range(n + 1):
+                s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)
+                s2 = dl.HodgeStar(s.range, h)
+                x = random_form(s.domain)
+                y = s2(s(x))
+                y.axpy(-(-1) ** (k * (n - k)), x)
+                assert y.norm("max") < 1e-9
+            # Reversing a pair's sparse direction keeps star star = +-1.
+            flipped = dl.HodgeOptions.high_order(order, variant)
+            flipped.sparse_from = tuple(dl.Complex.DUAL if ks >= n - ks else dl.Complex.PRIMAL for ks in range(4))
+            s = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), flipped)
+            x = random_form(s.domain)
+            y = dl.HodgeStar(s.range, flipped)(s(x))
+            y -= x
+            assert y.norm("max") < 1e-9
+    # The codifferential is the adjoint of d in the high-order inner products.
+    h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.FULL)
+    for k in range(n):
+        V, W = M.space(k, dl.Orientation.STRAIGHT), M.space(k + 1, dl.Orientation.STRAIGHT)
+        a, b = random_form(V, 1), random_form(W, 2)
+        lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
+        rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
+        assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
+
+
+def test_high_order_hodge_star_errors():
+    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(4))
+    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(6))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(3))

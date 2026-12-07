@@ -42,8 +42,10 @@ class RectilinearGeometry(Geometry):
     """Cartesian geometry with its own uniform spacing along each axis.
 
     Mirror of :cpp:class:`declib::stag::RectilinearGeometry`. Axis ``a`` has
-    spacing :math:`h_a = L_a / N_a`, independent of the other axes; equal
-    spacings give the uniform grid.
+    spacing :math:`h_a = L_a / N_a` with uniform primal cells (half dual
+    cells at the walls of a non-periodic axis), or :math:`h_a = L_a / (N_a + 1)`
+    with uniform dual cells (boundary elements of :math:`3h_a/2`),
+    independent of the other axes; equal spacings give the uniform grid.
 
     Parameters
     ----------
@@ -56,8 +58,9 @@ class RectilinearGeometry(Geometry):
     uniform : sequence of str, optional
         The complex with uniform cells along each axis, ``"primal"`` or
         ``"dual"``; defaults to ``"primal"`` everywhere. Ignored on periodic
-        axes. ``"dual"`` on a non-periodic axis is not implemented yet and
-        raises :class:`TypeError`.
+        axes. The interior product, proxies and the velocity gradient raise
+        :class:`TypeError` on meshes with ``"dual"`` on a non-periodic axis
+        (not implemented yet).
     """
 
     def __init__(self, topology: StagTopology, lengths: Sequence[float] | None = None,

@@ -32,9 +32,10 @@ def boundaries(n):
     return [(B.PERIODIC,) * n, (B.GHOSTED,) * n, (B.GHOSTED, B.PERIODIC, B.GHOSTED)[:n]]
 
 
-def manifold(n, bnd, mapping):
+def manifold(n, bnd, mapping, uniform=None):
     topo = dl.StagTopology(CELLS[:n], boundary=bnd)
-    return dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n]), mapping)
+    geom = dl.RectilinearGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n], uniform=uniform)
+    return dl.DiscreteManifold(topo, geom, mapping)
 
 
 def random_form(space, seed):
@@ -133,10 +134,11 @@ def test_trim_periodic(tmp_path, n):
 @pytest.mark.parametrize("mapping", MAPPINGS)
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_proxy_matches_proxy_reconstruction(tmp_path, n, mapping):
-    """post.proxy equals the C++ ProxyReconstruction for every reading, location, type and boundary."""
+    """post.proxy equals the C++ ProxyReconstruction for every reading, location, type and boundary,
+    with uniform primal cells and with uniform dual cells on the bounded axes."""
     seed = 0
-    for bnd in boundaries(n):
-        M = manifold(n, bnd, mapping)
+    for bnd, uniform in [(b, u) for b in boundaries(n) for u in (None, ("dual",) * n)]:
+        M = manifold(n, bnd, mapping) if uniform is None else manifold(n, bnd, mapping, uniform=uniform)
         for k in range(n + 1):
             for o in ORIENTATIONS:
                 for r in (1, 2):
@@ -316,6 +318,84 @@ def test_restrict(tmp_path, n):
     save(tmp_path / "d.h5", fine, w=random_form(W, 0))
     with pytest.raises(ValueError):
         post.restrict(post.load_form(tmp_path / "d.h5", "w"), c.mesh)
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_dual_uniform_layout(tmp_path, n, mapping):
+    """Meshes with uniform dual cells on bounded axes: positions, measures, densities and norms.
+
+    Bounded x and z have uniform dual cells (h = L / (N + 1), boundary
+    elements of 3h/2); the periodic y axis keeps uniform primal cells.
+    """
+    bnd = boundaries(n)[2]
+    M = manifold(n, bnd, mapping, uniform=("dual",) * n)
+    m = post.MeshData.from_manifold(M)
+    assert m.uniform == ("dual", "primal", "dual")[:n]
+    vol = math.prod(LENGTHS[:n])
+    for a in range(n):
+        N, L, o = CELLS[a], LENGTHS[a], ORIGIN[a]
+        if a == 1:
+            assert not m.dual_uniform(a) and m.spacing[a] == pytest.approx(L / N)
+            continue
+        h = L / (N + 1)
+        assert m.dual_uniform(a) and m.spacing[a] == pytest.approx(h)
+        x = m.vertex_coordinates(a)
+        assert np.allclose(x, o + np.concatenate([[0], (np.arange(1, N) + 0.5) * h, [L]]))
+        assert np.allclose(m.center_coordinates(a), o + (np.arange(N) + 1) * h)
+        # Ghost planes mirror the interior across the walls.
+        assert np.allclose(m.vertex(a, [-1, -2]), 2 * o - m.vertex(a, [1, 2]))
+        assert np.allclose(m.centre(a, [N, N + 1]), 2 * (o + L) - m.centre(a, [N - 1, N - 2]))
+        assert np.allclose(post.cells.axis_lengths(m, 0, a, "dual"), h)
+        assert np.allclose(post.cells.axis_lengths(m, 1 << a, a, "primal"), np.diff(x))
+    rng = np.random.default_rng(n)
+    forms = {}
+    for k in range(n + 1):
+        for o in ORIENTATIONS:
+            kind = dl.FieldKind.ONE_FORM if (n == 2 and k == 1) else dl.FieldKind.COMPONENTS
+            c = rng.uniform(-1, 1, math.comb(n, k))
+            g = rng.uniform(-1, 1, (math.comb(n, k), n))
+            V = M.space(k, o)
+            forms[f"c{k}{o.value}"] = (V.from_function(lambda *x, c=c: tuple(c) if len(c) > 1 else c[0], kind=kind), c, g)
+            forms[f"l{k}{o.value}"] = (V.from_function(lambda *x, c=c, g=g: tuple(c + g @ np.array(x))
+                                                       if len(c) > 1 else (c + g @ np.array(x))[0], kind=kind,
+                                                       order=2), c, g)
+    save(tmp_path / "d.h5", M, **{name: f for name, (f, _, _) in forms.items()})
+    assert post.load_mesh(tmp_path / "d.h5") == m.__class__(**{**m.__dict__, "name": "mesh"})
+    for k in range(n + 1):
+        for o in ORIENTATIONS:
+            # A constant form has its coefficient as density on every cell of either complex.
+            a = post.load_form(tmp_path / "d.h5", f"c{k}{o.value}")
+            c = forms[f"c{k}{o.value}"][1]
+            da = post.density(a)
+            for s in a.values:
+                b = basis(n, k).index(post.cells.cell_axes(a.stratum_mask(s), n, a.complex))
+                assert np.allclose(da[s][0, ..., 0], c[b], atol=1e-12)
+            # A linear primal-hosted form has the function at the element midpoints as density.
+            lin = post.density(post.load_form(tmp_path / "d.h5", f"l{k}{o.value}"))
+            if lin.complex == "primal":
+                g = forms[f"l{k}{o.value}"][2]
+                for s in lin.values:
+                    T = lin.stratum_mask(s)
+                    idx = [np.arange(e) for e in post.cells.extent(m, T)]
+                    mids = [0.5 * (m.vertex(ax, i) + m.vertex(ax, i + 1)) if T >> ax & 1 else m.vertex(ax, i)
+                            for ax, i in enumerate(idx)]
+                    X = np.stack(np.meshgrid(*mids, indexing="ij"), axis=-1)
+                    b = basis(n, k).index(T)
+                    assert np.allclose(lin[s][0, ..., 0], c[b] + X @ g[b], atol=1e-11)
+        one = post.load_form(tmp_path / "d.h5", f"c0{o.value}")
+        assert post.norms(one, "integral")[0, 0] == pytest.approx(vol * forms[f"c0{o.value}"][1][0])
+    # The proxy of the linear primal-hosted n-form is exact at the dual vertices (h from the walls along x
+    # and z; it reads no neighbour along the periodic y axis, across which the field is not periodic).
+    for o in ORIENTATIONS:
+        k = n
+        if post.load_form(tmp_path / "d.h5", f"l{k}{o.value}").complex != "primal":
+            continue
+        p = post.proxy(post.load_form(tmp_path / "d.h5", f"l{k}{o.value}"), "components")
+        c, g = forms[f"l{k}{o.value}"][1:]
+        (v,) = p.values.values()
+        X = np.stack(np.meshgrid(*[m.center_coordinates(a) for a in range(n)], indexing="ij"), axis=-1)
+        assert np.allclose(v[0, ..., 0], c[0] + X @ g[0], atol=1e-11)
 
 
 def test_mesh_data(tmp_path):

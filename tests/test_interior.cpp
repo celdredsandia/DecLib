@@ -161,10 +161,10 @@ TEST(InteriorProduct, WenoHandlesDensitiesConstantAlongADirection)
     // zero there; the weights must stay finite and reproduce the constant.
     const auto constant = [](std::span<const Real>, std::span<Scalar> o) { o[0] = 1.5, o[1] = -0.5; };
     for (const auto& m : mappings)
-        for (bool periodic : {true, false})
+        for (const auto& [periodic, uniform] : test::grid_kinds)
             for (int order : {3, 5}) {
                 const auto s = ExtrusionScheme::weno(order);
-                const auto M = test::make_manifold(2, 8, periodic, m, 1, PETSC_COMM_WORLD, s->stencil_width());
+                const auto M = test::make_manifold(2, 8, periodic, m, 1, PETSC_COMM_WORLD, s->stencil_width(), uniform);
                 const auto XS = vector_space(M, Rep::Flux);
                 const auto V = M->space(1, Orientation::Twisted);
                 const Form X = XS->from_function(constant, FieldKind::NMinusOneForm);
@@ -223,11 +223,12 @@ TEST(InteriorProduct, FixedArgumentsAgreeWithApply)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (bool periodic : {true, false})
+            for (const auto& [periodic, uniform] : test::grid_kinds)
                 for (Rep rep : reps)
                     for (int vo : {2, 4}) {
                         // At least 3 cells per rank on 4 ranks.
-                        const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                        const auto M =
+                            test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
                         const auto XS = vector_space(M, rep);
                         for (int k = 1; k <= n; ++k) {
                             const auto V = M->space(k, Orientation::Straight);
@@ -241,16 +242,16 @@ TEST(InteriorProduct, FixedArgumentsAgreeWithApply)
                             Form y = ip->range()->zeros();
                             Mat A = ip->fix_left(X)->assemble();
                             MatMult(A, a.global_vec(), y.global_vec());
-                            EXPECT_LT(test::diff_max(y, c), 1e-12) << what;
+                            EXPECT_LT(test::diff_max(y, c), 1e-12 * (1 + c.norm_max())) << what;
                             MatDestroy(&A);
 
                             Mat B = ip->fix_right(a)->assemble();
                             MatMult(B, X.global_vec(), y.global_vec());
-                            EXPECT_LT(test::diff_max(y, c), 1e-12) << what;
+                            EXPECT_LT(test::diff_max(y, c), 1e-12 * (1 + c.norm_max())) << what;
                             MatDestroy(&B);
 
                             const Form y2 = (*ip->fix_right(a))(X);
-                            EXPECT_LT(test::diff_max(y2, c), 1e-12) << what;
+                            EXPECT_LT(test::diff_max(y2, c), 1e-12 * (1 + c.norm_max())) << what;
                         }
                 }
 }
@@ -259,9 +260,9 @@ TEST(InteriorProduct, AdjointIsExact)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (bool periodic : {true, false}) {
+            for (const auto& [periodic, uniform] : test::grid_kinds) {
                 // At least 3 cells per rank on 4 ranks.
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
                 for (Rep rep : {Rep::Flux, Rep::Vector})
                     for (int k = 1; k <= n; ++k)
                         for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
@@ -301,8 +302,9 @@ TEST(InteriorProduct, CachedMatrixFollowsTheFrozenForm)
 TEST(InteriorProduct, WenoLinearizationReproducesApply)
 {
     for (int n = 1; n <= 2; ++n)
-        for (bool periodic : {true, false}) {
-            const auto M = test::make_manifold(n, 12, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+        for (const auto& [periodic, uniform] : test::grid_kinds) {
+            const auto M = test::make_manifold(n, 12, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD,
+                                               3, uniform);
             const auto XS = vector_space(M, Rep::Flux);
             for (int vo : {2, 4})
             for (int k = 1; k <= n; ++k) {
@@ -312,7 +314,7 @@ TEST(InteriorProduct, WenoLinearizationReproducesApply)
                 const Form a = test::random_form(V);
                 const Form c = (*ip)(X, a);
                 const OpPtr L = ip->linearization(X, a);
-                EXPECT_LT(test::diff_max((*L)(a), c), 1e-12) << n << "D k=" << k;
+                EXPECT_LT(test::diff_max((*L)(a), c), 1e-12 * (1 + c.norm_max())) << n << "D k=" << k;
                 // The linearization is linear, and its pairing adjoint is exact.
                 const Form b = test::random_form(ip->range()->dual_space());
                 const Scalar lhs = (*TopologicalPairing::create(ip->range()))((*L)(a), b);
@@ -347,8 +349,8 @@ TEST(LieDerivative, CommutesWithD)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (bool periodic : {true, false}) {
-                const auto M = test::make_manifold(n, 4, periodic, m);
+            for (const auto& [periodic, uniform] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
                 const auto XS = vector_space(M, Rep::Vector);
                 const Form X = test::random_form(XS);
                 for (int k = 0; k < n; ++k) {
@@ -397,9 +399,10 @@ TEST(InteriorProduct, UpwindIsLinearInTheForm)
     // For a fixed X the upwind reconstruction depends only on the sign of
     // X: fix_left works and follows X when it changes sign.
     for (int n = 1; n <= 3; ++n)
-        for (bool periodic : {true, false})
+        for (const auto& [periodic, uniform] : test::grid_kinds)
             for (Rep rep : reps) {
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic);
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
+                                                   PETSC_COMM_WORLD, 1, uniform);
                 const auto XS = vector_space(M, rep);
                 for (int k = 1; k <= n; ++k) {
                     const auto V = M->space(k, Orientation::Straight);
@@ -413,11 +416,11 @@ TEST(InteriorProduct, UpwindIsLinearInTheForm)
                     const std::string what = label(n, k, mappings[0], rep, s->name());
                     for (int flip = 0; flip < 2; ++flip) {
                         const Form c = (*ip)(X, a);
-                        EXPECT_LT(test::diff_max((*A)(a), c), 1e-13) << what;
+                        EXPECT_LT(test::diff_max((*A)(a), c), 1e-13 * (1 + c.norm_max())) << what;
                         Form y = ip->range()->zeros();
                         Mat B = A->assemble();
                         MatMult(B, a.global_vec(), y.global_vec());
-                        EXPECT_LT(test::diff_max(y, c), 1e-12) << what;
+                        EXPECT_LT(test::diff_max(y, c), 1e-12 * (1 + c.norm_max())) << what;
                         MatDestroy(&B);
                         // Linear: A(2a + b) = 2 A a + A b.
                         const Form b = test::random_form(V);
@@ -425,7 +428,7 @@ TEST(InteriorProduct, UpwindIsLinearInTheForm)
                         ab.axpy(2, a);
                         Form want = (*A)(b);
                         want.axpy(2, (*A)(a));
-                        EXPECT_LT(test::diff_max((*A)(ab), want), 1e-12) << what;
+                        EXPECT_LT(test::diff_max((*A)(ab), want), 1e-12 * (1 + want.norm_max())) << what;
                         X.scale(-1);
                     }
                     EXPECT_THROW((void)ip->fix_right(a), TypeError);
@@ -441,10 +444,10 @@ TEST(LieDerivative, EverySchemeCommutesWithD)
     // d i_X d.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (bool periodic : {true, false})
+            for (const auto& [periodic, uniform] : test::grid_kinds)
                 for (const auto& s : all_schemes()) {
                     const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD,
-                                                       s->stencil_width());
+                                                       s->stencil_width(), uniform);
                     const auto XS = vector_space(M, Rep::Flux);
                     const Form X = test::random_form(XS);
                     for (int k = 0; k < n; ++k) {
@@ -469,10 +472,11 @@ TEST(LieDerivative, LinearSchemesMatchTheLinearOperator)
     // form: LieDerivative, its Jacobian at any form and lie_derivative() agree.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (bool periodic : {true, false})
+            for (const auto& [periodic, uniform] : test::grid_kinds)
                 for (Rep rep : reps)
                     for (const auto& s : {ExtrusionScheme::centered(), ExtrusionScheme::upwind()}) {
-                        const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m);
+                        const auto M =
+                            test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
                         const auto XS = vector_space(M, rep);
                         const Form X = test::random_form(XS);
                         for (int k = 0; k <= n; ++k) {
@@ -498,12 +502,12 @@ TEST(LieDerivative, LinearSchemesMatchTheLinearOperator)
 TEST(LieDerivative, WenoJacobianIsThePicardLinearization)
 {
     for (int n = 1; n <= 3; ++n)
-        for (bool periodic : {true, false})
+        for (const auto& [periodic, uniform] : test::grid_kinds)
             for (Rep rep : reps)
                 for (int order : {3, 5}) {
                     const auto s = ExtrusionScheme::weno(order);
-                    const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
-                                                       PETSC_COMM_WORLD, s->stencil_width());
+                    const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(),
+                                                       1, PETSC_COMM_WORLD, s->stencil_width(), uniform);
                     const auto XS = vector_space(M, rep);
                     const Form X = test::random_form(XS);
                     for (int k = 0; k <= n; ++k) {

@@ -62,4 +62,12 @@ StencilOp exterior_derivative_stencil(int n, Complex host, int k, int ncomp);
 // are attached by the caller).
 StencilOp hodge_stencil(int n, Complex host, int k, int ncomp);
 
+// The high-order Hodge star of `order` 4 or 6 on k-forms hosted on `host`
+// with uniform index spacing: the signs of hodge_stencil() times the tensor
+// product of the one-dimensional cell-average-to-point deconvolutions along
+// the axes of the source cells and, if `full`, of the point-to-cell-average
+// convolutions along the axes of the target cells (scale fields are attached
+// by the caller).
+StencilOp high_order_hodge_stencil(int n, Complex host, int k, int ncomp, int order, bool full);
+
 } // namespace declib::detail

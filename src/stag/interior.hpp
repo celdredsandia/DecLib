@@ -28,6 +28,7 @@
 
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
+#include "declib/stag/axis_grid.hpp"
 #include "declib/stag/detail/layout.hpp"
 
 namespace declib::detail {
@@ -65,6 +66,8 @@ struct IxDir {
     int x_dual = 0;                                  // 1 if X is hosted on the dual complex
     Scalar rep_sign = 1;
     IxAxis vel[3];
+    unsigned t_span = 0;                             // axes the target cells extend along
+    int t_dual = 0;                                  // 1 if the targets are dual cells
 };
 
 // All directions for one target stratum.
@@ -93,6 +96,11 @@ struct IxGrid {
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
     Real h[3] = {0, 0, 0}; // grid spacing on rectilinear geometries, 0 otherwise
+    // The axis grids of a rectilinear geometry. On an axis with uniform dual
+    // cells (irregular boundary cells) the stencils that touch the cells next
+    // to the boundary take their weights from these positions.
+    stag::AxisGrid ax[3];
+    int irregular = 0;     // 1 if some axis has uniform dual cells
     stag::detail::LocalLayout xl, al, tl, mxl, mal, mtl;
 };
 

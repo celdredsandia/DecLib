@@ -1,5 +1,6 @@
 #include "declib/operators/velocity_gradient.hpp"
 
+#include <array>
 #include <bit>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include "declib/operators/proxy.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "stag/moments.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "stag/stencil.hpp"
@@ -19,9 +21,9 @@ namespace {
 
 namespace sd = stag::detail;
 
-Real spacing_of(const Geometry& g, int axis)
+std::array<stag::AxisGrid, 3> grids_of(const Geometry& g)
 {
-    if (const auto axes = stag::axis_grids(g)) return (*axes)[axis].h;
+    if (const auto axes = stag::axis_grids(g)) return *axes;
     throw TypeError("VelocityGradient: only rectilinear geometries are supported");
 }
 
@@ -42,8 +44,9 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
     if (M.topology().backend() != Backend::Stag) throw TypeError("VelocityGradient: only structured grids are supported");
     const int n = M.dimension();
     const VectorRepresentation rep = representation_of(domain_->type(), n);
+    const std::array<stag::AxisGrid, 3> G = grids_of(M.geometry());
     Real h[3] = {1, 1, 1};
-    for (int a = 0; a < n; ++a) h[a] = spacing_of(M.geometry(), a);
+    for (int a = 0; a < n; ++a) h[a] = G[a].h;
 
     // X at the primal cell centers: n components, component a at slot a.
     const auto P = ProxyReconstruction::create(
@@ -108,6 +111,17 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
                             else if (lo) terms[c] = {{0, 1.5}, {1, -0.5}};
                             else if (hi) terms[c] = {{m - 1, 1.5}, {m - 2, -0.5}};
                             else terms[c] = {{e - 1, 0.5}, {e, 0.5}};
+                            // With uniform dual cells the same stencils, with the
+                            // weights of the polynomial through the dual vertices
+                            // at their positions, at the target's position.
+                            if (c < n && G[c].dual_uniform() && terms[c].size() > 1) {
+                                const Real x = on ? G[c].centre(e) : G[c].vertex(e);
+                                Real pos[3], w[3];
+                                const int cnt = static_cast<int>(terms[c].size());
+                                for (int q = 0; q < cnt; ++q) pos[q] = G[c].centre(terms[c][q].p);
+                                sd::moment_weights(cnt, pos, pos, x, x, c == b ? 1 : 0, w);
+                                for (int q = 0; q < cnt; ++q) terms[c][q].w = w[q];
+                            }
                             for (const auto& tm : terms[c])
                                 if (c < n && (tm.p < pl.g0[c] || tm.p >= pl.g0[c] + pl.gn[c]))
                                     throw TypeError("VelocityGradient: each rank needs at least 2 cells along a "

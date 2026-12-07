@@ -267,7 +267,8 @@ Domain forms reach the boundary through the trace
 (:cpp:func:`declib::Form::boundary_values`).
 
 The diagonal star needs an orthogonal geometry
-(:cpp:func:`declib::Geometry::is_orthogonal`). ``HodgeScheme::Galerkin``, the
+(:cpp:func:`declib::Geometry::is_orthogonal`). Higher-order stars are
+described below. ``HodgeScheme::Galerkin``, the
 mass matrix of tensor-product Whitney forms for mapped geometries, is not
 implemented yet.
 
@@ -276,6 +277,81 @@ implemented yet.
    V1 = M.space(1, dl.Orientation.STRAIGHT)
    s1 = dl.HodgeStar(V1)                  # straight 1-forms -> twisted (n-1)-forms
    s1_inv = dl.inverse(s1)                # exact: the star is diagonal
+
+.. _high-order-hodge-stars:
+
+High-order Hodge stars
+~~~~~~~~~~~~~~~~~~~~~~
+
+``HodgeScheme::HighOrder`` gives stars of order 4 or 6 on a
+:cpp:class:`declib::stag::RectilinearGeometry`, chosen with a
+:cpp:struct:`declib::HodgeOptions` (``HodgeOptions::high_order(order,
+variant)``; every function that takes a ``HodgeScheme`` also takes the
+options). The degrees of freedom are integrals over cells, so the star of
+a form on a cell :math:`\tau` spanning the axes :math:`S` first turns the
+cell integrals into point values at the cell centres with a one-dimensional
+cell-average-to-point deconvolution along each axis of :math:`S`, and then
+multiplies by the measure of the target cell:
+
+.. math::
+
+   (\star\alpha)_{\tau'} = s_Q\, |\tau'| \Big(\prod_{a \in S} D_a\Big) \frac{\alpha}{|\tau|} ,
+   \qquad
+   D^{(4)} = \tfrac{1}{24}[-1,\ 26,\ -1], \quad
+   D^{(6)} = \tfrac{1}{1920}[9,\ -116,\ 2134,\ -116,\ 9],
+
+with :math:`D_a` acting along axis :math:`a` on the neighbouring cells of
+the same family. This is ``HighOrderVariant::Pam``, the stars of PAM
+combined as a tensor product (PAM adds the axes instead, which drops the
+cross term :math:`\delta_x^2\delta_y^2/576` of :math:`H_2` and is only fourth
+order for multi-axis cells at "sixth" order). It is exact to the order
+when the target cells are points; as an integral over a larger target cell
+it is second order, because the point value at the centre stands for the
+mean. ``HighOrderVariant::Full`` also convolves along the target cell's
+axes with :math:`C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]` or
+:math:`C^{(6)} = \tfrac{1}{5760}[-17,\ 308,\ 5178,\ 308,\ -17]`, which gives
+the integral over the target cell to the order for every degree.
+
+**One stencil per pair, and its inverse.** Of the two stars of a
+primal-dual pair (primal :math:`k_s`-cells and the dual cells crossing them)
+only one is the sparse stencil above; the other direction is its exact
+inverse, up to the sign :math:`(-1)^{k(n-k)}`, applied by a Krylov solve
+(``HodgeStar::is_sparse()`` tells which). So :math:`\star\star = (-1)^{k(n-k)}`
+holds exactly, as for the diagonal star, and the codifferential built from
+the same options is the exact adjoint of :math:`d` in the inner products of
+those stars. By default the stencil goes on the direction whose source
+cells span more axes, primal to dual on a tie, which gives PAM's
+:math:`H_1`, :math:`H_2` and :math:`\bar H_2`; ``HodgeOptions::sparse_from``
+picks the source complex of the stencil per pair instead. The stencil is a
+small perturbation of the diagonal star (condition number below 2 after
+diagonal scaling), so the inverse is a matrix-free Krylov solve
+preconditioned by the diagonal star, which converges in a few iterations.
+The stencil assembles (up to :math:`5^n` entries per row); its inverse is
+dense, and ``assemble()`` on it throws ``TypeError``.
+
+**Accuracy.** On periodic grids, the star of the de Rham map against the
+de Rham map of the continuum star converges at orders 4 and 6 for every
+degree with ``Full`` (both directions), and with ``Pam`` for 0-forms and
+:math:`n`-forms (second order for the degrees in between); the Hodge
+Laplacian built from ``Full`` stars converges at the order of the stars
+(``test_hodge_star.cpp``).
+
+**Limits.** Every axis must be periodic so far (a bounded axis throws
+``TypeError``; the boundary treatment comes next). Order 6 needs a topology
+stencil width of 2. Materials and the boundary star have no high-order
+version yet. Order 2 is the diagonal star.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::high_order(4, HighOrderVariant::Full);
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), h);
+   OpPtr L = hodge_laplacian(M->space(1, Orientation::Straight), h);
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.FULL)
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+   L = dl.hodge_laplacian(M.space(1, dl.Orientation.STRAIGHT), h)
 
 Material Hodge star
 -------------------
