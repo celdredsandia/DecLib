@@ -104,8 +104,9 @@ std::vector<Case> cases()
          }},
         {"rectilinear bounded dual-uniform",
          [](int n, const GridMapping& m) {
-             return test::make_box_manifold(n, cells, {1.3, 0.8, 1.1}, all_bounded, m, 1,
-                                            {Complex::Dual, Complex::Dual, Complex::Dual});
+             return test::make_box_manifold(
+                n, cells, {1.3, 0.8, 1.1}, all_bounded, m, 1,
+                {test::AxisLayout::UniformDual, test::AxisLayout::UniformDual, test::AxisLayout::UniformDual});
          }},
         {"analytic perturbed periodic",
          [](int n, const GridMapping& m) {
