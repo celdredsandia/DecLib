@@ -849,9 +849,11 @@ def test_high_order_hodge_star(n):
 
 
 def test_high_order_hodge_star_bounded():
-    # Symmetric truncation at the walls keeps star star = +-1 on every layout.
+    # Symmetric truncation (uniform layouts) and the wall closures (shifted layouts, 12 cells at
+    # order 6) keep star star = +-1 at the walls.
     for layout in dl.AxisLayout:
-        topo = dl.StagTopology((8, 6), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+        cells = (12, 12) if "shifted" in layout else (8, 6)
+        topo = dl.StagTopology(cells, boundary=dl.Boundary.GHOSTED, stencil_width=2)
         M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,) * 2))
         for k in range(3):
             h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.FULL)

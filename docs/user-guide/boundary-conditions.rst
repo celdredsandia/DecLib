@@ -61,7 +61,9 @@ the given form on the boundary cells) into :math:`x`, eliminates the
 constrained rows and columns of :math:`A` with ``MatZeroRowsColumns`` and a
 unit diagonal, and moves the known values to :math:`b`. A symmetric
 :math:`A` stays symmetric, and the remaining degrees of freedom form the
-relative cochain space :math:`C^k(M, \partial M)`.
+relative cochain space :math:`C^k(M, \partial M)`. This is also why the high-order Hodge stars
+keep the primal boundary cells decoupled from their neighbours (see
+:doc:`linear-operators`): eliminating them must not change the other rows.
 
 .. code-block:: cpp
 

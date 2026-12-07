@@ -109,8 +109,13 @@ machines with fewer cores.
    of :math:`d`, assembled and transposed actions, PAM's :math:`H_1` and
    :math:`H_2` entries, convergence of the star of the de Rham map at
    orders 4 and 6 and of the Hodge Laplacian on periodic grids, the
-   measured wall rates of the star and the second-order Poisson problem on
-   bounded grids, and the ``TypeError`` cases.
+   measured wall rates of the truncated star and the second-order Poisson
+   problem on bounded grids of the uniform layouts, the closure tables
+   against the geometry of their layout (exact for linears, symmetric, wall
+   vertex decoupled), the closure rates on the shifted layouts (interior
+   order 4 or 6, wall rows second order, wall vertex rows first order) and
+   their third-order Poisson problem, and the ``TypeError`` cases (stencil
+   width, too few cells on a shifted axis).
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with

@@ -45,7 +45,9 @@ Implemented and tested on CPU (OpenMP backend):
   tensor-product cell-average/point stencils (`HodgeOptions`, PAM and Full
   variants), one sparse stencil per primal-dual pair and its exact Krylov
   inverse, so star star = ±1 and the codifferential stays the adjoint of d;
-  symmetric truncation at walls on every layout.
+  symmetric truncation at walls on the uniform layouts and symmetric
+  closure blocks on the shifted ones (second order at the walls, third-order
+  Poisson).
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with

@@ -1,4 +1,6 @@
 #include "common.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "stag/hodge_closure_tables.hpp"
 
 using namespace declib;
 
@@ -102,10 +104,22 @@ const HoGrid ho_grids[] = {
     {"mixed", {false, true, false}, {UD, UP, SD}},
 };
 
+// True if some bounded axis of the first n has a shifted layout.
+bool has_shifted(const HoGrid& g, int n)
+{
+    for (int a = 0; a < n; ++a)
+        if (!g.periodic[a] && test::is_shifted(g.layout[a])) return true;
+    return false;
+}
+
+// Shifted axes need 12 cells for the order-6 wall closures.
 std::shared_ptr<const DiscreteManifold> ho_manifold(int n, const GridMapping& m, int stencil_width = 2,
                                                     const HoGrid& g = ho_grids[0])
 {
-    return test::make_box_manifold(n, ho_cells, ho_lengths, g.periodic, m, stencil_width, g.layout);
+    std::array<PetscInt, 3> cells = ho_cells;
+    for (int a = 0; a < 3; ++a)
+        if (!g.periodic[a] && test::is_shifted(g.layout[a])) cells[a] = 12;
+    return test::make_box_manifold(n, cells, ho_lengths, g.periodic, m, stencil_width, g.layout);
 }
 
 const char* variant_name(HighOrderVariant v) { return v == HighOrderVariant::Pam ? "pam" : "full"; }
@@ -226,12 +240,15 @@ TEST(HighOrderHodgeStar, AssembleAndTranspose)
                     Mat A = sparse->assemble();
                     Form Ax = sparse->range()->zeros();
                     MatMult(A, x.global_vec(), Ax.global_vec());
-                    EXPECT_LT(test::diff_max(Ax, (*sparse)(x)), 1e-12) << g.name << " n=" << n << " k=" << k;
+                    // Relative to the values, which grow with the cell count (12 on shifted axes).
+                    const Form Sx = (*sparse)(x);
+                    EXPECT_LT(test::diff_max(Ax, Sx), 1e-12 * (1 + Sx.norm_max()))
+                        << g.name << " n=" << n << " k=" << k;
                     Form ATy = sparse->domain()->zeros();
                     MatMultTranspose(A, y.global_vec(), ATy.global_vec());
                     Form t = sparse->domain()->zeros();
                     sparse->apply_transpose(y, t);
-                    EXPECT_LT(test::diff_max(ATy, t), 1e-12) << g.name << " n=" << n << " k=" << k;
+                    EXPECT_LT(test::diff_max(ATy, t), 1e-12 * (1 + t.norm_max())) << g.name << " n=" << n << " k=" << k;
                     MatDestroy(&A);
                     EXPECT_THROW((void)dense->assemble(), TypeError);
                     const Form u = test::random_form(dense->domain());
@@ -439,17 +456,29 @@ TEST(HighOrderHodgeStar, Errors)
     const auto M1 = ho_manifold(2, GridMapping::straight_on_primal(), 1);
     EXPECT_NO_THROW((void)HodgeStar::create(M1->space(1, Orientation::Straight), HodgeOptions::high_order(4)));
     EXPECT_THROW((void)HodgeStar::create(M1->space(1, Orientation::Straight), HodgeOptions::high_order(6)), TypeError);
+    // The wall closures of a shifted axis need 10 cells at order 4 and 12 at order 6.
+    for (PetscInt N : {8, 10}) {
+        const auto Ms = test::make_box_manifold(1, {N, 1, 1}, {1, 1, 1}, {false, true, true},
+                                                GridMapping::straight_on_primal(), 2, {SB, UP, UP});
+        const auto V0 = Ms->space(0, Orientation::Straight);
+        if (N < 10)
+            EXPECT_THROW((void)HodgeStar::create(V0, HodgeOptions::high_order(4)), TypeError);
+        else
+            EXPECT_NO_THROW((void)HodgeStar::create(V0, HodgeOptions::high_order(4)));
+        EXPECT_THROW((void)HodgeStar::create(V0, HodgeOptions::high_order(6)), TypeError);
+    }
 }
 
-// On bounded grids the symmetric truncation keeps only the diagonal entry
-// at the cells next to the walls, which are first order in the max norm
-// (as for the diagonal star) and of order 3/2 in the root-mean-square; the
-// truncated stars match the diagonal star's wall errors.
+// On bounded grids of the uniform layouts the symmetric truncation keeps
+// only the diagonal entry at the cells next to the walls, which are first
+// order in the max norm (as for the diagonal star) and of order 3/2 in the
+// root-mean-square; the truncated stars match the diagonal star's wall
+// errors. The shifted layouts have closures (BoundedClosureConvergence).
 TEST(HighOrderHodgeStar, BoundedConvergence)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& g : ho_grids) {
-            if (g.periodic[0] && g.periodic[1]) continue;
+            if ((g.periodic[0] && g.periodic[1]) || has_shifted(g, n)) continue;
             for (int order : {4, 6})
                 for (int k = 0; k <= n; ++k) {
                     const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Full);
@@ -475,13 +504,179 @@ TEST(HighOrderHodgeStar, BoundedConvergence)
                                              " k=" + std::to_string(k) + " order " + std::to_string(order);
                     std::printf("bounded star %s: max %.2e rate %.2f, rms %.2e rate %.2f\n", what.c_str(), e[1][0],
                                 r_inf, e[1][1], r_rms);
-                    // The shifted layouts are first order too (measured to 128 cells in
-                    // 1D), but still pre-asymptotic on these grids with truncation.
-                    const bool shifted = test::is_shifted(g.layout[0]) || test::is_shifted(g.layout[2]);
-                    EXPECT_GT(r_inf, shifted ? 0.45 : 0.7) << what;
-                    EXPECT_GT(r_rms, shifted ? 1.0 : 1.25) << what;
+                    EXPECT_GT(r_inf, 0.7) << what;
+                    EXPECT_GT(r_rms, 1.25) << what;
                 }
         }
+}
+
+namespace {
+// Max |d| over the owned cells of d, leaving out along each bounded axis
+// the cells closer than `margin_span` to a wall (axes the cell spans: index
+// = primal element) or `margin_vertex` (axes it does not span: index =
+// primal vertex, 0 and N on the walls).
+Real masked_max(const Form& d, const DiscreteManifold& M, int margin_span, int margin_vertex)
+{
+    const int n = M.dimension();
+    const auto axes = *stag::axis_grids(M.geometry());
+    DM dm = d.space().dm();
+    const auto layout = stag::detail::local_layout(dm);
+    const auto slots = stag::detail::slots_of(dm, n);
+    const PetscScalar* a;
+    VecGetArrayRead(d.local_vec(), &a);
+    Real worst = 0;
+    for (unsigned T = 0; T < (1u << n); ++T) {
+        const int ks = d.space().cells().complex == Complex::Primal ? d.type().degree : n - d.type().degree;
+        if (std::popcount(T) != ks) continue;
+        const int slot = slots.s[stag::detail::stratum_index(T, n)][0];
+        const auto box = stag::detail::owned_cells(dm, T);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    const int idx[3] = {i, j, k};
+                    bool keep = true;
+                    for (int ax = 0; ax < n && keep; ++ax) {
+                        if (axes[ax].periodic) continue;
+                        const bool spans = (T >> ax) & 1u;
+                        const int count = spans ? axes[ax].N : axes[ax].N + 1;
+                        const int dist = std::min(idx[ax], count - 1 - idx[ax]);
+                        keep = dist >= (spans ? margin_span : margin_vertex);
+                    }
+                    if (keep) worst = std::max(worst, std::abs(a[layout.index(i, j, k, slot)]));
+                }
+    }
+    VecRestoreArrayRead(d.local_vec(), &a);
+    Real out = 0;
+    MPI_Allreduce(&worst, &out, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+    return out;
+}
+} // namespace
+
+// The closure tables pasted from tools/generate_hodge_closures.py, checked
+// against the geometry of their layout: every coupled row is exact for
+// constants and linear functions, the factor is symmetric, and the wall
+// vertex cell is decoupled. A mistyped constant fails here.
+TEST(HighOrderHodgeStar, ClosureTables)
+{
+    const int N = 20;
+    for (AxisLayout layout : {SD, SB})
+        for (int order : {4, 6})
+            for (bool primal : {true, false})
+                for (bool dec : {true, false}) {
+                    const auto g = stag::AxisGrid::make(N, false, layout, 0.0, Real(N)); // h = 1
+                    const detail::ClosureTable t = detail::closure_table(layout, order, primal, dec);
+                    const int r = order / 2 - 1;
+                    ASSERT_GT(t.rows, 0);
+                    ASSERT_EQ(t.width, 2 * r + 1);
+                    const std::vector<Real> uni =
+                        dec ? (order == 4 ? std::vector<Real>{-1.0 / 24, 26.0 / 24, -1.0 / 24}
+                                          : std::vector<Real>{9.0 / 1920, -116.0 / 1920, 2134.0 / 1920, -116.0 / 1920,
+                                                              9.0 / 1920})
+                            : (order == 4 ? std::vector<Real>{1.0 / 24, 22.0 / 24, 1.0 / 24}
+                                          : std::vector<Real>{-17.0 / 5760, 308.0 / 5760, 5178.0 / 5760, 308.0 / 5760,
+                                                              -17.0 / 5760});
+                    const auto weight = [&](int i, int o) {
+                        return i < t.rows ? t.w[i * t.width + o + r] : uni[static_cast<std::size_t>(o + r)];
+                    };
+                    // Interval [a, b] and point p of index j of the family.
+                    const auto cell = [&](int j, Real& a, Real& b, Real& p) {
+                        if (primal) {
+                            a = g.vertex(j), b = g.vertex(j + 1), p = g.centre(j);
+                        }
+                        else {
+                            a = j == 0 ? 0 : g.centre(j - 1), b = g.centre(j), p = g.vertex(j);
+                        }
+                    };
+                    const std::string what = std::string(layout == SD ? "shifted dual" : "shifted both") + " order " +
+                                             std::to_string(order) + (primal ? " primal" : " vertex") +
+                                             (dec ? " dec" : " con");
+                    const int first = primal ? 0 : 1;
+                    if (!primal)
+                        for (int o = -r; o <= r; ++o) EXPECT_EQ(weight(0, o), o == 0 ? 1 : 0) << what;
+                    for (int i = first; i < t.rows; ++i) {
+                        Real ai, bi, pi_;
+                        cell(i, ai, bi, pi_);
+                        for (int m = 0; m <= 1; ++m) {
+                            // y_i = num_i sum_j w_ij x_j / den_j.
+                            Real y = 0;
+                            for (int o = -r; o <= r; ++o) {
+                                const int j = i + o;
+                                if (j < 0) continue;
+                                Real a, b, p;
+                                cell(j, a, b, p);
+                                const Real x =
+                                    dec ? (std::pow(b, m + 1) - std::pow(a, m + 1)) / (m + 1) : std::pow(p, m);
+                                y += weight(i, o) * x / (dec ? b - a : 1);
+                            }
+                            if (!dec) y *= bi - ai;
+                            const Real want =
+                                dec ? std::pow(pi_, m) : (std::pow(bi, m + 1) - std::pow(ai, m + 1)) / (m + 1);
+                            EXPECT_NEAR(y, want, 1e-12) << what << " row " << i << " degree " << m;
+                        }
+                        // Symmetry of the factor: w_ij / |j| = w_ji / |i| (dec), |i| w_ij = |j| w_ji (con).
+                        for (int o = -r; o <= r; ++o) {
+                            const int j = i + o;
+                            if (j < first) continue;
+                            Real a, b, p;
+                            cell(j, a, b, p);
+                            const Real li = bi - ai, lj = b - a;
+                            const Real sij = dec ? weight(i, o) / lj : li * weight(i, o);
+                            const Real sji = dec ? weight(j, -o) / li : lj * weight(j, -o);
+                            EXPECT_NEAR(sij, sji, 1e-13) << what << " entries " << i << ", " << j;
+                        }
+                    }
+                }
+}
+
+// On the shifted layouts the rows next to the walls come from the
+// symmetric closure tables: exact for linear functions there, so second
+// order (4/2 and 6/2), except the decoupled wall vertex cells (first order,
+// as essential conditions need them alone). Away from the walls the stars
+// keep their order.
+TEST(HighOrderHodgeStar, BoundedClosureConvergence)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& g : ho_grids) {
+                if (g.periodic[0] || !has_shifted(g, n) || g.layout[0] != g.layout[n - 1]) continue;
+                for (int order : {4, 6})
+                    for (int k = 0; k <= n; ++k) {
+                        const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Full);
+                        const PetscInt N0 = n == 3 ? 12 : 24;
+                        const int margin = order == 4 ? 5 : 7; // closure rows + stencil radius
+                        Real wall[2], all[2], inner[2];
+                        for (int l = 0; l < 2; ++l) {
+                            const PetscInt N = N0 << l;
+                            const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, g.periodic, m, 2, g.layout);
+                            const test::TrigForm w{n, k};
+                            const auto V = M->space(k, Orientation::Straight);
+                            const auto s = HodgeStar::create(V, h);
+                            const Form x = test::from_components(V, w.value(), Quadrature{8});
+                            const Form want =
+                                test::from_components(s->range(), star_of(w.value(), n, k), Quadrature{8});
+                            Form d = (*s)(x);
+                            d.axpy(-1, want);
+                            const Real scale = want.norm_max();
+                            all[l] = d.norm_max() / scale;
+                            wall[l] = masked_max(d, *M, 0, 1) / scale;
+                            inner[l] = masked_max(d, *M, margin, margin + 1) / scale;
+                        }
+                        const Real r_all = std::log2(all[0] / all[1]);
+                        const Real r_wall = std::log2(wall[0] / wall[1]);
+                        const Real r_inner = std::log2(inner[0] / inner[1]);
+                        const std::string what = std::string(g.name) + " n=" + std::to_string(n) + " " +
+                                                 test::mapping_name(m) + " k=" + std::to_string(k) + " order " +
+                                                 std::to_string(order);
+                        std::printf("closure star %s: all %.2e rate %.2f, wall rows %.2e rate %.2f, interior %.2e "
+                                    "rate %.2f\n",
+                                    what.c_str(), all[1], r_all, wall[1], r_wall, inner[1], r_inner);
+                        // 3D runs on 12 and 24 cells: pre-asymptotic (wall rows 1.6-2.4, all
+                        // rows 0.84-2.2), and no interior row is far enough from the walls.
+                        EXPECT_GT(r_all, n < 3 ? 0.9 : 0.75) << what;
+                        EXPECT_GT(r_wall, n < 3 ? 1.7 : 1.5) << what;
+                        if (n < 3) EXPECT_GT(r_inner, order == 4 ? 3.7 : 5.5) << what;
+                    }
+            }
 }
 
 namespace {
@@ -525,9 +720,10 @@ Real ho_poisson_error(int n, PetscInt N, const GridMapping& m, const HoGrid& g, 
 } // namespace
 
 // The Poisson problem with high-order stars stays second order on bounded
-// grids of both layouts, under both mappings (the wall closures are second
-// order), and is third order for values at cell centres on uniform primal
-// cells.
+// grids of the uniform layouts, under both mappings (the truncated wall
+// rows are first order), and is third order for values at cell centres on
+// uniform primal cells. On the shifted layouts the wall closures make it
+// third order under both mappings.
 TEST(HighOrderHodgeStar, BoundedPoisson)
 {
     for (int n = 1; n <= 3; ++n)
@@ -536,7 +732,7 @@ TEST(HighOrderHodgeStar, BoundedPoisson)
                 if (g.periodic[0] || g.periodic[1]) continue; // the manufactured solution is not periodic
                 for (int order : {4, 6}) {
                     const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Full);
-                    const PetscInt N0 = n == 3 ? 6 : 8;
+                    const PetscInt N0 = has_shifted(g, n) ? 12 : n == 3 ? 6 : 8;
                     const Real e1 = ho_poisson_error(n, N0, m, g, h);
                     const Real e2 = ho_poisson_error(n, 2 * N0, m, g, h);
                     const Real rate = std::log2(e1 / e2);
@@ -546,6 +742,13 @@ TEST(HighOrderHodgeStar, BoundedPoisson)
                     // Primal-hosted unknowns on uniform dual cells approach second order
                     // from below, as with the diagonal star (1.6-1.8 on these grids).
                     const bool from_below = g.layout[0] == UD && m == GridMapping::straight_on_primal();
+                    if (has_shifted(g, n)) {
+                        // The wall closures: third order (2.7-3.0 measured) for both mappings,
+                        // with errors 5-10x below the uniform layouts'.
+                        EXPECT_GT(rate, 2.6) << what;
+                        EXPECT_LT(e2, 5e-4) << what;
+                        continue;
+                    }
                     EXPECT_GT(rate, from_below ? 1.5 : 1.8) << what;
                     EXPECT_LT(e2, 0.02) << what;
                 }

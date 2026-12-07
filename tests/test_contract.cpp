@@ -273,11 +273,13 @@ TEST(Contract, HighOrderHodgeStars)
     // Both directions of every high-order pair (the sparse stencil and its
     // inverse, a Krylov solve that cannot be assembled), and the
     // codifferential and Hodge Laplacian built from them, on periodic and
-    // bounded grids of both layouts.
+    // bounded grids of every layout (closures on the shifted ones).
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (const auto& [periodic, layout] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 8, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
+                // The wall closures of the shifted layouts need 12 cells at order 6.
+                const PetscInt N = !periodic && test::is_shifted(layout) ? 12 : 8;
+                const auto M = test::make_manifold(n, N, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
                 for (int order : {4, 6})
                     for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full}) {
                         const HodgeOptions h = HodgeOptions::high_order(order, v);
