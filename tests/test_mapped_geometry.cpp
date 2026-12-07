@@ -2,9 +2,11 @@
 #include <cmath>
 
 #include "common.hpp"
+#include "mapped_common.hpp"
 #include "declib/stag/detail/layout.hpp"
 
 using namespace declib;
+using namespace declib::test::mapped;
 
 namespace {
 
@@ -12,7 +14,6 @@ using Layout = std::array<Complex, 3>;
 constexpr Complex P = Complex::Primal;
 constexpr Complex D = Complex::Dual;
 
-const std::array<PetscInt, 3> cells{6, 5, 4};
 
 // Periodic everywhere, bounded everywhere, and bounded x and z with periodic y.
 std::vector<std::array<bool, 3>> boundary_cases(int n)
@@ -29,100 +30,6 @@ std::string label(int n, const std::array<bool, 3>& per, const Layout& u = {P, P
     s += " uniform ";
     for (int a = 0; a < n; ++a) s += u[a] == P ? 'p' : 'd';
     return s;
-}
-
-// A batched map that applies f point by point.
-MapFunction per_point(int n, std::function<void(const Real*, Real*)> f, int out_per_point)
-{
-    return [=](std::span<const Real> in, std::span<Real> out) {
-        const std::size_t P = in.size() / static_cast<std::size_t>(n);
-        for (std::size_t p = 0; p < P; ++p) f(in.data() + p * n, out.data() + p * out_per_point);
-    };
-}
-
-// x = xi + eps * prod_b sin(2 pi xi_b / L_b) * (1, ..., 1): a smooth, non-orthogonal
-// perturbation of the identity, periodic with shift L_a along every axis.
-struct Perturbed {
-    int n;
-    Real eps = 0.04;
-    std::array<Real, 3> L{1, 1, 1};
-
-    Real s(const Real* xi) const
-    {
-        Real v = 1;
-        for (int b = 0; b < n; ++b) v *= std::sin(2 * test::pi * xi[b] / L[b]);
-        return v;
-    }
-    MapFunction map() const
-    {
-        const Perturbed self = *this;
-        return per_point(n, [self](const Real* xi, Real* x) {
-            const Real v = self.s(xi);
-            for (int a = 0; a < self.n; ++a) x[a] = xi[a] + self.eps * v;
-        }, n);
-    }
-    MapFunction jacobian() const
-    {
-        const Perturbed self = *this;
-        const int nn = n;
-        return per_point(n, [self, nn](const Real* xi, Real* J) {
-            for (int b = 0; b < nn; ++b) {
-                Real ds = 2 * test::pi / self.L[b];
-                for (int c = 0; c < nn; ++c) {
-                    const Real t = 2 * test::pi * xi[c] / self.L[c];
-                    ds *= c == b ? std::cos(t) : std::sin(t);
-                }
-                for (int a = 0; a < nn; ++a) J[a * nn + b] = (a == b ? 1 : 0) + self.eps * ds;
-            }
-        }, n * n);
-    }
-};
-
-// Identity map: an AnalyticGeometry that must reproduce RectilinearGeometry.
-MapFunction identity(int n)
-{
-    return per_point(n, [n](const Real* xi, Real* x) { std::copy(xi, xi + n, x); }, n);
-}
-
-// Polar (2D) and cylindrical (3D) coordinates: xi = (r, theta[, z]) on
-// [1, 2] x [0, pi/2] [x [0, 1]]. Orthogonal, det J = r.
-MapFunction polar(int n)
-{
-    return per_point(n, [n](const Real* xi, Real* x) {
-        x[0] = xi[0] * std::cos(xi[1]);
-        x[1] = xi[0] * std::sin(xi[1]);
-        if (n == 3) x[2] = xi[2];
-    }, n);
-}
-
-template <int Dim>
-std::shared_ptr<const stag::Topology<Dim>> topology(std::array<bool, 3> per, std::array<PetscInt, 3> N = cells)
-{
-    typename stag::Topology<Dim>::Options o;
-    for (int a = 0; a < Dim; ++a) {
-        o.cells[a] = N[a];
-        o.boundary[a] = per[a] ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
-    }
-    return stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
-}
-
-// A manifold of dimension n with an AnalyticGeometry built by `make`.
-template <class Make>
-std::shared_ptr<const DiscreteManifold> analytic_manifold(int n, std::array<bool, 3> per, Make&& make,
-                                                          std::array<PetscInt, 3> N = cells)
-{
-    auto build = [&]<int Dim>() -> std::shared_ptr<const DiscreteManifold> {
-        auto topo = topology<Dim>(per, N);
-        typename stag::AnalyticGeometry<Dim>::Options o;
-        make(o);
-        return DiscreteManifold::create(topo, stag::AnalyticGeometry<Dim>::create(topo, o),
-                                        GridMapping::straight_on_primal());
-    };
-    switch (n) {
-    case 1: return build.template operator()<1>();
-    case 2: return build.template operator()<2>();
-    default: return build.template operator()<3>();
-    }
 }
 
 // Max |a - b| over two local vectors of the same layout.
@@ -504,25 +411,6 @@ TEST(AnalyticGeometry, CheckpointRoundTrip)
 // ---------------------------------------------------------------------------
 
 namespace {
-
-// A manifold of dimension n with a PolynomialGeometry interpolating `map`.
-template <class Make>
-std::shared_ptr<const DiscreteManifold> polynomial_manifold(int n, std::array<bool, 3> per, const MapFunction& map,
-                                                            Make&& make, std::array<PetscInt, 3> N = cells)
-{
-    auto build = [&]<int Dim>() -> std::shared_ptr<const DiscreteManifold> {
-        auto topo = topology<Dim>(per, N);
-        typename stag::PolynomialGeometry<Dim>::Options o;
-        make(o);
-        return DiscreteManifold::create(topo, stag::PolynomialGeometry<Dim>::interpolate(topo, map, o),
-                                        GridMapping::straight_on_primal());
-    };
-    switch (n) {
-    case 1: return build.template operator()<1>();
-    case 2: return build.template operator()<2>();
-    default: return build.template operator()<3>();
-    }
-}
 
 // x_a = xi_a + eps * prod_b q(xi_b), with q of degree p on [0, 1]: a
 // polynomial of degree p in each reference coordinate.

@@ -7,8 +7,8 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::Galerkin`, `HodgeScheme::HighOrder` with a material or on
-`BoundaryHodgeStar`, the diagonal Hodge star, materials, the interior
+`HodgeScheme::HighOrder` with a material, non-diagonal schemes on
+`BoundaryHodgeStar`, the diagonal Hodge star and its materials, the interior
 product and the operators built on it, `ProxyReconstruction` and
 `VelocityGradient` on mapped geometries (non-orthogonal ones, for the star),
 `CovariantExteriorDerivative` with a connection whose transport is not the
@@ -44,12 +44,24 @@ associativity where they hold) and their convergence rates.
 `HodgeScheme::HighOrder` works on rectilinear grids (orders 4 and 6, `Pam`
 and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
 inverse, symmetric truncation at walls on both layouts).
-`HodgeScheme::Galerkin` and two more low-order non-diagonal stars for
-curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
+`HodgeScheme::Galerkin` (Whitney mass matrices) works on rectilinear and
+mapped geometries, in both directions, with scalar and diagonal tensor
+materials. The discrete geometric and metric-averaged stars are steps 4 and
+5 of `TODO-curvilinear-geometry.md`.
 
-- `HodgeScheme::Galerkin`: the mass matrix of tensor-product Whitney forms on
-  each cell. It is symmetric positive definite on any mapped geometry, and
-  its inverse is a solve.
+- Galerkin star: assembled once on the host from batched Jacobian calls;
+  the device metric data of plan B.3 (with distributed CG nodes) would
+  move it to a Kokkos kernel.
+- An `is_symmetric()` query on operators (plan G.3) is not added yet; the
+  Galerkin star's inverse direction uses CG on its mass matrix directly.
+- Galerkin star with barycentric dual vertices: the dual-sourced direction
+  integrates over the images of the reference dual boxes, not over the
+  barycentric dual cells (`O(h^2)`).
+- Galerkin star: the stars that involve dual cells cut at a wall (the
+  Whitney functions of the extended boundary cells merged into the inner
+  ones) are first order in the max norm there, like the diagonal star;
+  reading the natural boundary data instead would make that direction
+  affine.
 - `HodgeScheme::HighOrder` with a `Material`: the diamond weights do not
   commute with the stencil; a symmetric `W^{1/2} S W^{1/2}` form is the
   likely answer.
@@ -83,11 +95,10 @@ curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
 - The same schemes for `BoundaryHodgeStar` (codimension-1 Whitney forms on
-  the boundary faces).
+  the boundary faces; plan step 6, with full tensor materials).
 
-Done when: both build on uniform and mapped geometries, the Galerkin star is
-symmetric positive definite, the inverse goes through `KSP`, and the Hodge
-Laplacian built from them converges at the expected order.
+Done when: the discrete geometric and metric-averaged stars build on mapped
+geometries with the same identities as the Galerkin star.
 
 ## Material boundary star
 
@@ -125,7 +136,7 @@ stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
 reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
 
-Steps 1 and 2 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
+Steps 1 to 3 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
 `stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
 coordinates of degree 1-3, with `VertexGeometry` for degree 1), with
 measures, coordinates, all de Rham maps and the interpolant integrated on the
@@ -133,17 +144,20 @@ curved cells, shift-periodic seams, reference-centre or barycentric dual
 vertices, orthogonal maps that keep the diagonal star (stretched spacing),
 Piola proxies, Python, checkpoints (an analytic mesh reloads without its
 map as its degree-2 interpolant), XDMF curvilinear meshes and curved plots
-in `declib.post`. Still to do on mapped geometries, by plan step:
+in `declib.post`, and the Galerkin star on every map, with materials.
+Still to do on mapped geometries, by plan step:
 
-- Hodge stars for non-orthogonal maps (steps 3-5), materials on mapped
-  geometries (step 3; `pair_average` throws `TypeError`), and the
-  high-order star on orthogonal mapped geometries (after the plan);
+- the discrete geometric and metric-averaged stars (steps 4-5), materials
+  with the diagonal star on orthogonal mapped geometries (`pair_average`
+  throws `TypeError`; the Galerkin star takes them), and the high-order
+  star on orthogonal mapped geometries (after the plan);
 - the interior product, Lie derivative and `VelocityGradient` on mapped
   geometries (steps 7-8; they throw `TypeError`);
-- precomputed device metric data (plan B.3): measures and de Rham maps are
-  computed on the host from batched map calls, which is enough until the
-  stars need Jacobians on the device (step 3); the CG nodes are replicated
-  on every rank and should move to distributed, ghosted storage with it;
+- precomputed device metric data (plan B.3): measures, de Rham maps and
+  the Galerkin star are computed on the host from batched map calls, which
+  is enough while operators are assembled once; the CG nodes are
+  replicated on every rank and should move to distributed, ghosted storage
+  with it;
 - XDMF subdivision of curved cells (`p^n` linear sub-cells per cell): the
   XDMF mesh now joins the vertices with straight edges; subdividing needs
   form data on the sub-cells, so it comes with `ProxyLocation::Nodes`
@@ -173,10 +187,10 @@ exact inverse (`HodgeOptions::sparse_from`). Still to do:
   both.
 
 Mapped geometries keep the `Geometry` interface. Non-orthogonal ones need
-the Galerkin star (or one of the other two).
+the Galerkin star (or one of the other two). With it the Poisson problem
+converges at second order on curvilinear grids (`test_galerkin_star.cpp`).
 
-Done when: the Hodge Laplacian and Poisson solves converge at second order
-on a curvilinear grid.
+Done when: the remaining plan steps are in.
 
 ## Non-trivial connections
 

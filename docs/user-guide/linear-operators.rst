@@ -271,10 +271,8 @@ The diagonal star needs an orthogonal geometry
 mapped geometry with an orthogonal map such as polar coordinates or a
 stretched grid, where the measures are those of the curved cells (see
 :doc:`structured-grids`); on any other mapped geometry it throws
-:cpp:class:`declib::TypeError`. Higher-order stars are
-described below. ``HodgeScheme::Galerkin``, the
-mass matrix of tensor-product Whitney forms for mapped geometries, is not
-implemented yet.
+:cpp:class:`declib::TypeError`. Higher-order stars and the Galerkin star,
+which works on any mapped geometry, are described below.
 
 .. code-block:: python
 
@@ -376,6 +374,132 @@ star.
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
    L = dl.hodge_laplacian(M.space(1, dl.Orientation.STRAIGHT), h)
 
+.. _galerkin-hodge-star:
+
+Galerkin Hodge star
+~~~~~~~~~~~~~~~~~~~
+
+``HodgeScheme::Galerkin`` (``HodgeOptions::galerkin()``) is the mass matrix
+of the lowest-order tensor-product Whitney forms of the source complex,
+pulled back by the map of the geometry. It works on every rectilinear and
+structured mapped geometry (:doc:`structured-grids`), orthogonal or not, so
+it is the star to use on curvilinear grids, where the diagonal star throws.
+For a source cell :math:`i` spanning the axes :math:`A_i`,
+
+.. math::
+
+   (\star\alpha)_i = s_{A_i} \sum_j (W_i, w\,W_j)_{L^2}\, \alpha_j ,
+   \qquad
+   (W_i, W_j)_{L^2} = \int c_i\, c_j\, C_k(g^{-1})_{A_i A_j}\, |\det J|\, d\hat x ,
+
+where :math:`s_{A_i}` is the sign of the diagonal star on that cell (the
+pairing sign, from ``orientation.hpp``), :math:`W_i = c_i\, d\hat x^{A_i}` is
+the Whitney form of cell :math:`i` (a product of the hat functions
+:math:`1 - t` or :math:`t` across the cell and :math:`1/h` along it, on each
+reference box that contains the cell), :math:`C_k(g^{-1})` the
+:math:`k`-th compound of the inverse metric :math:`g^{-1} = J^{-1}J^{-T}`
+(its :math:`k \times k` minors) and :math:`w` the material, 1 by default.
+The row of the result is the target cell paired with source cell
+:math:`i`, on the same primal stratum, so the matrix is square. Its
+special cases are the classical finite elements: the :math:`Q_1` nodal mass
+matrix for 0-forms, the Nédélec edge and face mass matrices of the first
+kind for 1- and :math:`(n-1)`-forms, and a diagonal :math:`1/|\tau|` for
+:math:`n`-forms.
+
+**Both directions.** Primal sources use the Whitney forms on the primal
+:math:`n`-cells. Dual sources use the same construction on the dual
+:math:`n`-cells, the reference boxes between neighbouring cell centres,
+cut at the walls and integrated in pieces between primal planes. In a dual
+cell cut at a wall the Whitney functions of the extended boundary cells
+are merged into those of the inner cells (the congruence
+:math:`P^T M P`, with :math:`P` copying the inner values onto the wall),
+so the star stays symmetric positive definite and exact for constants and
+never reads boundary data. As for the high-order stars, of each primal-dual
+pair one direction is this sparse matrix and the other its exact inverse
+up to the sign :math:`(-1)^{k(n-k)}`, a Krylov solve
+(``HodgeStar::is_sparse()``); by default the sparse direction is primal
+to dual for every pair, and ``HodgeOptions::sparse_from`` chooses it per
+pair. So :math:`\star\star = (-1)^{k(n-k)}`,
+:math:`\langle \alpha, \star\beta \rangle = \langle \beta, \star\alpha \rangle`,
+:math:`\langle \alpha, \star\alpha \rangle > 0` and the adjointness of the
+codifferential hold exactly. The sparse direction is an assembled
+``MATAIJKOKKOS`` matrix (``apply`` and ``apply_transpose`` are
+``MatMult`` and ``MatMultTranspose``). The stored matrix is :math:`DM`,
+with :math:`M` the symmetric positive definite mass matrix and
+:math:`D = \mathrm{diag}(s_{A_i})` the pairing signs, which differ between
+strata (so :math:`DM` is not symmetric on non-orthogonal maps, and
+indefinite in general); the inverse direction is
+:math:`(-1)^{k(n-k)} M^{-1} D`: it flips the signs and solves with
+:math:`M` by CG with Jacobi (``HodgeOptions::inverse_solver``, relative
+tolerance :math:`10^{-12}`; ``KSPOptions::ksp_type`` and ``pc_type``
+choose others). ``assemble()`` on it throws ``TypeError``. With the barycentric dual placement the dual-sourced
+direction still integrates over the images of the reference dual boxes, an
+:math:`O(h^2)` change of the dual cells.
+
+**Quadrature.** ``HodgeOptions::quadrature_points`` Gauss points per axis on
+each piece of a cell (0: 2 on rectilinear geometries, which is exact,
+:math:`p + 2` for coordinates of degree :math:`p`, 5 for analytic maps).
+
+**Materials.** A scalar material multiplies the integrand; a diagonal tensor
+acts on the physical proxy of the source forms, the vector
+:math:`J^{-T}\hat e_a` of a 1-form or the Piola flux
+:math:`J\hat F/\det J` of an :math:`(n-1)`-form, chosen by the reading as
+for the diagonal star (``FieldKind::OneForm``: the straight member of the
+pair is a 1-form; ``FieldKind::NMinusOneForm``: an :math:`(n-1)`-form), so
+in 2D the two readings give different stars. Piecewise-constant materials
+(:cpp:func:`declib::Material::from_cells`) are read at the centre of each
+primal :math:`n`-cell, so a dual cell sees the value of every primal cell it
+crosses, and interfaces along cell faces are exact. The inverse direction
+inverts the star of the reciprocal material, so both directions
+approximate :math:`w\star` and :math:`\star_w^{-1} = \star_{1/w}` exactly.
+
+**Uniform grids.** On a uniform rectilinear grid every row of the sparse
+star is the diagonal ratio of measures times
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Along each axis
+     - Weights
+   * - spanned by the source cell
+     - identity
+   * - not spanned (across the cell)
+     - :math:`[1,\ 4,\ 1]/6`, the consistent mass matrix
+
+so it is second order on smooth fields (the diagonal star is the lumped
+version).
+
+**Accuracy** (``test_galerkin_star.cpp``, max norm, on 8 to 16 cells per
+axis in 2D and 6 to 12 in 3D). The star of the de Rham map against the de
+Rham map of the continuum star converges at about second order on smooth
+periodic non-orthogonal maps (an analytic sine perturbation and its CG
+interpolant, both dual placements: 1.5 to 2.5 on these grids, both
+directions, every degree). On the bounded annulus the primal-sourced
+sparse stars stay second order, while every star that involves the dual
+cells cut at a wall is first order there in the max norm (1.1 to 1.5), as
+with the diagonal and high-order stars. The Poisson problem for 0-forms
+converges at second order on curved maps: primal-hosted with Dirichlet
+data on the perturbed box (1.99 in 2D, 2.06 in 3D), its CG2 interpolant
+(1.98) and the annulus (1.88 in 2D, 1.78 in 3D on 6 to 12 cells), and
+dual-hosted with homogeneous natural data on the perturbed box (1.84 to
+1.98). The star is
+not exact for constant fields on non-affine cells (the Whitney forms are
+not), the reason the discrete geometric star exists (``TODO.md``).
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::galerkin();
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), h);   // sparse
+   auto s1d = HodgeStar::create(s1->range(), h);                        // its inverse, a solve
+   OpPtr L = hodge_laplacian(M->space(0, Orientation::Straight), h);
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.galerkin()
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+   L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
+
 Material Hodge star
 -------------------
 
@@ -386,7 +510,10 @@ permeability, ...) enters exterior calculus through the star:
 :cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`, or
 the diagonal entries of a diagonal tensor, and
 :cpp:func:`declib::HodgeStar::create` takes it as an optional third argument.
-The diagonal scheme multiplies the entry of every primal–dual pair
+The Galerkin star puts :math:`w` inside its mass matrix instead (see
+:ref:`galerkin-hodge-star`); the identities below hold for it too, except
+:math:`\star_w\star_w = \pm\bar w^2`. The diagonal scheme multiplies the
+entry of every primal–dual pair
 :math:`(\sigma, \star\sigma)` by one averaged value :math:`\bar w_\sigma`,
 
 .. math::
