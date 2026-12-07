@@ -46,7 +46,7 @@ using MapFunction = std::function<void(std::span<const Real> in, std::span<Real>
  *   the columns of the axes \f$A\f$ it spans.
  *
  * The map must preserve orientation (\f$\det J > 0\f$), so cells keep the
- * orientations of orientation.hpp. Mapped geometries are not orthogonal in
+ * orientations of their reference cells. Mapped geometries are not orthogonal in
  * general (is_orthogonal()), and then need a non-diagonal Hodge star.
  *
  * Only maps into the same dimension (\f$m = n\f$) are implemented;

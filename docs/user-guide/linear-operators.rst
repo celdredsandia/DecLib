@@ -267,7 +267,11 @@ Domain forms reach the boundary through the trace
 (:cpp:func:`declib::Form::boundary_values`).
 
 The diagonal star needs an orthogonal geometry
-(:cpp:func:`declib::Geometry::is_orthogonal`). Higher-order stars are
+(:cpp:func:`declib::Geometry::is_orthogonal`): a rectilinear geometry, or a
+mapped geometry with an orthogonal map such as polar coordinates or a
+stretched grid, where the measures are those of the curved cells (see
+:doc:`structured-grids`); on any other mapped geometry it throws
+:cpp:class:`declib::TypeError`. Higher-order stars are
 described below. ``HodgeScheme::Galerkin``, the
 mass matrix of tensor-product Whitney forms for mapped geometries, is not
 implemented yet.

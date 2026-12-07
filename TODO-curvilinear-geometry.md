@@ -669,7 +669,16 @@ Each step is its own pull request on a new branch:
 
 1. `MappedGeometry` + `AnalyticGeometry`: metric data, measures, de Rham
    (all variants), interpolant, stretched orthogonal maps (B.4), Python,
-   checkpoint (interpolant save), K.1.
+   checkpoint (interpolant save), K.1. **Done.** As built: dual vertices are
+   images of reference centres (`DualPlacement::ReferenceCentre`); the
+   checkpoint saves geometry kind `"analytic"` (reference grid, `orthogonal`,
+   a map fingerprint checked on loading, and the degree-2 coordinate nodes
+   in `coordinates/<stratum>`) without a format bump, and reloads only with
+   the map until step 2 adds `PolynomialGeometry`; the XDMF curvilinear mesh
+   (`2DSMesh`/`3DSMesh`, unsubdivided) came with it; measures and de Rham
+   maps are computed on the host from batched map calls, and the device
+   metric arrays of B.3 move to step 3, where the stars first need them;
+   `declib.post` raises `ValueError` on mapped meshes until step 2.
 2. `PolynomialGeometry` (CG degrees 1–3, `VertexGeometry`), the
    barycentric dual placement, periodic seams, Piola
    proxies, XDMF curvilinear output, `declib.post` curved plots, K.1, K.8.

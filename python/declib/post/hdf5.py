@@ -119,7 +119,7 @@ class MeshData:
         Raises
         ------
         ValueError
-            For a curvilinear (:class:`declib.AnalyticGeometry`) mesh, not supported yet.
+            For a curvilinear (:class:`declib.geometry.AnalyticGeometry`) mesh, not supported yet.
         """
         from declib.geometry import RectilinearGeometry
         from declib.mapping import GridMapping

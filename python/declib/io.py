@@ -132,9 +132,9 @@ class CheckpointFile:
         mesh, its decomposition is reused; otherwise PETSc chooses one.
         ``ranks`` (ranks per axis) overrides both.
 
-        A mesh with an :class:`~declib.AnalyticGeometry` needs its ``map``
+        A mesh with an :class:`~declib.geometry.AnalyticGeometry` needs its ``map``
         (and optionally ``jacobian``) again, with the signatures of
-        :class:`~declib.AnalyticGeometry`; the map is checked against the
+        :class:`~declib.geometry.AnalyticGeometry`; the map is checked against the
         saved mesh. Mirror of :cpp:func:`declib::CheckpointFile::load_manifold`.
 
         Raises
