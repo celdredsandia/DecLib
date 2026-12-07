@@ -67,7 +67,8 @@ curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
   operators reach boundary accuracy partly by choosing their own boundary
   norm weights; here that norm is fixed by the primal and dual measures, so
   a gain needs a geometry redesign near walls (modified wall measures or a
-  different dual-cell definition) together with the closure.
+  different dual-cell definition) together with the closure. Scripts and
+  results: `tools/studies/sbp-wall-closures/`.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
