@@ -1,0 +1,169 @@
+/**
+ * @file grid_mapped_geometry.hpp
+ * @brief Shared base of the structured mapped geometries: the image of a rectilinear reference grid.
+ */
+#pragma once
+
+#include <array>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <tuple>
+
+#include "declib/core/types.hpp"
+#include "declib/geometry/mapped_geometry.hpp"
+#include "declib/stag/axis_grid.hpp"
+#include "declib/stag/topology.hpp"
+
+namespace declib::stag {
+
+/// @brief The reference grid and placement options shared by every structured mapped geometry.
+template <int Dim>
+struct ReferenceGrid {
+    std::array<Real, Dim> lengths{}; ///< Reference extent \f$L_a\f$ per axis; zero entries mean 1.
+    std::array<Real, Dim> origin{};  ///< Low corner of the reference box.
+    /// Complex with uniform reference cells along each axis; ignored on periodic axes.
+    std::array<Complex, Dim> uniform = default_uniform();
+    /// Declare that the columns of the Jacobian are orthogonal (checked on creation).
+    bool orthogonal = false;
+    /// Where the dual vertices are: DualPlacement::ReferenceCentre (the
+    /// default) or DualPlacement::Barycentric.
+    DualPlacement dual_placement = DualPlacement::ReferenceCentre;
+
+    /// @brief Complex::Primal on every axis.
+    static constexpr std::array<Complex, Dim> default_uniform()
+    {
+        std::array<Complex, Dim> u{};
+        u.fill(Complex::Primal);
+        return u;
+    }
+};
+
+/**
+ * @brief A MappedGeometry of a structured grid: the image of a rectilinear
+ *        reference grid under a map \f$\Phi\f$.
+ *
+ * The reference grid is the grid a RectilinearGeometry with the same
+ * lengths, origin and uniform complexes would build: one AxisGrid per axis
+ * (reference_axis()). Every primal cell is the image of its reference cell,
+ * and measures, coordinates and the de Rham maps are integrals over the
+ * reference cells with the Jacobian of \f$\Phi\f$ (see MappedGeometry), so
+ * the tangents and normals of curved edges and faces change from one
+ * quadrature point to the next. Derived classes give \f$\Phi\f$ and its
+ * Jacobian: AnalyticGeometry (a smooth function) and PolynomialGeometry
+ * (continuous piecewise polynomials, one per primal \f$n\f$-cell).
+ *
+ * **Dual placement.** With DualPlacement::ReferenceCentre (the default) the
+ * dual vertex of a primal \f$n\f$-cell is the image of its reference
+ * centre, and every dual cell is the image of its reference dual cell. With
+ * DualPlacement::Barycentric the dual vertex is the barycentre of the
+ * (curved) primal \f$n\f$-cell, and a dual \f$k\f$-cell is made of one
+ * multilinear patch per primal \f$n\f$-cell it crosses, whose corners are
+ * the barycentres of the primal cells between its primal partner and that
+ * \f$n\f$-cell (the dual edge across a face goes from the barycentre of one
+ * cell through the barycentre of the face to the barycentre of the other).
+ * Barycentric dual cells close up exactly (Stokes' theorem holds on them),
+ * but at a curved boundary they lie on the polyhedral surface through the
+ * barycentres of the boundary faces, so the dual \f$n\f$-cells tile that
+ * surface rather than the curved domain. The interpolant and
+ * ProxyReconstruction read dual vertices at the reference centres in both
+ * placements (an \f$O(h^2)\f$ offset with barycentric placement).
+ *
+ * **Periodic axes.** On a periodic axis \f$a\f$ the map is shift periodic,
+ * \f$\Phi(\hat x + L_a e_a) = \Phi(\hat x) + s_a\f$ (period_shift()), zero
+ * for a closed map such as the angle of an annulus.
+ *
+ * Not implemented yet on these geometries (they throw TypeError): materials
+ * (pair_average()), the interior product and the operators built on it,
+ * VelocityGradient and the high-order Hodge star. The diagonal Hodge star
+ * needs an orthogonal map (ReferenceGrid::orthogonal).
+ *
+ * @tparam Dim Grid dimension (1, 2 or 3).
+ */
+template <int Dim>
+class GridMappedGeometry : public declib::MappedGeometry {
+public:
+    ~GridMappedGeometry() override;
+
+    /// @brief The reference grid along @p axis.
+    [[nodiscard]] const AxisGrid& reference_axis(int axis) const;
+    /// @brief Reference extent \f$L_a\f$ along @p axis.
+    [[nodiscard]] Real length(int axis) const;
+    /// @brief Low corner of the reference box along @p axis.
+    [[nodiscard]] Real origin(int axis) const;
+    /// @brief The complex with uniform reference cells along @p axis (Complex::Primal on periodic axes).
+    [[nodiscard]] Complex uniform_complex(int axis) const;
+    /// @brief The shift \f$s_a = \Phi(\hat x + L_a e_a) - \Phi(\hat x)\f$ of a periodic axis (zero otherwise).
+    [[nodiscard]] std::array<Real, Dim> period_shift(int axis) const;
+    /// @brief The reference grid and options this geometry was built with.
+    [[nodiscard]] const ReferenceGrid<Dim>& reference() const noexcept { return ref_; }
+
+    /**
+     * @brief Barycentre of a primal cell: \f$\int_\sigma x\, dA / |\sigma|\f$.
+     * @param axes Axes the cell spans (bit mask; 0 for a vertex).
+     * @param index Element index of the cell (ghost indices allowed).
+     */
+    [[nodiscard]] std::array<Real, Dim> barycentre(unsigned axes, std::array<int, Dim> index) const;
+
+    [[nodiscard]] int physical_dimension() const noexcept override { return Dim; }
+    [[nodiscard]] const declib::Topology& topology() const noexcept override;
+    [[nodiscard]] DualPlacement dual_placement() const noexcept override { return ref_.dual_placement; }
+    [[nodiscard]] const CellField& measure(CellSet cells) const override;
+    [[nodiscard]] const CellField& coordinates(Complex complex) const override;
+    [[nodiscard]] bool is_orthogonal() const noexcept override { return orthogonal_; }
+    void de_rham(const FormFunction& omega, Form& out, Quadrature quad = {}) const override;
+    void de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
+                          Quadrature quad = {}) const override;
+    /**
+     * @brief Evaluates a 0-form at physical points.
+     *
+     * Each point is first mapped back to reference coordinates (Newton's
+     * method on \f$\Phi\f$, started at the nearest dual vertex); the value
+     * is then interpolated as on a RectilinearGeometry, multilinearly in
+     * reference coordinates. Points outside the domain take the value at
+     * the nearest boundary point in reference coordinates.
+     */
+    [[nodiscard]] std::function<void(std::span<const Real>, std::span<Real>)>
+    interpolant(const Form& f) const override;
+    void de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad = {}) const override;
+
+protected:
+    /// @param piecewise True if \f$\Phi\f$ is only continuous across primal
+    ///        faces: integrals are then split at the primal planes.
+    GridMappedGeometry(std::shared_ptr<const Topology<Dim>> topology, const ReferenceGrid<Dim>& ref, bool piecewise,
+                       const char* who);
+    /// @brief Checks \f$\det J > 0\f$ and the declared orthogonality at the
+    ///        reference cell centres; with @p detect_shifts, also measures
+    ///        and checks the shift of each periodic axis. Collective.
+    void validate(bool detect_shifts);
+    /// @brief Shifts of the periodic axes, for derived classes that know them.
+    void set_period_shift(int axis, const std::array<Real, Dim>& s) { shifts_[axis] = s; }
+
+    std::shared_ptr<const Topology<Dim>> topology_;
+    ReferenceGrid<Dim> ref_;
+    std::array<AxisGrid, Dim> axes_;
+    std::array<std::array<Real, Dim>, Dim> shifts_{};
+    bool piecewise_ = false;
+    bool orthogonal_ = false;
+    const char* who_;
+
+private:
+    template <int D>
+    friend struct GridMappedAccess;
+
+    mutable std::mutex mutex_, bary_mutex_;
+    mutable std::map<std::pair<int, int>, std::unique_ptr<CellField>> measures_;
+    mutable std::map<int, std::unique_ptr<CellField>> coordinates_;
+    mutable std::map<std::tuple<unsigned, int, int, int>, std::array<Real, Dim>> barycentres_;
+};
+
+/**
+ * @brief The reference axis grids of a structured mapped geometry, padded to 3 axes.
+ *
+ * Returns nothing for any other geometry (use axis_grids() for a
+ * RectilinearGeometry).
+ */
+[[nodiscard]] std::optional<std::array<AxisGrid, 3>> reference_axis_grids(const declib::Geometry& geometry);
+
+} // namespace declib::stag

@@ -50,6 +50,8 @@
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
 #include "declib/stag/analytic_geometry.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
+#include "declib/stag/polynomial_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "declib/topology/cell_set.hpp"
 #include "declib/topology/topology.hpp"
