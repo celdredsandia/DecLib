@@ -116,8 +116,10 @@ struct HodgeOptions {
      * Krylov solver of the inverse direction of a non-diagonal pair
      * (HodgeScheme::HighOrder or HodgeScheme::Galerkin), relative tolerance
      * \f$10^{-12}\f$ by default. With no KSPOptions::preconditioner the
-     * high-order scheme preconditions with the diagonal star and the
-     * Galerkin scheme with its assembled matrix.
+     * high-order scheme runs GMRES preconditioned by the diagonal star; the
+     * Galerkin scheme flips the pairing signs and solves with its symmetric
+     * positive definite mass matrix by CG with Jacobi, unless
+     * KSPOptions::ksp_type or KSPOptions::pc_type say otherwise.
      */
     KSPOptions inverse_solver = default_inverse_solver();
 
@@ -258,7 +260,6 @@ public:
 
 private:
     HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material);
-    void build_galerkin();
     [[nodiscard]] Mat assemble_galerkin(MatType type) const;
 
     SpacePtr domain_;
@@ -270,8 +271,6 @@ private:
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
     Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)
-    int galerkin_proxy_ = 0;                            // 0 none, 1 one-form, 2 flux (detail::GalerkinProxy)
-    int galerkin_points_ = 2;                           // Gauss points per axis
 };
 
 /**

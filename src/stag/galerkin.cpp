@@ -71,8 +71,38 @@ int galerkin_default_points(const Geometry& geometry)
     return 5;
 }
 
+void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y)
+{
+    PetscInt dim = 0;
+    DECLIB_PETSC(DMGetDimension(ydm, &dim));
+    const int n = static_cast<int>(dim);
+    const unsigned all = (1u << n) - 1u;
+    const auto yl = stag::detail::local_layout(ydm);
+    const auto ys = stag::detail::slots_of(ydm, n);
+    Vec loc;
+    DECLIB_PETSC(DMGetLocalVector(ydm, &loc));
+    DECLIB_PETSC(VecSet(loc, 0));
+    PetscScalar* a;
+    DECLIB_PETSC(VecGetArray(loc, &a));
+    for (unsigned T = 0; T <= all; ++T) {
+        // Rows on stratum T pair with source cells spanning A.
+        const unsigned A = source == Complex::Primal ? T : (all & ~T);
+        if (std::popcount(A) != k) continue;
+        const int st = stag::detail::stratum_index(T, n);
+        const Real sg = complement_sign(A, n);
+        const auto b = stag::detail::owned_cells(ydm, T);
+        for (int kk = b.lo[2]; kk < b.hi[2]; ++kk)
+            for (int j = b.lo[1]; j < b.hi[1]; ++j)
+                for (int i = b.lo[0]; i < b.hi[0]; ++i)
+                    for (int c = 0; c < ncomp; ++c) a[yl.index(i, j, kk, ys.s[st][c])] = sg;
+    }
+    DECLIB_PETSC(VecRestoreArray(loc, &a));
+    DECLIB_PETSC(DMLocalToGlobal(ydm, loc, INSERT_VALUES, y));
+    DECLIB_PETSC(DMRestoreLocalVector(ydm, &loc));
+}
+
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q,
-                  const Material* material, GalerkinProxy proxy, MatType type)
+                  const Material* material, GalerkinProxy proxy, MatType type, bool row_signs)
 {
     const int n = geometry.topology().dimension();
     std::optional<std::array<AxisGrid, 3>> grids = stag::axis_grids(geometry);
@@ -194,7 +224,7 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     std::vector<int> fidx(static_cast<std::size_t>(nf * 3));
     std::vector<char> fowned(static_cast<std::size_t>(nf));
     std::vector<int> fsign(static_cast<std::size_t>(nf));
-    for (int f = 0; f < nf; ++f) fsign[f] = complement_sign(faces[f].axes, n);
+    for (int f = 0; f < nf; ++f) fsign[f] = row_signs ? complement_sign(faces[f].axes, n) : 1;
 
     int idx[3];
     for (idx[2] = lo[2]; idx[2] < hi[2]; ++idx[2])

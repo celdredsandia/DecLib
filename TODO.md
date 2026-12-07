@@ -52,11 +52,8 @@ materials. The discrete geometric and metric-averaged stars are steps 4 and
 - Galerkin star: assembled once on the host from batched Jacobian calls;
   the device metric data of plan B.3 (with distributed CG nodes) would
   move it to a Kokkos kernel.
-- Galerkin star: the inverse direction solves with GMRES preconditioned by
-  the assembled matrix (the plan said CG with Jacobi; the row signs of the
-  star make the stored matrix nonsymmetric, so CG would need the solve on
-  the sign-corrected mass matrix). An `is_symmetric()` query on operators
-  (plan G.3) is not added yet.
+- An `is_symmetric()` query on operators (plan G.3) is not added yet; the
+  Galerkin star's inverse direction uses CG on its mass matrix directly.
 - Galerkin star with barycentric dual vertices: the dual-sourced direction
   integrates over the images of the reference dual boxes, not over the
   barycentric dual cells (`O(h^2)`).

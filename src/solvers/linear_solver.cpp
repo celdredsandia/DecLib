@@ -334,6 +334,7 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     DECLIB_PETSC(KSPCreate(comm_, &ksp_));
     if (!options_.prefix.empty()) DECLIB_PETSC(KSPSetOptionsPrefix(ksp_, options_.prefix.c_str()));
     DECLIB_PETSC(KSPSetTolerances(ksp_, options_.rtol, options_.atol, PETSC_DEFAULT, options_.max_it));
+    if (!options_.ksp_type.empty()) DECLIB_PETSC(KSPSetType(ksp_, options_.ksp_type.c_str()));
     DECLIB_PETSC(KSPSetInitialGuessNonzero(ksp_, options_.initial_guess_nonzero ? PETSC_TRUE : PETSC_FALSE));
     setup_matrices();
     PC pc;
@@ -574,6 +575,7 @@ void LinearSolver::setup_transpose()
     DECLIB_PETSC(KSPSetOperators(ksp_t_, amat_t_, pmat_t_));
     if (!options_.prefix.empty()) DECLIB_PETSC(KSPSetOptionsPrefix(ksp_t_, options_.prefix.c_str()));
     DECLIB_PETSC(KSPSetTolerances(ksp_t_, options_.rtol, options_.atol, PETSC_DEFAULT, options_.max_it));
+    if (!options_.ksp_type.empty()) DECLIB_PETSC(KSPSetType(ksp_t_, options_.ksp_type.c_str()));
     PC pc;
     DECLIB_PETSC(KSPGetPC(ksp_t_, &pc));
     if (is_shell(pmat_t_))

@@ -35,8 +35,17 @@ enum class GalerkinProxy { None, OneForm, Flux };
 //
 // Collective on the DM's communicator. Throws TypeError for a geometry
 // without a structured reference grid.
+//
+// With `row_signs` false the rows are not multiplied by s_i: the result is
+// the symmetric positive definite mass matrix M itself, and the star is
+// D M with D = galerkin_row_signs().
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q,
-                  const Material* material, GalerkinProxy proxy, MatType type);
+                  const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true);
+
+// The row signs s_i of galerkin_star() from `source` k-forms, as the global
+// vector `y` of `ydm` (the layout of the range): complement_sign of the axes
+// of the source cell paired with each row.
+void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y);
 
 // The default number of Gauss points per axis for the Galerkin star on
 // `geometry`: 2 on rectilinear geometries (exact), p + 2 for CG coordinates

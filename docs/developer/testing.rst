@@ -123,7 +123,8 @@ machines with fewer cores.
    in the pairing, and the codifferential as the exact adjoint of
    :math:`d`, for both choices of the sparse direction, both mappings and
    orientations and every degree; assembled (two matrix types) and
-   transposed actions; the :math:`[1, 4, 1]/6` rows on uniform grids;
+   transposed actions; the inverse direction with another Krylov method
+   than its default CG; the :math:`[1, 4, 1]/6` rows on uniform grids;
    convergence of the star of the de Rham map on curved maps (second order
    periodic, first order next to walls in the max norm) and second-order
    Poisson problems (primal-hosted Dirichlet, dual-hosted natural) with

@@ -704,9 +704,11 @@ Each step is its own pull request on a new branch:
    `galerkin()`; the star is assembled once on the host
    (`src/stag/galerkin.cpp`) from batched Jacobian calls, so the device
    metric data of B.3 stays deferred (with distributed CG nodes); the
-   inverse direction solves with GMRES preconditioned by the assembled
-   matrix, not CG with Jacobi, because the row signs make the stored
-   matrix nonsymmetric, and `is_symmetric()` is not added; in dual cells
+   stored star is `D M` (pairing signs times the SPD mass matrix), so the
+   inverse direction flips the signs and solves with `M` by CG with
+   Jacobi (`KSPOptions` gained `ksp_type` and `pc_type`,
+   `LinearSolverOptions` `ksp_type`), and `is_symmetric()` is not added;
+   in dual cells
    cut at a wall the Whitney functions of the extended boundary cells are
    merged into the inner ones (constant extension), so the star stays SPD,
    exact for constants and linear, first order in the max norm next to

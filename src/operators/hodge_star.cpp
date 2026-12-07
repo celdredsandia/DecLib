@@ -28,6 +28,76 @@ void check_high_order(const FormSpace& domain, const HodgeOptions& o, const Mate
                         std::to_string(sw));
 }
 
+// The proxy a diagonal tensor material acts on in the Galerkin star of
+// forms of type t (TypeError if it does not apply).
+detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* material)
+{
+    if (!material || !material->is_tensor()) return detail::GalerkinProxy::None;
+    // The pair's straight form has degree k (straight source) or n - k; the
+    // reading names the degree whose proxy the tensor acts on.
+    const bool straight = t.orientation == Orientation::Straight;
+    const int ds = straight ? t.degree : n - t.degree;
+    const bool one = material->reading() == FieldKind::OneForm;
+    if (ds != (one ? 1 : n - 1))
+        throw TypeError("HodgeStar: a diagonal tensor read as " + std::string(one ? "a 1-form" : "an (n-1)-form") +
+                        " does not apply to the star of " + std::to_string(t.degree) +
+                        "-forms of this orientation; use a scalar coefficient");
+    // A straight source is the form of the reading; a twisted source is its star.
+    return straight == one ? detail::GalerkinProxy::OneForm : detail::GalerkinProxy::Flux;
+}
+
+// The Galerkin matrix from the forms of `from` to the rows of `to` (with
+// the row signs of the star, or the plain mass matrix).
+Mat galerkin_matrix(const FormSpace& from, const FormSpace& to, const HodgeOptions& o, const Material* material,
+                    MatType type, bool row_signs)
+{
+    const FormType& t = from.type();
+    const Geometry& G = from.manifold().geometry();
+    const int n = from.manifold().dimension();
+    const int q = o.quadrature_points > 0 ? o.quadrature_points : detail::galerkin_default_points(G);
+    return detail::galerkin_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(), q, material,
+                                 galerkin_proxy(t, n, material), type, row_signs);
+}
+
+// The Galerkin mass matrix M (without the row signs of the star) from the
+// forms of its domain to the layout of its range: symmetric positive
+// definite, so the inverse direction of a Galerkin pair solves with CG.
+class GalerkinMass final : public LinearOperator {
+public:
+    GalerkinMass(SpacePtr domain, SpacePtr range, const HodgeOptions& o, MaterialPtr material)
+        : domain_(std::move(domain)), range_(std::move(range)), options_(o), material_(std::move(material))
+    {
+        mat_ = galerkin_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, false);
+    }
+    ~GalerkinMass() override { MatDestroy(&mat_); }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(mat_, x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        DECLIB_PETSC(MatMultTranspose(mat_, y.global_vec(), x.global_vec()));
+    }
+    Mat assemble(MatType type) const override
+    {
+        return galerkin_matrix(*domain_, *range_, options_, material_.get(), type, false);
+    }
+    std::string name() const override
+    {
+        std::string s = "galerkin_mass" + std::to_string(domain_->type().degree);
+        return material_ ? s + "[" + material_->name() + "]" : s;
+    }
+
+private:
+    SpacePtr domain_, range_;
+    HodgeOptions options_;
+    MaterialPtr material_;
+    Mat mat_ = nullptr;
+};
+
 } // namespace
 
 HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material)
@@ -59,24 +129,38 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
             // The inverse direction: star star = (-1)^{k(n-k)} with the sparse star of the range.
             const int k = t.degree;
             const Scalar sign = (k * (n - k)) % 2 ? -1 : 1;
-            // The high-order stencil is a small perturbation of the diagonal
-            // star (its condition number stays below 2 after diagonal
-            // scaling), so a matrix-free Krylov solve preconditioned by the
-            // diagonal star converges in a few iterations and never
-            // assembles the stencil. The Galerkin mass matrix is assembled
-            // anyway and preconditions itself.
             KSPOptions ko = options_.inverse_solver;
-            if (high && !ko.preconditioner) ko.preconditioner = HodgeStar::create(range_);
             // With a material the inverse direction inverts the star of the
             // reciprocal material, so that both directions approximate w star
             // and star_w^{-1} = star_{1/w} as for the diagonal star.
             const MaterialPtr back = material_ ? material_->reciprocal() : nullptr;
+            if (galerkin) {
+                // The sparse star of the range is D M, with M the symmetric
+                // positive definite mass matrix and D = diag(+-1) the
+                // pairing signs, so its inverse is M^{-1} D: flip the signs,
+                // then solve with M by CG (Jacobi by default; the mass
+                // matrix is well conditioned).
+                const int r = n - k;
+                Form signs = domain_->zeros();
+                detail::galerkin_row_signs(domain_->dm(), to.complex, r, t.bundle.rank(), signs.global_vec());
+                if (ko.ksp_type.empty()) ko.ksp_type = KSPCG;
+                if (ko.pc_type.empty() && !ko.preconditioner) ko.pc_type = PCJACOBI;
+                const OpPtr mass = std::make_shared<const GalerkinMass>(range_, domain_, options_, back);
+                inverse_ = sign * (inverse(mass, ko) * diagonal(std::move(signs)));
+                return;
+            }
+            // The high-order stencil is a small perturbation of the diagonal
+            // star (its condition number stays below 2 after diagonal
+            // scaling), so a matrix-free Krylov solve preconditioned by the
+            // diagonal star converges in a few iterations and never
+            // assembles the stencil.
+            if (!ko.preconditioner) ko.preconditioner = HodgeStar::create(range_);
             inverse_ = sign * inverse(HodgeStar::create(range_, options_, back), ko);
             return;
         }
     }
     if (galerkin) {
-        build_galerkin();
+        galerkin_ = assemble_galerkin(MATAIJKOKKOS);
         return;
     }
 
@@ -108,38 +192,9 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     stencil_ = std::make_shared<const detail::StencilOp>(std::move(op));
 }
 
-void HodgeStar::build_galerkin()
-{
-    const FormType& t = domain_->type();
-    const int n = domain_->manifold().dimension();
-    const Geometry& G = domain_->manifold().geometry();
-    galerkin_proxy_ = 0;
-    if (material_ && material_->is_tensor()) {
-        // The pair's straight form has degree k (straight source) or n - k;
-        // the reading names the degree whose proxy the tensor acts on.
-        const bool straight = t.orientation == Orientation::Straight;
-        const int ds = straight ? t.degree : n - t.degree;
-        const bool one = material_->reading() == FieldKind::OneForm;
-        if (ds != (one ? 1 : n - 1))
-            throw TypeError("HodgeStar: a diagonal tensor read as " +
-                            std::string(one ? "a 1-form" : "an (n-1)-form") + " does not apply to the star of " +
-                            std::to_string(t.degree) + "-forms of this orientation; use a scalar coefficient");
-        // A straight source is the form of the reading; a twisted source is its star.
-        galerkin_proxy_ = (straight == one) ? 1 : 2;
-    }
-    const int q = options_.quadrature_points > 0 ? options_.quadrature_points : detail::galerkin_default_points(G);
-    galerkin_points_ = q;
-    galerkin_ = assemble_galerkin(MATAIJKOKKOS);
-}
-
 Mat HodgeStar::assemble_galerkin(MatType type) const
 {
-    const FormType& t = domain_->type();
-    const auto proxy = galerkin_proxy_ == 1   ? detail::GalerkinProxy::OneForm
-                       : galerkin_proxy_ == 2 ? detail::GalerkinProxy::Flux
-                                              : detail::GalerkinProxy::None;
-    return detail::galerkin_star(domain_->dm(), range_->dm(), domain_->manifold().geometry(), domain_->cells().complex,
-                                 t.degree, t.bundle.rank(), galerkin_points_, material_.get(), proxy, type);
+    return galerkin_matrix(*domain_, *range_, options_, material_.get(), type, true);
 }
 
 std::shared_ptr<const HodgeStar> HodgeStar::create(SpacePtr domain, HodgeOptions options, MaterialPtr material)

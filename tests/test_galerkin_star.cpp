@@ -104,6 +104,27 @@ TEST(GalerkinHodgeStar, BuildsOnNonOrthogonalMaps)
     }
 }
 
+// The inverse direction defaults to CG on the mass matrix; another Krylov
+// method chosen in HodgeOptions::inverse_solver gives the same result.
+TEST(GalerkinHodgeStar, InverseSolverOptions)
+{
+    for (int n = 2; n <= 3; ++n) {
+        const auto M = cases()[2].make(n, GridMapping::straight_on_primal());
+        for (int k = 0; k <= n; ++k) {
+            const auto V = M->space(k, Orientation::Twisted); // dual-hosted: the inverse direction
+            HodgeOptions g(HodgeScheme::Galerkin);
+            g.inverse_solver.ksp_type = KSPGMRES;
+            g.inverse_solver.pc_type = PCBJACOBI;
+            const auto a = HodgeStar::create(V, HodgeScheme::Galerkin);
+            const auto b = HodgeStar::create(V, g);
+            ASSERT_FALSE(a->is_sparse());
+            const Form x = test::random_form(V);
+            const Form ya = (*a)(x);
+            EXPECT_LT(test::diff_max(ya, (*b)(x)), 1e-9 * ya.norm_max()) << "n=" << n << " k=" << k;
+        }
+    }
+}
+
 // star star = (-1)^{k(n-k)}, <a, *b> = <b, *a> and <a, *a> > 0 for both
 // choices of the sparse direction of each pair, on every geometry.
 TEST(GalerkinHodgeStar, StarStarAndSymmetry)

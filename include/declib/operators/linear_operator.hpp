@@ -187,6 +187,8 @@ struct KSPOptions {
     Real rtol = 1e-10;              ///< Relative tolerance.
     OpPtr preconditioner = nullptr; ///< Operator assembled for the preconditioner (Jacobi when it is diagonal); null
                                     ///< uses the operator itself.
+    std::string ksp_type;           ///< Default `KSPType` (for example `KSPCG` for an SPD operator); empty: GMRES.
+    std::string pc_type;            ///< Default `PCType`; empty: Jacobi for a diagonal preconditioner, else PETSc's default.
 };
 
 // Operator algebra. Composition is lazy; each function checks space

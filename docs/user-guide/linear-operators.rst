@@ -424,10 +424,15 @@ pair. So :math:`\star\star = (-1)^{k(n-k)}`,
 :math:`\langle \alpha, \star\alpha \rangle > 0` and the adjointness of the
 codifferential hold exactly. The sparse direction is an assembled
 ``MATAIJKOKKOS`` matrix (``apply`` and ``apply_transpose`` are
-``MatMult`` and ``MatMultTranspose``); the inverse direction solves with
-GMRES preconditioned by that matrix (``HodgeOptions::inverse_solver``,
-relative tolerance :math:`10^{-12}`), and ``assemble()`` on it throws
-``TypeError``. With the barycentric dual placement the dual-sourced
+``MatMult`` and ``MatMultTranspose``). The stored matrix is :math:`DM`,
+with :math:`M` the symmetric positive definite mass matrix and
+:math:`D = \mathrm{diag}(s_{A_i})` the pairing signs, which differ between
+strata (so :math:`DM` is not symmetric on non-orthogonal maps, and
+indefinite in general); the inverse direction is
+:math:`(-1)^{k(n-k)} M^{-1} D`: it flips the signs and solves with
+:math:`M` by CG with Jacobi (``HodgeOptions::inverse_solver``, relative
+tolerance :math:`10^{-12}`; ``KSPOptions::ksp_type`` and ``pc_type``
+choose others). ``assemble()`` on it throws ``TypeError``. With the barycentric dual placement the dual-sourced
 direction still integrates over the images of the reference dual boxes, an
 :math:`O(h^2)` change of the dual cells.
 
