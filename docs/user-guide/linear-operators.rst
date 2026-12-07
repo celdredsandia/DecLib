@@ -341,10 +341,13 @@ the diagonal. So the factor stays symmetric, strictly diagonally dominant
 with a positive diagonal (hence positive definite), and reproduces
 constants; the irregular cells next to a wall (the half dual cells on
 uniform primal cells, the :math:`3h/2` primal cells and the cut dual cells
-on uniform dual cells) keep only the diagonal entry, the diagonal star.
+on uniform dual cells, the cells bounded by moved vertices on the shifted
+layouts) keep only the diagonal entry, the diagonal star. The shifted
+layouts exist for symmetric closures that keep the stars accurate at the
+walls; until those are in the kernel they are truncated the same way.
 Every identity above (:math:`\star\star = \pm 1`, symmetry and positivity,
-the adjoint codifferential) holds unchanged on bounded grids of both
-layouts.
+the adjoint codifferential) holds unchanged on bounded grids of every
+layout.
 
 **Accuracy.** On periodic grids, the star of the de Rham map against the
 de Rham map of the continuum star converges at orders 4 and 6 for every
@@ -354,7 +357,7 @@ Laplacian built from ``Full`` stars converges at the order of the stars.
 On bounded grids the cells next to the walls are first order in the max
 norm, as with the diagonal star, and about order 3/2 in the
 root-mean-square, with errors close to the diagonal star's; the Poisson
-problem stays second order on both layouts and both mappings (third order
+problem stays second order on every layout and both mappings (third order
 for values at cell centres on uniform primal cells), as with the diagonal
 star, with similar or smaller errors (``test_hodge_star.cpp``). Higher
 order up to the walls needs summation-by-parts closures (``TODO.md``).

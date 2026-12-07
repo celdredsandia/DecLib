@@ -120,6 +120,30 @@ Bundle bundle(const std::string& kind, int rank, const std::string& fiber)
     throw py::value_error("unsupported bundle kind " + kind);
 }
 
+// Axis layouts by name: "uniform_primal", "uniform_dual", "shifted_dual", "shifted_both".
+stag::AxisLayout axis_layout(const std::string& s)
+{
+    if (s == "uniform_primal") return stag::AxisLayout::UniformPrimal;
+    if (s == "uniform_dual") return stag::AxisLayout::UniformDual;
+    if (s == "shifted_dual") return stag::AxisLayout::ShiftedDual;
+    if (s == "shifted_both") return stag::AxisLayout::ShiftedBoth;
+    throw py::value_error("unknown axis layout: " + s);
+}
+
+const char* layout_name(stag::AxisLayout l)
+{
+    switch (l) {
+    case stag::AxisLayout::UniformDual:
+        return "uniform_dual";
+    case stag::AxisLayout::ShiftedDual:
+        return "shifted_dual";
+    case stag::AxisLayout::ShiftedBoth:
+        return "shifted_both";
+    default:
+        return "uniform_primal";
+    }
+}
+
 CellSet cellset(const std::string& c, int k) { return CellSet{complex_of(c), k}; }
 
 // ---------------------------------------------------------------- handles
@@ -632,7 +656,7 @@ PyTopology make_stag_topology(const std::vector<PetscInt>& cells, const std::vec
 }
 
 PyGeometry make_rectilinear_geometry(const PyTopology& t, const std::vector<Real>& lengths,
-                                     const std::vector<Real>& origin, const std::vector<std::string>& uniform)
+                                     const std::vector<Real>& origin, const std::vector<std::string>& layout)
 {
     const auto build = [&]<int Dim>() -> PyGeometry {
         auto topo = std::dynamic_pointer_cast<const stag::Topology<Dim>>(t.p);
@@ -641,7 +665,7 @@ PyGeometry make_rectilinear_geometry(const PyTopology& t, const std::vector<Real
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
-            o.uniform[a] = complex_of(uniform.at(a));
+            o.layout[a] = axis_layout(layout.at(a));
         }
         return {stag::RectilinearGeometry<Dim>::create(topo, o)};
     };
@@ -680,8 +704,7 @@ DualPlacement placement_of(const std::string& s)
 
 PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, const py::object& jacobian,
                                   const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                  const std::vector<std::string>& uniform, bool orthogonal,
-                                  const std::string& placement)
+                                  const std::vector<std::string>& layout, bool orthogonal, const std::string& placement)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -695,7 +718,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
-            o.uniform[a] = complex_of(uniform.at(a));
+            o.layout[a] = axis_layout(layout.at(a));
         }
         return {stag::AnalyticGeometry<Dim>::create(topo, o)};
     };
@@ -709,7 +732,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
 // A PolynomialGeometry from flat nodes (x fastest) or from a map.
 PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes, const py::object& map, int degree,
                                     const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                    const std::vector<std::string>& uniform, bool orthogonal,
+                                    const std::vector<std::string>& layout, bool orthogonal,
                                     const std::string& placement)
 {
     const int n = t.p->dimension();
@@ -723,7 +746,7 @@ PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
-            o.uniform[a] = complex_of(uniform.at(a));
+            o.layout[a] = axis_layout(layout.at(a));
         }
         if (!map.is_none()) return {stag::PolynomialGeometry<Dim>::interpolate(topo, py_map_function(map, Dim, Dim, "the map"), o)};
         auto arr = py::array_t<Real, py::array::c_style | py::array::forcecast>::ensure(nodes);
@@ -739,7 +762,7 @@ PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes
 
 // Reference node positions per axis of a polynomial geometry that would be built with these options.
 py::list polynomial_reference_nodes(const PyTopology& t, int degree, const std::vector<Real>& lengths,
-                                    const std::vector<Real>& origin, const std::vector<std::string>& uniform)
+                                    const std::vector<Real>& origin, const std::vector<std::string>& layout)
 {
     py::list out;
     const int n = t.p->dimension();
@@ -747,13 +770,9 @@ py::list polynomial_reference_nodes(const PyTopology& t, int degree, const std::
         const auto* s = dynamic_cast<const stag::Topology<Dim>*>(t.p.get());
         if (!s) throw TypeError("reference nodes need a structured topology");
         for (int a = 0; a < Dim; ++a) {
-            stag::AxisGrid g;
-            g.N = static_cast<int>(s->options().cells[a]);
-            g.periodic = s->periodic(a);
-            g.uniform = g.periodic ? Complex::Primal : complex_of(uniform.at(a));
-            g.origin = origin.at(a);
-            g.length = lengths.at(a) == 0 ? Real(1) : lengths.at(a);
-            g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+            const stag::AxisGrid g =
+                stag::AxisGrid::make(static_cast<int>(s->options().cells[a]), s->periodic(a), axis_layout(layout.at(a)),
+                                     origin.at(a), lengths.at(a) == 0 ? Real(1) : lengths.at(a));
             out.append(py::array_t<Real>(py::cast(stag::PolynomialGeometry<Dim>::reference_nodes(g, degree))));
         }
     };
@@ -789,21 +808,21 @@ py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_s
     return out;
 }
 
-// Reference lengths, origin, uniform complexes, whether a Jacobian was
+// Reference lengths, origin, axis layouts, whether a Jacobian was
 // given (analytic only) and periodic shifts of a structured mapped geometry.
 py::tuple mapped_extent(const PyGeometry& g)
 {
     const auto get = [&]<int Dim>(const stag::GridMappedGeometry<Dim>* u) -> py::tuple {
-        py::list lengths, origin, uniform, shifts;
+        py::list lengths, origin, layouts, shifts;
         for (int a = 0; a < Dim; ++a) {
             lengths.append(u->length(a));
             origin.append(u->origin(a));
-            uniform.append(u->uniform_complex(a) == Complex::Dual ? "dual" : "primal");
+            layouts.append(layout_name(u->layout(a)));
             const auto s = u->period_shift(a);
             shifts.append(std::vector<Real>(s.begin(), s.end()));
         }
         const auto* an = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(u);
-        return py::make_tuple(lengths, origin, uniform, an && an->has_jacobian(), shifts);
+        return py::make_tuple(lengths, origin, layouts, an && an->has_jacobian(), shifts);
     };
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<1>*>(g.p.get())) return get(u);
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<2>*>(g.p.get())) return get(u);
@@ -878,17 +897,17 @@ py::tuple stag_shape(const PyTopology& t)
     }
 }
 
-// Lengths, origin and uniform complexes of a rectilinear geometry.
+// Lengths, origin and axis layouts of a rectilinear geometry.
 py::tuple rectilinear_extent(const PyGeometry& g)
 {
     const auto get = [&]<int Dim>(const stag::RectilinearGeometry<Dim>* u) -> py::tuple {
-        py::list lengths, origin, uniform;
+        py::list lengths, origin, layouts;
         for (int a = 0; a < Dim; ++a) {
             lengths.append(u->length(a));
             origin.append(u->origin(a));
-            uniform.append(u->uniform_complex(a) == Complex::Dual ? "dual" : "primal");
+            layouts.append(layout_name(u->layout(a)));
         }
-        return py::make_tuple(lengths, origin, uniform);
+        return py::make_tuple(lengths, origin, layouts);
     };
     if (auto* u = dynamic_cast<const stag::RectilinearGeometry<1>*>(g.p.get())) return get(u);
     if (auto* u = dynamic_cast<const stag::RectilinearGeometry<2>*>(g.p.get())) return get(u);

@@ -33,8 +33,8 @@ TEST(Contract, LinearOperators)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
                 for (int k = 0; k <= n; ++k)
                     for (Orientation o : orientations) {
                         const auto V = M->space(k, o);
@@ -98,8 +98,8 @@ TEST(Contract, ProxyReconstruction)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
                 for (Orientation o : orientations) {
                     const auto L = [&](const std::string& op) { return label(n, m, periodic, op); };
                     // Proxies live in spaces without a pairing partner of the same layout.
@@ -115,9 +115,9 @@ TEST(Contract, ProxyReconstruction)
 TEST(Contract, WedgeProducts)
 {
     for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, uniform] : test::grid_kinds) {
+        for (const auto& [periodic, layout] : test::grid_kinds) {
             const auto M =
-                test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, uniform);
+                test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, layout);
             for (int k = 0; k <= n; ++k)
                 for (int l = 0; k + l <= n; ++l)
                     for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
@@ -139,9 +139,9 @@ TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
+            for (const auto& [periodic, layout] : test::grid_kinds) {
                 // At least 3 cells per rank on 4 ranks.
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
                 for (bool flux : {true, false}) {
                     const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                          : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
@@ -173,8 +173,8 @@ TEST(Contract, NonlinearOperators)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
                 const auto XS = M->space(n - 1, Orientation::Twisted);
                 const Form X = test::random_form(XS);
                 for (int k = 0; k <= n; ++k)
@@ -249,8 +249,8 @@ TEST(Contract, MaterialOperators)
     };
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
                 const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
                 MaterialSet ws;
                 for (int j = 0; j <= n; ++j) ws.set(j, w);
@@ -277,8 +277,8 @@ TEST(Contract, HighOrderHodgeStars)
     // bounded grids of both layouts.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 8, periodic, m, 1, PETSC_COMM_WORLD, 2, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 8, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
                 for (int order : {4, 6})
                     for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full}) {
                         const HodgeOptions h = HodgeOptions::high_order(order, v);
@@ -319,8 +319,8 @@ void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name)
     };
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (int g = 0; g < 4; ++g) {
-                const bool mapped = g == 3;
+            for (int g = 0; g <= static_cast<int>(std::size(test::grid_kinds)); ++g) {
+                const bool mapped = g == static_cast<int>(std::size(test::grid_kinds)); // the last one: a mapped grid
                 const bool periodic = mapped || test::grid_kinds[g].periodic;
                 std::shared_ptr<const DiscreteManifold> M;
                 if (mapped) {
@@ -330,7 +330,7 @@ void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name)
                         o.jacobian = pm.jacobian();
                     }, {4, 4, 4}, m);
                 } else {
-                    M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, test::grid_kinds[g].uniform);
+                    M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, test::grid_kinds[g].layout);
                 }
                 const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
                 const std::string where = mapped ? " mapped" : "";
@@ -382,9 +382,9 @@ TEST(Contract, BundleOperators)
     // The velocity gradient and Lie derivatives of tangent- and
     // cotangent-valued forms, on periodic and open grids.
     for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, uniform] : test::grid_kinds) {
+        for (const auto& [periodic, layout] : test::grid_kinds) {
             const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
-                                               PETSC_COMM_WORLD, 3, uniform);
+                                               PETSC_COMM_WORLD, 3, layout);
             for (bool flux : {true, false}) {
                 const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                      : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
@@ -416,8 +416,8 @@ TEST(Contract, PointwiseOperators)
     // random directions keep the densities in range.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 4, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 4, PETSC_COMM_WORLD, 1, layout);
                 for (int k : {0, n})
                     for (Orientation o : orientations) {
                         const auto V = M->space(k, o);
@@ -445,8 +445,8 @@ TEST(Contract, ComposedOperators)
     // Jacobians of operators with several outputs.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
                 const auto XS = M->space(n - 1, Orientation::Twisted);
                 const Form Xf = test::random_form(XS);
                 const Expr X = Expr::parameter(Xf, "X"), Xa = Expr::argument(XS, "X");

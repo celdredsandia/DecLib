@@ -1,6 +1,7 @@
 // Shared helpers for the C++ tests.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <memory>
 #include <numbers>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -18,20 +20,56 @@ namespace declib::test {
 
 inline constexpr Real pi = std::numbers::pi_v<Real>;
 
-// Grid kinds for operator identities: periodic, and bounded with uniform
-// primal or uniform dual cells along every axis.
+using stag::AxisLayout;
+
+// Grid kinds for operator identities: periodic, and bounded with each axis
+// layout along every axis (make_manifold raises the cell count to
+// stag::shifted_layout_min_cells for the shifted layouts).
 struct GridKind {
     bool periodic;
-    Complex uniform;
+    AxisLayout layout;
 };
-inline constexpr GridKind grid_kinds[] = {{true, Complex::Primal}, {false, Complex::Primal}, {false, Complex::Dual}};
+inline constexpr GridKind grid_kinds[] = {{true, AxisLayout::UniformPrimal},
+                                          {false, AxisLayout::UniformPrimal},
+                                          {false, AxisLayout::UniformDual},
+                                          {false, AxisLayout::ShiftedDual},
+                                          {false, AxisLayout::ShiftedBoth}};
 
-// A structured manifold on [0, L]^n with N cells per axis.
-inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, bool periodic,
-                                                             GridMapping mapping = GridMapping::straight_on_primal(),
-                                                             Real L = 1, MPI_Comm comm = PETSC_COMM_WORLD,
-                                                             int stencil_width = 1, Complex uniform = Complex::Primal)
+// The layouts of a bounded axis.
+inline constexpr AxisLayout bounded_layouts[] = {AxisLayout::UniformPrimal, AxisLayout::UniformDual,
+                                                 AxisLayout::ShiftedDual, AxisLayout::ShiftedBoth};
+
+// A short label for test messages.
+inline std::string layout_label(AxisLayout l)
 {
+    switch (l) {
+    case AxisLayout::UniformPrimal:
+        return "uniform primal";
+    case AxisLayout::UniformDual:
+        return "uniform dual";
+    case AxisLayout::ShiftedDual:
+        return "shifted dual";
+    default:
+        return "shifted both";
+    }
+}
+
+// A label for a grid kind: "periodic" or "bounded, <layout>".
+inline std::string grid_label(bool periodic, AxisLayout l)
+{
+    return periodic ? "periodic" : "bounded, " + layout_label(l);
+}
+
+// True for a shifted layout.
+inline bool is_shifted(AxisLayout l) { return l == AxisLayout::ShiftedDual || l == AxisLayout::ShiftedBoth; }
+
+// A structured manifold on [0, L]^n with N cells per axis (at least
+// stag::shifted_layout_min_cells on a bounded axis with a shifted layout).
+inline std::shared_ptr<const DiscreteManifold>
+make_manifold(int n, PetscInt N, bool periodic, GridMapping mapping = GridMapping::straight_on_primal(), Real L = 1,
+              MPI_Comm comm = PETSC_COMM_WORLD, int stencil_width = 1, AxisLayout layout = AxisLayout::UniformPrimal)
+{
+    if (!periodic && is_shifted(layout)) N = std::max<PetscInt>(N, stag::shifted_layout_min_cells);
     const auto b = periodic ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
     auto build = [&]<int Dim>() {
         typename stag::Topology<Dim>::Options o;
@@ -41,7 +79,7 @@ inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, 
         auto topo = stag::Topology<Dim>::create(comm, o);
         typename stag::RectilinearGeometry<Dim>::Options g;
         g.lengths.fill(L);
-        g.uniform.fill(uniform);
+        g.layout.fill(layout);
         auto geom = stag::RectilinearGeometry<Dim>::create(topo, g);
         return DiscreteManifold::create(topo, geom, mapping);
     };
@@ -53,16 +91,13 @@ inline std::shared_ptr<const DiscreteManifold> make_manifold(int n, PetscInt N, 
 }
 
 // A structured manifold on [0, L_0] x ... with its own cell count, length,
-// boundary and uniform complex per axis (spacing h_a = L_a / N_a, or
-// L_a / (N_a + 1) with uniform dual cells on a bounded axis).
-inline std::shared_ptr<const DiscreteManifold> make_box_manifold(int n, std::array<PetscInt, 3> cells,
-                                                                 std::array<Real, 3> lengths,
-                                                                 std::array<bool, 3> periodic,
-                                                                 GridMapping mapping = GridMapping::straight_on_primal(),
-                                                                 int stencil_width = 1,
-                                                                 std::array<Complex, 3> uniform = {Complex::Primal,
-                                                                                                   Complex::Primal,
-                                                                                                   Complex::Primal})
+// boundary and layout per axis (spacing h_a = L_a / N_a, or L_a / (N_a + 1)
+// with uniform dual cells on a bounded axis).
+inline std::shared_ptr<const DiscreteManifold>
+make_box_manifold(int n, std::array<PetscInt, 3> cells, std::array<Real, 3> lengths, std::array<bool, 3> periodic,
+                  GridMapping mapping = GridMapping::straight_on_primal(), int stencil_width = 1,
+                  std::array<AxisLayout, 3> layout = {AxisLayout::UniformPrimal, AxisLayout::UniformPrimal,
+                                                      AxisLayout::UniformPrimal})
 {
     auto build = [&]<int Dim>() {
         typename stag::Topology<Dim>::Options o;
@@ -71,7 +106,7 @@ inline std::shared_ptr<const DiscreteManifold> make_box_manifold(int n, std::arr
             o.cells[a] = cells[a];
             o.boundary[a] = periodic[a] ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
             g.lengths[a] = lengths[a];
-            g.uniform[a] = uniform[a];
+            g.layout[a] = layout[a];
         }
         o.stencil_width = stencil_width;
         auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);

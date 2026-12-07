@@ -472,9 +472,9 @@ TEST(Checkpoint, DualUniformLayout)
     REQUIRE_HDF5();
     TempFile tmp("dualuniform");
     const std::string xdmf = "declib_ckpt_dualuniform_np" + std::to_string(world_size()) + ".xmf";
-    const auto M = test::make_box_manifold(2, {4, 6, 1}, {1.0, 0.5, 1.0}, {false, true, true},
-                                           GridMapping::straight_on_primal(), 1,
-                                           {Complex::Dual, Complex::Dual, Complex::Primal});
+    const auto M = test::make_box_manifold(
+        2, {4, 6, 1}, {1.0, 0.5, 1.0}, {false, true, true}, GridMapping::straight_on_primal(), 1,
+        {test::AxisLayout::UniformDual, test::AxisLayout::UniformDual, test::AxisLayout::UniformPrimal});
     Form p = smooth_form(M->space(0, Orientation::Straight), 4);
     {
         auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Write);
@@ -499,6 +499,51 @@ TEST(Checkpoint, DualUniformLayout)
         // x: h = 1/5, walls at 0 and 1, interior vertices at (i + 1/2) h.
         EXPECT_NE(s.find(">0 0.30000000000000004 0.5 0.70000000000000007 1<"), std::string::npos) << s;
         EXPECT_NE(s.find("Name=\"p\""), std::string::npos);
+        std::remove(xdmf.c_str());
+    }
+}
+
+// The shifted layouts survive a round trip too, and are written as a
+// rectilinear XDMF mesh with the moved vertex planes.
+TEST(Checkpoint, ShiftedLayouts)
+{
+    REQUIRE_HDF5();
+    TempFile tmp("shifted");
+    const std::string xdmf = "declib_ckpt_shifted_np" + std::to_string(world_size()) + ".xmf";
+    using test::AxisLayout;
+    const auto M =
+        test::make_box_manifold(2, {6, 8, 1}, {1.0, 0.5, 1.0}, {false, false, true}, GridMapping::straight_on_primal(),
+                                1, {AxisLayout::ShiftedDual, AxisLayout::ShiftedBoth, AxisLayout::UniformPrimal});
+    Form p = smooth_form(M->space(0, Orientation::Straight), 4);
+    Form q = smooth_form(M->space(0, Orientation::Twisted), 5);
+    {
+        auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Write);
+        f->save(*M, "mesh");
+        f->save(p, "p");
+        f->save(q, "q");
+        f->write_xdmf(xdmf);
+    }
+    {
+        auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Read);
+        EXPECT_EQ(vdiff(f->load(M->space(0, Orientation::Straight), "p"), p), 0);
+        EXPECT_EQ(vdiff(f->load(M->space(0, Orientation::Twisted), "q"), q), 0);
+        // The same cells with other layouts are a different mesh.
+        for (const auto& other :
+             {std::array{AxisLayout::ShiftedBoth, AxisLayout::ShiftedBoth, AxisLayout::UniformPrimal},
+              std::array{AxisLayout::ShiftedDual, AxisLayout::UniformPrimal, AxisLayout::UniformPrimal}}) {
+            const auto Mo = test::make_box_manifold(2, {6, 8, 1}, {1.0, 0.5, 1.0}, {false, false, true},
+                                                    GridMapping::straight_on_primal(), 1, other);
+            EXPECT_THROW((void)f->load(Mo->space(0, Orientation::Straight), "p"), Error);
+        }
+    }
+    if (world_rank() == 0) {
+        std::ifstream in(xdmf);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string s = ss.str();
+        EXPECT_NE(s.find("2DRectMesh\" Dimensions=\"9 7\""), std::string::npos) << s;
+        // x: h = 1/6, primal vertices unmoved on the shifted-dual layout.
+        EXPECT_NE(s.find(">0 0.16666666666666666 0.33333333333333331 0.5 "), std::string::npos) << s;
         std::remove(xdmf.c_str());
     }
 }

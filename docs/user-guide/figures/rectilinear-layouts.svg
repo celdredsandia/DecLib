@@ -1,84 +1,210 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="330" viewBox="0 0 760 330">
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="600" viewBox="0 0 820 600">
 <defs></defs>
-<rect x="0" y="0" width="760" height="330" rx="8" fill="#ffffff"/>
-<text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111827" text-anchor="start" font-weight="bold">The two layouts of a bounded axis (N = 4 elements on [0, L])</text>
-<text x="20" y="57" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="start" font-weight="bold">uniform primal cells: h = L/N</text>
-<text x="20" y="100" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="start" font-weight="bold">primal</text>
-<text x="20" y="145" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">dual</text>
-<line x1="150" y1="95" x2="710" y2="95" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round"/>
-<circle cx="150" cy="95" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="138" y="83" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="290" cy="95" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="290" y="83" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="430" cy="95" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="430" y="83" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="570" cy="95" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="570" y="83" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="710" cy="95" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="722" y="83" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
-<line x1="150" y1="140" x2="218" y2="140" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="222" y1="140" x2="358" y2="140" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="362" y1="140" x2="498" y2="140" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="502" y1="140" x2="638" y2="140" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="642" y1="140" x2="710" y2="140" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<circle cx="220" cy="140" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="220" y="158" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
-<line x1="220" y1="95" x2="220" y2="140" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<circle cx="360" cy="140" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="360" y="158" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
-<line x1="360" y1="95" x2="360" y2="140" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<circle cx="500" cy="140" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="500" y="158" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
-<line x1="500" y1="95" x2="500" y2="140" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<circle cx="640" cy="140" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="640" y="158" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
-<line x1="640" y1="95" x2="640" y2="140" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<line x1="150" y1="69" x2="150" y2="166" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
-<line x1="710" y1="69" x2="710" y2="166" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
-<text x="220" y="85" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
-<text x="360" y="85" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
-<text x="640" y="85" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
-<text x="185" y="132" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">h/2</text>
-<text x="290" y="132" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
-<text x="675" y="132" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">h/2</text>
-<text x="20" y="187" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="start" font-weight="bold">uniform dual cells: h = L/(N+1)</text>
-<text x="20" y="230" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="start" font-weight="bold">primal</text>
-<text x="20" y="275" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">dual</text>
-<line x1="150" y1="225" x2="710" y2="225" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round"/>
-<circle cx="150" cy="225" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="138" y="213" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="318" cy="225" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="318" y="213" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="430" cy="225" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="430" y="213" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="542" cy="225" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="542" y="213" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
-<circle cx="710" cy="225" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
-<text x="722" y="213" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
-<line x1="150" y1="270" x2="260" y2="270" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="264" y1="270" x2="372" y2="270" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="376" y1="270" x2="484" y2="270" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="488" y1="270" x2="596" y2="270" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<line x1="600" y1="270" x2="710" y2="270" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
-<circle cx="262" cy="270" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="262" y="288" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
-<line x1="262" y1="225" x2="262" y2="270" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<circle cx="374" cy="270" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="374" y="288" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
-<line x1="374" y1="225" x2="374" y2="270" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<circle cx="486" cy="270" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="486" y="288" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
-<line x1="486" y1="225" x2="486" y2="270" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<circle cx="598" cy="270" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
-<text x="598" y="288" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
-<line x1="598" y1="225" x2="598" y2="270" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
-<line x1="150" y1="199" x2="150" y2="296" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
-<line x1="710" y1="199" x2="710" y2="296" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
-<text x="234" y="215" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">3h/2</text>
-<text x="374" y="215" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
-<text x="626" y="215" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1d4ed8" text-anchor="middle" font-weight="normal">3h/2</text>
-<text x="206" y="262" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
-<text x="318" y="262" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
-<text x="654" y="262" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
-<text x="20" y="312" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">The walls (black) cut dual cells in the first layout and leave irregular primal cells in the second; ghost layers mirror the interior.</text>
+<rect x="0" y="0" width="820" height="600" rx="8" fill="#ffffff"/>
+<text x="20" y="26" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#111827" text-anchor="start" font-weight="bold">The four layouts of a bounded axis (N = 6 elements on [0, L])</text>
+<text x="20" y="54" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="start" font-weight="bold">uniform primal (default): h = L/N</text>
+<text x="20" y="97" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="start" font-weight="bold">primal</text>
+<text x="20" y="142" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">dual</text>
+<line x1="170" y1="92" x2="790" y2="92" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round"/>
+<circle cx="170" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="158" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="273.33" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="273.33" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="376.67" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="376.67" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="480" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="480" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="583.33" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="583.33" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="686.67" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="686.67" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="790" cy="92" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="802" y="80" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">6</tspan><tspan dy="-3">​</tspan></text>
+<line x1="170" y1="137" x2="219.67" y2="137" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="223.67" y1="137" x2="323" y2="137" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="327" y1="137" x2="426.33" y2="137" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="430.33" y1="137" x2="529.67" y2="137" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="533.67" y1="137" x2="633" y2="137" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="637" y1="137" x2="736.33" y2="137" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="740.33" y1="137" x2="790" y2="137" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<circle cx="221.67" cy="137" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="221.67" y="155" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<line x1="221.67" y1="92" x2="221.67" y2="137" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="325" cy="137" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="325" y="155" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<line x1="325" y1="92" x2="325" y2="137" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="428.33" cy="137" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="428.33" y="155" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<line x1="428.33" y1="92" x2="428.33" y2="137" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="531.67" cy="137" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="531.67" y="155" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<line x1="531.67" y1="92" x2="531.67" y2="137" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="635" cy="137" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="635" y="155" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<line x1="635" y1="92" x2="635" y2="137" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="738.33" cy="137" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="738.33" y="155" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<line x1="738.33" y1="92" x2="738.33" y2="137" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<line x1="170" y1="66" x2="170" y2="163" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<line x1="790" y1="66" x2="790" y2="163" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<text x="221.67" y="108" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="195.83" y="129" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">h/2</text>
+<text x="325" y="108" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="273.33" y="129" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
+<text x="428.33" y="108" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="376.67" y="129" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
+<text x="20" y="182" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="start" font-weight="bold">uniform dual: h = L/(N+1)</text>
+<text x="20" y="225" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="start" font-weight="bold">primal</text>
+<text x="20" y="270" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">dual</text>
+<line x1="170" y1="220" x2="790" y2="220" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round"/>
+<circle cx="170" cy="220" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="158" y="208" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="302.86" cy="220" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="302.86" y="208" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="391.43" cy="220" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="391.43" y="208" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="480" cy="220" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="480" y="208" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="568.57" cy="220" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="568.57" y="208" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="657.14" cy="220" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="657.14" y="208" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="790" cy="220" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="802" y="208" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">6</tspan><tspan dy="-3">​</tspan></text>
+<line x1="170" y1="265" x2="256.57" y2="265" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="260.57" y1="265" x2="345.14" y2="265" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="349.14" y1="265" x2="433.71" y2="265" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="437.71" y1="265" x2="522.29" y2="265" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="526.29" y1="265" x2="610.86" y2="265" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="614.86" y1="265" x2="699.43" y2="265" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="703.43" y1="265" x2="790" y2="265" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<circle cx="258.57" cy="265" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="258.57" y="283" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<line x1="258.57" y1="220" x2="258.57" y2="265" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="347.14" cy="265" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="347.14" y="283" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<line x1="347.14" y1="220" x2="347.14" y2="265" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="435.71" cy="265" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="435.71" y="283" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<line x1="435.71" y1="220" x2="435.71" y2="265" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="524.29" cy="265" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="524.29" y="283" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<line x1="524.29" y1="220" x2="524.29" y2="265" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="612.86" cy="265" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="612.86" y="283" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<line x1="612.86" y1="220" x2="612.86" y2="265" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="701.43" cy="265" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="701.43" y="283" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<line x1="701.43" y1="220" x2="701.43" y2="265" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<line x1="170" y1="194" x2="170" y2="291" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<line x1="790" y1="194" x2="790" y2="291" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<text x="236.43" y="236" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">3h/2</text>
+<text x="214.29" y="257" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
+<text x="347.14" y="236" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="302.86" y="257" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
+<text x="435.71" y="236" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="391.43" y="257" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
+<text x="20" y="310" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="start" font-weight="bold">shifted dual: h = L/N, c<tspan dy="4" font-size="9.36">0</tspan><tspan dy="-4">​</tspan> and c<tspan dy="4" font-size="9.36">1</tspan><tspan dy="-4">​</tspan> moved</text>
+<text x="20" y="353" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="start" font-weight="bold">primal</text>
+<text x="20" y="398" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">dual</text>
+<line x1="170" y1="348" x2="790" y2="348" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round"/>
+<circle cx="170" cy="348" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="158" y="336" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="273.33" cy="348" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="273.33" y="336" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="376.67" cy="348" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="376.67" y="336" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="480" cy="348" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="480" y="336" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="583.33" cy="348" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="583.33" y="336" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="686.67" cy="348" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="686.67" y="336" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="790" cy="348" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="802" y="336" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">6</tspan><tspan dy="-3">​</tspan></text>
+<line x1="170" y1="393" x2="197.83" y2="393" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="201.83" y1="393" x2="340.53" y2="393" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="344.53" y1="393" x2="426.33" y2="393" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="430.33" y1="393" x2="529.67" y2="393" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="533.67" y1="393" x2="615.47" y2="393" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="619.47" y1="393" x2="758.17" y2="393" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="762.17" y1="393" x2="790" y2="393" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<circle cx="199.83" cy="393" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="199.83" y="411" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<line x1="199.83" y1="348" x2="199.83" y2="393" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="342.53" cy="393" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="342.53" y="411" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<line x1="342.53" y1="348" x2="342.53" y2="393" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="428.33" cy="393" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="428.33" y="411" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<line x1="428.33" y1="348" x2="428.33" y2="393" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="531.67" cy="393" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="531.67" y="411" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<line x1="531.67" y1="348" x2="531.67" y2="393" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="617.47" cy="393" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="617.47" y="411" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<line x1="617.47" y1="348" x2="617.47" y2="393" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="760.17" cy="393" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="760.17" y="411" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<line x1="760.17" y1="348" x2="760.17" y2="393" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<line x1="170" y1="322" x2="170" y2="419" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<line x1="790" y1="322" x2="790" y2="419" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<text x="221.67" y="364" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="184.91" y="385" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">0.29h</text>
+<text x="325" y="364" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="271.18" y="385" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">1.38h</text>
+<text x="428.33" y="364" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="385.43" y="385" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">0.83h</text>
+<text x="20" y="438" font-family="Helvetica, Arial, sans-serif" font-size="13" fill="#111827" text-anchor="start" font-weight="bold">shifted both: h = L/N, c<tspan dy="4" font-size="9.36">0</tspan><tspan dy="-4">​</tspan> and x<tspan dy="4" font-size="9.36">1</tspan><tspan dy="-4">​</tspan> moved</text>
+<text x="20" y="481" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1d4ed8" text-anchor="start" font-weight="bold">primal</text>
+<text x="20" y="526" font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#c2410c" text-anchor="start" font-weight="bold">dual</text>
+<line x1="170" y1="476" x2="790" y2="476" stroke="#1d4ed8" stroke-width="2.2" stroke-linecap="round"/>
+<circle cx="170" cy="476" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="158" y="464" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="258.86" cy="476" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="258.86" y="464" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="376.67" cy="476" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="376.67" y="464" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="480" cy="476" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="480" y="464" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="583.33" cy="476" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="583.33" y="464" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="701.14" cy="476" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="701.14" y="464" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<circle cx="790" cy="476" r="4" fill="#1d4ed8" stroke="none" stroke-width="1"/>
+<text x="802" y="464" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">x<tspan dy="3" font-size="7.92">6</tspan><tspan dy="-3">​</tspan></text>
+<line x1="170" y1="521" x2="197.83" y2="521" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="201.83" y1="521" x2="323" y2="521" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="327" y1="521" x2="426.33" y2="521" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="430.33" y1="521" x2="529.67" y2="521" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="533.67" y1="521" x2="633" y2="521" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="637" y1="521" x2="758.17" y2="521" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<line x1="762.17" y1="521" x2="790" y2="521" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-dasharray="6 3"/>
+<circle cx="199.83" cy="521" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="199.83" y="539" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">0</tspan><tspan dy="-3">​</tspan></text>
+<line x1="199.83" y1="476" x2="199.83" y2="521" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="325" cy="521" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="325" y="539" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">1</tspan><tspan dy="-3">​</tspan></text>
+<line x1="325" y1="476" x2="325" y2="521" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="428.33" cy="521" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="428.33" y="539" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">2</tspan><tspan dy="-3">​</tspan></text>
+<line x1="428.33" y1="476" x2="428.33" y2="521" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="531.67" cy="521" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="531.67" y="539" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">3</tspan><tspan dy="-3">​</tspan></text>
+<line x1="531.67" y1="476" x2="531.67" y2="521" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="635" cy="521" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="635" y="539" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">4</tspan><tspan dy="-3">​</tspan></text>
+<line x1="635" y1="476" x2="635" y2="521" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<circle cx="760.17" cy="521" r="4" fill="#c2410c" stroke="none" stroke-width="1"/>
+<text x="760.17" y="539" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="middle" font-weight="normal">c<tspan dy="3" font-size="7.92">5</tspan><tspan dy="-3">​</tspan></text>
+<line x1="760.17" y1="476" x2="760.17" y2="521" stroke="#d1d5db" stroke-width="1" stroke-linecap="round" stroke-dasharray="2 3"/>
+<line x1="170" y1="450" x2="170" y2="547" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<line x1="790" y1="450" x2="790" y2="547" stroke="#111827" stroke-width="1.4" stroke-linecap="round"/>
+<text x="214.43" y="492" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">0.86h</text>
+<text x="184.91" y="513" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">0.29h</text>
+<text x="317.76" y="492" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">1.14h</text>
+<text x="262.41" y="513" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">1.21h</text>
+<text x="428.33" y="492" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#1d4ed8" text-anchor="middle" font-weight="normal">h</text>
+<text x="376.67" y="513" font-family="Helvetica, Arial, sans-serif" font-size="10" fill="#c2410c" text-anchor="middle" font-weight="normal">h</text>
+<text x="20" y="582" font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#4b5563" text-anchor="start" font-weight="normal">Walls in black. Uniform primal cells cut the dual cells at the walls; the other layouts move vertices next to them. Ghost layers mirror the interior.</text>
 </svg>

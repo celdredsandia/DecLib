@@ -681,7 +681,16 @@ Everything else (the fixed-argument operators, adjoints, linearizations,
 assembled matrices, :cpp:class:`declib::ProxyReconstruction`,
 :cpp:class:`declib::VelocityGradient` and the fourth-order
 :cpp:class:`declib::DensityWeightedVelocity`) reads the same positions, so
-the two layouts can be mixed freely across axes.
+the layouts can be mixed freely across axes.
+
+The shifted layouts (``ShiftedDual`` and ``ShiftedBoth``) move vertices
+within two cells of each wall. The kernels read their positions the same
+way, within three cells of the wall. Centered and WENO5 keep their rates on
+both families. WENO3 approaches first order from below for :math:`k \ge 1`
+(also for dual-hosted forms). Upwind behaves as with uniform primal cells on
+``ShiftedDual``, whose primal cells stay uniform, and as with uniform dual
+cells on ``ShiftedBoth``, whose primal cells next to the wall are
+:math:`0.86h` and :math:`1.14h` wide.
 
 .. code-block:: cpp
 

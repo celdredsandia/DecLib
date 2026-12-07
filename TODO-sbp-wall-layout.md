@@ -241,6 +241,20 @@ Steps, each its own PR on Chris's go:
    - `HodgeScheme::HighOrder` on the shifted layouts uses truncation until
      step 3.
    - Docs for the layouts.
+   - Done (PR for this step): `AxisLayout` replaces `Options::uniform`
+     everywhere (no alias); checkpoint values `shifted_dual` and
+     `shifted_both` at format version 2, unknown values reported by the C++
+     and `declib.post` readers. Measured on the shifted layouts: the
+     diagonal-star Poisson problem is second order at full rate (no
+     approach from below, unlike uniform dual cells); truncated high-order
+     stars are first order in the max norm at the walls, like on the
+     uniform layouts (pre-asymptotic on the coarse test grids); centered
+     and WENO5 extrusion keep their rates; WENO3 approaches first order
+     from below for `k >= 1` (0.67, 0.86, 0.93 from 64 to 512 cells in 1D,
+     dual-hosted); upwind's Lie derivative of primal-hosted `k`-forms,
+     `k >= 1`, has the bounded wall error of uniform dual cells on
+     `ShiftedBoth` (its primal cells next to the wall are 0.86h and 1.14h
+     wide) and is first order on `ShiftedDual`.
 3. **Closures.**
    - Tables in `hodge_high_order`.
    - Star and Poisson tests (F).

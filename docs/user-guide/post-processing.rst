@@ -94,9 +94,11 @@ a dual vertex, a face centre for the dual edge through that face).
 :meth:`~declib.post.hdf5.FormData.measures` gives the measure of each cell
 behind a value, primal or dual; dual cells crossing a boundary plane of a
 non-periodic axis end at the boundary (half cells along that axis, unless it
-has uniform dual cells, whose boundary elements are :math:`3h/2` wide; meshes
-of both layouts load, and :func:`~declib.post.fields.proxy` interpolates from
-the actual positions on the second, as the C++ reconstruction does).
+has uniform dual cells, whose boundary elements are :math:`3h/2` wide, or a
+shifted layout, whose cells next to the wall follow the moved vertices;
+meshes of every layout load (:attr:`~declib.post.hdf5.MeshData.layout`),
+and :func:`~declib.post.fields.proxy` interpolates from the actual positions
+on the irregular ones, as the C++ reconstruction does).
 
 Only the requested steps are read from disk. For series too large for
 memory, :func:`~declib.post.hdf5.open_series` keeps the file open and reads
