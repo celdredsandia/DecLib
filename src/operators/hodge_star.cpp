@@ -2,31 +2,81 @@
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
-#include "stag/stencil.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "stag/stencil.hpp"
 
 namespace declib {
 
-HodgeStar::HodgeStar(SpacePtr domain, HodgeScheme scheme, MaterialPtr material)
-    : domain_(std::move(domain)), scheme_(scheme), material_(std::move(material))
+namespace {
+
+// Validate a high-order star of order 4 or 6 on `domain`.
+void check_high_order(const FormSpace& domain, const HodgeOptions& o, const MaterialPtr& material)
+{
+    if (material) throw TypeError("HodgeStar: the high-order scheme does not support a material yet");
+    const DiscreteManifold& M = domain.manifold();
+    const int n = M.dimension();
+    const auto axes = stag::axis_grids(M.geometry());
+    if (!axes) throw TypeError("HodgeStar: the high-order scheme needs a rectilinear geometry");
+    for (int a = 0; a < n; ++a)
+        if (!(*axes)[a].periodic)
+            throw TypeError("HodgeStar: the high-order scheme on a non-periodic axis is not implemented yet");
+    PetscInt sw = 0;
+    DECLIB_PETSC(DMStagGetStencilWidth(domain.dm(), &sw));
+    if (sw < o.order / 2 - 1)
+        throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(o.order) +
+                        " needs a topology stencil width of at least " + std::to_string(o.order / 2 - 1) + ", not " +
+                        std::to_string(sw));
+}
+
+} // namespace
+
+HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material)
+    : domain_(std::move(domain)), options_(options), material_(std::move(material))
 {
     detail::require_domain_space(*domain_, "HodgeStar", "BoundaryHodgeStar");
     const FormType& t = domain_->type();
     const DiscreteManifold& M = domain_->manifold();
     const Geometry& G = M.geometry();
     const int n = M.dimension();
-    if (scheme_ != HodgeScheme::Diagonal)
-        throw TypeError("HodgeStar: only the Diagonal scheme is implemented so far");
+    if (options_.scheme == HodgeScheme::Galerkin)
+        throw TypeError("HodgeStar: the Galerkin scheme is not implemented yet");
+    if (options_.scheme == HodgeScheme::HighOrder && options_.order != 2 && options_.order != 4 && options_.order != 6)
+        throw TypeError("HodgeStar: the order of the high-order scheme must be 2, 4 or 6, not " +
+                        std::to_string(options_.order));
     if (!G.is_orthogonal()) throw TypeError("HodgeStar: the Diagonal scheme needs an orthogonal geometry");
     if (M.topology().backend() != Backend::Stag) throw Error("HodgeStar: only structured grids are supported");
     range_ = M.space(n - t.degree, opposite(t.orientation), t.bundle);
 
-    // Both forms sit on the same primal strata; the star is the ratio of the
-    // range cell measure to the domain cell measure.
     const CellSet from = domain_->cells();
     const CellSet to = range_->cells();
-    auto op = detail::hodge_stencil(n, from.complex, t.degree, t.bundle.rank());
+    const bool high = !options_.is_diagonal();
+    if (high) {
+        check_high_order(*domain_, options_, material_);
+        const int ks = from.complex == Complex::Primal ? t.degree : n - t.degree;
+        if (options_.sparse_source(ks, n) != from.complex) {
+            // The inverse direction: star star = (-1)^{k(n-k)} with the stencil of the range.
+            const int k = t.degree;
+            const Scalar sign = (k * (n - k)) % 2 ? -1 : 1;
+            // The stencil is a small perturbation of the diagonal star (its
+            // condition number stays below 2 after diagonal scaling), so a
+            // matrix-free Krylov solve preconditioned by the diagonal star
+            // converges in a few iterations and never assembles the stencil.
+            KSPOptions ko;
+            ko.rtol = 1e-12;
+            ko.preconditioner = HodgeStar::create(range_);
+            inverse_ = sign * inverse(HodgeStar::create(range_, options_), ko);
+            return;
+        }
+    }
+
+    // Both forms sit on the same primal strata; the star is the ratio of the
+    // range cell measure to the domain cell measure (constant per stratum on
+    // the periodic axes of a high-order star), times the high-order stencil.
+    auto op = high ? detail::high_order_hodge_stencil(n, from.complex, t.degree, t.bundle.rank(), options_.order,
+                                                      options_.variant == HighOrderVariant::Full)
+                   : detail::hodge_stencil(n, from.complex, t.degree, t.bundle.rank());
     op.scale_num = G.measure(to).local_vec();
     op.scale_den = G.measure(from).local_vec();
     if (material_) {
@@ -44,15 +94,15 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeScheme scheme, MaterialPtr material)
     stencil_ = std::make_shared<const detail::StencilOp>(std::move(op));
 }
 
-std::shared_ptr<const HodgeStar> HodgeStar::create(SpacePtr domain, HodgeScheme scheme, MaterialPtr material)
+std::shared_ptr<const HodgeStar> HodgeStar::create(SpacePtr domain, HodgeOptions options, MaterialPtr material)
 {
     if (!domain) throw Error("HodgeStar::create: null space");
-    return std::shared_ptr<const HodgeStar>(new HodgeStar(std::move(domain), scheme, std::move(material)));
+    return std::shared_ptr<const HodgeStar>(new HodgeStar(std::move(domain), options, std::move(material)));
 }
 
 HodgeStar::~HodgeStar() { VecDestroy(&weighted_num_); }
 
-HodgeScheme HodgeStar::scheme() const noexcept { return scheme_; }
+HodgeScheme HodgeStar::scheme() const noexcept { return options_.scheme; }
 
 const SpacePtr& HodgeStar::domain() const noexcept { return domain_; }
 
@@ -61,16 +111,36 @@ const SpacePtr& HodgeStar::range() const noexcept { return range_; }
 void HodgeStar::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
+    if (inverse_) {
+        inverse_->apply(x, y);
+        return;
+    }
     stencil_->apply(x, y);
 }
 
-Mat HodgeStar::assemble(MatType type) const { return stencil_->assemble(domain_->dm(), range_->dm(), type); }
+void HodgeStar::apply_transpose(const Form& y, Form& x) const
+{
+    if (inverse_) {
+        inverse_->apply_transpose(y, x);
+        return;
+    }
+    LinearOperator::apply_transpose(y, x);
+}
 
-bool HodgeStar::is_diagonal() const noexcept { return scheme_ == HodgeScheme::Diagonal; }
+Mat HodgeStar::assemble(MatType type) const
+{
+    if (inverse_)
+        throw TypeError("HodgeStar: " + name() +
+                        " is the inverse of a sparse high-order star (a dense matrix) and cannot be assembled");
+    return stencil_->assemble(domain_->dm(), range_->dm(), type);
+}
+
+bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && options_.is_diagonal(); }
 
 std::string HodgeStar::name() const
 {
     std::string s = "star" + std::to_string(domain_->type().degree);
+    if (!options_.is_diagonal()) s += "_ho" + std::to_string(options_.order) + (inverse_ ? "_inv" : "");
     return material_ ? s + "[" + material_->name() + "]" : s;
 }
 

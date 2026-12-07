@@ -277,6 +277,8 @@ struct LinearSolverOptions {
     bool initial_guess_nonzero = false;      ///< Start the iteration from the solution form's values.
     bool essential_conditions = true;        ///< Impose the essential conditions of the domain spaces.
     std::string mat_type;                    ///< Matrix type; empty: `MATAIJKOKKOS` for single forms, `MATNEST` for block systems, or `-<prefix>declib_mat_type`.
+    std::string pc_type; ///< Default `PCType` of a single-form solve, before the options database (`-<prefix>pc_type`)
+                         ///< is read; empty: PETSc's default.
     /**
      * @brief How the components of a block system are grouped into the
      *        splits of `PCFIELDSPLIT`, by component name; empty for one split

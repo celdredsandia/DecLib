@@ -4,7 +4,9 @@
  */
 #pragma once
 
+#include <array>
 #include <memory>
+#include <optional>
 
 #include "declib/core/types.hpp"
 #include "declib/forms/form_space.hpp"
@@ -31,8 +33,89 @@ enum class HodgeScheme {
      * inverse is a solve. Not implemented yet.
      */
     Galerkin,
-    /// Wider-stencil, higher-order stars. Reserved.
+    /**
+     * Wider-stencil stars of order 4 or 6 (HodgeOptions::order) on
+     * rectilinear geometries: the diagonal ratio of measures composed with
+     * one-dimensional cell-average-to-point deconvolutions along the axes
+     * of the source cells (and point-to-cell-average convolutions along the
+     * axes of the target cells with HighOrderVariant::Full), combined as a
+     * tensor product. Symmetric positive definite up to the measure
+     * scalings. Of each primal-dual pair one direction is this sparse
+     * stencil and the other its exact inverse, a Krylov solve
+     * (HodgeOptions::sparse_from), so \f$\star\star = (-1)^{k(n-k)}\f$ and
+     * the codifferential is the exact adjoint of \f$d\f$. Periodic axes
+     * only so far; non-periodic axes are not implemented yet.
+     */
     HighOrder
+};
+
+/// @brief Which target the high-order Hodge star aims at (HodgeScheme::HighOrder).
+enum class HighOrderVariant {
+    /**
+     * Deconvolve along the source cell's axes only: the result is the point
+     * value of the continuum star at the centre of the target cell times
+     * its measure. Exact to the order for target 0-cells and second order
+     * as an integral over larger target cells; the stars of PAM
+     * (`hodge_star.h`), combined as a tensor product instead of a sum.
+     */
+    Pam,
+    /// Also convolve along the target cell's axes: the integral over the target cell, to the order.
+    Full
+};
+
+/**
+ * @brief Discretization of a Hodge star: the scheme and, for
+ *        HodgeScheme::HighOrder, its order, variant and directions.
+ *
+ * Implicitly constructible from HodgeScheme, so every function that takes
+ * a HodgeOptions also takes a plain scheme. One HodgeOptions passed to
+ * codifferential() or hodge_laplacian() fixes every star they build
+ * consistently.
+ */
+struct HodgeOptions {
+    HodgeScheme scheme = HodgeScheme::Diagonal; ///< The discretization.
+    int order = 4;                              ///< 2, 4 or 6 for HodgeScheme::HighOrder (2 is the diagonal star).
+    HighOrderVariant variant = HighOrderVariant::Pam; ///< The target of the high-order star.
+    /**
+     * Per primal cell dimension \f$k_s = 0, \dots, 3\f$ of a primal-dual
+     * pair: the complex whose cells are the source of the sparse stencil
+     * star of that pair (Complex::Primal: primal \f$\to\f$ dual is the
+     * stencil and dual \f$\to\f$ primal its inverse, a solve;
+     * Complex::Dual the reverse). Unset: the direction whose source cells
+     * span more axes, primal \f$\to\f$ dual on a tie (\f$k_s = n/2\f$),
+     * which gives PAM's \f$H_1\f$, \f$H_2\f$ and \f$\bar H_2\f$.
+     */
+    std::array<std::optional<Complex>, 4> sparse_from{};
+
+    /// @brief Options for @p s with the defaults above.
+    HodgeOptions(HodgeScheme s = HodgeScheme::Diagonal) : scheme(s) {} // NOLINT(google-explicit-constructor)
+
+    /// @brief The high-order star of @p order and @p variant.
+    static HodgeOptions high_order(int order = 4, HighOrderVariant variant = HighOrderVariant::Pam)
+    {
+        HodgeOptions o(HodgeScheme::HighOrder);
+        o.order = order;
+        o.variant = variant;
+        return o;
+    }
+
+    /**
+     * @brief The complex that is the source of the sparse star of the pair
+     *        of primal \f$k_s\f$-cells in dimension @p n (sparse_from, or
+     *        the default rule).
+     */
+    [[nodiscard]] Complex sparse_source(int ks, int n) const
+    {
+        if (ks >= 0 && ks < 4 && sparse_from[static_cast<std::size_t>(ks)])
+            return *sparse_from[static_cast<std::size_t>(ks)];
+        return ks >= n - ks ? Complex::Primal : Complex::Dual;
+    }
+
+    /// @brief True for a star that is a ratio of measures (the Diagonal scheme, or HighOrder of order 2).
+    [[nodiscard]] bool is_diagonal() const noexcept
+    {
+        return scheme == HodgeScheme::Diagonal || (scheme == HodgeScheme::HighOrder && order == 2);
+    }
 };
 
 /**
@@ -67,15 +150,18 @@ public:
     /**
      * @brief Build \f$\star\f$ on @p domain.
      * @param domain Space of \f$k\f$-forms of either orientation.
-     * @param scheme Discretization.
+     * @param options Discretization (a HodgeScheme converts to it).
      * @param material Optional material coefficient (null: \f$w = 1\f$).
      * @return Operator with range `manifold.space(n-k, opposite orientation, same bundle)`.
-     * @throws TypeError if @p scheme does not support the geometry, if
+     * @throws TypeError if the scheme does not support the geometry, if
      *         @p material lives on another geometry, or for a tensor
-     *         material on a degree with no proxy axis (see Material).
+     *         material on a degree with no proxy axis (see Material); for
+     *         HodgeScheme::HighOrder also with an order other than 2, 4 or
+     *         6 and, at orders 4 and 6, with a material, a non-periodic
+     *         axis, a non-rectilinear geometry or a topology stencil width
+     *         below `order / 2 - 1`.
      */
-    [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain,
-                                                                 HodgeScheme scheme = HodgeScheme::Diagonal,
+    [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain, HodgeOptions options = {},
                                                                  MaterialPtr material = nullptr);
 
     ~HodgeStar() override;
@@ -83,23 +169,35 @@ public:
     /// @brief The discretization in use.
     [[nodiscard]] HodgeScheme scheme() const noexcept;
 
+    /// @brief The options it was built with.
+    [[nodiscard]] const HodgeOptions& options() const noexcept { return options_; }
+
+    /**
+     * @brief True if this direction is the sparse stencil of a high-order
+     *        pair (or a diagonal star); false for the inverse, a solve.
+     */
+    [[nodiscard]] bool is_sparse() const noexcept { return !inverse_; }
+
     /// @brief The material coefficient, or null for \f$w = 1\f$.
     [[nodiscard]] const MaterialPtr& material() const noexcept { return material_; }
 
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
+    void apply_transpose(const Form& y, Form& x) const override;
+    /// @throws TypeError for the inverse direction of a high-order pair (a dense matrix).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override;
     [[nodiscard]] std::string name() const override;
 
 private:
-    HodgeStar(SpacePtr domain, HodgeScheme scheme, MaterialPtr material);
+    HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material);
 
     SpacePtr domain_;
     SpacePtr range_;
-    HodgeScheme scheme_;
+    HodgeOptions options_;
     MaterialPtr material_;
+    OpPtr inverse_;              // the inverse direction: (-1)^{k(n-k)} (star of the range)^{-1}
     Vec weighted_num_ = nullptr; // measure(range) * pair weights, when weighted
     std::shared_ptr<const detail::StencilOp> stencil_;
 };

@@ -546,9 +546,19 @@ Each step is its own pull request on a new branch, with its tests and docs.
    uniform primal cells); dual-hosted k-forms stay first order next to the
    walls, and dual-hosted 0-forms drop from third to second order for WENO5
    (the trace splits the cut cells of d alpha). Recorded in `TODO.md`.
-4. **High-order Hodge stars, periodic:** `HodgeOptions`, the 1D tables,
+4. **(Done.) High-order Hodge stars, periodic:** `HodgeOptions`, the 1D tables,
    the sweep kernel, transpose, assembly, the inverse direction, Python;
-   I.5 (periodic), I.6.
+   I.5 (periodic), I.6. Deviations from G.4: the stencil is one fused
+   tensor-product `StencilOp` kernel (rows of up to 125 terms) rather than
+   one sweep per axis, and it assembles through the same terms; the
+   transpose of the sparse star uses its assembled matrix (the default of
+   `LinearOperator`; a matrix-free kernel is a `TODO.md` item); the inverse
+   is a matrix-free GMRES solve preconditioned by the diagonal star
+   (Jacobi, via the new `LinearSolverOptions::pc_type`), which never
+   assembles the stencil. Measured on periodic grids: `Full` converges at
+   orders 4 and 6 for every degree in both directions; `Pam` at the order
+   for 0- and n-forms and at order 2 for the degrees in between; the Hodge
+   Laplacian with `Full` stars at the order of the stars.
 5. **High-order Hodge stars on bounded grids:** the symmetric truncation
    on both layouts, measured rates, docs; delete this file and update
    `TODO.md`.
