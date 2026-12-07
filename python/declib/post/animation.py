@@ -165,7 +165,7 @@ def _limit_kwargs(plot, limits, first, kw):
     if plot is plot_vector_2d and style != "magnitude" and "scale" not in kw:
         m = first.mesh
         stride = kw.get("stride") or C.default_stride(m.cells)
-        out["scale"] = max(hi, 1e-300) / (0.9 * stride * min(m.spacing))
+        out["scale"] = max(hi, 1e-300) / (0.9 * stride * m.min_spacing())
         out["stride"] = stride
     if plot is plot_scalar_3d or (plot is plot_vector_3d and style == "magnitude"):
         out.setdefault("clim", (lo, hi))
@@ -174,7 +174,7 @@ def _limit_kwargs(plot, limits, first, kw):
         stride = kw.get("stride") or C.default_stride(m.cells, 16)
         out.setdefault("clim", (0.0, hi))
         if "scale" not in kw:
-            out["scale"] = 0.9 * stride * min(m.spacing) / max(hi, 1e-300)
+            out["scale"] = 0.9 * stride * m.min_spacing() / max(hi, 1e-300)
         out["stride"] = stride
     return out
 

@@ -60,8 +60,8 @@ def close_periodic(v: np.ndarray, x: list[np.ndarray], mesh, mask: int):
     for a in range(mesh.dim):
         if mesh.periodic[a] and not (mask >> a & 1):
             v = np.concatenate([v, np.take(v, [0], axis=a)], axis=a)
-            x = [np.concatenate([c, np.take(c, [0], axis=a) + (mesh.lengths[a] if b == a else 0.0)], axis=a)
-                 for b, c in enumerate(x)]
+            shift = mesh.period_shift(a)
+            x = [np.concatenate([c, np.take(c, [0], axis=a) + shift[b]], axis=a) for b, c in enumerate(x)]
     return v, x
 
 

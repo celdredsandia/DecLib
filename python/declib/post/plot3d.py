@@ -36,10 +36,14 @@ def image_grid(mesh: MeshData):
     """A pyvista grid with the mesh's vertices as points and elements as cells.
 
     A ``pyvista.ImageData`` when every axis has uniform primal cells, a
-    ``pyvista.RectilinearGrid`` otherwise; both take point and cell data in
+    ``pyvista.RectilinearGrid`` otherwise, and a ``pyvista.StructuredGrid``
+    of the mapped vertices on a mapped mesh; all take point and cell data in
     the same (x fastest) order.
     """
     pv = _pv()
+    if mesh.mapped:
+        grids = np.meshgrid(*(mesh.vertex_coordinates(a) for a in range(mesh.dim)), indexing="ij")
+        return pv.StructuredGrid(*mesh.map_arrays(*grids))
     if any(mesh.dual_uniform(a) for a in range(mesh.dim)):
         return pv.RectilinearGrid(*(mesh.vertex_coordinates(a) for a in range(mesh.dim)))
     return pv.ImageData(dimensions=tuple(N + 1 for N in mesh.cells), spacing=mesh.spacing, origin=mesh.origin)
@@ -265,7 +269,7 @@ def _draw_vector_3d(data: FormData, step: int = -1, *, kind=None, style: str = "
     else:
         stride = C.default_stride(m.cells, 16) if stride is None else int(stride)
         cloud, sl = _glyph_source(v, step, fc, stride)
-        h = min(m.spacing)
+        h = m.min_spacing()
         vmax = float(cloud["magnitude"].max()) or 1.0
         factor = (0.9 * stride * h / vmax) if scale is None else scale
         glyphs = cloud.glyph(orient="vectors", scale="magnitude", factor=factor)

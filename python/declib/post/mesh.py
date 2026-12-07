@@ -184,17 +184,19 @@ def _plot_mpl(m, data, complexes, entities, q_on, order, tangents, normals, labe
     import matplotlib.pyplot as plt
     from matplotlib.collections import LineCollection, PolyCollection
 
+    lo, hi = m.bounds()
+    ext = hi - lo
     if ax is None:
-        _, ax = plt.subplots(figsize=(7, 1.8) if m.dim == 1 else (6, 6 * m.lengths[1] / m.lengths[0] + 0.5))
+        _, ax = plt.subplots(figsize=(7, 1.8) if m.dim == 1 else (6, 6 * ext[1] / ext[0] + 0.5))
     n = m.dim
-    alen = arrow_scale * min(m.spacing)
+    alen = arrow_scale * m.min_spacing()
 
     def xy(p, c):
         """Points (..., n) to plot coordinates (..., 2)."""
         p = np.asarray(p, dtype=float)
         if n == 2:
             return p
-        y = np.full(p.shape[:-1] + (1,), -0.12 * m.lengths[0] if (offset_dual and c == "dual") else 0.0)
+        y = np.full(p.shape[:-1] + (1,), -0.12 * ext[0] if (offset_dual and c == "dual") else 0.0)
         return np.concatenate([p, y], axis=-1)
 
     for c in complexes:
@@ -214,12 +216,12 @@ def _plot_mpl(m, data, complexes, entities, q_on, order, tangents, normals, labe
             elif k == 1:
                 for sel, extra in ((~bnd, {}), (bnd, bstyle)):
                     if sel.any():
-                        segs = xy(e["pieces"][sel][:, [0, 1]], c)
+                        segs = xy(e["segments"][sel].reshape(-1, 2, n), c)
                         s2 = _style(st, extra)
                         ax.add_collection(LineCollection(segs, colors=s2["color"], linewidths=s2["linewidth"],
                                                          linestyles=s2["linestyle"], zorder=2))
             elif k == 2:
-                polys = e["pieces"][:, [0, 1, 3, 2]]
+                polys = e["quads"].reshape(-1, 4, n)
                 ax.add_collection(PolyCollection(polys, facecolors=st["color"], alpha=0.12, edgecolors="none",
                                                  zorder=1))
         for fam in sorted(q_on):
@@ -249,16 +251,14 @@ def _plot_mpl(m, data, complexes, entities, q_on, order, tangents, normals, labe
                     p = xy(_label_position(e, ctr, stg, m), c)
                     ax.annotate(_label_text(labels, stg, m, c), p, fontsize=7, color=st["color"], ha="center",
                                 va="bottom", xytext=(0, 3), textcoords="offset points", zorder=6)
-    lo = np.asarray(m.origin)
-    hi = lo + np.asarray(m.lengths)
-    pad = 0.06 * float(np.max(m.lengths))
+    pad = 0.06 * float(np.max(ext))
     ax.set_xlim(lo[0] - pad, hi[0] + pad)
     if n == 2:
         ax.set_ylim(lo[1] - pad, hi[1] + pad)
         ax.set_aspect("equal")
         ax.set_ylabel("y")
     else:
-        ax.set_ylim(-0.3 * m.lengths[0], 0.2 * m.lengths[0])
+        ax.set_ylim(-0.3 * ext[0], 0.2 * ext[0])
         ax.set_yticks([])
     ax.set_xlabel("x")
     return ax
@@ -295,7 +295,7 @@ def _plot_pv(m, data, complexes, entities, q_on, order, tangents, normals, label
     import pyvista as pv
 
     pl = plotter if plotter is not None else pv.Plotter(off_screen=off_screen or screenshot is not None)
-    alen = arrow_scale * min(m.spacing)
+    alen = arrow_scale * m.min_spacing()
     for c in complexes:
         st = styles[c]
         for fam in entities:
@@ -312,17 +312,13 @@ def _plot_pv(m, data, complexes, entities, q_on, order, tangents, normals, label
             elif k == 1:
                 for sel, extra in ((~bnd, {}), (bnd, bstyle)):
                     if sel.any():
-                        segs = e["pieces"][sel][:, [0, 1]]
+                        segs = e["segments"][sel].reshape(-1, 2, 3)
                         s2 = _style(st, extra)
                         if s2["linestyle"] in ("--", "dashed"):
                             segs = _dashed(segs)
                         pl.add_mesh(_segments_polydata(segs), color=s2["color"], line_width=2 * s2["linewidth"])
             else:
-                quads = e["pieces"][:, [0, 1, 3, 2]] if k == 2 else None
-                if k == 3:  # draw the six faces of each box
-                    p = e["pieces"]
-                    faces = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
-                    quads = np.concatenate([p[:, f] for f in faces])
+                quads = e["quads"].reshape(-1, 4, 3)
                 pts = quads.reshape(-1, 3)
                 nq = len(quads)
                 cells = np.column_stack([np.full(nq, 4), 4 * np.arange(nq)[:, None] + np.arange(4)]).ravel()

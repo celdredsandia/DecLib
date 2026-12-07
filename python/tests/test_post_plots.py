@@ -221,6 +221,73 @@ def test_dual_uniform_meshes_plot():
     assert isinstance(image_grid(mesh(3, (False, True, False))), pv.ImageData)
 
 
+def mapped_mesh(n, periodic, degree=2, cells=(4, 3, 2), eps=0.05):
+    """A curved mesh on the unit box: x = xi + eps * prod sin(2 pi xi) (1, ..., 1), interpolated at the nodes."""
+    from declib.post import curvilinear as CV
+
+    ref = mesh(n, periodic, cells=cells, lengths=(1.0, 1.0, 1.0))
+    grids = np.meshgrid(*(CV.reference_nodes(ref, a, degree) for a in range(n)), indexing="ij")
+    xi = np.stack(grids, axis=-1)
+    nodes = xi + eps * np.prod(np.sin(2 * np.pi * xi), axis=-1, keepdims=True)
+    return MeshData("m", n, ref.cells, ref.lengths, ref.origin, ref.periodic, geometry="polynomial",
+                    degree=degree, nodes=nodes)
+
+
+@pytest.mark.parametrize("periodic", PERIODICITIES)
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_mapped_mesh_entities(n, periodic):
+    """On a mapped mesh, cells tile the domain, quadrature weights add up to the measures, points are mapped."""
+    m = mapped_mesh(n, periodic)
+    assert m.mapped and m.reference().geometry == "rectilinear"
+    # Exact at the nodes; the map preserves the unit box (the perturbation vanishes on its faces).
+    from declib.post import curvilinear as CV
+    xi = np.stack(np.meshgrid(*(CV.reference_nodes(m, a) for a in range(n)), indexing="ij"), axis=-1)
+    assert np.allclose(m.map(xi), m.nodes)
+    for c in ("primal", "dual"):
+        top = C.measures(m, (1 << n) - 1 if c == "primal" else 0, c)
+        assert top.sum() == pytest.approx(1.0, rel=1e-12)
+    for k in range(n + 1):
+        for c in ("primal", "dual"):
+            e = C.mesh_entities(m, c, k, quadrature=4)
+            per_cell = np.bincount(e["point_cell"], weights=e["weights"], minlength=len(e["centers"]))
+            ref = {}
+            for mask in C.strata(n, k if c == "primal" else n - k):
+                ref[mask] = C.measures(m, mask, c)
+            want = np.array([ref[s[0]][tuple(s[1:1 + n])] for s in e["storage"]
+                             if s[0] in ref and all(0 <= s[1 + a] < ref[s[0]].shape[a] for a in range(n))])
+            interior = np.array([s[0] in ref and all(0 <= s[1 + a] < ref[s[0]].shape[a] for a in range(n))
+                                 for s in e["storage"]])
+            if k > 0:
+                assert per_cell[interior] == pytest.approx(want, rel=1e-3)
+            if k == 1:
+                assert e["segments"].shape[1] >= 8 and np.allclose(np.linalg.norm(e["tangents"], axis=1), 1)
+            if k >= 2:
+                assert e["quads"].shape[-2:] == (4, n)
+            assert np.all(np.isfinite(e["centers"]))
+
+
+def test_mapped_mesh_plots():
+    m1 = mapped_mesh(1, (False,), cells=(6,))
+    ax = plot_mesh(m1, which="both")
+    assert ax.get_xlim()[1] > 1.0
+    plt.close("all")
+    m2 = mapped_mesh(2, (True, False), degree=3)
+    fig, ax = plt.subplots()
+    plot_mesh(m2, which="both", ax=ax, quadrature=2, tangents=True, normals=True)
+    segs = np.concatenate([c.get_segments() for c in ax.collections if isinstance(c, LineCollection)])
+    assert len(segs) >= 8 * len(C.mesh_entities(m2, "primal", 1)["pieces"])  # curved edges are polylines
+    plt.close(fig)
+    pv = pytest.importorskip("pyvista")
+    from declib.post.plot3d import image_grid
+    m3 = mapped_mesh(3, (False, True, False))
+    g = image_grid(m3)
+    assert isinstance(g, pv.StructuredGrid) and g.n_points == 5 * 4 * 3
+    assert np.allclose(g.bounds, (0, 1, 0, 1, 0, 1))
+    pl = plot_mesh(m3, which="both", off_screen=True, entities=("edges", "faces"))
+    assert isinstance(pl, pv.Plotter)
+    pl.close()
+
+
 def test_plot_mesh_from_file_and_manifold(tmp_path):
     dl = pytest.importorskip("declib")
     if not dl.CheckpointFile.available():

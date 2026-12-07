@@ -933,8 +933,13 @@ def test_analytic_geometry_checkpoint(tmp_path):
         f.save(M, "mesh")
         f.save(u, "u")
     with dl.CheckpointFile(path) as f:
+        # Without its map the mesh comes back as the degree-2 interpolant of its coordinates.
+        P = f.load_manifold("mesh")
+        assert isinstance(P.geometry, dl.PolynomialGeometry) and P.geometry.degree == 2
+        xi = np.array([[0.13, 0.4], [0.75, 0.9]])
+        assert P.geometry.map(xi) == pytest.approx(m(xi), abs=1e-3)
         with pytest.raises(TypeError):
-            f.load_manifold("mesh")
+            f.load_manifold("mesh", jacobian=jac)
         with pytest.raises(RuntimeError):
             f.load_manifold("mesh", map=_perturbed(0.02)[0])
         M2 = f.load_manifold("mesh", map=m, jacobian=jac)
@@ -943,16 +948,138 @@ def test_analytic_geometry_checkpoint(tmp_path):
         assert v.vec.getArray() == pytest.approx(u.vec.getArray())
 
 
-def test_post_rejects_analytic_meshes(tmp_path):
-    pytest.importorskip("h5py")
-    from declib import post
+def _annulus(xi):
+    r, t = xi[:, 0], xi[:, 1]
+    return np.stack([r * np.cos(t), r * np.sin(t)], axis=1)
 
-    topo = dl.StagTopology((4, 4), boundary=dl.Boundary.PERIODIC)
-    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, _perturbed()[0]))
+
+def _annulus_manifold(degree=3, cells=(4, 12), placement=dl.DualPlacement.REFERENCE_CENTRE):
+    topo = dl.StagTopology(cells, boundary=(dl.Boundary.GHOSTED, dl.Boundary.PERIODIC))
+    geom = dl.PolynomialGeometry(topo, map=_annulus, degree=degree, lengths=(1.0, 2 * math.pi),
+                                 origin=(1.0, 0.0), dual_placement=placement)
+    return dl.DiscreteManifold(topo, geom)
+
+
+def test_polynomial_geometry(tmp_path):
+    # Degree 3 reproduces a cubic map; nodes sit at the reference node positions.
+    topo = dl.StagTopology((4, 5), boundary=(dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
+
+    def cubic(xi):
+        return np.stack([xi[:, 0] + 0.05 * xi[:, 1] ** 3, xi[:, 1] + 0.1 * xi[:, 1] ** 2], axis=1)
+
+    geom = dl.PolynomialGeometry(topo, map=cubic, degree=3)
+    assert geom.degree == 3 and geom.nodes.shape == (13, 16, 2)
+    rx, ry = dl.PolynomialGeometry.reference_nodes(topo, 3)
+    X, Y = np.meshgrid(rx, ry, indexing="ij")
+    assert geom.nodes.reshape(-1, 2) == pytest.approx(cubic(np.stack([X.ravel(), Y.ravel()], axis=1)))
+    xi = np.array([[0.13, 0.41], [0.92, 0.07], [0.5, 0.99]])
+    assert geom.map(xi) == pytest.approx(cubic(xi))
+    # The same geometry from its nodes, and a vertex grid (degree 1).
+    again = dl.PolynomialGeometry(topo, nodes=geom.nodes, degree=3)
+    assert again.map(xi) == pytest.approx(geom.map(xi))
+    vx, vy = dl.PolynomialGeometry.reference_nodes(topo, 1)
+    V = np.stack(np.meshgrid(vx, vy, indexing="ij"), axis=-1)
+    V[..., 0] += 0.02 * np.sin(2 * np.pi * V[..., 1])
+    vg = dl.VertexGeometry(topo, V)
+    assert isinstance(vg, dl.PolynomialGeometry) and vg.degree == 1
     with pytest.raises(ValueError):
-        post.MeshData.from_manifold(M)
-    path = tmp_path / "analytic.h5"
+        dl.PolynomialGeometry(topo)
+    with pytest.raises(RuntimeError):
+        dl.PolynomialGeometry(topo, map=cubic, degree=4)
+    # Stokes for the de Rham maps on the annulus, across the periodic seam, for both placements.
+    for placement in (dl.DualPlacement.REFERENCE_CENTRE, dl.DualPlacement.BARYCENTRIC):
+        M = _annulus_manifold(placement=placement)
+        assert M.geometry.dual_placement == placement
+        assert M.geometry.period_shift(1) == pytest.approx((0.0, 0.0), abs=1e-12)
+        d = dl.ExteriorDerivative(M.space(0, dl.Orientation.STRAIGHT))
+        u = d.domain.from_function(lambda x, y: x * x * y, order=8)
+        du = d.range.from_vector_field(lambda x, y: (2 * x * y, x * x), kind=dl.FieldKind.ONE_FORM, order=8)
+        err = d(u)
+        err -= du
+        assert err.vec.norm(PETSc.NormType.INFINITY) < 1e-9
+    # Checkpoints keep the nodes and the placement.
+    M = _annulus_manifold(degree=2, placement=dl.DualPlacement.BARYCENTRIC)
+    path = tmp_path / "polynomial.h5"
     with dl.CheckpointFile(path, "w") as f:
         f.save(M, "mesh")
-    with pytest.raises(ValueError):
-        post.load_mesh(path, "mesh")
+    with dl.CheckpointFile(path) as f:
+        assert f.mesh_geometry("mesh") == "polynomial"
+        with pytest.raises(TypeError):
+            f.load_manifold("mesh", map=_annulus)
+        M2 = f.load_manifold("mesh")
+    assert isinstance(M2.geometry, dl.PolynomialGeometry) and M2.geometry.degree == 2
+    assert M2.geometry.dual_placement == dl.DualPlacement.BARYCENTRIC
+    assert M2.geometry.nodes == pytest.approx(M.geometry.nodes)
+
+
+def test_piola_proxy():
+    # A constant field on an affine grid: the proxies give it back exactly at every target.
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.GHOSTED)
+    A = np.array([[1.2, 0.3], [-0.2, 0.9]])
+    M = dl.DiscreteManifold(topo, dl.PolynomialGeometry(topo, map=lambda xi: xi @ A.T, degree=1))
+    c = (0.7, -0.4)
+    one = M.space(1, dl.Orientation.STRAIGHT).from_vector_field(lambda x, y: c, kind=dl.FieldKind.ONE_FORM)
+    flux = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: c,
+                                                                 kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    for form, kind in ((one, dl.FieldKind.ONE_FORM), (flux, dl.FieldKind.N_MINUS_ONE_FORM)):
+        for at in (dl.ProxyLocation.CELLS, dl.ProxyLocation.VERTICES):
+            p = dl.reconstruct_proxy(form, kind, at).vec.getArray().reshape(-1, 2)
+            assert p == pytest.approx(np.tile(c, (len(p), 1)), abs=1e-10)
+
+
+def test_post_mapped_meshes(tmp_path):
+    pytest.importorskip("h5py")
+    from declib import post
+    from declib.post import cells as C
+
+    M = _annulus_manifold(degree=3)
+    geom = M.geometry
+    u = M.space(0, dl.Orientation.STRAIGHT).from_function(lambda x, y: x * x * y, order=8)
+    du = dl.ExteriorDerivative(u.space)(u)
+    path = tmp_path / "annulus.h5"
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+        f.save(u, "u")
+        f.save(du, "du")
+    mesh = post.load_mesh(path, "mesh")
+    live = post.MeshData.from_manifold(M)
+    assert mesh.mapped and mesh.geometry == "polynomial" and mesh.degree == 3
+    assert mesh.nodes == pytest.approx(geom.nodes) and live.nodes == pytest.approx(geom.nodes)
+    # The NumPy map and Jacobian are the library's, also across the seam and beyond the walls.
+    xi = np.array([[1.3, 0.2], [1.95, 6.1], [1.5, -0.4], [1.1, 7.0], [0.9, 1.0], [2.2, 3.0]])
+    assert mesh.map(xi) == pytest.approx(geom.map(xi), abs=1e-12)
+    assert mesh.jacobian(xi) == pytest.approx(geom.jacobian(xi), abs=1e-10)
+    # Measures: the elements and the dual 2-cells tile the annulus; radial edges have length 1/4.
+    area = C.measures(mesh, 0b11, "primal").sum()
+    assert area == pytest.approx(3 * math.pi, rel=1e-4)
+    assert C.measures(mesh, 0b00, "dual").sum() == pytest.approx(area, rel=1e-12)
+    assert C.measures(mesh, 0b01, "primal") == pytest.approx(np.full((4, 12), 0.25))
+    # Coordinates are physical; the proxy of du matches the library's ProxyReconstruction.
+    data = post.load_form(path, "du")
+    x, y = data.coordinates("edge_x")
+    assert np.hypot(x, y)[0] == pytest.approx(np.full(12, 1.125), abs=1e-12)
+    for loc, at in (("cells", dl.ProxyLocation.CELLS), ("vertices", dl.ProxyLocation.VERTICES)):
+        (vals,) = post.proxy(data, "one_form", loc).values.values()
+        lib = dl.reconstruct_proxy(du, dl.FieldKind.ONE_FORM, at).vec.getArray()
+        lib = lib.reshape(vals.shape[2], vals.shape[1], 2).transpose(1, 0, 2)
+        assert vals[0] == pytest.approx(lib, abs=1e-10)
+    # An analytic mesh is read through its degree-2 interpolant.
+    A = dl.DiscreteManifold(M.topology, dl.AnalyticGeometry(M.topology, _annulus, lengths=(1.0, 2 * math.pi),
+                                                            origin=(1.0, 0.0)))
+    with dl.CheckpointFile(tmp_path / "analytic.h5", "w") as f:
+        f.save(A, "mesh")
+    am = post.load_mesh(tmp_path / "analytic.h5", "mesh")
+    assert am.geometry == "analytic" and am.degree == 2
+    assert am.nodes == pytest.approx(post.MeshData.from_manifold(A).nodes, abs=1e-12)
+    assert am.map(xi[:2]) == pytest.approx(_annulus(xi[:2]), abs=5e-3)
+    # Plots draw the curved mesh.
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ax = post.plot_scalar_2d(post.load_form(path, "u"))
+    assert ax.get_xlim() == pytest.approx((-2.0, 2.0), abs=1e-2)
+    post.plot_vector_2d(data, kind="one_form")
+    ax = post.plot_mesh(mesh, which="both")
+    assert len(ax.collections) > 0
+    plt.close("all")

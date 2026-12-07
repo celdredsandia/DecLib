@@ -85,9 +85,11 @@ def coordinates(mesh, mask: int) -> tuple[np.ndarray, ...]:
 
     This is also where the dual cell stored on that stratum crosses it (a
     dual vertex at an element centre, a dual edge through a face centre...),
-    so it is the point that represents a value of either complex.
+    so it is the point that represents a value of either complex. On a
+    mapped mesh these are the images of the reference points.
     """
-    return tuple(np.meshgrid(*(axis_coordinates(mesh, mask, a) for a in range(mesh.dim)), indexing="ij"))
+    grids = np.meshgrid(*(axis_coordinates(mesh, mask, a) for a in range(mesh.dim)), indexing="ij")
+    return mesh.map_arrays(*grids)
 
 
 def axis_lengths(mesh, mask: int, axis: int, complex: str) -> np.ndarray:
@@ -115,7 +117,15 @@ def axis_lengths(mesh, mask: int, axis: int, complex: str) -> np.ndarray:
 
 
 def measures(mesh, mask: int, complex: str) -> np.ndarray:
-    """Measure of each cell stored on stratum ``mask``: primal cells, or the dual cells crossing them."""
+    """Measure of each cell stored on stratum ``mask``: primal cells, or the dual cells crossing them.
+
+    On a mapped mesh the measures of the curved cells, by quadrature
+    (:func:`declib.post.curvilinear.measures`).
+    """
+    if mesh.mapped:
+        from declib.post import curvilinear as _curv
+
+        return _curv.measures(mesh, mask, complex)
     out = np.ones(extent(mesh, mask))
     for a in range(mesh.dim):
         shape = [1] * mesh.dim
@@ -314,6 +324,14 @@ def mesh_entities(mesh, complex: str, k: int, part: str = "all", include_half_ce
         ``primal`` (cells, 4), ``kind`` (cells,), ``axes`` (cells,), and with
         ``quadrature``: ``points`` (q, dim), ``weights`` (q,), ``point_cell``
         (q,), and ``tangents`` or ``normals`` (q, dim) where defined.
+        ``segments`` (pieces, s, 2, dim; for ``k = 1``) and ``quads``
+        (pieces, f, 4, dim; for ``k >= 2``, the faces of each piece) are
+        what a plot draws: one segment or face per piece on a rectilinear
+        mesh, and on a mapped mesh the curved pieces split at the primal
+        planes and into :data:`CURVE_SEGMENTS` parts, mapped. All points,
+        weights, tangents and normals are physical on a mapped mesh, where
+        the quadrature rule is applied on each part of a piece between the
+        primal planes it crosses.
     """
     from declib.post import orientation as _or
 
@@ -346,6 +364,7 @@ def mesh_entities(mesh, complex: str, k: int, part: str = "all", include_half_ce
         kind=np.array(kinds, dtype=object),
         axes=np.array(axes_list, dtype=int),
     )
+    _add_drawing(mesh, out, k)
     if quadrature is not None:
         npts = quadrature_points_per_axis(quadrature)
         gx, gw = _gauss_legendre(npts)
@@ -353,20 +372,25 @@ def mesh_entities(mesh, complex: str, k: int, part: str = "all", include_half_ce
         for p, c in zip(out["pieces"], out["piece_cell"]):
             ax = out["axes"][c]
             span = [a for a in range(n) if ax >> a & 1]
-            lo, hi = p[0], p[-1]
-            for ii in np.ndindex(*([npts] * len(span))):
-                x = lo.copy()
-                w = 1.0
+            # A mapped mesh is piecewise polynomial: split the piece at the primal planes it crosses.
+            breaks = [_breakpoints(mesh, p[0][a], p[-1][a], a) for a in span]
+            for sub in np.ndindex(*[len(b) - 1 for b in breaks]):
+                lo, hi = p[0].copy(), p[-1].copy()
                 for m, a in enumerate(span):
-                    x[a] = lo[a] + gx[ii[m]] * (hi[a] - lo[a])
-                    w *= gw[ii[m]] * (hi[a] - lo[a])
-                pts.append(x)
-                wts.append(w)
-                pcell.append(c)
-                if k == 1:
-                    tang.append(_or.tangent(ax, n))
-                if k == n - 1:
-                    norm.append(_or.normal(ax, n))
+                    lo[a], hi[a] = breaks[m][sub[m]], breaks[m][sub[m] + 1]
+                for ii in np.ndindex(*([npts] * len(span))):
+                    x = lo.copy()
+                    w = 1.0
+                    for m, a in enumerate(span):
+                        x[a] = lo[a] + gx[ii[m]] * (hi[a] - lo[a])
+                        w *= gw[ii[m]] * (hi[a] - lo[a])
+                    pts.append(x)
+                    wts.append(w)
+                    pcell.append(c)
+                    if k == 1:
+                        tang.append(_or.tangent(ax, n))
+                    if k == n - 1:
+                        norm.append(_or.normal(ax, n))
         out["points"] = np.array(pts, dtype=float).reshape(-1, n)
         out["weights"] = np.array(wts, dtype=float)
         out["point_cell"] = np.array(pcell, dtype=int)
@@ -374,4 +398,105 @@ def mesh_entities(mesh, complex: str, k: int, part: str = "all", include_half_ce
             out["tangents"] = np.array(tang, dtype=float).reshape(-1, n)
         if k == n - 1:
             out["normals"] = np.array(norm, dtype=float).reshape(-1, n)
+        if mesh.mapped:
+            _map_quadrature(mesh, out, k)
+    if mesh.mapped:
+        out["pieces"] = mesh.map(out["pieces"])
+        out["centers"] = mesh.map(out["centers"])
     return out
+
+
+#: Parts each curved piece of a mapped mesh is drawn with, between primal planes, per axis.
+CURVE_SEGMENTS = 8
+
+
+def _breakpoints(mesh, lo: float, hi: float, axis: int) -> np.ndarray:
+    """[lo, hi] split at the primal planes strictly inside it on a mapped mesh (just [lo, hi] otherwise)."""
+    if not mesh.mapped or hi == lo:
+        return np.array([lo, hi])
+    v = mesh.vertex(axis, np.arange(-1, mesh.cells[axis] + 2))
+    tol = 1e-12 * (hi - lo)
+    return np.concatenate([[lo], v[(v > lo + tol) & (v < hi - tol)], [hi]])
+
+
+def _piece_params(mesh, lo: float, hi: float, axis: int) -> np.ndarray:
+    """Parameters along ``axis`` drawing [lo, hi]: split at the primal planes inside, then into parts."""
+    if not mesh.mapped or hi == lo:
+        return np.array([lo, hi])
+    br = _breakpoints(mesh, lo, hi, axis)
+    t = np.linspace(0.0, 1.0, CURVE_SEGMENTS + 1)[:-1]
+    return np.concatenate([(a + t * (b - a)) for a, b in zip(br[:-1], br[1:])] + [[hi]])
+
+
+def _grid_quads(mesh, lo, hi, a: int, b: int) -> np.ndarray:
+    """Quads (q, 4, n) tiling the face spanning axes a < b of the box (lo, hi) at fixed other coordinates."""
+    ta, tb = _piece_params(mesh, lo[a], hi[a], a), _piece_params(mesh, lo[b], hi[b], b)
+    out = []
+    for i in range(len(ta) - 1):
+        for j in range(len(tb) - 1):
+            q = np.tile(np.asarray(lo, dtype=float), (4, 1))
+            q[:, a] = [ta[i], ta[i + 1], ta[i + 1], ta[i]]
+            q[:, b] = [tb[j], tb[j], tb[j + 1], tb[j + 1]]
+            out.append(q)
+    return np.array(out).reshape(-1, 4, len(lo))
+
+
+def _add_drawing(mesh, out: dict, k: int) -> None:
+    """Add ``segments`` (k = 1) or ``quads`` (k >= 2) for the pieces of ``out`` (reference corners)."""
+    n = mesh.dim
+    if k == 1:
+        segs = []
+        for p, c in zip(out["pieces"], out["piece_cell"]):
+            a = (int(out["axes"][c]) & -int(out["axes"][c])).bit_length() - 1
+            t = _piece_params(mesh, p[0][a], p[1][a], a)
+            pts = np.tile(p[0], (len(t), 1))
+            pts[:, a] = t
+            segs.append(np.stack([pts[:-1], pts[1:]], axis=1))
+        width = max((len(s) for s in segs), default=1)
+        # Pad with degenerate copies of the last segment so all pieces have the same count.
+        arr = np.array([np.concatenate([s, np.repeat(s[-1:], width - len(s), axis=0)]) for s in segs])
+        out["segments"] = mesh.map(arr.reshape(-1, width, 2, n)) if mesh.mapped else arr.reshape(-1, width, 2, n)
+    elif k >= 2:
+        quads = []
+        for p, c in zip(out["pieces"], out["piece_cell"]):
+            span = [a for a in range(n) if out["axes"][c] >> a & 1]
+            lo, hi = p[0], p[-1]
+            if k == 2:
+                faces = [_grid_quads(mesh, lo, hi, span[0], span[1])]
+            else:
+                faces = []
+                for fixed in range(3):
+                    a, b = [x for x in range(3) if x != fixed]
+                    for side in (lo, hi):
+                        base = np.array(lo, dtype=float)
+                        base[fixed] = side[fixed]
+                        top = np.array(hi, dtype=float)
+                        top[fixed] = side[fixed]
+                        faces.append(_grid_quads(mesh, base, top, a, b))
+            quads.append(np.concatenate(faces))
+        width = max((len(q) for q in quads), default=1)
+        arr = np.array([np.concatenate([q, np.repeat(q[-1:], width - len(q), axis=0)]) for q in quads])
+        arr = arr.reshape(-1, width, 4, n)
+        out["quads"] = mesh.map(arr) if mesh.mapped else arr
+
+
+def _map_quadrature(mesh, out: dict, k: int) -> None:
+    """Map quadrature points to a mapped mesh: weights times the volume element, tangents and normals turned."""
+    from declib.post import curvilinear as _curv
+
+    n = mesh.dim
+    xi = out["points"]
+    J = mesh.jacobian(xi)
+    axes = out["axes"][out["point_cell"]]
+    vol = np.ones(len(xi))
+    for A in np.unique(axes):
+        sel = axes == A
+        vol[sel] = _curv.volume_element(J[sel], int(A))
+    out["weights"] = out["weights"] * vol
+    if "tangents" in out:
+        t = np.einsum("pij,pj->pi", J, out["tangents"])
+        out["tangents"] = t / np.linalg.norm(t, axis=1, keepdims=True)
+    if "normals" in out:
+        nu = np.einsum("pji,pj->pi", np.linalg.inv(J), out["normals"])
+        out["normals"] = nu / np.linalg.norm(nu, axis=1, keepdims=True)
+    out["points"] = mesh.map(xi)
