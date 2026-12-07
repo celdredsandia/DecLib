@@ -82,8 +82,9 @@ Contents
   - `centre(i)` returns the moved positions (`i = 0, 1` and `N - 2, N - 1`
     on `ShiftedDual`, `i = 0` and `N - 1` on `ShiftedBoth`), and on
     `ShiftedBoth` `vertex(i)` returns the moved `x_1` and `x_{N-1}`. The
-    constants live in `axis_grid.hpp`, in closed form if step 1 finds one,
-    else as literals to 17 digits.
+    constants live in `axis_grid.hpp` in closed form (step 1):
+    `c_0 = sqrt(3)/6 h` on both layouts, `c_1 = (47/24 - sqrt(3)/6) h` on
+    `ShiftedDual`, `x_1 = 25 (9 + sqrt(3)) / 312 h` on `ShiftedBoth`.
   - `dual_width(i)`, `primal_width(i)` and `cell_of` follow from the
     positions. On `ShiftedDual`, `vertex`, `primal_width` and `cell_of` are
     unchanged from `UniformPrimal`.
@@ -189,8 +190,11 @@ measures them. The accepted limits of the dual-uniform layout listed in
   - A new BoundedClosureConvergence test: interior max rate > 3.7 (order 4)
     or > 5.5 (order 6), and wall rows max rate > 1.7, excluding the wall
     vertex rows. Those rows are checked separately at > 0.9.
-  - BoundedPoisson on both shifted layouts: Dirichlet rate > 2.7 at orders 4 and 6,
-    with an error bound. Neumann rate > 1.8. Diagonal star rate > 1.8.
+  - BoundedPoisson on both shifted layouts: primal-hosted Dirichlet rate
+    > 2.7 at orders 4 and 6, with an error bound; dual-hosted Dirichlet and
+    primal-hosted Neumann rate > 1.8 with an error bound below truncation's
+    (step 1: both meet the decoupled wall vertex row, so they stay second
+    order). Diagonal star rate > 1.8.
 - **Tables.** A unit test checks that each table row is exact for
   polynomials to its degree on the layout's geometry and that the blocks
   are symmetric, so a mistyped constant fails at once.
@@ -222,6 +226,13 @@ Steps, each its own PR on Chris's go:
      Dirichlet and the mixed primal/dual-hosted problems.
    - Pick the block selection rule from the 2D Poisson errors (C, H.4).
    - No library change apart from the script.
+   - Done (results in `tools/studies/sbp-wall-closures/FINDINGS.md`,
+     "Step 1"): closed forms found; all 16 tables (two layouts, orders 4
+     and 6, the four factors) are symmetric positive definite and exact to
+     degree 1 at the walls; 2D primal-hosted Dirichlet Poisson is third
+     order (about 5x smaller error than truncation on `ShiftedDual`, 13x on
+     `ShiftedBoth`); dual-hosted Dirichlet stays second order (3x
+     smaller); rule `error`.
 2. **The layout.**
    - `AxisLayout`, AxisGrid, RectilinearGeometry, measures, de Rham.
    - Extrusion and the other position-aware kernels (D).
@@ -249,7 +260,10 @@ Chris decided every question in review on 2026-12-07:
 3. **Closure source: precomputed tables** for both shifted layouts, from a
    checked-in generator script. No solve at setup.
 4. **Selection rule** for the free block entries: decided in step 1 from
-   the 2D Poisson errors.
+   the 2D Poisson errors: `error` (smallest residual for degrees 2..p-1 in
+   the block rows). The two rules differ by under 10%; `error` converges
+   closer to third order. Largest smallest eigenvalue is not a rule (the
+   search runs away).
 5. **Other layouts keep truncation: yes.** The docs point users who need
    3rd-order Poisson to the shifted layouts.
 6. **Checkpoint format: yes**, new values of the existing attribute at

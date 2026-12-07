@@ -63,3 +63,34 @@ Library integration would need: per-axis near-wall vertex positions in Rectiline
 (a new bounded-axis layout), the closure tables in src/stag/hodge_high_order, and the extrusion moment
 weights (src/stag/moments.hpp) generalized to those positions. In 2D/3D the tensor product of the 1D
 factors keeps symmetry and positivity.
+
+## Step 1: closed forms, tables, 2D Poisson (generate_hodge_closures.py, poisson2d.py)
+
+Closed forms (wall units h = 1), from the two degree-1 local quadrature conditions
+(midpoint end term 1/24 for the primal family, trapezoid end term 1/12 plus the cut wall cell for
+the vertex family):
+
+- ShiftedDual: c_0 = sqrt(3)/6 = 0.288675, c_1 = 47/24 - sqrt(3)/6 = 1.669658.
+- ShiftedBoth: c_0 = sqrt(3)/6, x_1 = 25 (9 + sqrt(3)) / 312 = 0.859940.
+
+`tools/generate_hodge_closures.py` builds the closures for both layouts, orders 4 and 6, and all four
+star factors (primal/vertex family x dec/con), banded at the interior radius (3 block rows at order
+4, 4 at order 6). All 16 are symmetric positive definite, exact to degree 1 in the wall rows and
+uniform-exact inside. Order 4 blocks are unique; order 6 blocks have 2 free entries each.
+
+2D Dirichlet Poisson, u = sin(pi x + 0.5) sin(pi y + 0.3), max error at N = 128 (poisson2d-results.txt;
+every combination of sparse directions gives the same numbers to about 5%):
+
+| problem | order | diagonal | truncation | ShiftedDual | ShiftedBoth |
+|---|---|---|---|---|---|
+| primal-hosted | 4 | 4.5e-5 (2) | 1.2e-5 (2) | 2.5e-6 (2.96) | 9.3e-7 (2.95) |
+| primal-hosted | 6 | | 1.4e-5 (2) | 2.7e-6 (2.97) | 9.8e-7 (2.97) |
+| dual-hosted | 4 | 5.4e-5 (2) | 3.6e-5 (2) | 1.3e-5 (2.1) | 1.2e-5 (2.03) |
+| dual-hosted | 6 | | 3.6e-5 (2) | 1.3e-5 (2.1) | 1.2e-5 (2.03) |
+
+- Dual-hosted Dirichlet stays second order: its dual d at the wall reads the boundary dual vertex,
+  and the star back to primal uses the decoupled wall vertex row (first order), the same limit as
+  primal-hosted Neumann.
+- Selection rule (order 6): `trunc` and `error` differ by under 10% and neither wins every case;
+  `error` converges closer to 3, so it is the default. Largest smallest eigenvalue is not usable:
+  the smallest eigenvalue saturates at the interior stencil's, and the search runs to huge entries.
