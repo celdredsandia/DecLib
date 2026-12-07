@@ -100,7 +100,7 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
             }
         }
     // The stencil along each axis: the uniform one, or next to the boundary
-    // of an axis with uniform dual cells one of 2, 4 or 6 points (the highest
+    // of an irregular axis (uniform dual cells, shifted layouts) one of 2, 4 or 6 points (the highest
     // order whose points are usable, centred on the target if it can be,
     // else shifted inward) with weights from the positions of the points.
     int slo[3], scnt[3];
@@ -110,9 +110,10 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
         slo[a] = s.lo[ord[a]];
         scnt[a] = s.cnt[ord[a]];
         for (int q = 0; q < scnt[a]; ++q) wa[a][q] = s.w[ord[a]][q];
-        if (a >= g.n || !g.ax[a].dual_uniform()) continue;
+        if (a >= g.n || !g.ax[a].irregular()) continue;
         const int N = g.N[a];
-        if (p[a] > 4 && p[a] < N - 4) continue;
+        const int margin = g.ax[a].dual_uniform() ? 4 : 6;
+        if (p[a] > margin && p[a] < N - margin) continue;
         const stag::AxisGrid& G = g.ax[a];
         const bool src_dual = d.x_dual != 0, src_along = ((d.x_mask >> a) & 1u) != 0;
         const bool src_ext = src_dual ? !src_along : src_along;
@@ -189,10 +190,10 @@ KOKKOS_INLINE_FUNCTION Real whole_dual_width(const stag::AxisGrid& G, int j) { r
 // boundary at index j (0 or N) along axis a, a quarter cell from the whole
 // cell's centre, interpolated between the whole cell (win) and the next cell
 // inward (wnext): (3/4, 1/4) with uniform primal cells, from the positions of
-// the cells with uniform dual cells.
+// the cells on irregular axes.
 KOKKOS_INLINE_FUNCTION void cut_weights(const stag::AxisGrid& G, int j, Scalar& win, Scalar& wnext)
 {
-    if (!G.dual_uniform()) {
+    if (!G.irregular()) {
         win = Scalar(0.75);
         wnext = Scalar(0.25);
         return;
@@ -211,7 +212,7 @@ KOKKOS_INLINE_FUNCTION void cut_weights(const stag::AxisGrid& G, int j, Scalar& 
 // cell out (wout): (4/5, 1/5) with uniform primal cells.
 KOKKOS_INLINE_FUNCTION void corner_weights(const stag::AxisGrid& G, int j, Scalar& win, Scalar& wout)
 {
-    if (!G.dual_uniform()) {
+    if (!G.irregular()) {
         win = Scalar(0.8);
         wout = Scalar(0.2);
         return;
@@ -294,8 +295,12 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
     const stag::AxisGrid& G = g.ax[d.b];
     const bool dual_uniform = d.b < g.n && G.dual_uniform();
     {
+        // Slots that reach cells whose positions differ from the uniform
+        // primal grid: the boundary cells with uniform dual cells, the first
+        // three cells (and their mirror images) on the shifted layouts.
         const int j0 = p[d.b] + d.left_off - 2;
-        cell.irregular = dual_uniform && (j0 <= 1 || j0 + ix_slots - 1 >= g.N[d.b] - 1) ? 1 : 0;
+        const int reach = G.shifted() ? 3 : 1;
+        cell.irregular = d.b < g.n && G.irregular() && (j0 <= reach || j0 + ix_slots - 1 >= g.N[d.b] - reach) ? 1 : 0;
         if (cell.irregular) {
             cell.xf = d.alpha_dual ? G.centre(p[d.b]) : G.vertex(p[d.b]);
             cell.h = G.h;
@@ -687,7 +692,7 @@ KOKKOS_INLINE_FUNCTION bool product_axis(const IxGrid& g, const IxGroup& gr, con
 // distance of the neighbouring targets, x / 48 on uniform cells.
 KOKKOS_INLINE_FUNCTION Scalar product_term(const IxGrid& g, const IxGroup& gr, const int* p, int a, Scalar x)
 {
-    if (!g.ax[a].dual_uniform()) return x / Scalar(48);
+    if (!g.ax[a].irregular()) return x / Scalar(48);
     const bool dual = gr.t_dual != 0;
     Real lo, hi, ml, mh, pl, ph;
     stag::detail::cell_extent(g.ax[a], p[a], true, dual, false, lo, hi);
@@ -979,7 +984,7 @@ Scalar clipped_value(const IxGrid& g, const PetscScalar* ae, const stag::detail:
         // With uniform dual cells the whole cells interpolated differ in
         // width: scale each to the width of the cell at q.
         for (int a = 0; a < g.n; ++a)
-            if (((cuts >> a) & 1u) && kdx[a] != q[a] && g.ax[a].dual_uniform())
+            if (((cuts >> a) & 1u) && kdx[a] != q[a] && g.ax[a].irregular())
                 w *= whole_dual_width(g.ax[a], q[a]) / whole_dual_width(g.ax[a], kdx[a]);
         s += w * ae[L.index(kdx[0], kdx[1], kdx[2], slot)];
     }
@@ -991,7 +996,7 @@ Scalar clipped_value(const IxGrid& g, const PetscScalar* ae, const stag::detail:
 // polynomial extrapolation from the positions with uniform dual cells.
 void wall_point_weights(const stag::AxisGrid& G, int m, const Real* pos, Real xw, Scalar* w)
 {
-    if (!G.dual_uniform()) {
+    if (!G.irregular()) {
         point_weights(m, w);
         return;
     }
@@ -1005,7 +1010,7 @@ void wall_point_weights(const stag::AxisGrid& G, int m, const Real* pos, Real xw
 void wall_average_weights(const stag::AxisGrid& G, int m, bool half, const Real* lo, const Real* hi, Real xw,
                           Scalar* w)
 {
-    if (!G.dual_uniform()) {
+    if (!G.irregular()) {
         average_weights(m, half, w);
         return;
     }
@@ -1045,7 +1050,7 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
     const int mout = g.kind == ReconUpwind && !trace ? 2 : 3;
     // Whole width along a of the cells at index j that extend along a (dual
     // cells): h with uniform primal cells.
-    auto width = [&](int a, int j) { return g.ax[a].dual_uniform() ? whole_dual_width(g.ax[a], j) : g.h[a]; };
+    auto width = [&](int a, int j) { return g.ax[a].irregular() ? whole_dual_width(g.ax[a], j) : g.h[a]; };
     for (const auto& grp : groups_) {
         for (int nu = 0; nu < g.n; ++nu) {
             if (g.periodic[nu] || !((grp.dst_axes >> nu) & 1u)) continue;
@@ -1072,7 +1077,7 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                     wall_point_weights(G, mout, pos, xw, wout);
                 }
                 Scalar wu[2] = {Scalar(1.5), Scalar(-0.5)};
-                if (G.dual_uniform()) {
+                if (G.irregular()) {
                     const Real pos[2] = {G.centre(t0), G.centre(t0 + in)};
                     Real ww[2];
                     stag::detail::moment_weights(2, pos, pos, xw, xw, 0, ww);
@@ -1209,7 +1214,7 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                         else plo[q] = xw;
                                     }
                                     if (half && q == 0) fac[q] = 2;
-                                    if (G.dual_uniform()) fac[q] = G.h / (phi[q] - plo[q]);
+                                    if (G.irregular()) fac[q] = G.h / (phi[q] - plo[q]);
                                 }
                                 Scalar w[3];
                                 if (d.b == nu) wall_average_weights(G, m, half, plo, phi, xw, w);
@@ -1217,7 +1222,7 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                 // Centered along b != nu: the two cells beside tau, the second
                                 // scaled to the width of the first.
                                 Scalar wb[2] = {Scalar(0.5), Scalar(0.5)}, rb = 1;
-                                if (d.b != nu && g.ax[d.b].dual_uniform()) {
+                                if (d.b != nu && g.ax[d.b].irregular()) {
                                     const stag::AxisGrid& Gb = g.ax[d.b];
                                     const int j0 = ps[d.b] + d.left_off;
                                     Real lo[2], hi[2], ww[2];
@@ -1238,14 +1243,16 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                         if (d.b == nu) {
                                             // The outer half has half the measure.
                                             dens += fac[q] * w[q] * clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
-                                        } else if (!g.ax[d.b].dual_uniform()) {
+                                        }
+                                        else if (!g.ax[d.b].irregular()) {
                                             // Centered along b: the two cells beside tau.
                                             pq[d.b] += d.left_off;
                                             Scalar s = clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
                                             ++pq[d.b];
                                             s += clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
                                             dens += w[q] * s / 2;
-                                        } else {
+                                        }
+                                        else {
                                             pq[d.b] += d.left_off;
                                             Scalar s = wb[0] * clipped_value(g, h.ae, g.al, d.a_slot[c], pq, cuts);
                                             ++pq[d.b];
@@ -1947,7 +1954,7 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     if (const auto axes = stag::axis_grids(geom))
         for (int a = 0; a < n; ++a) {
             g.ax[a] = (*axes)[a];
-            if (g.ax[a].dual_uniform()) g.irregular = 1;
+            if (g.ax[a].irregular()) g.irregular = 1;
         }
     g.xl = stag::detail::local_layout(xspace.dm());
     g.al = stag::detail::local_layout(aspace.dm());

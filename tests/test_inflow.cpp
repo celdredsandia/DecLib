@@ -10,10 +10,10 @@ namespace {
 
 using Rep = VectorRepresentation;
 
-// The complex whose cells are uniform up to the boundary.
-const Complex layouts[] = {Complex::Primal, Complex::Dual};
+// The layouts of the bounded axes.
+const auto& layouts = test::bounded_layouts;
 
-std::string layout_name(Complex u) { return u == Complex::Primal ? "uniform primal cells " : "uniform dual cells "; }
+std::string layout_name(test::AxisLayout l) { return test::layout_label(l) + " "; }
 const Rep reps[] = {Rep::Flux, Rep::Vector};
 
 SpacePtr vector_space(const std::shared_ptr<const DiscreteManifold>& M, Rep r)
@@ -94,7 +94,7 @@ struct Constant {
 // Relative max-norm error of L_X alpha, with or without inflow data, on an
 // open box of N cells per axis.
 Real lie_error(int n, int k, PetscInt N, Orientation o, Rep rep, const std::shared_ptr<const ExtrusionScheme>& s,
-               bool exterior, bool dual = false, Complex layout = Complex::Primal)
+               bool exterior, bool dual = false, test::AxisLayout layout = test::AxisLayout::UniformPrimal)
 {
     const auto M = test::make_manifold(n, N, false, dual ? dual_for(o) : primal_for(o), 1, PETSC_COMM_WORLD,
                                        std::max(s->stencil_width() + 1, dual ? 3 : 0), layout);
@@ -180,7 +180,7 @@ TEST(Inflow, InteriorProductReadsExteriorValues)
                           {ExtrusionScheme::weno(3), 1.6},
                           {ExtrusionScheme::weno(5), 1.8}};
     const auto U = test::smooth_velocity();
-    for (Complex layout : layouts)
+    for (test::AxisLayout layout : layouts)
         for (int n = 1; n <= 2; ++n)
             for (Orientation o : {Orientation::Straight, Orientation::Twisted})
                 for (Rep rep : reps)
@@ -226,17 +226,19 @@ TEST(Inflow, LieDerivativeReadsInflowData)
     // face h/4 off the centre of its cell: for k >= 1 the error is bounded
     // but does not converge next to the boundary (as on the half cells of
     // dual-hosted forms, LieDerivativeOfDualHostedForms; first order once
-    // integrated in time).
+    // integrated in time). The same holds on the shifted-both layout, whose
+    // primal cells next to the walls are 0.86h and 1.14h wide; the
+    // shifted-dual layout keeps uniform primal cells.
     struct Case {
         std::shared_ptr<const ExtrusionScheme> s;
-        Real min_rate;      // uniform primal cells
-        Real min_rate_dual; // uniform dual cells, k >= 1
+        Real min_rate;      // uniform primal cells (and shifted dual)
+        Real min_rate_dual; // uniform dual cells and shifted both, k >= 1
     };
     const Case cases[] = {{ExtrusionScheme::centered(), 1.8, 1.8},
                           {ExtrusionScheme::upwind(), 0.9, -0.1},
                           {ExtrusionScheme::weno(3), 0.8, 0.7},
                           {ExtrusionScheme::weno(5), 1.8, 1.8}};
-    for (Complex layout : layouts)
+    for (test::AxisLayout layout : layouts)
         for (int n = 1; n <= 2; ++n)
             for (Orientation o : {Orientation::Straight, Orientation::Twisted})
                 for (Rep rep : reps)
@@ -248,7 +250,9 @@ TEST(Inflow, LieDerivativeReadsInflowData)
                                                      (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
                             const Real e1 = lie_error(n, k, 64, o, rep, c.s, true, false, layout);
                             const Real e2 = lie_error(n, k, 128, o, rep, c.s, true, false, layout);
-                            const Real min_rate = layout == Complex::Dual && k > 0 ? c.min_rate_dual : c.min_rate;
+                            const bool irregular_primal =
+                                layout == test::AxisLayout::UniformDual || layout == test::AxisLayout::ShiftedBoth;
+                            const Real min_rate = irregular_primal && k > 0 ? c.min_rate_dual : c.min_rate;
                             EXPECT_GT(std::log2(e1 / e2), min_rate) << what << " errors " << e1 << " " << e2;
                             if (c.s->name() == "extrusion-upwind") {
                                 EXPECT_LT(e2, 0.3) << what;
@@ -330,7 +334,9 @@ TEST(Inflow, LieDerivativeOfDualHostedForms)
     // cut cells of d alpha into their inner and outer parts, and its
     // extrapolation error keeps WENO5 at second order). With uniform dual
     // cells the WENO5 substencils switch between 64 and 128 cells next to
-    // the corners, so there the rate is measured from 32 to 128 cells.
+    // the corners, so there the rate is measured from 32 to 128 cells. On
+    // the shifted layouts WENO3 approaches first order from below for
+    // k >= 1 (0.67, 0.86, 0.93 from 64 to 512 cells in 1D).
     struct Case {
         std::shared_ptr<const ExtrusionScheme> s;
         Real min_rate0; // 0-forms
@@ -340,7 +346,7 @@ TEST(Inflow, LieDerivativeOfDualHostedForms)
                           {ExtrusionScheme::upwind(), 0.9, -0.1},
                           {ExtrusionScheme::weno(3), 1.8, 0.9},
                           {ExtrusionScheme::weno(5), 2.0, 0.9}};
-    for (Complex layout : layouts)
+    for (test::AxisLayout layout : layouts)
         for (int n = 1; n <= 2; ++n)
             for (Orientation o : {Orientation::Straight, Orientation::Twisted})
                 for (Rep rep : reps)
@@ -350,7 +356,7 @@ TEST(Inflow, LieDerivativeOfDualHostedForms)
                                                      std::to_string(k) +
                                                      (o == Orientation::Straight ? " straight " : " twisted ") +
                                                      (rep == Rep::Flux ? "flux " : "vector ") + c.s->name();
-                            const bool dual = layout == Complex::Dual;
+                            const bool dual = layout == test::AxisLayout::UniformDual;
                             const PetscInt N1 = dual ? 32 : 64, N2 = 128;
                             const Real e1 = lie_error(n, k, N1, o, rep, c.s, true, true, layout);
                             const Real e2 = lie_error(n, k, N2, o, rep, c.s, true, true, layout);
@@ -358,6 +364,7 @@ TEST(Inflow, LieDerivativeOfDualHostedForms)
                             Real min_rate = k == 0 ? c.min_rate0 : c.min_rate;
                             if (dual && k == 0 && c.s->name() == "extrusion-weno5") min_rate = 1.8;
                             if (dual && k > 0 && c.s->name() != "extrusion-upwind") min_rate = 0.8;
+                            if (test::is_shifted(layout) && k > 0 && c.s->name() == "extrusion-weno3") min_rate = 0.6;
                             EXPECT_GT(rate, min_rate) << what << " errors " << e1 << " " << e2;
                         }
 }
@@ -426,5 +433,3 @@ TEST(Inflow, DualHostedDensitiesBalanceTheBoundaryFlux)
     VecSum(La.global_vec(), &total);
     EXPECT_NEAR(total, 2, 1e-10);
 }
-
-

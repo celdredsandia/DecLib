@@ -86,24 +86,29 @@ const std::array<PetscInt, 3> ho_cells{8, 6, 6}; // at least 2 cells per rank on
 const std::array<Real, 3> ho_lengths{1.3, 0.8, 1.1};
 constexpr std::array<bool, 3> all_periodic{true, true, true};
 
-// The grids of the high-order tests: periodic, bounded with uniform primal
-// cells, bounded with uniform dual cells, and a mix of the three.
+// The grids of the high-order tests: periodic, bounded with each layout,
+// and a mix.
+using test::AxisLayout;
+constexpr AxisLayout UP = AxisLayout::UniformPrimal, UD = AxisLayout::UniformDual, SD = AxisLayout::ShiftedDual,
+                     SB = AxisLayout::ShiftedBoth;
 struct HoGrid {
     const char* name;
     std::array<bool, 3> periodic;
-    std::array<Complex, 3> uniform;
+    std::array<AxisLayout, 3> layout;
 };
 const HoGrid ho_grids[] = {
-    {"periodic", {true, true, true}, {Complex::Primal, Complex::Primal, Complex::Primal}},
-    {"bounded primal-uniform", {false, false, false}, {Complex::Primal, Complex::Primal, Complex::Primal}},
-    {"bounded dual-uniform", {false, false, false}, {Complex::Dual, Complex::Dual, Complex::Dual}},
-    {"mixed", {false, true, false}, {Complex::Dual, Complex::Primal, Complex::Primal}},
+    {"periodic", {true, true, true}, {UP, UP, UP}},
+    {"bounded primal-uniform", {false, false, false}, {UP, UP, UP}},
+    {"bounded dual-uniform", {false, false, false}, {UD, UD, UD}},
+    {"bounded shifted-dual", {false, false, false}, {SD, SD, SD}},
+    {"bounded shifted-both", {false, false, false}, {SB, SB, SB}},
+    {"mixed", {false, true, false}, {UD, UP, SD}},
 };
 
 std::shared_ptr<const DiscreteManifold> ho_manifold(int n, const GridMapping& m, int stencil_width = 2,
                                                     const HoGrid& g = ho_grids[0])
 {
-    return test::make_box_manifold(n, ho_cells, ho_lengths, g.periodic, m, stencil_width, g.uniform);
+    return test::make_box_manifold(n, ho_cells, ho_lengths, g.periodic, m, stencil_width, g.layout);
 }
 
 const char* variant_name(HighOrderVariant v) { return v == HighOrderVariant::Pam ? "pam" : "full"; }
@@ -456,7 +461,7 @@ TEST(HighOrderHodgeStar, BoundedConvergence)
                     for (int l = 0; l < 2; ++l) {
                         const PetscInt N = N0 << l;
                         const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, g.periodic,
-                                                               GridMapping::straight_on_primal(), 2, g.uniform);
+                                                               GridMapping::straight_on_primal(), 2, g.layout);
                         const test::TrigForm w{n, k};
                         const auto V = M->space(k, Orientation::Straight);
                         const auto s = HodgeStar::create(V, h);
@@ -473,8 +478,11 @@ TEST(HighOrderHodgeStar, BoundedConvergence)
                                              " k=" + std::to_string(k) + " order " + std::to_string(order);
                     std::printf("bounded star %s: max %.2e rate %.2f, rms %.2e rate %.2f\n", what.c_str(), e[1][0],
                                 r_inf, e[1][1], r_rms);
-                    EXPECT_GT(r_inf, 0.7) << what;
-                    EXPECT_GT(r_rms, 1.25) << what;
+                    // The shifted layouts are first order too (measured to 128 cells in
+                    // 1D), but still pre-asymptotic on these grids with truncation.
+                    const bool shifted = test::is_shifted(g.layout[0]) || test::is_shifted(g.layout[2]);
+                    EXPECT_GT(r_inf, shifted ? 0.45 : 0.7) << what;
+                    EXPECT_GT(r_rms, shifted ? 1.0 : 1.25) << what;
                 }
         }
 }
@@ -495,7 +503,7 @@ FormFunction ho_product_sine(int n, Real c, Real factor)
 // extended dual cells (dual-hosted, c = 0). Max-norm relative error.
 Real ho_poisson_error(int n, PetscInt N, const GridMapping& m, const HoGrid& g, const HodgeOptions& h)
 {
-    const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, g.periodic, m, 2, g.uniform);
+    const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, g.periodic, m, 2, g.layout);
     const bool primal = m == GridMapping::straight_on_primal();
     const Real c = primal ? 0.5 : 0.0;
     const auto V0 = M->space(0, Orientation::Straight);
@@ -540,7 +548,7 @@ TEST(HighOrderHodgeStar, BoundedPoisson)
                     std::printf("bounded poisson %s: %.2e %.2e rate %.2f\n", what.c_str(), e1, e2, rate);
                     // Primal-hosted unknowns on uniform dual cells approach second order
                     // from below, as with the diagonal star (1.6-1.8 on these grids).
-                    const bool from_below = g.uniform[0] == Complex::Dual && m == GridMapping::straight_on_primal();
+                    const bool from_below = g.layout[0] == UD && m == GridMapping::straight_on_primal();
                     EXPECT_GT(rate, from_below ? 1.5 : 1.8) << what;
                     EXPECT_LT(e2, 0.02) << what;
                 }

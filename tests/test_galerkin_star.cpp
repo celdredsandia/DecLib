@@ -40,8 +40,9 @@ std::vector<Case> cases()
          }},
         {"rectilinear bounded dual-uniform",
          [](int n, const GridMapping& m) {
-             return test::make_box_manifold(n, cells, {1.3, 0.8, 1.1}, all_bounded, m, 1,
-                                            {Complex::Dual, Complex::Dual, Complex::Dual});
+             return test::make_box_manifold(
+                 n, cells, {1.3, 0.8, 1.1}, all_bounded, m, 1,
+                 {test::AxisLayout::UniformDual, test::AxisLayout::UniformDual, test::AxisLayout::UniformDual});
          }},
         {"analytic perturbed periodic",
          [](int n, const GridMapping& m) {
@@ -61,9 +62,13 @@ std::vector<Case> cases()
          }},
         {"analytic annulus",
          [](int n, const GridMapping& m) {
-             if (n == 1) return analytic_manifold(1, all_bounded, [&](auto& o) {
-                 o.map = per_point(1, [](const Real* xi, Real* x) { x[0] = xi[0] + 0.1 * xi[0] * xi[0]; }, 1);
-             }, cells, m);
+             if (n == 1)
+                 return analytic_manifold(
+                     1, all_bounded,
+                     [&](auto& o) {
+                         o.map = per_point(1, [](const Real* xi, Real* x) { x[0] = xi[0] + 0.1 * xi[0] * xi[0]; }, 1);
+                     },
+                     cells, m);
              return analytic_manifold(n, all_bounded, [&](auto& o) {
                  annulus(n, o);
                  o.map = polar(n);

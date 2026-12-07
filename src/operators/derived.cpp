@@ -1024,7 +1024,7 @@ public:
             Scalar div = 48;
             for (int t = 0; t < D.cnt; ++t) eps[t] = D.delta[t];
             const stag::AxisGrid& G = g_.ax[c];
-            if (G.dual_uniform()) {
+            if (G.irregular()) {
                 Real lo[3], hi[3], w[3];
                 for (int t = 0; t < D.cnt; ++t) {
                     lo[t] = G.vertex(p[c] + steps[t]);
@@ -1089,7 +1089,7 @@ private:
             }
             if (ok) {
                 t.cnt = 4;
-                if (g_.ax[s.b].dual_uniform()) positional(s, p, 1 - p0, t);
+                if (g_.ax[s.b].irregular()) positional(s, p, 1 - p0, t);
                 w = t;
                 return true;
             }
@@ -1104,7 +1104,7 @@ private:
             t.idx[1] = ib;
             t.inner[1] = inb;
             t.w[0] = t.w[1] = Scalar(0.5);
-            if (g_.ax[s.b].dual_uniform()) positional(s, p, 0, t);
+            if (g_.ax[s.b].irregular()) positional(s, p, 0, t);
         } else if (a || b) {
             t.cnt = 1;
             if (b) {

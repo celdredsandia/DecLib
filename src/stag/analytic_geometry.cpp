@@ -14,7 +14,7 @@ ReferenceGrid<Dim> reference_of(const typename AnalyticGeometry<Dim>::Options& o
     ReferenceGrid<Dim> r;
     r.lengths = o.lengths;
     r.origin = o.origin;
-    r.uniform = o.uniform;
+    r.layout = o.layout;
     r.orthogonal = o.orthogonal;
     r.dual_placement = o.dual_placement;
     return r;

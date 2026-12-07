@@ -52,18 +52,27 @@ AxisFamily family(const stag::AxisGrid& g, bool primal_type)
         f.hi = g.N;
         return f;
     }
+    // Regular cells: their positions match the uniform primal grid within
+    // the stencil, so the uniform 1D stencil is exact there. The others are
+    // decoupled (symmetric truncation).
     if (primal_type) {
-        // Primal intervals: all uniform on a primal-uniform axis; the 3h/2
-        // cells at the walls are irregular on a dual-uniform axis.
+        // Primal intervals with their dual points: the 3h/2 cells at the
+        // walls of a dual-uniform axis; the cells whose dual point (or
+        // interval) is moved on the shifted layouts.
         f.count = g.N;
-        f.lo = g.dual_uniform() ? 1 : 0;
-        f.hi = g.dual_uniform() ? g.N - 1 : g.N;
+        const int irregular = g.dual_uniform() ? 1 : g.shifted() ? 2 : 0;
+        f.lo = irregular;
+        f.hi = g.N - irregular;
     } else {
         // Dual intervals around the vertices: the ones crossing a wall are
-        // cut (half cells, or the outer part missing) on both layouts.
+        // cut on every layout; on the shifted layouts the next ones are moved
+        // too.
+        const int irregular = g.layout == stag::AxisLayout::ShiftedDual   ? 3
+                              : g.layout == stag::AxisLayout::ShiftedBoth ? 2
+                                                                          : 1;
         f.count = g.N + 1;
-        f.lo = 1;
-        f.hi = g.N;
+        f.lo = irregular;
+        f.hi = g.N + 1 - irregular;
     }
     return f;
 }

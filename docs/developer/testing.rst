@@ -105,7 +105,7 @@ machines with fewer cores.
 ``test_hodge_star.cpp``
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
    :math:`\langle a, \star a \rangle`, half cells at the boundary. For the
-   high-order stars on anisotropic periodic, bounded (both layouts) and
+   high-order stars on anisotropic periodic, bounded (every layout) and
    mixed grids: :math:`\star\star = \pm 1`
    through the inverse for both choices of the sparse direction, symmetry
    and positivity in the pairing, the codifferential as the exact adjoint
@@ -137,10 +137,12 @@ machines with fewer cores.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
-   uniform primal cells, uniform dual cells and a mix of both: every cell
+   every axis layout (uniform primal, uniform dual, shifted dual, shifted
+   both) and mixes: every cell
    measure is the product of its widths (checked against the layout formulas)
    and each family tiles the domain, coordinates, ghost mirroring and axis
-   grids, the ``uniform`` option, the interpolant, Stokes' theorem, the star identities, the
+   grids, the ``layout`` option (ignored on periodic axes, at least 6 cells
+   for the shifted layouts), the interpolant, Stokes' theorem, the star identities, the
    operators that read cell positions building on uniform dual cells,
    and second-order convergence of the Hodge Laplacian (periodic, every
    degree) and of the Poisson problem (bounded, every layout), on both
@@ -291,8 +293,8 @@ machines with fewer cores.
    WENO Picard Jacobian (reproduces :math:`L_X \alpha`, follows changes of
    :math:`\alpha`, ``apply``, ``assemble`` and ``shell`` agree, exact pairing
    adjoint), and rates on 0-forms (1 for upwind, 2 for the others). The
-   identities run on periodic grids and on bounded grids with uniform
-   primal and with uniform dual cells (``test::grid_kinds``).
+   identities run on periodic grids and on bounded grids with every axis
+   layout (``test::grid_kinds``; the shifted layouts get at least 6 cells).
 ``test_inflow.cpp``
    Exterior values (inflow data) on open grids: the de Rham map outside the
    domain (cells beyond, outer halves of cut dual cells, boundary planes),
@@ -303,17 +305,17 @@ machines with fewer cores.
    (the linear operator and the Jacobian are the linear part); dual-hosted
    forms closed by boundary fluxes (rates for every reconstruction, the
    Jacobian is the linear part, the densities telescope to the boundary
-   flux); narrow stencils rejected. The rates are checked with uniform
-   primal and with uniform dual cells, with the thresholds of the cells that
-   are irregular at the wall on each layout (half dual cells, or
-   :math:`3h/2` primal cells).
+   flux); narrow stencils rejected. The rates are checked on every axis
+   layout, with the thresholds of the cells that are irregular at the wall
+   on each (half dual cells, :math:`3h/2` primal cells, or the moved
+   vertices of the shifted layouts).
 ``test_lie_bundles.cpp``
    Bundle-valued Lie derivatives: trivial bundles match the scalar
    :math:`L_X` per component for every reconstruction, :math:`L_X Y = [X, Y]`
    exactly for affine :math:`X`, :math:`L_X\, df = d L_X f` at second order
    on covector-valued 0-forms, Jacobians and the linear operator agree on
    tangent and cotangent bundles, and the velocity gradient is exact for
-   affine fields (on bounded grids with either layout) and second order for
+   affine fields (on bounded grids with every layout) and second order for
    smooth ones.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
@@ -343,8 +345,8 @@ machines with fewer cores.
    fields everywhere (1D–3D, every degree and reading, both orientations,
    periodic and bounded, scalar and rank-2 fibers), second-order
    convergence on periodic grids and at least first order with boundaries
-   (both layouts), exact cell values for multilinear fields with boundaries
-   (both layouts), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
+   (every layout), exact cell values for multilinear fields with boundaries
+   (every layout), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
    agreeing.
 ``test_checkpoint.cpp``
    ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
@@ -356,7 +358,9 @@ machines with fewer cores.
    written on all ranks loaded on one and the other way round; time series
    with ``begin_step``, append mode, ``load_at_time``, negative steps and
    ``truncate``; boundary spaces and natural boundary data; proxies saved
-   per step and the XDMF file; and the errors for mismatched types, meshes,
+   per step and the XDMF file; round trips of the uniform dual and shifted
+   layouts (a mesh with other layouts is a different mesh) and their
+   rectilinear XDMF meshes; and the errors for mismatched types, meshes,
    names and steps.
 
 ``interior_convergence.cpp``
@@ -365,7 +369,7 @@ machines with fewer cores.
    dimension, degree, vector representation, reconstruction and velocity
    order. Arguments select the dimensions, mapping, grids, reconstruction,
    WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
-   with inflow data and uniform primal or uniform dual cells) and
+   with inflow data and one of the four axis layouts) and
    anisotropic box lengths.
 
 ``package/``
@@ -445,7 +449,11 @@ and periodic, bounded and mixed grids: linear forms on the primal complex
 and constant forms on either complex have the expected densities at the
 expected coordinates (this pins the stratum names, axis order, trimming and
 measures); ``post.proxy`` equals the C++ ``ProxyReconstruction`` for every
-reading and location; time series read by step, slice, list and time, and
+reading and location, on every axis layout; positions, measures,
+densities and proxies on the uniform dual and shifted layouts against
+independent formulas; the per-axis layout attribute (``shifted_dual``,
+``shifted_both``) at format version 2 and an unknown layout reported by
+both readers; time series read by step, slice, list and time, and
 lazily, agree; boundary-space forms and natural boundary data load;
 ``norms`` of constant forms give the domain volume (``l2``, ``l1``, ``max``, ``integral``); ``restrict`` of a fine
 de Rham map equals the coarse one; unknown format versions are refused; and

@@ -38,15 +38,25 @@ def test_rectilinear_geometry():
     geom = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), origin=(0.0, -1.0, 2.0))
     assert geom.lengths == (1.0, 0.5, 3.0) and geom.origin == (0.0, -1.0, 2.0)
     assert [geom.spacing(a) for a in range(3)] == pytest.approx([0.25, 0.1, 0.5])
-    assert geom.uniform == ("primal", "primal", "primal")
+    L = dl.AxisLayout
+    assert geom.layout == (L.UNIFORM_PRIMAL,) * 3
     assert geom.is_orthogonal
-    # Ignored on a periodic axis; h = L / (N + 1) on a bounded one.
-    assert dl.RectilinearGeometry(topo, uniform=("primal", "dual", "primal")).uniform[1] == "primal"
-    gd = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), uniform=("dual", "primal", "dual"))
-    assert gd.uniform == ("dual", "primal", "dual")
+    # Ignored on a periodic axis; h = L / (N + 1) with uniform dual cells on a bounded one.
+    assert dl.RectilinearGeometry(topo, layout=("uniform_primal", "uniform_dual", "uniform_primal")).layout[1] == "uniform_primal"
+    gd = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), layout=(L.UNIFORM_DUAL, L.UNIFORM_PRIMAL, L.UNIFORM_DUAL))
+    assert gd.layout == ("uniform_dual", "uniform_primal", "uniform_dual")
+    assert all(isinstance(u, L) for u in gd.layout)
     assert [gd.spacing(a) for a in range(3)] == pytest.approx([0.2, 0.1, 3.0 / 7])
     with pytest.raises(ValueError):
-        dl.RectilinearGeometry(topo, uniform=("primal", "middle", "primal"))
+        dl.RectilinearGeometry(topo, layout=("uniform_primal", "middle", "uniform_primal"))
+    with pytest.raises(ValueError):
+        dl.RectilinearGeometry(topo, layout=("uniform_primal",) * 2)
+    # The shifted layouts keep h = L / N and need 6 cells on a bounded axis.
+    gs = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), layout=("uniform_primal", "shifted_dual", "shifted_both"))
+    assert gs.layout == (L.UNIFORM_PRIMAL, L.UNIFORM_PRIMAL, L.SHIFTED_BOTH)
+    assert [gs.spacing(a) for a in range(3)] == pytest.approx([0.25, 0.1, 0.5])
+    with pytest.raises(Exception, match="6 cells"):
+        dl.RectilinearGeometry(topo, layout=("shifted_dual", "uniform_primal", "uniform_primal"))
     # The dual n-cells tile the box.
     M = dl.DiscreteManifold(topo, geom)
     star = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT))
@@ -839,10 +849,10 @@ def test_high_order_hodge_star(n):
 
 
 def test_high_order_hodge_star_bounded():
-    # Symmetric truncation at the walls keeps star star = +-1 on both layouts.
-    for uniform in ("primal", "dual"):
+    # Symmetric truncation at the walls keeps star star = +-1 on every layout.
+    for layout in dl.AxisLayout:
         topo = dl.StagTopology((8, 6), boundary=dl.Boundary.GHOSTED, stencil_width=2)
-        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, uniform=(uniform,) * 2))
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,) * 2))
         for k in range(3):
             h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.FULL)
             s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)

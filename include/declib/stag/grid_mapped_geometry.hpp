@@ -23,19 +23,19 @@ template <int Dim>
 struct ReferenceGrid {
     std::array<Real, Dim> lengths{}; ///< Reference extent \f$L_a\f$ per axis; zero entries mean 1.
     std::array<Real, Dim> origin{};  ///< Low corner of the reference box.
-    /// Complex with uniform reference cells along each axis; ignored on periodic axes.
-    std::array<Complex, Dim> uniform = default_uniform();
+    /// Layout of the reference cells along each axis (AxisLayout); ignored on periodic axes.
+    std::array<AxisLayout, Dim> layout = default_layout();
     /// Declare that the columns of the Jacobian are orthogonal (checked on creation).
     bool orthogonal = false;
     /// Where the dual vertices are: DualPlacement::ReferenceCentre (the
     /// default) or DualPlacement::Barycentric.
     DualPlacement dual_placement = DualPlacement::ReferenceCentre;
 
-    /// @brief Complex::Primal on every axis.
-    static constexpr std::array<Complex, Dim> default_uniform()
+    /// @brief AxisLayout::UniformPrimal on every axis.
+    static constexpr std::array<AxisLayout, Dim> default_layout()
     {
-        std::array<Complex, Dim> u{};
-        u.fill(Complex::Primal);
+        std::array<AxisLayout, Dim> u{};
+        u.fill(AxisLayout::UniformPrimal);
         return u;
     }
 };
@@ -45,7 +45,7 @@ struct ReferenceGrid {
  *        reference grid under a map \f$\Phi\f$.
  *
  * The reference grid is the grid a RectilinearGeometry with the same
- * lengths, origin and uniform complexes would build: one AxisGrid per axis
+ * lengths, origin and layouts would build: one AxisGrid per axis
  * (reference_axis()). Every primal cell is the image of its reference cell,
  * and measures, coordinates and the de Rham maps are integrals over the
  * reference cells with the Jacobian of \f$\Phi\f$ (see MappedGeometry), so
@@ -92,8 +92,8 @@ public:
     [[nodiscard]] Real length(int axis) const;
     /// @brief Low corner of the reference box along @p axis.
     [[nodiscard]] Real origin(int axis) const;
-    /// @brief The complex with uniform reference cells along @p axis (Complex::Primal on periodic axes).
-    [[nodiscard]] Complex uniform_complex(int axis) const;
+    /// @brief The layout of the reference cells along @p axis (AxisLayout::UniformPrimal on periodic axes).
+    [[nodiscard]] AxisLayout layout(int axis) const;
     /// @brief The shift \f$s_a = \Phi(\hat x + L_a e_a) - \Phi(\hat x)\f$ of a periodic axis (zero otherwise).
     [[nodiscard]] std::array<Real, Dim> period_shift(int axis) const;
     /// @brief The reference grid and options this geometry was built with.

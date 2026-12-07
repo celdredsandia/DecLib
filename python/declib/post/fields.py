@@ -104,7 +104,8 @@ def _source_positions(mesh, a: int, count: int, extends: bool, dual: bool) -> np
 
 def _positional(d: np.ndarray, axis: int, mesh, a: int, spans: bool, dual: bool, cells: bool) -> np.ndarray:
     """The averages of :func:`_average_to_cells` and :func:`_average_to_vertices` along a non-periodic axis with
-    uniform dual cells, from the positions (as ProxyReconstruction in C++)."""
+    an irregular layout (uniform dual cells or a shifted layout), from the positions (as ProxyReconstruction in
+    C++)."""
     N = mesh.cells[a]
     extends = spans != dual  # primal cells extend along the axes they are stored on, dual ones along the others
     count = d.shape[axis]
@@ -113,8 +114,10 @@ def _positional(d: np.ndarray, axis: int, mesh, a: int, spans: bool, dual: bool,
         e = np.arange(N)
         x = mesh.centre(a, e)
         if spans:
-            # Collocated, except where the dual vertex is off the midpoint of a boundary element.
-            other = np.where(e == 0, 1, np.where(e == N - 1, N - 2, e))
+            # Collocated, except where the dual vertex is off the midpoint of its cell next to a wall:
+            # interpolate towards it, or extrapolate from the other neighbour at a wall.
+            other = np.where(x > src[e], e + 1, e - 1)
+            other = np.where(other < 0, e + 1, np.where(other > N - 1, e - 1, other))
             other = np.where(np.abs(src[e] - x) > 1e-12 * mesh.spacing[a], other, e)
             pairs = np.stack([e, other], axis=1)
         else:
@@ -175,7 +178,7 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
     averaged over the two neighbouring cells along each axis the cell does not
     reach the target point along (one-sided at a non-periodic boundary, where
     a dual half cell is weighted 2/3 against 1/3 for its neighbour). Along a
-    non-periodic axis with uniform dual cells the values are interpolated
+    non-periodic axis with uniform dual cells or a shifted layout the values are interpolated
     linearly between the midpoints of the cells' parts inside the domain,
     from their positions. Cell values are exact for affine fields and second
     order; vertex values are first order in the layer next to a non-periodic
@@ -239,7 +242,7 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
         else:
             comp, sign = _cells.basis_index(A, n), 1.0
         for a in range(n):
-            if mesh.dual_uniform(a):
+            if mesh.irregular(a):
                 d = _positional(d, a + 1, mesh, a, bool(T >> a & 1), data.complex == "dual", location == "cells")
                 continue
             avg = _average_to_cells if location == "cells" else _average_to_vertices
