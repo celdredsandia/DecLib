@@ -22,10 +22,12 @@ Implemented and tested on CPU (OpenMP backend):
   orientation hosted on the primal grid (`GridMapping::straight_on_primal()`
   or `GridMapping::twisted_on_primal()`).
 - Rectilinear Cartesian geometry (`RectilinearGeometry`), with its own uniform
-  spacing along each axis and, on each bounded axis, uniform primal cells
-  (half dual cells at the walls) or uniform dual cells (irregular boundary
-  elements): cell measures, coordinates, and the de Rham map that integrates
-  a smooth form over cells.
+  spacing along each axis and, on each bounded axis, a layout
+  (`AxisLayout`): uniform primal cells (half dual cells at the walls),
+  uniform dual cells (irregular boundary elements), or one of two shifted
+  layouts that move dual (and primal) vertices next to the walls for
+  symmetric high-order star closures: cell measures, coordinates, and the
+  de Rham map that integrates a smooth form over cells.
 - Mapped (curvilinear) geometries: the image of a rectilinear reference grid
   under a smooth map given in C++ or Python (`AnalyticGeometry`), under
   continuous piecewise-polynomial coordinates of degree 1–3
@@ -43,7 +45,7 @@ Implemented and tested on CPU (OpenMP backend):
   tensor-product cell-average/point stencils (`HodgeOptions`, PAM and Full
   variants), one sparse stencil per primal-dual pair and its exact Krylov
   inverse, so star star = ±1 and the codifferential stays the adjoint of d;
-  symmetric truncation at walls on both layouts.
+  symmetric truncation at walls on every layout.
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with

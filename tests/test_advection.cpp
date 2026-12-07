@@ -84,8 +84,8 @@ Real energy_drift(const Advection& adv, Form& q, Real dt, int steps)
 TEST(Advection, OperatorIsSkewInTheEnergyInnerProduct)
 {
     for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
-        for (const auto& [periodic, uniform] : test::grid_kinds) {
-            const auto M = test::make_manifold(2, 10, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(2, 10, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
             const Form X = test::random_form(M->space(1, Orientation::Twisted));
             const auto adv = make_advection(X, M->space(0, Orientation::Straight));
             const Form q = test::random_form(adv.V);
@@ -103,8 +103,8 @@ TEST(Advection, HighOrderVelocityStaysSkew)
     // Higher-order velocity interpolation keeps i_X bilinear, so the split
     // operator stays skew, also for a vector 0-form velocity.
     for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
-        for (const auto& [periodic, uniform] : test::grid_kinds) {
-            const auto M = test::make_manifold(2, 10, periodic, m, 1, PETSC_COMM_WORLD, 4, uniform);
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(2, 10, periodic, m, 1, PETSC_COMM_WORLD, 4, layout);
             for (const SpacePtr& XS : {M->space(1, Orientation::Twisted),
                                        M->space(FormType{0, Orientation::Straight, Bundle::tangent(2)})}) {
                 const Form X = test::random_form(XS);
@@ -122,19 +122,15 @@ TEST(Advection, HighOrderVelocityStaysSkew)
 TEST(Advection, ConservesEnergyToRoundOff)
 {
     for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
-        for (const auto& [periodic, uniform] : test::grid_kinds) {
-            const auto M = test::make_manifold(2, 24, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(2, 24, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
             const Form X = streamfunction_flux(M);
             const auto adv = make_advection(X, M->space(0, Orientation::Straight));
             Form q = initial_blob(adv.V);
             const Real drift = energy_drift(adv, q, 0.02, 40);
-            PetscPrintf(PETSC_COMM_WORLD, "  advection energy drift %-20s %-9s %.2e\n", test::mapping_name(m),
-                        periodic                   ? "periodic"
-                        : uniform == Complex::Dual ? "bounded, uniform dual cells"
-                                                   : "bounded",
-                        drift);
-            EXPECT_LT(drift, 1e-11) << test::mapping_name(m) << (periodic ? " periodic" : " bounded")
-                                    << (uniform == Complex::Dual ? ", uniform dual cells" : "");
+            PetscPrintf(PETSC_COMM_WORLD, "  advection energy drift %-20s %-24s %.2e\n", test::mapping_name(m),
+                        test::grid_label(periodic, layout).c_str(), drift);
+            EXPECT_LT(drift, 1e-11) << test::mapping_name(m) << " " << test::grid_label(periodic, layout);
         }
 }
 

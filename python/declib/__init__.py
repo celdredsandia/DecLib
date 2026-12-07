@@ -37,6 +37,7 @@ try:
     )
     from declib.geometry import (
         AnalyticGeometry,
+        AxisLayout,
         DualPlacement,
         MappedGeometry,
         PolynomialGeometry,
@@ -140,6 +141,7 @@ __all__ = [
     "Connection",
     "CovariantExteriorDerivative",
     "CupProduct",
+    "AxisLayout",
     "Complex",
     "DiscreteManifold",
     "DualPlacement",

@@ -155,8 +155,10 @@ in `declib.post`. Still to do on mapped geometries, by plan step:
   orthogonal (its interpolant is orthogonal only up to `O(h^2)`), so the
   diagonal star needs the map passed again.
 
-`stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
-primal or uniform dual cells per bounded axis) replaced `UniformGeometry`, and every operator works on both layouts,
+`stag::RectilinearGeometry` (its own uniform spacing per axis, and a
+`stag::AxisLayout` per bounded axis: uniform primal cells, uniform dual
+cells, or the shifted layouts for high-order star closures) replaced
+`UniformGeometry`, and every operator works on every layout,
 including the high-order Hodge stars. Decisions recorded from the plan
 (2026-12-06): the dual-uniform layout has `h = L / (N + 1)`, `3h/2` primal
 cells at the walls with their dual vertex `h` from the wall, and `uniform`
@@ -165,9 +167,10 @@ entry for the off-centre boundary cells; the high-order stars use
 symmetric truncation at walls and one sparse stencil per pair with its
 exact inverse (`HodgeOptions::sparse_from`). Still to do:
 
-- on uniform dual cells, upwind's Lie derivative of primal-hosted
-  `k`-forms, `k >= 1`, keeps a bounded, non-shrinking error next to the
-  walls (its piecewise constant density on the `3h/2` cells), and WENO5 of
+- on uniform dual cells and on the shifted-both layout, upwind's Lie
+  derivative of primal-hosted `k`-forms, `k >= 1`, keeps a bounded,
+  non-shrinking error next to the walls (its piecewise constant density on
+  the irregular primal cells), and WENO5 of
   dual-hosted 0-forms is second order there (the trace that splits the cut
   cells of `d alpha`); a higher-order trace or upwind cell value would lift
   both.

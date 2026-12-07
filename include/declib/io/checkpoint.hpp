@@ -59,8 +59,9 @@ enum class FileMode {
  *   "ghosted", "none" per axis, comma separated), `dual_boundary`
  *   (always "extended"), `stencil_width`, `mapping`
  *   ("straight_on_primal" or "twisted_on_primal"), `geometry`
- *   ("rectilinear", "analytic" or "polynomial"), `lengths`, `origin`, `uniform` (the complex with
- *   uniform cells, "primal" or "dual" per axis, comma separated; for a
+ *   ("rectilinear", "analytic" or "polynomial"), `lengths`, `origin`, `uniform` (the
+ *   stag::AxisLayout of each axis, "primal", "dual", "shifted_dual" or "shifted_both", comma
+ *   separated; a value this version does not know is reported as written by a newer version; for a
  *   mapped geometry they describe its reference grid), and the decomposition that wrote it, `ranks` and
  *   `ownership_x`, `ownership_y`, `ownership_z` (elements per rank).
  * - A mesh with a mapped geometry (stag::AnalyticGeometry or

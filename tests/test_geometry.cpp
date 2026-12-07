@@ -1,5 +1,5 @@
 // RectilinearGeometry: measures, coordinates and options on anisotropic
-// grids with uniform primal or uniform dual cells, Stokes' theorem, and
+// grids with each axis layout, Stokes' theorem, and
 // second-order convergence of the Hodge Laplacian and the Poisson problem
 // with different spacings and layouts along each axis.
 #include <petscdmstag.h>
@@ -21,49 +21,78 @@ std::vector<std::array<bool, 3>> boundary_cases(int n)
     return c;
 }
 
-using Layout = std::array<Complex, 3>;
+using test::AxisLayout;
+using Layout = std::array<AxisLayout, 3>;
 
-constexpr Complex P = Complex::Primal;
-constexpr Complex D = Complex::Dual;
+constexpr AxisLayout P = AxisLayout::UniformPrimal;
+constexpr AxisLayout D = AxisLayout::UniformDual;
+constexpr AxisLayout SD = AxisLayout::ShiftedDual;
+constexpr AxisLayout SB = AxisLayout::ShiftedBoth;
 
-// Uniform primal cells everywhere, uniform dual cells everywhere, and mixed.
-const std::vector<Layout> layouts{{P, P, P}, {D, D, D}, {D, P, D}};
+// Each layout everywhere, and mixed.
+const std::vector<Layout> layouts{{P, P, P}, {D, D, D}, {D, P, D}, {SD, SD, SD}, {SB, SB, SB}, {SD, D, SB}};
 
 std::string label(int n, const std::array<bool, 3>& per, const Layout& u = {P, P, P})
 {
     std::string s = "n=" + std::to_string(n) + " ";
     for (int a = 0; a < n; ++a) s += per[a] ? 'P' : 'B';
-    s += " uniform ";
-    for (int a = 0; a < n; ++a) s += u[a] == P ? 'p' : 'd';
+    s += " layout";
+    for (int a = 0; a < n; ++a) s += " " + test::layout_label(u[a]);
     return s;
 }
 
 // Reference layout of one axis, written out independently of AxisGrid:
-// uniform primal cells h = L/N with half dual cells at the walls, or
-// uniform dual cells h = L/(N+1) with boundary primal cells of 3h/2.
+// uniform primal cells h = L/N with half dual cells at the walls; uniform
+// dual cells h = L/(N+1) with boundary primal cells of 3h/2; shifted dual,
+// h = L/N with the first two dual vertices at sqrt(3)/6 h and
+// (47/24 - sqrt(3)/6) h from each wall; shifted both, h = L/N with the
+// first dual vertex at sqrt(3)/6 h and the first interior primal vertex at
+// 25 (9 + sqrt(3)) / 312 h from each wall.
 struct Ref {
     PetscInt N;
     Real L;
-    bool dual;
-    Real h() const { return L / static_cast<Real>(dual ? N + 1 : N); }
+    AxisLayout layout; // UniformPrimal on a periodic axis
+    bool dual() const { return layout == D; }
+    Real h() const { return L / static_cast<Real>(dual() ? N + 1 : N); }
     Real vertex(PetscInt i) const
     {
-        if (!dual) return i * h();
-        if (i == 0) return 0;
-        if (i == N) return L;
+        if (dual()) {
+            if (i == 0) return 0;
+            if (i == N) return L;
+            return (i + 0.5) * h();
+        }
+        const Real x1 = 25 * (9 + std::sqrt(Real(3))) / 312;
+        if (layout == SB && i == 1) return x1 * h();
+        if (layout == SB && i == N - 1) return L - x1 * h();
+        return i * h();
+    }
+    Real centre(PetscInt i) const
+    {
+        if (dual()) return (i + 1) * h();
+        const Real c0 = std::sqrt(Real(3)) / 6, c1 = Real(47) / 24 - c0;
+        if (layout == SD || layout == SB) {
+            if (i == 0) return c0 * h();
+            if (i == N - 1) return L - c0 * h();
+        }
+        if (layout == SD) {
+            if (i == 1) return c1 * h();
+            if (i == N - 2) return L - c1 * h();
+        }
         return (i + 0.5) * h();
     }
-    Real centre(PetscInt i) const { return dual ? (i + 1) * h() : (i + 0.5) * h(); }
-    Real primal_width(PetscInt i) const { return dual && (i == 0 || i == N - 1) ? 1.5 * h() : h(); }
+    Real primal_width(PetscInt i) const { return vertex(i + 1) - vertex(i); }
     Real dual_width(PetscInt i, bool periodic) const
     {
-        return !periodic && !dual && (i == 0 || i == N) ? h() / 2 : h();
+        if (periodic) return h();
+        if (i == 0) return centre(0);
+        if (i == N) return L - centre(N - 1);
+        return centre(i) - centre(i - 1);
     }
 };
 
 Ref ref(int ax, const std::array<PetscInt, 3>& cells, const std::array<bool, 3>& per, const Layout& u)
 {
-    return {cells[ax], lengths[ax], !per[ax] && u[ax] == D};
+    return {cells[ax], lengths[ax], per[ax] ? P : u[ax]};
 }
 
 } // namespace
@@ -72,10 +101,11 @@ Ref ref(int ax, const std::array<PetscInt, 3>& cells, const std::array<bool, 3>&
 // spans: with uniform primal cells h_a for primal cells and h_a or h_a / 2
 // (dual cells cut by a non-periodic boundary) for dual cells; with uniform
 // dual cells h_a for dual cells and h_a or 3 h_a / 2 (boundary elements) for
-// primal cells. The cells of each family tile the domain.
+// primal cells; on the shifted layouts the distances between the moved
+// vertices. The cells of each family tile the domain.
 TEST(RectilinearGeometry, MeasuresAreProductsOfWidths)
 {
-    const std::array<PetscInt, 3> cells{6, 5, 4};
+    const std::array<PetscInt, 3> cells{6, 7, 6};
     for (int n = 1; n <= 3; ++n)
         for (const auto& per : boundary_cases(n))
             for (const auto& u : layouts) {
@@ -130,32 +160,35 @@ TEST(RectilinearGeometry, MeasuresAreProductsOfWidths)
             }
 }
 
-// Vertex and dual vertex coordinates of both layouts, with the periodic y
+// Vertex and dual vertex coordinates of every layout, with the periodic y
 // axis keeping uniform primal cells whatever it asks for.
 TEST(RectilinearGeometry, CoordinatesAndAxes)
 {
     stag::Topology<3>::Options o;
-    o.cells = {6, 5, 4};
+    o.cells = {6, 5, 7};
     o.boundary = {stag::Boundary::Ghosted, stag::Boundary::Periodic, stag::Boundary::Ghosted};
     const std::array<bool, 3> per{false, true, false};
     const std::array<Real, 3> origin{0.5, -1.0, 2.0};
     auto topo = stag::Topology<3>::create(PETSC_COMM_WORLD, o);
-    for (const Layout& u : {Layout{P, P, P}, Layout{D, D, D}, Layout{P, D, D}}) {
+    for (const Layout& u : {Layout{P, P, P}, Layout{D, D, D}, Layout{P, D, D}, Layout{SD, SB, SB}, Layout{SB, P, SD}}) {
         auto geom = stag::RectilinearGeometry<3>::create(
-            topo, {.lengths = {lengths[0], lengths[1], lengths[2]}, .origin = origin, .uniform = u});
+            topo, {.lengths = {lengths[0], lengths[1], lengths[2]}, .origin = origin, .layout = u});
         const std::string what = label(3, per, u);
         for (int ax = 0; ax < 3; ++ax) {
             const stag::AxisGrid& g = geom->axis(ax);
             const Ref r = ref(ax, o.cells, per, u);
             EXPECT_EQ(g.N, o.cells[ax]);
             EXPECT_EQ(g.periodic, ax == 1);
-            EXPECT_EQ(geom->uniform_complex(ax), r.dual ? D : P) << what;
-            EXPECT_EQ(g.dual_uniform(), r.dual) << what;
+            EXPECT_EQ(geom->layout(ax), r.layout) << what;
+            EXPECT_EQ(g.dual_uniform(), r.dual()) << what;
+            EXPECT_EQ(g.shifted(), r.layout == SD || r.layout == SB) << what;
+            EXPECT_EQ(g.irregular(), r.layout != P) << what;
             EXPECT_DOUBLE_EQ(g.h, geom->spacing(ax));
             EXPECT_NEAR(geom->spacing(ax), r.h(), 1e-15) << what;
             for (PetscInt i = 0; i <= g.N; ++i) {
                 EXPECT_NEAR(g.vertex(i), origin[ax] + r.vertex(i), 1e-14) << what << " axis " << ax << " i=" << i;
                 EXPECT_NEAR(g.dual_width(i), r.dual_width(i, per[ax]), 1e-15) << what << " axis " << ax;
+                if (i > 0 && i < g.N) EXPECT_EQ(g.cell_of(g.vertex(i) + 1e-12), i) << what << " axis " << ax;
             }
             for (PetscInt i = 0; i < g.N; ++i) {
                 EXPECT_NEAR(g.centre(i), origin[ax] + r.centre(i), 1e-14) << what << " axis " << ax << " i=" << i;
@@ -178,7 +211,7 @@ TEST(RectilinearGeometry, CoordinatesAndAxes)
         const auto axes = stag::axis_grids(*geom);
         ASSERT_TRUE(axes.has_value());
         EXPECT_DOUBLE_EQ((*axes)[2].h, geom->spacing(2));
-        EXPECT_EQ((*axes)[2].uniform, u[2]);
+        EXPECT_EQ((*axes)[2].layout, u[2]);
 
         for (Complex c : {Complex::Primal, Complex::Dual}) {
             const CellField& f = geom->coordinates(c);
@@ -209,20 +242,29 @@ TEST(RectilinearGeometry, CoordinatesAndAxes)
     }
 }
 
-TEST(RectilinearGeometry, UniformOption)
+TEST(RectilinearGeometry, LayoutOption)
 {
     stag::Topology<2>::Options o;
     o.cells = {4, 4};
     o.boundary = {stag::Boundary::Periodic, stag::Boundary::Ghosted};
     auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, o);
     // Ignored on the periodic axis.
-    auto g = stag::RectilinearGeometry<2>::create(topo, {.uniform = {Complex::Dual, Complex::Primal}});
-    EXPECT_EQ(g->uniform_complex(0), Complex::Primal);
+    auto g = stag::RectilinearGeometry<2>::create(topo, {.layout = {D, P}});
+    EXPECT_EQ(g->layout(0), P);
     EXPECT_DOUBLE_EQ(g->spacing(0), 0.25);
+    EXPECT_EQ(stag::RectilinearGeometry<2>::create(topo, {.layout = {SD, P}})->layout(0), P);
     // Uniform dual cells on the bounded axis: h = L / (N + 1).
-    auto gd = stag::RectilinearGeometry<2>::create(topo, {.uniform = {Complex::Primal, Complex::Dual}});
-    EXPECT_EQ(gd->uniform_complex(1), Complex::Dual);
+    auto gd = stag::RectilinearGeometry<2>::create(topo, {.layout = {P, D}});
+    EXPECT_EQ(gd->layout(1), D);
     EXPECT_DOUBLE_EQ(gd->spacing(1), 0.2);
+    // The shifted layouts need 6 cells on a bounded axis.
+    EXPECT_THROW((void)stag::RectilinearGeometry<2>::create(topo, {.layout = {P, SD}}), Error);
+    EXPECT_THROW((void)stag::RectilinearGeometry<2>::create(topo, {.layout = {P, SB}}), Error);
+    o.cells = {4, 6};
+    auto topo6 = stag::Topology<2>::create(PETSC_COMM_WORLD, o);
+    auto gs = stag::RectilinearGeometry<2>::create(topo6, {.layout = {P, SB}});
+    EXPECT_EQ(gs->layout(1), SB);
+    EXPECT_DOUBLE_EQ(gs->spacing(1), 1.0 / 6);
     EXPECT_THROW((void)stag::RectilinearGeometry<2>::create(topo, {.lengths = {1.0, -1.0}}), Error);
 }
 
@@ -254,7 +296,7 @@ TEST(RectilinearGeometry, OperatorsWorkWithUniformDualCells)
 // each primal element with its value at the dual vertex.
 TEST(RectilinearGeometry, InterpolantOnBothLayouts)
 {
-    const std::array<PetscInt, 3> cells{6, 5, 4};
+    const std::array<PetscInt, 3> cells{6, 7, 6};
     const std::array<bool, 3> per{false, false, false};
     const auto bilinear = [](std::span<const Real> x, std::span<Scalar> v) {
         Real u = 0.4;
@@ -300,7 +342,7 @@ TEST(RectilinearGeometry, InterpolantOnBothLayouts)
 // derivative also reads boundary data).
 TEST(RectilinearGeometry, CommutesWithDeRham)
 {
-    const std::array<PetscInt, 3> cells{6, 5, 4};
+    const std::array<PetscInt, 3> cells{6, 7, 6};
     // Whole periods of test::TrigForm along each axis, as periodic axes need.
     const std::array<Real, 3> stokes_lengths{1.0, 0.5, 2.0};
     for (int n = 1; n <= 3; ++n)
@@ -407,9 +449,10 @@ TEST(RectilinearGeometry, AnisotropicHodgeLaplacianConsistency)
             }
 }
 
-// Both layouts and a mixed one, with the unknowns on either complex. With
-// uniform dual cells the dual vertex of a boundary element is off its
-// centre, so the star is locally first order in one layer of cells per wall
+// Every layout and a mixed one, with the unknowns on either complex. With
+// uniform dual cells (or a shifted layout) the dual vertex of a boundary
+// element is off its centre, so the diagonal star is locally first order in
+// one layer of cells per wall
 // (zeroth order for the Laplacian there); the solution is still second
 // order, approached from below: primal unknowns with uniform dual cells
 // measure 1.70 -> 1.86 (2D mixed) and 1.26 -> 1.60 (3D mixed) over two
@@ -421,8 +464,9 @@ TEST(RectilinearGeometry, AnisotropicPoisson)
     const std::array<bool, 3> bounded{false, false, false};
     for (int n = 1; n <= 3; ++n)
         for (const auto& u : layouts) {
-            if (n == 1 && u == layouts[2]) continue; // the same as all-dual in 1D
-            const bool dual = u[0] == D || (n > 1 && u[1] == D) || (n > 2 && u[2] == D);
+            if (n == 1 && (u == layouts[2] || u == layouts[5])) continue; // the same as another in 1D
+            // Uniform dual cells or a shifted layout on some axis.
+            const bool dual = u[0] != P || (n > 1 && u[1] != P) || (n > 2 && u[2] != P);
             const int r1 = !dual ? 1 : (n < 3 ? 4 : 2);
             for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
                 const Real e1 = anisotropic_poisson(n, r1, m, u);
@@ -440,7 +484,7 @@ TEST(RectilinearGeometry, AnisotropicPoisson)
 // both layouts.
 TEST(RectilinearGeometry, AnisotropicStarIdentities)
 {
-    const std::array<PetscInt, 3> cells{6, 5, 4};
+    const std::array<PetscInt, 3> cells{6, 7, 6};
     for (int n = 1; n <= 3; ++n)
         for (const auto& per : boundary_cases(n))
             for (const auto& u : layouts)

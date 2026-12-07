@@ -44,7 +44,7 @@ def image_grid(mesh: MeshData):
     if mesh.mapped:
         grids = np.meshgrid(*(mesh.vertex_coordinates(a) for a in range(mesh.dim)), indexing="ij")
         return pv.StructuredGrid(*mesh.map_arrays(*grids))
-    if any(mesh.dual_uniform(a) for a in range(mesh.dim)):
+    if any(mesh.irregular(a) for a in range(mesh.dim)):
         return pv.RectilinearGrid(*(mesh.vertex_coordinates(a) for a in range(mesh.dim)))
     return pv.ImageData(dimensions=tuple(N + 1 for N in mesh.cells), spacing=mesh.spacing, origin=mesh.origin)
 

@@ -22,6 +22,39 @@ class DualPlacement(enum.Enum):
     """At the images of the reference cell centres of a mapped geometry."""
 
 
+class AxisLayout(str, enum.Enum):
+    """Layout of the cells along a non-periodic axis.
+
+    Mirror of :cpp:enum:`declib::stag::AxisLayout` (see
+    :cpp:struct:`declib::stag::AxisGrid` for the positions). Ignored on
+    periodic axes. Members compare equal to their string values, which
+    geometry constructors also accept.
+    """
+
+    UNIFORM_PRIMAL = "uniform_primal"
+    """Uniform primal cells; the dual cells crossing the walls are half cells."""
+    UNIFORM_DUAL = "uniform_dual"
+    """Uniform dual cells; the primal cells at the walls are :math:`3h/2` wide."""
+    SHIFTED_DUAL = "shifted_dual"
+    """Uniform primal cells, the first two dual vertices next to each wall moved
+    (to :math:`\\sqrt3/6\\,h` and :math:`(47/24 - \\sqrt3/6)\\,h`), for
+    high-order Hodge star closures."""
+    SHIFTED_BOTH = "shifted_both"
+    """The first dual vertex (:math:`\\sqrt3/6\\,h`) and the first interior primal
+    vertex (:math:`25(9 + \\sqrt3)/312\\,h`) next to each wall moved, for
+    high-order Hodge star closures."""
+
+
+def _layouts(n: int, layout) -> list[str]:
+    layout = tuple(layout) if layout is not None else (AxisLayout.UNIFORM_PRIMAL,) * n
+    if len(layout) != n:
+        raise ValueError(f"layout needs {n} entries")
+    try:
+        return [AxisLayout(u).value for u in layout]
+    except ValueError:
+        raise ValueError(f"layout entries must be AxisLayout values, not {layout!r}") from None
+
+
 class Geometry:
     """Abstract metric data on a topology.
 
@@ -47,9 +80,11 @@ class RectilinearGeometry(Geometry):
 
     Mirror of :cpp:class:`declib::stag::RectilinearGeometry`. Axis ``a`` has
     spacing :math:`h_a = L_a / N_a` with uniform primal cells (half dual
-    cells at the walls of a non-periodic axis), or :math:`h_a = L_a / (N_a + 1)`
-    with uniform dual cells (boundary elements of :math:`3h_a/2`),
-    independent of the other axes; equal spacings give the uniform grid.
+    cells at the walls of a non-periodic axis), :math:`h_a = L_a / (N_a + 1)`
+    with uniform dual cells (boundary elements of :math:`3h_a/2`), or
+    :math:`h_a = L_a / N_a` with the vertices next to the walls moved
+    (:class:`AxisLayout`), independent of the other axes; equal spacings
+    give the uniform grid.
 
     Parameters
     ----------
@@ -59,27 +94,21 @@ class RectilinearGeometry(Geometry):
         Domain extent per axis; defaults to the unit box.
     origin : sequence of float, optional
         Low corner; defaults to the origin.
-    uniform : sequence of str, optional
-        The complex with uniform cells along each axis, ``"primal"`` or
-        ``"dual"``; defaults to ``"primal"`` everywhere. Ignored on periodic
-        axes. The interior product, proxies and the velocity gradient raise
-        :class:`TypeError` on meshes with ``"dual"`` on a non-periodic axis
-        (not implemented yet).
+    layout : sequence of AxisLayout or str, optional
+        The layout along each axis; defaults to
+        :attr:`AxisLayout.UNIFORM_PRIMAL` everywhere. Ignored on periodic
+        axes. The shifted layouts need at least 6 cells along the axis.
     """
 
     def __init__(self, topology: StagTopology, lengths: Sequence[float] | None = None,
-                 origin: Sequence[float] | None = None, uniform: Sequence[str] | None = None):
+                 origin: Sequence[float] | None = None, layout: Sequence[AxisLayout | str] | None = None):
         n = topology.dimension
         lengths = tuple(lengths) if lengths is not None else (1.0,) * n
         origin = tuple(origin) if origin is not None else (0.0,) * n
-        uniform = tuple(uniform) if uniform is not None else ("primal",) * n
-        if len(lengths) != n or len(origin) != n or len(uniform) != n:
-            raise ValueError(f"lengths, origin and uniform need {n} entries")
-        for u in uniform:
-            if u not in ("primal", "dual"):
-                raise ValueError(f"uniform entries must be 'primal' or 'dual', not {u!r}")
+        if len(lengths) != n or len(origin) != n:
+            raise ValueError(f"lengths and origin need {n} entries")
         self.topology = topology
-        self._impl = _core.RectilinearGeometry(topology._impl, lengths, origin, list(uniform))
+        self._impl = _core.RectilinearGeometry(topology._impl, lengths, origin, _layouts(n, layout))
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl) -> RectilinearGeometry:
@@ -102,9 +131,9 @@ class RectilinearGeometry(Geometry):
         return tuple(self._impl.rectilinear_extent()[1])
 
     @property
-    def uniform(self) -> tuple[str, ...]:
-        """The complex with uniform cells along each axis (``"primal"`` on periodic axes)."""
-        return tuple(self._impl.rectilinear_extent()[2])
+    def layout(self) -> tuple[AxisLayout, ...]:
+        """The layout along each axis (:attr:`AxisLayout.UNIFORM_PRIMAL` on periodic axes)."""
+        return tuple(AxisLayout(u) for u in self._impl.rectilinear_extent()[2])
 
 
 def _batched(f: Callable, n: int, per_point: tuple[int, ...]) -> Callable:
@@ -120,20 +149,17 @@ def _batched(f: Callable, n: int, per_point: tuple[int, ...]) -> Callable:
     return call
 
 
-def _reference_options(topology: StagTopology, lengths, origin, uniform, placement):
+def _reference_options(topology: StagTopology, lengths, origin, layout, placement):
     n = topology.dimension
     lengths = tuple(lengths) if lengths is not None else (1.0,) * n
     origin = tuple(origin) if origin is not None else (0.0,) * n
-    uniform = tuple(uniform) if uniform is not None else ("primal",) * n
-    if len(lengths) != n or len(origin) != n or len(uniform) != n:
-        raise ValueError(f"lengths, origin and uniform need {n} entries")
-    for u in uniform:
-        if u not in ("primal", "dual"):
-            raise ValueError(f"uniform entries must be 'primal' or 'dual', not {u!r}")
+    if len(lengths) != n or len(origin) != n:
+        raise ValueError(f"lengths and origin need {n} entries")
+    layout = _layouts(n, layout)
     placement = DualPlacement(placement)
     if placement not in (DualPlacement.REFERENCE_CENTRE, DualPlacement.BARYCENTRIC):
         raise ValueError("dual_placement must be REFERENCE_CENTRE or BARYCENTRIC")
-    return lengths, origin, list(uniform), placement.value
+    return lengths, origin, layout, placement.value
 
 
 class MappedGeometry(Geometry):
@@ -141,7 +167,7 @@ class MappedGeometry(Geometry):
 
     Mirror of :cpp:class:`declib::stag::GridMappedGeometry`. The reference
     grid is the one :class:`RectilinearGeometry` would build from ``lengths``,
-    ``origin`` and ``uniform``; every primal cell is the image of its
+    ``origin`` and ``layout``; every primal cell is the image of its
     reference cell, so measures and the de Rham maps are integrals over
     reference cells with the Jacobian of the map (the tangents and normals
     of curved cells change from point to point). Dual vertices are the
@@ -173,9 +199,9 @@ class MappedGeometry(Geometry):
         return tuple(self._impl.mapped_extent()[1])
 
     @property
-    def uniform(self) -> tuple[str, ...]:
-        """The complex with uniform reference cells along each axis (``"primal"`` on periodic axes)."""
-        return tuple(self._impl.mapped_extent()[2])
+    def layout(self) -> tuple[AxisLayout, ...]:
+        """The layout of the reference cells along each axis (:attr:`AxisLayout.UNIFORM_PRIMAL` on periodic axes)."""
+        return tuple(AxisLayout(u) for u in self._impl.mapped_extent()[2])
 
     def period_shift(self, axis: int) -> tuple[float, ...]:
         """The shift ``map(xi + L_a e_a) - map(xi)`` of periodic axis ``axis`` (zero otherwise)."""
@@ -203,8 +229,8 @@ class AnalyticGeometry(MappedGeometry):
         difference of ``map``.
     lengths, origin : sequence of float, optional
         The reference box; defaults to the unit box at the origin.
-    uniform : sequence of str, optional
-        The complex with uniform reference cells along each axis, as for
+    layout : sequence of AxisLayout or str, optional
+        The layout of the reference cells along each axis, as for
         :class:`RectilinearGeometry`.
     orthogonal : bool, optional
         Declare that the Jacobian has orthogonal columns (a separable
@@ -223,16 +249,16 @@ class AnalyticGeometry(MappedGeometry):
 
     def __init__(self, topology: StagTopology, map: Callable, jacobian: Callable | None = None,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
-                 uniform: Sequence[str] | None = None, orthogonal: bool = False,
+                 layout: Sequence[AxisLayout | str] | None = None, orthogonal: bool = False,
                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
         n = topology.dimension
-        lengths, origin, uniform, placement = _reference_options(topology, lengths, origin, uniform, dual_placement)
+        lengths, origin, layout, placement = _reference_options(topology, lengths, origin, layout, dual_placement)
         self.topology = topology
         self._map, self._jacobian = map, jacobian
         self._impl = _core.AnalyticGeometry(
             topology._impl, _batched(map, n, (n,)),
             None if jacobian is None else _batched(jacobian, n, (n, n)),
-            lengths, origin, uniform, bool(orthogonal), placement)
+            lengths, origin, layout, bool(orthogonal), placement)
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl, map: Callable | None = None,
@@ -275,8 +301,8 @@ class PolynomialGeometry(MappedGeometry):
         1, 2 (default) or 3.
     lengths, origin : sequence of float, optional
         The reference box; defaults to the unit box at the origin.
-    uniform : sequence of str, optional
-        The complex with uniform reference cells along each axis, as for
+    layout : sequence of AxisLayout or str, optional
+        The layout of the reference cells along each axis, as for
         :class:`RectilinearGeometry`.
     orthogonal : bool, optional
         Declare that the Jacobian has orthogonal columns; checked on creation.
@@ -294,12 +320,12 @@ class PolynomialGeometry(MappedGeometry):
 
     def __init__(self, topology: StagTopology, nodes=None, map: Callable | None = None, degree: int = 2,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
-                 uniform: Sequence[str] | None = None, orthogonal: bool = False,
+                 layout: Sequence[AxisLayout | str] | None = None, orthogonal: bool = False,
                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
         n = topology.dimension
         if (nodes is None) == (map is None):
             raise ValueError("give either nodes or map")
-        lengths, origin, uniform, placement = _reference_options(topology, lengths, origin, uniform, dual_placement)
+        lengths, origin, layout, placement = _reference_options(topology, lengths, origin, layout, dual_placement)
         flat = None
         if nodes is not None:
             arr = np.asarray(nodes, dtype=float)
@@ -309,7 +335,7 @@ class PolynomialGeometry(MappedGeometry):
         self.topology = topology
         self._impl = _core.PolynomialGeometry(
             topology._impl, flat, None if map is None else _batched(map, n, (n,)), int(degree),
-            lengths, origin, uniform, bool(orthogonal), placement)
+            lengths, origin, layout, bool(orthogonal), placement)
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl) -> PolynomialGeometry:
@@ -320,11 +346,11 @@ class PolynomialGeometry(MappedGeometry):
     @staticmethod
     def reference_nodes(topology: StagTopology, degree: int = 2, lengths: Sequence[float] | None = None,
                         origin: Sequence[float] | None = None,
-                        uniform: Sequence[str] | None = None) -> tuple[np.ndarray, ...]:
+                        layout: Sequence[AxisLayout | str] | None = None) -> tuple[np.ndarray, ...]:
         """Reference positions of the nodes along each axis, for a geometry built with these options."""
-        lengths, origin, uniform, _ = _reference_options(topology, lengths, origin, uniform, "reference_centre")
+        lengths, origin, layout, _ = _reference_options(topology, lengths, origin, layout, "reference_centre")
         return tuple(np.asarray(r) for r in
-                     _core.polynomial_reference_nodes(topology._impl, int(degree), lengths, origin, uniform))
+                     _core.polynomial_reference_nodes(topology._impl, int(degree), lengths, origin, layout))
 
     @property
     def degree(self) -> int:
@@ -338,7 +364,7 @@ class PolynomialGeometry(MappedGeometry):
 
 
 def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | None = None,  # noqa: N802
-                   origin: Sequence[float] | None = None, uniform: Sequence[str] | None = None,
+                   origin: Sequence[float] | None = None, layout: Sequence[AxisLayout | str] | None = None,
                    orthogonal: bool = False,
                    dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> PolynomialGeometry:
     """Geometry from vertex coordinates: a :class:`PolynomialGeometry` of degree 1.
@@ -354,8 +380,8 @@ def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | 
     vertices : numpy.ndarray
         Vertex coordinates of shape ``(N_x + 1, N_y + 1[, N_z + 1], n)``
         (``indexing="ij"``), including the last plane of a periodic axis.
-    lengths, origin, uniform, orthogonal, dual_placement
+    lengths, origin, layout, orthogonal, dual_placement
         As for :class:`AnalyticGeometry`.
     """
-    return PolynomialGeometry(topology, nodes=vertices, degree=1, lengths=lengths, origin=origin, uniform=uniform,
+    return PolynomialGeometry(topology, nodes=vertices, degree=1, lengths=lengths, origin=origin, layout=layout,
                               orthogonal=orthogonal, dual_placement=dual_placement)

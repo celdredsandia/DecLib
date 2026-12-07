@@ -17,7 +17,7 @@ ReferenceGrid<Dim> reference_of(const typename PolynomialGeometry<Dim>::Options&
     ReferenceGrid<Dim> r;
     r.lengths = o.lengths;
     r.origin = o.origin;
-    r.uniform = o.uniform;
+    r.layout = o.layout;
     r.orthogonal = o.orthogonal;
     r.dual_placement = o.dual_placement;
     return r;
@@ -40,14 +40,8 @@ std::vector<Real> local_nodes(int degree)
 template <int Dim>
 AxisGrid axis_of(const Topology<Dim>& topo, const typename PolynomialGeometry<Dim>::Options& o, int a)
 {
-    AxisGrid g;
-    g.N = static_cast<int>(topo.options().cells[a]);
-    g.periodic = topo.periodic(a);
-    g.uniform = g.periodic ? Complex::Primal : o.uniform[a];
-    g.origin = o.origin[a];
-    g.length = o.lengths[a] == 0 ? Real(1) : o.lengths[a];
-    g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
-    return g;
+    return AxisGrid::make(static_cast<int>(topo.options().cells[a]), topo.periodic(a), o.layout[a], o.origin[a],
+                          o.lengths[a] == 0 ? Real(1) : o.lengths[a]);
 }
 
 // Lagrange basis values and derivatives at t for the nodes `tn`.
@@ -274,7 +268,7 @@ VertexGeometry<Dim>::create(std::shared_ptr<const Topology<Dim>> topology, std::
     o.degree = 1;
     o.lengths = reference.lengths;
     o.origin = reference.origin;
-    o.uniform = reference.uniform;
+    o.layout = reference.layout;
     o.orthogonal = reference.orthogonal;
     o.dual_placement = reference.dual_placement;
     return PolynomialGeometry<Dim>::create(std::move(topology), vertices, o);
