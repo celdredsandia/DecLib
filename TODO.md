@@ -42,6 +42,8 @@ associativity where they hold) and their convergence rates.
 `HodgeScheme::HighOrder` works on rectilinear grids (orders 4 and 6, `Pam`
 and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
 inverse, symmetric truncation at walls on both layouts).
+`HodgeScheme::Galerkin` and two more low-order non-diagonal stars for
+curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
 
 - `HodgeScheme::Galerkin`: the mass matrix of tensor-product Whitney forms on
   each cell. It is symmetric positive definite on any mapped geometry, and
@@ -105,6 +107,12 @@ on dual-hosted spaces, with the convergence tests of
 `test_natural_conditions.cpp` extended to them.
 
 ## Rectilinear and mapped geometries
+
+`TODO-curvilinear-geometry.md` plans curvilinear (mapped) geometries from an
+analytic map, vertex coordinates or CG coordinate fields of degree 1-3,
+stretched tensor-product spacing, three low-order non-diagonal Hodge stars
+(Galerkin, discrete geometric, metric-averaged) and extrusion
+reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
 
 `stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
 primal or uniform dual cells per bounded axis) is the only geometry; it
