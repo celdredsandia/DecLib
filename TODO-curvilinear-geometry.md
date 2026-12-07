@@ -699,7 +699,26 @@ Each step is its own pull request on a new branch:
    `declib.post` reading barycentric dual cells at the reference centres
    (`O(h^2)`).
 3. Star framework (G) and the Galerkin star, both directions, materials,
-   KSP inverse, contract; K.2–K.6 for Galerkin.
+   KSP inverse, contract; K.2–K.6 for Galerkin. **Done.** As built:
+   `HodgeOptions` gained `quadrature_points`, `inverse_solver` and
+   `galerkin()`; the star is assembled once on the host
+   (`src/stag/galerkin.cpp`) from batched Jacobian calls, so the device
+   metric data of B.3 stays deferred (with distributed CG nodes); the
+   stored star is `D M` (pairing signs times the SPD mass matrix), so the
+   inverse direction flips the signs and solves with `M` by CG with
+   Jacobi (`KSPOptions` gained `ksp_type` and `pc_type`,
+   `LinearSolverOptions` `ksp_type`), and `is_symmetric()` is not added;
+   in dual cells
+   cut at a wall the Whitney functions of the extended boundary cells are
+   merged into the inner ones (constant extension), so the star stays SPD,
+   exact for constants and linear, first order in the max norm next to
+   walls; materials are scalar or diagonal tensors (full tensors stay in
+   step 6) and the inverse direction inverts the star of the reciprocal
+   material (`star_w^{-1} = star_{1/w}`, as for the diagonal star); with
+   barycentric duals the dual-sourced direction uses the reference dual
+   boxes (`O(h^2)`). Measured: star second order on periodic curved maps,
+   first order (max) next to walls; Poisson 1.8–2.1 on curved maps (both
+   hostings).
 4. Discrete geometric star (including the 2D derivation).
 5. Metric-averaged star.
 6. Boundary stars on curved boundaries, full tensor materials, mixed-form

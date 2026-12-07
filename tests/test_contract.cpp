@@ -1,6 +1,7 @@
 // Every operator of the library against the capability contract of
 // operator_contract.hpp: action, adjoint action, assembly, adjoint assembly,
 // Jacobian and Jacobian adjoint.
+#include "mapped_common.hpp"
 #include "operator_contract.hpp"
 
 using namespace declib;
@@ -304,6 +305,61 @@ TEST(Contract, HighOrderHodgeStars)
                                     check_linear_contract(codifferential(V, h), L("high-order codifferential"), solve);
                             }
                     }
+            }
+}
+
+TEST(Contract, GalerkinHodgeStars)
+{
+    // Both directions of every Galerkin pair (the assembled mass matrix and
+    // its inverse, a Krylov solve that cannot be assembled), with and
+    // without a material, the codifferential and Hodge Laplacian built from
+    // them, and a bundle-valued star, on rectilinear grids of every kind
+    // and on a non-orthogonal analytic map.
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) {
+        Real s = 2;
+        for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
+        v[0] = s;
+    };
+    const HodgeOptions h(HodgeScheme::Galerkin);
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (int g = 0; g <= static_cast<int>(std::size(test::grid_kinds)); ++g) {
+                const bool mapped = g == static_cast<int>(std::size(test::grid_kinds)); // the last one: a mapped grid
+                const bool periodic = mapped || test::grid_kinds[g].periodic;
+                std::shared_ptr<const DiscreteManifold> M;
+                if (mapped) {
+                    const test::mapped::Perturbed pm{n, 0.06};
+                    M = test::mapped::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                        o.map = pm.map();
+                        o.jacobian = pm.jacobian();
+                    }, {4, 4, 4}, m);
+                } else {
+                    M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, test::grid_kinds[g].layout);
+                }
+                const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                const std::string where = mapped ? " mapped" : "";
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : orientations) {
+                        const auto V = M->space(k, o);
+                        const auto L = [&](const char* op) { return label(n, m, periodic, kname(op, k, o) + where); };
+                        for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                            const auto S = HodgeStar::create(V, h, mat);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(S, L(mat ? "galerkin material star" : "galerkin star"), c);
+                        }
+                        test::ContractOptions solve;
+                        solve.assembled = false;
+                        solve.tol = 1e-8;
+                        check_linear_contract(hodge_laplacian(V, h), L("galerkin hodge_laplacian"), solve);
+                        if (k > 0) check_linear_contract(codifferential(V, h), L("galerkin codifferential"), solve);
+                    }
+                const auto T = M->space(FormType{0, primal_of(m), Bundle::tangent(n)});
+                const auto S = HodgeStar::create(T, h);
+                test::ContractOptions c;
+                c.assembled = S->is_sparse();
+                check_linear_contract(S, label(n, m, periodic, "tangent-valued galerkin star" + where), c);
             }
 }
 

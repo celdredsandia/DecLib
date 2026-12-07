@@ -211,7 +211,9 @@ class HodgeScheme(enum.Enum):
     DIAGONAL = "diagonal"
     """Ratio of dual to primal measures; needs an orthogonal geometry."""
     GALERKIN = "galerkin"
-    """Whitney-form mass matrix; any mapped geometry."""
+    """Mass matrix of tensor-product Whitney forms on any rectilinear or structured mapped geometry,
+    orthogonal or not; one direction of each pair is the sparse matrix and the other its inverse, a
+    Krylov solve (see :class:`HodgeOptions`)."""
     HIGH_ORDER = "high_order"
     """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at the walls of uniform layouts
     and closed by symmetric blocks on the shifted layouts; see :class:`HodgeOptions`."""
@@ -243,13 +245,27 @@ class HodgeOptions:
     sparse_from: tuple = (None, None, None, None)
     """Per primal cell dimension :math:`k_s = 0, \\dots, 3`: the :class:`~declib.core.Complex` whose
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
-    its inverse, a Krylov solve), or ``None`` for the default (the direction whose source cells span
-    more axes, primal to dual on a tie)."""
+    its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
+    direction whose source cells span more axes, primal to dual on a tie; for
+    :attr:`HodgeScheme.GALERKIN` primal to dual for every pair."""
+    quadrature_points: int = 0
+    """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`; 0 picks
+    the default (2 on rectilinear geometries, :math:`p + 2` for coordinates of degree :math:`p`, 5 for
+    analytic maps)."""
+    inverse_rtol: float = 1e-12
+    """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair."""
+    inverse_prefix: str = ""
+    """PETSc options prefix of that solve."""
 
     @classmethod
     def high_order(cls, order: int = 4, variant: HighOrderVariant = HighOrderVariant.PAM) -> HodgeOptions:
         """The high-order star of ``order`` and ``variant``."""
         return cls(HodgeScheme.HIGH_ORDER, order, variant)
+
+    @classmethod
+    def galerkin(cls, quadrature_points: int = 0) -> HodgeOptions:
+        """The Galerkin star with ``quadrature_points`` Gauss points per axis (0: the default)."""
+        return cls(HodgeScheme.GALERKIN, quadrature_points=quadrature_points)
 
     def _to_core(self) -> dict:
         def complex_name(c):
@@ -259,7 +275,8 @@ class HodgeOptions:
 
         sparse = [complex_name(c) for c in self.sparse_from]
         return {"scheme": self.scheme.value, "order": int(self.order), "variant": self.variant.value,
-                "sparse_from": sparse}
+                "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
+                "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
 
 def _hodge(scheme) -> dict:
@@ -279,13 +296,16 @@ class HodgeStar(LinearOperator):
     domain : FormSpace
         Space of :math:`k`-forms of either orientation.
     scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
-        Discretization. With :meth:`HodgeOptions.high_order`, the direction
-        of each primal-dual pair that is not the sparse stencil is its exact
-        inverse (a Krylov solve, not assemblable).
+        Discretization. With :meth:`HodgeOptions.high_order` or
+        :meth:`HodgeOptions.galerkin`, the direction of each primal-dual pair
+        that is not the sparse stencil or matrix is its exact inverse (a
+        Krylov solve, not assemblable).
     material : declib.material.Material, optional
         Material coefficient :math:`w`: the star becomes
         :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
-        per primal–dual pair (see :class:`~declib.material.Material`).
+        per primal–dual pair for the diagonal star (see
+        :class:`~declib.material.Material`), and :math:`w` inside the mass
+        matrix for the Galerkin star.
     """
 
     def __init__(self, domain: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
