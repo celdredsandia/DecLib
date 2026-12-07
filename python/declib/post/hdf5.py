@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from declib.post import cells as _cells
+from declib.post import curvilinear as _curv
 
 #: Versions of the checkpoint layout this module reads.
 SUPPORTED_FORMAT_VERSIONS = (1, 2)
@@ -29,11 +30,18 @@ def _str(v) -> str:
 
 @dataclass(frozen=True)
 class MeshData:
-    """A structured mesh with a rectilinear geometry, as saved in a checkpoint file.
+    """A structured mesh, as saved in a checkpoint file: rectilinear, or curvilinear (mapped).
 
     All tuples are ordered by axis (x, y, z) and have :attr:`dim` entries.
     Build one with :func:`load_mesh`, take it from a :class:`FormData`
     (``data.mesh``), or read a live mesh with :meth:`from_manifold`.
+
+    For a mapped mesh (:attr:`mapped`), :attr:`lengths`, :attr:`origin`,
+    :attr:`uniform`, :meth:`vertex` and :meth:`centre` describe the
+    rectilinear *reference* grid, and :meth:`map` takes reference points to
+    physical ones through the CG coordinates :attr:`nodes` of degree
+    :attr:`degree` (see :mod:`declib.post.curvilinear`). Coordinates,
+    measures and proxies of forms on it are physical.
     """
 
     name: str
@@ -54,11 +62,85 @@ class MeshData:
     """The complex with uniform cells per axis, ``"primal"`` or ``"dual"``
     (``None``: ``"primal"`` on every axis, as in files of format version 1).
     ``"dual"`` only matters on a non-periodic axis."""
+    geometry: str = "rectilinear"
+    """``"rectilinear"``, ``"analytic"`` or ``"polynomial"`` (the last two are mapped)."""
+    degree: int = 1
+    """Polynomial degree of the coordinates of a mapped mesh (2 for an analytic mesh, read through its
+    degree-2 interpolant)."""
+    nodes: np.ndarray | None = field(default=None, compare=False, repr=False)
+    """CG node coordinates of a mapped mesh, shape ``(pN_x + 1, ..., n)`` (``indexing="ij"``), the last
+    plane of a periodic axis included; None for a rectilinear mesh."""
+    dual_placement: str = "reference_centre"
+    """Dual vertex placement of a mapped mesh, ``"reference_centre"`` or ``"barycentric"``. Coordinates and
+    measures here always use the images of the reference dual cells; barycentric dual cells differ by
+    :math:`O(h^2)`."""
 
     def __post_init__(self):
         if self.uniform is not None:
             if len(self.uniform) != self.dim or any(u not in ("primal", "dual") for u in self.uniform):
                 raise ValueError(f"uniform must hold 'primal' or 'dual' per axis, got {self.uniform!r}")
+        if self.geometry not in ("rectilinear", "analytic", "polynomial"):
+            raise ValueError(f"unknown geometry {self.geometry!r}")
+        if self.mapped:
+            if self.nodes is None:
+                raise ValueError("a mapped mesh needs its nodes")
+            _curv.local_nodes(self.degree)
+            want = tuple(self.degree * N + 1 for N in self.cells) + (self.dim,)
+            if self.nodes.shape != want:
+                raise ValueError(f"nodes must have shape {want}, got {self.nodes.shape}")
+
+    @property
+    def mapped(self) -> bool:
+        """Whether the mesh is curvilinear (the image of its reference grid under :meth:`map`)."""
+        return self.geometry != "rectilinear"
+
+    def map(self, xi) -> np.ndarray:
+        """Physical coordinates of reference points ``xi`` of shape (..., n) (the identity on a rectilinear mesh)."""
+        xi = np.asarray(xi, dtype=float)
+        return _curv.evaluate(self, xi) if self.mapped else xi.copy()
+
+    def jacobian(self, xi) -> np.ndarray:
+        """Jacobians :math:`\\partial x_i / \\partial \\xi_a` at reference points ``xi``, shape (..., n, n)."""
+        xi = np.asarray(xi, dtype=float)
+        if not self.mapped:
+            return np.broadcast_to(np.eye(self.dim), xi.shape + (self.dim,)).copy()
+        return _curv.evaluate(self, xi, jacobian=True)[1]
+
+    def map_arrays(self, *coords: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Map reference coordinate arrays (one per axis, all of the same shape) to physical ones."""
+        if not self.mapped:
+            return tuple(np.asarray(c, dtype=float) for c in coords)
+        x = self.map(np.stack(np.broadcast_arrays(*coords), axis=-1))
+        return tuple(x[..., a] for a in range(self.dim))
+
+    def period_shift(self, axis: int) -> np.ndarray:
+        """Physical shift between the two copies of the seam of periodic ``axis``: :math:`L_a e_a` on a
+        rectilinear mesh, :math:`\\Phi(\\xi + L_a e_a) - \\Phi(\\xi)` on a mapped one (zero for a closed grid)."""
+        if self.mapped:
+            return _curv.period_shifts(self)[axis]
+        out = np.zeros(self.dim)
+        out[axis] = self.lengths[axis] if self.periodic[axis] else 0.0
+        return out
+
+    def reference(self) -> MeshData:
+        """The rectilinear reference grid of a mapped mesh (the mesh itself if rectilinear)."""
+        return replace(self, geometry="rectilinear", degree=1, nodes=None) if self.mapped else self
+
+    def bounds(self) -> tuple[np.ndarray, np.ndarray]:
+        """Low and high corners of the box holding the physical domain."""
+        if not self.mapped:
+            lo = np.asarray(self.origin, dtype=float)
+            return lo, lo + np.asarray(self.lengths, dtype=float)
+        pts = self.nodes.reshape(-1, self.dim)
+        return pts.min(axis=0), pts.max(axis=0)
+
+    def min_spacing(self) -> float:
+        """Smallest distance between neighbouring primal vertices (:attr:`spacing` on a rectilinear mesh)."""
+        if not self.mapped:
+            return float(min(self.spacing))
+        grids = np.meshgrid(*(self.vertex_coordinates(a) for a in range(self.dim)), indexing="ij")
+        x = self.map(np.stack(grids, axis=-1))
+        return float(min(np.linalg.norm(np.diff(x, axis=a), axis=-1).min() for a in range(self.dim)))
 
     def dual_uniform(self, axis: int) -> bool:
         """Whether ``axis`` is non-periodic with uniform dual cells (irregular primal cells at the walls)."""
@@ -114,22 +196,36 @@ class MeshData:
     def from_manifold(cls, manifold) -> MeshData:
         """Describe a live :class:`declib.manifold.DiscreteManifold` (needs the compiled extension).
 
-        Only structured topologies with a rectilinear geometry are described.
+        Structured topologies with a :class:`~declib.geometry.RectilinearGeometry`,
+        :class:`~declib.geometry.PolynomialGeometry` (its nodes) or
+        :class:`~declib.geometry.AnalyticGeometry` (its degree-2 interpolant,
+        as a checkpoint file stores it) are described.
 
         Raises
         ------
         ValueError
-            For a curvilinear (:class:`declib.geometry.AnalyticGeometry`) mesh, not supported yet.
+            For any other geometry.
         """
-        from declib.geometry import RectilinearGeometry
+        from declib.geometry import AnalyticGeometry, PolynomialGeometry, RectilinearGeometry
         from declib.mapping import GridMapping
 
         topo, geom = manifold.topology, manifold.geometry
-        if not isinstance(geom, RectilinearGeometry):
-            raise ValueError("declib.post describes rectilinear meshes only; curvilinear meshes are not supported yet")
         mapping = "straight_on_primal" if manifold.mapping == GridMapping.straight_on_primal() else "twisted_on_primal"
-        return cls(name="", dim=manifold.dimension, cells=topo.cells, lengths=geom.lengths,
-                   origin=geom.origin, periodic=topo.periodic, mapping=mapping, uniform=geom.uniform)
+        if not isinstance(geom, RectilinearGeometry | PolynomialGeometry | AnalyticGeometry):
+            raise ValueError(f"declib.post cannot describe a {type(geom).__name__}")
+        out = cls(name="", dim=manifold.dimension, cells=topo.cells, lengths=geom.lengths,
+                  origin=geom.origin, periodic=topo.periodic, mapping=mapping, uniform=geom.uniform)
+        if isinstance(geom, RectilinearGeometry):
+            return out
+        placement = geom.dual_placement.value
+        if isinstance(geom, PolynomialGeometry):
+            return replace(out, geometry="polynomial", degree=geom.degree, nodes=np.array(geom.nodes),
+                           dual_placement=placement)
+        n = manifold.dimension
+        ref = np.meshgrid(*(_curv.reference_nodes(out, a, 2) for a in range(n)), indexing="ij")
+        xi = np.stack(ref, axis=-1)
+        nodes = geom.map(xi.reshape(-1, n)).reshape(xi.shape)
+        return replace(out, geometry="analytic", degree=2, nodes=nodes, dual_placement=placement)
 
 
 @dataclass
@@ -148,13 +244,18 @@ class BoundaryData:
     values: np.ndarray
 
     def coordinates(self) -> np.ndarray:
-        """Point representing each primal boundary cell (its dual vertex plane along the spanned axes), shape (cells, dim)."""
+        """Point representing each primal boundary cell (its dual vertex plane along the spanned axes), shape (cells, dim).
+
+        Physical points on a mapped mesh.
+        """
         n = self.mesh.dim
         idx = self.cells[:, 1:1 + n]
         spans = (self.cells[:, :1] >> np.arange(n)) & 1
         cols = [np.where(spans[:, a] == 1, self.mesh.centre(a, idx[:, a]), self.mesh.vertex(a, idx[:, a]))
                 for a in range(n)]
-        return np.stack(cols, axis=1) if n else np.zeros((len(idx), 0))
+        if not n:
+            return np.zeros((len(idx), 0))
+        return self.mesh.map(np.stack(cols, axis=1))
 
 
 @dataclass
@@ -318,26 +419,46 @@ def _mesh_from_group(name: str, g) -> MeshData:
     if _str(g.attrs.get("backend", "stag")) != "stag":
         raise ValueError(f"mesh {name!r}: only structured (stag) meshes are supported")
     geometry = _str(g.attrs.get("geometry", "uniform"))
-    if geometry == "analytic":
-        raise ValueError(f"mesh {name!r}: curvilinear (analytic) meshes are not supported by declib.post yet; "
-                         "open the XDMF file of the checkpoint in ParaView instead")
-    if geometry not in ("uniform", "rectilinear"):
-        raise ValueError(f"mesh {name!r}: only rectilinear geometries are supported")
+    if geometry not in ("uniform", "rectilinear", "analytic", "polynomial"):
+        raise ValueError(f"mesh {name!r}: unknown geometry {geometry!r}")
     uniform = None
     if "uniform" in g.attrs:
         uniform = tuple(u.strip() for u in _str(g.attrs["uniform"]).split(","))
     dim = int(g.attrs["dim"])
     bnd = _str(g.attrs["boundary"]).split(",")
+    cells = tuple(int(v) for v in np.atleast_1d(g.attrs["cells"]))
+    extra = {}
+    if geometry in ("analytic", "polynomial"):
+        extra["geometry"] = geometry
+        extra["dual_placement"] = _str(g.attrs.get("dual_placement", "reference_centre"))
+        if geometry == "polynomial":
+            p = int(g.attrs["degree"])
+            extra["nodes"] = _node_array(g["nodes"][...], tuple(p * N + 1 for N in cells), dim)
+        else:  # read through the degree-2 interpolant, from the images of the reference midpoints
+            p = 2
+            strata = {}
+            for mask in range(1 << dim):
+                ext = tuple(N if mask >> a & 1 else N + 1 for a, N in enumerate(cells))
+                strata[mask] = _node_array(g["coordinates"][_cells.stratum_name(mask, dim)][...], ext, dim)
+            extra["nodes"] = _curv.nodes_from_strata(cells, strata)
+        extra["degree"] = p
     return MeshData(
         name=name,
         dim=dim,
-        cells=tuple(int(v) for v in np.atleast_1d(g.attrs["cells"])),
+        cells=cells,
         lengths=tuple(float(v) for v in np.atleast_1d(g.attrs["lengths"])),
         origin=tuple(float(v) for v in np.atleast_1d(g.attrs["origin"])),
         periodic=tuple(b.strip() == "periodic" for b in bnd),
         mapping=_str(g.attrs["mapping"]),
         uniform=uniform,
+        **extra,
     )
+
+
+def _node_array(raw: np.ndarray, counts: tuple[int, ...], dim: int) -> np.ndarray:
+    """A point dataset of shape (z, y, x[, n]) as an array of shape (*counts, n) in (x, y, z) order."""
+    a = np.asarray(raw, dtype=float).reshape(tuple(reversed(counts)) + (dim,))
+    return np.ascontiguousarray(a.transpose(tuple(range(dim - 1, -1, -1)) + (dim,)))
 
 
 def _check_version(h) -> int:

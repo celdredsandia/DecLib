@@ -120,17 +120,73 @@ def _batched(f: Callable, n: int, per_point: tuple[int, ...]) -> Callable:
     return call
 
 
-class AnalyticGeometry(Geometry):
+def _reference_options(topology: StagTopology, lengths, origin, uniform, placement):
+    n = topology.dimension
+    lengths = tuple(lengths) if lengths is not None else (1.0,) * n
+    origin = tuple(origin) if origin is not None else (0.0,) * n
+    uniform = tuple(uniform) if uniform is not None else ("primal",) * n
+    if len(lengths) != n or len(origin) != n or len(uniform) != n:
+        raise ValueError(f"lengths, origin and uniform need {n} entries")
+    for u in uniform:
+        if u not in ("primal", "dual"):
+            raise ValueError(f"uniform entries must be 'primal' or 'dual', not {u!r}")
+    placement = DualPlacement(placement)
+    if placement not in (DualPlacement.REFERENCE_CENTRE, DualPlacement.BARYCENTRIC):
+        raise ValueError("dual_placement must be REFERENCE_CENTRE or BARYCENTRIC")
+    return lengths, origin, list(uniform), placement.value
+
+
+class MappedGeometry(Geometry):
+    """A curvilinear geometry: the image of a rectilinear reference grid under a map.
+
+    Mirror of :cpp:class:`declib::stag::GridMappedGeometry`. The reference
+    grid is the one :class:`RectilinearGeometry` would build from ``lengths``,
+    ``origin`` and ``uniform``; every primal cell is the image of its
+    reference cell, so measures and the de Rham maps are integrals over
+    reference cells with the Jacobian of the map (the tangents and normals
+    of curved cells change from point to point). Dual vertices are the
+    images of the reference centres (:attr:`DualPlacement.REFERENCE_CENTRE`,
+    the default) or the barycentres of the curved cells
+    (:attr:`DualPlacement.BARYCENTRIC`). Build one with
+    :class:`AnalyticGeometry`, :class:`PolynomialGeometry` or
+    :func:`VertexGeometry`.
+    """
+
+    def map(self, xi) -> np.ndarray:
+        """Physical coordinates of the reference points ``xi`` (shape ``(P, n)``)."""
+        n = self.topology.dimension
+        return np.asarray(self._impl.map_points(np.asarray(xi, dtype=float).reshape(-1, n)))
+
+    def jacobian(self, xi) -> np.ndarray:
+        """Jacobians ``d x / d xi`` at the reference points ``xi``, shape ``(P, n, n)``."""
+        n = self.topology.dimension
+        return np.asarray(self._impl.jacobian_points(np.asarray(xi, dtype=float).reshape(-1, n)))
+
+    @property
+    def lengths(self) -> tuple[float, ...]:
+        """Reference extent :math:`L_a` per axis."""
+        return tuple(self._impl.mapped_extent()[0])
+
+    @property
+    def origin(self) -> tuple[float, ...]:
+        """Low corner of the reference box."""
+        return tuple(self._impl.mapped_extent()[1])
+
+    @property
+    def uniform(self) -> tuple[str, ...]:
+        """The complex with uniform reference cells along each axis (``"primal"`` on periodic axes)."""
+        return tuple(self._impl.mapped_extent()[2])
+
+    def period_shift(self, axis: int) -> tuple[float, ...]:
+        """The shift ``map(xi + L_a e_a) - map(xi)`` of periodic axis ``axis`` (zero otherwise)."""
+        return tuple(self._impl.mapped_extent()[4][axis])
+
+
+class AnalyticGeometry(MappedGeometry):
     """Curvilinear geometry: the image of a rectilinear reference grid under a smooth map.
 
-    Mirror of :cpp:class:`declib::stag::AnalyticGeometry`. The reference grid
-    is the one :class:`RectilinearGeometry` would build from ``lengths``,
-    ``origin`` and ``uniform``; every primal and dual cell is the image of
-    its reference cell under ``map``, so measures and the de Rham maps are
-    integrals over reference cells with the Jacobian of the map (the
-    tangents and normals of curved cells change from point to point). The
-    dual vertex of each element is the image of its reference centre
-    (:attr:`DualPlacement.REFERENCE_CENTRE`).
+    Mirror of :cpp:class:`declib::stag::AnalyticGeometry` (see
+    :class:`MappedGeometry` for what is shared by every mapped geometry).
 
     Parameters
     ----------
@@ -154,6 +210,9 @@ class AnalyticGeometry(Geometry):
         Declare that the Jacobian has orthogonal columns (a separable
         stretching, say); checked on creation. Only orthogonal geometries
         support the diagonal Hodge star.
+    dual_placement : DualPlacement, optional
+        :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
+        :attr:`DualPlacement.BARYCENTRIC`.
 
     Raises
     ------
@@ -164,22 +223,16 @@ class AnalyticGeometry(Geometry):
 
     def __init__(self, topology: StagTopology, map: Callable, jacobian: Callable | None = None,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
-                 uniform: Sequence[str] | None = None, orthogonal: bool = False):
+                 uniform: Sequence[str] | None = None, orthogonal: bool = False,
+                 dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
         n = topology.dimension
-        lengths = tuple(lengths) if lengths is not None else (1.0,) * n
-        origin = tuple(origin) if origin is not None else (0.0,) * n
-        uniform = tuple(uniform) if uniform is not None else ("primal",) * n
-        if len(lengths) != n or len(origin) != n or len(uniform) != n:
-            raise ValueError(f"lengths, origin and uniform need {n} entries")
-        for u in uniform:
-            if u not in ("primal", "dual"):
-                raise ValueError(f"uniform entries must be 'primal' or 'dual', not {u!r}")
+        lengths, origin, uniform, placement = _reference_options(topology, lengths, origin, uniform, dual_placement)
         self.topology = topology
         self._map, self._jacobian = map, jacobian
         self._impl = _core.AnalyticGeometry(
             topology._impl, _batched(map, n, (n,)),
             None if jacobian is None else _batched(jacobian, n, (n, n)),
-            lengths, origin, list(uniform), bool(orthogonal))
+            lengths, origin, uniform, bool(orthogonal), placement)
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl, map: Callable | None = None,
@@ -189,36 +242,120 @@ class AnalyticGeometry(Geometry):
         out._map, out._jacobian = map, jacobian
         return out
 
-    def map(self, xi) -> np.ndarray:
-        """Physical coordinates of the reference points ``xi`` (shape ``(P, n)``)."""
-        n = self.topology.dimension
-        return np.asarray(self._impl.map_points(np.asarray(xi, dtype=float).reshape(-1, n)))
-
-    def jacobian(self, xi) -> np.ndarray:
-        """Jacobians ``d x / d xi`` at the reference points ``xi``, shape ``(P, n, n)``."""
-        n = self.topology.dimension
-        return np.asarray(self._impl.jacobian_points(np.asarray(xi, dtype=float).reshape(-1, n)))
-
-    @property
-    def lengths(self) -> tuple[float, ...]:
-        """Reference extent :math:`L_a` per axis."""
-        return tuple(self._impl.analytic_extent()[0])
-
-    @property
-    def origin(self) -> tuple[float, ...]:
-        """Low corner of the reference box."""
-        return tuple(self._impl.analytic_extent()[1])
-
-    @property
-    def uniform(self) -> tuple[str, ...]:
-        """The complex with uniform reference cells along each axis (``"primal"`` on periodic axes)."""
-        return tuple(self._impl.analytic_extent()[2])
-
     @property
     def has_jacobian(self) -> bool:
         """Whether a Jacobian was given (``False``: finite differences of the map)."""
-        return bool(self._impl.analytic_extent()[3])
+        return bool(self._impl.mapped_extent()[3])
 
-    def period_shift(self, axis: int) -> tuple[float, ...]:
-        """The shift ``map(xi + L_a e_a) - map(xi)`` of periodic axis ``axis`` (zero otherwise)."""
-        return tuple(self._impl.analytic_extent()[4][axis])
+
+class PolynomialGeometry(MappedGeometry):
+    """Curvilinear geometry from continuous piecewise-polynomial (CG) coordinates of degree 1, 2 or 3.
+
+    Mirror of :cpp:class:`declib::stag::PolynomialGeometry`: on each primal
+    :math:`n`-cell the map is the tensor-product Lagrange interpolant of
+    its nodes (equispaced for degrees 1 and 2, Gauss–Lobatto for degree 3),
+    continuous across cells. The node grid has :math:`pN_a + 1` nodes along
+    axis ``a``, including the last plane of a periodic axis, which must be
+    the first one shifted by a constant vector (zero for a closed grid).
+    Beyond a wall the map is extended by point reflection.
+
+    Give either ``nodes`` or ``map``.
+
+    Parameters
+    ----------
+    topology : StagTopology
+        The structured complex.
+    nodes : numpy.ndarray, optional
+        Node coordinates of shape ``(n_x, n_y[, n_z], n)`` (``indexing="ij"``),
+        at the reference positions :meth:`reference_nodes` gives.
+    map : callable, optional
+        A batched map as for :class:`AnalyticGeometry`, interpolated at the
+        nodes (polynomials of the degree are reproduced exactly).
+    degree : int, optional
+        1, 2 (default) or 3.
+    lengths, origin : sequence of float, optional
+        The reference box; defaults to the unit box at the origin.
+    uniform : sequence of str, optional
+        The complex with uniform reference cells along each axis, as for
+        :class:`RectilinearGeometry`.
+    orthogonal : bool, optional
+        Declare that the Jacobian has orthogonal columns; checked on creation.
+    dual_placement : DualPlacement, optional
+        :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
+        :attr:`DualPlacement.BARYCENTRIC`.
+
+    Raises
+    ------
+    RuntimeError
+        For a bad degree or node count, a periodic axis whose last node plane
+        is not a shifted copy of the first, orientation-reversing nodes, or
+        a declared orthogonality that does not hold.
+    """
+
+    def __init__(self, topology: StagTopology, nodes=None, map: Callable | None = None, degree: int = 2,
+                 lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
+                 uniform: Sequence[str] | None = None, orthogonal: bool = False,
+                 dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
+        n = topology.dimension
+        if (nodes is None) == (map is None):
+            raise ValueError("give either nodes or map")
+        lengths, origin, uniform, placement = _reference_options(topology, lengths, origin, uniform, dual_placement)
+        flat = None
+        if nodes is not None:
+            arr = np.asarray(nodes, dtype=float)
+            if arr.ndim != n + 1 or arr.shape[-1] != n:
+                raise ValueError(f"nodes must have shape (n_x, ..., {n}) with {n} grid axes")
+            flat = np.ascontiguousarray(np.transpose(arr, tuple(range(n - 1, -1, -1)) + (n,))).reshape(-1)
+        self.topology = topology
+        self._impl = _core.PolynomialGeometry(
+            topology._impl, flat, None if map is None else _batched(map, n, (n,)), int(degree),
+            lengths, origin, uniform, bool(orthogonal), placement)
+
+    @classmethod
+    def _from_impl(cls, topology: StagTopology, impl) -> PolynomialGeometry:
+        out = cls.__new__(cls)
+        out.topology, out._impl = topology, impl
+        return out
+
+    @staticmethod
+    def reference_nodes(topology: StagTopology, degree: int = 2, lengths: Sequence[float] | None = None,
+                        origin: Sequence[float] | None = None,
+                        uniform: Sequence[str] | None = None) -> tuple[np.ndarray, ...]:
+        """Reference positions of the nodes along each axis, for a geometry built with these options."""
+        lengths, origin, uniform, _ = _reference_options(topology, lengths, origin, uniform, "reference_centre")
+        return tuple(np.asarray(r) for r in
+                     _core.polynomial_reference_nodes(topology._impl, int(degree), lengths, origin, uniform))
+
+    @property
+    def degree(self) -> int:
+        """Polynomial degree of the coordinates."""
+        return int(self._impl.polynomial_info()[0])
+
+    @property
+    def nodes(self) -> np.ndarray:
+        """Node coordinates, shape ``(n_x, n_y[, n_z], n)``."""
+        return np.asarray(self._impl.polynomial_info()[1])
+
+
+def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | None = None,  # noqa: N802
+                   origin: Sequence[float] | None = None, uniform: Sequence[str] | None = None,
+                   orthogonal: bool = False,
+                   dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> PolynomialGeometry:
+    """Geometry from vertex coordinates: a :class:`PolynomialGeometry` of degree 1.
+
+    Mirror of :cpp:struct:`declib::stag::VertexGeometry`. Cells are
+    multilinear in reference coordinates (straight edges; bilinear faces in
+    3D), so the grid is watertight.
+
+    Parameters
+    ----------
+    topology : StagTopology
+        The structured complex.
+    vertices : numpy.ndarray
+        Vertex coordinates of shape ``(N_x + 1, N_y + 1[, N_z + 1], n)``
+        (``indexing="ij"``), including the last plane of a periodic axis.
+    lengths, origin, uniform, orthogonal, dual_placement
+        As for :class:`AnalyticGeometry`.
+    """
+    return PolynomialGeometry(topology, nodes=vertices, degree=1, lengths=lengths, origin=origin, uniform=uniform,
+                              orthogonal=orthogonal, dual_placement=dual_placement)

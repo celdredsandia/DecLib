@@ -49,11 +49,11 @@ def _draw_1d(data: FormData, step: int = -1, *, ax=None, density: bool = True, s
             (art,) = ax.plot(x2, v2, marker="o", markersize=3, markevery=marks, **kw)
         else:
             if stratum == "element":  # values on primal edges
-                edges = C.flat_edges(m, 0, "primal")
+                edges = _physical(m, C.flat_edges(m, 0, "primal"))
                 v2 = v
                 kind = ("stairs_primal", edges)
             else:  # values on dual edges around the vertices
-                edges = C.flat_edges(m, 0, "dual")
+                edges = _physical(m, C.flat_edges(m, 0, "dual"))
                 v2 = C.wrap_dual(v, m, [0])
                 kind = ("stairs_dual", edges)
             art = ax.stairs(v2, edges, **kw)
@@ -64,7 +64,8 @@ def _draw_1d(data: FormData, step: int = -1, *, ax=None, density: bool = True, s
         vb = data.boundary.values[step, :, comps[0] if comps[0] is not None else 0]
         bnd_art = ax.plot(xb, vb, "s", color="0.2", label=f"{data.name} boundary data")[0]
     ax.set_xlabel("x")
-    ax.set_xlim(m.origin[0], m.origin[0] + m.lengths[0])
+    lo, hi = m.bounds()
+    ax.set_xlim(lo[0], hi[0])
     if len(comps) > 1 or bnd_art is not None:
         ax.legend()
     if data.times is not None:
@@ -90,9 +91,15 @@ def _draw_1d(data: FormData, step: int = -1, *, ax=None, density: bool = True, s
     return ax, update
 
 
+def _physical(m, xi: np.ndarray) -> np.ndarray:
+    """Physical positions of reference positions along the axis of a 1D mesh."""
+    return m.map(np.asarray(xi, dtype=float)[:, None])[:, 0]
+
+
 def _extend_centres(x: np.ndarray, v: np.ndarray, m):
     """Values at element centres extended to x_0 and x_N (periodic: the average across the seam; else constant)."""
-    o, L = m.origin[0], m.lengths[0]
+    o, L = _physical(m, np.array([m.origin[0], m.origin[0] + m.lengths[0]]))
+    L = L - o
     if m.periodic[0]:
         e = 0.5 * (v[0] + v[-1])
         return np.concatenate([[o], x, [o + L]]), np.concatenate([[e], v, [e]])

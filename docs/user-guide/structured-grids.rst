@@ -504,15 +504,24 @@ mapped geometry with a separable map (below).
 Mapped (curvilinear) geometries
 -------------------------------
 
-:cpp:class:`declib::stag::AnalyticGeometry` is the image of a rectilinear
-*reference* grid under a smooth map :math:`\Phi : \hat x \mapsto x`. The
+:cpp:class:`declib::stag::GridMappedGeometry` is the image of a rectilinear
+*reference* grid under a map :math:`\Phi : \hat x \mapsto x`. The
 reference grid is exactly the grid a
 :cpp:class:`declib::stag::RectilinearGeometry` with the same ``lengths``,
 ``origin`` and ``uniform`` options would build (one
 :cpp:struct:`declib::stag::AxisGrid` per axis, read with
-``reference_axis()``), and every cell, primal or dual, is the image of its
+``reference_axis()``), and every primal cell is the image of its
 reference cell. The base class :cpp:class:`declib::MappedGeometry` gives the
 batched map and its Jacobian :math:`J = \partial x / \partial \hat x`.
+The map comes from one of:
+
+* :cpp:class:`declib::stag::AnalyticGeometry`: a smooth function (and
+  optionally its Jacobian);
+* :cpp:class:`declib::stag::PolynomialGeometry`: continuous
+  piecewise-polynomial (CG) coordinates of degree 1, 2 or 3, given by their
+  nodes or interpolated from a function;
+* :cpp:struct:`declib::stag::VertexGeometry`: the vertex coordinates of the
+  grid, a :cpp:class:`~declib::stag::PolynomialGeometry` of degree 1.
 
 .. figure:: figures/mapped-grid.svg
    :alt: A rectilinear reference grid with its primal and dual cells, and its image under a smooth map, where edges and faces are curved and the normal of a curved edge changes along it.
@@ -535,16 +544,22 @@ Everything metric is an integral over reference cells:
   they follow the cell. The boundary and exterior de Rham maps work the same
   way;
 * the dual vertex of each element is the image of its reference centre
-  (:cpp:enumerator:`declib::DualPlacement::ReferenceCentre`), and
-  coordinates are images of reference positions;
+  (:cpp:enumerator:`declib::DualPlacement::ReferenceCentre`, the default),
+  and dual cells are images of reference dual cells; or, with
+  :cpp:enumerator:`declib::DualPlacement::Barycentric`, the dual cells are
+  built from barycentres (below). Coordinates are images of reference
+  positions (barycentres for barycentric dual vertices);
 * the interpolant of a 0-form maps each physical point back to reference
   coordinates (Newton's method on :math:`\Phi`, started at the nearest dual
-  vertex) and interpolates multilinearly there.
+  vertex) and interpolates multilinearly there. It reads dual-hosted values
+  at the reference centres, also with barycentric dual vertices (an
+  :math:`O(h^2)` offset).
 
 Because cells are images of reference cells, primal cells tile the domain
 and so do dual cells, and :math:`d` commutes with the de Rham map exactly
-(Stokes on each curved cell). The map must be defined beyond the domain,
-since ghost cells are images of reference cells too. On a periodic axis
+(Stokes on each curved cell). An analytic map must be defined beyond the
+domain, since ghost cells are images of reference cells too (a polynomial
+map is extended by reflection, below). On a periodic axis
 :math:`a` it must be *shift periodic*,
 :math:`\Phi(\hat x + L_a e_a) = \Phi(\hat x) + s_a`, with :math:`s_a`
 zero for a closed map (the angle of an annulus) and :math:`L_a e_a` for a
@@ -567,11 +582,22 @@ how to stretch the spacing along an axis. On any other map
 throws :cpp:class:`declib::TypeError`; metric-free operators (:math:`d`, the
 wedge product, pairings, the de Rham maps, checkpointing) work on every map.
 
+**Proxies.** :cpp:class:`declib::ProxyReconstruction` reconstructs the
+pulled-back cochain on the reference grid, dividing by reference measures,
+and maps the reference proxy to physical space with the Piola map of its
+reading: :math:`u = J^{-T} \hat u` for a 1-form,
+:math:`F = J \hat F / \det J` for a flux, and in general the inverse
+transpose of the :math:`k`-th compound matrix of :math:`J` on the
+coefficients in the basis :math:`dx^I` (:math:`1/\det J` for an
+:math:`n`-form). :math:`J` is taken at the reference centre (cells), or
+averaged over the elements around a vertex inside the domain (vertices, where
+a piecewise map has one Jacobian per element). Constant fields on an affine
+map come back exactly; on curved maps the proxies are second order.
+
 Not implemented yet on mapped geometries (they throw
 :cpp:class:`declib::TypeError`): Hodge stars for non-orthogonal maps,
 materials, the high-order Hodge star, the interior product and the
-operators built on it, :cpp:class:`declib::ProxyReconstruction` and
-:cpp:class:`declib::VelocityGradient`.
+operators built on it, and :cpp:class:`declib::VelocityGradient`.
 
 .. code-block:: cpp
 
@@ -598,8 +624,103 @@ operators built on it, :cpp:class:`declib::ProxyReconstruction` and
    wavy = lambda xi: xi + 0.05 * np.sin(2 * np.pi * xi[:, ::-1])
    geom_w = dl.AnalyticGeometry(tp, wavy)
 
-Measures, coordinates, :math:`d`-commutation, the interpolant, periodic
-shifts and the checks in ``create()`` are tested in
-``tests/test_mapped_geometry.cpp``. Polynomial (CG) coordinate fields and
-vertex coordinates, and Hodge stars for non-orthogonal maps, are planned in
-``TODO.md``.
+Polynomial (CG) coordinates and vertex grids
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:class:`declib::stag::PolynomialGeometry` holds the coordinates as a
+continuous piecewise-polynomial field of degree :math:`p \in \{1, 2, 3\}`:
+on each primal :math:`n`-cell the map is the tensor-product Lagrange
+interpolant of its :math:`(p+1)^n` nodes, at local positions
+:math:`\{0, 1\}`, :math:`\{0, \tfrac12, 1\}` or the Gauss–Lobatto points
+:math:`\{0, \tfrac12 \mp \tfrac{1}{2\sqrt5}, 1\}` of each reference cell
+(``reference_nodes()`` lists them per axis). Neighbouring cells share the
+nodes on their common faces, so the grid is watertight. The node grid has
+:math:`pN_a + 1` nodes along axis :math:`a`, :math:`x` fastest, and every
+rank holds all of them. Nodes are given directly or by interpolating a
+function at the reference node positions (``interpolate()``), which
+reproduces maps that are polynomials of degree :math:`p` in each reference
+coordinate exactly.
+
+:cpp:struct:`declib::stag::VertexGeometry` builds degree 1 from the
+:math:`\prod_a (N_a + 1)` vertex coordinates: cells are multilinear in
+reference coordinates, with straight edges and bilinear faces in 3D.
+
+*Periodic seams.* On a periodic axis the last node plane must be the first
+one shifted by a constant vector :math:`s_a` (zero for a closed grid such as
+an annulus, :math:`L_a e_a` for a periodic grid in a box); the map wraps with
+it, :math:`\Phi(\hat x + L_a e_a) = \Phi(\hat x) + s_a`. ``create()``
+throws if the shift is not constant, if :math:`\det J \le 0` at a reference
+cell centre, or if a declared orthogonality does not hold.
+
+*Ghost cells.* Beyond a wall the map is extended by point reflection through
+the wall, :math:`\Phi(\hat x) = 2\Phi(\hat x_w) - \Phi(\hat x^*)`, with
+:math:`\hat x^*` the mirror image of :math:`\hat x` and :math:`\hat x_w`
+its projection on the wall; the extension and its Jacobian are continuous
+across the wall.
+
+*Quadrature.* Measures and de Rham maps integrate over each primal cell
+separately (a dual cell is split at the primal planes it crosses), since the
+map is only continuous across cells. A form that is a polynomial in
+reference coordinates on such a grid is integrated exactly with enough
+points.
+
+Barycentric dual cells
+~~~~~~~~~~~~~~~~~~~~~~
+
+With :cpp:enumerator:`declib::DualPlacement::Barycentric` (on every mapped
+geometry) the dual vertex of an element is its barycentre
+:math:`b(\tau) = \int_\tau x / |\tau|`, and a dual :math:`k`-cell is the union
+of one multilinear patch per primal :math:`n`-cell it crosses: the patch
+inside element :math:`K` has as corners the barycentres of the primal faces
+:math:`\tau` between the dual cell's primal partner :math:`\sigma` and
+:math:`K` (:math:`\sigma \subseteq \tau \subseteq K`), the same corners a
+reference dual cell has at the reference centres. Patches of neighbouring
+elements meet on their common faces, so barycentric dual cells still tile
+the domain, and :math:`d` still commutes with the de Rham map on them.
+
+.. figure:: figures/barycentric-dual.svg
+   :alt: A distorted vertex grid with its dual cells: on the left the dual vertices are the images of the reference centres, on the right they are the element barycentres; one dual 2-cell is shaded.
+
+   A vertex grid (blue) and its dual (orange) for both placements. With
+   straight edges the edge barycentres are the midpoints in both, and only
+   the dual vertices move.
+
+.. code-block:: cpp
+
+   // An annulus 1 <= r <= 2 from cubic (Gauss-Lobatto) coordinates, periodic in the angle.
+   auto topo = stag::Topology<2>::create(
+       PETSC_COMM_WORLD, {.cells = {8, 48}, .boundary = {stag::Boundary::Ghosted, stag::Boundary::Periodic}});
+   auto annulus = [](std::span<const Real> xi, std::span<Real> x) {
+       for (std::size_t p = 0; p < xi.size(); p += 2) {
+           x[p] = xi[p] * std::cos(xi[p + 1]);
+           x[p + 1] = xi[p] * std::sin(xi[p + 1]);
+       }
+   };
+   auto geom = stag::PolynomialGeometry<2>::interpolate(
+       topo, annulus,
+       {.degree = 3, .lengths = {1.0, 2 * std::numbers::pi}, .origin = {1.0, 0.0},
+        .dual_placement = DualPlacement::Barycentric});
+
+   // A grid from vertex coordinates: (N_x + 1) (N_y + 1) points of 2 coordinates, x fastest.
+   std::vector<Real> vertices = my_vertex_coordinates();
+   auto vgeom = stag::VertexGeometry<2>::create(topo, vertices, {.lengths = {1.0, 2 * std::numbers::pi}});
+
+.. code-block:: python
+
+   topo = dl.StagTopology((8, 48), boundary=(dl.Boundary.GHOSTED, dl.Boundary.PERIODIC))
+   annulus = lambda xi: np.stack([xi[:, 0] * np.cos(xi[:, 1]), xi[:, 0] * np.sin(xi[:, 1])], axis=1)
+   geom = dl.PolynomialGeometry(topo, map=annulus, degree=3, lengths=(1.0, 2 * np.pi), origin=(1.0, 0.0),
+                                dual_placement=dl.DualPlacement.BARYCENTRIC)
+   geom.nodes.shape                     # (25, 145, 2): 3 N + 1 nodes per axis, indexing="ij"
+
+   # Vertex coordinates of shape (N_x + 1, N_y + 1, 2), indexing="ij".
+   rx, ry = dl.PolynomialGeometry.reference_nodes(topo, 1)
+   V = np.stack(np.meshgrid(rx, ry, indexing="ij"), axis=-1)
+   V[..., 0] += 0.02 * np.sin(2 * np.pi * V[..., 1])
+   vgeom = dl.VertexGeometry(topo, V)
+
+Measures, coordinates, :math:`d`-commutation for both placements, the
+interpolant, periodic seams, reflection, polynomial reproduction, Piola
+proxies, checkpoints and the checks in ``create()`` are tested in
+``tests/test_mapped_geometry.cpp``. Hodge stars for non-orthogonal maps are
+planned in ``TODO.md``.

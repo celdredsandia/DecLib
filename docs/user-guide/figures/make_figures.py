@@ -986,6 +986,76 @@ def mapped_grid():
     svg.write("mapped-grid.svg")
 
 
+def barycentric_dual():
+    """Reference-centre and barycentric dual vertices on a distorted vertex grid (VertexGeometry)."""
+    W, H = 760, 380
+    svg = Svg(W, H)
+    svg.text((20, 26), "Dual placements on a vertex grid: images of reference centres, or barycentres", 14, INK,
+             "start", "bold")
+    N = 3
+    # A distorted grid: interior vertices pushed around, boundary vertices kept on the walls.
+    shift = {(1, 1): (0.3, 0.25), (2, 1): (0.1, -0.3), (1, 2): (-0.2, 0.3), (2, 2): (0.35, 0.2)}
+
+    def vert(i, k):
+        dx, dy = shift.get((i, k), (0.0, 0.0))
+        return (i + dx) / N, (k + dy) / N
+
+    def quad(i, k):
+        return [vert(i, k), vert(i + 1, k), vert(i + 1, k + 1), vert(i, k + 1)]
+
+    def bilinear_centre(i, k):
+        q = quad(i, k)
+        return sum(p[0] for p in q) / 4, sum(p[1] for p in q) / 4
+
+    def barycentre(i, k):
+        q = quad(i, k)
+        a = cx = cy = 0.0
+        for j in range(4):
+            (x0, y0), (x1, y1) = q[j], q[(j + 1) % 4]
+            c = x0 * y1 - x1 * y0
+            a += c
+            cx += (x0 + x1) * c
+            cy += (y0 + y1) * c
+        return cx / (3 * a), cy / (3 * a)
+
+    def mid(p, q):
+        return (0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]))
+
+    size = 270
+    for x0, title, centre in ((60, "reference-centre images (default)", bilinear_centre),
+                              (430, "barycentres", barycentre)):
+        def P(p, x0=x0):
+            return (x0 + size * p[0], 335 - size * p[1])
+
+        svg.text((x0, 52), title, 13, INK, "start", "bold")
+        # The dual 2-cell around vertex (2, 1): element centres and edge midpoints around it.
+        ring = []
+        for (i, k), (a, b) in (((1, 0), ((2, 0), (2, 1))), ((2, 0), ((2, 1), (3, 1))),
+                               ((2, 1), ((2, 1), (2, 2))), ((1, 1), ((1, 1), (2, 1)))):  # ccw around it
+            ring += [centre(i, k), mid(vert(*a), vert(*b))]
+        svg.polygon([P(p) for p in ring], DUAL_FILL)
+        for i in range(N + 1):
+            for k in range(N):
+                svg.line(P(vert(i, k)), P(vert(i, k + 1)), PRIMAL, 1.8)
+                svg.line(P(vert(k, i)), P(vert(k + 1, i)), PRIMAL, 1.8)
+        # Dual edges: from each element centre to the midpoints of its four edges (straight edges).
+        for i in range(N):
+            for k in range(N):
+                c = centre(i, k)
+                q = quad(i, k)
+                for j in range(4):
+                    svg.line(P(c), P(mid(q[j], q[(j + 1) % 4])), DUAL, 1.2)
+                svg.circle(P(c), 3.4, DUAL)
+                if centre is barycentre:  # the other placement, for comparison
+                    svg.circle(P(bilinear_centre(i, k)), 4.5, "none", MUTED, 1.2)
+        for i in range(N + 1):
+            for k in range(N + 1):
+                svg.circle(P(vert(i, k)), 3.2, PRIMAL)
+    svg.text((20, H - 14), "Primal cells blue, dual cells orange (one dual 2-cell shaded); grey rings on the right "
+             "mark the reference centres.", 11, MUTED, "start")
+    svg.write("barycentric-dual.svg")
+
+
 def main():
     layout_1d()
     layout_2d()
@@ -993,6 +1063,7 @@ def main():
     primal_dual_grids()
     rectilinear_layouts()
     mapped_grid()
+    barycentric_dual()
     dual_boundary()
     dual_storage()
     multi_form_layout()

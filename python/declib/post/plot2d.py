@@ -17,13 +17,15 @@ _VECTOR_HINT = "0- and 2-forms are scalars: use plot_scalar_2d. Use plot_1d in 1
 def _new_ax(m):
     import matplotlib.pyplot as plt
 
-    _, ax = plt.subplots(figsize=(6.4, 6.4 * m.lengths[1] / m.lengths[0] + 0.6))
+    lo, hi = m.bounds()
+    _, ax = plt.subplots(figsize=(6.4, 6.4 * (hi[1] - lo[1]) / (hi[0] - lo[0]) + 0.6))
     return ax
 
 
 def _finish(ax, m, data, step):
-    ax.set_xlim(m.origin[0], m.origin[0] + m.lengths[0])
-    ax.set_ylim(m.origin[1], m.origin[1] + m.lengths[1])
+    lo, hi = m.bounds()
+    ax.set_xlim(lo[0], hi[0])
+    ax.set_ylim(lo[1], hi[1])
     ax.set_aspect("equal")
     ax.set_xlabel("x")
     ax.set_ylabel("y")
@@ -64,7 +66,7 @@ class _ScalarField:
             x = data.coordinates(self.stratum)
             v, x = C.close_periodic(v, list(x), m, 0)
             return x[0], x[1], v
-        X, Y = np.meshgrid(ex, ey, indexing="ij")
+        X, Y = m.map_arrays(*np.meshgrid(ex, ey, indexing="ij"))
         return X, Y, v
 
     def _draw(self, data, v):
@@ -186,7 +188,7 @@ def _draw_vector_2d(data: FormData, step: int = -1, *, kind: str | None = None, 
     v = vector_field(data, kind, location)
     (stratum,) = v.values
     stride = C.default_stride(m.cells) if stride is None else int(stride)
-    h = min(m.spacing)
+    h = m.min_spacing()
     X, Y = v.coordinates(stratum)
     sl = (slice(None, None, stride), slice(None, None, stride))
     artists = {}

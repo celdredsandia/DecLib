@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from declib import _core
 from declib.core import Orientation
 from declib.forms import Bundle, BundleKind, Form, FormSpace, FormType
-from declib.geometry import AnalyticGeometry, RectilinearGeometry, _batched
+from declib.geometry import AnalyticGeometry, PolynomialGeometry, RectilinearGeometry, _batched
 from declib.manifold import DiscreteManifold
 from declib.mapping import GridMapping
 from declib.topology import StagTopology
@@ -132,30 +132,40 @@ class CheckpointFile:
         mesh, its decomposition is reused; otherwise PETSc chooses one.
         ``ranks`` (ranks per axis) overrides both.
 
-        A mesh with an :class:`~declib.geometry.AnalyticGeometry` needs its ``map``
-        (and optionally ``jacobian``) again, with the signatures of
-        :class:`~declib.geometry.AnalyticGeometry`; the map is checked against the
-        saved mesh. Mirror of :cpp:func:`declib::CheckpointFile::load_manifold`.
+        A mesh with a :class:`~declib.geometry.PolynomialGeometry` comes back
+        as the same geometry. A mesh with an
+        :class:`~declib.geometry.AnalyticGeometry` comes back as that geometry
+        when its ``map`` (and optionally ``jacobian``) is passed again, with
+        the signatures of :class:`~declib.geometry.AnalyticGeometry` (the map
+        is checked against the saved mesh), and otherwise as the degree-2
+        :class:`~declib.geometry.PolynomialGeometry` of its saved coordinates.
+        Mirror of :cpp:func:`declib::CheckpointFile::load_manifold`.
 
         Raises
         ------
         TypeError
-            If ``map`` is missing for an analytic mesh, or given for a
-            rectilinear one.
+            If ``map`` is given for a mesh that is not analytic, or
+            ``jacobian`` without ``map``.
         RuntimeError
             If ``map`` does not reproduce the saved mesh.
         """
         n = None
-        mapped = self._impl.mesh_geometry(name) == "analytic"
-        if mapped and map is not None:
+        kind = self._impl.mesh_geometry(name)
+        if jacobian is not None and map is None:
+            raise TypeError("a Jacobian needs its map")
+        if map is not None and kind != "analytic":
+            raise TypeError(f"mesh {name!r} is {kind}, not analytic: it is rebuilt without a map")
+        if map is not None:
             n = self._impl.mesh_dimension(name)
         topo_impl, geom_impl, man_impl, straight_on_primal = self._impl.load_manifold(
             name, list(ranks or []),
             None if map is None or n is None else _batched(map, n, (n,)),
             None if jacobian is None or n is None else _batched(jacobian, n, (n, n)))
         topo = StagTopology._from_impl(topo_impl)
-        if mapped:
+        if geom_impl.kind() == "analytic":
             geom = AnalyticGeometry._from_impl(topo, geom_impl, map, jacobian)
+        elif geom_impl.kind() == "polynomial":
+            geom = PolynomialGeometry._from_impl(topo, geom_impl)
         else:
             geom = RectilinearGeometry._from_impl(topo, geom_impl)
         mapping = GridMapping.straight_on_primal() if straight_on_primal else GridMapping.twisted_on_primal()
@@ -208,6 +218,13 @@ class CheckpointFile:
     def mesh_of(self, name: str) -> str:
         """Name of the mesh of the saved form ``name``."""
         return self._impl.mesh_of(name)
+
+    def mesh_geometry(self, name: str) -> str:
+        """Geometry kind of the saved mesh ``name``: ``"rectilinear"``, ``"analytic"`` or ``"polynomial"``.
+
+        Mirror of :cpp:func:`declib::CheckpointFile::mesh_geometry`.
+        """
+        return self._impl.mesh_geometry(name)
 
     def steps(self, name: str) -> int:
         """Number of steps of the time series ``name``; 0 for a form saved without a time."""

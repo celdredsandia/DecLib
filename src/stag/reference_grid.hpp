@@ -6,12 +6,13 @@
 // Only the integral over one such box differs, so it is a template
 // parameter `integ` with the signature of integrate_cell():
 //
-//     void integ(const FormFunction& omega, unsigned cell_axes, int b, int r, int nbasis,
-//                const double* lo, const double* hi, const std::vector<double>& qx,
+//     void integ(const FormFunction& omega, unsigned cell_axes, Complex cell_complex, int b, int r,
+//                int nbasis, const double* lo, const double* hi, const std::vector<double>& qx,
 //                const std::vector<double>& qw, Scalar* acc);
 //
 // writing into acc[0..r) the integral of component b (all r fiber components)
-// of omega over the box spanned by cell_axes.
+// of omega over the box spanned by cell_axes, a primal or a dual cell
+// (cell_complex) of the reference grid.
 #pragma once
 
 #include <algorithm>
@@ -141,8 +142,9 @@ inline int gauss_points(Quadrature quad) { return std::max(1, (quad.order + 2) /
 // reference grid itself (no map).
 template <int Dim>
 struct IdentityIntegrator {
-    void operator()(const FormFunction& omega, unsigned cell_axes, int b, int r, int nbasis, const double* lo,
-                    const double* hi, const std::vector<double>& qx, const std::vector<double>& qw, Scalar* acc) const
+    void operator()(const FormFunction& omega, unsigned cell_axes, Complex /*cell_complex*/, int b, int r, int nbasis,
+                    const double* lo, const double* hi, const std::vector<double>& qx, const std::vector<double>& qw,
+                    Scalar* acc) const
     {
         integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc);
     }
@@ -191,7 +193,7 @@ void de_rham_on_grid(const Topology<Dim>& topo, const std::array<AxisGrid, Dim>&
                         if (extends && host == Complex::Dual) clip_to_domain(axes_[ax], lo[ax], hi[ax]);
                     }
                     std::vector<Scalar> acc(static_cast<std::size_t>(r), 0);
-                    integ(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
+                    integ(omega, cell_axes, host, b, r, nbasis, lo, hi, qx, qw, acc.data());
                     for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = acc[c];
                 }
     }
@@ -275,7 +277,7 @@ void de_rham_boundary_on_grid(const Topology<Dim>& topo, const std::array<AxisGr
                                 if (extends) clip_to_domain(g, lo[ax], hi[ax]);
                             }
                         }
-                        integ(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
+                        integ(omega, cell_axes, Complex::Dual, b, r, nbasis, lo, hi, qx, qw, acc.data());
                         for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = acc[c];
                     }
         }
@@ -353,11 +355,11 @@ void de_rham_exterior_on_grid(const Topology<Dim>& topo, const std::array<AxisGr
                             if (extends ? ihi[ax] <= ilo[ax] : (lo[ax] < x0 - tol || lo[ax] > x1 + tol)) inside = false;
                         }
                     }
-                    integ(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, full.data());
+                    integ(omega, cell_axes, host, b, r, nbasis, lo, hi, qx, qw, full.data());
                     // Dual cells: only the part outside the domain. Primal cells
                     // are either outside or in a boundary plane: the whole cell.
                     if (host == Complex::Dual && cut && inside) {
-                        integ(omega, cell_axes, b, r, nbasis, ilo, ihi, qx, qw, inner.data());
+                        integ(omega, cell_axes, host, b, r, nbasis, ilo, ihi, qx, qw, inner.data());
                         for (int c = 0; c < r; ++c) full[c] -= inner[c];
                     }
                     for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = full[c];

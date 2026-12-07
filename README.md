@@ -26,12 +26,17 @@ Implemented and tested on CPU (OpenMP backend):
   (half dual cells at the walls) or uniform dual cells (irregular boundary
   elements): cell measures, coordinates, and the de Rham map that integrates
   a smooth form over cells.
-- Mapped (curvilinear) geometry (`AnalyticGeometry`): the image of a
-  rectilinear reference grid under a smooth map given in C++ or Python, with
-  measures, coordinates, de Rham maps and the interpolant integrated on the
-  curved cells (tangents and normals follow each cell), shift-periodic maps,
-  checkpoints with XDMF curvilinear output, and the diagonal star on
-  orthogonal maps (stretched spacing, polar grids).
+- Mapped (curvilinear) geometries: the image of a rectilinear reference grid
+  under a smooth map given in C++ or Python (`AnalyticGeometry`), under
+  continuous piecewise-polynomial coordinates of degree 1–3
+  (`PolynomialGeometry`), or through vertex coordinates (`VertexGeometry`),
+  with measures, coordinates, de Rham maps and the interpolant integrated on
+  the curved cells (tangents and normals follow each cell), dual vertices at
+  reference-centre images or barycentres, shift-periodic seams, proxy
+  reconstruction with Piola maps, checkpoints with XDMF curvilinear output
+  (an analytic mesh reloads without its map as its degree-2 interpolant),
+  curved plots in `declib.post`, and the diagonal star on orthogonal maps
+  (stretched spacing, polar grids).
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
 - High-order Hodge stars (orders 4 and 6) on rectilinear grids:

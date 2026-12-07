@@ -127,6 +127,46 @@ def _positional(d: np.ndarray, axis: int, mesh, a: int, spans: bool, dual: bool,
     return _interp(d, axis, src, mesh.vertex(a, e), pairs)
 
 
+def _target_jacobians(mesh: MeshData, location: str) -> np.ndarray:
+    """Jacobians at the proxy targets of a mapped mesh, shape (*extent, n, n), as ProxyReconstruction in C++.
+
+    At element centres the Jacobian at the reference centre; at a vertex the
+    mean of the Jacobians of the elements around it inside the domain.
+    """
+    n = mesh.dim
+    if location == "cells":
+        grids = np.meshgrid(*(mesh.centre(a, np.arange(mesh.cells[a])) for a in range(n)), indexing="ij")
+        return mesh.jacobian(np.stack(grids, axis=-1))
+    shape = _cells.extent(mesh, 0)
+    idx = np.meshgrid(*(np.arange(c) for c in shape), indexing="ij")
+    total = np.zeros(shape + (n, n))
+    count = np.zeros(shape)
+    for corner in range(1 << n):
+        inside = np.ones(shape, dtype=bool)
+        xi = np.zeros(shape + (n,))
+        for a in range(n):
+            up = corner >> a & 1
+            e = idx[a] if up else idx[a] - 1
+            if not mesh.periodic[a]:
+                inside &= (e >= 0) & (e < mesh.cells[a])
+            xi[..., a] = mesh.vertex(a, idx[a]) + (1 if up else -1) * 1e-9 * mesh.spacing[a]
+        J = mesh.jacobian(xi)
+        total += np.where(inside[..., None, None], J, 0.0)
+        count += inside
+    return total / count[..., None, None]
+
+
+def _apply_piola(out: np.ndarray, mesh: MeshData, location: str, k: int, kind: str, m: int, r: int) -> np.ndarray:
+    """Turn reference proxies (components ``b * r + c``) into physical ones with the Piola matrices."""
+    from declib.post import curvilinear as _curv
+
+    P = _curv.piola(_target_jacobians(mesh, location), k, kind)  # (*extent, m, m)
+    shp = out.shape
+    ref = out.reshape(shp[:-1] + (m, r))
+    phys = np.einsum("...ij,s...jc->s...ic", P, ref)
+    return phys.reshape(shp)
+
+
 def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> FormData:
     """Point values of a cochain at the element centres or the vertices.
 
@@ -140,6 +180,11 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
     from their positions. Cell values are exact for affine fields and second
     order; vertex values are first order in the layer next to a non-periodic
     boundary.
+
+    On a mapped mesh the proxy of the pulled-back cochain is built on the
+    reference grid and then mapped with the Piola map of its kind at the
+    target (:func:`declib.post.curvilinear.piola`), with the Jacobian at the
+    reference centre, or averaged over the elements around a vertex.
 
     Parameters
     ----------
@@ -177,6 +222,9 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
     if location not in ("cells", "vertices"):
         raise ValueError(f"location must be 'cells' or 'vertices', got {location!r}")
     m = n if kind != "components" else comb(n, k)
+    phys = data.mesh
+    if phys.mapped:  # work on the reference grid, then map the reference proxy (Piola)
+        data = data.with_values(data.values, mesh=phys.reference())
     mesh = data.mesh
     target_mask = (1 << n) - 1 if location == "cells" else 0
     shape = _cells.extent(mesh, target_mask)
@@ -197,10 +245,12 @@ def proxy(data: FormData, kind: str | None = None, location: str = "cells") -> F
             avg = _average_to_cells if location == "cells" else _average_to_vertices
             d = avg(d, a + 1, bool(T >> a & 1), mesh.periodic[a], data.complex == "dual")
         out[..., comp * r:(comp + 1) * r] += sign * d
+    if phys.mapped:
+        out = _apply_piola(out, phys, location, k, kind, m, r)
     complex_ = "dual" if location == "cells" else "primal"
     orientation = "straight" if mesh.host("straight") == complex_ else "twisted"
     return data.with_values({_cells.stratum_name(target_mask, n): out}, name=f"{data.name}_{location}",
-                            degree=0, orientation=orientation, complex=complex_, bundle_rank=m * r,
+                            mesh=phys, degree=0, orientation=orientation, complex=complex_, bundle_rank=m * r,
                             bundle_kind="trivial" if m * r > 1 else "scalar", boundary=None)
 
 

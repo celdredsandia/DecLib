@@ -9,10 +9,12 @@
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "stag/moments.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "stag/small_matrix.hpp"
 #include "stag/stencil.hpp"
 
 namespace declib {
@@ -38,10 +40,54 @@ int basis_index(unsigned axes, int n)
     return idx;
 }
 
+// The axis grids the reconstruction works in: the grid of a rectilinear
+// geometry, or the reference grid of a structured mapped geometry.
 std::array<stag::AxisGrid, 3> grids_of(const Geometry& g)
 {
     if (const auto axes = stag::axis_grids(g)) return *axes;
-    throw TypeError("ProxyReconstruction: only rectilinear geometries are supported; others are not implemented yet");
+    if (const auto axes = stag::reference_axis_grids(g)) return *axes;
+    throw TypeError("ProxyReconstruction: only rectilinear and structured mapped geometries are supported");
+}
+
+// Inverse of the small m x m matrix A (m <= 3), row-major.
+bool invert_small(const std::vector<Real>& A, int m, std::vector<Real>& out)
+{
+    out.assign(static_cast<std::size_t>(m * m), 0);
+    for (int c = 0; c < m; ++c) {
+        Real rhs[3] = {0, 0, 0};
+        rhs[c] = 1;
+        if (!stag::detail::solve_small(A.data(), m, rhs)) return false;
+        for (int r = 0; r < m; ++r) out[static_cast<std::size_t>(r * m + c)] = rhs[r];
+    }
+    return true;
+}
+
+// The m x m matrix taking the reference proxy (components of the pull-back,
+// or the reference vector) to the physical proxy at a point with Jacobian J:
+// the inverse transpose of the k-th compound matrix of J for components
+// (J^{-T} for OneForm), and J / det J for NMinusOneForm.
+std::vector<Real> piola(const Real* J, int n, int k, FieldKind kind)
+{
+    const unsigned all = (1u << n) - 1u;
+    const Real det = stag::detail::minor_det(J, n, all, all);
+    if (kind == FieldKind::NMinusOneForm) {
+        std::vector<Real> M(static_cast<std::size_t>(n * n));
+        for (int i = 0; i < n * n; ++i) M[static_cast<std::size_t>(i)] = J[i] / det;
+        return M;
+    }
+    std::vector<unsigned> sets;
+    for (unsigned m = 0; m <= all; ++m)
+        if (std::popcount(m) == k) sets.push_back(m);
+    const int m = static_cast<int>(sets.size());
+    std::vector<Real> C(static_cast<std::size_t>(m * m)), Ci;
+    for (int r = 0; r < m; ++r)
+        for (int c = 0; c < m; ++c)
+            C[static_cast<std::size_t>(r * m + c)] = k == 0 ? Real(1) : stag::detail::minor_det(J, n, sets[r], sets[c]);
+    if (!invert_small(C, m, Ci)) throw Error("ProxyReconstruction: singular Jacobian of the map");
+    std::vector<Real> M(static_cast<std::size_t>(m * m));
+    for (int r = 0; r < m; ++r)
+        for (int c = 0; c < m; ++c) M[static_cast<std::size_t>(r * m + c)] = Ci[static_cast<std::size_t>(c * m + r)];
+    return M;
 }
 
 struct Term {
@@ -98,6 +144,55 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
     const bool primal = domain_->cells().complex == Complex::Primal;
     const int storage = primal ? k : n - k;
 
+    // On a mapped geometry: the Piola matrix at every target point, from the
+    // Jacobian at the reference centre (cells) or averaged over the cells
+    // around the vertex inside the domain (vertices, where a piecewise map
+    // has one Jacobian per cell).
+    const auto* mapped = dynamic_cast<const MappedGeometry*>(&M.geometry());
+    std::vector<std::vector<Real>> piolas;
+    if (mapped) {
+        std::vector<Real> xi;
+        std::vector<int> owner;
+        for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+            for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                    const int tgt[3] = {ii, jj, kk};
+                    const int t = static_cast<int>(piolas.size());
+                    piolas.emplace_back();
+                    if (at == ProxyLocation::Cells) {
+                        for (int a = 0; a < n; ++a) xi.push_back(G[a].centre(tgt[a]));
+                        owner.push_back(t);
+                        continue;
+                    }
+                    for (unsigned c = 0; c < (1u << n); ++c) {
+                        Real p[3] = {0, 0, 0};
+                        bool inside = true;
+                        for (int a = 0; a < n; ++a) {
+                            const int e = ((c >> a) & 1u) ? tgt[a] : tgt[a] - 1; // adjacent cell
+                            if (bt[a] != DM_BOUNDARY_PERIODIC && (e < 0 || e >= N[a])) inside = false;
+                            const Real v = G[a].vertex(tgt[a]);
+                            p[a] = v + ((c >> a) & 1u ? 1 : -1) * Real(1e-9) * G[a].h;
+                        }
+                        if (!inside) continue;
+                        for (int a = 0; a < n; ++a) xi.push_back(p[a]);
+                        owner.push_back(t);
+                    }
+                }
+        std::vector<Real> Js(xi.size() * static_cast<std::size_t>(n));
+        mapped->jacobian(xi, Js);
+        std::vector<std::vector<Real>> Jsum(piolas.size(), std::vector<Real>(static_cast<std::size_t>(n * n), 0));
+        std::vector<int> cnt(piolas.size(), 0);
+        for (std::size_t q = 0; q < owner.size(); ++q) {
+            for (int i = 0; i < n * n; ++i)
+                Jsum[static_cast<std::size_t>(owner[q])][static_cast<std::size_t>(i)] += Js[q * n * n + i];
+            ++cnt[static_cast<std::size_t>(owner[q])];
+        }
+        for (std::size_t t = 0; t < piolas.size(); ++t) {
+            for (auto& v : Jsum[t]) v /= cnt[t];
+            piolas[t] = piola(Jsum[t].data(), n, k, kind);
+        }
+    }
+
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> vals;
     for (unsigned T = 0; T <= all; ++T) {
@@ -116,6 +211,10 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
             for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
                 for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
                     const int tgt[3] = {ii, jj, kk};
+                    const std::size_t tpos =
+                        (static_cast<std::size_t>(kk - box.lo[2]) * (box.hi[1] - box.lo[1]) + (jj - box.lo[1])) *
+                            (box.hi[0] - box.lo[0]) +
+                        (ii - box.lo[0]);
                     std::vector<Term> terms[3];
                     for (int a = 0; a < 3; ++a) {
                         if (a >= n) {
@@ -167,10 +266,16 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
                                     measure *= hi - lo;
                                 }
                                 const Real coef = sign * tx.w * ty.w * tz.w / measure;
-                                for (int c = 0; c < r; ++c) {
-                                    ri.push_back(yl.index(tgt[0], tgt[1], tgt[2], ys.s[ystratum][comp * r + c]));
-                                    ci.push_back(xl.index(p[0], p[1], p[2], xs.s[xstratum][c]));
-                                    vals.push_back(coef);
+                                for (int out = 0; out < m_; ++out) {
+                                    Real cf = coef;
+                                    if (mapped) cf *= piolas[tpos][static_cast<std::size_t>(out * m_ + comp)];
+                                    else if (out != comp) continue;
+                                    if (cf == 0) continue;
+                                    for (int c = 0; c < r; ++c) {
+                                        ri.push_back(yl.index(tgt[0], tgt[1], tgt[2], ys.s[ystratum][out * r + c]));
+                                        ci.push_back(xl.index(p[0], p[1], p[2], xs.s[xstratum][c]));
+                                        vals.push_back(cf);
+                                    }
                                 }
                             }
                 }

@@ -667,9 +667,17 @@ MapFunction py_map_function(const py::object& f, int n, int out_per_point, const
     };
 }
 
+DualPlacement placement_of(const std::string& s)
+{
+    if (s == "reference_centre") return DualPlacement::ReferenceCentre;
+    if (s == "barycentric") return DualPlacement::Barycentric;
+    throw py::value_error("dual placement must be 'reference_centre' or 'barycentric', not '" + s + "'");
+}
+
 PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, const py::object& jacobian,
                                   const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                  const std::vector<std::string>& uniform, bool orthogonal)
+                                  const std::vector<std::string>& uniform, bool orthogonal,
+                                  const std::string& placement)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -679,6 +687,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
         o.map = py_map_function(map, Dim, Dim, "the map");
         o.jacobian = py_map_function(jacobian, Dim, Dim * Dim, "the Jacobian");
         o.orthogonal = orthogonal;
+        o.dual_placement = placement_of(placement);
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
@@ -691,6 +700,65 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
     case 2: return build.template operator()<2>();
     default: return build.template operator()<3>();
     }
+}
+
+// A PolynomialGeometry from flat nodes (x fastest) or from a map.
+PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes, const py::object& map, int degree,
+                                    const std::vector<Real>& lengths, const std::vector<Real>& origin,
+                                    const std::vector<std::string>& uniform, bool orthogonal,
+                                    const std::string& placement)
+{
+    const int n = t.p->dimension();
+    const auto build = [&]<int Dim>() -> PyGeometry {
+        auto topo = std::dynamic_pointer_cast<const stag::Topology<Dim>>(t.p);
+        if (!topo) throw TypeError("PolynomialGeometry needs a structured topology");
+        typename stag::PolynomialGeometry<Dim>::Options o;
+        o.degree = degree;
+        o.orthogonal = orthogonal;
+        o.dual_placement = placement_of(placement);
+        for (int a = 0; a < Dim; ++a) {
+            o.lengths[a] = lengths.at(a);
+            o.origin[a] = origin.at(a);
+            o.uniform[a] = complex_of(uniform.at(a));
+        }
+        if (!map.is_none()) return {stag::PolynomialGeometry<Dim>::interpolate(topo, py_map_function(map, Dim, Dim, "the map"), o)};
+        auto arr = py::array_t<Real, py::array::c_style | py::array::forcecast>::ensure(nodes);
+        if (!arr) throw py::value_error("nodes must be an array of floats");
+        return {stag::PolynomialGeometry<Dim>::create(topo, std::span<const Real>(arr.data(), static_cast<std::size_t>(arr.size())), o)};
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
+// Reference node positions per axis of a polynomial geometry that would be built with these options.
+py::list polynomial_reference_nodes(const PyTopology& t, int degree, const std::vector<Real>& lengths,
+                                    const std::vector<Real>& origin, const std::vector<std::string>& uniform)
+{
+    py::list out;
+    const int n = t.p->dimension();
+    const auto get = [&]<int Dim>() {
+        const auto* s = dynamic_cast<const stag::Topology<Dim>*>(t.p.get());
+        if (!s) throw TypeError("reference nodes need a structured topology");
+        for (int a = 0; a < Dim; ++a) {
+            stag::AxisGrid g;
+            g.N = static_cast<int>(s->options().cells[a]);
+            g.periodic = s->periodic(a);
+            g.uniform = g.periodic ? Complex::Primal : complex_of(uniform.at(a));
+            g.origin = origin.at(a);
+            g.length = lengths.at(a) == 0 ? Real(1) : lengths.at(a);
+            g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+            out.append(py::array_t<Real>(py::cast(stag::PolynomialGeometry<Dim>::reference_nodes(g, degree))));
+        }
+    };
+    switch (n) {
+    case 1: get.template operator()<1>(); break;
+    case 2: get.template operator()<2>(); break;
+    default: get.template operator()<3>(); break;
+    }
+    return out;
 }
 
 const MappedGeometry& mapped_of(const PyGeometry& g)
@@ -717,11 +785,11 @@ py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_s
     return out;
 }
 
-// Reference lengths, origin, uniform complexes, declared orthogonality and
-// whether a Jacobian was given, of an analytic geometry.
-py::tuple analytic_extent(const PyGeometry& g)
+// Reference lengths, origin, uniform complexes, whether a Jacobian was
+// given (analytic only) and periodic shifts of a structured mapped geometry.
+py::tuple mapped_extent(const PyGeometry& g)
 {
-    const auto get = [&]<int Dim>(const stag::AnalyticGeometry<Dim>* u) -> py::tuple {
+    const auto get = [&]<int Dim>(const stag::GridMappedGeometry<Dim>* u) -> py::tuple {
         py::list lengths, origin, uniform, shifts;
         for (int a = 0; a < Dim; ++a) {
             lengths.append(u->length(a));
@@ -730,12 +798,51 @@ py::tuple analytic_extent(const PyGeometry& g)
             const auto s = u->period_shift(a);
             shifts.append(std::vector<Real>(s.begin(), s.end()));
         }
-        return py::make_tuple(lengths, origin, uniform, u->has_jacobian(), shifts);
+        const auto* an = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(u);
+        return py::make_tuple(lengths, origin, uniform, an && an->has_jacobian(), shifts);
     };
-    if (auto* u = dynamic_cast<const stag::AnalyticGeometry<1>*>(g.p.get())) return get(u);
-    if (auto* u = dynamic_cast<const stag::AnalyticGeometry<2>*>(g.p.get())) return get(u);
-    if (auto* u = dynamic_cast<const stag::AnalyticGeometry<3>*>(g.p.get())) return get(u);
-    throw TypeError("analytic_extent() needs an AnalyticGeometry");
+    if (auto* u = dynamic_cast<const stag::GridMappedGeometry<1>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::GridMappedGeometry<2>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::GridMappedGeometry<3>*>(g.p.get())) return get(u);
+    throw TypeError("mapped_extent() needs a structured mapped geometry");
+}
+
+// Degree, node array (shape (n_x[, n_y[, n_z]], n), ij order) and reference
+// node positions per axis of a polynomial geometry.
+py::tuple polynomial_info(const PyGeometry& g)
+{
+    const auto get = [&]<int Dim>(const stag::PolynomialGeometry<Dim>* u) -> py::tuple {
+        std::vector<py::ssize_t> shape;
+        for (int a = Dim - 1; a >= 0; --a) shape.push_back(u->node_counts()[a]);
+        shape.push_back(Dim);
+        py::array_t<Real> zyx(shape);
+        std::copy(u->nodes().begin(), u->nodes().end(), zyx.mutable_data());
+        std::vector<py::ssize_t> perm;
+        for (int a = Dim - 1; a >= 0; --a) perm.push_back(a);
+        perm.push_back(Dim);
+        py::object ij = py::module_::import("numpy").attr("ascontiguousarray")(zyx.attr("transpose")(py::cast(perm)));
+        py::list ref;
+        for (int a = 0; a < Dim; ++a) ref.append(py::array_t<Real>(py::cast(u->reference_nodes(a))));
+        return py::make_tuple(u->degree(), ij, ref);
+    };
+    if (auto* u = dynamic_cast<const stag::PolynomialGeometry<1>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::PolynomialGeometry<2>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::PolynomialGeometry<3>*>(g.p.get())) return get(u);
+    throw TypeError("polynomial_info() needs a PolynomialGeometry");
+}
+
+// "rectilinear", "analytic", "polynomial" or "other".
+std::string geometry_kind(const PyGeometry& g)
+{
+    if (stag::axis_grids(*g.p)) return "rectilinear";
+    const auto* m = g.p.get();
+    if (dynamic_cast<const stag::PolynomialGeometry<1>*>(m) || dynamic_cast<const stag::PolynomialGeometry<2>*>(m) ||
+        dynamic_cast<const stag::PolynomialGeometry<3>*>(m))
+        return "polynomial";
+    if (dynamic_cast<const stag::AnalyticGeometry<1>*>(m) || dynamic_cast<const stag::AnalyticGeometry<2>*>(m) ||
+        dynamic_cast<const stag::AnalyticGeometry<3>*>(m))
+        return "analytic";
+    return "other";
 }
 
 Real spacing(const PyGeometry& g, int axis)
@@ -926,8 +1033,9 @@ PYBIND11_MODULE(_core, m)
         .def("is_orthogonal", [](const PyGeometry& g) { return g.p->is_orthogonal(); })
         .def("spacing", &spacing)
         .def("rectilinear_extent", &rectilinear_extent)
-        .def("analytic_extent", &analytic_extent)
-        .def("is_analytic", [](const PyGeometry& g) { return dynamic_cast<const MappedGeometry*>(g.p.get()) != nullptr; })
+        .def("mapped_extent", &mapped_extent)
+        .def("polynomial_info", &polynomial_info)
+        .def("kind", &geometry_kind)
         .def("map_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
             return eval_map(g, std::move(xi), false);
         })
@@ -936,6 +1044,8 @@ PYBIND11_MODULE(_core, m)
         });
     m.def("RectilinearGeometry", &make_rectilinear_geometry);
     m.def("AnalyticGeometry", &make_analytic_geometry);
+    m.def("PolynomialGeometry", &make_polynomial_geometry);
+    m.def("polynomial_reference_nodes", &polynomial_reference_nodes);
 
     py::class_<BoundaryRegion>(m, "BoundaryRegion")
         .def_static("all", &BoundaryRegion::all)

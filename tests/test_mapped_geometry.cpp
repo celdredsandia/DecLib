@@ -139,6 +139,33 @@ Real local_diff(Vec a, Vec b)
     return g;
 }
 
+// Max |a - b| of two cell fields of the same family over its owned cells.
+Real owned_diff(const CellField& fa, const CellField& fb, int n, int ks)
+{
+    DM dm;
+    VecGetDM(fa.local_vec(), &dm);
+    const auto layout = stag::detail::local_layout(dm);
+    const auto slots = stag::detail::slots_of(dm, n);
+    const PetscScalar *a, *b;
+    VecGetArrayRead(fa.local_vec(), &a);
+    VecGetArrayRead(fb.local_vec(), &b);
+    Real m = 0;
+    for (unsigned mask = 0; mask < (1u << n); ++mask) {
+        if (std::popcount(mask) != ks) continue;
+        const int slot = slots.s[stag::detail::stratum_index(mask, n)][0];
+        const auto box = stag::detail::owned_cells(dm, mask);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i)
+                    m = std::max(m, std::abs(a[layout.index(i, j, k, slot)] - b[layout.index(i, j, k, slot)]));
+    }
+    VecRestoreArrayRead(fa.local_vec(), &a);
+    VecRestoreArrayRead(fb.local_vec(), &b);
+    Real g = 0;
+    MPI_Allreduce(&m, &g, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+    return g;
+}
+
 // Sum of a cell field over the owned cells of its family.
 Real owned_sum(const CellField& f, int n, int ks)
 {
@@ -448,7 +475,16 @@ TEST(AnalyticGeometry, CheckpointRoundTrip)
             f->close();
         }
         auto f = CheckpointFile::open(PETSC_COMM_WORLD, path, FileMode::Read);
-        EXPECT_THROW((void)f->load_manifold("mesh"), TypeError);
+        // Without the map: the degree-2 polynomial geometry of the saved coordinates.
+        const auto Mp = f->load_manifold("mesh");
+        const auto* pg = dynamic_cast<const MappedGeometry*>(&Mp->geometry());
+        ASSERT_NE(pg, nullptr);
+        EXPECT_EQ(f->mesh_geometry("mesh"), "analytic");
+        const Form up = f->load(Mp->space(1, Orientation::Straight), "u");
+        EXPECT_LT(local_diff(u.global_vec(), up.global_vec()), 1e-14) << "n=" << n;
+        EXPECT_NEAR(owned_sum(Mp->geometry().measure({P, n}), n, n), owned_sum(M->geometry().measure({P, n}), n, n),
+                    1e-4);
+        EXPECT_THROW((void)f->load_manifold("mesh", MapFunction{}, pm.jacobian()), TypeError);
         Perturbed other = pm;
         other.eps = 0.03;
         EXPECT_THROW((void)f->load_manifold("mesh", other.map()), Error);
@@ -461,4 +497,399 @@ TEST(AnalyticGeometry, CheckpointRoundTrip)
                       1e-12);
         f->close();
     }
+}
+
+// ---------------------------------------------------------------------------
+// PolynomialGeometry (CG coordinates) and VertexGeometry
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A manifold of dimension n with a PolynomialGeometry interpolating `map`.
+template <class Make>
+std::shared_ptr<const DiscreteManifold> polynomial_manifold(int n, std::array<bool, 3> per, const MapFunction& map,
+                                                            Make&& make, std::array<PetscInt, 3> N = cells)
+{
+    auto build = [&]<int Dim>() -> std::shared_ptr<const DiscreteManifold> {
+        auto topo = topology<Dim>(per, N);
+        typename stag::PolynomialGeometry<Dim>::Options o;
+        make(o);
+        return DiscreteManifold::create(topo, stag::PolynomialGeometry<Dim>::interpolate(topo, map, o),
+                                        GridMapping::straight_on_primal());
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
+// x_a = xi_a + eps * prod_b q(xi_b), with q of degree p on [0, 1]: a
+// polynomial of degree p in each reference coordinate.
+MapFunction poly_map(int n, int p, Real eps = 0.05)
+{
+    return per_point(n, [n, p, eps](const Real* xi, Real* x) {
+        Real v = 1;
+        for (int b = 0; b < n; ++b) {
+            const Real t = xi[b];
+            v *= p == 1 ? (1 + t) : p == 2 ? t * (1 - t) : t * (1 - t) * (t - Real(0.3));
+        }
+        for (int a = 0; a < n; ++a) x[a] = xi[a] + (a + 1) * eps * v;
+    }, n);
+}
+
+// A k-form with polynomial coefficients of degree 3 in each coordinate.
+FormFunction poly_form(int n, int k)
+{
+    return [n, k](std::span<const Real> x, std::span<Scalar> out) {
+        for (int I = 0; I < test::binomial(n, k); ++I) {
+            Real v = 1;
+            for (int a = 0; a < n; ++a) {
+                const Real t = x[a];
+                v *= 1 + (0.3 + 0.2 * I) * t - (0.5 + 0.1 * a) * t * t + 0.25 * t * t * t;
+            }
+            out[I] = v;
+        }
+    };
+}
+
+Real max_abs_diff(const std::vector<Real>& a, const std::vector<Real>& b)
+{
+    Real m = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+    return m;
+}
+
+} // namespace
+
+// CG coordinates interpolated from the identity reproduce the
+// RectilinearGeometry exactly for every degree: measures, coordinates and
+// all three de Rham maps, including the ghost cells beyond walls (point
+// reflection) and the pieces of dual cells split at primal planes.
+TEST(PolynomialGeometry, IdentityReproducesRectilinear)
+{
+    const std::vector<Layout> layouts{{P, P, P}, {D, P, D}};
+    for (int deg = 1; deg <= 3; ++deg)
+        for (int n = 1; n <= 3; ++n)
+            for (const auto& per : boundary_cases(n))
+                for (const auto& u : layouts) {
+                    // In 3D: uniform primal cells, degrees 1 and 3 (2D covers the rest).
+                    if (n == 3 && (u[0] == D || deg == 2)) continue;
+                    auto build = [&]<int Dim>() {
+                        auto topo = topology<Dim>(per);
+                        typename stag::RectilinearGeometry<Dim>::Options ro;
+                        typename stag::PolynomialGeometry<Dim>::Options po;
+                        po.degree = deg;
+                        for (int a = 0; a < Dim; ++a) {
+                            ro.lengths[a] = po.lengths[a] = 1 + 0.5 * a;
+                            ro.uniform[a] = po.uniform[a] = u[a];
+                        }
+                        return std::make_pair(
+                            DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, ro),
+                                                     GridMapping::straight_on_primal()),
+                            DiscreteManifold::create(topo, stag::PolynomialGeometry<Dim>::interpolate(topo, identity(Dim), po),
+                                                     GridMapping::straight_on_primal()));
+                    };
+                    auto [R, G] = n == 1 ? build.template operator()<1>()
+                                         : n == 2 ? build.template operator()<2>() : build.template operator()<3>();
+                    const std::string where = label(n, per, u) + " degree " + std::to_string(deg);
+                    for (Complex c : {P, D}) {
+                        for (int k = 0; k <= n; ++k)
+                            EXPECT_LT(local_diff(R->geometry().measure({c, k}).local_vec(),
+                                                 G->geometry().measure({c, k}).local_vec()),
+                                      1e-12)
+                                << where << " measure k=" << k;
+                        EXPECT_LT(local_diff(R->geometry().coordinates(c).local_vec(),
+                                             G->geometry().coordinates(c).local_vec()),
+                                  1e-12)
+                            << where << " coordinates";
+                    }
+                    bool open = false;
+                    for (int ax = 0; ax < n; ++ax) open = open || !per[ax];
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                            // Dual cells are integrated in pieces here: a polynomial form,
+                            // integrated exactly by both, makes the results comparable.
+                            const FormFunction wv = poly_form(n, k);
+                            const Quadrature q{6};
+                            const Form a = test::from_components(R->space(k, o), wv, q);
+                            const Form b = test::from_components(G->space(k, o), wv, q);
+                            EXPECT_LT(local_diff(a.global_vec(), b.global_vec()), 1e-11) << where << " de Rham k=" << k;
+                            if (!open) continue;
+                            Form ea = R->space(k, o)->zeros(), eb = G->space(k, o)->zeros();
+                            const FieldKind kind = test::components_kind(*R->space(k, o));
+                            ea.set_exterior_values(wv, kind, q);
+                            eb.set_exterior_values(wv, kind, q);
+                            EXPECT_LT(local_diff(ea.exterior_vec(), eb.exterior_vec()), 1e-11)
+                                << where << " exterior k=" << k;
+                        }
+                }
+}
+
+// Degree p reproduces maps that are polynomials of degree p in each
+// reference coordinate: the map and its Jacobian agree with the analytic
+// ones at any point, and so do the primal measures.
+TEST(PolynomialGeometry, ReproducesPolynomialMaps)
+{
+    for (int deg = 1; deg <= 3; ++deg)
+        for (int n = 1; n <= 3; ++n) {
+            const MapFunction m = poly_map(n, deg);
+            const auto G = polynomial_manifold(n, {false, false, false}, m, [&](auto& o) { o.degree = deg; });
+            const auto A = analytic_manifold(n, {false, false, false}, [&](auto& o) { o.map = m; });
+            const auto& g = dynamic_cast<const MappedGeometry&>(G->geometry());
+            const auto& ga = dynamic_cast<const MappedGeometry&>(A->geometry());
+            std::vector<Real> xi;
+            for (int p = 0; p < 9; ++p)
+                for (int a = 0; a < n; ++a) xi.push_back(std::fmod(0.071 + 0.113 * p + 0.37 * a, 1.0));
+            std::vector<Real> x(xi.size()), xa(xi.size()), J(9 * n * n), Ja(9 * n * n);
+            g.map(xi, x);
+            ga.map(xi, xa);
+            g.jacobian(xi, J);
+            ga.jacobian(xi, Ja);
+            const std::string where = "n=" + std::to_string(n) + " degree " + std::to_string(deg);
+            EXPECT_LT(max_abs_diff(x, xa), 1e-13) << where;
+            EXPECT_LT(max_abs_diff(J, Ja), 1e-8) << where; // analytic side: finite differences
+            // Owned cells only: beyond the walls the analytic map is evaluated, the CG one reflected.
+            for (int k = 0; k <= n; ++k)
+                EXPECT_LT(owned_diff(G->geometry().measure({P, k}), A->geometry().measure({P, k}), n, k), 1e-8)
+                    << where << " k=" << k;
+        }
+}
+
+// Stokes' theorem on CG grids of every degree and on both dual placements:
+// cells are exact images of reference cells (or barycentric patches), so
+// d R(w) = R(dw) up to quadrature error.
+TEST(PolynomialGeometry, DeRhamCommutesWithD)
+{
+    for (int deg = 1; deg <= 3; ++deg)
+        for (DualPlacement place : {DualPlacement::ReferenceCentre, DualPlacement::Barycentric})
+            for (int n = 1; n <= 3; ++n)
+                for (const auto& per : boundary_cases(n))
+                    for (int k = 0; k < n; ++k)
+                        for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                            // In 3D, degree 2 on every grid; degrees 1 and 3 on the periodic one.
+                            if (n == 3 && deg != 2 && !per[0]) continue;
+                            bool periodic = true;
+                            for (int a = 0; a < n; ++a) periodic = periodic && per[a];
+                            if (o == Orientation::Twisted && !periodic) continue;
+                            const auto M = polynomial_manifold(n, per, Perturbed{n}.map(), [&](auto& opt) {
+                                opt.degree = deg;
+                                opt.dual_placement = place;
+                            }, n == 3 ? std::array<PetscInt, 3>{4, 4, 4} : cells);
+                            EXPECT_EQ(M->geometry().dual_placement(), place);
+                            const test::TrigForm w{n, k};
+                            const auto d = ExteriorDerivative::create(M->space(k, o));
+                            const Form Rw = test::from_components(d->domain(), w.value(), Quadrature{14});
+                            const Form Rdw = test::from_components(d->range(), w.derivative(), Quadrature{14});
+                            const Form dRw = (*d)(Rw);
+                            EXPECT_LT(test::diff_max(dRw, Rdw), 1e-9 * Rdw.norm_max())
+                                << label(n, per) << " degree " << deg << " k=" << k
+                                << (place == DualPlacement::Barycentric ? " barycentric" : "")
+                                << (o == Orientation::Straight ? " straight" : " twisted");
+                        }
+}
+
+// Barycentric dual cells: on the identity map with uniform primal cells
+// they are the rectilinear dual cells; on a curved periodic grid the dual
+// n-cells still tile the domain (they are the images of a continuous,
+// degree-one, piecewise multilinear map of the reference torus).
+TEST(PolynomialGeometry, BarycentricDualCells)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& per : boundary_cases(n)) {
+            const auto R = analytic_manifold(n, per, [&](auto& o) { o.map = identity(n); });
+            const auto B = analytic_manifold(n, per, [&](auto& o) {
+                o.map = identity(n);
+                o.dual_placement = DualPlacement::Barycentric;
+            });
+            for (int k = 0; k <= n; ++k)
+                EXPECT_LT(local_diff(R->geometry().measure({D, k}).local_vec(), B->geometry().measure({D, k}).local_vec()),
+                          1e-12)
+                    << label(n, per) << " k=" << k;
+            EXPECT_LT(local_diff(R->geometry().coordinates(D).local_vec(), B->geometry().coordinates(D).local_vec()), 1e-12);
+        }
+    for (int deg = 1; deg <= 3; ++deg)
+        for (int n = 2; n <= 3; ++n) {
+            const auto M = polynomial_manifold(n, {true, true, true}, Perturbed{n, 0.08}.map(), [&](auto& o) {
+                o.degree = deg;
+                o.dual_placement = DualPlacement::Barycentric;
+            });
+            EXPECT_NEAR(owned_sum(M->geometry().measure({D, n}), n, 0), 1.0, 1e-12) << "n=" << n << " degree " << deg;
+            EXPECT_NEAR(owned_sum(M->geometry().measure({P, n}), n, n), 1.0, 1e-12) << "n=" << n << " degree " << deg;
+        }
+}
+
+// A closed annulus with a periodic angle (shift zero across the seam): the
+// vertex geometry is the polygonal annulus, whose area is known exactly,
+// and Stokes' theorem holds across the seam.
+TEST(PolynomialGeometry, AnnulusAcrossTheSeam)
+{
+    const std::array<PetscInt, 3> N{4, 24, 3};
+    auto topo = topology<2>({false, true, false}, N);
+    const int nr = 5, nt = 25; // vertex planes, including the last angle plane
+    std::vector<Real> vertices;
+    for (int j = 0; j < nt; ++j)
+        for (int i = 0; i < nr; ++i) {
+            const Real r = 1 + Real(i) / 4, th = 2 * test::pi * j / 24;
+            vertices.push_back(r * std::cos(th));
+            vertices.push_back(r * std::sin(th));
+        }
+    stag::ReferenceGrid<2> ref;
+    ref.lengths = {1.0, 2 * test::pi};
+    ref.origin = {1.0, 0.0};
+    auto geom = stag::VertexGeometry<2>::create(topo, vertices, ref);
+    EXPECT_EQ(geom->degree(), 1);
+    EXPECT_EQ(geom->period_shift(1)[0], 0.0);
+    EXPECT_EQ(geom->period_shift(1)[1], 0.0);
+    const auto M = DiscreteManifold::create(topo, geom, GridMapping::straight_on_primal());
+    const Real polygon = 12 * std::sin(2 * test::pi / 24) * (4 - 1);
+    EXPECT_NEAR(owned_sum(M->geometry().measure({P, 2}), 2, 2), polygon, 1e-12);
+    EXPECT_NEAR(owned_sum(M->geometry().measure({D, 2}), 2, 0), polygon, 1e-12);
+    for (int k = 0; k < 2; ++k) {
+        const test::TrigForm w{2, k};
+        const auto d = ExteriorDerivative::create(M->space(k, Orientation::Straight));
+        const Form Rw = test::from_components(d->domain(), w.value(), Quadrature{30});
+        const Form Rdw = test::from_components(d->range(), w.derivative(), Quadrature{30});
+        EXPECT_LT(test::diff_max((*d)(Rw), Rdw), 1e-9 * Rdw.norm_max()) << "k=" << k;
+    }
+    // Degree 2 from the polar map: the area converges to 3 pi.
+    typename stag::PolynomialGeometry<2>::Options o;
+    o.lengths = {1.0, 2 * test::pi};
+    o.origin = {1.0, 0.0};
+    o.orthogonal = false;
+    auto g2 = stag::PolynomialGeometry<2>::interpolate(topo, polar(2), o);
+    const auto M2 = DiscreteManifold::create(topo, g2, GridMapping::straight_on_primal());
+    EXPECT_NEAR(owned_sum(M2->geometry().measure({P, 2}), 2, 2), 3 * test::pi, 2e-3);
+}
+
+// create() rejects a bad degree, a node array of the wrong size, a periodic
+// axis whose last node plane is not a shifted copy of the first, and
+// orientation-reversing nodes.
+TEST(PolynomialGeometry, RejectsBadNodes)
+{
+    auto topo = topology<2>({true, false, false});
+    typename stag::PolynomialGeometry<2>::Options o;
+    o.degree = 4;
+    EXPECT_THROW((void)stag::PolynomialGeometry<2>::interpolate(topo, identity(2), o), Error);
+    o.degree = 2;
+    EXPECT_THROW((void)stag::PolynomialGeometry<2>::create(topo, std::vector<Real>(10, 0.0), o), Error);
+    EXPECT_THROW((void)stag::PolynomialGeometry<2>::interpolate(topo, per_point(2, [](const Real* xi, Real* x) {
+                     x[0] = xi[0] + 0.1 * xi[0] * xi[1];
+                     x[1] = xi[1];
+                 }, 2), o),
+                 Error);
+    EXPECT_THROW((void)stag::PolynomialGeometry<2>::interpolate(topo, per_point(2, [](const Real* xi, Real* x) {
+                     x[0] = xi[0];
+                     x[1] = -xi[1];
+                 }, 2), o),
+                 Error);
+    EXPECT_NO_THROW((void)stag::PolynomialGeometry<2>::interpolate(topo, Perturbed{2}.map(), o));
+}
+
+// ---------------------------------------------------------------------------
+// Proxy reconstruction (Piola maps)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// x = A xi: a non-orthogonal affine map, shift periodic with s_a = A L e_a.
+MapFunction affine(int n)
+{
+    return per_point(n, [n](const Real* xi, Real* x) {
+        static constexpr Real A[3][3] = {{1.0, 0.3, 0.0}, {0.2, 1.1, 0.1}, {0.0, 0.25, 0.9}};
+        for (int i = 0; i < n; ++i) {
+            x[i] = 0;
+            for (int a = 0; a < n; ++a) x[i] += A[i][a] * xi[a];
+        }
+    }, n);
+}
+
+} // namespace
+
+// On an affine (non-orthogonal) map the Piola maps make the proxies of a
+// constant field exact, at cells and at vertices, for every degree, reading,
+// orientation and grid; on a curved CG grid the cell proxies of a smooth
+// 1-form converge at second order.
+TEST(MappedProxy, PiolaMaps)
+{
+    for (int n = 2; n <= 3; ++n)
+        for (const auto& per : boundary_cases(n)) {
+            const auto M = analytic_manifold(n, per, [&](auto& o) { o.map = affine(n); });
+            for (int k = 0; k <= n; ++k)
+                for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                    for (ProxyLocation at : {ProxyLocation::Cells, ProxyLocation::Vertices}) {
+                        std::vector<FieldKind> kinds;
+                        if (!(n == 2 && k == 1)) kinds.push_back(FieldKind::Components);
+                        if (k == 1) kinds.push_back(FieldKind::OneForm);
+                        if (k == n - 1) kinds.push_back(FieldKind::NMinusOneForm);
+                        for (FieldKind kind : kinds) {
+                            const int m = kind == FieldKind::Components ? test::binomial(n, k) : n;
+                            const FormFunction c = [m](std::span<const Real>, std::span<Scalar> out) {
+                                for (int i = 0; i < m; ++i) out[i] = 0.5 + 0.75 * i - 0.2 * i * i;
+                            };
+                            const Form f = M->space(k, o)->from_function(c, kind);
+                            const Form y = reconstruct_proxy(f, kind, at);
+                            const Form want = y.space_ptr()->from_function(c);
+                            EXPECT_LT(test::diff_max(y, want), 1e-12)
+                                << label(n, per) << " k=" << k << (o == Orientation::Straight ? " straight" : " twisted")
+                                << (at == ProxyLocation::Cells ? " cells" : " vertices") << " kind "
+                                << static_cast<int>(kind);
+                        }
+                    }
+        }
+    // Convergence on a curved periodic CG grid.
+    Real prev = 0;
+    for (int N : {8, 16}) {
+        const auto M = polynomial_manifold(2, {true, true, true}, Perturbed{2, 0.06}.map(), [&](auto&) {},
+                                           std::array<PetscInt, 3>{N, N, 1});
+        const FormFunction u = [](std::span<const Real> x, std::span<Scalar> out) {
+            out[0] = std::sin(2 * test::pi * x[0]) * std::cos(2 * test::pi * x[1]);
+            out[1] = std::cos(2 * test::pi * (x[0] + x[1]));
+        };
+        const Form f = M->space(1, Orientation::Straight)->from_function(u, FieldKind::OneForm, Quadrature{8});
+        const Form y = reconstruct_proxy(f, FieldKind::OneForm);
+        const Form want = y.space_ptr()->from_function(u);
+        const Real err = test::diff_max(y, want);
+        if (prev > 0) EXPECT_GT(prev / err, 3.0) << "N=" << N << " error " << err;
+        prev = err;
+    }
+}
+
+// A polynomial mesh saves its nodes and comes back identical, with forms
+// loading into it; its XDMF file is written too.
+TEST(PolynomialGeometry, CheckpointRoundTrip)
+{
+    if (!CheckpointFile::available()) GTEST_SKIP() << "built without HDF5";
+    const std::string path = "polynomial_geometry_test.h5";
+    for (int deg = 1; deg <= 3; ++deg)
+        for (int n = 1; n <= 3; ++n) {
+            const auto M = polynomial_manifold(n, {true, false, true}, Perturbed{n}.map(), [&](auto& o) {
+                o.degree = deg;
+                o.dual_placement = deg == 2 ? DualPlacement::Barycentric : DualPlacement::ReferenceCentre;
+            });
+            const Form u = test::from_components(M->space(n - 1, Orientation::Twisted), test::TrigForm{n, n - 1}.value());
+            {
+                auto f = CheckpointFile::open(PETSC_COMM_WORLD, path, FileMode::Write);
+                f->save(*M, "mesh");
+                f->save(u, "u");
+                EXPECT_EQ(f->mesh_geometry("mesh"), "polynomial");
+                if (n > 1) f->write_xdmf("polynomial_geometry_test.xmf");
+                f->close();
+            }
+            auto f = CheckpointFile::open(PETSC_COMM_WORLD, path, FileMode::Read);
+            EXPECT_THROW((void)f->load_manifold("mesh", Perturbed{n}.map()), TypeError);
+            const auto M2 = f->load_manifold("mesh");
+            EXPECT_EQ(M2->geometry().dual_placement(), M->geometry().dual_placement());
+            const Form v = f->load(M2->space(n - 1, Orientation::Twisted), "u");
+            EXPECT_LT(local_diff(u.global_vec(), v.global_vec()), 1e-14);
+            // The same mesh: forms also load into the original one.
+            const Form w = f->load(M->space(n - 1, Orientation::Twisted), "u");
+            EXPECT_LT(local_diff(u.global_vec(), w.global_vec()), 1e-14);
+            for (Complex c : {P, D})
+                for (int k = 0; k <= n; ++k)
+                    EXPECT_LT(local_diff(M->geometry().measure({c, k}).local_vec(), M2->geometry().measure({c, k}).local_vec()),
+                              1e-13)
+                        << "n=" << n << " degree " << deg << " k=" << k;
+            f->close();
+        }
 }

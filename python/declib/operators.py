@@ -387,7 +387,9 @@ class ProxyReconstruction(LinearOperator):
     :math:`m r = 1`.
 
     Second order accurate on uniform grids away from non-periodic
-    boundaries, first order in the boundary layer.
+    boundaries, first order in the boundary layer. On a mapped geometry the
+    reference proxy is mapped with the Piola map of the reading
+    (:math:`J^{-T}` for a 1-form, :math:`J / \det J` for a flux).
 
     Parameters
     ----------

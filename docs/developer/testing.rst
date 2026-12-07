@@ -132,7 +132,24 @@ machines with fewer cores.
    diagonal star on an orthogonal stretched map (:math:`\star\star = \pm 1`)
    and the ``TypeError`` cases on a non-orthogonal one, rejection of
    orientation-reversing, non shift-periodic and falsely orthogonal maps,
-   and the checkpoint round trip with the map check and the XDMF output.
+   and the checkpoint round trip with the map check and the XDMF output
+   (reloading without the map gives the degree-2
+   :cpp:class:`declib::stag::PolynomialGeometry`).
+   For :cpp:class:`declib::stag::PolynomialGeometry` and
+   :cpp:struct:`declib::stag::VertexGeometry`: CG coordinates of the
+   identity reproduce the rectilinear geometry (degrees 1–3, every layout,
+   polynomial forms integrated exactly); degree :math:`p` reproduces maps
+   that are polynomials of degree :math:`p` (map, Jacobian, measures);
+   :math:`d` commutes with the de Rham map in 1D–3D for both dual placements;
+   barycentric dual cells equal the rectilinear ones on the identity and tile
+   a curved periodic grid; a closed annulus (zero shift across the seam) has
+   the exact polygonal area for a vertex grid, Stokes across the seam, and
+   area converging to :math:`3\pi` from the polar map; bad degrees, node
+   counts, seams and orientations are rejected; and checkpoints save the
+   nodes and placement and reload them identically. ``MappedProxy.PiolaMaps``
+   checks that ``ProxyReconstruction`` returns a constant field exactly on a
+   non-orthogonal affine map for every reading and location, and converges
+   on a curved CG grid.
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant
    materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`
@@ -344,7 +361,16 @@ Python tests
 Python interface, plus petsc4py interop and a Poisson solve with
 ``petsc4py.PETSc.KSP``. Its checkpoint tests (round trips, time series,
 append and truncate) are skipped without HDF5; the file layout test also
-needs ``h5py`` and is skipped without it.
+needs ``h5py`` and is skipped without it. For mapped geometries it checks
+the bindings of :class:`~declib.geometry.AnalyticGeometry`,
+:class:`~declib.geometry.PolynomialGeometry` (from nodes and from a map,
+reference nodes, both placements, Stokes on an annulus across its seam) and
+:func:`~declib.geometry.VertexGeometry`, checkpoint reloads with and
+without the map, Piola proxies of constant fields, and
+``test_post_mapped_meshes``: :mod:`declib.post` reads a polynomial and an
+analytic mesh, its NumPy map and Jacobian equal the library's (across the
+seam and beyond the walls), measures tile the annulus, ``post.proxy`` equals
+the C++ ``ProxyReconstruction`` on the curved grid, and the 2D plots draw it.
 
 ``python/tests/test_contract.py`` checks the capability contract through the
 Python interface (transposes, ``assemble_transpose``, ``assemble_into``,
@@ -413,7 +439,9 @@ rather than pixels. For meshes in 1D–3D, periodic, bounded and mixed: the
 number of cells of each complex and kind (one dual cell per primal cell,
 extended boundary dual cells paired with primal boundary cells, corner
 cells in two faces, storage slots at -1 or N), that dual :math:`n`-cells
-tile the domain, that quadrature weights sum to the cell measures, that
+tile the domain, that quadrature weights sum to the cell measures (also on
+curved meshes built from NumPy nodes, where segments and faces are drawn as
+polylines and patches), that
 tangents and normals follow ``orientation.py``, that ``plot_mesh`` draws
 exactly those cells for each ``which`` and ``part`` with the dual dashed in
 the overlay, and that its arrows and labels are the expected ones. For
