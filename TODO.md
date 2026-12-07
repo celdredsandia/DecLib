@@ -56,7 +56,16 @@ inverse, symmetric truncation at walls on both layouts).
   first order in the max norm next to the walls (like the diagonal star),
   so the stars are high order only in the interior and Poisson stays
   second order on bounded grids. Closures that keep both symmetry and
-  order would lift that.
+  order would lift that. Future research: a 1D study showed that, with the
+  cell measures fixed, symmetric wall blocks cannot be pointwise accurate to
+  half the interior order (row-wise exactness for linears conflicts with the
+  second moment of the interior stencil), and blocks accurate only in a
+  quadrature (weak) sense gave no gain over truncation in 1D Poisson,
+  becoming worse or indefinite at higher quadrature degree. Summation-by-parts
+  operators reach boundary accuracy partly by choosing their own boundary
+  norm weights; here that norm is fixed by the primal and dual measures, so
+  a gain needs a geometry redesign near walls (modified wall measures or a
+  different dual-cell definition) together with the closure.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
