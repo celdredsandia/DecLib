@@ -115,10 +115,18 @@ class MeshData:
         """Describe a live :class:`declib.manifold.DiscreteManifold` (needs the compiled extension).
 
         Only structured topologies with a rectilinear geometry are described.
+
+        Raises
+        ------
+        ValueError
+            For a curvilinear (:class:`declib.AnalyticGeometry`) mesh, not supported yet.
         """
+        from declib.geometry import RectilinearGeometry
         from declib.mapping import GridMapping
 
         topo, geom = manifold.topology, manifold.geometry
+        if not isinstance(geom, RectilinearGeometry):
+            raise ValueError("declib.post describes rectilinear meshes only; curvilinear meshes are not supported yet")
         mapping = "straight_on_primal" if manifold.mapping == GridMapping.straight_on_primal() else "twisted_on_primal"
         return cls(name="", dim=manifold.dimension, cells=topo.cells, lengths=geom.lengths,
                    origin=geom.origin, periodic=topo.periodic, mapping=mapping, uniform=geom.uniform)
@@ -310,6 +318,9 @@ def _mesh_from_group(name: str, g) -> MeshData:
     if _str(g.attrs.get("backend", "stag")) != "stag":
         raise ValueError(f"mesh {name!r}: only structured (stag) meshes are supported")
     geometry = _str(g.attrs.get("geometry", "uniform"))
+    if geometry == "analytic":
+        raise ValueError(f"mesh {name!r}: curvilinear (analytic) meshes are not supported by declib.post yet; "
+                         "open the XDMF file of the checkpoint in ParaView instead")
     if geometry not in ("uniform", "rectilinear"):
         raise ValueError(f"mesh {name!r}: only rectilinear geometries are supported")
     uniform = None

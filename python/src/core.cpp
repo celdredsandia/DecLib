@@ -6,6 +6,7 @@
 #include <pybind11/functional.h>
 #include <optional>
 
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -647,6 +648,96 @@ PyGeometry make_rectilinear_geometry(const PyTopology& t, const std::vector<Real
     }
 }
 
+// A batched MapFunction calling f(points) with a (P, n) float array; f
+// returns P * out values (any shape). None gives an empty function.
+MapFunction py_map_function(const py::object& f, int n, int out_per_point, const char* what)
+{
+    if (f.is_none()) return {};
+    return [f, n, out_per_point, what](std::span<const Real> in, std::span<Real> out) {
+        py::gil_scoped_acquire gil;
+        const auto P = static_cast<py::ssize_t>(in.size() / static_cast<std::size_t>(n));
+        py::array_t<Real> a({P, static_cast<py::ssize_t>(n)});
+        std::copy(in.begin(), in.end(), a.mutable_data());
+        py::object r = f(a);
+        auto arr = py::array_t<Real, py::array::c_style | py::array::forcecast>::ensure(r);
+        if (!arr || static_cast<std::size_t>(arr.size()) != out.size())
+            throw TypeError(std::string(what) + " must return " + std::to_string(out_per_point) +
+                            " values per point (" + std::to_string(out.size()) + " in all)");
+        std::copy(arr.data(), arr.data() + arr.size(), out.begin());
+    };
+}
+
+PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, const py::object& jacobian,
+                                  const std::vector<Real>& lengths, const std::vector<Real>& origin,
+                                  const std::vector<std::string>& uniform, bool orthogonal)
+{
+    const int n = t.p->dimension();
+    const auto build = [&]<int Dim>() -> PyGeometry {
+        auto topo = std::dynamic_pointer_cast<const stag::Topology<Dim>>(t.p);
+        if (!topo) throw TypeError("AnalyticGeometry needs a structured topology");
+        typename stag::AnalyticGeometry<Dim>::Options o;
+        o.map = py_map_function(map, Dim, Dim, "the map");
+        o.jacobian = py_map_function(jacobian, Dim, Dim * Dim, "the Jacobian");
+        o.orthogonal = orthogonal;
+        for (int a = 0; a < Dim; ++a) {
+            o.lengths[a] = lengths.at(a);
+            o.origin[a] = origin.at(a);
+            o.uniform[a] = complex_of(uniform.at(a));
+        }
+        return {stag::AnalyticGeometry<Dim>::create(topo, o)};
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
+const MappedGeometry& mapped_of(const PyGeometry& g)
+{
+    const auto* m = dynamic_cast<const MappedGeometry*>(g.p.get());
+    if (!m) throw TypeError("the geometry is not a mapped geometry");
+    return *m;
+}
+
+// Evaluate the map (jac = false) or its Jacobian at the rows of xi, shape (P, n).
+py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi, bool jac)
+{
+    const MappedGeometry& m = mapped_of(g);
+    const int n = g.p->topology().dimension();
+    if (xi.size() % n != 0) throw py::value_error("need n reference coordinates per point");
+    const py::ssize_t P = xi.size() / n;
+    std::vector<py::ssize_t> shape = {P, n};
+    if (jac) shape.push_back(n);
+    py::array_t<Real> out(shape);
+    std::span<const Real> in(xi.data(), static_cast<std::size_t>(xi.size()));
+    std::span<Real> o(out.mutable_data(), static_cast<std::size_t>(out.size()));
+    if (jac) m.jacobian(in, o);
+    else m.map(in, o);
+    return out;
+}
+
+// Reference lengths, origin, uniform complexes, declared orthogonality and
+// whether a Jacobian was given, of an analytic geometry.
+py::tuple analytic_extent(const PyGeometry& g)
+{
+    const auto get = [&]<int Dim>(const stag::AnalyticGeometry<Dim>* u) -> py::tuple {
+        py::list lengths, origin, uniform, shifts;
+        for (int a = 0; a < Dim; ++a) {
+            lengths.append(u->length(a));
+            origin.append(u->origin(a));
+            uniform.append(u->uniform_complex(a) == Complex::Dual ? "dual" : "primal");
+            const auto s = u->period_shift(a);
+            shifts.append(std::vector<Real>(s.begin(), s.end()));
+        }
+        return py::make_tuple(lengths, origin, uniform, u->has_jacobian(), shifts);
+    };
+    if (auto* u = dynamic_cast<const stag::AnalyticGeometry<1>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::AnalyticGeometry<2>*>(g.p.get())) return get(u);
+    if (auto* u = dynamic_cast<const stag::AnalyticGeometry<3>*>(g.p.get())) return get(u);
+    throw TypeError("analytic_extent() needs an AnalyticGeometry");
+}
+
 Real spacing(const PyGeometry& g, int axis)
 {
     if (const auto axes = stag::axis_grids(*g.p)) {
@@ -826,12 +917,25 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyGeometry>(m, "Geometry")
         .def("dual_placement", [](const PyGeometry& g) {
-            return g.p->dual_placement() == DualPlacement::Circumcentric ? "circumcentric" : "barycentric";
+            switch (g.p->dual_placement()) {
+            case DualPlacement::Circumcentric: return "circumcentric";
+            case DualPlacement::Barycentric: return "barycentric";
+            default: return "reference_centre";
+            }
         })
         .def("is_orthogonal", [](const PyGeometry& g) { return g.p->is_orthogonal(); })
         .def("spacing", &spacing)
-        .def("rectilinear_extent", &rectilinear_extent);
+        .def("rectilinear_extent", &rectilinear_extent)
+        .def("analytic_extent", &analytic_extent)
+        .def("is_analytic", [](const PyGeometry& g) { return dynamic_cast<const MappedGeometry*>(g.p.get()) != nullptr; })
+        .def("map_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
+            return eval_map(g, std::move(xi), false);
+        })
+        .def("jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
+            return eval_map(g, std::move(xi), true);
+        });
     m.def("RectilinearGeometry", &make_rectilinear_geometry);
+    m.def("AnalyticGeometry", &make_analytic_geometry);
 
     py::class_<BoundaryRegion>(m, "BoundaryRegion")
         .def_static("all", &BoundaryRegion::all)
@@ -1572,12 +1676,22 @@ PYBIND11_MODULE(_core, m)
         .def("path", [](const PyCheckpoint& f) { return f.p->path(); })
         .def("save_manifold", [](PyCheckpoint& f, const PyManifold& M, const std::string& name) { f.p->save(*M.p, name); })
         // (topology, geometry, manifold, straight_on_primal) handles of the loaded mesh.
-        .def("load_manifold", [](PyCheckpoint& f, const std::string& name, const std::vector<PetscInt>& ranks) {
-            auto M = f.p->load_manifold(name, ranks);
+        .def("load_manifold", [](PyCheckpoint& f, const std::string& name, const std::vector<PetscInt>& ranks,
+                                 const py::object& map, const py::object& jacobian) {
+            std::shared_ptr<const DiscreteManifold> M;
+            if (map.is_none()) {
+                M = f.p->load_manifold(name, ranks);
+            } else {
+                const int n = static_cast<int>(f.p->mesh_dimension(name));
+                M = f.p->load_manifold(name, py_map_function(map, n, n, "the map"),
+                                       py_map_function(jacobian, n, n * n, "the Jacobian"), ranks);
+            }
             return py::make_tuple(PyTopology{M->topology().shared_from_this()},
                                   PyGeometry{M->geometry().shared_from_this()}, PyManifold{M},
                                   M->mapping() == GridMapping::straight_on_primal());
-        })
+        }, py::arg("name"), py::arg("ranks"), py::arg("map") = py::none(), py::arg("jacobian") = py::none())
+        .def("mesh_geometry", [](const PyCheckpoint& f, const std::string& name) { return f.p->mesh_geometry(name); })
+        .def("mesh_dimension", [](const PyCheckpoint& f, const std::string& name) { return f.p->mesh_dimension(name); })
         .def("save_form", [](PyCheckpoint& f, const PyForm& u, const std::string& name, std::optional<Real> time) {
             if (time) f.p->save(*u.p, name, *time);
             else f.p->save(*u.p, name);

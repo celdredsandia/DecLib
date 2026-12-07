@@ -498,5 +498,108 @@ uniform dual cells, and use the uniform weights elsewhere; see
 
 The Hodge Laplacian converges at second order on anisotropic grids, for
 every degree and on both mappings, like on uniform ones (measured in
-``tests/test_geometry.cpp``). Mapped (curvilinear) geometries, and stretched
-spacing along an axis, are not implemented yet.
+``tests/test_geometry.cpp``). For stretched spacing along an axis, use a
+mapped geometry with a separable map (below).
+
+Mapped (curvilinear) geometries
+-------------------------------
+
+:cpp:class:`declib::stag::AnalyticGeometry` is the image of a rectilinear
+*reference* grid under a smooth map :math:`\Phi : \hat x \mapsto x`. The
+reference grid is exactly the grid a
+:cpp:class:`declib::stag::RectilinearGeometry` with the same ``lengths``,
+``origin`` and ``uniform`` options would build (one
+:cpp:struct:`declib::stag::AxisGrid` per axis, read with
+``reference_axis()``), and every cell, primal or dual, is the image of its
+reference cell. The base class :cpp:class:`declib::MappedGeometry` gives the
+batched map and its Jacobian :math:`J = \partial x / \partial \hat x`.
+
+.. figure:: figures/mapped-grid.svg
+   :alt: A rectilinear reference grid with its primal and dual cells, and its image under a smooth map, where edges and faces are curved and the normal of a curved edge changes along it.
+
+   A reference grid (left) and its image under :math:`\Phi` (right), primal
+   cells in blue and dual cells in orange. Edges and faces are curved, so
+   their tangents and normals change from point to point.
+
+Everything metric is an integral over reference cells:
+
+* the measure of a :math:`k`-cell :math:`A` is
+  :math:`\int_{\hat A} \sqrt{\det (J_A^T J_A)}\, d\hat x`, with
+  :math:`J_A` the columns of :math:`J` along the axes of :math:`A`;
+* the de Rham map integrates the pullback :math:`\Phi^* \omega` over the
+  reference cell, :math:`(\Phi^*\omega)_I = \sum_K \omega_K \det J[K, I]`
+  (the minor of :math:`J` with rows :math:`K` and columns :math:`I`), at
+  ``Quadrature.order`` Gauss points per axis. The tangent of a curved edge,
+  and the normal of a curved face in the (n-1)-form reading of
+  :cpp:enum:`declib::FieldKind`, are the columns and minors of :math:`J`, so
+  they follow the cell. The boundary and exterior de Rham maps work the same
+  way;
+* the dual vertex of each element is the image of its reference centre
+  (:cpp:enumerator:`declib::DualPlacement::ReferenceCentre`), and
+  coordinates are images of reference positions;
+* the interpolant of a 0-form maps each physical point back to reference
+  coordinates (Newton's method on :math:`\Phi`, started at the nearest dual
+  vertex) and interpolates multilinearly there.
+
+Because cells are images of reference cells, primal cells tile the domain
+and so do dual cells, and :math:`d` commutes with the de Rham map exactly
+(Stokes on each curved cell). The map must be defined beyond the domain,
+since ghost cells are images of reference cells too. On a periodic axis
+:math:`a` it must be *shift periodic*,
+:math:`\Phi(\hat x + L_a e_a) = \Phi(\hat x) + s_a`, with :math:`s_a`
+zero for a closed map (the angle of an annulus) and :math:`L_a e_a` for a
+periodic perturbation of the identity. ``create()`` checks shift
+periodicity and :math:`\det J > 0` at every reference cell centre. Without
+a Jacobian, a sixth-order central difference of the map is used.
+
+The map is called in batches of points (a whole row of cells at a time), so
+a Python map receives a ``(P, n)`` array and returns a ``(P, n)`` array; a
+Jacobian returns ``(P, n, n)`` with ``J[p, i, a]`` :math:`= \partial x_i /
+\partial \hat x_a`.
+
+**Orthogonal maps.** A map whose Jacobian has orthogonal columns, such as
+polar coordinates or a separable stretching :math:`x_a = f_a(\hat x_a)`,
+keeps primal and dual cells perpendicular. Declare it with
+``orthogonal = true``; ``create()`` checks it, and the diagonal Hodge star
+then works, with the curved measures, like on a rectilinear grid. This is
+how to stretch the spacing along an axis. On any other map
+:cpp:func:`declib::Geometry::is_orthogonal` is false and the diagonal star
+throws :cpp:class:`declib::TypeError`; metric-free operators (:math:`d`, the
+wedge product, pairings, the de Rham maps, checkpointing) work on every map.
+
+Not implemented yet on mapped geometries (they throw
+:cpp:class:`declib::TypeError`): Hodge stars for non-orthogonal maps,
+materials, the high-order Hodge star, the interior product and the
+operators built on it, :cpp:class:`declib::ProxyReconstruction` and
+:cpp:class:`declib::VelocityGradient`.
+
+.. code-block:: cpp
+
+   // Quarter annulus 1 <= r <= 2, 0 <= theta <= pi/2: polar coordinates are orthogonal.
+   auto topo = stag::Topology<2>::create(
+       PETSC_COMM_WORLD, {.cells = {16, 24}, .boundary = {stag::Boundary::Ghosted, stag::Boundary::Ghosted}});
+   auto polar = [](std::span<const Real> xi, std::span<Real> x) {
+       for (std::size_t p = 0; p < xi.size(); p += 2) {
+           x[p] = xi[p] * std::cos(xi[p + 1]);
+           x[p + 1] = xi[p] * std::sin(xi[p + 1]);
+       }
+   };
+   auto geom = stag::AnalyticGeometry<2>::create(
+       topo, {.map = polar, .lengths = {1.0, std::numbers::pi / 2}, .origin = {1.0, 0.0}, .orthogonal = true});
+
+.. code-block:: python
+
+   topo = dl.StagTopology((16, 24), boundary=dl.Boundary.GHOSTED)
+   polar = lambda xi: np.stack([xi[:, 0] * np.cos(xi[:, 1]), xi[:, 0] * np.sin(xi[:, 1])], axis=1)
+   geom = dl.AnalyticGeometry(topo, polar, lengths=(1.0, np.pi / 2), origin=(1.0, 0.0), orthogonal=True)
+
+   # A periodic perturbation of the unit square: shift periodic with s_a = e_a.
+   tp = dl.StagTopology((32, 32), boundary=dl.Boundary.PERIODIC)
+   wavy = lambda xi: xi + 0.05 * np.sin(2 * np.pi * xi[:, ::-1])
+   geom_w = dl.AnalyticGeometry(tp, wavy)
+
+Measures, coordinates, :math:`d`-commutation, the interpolant, periodic
+shifts and the checks in ``create()`` are tested in
+``tests/test_mapped_geometry.cpp``. Polynomial (CG) coordinate fields and
+vertex coordinates, and Hodge stars for non-orthogonal maps, are planned in
+``TODO.md``.

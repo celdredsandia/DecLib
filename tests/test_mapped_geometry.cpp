@@ -1,0 +1,464 @@
+// Tests of stag::AnalyticGeometry: an analytic map of a rectilinear reference grid.
+#include <cmath>
+
+#include "common.hpp"
+#include "declib/stag/detail/layout.hpp"
+
+using namespace declib;
+
+namespace {
+
+using Layout = std::array<Complex, 3>;
+constexpr Complex P = Complex::Primal;
+constexpr Complex D = Complex::Dual;
+
+const std::array<PetscInt, 3> cells{6, 5, 4};
+
+// Periodic everywhere, bounded everywhere, and bounded x and z with periodic y.
+std::vector<std::array<bool, 3>> boundary_cases(int n)
+{
+    std::vector<std::array<bool, 3>> c{{true, true, true}, {false, false, false}};
+    if (n >= 2) c.push_back({false, true, false});
+    return c;
+}
+
+std::string label(int n, const std::array<bool, 3>& per, const Layout& u = {P, P, P})
+{
+    std::string s = "n=" + std::to_string(n) + " ";
+    for (int a = 0; a < n; ++a) s += per[a] ? 'P' : 'B';
+    s += " uniform ";
+    for (int a = 0; a < n; ++a) s += u[a] == P ? 'p' : 'd';
+    return s;
+}
+
+// A batched map that applies f point by point.
+MapFunction per_point(int n, std::function<void(const Real*, Real*)> f, int out_per_point)
+{
+    return [=](std::span<const Real> in, std::span<Real> out) {
+        const std::size_t P = in.size() / static_cast<std::size_t>(n);
+        for (std::size_t p = 0; p < P; ++p) f(in.data() + p * n, out.data() + p * out_per_point);
+    };
+}
+
+// x = xi + eps * prod_b sin(2 pi xi_b / L_b) * (1, ..., 1): a smooth, non-orthogonal
+// perturbation of the identity, periodic with shift L_a along every axis.
+struct Perturbed {
+    int n;
+    Real eps = 0.04;
+    std::array<Real, 3> L{1, 1, 1};
+
+    Real s(const Real* xi) const
+    {
+        Real v = 1;
+        for (int b = 0; b < n; ++b) v *= std::sin(2 * test::pi * xi[b] / L[b]);
+        return v;
+    }
+    MapFunction map() const
+    {
+        const Perturbed self = *this;
+        return per_point(n, [self](const Real* xi, Real* x) {
+            const Real v = self.s(xi);
+            for (int a = 0; a < self.n; ++a) x[a] = xi[a] + self.eps * v;
+        }, n);
+    }
+    MapFunction jacobian() const
+    {
+        const Perturbed self = *this;
+        const int nn = n;
+        return per_point(n, [self, nn](const Real* xi, Real* J) {
+            for (int b = 0; b < nn; ++b) {
+                Real ds = 2 * test::pi / self.L[b];
+                for (int c = 0; c < nn; ++c) {
+                    const Real t = 2 * test::pi * xi[c] / self.L[c];
+                    ds *= c == b ? std::cos(t) : std::sin(t);
+                }
+                for (int a = 0; a < nn; ++a) J[a * nn + b] = (a == b ? 1 : 0) + self.eps * ds;
+            }
+        }, n * n);
+    }
+};
+
+// Identity map: an AnalyticGeometry that must reproduce RectilinearGeometry.
+MapFunction identity(int n)
+{
+    return per_point(n, [n](const Real* xi, Real* x) { std::copy(xi, xi + n, x); }, n);
+}
+
+// Polar (2D) and cylindrical (3D) coordinates: xi = (r, theta[, z]) on
+// [1, 2] x [0, pi/2] [x [0, 1]]. Orthogonal, det J = r.
+MapFunction polar(int n)
+{
+    return per_point(n, [n](const Real* xi, Real* x) {
+        x[0] = xi[0] * std::cos(xi[1]);
+        x[1] = xi[0] * std::sin(xi[1]);
+        if (n == 3) x[2] = xi[2];
+    }, n);
+}
+
+template <int Dim>
+std::shared_ptr<const stag::Topology<Dim>> topology(std::array<bool, 3> per, std::array<PetscInt, 3> N = cells)
+{
+    typename stag::Topology<Dim>::Options o;
+    for (int a = 0; a < Dim; ++a) {
+        o.cells[a] = N[a];
+        o.boundary[a] = per[a] ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
+    }
+    return stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
+}
+
+// A manifold of dimension n with an AnalyticGeometry built by `make`.
+template <class Make>
+std::shared_ptr<const DiscreteManifold> analytic_manifold(int n, std::array<bool, 3> per, Make&& make,
+                                                          std::array<PetscInt, 3> N = cells)
+{
+    auto build = [&]<int Dim>() -> std::shared_ptr<const DiscreteManifold> {
+        auto topo = topology<Dim>(per, N);
+        typename stag::AnalyticGeometry<Dim>::Options o;
+        make(o);
+        return DiscreteManifold::create(topo, stag::AnalyticGeometry<Dim>::create(topo, o),
+                                        GridMapping::straight_on_primal());
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
+// Max |a - b| over two local vectors of the same layout.
+Real local_diff(Vec a, Vec b)
+{
+    Vec t;
+    VecDuplicate(a, &t);
+    VecWAXPY(t, -1, b, a);
+    Real r;
+    VecNorm(t, NORM_INFINITY, &r);
+    VecDestroy(&t);
+    Real g = 0;
+    MPI_Allreduce(&r, &g, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+    return g;
+}
+
+// Sum of a cell field over the owned cells of its family.
+Real owned_sum(const CellField& f, int n, int ks)
+{
+    DM dm;
+    VecGetDM(f.local_vec(), &dm);
+    const auto layout = stag::detail::local_layout(dm);
+    const auto slots = stag::detail::slots_of(dm, n);
+    const PetscScalar* a;
+    VecGetArrayRead(f.local_vec(), &a);
+    Real total = 0;
+    for (unsigned mask = 0; mask < (1u << n); ++mask) {
+        if (std::popcount(mask) != ks) continue;
+        const int slot = slots.s[stag::detail::stratum_index(mask, n)][0];
+        const auto box = stag::detail::owned_cells(dm, mask);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) total += a[layout.index(i, j, k, slot)];
+    }
+    VecRestoreArrayRead(f.local_vec(), &a);
+    Real sum = 0;
+    MPI_Allreduce(&total, &sum, 1, MPIU_REAL, MPI_SUM, PETSC_COMM_WORLD);
+    return sum;
+}
+
+} // namespace
+
+// With the identity map, an AnalyticGeometry reproduces the measures,
+// coordinates and all three de Rham maps of the RectilinearGeometry on the
+// same reference grid, on both layouts and anisotropic boxes.
+TEST(AnalyticGeometry, IdentityMapReproducesRectilinear)
+{
+    const std::array<Real, 3> lengths{1.0, 0.5, 2.0}, origin{0.25, -1.0, 0.5};
+    const std::vector<Layout> layouts{{P, P, P}, {D, D, D}, {D, P, D}};
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& per : boundary_cases(n))
+            for (const auto& u : layouts) {
+                auto build = [&]<int Dim>() {
+                    auto topo = topology<Dim>(per);
+                    typename stag::RectilinearGeometry<Dim>::Options ro;
+                    typename stag::AnalyticGeometry<Dim>::Options ao;
+                    ao.map = identity(Dim);
+                    for (int a = 0; a < Dim; ++a) {
+                        ro.lengths[a] = ao.lengths[a] = lengths[a];
+                        ro.origin[a] = ao.origin[a] = origin[a];
+                        ro.uniform[a] = ao.uniform[a] = u[a];
+                    }
+                    return std::make_pair(
+                        DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, ro),
+                                                 GridMapping::straight_on_primal()),
+                        DiscreteManifold::create(topo, stag::AnalyticGeometry<Dim>::create(topo, ao),
+                                                 GridMapping::straight_on_primal()));
+                };
+                auto [R, A] = n == 1 ? build.template operator()<1>()
+                                     : n == 2 ? build.template operator()<2>() : build.template operator()<3>();
+                const std::string where = label(n, per, u);
+                EXPECT_TRUE(A->geometry().is_orthogonal() || n > 1) << where;
+                EXPECT_EQ(A->geometry().dual_placement(), DualPlacement::ReferenceCentre);
+                for (Complex c : {P, D}) {
+                    for (int k = 0; k <= n; ++k)
+                        EXPECT_LT(local_diff(R->geometry().measure({c, k}).local_vec(),
+                                             A->geometry().measure({c, k}).local_vec()),
+                                  1e-13)
+                            << where << " measure k=" << k;
+                    EXPECT_LT(local_diff(R->geometry().coordinates(c).local_vec(),
+                                         A->geometry().coordinates(c).local_vec()),
+                              1e-13)
+                        << where << " coordinates";
+                }
+                // Whole periods along each axis of the box.
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                        test::TrigForm w{n, k};
+                        const FormFunction f = [w, lengths, n](std::span<const Real> x, std::span<Scalar> out) {
+                            Real y[3];
+                            for (int a = 0; a < n; ++a) y[a] = x[a] / lengths[a];
+                            w.value()(std::span<const Real>(y, static_cast<std::size_t>(n)), out);
+                        };
+                        const Form a = test::from_components(R->space(k, o), f);
+                        const Form b = test::from_components(A->space(k, o), f);
+                        EXPECT_LT(local_diff(a.global_vec(), b.global_vec()), 1e-12)
+                            << where << " de Rham k=" << k << " " << (o == Orientation::Straight ? "straight" : "twisted");
+                        bool open = false;
+                        for (int ax = 0; ax < n; ++ax) open = open || !per[ax];
+                        if (!open) continue;
+                        Form ea = R->space(k, o)->zeros(), eb = A->space(k, o)->zeros();
+                        const FieldKind kind = test::components_kind(*R->space(k, o));
+                        ea.set_exterior_values(f, kind);
+                        eb.set_exterior_values(f, kind);
+                        EXPECT_LT(local_diff(ea.exterior_vec(), eb.exterior_vec()), 1e-12)
+                            << where << " exterior k=" << k << " " << (o == Orientation::Straight ? "straight" : "twisted");
+                        if (R->space(k, o)->cells().complex == D && k < n) {
+                            Form ba = R->space(k, o)->zeros(), bb = A->space(k, o)->zeros();
+                            ba.set_boundary_values(BoundaryRegion::all(), f, kind);
+                            bb.set_boundary_values(BoundaryRegion::all(), f, kind);
+                            EXPECT_LT(local_diff(ba.local_vec(), bb.local_vec()), 1e-12)
+                                << where << " boundary k=" << k << " " << (o == Orientation::Straight ? "straight" : "twisted");
+                        }
+                    }
+            }
+}
+
+// Stokes' theorem for the de Rham map on a curved, non-orthogonal grid:
+// d R(w) = R(dw) up to quadrature error, for straight forms on every grid
+// and twisted (dual-hosted) forms on periodic grids. This checks the curved
+// tangents and normals and the orientations of every cell family.
+TEST(AnalyticGeometry, DeRhamCommutesWithD)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& per : boundary_cases(n))
+            for (int k = 0; k < n; ++k)
+                for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                    bool periodic = true;
+                    for (int a = 0; a < n; ++a) periodic = periodic && per[a];
+                    if (o == Orientation::Twisted && !periodic) continue;
+                    const Perturbed pm{n};
+                    const auto M = analytic_manifold(n, per, [&](auto& opt) {
+                        opt.map = pm.map();
+                        opt.jacobian = pm.jacobian();
+                    });
+                    EXPECT_EQ(M->geometry().is_orthogonal(), n == 1);
+                    const test::TrigForm w{n, k};
+                    const auto d = ExteriorDerivative::create(M->space(k, o));
+                    const Form Rw = test::from_components(d->domain(), w.value(), Quadrature{14});
+                    const Form Rdw = test::from_components(d->range(), w.derivative(), Quadrature{14});
+                    const Form dRw = (*d)(Rw);
+                    EXPECT_LT(test::diff_max(dRw, Rdw), 1e-9 * Rdw.norm_max())
+                        << label(n, per) << " k=" << k << " " << (o == Orientation::Straight ? "straight" : "twisted");
+                }
+}
+
+// The cells of each family tile the image of the reference box: on the
+// annulus sector (and its 3D shell) the primal and dual n-cell measures
+// sum to its area (3 pi / 4) or volume, and the arcs at radius r have
+// length r * pi / 2 in all.
+TEST(AnalyticGeometry, MeasuresTileCurvedDomain)
+{
+    for (int n = 2; n <= 3; ++n) {
+        const auto M = analytic_manifold(n, {false, false, false}, [&](auto& opt) {
+            opt.map = polar(n);
+            opt.lengths[0] = 1;
+            opt.origin[0] = 1;
+            opt.lengths[1] = test::pi / 2;
+            opt.orthogonal = true;
+        });
+        EXPECT_TRUE(M->geometry().is_orthogonal());
+        const Real volume = 3 * test::pi / 4;
+        for (Complex c : {P, D})
+            EXPECT_NEAR(owned_sum(M->geometry().measure({c, n}), n, c == P ? n : 0), volume, 1e-12)
+                << "n=" << n << (c == P ? " primal" : " dual");
+        // Primal edges along theta (stratum mask 2): N_r + 1 arcs per z plane.
+        if (n == 2) {
+            Real arcs = 0;
+            for (int i = 0; i <= cells[0]; ++i) arcs += (1 + Real(i) / cells[0]) * test::pi / 2;
+            const CellField& e = M->geometry().measure({P, 1});
+            DM dm;
+            VecGetDM(e.local_vec(), &dm);
+            const auto layout = stag::detail::local_layout(dm);
+            const int slot = stag::detail::slots_of(dm, 2).s[stag::detail::stratum_index(2u, 2)][0];
+            const auto box = stag::detail::owned_cells(dm, 2u);
+            const PetscScalar* a;
+            VecGetArrayRead(e.local_vec(), &a);
+            Real local = 0, sum = 0;
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) local += a[layout.index(i, j, 0, slot)];
+            VecRestoreArrayRead(e.local_vec(), &a);
+            MPI_Allreduce(&local, &sum, 1, MPIU_REAL, MPI_SUM, PETSC_COMM_WORLD);
+            EXPECT_NEAR(sum, arcs, 1e-12);
+        }
+    }
+}
+
+// A curved non-orthogonal map: primal and dual n-cell measures each sum to
+// the volume of the image, which for a periodic perturbation of the
+// identity is the volume of the reference box.
+TEST(AnalyticGeometry, PerturbedMeasuresSumToVolume)
+{
+    for (int n = 2; n <= 3; ++n)
+        for (const auto& per : boundary_cases(n)) {
+            const Perturbed pm{n};
+            const auto M = analytic_manifold(n, per, [&](auto& opt) { opt.map = pm.map(); });
+            for (Complex c : {P, D})
+                EXPECT_NEAR(owned_sum(M->geometry().measure({c, n}), n, c == P ? n : 0), 1.0, 1e-6)
+                    << label(n, per) << (c == P ? " primal" : " dual");
+        }
+}
+
+// The finite-difference Jacobian agrees with the analytic one.
+TEST(AnalyticGeometry, FiniteDifferenceJacobian)
+{
+    for (int n = 1; n <= 3; ++n) {
+        const Perturbed pm{n};
+        const auto Mfd = analytic_manifold(n, {true, true, true}, [&](auto& opt) { opt.map = pm.map(); });
+        const auto& g = dynamic_cast<const MappedGeometry&>(Mfd->geometry());
+        std::vector<Real> xi;
+        for (int p = 0; p < 7; ++p)
+            for (int a = 0; a < n; ++a) xi.push_back(0.13 * p + 0.29 * a);
+        std::vector<Real> J(7 * n * n), Jx(7 * n * n);
+        g.jacobian(xi, J);
+        pm.jacobian()(xi, Jx);
+        for (std::size_t i = 0; i < J.size(); ++i) EXPECT_NEAR(J[i], Jx[i], 1e-10) << "n=" << n;
+    }
+}
+
+// The interpolant of a primal 0-form inverts the map: on the annulus a
+// function affine in (r, theta) is reproduced exactly at any point.
+TEST(AnalyticGeometry, InterpolantInvertsTheMap)
+{
+    const auto M = analytic_manifold(2, {false, false, false}, [&](auto& opt) {
+        opt.map = polar(2);
+        opt.lengths[0] = 1;
+        opt.origin[0] = 1;
+        opt.lengths[1] = test::pi / 2;
+    });
+    const FormFunction f = [](std::span<const Real> x, std::span<Scalar> out) {
+        const Real r = std::hypot(x[0], x[1]), th = std::atan2(x[1], x[0]);
+        out[0] = 2 + 3 * r - th;
+    };
+    const Form u = M->space(0, Orientation::Straight)->from_function(f);
+    const auto I = M->geometry().interpolant(u);
+    for (const auto& [r, th] : std::vector<std::pair<Real, Real>>{{1.1, 0.2}, {1.73, 1.31}, {1.5, 0.77}, {1.99, 0.01}}) {
+        const Real x[2] = {r * std::cos(th), r * std::sin(th)};
+        Real v = 0;
+        I(std::span<const Real>(x, 2), std::span<Real>(&v, 1));
+        EXPECT_NEAR(v, 2 + 3 * r - th, 1e-10) << "r=" << r << " theta=" << th;
+    }
+}
+
+// Orthogonal (stretched) maps keep the diagonal Hodge star; non-orthogonal
+// maps reject it, and the operators not implemented on mapped geometries
+// throw TypeError when they are built.
+TEST(AnalyticGeometry, OperatorSupport)
+{
+    for (int n = 2; n <= 3; ++n) {
+        // Separable stretching, periodic with shift 1.
+        const auto S = analytic_manifold(n, {true, false, true}, [&](auto& opt) {
+            opt.map = per_point(n, [n](const Real* xi, Real* x) {
+                for (int a = 0; a < n; ++a) x[a] = xi[a] + 0.05 * std::sin(2 * test::pi * xi[a]);
+            }, n);
+            opt.orthogonal = true;
+        });
+        EXPECT_TRUE(S->geometry().is_orthogonal());
+        for (int k = 0; k <= n; ++k) {
+            const auto star = HodgeStar::create(S->space(k, Orientation::Straight));
+            const auto back = HodgeStar::create(star->range());
+            const Form a = test::random_form(star->domain());
+            const Form b = (*back)((*star)(a));
+            const Real sign = (k * (n - k)) % 2 ? -1 : 1;
+            Form t = a.copy();
+            t.scale(sign);
+            EXPECT_LT(test::diff_max(b, t), 1e-12) << "n=" << n << " k=" << k;
+        }
+
+        const Perturbed pm{n};
+        const auto M = analytic_manifold(n, {true, true, true}, [&](auto& opt) { opt.map = pm.map(); });
+        EXPECT_FALSE(M->geometry().is_orthogonal());
+        EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight)), TypeError);
+        const auto X = M->space(n - 1, Orientation::Twisted);
+        EXPECT_THROW((void)InteriorProduct::create(X, M->space(1, Orientation::Straight), ExtrusionScheme::create({})), TypeError);
+        EXPECT_THROW((void)Material::constant(M->geometry().shared_from_this(), 2.0)->pair_weights(1, Complex::Primal),
+                     TypeError);
+    }
+}
+
+// create() rejects maps that reverse orientation, are not shift periodic
+// on a periodic axis, or are declared orthogonal but are not.
+TEST(AnalyticGeometry, RejectsBadMaps)
+{
+    auto make = [](std::array<bool, 3> per, MapFunction map, bool orthogonal) {
+        auto topo = topology<2>(per);
+        typename stag::AnalyticGeometry<2>::Options o;
+        o.map = std::move(map);
+        o.orthogonal = orthogonal;
+        return stag::AnalyticGeometry<2>::create(topo, o);
+    };
+    EXPECT_THROW((void)make({false, false, false}, per_point(2, [](const Real* xi, Real* x) {
+                     x[0] = -xi[0];
+                     x[1] = xi[1];
+                 }, 2), false),
+                 Error);
+    EXPECT_THROW((void)make({true, false, false}, per_point(2, [](const Real* xi, Real* x) {
+                     x[0] = xi[0] * xi[0] + 1;
+                     x[1] = xi[1];
+                 }, 2), false),
+                 Error);
+    EXPECT_THROW((void)make({false, false, false}, Perturbed{2}.map(), true), Error);
+    EXPECT_NO_THROW((void)make({true, true, false}, Perturbed{2}.map(), false));
+    EXPECT_THROW((void)make({false, false, false}, MapFunction{}, false), Error);
+}
+
+// Saving a mesh with an analytic geometry stores the images of the
+// reference midpoints; reloading it needs the map, which is checked.
+TEST(AnalyticGeometry, CheckpointRoundTrip)
+{
+    if (!CheckpointFile::available()) GTEST_SKIP() << "built without HDF5";
+    const std::string path = "analytic_geometry_test.h5";
+    for (int n = 2; n <= 3; ++n) {
+        const Perturbed pm{n};
+        const auto M = analytic_manifold(n, {true, false, true}, [&](auto& opt) { opt.map = pm.map(); });
+        const Form u = test::from_components(M->space(1, Orientation::Straight), test::TrigForm{n, 1}.value());
+        {
+            auto f = CheckpointFile::open(PETSC_COMM_WORLD, path, FileMode::Write);
+            f->save(*M, "mesh");
+            f->save(u, "u");
+            EXPECT_EQ(f->mesh_geometry("mesh"), "analytic");
+            EXPECT_EQ(f->mesh_dimension("mesh"), n);
+            f->write_xdmf("analytic_geometry_test.xmf");
+            f->close();
+        }
+        auto f = CheckpointFile::open(PETSC_COMM_WORLD, path, FileMode::Read);
+        EXPECT_THROW((void)f->load_manifold("mesh"), TypeError);
+        Perturbed other = pm;
+        other.eps = 0.03;
+        EXPECT_THROW((void)f->load_manifold("mesh", other.map()), Error);
+        const auto M2 = f->load_manifold("mesh", pm.map(), pm.jacobian());
+        EXPECT_NE(dynamic_cast<const MappedGeometry*>(&M2->geometry()), nullptr);
+        const Form v = f->load(M2->space(1, Orientation::Straight), "u");
+        EXPECT_LT(local_diff(u.global_vec(), v.global_vec()), 1e-14) << "n=" << n;
+        for (int k = 0; k <= n; ++k)
+            EXPECT_LT(local_diff(M->geometry().measure({P, k}).local_vec(), M2->geometry().measure({P, k}).local_vec()),
+                      1e-12);
+        f->close();
+    }
+}

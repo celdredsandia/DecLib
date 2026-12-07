@@ -849,3 +849,100 @@ def test_high_order_hodge_star_errors():
         dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(6))
     with pytest.raises(TypeError):
         dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(3))
+
+
+def _perturbed(eps=0.04):
+    """x = xi + eps * prod_b sin(2 pi xi_b) (1, ..., 1) and its Jacobian, batched."""
+
+    def m(xi):
+        return xi + eps * np.prod(np.sin(2 * np.pi * xi), axis=1, keepdims=True)
+
+    def jac(xi):
+        n = xi.shape[1]
+        J = np.repeat(np.eye(n)[None], xi.shape[0], axis=0)
+        for b in range(n):
+            d = 2 * np.pi * np.cos(2 * np.pi * xi[:, b])
+            for c in range(n):
+                if c != b:
+                    d = d * np.sin(2 * np.pi * xi[:, c])
+            J[:, :, b] += eps * d[:, None]
+        return J
+
+    return m, jac
+
+
+def test_analytic_geometry():
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.PERIODIC)
+    m, jac = _perturbed()
+    geom = dl.AnalyticGeometry(topo, m, jacobian=jac)
+    assert not geom.is_orthogonal and geom.has_jacobian
+    assert geom.dual_placement == dl.DualPlacement.REFERENCE_CENTRE
+    assert geom.period_shift(0) == pytest.approx((1.0, 0.0))
+    xi = np.array([[0.1, 0.3], [0.7, 0.2]])
+    assert geom.map(xi) == pytest.approx(m(xi))
+    fd = dl.AnalyticGeometry(topo, m)
+    assert not fd.has_jacobian
+    assert fd.jacobian(xi) == pytest.approx(jac(xi), abs=1e-10)
+    # Stokes for the de Rham map on the curved grid.
+    M = dl.DiscreteManifold(topo, geom)
+    d = dl.ExteriorDerivative(M.space(0, dl.Orientation.STRAIGHT))
+    f = lambda x, y: math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)  # noqa: E731
+    df = lambda x, y: (2 * math.pi * math.cos(2 * math.pi * x) * math.cos(2 * math.pi * y),  # noqa: E731
+                       -2 * math.pi * math.sin(2 * math.pi * x) * math.sin(2 * math.pi * y))
+    u = d.domain.from_function(f, order=12)
+    du = d.range.from_vector_field(df, kind=dl.FieldKind.ONE_FORM, order=12)
+    err = d(u)
+    err -= du
+    assert err.vec.norm(PETSc.NormType.INFINITY) < 1e-9
+    # The diagonal star needs an orthogonal map; the interior product is not implemented.
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT))
+    # Orthogonal maps (polar coordinates) keep it; the dual n-cells tile the sector.
+    tb = dl.StagTopology((4, 6), boundary=dl.Boundary.GHOSTED)
+    polar = dl.AnalyticGeometry(
+        tb, lambda xi: np.stack([xi[:, 0] * np.cos(xi[:, 1]), xi[:, 0] * np.sin(xi[:, 1])], axis=1),
+        lengths=(1.0, math.pi / 2), origin=(1.0, 0.0), orthogonal=True)
+    assert polar.is_orthogonal and polar.lengths == pytest.approx((1.0, math.pi / 2))
+    star = dl.HodgeStar(dl.DiscreteManifold(tb, polar).space(0, dl.Orientation.STRAIGHT))
+    ones = star.domain.zeros()
+    ones.vec.set(1.0)
+    assert star(ones).vec.sum() == pytest.approx(3 * math.pi / 4)
+    with pytest.raises(RuntimeError):
+        dl.AnalyticGeometry(tb, lambda xi: xi * np.array([-1.0, 1.0]))
+    with pytest.raises(RuntimeError):
+        dl.AnalyticGeometry(tb, m, orthogonal=True)
+
+
+def test_analytic_geometry_checkpoint(tmp_path):
+    topo = dl.StagTopology((5, 4), boundary=(dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
+    m, jac = _perturbed()
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m))
+    u = M.space(0, dl.Orientation.STRAIGHT).from_function(lambda x, y: x * y)
+    path = tmp_path / "analytic.h5"
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+        f.save(u, "u")
+    with dl.CheckpointFile(path) as f:
+        with pytest.raises(TypeError):
+            f.load_manifold("mesh")
+        with pytest.raises(RuntimeError):
+            f.load_manifold("mesh", map=_perturbed(0.02)[0])
+        M2 = f.load_manifold("mesh", map=m, jacobian=jac)
+        assert isinstance(M2.geometry, dl.AnalyticGeometry)
+        v = f.load(M2.space(0, dl.Orientation.STRAIGHT), "u")
+        assert v.vec.getArray() == pytest.approx(u.vec.getArray())
+
+
+def test_post_rejects_analytic_meshes(tmp_path):
+    pytest.importorskip("h5py")
+    from declib import post
+
+    topo = dl.StagTopology((4, 4), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, _perturbed()[0]))
+    with pytest.raises(ValueError):
+        post.MeshData.from_manifold(M)
+    path = tmp_path / "analytic.h5"
+    with dl.CheckpointFile(path, "w") as f:
+        f.save(M, "mesh")
+    with pytest.raises(ValueError):
+        post.load_mesh(path, "mesh")

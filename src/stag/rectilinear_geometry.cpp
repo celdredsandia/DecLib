@@ -14,109 +14,17 @@
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
+#include "stag/reference_grid.hpp"
 
 namespace declib::stag {
 
 namespace {
 
-// Gauss-Legendre nodes and weights on [0, 1].
-void gauss_legendre(int npts, std::vector<double>& x, std::vector<double>& w)
-{
-    x.assign(npts, 0);
-    w.assign(npts, 0);
-    for (int i = 0; i < npts; ++i) {
-        double z = std::cos(M_PI * (i + 0.75) / (npts + 0.5));
-        double dp = 0;
-        for (int it = 0; it < 100; ++it) {
-            double p0 = 1, p1 = 0;
-            for (int j = 1; j <= npts; ++j) {
-                const double p2 = p1;
-                p1 = p0;
-                p0 = ((2.0 * j - 1) * z * p1 - (j - 1.0) * p2) / j;
-            }
-            dp = npts * (z * p0 - p1) / (z * z - 1);
-            const double dz = p0 / dp;
-            z -= dz;
-            if (std::abs(dz) < 1e-15) break;
-        }
-        x[i] = 0.5 * (1 - z);
-        w[i] = 1.0 / ((1 - z * z) * dp * dp);
-    }
-}
-
-// Position of the k-subset `axes` in the basis dx^I of k-forms, ordered
-// lexicographically by sorted index tuple I. For n <= 3 that is the order of
-// the bit masks.
-int basis_index(unsigned axes, int n)
-{
-    const int k = std::popcount(axes);
-    int idx = 0;
-    for (unsigned m = 0; m < axes && m < (1u << n); ++m)
-        if (std::popcount(m) == k) ++idx;
-    return idx;
-}
-
-// Integrate component `b` (all fiber components) of omega over the axis-aligned
-// cell [lo, hi] that spans `cell_axes`, with a tensor Gauss rule of npts points.
-template <int Dim>
-void integrate_cell(const FormFunction& omega, unsigned cell_axes, int b, int r, int nbasis, const double* lo,
-                    const double* hi, const std::vector<double>& qx, const std::vector<double>& qw, Scalar* acc)
-{
-    const int npts = static_cast<int>(qx.size());
-    const int kc = std::popcount(cell_axes);
-    int nq = 1;
-    for (int i = 0; i < kc; ++i) nq *= npts;
-    std::vector<Real> x(Dim);
-    std::vector<Scalar> vals(static_cast<std::size_t>(nbasis * r));
-    for (int c = 0; c < r; ++c) acc[c] = 0;
-    for (int q = 0; q < nq; ++q) {
-        double wgt = 1;
-        int rem = q;
-        for (int ax = 0; ax < Dim; ++ax) {
-            if ((cell_axes >> ax) & 1u) {
-                const int p = rem % npts;
-                rem /= npts;
-                x[ax] = lo[ax] + qx[p] * (hi[ax] - lo[ax]);
-                wgt *= qw[p] * (hi[ax] - lo[ax]);
-            } else {
-                x[ax] = lo[ax];
-            }
-        }
-        std::fill(vals.begin(), vals.end(), 0);
-        omega(std::span<const Real>(x), std::span<Scalar>(vals));
-        for (int c = 0; c < r; ++c) acc[c] += wgt * vals[b * r + c];
-    }
-}
-
-int num_basis(int n, int k)
-{
-    int nb = 1;
-    for (int i = 0; i < k; ++i) nb = nb * (n - i) / (i + 1);
-    return nb;
-}
-
-// Extent along one axis of the cell with index i hosted on `host`: the
-// primal extent [x_i, x_{i+1}] or the dual extent [c_{i-1}, c_i] when the
-// cell extends along the axis, else the point x_i (primal) or c_i (dual).
-void cell_extent(const AxisGrid& g, int i, bool extends, Complex host, double& lo, double& hi)
-{
-    if (!extends) {
-        lo = hi = host == Complex::Primal ? g.vertex(i) : g.centre(i);
-    } else if (host == Complex::Primal) {
-        lo = g.vertex(i);
-        hi = g.vertex(i + 1);
-    } else {
-        lo = g.centre(i - 1);
-        hi = g.centre(i);
-    }
-}
-
-// The part of [lo, hi] inside the domain along the axis (unchanged on a periodic axis).
-void clip_to_domain(const AxisGrid& g, double& lo, double& hi)
-{
-    lo = std::max(lo, static_cast<double>(g.low()));
-    hi = std::min(hi, static_cast<double>(g.high()));
-}
+using detail::basis_index;
+using detail::cell_extent;
+using detail::clip_to_domain;
+using detail::gauss_legendre;
+using detail::num_basis;
 
 } // namespace
 
@@ -260,132 +168,16 @@ const CellField& RectilinearGeometry<Dim>::coordinates(Complex complex) const
 template <int Dim>
 void RectilinearGeometry<Dim>::de_rham(const FormFunction& omega, Form& out, Quadrature quad) const
 {
-    const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&out.space());
-    if (!space) throw TypeError("RectilinearGeometry::de_rham: form is not on a structured grid of this dimension");
-    const FormType& t = out.type();
-    const Complex host = out.space().cells().complex;
-    const int r = t.bundle.rank();
-    const int nbasis = num_basis(Dim, t.degree);
-
-    const int npts = std::max(1, (quad.order + 2) / 2);
-    std::vector<double> qx, qw;
-    gauss_legendre(npts, qx, qw);
-
-    DM dm = space->dm();
-    const auto layout = detail::local_layout(dm);
-    const auto slots = detail::slots_of(dm, Dim);
-    Vec loc;
-    DECLIB_PETSC(DMGetLocalVector(dm, &loc));
-    DECLIB_PETSC(VecSet(loc, 0));
-    PetscScalar* a;
-    DECLIB_PETSC(VecGetArray(loc, &a));
-
-    for (const auto& s : space->strata()) {
-        const int si = detail::stratum_index(s.axes, Dim);
-        // Axes along which the integration cell extends.
-        const unsigned cell_axes = host == Complex::Primal ? s.axes : complement(s.axes, Dim);
-        const int b = basis_index(cell_axes, Dim);
-        const auto box = detail::owned_cells(dm, s.axes);
-        for (int k = box.lo[2]; k < box.hi[2]; ++k)
-            for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                    const int idx[3] = {i, j, k};
-                    // Cell extent per axis: [lo, hi] (lo == hi on axes it does not span).
-                    double lo[3], hi[3];
-                    for (int ax = 0; ax < Dim; ++ax) {
-                        const bool extends = (cell_axes >> ax) & 1u;
-                        cell_extent(axes_[ax], idx[ax], extends, host, lo[ax], hi[ax]);
-                        if (extends && host == Complex::Dual) clip_to_domain(axes_[ax], lo[ax], hi[ax]);
-                    }
-                    std::vector<Scalar> acc(static_cast<std::size_t>(r), 0);
-                    integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
-                    for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = acc[c];
-                }
-    }
-    DECLIB_PETSC(VecRestoreArray(loc, &a));
-    DECLIB_PETSC(DMLocalToGlobal(dm, loc, INSERT_VALUES, out.global_vec()));
-    DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
+    detail::de_rham_on_grid<Dim>(*topology_, axes_, omega, out, quad, detail::IdentityIntegrator<Dim>{},
+                                 "RectilinearGeometry");
 }
 
 template <int Dim>
 void RectilinearGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
                                             Quadrature quad) const
 {
-    const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&out.space());
-    if (!space) throw TypeError("RectilinearGeometry::de_rham_boundary: form is not on a structured grid of this dimension");
-    if (out.space().cells().complex != Complex::Dual)
-        throw TypeError("natural boundary data needs a form hosted on the dual complex");
-    if (!region.label_name().empty()) throw TypeError("structured grids have no labelled boundary regions");
-
-    // Faces to fill: (axis, side) pairs.
-    std::vector<std::pair<int, Side>> faces;
-    if (region.axis()) {
-        const int ax = *region.axis();
-        if (ax < 0 || ax >= Dim) throw TypeError("boundary region axis out of range");
-        if (topology_->periodic(ax)) throw TypeError("boundary region names a periodic axis");
-        faces.emplace_back(ax, region.side());
-    } else {
-        for (int ax = 0; ax < Dim; ++ax)
-            if (!topology_->periodic(ax)) {
-                faces.emplace_back(ax, Side::Low);
-                faces.emplace_back(ax, Side::High);
-            }
-        if (faces.empty()) throw TypeError("the grid is periodic in every direction and has no boundary");
-    }
-
-    const int r = out.type().bundle.rank();
-    const int nbasis = num_basis(Dim, out.type().degree);
-    const int npts = std::max(1, (quad.order + 2) / 2);
-    std::vector<double> qx, qw;
-    gauss_legendre(npts, qx, qw);
-
-    DM dm = space->dm();
-    const auto layout = detail::local_layout(dm);
-    const auto slots = detail::slots_of(dm, Dim);
-    Vec loc = out.local_vec();
-    PetscScalar* a;
-    DECLIB_PETSC(VecGetArray(loc, &a));
-    std::vector<Scalar> acc(static_cast<std::size_t>(r));
-    for (const auto& [nb, side] : faces) {
-        const int nn = static_cast<int>(topology_->options().cells[nb]);
-        for (const auto& s : space->strata()) {
-            // Boundary dual cells lie in the plane normal to nb: their primal
-            // partners extend along nb, and they sit at index -1 or N along it.
-            if (!((s.axes >> nb) & 1u)) continue;
-            const int si = detail::stratum_index(s.axes, Dim);
-            const unsigned cell_axes = complement(s.axes, Dim);
-            const int b = basis_index(cell_axes, Dim);
-            auto box = detail::owned_cells(dm, s.axes);
-            if (side == Side::Low) {
-                if (box.lo[nb] != 0) continue;
-                box.lo[nb] = -1;
-                box.hi[nb] = 0;
-            } else {
-                if (box.hi[nb] != nn) continue;
-                box.lo[nb] = nn;
-                box.hi[nb] = nn + 1;
-            }
-            for (int k = box.lo[2]; k < box.hi[2]; ++k)
-                for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                    for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                        const int idx[3] = {i, j, k};
-                        double lo[3], hi[3];
-                        for (int ax = 0; ax < Dim; ++ax) {
-                            const AxisGrid& g = axes_[ax];
-                            if (ax == nb) {
-                                lo[ax] = hi[ax] = side == Side::Low ? g.low() : g.high();
-                            } else {
-                                const bool extends = (cell_axes >> ax) & 1u;
-                                cell_extent(g, idx[ax], extends, Complex::Dual, lo[ax], hi[ax]);
-                                if (extends) clip_to_domain(g, lo[ax], hi[ax]);
-                            }
-                        }
-                        integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, acc.data());
-                        for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = acc[c];
-                    }
-        }
-    }
-    DECLIB_PETSC(VecRestoreArray(loc, &a));
+    detail::de_rham_boundary_on_grid<Dim>(*topology_, axes_, omega, region, out, quad,
+                                          detail::IdentityIntegrator<Dim>{}, "RectilinearGeometry");
 }
 
 // One point of the 1D rule along an axis of a diamond: coordinate, weight
@@ -551,167 +343,16 @@ std::unique_ptr<CellField> RectilinearGeometry<Dim>::pair_average(const Material
 template <int Dim>
 std::function<void(std::span<const Real>, std::span<Real>)> RectilinearGeometry<Dim>::interpolant(const Form& f) const
 {
-    const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&f.space());
-    if (!space || &f.space().manifold().geometry() != this)
+    if (&f.space().manifold().geometry() != this)
         throw TypeError("RectilinearGeometry::interpolant: the form is not on this geometry");
-    if (f.type().degree != 0) throw TypeError("RectilinearGeometry::interpolant: needs a 0-form");
-    const bool on_cells = f.space().cells().complex == Complex::Dual;
-    const int r = f.type().bundle.rank();
-    // Number of value points per axis: cells, or vertices (N + 1 unless periodic).
-    std::array<int, 3> np{1, 1, 1}, N{1, 1, 1};
-    std::array<bool, 3> per{false, false, false};
-    std::array<AxisGrid, 3> g{};
-    for (int ax = 0; ax < Dim; ++ax) {
-        N[ax] = static_cast<int>(topology_->options().cells[ax]);
-        per[ax] = topology_->periodic(ax);
-        np[ax] = on_cells || per[ax] ? N[ax] : N[ax] + 1;
-        g[ax] = axes_[ax];
-    }
-    const std::size_t total = static_cast<std::size_t>(np[0]) * np[1] * np[2];
-    auto data = std::make_shared<std::vector<double>>(total * r, 0.0);
-    DM dm = space->dm();
-    const auto layout = detail::local_layout(dm);
-    const auto slots = detail::slots_of(dm, Dim);
-    const PetscScalar* a;
-    DECLIB_PETSC(VecGetArrayRead(f.local_vec(), &a));
-    for (const auto& s : space->strata()) {
-        const int si = detail::stratum_index(s.axes, Dim);
-        const auto box = detail::owned_cells(dm, s.axes);
-        for (int k = box.lo[2]; k < box.hi[2]; ++k)
-            for (int j = box.lo[1]; j < box.hi[1]; ++j)
-                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
-                    const std::size_t idx = (static_cast<std::size_t>(k) * np[1] + j) * np[0] + i;
-                    for (int c = 0; c < r; ++c) (*data)[idx * r + c] = a[layout.index(i, j, k, slots.s[si][c])];
-                }
-    }
-    DECLIB_PETSC(VecRestoreArrayRead(f.local_vec(), &a));
-    DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, data->data(), static_cast<int>(data->size()), MPI_DOUBLE, MPI_SUM,
-                               topology_->comm()));
-    return [=](std::span<const Real> x, std::span<Real> v) {
-        // Per axis: up to two points and their weights.
-        int idx[3][2] = {{0, 0}, {0, 0}, {0, 0}};
-        double wt[3][2] = {{1, 0}, {1, 0}, {1, 0}};
-        for (int ax = 0; ax < Dim; ++ax) {
-            const AxisGrid& ag = g[ax];
-            if (on_cells) {
-                int c = ag.cell_of(x[ax]);
-                if (per[ax]) c = ((c % N[ax]) + N[ax]) % N[ax];
-                else c = std::clamp(c, 0, N[ax] - 1);
-                idx[ax][0] = c;
-            } else {
-                int i0 = ag.cell_of(x[ax]);
-                double s = 0;
-                if (per[ax]) {
-                    s = (x[ax] - ag.vertex(i0)) / ag.h;
-                    i0 = ((i0 % N[ax]) + N[ax]) % N[ax];
-                    idx[ax][0] = i0;
-                    idx[ax][1] = (i0 + 1) % N[ax];
-                } else {
-                    i0 = std::clamp(i0, 0, N[ax] - 1);
-                    s = (x[ax] - ag.vertex(i0)) / (ag.vertex(i0 + 1) - ag.vertex(i0));
-                    s = std::clamp(s, 0.0, 1.0);
-                    idx[ax][0] = i0;
-                    idx[ax][1] = i0 + 1;
-                }
-                wt[ax][0] = 1 - s;
-                wt[ax][1] = s;
-            }
-        }
-        for (int c = 0; c < r; ++c) v[c] = 0;
-        const int corners = on_cells ? 1 : (1 << Dim);
-        for (int q = 0; q < corners; ++q) {
-            double w = 1;
-            std::size_t pos[3] = {0, 0, 0};
-            for (int ax = 0; ax < Dim; ++ax) {
-                const int b = (q >> ax) & 1;
-                w *= wt[ax][b];
-                pos[ax] = static_cast<std::size_t>(idx[ax][b]);
-            }
-            if (w == 0) continue;
-            const std::size_t id = (pos[2] * np[1] + pos[1]) * np[0] + pos[0];
-            for (int c = 0; c < r; ++c) v[c] += w * (*data)[id * r + c];
-        }
-    };
+    return detail::reference_interpolant<Dim>(*topology_, axes_, f, "RectilinearGeometry");
 }
 
 template <int Dim>
 void RectilinearGeometry<Dim>::de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad) const
 {
-    const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&form.space());
-    if (!space) throw TypeError("RectilinearGeometry::de_rham_exterior: form is not on a structured grid of this dimension");
-    bool open = false;
-    for (int ax = 0; ax < Dim; ++ax) open = open || !topology_->periodic(ax);
-    if (!open) throw TypeError("exterior values need a non-periodic axis; the grid is periodic in every direction");
-    const FormType& t = form.type();
-    const Complex host = form.space().cells().complex;
-    const int r = t.bundle.rank();
-    const int nbasis = num_basis(Dim, t.degree);
-    const int npts = std::max(1, (quad.order + 2) / 2);
-    std::vector<double> qx, qw;
-    gauss_legendre(npts, qx, qw);
-
-    DM dm = space->dm();
-    const auto layout = detail::local_layout(dm);
-    const auto slots = detail::slots_of(dm, Dim);
-    PetscScalar* a;
-    DECLIB_PETSC(VecGetArray(ext, &a));
-    std::vector<Scalar> full(static_cast<std::size_t>(r)), inner(static_cast<std::size_t>(r));
-    for (const auto& s : space->strata()) {
-        const int si = detail::stratum_index(s.axes, Dim);
-        const unsigned cell_axes = host == Complex::Primal ? s.axes : complement(s.axes, Dim);
-        const int b = basis_index(cell_axes, Dim);
-        for (int k = layout.g0[2]; k < layout.g0[2] + layout.gn[2]; ++k)
-            for (int j = layout.g0[1]; j < layout.g0[1] + layout.gn[1]; ++j)
-                for (int i = layout.g0[0]; i < layout.g0[0] + layout.gn[0]; ++i) {
-                    int idx[3] = {i, j, k};
-                    // Only cells outside the domain, cut by the boundary or (primal) in a boundary plane.
-                    bool relevant = false, cut = false;
-                    for (int ax = 0; ax < Dim; ++ax) {
-                        const int N = static_cast<int>(topology_->options().cells[ax]);
-                        if (topology_->periodic(ax)) {
-                            idx[ax] = ((idx[ax] % N) + N) % N;
-                            continue;
-                        }
-                        const bool extends = (cell_axes >> ax) & 1u;
-                        const int e = idx[ax];
-                        if (host == Complex::Primal) {
-                            if (extends ? (e < 0 || e > N - 1) : (e < 0 || e > N)) relevant = true;
-                            else if (!extends && (e == 0 || e == N)) relevant = true;
-                        } else if (extends) {
-                            if (e < 0 || e > N) relevant = true;
-                            else if (e == 0 || e == N) relevant = cut = true;
-                        } else if (e < 0 || e > N - 1) {
-                            relevant = true;
-                        }
-                    }
-                    if (!relevant) continue;
-                    // Cell extent per axis, and its part inside the domain.
-                    double lo[3], hi[3], ilo[3], ihi[3];
-                    bool inside = true;
-                    for (int ax = 0; ax < Dim; ++ax) {
-                        const AxisGrid& g = axes_[ax];
-                        const bool extends = (cell_axes >> ax) & 1u;
-                        cell_extent(g, idx[ax], extends, host, lo[ax], hi[ax]);
-                        ilo[ax] = lo[ax];
-                        ihi[ax] = hi[ax];
-                        if (!topology_->periodic(ax)) {
-                            const double x0 = g.low(), x1 = g.high();
-                            clip_to_domain(g, ilo[ax], ihi[ax]);
-                            const double tol = 1e-12 * g.h;
-                            if (extends ? ihi[ax] <= ilo[ax] : (lo[ax] < x0 - tol || lo[ax] > x1 + tol)) inside = false;
-                        }
-                    }
-                    integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, lo, hi, qx, qw, full.data());
-                    // Dual cells: only the part outside the domain. Primal cells
-                    // are either outside or in a boundary plane: the whole cell.
-                    if (host == Complex::Dual && cut && inside) {
-                        integrate_cell<Dim>(omega, cell_axes, b, r, nbasis, ilo, ihi, qx, qw, inner.data());
-                        for (int c = 0; c < r; ++c) full[c] -= inner[c];
-                    }
-                    for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = full[c];
-                }
-    }
-    DECLIB_PETSC(VecRestoreArray(ext, &a));
+    detail::de_rham_exterior_on_grid<Dim>(*topology_, axes_, omega, form, ext, quad,
+                                          detail::IdentityIntegrator<Dim>{}, "RectilinearGeometry");
 }
 
 template class RectilinearGeometry<1>;

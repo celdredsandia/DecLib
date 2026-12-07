@@ -46,7 +46,10 @@ Each layer depends only on the layers below it.
        monolithic vector)
    * - Discrete manifold
      - :cpp:class:`declib::DiscreteManifold` = :cpp:class:`declib::Topology` +
-       :cpp:class:`declib::GridMapping` + :cpp:class:`declib::Geometry`
+       :cpp:class:`declib::GridMapping` + :cpp:class:`declib::Geometry`;
+       geometries are rectilinear (:cpp:class:`declib::stag::RectilinearGeometry`)
+       or mapped (:cpp:class:`declib::MappedGeometry`, the image of a
+       rectilinear reference grid, as :cpp:class:`declib::stag::AnalyticGeometry`)
    * - Backends
      - ``declib::stag`` (``DMStag``, stencil kernels) now; ``declib::plex`` later
    * - External

@@ -1923,6 +1923,9 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     const Complex xc = xspace.cells().complex;
     const int k = aspace.type().degree;
     const Geometry& geom = M.geometry();
+    if (!stag::axis_grids(geom))
+        throw TypeError("interior product: only rectilinear geometries are supported; mapped geometries are not "
+                        "implemented yet");
     const auto& fx = stag_field(geom.measure(xspace.cells()));
     const auto& fa = stag_field(geom.measure(aspace.cells()));
     const auto& ft = stag_field(geom.measure(tspace.cells()));

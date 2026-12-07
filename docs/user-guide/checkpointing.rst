@@ -65,6 +65,24 @@ spaces and are not saved. The natural boundary data of a form hosted on the
 dual complex (:cpp:func:`declib::Form::boundary_values`) is saved with the
 form when it has any, and loaded with it.
 
+A mesh with a mapped geometry (:cpp:class:`declib::stag::AnalyticGeometry`,
+see :doc:`structured-grids`) saves its reference grid, the physical
+coordinates of its cells and a fingerprint of the map, but not the map
+itself, which is code. Pass the map (and its Jacobian, if any) to
+``load_manifold`` again; it throws if the map does not reproduce the saved
+mesh, and ``TypeError`` if the map is missing for a mapped mesh or given for
+a rectilinear one. ``mesh_geometry(name)`` returns ``"rectilinear"`` or
+``"analytic"`` and ``mesh_dimension(name)`` the dimension, so a program can
+tell which it needs:
+
+.. code-block:: python
+
+   with CheckpointFile("run.h5", "r") as f:
+       if f.mesh_geometry("mesh") == "analytic":
+           M = f.load_manifold("mesh", map=wavy)
+       else:
+           M = f.load_manifold("mesh")
+
 Saving a mesh under a name that already holds the same mesh does nothing,
 which is what a restart in append mode needs; a different mesh under that
 name throws.
@@ -168,7 +186,8 @@ the datasets of the HDF5 file without copying them:
 - every 2D or 3D mesh becomes a co-rectilinear grid (``2DCoRectMesh`` or
   ``3DCoRectMesh``), or a rectilinear grid listing its vertex planes
   (``2DRectMesh`` or ``3DRectMesh``) when an axis has uniform dual cells,
-  with a temporal collection when any of its forms is a time series;
+  or, for a mapped geometry, a curvilinear grid (``2DSMesh`` or
+  ``3DSMesh``) whose points are the saved vertex coordinates, with a temporal collection when any of its forms is a time series;
 - forms stored on vertices become node data and forms stored on primal
   :math:`n`-cells become cell data: 0-forms, :math:`n`-forms and the
   proxies above;
@@ -219,7 +238,11 @@ the library knows is refused; files of version 1, which predate the
 
 - ``/meshes/<mesh>`` is a group whose attributes describe the mesh: cells,
   boundaries, lengths, origin, the complex with uniform cells per axis
-  (``uniform``), mapping, and the decomposition that wrote it;
+  (``uniform``), mapping, and the decomposition that wrote it; a mapped
+  mesh adds ``orthogonal``, ``map_checksum`` and a subgroup
+  ``coordinates`` with the physical coordinates of every primal cell's
+  reference midpoint, one dataset per stratum (on a periodic axis its
+  last plane is the image of plane :math:`N`, not a copy of plane 0);
 - ``/forms/<form>`` is a group whose attributes give the form's mesh and
   type, with one dataset per stratum named after the primal cells that
   store the values (``vertex``, ``edge_x``, ..., ``face_xy``, ...,
@@ -240,7 +263,8 @@ Datasets without it are not implemented yet (see ``TODO.md``).
 Restrictions
 ------------
 
-Only structured grids with a rectilinear geometry are saved; saving another
-manifold throws ``TypeError``. Unstructured grids (DMPlex) are not
+Only structured grids with a rectilinear or analytic geometry are saved;
+saving another manifold throws ``TypeError``. :mod:`declib.post` does not
+read mapped meshes yet (use the XDMF file in ParaView). Unstructured grids (DMPlex) are not
 implemented yet. Every member function is collective on the file's
 communicator.

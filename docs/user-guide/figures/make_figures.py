@@ -921,12 +921,78 @@ def rectilinear_layouts():
     svg.write("rectilinear-layouts.svg")
 
 
+def mapped_grid():
+    """A reference grid and its image under a smooth map: AnalyticGeometry."""
+    W, H = 760, 380
+    svg = Svg(W, H)
+    svg.text((20, 26), "A mapped geometry: every primal and dual cell is the image of its reference cell", 14, INK,
+             "start", "bold")
+    N, eps = 4, 0.07
+
+    def phi(u, v):
+        s = math.sin(math.pi * u) * math.sin(math.pi * v)
+        return u + eps * 1.6 * s, v + eps * s
+
+    def jac(u, v):
+        du = math.pi * math.cos(math.pi * u) * math.sin(math.pi * v)
+        dv = math.pi * math.sin(math.pi * u) * math.cos(math.pi * v)
+        return ((1 + eps * 1.6 * du, eps * 1.6 * dv), (eps * du, 1 + eps * dv))
+
+    panels = [(60, "reference grid", lambda u, v: (u, v)), (430, "image under the map", phi)]
+    size = 260
+    for x0, title, f in panels:
+        def P(u, v, f=f, x0=x0):
+            x, y = f(u, v)
+            return (x0 + size * x, 330 - size * y)
+
+        svg.text((x0, 52), title, 13, INK, "start", "bold")
+        # Element fill for one primal cell and one dual cell.
+        cell = [P(1 / N + t / 8 / N, 1 / N) for t in range(9)] + [P(2 / N, 1 / N + t / 8 / N) for t in range(9)] + \
+               [P(2 / N - t / 8 / N, 2 / N) for t in range(9)] + [P(1 / N, 2 / N - t / 8 / N) for t in range(9)]
+        svg.polygon(cell, PRIMAL_FILL)
+        a, b = 2.5 / N, 3.5 / N
+        dcell = [P(a + (b - a) * t / 8, a) for t in range(9)] + [P(b, a + (b - a) * t / 8) for t in range(9)] + \
+                [P(b - (b - a) * t / 8, b) for t in range(9)] + [P(a, b - (b - a) * t / 8) for t in range(9)]
+        svg.polygon(dcell, DUAL_FILL)
+        steps = 24
+        for i in range(N + 1):
+            t = i / N
+            svg.polyline([P(t, j / steps) for j in range(steps + 1)], PRIMAL, 1.8)
+            svg.polyline([P(j / steps, t) for j in range(steps + 1)], PRIMAL, 1.8)
+        # Dual lines through the reference centres, cut at the walls.
+        for i in range(N):
+            c = (i + 0.5) / N
+            svg.polyline([P(c, j / steps) for j in range(steps + 1)], DUAL, 1.2)
+            svg.polyline([P(j / steps, c) for j in range(steps + 1)], DUAL, 1.2)
+            for k in range(N):
+                svg.circle(P(c, (k + 0.5) / N), 3, DUAL)
+        for i in range(N + 1):
+            for k in range(N + 1):
+                svg.circle(P(i / N, k / N), 3.2, PRIMAL)
+        # Normals of one curved edge at three quadrature points: J^{-T} applied to the reference normal.
+        v = 2 / N
+        for q in (0.15, 0.5, 0.85):
+            u = 1 / N + q / N
+            (a11, a12), (a21, a22) = jac(u, v) if f is phi else ((1, 0), (0, 1))
+            det = a11 * a22 - a12 * a21
+            nx, ny = -a21 / det, a11 / det  # cofactor column of the reference normal e_y
+            ln = math.hypot(nx, ny)
+            p0 = P(u, v)
+            svg.line(p0, (p0[0] + 34 * nx / ln, p0[1] - 34 * ny / ln), INK, 1.4, arrow=True)
+    svg.line((340, 190), (405, 190), MUTED, 1.6, arrow=True)
+    svg.text((372, 180), "\u03a6", 15, MUTED)
+    svg.text((20, H - 14), "Primal (blue) and dual (orange) cells map together; the normal of a curved edge (arrows) "
+             "changes from one quadrature point to the next.", 11, MUTED, "start")
+    svg.write("mapped-grid.svg")
+
+
 def main():
     layout_1d()
     layout_2d()
     layout_3d()
     primal_dual_grids()
     rectilinear_layouts()
+    mapped_grid()
     dual_boundary()
     dual_storage()
     multi_form_layout()
