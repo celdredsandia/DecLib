@@ -613,8 +613,11 @@ keeps primal and dual cells perpendicular. Declare it with
 then works, with the curved measures, like on a rectilinear grid. This is
 how to stretch the spacing along an axis. On any other map
 :cpp:func:`declib::Geometry::is_orthogonal` is false and the diagonal star
-throws :cpp:class:`declib::TypeError`; metric-free operators (:math:`d`, the
-wedge product, pairings, the de Rham maps, checkpointing) work on every map.
+throws :cpp:class:`declib::TypeError`; use the Galerkin star
+(``HodgeScheme::Galerkin``, :ref:`galerkin-hodge-star`), which works on
+every map, with or without a material. Metric-free operators (:math:`d`,
+the wedge product, pairings, the de Rham maps, checkpointing) work on every
+map.
 
 **Proxies.** :cpp:class:`declib::ProxyReconstruction` reconstructs the
 pulled-back cochain on the reference grid, dividing by reference measures,
@@ -629,9 +632,9 @@ a piecewise map has one Jacobian per element). Constant fields on an affine
 map come back exactly; on curved maps the proxies are second order.
 
 Not implemented yet on mapped geometries (they throw
-:cpp:class:`declib::TypeError`): Hodge stars for non-orthogonal maps,
-materials, the high-order Hodge star, the interior product and the
-operators built on it, and :cpp:class:`declib::VelocityGradient`.
+:cpp:class:`declib::TypeError`): materials with the diagonal star (the
+Galerkin star takes them), the high-order Hodge star, the interior product
+and the operators built on it, and :cpp:class:`declib::VelocityGradient`.
 
 .. code-block:: cpp
 
@@ -756,5 +759,6 @@ the domain, and :math:`d` still commutes with the de Rham map on them.
 Measures, coordinates, :math:`d`-commutation for both placements, the
 interpolant, periodic seams, reflection, polynomial reproduction, Piola
 proxies, checkpoints and the checks in ``create()`` are tested in
-``tests/test_mapped_geometry.cpp``. Hodge stars for non-orthogonal maps are
-planned in ``TODO.md``.
+``tests/test_mapped_geometry.cpp``; the Galerkin star on mapped geometries in
+``tests/test_galerkin_star.cpp``. The discrete geometric and metric-averaged
+stars are planned in ``TODO.md``.

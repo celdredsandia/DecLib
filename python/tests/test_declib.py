@@ -933,6 +933,57 @@ def test_analytic_geometry():
         dl.AnalyticGeometry(tb, m, orthogonal=True)
 
 
+def test_galerkin_hodge_star():
+    m, jac = _perturbed()
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.galerkin()
+    assert h.scheme == dl.HodgeScheme.GALERKIN
+    for o in dl.Orientation:
+        for k in range(3):
+            s = dl.HodgeStar(M.space(k, o), h)
+            s2 = dl.HodgeStar(s.range, h)
+            x = random_form(s.domain)
+            y = s2(s(x))
+            y.axpy(-(-1) ** (k * (2 - k)), x)
+            assert y.norm("max") < 1e-9
+    # The primal-sourced direction assembles; the inverse is a solve.
+    s = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+    assert s.assemble().getSize()[0] == s.range.global_size
+    with pytest.raises(TypeError):
+        dl.HodgeStar(s.range, h).assemble()
+    # The codifferential is the adjoint of d in the Galerkin inner products.
+    for k in range(2):
+        V, W = M.space(k, dl.Orientation.STRAIGHT), M.space(k + 1, dl.Orientation.STRAIGHT)
+        a, b = random_form(V, 1), random_form(W, 2)
+        lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
+        rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
+        assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
+    # Whitney 0-forms sum to one: the star of the constant 1 sums to the area
+    # of the polar sector, with any number of Gauss points.
+    tb = dl.StagTopology((4, 6), boundary=dl.Boundary.GHOSTED)
+    polar = dl.AnalyticGeometry(
+        tb, lambda xi: np.stack([xi[:, 0] * np.cos(xi[:, 1]), xi[:, 0] * np.sin(xi[:, 1])], axis=1),
+        lengths=(1.0, math.pi / 2), origin=(1.0, 0.0))
+    P = dl.DiscreteManifold(tb, polar)
+    for q in (0, 3):
+        star = dl.HodgeStar(P.space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(q))
+        ones = star.domain.zeros()
+        ones.vec.set(1.0)
+        assert star(ones).vec.sum() == pytest.approx(3 * math.pi / 4, rel=1e-6)
+    # Materials: a constant scales the star, also in the inverse direction.
+    c = dl.Material.constant(P.geometry, 2.5)
+    for o in dl.Orientation:
+        V = P.space(0, o)
+        x = random_form(V)
+        y = dl.HodgeStar(V, h, c)(x)
+        y.axpy(-2.5, dl.HodgeStar(V, h)(x))
+        assert y.norm("max") < 1e-9
+    tensor = dl.Material.from_cells(P.geometry, lambda x, y: (1.0, 2.0), components=2)
+    with pytest.raises(TypeError):
+        dl.HodgeStar(P.space(0, dl.Orientation.STRAIGHT), h, tensor)
+
+
 def test_analytic_geometry_checkpoint(tmp_path):
     topo = dl.StagTopology((5, 4), boundary=(dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
     m, jac = _perturbed()

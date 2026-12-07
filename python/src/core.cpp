@@ -96,6 +96,9 @@ HodgeOptions hodge_options(const py::dict& d)
     const auto from = d["sparse_from"].cast<std::vector<std::optional<std::string>>>();
     for (std::size_t i = 0; i < from.size() && i < o.sparse_from.size(); ++i)
         if (from[i]) o.sparse_from[i] = complex_of(*from[i]);
+    if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
+    if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
+    if (d.contains("inverse_prefix")) o.inverse_solver.prefix = d["inverse_prefix"].cast<std::string>();
     return o;
 }
 

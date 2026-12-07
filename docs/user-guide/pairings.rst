@@ -105,9 +105,12 @@ With the diagonal Hodge star the signs cancel,
 
 so :math:`M` is symmetric positive definite and its inverse is exact.
 Fibers of bundle-valued forms are contracted with the Euclidean metric of
-the global Cartesian frame. A Galerkin star, not implemented yet, would give
-a sparse, non-diagonal :math:`M` on mapped geometries with the same
-interface.
+the global Cartesian frame. With the Galerkin star
+(:ref:`galerkin-hodge-star`) :math:`M` is the Whitney mass matrix, sparse
+and symmetric positive definite up to the same pairing signs, on any mapped
+geometry: :math:`(\alpha, \beta)` is then the :math:`L^2` inner product of
+the Whitney interpolants, and with ``sparse_from`` on the other complex
+:math:`M` is the inverse of a mass matrix, a Krylov solve.
 
 .. code-block:: cpp
 

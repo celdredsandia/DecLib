@@ -535,6 +535,8 @@ public:
         // A diagonal preconditioner is applied exactly by Jacobi (an
         // incomplete factorization of a diagonal matrix costs far more).
         if (options_.preconditioner && options_.preconditioner->is_diagonal()) o.pc_type = PCJACOBI;
+        if (!options_.pc_type.empty()) o.pc_type = options_.pc_type;
+        o.ksp_type = options_.ksp_type;
         solver_ = std::make_unique<LinearSolver>(PetscObjectComm(reinterpret_cast<PetscObject>(A_->domain()->dm())), o);
         solver_->set_problem(std::move(problem));
     }

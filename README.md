@@ -46,6 +46,11 @@ Implemented and tested on CPU (OpenMP backend):
   variants), one sparse stencil per primal-dual pair and its exact Krylov
   inverse, so star star = ±1 and the codifferential stays the adjoint of d;
   symmetric truncation at walls on every layout.
+- Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
+  geometries, orthogonal or not: the mass matrix of tensor-product Whitney
+  forms on primal or dual cells, one sparse matrix per primal-dual pair and
+  its exact Krylov inverse, scalar and diagonal-tensor materials inside the
+  integrals; second-order Poisson solves on curvilinear grids.
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with
@@ -166,8 +171,8 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, non-diagonal Hodge stars (needed on non-orthogonal mapped
-geometries), the interior product on mapped geometries,
+forms, the discrete geometric and metric-averaged Hodge stars, the
+interior product on mapped geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
