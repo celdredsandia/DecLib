@@ -69,8 +69,16 @@ curvilinear grids are planned in `TODO-curvilinear-geometry.md`.
   operators reach boundary accuracy partly by choosing their own boundary
   norm weights; here that norm is fixed by the primal and dual measures, so
   a gain needs a geometry redesign near walls (modified wall measures or a
-  different dual-cell definition) together with the closure. Scripts and
-  results: `tools/studies/sbp-wall-closures/`.
+  different dual-cell definition) together with the closure. A follow-up 1D
+  study moved the first dual vertices next to each wall (y_0 = h/(2 sqrt 3),
+  y_1 = 1.6697 h, primal grid uniform): symmetric positive definite closures
+  then reach 4/2 and 6/2 (interior/wall order) and Dirichlet Poisson becomes
+  third order (~10x smaller error); Neumann stays second order because the
+  decoupled wall vertex row is first order; 6/3 was not reached with up to
+  12 moved vertices. Integrating 4/2 and 6/2 needs a bounded-axis layout
+  with those vertex positions, closure tables in the high-order star kernel
+  and generalized extrusion moment weights. Scripts and results:
+  `tools/studies/sbp-wall-closures/`.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.

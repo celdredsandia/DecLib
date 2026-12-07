@@ -21,3 +21,45 @@ Conclusion: within fixed geometry (fixed cell measures), symmetric SBP-style blo
 Real SBP operators get boundary accuracy by also choosing their own boundary norm weights; here the norm is fixed
 by the primal/dual measures, which removes that freedom. A future redesign would need modified wall measures or a
 different dual-cell definition near walls.
+
+## Moved near-wall vertices (geom1d.py, diag_order6.py)
+
+Follow-up (2026-12-07): let the first dual (and/or primal) vertices next to each wall move, keep the
+interior uniform, keep the wall vertex cell decoupled, and solve for symmetric blocks whose rows are
+exact to degree p/2 - 1.
+
+Why geometry matters: for a symmetric factor S whose rows are exact for constants,
+sum_i |I_i| (S U)_i = integral of u. So if the wall rows are exact to degree q - 1, the quadrature with
+nodes = target points and weights = source interval lengths must be exact to degree q - 1 near the wall
+(no Euler-Maclaurin end term). Both families use the same geometry: dual cell lengths must integrate
+well on primal vertices, primal cell lengths on dual points. Uniform layouts fail this at degree 1
+(trapezoid / midpoint end terms), which is the obstruction of the first study. More generally
+mu^k . S mu^m = mu^m . S mu^k gives one geometric condition per pair k < m < q per family:
+2 conditions at q = 2, 6 at q = 3.
+
+Results (primal-uniform base, offsets in units of h):
+
+| order (interior/wall) | moved vertices | star max rate wall rows | min eig (h S) | Poisson Dirichlet, N=256 | Poisson Neumann |
+|---|---|---|---|---|---|
+| 4 truncated | none | 1 | | 3.0e-6, rate 2 | 8.8e-6, rate 2 |
+| 4/2 | y_0 -0.211325, y_1 +0.169658 (primal grid uniform) | 2 (4 interior) | 0.70 | 3.0e-7, rate 3 | 2.9e-6, rate 2 |
+| 4/2 | y_0 -0.211325, x_1 -0.140060 | 2 | 0.85 | 1.1e-7, rate 3 | 2.9e-6, rate 2 |
+| 6/2 | same geometries as 4/2 | 2 (6 interior) | 0.71 / 0.85 | 3.0e-7 / 1.7e-7, rate 3 | 3.0e-6, rate 2 |
+| 6/3 | up to 12 moved vertices | not reached | | | |
+
+- y_0 = h/(2 sqrt 3) in every solution: the first dual vertex moves towards the wall.
+- 4/2 and 6/2 need exactly the same geometry (only the degree-1 conditions); one dual move alone has
+  no solution.
+- Exception: the decoupled wall vertex row (primal vertex on the wall with its half dual cell) stays
+  first order; it cannot be exact for linears since its point is the end of its interval. Dirichlet
+  problems do not see it (Poisson 3rd order, ~10x smaller error). Neumann problems do: Poisson stays
+  2nd order (~3x smaller error than truncation). Coupling the wall vertex into the block makes even
+  4/2 infeasible.
+- 6/3: the smallest residual (wall units) falls slowly with more moved vertices (1e-3 at 4 moves,
+  2e-4 at 6-8, 3e-5 at 12) and never reaches zero, so no finite closure of this kind was found.
+- All blocks found are symmetric positive definite.
+
+Library integration would need: per-axis near-wall vertex positions in RectilinearGeometry/AxisGrid
+(a new bounded-axis layout), the closure tables in src/stag/hodge_high_order, and the extrusion moment
+weights (src/stag/moments.hpp) generalized to those positions. In 2D/3D the tensor product of the 1D
+factors keeps symmetry and positivity.
