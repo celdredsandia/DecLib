@@ -51,7 +51,7 @@ struct MaterialSet {
  * forms valued in a non-trivial bundle (tangent, cotangent) \f$d\f$ is the
  * CovariantExteriorDerivative.
  */
-[[nodiscard]] OpPtr codifferential(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] OpPtr codifferential(SpacePtr space, const HodgeOptions& scheme = {});
 
 /**
  * @brief Weighted codifferential \f$\delta_w = (-1)^{n(k+1)+1} \star_{w_{k-1}}^{-1} d \star_{w_k}\f$ on @p space.
@@ -62,8 +62,7 @@ struct MaterialSet {
  * material star of Material::reciprocal() on the opposite complex, so it is
  * exact. With all weights 1 it is codifferential(space, scheme).
  */
-[[nodiscard]] OpPtr codifferential(SpacePtr space, const MaterialSet& materials,
-                                   HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme = {});
 
 /**
  * @brief Hodge Laplacian \f$\Delta = d\delta + \delta d\f$ on @p space, with
@@ -95,10 +94,10 @@ struct MaterialSet {
  *
  * This is a linear operator: the data that the conditions of @p space
  * declare (EssentialCondition::codifferential_value, NaturalCondition)
- * do not enter it. hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme)
+ * do not enter it. hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&)
  * is the affine operator with them, whose linear part this is.
  */
-[[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, const HodgeOptions& scheme = {});
 
 /**
  * @brief Weighted Hodge Laplacian \f$L_w = d\,\delta_w + \delta_w d\f$ on @p space.
@@ -110,14 +109,13 @@ struct MaterialSet {
  * \f$d P \delta_w + \delta_w d\f$ exactly as for hodge_laplacian(space, scheme).
  * With all weights 1 it is hodge_laplacian(space, scheme).
  */
-[[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials,
-                                    HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme = {});
 
 /**
  * @brief The codifferential \f$\delta_w u\f$ of an expression, with the
  *        natural boundary data of its space.
  *
- * As codifferential(SpacePtr, const MaterialSet&, HodgeScheme) on
+ * As codifferential(SpacePtr, const MaterialSet&, const HodgeOptions&) on
  * `u.space()`, as an expression node. For \f$u\f$ hosted on the primal
  * complex the dual \f$d\f$ inside reads the extended dual boundary cells of
  * \f$\star_{w_k} u\f$; the NaturalCondition::star_value of the natural
@@ -130,19 +128,19 @@ struct MaterialSet {
  * no data enter.
  * @throws TypeError for 0-forms.
  */
-[[nodiscard]] Expr codifferential(const Expr& u, const MaterialSet& materials = {},
-                                  HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] Expr codifferential(const Expr& u, const MaterialSet& materials = {}, const HodgeOptions& scheme = {});
 
 /**
  * @brief The terms of the Hodge Laplacian of an expression, with the
  *        boundary data that the conditions of its space declare.
  *
- * See hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme). Empty
+ * See hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&). Empty
  * members are terms that vanish for the degree: there is no
  * codifferential of a 0-form and no derivative of an \f$n\f$-form.
  */
 struct HodgeLaplacianTerms {
-    /// @brief \f$\sigma = \delta_w u\f$ with \f$\mathrm{tr}\star_w u\f$, as codifferential(const Expr&, const MaterialSet&, HodgeScheme); empty for \f$k = 0\f$.
+    /// @brief \f$\sigma = \delta_w u\f$ with \f$\mathrm{tr}\star_w u\f$, as codifferential(const Expr&, const
+    /// MaterialSet&, const HodgeOptions&); empty for \f$k = 0\f$.
     Expr codifferential;
     /// @brief \f$d(P\sigma + g_\sigma)\f$ (primal complex) or \f$d\sigma\f$ with \f$\mathrm{tr}\,\delta_w u\f$ (dual complex); empty for \f$k = 0\f$.
     Expr derivative_of_codifferential;
@@ -151,7 +149,7 @@ struct HodgeLaplacianTerms {
 };
 
 /**
- * @brief The terms of hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme), for mixed formulations.
+ * @brief The terms of hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&), for mixed formulations.
  *
  * A mixed formulation takes \f$\sigma = \delta_w u\f$ as an unknown, and
  * needs the codifferential and the \f$\delta_w d\f$ term with the same
@@ -162,10 +160,10 @@ struct HodgeLaplacianTerms {
  * auto G = ComposedOperator::create({-(*W0)(s) + (*W0)(t.codifferential),
  *                                    (*W1)((*d)(s)) + (*W1)(t.codifferential_of_derivative)}, {s, u});
  * @endcode
- * @throws TypeError as hodge_laplacian(const Expr&, const MaterialSet&, HodgeScheme).
+ * @throws TypeError as hodge_laplacian(const Expr&, const MaterialSet&, const HodgeOptions&).
  */
 [[nodiscard]] HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials = {},
-                                                        HodgeScheme scheme = HodgeScheme::Diagonal);
+                                                        const HodgeOptions& scheme = {});
 
 /**
  * @brief The Hodge Laplacian \f$L_w u = d\,\delta_w u + \delta_w d u\f$ of an
@@ -178,10 +176,10 @@ struct HodgeLaplacianTerms {
  *
  * | trace | \f$u\f$ hosted on the primal complex | \f$u\f$ hosted on the dual complex |
  * |---|---|---|
- * | \f$\mathrm{tr}\,u\f$ | EssentialCondition::value (degrees of freedom) | NaturalCondition::value (the solution's data) |
- * | \f$\mathrm{tr}\,\delta_w u\f$ | EssentialCondition::codifferential_value | NaturalCondition::codifferential_value |
- * | \f$\mathrm{tr}\star_w u\f$ | NaturalCondition::star_value | not implemented yet |
- * | \f$\mathrm{tr}\star_w du\f$ | NaturalCondition::star_derivative_value | not implemented yet |
+ * | \f$\mathrm{tr}\,u\f$ | EssentialCondition::value (degrees of freedom) | NaturalCondition::value (the solution's
+ * data) | | \f$\mathrm{tr}\,\delta_w u\f$ | EssentialCondition::codifferential_value |
+ * NaturalCondition::codifferential_value | | \f$\mathrm{tr}\star_w u\f$ | NaturalCondition::star_value | not
+ * implemented yet | | \f$\mathrm{tr}\star_w du\f$ | NaturalCondition::star_derivative_value | not implemented yet |
  *
  * On the primal complex, with essential conditions on the regions
  * \f$\Gamma_E\f$:
@@ -190,9 +188,9 @@ struct HodgeLaplacianTerms {
  * \f$\sigma = \delta_w u\f$ on \f$\Gamma_E\f$ and \f$g_\sigma\f$ holds the
  * EssentialCondition::codifferential_value there (zero elsewhere), and both
  * codifferentials read the natural data of \f$\star_w u\f$ and
- * \f$\star_w du\f$ on the other faces (codifferential(const Expr&, const MaterialSet&, HodgeScheme)).
+ * \f$\star_w du\f$ on the other faces (codifferential(const Expr&, const MaterialSet&, const HodgeOptions&)).
  * The constrained dofs of \f$u\f$ are fixed by the solver
- * (LinearSolver, or apply_essential()), as for hodge_laplacian(SpacePtr, HodgeScheme).
+ * (LinearSolver, or apply_essential()), as for hodge_laplacian(SpacePtr, const HodgeOptions&).
  *
  * On the dual complex, \f$\delta_w u\f$ is hosted on the dual complex
  * and the outer \f$d\f$ reads its data, the
@@ -208,8 +206,7 @@ struct HodgeLaplacianTerms {
  * `test_natural_conditions.cpp`.
  * @throws TypeError if `u` is empty.
  */
-[[nodiscard]] Expr hodge_laplacian(const Expr& u, const MaterialSet& materials = {},
-                                   HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] Expr hodge_laplacian(const Expr& u, const MaterialSet& materials = {}, const HodgeOptions& scheme = {});
 
 /**
  * @brief Mass matrix \f$M : V \to V^*\f$ of the \f$L^2\f$ inner product.
@@ -217,10 +214,10 @@ struct HodgeLaplacianTerms {
  * \f$(\alpha, \beta) = \langle \alpha, M \beta \rangle\f$; \f$M\f$ is
  * \f$\star\f$ up to sign.
  */
-[[nodiscard]] OpPtr mass(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] OpPtr mass(SpacePtr space, const HodgeOptions& scheme = {});
 
 /// @brief Mass matrix of the weighted inner product, \f$\star_{w_k}\f$ up to sign (\f$w_k\f$ from @p materials).
-[[nodiscard]] OpPtr mass(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme = HodgeScheme::Diagonal);
+[[nodiscard]] OpPtr mass(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme = {});
 
 /**
  * @brief Lie derivative \f$L_X = d\, i_X + i_X\, d\f$ on @p space, by Cartan's formula, as a linear operator.

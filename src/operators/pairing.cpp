@@ -97,14 +97,14 @@ Vec TopologicalPairing::signs(const FormSpace& space)
 
 // ----------------------------------------------------------------- inner product
 
-InnerProduct::InnerProduct(SpacePtr space, HodgeScheme scheme) : space_(std::move(space))
+InnerProduct::InnerProduct(SpacePtr space, const HodgeOptions& scheme) : space_(std::move(space))
 {
     detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct");
     mass_ = HodgeStar::create(space_, scheme);
     signs_ = TopologicalPairing::signs(*space_);
 }
 
-std::shared_ptr<const InnerProduct> InnerProduct::create(SpacePtr space, HodgeScheme scheme)
+std::shared_ptr<const InnerProduct> InnerProduct::create(SpacePtr space, const HodgeOptions& scheme)
 {
     if (!space) throw Error("InnerProduct::create: null space");
     return std::shared_ptr<const InnerProduct>(new InnerProduct(std::move(space), scheme));

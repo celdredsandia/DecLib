@@ -28,6 +28,10 @@ Implemented and tested on CPU (OpenMP backend):
   a smooth form over cells.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
+- High-order Hodge stars (orders 4 and 6) on periodic rectilinear grids:
+  tensor-product cell-average/point stencils (`HodgeOptions`, PAM and Full
+  variants), one sparse stencil per primal-dual pair and its exact Krylov
+  inverse, so star star = ±1 and the codifferential stays the adjoint of d.
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with

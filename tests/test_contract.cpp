@@ -268,6 +268,39 @@ TEST(Contract, MaterialOperators)
             }
 }
 
+TEST(Contract, HighOrderHodgeStars)
+{
+    // Both directions of every high-order pair (the sparse stencil and its
+    // inverse, a Krylov solve that cannot be assembled), and the
+    // codifferential and Hodge Laplacian built from them, on periodic grids.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings) {
+            const auto M = test::make_manifold(n, 8, true, m, 1, PETSC_COMM_WORLD, 2);
+            for (int order : {4, 6})
+                for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full}) {
+                    const HodgeOptions h = HodgeOptions::high_order(order, v);
+                    const std::string opt =
+                        " order " + std::to_string(order) + (v == HighOrderVariant::Pam ? " pam" : " full");
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto V = M->space(k, o);
+                            const auto L = [&](const char* op) { return label(n, m, true, kname(op, k, o) + opt); };
+                            const auto S = HodgeStar::create(V, h);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(S, L("high-order star"), c);
+                            test::ContractOptions solve;
+                            solve.assembled = false;
+                            solve.tol = 1e-8;
+                            check_linear_contract(hodge_laplacian(V, h), L("high-order hodge_laplacian"), solve);
+                            if (k > 0)
+                                check_linear_contract(codifferential(V, h), L("high-order codifferential"), solve);
+                        }
+                }
+        }
+}
+
 TEST(Contract, BundleOperators)
 {
     // The velocity gradient and Lie derivatives of tangent- and

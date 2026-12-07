@@ -185,7 +185,8 @@ private:
 struct KSPOptions {
     std::string prefix;             ///< PETSc options prefix for the internal `KSP`.
     Real rtol = 1e-10;              ///< Relative tolerance.
-    OpPtr preconditioner = nullptr; ///< Operator assembled for the preconditioner; null uses the operator itself.
+    OpPtr preconditioner = nullptr; ///< Operator assembled for the preconditioner (Jacobi when it is diagonal); null
+                                    ///< uses the operator itself.
 };
 
 // Operator algebra. Composition is lazy; each function checks space

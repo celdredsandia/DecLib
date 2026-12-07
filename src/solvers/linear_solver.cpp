@@ -340,7 +340,11 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     DECLIB_PETSC(KSPGetPC(ksp_, &pc));
     if (is_shell(pmat_)) {
         DECLIB_PETSC(PCSetType(pc, PCNONE));
-    } else if (!problem_->is_single() && W->size() > 1) {
+    }
+    else if (problem_->is_single() && !options_.pc_type.empty()) {
+        DECLIB_PETSC(PCSetType(pc, options_.pc_type.c_str()));
+    }
+    else if (!problem_->is_single() && W->size() > 1) {
         set_field_splits(pc, *W, options_.field_splits);
         if (problem_->schur_preconditioner() && options_.field_splits.empty()) {
             assemble_schur();
@@ -574,6 +578,8 @@ void LinearSolver::setup_transpose()
     DECLIB_PETSC(KSPGetPC(ksp_t_, &pc));
     if (is_shell(pmat_t_))
         DECLIB_PETSC(PCSetType(pc, PCNONE));
+    else if (problem_->is_single() && !options_.pc_type.empty())
+        DECLIB_PETSC(PCSetType(pc, options_.pc_type.c_str()));
     else if (!problem_->is_single() && problem_->domain()->size() > 1)
         set_field_splits(pc, *problem_->range(), options_.field_splits);
     DECLIB_PETSC(KSPSetFromOptions(ksp_t_));

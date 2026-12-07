@@ -80,6 +80,24 @@ HodgeScheme scheme(const std::string& s)
     throw py::value_error("unknown Hodge scheme " + s);
 }
 
+// HodgeOptions from the dict built by declib.operators.HodgeOptions._to_core().
+HodgeOptions hodge_options(const py::dict& d)
+{
+    HodgeOptions o(scheme(d["scheme"].cast<std::string>()));
+    o.order = d["order"].cast<int>();
+    const auto v = d["variant"].cast<std::string>();
+    if (v == "pam")
+        o.variant = HighOrderVariant::Pam;
+    else if (v == "full")
+        o.variant = HighOrderVariant::Full;
+    else
+        throw py::value_error("unknown high-order variant " + v);
+    const auto from = d["sparse_from"].cast<std::vector<std::optional<std::string>>>();
+    for (std::size_t i = 0; i < from.size() && i < o.sparse_from.size(); ++i)
+        if (from[i]) o.sparse_from[i] = complex_of(*from[i]);
+    return o;
+}
+
 stag::Boundary boundary(const std::string& s)
 {
     if (s == "periodic") return stag::Boundary::Periodic;
@@ -932,31 +950,43 @@ PYBIND11_MODULE(_core, m)
     m.def("ExteriorDerivative", [](const PySpace& s) { return PyOp{ExteriorDerivative::create(s.p)}; });
     m.def("CovariantExteriorDerivative",
           [](const PySpace& s) { return PyOp{CovariantExteriorDerivative::create(s.p)}; });
-    m.def("HodgeStar", [](const PySpace& s, const std::string& sch, std::optional<PyMaterial> w) {
-        return PyOp{HodgeStar::create(s.p, scheme(sch), w ? w->p : nullptr)};
-    }, py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
-    m.def("codifferential", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
-        return PyOp{codifferential(s.p, material_set(w), scheme(sch))};
-    }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
-    m.def("hodge_laplacian", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
-        return PyOp{hodge_laplacian(s.p, material_set(w), scheme(sch))};
-    }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
-    m.def("expr_codifferential", [](const PyExpr& u, const std::string& sch, const std::map<int, PyMaterial>& w) {
-        return PyExpr{codifferential(u.e, material_set(w), scheme(sch))};
+    m.def(
+        "HodgeStar",
+        [](const PySpace& s, const py::dict& sch, std::optional<PyMaterial> w) {
+            return PyOp{HodgeStar::create(s.p, hodge_options(sch), w ? w->p : nullptr)};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
+    m.def(
+        "codifferential",
+        [](const PySpace& s, const py::dict& sch, const std::map<int, PyMaterial>& w) {
+            return PyOp{codifferential(s.p, material_set(w), hodge_options(sch))};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    m.def(
+        "hodge_laplacian",
+        [](const PySpace& s, const py::dict& sch, const std::map<int, PyMaterial>& w) {
+            return PyOp{hodge_laplacian(s.p, material_set(w), hodge_options(sch))};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    m.def("expr_codifferential", [](const PyExpr& u, const py::dict& sch, const std::map<int, PyMaterial>& w) {
+        return PyExpr{codifferential(u.e, material_set(w), hodge_options(sch))};
     });
-    m.def("expr_hodge_laplacian", [](const PyExpr& u, const std::string& sch, const std::map<int, PyMaterial>& w) {
-        return PyExpr{hodge_laplacian(u.e, material_set(w), scheme(sch))};
+    m.def("expr_hodge_laplacian", [](const PyExpr& u, const py::dict& sch, const std::map<int, PyMaterial>& w) {
+        return PyExpr{hodge_laplacian(u.e, material_set(w), hodge_options(sch))};
     });
-    m.def("expr_hodge_laplacian_terms", [](const PyExpr& u, const std::string& sch, const std::map<int, PyMaterial>& w) {
-        const auto t = hodge_laplacian_terms(u.e, material_set(w), scheme(sch));
+    m.def("expr_hodge_laplacian_terms", [](const PyExpr& u, const py::dict& sch, const std::map<int, PyMaterial>& w) {
+        const auto t = hodge_laplacian_terms(u.e, material_set(w), hodge_options(sch));
         const auto wrap_expr = [](const Expr& e) -> py::object { return e ? py::cast(PyExpr{e}) : py::none(); };
         return py::make_tuple(wrap_expr(t.codifferential), wrap_expr(t.derivative_of_codifferential),
                               wrap_expr(t.codifferential_of_derivative));
     });
     m.def("set_natural_values", [](const PySpace& s, PyForm& x) { set_natural_values(*s.p, *x.p); });
-    m.def("mass", [](const PySpace& s, const std::string& sch, const std::map<int, PyMaterial>& w) {
-        return PyOp{mass(s.p, material_set(w), scheme(sch))};
-    }, py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
+    m.def(
+        "mass",
+        [](const PySpace& s, const py::dict& sch, const std::map<int, PyMaterial>& w) {
+            return PyOp{mass(s.p, material_set(w), hodge_options(sch))};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
     py::class_<PyMaterial>(m, "Material")
         .def("components", [](const PyMaterial& w) { return w.p->components(); })
         .def("is_piecewise_constant", [](const PyMaterial& w) { return w.p->is_piecewise_constant(); })
@@ -1495,8 +1525,8 @@ PYBIND11_MODULE(_core, m)
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))
         .def("pair", [](const TopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
     py::class_<InnerProduct, std::shared_ptr<InnerProduct>>(m, "InnerProduct")
-        .def(py::init([](const PySpace& s, const std::string& sch) {
-            return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, scheme(sch)));
+        .def(py::init([](const PySpace& s, const py::dict& sch) {
+            return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, hodge_options(sch)));
         }))
         .def("inner", [](const InnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); })
         .def("mass", [](const InnerProduct& I) { return PyOp{I.mass()}; });

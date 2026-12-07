@@ -116,7 +116,7 @@ OpPtr fiber_term(const Form& X, const SpacePtr& space, const char* who)
 
 } // namespace
 
-OpPtr codifferential(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
+OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("codifferential: null space");
     const int n = space->manifold().dimension();
@@ -131,9 +131,12 @@ OpPtr codifferential(SpacePtr space, const MaterialSet& materials, HodgeScheme s
     return sign * (s2 * (d * s1));
 }
 
-OpPtr codifferential(SpacePtr space, HodgeScheme scheme) { return codifferential(std::move(space), MaterialSet{}, scheme); }
+OpPtr codifferential(SpacePtr space, const HodgeOptions& scheme)
+{
+    return codifferential(std::move(space), MaterialSet{}, scheme);
+}
 
-OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
+OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("hodge_laplacian: null space");
     const int n = space->manifold().dimension();
@@ -160,7 +163,7 @@ OpPtr hodge_laplacian(SpacePtr space, const MaterialSet& materials, HodgeScheme 
     return dd ? dd : dd2;
 }
 
-OpPtr hodge_laplacian(SpacePtr space, HodgeScheme scheme)
+OpPtr hodge_laplacian(SpacePtr space, const HodgeOptions& scheme)
 {
     return hodge_laplacian(std::move(space), MaterialSet{}, scheme);
 }
@@ -187,7 +190,7 @@ Expr data_term(const OpPtr& d, const std::vector<DualData>& data, const char* na
 }
 
 // delta_w x with the data of *_w x, as in codifferential(SpacePtr, ...).
-Expr codifferential_with(const Expr& x, const MaterialSet& materials, HodgeScheme scheme,
+Expr codifferential_with(const Expr& x, const MaterialSet& materials, const HodgeOptions& scheme,
                          const std::vector<DualData>& star_data)
 {
     const SpacePtr& space = x.space();
@@ -247,13 +250,13 @@ std::optional<Form> essential_codifferential_values(const FormSpace& V, const Sp
 
 } // namespace
 
-Expr codifferential(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+Expr codifferential(const Expr& u, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!u) throw TypeError("codifferential: empty expression");
     return codifferential_with(u, materials, scheme, star_data(u.space(), false));
 }
 
-HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!u) throw TypeError("hodge_laplacian: empty expression");
     const SpacePtr& V = u.space();
@@ -292,7 +295,7 @@ HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& mate
     return t;
 }
 
-Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, HodgeScheme scheme)
+Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     const HodgeLaplacianTerms t = hodge_laplacian_terms(u, materials, scheme);
     if (t.derivative_of_codifferential && t.codifferential_of_derivative)
@@ -300,9 +303,9 @@ Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, HodgeScheme sc
     return t.derivative_of_codifferential ? t.derivative_of_codifferential : t.codifferential_of_derivative;
 }
 
-OpPtr mass(SpacePtr space, HodgeScheme scheme) { return HodgeStar::create(std::move(space), scheme); }
+OpPtr mass(SpacePtr space, const HodgeOptions& scheme) { return HodgeStar::create(std::move(space), scheme); }
 
-OpPtr mass(SpacePtr space, const MaterialSet& materials, HodgeScheme scheme)
+OpPtr mass(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("mass: null space");
     const int k = space->type().degree;

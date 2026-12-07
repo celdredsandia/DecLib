@@ -7,7 +7,8 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::Galerkin` and `HodgeScheme::HighOrder`,
+`HodgeScheme::Galerkin`, `HodgeScheme::HighOrder` on non-periodic axes,
+with a material or on `BoundaryHodgeStar`,
 `CovariantExteriorDerivative` with a connection whose transport is not the
 identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
@@ -38,12 +39,22 @@ associativity where they hold) and their convergence rates.
 
 ## Non-diagonal Hodge stars
 
-`HodgeScheme::HighOrder` is planned in `TODO-rectilinear-geometry.md`.
+`HodgeScheme::HighOrder` works on periodic rectilinear grids (orders 4 and
+6, `Pam` and `Full` variants, one sparse stencil per primal-dual pair and
+its Krylov inverse); bounded axes are step 5 of
+`TODO-rectilinear-geometry.md`.
 
 - `HodgeScheme::Galerkin`: the mass matrix of tensor-product Whitney forms on
   each cell. It is symmetric positive definite on any mapped geometry, and
   its inverse is a solve.
-- `HodgeScheme::HighOrder`: wider-stencil, higher-order stars.
+- `HodgeScheme::HighOrder` with a `Material`: the diamond weights do not
+  commute with the stencil; a symmetric `W^{1/2} S W^{1/2}` form is the
+  likely answer.
+- `HodgeScheme::HighOrder` for `SkewLieDerivative`, which needs a diagonal
+  star.
+- The transpose of the sparse high-order star uses its assembled matrix
+  (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
+  the assembly.
 - The same schemes for `BoundaryHodgeStar` (codimension-1 Whitney forms on
   the boundary faces).
 
@@ -91,7 +102,8 @@ primal or uniform dual cells per bounded axis) is the only geometry; it
 replaced `UniformGeometry` (steps 1 and 2 of the plan); every operator
 works on both layouts (step 3). Still to do:
 
-- the high-order Hodge stars (steps 4 and 5 of the plan);
+- the high-order Hodge stars on bounded grids (step 5 of the plan; the
+  periodic stars are step 4, done);
 - on uniform dual cells, upwind's Lie derivative of primal-hosted
   `k`-forms, `k >= 1`, keeps a bounded, non-shrinking error next to the
   walls (its piecewise constant density on the `3h/2` cells), and WENO5 of

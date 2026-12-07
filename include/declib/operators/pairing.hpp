@@ -80,9 +80,8 @@ private:
  */
 class InnerProduct {
 public:
-    /// @brief The inner product on @p space, with the Hodge star of @p scheme.
-    [[nodiscard]] static std::shared_ptr<const InnerProduct> create(SpacePtr space,
-                                                                    HodgeScheme scheme = HodgeScheme::Diagonal);
+    /// @brief The inner product on @p space, with the Hodge star of @p scheme (a HodgeScheme converts to it).
+    [[nodiscard]] static std::shared_ptr<const InnerProduct> create(SpacePtr space, const HodgeOptions& scheme = {});
 
     /// @brief The space of both arguments.
     [[nodiscard]] const SpacePtr& space() const noexcept;
@@ -98,7 +97,7 @@ public:
     InnerProduct& operator=(const InnerProduct&) = delete;
 
 private:
-    InnerProduct(SpacePtr space, HodgeScheme scheme);
+    InnerProduct(SpacePtr space, const HodgeOptions& scheme);
 
     SpacePtr space_;
     OpPtr mass_;

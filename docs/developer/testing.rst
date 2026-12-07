@@ -101,7 +101,13 @@ machines with fewer cores.
    trivial bundles on both mappings and both orientations.
 ``test_hodge_star.cpp``
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
-   :math:`\langle a, \star a \rangle`, half cells at the boundary.
+   :math:`\langle a, \star a \rangle`, half cells at the boundary. For the
+   high-order stars on anisotropic periodic grids: :math:`\star\star = \pm 1`
+   through the inverse for both choices of the sparse direction, symmetry
+   and positivity in the pairing, the codifferential as the exact adjoint
+   of :math:`d`, assembled and transposed actions, PAM's :math:`H_1` and
+   :math:`H_2` entries, convergence of the star of the de Rham map at
+   orders 4 and 6 and of the Hodge Laplacian, and the ``TypeError`` cases.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
