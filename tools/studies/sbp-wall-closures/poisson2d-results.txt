@@ -1,0 +1,94 @@
+
+=== order 4, primal-hosted, star1 sparse from primal, star0 sparse from primal
+diag                 err 4.47e-05 rates [2.01 2.   2.  ]
+trunc                err 1.19e-05 rates [2.09 2.04 2.01]
+shifted_dual/trunc   err 2.53e-06 rates [2.88 2.94 2.96]
+shifted_both/trunc   err 9.28e-07 rates [2.88 2.92 2.95]
+
+=== order 4, primal-hosted, star1 sparse from primal, star0 sparse from dual
+trunc                err 1.19e-05 rates [2.09 2.04 2.  ]
+shifted_dual/trunc   err 2.53e-06 rates [2.88 2.94 2.96]
+shifted_both/trunc   err 9.29e-07 rates [2.88 2.92 2.95]
+
+=== order 4, primal-hosted, star1 sparse from dual, star0 sparse from primal
+trunc                err 1.22e-05 rates [2.08 2.04 2.02]
+shifted_dual/trunc   err 2.62e-06 rates [2.88 2.94 2.97]
+shifted_both/trunc   err 9.45e-07 rates [2.89 2.94 2.97]
+
+=== order 4, primal-hosted, star1 sparse from dual, star0 sparse from dual
+trunc                err 1.22e-05 rates [2.08 2.04 2.02]
+shifted_dual/trunc   err 2.62e-06 rates [2.88 2.94 2.97]
+shifted_both/trunc   err 9.45e-07 rates [2.89 2.94 2.97]
+
+=== order 4, dual-hosted, star1 sparse from primal, star2 sparse from primal
+diag                 err 5.41e-05 rates [1.99 2.   2.  ]
+trunc                err 3.63e-05 rates [2.03 2.02 2.01]
+shifted_dual/trunc   err 1.31e-05 rates [2.2  2.15 2.1 ]
+shifted_both/trunc   err 1.23e-05 rates [2.04 2.04 2.03]
+
+=== order 4, dual-hosted, star1 sparse from primal, star2 sparse from dual
+trunc                err 3.63e-05 rates [2.03 2.02 2.01]
+shifted_dual/trunc   err 1.31e-05 rates [2.19 2.15 2.1 ]
+shifted_both/trunc   err 1.23e-05 rates [2.03 2.04 2.03]
+
+=== order 4, dual-hosted, star1 sparse from dual, star2 sparse from primal
+trunc                err 3.63e-05 rates [2.02 2.02 2.01]
+shifted_dual/trunc   err 1.31e-05 rates [2.18 2.15 2.1 ]
+shifted_both/trunc   err 1.23e-05 rates [2.05 2.04 2.02]
+
+=== order 4, dual-hosted, star1 sparse from dual, star2 sparse from dual
+trunc                err 3.63e-05 rates [2.02 2.02 2.01]
+shifted_dual/trunc   err 1.31e-05 rates [2.18 2.15 2.1 ]
+shifted_both/trunc   err 1.23e-05 rates [2.03 2.04 2.02]
+
+=== order 6, primal-hosted, star1 sparse from primal, star0 sparse from primal
+trunc                err 1.40e-05 rates [2.05 2.02 2.01]
+shifted_dual/trunc   err 2.67e-06 rates [2.85 2.91 2.95]
+shifted_dual/error   err 2.67e-06 rates [2.88 2.94 2.97]
+shifted_both/trunc   err 1.01e-06 rates [2.88 2.91 2.95]
+shifted_both/error   err 9.75e-07 rates [2.9  2.94 2.97]
+
+=== order 6, primal-hosted, star1 sparse from primal, star0 sparse from dual
+trunc                err 1.40e-05 rates [2.05 2.02 2.01]
+shifted_dual/trunc   err 2.67e-06 rates [2.85 2.91 2.95]
+shifted_dual/error   err 2.67e-06 rates [2.88 2.94 2.97]
+shifted_both/trunc   err 1.01e-06 rates [2.88 2.91 2.95]
+shifted_both/error   err 9.75e-07 rates [2.9  2.94 2.97]
+
+=== order 6, primal-hosted, star1 sparse from dual, star0 sparse from primal
+trunc                err 1.39e-05 rates [2.06 2.03 2.01]
+shifted_dual/trunc   err 2.66e-06 rates [2.85 2.91 2.95]
+shifted_dual/error   err 2.87e-06 rates [2.89 2.95 2.98]
+shifted_both/trunc   err 1.01e-06 rates [2.87 2.91 2.94]
+shifted_both/error   err 1.01e-06 rates [2.9  2.94 2.97]
+
+=== order 6, primal-hosted, star1 sparse from dual, star0 sparse from dual
+trunc                err 1.39e-05 rates [2.06 2.03 2.01]
+shifted_dual/trunc   err 2.66e-06 rates [2.85 2.91 2.95]
+shifted_dual/error   err 2.87e-06 rates [2.89 2.95 2.98]
+shifted_both/trunc   err 1.01e-06 rates [2.87 2.91 2.94]
+shifted_both/error   err 1.01e-06 rates [2.9  2.94 2.97]
+
+=== order 6, dual-hosted, star1 sparse from primal, star2 sparse from primal
+trunc                err 3.63e-05 rates [2.03 2.02 2.01]
+shifted_dual/trunc   err 1.35e-05 rates [2.23 2.2  2.13]
+shifted_dual/error   err 1.32e-05 rates [2.19 2.16 2.1 ]
+shifted_both/trunc   err 1.24e-05 rates [2.09 2.07 2.04]
+shifted_both/error   err 1.23e-05 rates [2.04 2.04 2.03]
+
+=== order 6, dual-hosted, star1 sparse from primal, star2 sparse from dual
+trunc                err 3.63e-05 rates [2.03 2.02 2.01]
+shifted_dual/trunc   err 1.35e-05 rates [2.21 2.19 2.13]
+shifted_dual/error   err 1.32e-05 rates [2.2  2.16 2.1 ]
+shifted_both/trunc   err 1.24e-05 rates [2.07 2.06 2.04]
+shifted_both/error   err 1.23e-05 rates [2.03 2.04 2.03]
+
+=== order 6, dual-hosted, star1 sparse from dual, star2 sparse from primal
+trunc                err 3.63e-05 rates [2.03 2.02 2.01]
+shifted_dual/trunc   err 1.34e-05 rates [2.23 2.19 2.13]
+shifted_dual/error   err 1.32e-05 rates [2.17 2.15 2.1 ]
+shifted_both/trunc   err 1.24e-05 rates [2.09 2.06 2.04]
+shifted_both/error   err 1.23e-05 rates [2.04 2.04 2.03]
+
+=== order 6, dual-hosted, star1 sparse from dual, star2 sparse from dual
+(run stopped before the last dual-hosted order-6 combination; the other three combinations agree to 1%)
