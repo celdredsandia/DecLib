@@ -1134,3 +1134,38 @@ def test_post_mapped_meshes(tmp_path):
     ax = post.plot_mesh(mesh, which="both")
     assert len(ax.collections) > 0
     plt.close("all")
+
+
+def test_discrete_geometric_hodge_star():
+    m, jac = _perturbed()
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.discrete_geometric()
+    assert h.scheme == dl.HodgeScheme.DISCRETE_GEOMETRIC
+    for o in dl.Orientation:
+        for k in range(3):
+            s = dl.HodgeStar(M.space(k, o), h)
+            s2 = dl.HodgeStar(s.range, h)
+            x = random_form(s.domain)
+            y = s2(s(x))
+            y.axpy(-(-1) ** (k * (2 - k)), x)
+            assert y.norm("max") < 1e-9
+    s = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+    assert s.assemble().getSize()[0] == s.range.global_size
+    with pytest.raises(TypeError):
+        dl.HodgeStar(s.range, h).assemble()
+    # Patch test: a uniform 1-form goes to the de Rham map of its star exactly
+    # (up to the quadrature of the de Rham maps on the curved cells).
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    u = V.from_function(lambda x, y: (0.7, -0.4), order=10, kind=dl.FieldKind.ONE_FORM)
+    want = s.range.from_function(lambda x, y: (0.7, -0.4), order=10, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    y = s(u)
+    y.axpy(-1.0, want)
+    assert y.norm("max") < 1e-10 * want.norm("max")
+    # The codifferential is the adjoint of d in the discrete geometric inner products.
+    for k in range(2):
+        V, W = M.space(k, dl.Orientation.STRAIGHT), M.space(k + 1, dl.Orientation.STRAIGHT)
+        a, b = random_form(V, 1), random_form(W, 2)
+        lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
+        rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
+        assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)

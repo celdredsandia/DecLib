@@ -214,6 +214,10 @@ class HodgeScheme(enum.Enum):
     """Mass matrix of tensor-product Whitney forms on any rectilinear or structured mapped geometry,
     orthogonal or not; one direction of each pair is the sparse matrix and the other its inverse, a
     Krylov solve (see :class:`HodgeOptions`)."""
+    DISCRETE_GEOMETRIC = "discrete_geometric"
+    """Discrete geometric star of Codecasa, Specogna and Trevisan, with piecewise-uniform basis functions
+    built from edge, face and dual vectors on any rectilinear or structured mapped geometry; symmetric
+    positive definite up to the pairing signs and exact for uniform fields (see :class:`HodgeOptions`)."""
     HIGH_ORDER = "high_order"
     """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at walls; see :class:`HodgeOptions`."""
 
@@ -246,9 +250,11 @@ class HodgeOptions:
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
     its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
     direction whose source cells span more axes, primal to dual on a tie; for
-    :attr:`HodgeScheme.GALERKIN` primal to dual for every pair."""
+    :attr:`HodgeScheme.GALERKIN` and :attr:`HodgeScheme.DISCRETE_GEOMETRIC` primal to dual for every
+    pair."""
     quadrature_points: int = 0
-    """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`; 0 picks
+    """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
+    each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
     the default (2 on rectilinear geometries, :math:`p + 2` for coordinates of degree :math:`p`, 5 for
     analytic maps)."""
     inverse_rtol: float = 1e-12
@@ -265,6 +271,11 @@ class HodgeOptions:
     def galerkin(cls, quadrature_points: int = 0) -> HodgeOptions:
         """The Galerkin star with ``quadrature_points`` Gauss points per axis (0: the default)."""
         return cls(HodgeScheme.GALERKIN, quadrature_points=quadrature_points)
+
+    @classmethod
+    def discrete_geometric(cls, quadrature_points: int = 0) -> HodgeOptions:
+        """The discrete geometric star with ``quadrature_points`` Gauss points (0: the default)."""
+        return cls(HodgeScheme.DISCRETE_GEOMETRIC, quadrature_points=quadrature_points)
 
     def _to_core(self) -> dict:
         def complex_name(c):
@@ -295,8 +306,8 @@ class HodgeStar(LinearOperator):
     domain : FormSpace
         Space of :math:`k`-forms of either orientation.
     scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
-        Discretization. With :meth:`HodgeOptions.high_order` or
-        :meth:`HodgeOptions.galerkin`, the direction of each primal-dual pair
+        Discretization. With :meth:`HodgeOptions.high_order`,
+        :meth:`HodgeOptions.galerkin` or :meth:`HodgeOptions.discrete_geometric`, the direction of each primal-dual pair
         that is not the sparse stencil or matrix is its exact inverse (a
         Krylov solve, not assemblable).
     material : declib.material.Material, optional
@@ -304,7 +315,7 @@ class HodgeStar(LinearOperator):
         :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
         per primal–dual pair for the diagonal star (see
         :class:`~declib.material.Material`), and :math:`w` inside the mass
-        matrix for the Galerkin star.
+        matrix for the Galerkin and discrete geometric stars.
     """
 
     def __init__(self, domain: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,

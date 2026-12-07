@@ -306,19 +306,17 @@ TEST(Contract, HighOrderHodgeStars)
             }
 }
 
-TEST(Contract, GalerkinHodgeStars)
+namespace {
+
+// The contract of a cell-matrix Hodge star scheme (Galerkin or discrete
+// geometric); `name` prefixes the operator labels.
+void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name)
 {
-    // Both directions of every Galerkin pair (the assembled mass matrix and
-    // its inverse, a Krylov solve that cannot be assembled), with and
-    // without a material, the codifferential and Hodge Laplacian built from
-    // them, and a bundle-valued star, on rectilinear grids of every kind
-    // and on a non-orthogonal analytic map.
     const auto coef = [](std::span<const Real> x, std::span<Real> v) {
         Real s = 2;
         for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
         v[0] = s;
     };
-    const HodgeOptions h(HodgeScheme::Galerkin);
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (int g = 0; g < 4; ++g) {
@@ -345,20 +343,38 @@ TEST(Contract, GalerkinHodgeStars)
                             test::ContractOptions c;
                             c.assembled = S->is_sparse();
                             c.tol = S->is_sparse() ? 1e-11 : 1e-8;
-                            check_linear_contract(S, L(mat ? "galerkin material star" : "galerkin star"), c);
+                            check_linear_contract(S, L((name + (mat ? " material star" : " star")).c_str()), c);
                         }
                         test::ContractOptions solve;
                         solve.assembled = false;
                         solve.tol = 1e-8;
-                        check_linear_contract(hodge_laplacian(V, h), L("galerkin hodge_laplacian"), solve);
-                        if (k > 0) check_linear_contract(codifferential(V, h), L("galerkin codifferential"), solve);
+                        check_linear_contract(hodge_laplacian(V, h), L((name + " hodge_laplacian").c_str()), solve);
+                        if (k > 0) check_linear_contract(codifferential(V, h), L((name + " codifferential").c_str()), solve);
                     }
                 const auto T = M->space(FormType{0, primal_of(m), Bundle::tangent(n)});
                 const auto S = HodgeStar::create(T, h);
                 test::ContractOptions c;
                 c.assembled = S->is_sparse();
-                check_linear_contract(S, label(n, m, periodic, "tangent-valued galerkin star" + where), c);
+                check_linear_contract(S, label(n, m, periodic, "tangent-valued " + name + " star" + where), c);
             }
+}
+
+} // namespace
+
+TEST(Contract, GalerkinHodgeStars)
+{
+    // Both directions of every Galerkin pair (the assembled mass matrix and
+    // its inverse, a Krylov solve that cannot be assembled), with and
+    // without a material, the codifferential and Hodge Laplacian built from
+    // them, and a bundle-valued star, on rectilinear grids of every kind
+    // and on a non-orthogonal analytic map.
+    check_cell_scheme_contract(HodgeScheme::Galerkin, "galerkin");
+}
+
+TEST(Contract, DiscreteGeometricHodgeStars)
+{
+    // The same for the discrete geometric star.
+    check_cell_scheme_contract(HodgeScheme::DiscreteGeometric, "dg");
 }
 
 TEST(Contract, BundleOperators)

@@ -49,6 +49,12 @@ Implemented and tested on CPU (OpenMP backend):
   forms on primal or dual cells, one sparse matrix per primal-dual pair and
   its exact Krylov inverse, scalar and diagonal-tensor materials inside the
   integrals; second-order Poisson solves on curvilinear grids.
+- Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
+  rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
+  piecewise-uniform cell matrices (with a 2D version), symmetric positive
+  definite and exact for uniform fields (patch test) on any quadrilateral
+  and for hexahedra with planar faces, with materials; second-order Poisson
+  solves on curvilinear grids.
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with

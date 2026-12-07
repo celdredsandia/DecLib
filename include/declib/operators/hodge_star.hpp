@@ -48,6 +48,27 @@ enum class HodgeScheme {
      */
     Galerkin,
     /**
+     * The discrete geometric star of Codecasa, Specogna and Trevisan:
+     * piecewise-uniform basis functions built from geometric vectors only,
+     * on the regions of each source \f$n\f$-cell around its edges or
+     * faces,
+     * \f[ w_i(\tau_r) = \delta_{ir}\frac{b_r}{t_r} + \Big(I - \frac{b_r a_r^T}{t_r}\Big)\frac{b_i}{V}, \qquad
+     *     (\star\alpha)_i = s_i \sum_j \sum_r |\tau_r|\, w_i(\tau_r)\cdot w\, w_j(\tau_r)\, \alpha_j , \f]
+     * where \f$a_i\f$ measures a uniform field on source cell \f$i\f$
+     * (the chord of an edge, the vector area of an \f$(n-1)\f$-cell),
+     * \f$b_i\f$ is the vector of the piece of its partner cell inside the
+     * \f$n\f$-cell (vector area or chord), \f$t_r = a_r\cdot b_r\f$,
+     * \f$|\tau_r| = t_r/n\f$ and \f$V = \sum_r |\tau_r|\f$. Degrees 0 and
+     * \f$n\f$ are diagonal. Symmetric positive definite up to the row
+     * signs; exact for uniform fields on every cell where the identity
+     * \f$\sum_i b_i a_i^T = V I\f$ can be met: edges (and every 2D star) on
+     * any quadrilateral or hexahedron, faces of hexahedra with planar faces
+     * (see the user guide for the face-local corrections that make the
+     * identity hold, and for the cells at walls). Source cells, directions
+     * and inverses as for Galerkin.
+     */
+    DiscreteGeometric,
+    /**
      * Wider-stencil stars of order 4 or 6 (HodgeOptions::order) on
      * rectilinear geometries: the diagonal ratio of measures composed with
      * one-dimensional cell-average-to-point deconvolutions along the axes
@@ -102,22 +123,24 @@ struct HodgeOptions {
      * span more axes, primal \f$\to\f$ dual on a tie (\f$k_s = n/2\f$),
      * which gives PAM's \f$H_1\f$, \f$H_2\f$ and \f$\bar H_2\f$ for
      * HodgeScheme::HighOrder; Complex::Primal for every pair for
-     * HodgeScheme::Galerkin.
+     * HodgeScheme::Galerkin and HodgeScheme::DiscreteGeometric.
      */
     std::array<std::optional<Complex>, 4> sparse_from{};
     /**
      * Gauss points per axis on each piece of a source cell (between two
-     * primal planes) for HodgeScheme::Galerkin; 0 picks the default: 2 on
+     * primal planes) for HodgeScheme::Galerkin, and on each curved segment
+     * and face of HodgeScheme::DiscreteGeometric; 0 picks the default: 2 on
      * rectilinear geometries (exact), \f$p + 2\f$ for coordinates of
      * degree \f$p\f$ (stag::PolynomialGeometry), 5 for other maps.
      */
     int quadrature_points = 0;
     /**
      * Krylov solver of the inverse direction of a non-diagonal pair
-     * (HodgeScheme::HighOrder or HodgeScheme::Galerkin), relative tolerance
+     * (HodgeScheme::HighOrder, HodgeScheme::Galerkin or
+     * HodgeScheme::DiscreteGeometric), relative tolerance
      * \f$10^{-12}\f$ by default. With no KSPOptions::preconditioner the
      * high-order scheme runs GMRES preconditioned by the diagonal star; the
-     * Galerkin scheme flips the pairing signs and solves with its symmetric
+     * Galerkin and discrete geometric schemes flip the pairing signs and solve with their symmetric
      * positive definite mass matrix by CG with Jacobi, unless
      * KSPOptions::ksp_type or KSPOptions::pc_type say otherwise.
      */
@@ -143,6 +166,14 @@ struct HodgeOptions {
         return o;
     }
 
+    /// @brief The discrete geometric star with @p quadrature_points Gauss points (0: the default).
+    static HodgeOptions discrete_geometric(int quadrature_points = 0)
+    {
+        HodgeOptions o(HodgeScheme::DiscreteGeometric);
+        o.quadrature_points = quadrature_points;
+        return o;
+    }
+
     /// @brief The default inverse_solver: KSPOptions with a relative tolerance of \f$10^{-12}\f$.
     static KSPOptions default_inverse_solver()
     {
@@ -160,7 +191,7 @@ struct HodgeOptions {
     {
         if (ks >= 0 && ks < 4 && sparse_from[static_cast<std::size_t>(ks)])
             return *sparse_from[static_cast<std::size_t>(ks)];
-        if (scheme == HodgeScheme::Galerkin) return Complex::Primal;
+        if (scheme == HodgeScheme::Galerkin || scheme == HodgeScheme::DiscreteGeometric) return Complex::Primal;
         return ks >= n - ks ? Complex::Primal : Complex::Dual;
     }
 
@@ -201,7 +232,10 @@ struct HodgeOptions {
  * integrand, and a diagonal tensor acts on the physical proxy of the
  * source forms (the vector \f$J^{-T}\hat e_a\f$ of a 1-form, the Piola
  * flux \f$J\hat F/\det J\f$ of an \f$(n-1)\f$-form), chosen by the
- * reading as for the Diagonal scheme. Piecewise-constant materials are
+ * reading as for the Diagonal scheme. The discrete geometric scheme averages
+ * \f$w\f$ over the region of each dof (the parts of the region in each
+ * primal \f$n\f$-cell, read at their centroids) and acts with it on the
+ * same proxies. Piecewise-constant materials are
  * read at the centre of each primal \f$n\f$-cell, so a dual cell sees the
  * values of the primal cells it crosses. The inverse direction of a pair
  * is the inverse of the sparse star of the reciprocal material, so both
@@ -221,7 +255,7 @@ public:
      *         @p material lives on another geometry, or for a tensor
      *         material on a degree with no proxy axis (see Material); for
      *         HodgeScheme::Diagonal with a non-orthogonal geometry; for
-     *         HodgeScheme::Galerkin with a geometry other than a rectilinear
+     *         HodgeScheme::Galerkin and HodgeScheme::DiscreteGeometric with a geometry other than a rectilinear
      *         or structured mapped one, or a topology stencil width of 0; for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
      *         6 and, at orders 4 and 6, with a material, a

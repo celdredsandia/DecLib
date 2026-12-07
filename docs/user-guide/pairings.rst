@@ -110,7 +110,10 @@ the global Cartesian frame. With the Galerkin star
 and symmetric positive definite up to the same pairing signs, on any mapped
 geometry: :math:`(\alpha, \beta)` is then the :math:`L^2` inner product of
 the Whitney interpolants, and with ``sparse_from`` on the other complex
-:math:`M` is the inverse of a mass matrix, a Krylov solve.
+:math:`M` is the inverse of a mass matrix, a Krylov solve. The discrete
+geometric star (:ref:`discrete-geometric-hodge-star`) gives the same
+structure, with the piecewise-uniform basis functions in place of the
+Whitney forms, and an inner product that is exact for uniform fields.
 
 .. code-block:: cpp
 

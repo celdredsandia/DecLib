@@ -580,8 +580,10 @@ then works, with the curved measures, like on a rectilinear grid. This is
 how to stretch the spacing along an axis. On any other map
 :cpp:func:`declib::Geometry::is_orthogonal` is false and the diagonal star
 throws :cpp:class:`declib::TypeError`; use the Galerkin star
-(``HodgeScheme::Galerkin``, :ref:`galerkin-hodge-star`), which works on
-every map, with or without a material. Metric-free operators (:math:`d`,
+(``HodgeScheme::Galerkin``, :ref:`galerkin-hodge-star`) or the discrete
+geometric star (``HodgeScheme::DiscreteGeometric``,
+:ref:`discrete-geometric-hodge-star`), which work on every map, with or
+without a material. Metric-free operators (:math:`d`,
 the wedge product, pairings, the de Rham maps, checkpointing) work on every
 map.
 
@@ -599,7 +601,7 @@ map come back exactly; on curved maps the proxies are second order.
 
 Not implemented yet on mapped geometries (they throw
 :cpp:class:`declib::TypeError`): materials with the diagonal star (the
-Galerkin star takes them), the high-order Hodge star, the interior product
+Galerkin and discrete geometric stars take them), the high-order Hodge star, the interior product
 and the operators built on it, and :cpp:class:`declib::VelocityGradient`.
 
 .. code-block:: cpp
@@ -726,5 +728,6 @@ Measures, coordinates, :math:`d`-commutation for both placements, the
 interpolant, periodic seams, reflection, polynomial reproduction, Piola
 proxies, checkpoints and the checks in ``create()`` are tested in
 ``tests/test_mapped_geometry.cpp``; the Galerkin star on mapped geometries in
-``tests/test_galerkin_star.cpp``. The discrete geometric and metric-averaged
-stars are planned in ``TODO.md``.
+``tests/test_galerkin_star.cpp`` and the discrete geometric star in
+``tests/test_discrete_geometric_star.cpp``. The metric-averaged star is
+planned in ``TODO.md``.

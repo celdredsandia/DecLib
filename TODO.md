@@ -46,14 +46,25 @@ and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
 inverse, symmetric truncation at walls on both layouts).
 `HodgeScheme::Galerkin` (Whitney mass matrices) works on rectilinear and
 mapped geometries, in both directions, with scalar and diagonal tensor
-materials. The discrete geometric and metric-averaged stars are steps 4 and
-5 of `TODO-curvilinear-geometry.md`.
+materials. `HodgeScheme::DiscreteGeometric` (Codecasa–Specogna–Trevisan
+piecewise-uniform cell matrices, with zero-sum face corrections) works on
+the same geometries. The metric-averaged star is step 5 of
+`TODO-curvilinear-geometry.md`.
 
-- Galerkin star: assembled once on the host from batched Jacobian calls;
-  the device metric data of plan B.3 (with distributed CG nodes) would
-  move it to a Kokkos kernel.
+- Galerkin and discrete geometric stars: assembled once on the host from
+  batched map and Jacobian calls; the device metric data of plan B.3 (with
+  distributed CG nodes) would move them to Kokkos kernels.
+- Discrete geometric star in 3D: the face-type construction (stars from
+  faces, and from dual faces) passes the patch test only where the faces
+  are planar; its face-local zero-sum correction cannot cancel the defect
+  of a twisted face. A global solve for the virtual face points (zero-sum
+  across all cells) may close that gap. Edge types (and every 2D star)
+  are exact on any cell. Dual faces cut at a wall are not corrected, and
+  dual cells cut at a wall use only domain dofs (no natural data), so the
+  dual-sourced stars are first order in the max norm there.
 - An `is_symmetric()` query on operators (plan G.3) is not added yet; the
-  Galerkin star's inverse direction uses CG on its mass matrix directly.
+  Galerkin and discrete geometric stars' inverse directions use CG on
+  their mass matrices directly.
 - Galerkin star with barycentric dual vertices: the dual-sourced direction
   integrates over the images of the reference dual boxes, not over the
   barycentric dual cells (`O(h^2)`).
@@ -97,8 +108,8 @@ materials. The discrete geometric and metric-averaged stars are steps 4 and
 - The same schemes for `BoundaryHodgeStar` (codimension-1 Whitney forms on
   the boundary faces; plan step 6, with full tensor materials).
 
-Done when: the discrete geometric and metric-averaged stars build on mapped
-geometries with the same identities as the Galerkin star.
+Done when: the metric-averaged star builds on mapped geometries with the
+same identities as the Galerkin star.
 
 ## Material boundary star
 
@@ -136,7 +147,7 @@ stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
 reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
 
-Steps 1 to 3 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
+Steps 1 to 4 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
 `stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
 coordinates of degree 1-3, with `VertexGeometry` for degree 1), with
 measures, coordinates, all de Rham maps and the interpolant integrated on the
@@ -144,17 +155,20 @@ curved cells, shift-periodic seams, reference-centre or barycentric dual
 vertices, orthogonal maps that keep the diagonal star (stretched spacing),
 Piola proxies, Python, checkpoints (an analytic mesh reloads without its
 map as its degree-2 interpolant), XDMF curvilinear meshes and curved plots
-in `declib.post`, and the Galerkin star on every map, with materials.
+in `declib.post`, and the Galerkin and discrete geometric stars on every
+map, with materials.
 Still to do on mapped geometries, by plan step:
 
-- the discrete geometric and metric-averaged stars (steps 4-5), materials
+- the metric-averaged star (step 5), materials
   with the diagonal star on orthogonal mapped geometries (`pair_average`
-  throws `TypeError`; the Galerkin star takes them), and the high-order
+  throws `TypeError`; the Galerkin and discrete geometric stars take
+  them), and the high-order
   star on orthogonal mapped geometries (after the plan);
 - the interior product, Lie derivative and `VelocityGradient` on mapped
   geometries (steps 7-8; they throw `TypeError`);
 - precomputed device metric data (plan B.3): measures, de Rham maps and
-  the Galerkin star are computed on the host from batched map calls, which
+  the Galerkin and discrete geometric stars are computed on the host from
+  batched map calls, which
   is enough while operators are assembled once; the CG nodes are
   replicated on every rank and should move to distributed, ghosted storage
   with it;
@@ -187,8 +201,10 @@ exact inverse (`HodgeOptions::sparse_from`). Still to do:
   both.
 
 Mapped geometries keep the `Geometry` interface. Non-orthogonal ones need
-the Galerkin star (or one of the other two). With it the Poisson problem
-converges at second order on curvilinear grids (`test_galerkin_star.cpp`).
+the Galerkin or discrete geometric star (or, later, the metric-averaged
+one). With either the Poisson problem converges at second order on
+curvilinear grids (`test_galerkin_star.cpp`,
+`test_discrete_geometric_star.cpp`).
 
 Done when: the remaining plan steps are in.
 
