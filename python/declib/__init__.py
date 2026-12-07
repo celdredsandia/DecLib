@@ -35,7 +35,7 @@ try:
         NaturalCondition,
         Side,
     )
-    from declib.geometry import DualPlacement, RectilinearGeometry
+    from declib.geometry import AnalyticGeometry, DualPlacement, RectilinearGeometry
     from declib.material import CoefficientAverage, Material, MaterialSeries
     from declib.io import CheckpointFile
     from declib.manifold import Connection, DiscreteManifold
@@ -191,6 +191,7 @@ __all__ = [
     "StagTopology",
     "Structure",
     "RectilinearGeometry",
+    "AnalyticGeometry",
     "Wedge",
     "apply_essential",
     "block_diag",

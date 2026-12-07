@@ -66,6 +66,11 @@ entries along an axis it spans or that is periodic, and :math:`N+1` along a
 non-periodic axis it does not span. ``trim_periodic=False`` keeps the
 datasets as saved.
 
+Meshes with a mapped geometry (:cpp:class:`declib::stag::AnalyticGeometry`)
+are not read yet: ``load_form`` raises ``ValueError`` for forms on them.
+Open the XDMF file written by ``write_xdmf`` in ParaView instead, which
+places the values on the curved grid (see :doc:`checkpointing`).
+
 :meth:`~declib.post.hdf5.FormData.coordinates` gives the point that
 represents each value: the centre of the primal cell named by the stratum,
 which is where the dual cell stored there crosses it (an element centre for

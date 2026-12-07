@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 
 from declib import _core
 from declib.core import Orientation
 from declib.forms import Bundle, BundleKind, Form, FormSpace, FormType
-from declib.geometry import RectilinearGeometry
+from declib.geometry import AnalyticGeometry, RectilinearGeometry, _batched
 from declib.manifold import DiscreteManifold
 from declib.mapping import GridMapping
 from declib.topology import StagTopology
@@ -124,16 +124,40 @@ class CheckpointFile:
         finally:
             self.end_step()
 
-    def load_manifold(self, name: str, ranks: Sequence[int] | None = None) -> DiscreteManifold:
+    def load_manifold(self, name: str, ranks: Sequence[int] | None = None, map: Callable | None = None,
+                      jacobian: Callable | None = None) -> DiscreteManifold:
         """Rebuild the mesh saved as ``name``.
 
         When the communicator has as many ranks as the run that saved the
         mesh, its decomposition is reused; otherwise PETSc chooses one.
         ``ranks`` (ranks per axis) overrides both.
+
+        A mesh with an :class:`~declib.geometry.AnalyticGeometry` needs its ``map``
+        (and optionally ``jacobian``) again, with the signatures of
+        :class:`~declib.geometry.AnalyticGeometry`; the map is checked against the
+        saved mesh. Mirror of :cpp:func:`declib::CheckpointFile::load_manifold`.
+
+        Raises
+        ------
+        TypeError
+            If ``map`` is missing for an analytic mesh, or given for a
+            rectilinear one.
+        RuntimeError
+            If ``map`` does not reproduce the saved mesh.
         """
-        topo_impl, geom_impl, man_impl, straight_on_primal = self._impl.load_manifold(name, list(ranks or []))
+        n = None
+        mapped = self._impl.mesh_geometry(name) == "analytic"
+        if mapped and map is not None:
+            n = self._impl.mesh_dimension(name)
+        topo_impl, geom_impl, man_impl, straight_on_primal = self._impl.load_manifold(
+            name, list(ranks or []),
+            None if map is None or n is None else _batched(map, n, (n,)),
+            None if jacobian is None or n is None else _batched(jacobian, n, (n, n)))
         topo = StagTopology._from_impl(topo_impl)
-        geom = RectilinearGeometry._from_impl(topo, geom_impl)
+        if mapped:
+            geom = AnalyticGeometry._from_impl(topo, geom_impl, map, jacobian)
+        else:
+            geom = RectilinearGeometry._from_impl(topo, geom_impl)
         mapping = GridMapping.straight_on_primal() if straight_on_primal else GridMapping.twisted_on_primal()
         M = DiscreteManifold._from_impl(topo, geom, mapping, man_impl)
         self._manifolds[name] = M

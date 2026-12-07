@@ -103,6 +103,9 @@ struct MeshInfo {
     Real origin[3] = {0, 0, 0};
     Complex uniform[3] = {Complex::Primal, Complex::Primal, Complex::Primal};
     bool straight_on_primal = true;
+    std::string geometry = "rectilinear"; // or "analytic": lengths, origin, uniform describe the reference grid
+    bool orthogonal = false;              // analytic: declared orthogonal map
+    Real checksum = 0;                    // analytic: fingerprint of the map (sum of weighted point images)
     std::vector<long long> ranks;
     std::vector<long long> ownership[3];
 
@@ -134,7 +137,11 @@ bool same_real(Real a, Real b) { return std::abs(a - b) <= 1e-12 * std::max<Real
 bool same_mesh(const MeshInfo& a, const MeshInfo& b)
 {
     if (a.dim != b.dim || a.stencil_width != b.stencil_width ||
-        a.straight_on_primal != b.straight_on_primal)
+        a.straight_on_primal != b.straight_on_primal || a.geometry != b.geometry)
+        return false;
+    if (a.geometry == "analytic" &&
+        (a.orthogonal != b.orthogonal ||
+         std::abs(a.checksum - b.checksum) > 1e-10 * std::max<Real>({Real(1), std::abs(a.checksum), std::abs(b.checksum)})))
         return false;
     for (int i = 0; i < a.dim; ++i)
         if (a.cells[i] != b.cells[i] || a.boundary[i] != b.boundary[i] || !same_real(a.lengths[i], b.lengths[i]) ||
@@ -143,24 +150,61 @@ bool same_mesh(const MeshInfo& a, const MeshInfo& b)
     return true;
 }
 
+// A fingerprint of an analytic map: a weighted sum, over the owned primal
+// n-cells, of the images of their reference centres and low corners. The
+// weights depend on the axis and on the global cell index (so the sum does
+// not depend on the decomposition, and symmetric perturbations do not cancel).
+template <int Dim>
+Real map_checksum(const stag::Topology<Dim>& topo, const stag::AnalyticGeometry<Dim>& g)
+{
+    PetscInt start[3] = {0, 0, 0}, count[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetCorners(topo.base_dm(), &start[0], &start[1], &start[2], &count[0], &count[1], &count[2],
+                                  nullptr, nullptr, nullptr));
+    std::vector<Real> xi, wt;
+    for (PetscInt k = start[2]; k < start[2] + (Dim > 2 ? count[2] : 1); ++k)
+        for (PetscInt j = start[1]; j < start[1] + (Dim > 1 ? count[1] : 1); ++j)
+            for (PetscInt i = start[0]; i < start[0] + count[0]; ++i) {
+                const PetscInt idx[3] = {i, j, k};
+                unsigned long long id = 0;
+                for (int a = Dim - 1; a >= 0; --a)
+                    id = id * static_cast<unsigned long long>(topo.options().cells[a]) + static_cast<unsigned long long>(idx[a]);
+                const Real w = 1 + static_cast<Real>((id * 2654435761ULL) % 1000ULL) / 1000;
+                for (int a = 0; a < Dim; ++a) xi.push_back(g.reference_axis(a).centre(static_cast<int>(idx[a])));
+                for (int a = 0; a < Dim; ++a) xi.push_back(g.reference_axis(a).vertex(static_cast<int>(idx[a])));
+                for (int r = 0; r < 2 * Dim; ++r) wt.push_back(w * static_cast<Real>(r % Dim + 1));
+            }
+    std::vector<Real> x(xi.size());
+    g.map(xi, x);
+    Real sum = 0;
+    for (std::size_t p = 0; p < x.size(); ++p) sum += wt[p] * x[p];
+    DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPIU_REAL, MPI_SUM, topo.comm()));
+    return sum;
+}
+
 template <int Dim>
 bool fill_info(const DiscreteManifold& M, MeshInfo& info)
 {
     const auto* topo = dynamic_cast<const stag::Topology<Dim>*>(&M.topology());
     if (!topo) return false;
     const auto* geom = dynamic_cast<const stag::RectilinearGeometry<Dim>*>(&M.geometry());
-    if (!geom)
-        throw TypeError("CheckpointFile: only meshes with a RectilinearGeometry can be saved; other geometries are not "
-                        "implemented yet");
+    const auto* mapped = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(&M.geometry());
+    if (!geom && !mapped)
+        throw TypeError("CheckpointFile: only meshes with a RectilinearGeometry or an AnalyticGeometry can be saved; "
+                        "other geometries are not implemented yet");
     const auto& o = topo->options();
     info.dim = Dim;
     const auto own = topo->ownership_ranges();
+    if (mapped) {
+        info.geometry = "analytic";
+        info.orthogonal = mapped->is_orthogonal() && Dim > 1;
+        info.checksum = map_checksum<Dim>(*topo, *mapped);
+    }
     for (int a = 0; a < Dim; ++a) {
         info.cells[a] = o.cells[a];
         info.boundary[a] = o.boundary[a];
-        info.lengths[a] = geom->length(a);
-        info.origin[a] = geom->origin(a);
-        info.uniform[a] = geom->uniform_complex(a);
+        info.lengths[a] = geom ? geom->length(a) : mapped->length(a);
+        info.origin[a] = geom ? geom->origin(a) : mapped->origin(a);
+        info.uniform[a] = geom ? geom->uniform_complex(a) : mapped->uniform_complex(a);
         info.ranks.push_back(static_cast<long long>(own[a].size()));
         info.ownership[a].assign(own[a].begin(), own[a].end());
     }
@@ -187,7 +231,11 @@ void write_mesh(PetscViewer v, const std::string& g, const MeshInfo& m)
     h::write_attr(v, g, "dual_boundary", std::string("extended")); // the only dual closure; kept for the layout
     h::write_attr(v, g, "stencil_width", m.stencil_width);
     h::write_attr(v, g, "mapping", std::string(m.straight_on_primal ? "straight_on_primal" : "twisted_on_primal"));
-    h::write_attr(v, g, "geometry", std::string("rectilinear"));
+    h::write_attr(v, g, "geometry", m.geometry);
+    if (m.geometry == "analytic") {
+        h::write_attr(v, g, "orthogonal", static_cast<long long>(m.orthogonal ? 1 : 0));
+        h::write_attr(v, g, "map_checksum", m.checksum);
+    }
     h::write_array_attr(v, g, "lengths", std::span<const Real>(m.lengths, static_cast<std::size_t>(m.dim)));
     std::string u;
     for (int a = 0; a < m.dim; ++a) u += std::string(a ? "," : "") + (m.uniform[a] == Complex::Dual ? "dual" : "primal");
@@ -205,8 +253,13 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
     if (h::read_string_attr(v, g, "backend") != "stag") throw Error("checkpoint file: unsupported backend in " + g);
     // Format version 1 wrote "uniform": a rectilinear geometry with uniform primal cells.
     const std::string geometry = h::read_string_attr(v, g, "geometry");
-    if (geometry != "uniform" && geometry != "rectilinear")
+    if (geometry != "uniform" && geometry != "rectilinear" && geometry != "analytic")
         throw Error("checkpoint file: unsupported geometry in " + g);
+    m.geometry = geometry == "uniform" ? std::string("rectilinear") : geometry;
+    if (geometry == "analytic") {
+        m.orthogonal = h::read_int_attr(v, g, "orthogonal") != 0;
+        m.checksum = h::read_real_attr(v, g, "map_checksum");
+    }
     m.dim = static_cast<int>(h::read_int_attr(v, g, "dim"));
     if (m.dim < 1 || m.dim > 3) throw Error("checkpoint file: bad dimension in " + g);
     const auto cells = h::read_int_array_attr(v, g, "cells");
@@ -222,7 +275,7 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
         m.origin[a] = origin[static_cast<std::size_t>(a)];
         m.boundary[a] = boundary_of(bnd[static_cast<std::size_t>(a)]);
     }
-    if (geometry == "rectilinear") {
+    if (geometry != "uniform") {
         const auto uni = split(h::read_string_attr(v, g, "uniform"), ',');
         if (uni.size() != cells.size()) throw Error("checkpoint file: inconsistent mesh attributes in " + g);
         for (int a = 0; a < m.dim; ++a) {
@@ -245,7 +298,8 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
 
 template <int Dim>
 std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const MeshInfo& m, bool reuse_layout,
-                                                       const std::vector<PetscInt>& ranks)
+                                                       const std::vector<PetscInt>& ranks, const MapFunction& map,
+                                                       const MapFunction& jacobian)
 {
     typename stag::Topology<Dim>::Options o;
     for (int a = 0; a < Dim; ++a) {
@@ -256,6 +310,24 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
     }
     o.stencil_width = static_cast<int>(m.stencil_width);
     auto topo = stag::Topology<Dim>::create(comm, o);
+    const GridMapping mapping =
+        m.straight_on_primal ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal();
+    if (m.geometry == "analytic") {
+        typename stag::AnalyticGeometry<Dim>::Options ao;
+        ao.map = map;
+        ao.jacobian = jacobian;
+        ao.orthogonal = m.orthogonal;
+        for (int a = 0; a < Dim; ++a) {
+            ao.lengths[a] = m.lengths[a];
+            ao.origin[a] = m.origin[a];
+            ao.uniform[a] = m.uniform[a];
+        }
+        auto ag = stag::AnalyticGeometry<Dim>::create(topo, ao);
+        const Real c = map_checksum<Dim>(*topo, *ag);
+        if (std::abs(c - m.checksum) > 1e-10 * std::max<Real>({Real(1), std::abs(c), std::abs(m.checksum)}))
+            throw Error("CheckpointFile::load_manifold: the map does not reproduce the saved mesh");
+        return DiscreteManifold::create(topo, ag, mapping);
+    }
     typename stag::RectilinearGeometry<Dim>::Options go;
     for (int a = 0; a < Dim; ++a) {
         go.lengths[a] = m.lengths[a];
@@ -541,6 +613,50 @@ struct CheckpointFile::Impl {
         DECLIB_PETSC(VecScatterEnd(nb.scatter, nb.nat, bv, INSERT_VALUES, SCATTER_REVERSE));
     }
 
+    // The images of the reference midpoints of every primal cell (the nodes
+    // of a degree-2 Lagrange interpolant of the map), one dataset per stratum
+    // in <g>/coordinates, in the layout of form datasets; on a periodic axis
+    // the last plane is the image of plane N, not a copy of plane 0.
+    template <int Dim>
+    bool write_coordinates(const DiscreteManifold& M, const std::string& g)
+    {
+        const auto* ag = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(&M.geometry());
+        const auto* topo = dynamic_cast<const stag::Topology<Dim>*>(&M.topology());
+        if (!ag || !topo) return false;
+        for (unsigned axes = 0; axes < (1u << Dim); ++axes) {
+            DM da = io::detail::create_stratum_dmda(topo->base_dm(), axes, Dim, Dim);
+            Vec dv;
+            DECLIB_PETSC(DMCreateGlobalVector(da, &dv));
+            PetscInt c0[3] = {0, 0, 0}, cn[3] = {1, 1, 1};
+            DECLIB_PETSC(DMDAGetCorners(da, &c0[0], &c0[1], &c0[2], &cn[0], &cn[1], &cn[2]));
+            std::vector<Real> xi;
+            for (PetscInt k = c0[2]; k < c0[2] + cn[2]; ++k)
+                for (PetscInt j = c0[1]; j < c0[1] + cn[1]; ++j)
+                    for (PetscInt i = c0[0]; i < c0[0] + cn[0]; ++i) {
+                        const PetscInt idx[3] = {i, j, k};
+                        for (int a = 0; a < Dim; ++a) {
+                            const stag::AxisGrid& r = ag->reference_axis(a);
+                            const int e = static_cast<int>(idx[a]);
+                            xi.push_back((axes >> a) & 1u ? Real(0.5) * (r.vertex(e) + r.vertex(e + 1)) : r.vertex(e));
+                        }
+                    }
+            std::vector<Real> x(xi.size());
+            ag->map(xi, x);
+            PetscScalar* p;
+            DECLIB_PETSC(VecGetArray(dv, &p));
+            std::copy(x.begin(), x.end(), p);
+            DECLIB_PETSC(VecRestoreArray(dv, &p));
+            DECLIB_PETSC(PetscObjectSetName(reinterpret_cast<PetscObject>(dv), stratum_name(axes, Dim).c_str()));
+            {
+                GroupScope gs(viewer, g + "/coordinates");
+                DECLIB_PETSC(VecView(dv, viewer));
+            }
+            DECLIB_PETSC(VecDestroy(&dv));
+            DECLIB_PETSC(DMDestroy(&da));
+        }
+        return true;
+    }
+
     void write_domain(const Form& f, const std::string& g)
     {
         const int n = f.space().manifold().dimension();
@@ -755,14 +871,30 @@ void CheckpointFile::save(const DiscreteManifold& M, const std::string& name)
             throw Error("CheckpointFile: a different mesh is already saved as '" + name + "' in " + impl_->path);
     } else {
         write_mesh(impl_->viewer, g, info);
+        if (info.geometry == "analytic")
+            (void)(impl_->write_coordinates<1>(M, g) || impl_->write_coordinates<2>(M, g) ||
+                   impl_->write_coordinates<3>(M, g));
     }
     impl_->remember(M, name);
 }
 
 std::shared_ptr<const DiscreteManifold> CheckpointFile::load_manifold(const std::string& name, std::vector<PetscInt> ranks)
 {
+    return load_manifold(name, MapFunction{}, MapFunction{}, std::move(ranks));
+}
+
+std::shared_ptr<const DiscreteManifold> CheckpointFile::load_manifold(const std::string& name, const MapFunction& map,
+                                                                      const MapFunction& jacobian,
+                                                                      std::vector<PetscInt> ranks)
+{
     impl_->require_open();
     const MeshInfo m = read_mesh(impl_->viewer, mesh_group(name));
+    if (m.geometry == "analytic" && !map)
+        throw TypeError("CheckpointFile::load_manifold: mesh '" + name +
+                        "' has an AnalyticGeometry; pass its map (rebuilding it from the saved coordinates is not "
+                        "implemented yet)");
+    if (m.geometry != "analytic" && map)
+        throw TypeError("CheckpointFile::load_manifold: mesh '" + name + "' is rectilinear and takes no map");
     if (!ranks.empty() && ranks.size() != static_cast<std::size_t>(m.dim))
         throw Error("CheckpointFile::load_manifold: need one rank count per axis");
     int size;
@@ -776,9 +908,9 @@ std::shared_ptr<const DiscreteManifold> CheckpointFile::load_manifold(const std:
     const bool reuse = ranks.empty() && have_layout && saved == size;
     std::shared_ptr<const DiscreteManifold> M;
     switch (m.dim) {
-    case 1: M = build_manifold<1>(impl_->comm, m, reuse, ranks); break;
-    case 2: M = build_manifold<2>(impl_->comm, m, reuse, ranks); break;
-    default: M = build_manifold<3>(impl_->comm, m, reuse, ranks); break;
+    case 1: M = build_manifold<1>(impl_->comm, m, reuse, ranks, map, jacobian); break;
+    case 2: M = build_manifold<2>(impl_->comm, m, reuse, ranks, map, jacobian); break;
+    default: M = build_manifold<3>(impl_->comm, m, reuse, ranks, map, jacobian); break;
     }
     impl_->remember(*M, name);
     return M;
@@ -845,6 +977,18 @@ std::vector<std::string> CheckpointFile::manifolds() const
 {
     impl_->require_open();
     return h::child_groups(impl_->viewer, "/meshes");
+}
+
+int CheckpointFile::mesh_dimension(const std::string& name) const
+{
+    impl_->require_open();
+    return read_mesh(impl_->viewer, mesh_group(name)).dim;
+}
+
+std::string CheckpointFile::mesh_geometry(const std::string& name) const
+{
+    impl_->require_open();
+    return read_mesh(impl_->viewer, mesh_group(name)).geometry;
 }
 
 std::vector<std::string> CheckpointFile::forms() const
@@ -953,7 +1097,17 @@ void CheckpointFile::write_xdmf(const std::string& xdmf_path) const
                               const std::string& gname) {
             o << indent << "<Grid Name=\"" << gname << "\" GridType=\"Uniform\">\n";
             if (t) o << indent << "  <Time Value=\"" << std::setprecision(17) << *t << "\"/>\n";
-            if (m.dual_uniform()) {
+            if (m.geometry == "analytic") {
+                // Curvilinear: the saved vertex images (x first in each point).
+                std::vector<long long> cd = pts;
+                cd.push_back(m.dim);
+                o << indent << "  <Topology TopologyType=\"" << m.dim << "DSMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
+                o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "XYZ" : "XY") << "\">\n";
+                o << indent << "    <DataItem Dimensions=\"" << join(cd)
+                  << "\" NumberType=\"Float\" Precision=\"8\" Format=\"HDF\">" << h5 << ":" << mesh_group(mesh)
+                  << "/coordinates/vertex</DataItem>\n";
+                o << indent << "  </Geometry>\n";
+            } else if (m.dual_uniform()) {
                 // Irregular boundary cells: list the vertex planes of every axis (x first).
                 o << indent << "  <Topology TopologyType=\"" << m.dim << "DRectMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
                 o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "VXVYVZ" : "VXVY") << "\">\n";
@@ -1079,6 +1233,11 @@ MPI_Comm CheckpointFile::comm() const noexcept { return MPI_COMM_NULL; }
 PetscViewer CheckpointFile::viewer() const noexcept { return nullptr; }
 void CheckpointFile::save(const DiscreteManifold&, const std::string&) { no_hdf5(); }
 std::shared_ptr<const DiscreteManifold> CheckpointFile::load_manifold(const std::string&, std::vector<PetscInt>) { no_hdf5(); }
+std::shared_ptr<const DiscreteManifold> CheckpointFile::load_manifold(const std::string&, const MapFunction&,
+                                                                      const MapFunction&, std::vector<PetscInt>)
+{
+    no_hdf5();
+}
 void CheckpointFile::save(const Form&, const std::string&) { no_hdf5(); }
 void CheckpointFile::save(const Form&, const std::string&, Real) { no_hdf5(); }
 void CheckpointFile::begin_step(Real) { no_hdf5(); }
@@ -1088,6 +1247,8 @@ void CheckpointFile::load(Form&, const std::string&, std::optional<int>) { no_hd
 Form CheckpointFile::load_at_time(const SpacePtr&, const std::string&, Real) { no_hdf5(); }
 void CheckpointFile::truncate(const std::string&, int) { no_hdf5(); }
 std::vector<std::string> CheckpointFile::manifolds() const { no_hdf5(); }
+int CheckpointFile::mesh_dimension(const std::string&) const { no_hdf5(); }
+std::string CheckpointFile::mesh_geometry(const std::string&) const { no_hdf5(); }
 std::vector<std::string> CheckpointFile::forms() const { no_hdf5(); }
 FormType CheckpointFile::form_type(const std::string&) const { no_hdf5(); }
 bool CheckpointFile::is_boundary_form(const std::string&) const { no_hdf5(); }

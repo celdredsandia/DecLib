@@ -122,6 +122,17 @@ machines with fewer cores.
    and second-order convergence of the Hodge Laplacian (periodic, every
    degree) and of the Poisson problem (bounded, every layout), on both
    mappings.
+``test_mapped_geometry.cpp``
+   :cpp:class:`declib::stag::AnalyticGeometry`: the identity map reproduces
+   :cpp:class:`declib::stag::RectilinearGeometry` (measures, coordinates,
+   de Rham maps, on every layout), :math:`d` commutes with the de Rham map
+   on a curved periodic grid, the measures of every degree tile a polar
+   annulus (exact areas and arc lengths) and a perturbed periodic square,
+   the finite-difference Jacobian, the interpolant inverts the map, the
+   diagonal star on an orthogonal stretched map (:math:`\star\star = \pm 1`)
+   and the ``TypeError`` cases on a non-orthogonal one, rejection of
+   orientation-reversing, non shift-periodic and falsely orthogonal maps,
+   and the checkpoint round trip with the map check and the XDMF output.
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant
    materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`

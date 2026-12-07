@@ -24,7 +24,10 @@ class Form;
 /// @brief Where dual vertices are placed inside primal top-dimensional cells.
 enum class DualPlacement {
     Circumcentric, ///< At circumcentres; makes the diagonal Hodge star consistent on orthogonal grids.
-    Barycentric    ///< At barycentres; always inside the cell.
+    Barycentric,   ///< At barycentres; always inside the cell.
+    /// At the images of the reference cell centres under the map of a
+    /// MappedGeometry; dual cells are the images of the reference dual cells.
+    ReferenceCentre
 };
 
 /**

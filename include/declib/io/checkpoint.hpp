@@ -15,6 +15,7 @@
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/geometry/mapped_geometry.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 
 namespace declib {
@@ -58,9 +59,21 @@ enum class FileMode {
  *   "ghosted", "none" per axis, comma separated), `dual_boundary`
  *   (always "extended"), `stencil_width`, `mapping`
  *   ("straight_on_primal" or "twisted_on_primal"), `geometry`
- *   ("rectilinear"), `lengths`, `origin`, `uniform` (the complex with
- *   uniform cells, "primal" or "dual" per axis, comma separated), and the decomposition that wrote it, `ranks` and
+ *   ("rectilinear" or "analytic"), `lengths`, `origin`, `uniform` (the complex with
+ *   uniform cells, "primal" or "dual" per axis, comma separated; for an
+ *   analytic geometry they describe its reference grid), and the decomposition that wrote it, `ranks` and
  *   `ownership_x`, `ownership_y`, `ownership_z` (elements per rank).
+ * - A mesh with an analytic geometry (stag::AnalyticGeometry) also has the
+ *   attributes `orthogonal` (1 for a map declared orthogonal) and
+ *   `map_checksum` (a fingerprint of the map, checked on loading), and a
+ *   subgroup `coordinates` with one dataset per stratum, named like form
+ *   datasets, holding the physical coordinates of the image of the
+ *   reference midpoint of every primal cell (vertices, edge and face
+ *   midpoints, element centres: the nodes of the degree-2 Lagrange
+ *   interpolant of the map), with \f$n\f$ components. Along a periodic
+ *   axis the last plane of these datasets is the image of plane \f$N\f$,
+ *   shifted by the period, not a copy of plane 0. The map itself is not
+ *   saved: load_manifold() needs it again.
  * - `/forms/<form>` is a group with the attributes `mesh`, `degree`,
  *   `orientation`, `complex`, `bundle_kind`, `bundle_rank`,
  *   `fiber_orientation`, `boundary_space` (1 for a BoundaryFormSpace),
@@ -93,8 +106,8 @@ enum class FileMode {
  *
  * Essential conditions belong to spaces and are not saved: a form saved
  * from a space with conditions loads into a space with or without them.
- * Only rectilinear geometries and trivial connections exist, so a mesh is
- * fully described by the attributes above.
+ * Connections are trivial, so a rectilinear mesh is fully described by
+ * the attributes above; an analytic mesh also needs its map.
  *
  * Files of version 1 load too: their meshes have `geometry` "uniform" and
  * no `uniform` attribute, and load as rectilinear geometries with uniform
@@ -141,7 +154,8 @@ public:
      * Saving a mesh again under the same name is allowed when it is the
      * same mesh (as after a restart in FileMode::Append), and does nothing.
      * @throws Error if a different mesh is saved under @p name.
-     * @throws TypeError for a manifold that is not a structured grid with a rectilinear geometry.
+     * @throws TypeError for a manifold that is not a structured grid with a
+     *         rectilinear or analytic geometry.
      */
     void save(const DiscreteManifold& M, const std::string& name);
 
@@ -156,6 +170,23 @@ public:
      * @param ranks Ranks per axis, overriding both; empty to choose as above.
      */
     [[nodiscard]] std::shared_ptr<const DiscreteManifold> load_manifold(const std::string& name,
+                                                                        std::vector<PetscInt> ranks = {});
+
+    /**
+     * @brief Rebuild a mesh with an analytic geometry saved as @p name.
+     *
+     * The map is not saved, so it is passed again; the rebuilt geometry is a
+     * stag::AnalyticGeometry with the saved reference grid and @p map.
+     *
+     * @param name     Mesh name.
+     * @param map      The map \f$\Phi\f$ (see stag::AnalyticGeometry::Options::map).
+     * @param jacobian Its Jacobian, or empty for finite differences.
+     * @param ranks    Ranks per axis, as in load_manifold(const std::string&, std::vector<PetscInt>).
+     * @throws TypeError if the mesh is rectilinear.
+     * @throws Error if @p map does not reproduce the saved mesh (its checksum differs).
+     */
+    [[nodiscard]] std::shared_ptr<const DiscreteManifold> load_manifold(const std::string& name, const MapFunction& map,
+                                                                        const MapFunction& jacobian = {},
                                                                         std::vector<PetscInt> ranks = {});
 
     /**
@@ -217,6 +248,19 @@ public:
 
     /// @brief Names of the saved meshes, sorted.
     [[nodiscard]] std::vector<std::string> manifolds() const;
+
+    /**
+     * @brief Dimension of the saved mesh @p name.
+     * @throws Error if there is no such mesh.
+     */
+    [[nodiscard]] int mesh_dimension(const std::string& name) const;
+
+    /**
+     * @brief Geometry kind of the saved mesh @p name: "rectilinear" (also for
+     *        format version 1 files) or "analytic" (load it with its map).
+     * @throws Error if there is no such mesh.
+     */
+    [[nodiscard]] std::string mesh_geometry(const std::string& name) const;
 
     /// @brief Names of the saved forms, sorted.
     [[nodiscard]] std::vector<std::string> forms() const;

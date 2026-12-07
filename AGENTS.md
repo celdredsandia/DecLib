@@ -28,6 +28,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/stag/stencil.*` | Stencil engine for d and the diagonal star (Kokkos apply, COO assembly) |
 | `src/stag/interior.*` | Extrusion interior product kernel (reconstructions, linearization, assembly) |
 | `src/stag/cup.*` | Cubical cup product kernel and fiber products |
+| `src/stag/reference_grid.hpp` | Quadrature loops over a rectilinear reference grid, shared by the rectilinear and analytic geometries (de Rham maps, interpolant) |
 | `python/src/core.cpp` | pybind11 extension `declib._core` (thin handles) |
 | `python/declib/` | Pure-Python API mirroring the C++ classes |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |

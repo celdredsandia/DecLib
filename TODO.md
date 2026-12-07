@@ -8,7 +8,9 @@ move finished capabilities into the status list of `README.md` (see
 
 Interfaces that are declared but not implemented throw when they are built:
 `HodgeScheme::Galerkin`, `HodgeScheme::HighOrder` with a material or on
-`BoundaryHodgeStar`,
+`BoundaryHodgeStar`, the diagonal Hodge star, materials, the interior
+product and the operators built on it, `ProxyReconstruction` and
+`VelocityGradient` on mapped geometries (non-orthogonal ones, for the star),
 `CovariantExteriorDerivative` with a connection whose transport is not the
 identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
@@ -115,9 +117,31 @@ stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
 reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
 
+Step 1 is done: `MappedGeometry` and `stag::AnalyticGeometry` (the image
+of a rectilinear reference grid under a smooth map, with measures,
+coordinates, all de Rham maps and the interpolant integrated on the curved
+cells, shift-periodic maps, orthogonal maps that keep the diagonal star,
+which is how stretched spacing is done, Python, checkpoints and XDMF
+curvilinear meshes). Still to do on mapped geometries, by plan step:
+
+- `PolynomialGeometry` (CG coordinates of degree 1-3) and `VertexGeometry`
+  (step 2); with it, a mapped mesh saved in a checkpoint reloads without its
+  map (from the saved degree-2 coordinate nodes), where now
+  `load_manifold` needs the map again;
+- `declib.post` reading and plotting mapped meshes (step 2; it raises
+  `ValueError` now), and XDMF subdivision of curved cells;
+- Hodge stars for non-orthogonal maps (steps 3-5), materials on mapped
+  geometries (step 3; `pair_average` throws `TypeError`), and the
+  high-order star on orthogonal mapped geometries (after the plan);
+- the interior product, Lie derivative, `ProxyReconstruction` and
+  `VelocityGradient` on mapped geometries (steps 7-8; they throw
+  `TypeError`);
+- precomputed device metric data (plan B.3): step 1 computes measures and
+  de Rham maps on the host from the map, which is enough until the stars
+  need Jacobians on the device (step 3).
+
 `stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
-primal or uniform dual cells per bounded axis) is the only geometry; it
-replaced `UniformGeometry`, and every operator works on both layouts,
+primal or uniform dual cells per bounded axis) replaced `UniformGeometry`, and every operator works on both layouts,
 including the high-order Hodge stars. Decisions recorded from the plan
 (2026-12-06): the dual-uniform layout has `h = L / (N + 1)`, `3h/2` primal
 cells at the walls with their dual vertex `h` from the wall, and `uniform`
@@ -131,12 +155,10 @@ exact inverse (`HodgeOptions::sparse_from`). Still to do:
   walls (its piecewise constant density on the `3h/2` cells), and WENO5 of
   dual-hosted 0-forms is second order there (the trace that splits the cut
   cells of `d alpha`); a higher-order trace or upwind cell value would lift
-  both;
-- stretched (non-uniform) tensor-product spacing, as part of curvilinear grids;
-- mapped (curvilinear) geometry from a smooth map of the reference grid.
+  both.
 
-Both keep the `Geometry` interface. Mapped geometries are not orthogonal,
-so they need the Galerkin star.
+Mapped geometries keep the `Geometry` interface. Non-orthogonal ones need
+the Galerkin star (or one of the other two).
 
 Done when: the Hodge Laplacian and Poisson solves converge at second order
 on a curvilinear grid.

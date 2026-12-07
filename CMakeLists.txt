@@ -110,6 +110,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/stencil.cpp
     src/stag/hodge_high_order.cpp
     src/stag/topology.cpp
+    src/stag/analytic_geometry.cpp
     src/stag/rectilinear_geometry.cpp
   )
   add_library(DecLib::declib ALIAS declib)
