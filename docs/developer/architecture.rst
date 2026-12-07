@@ -49,7 +49,11 @@ Each layer depends only on the layers below it.
        :cpp:class:`declib::GridMapping` + :cpp:class:`declib::Geometry`;
        geometries are rectilinear (:cpp:class:`declib::stag::RectilinearGeometry`)
        or mapped (:cpp:class:`declib::MappedGeometry`, the image of a
-       rectilinear reference grid, as :cpp:class:`declib::stag::AnalyticGeometry`)
+       rectilinear reference grid; on structured grids
+       :cpp:class:`declib::stag::GridMappedGeometry` holds the reference grid,
+       measures, de Rham maps and barycentric duals, and
+       :cpp:class:`declib::stag::AnalyticGeometry` and
+       :cpp:class:`declib::stag::PolynomialGeometry` supply the map)
    * - Backends
      - ``declib::stag`` (``DMStag``, stencil kernels) now; ``declib::plex`` later
    * - External

@@ -152,8 +152,6 @@ class MappedGeometry(Geometry):
     :func:`VertexGeometry`.
     """
 
-    topology: StagTopology
-
     def map(self, xi) -> np.ndarray:
         """Physical coordinates of the reference points ``xi`` (shape ``(P, n)``)."""
         n = self.topology.dimension
@@ -267,7 +265,7 @@ class PolynomialGeometry(MappedGeometry):
     ----------
     topology : StagTopology
         The structured complex.
-    nodes : array_like, optional
+    nodes : numpy.ndarray, optional
         Node coordinates of shape ``(n_x, n_y[, n_z], n)`` (``indexing="ij"``),
         at the reference positions :meth:`reference_nodes` gives.
     map : callable, optional
@@ -275,8 +273,16 @@ class PolynomialGeometry(MappedGeometry):
         nodes (polynomials of the degree are reproduced exactly).
     degree : int, optional
         1, 2 (default) or 3.
-    lengths, origin, uniform, orthogonal, dual_placement
-        As for :class:`AnalyticGeometry`.
+    lengths, origin : sequence of float, optional
+        The reference box; defaults to the unit box at the origin.
+    uniform : sequence of str, optional
+        The complex with uniform reference cells along each axis, as for
+        :class:`RectilinearGeometry`.
+    orthogonal : bool, optional
+        Declare that the Jacobian has orthogonal columns; checked on creation.
+    dual_placement : DualPlacement, optional
+        :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
+        :attr:`DualPlacement.BARYCENTRIC`.
 
     Raises
     ------
@@ -345,7 +351,7 @@ def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | 
     ----------
     topology : StagTopology
         The structured complex.
-    vertices : array_like
+    vertices : numpy.ndarray
         Vertex coordinates of shape ``(N_x + 1, N_y + 1[, N_z + 1], n)``
         (``indexing="ij"``), including the last plane of a periodic axis.
     lengths, origin, uniform, orthogonal, dual_placement

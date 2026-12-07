@@ -328,7 +328,7 @@ def mesh_entities(mesh, complex: str, k: int, part: str = "all", include_half_ce
         (pieces, f, 4, dim; for ``k >= 2``, the faces of each piece) are
         what a plot draws: one segment or face per piece on a rectilinear
         mesh, and on a mapped mesh the curved pieces split at the primal
-        planes and into :data:`CURVE_SEGMENTS` parts, mapped. All points,
+        planes and into ``CURVE_SEGMENTS`` parts, mapped. All points,
         weights, tangents and normals are physical on a mapped mesh, where
         the quadrature rule is applied on each part of a piece between the
         primal planes it crosses.

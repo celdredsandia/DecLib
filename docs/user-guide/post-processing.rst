@@ -66,10 +66,26 @@ entries along an axis it spans or that is periodic, and :math:`N+1` along a
 non-periodic axis it does not span. ``trim_periodic=False`` keeps the
 datasets as saved.
 
-Meshes with a mapped geometry (:cpp:class:`declib::stag::AnalyticGeometry`)
-are not read yet: ``load_form`` raises ``ValueError`` for forms on them.
-Open the XDMF file written by ``write_xdmf`` in ParaView instead, which
-places the values on the curved grid (see :doc:`checkpointing`).
+Meshes with a mapped geometry load too (see :doc:`structured-grids`). A
+:class:`~declib.post.hdf5.MeshData` of a mapped mesh (``mesh.mapped``)
+describes the rectilinear *reference* grid with its usual fields and adds the
+CG coordinate nodes and their degree: the saved nodes of a
+:cpp:class:`declib::stag::PolynomialGeometry`, or, for an
+:cpp:class:`declib::stag::AnalyticGeometry`, the degree-2 interpolant of the
+saved coordinates (the geometry a reload without the map gives).
+:meth:`~declib.post.hdf5.MeshData.map` and
+:meth:`~declib.post.hdf5.MeshData.jacobian` evaluate the coordinates with
+NumPy (:mod:`declib.post.curvilinear`), as the library does: periodic seams
+wrap with their shift and the map is reflected beyond the walls. On a mapped
+mesh, coordinates are physical points, measures are those of the curved
+cells (by Gauss quadrature on each part of a cell between primal planes),
+:func:`~declib.post.fields.proxy` applies the Piola maps of
+:cpp:class:`declib::ProxyReconstruction`, and every plot draws the curved
+grid: pseudocolour plots and pyvista grids use the mapped vertices
+(``StructuredGrid`` in 3D), and mesh plots draw curved edges and faces as
+polylines and small patches. Dual cells are always read as the images of the
+reference dual cells, also for a mesh with barycentric dual vertices (an
+:math:`O(h^2)` difference in coordinates and measures).
 
 :meth:`~declib.post.hdf5.FormData.coordinates` gives the point that
 represents each value: the centre of the primal cell named by the stratum,

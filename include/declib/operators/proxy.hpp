@@ -63,15 +63,28 @@ enum class ProxyLocation {
  * boundary) 2/3 against 1/3 for its neighbour, which keeps it exact for
  * affine fields and second order.
  *
+ * **Mapped geometries.** On a stag::GridMappedGeometry the same scheme runs
+ * on the reference grid (the pulled-back cochain divided by reference
+ * measures), and the reference proxy is mapped at each target point with
+ * the Piola map of the reading: \f$u = J^{-T}\hat u\f$ (OneForm),
+ * \f$F = J\hat F/\det J\f$ (NMinusOneForm), and the inverse transpose of
+ * the \f$k\f$-th compound matrix of \f$J\f$ on the coefficients
+ * (Components; \f$1/\det J\f$ for an \f$n\f$-form). \f$J\f$ is the
+ * Jacobian at the reference centre (Cells) or its mean over the elements
+ * around the vertex inside the domain (Vertices). Constant fields on affine
+ * maps are reproduced exactly; with barycentric dual vertices the targets
+ * of ProxyLocation::Cells stay at the reference-centre images.
+ *
  * Its matrix is assembled once at creation; apply() is a matrix-vector
- * product. Only rectilinear geometries are supported.
+ * product. Rectilinear and structured mapped geometries are supported.
  */
 class ProxyReconstruction final : public LinearOperator {
 public:
     /**
      * @brief Reconstruct forms of @p domain read as @p kind at @p at.
      * @throws TypeError if @p kind does not fit the degree (see above), for
-     *         a boundary space, or for a geometry other than a uniform one.
+     *         a boundary space, or for a geometry other than a rectilinear or
+     *         structured mapped one.
      */
     [[nodiscard]] static std::shared_ptr<const ProxyReconstruction>
     create(SpacePtr domain, FieldKind kind, ProxyLocation at = ProxyLocation::Cells);

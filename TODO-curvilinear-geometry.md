@@ -682,6 +682,22 @@ Each step is its own pull request on a new branch:
 2. `PolynomialGeometry` (CG degrees 1–3, `VertexGeometry`), the
    barycentric dual placement, periodic seams, Piola
    proxies, XDMF curvilinear output, `declib.post` curved plots, K.1, K.8.
+   **Done.** As built: `stag::GridMappedGeometry<Dim>` holds what every
+   mapped structured geometry shares (reference grid, measures, de Rham
+   maps, interpolant, barycentric duals), with `AnalyticGeometry` and
+   `PolynomialGeometry` supplying the map; nodes are replicated on every
+   rank; beyond a wall the CG map is extended by point reflection
+   (`2 Phi(xi_w) - Phi(xi*)`); barycentric dual cells are unions of
+   multilinear patches through face barycentres, one per primal n-cell
+   crossed, on every mapped geometry; checkpoints add geometry kind
+   `"polynomial"` (`degree`, `nodes`) and `dual_placement`, still format
+   version 2; an analytic mesh reloads without its map as the degree-2
+   interpolant of its saved coordinates. Deferred to `TODO.md`: XDMF
+   subdivision of curved cells together with `ProxyLocation::Nodes`
+   (the XDMF mesh joins vertices with straight edges), distributed node
+   storage (with B.3 in step 3), and the interpolant, proxies and
+   `declib.post` reading barycentric dual cells at the reference centres
+   (`O(h^2)`).
 3. Star framework (G) and the Galerkin star, both directions, materials,
    KSP inverse, contract; K.2–K.6 for Galerkin.
 4. Discrete geometric star (including the 2D derivation).

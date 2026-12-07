@@ -57,11 +57,14 @@ public:
         std::array<Real, Dim> lengths{}; ///< Reference extent \f$L_a\f$ per axis; zero entries mean 1.
         std::array<Real, Dim> origin{};  ///< Low corner of the reference box.
         /// Complex with uniform reference cells along each axis; ignored on periodic axes.
-        std::array<Complex, Dim> uniform = ReferenceGrid<Dim>::default_uniform();
+        std::array<Complex, Dim> uniform = default_uniform();
         /// Declare that the columns of the Jacobian are orthogonal (checked by create()).
         bool orthogonal = false;
         /// DualPlacement::ReferenceCentre (default) or DualPlacement::Barycentric (see GridMappedGeometry).
         DualPlacement dual_placement = DualPlacement::ReferenceCentre;
+
+        /// @brief Complex::Primal on every axis.
+        static constexpr std::array<Complex, Dim> default_uniform() { return ReferenceGrid<Dim>::default_uniform(); }
     };
 
     /**

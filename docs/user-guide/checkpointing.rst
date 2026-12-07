@@ -65,15 +65,24 @@ spaces and are not saved. The natural boundary data of a form hosted on the
 dual complex (:cpp:func:`declib::Form::boundary_values`) is saved with the
 form when it has any, and loaded with it.
 
-A mesh with a mapped geometry (:cpp:class:`declib::stag::AnalyticGeometry`,
-see :doc:`structured-grids`) saves its reference grid, the physical
-coordinates of its cells and a fingerprint of the map, but not the map
-itself, which is code. Pass the map (and its Jacobian, if any) to
-``load_manifold`` again; it throws if the map does not reproduce the saved
-mesh, and ``TypeError`` if the map is missing for a mapped mesh or given for
-a rectilinear one. ``mesh_geometry(name)`` returns ``"rectilinear"`` or
-``"analytic"`` and ``mesh_dimension(name)`` the dimension, so a program can
-tell which it needs:
+A mesh with a :cpp:class:`declib::stag::PolynomialGeometry` (or a
+:cpp:struct:`declib::stag::VertexGeometry`, see :doc:`structured-grids`)
+saves its reference grid, degree, dual placement and coordinate nodes, and
+``load_manifold`` rebuilds the same geometry. A mesh with an
+:cpp:class:`declib::stag::AnalyticGeometry` saves its reference grid, the
+physical coordinates of its cells and a fingerprint of the map, but not the
+map itself, which is code. Pass the map (and its Jacobian, if any) to
+``load_manifold`` again to get the analytic geometry back; it throws if the
+map does not reproduce the saved mesh. Without the map, the mesh comes back
+as the degree-2 :cpp:class:`~declib::stag::PolynomialGeometry` interpolating
+the saved coordinates (the images of the reference midpoints of every primal
+cell), with the same reference grid and dual placement, so a file can be
+read without the code that wrote it (forms load into it unchanged; the
+geometry differs from the map by the interpolation error). Passing a map for
+a non-analytic mesh, or a Jacobian without a map, throws ``TypeError``.
+``mesh_geometry(name)`` returns ``"rectilinear"``, ``"analytic"`` or
+``"polynomial"`` and ``mesh_dimension(name)`` the dimension, so a program can
+tell which it has:
 
 .. code-block:: python
 
@@ -156,7 +165,9 @@ and a fiber of rank :math:`r` (index ``b * r + c``), or is scalar when
 :math:`m r = 1`. The reconstruction averages the two neighbouring cell
 values along each axis of the cell, so it is exact for constant fields,
 second order on uniform grids, and first order in the layer next to a
-non-periodic boundary. The operator is linear and assemblable; its
+non-periodic boundary. On a mapped geometry the reconstruction runs on the
+reference grid and the result is mapped with the Piola map of the reading
+(see :doc:`structured-grids`). The operator is linear and assemblable; its
 transpose maps point values back to cochains.
 
 .. code-block:: cpp
@@ -187,7 +198,9 @@ the datasets of the HDF5 file without copying them:
   ``3DCoRectMesh``), or a rectilinear grid listing its vertex planes
   (``2DRectMesh`` or ``3DRectMesh``) when an axis has uniform dual cells,
   or, for a mapped geometry, a curvilinear grid (``2DSMesh`` or
-  ``3DSMesh``) whose points are the saved vertex coordinates, with a temporal collection when any of its forms is a time series;
+  ``3DSMesh``) whose points are the saved vertex coordinates (curved cells
+  are drawn with straight edges between their vertices), with a temporal
+  collection when any of its forms is a time series;
 - forms stored on vertices become node data and forms stored on primal
   :math:`n`-cells become cell data: 0-forms, :math:`n`-forms and the
   proxies above;
@@ -239,10 +252,14 @@ the library knows is refused; files of version 1, which predate the
 - ``/meshes/<mesh>`` is a group whose attributes describe the mesh: cells,
   boundaries, lengths, origin, the complex with uniform cells per axis
   (``uniform``), mapping, and the decomposition that wrote it; a mapped
-  mesh adds ``orthogonal``, ``map_checksum`` and a subgroup
+  mesh adds ``orthogonal``, ``map_checksum``, ``dual_placement``
+  (``"reference_centre"`` or ``"barycentric"``) and a subgroup
   ``coordinates`` with the physical coordinates of every primal cell's
   reference midpoint, one dataset per stratum (on a periodic axis its
-  last plane is the image of plane :math:`N`, not a copy of plane 0);
+  last plane is the image of plane :math:`N`, not a copy of plane 0); a
+  polynomial mesh also has ``degree`` and a dataset ``nodes`` of shape
+  (:math:`pN_z+1`, :math:`pN_y+1`, :math:`pN_x+1`, n) with all its
+  coordinate nodes;
 - ``/forms/<form>`` is a group whose attributes give the form's mesh and
   type, with one dataset per stratum named after the primal cells that
   store the values (``vertex``, ``edge_x``, ..., ``face_xy``, ...,
@@ -263,8 +280,7 @@ Datasets without it are not implemented yet (see ``TODO.md``).
 Restrictions
 ------------
 
-Only structured grids with a rectilinear or analytic geometry are saved;
-saving another manifold throws ``TypeError``. :mod:`declib.post` does not
-read mapped meshes yet (use the XDMF file in ParaView). Unstructured grids (DMPlex) are not
+Only structured grids with a rectilinear, analytic or polynomial geometry
+are saved; saving another manifold throws ``TypeError``. Unstructured grids (DMPlex) are not
 implemented yet. Every member function is collective on the file's
 communicator.

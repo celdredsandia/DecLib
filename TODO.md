@@ -117,28 +117,35 @@ stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
 reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
 
-Step 1 is done: `MappedGeometry` and `stag::AnalyticGeometry` (the image
-of a rectilinear reference grid under a smooth map, with measures,
-coordinates, all de Rham maps and the interpolant integrated on the curved
-cells, shift-periodic maps, orthogonal maps that keep the diagonal star,
-which is how stretched spacing is done, Python, checkpoints and XDMF
-curvilinear meshes). Still to do on mapped geometries, by plan step:
+Steps 1 and 2 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
+`stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
+coordinates of degree 1-3, with `VertexGeometry` for degree 1), with
+measures, coordinates, all de Rham maps and the interpolant integrated on the
+curved cells, shift-periodic seams, reference-centre or barycentric dual
+vertices, orthogonal maps that keep the diagonal star (stretched spacing),
+Piola proxies, Python, checkpoints (an analytic mesh reloads without its
+map as its degree-2 interpolant), XDMF curvilinear meshes and curved plots
+in `declib.post`. Still to do on mapped geometries, by plan step:
 
-- `PolynomialGeometry` (CG coordinates of degree 1-3) and `VertexGeometry`
-  (step 2); with it, a mapped mesh saved in a checkpoint reloads without its
-  map (from the saved degree-2 coordinate nodes), where now
-  `load_manifold` needs the map again;
-- `declib.post` reading and plotting mapped meshes (step 2; it raises
-  `ValueError` now), and XDMF subdivision of curved cells;
 - Hodge stars for non-orthogonal maps (steps 3-5), materials on mapped
   geometries (step 3; `pair_average` throws `TypeError`), and the
   high-order star on orthogonal mapped geometries (after the plan);
-- the interior product, Lie derivative, `ProxyReconstruction` and
-  `VelocityGradient` on mapped geometries (steps 7-8; they throw
-  `TypeError`);
-- precomputed device metric data (plan B.3): step 1 computes measures and
-  de Rham maps on the host from the map, which is enough until the stars
-  need Jacobians on the device (step 3).
+- the interior product, Lie derivative and `VelocityGradient` on mapped
+  geometries (steps 7-8; they throw `TypeError`);
+- precomputed device metric data (plan B.3): measures and de Rham maps are
+  computed on the host from batched map calls, which is enough until the
+  stars need Jacobians on the device (step 3); the CG nodes are replicated
+  on every rank and should move to distributed, ghosted storage with it;
+- XDMF subdivision of curved cells (`p^n` linear sub-cells per cell): the
+  XDMF mesh now joins the vertices with straight edges; subdividing needs
+  form data on the sub-cells, so it comes with `ProxyLocation::Nodes`
+  (point values at the coordinate nodes, plan F.3), not implemented yet;
+- with barycentric dual vertices, the interpolant and `ProxyReconstruction`
+  still read dual-hosted values at the reference centres, and `declib.post`
+  draws and measures reference-centre dual cells: an `O(h^2)` offset;
+- an orthogonal analytic mesh reloaded without its map is not declared
+  orthogonal (its interpolant is orthogonal only up to `O(h^2)`), so the
+  diagonal star needs the map passed again.
 
 `stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
 primal or uniform dual cells per bounded axis) replaced `UniformGeometry`, and every operator works on both layouts,
