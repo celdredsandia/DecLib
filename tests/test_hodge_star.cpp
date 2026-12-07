@@ -83,9 +83,24 @@ const std::array<PetscInt, 3> ho_cells{8, 6, 6}; // at least 2 cells per rank on
 const std::array<Real, 3> ho_lengths{1.3, 0.8, 1.1};
 constexpr std::array<bool, 3> all_periodic{true, true, true};
 
-std::shared_ptr<const DiscreteManifold> ho_manifold(int n, const GridMapping& m, int stencil_width = 2)
+// The grids of the high-order tests: periodic, bounded with uniform primal
+// cells, bounded with uniform dual cells, and a mix of the three.
+struct HoGrid {
+    const char* name;
+    std::array<bool, 3> periodic;
+    std::array<Complex, 3> uniform;
+};
+const HoGrid ho_grids[] = {
+    {"periodic", {true, true, true}, {Complex::Primal, Complex::Primal, Complex::Primal}},
+    {"bounded primal-uniform", {false, false, false}, {Complex::Primal, Complex::Primal, Complex::Primal}},
+    {"bounded dual-uniform", {false, false, false}, {Complex::Dual, Complex::Dual, Complex::Dual}},
+    {"mixed", {false, true, false}, {Complex::Dual, Complex::Primal, Complex::Primal}},
+};
+
+std::shared_ptr<const DiscreteManifold> ho_manifold(int n, const GridMapping& m, int stencil_width = 2,
+                                                    const HoGrid& g = ho_grids[0])
 {
-    return test::make_box_manifold(n, ho_cells, ho_lengths, all_periodic, m, stencil_width);
+    return test::make_box_manifold(n, ho_cells, ho_lengths, g.periodic, m, stencil_width, g.uniform);
 }
 
 const char* variant_name(HighOrderVariant v) { return v == HighOrderVariant::Pam ? "pam" : "full"; }
@@ -110,25 +125,27 @@ std::string ho_label(int n, const GridMapping& m, Orientation o, int k, const Ho
 TEST(HighOrderHodgeStar, StarStarIsSign)
 {
     for (int n = 1; n <= 3; ++n)
-        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
-            const auto M = ho_manifold(n, m);
-            for (auto o : {Orientation::Straight, Orientation::Twisted})
-                for (int order : {4, 6})
-                    for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full})
-                        for (bool flip : {false, true})
-                            for (int k = 0; k <= n; ++k) {
-                                HodgeOptions h = HodgeOptions::high_order(order, v);
-                                if (flip) h = flipped(h, n);
-                                const auto s1 = HodgeStar::create(M->space(k, o), h);
-                                const auto s2 = HodgeStar::create(s1->range(), h);
-                                EXPECT_NE(s1->is_sparse(), s2->is_sparse()) << ho_label(n, m, o, k, h, flip);
-                                EXPECT_FALSE(s1->is_diagonal());
-                                const Form x = test::random_form(s1->domain());
-                                Form y = (*s2)((*s1)(x));
-                                y.axpy(((k * (n - k)) % 2) ? 1 : -1, x);
-                                EXPECT_LT(y.norm_max(), 1e-9) << ho_label(n, m, o, k, h, flip);
-                            }
-        }
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& g : ho_grids) {
+                const auto M = ho_manifold(n, m, 2, g);
+                for (auto o : {Orientation::Straight, Orientation::Twisted})
+                    for (int order : {4, 6})
+                        for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full})
+                            for (bool flip : {false, true})
+                                for (int k = 0; k <= n; ++k) {
+                                    HodgeOptions h = HodgeOptions::high_order(order, v);
+                                    if (flip) h = flipped(h, n);
+                                    const auto s1 = HodgeStar::create(M->space(k, o), h);
+                                    const auto s2 = HodgeStar::create(s1->range(), h);
+                                    EXPECT_NE(s1->is_sparse(), s2->is_sparse())
+                                        << g.name << " " << ho_label(n, m, o, k, h, flip);
+                                    EXPECT_FALSE(s1->is_diagonal());
+                                    const Form x = test::random_form(s1->domain());
+                                    Form y = (*s2)((*s1)(x));
+                                    y.axpy(((k * (n - k)) % 2) ? 1 : -1, x);
+                                    EXPECT_LT(y.norm_max(), 1e-9) << g.name << " " << ho_label(n, m, o, k, h, flip);
+                                }
+            }
 }
 
 // <a, *b> = <b, *a> and <a, *a> > 0 in both directions: the stencil is
@@ -136,24 +153,25 @@ TEST(HighOrderHodgeStar, StarStarIsSign)
 TEST(HighOrderHodgeStar, MassIsSymmetricPositive)
 {
     for (int n = 1; n <= 3; ++n)
-        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
-            const auto M = ho_manifold(n, m);
-            for (auto o : {Orientation::Straight, Orientation::Twisted})
-                for (int order : {4, 6})
-                    for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full})
-                        for (int k = 0; k <= n; ++k) {
-                            const HodgeOptions h = HodgeOptions::high_order(order, v);
-                            const auto s = HodgeStar::create(M->space(k, o), h);
-                            const auto P = TopologicalPairing::create(s->domain());
-                            const Form a = test::random_form(s->domain());
-                            const Form b = test::random_form(s->domain());
-                            const Scalar ab = (*P)(a, (*s)(b));
-                            const Scalar ba = (*P)(b, (*s)(a));
-                            EXPECT_NEAR(ab, ba, 1e-9 * (std::abs(ab) + std::abs(ba) + 1))
-                                << ho_label(n, m, o, k, h, false);
-                            EXPECT_GT((*P)(a, (*s)(a)), 0) << ho_label(n, m, o, k, h, false);
-                        }
-        }
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& g : ho_grids) {
+                const auto M = ho_manifold(n, m, 2, g);
+                for (auto o : {Orientation::Straight, Orientation::Twisted})
+                    for (int order : {4, 6})
+                        for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full})
+                            for (int k = 0; k <= n; ++k) {
+                                const HodgeOptions h = HodgeOptions::high_order(order, v);
+                                const auto s = HodgeStar::create(M->space(k, o), h);
+                                const auto P = TopologicalPairing::create(s->domain());
+                                const Form a = test::random_form(s->domain());
+                                const Form b = test::random_form(s->domain());
+                                const Scalar ab = (*P)(a, (*s)(b));
+                                const Scalar ba = (*P)(b, (*s)(a));
+                                EXPECT_NEAR(ab, ba, 1e-9 * (std::abs(ab) + std::abs(ba) + 1))
+                                    << g.name << " " << ho_label(n, m, o, k, h, false);
+                                EXPECT_GT((*P)(a, (*s)(a)), 0) << g.name << " " << ho_label(n, m, o, k, h, false);
+                            }
+            }
 }
 
 // The codifferential built from the same options is the exact adjoint of d
@@ -161,24 +179,26 @@ TEST(HighOrderHodgeStar, MassIsSymmetricPositive)
 TEST(HighOrderHodgeStar, CodifferentialIsAdjointOfD)
 {
     for (int n = 1; n <= 3; ++n)
-        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
-            const auto M = ho_manifold(n, m);
-            for (auto o : {Orientation::Straight, Orientation::Twisted})
-                for (bool flip : {false, true})
-                    for (int k = 0; k < n; ++k) {
-                        HodgeOptions h = HodgeOptions::high_order(4, HighOrderVariant::Full);
-                        if (flip) h = flipped(h, n);
-                        const auto V = M->space(k, o);
-                        const auto W = M->space(k + 1, o);
-                        const auto d = ExteriorDerivative::create(V);
-                        const auto delta = codifferential(W, h);
-                        const Form a = test::random_form(V);
-                        const Form b = test::random_form(W);
-                        const Scalar lhs = (*InnerProduct::create(W, h))((*d)(a), b);
-                        const Scalar rhs = (*InnerProduct::create(V, h))(a, (*delta)(b));
-                        EXPECT_NEAR(lhs, rhs, 1e-8 * (std::abs(lhs) + 1)) << ho_label(n, m, o, k, h, flip);
-                    }
-        }
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& g : ho_grids) {
+                const auto M = ho_manifold(n, m, 2, g);
+                for (auto o : {Orientation::Straight, Orientation::Twisted})
+                    for (bool flip : {false, true})
+                        for (int k = 0; k < n; ++k) {
+                            HodgeOptions h = HodgeOptions::high_order(4, HighOrderVariant::Full);
+                            if (flip) h = flipped(h, n);
+                            const auto V = M->space(k, o);
+                            const auto W = M->space(k + 1, o);
+                            const auto d = ExteriorDerivative::create(V);
+                            const auto delta = codifferential(W, h);
+                            const Form a = test::random_form(V);
+                            const Form b = test::random_form(W);
+                            const Scalar lhs = (*InnerProduct::create(W, h))((*d)(a), b);
+                            const Scalar rhs = (*InnerProduct::create(V, h))(a, (*delta)(b));
+                            EXPECT_NEAR(lhs, rhs, 1e-8 * (std::abs(lhs) + 1))
+                                << g.name << " " << ho_label(n, m, o, k, h, flip);
+                        }
+            }
 }
 
 // The sparse direction assembles to the matrix it applies, with its
@@ -186,37 +206,38 @@ TEST(HighOrderHodgeStar, CodifferentialIsAdjointOfD)
 // its action and refuses to assemble.
 TEST(HighOrderHodgeStar, AssembleAndTranspose)
 {
-    for (int n = 1; n <= 3; ++n) {
-        const auto M = ho_manifold(n, GridMapping::straight_on_primal());
-        for (int order : {4, 6})
-            for (int k = 0; k <= n; ++k) {
-                const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Full);
-                const auto s = HodgeStar::create(M->space(k, Orientation::Straight), h);
-                const auto r = HodgeStar::create(s->range(), h);
-                const auto& sparse = s->is_sparse() ? s : r;
-                const auto& dense = s->is_sparse() ? r : s;
-                const Form x = test::random_form(sparse->domain());
-                const Form y = test::random_form(sparse->range());
-                Mat A = sparse->assemble();
-                Form Ax = sparse->range()->zeros();
-                MatMult(A, x.global_vec(), Ax.global_vec());
-                EXPECT_LT(test::diff_max(Ax, (*sparse)(x)), 1e-12) << "n=" << n << " k=" << k;
-                Form ATy = sparse->domain()->zeros();
-                MatMultTranspose(A, y.global_vec(), ATy.global_vec());
-                Form t = sparse->domain()->zeros();
-                sparse->apply_transpose(y, t);
-                EXPECT_LT(test::diff_max(ATy, t), 1e-12) << "n=" << n << " k=" << k;
-                MatDestroy(&A);
-                EXPECT_THROW((void)dense->assemble(), TypeError);
-                const Form u = test::random_form(dense->domain());
-                const Form w = test::random_form(dense->range());
-                Form tw = dense->domain()->zeros();
-                dense->apply_transpose(w, tw);
-                const Real lhs = test::dot(w, (*dense)(u));
-                const Real rhs = test::dot(tw, u);
-                EXPECT_NEAR(lhs, rhs, 1e-8 * (std::abs(lhs) + 1)) << "n=" << n << " k=" << k;
-            }
-    }
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : ho_grids) {
+            const auto M = ho_manifold(n, GridMapping::straight_on_primal(), 2, g);
+            for (int order : {4, 6})
+                for (int k = 0; k <= n; ++k) {
+                    const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Full);
+                    const auto s = HodgeStar::create(M->space(k, Orientation::Straight), h);
+                    const auto r = HodgeStar::create(s->range(), h);
+                    const auto& sparse = s->is_sparse() ? s : r;
+                    const auto& dense = s->is_sparse() ? r : s;
+                    const Form x = test::random_form(sparse->domain());
+                    const Form y = test::random_form(sparse->range());
+                    Mat A = sparse->assemble();
+                    Form Ax = sparse->range()->zeros();
+                    MatMult(A, x.global_vec(), Ax.global_vec());
+                    EXPECT_LT(test::diff_max(Ax, (*sparse)(x)), 1e-12) << g.name << " n=" << n << " k=" << k;
+                    Form ATy = sparse->domain()->zeros();
+                    MatMultTranspose(A, y.global_vec(), ATy.global_vec());
+                    Form t = sparse->domain()->zeros();
+                    sparse->apply_transpose(y, t);
+                    EXPECT_LT(test::diff_max(ATy, t), 1e-12) << g.name << " n=" << n << " k=" << k;
+                    MatDestroy(&A);
+                    EXPECT_THROW((void)dense->assemble(), TypeError);
+                    const Form u = test::random_form(dense->domain());
+                    const Form w = test::random_form(dense->range());
+                    Form tw = dense->domain()->zeros();
+                    dense->apply_transpose(w, tw);
+                    const Real lhs = test::dot(w, (*dense)(u));
+                    const Real rhs = test::dot(tw, u);
+                    EXPECT_NEAR(lhs, rhs, 1e-8 * (std::abs(lhs) + 1)) << g.name << " n=" << n << " k=" << k;
+                }
+        }
 }
 
 // The stencils of PAM: H1 (primal edges to dual edges in 2D) has exactly
@@ -413,14 +434,112 @@ TEST(HighOrderHodgeStar, Errors)
     const auto M1 = ho_manifold(2, GridMapping::straight_on_primal(), 1);
     EXPECT_NO_THROW((void)HodgeStar::create(M1->space(1, Orientation::Straight), HodgeOptions::high_order(4)));
     EXPECT_THROW((void)HodgeStar::create(M1->space(1, Orientation::Straight), HodgeOptions::high_order(6)), TypeError);
-    // Non-periodic axes come later.
-    for (const auto& [periodic, uniform] : test::grid_kinds) {
-        if (periodic) continue;
-        const auto Mb =
-            test::make_manifold(2, 6, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 2, uniform);
-        EXPECT_THROW((void)HodgeStar::create(Mb->space(1, Orientation::Straight), HodgeOptions::high_order(4)),
-                     TypeError);
-    }
-    const auto Mx = test::make_box_manifold(2, {6, 6, 1}, {1, 1, 1}, {true, false, true});
-    EXPECT_THROW((void)HodgeStar::create(Mx->space(0, Orientation::Straight), HodgeOptions::high_order(4)), TypeError);
+}
+
+// On bounded grids the symmetric truncation keeps only the diagonal entry
+// at the cells next to the walls, which are first order in the max norm
+// (as for the diagonal star) and of order 3/2 in the root-mean-square; the
+// truncated stars match the diagonal star's wall errors.
+TEST(HighOrderHodgeStar, BoundedConvergence)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : ho_grids) {
+            if (g.periodic[0] && g.periodic[1]) continue;
+            for (int order : {4, 6})
+                for (int k = 0; k <= n; ++k) {
+                    const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Full);
+                    const PetscInt N0 = n == 3 ? 6 : 8;
+                    Real e[2][2];
+                    for (int l = 0; l < 2; ++l) {
+                        const PetscInt N = N0 << l;
+                        const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, g.periodic,
+                                                               GridMapping::straight_on_primal(), 2, g.uniform);
+                        const test::TrigForm w{n, k};
+                        const auto V = M->space(k, Orientation::Straight);
+                        const auto s = HodgeStar::create(V, h);
+                        const Form x = test::from_components(V, w.value(), Quadrature{6});
+                        const Form want = test::from_components(s->range(), star_of(w.value(), n, k), Quadrature{6});
+                        Form d = (*s)(x);
+                        d.axpy(-1, want);
+                        e[l][0] = d.norm_max() / want.norm_max();
+                        e[l][1] = d.norm2() / want.norm2();
+                    }
+                    const Real r_inf = std::log2(e[0][0] / e[1][0]);
+                    const Real r_rms = std::log2(e[0][1] / e[1][1]);
+                    const std::string what = std::string(g.name) + " n=" + std::to_string(n) +
+                                             " k=" + std::to_string(k) + " order " + std::to_string(order);
+                    std::printf("bounded star %s: max %.2e rate %.2f, rms %.2e rate %.2f\n", what.c_str(), e[1][0],
+                                r_inf, e[1][1], r_rms);
+                    EXPECT_GT(r_inf, 0.7) << what;
+                    EXPECT_GT(r_rms, 1.25) << what;
+                }
+        }
+}
+
+namespace {
+// u = prod_a sin(pi x_a + c), -lap u = n pi^2 u.
+FormFunction ho_product_sine(int n, Real c, Real factor)
+{
+    return [=](std::span<const Real> x, std::span<Scalar> v) {
+        Real u = factor;
+        for (int a = 0; a < n; ++a) u *= std::sin(test::pi * x[a] + c);
+        v[0] = u;
+    };
+}
+
+// Poisson for 0-forms on the unit cube with the high-order stars: Dirichlet
+// data as essential conditions (primal-hosted), or homogeneous data in the
+// extended dual cells (dual-hosted, c = 0). Max-norm relative error.
+Real ho_poisson_error(int n, PetscInt N, const GridMapping& m, const HoGrid& g, const HodgeOptions& h)
+{
+    const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, g.periodic, m, 2, g.uniform);
+    const bool primal = m == GridMapping::straight_on_primal();
+    const Real c = primal ? 0.5 : 0.0;
+    const auto V0 = M->space(0, Orientation::Straight);
+    const auto V =
+        primal ? V0->with_essential({EssentialCondition{BoundaryRegion::all(), ho_product_sine(n, c, 1)}}) : V0;
+    const OpPtr L = hodge_laplacian(V, h);
+    Form b = test::from_components(V, ho_product_sine(n, c, n * test::pi * test::pi), Quadrature{6});
+    auto problem = LinearProblem::create(L, b);
+    problem->set_preconditioner(hodge_laplacian(V));
+    LinearSolverOptions o;
+    o.matrix_free = true;
+    o.rtol = 1e-12;
+    LinearSolver solver(PETSC_COMM_WORLD, o);
+    solver.set_problem(problem);
+    Form x = V->zeros();
+    (void)solver.solve(x);
+    const Form exact = test::from_components(V, ho_product_sine(n, c, 1), Quadrature{6});
+    Form d = x.copy();
+    d.axpy(-1, exact);
+    return d.norm_max() / exact.norm_max();
+}
+} // namespace
+
+// The Poisson problem with high-order stars stays second order on bounded
+// grids of both layouts, under both mappings (the wall closures are second
+// order), and is third order for values at cell centres on uniform primal
+// cells.
+TEST(HighOrderHodgeStar, BoundedPoisson)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& g : ho_grids) {
+                if (g.periodic[0] || g.periodic[1]) continue; // the manufactured solution is not periodic
+                for (int order : {4, 6}) {
+                    const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Full);
+                    const PetscInt N0 = n == 3 ? 6 : 8;
+                    const Real e1 = ho_poisson_error(n, N0, m, g, h);
+                    const Real e2 = ho_poisson_error(n, 2 * N0, m, g, h);
+                    const Real rate = std::log2(e1 / e2);
+                    const std::string what = std::string(g.name) + " n=" + std::to_string(n) + " " +
+                                             test::mapping_name(m) + " order " + std::to_string(order);
+                    std::printf("bounded poisson %s: %.2e %.2e rate %.2f\n", what.c_str(), e1, e2, rate);
+                    // Primal-hosted unknowns on uniform dual cells approach second order
+                    // from below, as with the diagonal star (1.6-1.8 on these grids).
+                    const bool from_below = g.uniform[0] == Complex::Dual && m == GridMapping::straight_on_primal();
+                    EXPECT_GT(rate, from_below ? 1.5 : 1.8) << what;
+                    EXPECT_LT(e2, 0.02) << what;
+                }
+            }
 }

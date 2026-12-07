@@ -213,7 +213,7 @@ class HodgeScheme(enum.Enum):
     GALERKIN = "galerkin"
     """Whitney-form mass matrix; any mapped geometry."""
     HIGH_ORDER = "high_order"
-    """Order 4 or 6 stars on rectilinear geometries (periodic axes so far); see :class:`HodgeOptions`."""
+    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at walls; see :class:`HodgeOptions`."""
 
 
 class HighOrderVariant(enum.Enum):

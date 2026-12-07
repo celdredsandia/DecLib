@@ -5,6 +5,7 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "stag/hodge_high_order.hpp"
 #include "stag/stencil.hpp"
 
 namespace declib {
@@ -16,12 +17,8 @@ void check_high_order(const FormSpace& domain, const HodgeOptions& o, const Mate
 {
     if (material) throw TypeError("HodgeStar: the high-order scheme does not support a material yet");
     const DiscreteManifold& M = domain.manifold();
-    const int n = M.dimension();
     const auto axes = stag::axis_grids(M.geometry());
     if (!axes) throw TypeError("HodgeStar: the high-order scheme needs a rectilinear geometry");
-    for (int a = 0; a < n; ++a)
-        if (!(*axes)[a].periodic)
-            throw TypeError("HodgeStar: the high-order scheme on a non-periodic axis is not implemented yet");
     PetscInt sw = 0;
     DECLIB_PETSC(DMStagGetStencilWidth(domain.dm(), &sw));
     if (sw < o.order / 2 - 1)
@@ -72,11 +69,17 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     }
 
     // Both forms sit on the same primal strata; the star is the ratio of the
-    // range cell measure to the domain cell measure (constant per stratum on
-    // the periodic axes of a high-order star), times the high-order stencil.
-    auto op = high ? detail::high_order_hodge_stencil(n, from.complex, t.degree, t.bundle.rank(), options_.order,
-                                                      options_.variant == HighOrderVariant::Full)
-                   : detail::hodge_stencil(n, from.complex, t.degree, t.bundle.rank());
+    // range cell measure to the domain cell measure, times the high-order
+    // stencil for HighOrder.
+    if (high) {
+        auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), options_.order,
+                                               options_.variant == HighOrderVariant::Full, *stag::axis_grids(G));
+        op.num = G.measure(to).local_vec();
+        op.den = G.measure(from).local_vec();
+        high_ = std::make_shared<const detail::HighOrderStar>(std::move(op));
+        return;
+    }
+    auto op = detail::hodge_stencil(n, from.complex, t.degree, t.bundle.rank());
     op.scale_num = G.measure(to).local_vec();
     op.scale_den = G.measure(from).local_vec();
     if (material_) {
@@ -115,6 +118,10 @@ void HodgeStar::apply(const Form& x, Form& y) const
         inverse_->apply(x, y);
         return;
     }
+    if (high_) {
+        high_->apply(x, y);
+        return;
+    }
     stencil_->apply(x, y);
 }
 
@@ -132,6 +139,7 @@ Mat HodgeStar::assemble(MatType type) const
     if (inverse_)
         throw TypeError("HodgeStar: " + name() +
                         " is the inverse of a sparse high-order star (a dense matrix) and cannot be assembled");
+    if (high_) return high_->assemble(domain_->dm(), range_->dm(), type);
     return stencil_->assemble(domain_->dm(), range_->dm(), type);
 }
 
