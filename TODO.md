@@ -227,6 +227,12 @@ simplicial meshes.
 
 ## Interior product refinements
 
+`TODO-extrusion-reconstructions.md` plans a broad comparison of
+non-oscillatory, high-resolution reconstructions for the extrusion (other
+WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
+BVD) on rectilinear and curvilinear grids; its open questions are in its
+section N.
+
 - With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
   order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The
   fifth-order term still dominates on practical grids. A sixth-order product
