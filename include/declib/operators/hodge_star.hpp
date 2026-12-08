@@ -79,10 +79,14 @@ enum class HodgeScheme {
      * stencil and the other its exact inverse, a Krylov solve
      * (HodgeOptions::sparse_from), so \f$\star\star = (-1)^{k(n-k)}\f$ and
      * the codifferential is the exact adjoint of \f$d\f$. On non-periodic
-     * axes the stencil is symmetrically truncated: couplings to the
-     * irregular cells next to a wall are removed and their weight moved to
-     * the diagonal, so the star stays symmetric positive definite and
-     * reduces to the diagonal star at those cells.
+     * axes with a uniform layout the stencil is symmetrically truncated:
+     * couplings to the irregular cells next to a wall are removed and their
+     * weight moved to the diagonal, so the star stays symmetric positive
+     * definite and reduces to the diagonal star at those cells. On axes
+     * with a shifted layout (stag::AxisLayout::ShiftedDual, ShiftedBoth)
+     * the rows next to each wall are symmetric positive definite closure
+     * blocks exact for linear functions (second order there); those axes
+     * need at least 10 cells at order 4 and 12 at order 6.
      */
     HighOrder
 };

@@ -28,6 +28,11 @@ namespace declib::detail {
 // diagonal. W_a then stays symmetric, strictly diagonally dominant with a
 // positive diagonal, and reproduces constants; irregular cells keep only the
 // diagonal (second-order) entry.
+//
+// On a shifted axis (stag::AxisLayout::ShiftedDual or ShiftedBoth) the rows
+// next to each wall come from precomputed closure tables
+// (hodge_closure_tables.hpp): symmetric, positive definite and exact for
+// linear functions there, the wall vertex cell decoupled.
 struct HighOrderStar {
     int dim = 0;
     int ncomp = 1;

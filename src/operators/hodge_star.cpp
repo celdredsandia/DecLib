@@ -27,6 +27,13 @@ void check_high_order(const FormSpace& domain, const HodgeOptions& o, const Mate
         throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(o.order) +
                         " needs a topology stencil width of at least " + std::to_string(o.order / 2 - 1) + ", not " +
                         std::to_string(sw));
+    // The two wall closure blocks of a shifted axis need room for an interior row.
+    const int min_cells = o.order == 4 ? 10 : 12;
+    for (int a = 0; a < M.dimension(); ++a)
+        if ((*axes)[a].shifted() && (*axes)[a].N < min_cells)
+            throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(o.order) +
+                            " needs at least " + std::to_string(min_cells) +
+                            " cells along an axis with a shifted layout, not " + std::to_string((*axes)[a].N));
 }
 
 // The proxy a diagonal tensor material acts on in the Galerkin star of

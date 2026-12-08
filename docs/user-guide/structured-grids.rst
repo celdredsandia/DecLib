@@ -480,8 +480,9 @@ The shifted positions are chosen for symmetric high-order Hodge star
 closures at the walls: with them the dual cell widths integrate the linear
 functions exactly at the primal vertices next to the wall, and the primal
 cell widths at the dual vertices (see ``tools/generate_hodge_closures.py``).
-Until those closures are in the kernel, ``HodgeScheme::HighOrder`` uses the
-same symmetric truncation on them as on the uniform layouts.
+``HodgeScheme::HighOrder`` uses those closures on them, which makes the
+Poisson problem third order on bounded grids (see :doc:`linear-operators`);
+it needs at least 10 cells per shifted axis at order 4 and 12 at order 6.
 
 Ghost layers mirror the interior across each wall in every layout. Uniform
 dual cells suit forms hosted on the dual complex, which then have no half

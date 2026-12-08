@@ -219,7 +219,8 @@ class HodgeScheme(enum.Enum):
     built from edge, face and dual vectors on any rectilinear or structured mapped geometry; symmetric
     positive definite up to the pairing signs and exact for uniform fields (see :class:`HodgeOptions`)."""
     HIGH_ORDER = "high_order"
-    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at walls; see :class:`HodgeOptions`."""
+    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at the walls of uniform layouts
+    and closed by symmetric blocks on the shifted layouts; see :class:`HodgeOptions`."""
 
 
 class HighOrderVariant(enum.Enum):
