@@ -51,6 +51,12 @@ piecewise-uniform cell matrices, with zero-sum face corrections) works on
 the same geometries, and so does `HodgeScheme::MetricAveraged` (the
 Toy–Nair metric conversion generalized to every degree: a point stencil
 with four-point averaged cross terms).
+`TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
+mimetic Galerkin difference basis (the Whitney star is its order-2 member),
+on rectilinear and mapped geometries, high order up to walls: the mass
+matrix by default, and a cross-paired variant that keeps cell integrals on
+both grids and is symmetric in its own pairing, with a solve in each
+direction. Chris's decisions are in its section J.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the device metric data of plan B.3 (with
@@ -151,7 +157,8 @@ on dual-hosted spaces, with the convergence tests of
 analytic map, vertex coordinates or CG coordinate fields of degree 1-3,
 stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
-reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
+reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it
+(`TODO-mgd-hodge-star.md`).
 
 Steps 1 to 6 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
 `stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
