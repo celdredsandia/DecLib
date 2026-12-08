@@ -87,6 +87,14 @@ Implemented and tested on CPU (OpenMP backend):
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`).
+- Bound-preserving limiters of the upwind-biased reconstructions of
+  densities: positive face values (`FaceBound::Positive`) and mixing-ratio
+  transport of a density by a carrier with local, global or relaxed bounds of
+  the ratio (`MixingRatio`, `RatioBounds`), so that forward Euler and SSP
+  Runge–Kutta steps keep positivity and ratio bounds (such as the
+  invariant domain of compressible Euler in mass and entropy density) under
+  a CFL condition; time-step free, frozen with the WENO weights, exact
+  adjoints.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos

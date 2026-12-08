@@ -652,6 +652,132 @@ KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
 // representable when squared: 1e-300 underflowed to 0 and gave NaN weights.
 constexpr Scalar eps_floor = 1e-100;
 
+// Blends the weights lam of a face value with the upwind slot `up` so that
+// 0 <= face value <= kappa v[up] (FaceBound::Positive): the largest theta in
+// [0, 1] of up + theta (lam - up). A nonpositive upwind density gives the
+// upwind value itself.
+KOKKOS_INLINE_FUNCTION void bound_positive(Real kappa, const Scalar* v, int up, Scalar* lam)
+{
+    const Scalar a = v[up];
+    const Scalar f = dot6(lam, v);
+    Scalar th = 1;
+    if (!(a > Scalar(0))) th = 0;
+    else if (f < Scalar(0)) th = a / (a - f);
+    else if (f > Scalar(kappa) * a) th = (Scalar(kappa) - Scalar(1)) * a / (f - a);
+    if (th >= Scalar(1)) return;
+    for (int m = 0; m < ix_slots; ++m) lam[m] *= th;
+    lam[up] += Scalar(1) - th;
+}
+
+// Bounds [lo, hi] of the ratio in the cell at slot j (2 or 3) of a ratio
+// cell r (usable slots: valid or exterior data), for the RatioKind of g.
+// A cell that is not usable (beyond an outflow boundary) gets no bounds.
+KOKKOS_INLINE_FUNCTION void ratio_bounds(const IxGrid& g, const IxCell& r, int j, Real& lo, Real& hi)
+{
+    constexpr Real big = 1e300;
+    auto usable = [&](int m) { return m >= 0 && m < ix_slots && (((r.valid | r.ext) >> m) & 1u) != 0; };
+    if (!usable(j)) {
+        lo = -big;
+        hi = big;
+        return;
+    }
+    if (g.ratio == RatioGlobal) {
+        lo = g.ratio_lo;
+        hi = g.ratio_hi;
+        return;
+    }
+    Real mn = r.v[j], mx = r.v[j];
+    for (int m = j - 1; m <= j + 1; m += 2)
+        if (usable(m)) {
+            mn = Kokkos::min(mn, Real(r.v[m]));
+            mx = Kokkos::max(mx, Real(r.v[m]));
+        }
+    if (g.ratio == RatioRelaxed) {
+        Real dd = 0;
+        for (int k = j - 1; k <= j + 1; ++k)
+            if (usable(k - 1) && usable(k) && usable(k + 1))
+                dd = Kokkos::max(dd, Real(Kokkos::abs(r.v[k - 1] - 2 * r.v[k] + r.v[k + 1])));
+        mn -= g.ratio_relax * dd;
+        mx += g.ratio_relax * dd;
+    }
+    lo = Kokkos::max(mn, g.ratio_lo);
+    hi = Kokkos::min(mx, g.ratio_hi);
+}
+
+// Mixing-ratio weights (MixingRatio): replaces lam, the weights over the
+// slots of alpha (densities cell.v), by rho_f lam_sigma[m] / rho[m], with
+// rho_f the face value of the carrier (bounded like alpha's would be) and
+// lam_sigma the limited reconstruction of sigma = alpha / rho, so that the
+// face value is rho_f sigma_f. `up` is the sign-upwind slot.
+KOKKOS_INLINE_FUNCTION void mixing_ratio(const IxGrid& g, const IxDir& d, const int* p, const Scalar* ma, Scalar u,
+                                         int up, const IxCell& cell, Scalar* lam)
+{
+    IxCell rc;
+    density(g, d, 0, p, g.car, g.care, ma, rc);
+    for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+    if (!(rc.v[up] > Scalar(0))) {
+        lam[up] = 1;
+        return;
+    }
+    Scalar lr[ix_slots];
+    recon(g, g.eps * g.cscale[d.b] + eps_floor, rc, u, lr);
+    if (g.bound == BoundPositive) bound_positive(g.kappa, rc.v, up, lr);
+    const Scalar rho_f = dot6(lr, rc.v);
+    // The ratio cell: slots where the carrier is not positive are left out.
+    IxCell sc = rc;
+    for (int m = 0; m < ix_slots; ++m) {
+        if (rc.v[m] > Scalar(0)) {
+            sc.v[m] = cell.v[m] / rc.v[m];
+        } else {
+            sc.v[m] = 0;
+            sc.valid &= ~(1u << m);
+            sc.ext &= ~(1u << m);
+        }
+    }
+    sc.valid |= 1u << up; // the upwind cell is always read
+    Scalar ls[ix_slots];
+    recon(g, g.eps * g.rscale[d.b] + eps_floor, sc, u, ls);
+    const int dn = up == 2 ? 3 : 2;
+    Real lo_d, hi_d, lo_u, hi_u;
+    ratio_bounds(g, sc, dn, lo_d, hi_d);
+    ratio_bounds(g, sc, up, lo_u, hi_u);
+    const Real su = sc.v[up];
+    Real lo = Kokkos::max(lo_d, su - g.ratio_c * (hi_u - su));
+    Real hi = Kokkos::min(hi_d, su + g.ratio_c * (su - lo_u));
+    lo = Kokkos::min(lo, su);
+    hi = Kokkos::max(hi, su);
+    const Scalar sf = dot6(ls, sc.v);
+    Scalar th = 1;
+    if (sf < lo) th = (su - lo) / (su - sf);
+    else if (sf > hi) th = (hi - su) / (sf - su);
+    if (th < Scalar(1)) {
+        for (int m = 0; m < ix_slots; ++m) ls[m] *= th;
+        ls[up] += Scalar(1) - th;
+    }
+    for (int m = 0; m < ix_slots; ++m)
+        if (ls[m] != Scalar(0)) lam[m] = rho_f * ls[m] / rc.v[m];
+}
+
+// The limiter of upwind-biased reconstructions (FaceBound, MixingRatio),
+// applied to the weights lam of the face value: nothing for the centered and
+// upwind reconstructions, which need none.
+KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, const int* p, const Scalar* ma, Scalar u,
+                                       const IxCell& cell, Scalar* lam)
+{
+    if (g.kind < ReconWeno3) return;
+    const int up = u < Scalar(0) ? 3 : 2;
+    if (g.ratio != RatioNone && g.car) mixing_ratio(g, d, p, ma, u, up, cell, lam);
+    else if (g.bound == BoundPositive) bound_positive(g.kappa, cell.v, up, lam);
+}
+
+// True if the reconstruction at a face depends on more than the WENO weights
+// (a limiter is set): the derivative of a smooth upwind switch is then left out.
+KOKKOS_INLINE_FUNCTION bool limited(const IxGrid& g)
+{
+    return g.kind >= ReconWeno3 && (g.bound != BoundNone || (g.ratio != RatioNone && g.car));
+}
+
+
 KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* X,
                                    const Scalar* XE, const Scalar* A, const Scalar* AE, const Scalar* mx,
                                    const Scalar* ma, IxCell& cell, Scalar* lam)
@@ -659,6 +785,7 @@ KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const
     const Scalar u = X ? velocity(g, d, p, X, XE, mx) : Scalar(0);
     density(g, d, c, p, A, AE, ma, cell);
     recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell, u, lam);
+    limit_face(g, d, p, ma, u, cell, lam);
     return u;
 }
 
@@ -673,6 +800,7 @@ KOKKOS_INLINE_FUNCTION Scalar face_dir(const IxGrid& g, const IxDir& d, int c, c
     const Scalar ud = velocity(g, d, p, XD, XDE, mx);
     density(g, d, c, p, A, AE, ma, cell);
     recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell, ud, lam);
+    limit_face(g, d, p, ma, ud, cell, lam);
     return X ? velocity(g, d, p, X, nullptr, mx) : Scalar(0);
 }
 
@@ -742,6 +870,59 @@ unsigned storage_of(unsigned F, Complex complex, int n) { return complex == Comp
 
 } // namespace
 
+// Binds the carrier of a mixing-ratio reconstruction (if any) to g for one
+// call: its ghosted local values and exterior values, as device views for
+// Kokkos kernels or host arrays for assembly.
+struct CarrierAccess {
+    Vec v = nullptr, ve = nullptr;
+    bool host = false;
+    Kokkos::View<const PetscScalar*, MemSpace> dv, dve;
+    const PetscScalar *hv = nullptr, *hve = nullptr;
+    CarrierAccess(const Form* carrier, IxGrid& g, bool host_) : host(host_)
+    {
+        g.car = g.care = nullptr;
+        if (!carrier || g.ratio == RatioNone || g.kind < ReconWeno3) return;
+        v = carrier->local_vec();
+        ve = carrier->exterior_vec();
+        if (host) {
+            DECLIB_PETSC(VecGetArrayRead(v, &hv));
+            if (ve) DECLIB_PETSC(VecGetArrayRead(ve, &hve));
+            g.car = hv;
+            g.care = hve;
+        } else {
+            DECLIB_PETSC(VecGetKokkosView(v, &dv));
+            if (ve) DECLIB_PETSC(VecGetKokkosView(ve, &dve));
+            g.car = dv.data();
+            g.care = ve ? dve.data() : nullptr;
+        }
+    }
+    ~CarrierAccess()
+    {
+        if (!v) return;
+        if (host) {
+            VecRestoreArrayRead(v, &hv);
+            if (ve) VecRestoreArrayRead(ve, &hve);
+        } else {
+            VecRestoreKokkosView(v, &dv);
+            if (ve) VecRestoreKokkosView(ve, &dve);
+        }
+    }
+    CarrierAccess(const CarrierAccess&) = delete;
+    CarrierAccess& operator=(const CarrierAccess&) = delete;
+};
+
+void InteriorKernel::set_limiter(const IxLimiter& lim)
+{
+    grid_.bound = lim.bound;
+    grid_.kappa = lim.kappa;
+    grid_.ratio = lim.carrier ? lim.ratio : RatioNone;
+    grid_.ratio_lo = lim.lo;
+    grid_.ratio_hi = lim.hi;
+    grid_.ratio_c = lim.c;
+    grid_.ratio_relax = lim.relax;
+    carrier_ = lim.carrier;
+}
+
 InteriorKernel::InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma,
                                Vec mt)
     : grid_(grid), groups_(std::move(groups)), xdm_(xdm), adm_(adm), tdm_(tdm), mx_(mx), ma_(ma), mt_(mt)
@@ -753,13 +934,17 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
     IxGrid g = grid_;
     if (g.kind < ReconWeno3 || !alpha) return g;
     using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
-    ConstView a, ma;
+    ConstView a, ma, r;
     Vec aloc = alpha->local_vec();
     DECLIB_PETSC(VecGetKokkosView(aloc, &a));
     DECLIB_PETSC(VecGetKokkosView(ma_, &ma));
-    // Per axis and component: sum of squared differences, then per axis their number.
+    const bool with_carrier = carrier_ && g.ratio != RatioNone;
+    Vec rloc = with_carrier ? carrier_->local_vec() : nullptr;
+    if (rloc) DECLIB_PETSC(VecGetKokkosView(rloc, &r));
+    // Per axis and component: sum of squared differences, then per axis their
+    // number; then per axis those of the carrier and of the ratio.
     constexpr int mc = stag::detail::max_components;
-    PetscReal acc[3 * mc + 3] = {};
+    PetscReal acc[3 * mc + 9] = {};
     for (const auto& grp : groups_)
         for (int dd = 0; dd < grp.ndir; ++dd) {
             const IxDir d = grp.dirs[dd];
@@ -791,16 +976,47 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
                 acc[d.b * mc + c] += sum;
                 if (c == 0) acc[3 * mc + d.b] += cnt;
             }
+            if (with_carrier) {
+                // The carrier's densities and the ratio alpha / carrier, where the carrier is positive.
+                PetscReal sr = 0, ss = 0;
+                const int slot = d.a_slot[0];
+                Kokkos::parallel_reduce(
+                    "declib::interior_scale_carrier", policy,
+                    KOKKOS_LAMBDA(int i, int j, int k, PetscReal& s1, PetscReal& s2) {
+                        int p[3] = {i, j, k};
+                        int q[3] = {i, j, k};
+                        ++q[d.b];
+                        if (!in_box(g.al, q) || !full_index(g, d.b, p[d.b], along, d.alpha_dual != 0) ||
+                            !full_index(g, d.b, q[d.b], along, d.alpha_dual != 0))
+                            return;
+                        const PetscInt ip = g.al.index(p[0], p[1], p[2], slot), iq = g.al.index(q[0], q[1], q[2], slot);
+                        const Scalar mp = ma(g.mal.index(p[0], p[1], p[2], d.ma_slot));
+                        const Scalar mq = ma(g.mal.index(q[0], q[1], q[2], d.ma_slot));
+                        const PetscReal dr = r(iq) / mq - r(ip) / mp;
+                        s1 += dr * dr;
+                        if (r(ip) > 0 && r(iq) > 0) {
+                            const PetscReal ds = a(iq) / r(iq) - a(ip) / r(ip);
+                            s2 += ds * ds;
+                        }
+                    },
+                    sr, ss);
+                acc[3 * mc + 3 + d.b] += sr;
+                acc[3 * mc + 6 + d.b] += ss;
+            }
         }
     DECLIB_PETSC(VecRestoreKokkosView(aloc, &a));
     DECLIB_PETSC(VecRestoreKokkosView(ma_, &ma));
+    if (rloc) DECLIB_PETSC(VecRestoreKokkosView(rloc, &r));
     MPI_Comm comm;
     DECLIB_PETSC(PetscObjectGetComm(reinterpret_cast<PetscObject>(adm_), &comm));
-    if (MPI_Allreduce(MPI_IN_PLACE, acc, 3 * mc + 3, MPIU_REAL, MPI_SUM, comm) != MPI_SUCCESS)
+    if (MPI_Allreduce(MPI_IN_PLACE, acc, 3 * mc + 9, MPIU_REAL, MPI_SUM, comm) != MPI_SUCCESS)
         throw Error("interior product: MPI_Allreduce failed");
-    for (int b = 0; b < 3; ++b)
-        for (int c = 0; c < g.ncomp; ++c)
-            g.scale[b][c] = acc[3 * mc + b] > 0 ? Scalar(acc[b * mc + c] / acc[3 * mc + b]) : Scalar(0);
+    for (int b = 0; b < 3; ++b) {
+        const PetscReal cnt = acc[3 * mc + b];
+        for (int c = 0; c < g.ncomp; ++c) g.scale[b][c] = cnt > 0 ? Scalar(acc[b * mc + c] / cnt) : Scalar(0);
+        g.cscale[b] = cnt > 0 ? Scalar(acc[3 * mc + 3 + b] / cnt) : Scalar(0);
+        g.rscale[b] = cnt > 0 ? Scalar(acc[3 * mc + 6 + b] / cnt) : Scalar(0);
+    }
     return g;
 }
 
@@ -834,7 +1050,9 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
     DECLIB_PETSC(VecGetKokkosView(ma_, &ma));
     DECLIB_PETSC(VecGetKokkosView(mt_, &mt));
     DECLIB_PETSC(VecGetKokkosView(yloc, &y));
-    const IxGrid g = grid_for(&alpha);
+    IxGrid gm = grid_for(&alpha);
+    CarrierAccess carrier_access(carrier_, gm, false);
+    const IxGrid g = gm;
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         if (box.size() == 0) continue;
@@ -1325,7 +1543,9 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
-    const IxGrid g = grid_for(alpha_ref);
+    IxGrid gm = grid_for(alpha_ref);
+    CarrierAccess carrier_access(carrier_, gm, true);
+    const IxGrid g = gm;
     // The weights are frozen at alpha_ref with its exterior values; the
     // entries are the derivatives with respect to the degrees of freedom.
     Vec aext = alpha_ref ? alpha_ref->exterior_vec() : nullptr;
@@ -1395,7 +1615,9 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
 {
     if (grid_.kind != ReconCentered && !Xdir)
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
-    const IxGrid g = grid_for(&alpha);
+    IxGrid gm = grid_for(&alpha);
+    CarrierAccess carrier_access(carrier_, gm, true);
+    const IxGrid g = gm;
     HostArrays h(nullptr, alpha.local_vec(), mx_, ma_, mt_, nullptr, alpha.exterior_vec());
     // The upwind side from Xdir, with its exterior values.
     Vec xdl = Xdir ? Xdir->local_vec() : nullptr, xde = Xdir ? Xdir->exterior_vec() : nullptr;
@@ -1416,8 +1638,9 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
         density(g, d, c, q, h.a, h.ae, h.ma, cell);
         const Scalar eps = g.eps * g.scale[d.b][c] + eps_floor;
         recon(g, eps, cell, ud, lam);
+        limit_face(g, d, q, h.ma, ud, cell, lam);
         Scalar a = dot6(lam, cell.v);
-        if (slope && g.kind != ReconCentered) {
+        if (slope && g.kind != ReconCentered && !limited(g)) {
             const Scalar ts = upwind_slope(g.upwind_switch, g.switch_width, ud);
             if (ts != Scalar(0)) {
                 Scalar ll[ix_slots], lr[ix_slots];
@@ -1544,7 +1767,9 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
-    const IxGrid g = grid_for(alpha_ref);
+    IxGrid gm = grid_for(alpha_ref);
+    CarrierAccess carrier_access(carrier_, gm, false);
+    const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
     ZeroLocal zero(adm_, exterior_layout && !aev.data());
@@ -1612,7 +1837,9 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
 {
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
-    const IxGrid g = grid_for(alpha_ref);
+    IxGrid gm = grid_for(alpha_ref);
+    CarrierAccess carrier_access(carrier_, gm, false);
+    const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), yv(y.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
     ZeroLocal zero(adm_, exterior_layout && !aev.data());
@@ -1731,7 +1958,9 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
 void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,
                                  bool alpha_exterior) const
 {
-    const IxGrid g = grid_for(&alpha_ref);
+    IxGrid gm = grid_for(&alpha_ref);
+    CarrierAccess carrier_access(carrier_, gm, false);
+    const IxGrid g = gm;
     ReadView xdv(Xdir.local_vec()), xdev(Xdir.exterior_vec()), rv(alpha_ref.local_vec()),
         rev(alpha_ref.exterior_vec()), av(alpha.local_vec()), cv(c.local_vec());
     ReadView mxv(mx_), mav(ma_), mtv(mt_);
@@ -1800,7 +2029,9 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
 
 Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const
 {
-    const IxGrid g = grid_for(&alpha_ref);
+    IxGrid gm = grid_for(&alpha_ref);
+    CarrierAccess carrier_access(carrier_, gm, true);
+    const IxGrid g = gm;
     HostArrays h(Xdir.local_vec(), alpha_ref.local_vec(), mx_, ma_, mt_, Xdir.exterior_vec(), alpha_ref.exterior_vec());
     const PetscScalar* cd;
     Vec cloc = c.local_vec();

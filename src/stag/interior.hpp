@@ -36,6 +36,18 @@ namespace declib::detail {
 enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
+enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
+enum RatioKind : int { RatioNone = 0, RatioLocal = 1, RatioGlobal = 2, RatioRelaxed = 3 };
+
+// The limiter of an InteriorKernel: the bound of the face values and, with
+// a carrier, the mixing-ratio reconstruction (see FaceBound, MixingRatio).
+struct IxLimiter {
+    int bound = BoundNone;
+    Real kappa = 2;
+    int ratio = RatioNone;
+    Real lo = 0, hi = 0, c = 1, relax = 0.5;
+    const Form* carrier = nullptr;
+};
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
 inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity stencil
@@ -91,6 +103,14 @@ struct IxGrid {
     Scalar scale[3][stag::detail::max_components] = {};
     int upwind_switch = UpwindSign; // how upwind-biased reconstructions blend the two sides
     Real switch_width = 0;          // velocity scale delta of a smooth switch
+    // Limiter of upwind-biased reconstructions (FaceBound, MixingRatio).
+    int bound = BoundNone;  // a BoundKind
+    Real kappa = 2;         // face value <= kappa times the upwind density
+    int ratio = RatioNone;  // a RatioKind: no carrier, or the bounds of the ratio alpha / carrier
+    Real ratio_lo = 0, ratio_hi = 0, ratio_c = 1, ratio_relax = 0.5;
+    Scalar cscale[3] = {}, rscale[3] = {}; // WENO scales of the carrier and of the ratio, set per call
+    const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
+    const Scalar* care = nullptr;          // its exterior values, or null
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
@@ -200,7 +220,8 @@ public:
     [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const;
 
 private:
-    // The grid with `range` set from alpha (WENO reconstructions only).
+    // The grid with `range` set from alpha (WENO reconstructions only), and
+    // the WENO scales of the carrier and the ratio with a carrier.
     IxGrid grid_for(const Form* alpha) const;
     // Shared walk over the boundary pieces: outflow entries go to (ri, ci, v),
     // inflow values are added to yloc (local layout of the cut cells), and
@@ -215,6 +236,13 @@ private:
     std::vector<IxGroup> groups_;
     DM xdm_, adm_, tdm_;
     Vec mx_, ma_, mt_;
+    const Form* carrier_ = nullptr;
+
+public:
+    // The carrier of a mixing-ratio reconstruction, or null.
+    [[nodiscard]] const Form* carrier() const noexcept { return carrier_; }
+    // Sets the limiter (before first use).
+    void set_limiter(const IxLimiter& lim);
 };
 
 // Build the kernel for X in `xspace` (a VelocityKind), alpha in `aspace` and
