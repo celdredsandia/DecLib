@@ -171,9 +171,9 @@ extrapolation, written as shifted stencils:
 - An axis needs at least `p + 1` cells so that the shifted stencils of the
   two walls have `p + 1` distinct nodes (E.3).
 
-The two Eldred and Le Roux papers analyse periodic domains, so this wall
-treatment is the plan's own; the step that builds the basis measures it in
-2D and 3D before anything is built on it.
+Chris confirmed the extrapolation closure on 2026-12-08 (J.1). The step
+that builds the basis measures it in 2D and 3D before anything is built on
+it.
 
 ## C. What a 1D study measured
 
@@ -715,8 +715,8 @@ on 2026-12-08:
   be symmetric (D.4).
 
 1. **The basis:** B is correct. References: the two Eldred and Le Roux
-   papers cited in B. His question on how the basis functions are treated
-   at boundaries is answered in B.3.
+   papers cited in B. At boundaries the basis uses the extrapolation
+   closure of B.3 (shifted stencils, no ghost dofs).
 2. **API:** as in E.1 (`order` and `GalerkinVariant { Mass, CrossPaired }`
    on `HodgeScheme::Galerkin`, `order` default 0 = the scheme's default,
    `HodgeOptions::mgd()`).
