@@ -56,7 +56,7 @@ mimetic Galerkin difference basis (the Whitney star is its order-2 member),
 on rectilinear and mapped geometries, high order up to walls: the mass
 matrix by default, and a cross-paired variant that keeps cell integrals on
 both grids and is symmetric in its own pairing, with a solve in each
-direction. Its decisions and open questions are in its section J.
+direction. Chris's decisions are in its section J.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the device metric data of plan B.3 (with

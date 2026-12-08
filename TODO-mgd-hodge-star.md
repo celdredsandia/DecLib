@@ -2,9 +2,9 @@
 
 This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that will exist when the work starts, how
-they are tested and documented, and the decisions made and questions
-open for Chris (section J, each question with a suggested default). When the work is done this file is
-deleted and the matching items of `TODO.md` are removed or narrowed.
+they are tested and documented, and the decisions Chris made (section J,
+his review of 2026-12-08). When the work is done this file is deleted and
+the matching items of `TODO.md` are removed or narrowed.
 
 Scope, as requested: a Galerkin Hodge star that uses the **mimetic
 Galerkin difference (MGD) basis** in place of the lowest-order Whitney
@@ -41,7 +41,7 @@ Contents
 - G. Everything else
 - H. Tests
 - I. Documentation and order of work
-- J. Decisions and open questions
+- J. Decisions
 
 ---
 
@@ -78,10 +78,16 @@ Contents
 
 ## B. The MGD basis
 
-The construction below is my reading of "mimetic Galerkin difference":
 Galerkin difference nodal functions with edge functions derived from them
-so that the de Rham complex commutes. Question J.1 asks Chris to confirm
-it, and for the reference the docs should cite.
+so that the de Rham complex commutes. Chris confirmed the construction
+(J.1). References for the docs: Eldred and Le Roux, "Dispersion analysis
+of compatible Galerkin schemes for the 1D shallow water model", J. Comput.
+Phys. 2018, doi:10.1016/j.jcp.2018.06.007
+(<https://www.sciencedirect.com/science/article/abs/pii/S0021999118303851>),
+and Eldred and Le Roux, "Dispersion analysis of compatible Galerkin
+schemes on quadrilaterals for shallow water models", J. Comput. Phys. 2019
+(<https://www.sciencedirect.com/science/article/abs/pii/S0021999119301202>),
+with Banks and Hagstrom (2016) for the Galerkin difference functions.
 
 ### B.1 One dimension
 
@@ -92,9 +98,8 @@ sources, the dual vertices for dual sources), odd degree `p = 2m - 1`.
   functions of Banks and Hagstrom (JCP 313, 2016,
   doi:10.1016/j.jcp.2016.02.042). On the cell `[x_i, x_{i+1}]` a nodal
   field is the degree-`p` Lagrange interpolant through the `p + 1` nodes
-  `i - m + 1, ..., i + m`. Next to a wall the stencil shifts inward so
-  that it stays inside the domain; that is the same as extrapolating ghost
-  values with degree `p`. Continuous, interpolating
+  `i - m + 1, ..., i + m` (shifted next to a wall, B.3). Continuous,
+  interpolating
   (`phi_j(x_i) = delta_ij`), reproduces polynomials of degree `p`,
   supported on `2m` cells.
 - **Edge (1-form) functions** `e_j = - sum_{l <= j} phi_l'` (the edge
@@ -130,6 +135,45 @@ forms are now (covariant Piola for 1-forms, contravariant for
 - The mass matrix of any basis is a Gram matrix, so it is **symmetric
   positive definite whatever the wall treatment**: high order at walls
   needs no closure design (contrast with the SBP work on `HighOrder`).
+
+### B.3 Basis functions at walls
+
+The dofs of a DEC complex are fixed by the grid, so the basis cannot add
+ghost dofs outside the domain (the "ghost basis" closure of Galerkin
+difference methods). It uses the other closure of Banks and Hagstrom,
+extrapolation, written as shifted stencils:
+
+- **Nodal functions.** In the `m - 1` cells next to a wall the degree-`p`
+  interpolant uses the `p + 1` nodes nearest the wall, all inside the
+  domain, instead of the centred set. That is the same as filling ghost
+  nodes by degree-`p` extrapolation of the interior values. The functions
+  stay continuous and interpolating, still sum to one, and reproduce
+  polynomials of degree `p` up to the wall. The functions of the nodes
+  near the wall are one-sided there (the wall node's function is supported
+  on `m` cells).
+- **Edge functions** are still `e_j = -sum_{l <= j} phi_l'` of those
+  nodal functions, so histopolation, `d Pi = Pi d` and the reproduction of
+  degree `p - 1` hold at walls with no separate closure.
+- **Primal grid:** the wall vertex is a node and a dof (constrained by
+  essential conditions as now). On the dual-uniform and shifted layouts
+  the nodes next to the wall are not equally spaced; the Lagrange
+  interpolant uses their actual positions.
+- **Dual grid:** the nodes along a bounded axis are the wall vertex, the
+  cell centres, and the other wall vertex, so the first and last cells are
+  half cells and the spacing is non-uniform there. The wall node is not a
+  dof: it is the extended boundary cell that holds natural data, and its
+  basis function multiplies that data (E.4).
+- **What it costs** (study, C): the mass matrices stay symmetric positive
+  definite with condition numbers independent of `N`, but larger than on
+  periodic grids (0-form mass matrix in 1D: 6.7 against 2.6 at order 4,
+  15.6 against 2.5 at order 6), and Poisson keeps the full order `p + 1`
+  at walls where the periodic interior superconverges at `2p`.
+- An axis needs at least `p + 1` cells so that the shifted stencils of the
+  two walls have `p + 1` distinct nodes (E.3).
+
+The two Eldred and Le Roux papers analyse periodic domains, so this wall
+treatment is the plan's own; the step that builds the basis measures it in
+2D and 3D before anything is built on it.
 
 ## C. What a 1D study measured
 
@@ -322,7 +366,7 @@ repaired at high order.
 
 ### E.1 Options and API
 
-Suggested (J.2): the MGD stars are `HodgeScheme::Galerkin` with an order
+Decided (J.2): the MGD stars are `HodgeScheme::Galerkin` with an order
 and a variant.
 
 ```cpp
@@ -388,22 +432,22 @@ otherwise (F.3).
 - **Dual basis in `Mass` (dual-sourced) and `CrossPaired` (always):** the
   dual node set along a bounded axis is the wall vertex, the reference
   centres and the other wall vertex, and the functions of the extended
-  boundary cells (on the walls) are not dofs. Two rules (J.3):
-  - **Read natural data** (suggested): keep them as columns that read the
-    values of the extended boundary cells, like `d` does. The star is
-    affine, its matrix holds the linear part and `boundary_lift` gives the
-    rest; full order (study: 2, 4, 6, and a smaller error at `p = 1`). The
-    inverse of a direction that reads them needs the natural data of its
-    result: an overload takes them (`apply(x, y, result_boundary)`), and
-    without them they are zero (study, `CrossPaired` dual-hosted Poisson:
-    order 2 without, 4 and 6 with). Problems with inhomogeneous wall data
-    on that side pass them, or are posed in weak form (the sparse star or
-    `mass()` applied to the right-hand side). One rule for all orders
-    changes the existing order-2 star next to walls (the `TODO.md` item on
-    first-order max-norm accuracy at cut cells names this option).
-  - **Merge** (what the Whitney star does now): fold them into the inner
-    functions by extrapolation. Linear, but second order at every `p`
-    (study: 2, 2, 2 for every extrapolation degree tried).
+  boundary cells (on the walls) are not dofs. Decided (J.3): they **read
+  natural data**, at every order including 2. They are kept as columns
+  that read the values of the extended boundary cells, like `d` does. The
+  star is affine, its matrix holds the linear part and `boundary_lift`
+  gives the rest; full order (study: 2, 4, 6, and a smaller error at
+  `p = 1`). The inverse of a direction that reads them needs the natural
+  data of its result: an overload takes them
+  (`apply(x, y, result_boundary)`), and without them they are zero (study,
+  `CrossPaired` dual-hosted Poisson: order 2 without, 4 and 6 with).
+  Problems with inhomogeneous wall data on that side pass them, or are
+  posed in weak form (the sparse star or `mass()` applied to the
+  right-hand side). This changes the existing order-2 star next to walls,
+  which merges the wall functions into the inner ones now, and closes the
+  `TODO.md` item on its first-order max-norm accuracy at cut cells.
+  Merging was the alternative: linear, but second order at every `p`
+  (study: 2, 2, 2 for every extrapolation degree tried).
 
 ### E.5 Mapped geometries
 
@@ -412,12 +456,14 @@ otherwise (F.3).
 - The cross pairing `P` is the same as on the reference grid (the wedge
   pulls back without the metric); only the mass matrices see the map.
 - Accuracy is capped by the geometry: CG coordinates of degree `r`
-  represent the domain to `O(h^{r+1})`, so order 6 needs an analytic map
-  and degree 3 coordinates give at most order 4. Suggested (J.7): allow
-  every order on every map and document the cap with measured rates.
+  represent the domain to `O(h^{r+1})`, so degree 3 coordinates give at
+  most order 4. Decided (J.7): `stag::PolynomialGeometry` gains CG
+  coordinates of **degree 4 and 5**, so that order 6 has a polynomial
+  geometry of matching accuracy (G.9). An order above the geometry's
+  accuracy still builds, and the docs give the cap with measured rates.
 - Barycentric dual vertices: the dual basis lives on the images of the
   reference dual boxes while the dual cells are barycentric patches, an
-  `O(h^2)` mismatch that defeats orders 4 and 6. Suggested (J.8):
+  `O(h^2)` mismatch that defeats orders 4 and 6. Decided (J.8):
   `TypeError` at order 4 or 6 with `DualPlacement::Barycentric` for a
   dual-sourced `Mass` direction and for `CrossPaired`.
 
@@ -463,9 +509,9 @@ What changes:
 - Columns are written with **global** indices computed from the DMStag
   ownership ranges, so the star needs no wider topology stencil than the
   Whitney star (width 1), although its rows reach `p` cells away (J.9).
-- The dual wall rule: a second COO matrix for the boundary columns that
-  `apply` adds from the ghost values (natural data), or the existing clamp
-  generalized to extrapolation weights (merge).
+- The dual wall rule (E.4): a second COO matrix for the boundary columns,
+  which `apply` multiplies by the ghost values (natural data). The clamp
+  that merges the wall functions goes away, at order 2 as well.
 
 ### F.3 Cross-paired star
 
@@ -526,10 +572,10 @@ matrix and only 1D cross matrices.
    (Whitney forms on boundary faces) gets both variants on the
    boundary grid with the same `AxisBasis` tables, so natural data can be
    converted at high order.
-2. **Proxy reconstruction:** optional `ProxyReconstruction` with the MGD
-   basis (`ProxyOptions::basis`), giving point values of cochains that are
-   cell integrals to order `p + 1` for output and `declib.post`. Suggested
-   in J.10.
+2. **Proxy reconstruction:** `ProxyReconstruction` with the MGD basis
+   (`ProxyOptions::basis`), giving point values of cochains that are cell
+   integrals to order `p + 1` for output and `declib.post` (decided,
+   J.10).
 3. **Solvers:** nothing new for `Mass`: the weak/mixed route of the
    curvilinear plan keeps every block sparse. With
    `CrossPaired`, `codifferential` and `hodge_laplacian` nest two solves,
@@ -561,6 +607,14 @@ matrix and only 1D cross matrices.
 
 8. **DMPlex:** out of scope (tensor-product construction). Recorded in
    `TODO.md`.
+9. **CG coordinates of degree 4 and 5** in `stag::PolynomialGeometry`
+   (degrees 1 to 3 now): Gauss–Lobatto nodes as for degree 3, the node
+   layout and shift-periodic seams of the existing degrees, default
+   quadrature `p + 1 + r`, checkpoint `degree` 4 and 5 (same format),
+   `declib.post` curved cells with the higher-degree basis, Python. An
+   analytic map still checkpoints as its degree-2 interpolant unless asked
+   for a higher degree (suggested: a `checkpoint_degree` option on
+   `AnalyticGeometry`), so that a reloaded mesh can keep order 6.
 
 ## H. Tests
 
@@ -573,9 +627,9 @@ orientations, periodic and bounded axes, at least 4 cells per axis (and
    reconstruction equals the reconstruction of `d`, on every layout and
    both complexes; `p = 1` equals the Whitney coefficients.
 2. **Order 2 regression:** the order-2 `Mass` matrices equal the current
-   Galerkin star to round-off on every geometry kind (except next to walls
-   if J.3 switches the rule, where the new expected values are checked
-   instead).
+   Galerkin star to round-off on every geometry kind, except in the rows
+   next to walls of a dual-sourced star, where the natural-data rule (J.3)
+   replaces the merge and the new values are checked instead.
 3. **Identities, `Mass`**, orders 4 and 6, both `sparse_from` choices:
    `D M` symmetric up to row signs, positive definite, `star star = +-1`,
    codifferential adjointness, apply / assemble / transpose agreement,
@@ -594,7 +648,9 @@ orientations, periodic and bounded axes, at least 4 cells per axis (and
    and dual-hosted, essential and natural conditions (with the result's
    wall data for `CrossPaired`, E.4), periodic and bounded grids (all four
    layouts), the curvilinear maps of `tests/mapped_common.hpp` (analytic
-   for order 6, CG 3 for order 4). Interior product of a dual-hosted form
+   and CG 5 for order 6, CG 3 for order 4; a lower degree shows the
+   documented cap). CG degrees 4 and 5 reproduce quartic and quintic maps
+   exactly, with the geometry tests of the existing degrees. Interior product of a dual-hosted form
    with `CrossPaired` at the order of the reconstruction. Rates recorded
    in the docs.
 6. **Materials:** a constant tensor reproduces a linear change of
@@ -604,7 +660,7 @@ orientations, periodic and bounded axes, at least 4 cells per axis (and
    order-6 matrices in 3D are large, so the identity tests run on small
    grids and the 3D convergence tables move to a convergence executable
    (like `declib_interior_convergence`), with 1D and 2D rates in CTest
-   (J.11).
+   (decided, J.11).
 
 ## I. Documentation and order of work
 
@@ -623,74 +679,63 @@ forms with `CrossPaired`), README status list, `testing.rst`,
 
 Each step is its own pull request on a new branch, started on Chris's go:
 
-1. **Basis and mass matrix.** `AxisBasis` (F.1), `HodgeOptions` order and
-   variant plumbing (E.1), generalized `galerkin_star` with global column
-   indices (F.2), both directions, every geometry and material, dual walls
-   by the J.3 rule, `mass()`; H.1 to H.3, H.5 and H.6 for `Mass`, Python,
-   docs.
-2. **Cross-paired star.** 1D cross matrices, matrix-free `P` with exact
+1. **Basis and mass matrix.** `AxisBasis` with the wall treatment of B.3
+   (F.1), `HodgeOptions` order and variant plumbing (E.1), generalized
+   `galerkin_star` with global column indices and natural-data columns
+   (F.2), both directions, every geometry and material, `mass()`; H.1 to
+   H.3, H.5 and H.6 for `Mass`, Python, docs.
+2. **CG coordinates of degree 4 and 5** (G.9), with the order-6 rates on
+   polynomial geometries (H.5).
+3. **Cross-paired star.** 1D cross matrices, matrix-free `P` with exact
    tensor-product solves and the Krylov fallback, both directions,
    results' natural data, `cross_pairing()`, `CrossPairing`, inner product
    through `mass()` (F.3, G.5); H.4 to H.7 for `CrossPaired`; a closer look
    at the order-4 wall rows of the star (C, finding 4); block-form example.
-3. **Performance.** Kronecker fast path and tensor-product inverse /
+4. **Performance.** Kronecker fast path and tensor-product inverse /
    preconditioner on rectilinear grids, distributed tensor-product solves,
    sum-factorized Kokkos kernel, matrix-free application where the stencil
    width allows (F.5); a benchmark entry in
    `performance-portability.rst`.
-4. **Boundary star and reconstruction.** MGD `BoundaryHodgeStar` (G.1) and,
-   if wanted, MGD `ProxyReconstruction` (G.2). Delete this file and update
-   `TODO.md`.
+5. **Boundary star and reconstruction.** MGD `BoundaryHodgeStar` (G.1) and
+   MGD `ProxyReconstruction` (G.2). Delete this file and update `TODO.md`
+   (including order 8 as a possible later addition).
 
-## J. Decisions and open questions
+Steps 2 and 3 are independent of each other once step 1 is in.
 
-Decided by Chris:
+## J. Decisions
 
-- **2026-12-07:** the work starts after the curvilinear plan has landed.
-- **2026-12-08:** the mass matrix is the default Galerkin star.
-- **2026-12-08:** the cross-paired star (a solve in each direction,
-  exactly symmetric in the cross pairing, cell integrals on both grids) is
-  a selectable variant (D.2).
-- **2026-12-08:** reconstruct and integrate is dropped: Hodge stars need
-  to be symmetric (D.4).
+Chris decided these in the project thread and in his review of this plan
+on 2026-12-08:
 
-Open, each with a suggested default:
+- **Start:** after the curvilinear plan has landed.
+- **Variants:** the mass matrix is the default Galerkin star; the
+  cross-paired star (a solve in each direction, exactly symmetric in the
+  cross pairing, cell integrals on both grids) is a selectable variant
+  (D.2); reconstruct and integrate is dropped, because Hodge stars need to
+  be symmetric (D.4).
 
-1. **The basis.** Is the MGD basis the one in B (Galerkin difference nodal
-   functions of odd degree, edge functions `e_j = -sum_{l<=j} phi_l'`,
-   inward-shifted stencils at walls)? Which paper should the docs cite
-   for MGD? *Default: B as written, citing Banks and Hagstrom (2016) for
-   Galerkin differences and Gerritsma for edge functions, plus the MGD
-   reference you give.*
-2. **API.** `order` and `GalerkinVariant { Mass, CrossPaired }` on
-   `HodgeScheme::Galerkin` (with the `order` default changed to 0 = scheme
-   default, and `HodgeOptions::mgd()`), or separate schemes? Are the
-   variant names right? *Default: as in E.1.*
-3. **The dual basis at walls** (dual-sourced mass matrix, cross-paired
-   star). Read natural boundary data (affine star, full order, the
-   inverse takes the result's natural data or assumes zero) or merge
-   (linear, order 2 at walls)? Should the order-2 (Whitney) star switch to
-   the same rule? *Default: read natural data at every order, including
-   2, so there is one rule.*
-4. **Pairing and inner product with the cross-paired star.** Its inner
-   product through `mass()` (`a^T D M a`), and a new `CrossPairing`
-   operator next to the cell-by-cell `TopologicalPairing`, which stays the
-   default pairing everywhere else? *Default: yes to both.*
-5. **Orders.** 2, 4, 6 only, or also 8 (`p = 7`, 3375 nonzeros per 0-form
-   row of the mass matrix in 3D)? *Default: 2, 4, 6; 8 in `TODO.md`.*
-6. **Default `sparse_from`.** Keep `Primal` for every pair for both
-   variants? *Default: keep `Primal`.*
-7. **Orders above the geometry's accuracy** (order 6 on CG coordinates of
-   degree 3 or less): allow and document, or `TypeError`? *Default: allow
-   and document.*
+1. **The basis:** B is correct. References: the two Eldred and Le Roux
+   papers cited in B. His question on how the basis functions are treated
+   at boundaries is answered in B.3.
+2. **API:** as in E.1 (`order` and `GalerkinVariant { Mass, CrossPaired }`
+   on `HodgeScheme::Galerkin`, `order` default 0 = the scheme's default,
+   `HodgeOptions::mgd()`).
+3. **The dual basis at walls:** reads natural boundary data at every
+   order, including 2, so there is one rule (E.4).
+4. **Pairing and inner product with the cross-paired star:** the inner
+   product goes through `mass()` (`a^T D M a`), and a `CrossPairing`
+   operator is added next to the cell-by-cell `TopologicalPairing`, which
+   stays the default pairing everywhere else.
+5. **Orders:** 2, 4 and 6. Order 8 is likely too expensive for actual use
+   and can be added later if needed.
+6. **Default `sparse_from`:** `Primal` for every pair, both variants.
+7. **Orders and the geometry's accuracy:** add CG coordinates with enough
+   accuracy: `PolynomialGeometry` gains degrees 4 and 5 (E.5, G.9).
 8. **Barycentric dual vertices** at order 4 or 6 where the dual basis is
-   used (a dual-sourced mass matrix, the cross-paired star): `TypeError`,
-   or allow with a documented `O(h^2)` cap? *Default: `TypeError`.*
-9. **Assembly indices.** Global COO indices (works with stencil width 1),
-   or require a topology stencil width of at least `p`, as `HighOrder`
-   requires `order / 2 - 1`? *Default: global indices for assembled
-   matrices; the matrix-free kernels need the width they reach.*
-10. **MGD `ProxyReconstruction`** (G.2): include in step 4? *Default: yes.*
-11. **Test budget.** Identities in CTest everywhere on small grids, 1D/2D
-    rates in CTest, 3D rate tables in a separate convergence executable?
-    *Default: yes.*
+   used: `TypeError`.
+9. **Assembly indices:** global COO indices for assembled matrices; the
+   matrix-free kernels need the stencil width they reach.
+10. **MGD `ProxyReconstruction`:** included, in the last step.
+11. **Test budget:** identities in CTest everywhere on small grids, 1D and
+    2D rates in CTest, 3D rate tables in a separate convergence
+    executable.
