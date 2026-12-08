@@ -259,9 +259,11 @@ This is the star of the domain. On a grid with boundaries it maps primal
 cells to the dual cells crossing them, half cells included, and never reaches
 the extended dual cells that lie in the boundary. Those are paired with the
 primal boundary cells by the boundary star
-:cpp:class:`declib::BoundaryHodgeStar`, a diagonal linear operator between
-boundary form spaces (:cpp:class:`declib::BoundaryFormSpace`) that uses
-measures in the boundary (codimension 1); see :ref:`boundary-pairings`.
+:cpp:class:`declib::BoundaryHodgeStar`, a linear operator between boundary
+form spaces (:cpp:class:`declib::BoundaryFormSpace`) that uses measures in the
+boundary (codimension 1): diagonal by default, and the codimension-1 version
+of the Galerkin, discrete geometric or metric-averaged star on curved or
+non-orthogonal boundaries; see :ref:`boundary-pairings`.
 Domain forms reach the boundary through the trace
 (:cpp:class:`declib::Trace`) or their natural boundary data
 (:cpp:func:`declib::Form::boundary_values`).
@@ -473,8 +475,8 @@ direction still integrates over the images of the reference dual boxes, an
 each piece of a cell (0: 2 on rectilinear geometries, which is exact,
 :math:`p + 2` for coordinates of degree :math:`p`, 5 for analytic maps).
 
-**Materials.** A scalar material multiplies the integrand; a diagonal tensor
-acts on the physical proxy of the source forms, the vector
+**Materials.** A scalar material multiplies the integrand; a diagonal or
+full tensor acts on the physical proxy of the source forms, the vector
 :math:`J^{-T}\hat e_a` of a 1-form or the Piola flux
 :math:`J\hat F/\det J` of an :math:`(n-1)`-form, chosen by the reading as
 for the diagonal star (``FieldKind::OneForm``: the straight member of the
@@ -629,7 +631,7 @@ curved segments and faces (same defaults as the Galerkin star); the dual
 vertices are those of the geometry's dual placement (reference centres or
 barycentres).
 
-**Materials.** Scalars and diagonal tensors, on the same proxies as the
+**Materials.** Scalars, diagonal and full tensors, on the same proxies as the
 Galerkin star (1-form proxies for edges, fluxes for faces, chosen by the
 reading in 2D). Each region is split into the parts in each primal
 :math:`n`-cell (two pyramids, apexes at the ends of the edge, for edges;
@@ -774,7 +776,7 @@ complementary minor theorem this is the covariant form
 default sparse direction, the inverse (sign flip and CG on :math:`M` with
 Jacobi) and ``HodgeOptions::inverse_solver`` are those of the Galerkin star;
 ``HodgeOptions::quadrature_points`` is ignored. A scalar material
-multiplies :math:`\kappa`; a diagonal tensor acts on the same proxies as for
+multiplies :math:`\kappa`; a diagonal or full tensor acts on the same proxies as for
 the Galerkin star (:math:`J^{-1}KJ^{-T}` on 1-form proxies,
 :math:`J^TKJ/\det J` on fluxes), read at the box centres (functions) or
 averaged over the primal cells each box overlaps, weighted by volume
@@ -822,8 +824,9 @@ A material coefficient (permittivity, conductivity, density, inverse
 permeability, ...) enters exterior calculus through the star:
 :math:`\star_w = w\star`, so that the weighted inner product of
 :math:`j`-forms is :math:`(\alpha, \beta)_{w} = \int \alpha \wedge \star_w \beta`.
-:cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`, or
-the diagonal entries of a diagonal tensor, and
+:cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`,
+the diagonal entries of a diagonal tensor, or a full symmetric positive
+definite tensor, and
 :cpp:func:`declib::HodgeStar::create` takes it as an optional third argument.
 The Galerkin, discrete geometric and metric-averaged stars put :math:`w`
 inside their matrices instead (see :ref:`galerkin-hodge-star`,
@@ -907,6 +910,48 @@ holding the twisted form (``FieldKind::NMinusOneForm``: an
 :math:`(n-1)`-form, proxy normal to the face). In 2D both readings apply to
 degree-1 forms and give different stars, so the reading is part of the
 material. A tensor on the star of 0-forms or :math:`n`-forms throws.
+
+**Full tensors.** A full symmetric positive definite tensor :math:`K(x)` has
+:math:`n(n+1)/2` components, the upper triangle row by row in the physical
+frame (:math:`K_{11}, K_{12}, K_{22}` in 2D;
+:math:`K_{11}, K_{12}, K_{13}, K_{22}, K_{23}, K_{33}` in 3D), for example an
+anisotropic conductivity whose principal axes are not the grid axes. It
+couples the axes, so the diagonal star cannot carry it (TypeError); the
+Galerkin, discrete geometric and metric-averaged stars apply it to the
+physical proxy of the form of its reading, :math:`D = KE` for
+``FieldKind::OneForm`` and :math:`H = KB` for ``FieldKind::NMinusOneForm``:
+:math:`J^{-1} K J^{-T}\det J` on 1-form proxies and :math:`J^T K J/\det J`
+on fluxes in the Galerkin and metric-averaged stars, and :math:`K` on each
+region's reconstructed vector in the discrete geometric star (rotated,
+:math:`R K R^T`, for the 2D flux reading). Its reciprocal() is the matrix
+inverse :math:`K^{-1}`, so the inverse direction inverts the star of
+:math:`K^{-1}`. Piecewise-constant tensors average the matrices.
+:cpp:func:`declib::Material::matrix` gives the :math:`n \times n` matrix of
+any coefficient (:math:`wI`, the diagonal, or the full tensor; inverted for a
+reciprocal) and checks that it is symmetric positive definite.
+``cell_values()``, ``from_form()`` and ``from_checkpoint()`` take tensors of
+every kind (a 0-form valued in a trivial bundle of rank
+:math:`n(n+1)/2`). On the reference box with the pulled-back tensor
+:math:`K = |\det A| A^{-1}A^{-T}` (1-form proxy) or :math:`A^T A/|\det A|`
+(flux) each of the three stars reproduces the star of the image of the box
+under the affine map :math:`x = A\hat x` to round-off
+(``test_tensor_material.cpp``).
+
+.. code-block:: cpp
+
+   // An anisotropic conductivity rotated by 30 degrees: K = R diag(10, 1) R^T.
+   auto K = Material::from_function(M->geometry_ptr(), [](std::span<const Real>, std::span<Real> v) {
+       const Real c = std::cos(M_PI / 6), s = std::sin(M_PI / 6);
+       v[0] = 10 * c * c + s * s; v[1] = 9 * c * s; v[2] = 10 * s * s + c * c;
+   }, 3);
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::galerkin(), K);
+
+.. code-block:: python
+
+   c, s = math.cos(math.pi / 6), math.sin(math.pi / 6)
+   K = dl.Material.from_function(M.geometry, lambda x, y: (10 * c * c + s * s, 9 * c * s, 10 * s * s + c * c),
+                                 components=3)
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(), K)
 
 **Coefficients from data.** :cpp:func:`declib::Material::from_form` builds a
 material from a 0-form: hosted on the dual complex (values at cell centres)

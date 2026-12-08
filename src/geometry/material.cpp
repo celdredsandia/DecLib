@@ -1,5 +1,7 @@
 #include "declib/geometry/material.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -44,9 +46,11 @@ Material::Material(std::shared_ptr<const Geometry> geometry, CoefficientFunction
     if (!geometry_) throw Error("Material: null geometry");
     if (!f_) throw Error("Material: null coefficient function");
     const int n = geometry_->topology().dimension();
-    if (components_ != 1 && components_ != n)
-        throw TypeError("Material: a coefficient has 1 component (scalar) or n = " + std::to_string(n) +
-                        " (diagonal tensor), not " + std::to_string(components_));
+    full_ = n >= 2 && components_ == full_tensor_components(n);
+    if (components_ != 1 && components_ != n && !full_)
+        throw TypeError("Material: a coefficient has 1 component (scalar), n = " + std::to_string(n) +
+                        " (diagonal tensor) or n(n+1)/2 = " + std::to_string(full_tensor_components(n)) +
+                        " (full symmetric tensor), not " + std::to_string(components_));
     if (options_.reading != FieldKind::OneForm && options_.reading != FieldKind::NMinusOneForm)
         throw TypeError("Material: the tensor reading is FieldKind::OneForm or FieldKind::NMinusOneForm");
 }
@@ -87,7 +91,8 @@ std::shared_ptr<const Material> Material::from_form(std::shared_ptr<const Geomet
     if (t.degree != 0) throw TypeError("Material::from_form: the coefficient must be a 0-form");
     if (values.space().manifold().dimension() != n)
         throw TypeError("Material::from_form: the coefficient lives in another dimension");
-    if (r != 1 && r != n) throw TypeError("Material::from_form: a coefficient has 1 or n components");
+    if (r != 1 && r != n && !(n >= 2 && r == full_tensor_components(n)))
+        throw TypeError("Material::from_form: a coefficient has 1, n or n(n+1)/2 components");
     auto f = values.space().manifold().geometry().interpolant(values);
     const bool cells = values.space().cells().complex == Complex::Dual;
     return std::shared_ptr<const Material>(new Material(std::move(geometry), std::move(f), r, cells, options, false));
@@ -108,7 +113,8 @@ Form Material::cell_values(const DiscreteManifold& M) const
     const int n = M.dimension();
     const Orientation o = M.mapping().host(Orientation::Straight) == Complex::Dual ? Orientation::Straight
                                                                                     : Orientation::Twisted;
-    const auto V = M.space(0, o, components_ == 1 ? Bundle::scalar() : Bundle::trivial(n));
+    (void)n;
+    const auto V = M.space(0, o, components_ == 1 ? Bundle::scalar() : Bundle::trivial(components_));
     const int r = components_;
     const CoefficientFunction f = f_;
     return V->from_function([f, r](std::span<const Real> x, std::span<Scalar> v) {
@@ -127,8 +133,78 @@ std::shared_ptr<const Material> Material::reciprocal() const
     return reciprocal_cache_;
 }
 
+void Material::matrix(std::span<const Real> values, std::span<Real> K) const
+{
+    const int n = geometry_->topology().dimension();
+    if (static_cast<int>(values.size()) < components_ || static_cast<int>(K.size()) < n * n)
+        throw Error("Material::matrix: wrong buffer sizes");
+    for (int c = 0; c < components_; ++c)
+        if (!std::isfinite(values[c]))
+            throw Error("Material: the coefficient must be finite, got " + std::to_string(values[c]));
+    std::fill(K.begin(), K.begin() + n * n, Real(0));
+    if (!full_) {
+        for (int a = 0; a < n; ++a) {
+            const Real w = values[components_ == 1 ? 0 : a];
+            if (!(w > 0))
+                throw Error("Material: the coefficient must be positive and finite, got " + std::to_string(w));
+            K[a * n + a] = reciprocal_ ? 1 / w : w;
+        }
+        return;
+    }
+    int c = 0;
+    for (int a = 0; a < n; ++a)
+        for (int b = a; b < n; ++b) {
+            K[a * n + b] = values[c];
+            K[b * n + a] = values[c];
+            ++c;
+        }
+    // Positive definite: Cholesky without square roots (leading pivots > 0).
+    Real L[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < n * n; ++i) L[i] = K[i];
+    for (int j = 0; j < n; ++j) {
+        if (!(L[j * n + j] > 0))
+            throw Error("Material: a full tensor coefficient must be symmetric positive definite");
+        for (int i = j + 1; i < n; ++i) {
+            const Real f = L[i * n + j] / L[j * n + j];
+            for (int m = j; m < n; ++m) L[i * n + m] -= f * L[j * n + m];
+        }
+    }
+    if (!reciprocal_) return;
+    // Inverse by cofactors (n = 2, 3).
+    Real inv[9];
+    if (n == 2) {
+        const Real det = K[0] * K[3] - K[1] * K[2];
+        inv[0] = K[3] / det;
+        inv[1] = -K[1] / det;
+        inv[2] = -K[2] / det;
+        inv[3] = K[0] / det;
+    } else {
+        auto at = [&](int i, int j) { return K[i * 3 + j]; };
+        Real cof[9];
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                const int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+                cof[i * 3 + j] = at(i1, j1) * at(i2, j2) - at(i1, j2) * at(i2, j1);
+            }
+        const Real det = K[0] * cof[0] + K[1] * cof[1] + K[2] * cof[2];
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) inv[i * 3 + j] = cof[j * 3 + i] / det;
+    }
+    for (int i = 0; i < n * n; ++i) K[i] = inv[i];
+}
+
+void Material::matrix_at(std::span<const Real> x, std::span<Real> K) const
+{
+    std::array<Real, 6> v{};
+    f_(x, std::span<Real>(v.data(), static_cast<std::size_t>(components_)));
+    matrix(std::span<const Real>(v.data(), static_cast<std::size_t>(components_)), K);
+}
+
 const CellField& Material::pair_weights(int ks, Complex straight_host) const
 {
+    if (full_)
+        throw TypeError("Material: a full tensor coefficient couples the axes and has no pair weights; use the "
+                        "Galerkin, discrete geometric or metric-averaged Hodge star (HodgeScheme)");
     std::lock_guard lock(mutex_);
     const auto key = std::make_pair(ks, static_cast<int>(straight_host));
     if (auto it = weights_.find(key); it != weights_.end()) return *it->second;
@@ -141,7 +217,8 @@ const CellField& Material::pair_weights(int ks, Complex straight_host) const
 std::string Material::name() const
 {
     std::string s = reciprocal_ ? "1/w" : "w";
-    if (is_tensor()) s += "_tensor";
+    if (full_) s += "_fulltensor";
+    else if (is_tensor()) s += "_tensor";
     s += "[" + to_string(options_.average);
     if (options_.average == CoefficientAverage::Layered && options_.series == MaterialSeries::Twisted) s += ",twisted";
     return s + "]";

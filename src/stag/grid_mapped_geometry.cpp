@@ -497,6 +497,11 @@ const CellField& GridMappedGeometry<Dim>::measure(CellSet cells) const
                         // Dual cells cut by a boundary: their part inside the domain.
                         if (extends && cells.complex == Complex::Dual && axes_[ax].on_boundary(idx[ax]))
                             detail::clip_to_domain(axes_[ax], lo[ax], hi[ax]);
+                        // Extended dual boundary cells (dual vertex index outside a
+                        // bounded axis) lie in the boundary, as in de_rham_boundary().
+                        if (!extends && cells.complex == Complex::Dual && !axes_[ax].periodic &&
+                            (idx[ax] < 0 || idx[ax] >= axes_[ax].N))
+                            lo[ax] = hi[ax] = idx[ax] < 0 ? axes_[ax].low() : axes_[ax].high();
                     }
                     first.push_back(batch.size());
                     acc.append_cell(span, cells.complex, lo, hi, qx, qw, batch);

@@ -75,8 +75,8 @@ TEST(HodgeStar, UnsupportedSchemes)
 {
     const auto M = test::make_manifold(2, 4, true);
     EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(3)), TypeError);
-    // The boundary star is diagonal only.
-    EXPECT_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeScheme::Galerkin),
+    // The boundary star has no high-order scheme.
+    EXPECT_THROW((void)BoundaryHodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::high_order(4)),
                  TypeError);
 }
 

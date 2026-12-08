@@ -1243,6 +1243,14 @@ PYBIND11_MODULE(_core, m)
         py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
     py::class_<PyMaterial>(m, "Material")
         .def("components", [](const PyMaterial& w) { return w.p->components(); })
+        .def("is_full_tensor", [](const PyMaterial& w) { return w.p->is_full_tensor(); })
+        .def("matrix",
+             [](const PyMaterial& w, const std::vector<Real>& x) {
+                 const int n = w.p->geometry().topology().dimension();
+                 std::vector<Real> K(static_cast<std::size_t>(n * n));
+                 w.p->matrix_at(x, K);
+                 return K;
+             })
         .def("is_piecewise_constant", [](const PyMaterial& w) { return w.p->is_piecewise_constant(); })
         .def("is_reciprocal", [](const PyMaterial& w) { return w.p->is_reciprocal(); })
         .def("average", [](const PyMaterial& w) { return to_string(w.p->average()); })
@@ -1805,13 +1813,13 @@ PYBIND11_MODULE(_core, m)
         }))
         .def("pair", [](const BoundaryTopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
     py::class_<BoundaryInnerProduct, std::shared_ptr<BoundaryInnerProduct>>(m, "BoundaryInnerProduct")
-        .def(py::init([](const PySpace& s, const std::string& sch) {
-            return std::const_pointer_cast<BoundaryInnerProduct>(BoundaryInnerProduct::create(s.p, scheme(sch)));
+        .def(py::init([](const PySpace& s, const py::dict& sch) {
+            return std::const_pointer_cast<BoundaryInnerProduct>(BoundaryInnerProduct::create(s.p, hodge_options(sch)));
         }))
         .def("inner", [](const BoundaryInnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); })
         .def("mass", [](const BoundaryInnerProduct& I) { return PyOp{I.mass()}; });
-    m.def("BoundaryHodgeStar", [](const PySpace& s, const std::string& sch) {
-        return PyOp{BoundaryHodgeStar::create(s.p, scheme(sch))};
+    m.def("BoundaryHodgeStar", [](const PySpace& s, const py::dict& sch) {
+        return PyOp{BoundaryHodgeStar::create(s.p, hodge_options(sch))};
     });
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
     m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });

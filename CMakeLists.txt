@@ -112,6 +112,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/galerkin.cpp
     src/stag/discrete_geometric.cpp
     src/stag/metric_averaged.cpp
+    src/stag/boundary_star.cpp
     src/stag/topology.cpp
     src/stag/analytic_geometry.cpp
     src/stag/grid_mapped_geometry.cpp

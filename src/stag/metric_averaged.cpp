@@ -102,11 +102,13 @@ Real kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy
         Real s = 0;
         if (proxy == GalerkinProxy::OneForm) {
             const int a = std::countr_zero(A), b = std::countr_zero(B);
-            for (int m = 0; m < n; ++m) s += w[m] * Ji[a * n + m] * Ji[b * n + m];
+            for (int m = 0; m < n; ++m)
+                for (int l = 0; l < n; ++l) s += Ji[a * n + m] * w[m * n + l] * Ji[b * n + l];
             return s * adet;
         }
         const int a = std::countr_zero(all & ~A), b = std::countr_zero(all & ~B);
-        for (int m = 0; m < n; ++m) s += w[m] * J[m * n + a] * J[m * n + b];
+        for (int m = 0; m < n; ++m)
+            for (int l = 0; l < n; ++l) s += J[m * n + a] * w[m * n + l] * J[l * n + b];
         return ((a + b) % 2 ? -s : s) / adet;
     }
     for (int a = 0; a < n; ++a)
@@ -232,7 +234,8 @@ Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex sourc
     const bool tensor = material && material->is_tensor();
     if (tensor && proxy == GalerkinProxy::None) throw Error("metric_averaged_star: a tensor material needs a proxy");
     const bool pwc = material && material->is_piecewise_constant();
-    const int nmat = material ? material->components() : 0;
+    // The material is stored as its n x n matrix per box (Material::matrix()).
+    const int nmat = material ? n * n : 0;
 
     const auto xl = stag::detail::local_layout(xdm);
     const auto yl = stag::detail::local_layout(ydm);
@@ -415,16 +418,10 @@ Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex sourc
         for (std::size_t b = 0; b < nb; ++b) {
             Real tw = 0;
             for (std::size_t p = first[b]; p < first[b + 1]; ++p) {
-                material->evaluate(std::span<const Real>(&x[p * n], static_cast<std::size_t>(n)), w);
+                material->matrix_at(std::span<const Real>(&x[p * n], static_cast<std::size_t>(n)), w);
                 const Real cw = pwc ? boxes[b].cw[p - first[b]] : 1;
                 tw += cw;
-                for (std::size_t m = 0; m < nm; ++m) {
-                    Real v = w[m];
-                    if (!(v > 0) || !std::isfinite(v))
-                        throw Error("Material: the coefficient must be positive and finite, got " + std::to_string(v));
-                    if (material->is_reciprocal()) v = 1 / v;
-                    mat[b * nm + m] += cw * v;
-                }
+                for (std::size_t m = 0; m < nm; ++m) mat[b * nm + m] += cw * w[m];
             }
             for (std::size_t m = 0; m < nm; ++m) mat[b * nm + m] /= tw;
         }

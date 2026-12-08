@@ -33,6 +33,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/stag/galerkin.*` | Galerkin Hodge star: host COO assembly of Whitney mass matrices on primal or dual cells |
 | `src/stag/discrete_geometric.*` | Discrete geometric Hodge star: piecewise-uniform cell matrices with zero-sum corrections, host COO assembly |
 | `src/stag/metric_averaged.*` | Metric-averaged Hodge star: point stencil from the compound inverse metric, positivity check, host COO assembly |
+| `src/stag/boundary_star.*` | Galerkin, discrete geometric and metric-averaged boundary stars: per-face surface-metric mass matrices, host COO assembly with gathered global indices |
 | `src/stag/measure_reader.hpp` | Host read access to a structured measure field |
 | `src/stag/small_matrix.hpp` | Minors, volume elements and small solves for Jacobians |
 | `python/src/core.cpp` | pybind11 extension `declib._core` (thin handles) |

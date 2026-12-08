@@ -36,7 +36,9 @@ machines with fewer cores.
    stars (with and without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
    bundle-valued) with their codifferentials and Hodge Laplacians, and
-   the weighted mass, codifferential and Hodge Laplacian, the velocity
+   the weighted mass, codifferential and Hodge Laplacian, the boundary stars
+   of the Galerkin, discrete geometric and metric-averaged schemes on a
+   sheared box (sparse direction assembled, inverse matrix free), the velocity
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
    data) on open grids, pointwise maps, the partial derivatives of
@@ -170,6 +172,32 @@ machines with fewer cores.
    convergence of the star of the de Rham map on curved maps and
    second-order Poisson problems; a constant diagonal tensor reproducing a
    linear change of variables and piecewise-constant materials.
+``test_tensor_material.cpp``
+   Full symmetric tensor materials: component counts (``n(n+1)/2``, others
+   throw ``TypeError``), ``Material::matrix`` for scalars, diagonal and full
+   tensors and their reciprocals (the matrix inverse), indefinite and
+   non-finite tensors refused; the diagonal star and ``pair_weights``
+   refuse full tensors, 0-form stars refuse them for every scheme; on the
+   reference box the pulled-back tensor reproduces the star of a sheared
+   box to round-off for the Galerkin, discrete geometric and
+   metric-averaged stars (periodic and bounded, 2D and 3D, both
+   orientations and readings, both directions); a piecewise-constant full
+   tensor saved with ``cell_values`` and read back from a checkpoint gives
+   the same star, which differs from the star of its diagonal part.
+``test_curved_boundary_star.cpp``
+   Boundary Hodge stars of the Galerkin, discrete geometric and
+   metric-averaged schemes on a sheared box and on a curved non-orthogonal
+   map: symmetric positive inner products equal to the pairing with the
+   star, :math:`\star_\partial\star_\partial = (-1)^{k(n-1-k)}` through the
+   CG inverse, the star as an isometry, symmetric assembled sparse stars
+   that agree with their action and a refused assembly of the inverse;
+   which cases are sparse, and the Diagonal and high-order schemes refused
+   on non-orthogonal grids; exact inner products of constants and uniform
+   1-forms on affine faces; the metric-averaged boundary star equal to the
+   diagonal one and the Galerkin 0-form rows summing to it on rectilinear
+   grids; second-order convergence of boundary inner products on curved
+   faces (rates printed), and of the diagonal boundary star on the polar
+   annulus with the extended dual cells measured in the boundary.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with

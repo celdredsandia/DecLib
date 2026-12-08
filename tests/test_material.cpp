@@ -296,7 +296,9 @@ TEST(Material, Errors)
     const auto other = test::make_manifold(2, 4, true);
     const auto w = smooth(*other);
     EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), HodgeScheme::Diagonal, w), TypeError);
-    EXPECT_THROW((void)Material::from_function(M->geometry_ptr(), smooth_scalar(), 3), TypeError);
+    // 1, n or n(n+1)/2 = 3 components (scalar, diagonal or full tensor), nothing else.
+    EXPECT_THROW((void)Material::from_function(M->geometry_ptr(), smooth_scalar(), 4), TypeError);
+    EXPECT_TRUE(Material::from_function(M->geometry_ptr(), smooth_scalar(), 3)->is_full_tensor());
     EXPECT_THROW((void)Material::constant(M->geometry_ptr(), -1), Error);
     const auto neg = Material::from_function(M->geometry_ptr(),
                                              [](std::span<const Real>, std::span<Real> v) { v[0] = -1; });

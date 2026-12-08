@@ -51,8 +51,8 @@ Implemented and tested on CPU (OpenMP backend):
 - Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
   geometries, orthogonal or not: the mass matrix of tensor-product Whitney
   forms on primal or dual cells, one sparse matrix per primal-dual pair and
-  its exact Krylov inverse, scalar and diagonal-tensor materials inside the
-  integrals; second-order Poisson solves on curvilinear grids.
+  its exact Krylov inverse, scalar, diagonal and full tensor materials
+  inside the integrals; second-order Poisson solves on curvilinear grids.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive
@@ -65,6 +65,14 @@ Implemented and tested on CPU (OpenMP backend):
   terms, symmetric, the diagonal star on orthogonal grids and exact for
   uniform fields on affine maps, with a positive-definiteness check at
   creation and materials; second-order Poisson solves on curvilinear grids.
+- Full symmetric positive definite tensor materials (anisotropic
+  coefficients off the grid axes) in the Galerkin, discrete geometric and
+  metric-averaged stars, with the matrix inverse as reciprocal and
+  checkpointing; exact under affine changes of variables.
+- Mixed formulations on curvilinear grids: `[⋆, d†⋆; ⋆d, 0]` keeps every
+  block sparse when one direction of the star is a dense inverse, with
+  PETSc's `selfp` Schur preconditioner as the lumped star
+  (`examples/curvilinear_mixed_poisson`).
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with
@@ -157,7 +165,9 @@ Implemented and tested on CPU (OpenMP backend):
   spaces (`FormSpace::boundary_space`) hold traces of primal-hosted forms
   (`Trace`) and natural boundary data of dual-hosted ones, one value per
   boundary cell; the boundary star is a diagonal, assemblable operator
-  between them with codimension-1 measures, and the boundary pairing makes
+  between them with codimension-1 measures (on curved or non-orthogonal
+  boundaries the Galerkin, discrete geometric or metric-averaged boundary
+  star, second order on curved faces), and the boundary pairing makes
   summation by parts exact with its boundary term. The boundary exterior
   derivative (`BoundaryExteriorDerivative`) acts on boundary spaces of both
   complexes (d∘d = 0, tr d = d tr, Stokes on the boundary cells), and

@@ -273,6 +273,94 @@ Zero diagonal blocks (the lower right block above) are stored as explicit
 zero diagonals in the ``MATNEST``, so the field split can form the Schur
 complement on the device.
 
+.. _mixed-forms-curvilinear:
+
+Mixed forms with a non-diagonal star
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On a non-orthogonal grid the Hodge star is a sparse matrix in one direction
+and its inverse, a dense operator applied by an inner Krylov solve, in the
+other (:ref:`galerkin-hodge-star`, :ref:`discrete-geometric-hodge-star`,
+:ref:`metric-averaged-hodge-star`; ``HodgeOptions::sparse_from`` picks the
+sparse direction). The eliminated operators
+:cpp:func:`declib::codifferential` and :cpp:func:`declib::hodge_laplacian`
+then contain the dense direction: they still work, matrix free, but cannot
+be assembled for a preconditioner. The mixed form keeps every block sparse.
+With the default ``sparse_from`` the stars of primal forms are the sparse
+direction, so with :math:`\sigma` and :math:`u` on the primal complex the
+block system above has the sparse star :math:`\star_{n-1}` of the primal
+:math:`(n-1)`-forms as :math:`A_{00}` and the diagonal star of the
+:math:`n`-forms in the other blocks.
+
+The exact Schur complement :math:`-A_{10} A_{00}^{-1} A_{01}` is now dense,
+so :cpp:func:`declib::schur_complement` refuses it. PETSc's ``selfp`` Schur
+preconditioner (``-pc_fieldsplit_schur_precondition selfp``) replaces
+:math:`A_{00}` by its diagonal, the lumped star, and assembles the sparse
+approximation :math:`-A_{10}\, \mathrm{diag}(A_{00})^{-1} A_{01}`, a
+discrete Laplacian that algebraic multigrid handles. The stored star is
+:math:`D M`, a symmetric positive definite mass matrix :math:`M` times the
+pairing signs :math:`D = \mathrm{diag}(\pm 1)`, so the split of
+:math:`\sigma` uses GMRES (or CG on :math:`M`), with Jacobi, which
+converges in a number of iterations independent of the grid (the mass
+matrix is well conditioned). The default options of the example:
+
+.. code-block:: text
+
+   -cmixed_ksp_type fgmres
+   -cmixed_pc_type fieldsplit
+   -cmixed_pc_fieldsplit_type schur
+   -cmixed_pc_fieldsplit_schur_fact_type full
+   -cmixed_pc_fieldsplit_schur_precondition selfp
+   -cmixed_fieldsplit_sigma_ksp_type gmres
+   -cmixed_fieldsplit_sigma_pc_type jacobi
+   -cmixed_fieldsplit_u_ksp_type gmres
+   -cmixed_fieldsplit_u_pc_type gamg
+
+.. code-block:: cpp
+
+   auto geom = stag::AnalyticGeometry<2>::create(topo, {.map = wavy});   // non-orthogonal
+   auto M = DiscreteManifold::create(topo, geom);
+   const HodgeOptions scheme = HodgeOptions::metric_averaged();
+   auto Vs = M->space(1, Orientation::Straight);
+   OpPtr d = ExteriorDerivative::create(Vs);
+   OpPtr s0 = HodgeStar::create(Vs, scheme), s1 = HodgeStar::create(d->range(), scheme);
+   auto W = MultiFormSpace::create({Vs, d->range()}, {"sigma", "u"});
+   MultiOpPtr A = MultiOperator::create({{s0, d->pairing_adjoint() * s1}, {s1 * d, nullptr}}, W);
+   LinearSolver solver(PETSC_COMM_WORLD, {.prefix = "cmixed_", .rtol = 1e-8});
+   solver.set_problem(LinearProblem::create(A, b));   // options as above
+
+.. code-block:: python
+
+   M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, wavy))
+   scheme = dl.HodgeOptions.metric_averaged()
+   Vs = M.space(1, dl.Orientation.STRAIGHT)
+   d = dl.ExteriorDerivative(Vs)
+   s0, s1 = dl.HodgeStar(Vs, scheme), dl.HodgeStar(d.range, scheme)
+   W = dl.MultiFormSpace([Vs, d.range], ["sigma", "u"])
+   A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]], W)
+   solver = dl.LinearSolver(prefix="cmixed_", rtol=1e-8)
+   solver.problem = dl.LinearProblem(A, b)
+
+``examples/curvilinear_mixed_poisson.cpp`` and
+``examples/curvilinear_mixed_poisson.py`` solve :math:`-\Delta u = f` on the
+image of the unit square under
+:math:`x = \hat x + 0.05 \sin(2\pi \hat x_1) \sin(2\pi \hat x_2)\,(1, 1)`,
+which keeps the boundary and curves the interior grid lines. The error of
+:math:`u` converges at second order (rate 1.98 from 16 × 16 to 32 × 32), the
+full factorization takes one outer iteration, the Schur solve 10 and 12
+iterations, and each inner solve with :math:`\star_{n-1}` 13 to 15 Jacobi
+iterations on both grids. The Galerkin and discrete geometric stars work
+the same way.
+
+**Eigenproblems.** The spectrum of the Hodge Laplacian
+:math:`\delta d = \pm \star^{-1} d^T \star d` needs no inverse either: it
+is the generalized problem :math:`d^T S\, d\, x = \lambda\, M x` with the
+sparse symmetric positive definite mass matrices :math:`S = D_S \star_{k+1}`
+and :math:`M = D_M \star_k` of the sparse direction: each assembled star
+with its rows multiplied by the signs of its diagonal entries (the pairing
+signs), which SLEPc solves with sparse matrices only (for example with a
+shift-and-invert spectral transformation).
+
 Nested field splits
 ~~~~~~~~~~~~~~~~~~~
 

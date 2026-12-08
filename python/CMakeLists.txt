@@ -20,6 +20,8 @@ if(DECLIB_BUILD_TESTS)
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/quickstart.py)
   add_test(NAME example_mixed_poisson_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/mixed_poisson.py)
+  add_test(NAME example_curvilinear_mixed_poisson_py
+           COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/curvilinear_mixed_poisson.py)
   add_test(NAME example_nonlinear_poisson_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/nonlinear_poisson.py)
   add_test(NAME example_explicit_advection_py
@@ -34,7 +36,7 @@ if(DECLIB_BUILD_TESTS)
   set_tests_properties(example_checkpoint_py PROPERTIES FIXTURES_SETUP heat_h5)
   set_tests_properties(example_plot_checkpoint_py PROPERTIES FIXTURES_REQUIRED heat_h5)
   set_tests_properties(python_tests example_quickstart_py example_mixed_poisson_py example_nonlinear_poisson_py
-                       example_explicit_advection_py
+                       example_curvilinear_mixed_poisson_py example_explicit_advection_py
                        example_checkpoint_py example_plot_checkpoint_py PROPERTIES
                        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1")
 endif()

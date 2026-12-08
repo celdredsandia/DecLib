@@ -169,24 +169,30 @@ private:
  *        \f$(\alpha, \beta)_\partial = \langle \alpha, \star_\partial \beta \rangle_\partial\f$.
  *
  * Built from the BoundaryTopologicalPairing and the BoundaryHodgeStar of a
- * boundary space; the signs cancel, so
+ * boundary space; the signs cancel, so with the diagonal star
  * \f[
  *   (\alpha, \beta)_\partial = \sum_{\sigma \subset \partial M} \frac{|\sigma'|}{|\sigma|}\, \alpha_\sigma \beta_\sigma
  * \f]
  * on a primal-hosted space and \f$\sum |\sigma| / |\sigma'|\, \alpha_{\sigma'} \beta_{\sigma'}\f$
  * on a dual-hosted one, with codimension-1 measures: symmetric positive
  * definite, the discrete \f$\int_{\partial M} \alpha \cdot \beta\f$. Its
- * mass() is the boundary star. As for the pairing, the arguments may also
+ * mass() is the boundary star; with the Galerkin, discrete geometric and
+ * metric-averaged schemes (curved or non-orthogonal boundaries) it is the
+ * sparse mass matrix \f$\langle \alpha, M_\partial \beta \rangle\f$ on a
+ * primal-hosted space and \f$\langle \alpha, M_\partial^{-1} \beta \rangle\f$
+ * on a dual-hosted one, still symmetric positive definite. As for the pairing, the arguments may also
  * be forms of the domain space, read through Form::boundary_values().
  */
 class BoundaryInnerProduct {
 public:
     /**
      * @brief The boundary inner product on @p space (a boundary space, or a domain space whose boundary_space() is used).
-     * @throws TypeError for \f$n\f$-forms, or without extended dual boundary cells.
+     * @param space The boundary space.
+     * @param options The scheme of its boundary star (BoundaryHodgeStar::create()).
+     * @throws TypeError for \f$n\f$-forms, or without extended dual boundary
+     *         cells, and as BoundaryHodgeStar::create().
      */
-    [[nodiscard]] static std::shared_ptr<const BoundaryInnerProduct>
-    create(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+    [[nodiscard]] static std::shared_ptr<const BoundaryInnerProduct> create(SpacePtr space, HodgeOptions options = {});
 
     /// @brief The boundary space of both arguments.
     [[nodiscard]] const SpacePtr& space() const noexcept;
@@ -202,7 +208,7 @@ public:
     BoundaryInnerProduct& operator=(const BoundaryInnerProduct&) = delete;
 
 private:
-    BoundaryInnerProduct(SpacePtr space, HodgeScheme scheme);
+    BoundaryInnerProduct(SpacePtr space, const HodgeOptions& options);
 
     SpacePtr space_;
     OpPtr mass_;

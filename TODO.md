@@ -7,8 +7,8 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::HighOrder` with a material, non-diagonal schemes on
-`BoundaryHodgeStar`, the diagonal Hodge star and its materials, the interior
+`HodgeScheme::HighOrder` with a material or on `BoundaryHodgeStar`, the
+diagonal Hodge star and its materials (and full tensor materials), the interior
 product and the operators built on it, `ProxyReconstruction` and
 `VelocityGradient` on mapped geometries (non-orthogonal ones, for the star),
 `CovariantExteriorDerivative` with a connection whose transport is not the
@@ -45,8 +45,8 @@ associativity where they hold) and their convergence rates.
 and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
 inverse, symmetric truncation at walls on both layouts).
 `HodgeScheme::Galerkin` (Whitney mass matrices) works on rectilinear and
-mapped geometries, in both directions, with scalar and diagonal tensor
-materials. `HodgeScheme::DiscreteGeometric` (Codecasa–Specogna–Trevisan
+mapped geometries, in both directions, with scalar, diagonal and full
+tensor materials. `HodgeScheme::DiscreteGeometric` (Codecasa–Specogna–Trevisan
 piecewise-uniform cell matrices, with zero-sum face corrections) works on
 the same geometries, and so does `HodgeScheme::MetricAveraged` (the
 Toy–Nair metric conversion generalized to every degree: a point stencil
@@ -105,15 +105,21 @@ with four-point averaged cross terms).
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
-- The same schemes for `BoundaryHodgeStar` (codimension-1 Whitney forms on
-  the boundary faces; plan step 6, with full tensor materials).
+- `BoundaryHodgeStar` with the Galerkin, discrete geometric and
+  metric-averaged schemes: the discrete geometric boundary 1-form star in
+  3D uses the chord plane of each boundary face cell (`b = nu x (c - m)`),
+  exact for uniform fields only on planar cells (second order on curved
+  faces, measured); the boundary stars take no material (see below).
+- Full tensor materials: the diagonal star cannot carry them (`TypeError`);
+  piecewise-constant tensors average the matrices over a region, not their
+  harmonic or layered combinations, and `CoefficientAverage` does not apply
+  to them.
 
-Done when: the boundary versions of the schemes are in (plan step 6) and
-the limitations above are lifted or accepted.
+Done when: the limitations above are lifted or accepted.
 
 ## Material boundary star
 
-`HodgeStar` takes a `Material` (diagonal, scalar or diagonal tensor), and the
+`HodgeStar` takes a `Material` (scalar, diagonal or full tensor), and the
 weighted codifferential, Hodge Laplacian and mass take a `MaterialSet`.
 `BoundaryHodgeStar` has no material version yet: it needs the diamond
 average on the codimension-1 boundary diamonds (a primal boundary cell times
@@ -147,7 +153,7 @@ stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
 reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it.
 
-Steps 1 to 5 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
+Steps 1 to 6 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
 `stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
 coordinates of degree 1-3, with `VertexGeometry` for degree 1), with
 measures, coordinates, all de Rham maps and the interpolant integrated on the
@@ -155,8 +161,11 @@ curved cells, shift-periodic seams, reference-centre or barycentric dual
 vertices, orthogonal maps that keep the diagonal star (stretched spacing),
 Piola proxies, Python, checkpoints (an analytic mesh reloads without its
 map as its degree-2 interpolant), XDMF curvilinear meshes and curved plots
-in `declib.post`, and the Galerkin, discrete geometric and metric-averaged
-stars on every map, with materials.
+in `declib.post`, the Galerkin, discrete geometric and metric-averaged
+stars on every map, with scalar, diagonal and full tensor materials, their
+boundary stars on curved boundaries (`BoundaryHodgeStar`), and the mixed
+form with a lumped-star Schur preconditioner as the documented solver route
+(`examples/curvilinear_mixed_poisson`).
 Still to do on mapped geometries, by plan step:
 
 - materials with the diagonal star on orthogonal mapped geometries
