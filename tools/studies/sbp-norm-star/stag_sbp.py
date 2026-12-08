@@ -1,11 +1,14 @@
 """Staggered SBP operators (interior order 2p, wall order p) written as DEC stars, 1D.
 
-Grids on [0, N] (wall units h = 1): nodes x_j = j (N+1); points c_0 = 0, c_k = k - 1/2, c_{N+1} = N (N+2).
+Grids in wall units (h = 1), N cells, N+1 nodes x_j and N+2 points c_k (the two wall points included):
+- uniform primal layout: x_j = j; c_0 = 0, c_k = k - 1/2, c_{N+1} = N;
+- uniform dual layout: x_0 = 0, x_j = j + 1/2, x_N = N + 1; c_k = k (wall cells 3/2 wide, length N + 1).
 Dc: nodes -> points, Dn: points -> nodes, diagonal norms Hc (points), Hn (nodes), with
     Hc Dc + (Hn Dn)^T = B,   B = exact boundary operator.
 Unknown wall block: Q = Hc Dc in rows < m, columns < n, and the norm weights there. The accuracy conditions
 of Dc and Dn (degree <= p) are linear in (Q, Hc, Hn). Among the solutions, take the one with the smallest
-degree-(p+1) residual; check the weights are positive.
+degree-(p+1) residual. If that one has a negative norm weight, blend it with the block of largest smallest
+weight (a linear program, needs SciPy) so that the weights stay positive.
 
 DEC form: Dc = S d (d = exact differences on primal edges), star_1 = S^T Hc S, star_0 = Hn, and
     -u'' ~ Hn^{-1} K u,  K = d^T star_1 d = Dc^T Hc Dc.
@@ -24,10 +27,19 @@ def interior_Q(N, order):
             if 0 <= j <= N: Q[k, j] = w
     return Q, r
 
-def wall_block(order, m, n, N=40):
+LAYOUTS = ("uniform_primal", "uniform_dual")
+
+def positions(N, layout):
+    """Nodes x (N+1) and points c (N+2) in wall units; the domain is [0, x[-1]]."""
+    if layout == "uniform_primal":
+        return np.arange(N + 1.0), np.concatenate([[0.0], np.arange(N) + 0.5, [N]])
+    x = np.arange(N + 1.0) + 0.5; x[0] = 0.0; x[N] = N + 1.0
+    return x, np.arange(N + 2.0)
+
+def wall_block(order, m, n, N=40, layout="uniform_primal"):
     p = order // 2
     Q0, r = interior_Q(N, order)
-    x = np.arange(N + 1.0); c = np.concatenate([[0.0], np.arange(N) + 0.5, [N]])
+    x, c = positions(N, layout)
     nq = m * n; nu = nq + m + n          # unknowns: Q block, Hc[:m], Hn[:n]
     iq = lambda k, j: k * n + j
     def rows(deg):
@@ -55,22 +67,37 @@ def wall_block(order, m, n, N=40):
         A2, b2 = rows([p + 1])
         t, *_ = np.linalg.lstsq(np.vstack([A2 @ Z, 1e-3 * np.eye(Z.shape[1])]),
                                 np.concatenate([b2 - A2 @ sol, np.zeros(Z.shape[1])]), rcond=None)
-        sol = sol + Z @ t
+        ls = sol + Z @ t
+        if ls[nq:].min() > 1e-8:
+            sol = ls
+        else:
+            # The smallest-residual block has a negative norm weight. Find the block with the largest smallest
+            # weight (a linear program), then move from it towards the smallest-residual block for as long as
+            # every weight stays above a quarter of that optimum.
+            from scipy.optimize import linprog
+            cobj = np.zeros(nu + 1); cobj[-1] = -1
+            Aub = np.zeros((m + n, nu + 1)); Aub[np.arange(m + n), nq + np.arange(m + n)] = -1; Aub[:, -1] = 1
+            lp = linprog(cobj, A_ub=Aub, b_ub=np.zeros(m + n), A_eq=np.hstack([A, np.zeros((len(b), 1))]), b_eq=b,
+                         bounds=[(None, None)] * nu + [(None, 2.0)], method="highs")
+            if lp.status != 0 or lp.x[-1] <= 1e-8: return sol[:nq].reshape(m, n), sol[nq:nq + m], sol[nq + m:], Z.shape[1]
+            zl = lp.x[:nu]; floor = 0.25 * lp.x[-1]
+            th = max(t for t in np.linspace(0, 1, 201) if (t * ls + (1 - t) * zl)[nq:].min() >= floor)
+            sol = th * ls + (1 - th) * zl
     return sol[:nq].reshape(m, n), sol[nq:nq + m], sol[nq + m:], Z.shape[1]
 
-def operators(N, order, blk):
+def operators(N, order, blk, layout="uniform_primal"):
     Qb, hc, hn, _ = blk; m, n = Qb.shape
     Q, r = interior_Q(N, order)
     Q[:m, :] = 0; Q[:m, :n] = Qb
     Q[N + 2 - m:, :] = 0; Q[N + 2 - m:, N + 1 - n:] = -Qb[::-1, ::-1]
     Hc = np.ones(N + 2); Hc[:m] = hc; Hc[N + 2 - m:] = hc[::-1]
     Hn = np.ones(N + 1); Hn[:n] = hn; Hn[N + 1 - n:] = hn[::-1]
-    h = 1.0 / N
+    h = 1.0 / positions(N, layout)[0][-1]
     return Q, Hc * h, Hn * h          # Dc = Hc^{-1} Q
 
-def poisson(N, order, blk, bc):
-    Q, Hc, Hn = operators(N, order, blk)
-    x = np.linspace(0, 1, N + 1)
+def poisson(N, order, blk, bc, layout="uniform_primal"):
+    Q, Hc, Hn = operators(N, order, blk, layout)
+    x = positions(N, layout)[0]; x = x / x[-1]
     u = lambda t: np.sin(np.pi * t + 0.5); up = lambda t: np.pi * np.cos(np.pi * t + 0.5)
     K = Q.T @ (Q / Hc[:, None]); f = np.pi ** 2 * u(x)
     if bc == "dirichlet":
@@ -96,23 +123,24 @@ def star_row_order(order, blk):
 
 if __name__ == "__main__":
     np.set_printoptions(precision=6, suppress=True, linewidth=160)
-    for order in (4, 6):
-        p = order // 2; r = order // 2
-        found = None
-        for m in range(r, r + 5):
-            for n in range(m, m + r + 3):
-                blk = wall_block(order, m, n)
-                if blk is None: continue
-                if blk[1].min() > 1e-8 and blk[2].min() > 1e-8: found = (m, n, blk); break
-                print(f"order {order}/{p}: block {m}x{n} solvable ({blk[3]} free) but weights not positive: Hc min {blk[1].min():.3f}, Hn min {blk[2].min():.3f}")
-            if found: break
-        if not found: print(f"order {order}/{p}: no block found"); continue
-        m, n, blk = found
-        print(f"\norder {order}/{p}: block {m} points x {n} nodes, {blk[3]} free parameters")
-        print("  Hc (points; wall point first):", blk[1]); print("  Hn (nodes; wall node first):  ", blk[2])
-        print("  implied dual vertices (cumulative Hn):", np.cumsum(blk[2])[:4], " [uniform: 0.5 1.5 2.5; shifted: 0.2887 ...]")
-        for bc in ("dirichlet", "neumann"):
-            E = [poisson(N, order, blk, bc) for N in (32, 64, 128, 256)]
-            print(f"  Poisson {bc:9s}: N=256 error {E[-1]:.1e}, rates {np.round(np.log2(np.array(E[:-1]) / np.array(E[1:])), 2)}")
-        Q, Hc, Hn = operators(64, order, blk); K = Q.T @ (Q / Hc[:, None])
-        print(f"  K symmetric: {np.abs(K - K.T).max():.0e}; star_1 interior rows vs true dual 0-cochain: order {star_row_order(order, blk):.2f}")
+    for layout in LAYOUTS:
+        for order in (4, 6):
+            p = order // 2; r = order // 2
+            found = None
+            for m in range(r, r + 6):
+                for n in range(m, m + r + 4):
+                    blk = wall_block(order, m, n, layout=layout)
+                    if blk is None: continue
+                    if blk[1].min() > 1e-8 and blk[2].min() > 1e-8: found = (m, n, blk); break
+                    print(f"{layout} {order}/{p}: block {m}x{n} solvable ({blk[3]} free) but weights not positive: Hc min {blk[1].min():.3f}, Hn min {blk[2].min():.3f}")
+                if found: break
+            if not found: print(f"{layout} {order}/{p}: no block found"); continue
+            m, n, blk = found
+            print(f"\n{layout}, order {order}/{p}: block {m} points x {n} nodes, {blk[3]} free parameters")
+            print("  Hc (points; wall point first):", blk[1]); print("  Hn (nodes; wall node first):  ", blk[2])
+            for bc in ("dirichlet", "neumann"):
+                E = [poisson(N, order, blk, bc, layout) for N in (32, 64, 128, 256)]
+                print(f"  Poisson {bc:9s}: N=256 error {E[-1]:.1e}, rates {np.round(np.log2(np.array(E[:-1]) / np.array(E[1:])), 2)}")
+            Q, Hc, Hn = operators(64, order, blk, layout); K = Q.T @ (Q / Hc[:, None])
+            ev = np.linalg.eigvalsh((K + K.T) / 2)
+            print(f"  K symmetric: {np.abs(K - K.T).max():.0e}, smallest eigenvalue {ev[0]:.1e} (constants)" + (f"; star_1 interior rows vs true dual 0-cochain: order {star_row_order(order, blk):.2f}" if layout == "uniform_primal" else ""))

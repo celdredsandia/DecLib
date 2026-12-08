@@ -2,8 +2,8 @@
 
 This file is a plan, not documentation. It describes what to add, how it
 builds on the code that exists now, how it is tested and documented, and
-the questions that need a decision from Chris (section H, each with a
-proposal). When the work is done this file is deleted and the matching
+the questions Chris decided in review on 2026-12-08 (section H, with his
+answers). When the work is done this file is deleted and the matching
 item of `TODO.md` is removed or narrowed.
 
 Scope, as requested: use the norm weights of staggered summation-by-parts
@@ -35,6 +35,11 @@ numbers. In short:
   no moved vertices: interior order 4 with wall order 2 (a block of 3
   points by 4 nodes, unique), and interior order 6 with wall order 3 (5 by
   7, four free parameters). All norm weights are positive.
+- They exist on `UniformDual` too, with blocks of the same sizes. There
+  the order-6 block with the smallest residual has a negative node
+  weight, so the free parameters must also keep the weights positive; a
+  linear program shows that is possible (largest smallest weight 0.33).
+  Poisson converges at the same rates as on `UniformPrimal`.
 - Written with the exact `d` factored out, they are two one-dimensional
   star factors: a diagonal one at the vertices (the node norm `Hn`) and a
   banded symmetric positive definite one on the edges (`A = S^T Hc S`).
@@ -58,7 +63,8 @@ Per axis there are two factors, in the units of the axis (spacing `h`):
 - **Vertex factor** `N = diag(Hn)`, for an axis the primal cell does not
   span (primal vertex, dual interval). In the interior `Hn = h`; next to a
   wall the SBP weights replace the dual cell lengths, for example
-  `h (17/48, 59/48, 43/48, 49/48)` at order 4.
+  `h (17/48, 59/48, 43/48, 49/48)` at order 4 on `UniformPrimal`. Each
+  layout has its own weights.
 - **Edge factor** `A = S^T Hc S`, for an axis the primal cell spans (primal
   interval, dual point). `S` maps edge integrals to point values at the
   dual vertices and the two wall points, `Hc` is the point norm. In the
@@ -109,15 +115,17 @@ Consequences for the library:
 - Primal-hosted problems need nothing new: data are de Rham maps, results
   are cell integrals.
 - Dual-hosted data must be reduced as `star(de_rham(Hodge dual))`, and
-  dual-hosted results read through the inverse star (H.5).
+  dual-hosted results read through the inverse star. A helper does the
+  reduction (section D, H.5).
 - Operators that read dual-hosted cochains as cell integrals (extrusion
   and the Lie derivative on dual-hosted forms, `declib.post` proxies of
   dual-hosted fields) see a first-order mismatch at walls when the field
-  came from this star. No guard is proposed, only documentation (H.9).
+  came from this star. There is no guard, only documentation (H.9).
 
 ## D. Library changes
 
-- **API.** `HighOrderVariant::Sbp` (H.1), chosen with
+- **API.** `HighOrderVariant::Sbp` (H.1; `Sbp` in the casing of `Pam` and
+  `Full`), chosen with
   `HodgeOptions::high_order(order, HighOrderVariant::Sbp)`, orders 4 and 6.
   Python mirror `HighOrderVariant.SBP`.
 - **Sparse direction.** The primal-sourced star is the sparse one.
@@ -125,10 +133,11 @@ Consequences for the library:
   A dual-sourced star whose primal partner cells are vertices is the
   inverse of a diagonal matrix, so it is applied directly and reports
   `is_sparse()`.
-- **Tables.** A generator script `tools/generate_sbp_star.py`, grown from
-  `stag_sbp.py`, writes the wall rows of `Hn` and of `A` for orders 4 and 6
-  into a generated header, as `generate_hodge_closures.py` does (H.2, H.3).
-  Order 4 is unique and can be emitted as rationals.
+- **Tables.** Our own generator script `tools/generate_sbp_star.py`, grown
+  from `stag_sbp.py`, writes the wall rows of `Hn` and of `A` for both
+  layouts and orders 4 and 6 into a generated header, as
+  `generate_hodge_closures.py` does (H.2, H.3). The order-4 blocks are
+  unique and can be emitted as rationals.
 - **Kernel.** `src/stag/hodge_high_order.cpp` already applies a tensor
   product of per-axis tables indexed by global position, with a radius per
   axis. The variant adds a branch that fills the tables with the full
@@ -138,9 +147,18 @@ Consequences for the library:
   the existing code (H.6).
 - **Inverse.** The inverse direction is `sign * inverse`, a Krylov solve
   preconditioned by the diagonal star, as now (H.7).
+- **Dual reduction helper** (H.5). A function that fills a dual-hosted
+  form with the norm-weighted reduction of a `FormFunction`: the de Rham
+  map of the Hodge dual on the primal partner space, followed by the star
+  built with the given options. It works for every scheme (for a star
+  that is consistent between cell integrals it agrees with the dual de
+  Rham map to the order of the star), so it takes `HodgeOptions` and is
+  not tied to this variant. The name and where it lives (a free function
+  next to `HodgeStar`, with a Python mirror) are settled in step 3.
 - **Checks at build time** (`check_high_order`): every bounded axis is
-  `UniformPrimal` (H.4); the topology stencil width is at least 2 at order
-  4 and 4 at order 6; every bounded axis has enough cells for two wall
+  `UniformPrimal` or `UniformDual` (H.4), and the shifted layouts throw;
+  the topology stencil width is at least 2 at order 4 and 4 at order 6;
+  every bounded axis has enough cells for two wall
   blocks and an interior row (the generator reports the minimum). Each
   failure throws `TypeError`. Materials are not supported, as for the
   other variants.
@@ -178,7 +196,9 @@ Consequences for the library:
   consistency of the star against the norm-weighted reduction; and the
   documented low rates against the de Rham map of the dual grid, so the
   documentation stays honest.
-- **Errors**: other layouts, short axes, narrow stencils, `sparse_from`.
+- **Errors**: shifted layouts, short axes, narrow stencils, `sparse_from`.
+- **Helper**: the reduction against `star(de_rham(...))` built by hand,
+  and the dual-hosted Poisson rates with it.
 - **Python**: mirror tests in `python/tests`.
 
 ## G. Documentation and order of work
@@ -193,50 +213,38 @@ status list, `TODO.md`.
 Steps, each its own PR on Chris's go:
 
 1. **Tables and checks (offline).** The generator script with both
-   orders; the selection rule for the free parameters at order 6 (H.3); a
-   comparison with the published operators (H.2); 2D and 3D tensor-product
-   checks including the Hodge Laplacian of 1-forms and mixed boundary
-   data; the minimum axis lengths. No library change apart from the
-   script.
+   layouts and both orders; the selection rule for the free parameters at
+   order 6, which has to keep the norm weights positive (H.3); 2D and 3D
+   tensor-product checks including the Hodge Laplacian of 1-forms and
+   mixed boundary data; the minimum axis lengths. No library change apart
+   from the script.
 2. **The variant.** Enum, tables, kernel branch, inverse, build-time
    checks, Python mirror, identity and contract tests, error tests.
-3. **Boundary star, accuracy tests, docs.** The boundary star of the
-   variant and its natural data, the accuracy tests of section F, the
-   documentation, the `TODO.md` update. Delete this file.
+3. **Boundary star, helper, accuracy tests, docs.** The boundary star of
+   the variant and its natural data, the dual reduction helper, the
+   accuracy tests of section F, the documentation, the `TODO.md` update.
+   Delete this file.
 
 ## H. Decisions
 
-Questions for Chris, each with a proposal:
+Chris decided every question in review on 2026-12-08:
 
-1. **Name.** `HighOrderVariant::Sbp`. Alternative: `NormWeighted`.
-   Proposal: `Sbp`.
-2. **Source of the tables.** Our own generator (the conditions are linear
-   and the order-4 block is unique), or the published coefficients of
-   O'Reilly, Lundquist, Dunham and Nordström (2017). Proposal: our
-   generator, compared with the published operators in step 1.
-3. **Free parameters at order 6.** Four remain. Candidates: smallest
-   degree-4 residual (the study's rule), smallest 2D Poisson error,
-   smallest spectral radius of the Laplacian (time step). Proposal: decide
-   in step 1 from the 2D Poisson errors, as for the shifted closures.
-4. **Layouts.** `UniformPrimal` only, `TypeError` on `UniformDual` and the
-   shifted layouts. The same linear conditions can be solved for
-   `UniformDual` later. Proposal: `UniformPrimal` only.
-5. **Dual-hosted data.** Document that dual-hosted data are
-   `star(de_rham(Hodge dual))`, or add a helper that does it. Proposal:
-   document it, and add the helper only if a downstream code needs it.
-6. **Kernel.** Reuse the fused tensor-product kernel with the wider radius
-   (needs stencil width 4 at order 6, and rows of up to 9^3 entries for
-   3-forms in 3D), or apply each axis as two sweeps (`S`, then `S^T`) with
-   the narrow radius. Proposal: fused first, measure in step 2, and note
-   the factored form in `TODO.md` if it matters.
-7. **Inverse direction.** Krylov as now, or direct banded solves per axis
-   (the factors are a tensor product). Proposal: Krylov now.
-8. **Boundary star.** Include the high-order boundary star of this variant
-   in step 3, or defer it and document Neumann problems in 2D and 3D as
-   reduced at corners. Proposal: include it.
-9. **Operators that read dual cochains as integrals.** Documentation only,
-   or a `TypeError` when extrusion or the Lie derivative is built on a
-   dual-hosted space together with this variant. Proposal: documentation
-   only, since the operators do not know where a form came from.
-10. **Periodic grids.** Allow the variant on fully periodic grids, where it
-    is the interior stencil alone. Proposal: yes.
+1. **Name: `Sbp`.** `HighOrderVariant::Sbp` in C++ (the casing of `Pam`
+   and `Full`), `HighOrderVariant.SBP` in Python.
+2. **Source of the tables: our own generator.** The conditions are linear
+   and the order-4 blocks are unique.
+3. **Free parameters at order 6: decided in step 1** from the 2D Poisson
+   errors, as for the shifted closures. The rule must keep the norm
+   weights positive, which the smallest-residual choice alone does not on
+   `UniformDual`.
+4. **Layouts: `UniformPrimal` and `UniformDual`.** The shifted layouts
+   throw `TypeError`.
+5. **Dual-hosted data: add the helper** (section D), and document it.
+6. **Kernel: the fused tensor-product kernel** with the wider radius, for
+   now. The factored form (two sweeps per axis) goes to `TODO.md` if the
+   measurements of step 2 call for it.
+7. **Inverse direction: Krylov**, as now.
+8. **Boundary star: included**, in step 3.
+9. **Operators that read dual cochains as integrals: documentation only.**
+10. **Periodic grids: allowed.** The variant is the interior stencil alone
+    there.
