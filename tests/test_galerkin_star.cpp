@@ -22,15 +22,6 @@ struct Case {
     std::function<std::shared_ptr<const DiscreteManifold>(int, const GridMapping&)> make;
 };
 
-// x = (r cos theta, r sin theta[, z]) on [1, 2] x [0, pi/2] [x [0, 1]].
-void annulus(int n, auto& o)
-{
-    o.lengths[0] = 1;
-    o.origin[0] = 1;
-    o.lengths[1] = test::pi / 2;
-    if (n == 3) o.lengths[2] = 1;
-}
-
 std::vector<Case> cases()
 {
     return {
@@ -75,13 +66,6 @@ std::vector<Case> cases()
              }, cells, m);
          }},
     };
-}
-
-// The options with every pair's sparse direction reversed.
-HodgeOptions flipped(HodgeOptions o, int n)
-{
-    for (int ks = 0; ks <= n; ++ks) o.sparse_from[static_cast<std::size_t>(ks)] = opposite(o.sparse_source(ks, n));
-    return o;
 }
 
 std::string label(const Case& c, int n, const GridMapping& m, Orientation o, int k, bool flip)
@@ -284,36 +268,6 @@ TEST(GalerkinHodgeStar, UniformGridReduction)
 }
 
 namespace {
-
-// The continuum star of the dx-coefficients of a k-form in n dimensions:
-// star dx^I = sign(I, I^c) dx^{I^c}.
-FormFunction star_of(const FormFunction& f, int n, int k)
-{
-    return [f, n, k](std::span<const Real> x, std::span<Scalar> out) {
-        const auto src = test::basis(n, k);
-        const auto dst = test::basis(n, n - k);
-        std::vector<Scalar> in(src.size());
-        f(x, in);
-        for (std::size_t I = 0; I < src.size(); ++I) {
-            const unsigned c = stag::complement(src[I], n);
-            const int sign = stag::complement_sign(src[I], n);
-            for (std::size_t J = 0; J < dst.size(); ++J)
-                if (dst[J] == c) out[J] = sign * in[I];
-        }
-    };
-}
-
-// A smooth k-form on the physical domains of the convergence tests.
-FormFunction smooth_form(int n, int k)
-{
-    return [n, k](std::span<const Real> x, std::span<Scalar> out) {
-        for (int I = 0; I < test::binomial(n, k); ++I) {
-            Real v = 1;
-            for (int a = 0; a < n; ++a) v *= std::cos(1.3 * x[a] + 0.4 * I + 0.2 * a);
-            out[I] = v;
-        }
-    };
-}
 
 // The curved geometries of the convergence tests, on N cells per axis.
 struct CurvedCase {

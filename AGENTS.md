@@ -30,6 +30,8 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/stag/cup.*` | Cubical cup product kernel and fiber products |
 | `src/stag/reference_grid.hpp` | Quadrature loops over a rectilinear reference grid, shared by the rectilinear and mapped geometries (de Rham maps, interpolant) |
 | `src/stag/grid_mapped_geometry.cpp` | Shared code of the mapped geometries: batched quadrature on curved cells, barycentric dual patches, inverse map |
+| `src/stag/galerkin.*` | Galerkin Hodge star: host COO assembly of Whitney mass matrices on primal or dual cells |
+| `src/stag/discrete_geometric.*` | Discrete geometric Hodge star: piecewise-uniform cell matrices with zero-sum corrections, host COO assembly |
 | `src/stag/small_matrix.hpp` | Minors, volume elements and small solves for Jacobians |
 | `python/src/core.cpp` | pybind11 extension `declib._core` (thin handles) |
 | `python/declib/` | Pure-Python API mirroring the C++ classes |

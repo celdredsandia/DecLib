@@ -31,7 +31,8 @@ machines with fewer cores.
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
    ``Form::copy_boundary_values_from``. It also covers material Hodge stars,
-   both directions of the Galerkin stars (with and without a material, on
+   both directions of the Galerkin and discrete geometric stars (with and
+   without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
    bundle-valued) with their codifferentials and Hodge Laplacians, and
    the weighted mass, codifferential and Hodge Laplacian, the velocity
@@ -133,7 +134,22 @@ machines with fewer cores.
    readings, constant scalars and reciprocals; and piecewise-constant
    materials (the exact 1D nodal mass matrix, identities in 2D and 3D,
    tensor errors). ``mapped_common.hpp`` holds the maps and manifold
-   builders it shares with ``test_mapped_geometry.cpp``.
+   builders it shares with ``test_mapped_geometry.cpp`` and
+   ``test_discrete_geometric_star.cpp``.
+``test_discrete_geometric_star.cpp``
+   The discrete geometric Hodge star: it builds on non-orthogonal maps; the
+   patch test (a uniform field's de Rham map is mapped exactly to the de
+   Rham map of its dual) on random-vertex, CG2, sheared and plane-family
+   grids, periodic and bounded, every degree, both mappings and both
+   sparse directions, with the expected exceptions (3D face type on
+   non-planar faces); the uniform-grid rows (:math:`[1, 6, 1]/8` in 2D,
+   the 3D edge and face rows, identity at degrees 0 and :math:`n`);
+   :math:`\star\star = \pm 1` through the inverse, symmetry and
+   positivity in the pairing, the codifferential as the exact adjoint of
+   :math:`d`; assembled and transposed actions; convergence of the star of
+   the de Rham map on curved maps and second-order Poisson problems; a
+   constant diagonal tensor reproducing a linear change of variables and
+   piecewise-constant materials.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with

@@ -271,8 +271,9 @@ The diagonal star needs an orthogonal geometry
 mapped geometry with an orthogonal map such as polar coordinates or a
 stretched grid, where the measures are those of the curved cells (see
 :doc:`structured-grids`); on any other mapped geometry it throws
-:cpp:class:`declib::TypeError`. Higher-order stars and the Galerkin star,
-which works on any mapped geometry, are described below.
+:cpp:class:`declib::TypeError`. Higher-order stars, and the Galerkin and
+discrete geometric stars, which work on any mapped geometry, are described
+below.
 
 .. code-block:: python
 
@@ -488,7 +489,8 @@ data on the perturbed box (1.99 in 2D, 2.06 in 3D), its CG2 interpolant
 dual-hosted with homogeneous natural data on the perturbed box (1.84 to
 1.98). The star is
 not exact for constant fields on non-affine cells (the Whitney forms are
-not), the reason the discrete geometric star exists (``TODO.md``).
+not), the reason the discrete geometric star exists
+(:ref:`discrete-geometric-hodge-star`).
 
 .. code-block:: cpp
 
@@ -503,6 +505,159 @@ not), the reason the discrete geometric star exists (``TODO.md``).
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
    L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
 
+.. _discrete-geometric-hodge-star:
+
+Discrete geometric Hodge star
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``HodgeScheme::DiscreteGeometric`` (``HodgeOptions::discrete_geometric()``)
+is the star of Codecasa, Specogna and Trevisan (*M2AN* 50(3), 2016):
+piecewise-uniform basis functions built from geometric vectors only, with
+no reference element. Like the Galerkin star it works on every rectilinear
+and structured mapped geometry, orthogonal or not, in both directions, and
+it is assembled from one small symmetric positive definite matrix per
+source :math:`n`-cell; unlike it, it is **exact for uniform fields** on
+every cell where that is possible (below).
+
+**Definition.** On a source :math:`n`-cell :math:`v` (a primal cell, or the
+dual cell around a primal vertex), each dof :math:`i` of the cell has two
+vectors: :math:`a_i`, which measures a uniform field on the source cell
+(the chord of an edge, the vector area of an :math:`(n-1)`-cell), and
+:math:`b_i`, the vector of the piece of its partner cell inside :math:`v`
+(the vector area of the piece of the dual :math:`(n-1)`-cell crossing an
+edge, the chord of the piece of the dual edge crossing an
+:math:`(n-1)`-cell), oriented to agree with :math:`a_i`. With
+:math:`t_r = a_r\cdot b_r`, the region :math:`\tau_r` of dof :math:`r` has
+volume :math:`|\tau_r| = t_r/n`, :math:`V = \sum_r |\tau_r|`, and the basis
+function of dof :math:`i` is uniform on each region,
+
+.. math::
+
+   w_i(\tau_r) = \delta_{ir}\frac{b_r}{t_r} + \Big(I - \frac{b_r a_r^T}{t_r}\Big)\frac{b_i}{V},
+   \qquad
+   (\star\alpha)_i = s_{A_i} \sum_j \Big(\sum_v \sum_r |\tau_r|\, w_i(\tau_r)\cdot K_r\, w_j(\tau_r)\Big)\alpha_j ,
+
+with :math:`s_{A_i}` the pairing sign of the source cell (as for the
+Galerkin star) and :math:`K_r` the material on the region (identity by
+default). Degrees 0 and :math:`n` are diagonal: the ratio of the
+geometry's measures, times the material averaged over the :math:`n`-cell of
+the pair. Edges in 2D and 3D use :math:`a` = edge chords; faces in 3D use
+:math:`a` = face vector areas, :math:`b` = chords from the cell centre to
+the face points. In 2D the vector area of a piece of a dual edge from
+:math:`p` to :math:`q` is its rotated chord :math:`R(q - p)`, so the 2D
+star needs no surface integral at all.
+
+**Why it is exact.** For a uniform proxy :math:`u` the dofs are
+:math:`a_i\cdot u` and the basis reproduces :math:`u` on every region
+whenever :math:`\sum_i b_i a_i^T = V I`; the cell matrix then maps them to
+:math:`b_i\cdot Ku`, the exact values on the partner pieces, and
+conversely no symmetric cell matrix can be exact when that identity fails.
+The identity holds for any polygon in 2D when the pieces of the dual edges
+start at the chord midpoints of the edges (whatever the cell centre), and
+for polyhedra with planar faces when the face points are the face
+centroids. DecLib makes it hold on its curved cells by moving the corners
+of the partner pieces in ways that cancel between the cells that share
+them, so the assembled dual (or primal) cells are those of the geometry:
+
+- the edge point of every piece moves to the chord midpoint of the edge (in
+  a cut dual cell, to the wall end of a half dual edge, which is where its
+  partner crosses it);
+- 3D edges: each face :math:`F` of the cell has a defect
+  :math:`D_F = -\tfrac13\sum_t a_t (p_F - m_t)^T` over the triangles
+  :math:`t = (x_k, x_{k+1}, p_F)` of its corner loop, and the cell has
+  :math:`\sum_i b_i a_i^T = V' I + \sum_F \sigma_F D_F` (:math:`\sigma_F` the
+  outward sign). :math:`D_F + \kappa_F I` annihilates the unit normal of the
+  chord loop for one :math:`\kappa_F`, so it is
+  :math:`g_1 \bar b_1^T + g_2 \bar b_2^T` over the bimedians of the face, and
+  moving :math:`\mp g_{1,2}/2` onto the pieces of the face's edges removes it
+  (the cell on the other side of the face moves them back);
+- 3D faces: each face has the defect :math:`E_F = p_F a_F^T - \int_F x\, n^T`,
+  and moving its point :math:`p_F` along the dual edge (shared by the two
+  cells) removes all of it but :math:`R_F = (E_F - \kappa_F I)(I - \nu\nu^T)`,
+  which vanishes on planar faces;
+- curved segments from the face points to the centre contribute their
+  sliver areas :math:`\tfrac12\int x\times dx` to the pieces (they cancel in
+  the identity and keep the pieces' sum equal to the curved dual cell).
+
+So the star is exact for uniform fields on any quadrilateral grid in 2D
+(straight or curved cells, both directions, both readings), for edges in 3D
+(primal 1-forms and dual 1-forms) on any hexahedral grid, and for faces in
+3D on hexahedra with planar faces (primal sources; dual cells have
+non-planar faces except on affine grids). At walls the boundary faces have
+no neighbour to cancel their moves: the rows of the boundary cells stay
+exact on affine grids and are first order otherwise. Dual cells cut at a
+wall use only the dofs inside the domain (their cell centre is the primal
+vertex on the wall, where the extended boundary cells have no region), so
+the star never reads boundary data; the dual faces cut by a wall keep their
+points (their defect balances the cut cell's wall faces on affine grids).
+
+**Both directions, inverse, quadrature.** As for the Galerkin star:
+primal-sourced by default (``HodgeOptions::sparse_from`` per pair), the
+stored matrix is :math:`DM` with :math:`M` symmetric positive definite, and
+the inverse direction flips the signs and solves with :math:`M` by CG with
+Jacobi. ``HodgeOptions::quadrature_points`` Gauss points integrate the
+curved segments and faces (same defaults as the Galerkin star); the dual
+vertices are those of the geometry's dual placement (reference centres or
+barycentres).
+
+**Materials.** Scalars and diagonal tensors, on the same proxies as the
+Galerkin star (1-form proxies for edges, fluxes for faces, chosen by the
+reading in 2D). Each region is split into the parts in each primal
+:math:`n`-cell (two pyramids, apexes at the ends of the edge, for edges;
+one pyramid per piece of the dual face for dual faces), the material is
+read at their centroids (functions) or per primal cell
+(:cpp:func:`declib::Material::from_cells`) and averaged over the region by
+volume. The inverse direction inverts the star of the reciprocal material.
+
+**Uniform grids.** On a uniform rectilinear grid every row of the sparse
+star is the diagonal ratio of measures times
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Source cells
+     - Weights
+   * - vertices, :math:`n`-cells
+     - identity (the diagonal star)
+   * - edges in 2D
+     - :math:`[1,\ 6,\ 1]/8` across the edge
+   * - edges in 3D
+     - :math:`1/2` on the edge, :math:`1/12` on the four parallel edges that
+       share a face with it, :math:`1/24` on the four diagonal ones
+   * - faces in 3D
+     - :math:`[1,\ 4,\ 1]/6` along the normal (the Galerkin weights)
+
+and the same from dual cells.
+
+**Accuracy** (``test_discrete_geometric_star.cpp``, max norm, 8 to 16 cells
+per axis in 2D and 6 to 12 in 3D). The patch test holds to round-off on
+random straight-edged quadrilaterals and curved CG2 cells in 2D, on random
+trilinear hexahedra and curved CG2 cells for 3D edges, on planar-faced
+hexahedra for 3D faces and on sheared grids for everything, walls included
+where stated above; 3D faces on non-planar cells are off by 1-2 % on 6
+cells. The star of the de Rham map against the de Rham map of the continuum
+star converges at about second order on the periodic perturbed maps
+(1.6-2.1 in 2D, 1.5-2.3 in 3D, both directions, every degree); on the
+bounded annulus the stars that involve cut dual cells or boundary faces are
+first order there in the max norm (1.15-1.7, 1.25 for the diagonal 0-form
+star itself in 3D). The Poisson problem for 0-forms converges at second
+order: 1.97-2.0 on the perturbed box (primal-hosted with Dirichlet data and
+dual-hosted with natural data, analytic and CG2), 2.13 (2D) and 2.28 (3D)
+on the annulus.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::discrete_geometric();
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), h);   // sparse
+   OpPtr L = hodge_laplacian(M->space(0, Orientation::Straight), h);
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.discrete_geometric()
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+   L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
+
 Material Hodge star
 -------------------
 
@@ -513,8 +668,9 @@ permeability, ...) enters exterior calculus through the star:
 :cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`, or
 the diagonal entries of a diagonal tensor, and
 :cpp:func:`declib::HodgeStar::create` takes it as an optional third argument.
-The Galerkin star puts :math:`w` inside its mass matrix instead (see
-:ref:`galerkin-hodge-star`); the identities below hold for it too, except
+The Galerkin and discrete geometric stars put :math:`w` inside their
+matrices instead (see :ref:`galerkin-hodge-star` and
+:ref:`discrete-geometric-hodge-star`); the identities below hold for it too, except
 :math:`\star_w\star_w = \pm\bar w^2`. The diagonal scheme multiplies the
 entry of every primal–dual pair
 :math:`(\sigma, \star\sigma)` by one averaged value :math:`\bar w_\sigma`,

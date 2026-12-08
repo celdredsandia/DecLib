@@ -5,6 +5,7 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "stag/discrete_geometric.hpp"
 #include "stag/galerkin.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/stencil.hpp"
@@ -46,30 +47,34 @@ detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* m
     return straight == one ? detail::GalerkinProxy::OneForm : detail::GalerkinProxy::Flux;
 }
 
-// The Galerkin matrix from the forms of `from` to the rows of `to` (with
-// the row signs of the star, or the plain mass matrix).
-Mat galerkin_matrix(const FormSpace& from, const FormSpace& to, const HodgeOptions& o, const Material* material,
+// The matrix of a cell-matrix scheme (Galerkin or discrete geometric) from
+// the forms of `from` to the rows of `to` (with the row signs of the star,
+// or the plain symmetric positive definite matrix).
+Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOptions& o, const Material* material,
                     MatType type, bool row_signs)
 {
     const FormType& t = from.type();
     const Geometry& G = from.manifold().geometry();
     const int n = from.manifold().dimension();
     const int q = o.quadrature_points > 0 ? o.quadrature_points : detail::galerkin_default_points(G);
+    if (o.scheme == HodgeScheme::DiscreteGeometric)
+        return detail::discrete_geometric_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(),
+                                               q, material, galerkin_proxy(t, n, material), type, row_signs);
     return detail::galerkin_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(), q, material,
                                  galerkin_proxy(t, n, material), type, row_signs);
 }
 
-// The Galerkin mass matrix M (without the row signs of the star) from the
-// forms of its domain to the layout of its range: symmetric positive
-// definite, so the inverse direction of a Galerkin pair solves with CG.
-class GalerkinMass final : public LinearOperator {
+// The symmetric positive definite matrix M of a cell-matrix scheme (the star
+// without its row signs) from the forms of its domain to the layout of its
+// range, so the inverse direction of a pair solves with CG.
+class CellMass final : public LinearOperator {
 public:
-    GalerkinMass(SpacePtr domain, SpacePtr range, const HodgeOptions& o, MaterialPtr material)
+    CellMass(SpacePtr domain, SpacePtr range, const HodgeOptions& o, MaterialPtr material)
         : domain_(std::move(domain)), range_(std::move(range)), options_(o), material_(std::move(material))
     {
-        mat_ = galerkin_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, false);
+        mat_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, false);
     }
-    ~GalerkinMass() override { MatDestroy(&mat_); }
+    ~CellMass() override { MatDestroy(&mat_); }
     const SpacePtr& domain() const noexcept override { return domain_; }
     const SpacePtr& range() const noexcept override { return range_; }
     void apply(const Form& x, Form& y) const override
@@ -83,11 +88,12 @@ public:
     }
     Mat assemble(MatType type) const override
     {
-        return galerkin_matrix(*domain_, *range_, options_, material_.get(), type, false);
+        return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, false);
     }
     std::string name() const override
     {
-        std::string s = "galerkin_mass" + std::to_string(domain_->type().degree);
+        std::string s = std::string(options_.scheme == HodgeScheme::Galerkin ? "galerkin" : "dg") + "_mass" +
+                        std::to_string(domain_->type().degree);
         return material_ ? s + "[" + material_->name() + "]" : s;
     }
 
@@ -120,7 +126,8 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     const CellSet to = range_->cells();
     if (material_ && &material_->geometry() != &G)
         throw TypeError("HodgeStar: the material lives on another geometry");
-    const bool galerkin = options_.scheme == HodgeScheme::Galerkin;
+    const bool galerkin =
+        options_.scheme == HodgeScheme::Galerkin || options_.scheme == HodgeScheme::DiscreteGeometric;
     const bool high = !options_.is_diagonal() && !galerkin;
     if (high) check_high_order(*domain_, options_, material_);
     if (high || galerkin) {
@@ -145,7 +152,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 detail::galerkin_row_signs(domain_->dm(), to.complex, r, t.bundle.rank(), signs.global_vec());
                 if (ko.ksp_type.empty()) ko.ksp_type = KSPCG;
                 if (ko.pc_type.empty() && !ko.preconditioner) ko.pc_type = PCJACOBI;
-                const OpPtr mass = std::make_shared<const GalerkinMass>(range_, domain_, options_, back);
+                const OpPtr mass = std::make_shared<const CellMass>(range_, domain_, options_, back);
                 inverse_ = sign * (inverse(mass, ko) * diagonal(std::move(signs)));
                 return;
             }
@@ -194,7 +201,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
 
 Mat HodgeStar::assemble_galerkin(MatType type) const
 {
-    return galerkin_matrix(*domain_, *range_, options_, material_.get(), type, true);
+    return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, true);
 }
 
 std::shared_ptr<const HodgeStar> HodgeStar::create(SpacePtr domain, HodgeOptions options, MaterialPtr material)
@@ -263,6 +270,8 @@ std::string HodgeStar::name() const
     std::string s = "star" + std::to_string(domain_->type().degree);
     if (options_.scheme == HodgeScheme::Galerkin)
         s += std::string("_galerkin") + (inverse_ ? "_inv" : "");
+    else if (options_.scheme == HodgeScheme::DiscreteGeometric)
+        s += std::string("_dg") + (inverse_ ? "_inv" : "");
     else if (!options_.is_diagonal())
         s += "_ho" + std::to_string(options_.order) + (inverse_ ? "_inv" : "");
     return material_ ? s + "[" + material_->name() + "]" : s;

@@ -719,7 +719,31 @@ Each step is its own pull request on a new branch:
    boxes (`O(h^2)`). Measured: star second order on periodic curved maps,
    first order (max) next to walls; Poisson 1.8–2.1 on curved maps (both
    hostings).
-4. Discrete geometric star (including the 2D derivation).
+4. Discrete geometric star (including the 2D derivation). **Done.** As
+   built: `HodgeScheme::DiscreteGeometric` / `HodgeOptions::discrete_geometric()`,
+   assembled on the host (`src/stag/discrete_geometric.cpp`) into the same
+   `D M` form as the Galerkin star (CG + Jacobi inverse, reciprocal material
+   for the inverse direction). The 2D edge construction uses
+   `b_r = rot(C - m_r)` with `sum b a^T = V I`, exact on any quadrilateral.
+   The swapped direction is the same construction on dual cells (dual
+   edges/faces as the source, primal partners as targets), not the paper's
+   dual basis. With curved cells or barycentric duals the partner vectors
+   need not satisfy `sum b a^T = V I`, so corners of the partner pieces
+   are moved by zero-sum offsets that cancel between neighbouring cells:
+   edge points to chord midpoints (half dual edges in cut cells: their wall
+   end), and a face-local correction of the 3D edge type from the face's
+   defect tensor. The 3D edge type is then exact on any hexahedron; the 3D
+   face type only where faces are planar (a twisted face's defect cannot be
+   cancelled face-locally; a global solve is in `TODO.md`), and cut dual
+   faces are not corrected. Dual cells cut at a wall use only domain dofs,
+   with the dual vertex on the wall. Degrees 0 and `n` are diagonal (measure
+   ratio times the material averaged over the octant volumes). Materials
+   are scalar or diagonal tensors evaluated per region (or per primal cell
+   for piecewise-constant ones). Uniform reduction: 2D edges
+   `[1, 6, 1]/8`; 3D edges `1/2` on the edge, `1/12` (x4) and `1/24` (x4);
+   3D faces `[1, 4, 1]/6`; identity at degrees 0 and `n`. Measured: star
+   1.5–2.2 periodic curved maps, 1.15–1.96 on the annulus (walls);
+   Poisson 1.97–2.28. `is_symmetric()` still not added.
 5. Metric-averaged star.
 6. Boundary stars on curved boundaries, full tensor materials, mixed-form
    solver documentation and example (J.2–J.4).
