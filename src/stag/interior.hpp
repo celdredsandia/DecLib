@@ -21,6 +21,7 @@
 // with the derivatives from central differences of the neighbouring targets.
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include <petscdmstag.h>
@@ -73,6 +74,7 @@ struct IxDir {
     // Velocity component u^b at the target: a tensor product of IxAxis
     // stencils applied to X / |cell|, times rep_sign.
     int x_slot = 0;
+    int x_slots[3] = {};                             // slots of every component of a vector 0-form X
     int mx_slot = 0;
     unsigned x_mask = 0;                             // storage mask of the X cells read
     int x_dual = 0;                                  // 1 if X is hosted on the dual complex
@@ -122,12 +124,24 @@ struct IxGrid {
     stag::AxisGrid ax[3];
     int irregular = 0;     // 1 if some axis has uniform dual cells
     stag::detail::LocalLayout xl, al, tl, mxl, mal, mtl;
+    // Mapped geometries. convert = 1: a vector 0-form X (Cartesian
+    // components), the reference velocity is J^{-1} X, with
+    // jinv[3 * xl.index(p, x_slots[c]) + b] = (J^{-1})_{bc} at the point p of
+    // X, and jinve the same at the points of the exterior values (dual
+    // vertices beyond a wall are on the wall for the values, outside for the
+    // exterior values). convert = 2: a flux X, mx holds |f^| det J and mxe
+    // the same for the exterior values. Bound per call (device or host).
+    int convert = 0;
+    const Scalar* jinv = nullptr;
+    const Scalar* jinve = nullptr;
+    const Scalar* mxe = nullptr;
 };
 
 class InteriorKernel {
 public:
     // Measure fields are ghosted local vectors owned by the geometry.
-    InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt);
+    InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt,
+                   std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr);
 
     // out = i_X alpha, with the configured reconstruction. The exterior
     // values of X and of alpha are read where they are set and the flag is
@@ -236,6 +250,8 @@ private:
     std::vector<IxGroup> groups_;
     DM xdm_, adm_, tdm_;
     Vec mx_, ma_, mt_;
+    std::shared_ptr<_p_Vec> jinv_; // the tables of IxGrid::jinv and jinve, or of mxe, or null
+    std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
     const Form* carrier_ = nullptr;
 
 public:

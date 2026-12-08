@@ -1081,6 +1081,12 @@ PYBIND11_MODULE(_core, m)
         })
         .def("jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
             return eval_map(g, std::move(xi), true);
+        })
+        .def("reference_geometry", [](const PyGeometry& g) {
+            const Geometry* r = stag::reference_geometry(*g.p);
+            if (!r) throw TypeError("reference_geometry() needs a structured mapped geometry");
+            // Shares ownership with the mapped geometry, which keeps it.
+            return PyGeometry{std::shared_ptr<const Geometry>(g.p, r)};
         });
     m.def("RectilinearGeometry", &make_rectilinear_geometry);
     m.def("AnalyticGeometry", &make_analytic_geometry);

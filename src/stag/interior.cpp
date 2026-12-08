@@ -12,6 +12,10 @@
 #include "declib/stag/orientation.hpp"
 #include "declib/stag/topology.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
+#include "declib/geometry/mapped_geometry.hpp"
+#include "stag/small_matrix.hpp"
+#include "stag/reference_grid.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
 #include "stag/moments.hpp"
@@ -154,9 +158,22 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
                 const Scalar w = d.rep_sign * wa[0][q0] * wa[1][q1] * wa[2][q2];
                 if (w == Scalar(0)) continue;
                 const int idx = g.xl.index(jdx[0], jdx[1], jdx[2], d.x_slot);
-                Scalar m = mx[g.mxl.index(jdx[0], jdx[1], jdx[2], d.mx_slot)];
+                const int midx = g.mxl.index(jdx[0], jdx[1], jdx[2], d.mx_slot);
+                Scalar m = mx[midx];
+                // On a mapped geometry u^b = sum_c (J^{-1})_{bc} X_c at the point.
+                auto emit = [&](Scalar cx, Scalar ce) {
+                    if (g.convert != 1) {
+                        f(idx, cx, ce);
+                        return;
+                    }
+                    for (int c = 0; c < g.n; ++c) {
+                        const int ic = g.xl.index(jdx[0], jdx[1], jdx[2], d.x_slots[c]);
+                        const Scalar jc = g.jinv[3 * ic + d.b], je = g.jinve[3 * ic + d.b];
+                        if (jc != Scalar(0) || je != Scalar(0)) f(ic, cx * jc, ce * je);
+                    }
+                };
                 if (!ext) {
-                    f(idx, w / m, Scalar(0));
+                    emit(w / m, Scalar(0));
                     continue;
                 }
                 bool beyond = false, cut = false;
@@ -168,7 +185,10 @@ KOKKOS_INLINE_FUNCTION void velocity_points(const IxGrid& g, const IxDir& d, con
                         m *= 2;
                     }
                 }
-                f(idx, beyond ? Scalar(0) : w / m, (beyond || cut) ? w / m : Scalar(0));
+                // Beyond the wall the exterior values may sit elsewhere than the
+                // values (mapped geometries: mxe); cut cells are read whole.
+                const Scalar me = beyond && g.mxe ? g.mxe[midx] * (m / mx[midx]) : m;
+                emit(beyond ? Scalar(0) : w / m, beyond ? w / me : cut ? w / m : Scalar(0));
             }
 }
 
@@ -1053,8 +1073,12 @@ struct CarrierAccess {
     bool host = false;
     Kokkos::View<const PetscScalar*, MemSpace> dv, dve;
     const PetscScalar *hv = nullptr, *hve = nullptr;
-    CarrierAccess(const Form* carrier, IxGrid& g, bool host_) : host(host_)
+    Vec vj = nullptr;
+    Kokkos::View<const PetscScalar*, MemSpace> dvj;
+    const PetscScalar* hvj = nullptr;
+    CarrierAccess(const Form* carrier, IxGrid& g, bool host_, Vec jinv = nullptr) : host(host_)
     {
+        bind_jinv(g, jinv);
         g.car = g.care = nullptr;
         if (!carrier || g.ratio == RatioNone || g.kind < ReconWeno3) return;
         v = carrier->local_vec();
@@ -1071,8 +1095,36 @@ struct CarrierAccess {
             g.care = ve ? dve.data() : nullptr;
         }
     }
+    // The J^{-1} table of a mapped geometry (IxGrid::jinv).
+    void bind_jinv(IxGrid& g, Vec jinv)
+    {
+        g.jinv = g.jinve = g.mxe = nullptr;
+        if (!g.convert) return;
+        if (!jinv) throw Error("interior product: missing metric table");
+        vj = jinv;
+        const PetscScalar* t = nullptr;
+        if (host) {
+            DECLIB_PETSC(VecGetArrayRead(vj, &hvj));
+            t = hvj;
+        } else {
+            DECLIB_PETSC(VecGetKokkosView(vj, &dvj));
+            t = dvj.data();
+        }
+        if (g.convert == 2) {
+            g.mxe = t;
+        } else {
+            g.jinv = t;
+            g.jinve = t + 3 * static_cast<long>(g.xl.gn[0]) * g.xl.gn[1] * g.xl.gn[2] * g.xl.epe;
+        }
+    }
     ~CarrierAccess()
     {
+        if (vj) {
+            if (host)
+                VecRestoreArrayRead(vj, &hvj);
+            else
+                VecRestoreKokkosView(vj, &dvj);
+        }
         if (!v) return;
         if (host) {
             VecRestoreArrayRead(v, &hv);
@@ -1099,8 +1151,9 @@ void InteriorKernel::set_limiter(const IxLimiter& lim)
 }
 
 InteriorKernel::InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma,
-                               Vec mt)
-    : grid_(grid), groups_(std::move(groups)), xdm_(xdm), adm_(adm), tdm_(tdm), mx_(mx), ma_(ma), mt_(mt)
+                               Vec mt, std::shared_ptr<_p_Vec> jinv, std::shared_ptr<_p_Vec> owned_mx)
+    : grid_(grid), groups_(std::move(groups)), xdm_(xdm), adm_(adm), tdm_(tdm), mx_(mx), ma_(ma), mt_(mt),
+      jinv_(std::move(jinv)), owned_mx_(std::move(owned_mx))
 {
 }
 
@@ -1220,7 +1273,7 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
     DECLIB_PETSC(VecGetKokkosView(mt_, &mt));
     DECLIB_PETSC(VecGetKokkosView(yloc, &y));
     IxGrid gm = grid_for(&alpha);
-    CarrierAccess carrier_access(carrier_, gm, false);
+    CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
     const IxGrid g = gm;
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
@@ -1411,7 +1464,9 @@ void InteriorKernel::boundary_walk(const Form& X, bool trace, const Form* data, 
                                    std::vector<PetscInt>& ci, std::vector<PetscScalar>& v, PetscScalar* yloc,
                                    PetscScalar* extloc) const
 {
-    const IxGrid& g = grid_;
+    IxGrid gm = grid_;
+    CarrierAccess jinv_access(nullptr, gm, true, jinv_.get());
+    const IxGrid& g = gm;
     for (int a = 0; a < g.n; ++a)
         if (!g.periodic[a] && !(g.h[a] > 0))
             throw TypeError("interior product: boundary fluxes of dual-hosted forms need a rectilinear geometry");
@@ -1701,7 +1756,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
-    CarrierAccess carrier_access(carrier_, gm, true);
+    CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
     const IxGrid g = gm;
     // The weights are frozen at alpha_ref with its exterior values; the
     // entries are the derivatives with respect to the degrees of freedom.
@@ -1759,7 +1814,7 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
     if (grid_.kind != ReconCentered && !Xdir)
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
     IxGrid gm = grid_for(&alpha);
-    CarrierAccess carrier_access(carrier_, gm, true);
+    CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
     const IxGrid g = gm;
     HostArrays h(nullptr, alpha.local_vec(), mx_, ma_, mt_, nullptr, alpha.exterior_vec());
     // The upwind side from Xdir, with its exterior values.
@@ -1898,7 +1953,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
-    CarrierAccess carrier_access(carrier_, gm, false);
+    CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
     const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
@@ -1957,7 +2012,7 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
     if (grid_.kind >= ReconWeno3 && !alpha_ref)
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
-    CarrierAccess carrier_access(carrier_, gm, false);
+    CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
     const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), yv(y.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
@@ -2007,7 +2062,9 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
 {
     if (grid_.kind != ReconCentered)
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
-    const IxGrid g = grid_;
+    IxGrid gm = grid_;
+    CarrierAccess jinv_access(nullptr, gm, false, jinv_.get());
+    const IxGrid g = gm;
     ReadView av(alpha.local_vec()), aev(alpha.exterior_vec()), yv(y.local_vec()), mxv(mx_), mav(ma_), mtv(mt_);
     TransposeTarget out(xdm_);
     const auto o = out.view;
@@ -2061,7 +2118,7 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
                                  bool alpha_exterior) const
 {
     IxGrid gm = grid_for(&alpha_ref);
-    CarrierAccess carrier_access(carrier_, gm, false);
+    CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
     const IxGrid g = gm;
     ReadView xdv(Xdir.local_vec()), xdev(Xdir.exterior_vec()), rv(alpha_ref.local_vec()),
         rev(alpha_ref.exterior_vec()), av(alpha.local_vec()), cv(c.local_vec());
@@ -2124,7 +2181,7 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
 Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const
 {
     IxGrid gm = grid_for(&alpha_ref);
-    CarrierAccess carrier_access(carrier_, gm, true);
+    CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
     const IxGrid g = gm;
     HostArrays h(Xdir.local_vec(), alpha_ref.local_vec(), mx_, ma_, mt_, Xdir.exterior_vec(), alpha_ref.exterior_vec());
     const PetscScalar* cd;
@@ -2223,6 +2280,115 @@ void axis_stencil(int order, bool source_average, bool target_average, double ds
 
 } // namespace
 
+namespace {
+
+// Reference coordinate along axis G of the centre of the cell at index i
+// that extends along the axis or not, on `complex`. Dual cells beyond a wall
+// that do not extend along it: the extended boundary cells, in the wall, for
+// the values; outside (as Geometry::de_rham_exterior integrates them) for the
+// exterior values. Cut dual cells: the centre of the whole cell (the kernel
+// reads them whole).
+Real cell_centre(const stag::AxisGrid& G, int i, bool extends, Complex complex, bool exterior)
+{
+    double lo, hi;
+    stag::detail::cell_extent(G, i, extends, complex, lo, hi);
+    if (complex == Complex::Dual && !G.periodic && !extends && !exterior && (i < 0 || i >= G.N))
+        lo = hi = i < 0 ? G.low() : G.high();
+    return Real(0.5 * (lo + hi));
+}
+
+// The table IxGrid::jinv, then jinve: (J^{-1})_{bc} at every ghosted point of
+// a vector 0-form X hosted on `complex` (vertices of that complex, slots[c]
+// its components), J read from the map at the reference position of the
+// point (of the values, then of the exterior values).
+std::shared_ptr<_p_Vec> inverse_jacobian_table(const MappedGeometry& geom, const IxGrid& g, const int* slots,
+                                               Complex complex)
+{
+    const int n = g.n;
+    const stag::detail::LocalLayout& l = g.xl;
+    const PetscInt size = static_cast<PetscInt>(l.gn[0]) * l.gn[1] * l.gn[2] * l.epe;
+    std::vector<Real> xi;
+    std::vector<PetscInt> where;
+    for (int pass = 0; pass < 2; ++pass)
+        for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
+            for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
+                for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    for (int a = 0; a < n; ++a) xi.push_back(cell_centre(g.ax[a], p[a], false, complex, pass == 1));
+                    where.push_back(pass * size + l.index(i, j, k, 0));
+                }
+    std::vector<Real> J(where.size() * static_cast<std::size_t>(n * n));
+    geom.jacobian(xi, J);
+    Vec v;
+    DECLIB_PETSC(VecCreate(PETSC_COMM_SELF, &v));
+    DECLIB_PETSC(VecSetSizes(v, 6 * size, 6 * size));
+    DECLIB_PETSC(VecSetType(v, VECKOKKOS));
+    DECLIB_PETSC(VecSet(v, 0));
+    PetscScalar* t;
+    DECLIB_PETSC(VecGetArray(v, &t));
+    for (std::size_t q = 0; q < where.size(); ++q) {
+        Real inv[9];
+        bool ok = true;
+        for (int c = 0; c < n && ok; ++c) {
+            Real col[3] = {0, 0, 0};
+            col[c] = 1;
+            ok = stag::detail::solve_small(J.data() + q * static_cast<std::size_t>(n * n), n, col);
+            for (int b = 0; b < n; ++b) inv[b * n + c] = col[b];
+        }
+        if (!ok) {
+            VecRestoreArray(v, &t);
+            VecDestroy(&v);
+            throw Error("interior product: singular Jacobian of the map");
+        }
+        const PetscInt base = where[q];
+        for (int c = 0; c < n; ++c)
+            for (int b = 0; b < n; ++b) t[3 * (base + slots[c]) + b] = inv[b * n + c];
+    }
+    DECLIB_PETSC(VecRestoreArray(v, &t));
+    return std::shared_ptr<_p_Vec>(v, [](Vec x) { VecDestroy(&x); });
+}
+
+// The measures by which a flux X is divided on a mapped geometry: the
+// pull-back of i_X vol is i_{X^} (det J) vol^, so the reference velocity is
+// flux / (|f^| det J), with det J at the centre of the reference face (see
+// cell_centre(): of the values or, with `exterior`, of the exterior values).
+// A copy of the reference measures `mref` with the strata (storage mask,
+// slot) scaled.
+std::shared_ptr<_p_Vec> flux_measure_table(const MappedGeometry& geom, const IxGrid& g, Vec mref,
+                                           const std::vector<std::pair<unsigned, int>>& strata, Complex complex,
+                                           bool exterior)
+{
+    const int n = g.n;
+    const stag::detail::LocalLayout& l = g.mxl;
+    std::vector<Real> xi;
+    std::vector<PetscInt> where;
+    for (const auto& [mask, slot] : strata) {
+        const unsigned span = complex == Complex::Primal ? mask : stag::complement(mask, n);
+        for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
+            for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
+                for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
+                    const int p[3] = {i, j, k};
+                    for (int a = 0; a < n; ++a)
+                        xi.push_back(cell_centre(g.ax[a], p[a], (span >> a) & 1u, complex, exterior));
+                    where.push_back(l.index(i, j, k, slot));
+                }
+    }
+    std::vector<Real> J(where.size() * static_cast<std::size_t>(n * n));
+    geom.jacobian(xi, J);
+    Vec v;
+    DECLIB_PETSC(VecDuplicate(mref, &v));
+    DECLIB_PETSC(VecCopy(mref, v));
+    PetscScalar* t;
+    DECLIB_PETSC(VecGetArray(v, &t));
+    const unsigned all = (1u << n) - 1u;
+    for (std::size_t q = 0; q < where.size(); ++q)
+        t[where[q]] *= stag::detail::minor_det(J.data() + q * static_cast<std::size_t>(n * n), n, all, all);
+    DECLIB_PETSC(VecRestoreArray(v, &t));
+    return std::shared_ptr<_p_Vec>(v, [](Vec x) { VecDestroy(&x); });
+}
+
+} // namespace
+
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order, int upwind_switch,
                                     Real switch_width)
@@ -2240,10 +2406,14 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     const Complex ac = aspace.cells().complex;
     const Complex xc = xspace.cells().complex;
     const int k = aspace.type().degree;
-    const Geometry& geom = M.geometry();
+    // On a structured mapped geometry the extrusion runs on the reference
+    // grid: cochains do not change under the pull-back, and
+    // Phi^*(i_X alpha) = i_{J^{-1} X} Phi^* alpha.
+    const Geometry& physical = M.geometry();
+    const Geometry* reference = stag::reference_geometry(physical);
+    const Geometry& geom = reference ? *reference : physical;
     if (!stag::axis_grids(geom))
-        throw TypeError("interior product: only rectilinear geometries are supported; mapped geometries are not "
-                        "implemented yet");
+        throw TypeError("interior product: only rectilinear and structured mapped geometries are supported");
     const auto& fx = stag_field(geom.measure(xspace.cells()));
     const auto& fa = stag_field(geom.measure(aspace.cells()));
     const auto& ft = stag_field(geom.measure(tspace.cells()));
@@ -2314,6 +2484,8 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
             const unsigned MX = storage_of(FX, xc, n);
             const int sx = stag::detail::stratum_index(MX, n);
             d.x_slot = xs.s[sx][velocity == VelocityVector ? b : 0];
+            if (velocity == VelocityVector)
+                for (int c = 0; c < n; ++c) d.x_slots[c] = xs.s[sx][c];
             d.mx_slot = mxs.s[sx][0];
             d.x_mask = MX;
             d.x_dual = xc == Complex::Dual ? 1 : 0;
@@ -2334,8 +2506,27 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         }
         groups.push_back(grp);
     }
-    return InteriorKernel(g, std::move(groups), xspace.dm(), aspace.dm(), tspace.dm(), fx.local_vec(),
-                          fa.local_vec(), ft.local_vec());
+    std::shared_ptr<_p_Vec> jinv, flux_measures;
+    if (reference && velocity == VelocityVector) {
+        g.convert = 1;
+        jinv = inverse_jacobian_table(dynamic_cast<const MappedGeometry&>(physical), g,
+                                      xs.s[stag::detail::stratum_index(storage_of(0u, xc, n), n)], xc);
+    }
+    if (reference && velocity == VelocityFlux) {
+        std::vector<std::pair<unsigned, int>> strata;
+        for (const auto& grp : groups)
+            for (int dd = 0; dd < grp.ndir; ++dd) {
+                const std::pair<unsigned, int> s{grp.dirs[dd].x_mask, grp.dirs[dd].mx_slot};
+                if (std::find(strata.begin(), strata.end(), s) == strata.end()) strata.push_back(s);
+            }
+        const auto& mg = dynamic_cast<const MappedGeometry&>(physical);
+        g.convert = 2;
+        flux_measures = flux_measure_table(mg, g, fx.local_vec(), strata, xc, false);
+        jinv = flux_measure_table(mg, g, fx.local_vec(), strata, xc, true);
+    }
+    Vec mx = flux_measures ? flux_measures.get() : fx.local_vec();
+    return InteriorKernel(g, std::move(groups), xspace.dm(), aspace.dm(), tspace.dm(), mx, fa.local_vec(),
+                          ft.local_vec(), std::move(jinv), std::move(flux_measures));
 }
 
 } // namespace declib::detail

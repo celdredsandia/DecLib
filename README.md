@@ -108,7 +108,11 @@ Implemented and tested on CPU (OpenMP backend):
   or 6, so WENO3 and WENO5 reach third and fifth order. Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
-  (`VelocityGradient`).
+  (`VelocityGradient`). On mapped geometries the extrusion runs on the
+  reference grid (reference velocity `J⁻¹X`, or flux over `det J`), for
+  every reconstruction, limiter and the Lie derivative of scalar and
+  trivial-bundle forms, with the rates of the rectilinear grids on smooth
+  maps.
 - Bound-preserving limiters of the upwind-biased reconstructions of
   densities: positive face values (`FaceBound::Positive`) and mixing-ratio
   transport of a density by a carrier with local, global or relaxed bounds of
@@ -203,7 +207,8 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, the interior product on mapped geometries,
+forms, the velocity gradient and physical-space reconstructions on mapped
+geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 

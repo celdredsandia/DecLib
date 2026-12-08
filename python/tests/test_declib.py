@@ -916,7 +916,7 @@ def test_analytic_geometry():
     err = d(u)
     err -= du
     assert err.vec.norm(PETSc.NormType.INFINITY) < 1e-9
-    # The diagonal star needs an orthogonal map; the interior product is not implemented.
+    # The diagonal star needs an orthogonal map.
     with pytest.raises(TypeError):
         dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT))
     # Orthogonal maps (polar coordinates) keep it; the dual n-cells tile the sector.
@@ -933,6 +933,27 @@ def test_analytic_geometry():
         dl.AnalyticGeometry(tb, lambda xi: xi * np.array([-1.0, 1.0]))
     with pytest.raises(RuntimeError):
         dl.AnalyticGeometry(tb, m, orthogonal=True)
+
+
+def test_curvilinear_interior_product():
+    # A uniform velocity and 1-form on a sheared periodic grid: the extrusion
+    # runs on the reference grid (J^{-1} X, flux / det J) and is exact.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    geom = dl.AnalyticGeometry(topo, lambda xi: xi @ A.T, jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0))
+    M = dl.DiscreteManifold(topo, geom)
+    ref = geom.reference_geometry
+    assert isinstance(ref, dl.RectilinearGeometry) and ref.lengths == pytest.approx((1.0, 1.0))
+    u = (0.7, -0.4)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(lambda x, y: (1.0, 0.5), kind=dl.FieldKind.ONE_FORM)
+    want = 0.7 * 1.0 - 0.4 * 0.5
+    flux = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: u, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    vec = M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.tangent(2)).from_vector_field(lambda x, y: u)
+    for X in (flux, vec):
+        for r in (dl.Reconstruction.CENTERED, dl.Reconstruction.WENO5):
+            out = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(r))(X, a)
+            assert out.vec.array == pytest.approx(want, abs=1e-12)
 
 
 def test_galerkin_hodge_star():

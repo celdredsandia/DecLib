@@ -14,6 +14,7 @@
 #include "declib/core/types.hpp"
 #include "declib/geometry/mapped_geometry.hpp"
 #include "declib/stag/axis_grid.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "declib/stag/topology.hpp"
 
 namespace declib::stag {
@@ -98,6 +99,15 @@ public:
     [[nodiscard]] std::array<Real, Dim> period_shift(int axis) const;
     /// @brief The reference grid and options this geometry was built with.
     [[nodiscard]] const ReferenceGrid<Dim>& reference() const noexcept { return ref_; }
+    /**
+     * @brief The reference grid as a RectilinearGeometry on the same topology.
+     *
+     * Its measures are those of the reference cells. The extrusion interior
+     * product works on it: cochains do not change under the pull-back, and
+     * \f$\Phi^*(i_X \alpha) = i_{\hat X} \Phi^* \alpha\f$ with
+     * \f$\hat X = J^{-1} X\f$. Created on first use and kept.
+     */
+    [[nodiscard]] const RectilinearGeometry<Dim>& reference_geometry() const;
 
     /**
      * @brief Barycentre of a primal cell: \f$\int_\sigma x\, dA / |\sigma|\f$.
@@ -152,7 +162,8 @@ private:
     template <int D>
     friend struct GridMappedAccess;
 
-    mutable std::mutex mutex_, bary_mutex_;
+    mutable std::mutex mutex_, bary_mutex_, ref_mutex_;
+    mutable std::shared_ptr<const RectilinearGeometry<Dim>> reference_geometry_;
     mutable std::map<std::pair<int, int>, std::unique_ptr<CellField>> measures_;
     mutable std::map<int, std::unique_ptr<CellField>> coordinates_;
     mutable std::map<std::tuple<unsigned, int, int, int>, std::array<Real, Dim>> barycentres_;
@@ -165,5 +176,11 @@ private:
  * RectilinearGeometry).
  */
 [[nodiscard]] std::optional<std::array<AxisGrid, 3>> reference_axis_grids(const declib::Geometry& geometry);
+
+/**
+ * @brief The reference geometry (GridMappedGeometry::reference_geometry()) of
+ *        a structured mapped geometry, or null for any other geometry.
+ */
+[[nodiscard]] const declib::Geometry* reference_geometry(const declib::Geometry& geometry);
 
 } // namespace declib::stag

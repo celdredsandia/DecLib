@@ -799,7 +799,27 @@ Each step is its own pull request on a new branch:
    mixed Poisson rate 1.98, 1 outer, 10-12 Schur and 13-15 inner
    iterations.
 7. Extrusion in reference space on mapped grids (I.2), velocity
-   conversion, Lie derivative; K.7 (reference).
+   conversion, Lie derivative; K.7 (reference). **Done.** As built:
+   `GridMappedGeometry::reference_geometry()` (a cached
+   `RectilinearGeometry` on the same topology, also in Python) supplies the
+   reference measures and axis grids to the unchanged extrusion kernel.
+   Vector velocities: a table of `J^{-1}` at every ghosted point of `X`, read
+   where the kernel reads `u^b` (one choke point, so apply, assembly,
+   transposes, the frozen and mixed paths and the adjoint fiber term all get
+   it); dual vertices beyond a wall are on the wall for the values and at the
+   ghost centre for the exterior values (as `de_rham_exterior` integrates
+   them), so the table and the flux measures come in two copies. Fluxes:
+   the pull-back of `i_X vol` is `i_{X^} det J vol^`, so the velocity
+   measures are `|f^| det J` at the face centre (whole centre for cut dual
+   faces, read whole by the kernel): a second-order conversion that caps
+   velocity orders 4 and 6 at 2 for fluxes on curved maps (in `TODO.md`).
+   WENO weights see the reference densities, so on a scaled rectilinear map
+   only the linear reconstructions reproduce `RectilinearGeometry` exactly.
+   The gradient fiber term stays with `VelocityGradient` in step 8.
+   Measured (2D, 32 to 64, velocity order 4, vector): centered 1.9-2.0 and
+   WENO5 4.5-4.6 on the perturbed map (eps 0.1), WENO3 1.8-2.1 there
+   (weights switching on the metric up to 64 cells, 2.8 from 64 to 128);
+   annulus with walls 2.0-2.8 / 2.3-2.7 / 2.6-3.4.
 8. Physical-space block-stencil reconstructions (I.3), both WENO stencil
    options, velocity gradient,
    density-weighted velocity; K.7 (physical); delete this file and update

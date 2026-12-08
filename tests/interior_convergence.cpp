@@ -4,7 +4,7 @@
 // velocity order on the periodic unit cube, or on an open box with inflow
 // data. Not part of CTest; run
 //
-//     ./build/tests/declib_interior_convergence [dims] [mapping] [N] [recon] [eps] [grid] [lengths]
+//     ./build/tests/declib_interior_convergence [dims] [mapping] [N] [recon] [eps] [grid] [lengths] [geometry]
 //
 // with dims a subset of "123" (default all), mapping "straight" or
 // "twisted" (default straight), N the coarsest grid (three grids N, 2N,
@@ -12,13 +12,19 @@
 // all), eps the WENO epsilon coefficient (default 1), grid "periodic"
 // (default), "primal" (open box, uniform primal cells) or "dual" (open box,
 // uniform dual cells; 3h/2 primal cells at the walls), "shifted_dual" or
-// "shifted_both" (open box, shifted wall layouts), and lengths "unit"
-// (default) or "aniso" (box lengths 1, 0.5, 2: dx != dy != dz).
+// "shifted_both" (open box, shifted wall layouts), lengths "unit"
+// (default) or "aniso" (box lengths 1, 0.5, 2: dx != dy != dz), and
+// geometry "rectilinear" (default), "perturbed" (the periodic sine-perturbed
+// AnalyticGeometry of the mapped-geometry tests, eps 0.1; grid and lengths
+// ignored), "polynomial" (its PolynomialGeometry interpolant of degree 3) or
+// "annulus" (polar or cylindrical coordinates on r in [1, 2], theta in
+// [0, pi/2], with inflow data; grid gives the reference layout, lengths
+// ignored). On mapped geometries the extrusion runs on the reference grid.
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
-#include "common.hpp"
+#include "mapped_common.hpp"
 
 using namespace declib;
 
@@ -30,6 +36,7 @@ Real weno_epsilon = 1;
 bool periodic = true;
 test::AxisLayout layout = test::AxisLayout::UniformPrimal;
 bool aniso = false;
+std::string geometry = "rectilinear";
 
 const char* rep_name(Rep r) { return r == Rep::Flux ? "flux" : "vector"; }
 
@@ -46,20 +53,42 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
     o.weno_epsilon = weno_epsilon;
     const auto s = ExtrusionScheme::create(o);
     const Real L[3] = {1, aniso ? Real(0.5) : Real(1), aniso ? Real(2) : Real(1)};
-    const auto M = test::make_box_manifold(n, {N, N, N}, {L[0], L[1], L[2]}, {periodic, periodic, periodic}, m,
-                                           s->stencil_width() + (periodic ? 0 : 1), {layout, layout, layout});
+    namespace mp = test::mapped;
+    const int width = s->stencil_width() + (periodic ? 0 : 1);
+    std::shared_ptr<const DiscreteManifold> M;
+    const mp::Perturbed P{n, Real(0.1)};
+    if (geometry == "perturbed")
+        M = mp::analytic_manifold(n, {true, true, true}, [&](auto& op) {
+            op.map = P.map();
+            op.jacobian = P.jacobian();
+        }, {N, N, N}, m, width);
+    else if (geometry == "polynomial")
+        M = mp::polynomial_manifold(n, {true, true, true}, P.map(), [](auto& op) { op.degree = 3; }, {N, N, N}, m,
+                                    width);
+    else if (geometry == "annulus")
+        M = mp::analytic_manifold(n, {false, false, false}, [&](auto& op) {
+            mp::annulus(n, op);
+            op.map = mp::polar(n);
+            for (int a = 0; a < n; ++a) op.layout[static_cast<std::size_t>(a)] = layout;
+        }, {N, N, N}, m, width);
+    else
+        M = test::make_box_manifold(n, {N, N, N}, {L[0], L[1], L[2]}, {periodic, periodic, periodic}, m, width,
+                                    {layout, layout, layout});
     const auto U = test::smooth_velocity();
     // The velocity is a flux (twisted (n-1)-form) or a straight tangent vector 0-form.
     const SpacePtr XS = rep == Rep::Flux ? M->space(n - 1, Orientation::Twisted)
                                          : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
     const FieldKind xk = rep == Rep::Flux ? FieldKind::NMinusOneForm : FieldKind::Components;
     Form X = XS->from_vector_field(test::vector_of(U, n), xk, {6});
+    // On the annulus a smooth non-periodic form (and its derivative), else a periodic one.
+    const bool annulus = geometry == "annulus";
     const test::TrigForm w{n, k};
+    const FormFunction value = annulus ? mp::smooth_form(n, k) : w.value();
     const auto V = M->space(k, Orientation::Straight);
-    Form a = test::from_components(V, w.value(), {6});
+    Form a = test::from_components(V, value, {6});
     if (!periodic) {
         X.set_exterior_values(test::vector_of(U, n), xk, {6});
-        a.set_exterior_values(w.value(), test::components_kind(*V), {6});
+        a.set_exterior_values(value, test::components_kind(*V), {6});
     }
     Errors e;
     // L_X alpha = i_X d alpha + d i_X alpha; R(d i_X alpha) = d R(i_X alpha) exactly.
@@ -67,7 +96,7 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
     if (k >= 1) {
         const auto ip = InteriorProduct::create(XS, V, s);
         const Form got = (*ip)(X, a);
-        const Form want = test::from_components(ip->range(), test::interior_of(U, w.value(), n, k), {6});
+        const Form want = test::from_components(ip->range(), test::interior_of(U, value, n, k), {6});
         e.ix = test::diff_max(got, want) / want.norm_max();
         const OpPtr d = ExteriorDerivative::create(ip->range());
         lie.axpy(1, (*d)(got));
@@ -77,8 +106,9 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
         const OpPtr d = ExteriorDerivative::create(V);
         const auto ip = InteriorProduct::create(XS, d->range(), s);
         const test::TrigForm w1{n, k};
+        const FormFunction derivative = annulus ? mp::smooth_form_derivative(n, k) : w1.derivative();
         lie.axpy(1, (*ip)(X, (*d)(a)));
-        want_lie.axpy(1, test::from_components(V, test::interior_of(U, w1.derivative(), n, k + 1), {6}));
+        want_lie.axpy(1, test::from_components(V, test::interior_of(U, derivative, n, k + 1), {6}));
     }
     if (!periodic) {
         // With inflow data (and the cut cells of dual-hosted forms) through the operator itself.
@@ -118,6 +148,9 @@ int main(int argc, char** argv)
                  : grid == "shifted_both" ? test::AxisLayout::ShiftedBoth
                                           : test::AxisLayout::UniformPrimal;
         aniso = argc > 7 && std::strcmp(argv[7], "aniso") == 0;
+        geometry = argc > 8 ? argv[8] : "rectilinear";
+        if (geometry == "perturbed" || geometry == "polynomial") periodic = true;
+        if (geometry == "annulus") periodic = false;
         const GridMapping m = twisted ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
         PetscPrintf(PETSC_COMM_WORLD, "%-3s %-2s %-6s %-9s %-2s | %-28s | %-28s\n", "n", "k", "X", "recon", "u",
                     "i_X alpha: errors, rates", "L_X alpha: errors, rates");
