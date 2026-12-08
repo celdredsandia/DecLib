@@ -2,8 +2,8 @@
 
 This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that will exist when the work starts, how
-they are tested and documented, and the questions for Chris (section J,
-each with a suggested default). When the work is done this file is
+they are tested and documented, and the decisions made and questions
+open for Chris (section J, each question with a suggested default). When the work is done this file is
 deleted and the matching items of `TODO.md` are removed or narrowed.
 
 Scope, as requested: a Galerkin Hodge star that uses the **mimetic
@@ -12,15 +12,15 @@ basis. At the lowest order the two bases are the same, so the Whitney
 basis of the existing `HodgeScheme::Galerkin` star is the order-2 member of
 the family; orders 4 and 6 are new. The star keeps everything the Galerkin
 star has now: both directions of each primal-dual pair with the user
-choosing the side that carries the metric (`HodgeOptions::sparse_from`),
-Krylov solves, rectilinear and mapped geometries, scalar and tensor
-materials.
+choosing the sparse side (`HodgeOptions::sparse_from`), the Krylov
+inverse, rectilinear and mapped geometries, scalar and tensor materials.
 
-Revised on 2026-12-08 after Chris's review comment: the dual grid is also
-a tensor-product, topologically structured grid, so it gets its own MGD
-basis and its cochains stay de Rham cochains (integrals over dual cells),
-instead of holding moments against the primal basis (section D). The
-moment reading of the first draft stays as an option.
+Two variants, as Chris decided on 2026-12-08 (section D): the **mass
+matrix** of the MGD basis is the default (symmetric everywhere, the
+Whitney star at order 2), and **reconstruct and integrate** (reconstruct
+with the MGD basis, integrate over the other grid's cells) is a selectable
+variant that keeps cell integrals on both grids and is not symmetric at
+walls or on curvilinear grids.
 
 Starting point: the work starts once `TODO-curvilinear-geometry.md` has
 fully landed, so this plan assumes its eight steps are in (the three
@@ -34,13 +34,13 @@ Contents
 - A. What exists when the work starts
 - B. The MGD basis
 - C. What a 1D study measured
-- D. Both complexes as de Rham grids
+- D. The two variants
 - E. The star
 - F. Implementation
 - G. Everything else
 - H. Tests
 - I. Documentation and order of work
-- J. Open questions, with suggested defaults
+- J. Decisions and open questions
 
 ---
 
@@ -122,22 +122,20 @@ forms are now (covariant Piola for 1-forms, contravariant for
   calculus discretization: `d^T M_k d` is the stiffness matrix of the
   conforming complex, the codifferential is its exact adjoint, and nothing
   else in the library changes.
-- At `p = 1` every function is the existing Whitney function, so with
-  the moment reading (D.3) the order-2 star is the current Galerkin star
-  (to round-off; the wall rule of E.4 is the only place where a choice
-  could make them differ).
+- At `p = 1` every function is the existing Whitney function, so the
+  order-2 mass matrix (D.1) is the current Galerkin star (to round-off;
+  the wall rule of E.4 is the only place where a choice could make them
+  differ).
 - The mass matrix of any basis is a Gram matrix, so it is **symmetric
   positive definite whatever the wall treatment**: high order at walls
   needs no closure design (contrast with the SBP work on `HighOrder`).
 
 ## C. What a 1D study measured
 
-Scripts in the project files (`mgd-study/`: `mgd1d.py`, `dual1d.py`,
-`dual_primalsparse.py`, `layouts1d.py`, `derham_dual.py`,
-`derham_poisson.py`); none of this is library code. Order = `p + 1`.
-Rates are max-norm rates over `N = 16` to 128 or 256.
+Scripts in the project files (`mgd-study/`); none of this is library code.
+Order = `p + 1`. Rates are max-norm rates over `N = 16` to 128 or 256.
 
-**The basis and the mass matrices**
+**The basis and the mass matrices** (`mgd1d.py`, `layouts1d.py`)
 
 | Check | p = 1 (order 2) | p = 3 (order 4) | p = 5 (order 6) |
 |---|---|---|---|
@@ -150,177 +148,204 @@ Rates are max-norm rates over `N = 16` to 128 or 256.
 | Same, `UniformDual` layout, Dirichlet | 2 | 4 | 6 |
 | Same, smooth map, basis in reference coordinates | 2 | 4 | 6 |
 
-**Dual side read as moments** (`M a`, the current Galerkin star, D.3)
+**Mass-matrix star** (`dual1d.py`, `dual_primalsparse.py`,
+`dual_primalsparse_star_data.py`)
 
 | Check | p = 1 | p = 3 | p = 5 |
 |---|---|---|---|
-| `M R u` against the moments `int W_i u` (periodic) | 2 | 4 | 6 |
+| `M R u` against the weighted integrals `int W_i u` (periodic) | 2 | 4 | 6 |
 | `M0 R0 u` against dual-cell integrals / `M1 R1 u` against dual-vertex values | 2 / 2 | 2 / 2 | 2 / 2 |
-| Dual-hosted Poisson, moment data, error in moments | 2 | 6+ | 7 |
+| Dual-hosted Poisson, data = star of the primal de Rham map, error as weighted integrals | 2 | 4 | 6 |
 | Same, data as point values at dual vertices | 2 | 2 | 2 |
 | Dual-sourced direction, wall functions merged (now) / reading natural data | 2 / 2 | 2 / 4 | 2 / 6 |
 
-**Both complexes as de Rham grids** (Petrov-Galerkin star
-`b = P^{-T} M a`, D.1)
+**Reconstruct-and-integrate star** (`strong1d.py`, `strong_dual1d.py`)
 
 | Check | p = 1 | p = 3 | p = 5 |
 |---|---|---|---|
-| Cross pairing `P` condition number (`N`-independent) | 2.0 | 1.7 to 2.3 | 1.7 to 3.5 |
-| Commuting identity `P0^T dual_d = -d^T P1^T` | round-off | round-off | round-off |
-| `k = 0` source: star against dual-cell integrals, periodic | 4 | 8 | round-off by N = 32 |
-| `k = 1` source: star against dual-vertex values, periodic | 2 | 6 | 10 |
-| Same two, bounded (worst cell, next to a wall) | 1 / 2 | 2.9 / 2.9 | 6 / 6 |
-| Same two, bounded, middle half of the domain | 4 / 2 | round-off by N = 128 / 6 | round-off by N = 64 |
-| Symmetric as a matrix (relative asymmetry, bounded) | yes | 0.26 | 0.37 |
-| Dual-hosted Poisson, point-value data, result's wall data supplied | 2 | 4 | 6 |
-| Same, result's wall data taken as zero | 2 | 2 | 2 |
+| Interior row, 1-forms to dual vertices (times `h`) | `1` | `[-1, 26, -1]/24` (PAM) | `[9, -116, 2134, -116, 9]/1920` (PAM) |
+| Interior row, 0-forms to dual cells (over `h`) | `[1, 6, 1]/8` | `[-7, 44, 310, 44, -7]/384` | 7 points |
+| Against dual-cell integrals / dual-vertex values, periodic | 2 / 2 | 4 / 4 | 6 / 6 |
+| Same, bounded (worst cell, next to a wall) | 2 / 2 | 4 / 3.3 | 5.9 / 5.7 |
+| Dual-sourced, bounded: to primal cells / primal vertices | 2 / 1 | 4 / 3 | 6 / 6 |
+| Dual-sourced with inward stencils (no natural data read) | 2 | 4 | 6 |
+| Matrix asymmetry, periodic / bounded | 0 / 0 | 0 / 0.26 | 0 / 0.39 |
+| Symmetric part positive definite (bounded) | yes | yes | yes |
+| Poisson, primal 0-forms, Dirichlet | 2 | 4 | 6 |
+| Stiffness matrix asymmetry (bounded) | 0 | 0.07 | 0.36 |
+
+**Why the asymmetry cannot be closed** (`symmetry_obstruction.py`). If a
+symmetric `S` mapped primal cell integrals to dual cell integrals at order
+`q`, then `B(v, u) = sum_i (int_{sigma_i} v)(int_{dual sigma_i} star u)`
+would be symmetric in `u, v` to order `q`. `B` depends only on the cells:
+
+| Grid | Asymmetry of `B` |
+|---|---|
+| Uniform, periodic | round-off |
+| Uniform, walls | `O(h^2)` (a boundary term) |
+| Smooth map, periodic | `O(h^2)` |
 
 Findings that shape the plan:
 
-1. With one MGD basis per complex, **both complexes carry de Rham
-   cochains** and the star maps between them to high order (superconvergent
-   away from walls). That is Chris's suggestion of 2026-12-08, and it
-   removes the moment-side caveats of the first draft of this plan. It is
-   the suggested default (D, J.3).
-2. Its price is that neither direction is a sparse matrix (each is one
-   solve, with the metric-free pairing `P` or with a mass matrix), and that
-   the star is symmetric in the finite element pairing, not as a matrix
-   next to walls (J.4).
-3. High order holds **up to the walls** on every layout and on mapped
-   grids, given natural boundary data for the dual basis at walls (E.4).
-   The `p = 3` wall rows of the star itself reach only about 3 in the max
-   norm; Poisson is still order 4 (looked at again in step 2).
+1. The mass matrix is high order, sparse, symmetric positive definite
+   everywhere and equal to Whitney at order 2. Its range side holds
+   **basis-weighted integrals** `int W_i ^ star alpha`, which differ from
+   integrals over the dual cells by `O(h^2)` (D.1).
+2. The reconstruct-and-integrate star is high order, sparse and gives
+   **true cell integrals on both grids**. It is PAM's stencils in the
+   uniform interior. It is not symmetric at walls or on curvilinear grids,
+   and no sparse or dense star that is symmetric in the cell-by-cell
+   pairing can be: the cap is second order there (D.2).
+3. So of the three properties (sparse, exactly symmetric, cell integrals on
+   both grids) a star has two. The third combination, exactly symmetric
+   with cell integrals on both grids, needs a solve in each direction
+   (D.4).
+4. Both variants are high order **up to the walls** on every layout and on
+   mapped grids. A dual-sourced mass matrix needs natural boundary data
+   for that; the reconstruct-and-integrate star does not (E.4).
 
-## D. Both complexes as de Rham grids
+## D. The two variants
 
-### D.1 The construction
+Chris decided on 2026-12-08: the mass matrix is the default Galerkin star,
+and reconstruct-and-integrate is a selectable variant.
 
-The dual grid is a tensor-product, topologically structured grid like the
-primal one, so it gets its own MGD basis `W~`: nodes at the dual vertices
-(reference cell centres) plus, along bounded axes, the wall vertices as the
-nodes of the extended boundary cells (natural data, E.4). Dual cochains
-stay what they are now, integrals over dual cells, and `W~` reconstructs
-them, with `d~ Pi~ = Pi~ d~`.
+### D.1 Mass matrix (default)
 
-- **Cross pairing** (metric free): for primal `k`-cells `i, j`,
-  `(P_k)_{ij} = int W~_i ^ W_j`, the dual `(n-k)`-basis function of the
-  dual cell crossing `i` wedged with the primal `k`-basis function of
-  `j`, with the orientation signs of the pairing. It is the discrete
-  version of `int alpha ^ beta~`. In reference coordinates it is the
-  tensor product of 1D cross matrices (`int e~ phi` and `int phi~ e` per
-  axis), so it is the same on every map and cheap to apply and to invert
-  (1D banded factorizations per axis). Sparse, condition number about 2.
-- **Star, primal metric** (`sparse_from Primal`): `star a = b` with
-  `P_k^T b = D M_k a`, that is `star = P^{-T} D M`: the reconstruction of
-  `b` tested against every primal basis function equals
-  `(W_j, w star Pi a)`. Inverse direction: `M^{-1} D P^T`.
-- **Star, dual metric** (`sparse_from Dual`): `star = D M~^{-1} P`, the
-  `L^2` projection of `star Pi a` onto the dual space, with `M~` the dual
-  mass matrix. Inverse direction: `P^{-1} M~ D`.
+`star = D M`: `(star a)_i = s_i (W_i, w Pi a)` with `W` the MGD basis of
+the source complex (`sparse_from`) and `Pi a` the reconstruction. Sparse,
+`M` symmetric positive definite on every geometry and at every wall; the
+other direction is `M^{-1} D`.
 
-So `sparse_from` keeps its meaning of choosing the complex whose mass
-matrix carries the metric and the material; the other complex enters only
-through `P`.
+- **What the range side holds.** The entry for the cell paired with `i` is
+  `int W_i ^ star alpha`: the starred field integrated against basis
+  function `i`, which is spread over `2p` cells. An integral over the dual
+  cell itself is a different weighted integral of the same field. In 1D on
+  a uniform grid, 0-forms: the mass matrix row gives `h u(x_i)` to order
+  `p + 1`, the dual-cell integral is `h u(x_i) + h^3 u''/24`. Whitney has
+  the same `O(h^2)` gap, hidden by its own second-order error.
+- **Where that matters.** Only where a range-side value is read as a cell
+  integral: data set directly on that side with `de_rham`, the interior
+  product, Lie derivative and `ProxyReconstruction` of a range-side form,
+  natural boundary data, plots. Those are second order on that side, as
+  they are with Whitney. Inside the codifferential and the Hodge Laplacian
+  the star and its inverse cancel, and the method is the finite element
+  method of the MGD complex: full order.
+- **Data on the range side:** to put a field `beta` there, take the de
+  Rham map of `star^{-1} beta` (the same field as a form of the source
+  side) and apply the star. Order `p + 1` in the study. No separate map
+  to basis-weighted integrals is planned.
+- **Guidance** (documented): keep advected and plotted quantities on the
+  source side of their pair, choosing `sparse_from` per pair accordingly,
+  or use the variant of D.2.
 
-### D.2 Identities and what they buy
+### D.2 Reconstruct and integrate (variant)
 
-- `star star = (-1)^{k(n-k)}` by construction (each direction is the
-  other's inverse).
-- `P_k^T d~ = +- d^T P_{k+1}^T` exactly (both bases commute with `d`;
-  checked to round-off in the study). Hence
-  `star^{-1} d~ star = +- M^{-1} d^T M`: the codifferential is exactly the
-  finite element adjoint of `d`, primal-hosted problems give the same
-  solutions as with the moment reading, and
-  `<a, a>_star = a^T D M a` is the finite element energy.
-- Dual cochains are high-order dual de Rham maps. Data for dual-hosted
-  forms are ordinary de Rham maps (the study: dual-hosted Poisson with
-  point data at order 4 and 6). The interior product, Lie derivative,
-  `ProxyReconstruction`, natural boundary data and the boundary star read
-  dual cochains as integrals, as they do now. No moment map is needed.
+`star_{ij} = s_i int_{target cell i} star_w W_j`: reconstruct the source
+cochain with the MGD basis of the source complex, apply the continuum
+star, and take the de Rham map on the other complex. Sparse; the other
+direction is its inverse, a solve. `sparse_from` picks the source complex.
 
-### D.3 What it costs, and the moment reading kept as an option
+- **Both sides hold cell integrals**, to order `p + 1` (order `p` in some
+  wall rows at order 4, table in C). Every operator that reads cochains as
+  integrals works on both sides at the order of the star.
+- **Rectilinear grids:** a tensor product of 1D factors, point evaluation
+  of the histopolant along the axes of the source cell and integration of
+  the interpolant along the axes of the target cell. In the uniform
+  interior the first factor is PAM's deconvolution stencil, so this is
+  `HodgeScheme::HighOrder` of the `Full` kind with different convolution
+  weights and with one-sided rows at walls in place of symmetric
+  truncation.
+- **Not symmetric** at walls and on curvilinear grids, so
+  `<a, star a>` is not a symmetric form there: the Hodge Laplacian built
+  from it is not a symmetric matrix and discrete energies are conserved to
+  truncation error, not to round-off. Symmetric and positive definite on
+  uniform periodic grids. `star star = +-1` holds by construction. In 1D
+  the symmetric part stays positive definite at walls; in 2D and 3D and on
+  maps that is to be measured, with a `TypeError` or documented limit if
+  it fails.
+- **No high-order symmetric fix exists** (C, obstruction): the cell
+  pairing itself is asymmetric at `O(h^2)` at walls and on smooth maps, so
+  any star that is exactly symmetric in the cell-by-cell pairing is second
+  order there as a map between cell integrals. In the pairing built from
+  the two bases (`int Pi a ^ Pi~ b`) the variant is symmetric to order
+  `p + 1` on smooth fields, not exactly (about 1% as a matrix).
+- **At order 2** it is `[1, 6, 1]/8` across the source cells, not the
+  Whitney mass matrix.
 
-- **No sparse direction.** Each direction is one solve: with `P` (metric
-  free, tensor-product exact solve on the reference grid, or CG/GMRES with
-  a condition number of about 2) and with `M` (CG with Jacobi, as now).
-  `assemble()` throws in both directions. Block and mixed formulations
-  get the sparse pieces instead: `HodgeStar::mass()` (`D M` or `D M~`) and
-  `HodgeStar::cross_pairing()` (`P`), so `[D M, d^T P^T ...]` systems stay
-  sparse.
-- **Symmetry.** `P^T star = D M` is symmetric positive definite up to
-  the signs: the star is self-adjoint and positive in the finite element
-  pairing `<a, b~>_P = a^T P^T b~` (`~ int Pi a ^ Pi~ b~`). Under the
-  identity pairing of DecLib++ (`sum a_i b~_i`) it is symmetric on
-  periodic uniform grids and at `p = 1`, but not next to walls at
-  `p >= 3` (relative asymmetry about 0.3 in 1D). Every identity above still
-  holds; whether that is acceptable is J.4.
-- **Natural data in both directions.** The dual basis at walls reads the
-  natural data of the extended boundary cells (E.4), and the inverse of a
-  direction that reads them needs the natural data of its result. The
-  study: dual-hosted Poisson is order 2 when the result's wall data are
-  taken as zero, and 4 / 6 when they are supplied.
-- **Different from today at order 2.** At `p = 1` the de Rham reading is
-  `P^{-T} D M`, not the current `D M`; it is more accurate (periodic
-  `k = 0`: dual-cell integrals at order 4 instead of 2), but it changes the
-  existing star.
+### D.3 Side by side
 
-The **moment reading** (the current Galerkin star, generalized to MGD) stays
-available as `GalerkinDual::Moments`: `star = D M` (sparse) and `M^{-1} D`,
-symmetric as a matrix, with the range of the sparse direction holding
-moments `s_i int W_i ^ beta` instead of dual-cell integrals. Moments differ
-from dual-cell integrals by `O(h^2)` (more next to walls), so with it data
-on that side come from a moment map
-(`galerkin_moments(space, options, components)`) and the operators that
-read cochains as integrals are only second order on that side (documented).
-For `k = 0` sources the moments agree with `|dual cell| * point value` to
-order `p + 1`, PAM's `Pam` target.
+| | Mass matrix | Reconstruct and integrate |
+|---|---|---|
+| Sparse direction | `D M` | `R~ star Pi` |
+| Other direction | CG solve with `M` | GMRES solve |
+| Symmetric positive definite | always | uniform periodic grids only |
+| Range side holds | basis-weighted integrals | cell integrals |
+| Order at walls, every layout | `p + 1` | `p + 1` (`p` in some rows at order 4) |
+| Mapped geometries | yes | yes |
+| Order 2 | the Whitney star | `[1, 6, 1]/8` |
+| Codifferential | exact adjoint of `d`, symmetric Laplacian | exact adjoint in a non-symmetric form |
+| Energy conservation | round-off | truncation error at walls and on maps |
+
+### D.4 Considered and set aside: one basis per complex with a cross pairing
+
+Giving the dual complex its own MGD basis `W~` and defining the star by
+`P^T b = D M a`, with the metric-free cross pairing
+`P_{ij} = int W~_i ^ W_j`, gives cell integrals on both grids, high order
+on every grid, and exact symmetry in the pairing `a^T P^T b`
+(`derham_dual.py`, `derham_poisson.py`: `P` has condition number about 2
+and is a tensor product of 1D matrices; `P_k^T d~ = -d^T P_{k+1}^T`
+exactly; dual-hosted Poisson with point data at order 4 and 6). Neither
+direction is sparse, and the symmetry is in a pairing other than the
+cell-by-cell one DecLib++ uses. It is the only route to exact symmetry
+with cell integrals on both sides, so it is kept here as an open question
+(J.4), not planned.
 
 ## E. The star
 
 ### E.1 Options and API
 
-Suggested (J.2, J.3): the MGD star is `HodgeScheme::Galerkin` with an order
-and a reading of the dual side.
+Suggested (J.2): the MGD stars are `HodgeScheme::Galerkin` with an order
+and a variant.
 
 ```cpp
-enum class GalerkinDual { DeRham, Moments };
+enum class GalerkinVariant { Mass, Reconstruct };
 struct HodgeOptions {
     HodgeScheme scheme = HodgeScheme::Diagonal;
     int order = 0;  // 0: the scheme's default (HighOrder 4, Galerkin 2)
-    GalerkinDual galerkin_dual = GalerkinDual::DeRham;
+    GalerkinVariant galerkin_variant = GalerkinVariant::Mass;
     ...
     static HodgeOptions galerkin(int quadrature_points = 0, int order = 2,
-                                 GalerkinDual dual = GalerkinDual::DeRham);
-    static HodgeOptions mgd(int order = 4, GalerkinDual dual = GalerkinDual::DeRham);
+                                 GalerkinVariant variant = GalerkinVariant::Mass);
+    static HodgeOptions mgd(int order = 4, GalerkinVariant variant = GalerkinVariant::Mass);
 };
 ```
 
 - `order` 2, 4, 6 for `Galerkin` (`p = 1, 3, 5`); other values throw
-  `TypeError` (J.7 on order 8). The default of `order` becomes 0, meaning
-  "the scheme's default", so `HighOrder` keeps order 4.
-- `sparse_from`: unchanged in form, `Primal` for every pair by default for
-  the Galerkin scheme (J.8). With `DeRham` it picks the complex whose mass
-  matrix carries the metric (D.1); with `Moments` it picks the sparse
-  direction, as now.
-- Python mirrors: `GalerkinDual`, `HodgeOptions.galerkin(...)`,
+  `TypeError` (J.6 on order 8). The default of `order` becomes 0, meaning
+  "the scheme's default", so `HodgeOptions(HodgeScheme::Galerkin)` keeps
+  building the Whitney star and `HighOrder` keeps order 4.
+- `sparse_from`: unchanged, the source complex of the sparse direction,
+  `Primal` for every pair by default (J.7).
+- `LinearOperator::is_symmetric()` (the query the curvilinear plan
+  deferred) is added: true for `Mass`, false for `Reconstruct` unless every
+  axis is periodic and the geometry rectilinear. Solvers and
+  `SkewLieDerivative`-style checks can then refuse or warn.
+- Python mirrors: `GalerkinVariant`, `HodgeOptions.galerkin(...)`,
   `HodgeOptions.mgd(...)`.
 
 ### E.2 Directions and solves
 
-| Reading | `sparse_from Primal`: primal to dual | dual to primal |
+| Variant | Sparse direction (source = `sparse_from`) | Other direction |
 |---|---|---|
-| `DeRham` | `P^{-T} D M` (solve with `P`) | `M^{-1} D P^T` (solve with `M`) |
-| `Moments` | `D M` (sparse) | `M^{-1} D` (solve with `M`) |
+| `Mass` | `D M` | `M^{-1} D` of the reciprocal material, CG with Jacobi (as now) |
+| `Reconstruct` | `R~ star_w Pi` | its inverse, GMRES preconditioned by the diagonal or lumped star (as `HighOrder`) |
 
-With `sparse_from Dual`, swap the complexes (`D M~^{-1} P` and
-`P^{-1} M~ D` for `DeRham`). Solves with `M` use CG with Jacobi of the
-reciprocal material, as now. The study's condition numbers do not grow with
-`N` (2.5 to 16 for `M` in 1D, the product of the per-axis numbers in `n`
-dimensions; about 2 for `P`), so the iteration counts stay bounded. Solves
-with `P` are exact tensor-product banded solves on the reference grid
-(`P` has no metric), with a Krylov fallback where the factorization is not
-available (distributed axes, F.4). A tensor-product preconditioner for `M`
-(the rectilinear factors, exact without a material) is in F.4.
+The study's condition numbers of `M` do not grow with `N` (2.5 to 16 in
+1D, the product of the per-axis numbers in `n` dimensions), so iteration
+counts stay bounded. For `Reconstruct` the inverse of the reciprocal
+material is not the inverse of the star (no symmetry argument), so the
+other direction is the true inverse and `star_w^{-1} = star_{1/w}` holds
+only to the order of the scheme.
 
 ### E.3 Degrees, layouts, minimum sizes
 
@@ -332,79 +357,87 @@ available (distributed axes, F.4). A tensor-product preconditioner for `M`
   non-uniform nodes next to walls; the study measured full order on
   `UniformDual`). Periodic axes are uniform.
 - An axis needs at least `p + 1` cells, so the stencils have distinct
-  nodes on both complexes. Fewer throws `TypeError` when the star is built.
+  nodes. Fewer throws `TypeError` when the star is built.
 - At `k = n` the MGD mass matrix is not diagonal for `p >= 3`
   (`e (x) e (x) e`, half-bandwidth `p - 1` per axis), unlike Whitney.
 
 ### E.4 Walls
 
-- **Primal basis:** the wall vertices are dofs (essential conditions as
-  constrained dofs, unchanged); stencils shift inward; no extended cells.
-  Full order in the study (Dirichlet and Neumann).
-- **Dual basis** (used by the `DeRham` reading in both directions, and by a
-  dual-sourced `Moments` direction): the dual node set along a bounded axis
-  is the wall vertex, the reference centres and the other wall vertex,
-  with half cells at the walls. The functions of the extended boundary
-  cells (on the walls) are not dofs. Two rules (J.5):
+- **Primal-sourced, both variants:** the wall vertices are dofs (essential
+  conditions as constrained dofs, unchanged), stencils shift inward, and
+  for `Reconstruct` the target dual cells cut by the wall are integrated
+  over their part inside. No extended cells are involved. Full order in
+  the study.
+- **Dual-sourced `Reconstruct`:** inward-shifted stencils over the dofs
+  only (the values of the extended boundary cells are never read). Linear,
+  full order in the study, except the rows of the wall vertices fed by dual
+  `n`-forms: order 1, 3 and 6 at orders 2, 4 and 6.
+- **Dual-sourced `Mass`:** the dual node set along a bounded axis is the
+  wall vertex, the reference centres and the other wall vertex, and the
+  functions of the extended boundary cells (on the walls) are not dofs.
+  Two rules (J.3):
   - **Read natural data** (suggested): keep them as columns that read the
-    values of the extended boundary cells, like `d` does. The operator is
-    affine; its matrices hold the linear part and `boundary_lift` gives the
-    rest. The inverse of such a direction needs the natural data of its
-    result: an overload takes them (`apply(x, y, result_boundary)`), and
-    without them they are zero. Problems with inhomogeneous wall data on
-    the dual side pass them, or are posed in weak form (multiplied by the
-    star that reads them). Full order in the study.
+    values of the extended boundary cells, like `d` does. The star is
+    affine, its matrix holds the linear part and `boundary_lift` gives the
+    rest; full order (study: 2, 4, 6, and a smaller error at `p = 1`). The
+    inverse direction assumes homogeneous data; problems with inhomogeneous
+    wall data on that side are posed in weak form (the sparse star applied
+    to the right-hand side). One rule for all orders changes the existing
+    order-2 star next to walls (the `TODO.md` item on first-order max-norm
+    accuracy at cut cells names this option).
   - **Merge** (what the Whitney star does now): fold them into the inner
-    functions by extrapolation. Linear, but second order next to the wall
-    at every `p` (study: 2, 2, 2 for every extrapolation degree tried).
+    functions by extrapolation. Linear, but second order at every `p`
+    (study: 2, 2, 2 for every extrapolation degree tried).
 
 ### E.5 Mapped geometries
 
-- Both bases live on the reference grid, as Whitney does, so every mapped
-  geometry works, orthogonal or not. `P` is the same as on the reference
-  grid (the wedge pairing pulls back without the metric); only the mass
-  matrices see the map.
+- The basis lives on the reference grid, as Whitney does, so every mapped
+  geometry works, orthogonal or not. `Mass` integrates over the source
+  n-cells; `Reconstruct` integrates `star W_j` over the target
+  `(n-k)`-cells: in reference coordinates the entry is
+  `int_{target cell i} c_j C_k(g^{-1})_{A_j A_i} sqrt(g) dxi^{A_i^c}`, the
+  same compound inverse metric and material proxies as the mass matrix,
+  on a lower-dimensional quadrature (pieces split at the source planes).
 - Accuracy is capped by the geometry: CG coordinates of degree `r`
   represent the domain to `O(h^{r+1})`, so order 6 needs an analytic map
-  and degree 3 coordinates give at most order 4. Suggested (J.9): allow
+  and degree 3 coordinates give at most order 4. Suggested (J.8): allow
   every order on every map and document the cap with measured rates.
-- Barycentric dual vertices: the dual basis lives on the images of the
-  reference dual boxes while the dual cochains integrate over barycentric
-  cells, an `O(h^2)` mismatch that defeats orders 4 and 6. Suggested
-  (J.10): `TypeError` at order 4 or 6 with `DualPlacement::Barycentric`
-  for the `DeRham` reading and for a dual-sourced `Moments` direction.
+- Barycentric dual vertices: a dual-sourced direction reconstructs on the
+  images of the reference dual boxes, and a primal-sourced `Reconstruct`
+  integrates over dual cells, which are barycentric patches. The second is
+  consistent if the target integration uses the barycentric patches of the
+  geometry (planned); the first is an `O(h^2)` mismatch. Suggested (J.9):
+  `TypeError` for a dual-sourced direction at order 4 or 6 with
+  `DualPlacement::Barycentric`.
 
 ### E.6 Materials and quadrature
 
-- Scalar, diagonal and full tensor materials inside the mass matrix of the
-  metric side, exactly as for Whitney; piecewise-constant materials per
-  primal n-cell keep their pieces (the primal basis is polynomial per
-  primal cell, the dual basis per dual cell split at primal planes). Smooth
-  materials keep the order. A material discontinuous across cell faces
-  limits the order, as for any Galerkin method. `P` never sees the
-  material.
+- Scalar, diagonal and full tensor materials inside the integrals of both
+  variants, exactly as for Whitney; piecewise-constant materials per
+  primal n-cell keep their pieces. Smooth materials keep the order. A
+  material discontinuous across cell faces limits the order, as for any
+  Galerkin or reconstruction method.
 - Default Gauss points per axis per piece: `p + 1` on rectilinear
   geometries (exact without a material), `p + 1 + r` for CG coordinates of
   degree `r`, `p + 4` for an analytic map. At `p = 1` these are the current
-  defaults (2, `r + 2`, 5). `P` is integrated exactly with `p + 1` points
-  on the common refinement of the two grids.
+  defaults (2, `r + 2`, 5).
 
 ## F. Implementation
 
 ### F.1 Per-axis basis tables
 
-A new internal header `src/stag/mgd_basis.hpp`: for one axis, a complex
-(primal or dual), the axis grid (or the reference grid of a mapped
-geometry) and `p`, an `AxisBasis` that returns, for a cell and a point in
-it, the global node indices and values of the nonzero `phi` (`p + 1` of
-them) and `e` (`p` of them), with periodic wrapping, inward stencils at
-walls and, for the dual complex, the extended boundary nodes flagged (E.4).
-Plain data, copyable to the device. At `p = 1` it returns exactly the
-Whitney coefficients of `galerkin.cpp`. It also builds the 1D cross
-matrices (`int e~_i phi_j`, `int phi~_i e_j`) on the common refinement of
-the two node sets, which give `P` by tensor products.
+A new internal header `src/stag/mgd_basis.hpp`: for one axis, a source
+complex (primal or dual), the axis grid (or the reference grid of a mapped
+geometry) and `p`, an `AxisBasis` that returns, for a source cell and a
+point in it, the global node indices and values of the nonzero `phi`
+(`p + 1` of them) and `e` (`p` of them), with periodic wrapping, inward
+stencils at walls and, for the dual complex, the extended boundary nodes
+flagged or excluded (E.4). Plain data, copyable to the device. At `p = 1`
+it returns exactly the Whitney coefficients of `galerkin.cpp`. It also
+gives the 1D factors of `Reconstruct` on rectilinear grids: `e_j` at the
+target vertices and `int phi_j` over the target intervals.
 
-### F.2 Generalizing `galerkin_star`
+### F.2 Mass matrix: generalizing `galerkin_star`
 
 The loop structure stays (source cells, pieces, Gauss points, Jacobians,
 materials, `minor_det` / tensor proxies, owned-row filter, row signs).
@@ -417,42 +450,56 @@ What changes:
   3D).
 - Columns are written with **global** indices computed from the DMStag
   ownership ranges, so the star needs no wider topology stencil than the
-  Whitney star (width 1), although its rows reach `p` cells away (J.11).
-- Columns of extended boundary cells go to a second COO matrix that
-  `apply` multiplies by the ghost values (natural data).
-- New: assembly of `P` (and its boundary columns) from the 1D cross
-  matrices, and an `apply`/`solve` for it as a tensor product of 1D banded
-  operators where each axis is local, with a Krylov fallback.
+  Whitney star (width 1), although its rows reach `p` cells away (J.10).
+- The dual wall rule: a second COO matrix for the boundary columns that
+  `apply` adds from the ghost values (natural data), or the existing clamp
+  generalized to extrapolation weights (merge).
 
-### F.3 Cost
+### F.3 Reconstruct and integrate
 
-Nonzeros per row of `M`, 3D, rectilinear (components decoupled):
+- **Rectilinear, no material or a material constant along the stencil:**
+  the 1D factors of F.1 go into the fused wide-row stencil kernel of
+  `HodgeScheme::HighOrder` (`src/stag/hodge_high_order`), which already
+  takes per-axis tables by global index and has a matrix-free apply. New:
+  non-symmetric wall rows, so a transposed kernel (scatter with atomics),
+  which also removes the `TODO.md` item on the assembled transpose of the
+  high-order star.
+- **Mapped geometries and general materials:** a host COO assembly like
+  F.2, looping over target cells and their pieces, with the lower-
+  dimensional quadrature of E.5, into `MATAIJKOKKOS`.
+- **Inverse:** matrix-free GMRES on the sparse direction with the
+  diagonal-star Jacobi preconditioner of the high-order stars
+  (`LinearSolverOptions::pc_type`); on non-orthogonal maps, where the
+  diagonal star does not exist, the lumped mass matrix.
+
+### F.4 Cost
+
+Nonzeros per row, 3D, rectilinear (components decoupled):
 
 | Degree | order 2 | order 4 | order 6 |
 |---|---|---|---|
-| `k = 0` | 27 | 343 | 1331 |
-| `k = 1` (per component) | 9 | 245 | 1089 |
-| `k = 2` (per component) | 3 | 175 | 891 |
-| `k = 3` | 1 | 125 | 729 |
+| `Mass`, `k = 0` | 27 | 343 | 1331 |
+| `Mass`, `k = 1` (per component) | 9 | 245 | 1089 |
+| `Mass`, `k = 2` (per component) | 3 | 175 | 891 |
+| `Mass`, `k = 3` | 1 | 125 | 729 |
+| `Reconstruct`, `k = 0` | 27 | 125 | 343 |
+| `Reconstruct`, `k = 1` (per component) | 9 | 75 | 245 |
+| `Reconstruct`, `k = 2` (per component) | 3 | 45 | 175 |
+| `Reconstruct`, `k = 3` | 1 | 27 | 125 |
 
 On mapped grids the components of 1- and 2-forms couple (about 3x more).
-`P` has about as many nonzeros per row as `M` but is a tensor product, so
-it never needs to be stored as a 3D matrix. The naive cell loop for `M`
-costs `O((p+1)^{3n})` per cell. That is fine at order 4, but at order 6 in
-3D it is minutes on the host for `32^3` cells, and the matrix is several
-hundred MB.
+The naive cell loop for `M` costs `O((p+1)^{3n})` per cell. That is fine at
+order 4, but at order 6 in 3D it is minutes on the host for `32^3` cells,
+and the matrix is several hundred MB. `Reconstruct` is 3 to 6 times
+smaller.
 
-### F.4 Fast paths (later step)
+### F.5 Fast paths (later step)
 
-- **Rectilinear without a material** (or with a material constant per
-  axis): `M` is the Kronecker product of 1D mass matrices, assembled
+- **`Mass`, rectilinear without a material** (or with a material constant
+  per axis): `M` is the Kronecker product of 1D mass matrices, assembled
   directly, and its inverse is a tensor-product banded solve (exact, no
-  Krylov). The same 1D factors precondition the CG solve with `M` on
-  mapped grids.
-- **Tensor-product solves across ranks** for `P` (and `M` on rectilinear
-  grids): per-axis banded solves need the axis on one rank or a
-  distributed banded solver (a gather per pencil, or parallel cyclic
-  reduction). Until then the Krylov fallback.
+  Krylov) where each axis is on one rank. The same 1D factors precondition
+  the CG solve on mapped grids.
 - **Sum factorization** of the cell integrals (per-axis contractions,
   `O((p+1)^{n+1})` per cell), as a Kokkos kernel.
 - **Matrix-free application** of `M` by the same kernel, with its
@@ -464,27 +511,34 @@ hundred MB.
 ## G. Everything else
 
 1. **Boundary star:** the curvilinear plan's Galerkin `BoundaryHodgeStar`
-   (Whitney forms on boundary faces) gets the MGD bases on the boundary
-   grid and its dual with the same `AxisBasis` tables, so natural data can
-   be converted at high order.
+   (Whitney forms on boundary faces) gets both variants on the boundary
+   grid with the same `AxisBasis` tables, so natural data can be converted
+   at high order.
 2. **Proxy reconstruction:** optional `ProxyReconstruction` with the MGD
-   bases (`ProxyOptions::basis`), giving point values of primal- and
-   (with `DeRham`) dual-hosted forms to order `p + 1` for output and
-   `declib.post`. Suggested in J.12.
-3. **Solvers:** `codifferential` and `hodge_laplacian` keep using the
-   solves matrix free. The weak/mixed route of the curvilinear plan uses
-   `HodgeStar::mass()` and `cross_pairing()` as sparse blocks. With
-   `Moments`, right-hand sides on the moment side come from the moment map.
-4. **Interior product, Lie derivative, `SkewLieDerivative`:** unchanged.
-   The skew form keeps requiring a diagonal star. With `Moments`, their use
-   on moment-side forms is documented as second order.
+   basis (`ProxyOptions::basis`), giving point values of cochains that are
+   cell integrals to order `p + 1` for output and `declib.post`. Suggested
+   in J.11.
+3. **Solvers:** nothing new for `Mass`: the weak/mixed route of the
+   curvilinear plan keeps every block sparse. With `Reconstruct` the
+   Laplacian is not symmetric on bounded or curvilinear grids, so CG-based
+   defaults check `is_symmetric()` and fall back to GMRES.
+4. **Interior product, Lie derivative:** unchanged; high order on both
+   sides with `Reconstruct`, on the source side with `Mass` (D.1).
+   `SkewLieDerivative` keeps requiring a diagonal star.
 5. **Checkpointing:** nothing to store (options are not saved). Forms keep
-   their cochain values.
-6. **`HighOrder` and MGD side by side:** both stay. `HighOrder` is a
-   narrow stencil on rectilinear grids, of the point-value (`Pam`) or
-   cell-integral (`Full`) kind, and needs the shifted layouts for better
-   wall order. MGD is wider, high order everywhere including walls and
-   mapped grids, with materials. A comparison table goes in the docs.
+   their values.
+6. **`HighOrder` next to the MGD stars:** all stay. A table in the docs
+   compares them:
+
+   | | `HighOrder` | MGD `Mass` | MGD `Reconstruct` |
+   |---|---|---|---|
+   | Geometries | rectilinear | all | all |
+   | Symmetric | yes | yes | uniform periodic only |
+   | Order at walls | 1, or 2 on shifted layouts | full | full |
+   | Range side | point values (`Pam`) or cell integrals (`Full`) | basis-weighted integrals | cell integrals |
+   | Materials | no | yes | yes |
+   | Row width per axis (order 4) | 3 | 5 to 7 | 3 to 5 |
+
 7. **DMPlex:** out of scope (tensor-product construction). Recorded in
    `TODO.md`.
 
@@ -498,68 +552,79 @@ orientations, periodic and bounded axes, at least 4 cells per axis (and
    of unity, polynomial reproduction to degree `p` / `p - 1`, `d` of the
    reconstruction equals the reconstruction of `d`, on every layout and
    both complexes; `p = 1` equals the Whitney coefficients.
-2. **Order 2 regression:** the order-2 `Moments` matrices equal the
-   current Galerkin star to round-off on every geometry kind (except next
-   to walls if J.5 switches the rule, where the new expected values are
-   checked instead).
-3. **Identities**, both readings, orders 2, 4 and 6, both `sparse_from`
-   choices: `D M` symmetric positive definite up to signs, `P^T star = D M`
-   (`DeRham`), the commuting identity `P_k^T d~ = +- d^T P_{k+1}^T`,
-   `star star = +-1`, codifferential adjointness, apply / transpose
-   agreement, `mass()` and `cross_pairing()` assembled against their
-   action, capability contract (`tests/test_contract.cpp`).
-4. **Tensor-product paths** (exact `P` solve, Kronecker `M`) equal the
-   general ones.
-5. **Convergence:** `DeRham`: star of the primal de Rham map against the
-   dual de Rham map of the continuum star (and back); `Moments`: against
-   the moment map. Pairing consistency. Hodge Laplacian and Poisson,
-   primal- and dual-hosted, essential and natural conditions (with the
-   result's wall data, E.4), on periodic and bounded grids (all four
+2. **Order 2 regression:** the order-2 `Mass` matrices equal the current
+   Galerkin star to round-off on every geometry kind (except next to walls
+   if J.3 switches the rule, where the new expected values are checked
+   instead).
+3. **Identities, `Mass`**, orders 4 and 6, both `sparse_from` choices:
+   `D M` symmetric up to row signs, positive definite, `star star = +-1`,
+   codifferential adjointness, apply / assemble / transpose agreement,
+   capability contract (`tests/test_contract.cpp`).
+4. **Identities, `Reconstruct`:** `star star = +-1`, apply / assemble /
+   transpose agreement (matrix-free transpose kernel against the assembled
+   matrix), contract; symmetric and positive definite on uniform periodic
+   grids; the interior rows equal the `HighOrder` deconvolution stencils;
+   exact on the polynomial fields the basis reproduces (both sides are
+   cell integrals, so this is an exact patch test on rectilinear grids);
+   `is_symmetric()` values.
+5. **Convergence:** `Mass`: star of the de Rham map against the
+   basis-weighted integrals (quadrature in the test); `Reconstruct`: star
+   of the de Rham map against the de Rham map of the continuum star on the
+   other complex. Hodge Laplacian and Poisson, primal- and dual-hosted,
+   essential and natural conditions, periodic and bounded grids (all four
    layouts), the curvilinear maps of `tests/mapped_common.hpp` (analytic
-   for order 6, CG 3 for order 4). Rates recorded in the docs.
+   for order 6, CG 3 for order 4). Interior product of a range-side form
+   with `Reconstruct` at the order of the reconstruction. Rates recorded
+   in the docs.
 6. **Materials:** a constant tensor reproduces a linear change of
    variables; a smooth material keeps the order.
-7. **Python:** mirrors, both readings, one convergence check.
-8. **Runtime:** the C++ suite already takes about 18 minutes, and order-6
-   matrices in 3D are large, so the identity tests run on small grids and
-   the 3D convergence tables move to a convergence executable (like
-   `declib_interior_convergence`), with 1D and 2D rates in CTest (J.13).
+7. **Python:** mirrors, both variants, one convergence check.
+8. **Runtime:** the C++ suite already takes about 18 minutes, and
+   order-6 matrices in 3D are large, so the identity tests run on small
+   grids and the 3D convergence tables move to a convergence executable
+   (like `declib_interior_convergence`), with 1D and 2D rates in CTest
+   (J.12).
 
 ## I. Documentation and order of work
 
 Documentation as `AGENTS.md` asks, in each step's pull request:
 `linear-operators.rst` (the Galerkin section becomes "Galerkin Hodge
-stars: Whitney and MGD bases": both bases, the cross pairing, the two
-readings, walls, orders, measured rates, the `HighOrder` comparison table),
-a figure of the 1D `phi` and `e` functions for `p = 1, 3, 5` on the primal
-and dual grids in `make_figures.py`, `pairings.rst` (the finite element
-pairing `P` and the inner product from the star), `boundary-conditions.rst`
-(dual basis at walls, natural data of results), `solvers.rst` (sparse
-blocks for mixed forms), README status list, `testing.rst`,
-`architecture.rst`.
+stars: Whitney and MGD bases": the basis, the two variants and what each
+side holds, the symmetry obstruction, walls, orders, measured rates, the
+comparison table of G.6), a figure of the 1D `phi` and `e` functions for
+`p = 1, 3, 5` and of the two kinds of range-side integral in
+`make_figures.py`, `pairings.rst` (the inner product from each variant),
+`boundary-conditions.rst` (dual-sourced walls), `solvers.rst`
+(non-symmetric Laplacians with `Reconstruct`), README status list,
+`testing.rst`, `architecture.rst`.
 
 Each step is its own pull request on a new branch, started on Chris's go:
 
-1. **Basis and mass matrices.** `AxisBasis` (F.1), `HodgeOptions` order
-   plumbing (E.1), generalized `galerkin_star` with global column indices
-   and natural-data columns (F.2), the `Moments` reading in both
-   directions on every geometry and material; H.1 to H.3 (for `Moments`),
-   H.6, Python, docs of the definition.
-2. **Cross pairing and the de Rham reading.** `P` from the 1D cross
-   matrices with exact tensor-product solves and the Krylov fallback,
-   `GalerkinDual::DeRham` in both directions, results' natural data,
-   `mass()` / `cross_pairing()`, the moment map if `Moments` stays; H.3 to
-   H.5, H.7, documented rates; a closer look at the `p = 3` wall rows of
-   the star (C, finding 3).
-3. **Performance.** Kronecker fast path and tensor-product solves for `M`
-   on rectilinear grids, distributed tensor-product solves, sum-factorized
-   Kokkos kernel, matrix-free application where the stencil width allows
-   (F.4); a benchmark entry in `performance-portability.rst`.
+1. **Basis and mass matrix.** `AxisBasis` (F.1), `HodgeOptions` order and
+   variant plumbing (E.1), generalized `galerkin_star` with global column
+   indices (F.2), both directions, every geometry and material, dual walls
+   by the J.3 rule; H.1 to H.3, H.5 and H.6 for `Mass`, Python, docs.
+2. **Reconstruct and integrate.** Rectilinear stencil path with the
+   transposed kernel, mapped COO path, GMRES inverse, `is_symmetric()`
+   (F.3); H.4, H.5 to H.7 for `Reconstruct`; positive definiteness
+   measured in 2D and 3D; docs with the obstruction argument.
+3. **Performance.** Kronecker fast path and tensor-product inverse /
+   preconditioner on rectilinear grids, sum-factorized Kokkos kernel,
+   matrix-free application where the stencil width allows (F.5); a
+   benchmark entry in `performance-portability.rst`.
 4. **Boundary star and reconstruction.** MGD `BoundaryHodgeStar` (G.1) and,
    if wanted, MGD `ProxyReconstruction` (G.2). Delete this file and update
    `TODO.md`.
 
-## J. Open questions, with suggested defaults
+## J. Decisions and open questions
+
+Decided by Chris:
+
+- **2026-12-07:** the work starts after the curvilinear plan has landed.
+- **2026-12-08:** the mass matrix is the default Galerkin star, with
+  reconstruct-and-integrate as a selectable variant (D).
+
+Open, each with a suggested default:
 
 1. **The basis.** Is the MGD basis the one in B (Galerkin difference nodal
    functions of odd degree, edge functions `e_j = -sum_{l<=j} phi_l'`,
@@ -567,42 +632,38 @@ Each step is its own pull request on a new branch, started on Chris's go:
    for MGD? *Default: B as written, citing Banks and Hagstrom (2016) for
    Galerkin differences and Gerritsma for edge functions, plus the MGD
    reference you give.*
-2. **API.** An `order` on `HodgeScheme::Galerkin` (with the `order`
-   default changed to 0 = scheme default, and `HodgeOptions::mgd()`), or a
-   separate `HodgeScheme::MimeticGalerkinDifference`? *Default: order on
-   `Galerkin`.*
-3. **Reading of the dual side.** `DeRham` (your suggestion: both complexes
-   de Rham grids) as the default at every order, which changes the
-   existing order-2 star; `DeRham` only at orders 4 and 6 with today's
-   `Moments` kept at order 2; or `DeRham` only, dropping `Moments`?
-   *Default: `DeRham` at every order, `Moments` kept as an option.*
-4. **Symmetry of the `DeRham` star.** It is symmetric positive definite in
-   the finite element pairing (`P^T star = D M`) and every DEC identity
-   holds, but it is not a symmetric matrix next to walls at orders 4 and 6.
-   Acceptable? *Default: yes, documented; `Moments` remains for anyone who
-   needs a symmetric matrix.*
-5. **Dual basis at walls.** Read natural boundary data (affine, full order,
-   results' natural data passed to the inverse) or merge (linear, order 2
-   at walls)? Should the order-2 star switch too? *Default: read natural
-   data at every order, one rule.*
-6. **Moment map** (only with `Moments`): a free function
-   `galerkin_moments(space, options, components)`? *Default: yes, mirrored
-   in Python.*
-7. **Orders.** 2, 4, 6 only, or also 8 (`p = 7`, 3375 nonzeros per 0-form
-   row in 3D)? *Default: 2, 4, 6; 8 in `TODO.md`.*
-8. **Default `sparse_from`.** Keep `Primal` (the primal mass matrix carries
-   the metric) for every pair? *Default: keep `Primal`.*
-9. **Orders above the geometry's accuracy** (order 6 on CG coordinates of
+2. **API.** `order` and `GalerkinVariant { Mass, Reconstruct }` on
+   `HodgeScheme::Galerkin` (with the `order` default changed to 0 = scheme
+   default, and `HodgeOptions::mgd()`), or separate schemes? Are the
+   variant names right? *Default: as in E.1.*
+3. **Dual-sourced mass matrix at walls.** Read natural boundary data
+   (affine star, full order, inverse direction assumes homogeneous data)
+   or merge (linear, order 2 at walls)? Should the order-2 (Whitney) star
+   switch to the same rule? *Default: read natural data at every order,
+   including 2, so there is one rule.*
+4. **The exactly symmetric star with cell integrals on both grids** (D.4,
+   a solve in each direction, symmetric in the cross pairing): add it as a
+   third variant, or leave it out? *Default: leave it out; record it in
+   `TODO.md`.*
+5. **`Reconstruct` where its symmetric part is not positive definite** (if
+   that happens in 2D/3D or on strongly distorted maps): `TypeError`, or
+   allow and document? *Default: measure in step 2, then allow and
+   document.*
+6. **Orders.** 2, 4, 6 only, or also 8 (`p = 7`, 3375 nonzeros per 0-form
+   row of the mass matrix in 3D)? *Default: 2, 4, 6; 8 in `TODO.md`.*
+7. **Default `sparse_from`.** Keep `Primal` for every pair for both
+   variants? *Default: keep `Primal`.*
+8. **Orders above the geometry's accuracy** (order 6 on CG coordinates of
    degree 3 or less): allow and document, or `TypeError`? *Default: allow
    and document.*
-10. **Barycentric dual vertices** at order 4 or 6 with the dual basis in
-    use: `TypeError`, or allow with a documented `O(h^2)` cap? *Default:
-    `TypeError`.*
-11. **Assembly indices.** Global COO indices (works with stencil width 1),
+9. **Barycentric dual vertices** with a dual-sourced direction at order 4
+   or 6: `TypeError`, or allow with a documented `O(h^2)` cap? *Default:
+   `TypeError`.*
+10. **Assembly indices.** Global COO indices (works with stencil width 1),
     or require a topology stencil width of at least `p`, as `HighOrder`
-    requires `order / 2 - 1`? *Default: global indices; only the
-    matrix-free kernel of step 3 needs width `p`.*
-12. **MGD `ProxyReconstruction`** (G.2): include in step 4? *Default: yes.*
-13. **Test budget.** Identities in CTest everywhere on small grids, 1D/2D
+    requires `order / 2 - 1`? *Default: global indices for assembled
+    matrices; the matrix-free kernels need the width they reach.*
+11. **MGD `ProxyReconstruction`** (G.2): include in step 4? *Default: yes.*
+12. **Test budget.** Identities in CTest everywhere on small grids, 1D/2D
     rates in CTest, 3D rate tables in a separate convergence executable?
     *Default: yes.*
