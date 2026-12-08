@@ -8,6 +8,7 @@
 #include "stag/discrete_geometric.hpp"
 #include "stag/galerkin.hpp"
 #include "stag/hodge_high_order.hpp"
+#include "stag/metric_averaged.hpp"
 #include "stag/stencil.hpp"
 
 namespace declib {
@@ -54,7 +55,7 @@ detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* m
     return straight == one ? detail::GalerkinProxy::OneForm : detail::GalerkinProxy::Flux;
 }
 
-// The matrix of a cell-matrix scheme (Galerkin or discrete geometric) from
+// The matrix of a Galerkin, discrete geometric or metric-averaged star from
 // the forms of `from` to the rows of `to` (with the row signs of the star,
 // or the plain symmetric positive definite matrix).
 Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOptions& o, const Material* material,
@@ -63,6 +64,9 @@ Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOp
     const FormType& t = from.type();
     const Geometry& G = from.manifold().geometry();
     const int n = from.manifold().dimension();
+    if (o.scheme == HodgeScheme::MetricAveraged)
+        return detail::metric_averaged_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(),
+                                            material, galerkin_proxy(t, n, material), type, row_signs);
     const int q = o.quadrature_points > 0 ? o.quadrature_points : detail::galerkin_default_points(G);
     if (o.scheme == HodgeScheme::DiscreteGeometric)
         return detail::discrete_geometric_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(),
@@ -99,7 +103,10 @@ public:
     }
     std::string name() const override
     {
-        std::string s = std::string(options_.scheme == HodgeScheme::Galerkin ? "galerkin" : "dg") + "_mass" +
+        const char* tag = options_.scheme == HodgeScheme::Galerkin             ? "galerkin"
+                          : options_.scheme == HodgeScheme::DiscreteGeometric ? "dg"
+                                                                              : "ma";
+        std::string s = std::string(tag) + "_mass" +
                         std::to_string(domain_->type().degree);
         return material_ ? s + "[" + material_->name() + "]" : s;
     }
@@ -133,8 +140,9 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     const CellSet to = range_->cells();
     if (material_ && &material_->geometry() != &G)
         throw TypeError("HodgeStar: the material lives on another geometry");
-    const bool galerkin =
-        options_.scheme == HodgeScheme::Galerkin || options_.scheme == HodgeScheme::DiscreteGeometric;
+    const bool galerkin = options_.scheme == HodgeScheme::Galerkin ||
+                          options_.scheme == HodgeScheme::DiscreteGeometric ||
+                          options_.scheme == HodgeScheme::MetricAveraged;
     const bool high = !options_.is_diagonal() && !galerkin;
     if (high) check_high_order(*domain_, options_, material_);
     if (high || galerkin) {
@@ -279,6 +287,8 @@ std::string HodgeStar::name() const
         s += std::string("_galerkin") + (inverse_ ? "_inv" : "");
     else if (options_.scheme == HodgeScheme::DiscreteGeometric)
         s += std::string("_dg") + (inverse_ ? "_inv" : "");
+    else if (options_.scheme == HodgeScheme::MetricAveraged)
+        s += std::string("_ma") + (inverse_ ? "_inv" : "");
     else if (!options_.is_diagonal())
         s += "_ho" + std::to_string(options_.order) + (inverse_ ? "_inv" : "");
     return material_ ? s + "[" + material_->name() + "]" : s;

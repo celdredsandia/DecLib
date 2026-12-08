@@ -1,0 +1,47 @@
+// Internal: the metric-averaged Hodge star (after Toy and Nair) on
+// structured grids.
+#pragma once
+
+#include <petscdmstag.h>
+#include <petscmat.h>
+
+#include "declib/core/types.hpp"
+#include "declib/geometry/geometry.hpp"
+#include "declib/geometry/material.hpp"
+#include "stag/galerkin.hpp"
+
+namespace declib::detail {
+
+// Assembled metric-averaged star from k-forms hosted on `source` (dofs in
+// the layout of `xdm`) to the (n-k)-forms of the opposite complex on the
+// same primal strata (rows in the layout of `ydm`), with `ncomp` fiber
+// components: (star a)_i = s_i sum_j M_ij a_j, with s_i the sign of the
+// diagonal star on source cell i (as for galerkin_star()) and
+//
+//   M_aa = |a*| / |a| * kappa_AA(x_a) sqrt(G_A / G_{A^c})(x_a) ,
+//   M_ab = sum_U w_a w_b |U| kappa_AB(x_U) / (|a| |b|) ,
+//
+// where a spans the axes A, |.| are measures (physical on the diagonal,
+// reference boxes off it), kappa_AB = sqrt(g) det(g^{-1}[A, B]) the k-th
+// compound of the inverse metric times the volume element (with the
+// material inside), G_A the Gram determinant of the columns A of the
+// Jacobian, and x_a the centre of the reference box of the pair. The
+// cross terms couple a with the source cells b spanning A - p + q
+// (p in A, q not in A) that share a source (k+1)-cell U spanning A + q:
+// |U| is the reference box of U and its complementary cell, x_U its
+// centre, and w = 1/2 (or 1 when the other face of U is an extended
+// boundary cell). Degrees 0 and n are diagonal. On orthogonal grids M is
+// the diagonal star (point-evaluated material).
+//
+// With `row_signs` false the result is M itself (symmetric). Throws
+// TypeError for a geometry without a structured reference grid, and when M
+// is not positive definite: the scaled matrix S = D^{-1/2} M D^{-1/2}
+// (D = diag(M)) passes when it is strictly diagonally dominant (a proof),
+// and otherwise when the Lanczos estimate of its smallest eigenvalue from
+// a CG solve exceeds 1e-3.
+//
+// Collective on the DM's communicator.
+Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp,
+                         const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true);
+
+} // namespace declib::detail

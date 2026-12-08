@@ -69,6 +69,32 @@ enum class HodgeScheme {
      */
     DiscreteGeometric,
     /**
+     * The metric-averaged star, after Toy and Nair: a point stencil from
+     * the compound inverse metric of the reference coordinates. For a
+     * source cell \f$a\f$ spanning the axes \f$A\f$,
+     * \f[ M_{aa} = \frac{|\star a|}{|a|}\,\kappa_{AA}\sqrt{\frac{G_A}{G_{A^c}}}, \qquad
+     *     M_{ab} = \sum_U w_a w_b\,\frac{|U|\,\kappa_{AB}(x_U)}{|a|\,|b|}, \qquad
+     *     (\star\alpha)_a = s_a \sum_b M_{ab}\,\alpha_b , \f]
+     * with \f$\kappa_{AB} = \sqrt{g}\,\det(g^{-1})_{AB}\f$ the
+     * \f$k\f$-th compound of the inverse metric times the volume element
+     * (the material inside), \f$G_A\f$ the Gram determinant of the
+     * columns \f$A\f$ of the Jacobian, both at the centre of the pair,
+     * and \f$s_a\f$ the sign of the diagonal star. The cross terms couple
+     * \f$a\f$ with the source cells \f$b\f$ that swap one axis of
+     * \f$a\f$ and share a source \f$(k+1)\f$-cell \f$U\f$ with it:
+     * four neighbours per pair of swapped axes, weights \f$w = 1/2\f$,
+     * \f$|U|\f$ the reference box of \f$U\f$ times its complementary
+     * cell and the metric read at its centre (reference measures off the
+     * diagonal). Degrees 0 and \f$n\f$ are diagonal. It reduces to the
+     * Diagonal scheme on orthogonal geometries, is symmetric up to the row
+     * signs, and is positive definite when the scaled matrix
+     * \f$\operatorname{diag}(M)^{-1/2} M \operatorname{diag}(M)^{-1/2}\f$
+     * is strictly diagonally dominant, which HodgeStar::create() checks
+     * (TypeError otherwise; see the user guide for the bound on the grid
+     * skewness). Source cells, directions and inverses as for Galerkin.
+     */
+    MetricAveraged,
+    /**
      * Wider-stencil stars of order 4 or 6 (HodgeOptions::order) on
      * rectilinear geometries: the diagonal ratio of measures composed with
      * one-dimensional cell-average-to-point deconvolutions along the axes
@@ -127,7 +153,8 @@ struct HodgeOptions {
      * span more axes, primal \f$\to\f$ dual on a tie (\f$k_s = n/2\f$),
      * which gives PAM's \f$H_1\f$, \f$H_2\f$ and \f$\bar H_2\f$ for
      * HodgeScheme::HighOrder; Complex::Primal for every pair for
-     * HodgeScheme::Galerkin and HodgeScheme::DiscreteGeometric.
+     * HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric and
+     * HodgeScheme::MetricAveraged.
      */
     std::array<std::optional<Complex>, 4> sparse_from{};
     /**
@@ -136,16 +163,18 @@ struct HodgeOptions {
      * and face of HodgeScheme::DiscreteGeometric; 0 picks the default: 2 on
      * rectilinear geometries (exact), \f$p + 2\f$ for coordinates of
      * degree \f$p\f$ (stag::PolynomialGeometry), 5 for other maps.
+     * HodgeScheme::MetricAveraged reads the metric at points and ignores it.
      */
     int quadrature_points = 0;
     /**
      * Krylov solver of the inverse direction of a non-diagonal pair
-     * (HodgeScheme::HighOrder, HodgeScheme::Galerkin or
-     * HodgeScheme::DiscreteGeometric), relative tolerance
-     * \f$10^{-12}\f$ by default. With no KSPOptions::preconditioner the
-     * high-order scheme runs GMRES preconditioned by the diagonal star; the
-     * Galerkin and discrete geometric schemes flip the pairing signs and solve with their symmetric
-     * positive definite mass matrix by CG with Jacobi, unless
+     * (HodgeScheme::HighOrder, HodgeScheme::Galerkin,
+     * HodgeScheme::DiscreteGeometric or HodgeScheme::MetricAveraged),
+     * relative tolerance \f$10^{-12}\f$ by default. With no
+     * KSPOptions::preconditioner the high-order scheme runs GMRES
+     * preconditioned by the diagonal star; the Galerkin, discrete geometric
+     * and metric-averaged schemes flip the pairing signs and solve with
+     * their symmetric positive definite matrix by CG with Jacobi, unless
      * KSPOptions::ksp_type or KSPOptions::pc_type say otherwise.
      */
     KSPOptions inverse_solver = default_inverse_solver();
@@ -178,6 +207,9 @@ struct HodgeOptions {
         return o;
     }
 
+    /// @brief The metric-averaged star.
+    static HodgeOptions metric_averaged() { return HodgeOptions(HodgeScheme::MetricAveraged); }
+
     /// @brief The default inverse_solver: KSPOptions with a relative tolerance of \f$10^{-12}\f$.
     static KSPOptions default_inverse_solver()
     {
@@ -195,7 +227,9 @@ struct HodgeOptions {
     {
         if (ks >= 0 && ks < 4 && sparse_from[static_cast<std::size_t>(ks)])
             return *sparse_from[static_cast<std::size_t>(ks)];
-        if (scheme == HodgeScheme::Galerkin || scheme == HodgeScheme::DiscreteGeometric) return Complex::Primal;
+        if (scheme == HodgeScheme::Galerkin || scheme == HodgeScheme::DiscreteGeometric ||
+            scheme == HodgeScheme::MetricAveraged)
+            return Complex::Primal;
         return ks >= n - ks ? Complex::Primal : Complex::Dual;
     }
 
@@ -239,9 +273,12 @@ struct HodgeOptions {
  * reading as for the Diagonal scheme. The discrete geometric scheme averages
  * \f$w\f$ over the region of each dof (the parts of the region in each
  * primal \f$n\f$-cell, read at their centroids) and acts with it on the
- * same proxies. Piecewise-constant materials are
- * read at the centre of each primal \f$n\f$-cell, so a dual cell sees the
- * values of the primal cells it crosses. The inverse direction of a pair
+ * same proxies; the metric-averaged scheme reads it at the centre of each
+ * pair and of each shared cell \f$U\f$, inside \f$\kappa\f$, on the
+ * same proxies. Piecewise-constant materials are read at the centre of
+ * each primal \f$n\f$-cell, so a dual cell sees the values of the primal
+ * cells it crosses (the metric-averaged scheme averages them over its
+ * reference boxes, weighted by volume). The inverse direction of a pair
  * is the inverse of the sparse star of the reciprocal material, so both
  * directions approximate \f$w\star\f$ and
  * \f$\star_w^{-1} = \star_{1/w}\f$ holds exactly, as for the Diagonal
@@ -259,8 +296,12 @@ public:
      *         @p material lives on another geometry, or for a tensor
      *         material on a degree with no proxy axis (see Material); for
      *         HodgeScheme::Diagonal with a non-orthogonal geometry; for
-     *         HodgeScheme::Galerkin and HodgeScheme::DiscreteGeometric with a geometry other than a rectilinear
-     *         or structured mapped one, or a topology stencil width of 0; for
+     *         HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric and
+     *         HodgeScheme::MetricAveraged with a geometry other than a
+     *         rectilinear or structured mapped one, or a topology stencil
+     *         width of 0; for HodgeScheme::MetricAveraged also when the star
+     *         is not diagonally dominant after diagonal scaling (a too
+     *         skewed grid); for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
      *         6 and, at orders 4 and 6, with a material, a
      *         non-rectilinear geometry or a topology stencil width below

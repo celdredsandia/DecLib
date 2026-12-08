@@ -59,6 +59,12 @@ Implemented and tested on CPU (OpenMP backend):
   definite and exact for uniform fields (patch test) on any quadrilateral
   and for hexahedra with planar faces, with materials; second-order Poisson
   solves on curvilinear grids.
+- Metric-averaged Hodge star (`HodgeScheme::MetricAveraged`) on rectilinear
+  and mapped geometries: the Toy–Nair C-grid metric conversion generalized
+  to every degree in 1D–3D, a point stencil with four-point averaged cross
+  terms, symmetric, the diagonal star on orthogonal grids and exact for
+  uniform fields on affine maps, with a positive-definiteness check at
+  creation and materials; second-order Poisson solves on curvilinear grids.
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with
@@ -187,8 +193,7 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, the discrete geometric and metric-averaged Hodge stars, the
-interior product on mapped geometries,
+forms, the interior product on mapped geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 

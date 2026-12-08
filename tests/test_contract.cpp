@@ -417,6 +417,12 @@ TEST(Contract, DiscreteGeometricHodgeStars)
     check_cell_scheme_contract(HodgeScheme::DiscreteGeometric, "dg");
 }
 
+TEST(Contract, MetricAveragedHodgeStars)
+{
+    // The same for the metric-averaged star.
+    check_cell_scheme_contract(HodgeScheme::MetricAveraged, "ma");
+}
+
 TEST(Contract, BundleOperators)
 {
     // The velocity gradient and Lie derivatives of tangent- and

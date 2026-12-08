@@ -79,6 +79,7 @@ HodgeScheme scheme(const std::string& s)
     if (s == "diagonal") return HodgeScheme::Diagonal;
     if (s == "galerkin") return HodgeScheme::Galerkin;
     if (s == "discrete_geometric") return HodgeScheme::DiscreteGeometric;
+    if (s == "metric_averaged") return HodgeScheme::MetricAveraged;
     if (s == "high_order") return HodgeScheme::HighOrder;
     throw py::value_error("unknown Hodge scheme " + s);
 }
