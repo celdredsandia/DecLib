@@ -51,9 +51,10 @@ materials. The discrete geometric and metric-averaged stars are steps 4 and
 `TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
 mimetic Galerkin difference basis (the Whitney star is its order-2 member),
 on rectilinear and mapped geometries, high order up to walls: the mass
-matrix by default, and a reconstruct-and-integrate variant that keeps cell
-integrals on both grids. Its decisions and open questions are in its
-section J.
+matrix by default, and two variants that keep cell integrals on both grids
+(reconstruct and integrate, sparse but not symmetric at walls; cross-paired,
+symmetric in its own pairing with a solve in each direction). Its decisions
+and open questions are in its section J.
 
 - Galerkin star: assembled once on the host from batched Jacobian calls;
   the device metric data of plan B.3 (with distributed CG nodes) would
