@@ -200,11 +200,75 @@ order, on a curvilinear or bounded grid:
   - no (basis-weighted integrals)
 ```
 
-Staggered summation-by-parts operators (O'Reilly et al., 2017) belong to
-the third row. A staggered difference operator factors as a reconstruction $G$ after the
-exact $d$, and its diagonal norm $H$ then gives the star $G^T H G$: a mass
-star evaluated by quadrature, whose norm weights replace the measures of
-the dual cells.
+## Staggered finite differences at a wall
+
+Staggered finite difference operators fit the same picture once the exact
+$d$ is factored out of them. A difference operator that annihilates
+constants is a reconstruction applied after a difference. In one dimension,
+a derivative from the vertices to the cell centres is $D = S\,d$, where $d$
+takes differences along the primal edges and $S$ maps edge integrals to
+point values at the cell centres. The centres are the dual vertices, so $S$
+is a star from primal 1-cochains to dual 0-cochains. In the same way a
+derivative from the centres and the two wall points to the vertices is
+$G = \tilde S\, \tilde d$, with $\tilde d$ the differences along the dual
+edges, the half dual cells at the walls included, and $\tilde S$ a star
+from dual 1-cochains to primal 0-cochains.
+
+The two operators are tied by a discrete integration by parts with
+diagonal weights, $H_c$ at the centres and $H_v$ at the vertices ($Q$ and
+$P$ in the mimetic literature):
+
+```{math}
+(D v)^T H_c\, f + v^T H_v\, (G f) = f^T B_\partial\, v .
+```
+
+Away from walls on a uniform grid every family uses the same centred
+stencils, which are symmetric because the pairing of cell integrals is.
+The families differ in the rows next to a wall, where the limit of the
+previous section forces a choice.
+
+**Summation by parts.** Staggered summation-by-parts operators
+(O'Reilly et al., 2017) require $B_\partial$ to be the exact boundary
+operator, $f^T B_\partial v = v_N f_N - v_0 f_0$. Then $G$ is the adjoint
+of $D$, and the star that appears in the Laplacian is $S^T H_c S$: a mass
+star evaluated by quadrature, in the third row of the table. It is sparse
+and symmetric, and the discrete Gauss theorem is exact. In exchange the
+norm weights replace the measures of the dual cells, and the rows next to
+a wall have half the order of the interior.
+
+**Castillo–Grone.** The mimetic operators of Castillo and Grone (2003),
+and those of Corbino and Castillo (2020), which have no free parameters,
+keep the order of the interior in every row instead. Their $S$ and
+$\tilde S$ are reduction stars, in the first row of the table: local
+polynomial reconstructions, one-sided next to a wall, that map cell
+integrals to point values to the full order. They are not symmetric, so
+$D$ and $G$ cannot be exact adjoints. The weights are chosen to confine
+the defect to the walls, and it appears as a boundary operator that is no
+longer the exact one. At second order, where $D$ is the two-point
+difference, the wall row of $G$ is $(-8/3,\ 3,\ -1/3)/h$ and
+$H_v = h\,\mathrm{diag}(3/8,\ 9/8,\ 1,\ \dots,\ 1,\ 9/8,\ 3/8)$,
+
+```{math}
+f^T B_\partial\, v = v_N f_N - v_0 f_0
++ \tfrac18 (v_1 - v_0)(f_{3/2} - f_{1/2})
+- \tfrac18 (v_N - v_{N-1})(f_{N-1/2} - f_{N-3/2}) .
+```
+
+The extra terms are of second order, and the column sums of $B_\partial$
+are those of the exact operator, so the total of $D v$ is still
+$v_N - v_0$. This is the extended Gauss theorem of the mimetic literature:
+global conservation is exact, and integration by parts against a
+non-constant $f$ holds to the order of the scheme. The discrete Laplacian
+$D G$ is not self-adjoint in the weighted inner products. On curvilinear grids the same operators and weights
+are scaled by Jacobian factors, and the identity keeps this form
+(Boada et al., 2024).
+
+For comparison, the diagonal star is the closure with the dual cell
+measures $h\,(1/2,\ 1,\ \dots,\ 1,\ 1/2)$ as $H_v$ and the wall row
+$2\,(f_{1/2} - f_0)/h$: integration by parts is exact and the wall row is
+first order. The wall closures of the high-order star in DecLib++ make
+the first choice, symmetry, with the cell measures of the layout in place
+of free norm weights.
 
 ## The stars of DecLib++
 
@@ -241,6 +305,15 @@ grids.
 - P. B. Bochev and J. M. Hyman, Principles of mimetic discretizations of
   differential operators, in *Compatible Spatial Discretizations*, IMA
   Volumes in Mathematics and its Applications 142, Springer (2006).
+- A. Boada, J. Corbino, M. Dumett and J. Castillo, Curvilinear high-order
+  mimetic differences that satisfy conservation laws,
+  [arXiv:2407.01443](https://arxiv.org/abs/2407.01443) (2024).
+- J. E. Castillo and R. D. Grone, A matrix analysis approach to
+  higher-order approximations for divergence and gradient satisfying a
+  global conservation law, *SIAM J. Matrix Anal. Appl.* 25 (2003).
+- J. Corbino and J. E. Castillo, High-order mimetic finite-difference
+  operators satisfying the extended Gauss divergence theorem, *J. Comput.
+  Appl. Math.* 364 (2020).
 - V. Jain, Y. Zhang, A. Palha and M. Gerritsma, Construction and
   application of algebraic dual polynomial representations for finite
   element methods on quadrilateral and hexahedral meshes, *Comput. Math.
