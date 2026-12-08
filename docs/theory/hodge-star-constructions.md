@@ -5,7 +5,7 @@ This page sets out the ways to build one from a basis on each grid, when
 those ways give the same matrix, and why a star of order higher than two
 cannot be sparse, symmetric and a map between cell integrals all at once on
 a curvilinear or bounded grid. It ends with where each star of DecLib++
-sits. The stars themselves are described in
+sits, including the ones that are not implemented yet. The stars themselves are described in
 {doc}`../user-guide/linear-operators`.
 
 ## Setting
@@ -30,7 +30,7 @@ bases:
 ```{math}
 M_{ij} = \int W_i \wedge \star W_j = (W_i, W_j)_{L^2},
 \qquad
-P_{ij} = \int W_i \wedge \tilde W_j .
+P_{ij} = \int \tilde W_i \wedge W_j .
 ```
 
 The mass matrix $M$ is symmetric positive definite and carries the metric.
@@ -59,12 +59,15 @@ form:
 \int W_i \wedge \tilde I (S_P c) = \int W_i \wedge \star I c
 \quad \text{for all } i
 \qquad\Longleftrightarrow\qquad
-P\, S_P = M, \quad S_P = P^{-1} M .
+P^T S_P = M, \quad S_P = P^{-T} M .
 ```
 
 Its values are again cell integrals on both grids, and it is symmetric in
-the cross pairing: $b^T P S_P c = b^T M c$. Applying it takes a solve with
-$P$, and $P^{-1}$ is dense even when $P$ is sparse.
+the cross pairing: $b^T P^T S_P c = b^T M c$. Applying it takes a solve
+with $P$, and $P^{-1}$ is dense even when $P$ is sparse. Testing against
+the dual basis in $L^2$ instead gives the other projection star,
+$\tilde M^{-1} P$ with $\tilde M$ the mass matrix of the dual basis, in
+which the dual grid carries the metric.
 
 **Mass star.** Use the mass matrix itself, $S_M = M$. It is sparse for a
 local basis and symmetric positive definite in the cell-by-cell pairing
@@ -74,13 +77,13 @@ $\int_{\tilde\sigma_i} \star\alpha$ only to second order, whatever the
 order of the basis.
 
 The mass star and the projection star describe the same $(n-k)$-form in two
-bases of the dual space. The forms $W^*_j = \sum_l \tilde W_l (P^{-1})_{lj}$
+bases of the dual space. The forms $W^*_j = \sum_l \tilde W_l (P^{-T})_{lj}$
 are biorthogonal to the primal basis, $\int W_i \wedge W^*_j = \delta_{ij}$
 (the algebraic dual basis of Jain et al., 2021), and
 
 ```{math}
 \sum_j (S_M c)_j\, W^*_j = \sum_l (S_P c)_l\, \tilde W_l ,
-\qquad S_P = P^{-1} S_M .
+\qquad S_P = P^{-T} S_M .
 ```
 
 So the choice between them is a choice of what the dual numbers mean:
@@ -98,7 +101,7 @@ $S$ with
 ```
 
 Applying $\tilde R$ gives $S = S_R$, and integrating against $W_i$ gives
-$P S = M$, so $S = S_P$. If the same holds from the dual grid to the primal
+$P^T S = M$, so $S = S_P$. If the same holds from the dual grid to the primal
 one, with a matrix $\tilde S$, then
 $\star\star I = \star \tilde I S = I \tilde S S$, so
 $\tilde S S = (-1)^{k(n-k)}$: the two discrete stars are exact inverses up
@@ -272,6 +275,72 @@ of free norm weights.
 
 ## The stars of DecLib++
 
+The table places every star of the library in the picture above. The last
+column is the convergence order of the Poisson problem for 0-forms on a
+bounded grid, which compares the stars on the same footing whatever their
+dual cochains hold.
+
+```{list-table}
+:header-rows: 1
+:widths: 22 16 10 14 18 20
+
+* - Star
+  - Construction
+  - Sparse
+  - Symmetric in
+  - Dual side holds
+  - Order on bounded grids
+* - Diagonal
+  - all three, lowest order
+  - yes
+  - cell pairing
+  - cell integrals
+  - 2
+* - Galerkin, order 2 (Whitney)
+  - mass
+  - yes
+  - cell pairing
+  - basis-weighted integrals
+  - 2
+* - Discrete geometric, metric-averaged
+  - geometric
+  - yes
+  - cell pairing
+  - cell integrals
+  - 2
+* - High order, `Pam` and `Full`
+  - reduction
+  - yes
+  - cell pairing
+  - cell integrals
+  - 2; 3 on the shifted layouts with Dirichlet data
+* - High order, `Sbp` (not implemented yet)
+  - mass, by quadrature
+  - yes
+  - cell pairing
+  - norm-weighted values
+  - 3 at order 4, 4 at order 6
+* - Galerkin, orders 4 and 6, `Mass` (not implemented yet)
+  - mass
+  - yes
+  - cell pairing
+  - basis-weighted integrals
+  - 4 and 6
+* - Galerkin, `CrossPaired` (not implemented yet)
+  - projection
+  - no
+  - cross pairing
+  - cell integrals
+  - 4 and 6
+```
+
+The orders of the stars that are not implemented yet come from one- and
+two-dimensional studies. For every scheme with a sparse star, only one star of each primal-dual pair is the sparse matrix.
+The other is its exact inverse up to sign, applied by a solve, so that
+$\star\star = (-1)^{k(n-k)}$ holds as it does under exact commuting.
+
+### Second-order stars
+
 At second order the three properties are compatible, and the limit above
 does not bind.
 
@@ -283,17 +352,19 @@ does not bind.
 - The **discrete geometric** and **metric-averaged** stars
   ({ref}`discrete-geometric-hodge-star`, {ref}`metric-averaged-hodge-star`)
   are other symmetric, sparse, second-order stars.
-- The **high-order star** ({ref}`high-order-hodge-stars`, variant `Full`)
-  follows the reduction construction on a rectilinear grid: point values
-  reconstructed from the source cell integrals by a local stencil, then
-  integrated over the target cell by another. On a periodic axis the pairing is exactly symmetric and so
-  is the star, at order 4 or 6. At a wall the library keeps the symmetry
-  and gives up the order in the rows next to it, as the limit requires:
-  first order with the truncated stencil, second with the closure blocks
-  of the shifted layouts.
 
-**The high-order star and the MGD basis.** On a uniform grid the
-deconvolution stencils of the high-order star are the reduction star of
+### The high-order star on rectilinear grids
+
+The **high-order star** ({ref}`high-order-hodge-stars`, variant `Full`)
+follows the reduction construction on a rectilinear grid: point values
+reconstructed from the source cell integrals by a local stencil, then
+integrated over the target cell by another. On a periodic axis the pairing
+is exactly symmetric and so is the star, at order 4 or 6. At a wall the
+library keeps the symmetry and gives up the order in the rows next to it,
+as the limit requires: first order with the truncated stencil, second with
+the closure blocks of the shifted layouts.
+
+On a uniform grid the deconvolution stencils of the high-order star are the reduction star of
 the mimetic Galerkin difference (MGD) basis. Take the Galerkin difference
 nodal functions $\phi_j$ of degree 3 or 5 (Banks and Hagstrom, 2016) and
 the edge functions that histopolate, $e_j = -\sum_{l \le j} \phi_l'$. The
@@ -310,7 +381,7 @@ $\tfrac{1}{1920}[9,\ -116,\ 2134,\ -116,\ 9]$ of
 integrating over the dual cells gives the Hodge stars of PAM: the `Pam`
 variant for $n$-forms, and the factor of both variants along each axis of
 the source cell. They are also the interior weights of the mimetic
-difference operators of the previous section: $D^{(4)}$ applied after a
+difference operators described above: $D^{(4)}$ applied after a
 difference is the staggered stencil $\tfrac{1}{24}[1,\ -27,\ 27,\ -1]$, and
 $D^{(6)}$ gives $\tfrac{1}{1920}[-9,\ 125,\ -2250,\ 2250,\ -125,\ 9]$.
 
@@ -321,11 +392,90 @@ $\tfrac{1}{384}[-7,\ 44,\ 310,\ 44,\ -7]$. `Full` uses the shorter
 $C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]$, of the same order, and `Pam` uses
 the value at the centre.
 
-For every scheme, only one star of each primal-dual pair is the sparse
-matrix. The other is its exact inverse up to sign, applied by a solve, so
-that $\star\star = (-1)^{k(n-k)}$ holds as it does under exact commuting.
-DecLib++ has no projection star and no high-order star on curvilinear
-grids.
+### The summation-by-parts variant
+
+Not implemented yet. The variant `Sbp` of the high-order star takes the
+other route at a wall, the summation-by-parts closure described above, on
+rectilinear grids with the uniform primal or uniform dual
+layout. Along each axis it has two factors:
+
+- on an axis the primal cell does not span, the diagonal node norm $H_v$,
+  whose weights next to a wall replace the dual cell lengths
+  ($h\,(17/48,\ 59/48,\ 43/48,\ 49/48)$ at order 4 on the uniform primal
+  layout);
+- on an axis the primal cell spans, $A = S^T H_c S$, with $S$ the
+  reconstruction from edge integrals to point values. In the interior $S$
+  is the deconvolution stencil above divided by $h$, so $A$ is that
+  stencil applied twice.
+
+The star is the tensor product of the factors, symmetric positive definite
+by construction, and the discrete Gauss theorem holds with the exact
+boundary term. The gradient and divergence it builds are of order 2 next to
+a wall at interior order 4, and of order 3 at interior order 6. In one-
+and two-dimensional studies the Poisson problem for 0-forms then
+converges at orders 3 and 4, with Dirichlet and with Neumann data.
+
+What it gives up is the third property, more visibly than a Galerkin star
+does. Applied to exact cell integrals, the star matches the integrals over
+the dual cells to second order in the interior and to first order next to
+a wall; at the wall vertex the weight is $17/48\,h$ where the half dual
+cell measures $h/2$. Its dual cochains are norm-weighted values: the star
+of the primal reduction of the Hodge dual. Primal cochains stay cell
+integrals, so the variant suits problems posed on the primal grid. A
+dual-hosted problem set up with the de Rham map of the dual grid is first
+order; set up with the norm-weighted reduction it has the orders above.
+
+### The mimetic Galerkin difference stars
+
+Not implemented yet. The Galerkin star at orders 4 and 6 replaces the
+Whitney forms by the mimetic Galerkin difference (MGD) basis of Eldred and
+Le Roux (2018, 2019), on rectilinear and mapped grids.
+
+**The basis.** In one dimension the nodal functions $\phi_j$ are the
+Galerkin difference functions of odd degree $p = 1, 3, 5$ (Banks and
+Hagstrom, 2016): on each cell, the Lagrange interpolant through the
+nearest $p + 1$ nodes. The edge functions are $e_j = -\sum_{l \le j}
+\phi_l'$. They histopolate, and the derivative of a nodal reconstruction
+is the edge reconstruction of the differences, so $d$ commutes with the
+reconstruction. In more dimensions the basis $k$-forms are tensor products,
+with edge functions along the axes a cell spans and nodal functions along
+the others, pulled back by the map of the geometry. Their degrees of
+freedom are the cochains the library stores, and $p = 1$ gives the Whitney
+forms. Next to a wall the interpolant uses the $p + 1$ nodes nearest the
+wall, all inside the domain, so there are no ghost degrees of freedom and
+polynomials of degree $p$ are still reproduced.
+
+**The mass variant** (`Mass`, the default) is the mass star of this basis.
+A mass matrix is a Gram matrix, so it is symmetric positive definite at
+every wall and on every map, with no closure to design, and the method is
+the finite element method of the MGD complex: order $p + 1$ up to the
+walls. As for every mass star, the side the star maps to holds
+basis-weighted integrals $\int W_i \wedge \star\alpha$, which differ from
+integrals over the dual cells at second order. That matters only where
+such a value is read as a cell integral. Data for that side are the star
+of the de Rham map on the other side.
+
+**The cross-paired variant** (`CrossPaired`) is the projection star, with
+an MGD basis on each grid. With the primal grid carrying the metric it is
+$P^{-T} M$, and with the dual grid carrying it $\tilde M^{-1} P$, up to the
+pairing signs. Both grids hold cell integrals, to order $p + 1$ or better
+away from walls (about 3 in the rows next to a wall at order 4, in a
+one-dimensional study), so de Rham data and every operator that reads
+cochains as integrals work on both sides. It is symmetric positive definite in the cross pairing on every
+grid. In the cell-by-cell pairing it is symmetric only on uniform periodic
+grids and at $p = 1$: next to a wall its relative asymmetry in a
+one-dimensional study is 0.26 at order 4 and 0.37 at order 6, as the limit
+of second order requires. Neither direction is sparse. One takes a solve
+with $P$, which is metric-free and a tensor product of one-dimensional
+cross matrices with condition number about 2, and the other a solve with
+the mass matrix. At a wall the dual basis includes the functions of the
+extended boundary cells, which read natural boundary data.
+
+**The reduction star** of the MGD basis is the third possibility: sparse,
+with cell integrals on both grids to order $p + 1$, and equal to the
+deconvolution stencils above in the uniform interior. It is not symmetric
+at walls or on mapped grids, and by the limit of second order no
+correction can make it so, which is why the library does not offer it.
 
 ## References
 
@@ -343,6 +493,12 @@ grids.
 - J. Corbino and J. E. Castillo, High-order mimetic finite-difference
   operators satisfying the extended Gauss divergence theorem, *J. Comput.
   Appl. Math.* 364 (2020).
+- C. Eldred and D. Y. Le Roux, Dispersion analysis of compatible Galerkin
+  schemes for the 1D shallow water model, *J. Comput. Phys.* (2018),
+  [doi:10.1016/j.jcp.2018.06.007](https://doi.org/10.1016/j.jcp.2018.06.007).
+- C. Eldred and D. Y. Le Roux, Dispersion analysis of compatible Galerkin
+  schemes on quadrilaterals for shallow water models, *J. Comput. Phys.*
+  (2019).
 - V. Jain, Y. Zhang, A. Palha and M. Gerritsma, Construction and
   application of algebraic dual polynomial representations for finite
   element methods on quadrilateral and hexahedral meshes, *Comput. Math.
