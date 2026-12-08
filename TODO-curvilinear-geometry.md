@@ -823,10 +823,15 @@ Each step is its own pull request on a new branch:
 8. Physical-space block-stencil reconstructions (I.3), both WENO stencil
    options, velocity gradient,
    density-weighted velocity; K.7 (physical); delete this file and update
-   `TODO.md`. Split in three pull requests (Chris, 2026-12-08): 8a the
-   velocity gradient and the fourth-order face density, 8b multi-dimensional
-   k-exact stencils with the multi-resolution WENO (default), 8c the
-   directional WENO (Dumbser-Käser); 8c deletes this file.
+   `TODO.md`. Split in pull requests (Chris, 2026-12-08): 8a the velocity
+   gradient and the fourth-order face density; 8b the smooth grid Jacobian
+   of the velocity conversions; 8c multi-dimensional k-exact block stencils
+   with the multi-resolution WENO (default); 8d the directional WENO
+   (Dumbser-Käser), which deletes this file. Chris first dropped the block
+   stencils for 8b, then brought them back the same day for the cross terms
+   of strongly deforming flows in 2D and 3D; they are selectable on
+   rectilinear grids too, not only through the physical reconstruction
+   space.
    **8a done.** As built: `VelocityGradient` differences the Cartesian
    components of the Piola proxy on the reference axis grids and applies
    `d_c X^a = sum_b d_xi_b X^a (J^{-1})_{bc}`, `J` at the target's reference
@@ -843,6 +848,17 @@ Each step is its own pull request on a new branch:
    the result does not depend on the partition). Measured (16 to 32): 3.9
    on the perturbed map, 3.7 on the annulus with and without exterior
    values; 2.0 on the perturbed map without the correction.
+   **8b done.** As built: on vertex grids the extrusion was first order
+   (WENO5 0.9-1.0), and the cause was the pointwise Jacobian at the
+   velocity points and face centres, which jumps between elements, not the
+   reconstruction: the cochains over reference measures are smooth samples.
+   `GridMappedGeometry::grid_jacobian()` (Python `grid_jacobian`) takes
+   sixth-order differences of the map along the reference axes on
+   `PolynomialGeometry`, seven points centred or shifted inside at walls,
+   and `jacobian()` on `AnalyticGeometry`; the `J^{-1}` and `det J` tables
+   of the interior product and `VelocityGradient` read it. Measured on the
+   degree-1 interpolant (eps 0.1, 2D, 32 to 64, vector, order 4): centered
+   1.9-2.0, WENO3 1.8-2.1, WENO5 4.3, the rates of the analytic map.
 
 Steps 3–5 and 7–8 are independent once 1–2 are in. Downstream items (L)
 follow the steps they list.

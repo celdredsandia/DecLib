@@ -112,7 +112,9 @@ Implemented and tested on CPU (OpenMP backend):
   reference grid (reference velocity `J⁻¹X`, or flux over `det J`), for
   every reconstruction, limiter and the Lie derivative of scalar, trivial-
   and tangent/cotangent-bundle forms (`VelocityGradient` by the chain rule
-  with `J⁻¹`), with the rates of the rectilinear grids on smooth maps; the
+  with `J⁻¹`), with the rates of the rectilinear grids on smooth maps and
+  on vertex (degree-1) grids, where the velocity conversions read a smooth
+  grid Jacobian (sixth-order differences of the map); the
   fourth-order face density of `DensityWeightedVelocity` corrects its cell
   densities for the variation of `det J` and stays fourth order.
 - Bound-preserving limiters of the upwind-biased reconstructions of
@@ -209,8 +211,9 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, physical-space reconstructions on mapped geometries,
-connections with non-identity transport, and unstructured grids on `DMPlex`.
+forms, multi-dimensional block-stencil reconstructions of the extrusion,
+connections with non-identity transport, and unstructured grids on
+`DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
 ## Example

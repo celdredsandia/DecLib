@@ -956,6 +956,23 @@ def test_curvilinear_interior_product():
             assert out.vec.array == pytest.approx(want, abs=1e-12)
 
 
+def test_grid_jacobian():
+    # Analytic maps: the Jacobian itself. The degree-1 interpolant: sixth-order
+    # differences of the map, which at the vertices see the smooth map.
+    m, jac = _perturbed(0.1)
+    topo = dl.StagTopology((16, 16), boundary=dl.Boundary.PERIODIC)
+    ga = dl.AnalyticGeometry(topo, m, jacobian=jac)
+    xi = np.array([[0.1, 0.7], [0.45, 0.2]])
+    assert np.array_equal(ga.grid_jacobian(xi), ga.jacobian(xi))
+    errors = []
+    for N in (16, 32):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC)
+        g1 = dl.PolynomialGeometry(topo, map=m, degree=1)
+        v = np.stack(np.meshgrid(np.arange(N) / N, np.arange(N) / N), axis=-1).reshape(-1, 2)
+        errors.append(np.abs(g1.grid_jacobian(v) - jac(v)).max())
+    assert np.log2(errors[0] / errors[1]) > 4.5
+
+
 def test_curvilinear_velocity_gradient():
     # Affine X = B x on a sheared grid with walls: reference differences of
     # the Piola proxy and the chain rule with J^{-1} give B on every cell.
