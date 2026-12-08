@@ -551,6 +551,73 @@ TEST(PolynomialGeometry, ReproducesPolynomialMaps)
         }
 }
 
+// The smooth Jacobian of the velocity conversions: jacobian() itself for
+// an analytic map; for a CG map, differences of positions along the grid,
+// which see the smooth map through its nodes: exact for polynomial maps the
+// interpolant reproduces, and high order at the vertices of a degree-1
+// interpolant, where jacobian() jumps from one element to the next.
+TEST(PolynomialGeometry, GridJacobianIsSmooth)
+{
+    for (int n = 1; n <= 3; ++n) {
+        const Perturbed pm{n};
+        const auto A = analytic_manifold(n, {true, true, true}, [&](auto& o) {
+            o.map = pm.map();
+            o.jacobian = pm.jacobian();
+        });
+        const auto& ga = dynamic_cast<const MappedGeometry&>(A->geometry());
+        std::vector<Real> xi;
+        for (int p = 0; p < 9; ++p)
+            for (int a = 0; a < n; ++a) xi.push_back(std::fmod(0.071 + 0.113 * p + 0.37 * a, 1.0));
+        std::vector<Real> J(9 * n * n), Jg(9 * n * n);
+        ga.jacobian(xi, J);
+        stag::grid_jacobian(ga, xi, Jg);
+        EXPECT_EQ(max_abs_diff(J, Jg), 0) << "analytic n=" << n;
+
+        const MapFunction m = poly_map(n, 3);
+        // At least 6 cells per axis, so the seven points fit inside the walls.
+        const auto G = polynomial_manifold(n, {false, false, false}, m, [&](auto& o) { o.degree = 3; }, {6, 7, 6});
+        const auto A3 = analytic_manifold(n, {false, false, false}, [&](auto& o) { o.map = m; }, {6, 7, 6});
+        std::vector<Real> J3(9 * n * n);
+        stag::grid_jacobian(dynamic_cast<const MappedGeometry&>(G->geometry()), xi, Jg);
+        dynamic_cast<const MappedGeometry&>(A3->geometry()).jacobian(xi, J3);
+        EXPECT_LT(max_abs_diff(Jg, J3), 1e-8) << "cubic n=" << n;
+    }
+    // Degree 1 at the vertices, periodic and with walls (one-sided stencils).
+    for (bool walls : {false, true})
+        for (int n = 2; n <= 3; ++n) {
+            Real e[2];
+            for (int g = 0; g < 2; ++g) {
+                const PetscInt N = 8 << g;
+                const MapFunction map = walls ? polar(n) : Perturbed{n}.map();
+                const auto G = polynomial_manifold(n, {!walls, !walls, !walls}, map, [&](auto& o) {
+                    o.degree = 1;
+                    if (walls) annulus(n, o);
+                }, {N, N, N});
+                const auto& geom = dynamic_cast<const MappedGeometry&>(G->geometry());
+                const auto axes = *stag::reference_axis_grids(G->geometry());
+                std::vector<Real> xi;
+                for (int k = 0; k <= (n == 3 ? N : 0); ++k)
+                    for (int j = 0; j <= N; ++j)
+                        for (int i = 0; i <= N; ++i) {
+                            const int idx[3] = {i, j, k};
+                            for (int a = 0; a < n; ++a) xi.push_back(axes[a].vertex(idx[a]));
+                        }
+                const std::size_t P = xi.size() / n;
+                std::vector<Real> Jg(P * n * n), Jx(P * n * n);
+                stag::grid_jacobian(geom, xi, Jg);
+                const auto A = analytic_manifold(n, {!walls, !walls, !walls}, [&](auto& o) {
+                    o.map = map;
+                    if (walls) annulus(n, o);
+                    else o.jacobian = Perturbed{n}.jacobian();
+                }, {N, N, N});
+                dynamic_cast<const MappedGeometry&>(A->geometry()).jacobian(xi, Jx);
+                e[g] = max_abs_diff(Jg, Jx);
+            }
+            EXPECT_GT(std::log2(e[0] / e[1]), 4.5) << "degree 1 n=" << n << (walls ? " walls" : " periodic") << ": "
+                                                    << e[0] << " " << e[1];
+        }
+}
+
 // Stokes' theorem on CG grids of every degree and on both dual placements:
 // cells are exact images of reference cells (or barycentric patches), so
 // d R(w) = R(dw) up to quadrature error.

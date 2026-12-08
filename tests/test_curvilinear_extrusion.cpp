@@ -224,6 +224,38 @@ TEST(CurvilinearExtrusion, ConvergesOnCurvedMaps)
                 }
 }
 
+TEST(CurvilinearExtrusion, ConvergesOnVertexGrids)
+{
+    // The degree-1 (vertex) interpolant of the perturbed periodic map: J
+    // jumps between elements, so the velocity conversion reads the smooth
+    // grid Jacobian (GridMappedGeometry::grid_jacobian()); the densities on
+    // the reference grid are smooth samples already. Both mappings and
+    // representations, k = 1, 2, as on the analytic map.
+    const Perturbed P{2, Real(0.1)};
+    for (const auto& m : mappings)
+        for (bool flux : {true, false})
+            for (int k = 1; k <= 2; ++k)
+                for (auto [r, vo, rate] : {std::tuple{Reconstruction::Centered, 2, 1.6},
+                                           std::tuple{Reconstruction::WENO5, 4, 2.7}}) {
+                    const auto s = scheme(r, vo);
+                    const FormFunction f = test::TrigForm{2, k}.value();
+                    Real e[2];
+                    for (int g = 0; g < 2; ++g) {
+                        const PetscInt N = 16 << g;
+                        const auto M = polynomial_manifold(2, {true, true, true}, P.map(),
+                                                           [](auto& o) { o.degree = 1; }, {N, N, N}, m,
+                                                           s->stencil_width());
+                        const Form got = interior(M, flux, k, f, s, true);
+                        const Form want = test::from_components(M->space(k - 1, Orientation::Straight),
+                                                                test::interior_of(test::smooth_velocity(), f, 2, k),
+                                                                {6});
+                        e[g] = test::diff_max(got, want) / want.norm_max();
+                    }
+                    EXPECT_GT(std::log2(e[0] / e[1]), rate)
+                        << what(2, k, flux, m, *s, true) << " degree 1: errors " << e[0] << ", " << e[1];
+                }
+}
+
 TEST(CurvilinearExtrusion, ConvergesIn3D)
 {
     // The cylinder (annulus x [0, 1]) with walls, centered reconstruction; 8
@@ -423,6 +455,29 @@ TEST(CurvilinearVelocityGradient, SecondOrderOnCurvedMaps)
                     << (annular ? "annulus " : "perturbed ") << test::mapping_name(m) << (flux ? " flux" : " vector")
                     << ": errors " << e[0] << ", " << e[1];
             }
+}
+
+TEST(CurvilinearVelocityGradient, SecondOrderOnVertexGrids)
+{
+    // On the degree-1 interpolant J jumps at the vertices where the gradient
+    // of a straight 0-form lives; the chain rule reads the grid Jacobian.
+    const Perturbed P{2, Real(0.1)};
+    for (bool flux : {true, false}) {
+        Real e[2];
+        for (int g = 0; g < 2; ++g) {
+            const PetscInt N = 32 << g; // 16 -> 32 is pre-asymptotic for fluxes (1.6)
+            const auto M = polynomial_manifold(2, {true, true, true}, P.map(), [](auto& o) { o.degree = 1; },
+                                               {N, N, N});
+            const auto U = test::smooth_velocity();
+            const auto XS = velocity_space(M, flux);
+            const Form X = XS->from_vector_field(test::vector_of(U, 2), velocity_kind(flux), {6});
+            const Form got = (*VelocityGradient::create(XS, M->space(0, Orientation::Straight)))(X);
+            const auto PS = M->space(FormType{0, Orientation::Straight, Bundle::trivial(4)});
+            const Form want = PS->from_function(gradient_of(U, 2), FieldKind::Components);
+            e[g] = test::diff_max(got, want) / want.norm_max();
+        }
+        EXPECT_GT(std::log2(e[0] / e[1]), 1.8) << (flux ? "flux" : "vector") << ": errors " << e[0] << ", " << e[1];
+    }
 }
 
 TEST(CurvilinearVelocityGradient, LieDerivativeOfVectorsGivesTheBracket)

@@ -16,7 +16,8 @@
 // (default) or "aniso" (box lengths 1, 0.5, 2: dx != dy != dz), and
 // geometry "rectilinear" (default), "perturbed" (the periodic sine-perturbed
 // AnalyticGeometry of the mapped-geometry tests, eps 0.1; grid and lengths
-// ignored), "polynomial" (its PolynomialGeometry interpolant of degree 3) or
+// ignored), "polynomial" (its PolynomialGeometry interpolant of degree 3;
+// "polynomial1" and "polynomial2" for degrees 1 and 2) or
 // "annulus" (polar or cylindrical coordinates on r in [1, 2], theta in
 // [0, pi/2], with inflow data; grid gives the reference layout, lengths
 // ignored). On mapped geometries the extrusion runs on the reference grid.
@@ -62,9 +63,11 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
             op.map = P.map();
             op.jacobian = P.jacobian();
         }, {N, N, N}, m, width);
-    else if (geometry == "polynomial")
-        M = mp::polynomial_manifold(n, {true, true, true}, P.map(), [](auto& op) { op.degree = 3; }, {N, N, N}, m,
-                                    width);
+    else if (geometry.rfind("polynomial", 0) == 0) {
+        const int degree = geometry == "polynomial1" ? 1 : geometry == "polynomial2" ? 2 : 3;
+        M = mp::polynomial_manifold(n, {true, true, true}, P.map(), [degree](auto& op) { op.degree = degree; },
+                                    {N, N, N}, m, width);
+    }
     else if (geometry == "annulus")
         M = mp::analytic_manifold(n, {false, false, false}, [&](auto& op) {
             mp::annulus(n, op);
@@ -149,7 +152,7 @@ int main(int argc, char** argv)
                                           : test::AxisLayout::UniformPrimal;
         aniso = argc > 7 && std::strcmp(argv[7], "aniso") == 0;
         geometry = argc > 8 ? argv[8] : "rectilinear";
-        if (geometry == "perturbed" || geometry == "polynomial") periodic = true;
+        if (geometry == "perturbed" || geometry.rfind("polynomial", 0) == 0) periodic = true;
         if (geometry == "annulus") periodic = false;
         const GridMapping m = twisted ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
         PetscPrintf(PETSC_COMM_WORLD, "%-3s %-2s %-6s %-9s %-2s | %-28s | %-28s\n", "n", "k", "X", "recon", "u",

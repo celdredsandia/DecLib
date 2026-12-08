@@ -99,7 +99,7 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
                     if (mapped) {
                         std::vector<Real> xi(static_cast<std::size_t>(n)), J(static_cast<std::size_t>(n * n));
                         for (int c = 0; c < n; ++c) xi[c] = (T >> c) & 1u ? G[c].centre(tgt[c]) : G[c].vertex(tgt[c]);
-                        mapped->jacobian(xi, J);
+                        stag::grid_jacobian(*mapped, xi, J);
                         for (int c = 0; c < n; ++c) {
                             Real col[3] = {0, 0, 0};
                             col[c] = 1;

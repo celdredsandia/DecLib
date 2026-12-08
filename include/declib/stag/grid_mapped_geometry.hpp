@@ -110,6 +110,25 @@ public:
     [[nodiscard]] const RectilinearGeometry<Dim>& reference_geometry() const;
 
     /**
+     * @brief The Jacobian at reference points, smooth from one point of the
+     *        grid to the next.
+     *
+     * The operators that convert between reference and physical velocities
+     * (the interior product, VelocityGradient) read \f$J\f$ at the points of
+     * the grid. For a smooth map (AnalyticGeometry) that is jacobian(). A
+     * piecewise map (PolynomialGeometry) has one Jacobian per element, which
+     * jumps across element boundaries by \f$O(h^p)\f$, a first-order error
+     * for degree 1, while the positions of corresponding points of
+     * neighbouring cells are smooth samples. There the columns of \f$J\f$
+     * are sixth-order differences of \f$\Phi\f$ along the reference axes,
+     * from the seven points \f$\hat x + m h_b e_b\f$ (centred, shifted
+     * inside at non-periodic boundaries; reference spacing \f$h_b\f$).
+     * @param xi Reference coordinates, \f$n\f$ per point.
+     * @param J  Row-major \f$n \times n\f$ matrices, one per point.
+     */
+    void grid_jacobian(std::span<const Real> xi, std::span<Real> J) const;
+
+    /**
      * @brief Barycentre of a primal cell: \f$\int_\sigma x\, dA / |\sigma|\f$.
      * @param axes Axes the cell spans (bit mask; 0 for a vertex).
      * @param index Element index of the cell (ghost indices allowed).
@@ -182,5 +201,11 @@ private:
  *        a structured mapped geometry, or null for any other geometry.
  */
 [[nodiscard]] const declib::Geometry* reference_geometry(const declib::Geometry& geometry);
+
+/**
+ * @brief GridMappedGeometry::grid_jacobian() of a structured mapped
+ *        geometry, MappedGeometry::jacobian() of any other.
+ */
+void grid_jacobian(const declib::MappedGeometry& geometry, std::span<const Real> xi, std::span<Real> J);
 
 } // namespace declib::stag
