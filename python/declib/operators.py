@@ -479,10 +479,11 @@ class VelocityGradient(LinearOperator):
     and values in ``Bundle.trivial(n * n)`` (scalar in 1D), with
     :math:`\partial_b X^a` at component ``a * n + b``. The values are point
     values at the cell centers. Second order on uniform grids and exact for
-    affine :math:`X`, up to the boundary. On a :class:`MappedGeometry` the
-    differences are taken on the reference grid and the chain rule with the
-    inverse Jacobian of the map gives the physical gradient: second order on
-    smooth maps, exact for affine :math:`X` on affine maps.
+    affine :math:`X`, up to the boundary. On a
+    :class:`~declib.geometry.MappedGeometry` the differences are taken on the
+    reference grid and the chain rule with the inverse Jacobian of the map
+    gives the physical gradient: second order on smooth maps, exact for
+    affine :math:`X` on affine maps.
     :class:`LieDerivative` uses it for forms valued in the tangent and
     cotangent bundles.
 
