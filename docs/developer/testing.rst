@@ -25,8 +25,9 @@ machines with fewer cores.
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
    and d, proxies, both cup products frozen on either side, every interior
-   product scheme frozen on either side and linearized, and the Lie
-   derivative for every scheme, in 1D–3D, both mappings, both orientations,
+   product scheme frozen on either side and linearized, the limited
+   (positive and mixing-ratio) linearizations, and the Lie
+   derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
@@ -300,6 +301,19 @@ machines with fewer cores.
    primal-hosted :math:`k`-forms, :math:`k \ge 1`, with essential conditions
    on every face or on the low faces. Rates are printed in the log.
 
+``test_limiter.cpp``
+   Bound-preserving limiters of the extrusion interior product: option
+   checks and scheme names; positivity of densities and the ratio bounds of
+   a mixing-ratio transport (local, global and relaxed) over SSPRK3 runs of
+   a near-vacuum step in 1D and 2D, against plain WENO5, which breaks them;
+   exact transport of a uniform ratio; the frozen linearizations in the
+   form and the vector field against ``apply``, their assembled matrices and
+   their adjoints (1D–3D, velocity order 4 in 2D and 3D); on smooth data,
+   that global or relaxed ratio bounds leave the reconstruction unchanged
+   while local bounds clip it, and that an unclipped mixing ratio gives the
+   form's own reconstruction (velocity orders 2, 4, 6); and the bounds with
+   the limited product correction of velocity orders 4 and 6 in 2D and 3D.
+
 ``test_interior.cpp``
    The extrusion interior product: convergence for every reconstruction
    (rates 2, 1, 3 and 5 for centered, upwind, WENO3 and WENO5 with a constant
@@ -434,6 +448,12 @@ through the Python interface: application, structure, ``as_linear`` against
 sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
+
+``python/tests/test_limiter.py`` checks the bound-preserving limiters
+through the Python interface: scheme names and option errors, forward Euler
+steps that keep positivity and the ratio bounds for every ``RatioBounds``,
+exact transport of a uniform ratio, and the contract of the frozen
+linearization and of the mixing-ratio Lie derivative.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and

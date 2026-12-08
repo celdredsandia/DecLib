@@ -306,6 +306,16 @@ simplicial meshes.
   on the dual complex of an open grid (cut cells); and the exact derivative
   of the WENO weights in the advected density.
 
+- Bound-preserving limiters (done: `FaceBound::Positive`, `MixingRatio`
+  with `RatioBounds::Local`, `Global`, `Relaxed`, and the fourth-order
+  product correction of velocity orders 4 and 6 limited through the face's
+  effective value). Left: a bar-state version (Kuzmin's
+  monolithic convex limiting) paired with a graph viscosity would allow the
+  full upwind CFL number instead of 1/((1 + c) kappa) of it. The limiter
+  derivative (and that of a smooth switch with a limiter) is left out of the
+  Jacobians. Mixing ratios of forms hosted on the dual complex of an open
+  grid (cut cells) are not supported.
+
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 

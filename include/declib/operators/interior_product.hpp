@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -104,6 +105,65 @@ enum class UpwindSwitch {
     Algebraic ///< \f$\theta = \tfrac12 (1 + u/\sqrt{u^2 + \delta^2})\f$: smooth, with algebraic tails.
 };
 
+/**
+ * @brief A bound that the limited face values of upwind-biased reconstructions keep.
+ *
+ * With FaceBound::Positive the face value \f$\hat a_f\f$ that a WENO
+ * reconstruction gives is blended with the upwind cell's density \f$a_u\f$ (the
+ * cell on the side the sign of \f$u\f$ picks, whatever the upwind switch),
+ * \f$\hat a_f \leftarrow a_u + \theta_f(\hat a_f - a_u)\f$, with the largest
+ * \f$\theta_f \in [0, 1]\f$ such that \f$0 \le \hat a_f \le \kappa\, a_u\f$
+ * (ExtrusionOptions::bound_kappa). Then a forward Euler step of
+ * \f$\partial_t \alpha + d\, i_X \alpha = 0\f$ keeps nonnegative densities
+ * nonnegative whenever \f$\kappa\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le |c|\f$
+ * in every cell \f$c\f$: the face values a cell exports never exceed
+ * \f$\kappa\f$ times its content, and those it imports are not negative.
+ * \f$\theta_f\f$ is computed from the form the reconstruction reads, like the
+ * WENO weights, and frozen with them in the linearizations, so the transport
+ * \f$w \mapsto d\, i_w \alpha\f$ with frozen weights stays linear, with an
+ * exact adjoint. This is algebraic flux correction with a per-face,
+ * time-step-free limiter (the low-order flux is the upwind one). The
+ * upwind reconstruction keeps the bound already; the centered one is not
+ * upwind-biased and cannot take it.
+ */
+enum class FaceBound {
+    None,    ///< No limiter.
+    Positive ///< \f$0 \le \hat a_f \le \kappa\, a_u\f$ for every component.
+};
+
+/**
+ * @brief Which bounds of the ratio \f$\sigma = \alpha / \rho\f$ a mixing-ratio
+ *        reconstruction keeps (see MixingRatio).
+ *
+ * For a face \f$f\f$ with upwind cell \f$i\f$ and downwind cell \f$j\f$ the
+ * limited ratio \f$\hat\sigma_f\f$ stays in
+ * \f[
+ *   [m_j, M_j] \cap [\sigma_i - c\,(M_i - \sigma_i),\ \sigma_i + c\,(\sigma_i - m_i)],
+ * \f]
+ * an interval that always contains \f$\sigma_i\f$, with \f$c\f$ =
+ * ExtrusionOptions::ratio_band. The first part keeps what cell \f$j\f$ imports
+ * within its bounds, the second keeps what cell \f$i\f$ exports from pushing
+ * its remaining ratio out of them. With densities kept positive
+ * (FaceBound::Positive) a forward Euler step then keeps
+ * \f$m_i \le \sigma_i' \le M_i\f$ under
+ * \f$(1 + c)\,\kappa\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le |c_i|\f$.
+ * The bounds \f$[m_i, M_i]\f$ are:
+ */
+enum class RatioBounds {
+    /// The smallest and largest \f$\sigma\f$ of the cell and its two neighbours along the
+    /// reconstruction axis, intersected with the global bounds: a local minimum and maximum principle,
+    /// at the cost of clipping smooth extrema to first order.
+    Local,
+    /// MixingRatio::lower and MixingRatio::upper: the invariant domain only, without clipping smooth
+    /// extrema if the bounds lie a little outside the range of the data.
+    Global,
+    /// The local bounds widened by ExtrusionOptions::ratio_relaxation times the largest
+    /// \f$|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|\f$ over the cell and its neighbours along the axis
+    /// (of order \f$h^2\f$ on smooth data), then intersected with the global bounds: full order on
+    /// smooth data, the global bounds everywhere.
+    Relaxed
+};
+
 /// @brief Construction options of an ExtrusionScheme.
 struct ExtrusionOptions {
     Reconstruction reconstruction = Reconstruction::Centered; ///< Face reconstruction.
@@ -143,6 +203,48 @@ struct ExtrusionOptions {
     UpwindSwitch upwind_switch = UpwindSwitch::Sign;
     /// @brief The width \f$\delta > 0\f$ of a smooth upwind switch, in units of velocity.
     Real switch_width = 0;
+    /// @brief The bound the face values keep (WENO reconstructions only; a no-op for the upwind one).
+    FaceBound bound = FaceBound::None;
+    /// @brief \f$\kappa \ge 1\f$ of FaceBound::Positive: the largest ratio of a face value to its upwind density.
+    Real bound_kappa = 2;
+    /// @brief The bounds of a mixing-ratio reconstruction (used with MixingRatio::carrier only).
+    RatioBounds ratio_bounds = RatioBounds::Local;
+    /// @brief \f$c > 0\f$ of RatioBounds: how far an exported ratio may lie from its upwind cell's, relative to
+    ///        that cell's distance to its bounds.
+    Real ratio_band = 1;
+    /// @brief The factor of the second differences that widens the local bounds in RatioBounds::Relaxed.
+    Real ratio_relaxation = 0.5;
+};
+
+/**
+ * @brief Mixing-ratio reconstruction of a density \f$\alpha\f$ carried by a density \f$\rho\f$.
+ *
+ * With a carrier the face value of \f$\alpha\f$ is
+ * \f$\hat\alpha_f = \hat\rho_f\, \hat\sigma_f\f$: \f$\hat\rho_f\f$ is the face value
+ * of \f$\rho\f$ with the same scheme (limited by its FaceBound), and
+ * \f$\hat\sigma_f\f$ the reconstruction of the ratio \f$\sigma = \alpha / \rho\f$
+ * of the cell densities, limited to the RatioBounds of the scheme. So
+ * \f$i_X \alpha = \hat\sigma\, i_X \rho\f$ face by face: \f$\alpha\f$ is transported by
+ * the mass flux of \f$\rho\f$, a uniform ratio is transported exactly, and
+ * the ratio keeps its bounds. For compressible Euler with \f$\alpha = s\f$
+ * the entropy density, the bounds \f$\rho > 0\f$ and \f$s \ge \sigma_{\min} \rho\f$ of
+ * the invariant domain become positivity of \f$\rho\f$ and
+ * \f$\sigma \ge \sigma_{\min}\f$; for moisture or tracers \f$\sigma\f$ is the
+ * mixing ratio. With the reconstruction frozen, \f$\hat\alpha_f\f$ is a linear
+ * function of \f$\alpha\f$ (weights \f$\hat\rho_f \lambda_m / \rho_m\f$ over the
+ * cells \f$m\f$ of the stencil, \f$\lambda\f$ the limited weights of
+ * \f$\hat\sigma_f\f$), so the linearizations keep their exact adjoints.
+ *
+ * The carrier is a twisted scalar \f$n\f$-form in the same space as
+ * \f$\alpha\f$, held by reference and read wherever \f$\alpha\f$ is (as the
+ * reference of a linearization too, at its current value), positive on
+ * the cells the stencils read; cells where it is not are left out of the
+ * ratio stencils.
+ */
+struct MixingRatio {
+    const Form* carrier = nullptr;                               ///< The density \f$\rho\f$, or null (no mixing ratio).
+    Real lower = -std::numeric_limits<Real>::infinity();         ///< Global lower bound of \f$\sigma\f$.
+    Real upper = std::numeric_limits<Real>::infinity();          ///< Global upper bound of \f$\sigma\f$.
 };
 
 /**
@@ -245,6 +347,19 @@ public:
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme);
 
+    /**
+     * @brief Build \f$i_X\f$ with a mixing-ratio reconstruction of the form (see MixingRatio).
+     * @throws TypeError unless @p form_space holds twisted scalar \f$n\f$-forms
+     *         without cut cells, the carrier is in @p form_space, and the
+     *         scheme is an upwind or WENO ExtrusionScheme.
+     */
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+           MixingRatio mixing_ratio);
+
+    /// @brief The mixing-ratio reconstruction (a null carrier without one).
+    [[nodiscard]] const MixingRatio& mixing_ratio() const noexcept;
+
     /// @brief How the vector field is represented.
     [[nodiscard]] VectorRepresentation representation() const noexcept;
 
@@ -322,7 +437,8 @@ public:
     [[nodiscard]] std::string name() const override;
 
 private:
-    InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme);
+    InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+                    MixingRatio mixing_ratio);
 
     SpacePtr vector_space_;
     SpacePtr form_space_;
@@ -330,6 +446,7 @@ private:
     std::shared_ptr<const InteriorScheme> scheme_;
     VectorRepresentation representation_ = VectorRepresentation::Flux;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
+    MixingRatio mixing_ratio_;
 
 public:
     /// @cond INTERNAL
