@@ -233,11 +233,13 @@ and `h_a` depending on `xi_a` only.
 3. **Boundary stars.** `BoundaryHodgeStar` with the diagonal scheme on the
    walls of orthogonal maps (the boundary faces are coordinate surfaces,
    so the surface metric is diagonal too), with materials.
-4. **High-order stars on separable maps.** The tensor-product PAM and SBP
-   stars carry over to separable maps with 1D metric factors per axis
-   (each 1D deconvolution acts on densities relative to the mapped 1D
-   measures). General orthogonal maps (Lamé coefficients varying across
-   axes) need a study first (O4).
+4. **High-order stars on orthogonal maps** (O4: general orthogonal maps).
+   The tensor-product PAM and SBP stars carry over to separable maps with
+   1D metric factors per axis (each 1D deconvolution acts on densities
+   relative to the mapped 1D measures); on general orthogonal maps the
+   Lamé coefficients vary across axes, so the factors become functions of
+   the transverse position, and the PR establishes the order (study, then
+   implementation).
 5. **Cheaper metric paths.** Where the general code applies `J`, `J^{-1}` or
    `det J`, orthogonal maps store `h_a` and `R` instead: the velocity
    conversion `J^{-1} X = diag(1/h) R^T X` of the extrusion, the flux
@@ -246,32 +248,29 @@ and `h_a` depending on `xi_a` only.
    memory (n + n^2 instead of n^2 per point for `J` and `J^{-1}`; only `h_a`
    for separable maps).
 6. **Separable maps** (B.4) as a constructor: per-axis maps
-   `f_a(xi_a)` (`AnalyticGeometry::separable`) and per-axis coordinate
-   arrays for `PolynomialGeometry`, with `R = I` and exact 1D metric data,
-   XDMF `RectMesh` output and `declib.post` support.
+   `f_a(xi_a)` (`AnalyticGeometry::separable`), with `R = I` and exact 1D
+   metric data, XDMF `RectMesh` output and `declib.post` support.
+   `PolynomialGeometry` throws for a declared orthogonality (O3).
 7. **Checkpoints, Python, docs.** The orthogonal flag and the separable
    per-axis data in checkpoints; Python mirrors; a section of
    `structured-grids.rst` (what orthogonality enables, how it is declared
    and checked, measured rates); the diagonal star and material pages say
    which schemes accept which materials on which geometries.
 
-**Open questions for the review:**
+**Decisions** (Chris, thread, 2026-12-08):
 
-- O1. **Tensor frame:** diagonal-tensor components in the grid frame (along
-  the coordinate lines, proposed), or Cartesian components that must be
-  diagonal in the grid frame (checked)?
-- O2. **Detection:** keep the declared-and-checked flag (proposed), or also
-  detect orthogonality automatically when it is not declared?
-- O3. **CG interpolants of orthogonal maps:** a `PolynomialGeometry` of a
-  polar map is orthogonal only up to its interpolation error (bilinear
-  cells are not). Accept a declared orthogonality there with a tolerance
-  that scales with `h^p` (proposed), or require exact orthogonality?
-- O4. **High-order stars:** separable maps only in this step (proposed),
-  with general orthogonal maps as a later study?
-- O5. **Default scheme on orthogonal maps:** keep `Diagonal` (N.4,
-  proposed)?
-- O6. **Split:** one PR for items 1-3 and 5-7, and item 4 as a second PR
-  (proposed)?
+- O1. **Tensor frame:** diagonal-tensor components in the grid frame,
+  along the coordinate lines.
+- O2. **Detection:** declared and checked, no automatic detection.
+- O3. **CG interpolants:** only analytic maps can be orthogonal.
+  `PolynomialGeometry` throws when `orthogonal` is declared, because its
+  cells are not actually orthogonal (its option goes away or throws;
+  checkpoints of orthogonal analytic maps reload as non-orthogonal, as now).
+- O4. **High-order stars:** on general orthogonal maps, not only separable
+  ones (Lamé coefficients varying across axes; the design of the 1D
+  deconvolutions with metric factors is part of that PR).
+- O5. **Default scheme:** stays `Diagonal`.
+- O6. **Split:** one PR for items 1-3 and 5-7, a second PR for item 4.
 
 ## C. Geometry from an analytic map (1a)
 
@@ -947,10 +946,12 @@ follow the steps they list.
 
 9. Orthogonal mapped grids as a special case (B.5): materials with the
    diagonal star (`pair_average()` on orthogonal maps), diagonal boundary
-   stars, high-order stars on separable maps, the cheaper metric paths,
+   stars, high-order stars on general orthogonal maps, the cheaper metric paths,
    separable-map constructors, checkpoints, Python and docs. Added by Chris
-   on 2026-12-08; open questions O1-O6 in B.5. Deletes this file and
-   updates `TODO.md`.
+   on 2026-12-08; his decisions O1-O6 in B.5 (two PRs: item 4, the
+   high-order stars on general orthogonal maps, is the second). Analytic
+   maps only: `PolynomialGeometry` throws for a declared orthogonality. The
+   second PR deletes this file and updates `TODO.md`.
 
 ## N. Decisions
 

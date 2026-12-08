@@ -182,7 +182,7 @@ Still to do on mapped geometries, by plan step:
 - orthogonal mapped grids as a special case (step 9, plan section B.5):
   materials with the diagonal star (`pair_average` throws `TypeError`; the
   Galerkin, discrete geometric and metric-averaged stars take them),
-  diagonal boundary stars, high-order stars on separable maps, cheaper
+  diagonal boundary stars, high-order stars on general orthogonal maps, cheaper
   metric paths, separable-map constructors;
 - multi-dimensional block-stencil reconstructions, for the cross terms of
   strongly deforming flows in 2D and 3D, selectable on rectilinear and
