@@ -1,0 +1,28 @@
+
+order 4/2: block 3 points x 4 nodes, 0 free parameters
+  Hc (points; wall point first): [0.111111 0.875    1.013889]
+  Hn (nodes; wall node first):   [0.354167 1.229167 0.895833 1.020833]
+  implied dual vertices (cumulative Hn): [0.354167 1.583333 2.479167 3.5     ]  [uniform: 0.5 1.5 2.5; shifted: 0.2887 ...]
+  Poisson dirichlet: N=256 error 1.6e-07, rates [3.06 3.03 3.02]
+  Poisson neumann  : N=256 error 1.5e-07, rates [3.04 3.03 3.01]
+  K symmetric: 3e-14; star_1 interior rows vs true dual 0-cochain: order 2.00
+
+order 6/3: block 5 points x 7 nodes, 4 free parameters
+  Hc (points; wall point first): [0.130794 0.835938 1.044965 0.986146 1.002158]
+  Hn (nodes; wall node first):   [0.310093 1.426245 0.536126 1.364793 0.816685 1.052631 0.993427]
+  implied dual vertices (cumulative Hn): [0.310093 1.736338 2.272464 3.637257]  [uniform: 0.5 1.5 2.5; shifted: 0.2887 ...]
+  Poisson dirichlet: N=256 error 2.1e-09, rates [4.07 4.03 4.01]
+  Poisson neumann  : N=256 error 2.1e-09, rates [4.07 4.03 4.01]
+  K symmetric: 1e-13; star_1 interior rows vs true dual 0-cochain: order 2.00
+order 4: de Rham data, vs same reading          N=256 1.6e-03 rates [1.03 1.02 1.01]
+order 4: norm-weighted data, vs same reading    N=256 9.0e-08 rates [3.05 3.03 3.01]
+order 4: norm-weighted data, vs point values    N=256 1.6e-03 rates [1.03 1.02 1.01]
+order 4: const preserved by S^T Hc              N=256 1.9e-14 rates 
+order 6: de Rham data, vs same reading          N=256 2.6e-03 rates [1.04 1.02 1.01]
+order 6: norm-weighted data, vs same reading    N=256 9.5e-10 rates [4.27 4.17 4.1 ]
+order 6: norm-weighted data, vs point values    N=256 2.6e-03 rates [1.05 1.02 1.01]
+order 6: const preserved by S^T Hc              N=256 6.4e-14 rates 
+order 4/2 2D dirichlet: N=64 1.1e-05, rates [3.03 3.02]
+order 4/2 2D neumann  : N=64 1.1e-05, rates [3.02 3.01]
+order 6/3 2D dirichlet: N=64 5.5e-07, rates [4.26 4.06]
+order 6/3 2D neumann  : N=64 5.5e-07, rates [4.49 4.06]
