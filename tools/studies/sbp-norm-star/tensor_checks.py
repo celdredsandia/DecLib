@@ -1,4 +1,4 @@
-"""Tensor-product checks of the SBP star tables in 2D and 3D, and the choice of the order-6 margin.
+"""Tensor-product checks of the SBP star tables in 2D and 3D.
 
 Uses the factors of `tools/generate_sbp_star.py` on [0, 1]^n (NumPy only). Primal-hosted problems, so data
 are de Rham maps and results are compared with de Rham maps (relative max error):
@@ -12,7 +12,6 @@ are de Rham maps and results are compared with de Rham maps (relative max error)
   wall edges, delta u on the wall vertices). Conjugate gradients, matrix free.
 
     python3 tensor_checks.py             # the checks (both layouts, both orders)
-    python3 tensor_checks.py --margins   # order-6 selection rule sweep (errors, weights, stiffness)
 """
 import argparse
 import os
@@ -315,27 +314,6 @@ def checks():
                     print(f"  {dim}D 1-form Hodge Laplacian {data:9s} N={Ns[-1]}: {rates(E, Ns)}")
 
 
-def margins():
-    """Order-6 selection rule sweep: block-size weight alpha and weight floor (fraction of the optimum)."""
-    for layout in gen.LAYOUTS:
-        print(f"{layout}, order 6/3 (periodic interior stiffness {gen.stiffness(None, 6, None):.2f})")
-        for alpha in (0.0, 1.0, 10.0, 30.0, 100.0, 1e4):
-            for mg in ((0.25, 0.5, 1.0) if layout == "uniform_dual" else (0.5,)):
-                blk = gen.find_block(6, layout, mg, alpha)
-                _, A, _ = gen.factors(64, 6, blk)
-                ev = np.linalg.eigvalsh(A)
-                wmin = min(blk[1].min(), blk[2].min())
-                u, grad, f = fields0(2)
-                e = [rates([poisson0([Axis(N, 6, layout, blk) for _ in range(2)], bcs, u, grad, f)
-                            for N in (32, 64, 128)]) for bcs in (["dirichlet"] * 2, ["neumann"] * 2)]
-                e.append(rates([hodge1([Axis(N, 6, layout, blk) for _ in range(2)], "natural") for N in (16, 32, 64)]))
-                print(f"  alpha {alpha:7g} margin {mg:4.2f}: smallest weight {wmin:.3f}, A in [{ev.min():.3f}, "
-                      f"{ev.max():6.2f}], stiffness {gen.stiffness(64, 6, blk):6.2f}; 2D Dirichlet {e[0]}; "
-                      f"2D Neumann {e[1]}; 2D 1-form natural {e[2]}")
-
-
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--margins", action="store_true")
-    args = ap.parse_args()
-    margins() if args.margins else checks()
+    argparse.ArgumentParser(description=__doc__.split("\n")[0]).parse_args()
+    checks()

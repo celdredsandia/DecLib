@@ -81,55 +81,58 @@ Asked for in review (2026-12-08). Nodes x_0 = 0, x_j = j + 1/2; points c_k = k; 
 
 ## Tables, selection rule and tensor-product checks
 
-`tools/generate_sbp_star.py` replaces `stag_sbp.py` for the library: same conditions, NumPy only (the linear and
-quadratic programs of the selection rule are solved by enumerating active sets), and the blocks are solved in
-rational arithmetic once the free values are fixed, so every condition holds to round-off and the order-4 tables
-are exact fractions. `tensor_checks.py` checks the tables in 2D and 3D. Outputs: `results-generator.txt`,
-`results-tensor.txt`, `results-margins.txt`.
+`tools/generate_sbp_star.py` replaces `stag_sbp.py` for the library: same conditions, NumPy only, and the blocks
+are solved in rational arithmetic once the free values are fixed, so every condition holds to round-off.
+`tensor_checks.py` checks the tables in 2D and 3D. Outputs: `results-generator.txt`, `results-tensor.txt`.
 
-Order-6 selection rule. The smallest degree-4 residual alone (the rule of `stag_sbp.py`) gives `UniformDual`
-wall rows of the edge factor with entries up to 91 and a 0-form Laplacian whose spectral radius is 66 times that
-of the interior stencil (406 h^-2 against 6.2 h^-2); on `UniformPrimal` it is 5 times (30 h^-2). Explicit time
-steps scale with the inverse of that radius, and the inverse star's Krylov solve with the spread of the edge
-factor. Adding the size of the `Q` wall block to the objective fixes it:
+### Stiffness decides the blocks (Chris, 2026-12-08: "minimize stiffness wherever possible")
 
-    minimise |degree-4 residual|^2 + alpha |Q block|^2,  every wall norm weight >= margin * (largest smallest weight)
+Stiffness here is the spectral radius of the 0-form Laplacian `Hn^-1 d^T A d` times h^2; explicit time steps
+scale with its inverse. The interior stencils give 5.44 (order 4) and 6.17 (order 6). The minimal blocks of the
+earlier sections are stiffer: 9.2 and 29.5 for the unique order-4 blocks (`UniformPrimal`, `UniformDual`); at
+order 6 the smallest-residual choice gives 30 and 406, and the smallest stiffness the 5 x 7 block allows is
+6.15 on `UniformPrimal` but 19 on `UniformDual`.
 
-| layout | alpha | margin | smallest weight | eigenvalues of A | stiffness (h^2 rho) | 2D Dirichlet N=128 | 2D 1-form N=64 |
+Stage 1 of the rule (smallest stiffness with every wall weight >= 0.05 and the smallest eigenvalue of `A` >= 0.1)
+on larger blocks:
+
+| | 3x4 | 4x5 | 4x6 | 5x6 | 5x7 | 6x8 | 6x9 |
 |---|---|---|---|---|---|---|---|
-| UniformPrimal | 0 | any | 0.131 | 0.19 .. 8.4 | 30.2 | 3.4e-8 | 2.7e-5 |
-| UniformPrimal | 30 | any | 0.131 | 0.33 .. 2.3 | 7.8 | 8.1e-8 | 6.1e-5 |
-| UniformPrimal | 100 | any | 0.131 | 0.42 .. 2.0 | 6.4 | 9.5e-8 | 7.3e-5 |
-| UniformDual | 0 | 0.5 | 0.165 | 0.10 .. 91 | 406 | 1.7e-7 | 1.2e-4 |
-| UniformDual | 30 | 0.5 | 0.165 | 0.084 .. 9.5 | 34.0 | 1.4e-7 | 1.0e-4 |
-| UniformDual | 100 | 0.5 | 0.165 | 0.032 .. 8.2 | 25.9 | 1.5e-7 | 1.7e-4 |
-| UniformDual | 10^4 | 0.5 | 0.165 | 0.005 .. 8.1 | 25.2 | 2.8e-6 | 1.7e-3 |
+| UniformPrimal order 4 | 9.18 (unique) | 5.49 | 5.49 | 5.49 | 5.49 | 5.49 | |
+| UniformDual order 4 | 29.5 (unique) | 5.49 | 5.49 | 5.49 | | | |
+| UniformPrimal order 6 | | | | | 6.15 | 6.15 | 6.15 |
+| UniformDual order 6 | | | | | 19.0 | 6.37 | 6.16 |
 
-Chosen: alpha = 30, margin = 0.5. On `UniformDual` it keeps the errors of the residual rule (slightly better)
-with a 12 times smaller spectral radius, close to the 29.5 of the unique order-4 block on that layout; larger
-alpha shrinks the smallest eigenvalue of the edge factor and the errors grow. On `UniformPrimal` it trades a
-factor 2 in error for a factor 4 in stiffness. On `UniformPrimal` the margin never binds (the smallest weight,
-Hc_0 = 0.131, is the same for every choice); on `UniformDual` it binds on Hn_2.
+So the smallest blocks that reach the interior stiffness are 4 x 5 at order 4 and 5 x 7 / 6 x 9 at order 6.
+Stage 2 then takes the smallest degree-(p + 1) residual within 1% of that stiffness.
 
-Tables. The edge factor's wall rows reach further than its interior stencil at order 6: radius 5 in the first
-row against 4 in the interior (2 and 2 at order 4). Wall rows: 3 (order 4) and 6 (order 6) for the edge factor,
-4 and 7 for the vertex factor. Smallest bounded axis for which the tables reproduce the operator: 8 cells
-(order 4) and 14 (order 6), on both layouts.
+Effect, against the earlier choice (minimal blocks; order 6 with the residual rule plus a block-size penalty):
 
-Tensor-product checks (relative max error against the de Rham map, rates over the last two refinements):
+| | stiffness before / now | 2D Dirichlet N=128 before / now | 2D 1-form N=64 before / now |
+|---|---|---|---|
+| UniformPrimal 4/2 | 9.2 / 5.5 | 1.4e-6 / 2.7e-7 | 3.0e-5 / 7.4e-6 |
+| UniformDual 4/2 | 29.5 / 5.5 | 4.6e-6 / 2.4e-6 | 8.4e-5 / 2.9e-5 |
+| UniformPrimal 6/3 | 7.8 / 6.2 | 8.1e-8 / 2.6e-8 | 6.1e-5 / 2.3e-5 |
+| UniformDual 6/3 | 34 / 6.2 | 1.4e-7 / 7.9e-7 | 1.0e-4 / 6.0e-4 |
 
-| | UniformPrimal 4/2 | UniformPrimal 6/3 | UniformDual 4/2 | UniformDual 6/3 |
-|---|---|---|---|---|
-| 2D 0-form Poisson, Dirichlet / Neumann / mixed, N=128 | 1.4e-6, 3.0 | 8.1e-8, 4.1 | 4.6e-6, 3.0 | 1.4e-7, 4.2 |
-| 3D 0-form Poisson, Dirichlet / Neumann / mixed, N=64 | 1.1e-5, 3.0 | 1.9e-6, 4.3 | 3.8e-5, 3.0 | 3.9e-6, 4.5 |
-| 2D 1-form Hodge Laplacian, natural / essential, N=64 | 3.0e-5, 3.0 | 6.1e-5, 2.9 | 8.4e-5, 2.9 | 1.0e-4, 2.9 |
-| 3D 1-form Hodge Laplacian, natural / essential, N=32 | 2.4e-4, 2.7-3.0 | 4.5e-4, 2.5-2.8 | 6.3e-4, 2.8 | 7.7e-4, 2.5-2.7 |
+On three of the four tables the least stiff block is also more accurate. On `UniformDual` at order 6 it costs a
+factor 5 to 6 in error (3D 1-form Hodge Laplacian at N=32: 4.2e-3 against 7.7e-4, and still pre-asymptotic
+there, rate 2.4 natural / 1.9 essential); the eigenvalue floor of `A` binds there, and the optimiser found no
+feasible block with a floor of 0.3.
 
-- 0-form Poisson keeps the 1D rates (3 and 4) in 2D and 3D, with Dirichlet, Neumann and mixed data. The
-  Neumann data are the flux weighted by the vertex factors of the axes in the wall (the boundary star of the
-  primal boundary reduction).
-- The Hodge Laplacian of 1-forms converges at third order at both orders. In 1D it is the gradient of a
-  Neumann 0-form problem: the 0-form error at order 6 is fourth order but concentrated at the walls, and its
-  difference quotient is third order there (interior rows are fourth order or better). So order 6 does not
-  improve 1-forms over order 4 in the max norm; the order-6 errors are even 1.5 to 2 times larger at these
-  sizes.
+Tables. The wall rows of the edge factor reach further than its interior stencil: radius 3 at order 4 (interior
+2), 5 on `UniformPrimal` and 7 on `UniformDual` at order 6 (interior 4). Wall rows of the edge factor: 4 (order
+4), 6 and 8 (order 6); of the vertex factor: 5, 7 and 9. Smallest bounded axis for which the tables reproduce
+the operator: 10 cells (order 4), 14 (`UniformPrimal` order 6), 18 (`UniformDual` order 6).
+
+### Tensor-product checks
+
+Relative max error against the de Rham map, rates over the last two refinements; see `results-tensor.txt` for
+every case. 0-form Poisson keeps the 1D rates (3 and 4) in 2D and 3D, with Dirichlet, Neumann and mixed data.
+The Neumann data are the flux weighted by the vertex factors of the axes in the wall (the boundary star of the
+primal boundary reduction).
+
+The Hodge Laplacian of 1-forms converges at third order at both orders, with natural and essential data. In
+1D it is the gradient of a Neumann 0-form problem: the 0-form error at order 6 is fourth order but concentrated
+at the walls, and its difference quotient is third order there (interior rows are fourth order or better). So
+order 6 does not improve 1-forms over order 4 in the max norm.
