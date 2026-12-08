@@ -335,7 +335,9 @@ TEST(AnalyticGeometry, OperatorSupport)
         EXPECT_FALSE(M->geometry().is_orthogonal());
         EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight)), TypeError);
         const auto X = M->space(n - 1, Orientation::Twisted);
-        EXPECT_THROW((void)InteriorProduct::create(X, M->space(1, Orientation::Straight), ExtrusionScheme::create({})), TypeError);
+        // The extrusion runs on the reference grid of a mapped geometry
+        // (test_curvilinear_extrusion.cpp checks it).
+        EXPECT_NO_THROW((void)InteriorProduct::create(X, M->space(1, Orientation::Straight), ExtrusionScheme::create({})));
         EXPECT_THROW((void)Material::constant(M->geometry().shared_from_this(), 2.0)->pair_weights(1, Complex::Primal),
                      TypeError);
     }
