@@ -106,7 +106,8 @@ direction. Chris's decisions are in its section J.
     12 moved vertices;
     a summation-by-parts variant with norm weights reaches it in the
     operator sense, on both uniform layouts (plan in
-    `TODO-sbp-norm-star.md`, study in `tools/studies/sbp-norm-star/`);
+    `TODO-sbp-norm-star.md`, tables from `tools/generate_sbp_star.py`,
+    study in `tools/studies/sbp-norm-star/`);
   - with the uniform layouts' fixed measures, symmetric blocks cannot be
     pointwise accurate to half the interior order (moment obstruction), so
     those layouts keep the symmetric truncation (first order at the walls);
