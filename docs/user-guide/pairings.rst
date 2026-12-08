@@ -113,7 +113,9 @@ the Whitney interpolants, and with ``sparse_from`` on the other complex
 :math:`M` is the inverse of a mass matrix, a Krylov solve. The discrete
 geometric star (:ref:`discrete-geometric-hodge-star`) gives the same
 structure, with the piecewise-uniform basis functions in place of the
-Whitney forms, and an inner product that is exact for uniform fields.
+Whitney forms, and an inner product that is exact for uniform fields; so
+does the metric-averaged star (:ref:`metric-averaged-hodge-star`), with a
+point stencil from the metric.
 
 .. code-block:: cpp
 

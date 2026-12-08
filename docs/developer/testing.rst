@@ -31,8 +31,8 @@ machines with fewer cores.
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
    ``Form::copy_boundary_values_from``. It also covers material Hodge stars,
-   both directions of the Galerkin and discrete geometric stars (with and
-   without a material, on
+   both directions of the Galerkin, discrete geometric and metric-averaged
+   stars (with and without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
    bundle-valued) with their codifferentials and Hodge Laplacians, and
    the weighted mass, codifferential and Hodge Laplacian, the velocity
@@ -150,6 +150,20 @@ machines with fewer cores.
    the de Rham map on curved maps and second-order Poisson problems; a
    constant diagonal tensor reproducing a linear change of variables and
    piecewise-constant materials.
+``test_metric_averaged_star.cpp``
+   The metric-averaged Hodge star: it builds on non-orthogonal maps; the
+   positivity check (accepted on the curved test maps, where the 3D
+   diagonal dominance bound fails and the eigenvalue estimate decides, and
+   on a shear; a nearly degenerate shear throws ``TypeError``); exactness
+   for uniform fields on sheared grids, periodic and bounded, every degree
+   and both mappings (errors on CG2 cells printed); equality with the
+   diagonal star on orthogonal geometries (every rectilinear layout and the
+   polar annulus, both directions); :math:`\star\star = \pm 1` through
+   the inverse, symmetry and positivity in the pairing, the codifferential
+   as the exact adjoint of :math:`d`; assembled and transposed actions;
+   convergence of the star of the de Rham map on curved maps and
+   second-order Poisson problems; a constant diagonal tensor reproducing a
+   linear change of variables and piecewise-constant materials.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with

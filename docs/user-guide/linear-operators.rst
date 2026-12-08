@@ -272,8 +272,8 @@ mapped geometry with an orthogonal map such as polar coordinates or a
 stretched grid, where the measures are those of the curved cells (see
 :doc:`structured-grids`); on any other mapped geometry it throws
 :cpp:class:`declib::TypeError`. Higher-order stars, and the Galerkin and
-discrete geometric stars, which work on any mapped geometry, are described
-below.
+discrete geometric and metric-averaged stars, which work on any mapped
+geometry, are described below.
 
 .. code-block:: python
 
@@ -658,6 +658,134 @@ on the annulus.
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
    L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
 
+.. _metric-averaged-hodge-star:
+
+Metric-averaged Hodge star
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``HodgeScheme::MetricAveraged`` (``HodgeOptions::metric_averaged()``)
+generalizes the C-grid conversion of Toy and Nair (*Mon. Wea. Rev.*
+145(3), 2017) between covariant and contravariant components to every
+degree in one to three dimensions. It is a point stencil, not a cell
+matrix: the diagonal star corrected by the metric's off-diagonal terms,
+averaged from the nearest neighbours. Like the Galerkin and discrete
+geometric stars it works on every rectilinear and structured mapped
+geometry, in both directions, with materials; it is the cheapest of the
+three to build and has the smallest stencil.
+
+**Definition.** In reference coordinates the star of a :math:`k`-form is
+:math:`(\star\alpha)_{A^c} = s_A \sum_B \kappa_{AB}\,\alpha_B` with
+:math:`\kappa_{AB} = \sqrt g\,\det (g^{-1})_{AB}`, the :math:`k`-th compound
+of the inverse metric (the :math:`k\times k` minor with rows :math:`A` and
+columns :math:`B`) times the volume element. For a source cell :math:`a`
+spanning the axes :math:`A`, the stored star is :math:`s_A M` with
+
+.. math::
+
+   M_{aa} = \frac{|\star a|}{|a|}\, \kappa_{AA}\sqrt{\frac{G_A}{G_{A^c}}}
+          = \frac{|\star a|}{|a|}\sqrt{\frac{G_A\, G_{A^c}}{g}},
+   \qquad
+   M_{ab} = \sum_U w_a w_b\, \frac{|U|\, \kappa_{AB}(x_U)}{|a|_{\mathrm{ref}}\, |b|_{\mathrm{ref}}},
+
+where :math:`|\star a|/|a|` is the diagonal star (the geometry's measures),
+:math:`G_A` the Gram determinant of the columns :math:`A` of the Jacobian,
+read at the centre of the pair, so the factor
+:math:`\sqrt{G_A G_{A^c}/g} \ge 1` measures the non-orthogonality
+(:math:`1/\sin\theta` for 2D edges). The cross terms couple :math:`a` with
+the source cells :math:`b` spanning :math:`B = A - p + q` (:math:`p \in A`,
+:math:`q \notin A`: one axis swapped) that share a source
+:math:`(k+1)`-cell :math:`U` spanning :math:`A + q` with it. :math:`U` has
+two faces of each kind, so every pair of swapped axes gives four neighbours
+(Toy and Nair's four-point average in 2D, and one such average in each
+plane in 3D), with weights :math:`w = 1/2`; :math:`|U|` is the reference box
+of :math:`U` times its complementary cell, :math:`x_U` its centre, and
+:math:`|a|_{\mathrm{ref}}` the reference measure of :math:`a`. Degrees 0
+and :math:`n` are diagonal. The metric is read from the map's Jacobian at
+those points (Toy and Nair average :math:`\sqrt g` from cell centres
+instead). :math:`M` is symmetric by construction: the pair :math:`(a, b)`
+meets the same :math:`U` from both sides.
+
+**Exactness and reductions.** On an orthogonal geometry
+:math:`\kappa_{AB} = 0` for :math:`A \ne B` and the factor is 1, so the star
+*is* the diagonal star (every layout, polar maps, stretched grids). On an
+affine map (constant metric) it is exact for uniform fields, on periodic
+and bounded grids, every degree, both directions: the four-point averages
+reproduce a uniform field and at a wall the single shared cell :math:`U`
+(half the weight) meets the half dual cell. On curved cells it is not
+exact for uniform fields (it is second order, like the Galerkin star).
+
+**Walls.** The boxes follow the cut cells: a box that crosses a wall stops
+there. For dual sources a shared cell :math:`U` whose face on the wall side
+is an extended boundary cell (not a dof) gives its weight 1 to the other
+face, so the star never reads boundary data.
+
+**Positive definiteness.** With a constant metric the star is positive
+definite on every grid: per Fourier mode its symbol is
+:math:`C\,\mathcal G\,C + \operatorname{diag}\big((1 - c_i^2)\mathcal G_{ii}\big)`
+with :math:`\mathcal G` the (compound) metric and :math:`C = \operatorname{diag}(c_i)`,
+:math:`c_i = \cos(\theta_i/2)`. With a varying metric that holds only
+approximately, so ``HodgeStar::create()`` checks it: the scaled matrix
+:math:`S = D^{-1/2} M D^{-1/2}` (:math:`D` the diagonal) passes when it is
+strictly diagonally dominant, which proves it (the off-diagonal row sums
+are :math:`|\rho|` in the 2D interior, :math:`|\rho|(1/\sqrt2 + 1/2)` next to
+a wall and :math:`|\rho_{xy}| + |\rho_{xz}|` for 3D edges, with
+:math:`\rho = \kappa_{AB}/\sqrt{\kappa_{AA}\kappa_{BB}}` the cosine of the
+angle between the grid lines in the metric), and otherwise when the Lanczos
+estimate of the smallest eigenvalue of :math:`S` from a CG solve exceeds
+:math:`10^{-3}`. A grid that fails throws :cpp:class:`declib::TypeError`
+(use the Galerkin or discrete geometric star there). On the 3D perturbed
+test map the row sum of edges is 1.24 and the estimate 0.48; a shear with
+:math:`|\rho| = 1 - 5\cdot 10^{-5}` is refused.
+
+**Both directions, inverse, materials.** The same formula with the source
+cells of the other complex (dual :math:`k`-cells spanning :math:`A`, located
+at the primal cells they cross) gives the swapped direction; by Jacobi's
+complementary minor theorem this is the covariant form
+:math:`\kappa = \det g_{A^cB^c}/\sqrt g` up to the orientation signs. The
+default sparse direction, the inverse (sign flip and CG on :math:`M` with
+Jacobi) and ``HodgeOptions::inverse_solver`` are those of the Galerkin star;
+``HodgeOptions::quadrature_points`` is ignored. A scalar material
+multiplies :math:`\kappa`; a diagonal tensor acts on the same proxies as for
+the Galerkin star (:math:`J^{-1}KJ^{-T}` on 1-form proxies,
+:math:`J^TKJ/\det J` on fluxes), read at the box centres (functions) or
+averaged over the primal cells each box overlaps, weighted by volume
+(:cpp:func:`declib::Material::from_cells`). The inverse direction inverts
+the star of the reciprocal material.
+
+**Accuracy** (``test_metric_averaged_star.cpp``, max norm, 8 to 16 cells per
+axis in 2D, 12 to 24 for the periodic 3D map, 6 to 12 on the 3D annulus).
+The star of the de Rham map against the de Rham map of the continuum star
+converges at about second order on the periodic perturbed maps (1.4-2.05 in
+2D, analytic and CG2 with barycentric duals; 1.4-2.0 in 3D, where 6 to 12
+cells are pre-asymptotic for edges and faces at 0.9-1.4, and 24 to 48 cells
+give 1.85-1.99 for edges);
+the inverse directions of 1-forms converge slowest. On the annulus (an
+orthogonal map, where it is the diagonal star) the stars that involve the
+cut dual cells are first order at the walls (1.06-1.3). The Poisson problem
+for 0-forms converges at second order: 1.84-2.19 on the perturbed box
+(primal-hosted with Dirichlet data and dual-hosted with natural data,
+analytic and CG2), 2.03 (2D) and 2.02 (3D) on the annulus.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::metric_averaged();
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), h);   // sparse
+   OpPtr L = hodge_laplacian(M->space(0, Orientation::Straight), h);
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.metric_averaged()
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+   L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
+
+**Choosing among the three.** All three are symmetric, second order on
+smooth maps and give second-order Poisson solves. The discrete geometric
+star is exact for uniform fields on general cells; the Galerkin star is
+positive definite on every valid grid (a mass matrix); the metric-averaged
+star has the smallest stencil (at most :math:`1 + 4k(n-k)` entries per row,
+against whole cell neighbourhoods for the other two) and the cheapest
+assembly, but needs a grid that is not too skewed.
+
 Material Hodge star
 -------------------
 
@@ -668,9 +796,10 @@ permeability, ...) enters exterior calculus through the star:
 :cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`, or
 the diagonal entries of a diagonal tensor, and
 :cpp:func:`declib::HodgeStar::create` takes it as an optional third argument.
-The Galerkin and discrete geometric stars put :math:`w` inside their
-matrices instead (see :ref:`galerkin-hodge-star` and
-:ref:`discrete-geometric-hodge-star`); the identities below hold for it too, except
+The Galerkin, discrete geometric and metric-averaged stars put :math:`w`
+inside their matrices instead (see :ref:`galerkin-hodge-star`,
+:ref:`discrete-geometric-hodge-star` and :ref:`metric-averaged-hodge-star`);
+the identities below hold for them too, except
 :math:`\star_w\star_w = \pm\bar w^2`. The diagonal scheme multiplies the
 entry of every primal–dual pair
 :math:`(\sigma, \star\sigma)` by one averaged value :math:`\bar w_\sigma`,
