@@ -374,6 +374,22 @@ const AxisGrid& GridMappedGeometry<Dim>::reference_axis(int axis) const
 }
 
 template <int Dim>
+const RectilinearGeometry<Dim>& GridMappedGeometry<Dim>::reference_geometry() const
+{
+    std::lock_guard lock(ref_mutex_);
+    if (!reference_geometry_) {
+        typename RectilinearGeometry<Dim>::Options o;
+        for (int a = 0; a < Dim; ++a) {
+            o.lengths[a] = axes_[a].length;
+            o.origin[a] = axes_[a].origin;
+            o.layout[a] = axes_[a].layout;
+        }
+        reference_geometry_ = RectilinearGeometry<Dim>::create(topology_, o);
+    }
+    return *reference_geometry_;
+}
+
+template <int Dim>
 Real GridMappedGeometry<Dim>::length(int axis) const
 {
     return ref_.lengths.at(axis);
@@ -736,6 +752,13 @@ template class GridMappedGeometry<3>;
 namespace {
 
 template <int Dim>
+const declib::Geometry* reference_of(const declib::Geometry& geometry)
+{
+    const auto* g = dynamic_cast<const GridMappedGeometry<Dim>*>(&geometry);
+    return g ? &g->reference_geometry() : nullptr;
+}
+
+template <int Dim>
 bool copy_reference_axes(const declib::Geometry& geometry, std::array<AxisGrid, 3>& out)
 {
     const auto* g = dynamic_cast<const GridMappedGeometry<Dim>*>(&geometry);
@@ -753,6 +776,13 @@ std::optional<std::array<AxisGrid, 3>> reference_axis_grids(const declib::Geomet
         copy_reference_axes<3>(geometry, out))
         return out;
     return std::nullopt;
+}
+
+const declib::Geometry* reference_geometry(const declib::Geometry& geometry)
+{
+    if (const auto* g = reference_of<1>(geometry)) return g;
+    if (const auto* g = reference_of<2>(geometry)) return g;
+    return reference_of<3>(geometry);
 }
 
 } // namespace declib::stag

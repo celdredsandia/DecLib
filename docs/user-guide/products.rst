@@ -443,6 +443,88 @@ discontinuities. With the default of 1, a step advected with WENO5 overshoots
 by about 1%. With 0.1 the overshoot drops to about 0.3%, and WENO3 needs
 grids roughly twice as fine to reach third order.
 
+Curvilinear grids
+~~~~~~~~~~~~~~~~~
+
+The interior product is metric free: for a map :math:`\Phi` from the
+reference grid, :math:`\Phi^*(i_X \alpha) = i_{\hat X} \Phi^* \alpha` with
+:math:`\hat X = J^{-1} X` the contravariant components, and cochains do not
+change under the pull-back. On a structured mapped geometry
+(:cpp:class:`declib::stag::AnalyticGeometry`,
+:cpp:class:`declib::stag::PolynomialGeometry`) the extrusion therefore runs on
+the reference grid
+(:cpp:func:`declib::stag::GridMappedGeometry::reference_geometry`), with the
+same kernels, reconstructions, limiters and velocity orders as on a
+rectilinear grid:
+
+- densities are the cochains over the reference measures;
+- a vector 0-form gives :math:`\hat X = J^{-1} X` at each of its points,
+  with :math:`J` from the map (the extended boundary vertices of dual-hosted
+  fields on the wall, their exterior values at the ghost points outside);
+- a flux :math:`F` (twisted :math:`(n-1)`-form) is the pull-back of
+  :math:`i_X \mathrm{vol} = i_{\hat X} (\det J)\, \widehat{\mathrm{vol}}`, so the
+  reference velocity is :math:`\hat u^b = (-1)^b F / (|\hat f| \det J)` with
+  :math:`\det J` at the face centre. That conversion is second order, so on a
+  curved map flux velocities converge at second order whatever the velocity
+  order; vector velocities keep it.
+
+Everything built on the interior product follows: its exact adjoint, the
+Lie derivative of scalar and trivial-bundle forms (with inflow data on open
+grids), conservation of :math:`\sum L_X \rho` on periodic grids, and the
+adjoint fiber term (which still does no work on the velocity). On a map that
+is rectilinear the numbers are those of
+:cpp:class:`declib::stag::RectilinearGeometry` for the centered and upwind
+reconstructions (and for every reconstruction on the identity map); the
+WENO weights see the reference densities, so on a scaled map they differ.
+The gradient fiber term of tangent- and cotangent-valued forms needs
+:cpp:class:`declib::VelocityGradient`, which is not implemented on mapped
+geometries yet.
+
+Observed rates of :math:`i_X \alpha` between 32 and 64 cells in 2D
+(relative max norm, velocity order 4, vector velocities, :math:`k = 1, 2`),
+on the periodic perturbed map
+:math:`x = \xi + 0.1 \sin 2\pi\xi_0 \sin 2\pi\xi_1 (1, 1)` and on the polar
+annulus :math:`r \in [1, 2]`, :math:`\theta \in [0, \pi/2]` with inflow data
+(``declib_interior_convergence 2 straight 16 "" 1 primal unit annulus``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Reconstruction
+     - Perturbed map (periodic)
+     - Annulus (walls)
+   * - ``Centered``
+     - 1.9 to 2.0
+     - 2.0 to 2.8
+   * - ``WENO3``
+     - 1.8 to 2.1 (2.8 from 64 to 128)
+     - 2.3 to 2.7
+   * - ``WENO5``
+     - 4.5 to 4.6
+     - 2.6 to 3.4
+
+On the strongly perturbed map the WENO3 weights switch on the metric
+variation of the reference densities up to about 64 cells; with linear
+weights (a large ``weno_epsilon``) it is third order there too. The
+degree-3 :cpp:class:`declib::stag::PolynomialGeometry` interpolant of the
+same map gives the same rates. At the walls of the annulus the rates are
+those of an open rectilinear box (first order next to the walls for forms on
+cut dual cells). Reconstruction in physical space from multi-dimensional
+stencils, for maps whose pull-back is not smooth across cells, is not
+implemented yet.
+
+.. code-block:: cpp
+
+   // A flux or vector field and a form on an AnalyticGeometry or PolynomialGeometry:
+   auto ip = InteriorProduct::create(X.space_ptr(), V, ExtrusionScheme::weno(5, 1, 4));
+   Form iXa = (*ip)(X, alpha);
+
+.. code-block:: python
+
+   ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
+   iXa = ip(X, alpha)
+
 Exact adjoint
 ~~~~~~~~~~~~~
 

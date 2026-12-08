@@ -896,6 +896,9 @@ class InteriorProduct(BilinearOperator):
 
     Mirror of :cpp:class:`declib::InteriorProduct`. ``X`` is a twisted
     scalar :math:`(n-1)`-form (a flux) or a straight vector-valued 0-form.
+    On a structured mapped geometry the extrusion runs on the reference grid,
+    with the reference velocity :math:`J^{-1} X` (vector) or
+    :math:`\\pm F / (|\\hat f| \\det J)` (flux).
 
     Parameters
     ----------

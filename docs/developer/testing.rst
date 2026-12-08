@@ -41,7 +41,9 @@ machines with fewer cores.
    sheared box (sparse direction assembled, inverse matrix free), the velocity
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
-   data) on open grids, pointwise maps, the partial derivatives of
+   data) on open grids, interior products and Lie derivatives on a curved
+   periodic map and the polar annulus (both velocity representations),
+   pointwise maps, the partial derivatives of
    pointwise binary operations and diagonal operators, and composed
    operators (as linear, bilinear and nonlinear operators, partial
    derivatives of two arguments, approximate WENO Jacobians, pointwise and
@@ -198,6 +200,20 @@ machines with fewer cores.
    grids; second-order convergence of boundary inner products on curved
    faces (rates printed), and of the diagonal boundary star on the polar
    annulus with the extended dual cells measured in the boundary.
+``test_curvilinear_extrusion.cpp``
+   The extrusion interior product and the Lie derivative on structured
+   mapped geometries (run on the reference grid): the identity map gives
+   the numbers of :cpp:class:`declib::stag::RectilinearGeometry` for every
+   reconstruction and an anisotropic scaling map for the linear ones,
+   periodic and with walls, both mappings and velocity representations;
+   uniform fields on a sheared periodic grid are advected exactly by every
+   reconstruction and velocity order (the :math:`J^{-1}` conversion of
+   vector velocities and the :math:`\det J` of fluxes); convergence on the
+   perturbed periodic map and the polar annulus with inflow data (centered
+   second order, WENO5 with fourth-order velocities above 2.7), on the
+   cylinder in 3D, and of the Lie derivative on the annulus; the total of
+   :math:`L_X \rho` vanishing on a periodic curved grid; and the adjoint
+   fiber term doing no work on the velocity.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
@@ -446,8 +462,10 @@ machines with fewer cores.
    dimension, degree, vector representation, reconstruction and velocity
    order. Arguments select the dimensions, mapping, grids, reconstruction,
    WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
-   with inflow data and one of the four axis layouts) and
-   anisotropic box lengths.
+   with inflow data and one of the four axis layouts),
+   anisotropic box lengths and the geometry (rectilinear, the perturbed
+   periodic map as an analytic or a degree-3 polynomial geometry, or the
+   polar annulus with inflow data).
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and

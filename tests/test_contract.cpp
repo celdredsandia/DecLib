@@ -453,6 +453,54 @@ TEST(Contract, CurvedBoundaryHodgeStars)
     }
 }
 
+TEST(Contract, CurvilinearInteriorProducts)
+{
+    // The extrusion on a curved map (reference grid, J^{-1} velocities, det J
+    // fluxes): every capability of the interior product and the Lie
+    // derivative, periodic and with walls, both velocity representations.
+    namespace mp = test::mapped;
+    for (int n = 2; n <= 3; ++n)
+        for (bool periodic : {true, false})
+            for (const auto& m : mappings) {
+                const auto M = periodic ? mp::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                    const mp::Perturbed P{n, Real(0.1)};
+                    o.map = P.map();
+                    o.jacobian = P.jacobian();
+                }, {6, 6, 6}, m, 3)
+                                        : mp::analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                                              mp::annulus(n, o);
+                                              o.map = mp::polar(n);
+                                          }, {8, 8, 8}, m, 4); // width 4 on each of 2 ranks along an axis
+                for (bool flux : {true, false}) {
+                    const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
+                                         : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+                    Form X = test::random_form(XS);
+                    for (int k = 1; k <= n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto V = M->space(k, o);
+                            const Form a = test::random_form(V);
+                            const std::string base = "curved " + label(n, m, periodic,
+                                                                       (flux ? "flux " : "vector ") +
+                                                                           kname("i_X on ", k, o));
+                            const auto c = InteriorProduct::create(XS, V, ExtrusionScheme::centered(4));
+                            check_linear_contract(c->fix_left(X), base + " centered fix_left");
+                            check_linear_contract(c->fix_right(a), base + " centered fix_right");
+                            check_linear_contract(InteriorProduct::create(XS, V, ExtrusionScheme::weno(5))
+                                                      ->linearization(X, a),
+                                                  base + " weno5 linearization");
+                        }
+                    if (flux)
+                        for (int k = 0; k <= n; ++k) {
+                            const auto V = M->space(k, Orientation::Straight);
+                            test::check_nonlinear_contract(*LieDerivative::create(X, V, ExtrusionScheme::weno(3)),
+                                                           test::random_form(V),
+                                                           "curved " + label(n, m, periodic,
+                                                                             "Lie derivative k=" + std::to_string(k)));
+                        }
+                }
+            }
+}
+
 TEST(Contract, BundleOperators)
 {
     // The velocity gradient and Lie derivatives of tangent- and

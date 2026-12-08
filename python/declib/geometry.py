@@ -207,6 +207,16 @@ class MappedGeometry(Geometry):
         """The shift ``map(xi + L_a e_a) - map(xi)`` of periodic axis ``axis`` (zero otherwise)."""
         return tuple(self._impl.mapped_extent()[4][axis])
 
+    @property
+    def reference_geometry(self) -> RectilinearGeometry:
+        """The reference grid as a :class:`RectilinearGeometry` on the same topology.
+
+        Mirror of :cpp:func:`declib::stag::GridMappedGeometry::reference_geometry`:
+        its measures are those of the reference cells, on which the extrusion
+        interior product runs.
+        """
+        return RectilinearGeometry._from_impl(self.topology, self._impl.reference_geometry())
+
 
 class AnalyticGeometry(MappedGeometry):
     """Curvilinear geometry: the image of a rectilinear reference grid under a smooth map.

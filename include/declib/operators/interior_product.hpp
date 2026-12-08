@@ -332,6 +332,17 @@ class InteriorProductAdjoint;
  * (a flux) or a straight vector-valued 0-form, see representation_of().
  *
  * The scheme is a required argument with no default.
+ *
+ * On a structured mapped geometry (stag::GridMappedGeometry) the extrusion
+ * runs on the reference grid, since cochains do not change under the
+ * pull-back and \f$\Phi^*(i_X \alpha) = i_{\hat X} \Phi^* \alpha\f$:
+ * densities are cochains over reference measures, a vector 0-form gives
+ * \f$\hat X = J^{-1} X\f$ at its points (at the extended boundary vertices
+ * on the wall, at the exterior points outside it), and a flux gives
+ * \f$\hat u^b = \pm F / (|\hat f| \det J)\f$ with \f$\det J\f$ at the face
+ * centre (second order whatever the velocity order). The operators built on
+ * it (LieDerivative, the adjoint fiber term) follow; the gradient fiber term
+ * needs VelocityGradient, which is not implemented on mapped geometries yet.
  */
 class InteriorProduct final : public BilinearOperator {
 public:

@@ -8,9 +8,10 @@ move finished capabilities into the status list of `README.md` (see
 
 Interfaces that are declared but not implemented throw when they are built:
 `HodgeScheme::HighOrder` with a material or on `BoundaryHodgeStar`, the
-diagonal Hodge star and its materials (and full tensor materials), the interior
-product and the operators built on it, `ProxyReconstruction` and
-`VelocityGradient` on mapped geometries (non-orthogonal ones, for the star),
+diagonal Hodge star and its materials (and full tensor materials),
+`VelocityGradient` (with the gradient fiber term of `LieDerivative` and the
+fourth-order face density of `DensityWeightedVelocity`) on mapped
+geometries, the diagonal star on non-orthogonal ones,
 `CovariantExteriorDerivative` with a connection whose transport is not the
 identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
@@ -175,15 +176,25 @@ in `declib.post`, the Galerkin, discrete geometric and metric-averaged
 stars on every map, with scalar, diagonal and full tensor materials, their
 boundary stars on curved boundaries (`BoundaryHodgeStar`), and the mixed
 form with a lumped-star Schur preconditioner as the documented solver route
-(`examples/curvilinear_mixed_poisson`).
+(`examples/curvilinear_mixed_poisson`). Step 7 is done: the extrusion
+interior product, the Lie derivative and the adjoint fiber term run on the
+reference grid of a mapped geometry (reference measures, `J^{-1} X` for
+vector velocities, flux over `det J` for fluxes).
 Still to do on mapped geometries, by plan step:
 
 - materials with the diagonal star on orthogonal mapped geometries
   (`pair_average` throws `TypeError`; the Galerkin, discrete geometric and
   metric-averaged stars take them), and the high-order
   star on orthogonal mapped geometries (after the plan);
-- the interior product, Lie derivative and `VelocityGradient` on mapped
-  geometries (steps 7-8; they throw `TypeError`);
+- `VelocityGradient` (so the gradient fiber term of tangent- and
+  cotangent-valued forms), the fourth-order face density of
+  `DensityWeightedVelocity`, and physical-space block-stencil
+  reconstructions on mapped geometries (step 8; they throw `TypeError`);
+- flux velocities on curved maps: the reference velocity divides each face
+  flux by `det J` at the face centre, a second-order conversion that caps
+  velocity orders 4 and 6 at second order asymptotically (vector velocities
+  keep them); a higher-order conversion would deconvolve the reference flux
+  density before dividing;
 - precomputed device metric data (plan B.3): measures, de Rham maps and
   the three non-diagonal stars are computed on the host from
   batched map calls, which
