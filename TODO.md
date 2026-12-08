@@ -88,30 +88,20 @@ with four-point averaged cross terms).
   likely answer.
 - `HodgeScheme::HighOrder` for `SkewLieDerivative`, which needs a diagonal
   star.
-- Summation-by-parts closures for `HodgeScheme::HighOrder` at walls: the
-  symmetric truncation keeps the star symmetric positive definite but is
-  first order in the max norm next to the walls (like the diagonal star),
-  so the stars are high order only in the interior and Poisson stays
-  second order on bounded grids. Closures that keep both symmetry and
-  order would lift that. Future research: a 1D study showed that, with the
-  cell measures fixed, symmetric wall blocks cannot be pointwise accurate to
-  half the interior order (row-wise exactness for linears conflicts with the
-  second moment of the interior stencil), and blocks accurate only in a
-  quadrature (weak) sense gave no gain over truncation in 1D Poisson,
-  becoming worse or indefinite at higher quadrature degree. Summation-by-parts
-  operators reach boundary accuracy partly by choosing their own boundary
-  norm weights; here that norm is fixed by the primal and dual measures, so
-  a gain needs a geometry redesign near walls (modified wall measures or a
-  different dual-cell definition) together with the closure. A follow-up 1D
-  study moved the first dual vertices next to each wall (y_0 = h/(2 sqrt 3),
-  y_1 = 1.6697 h, primal grid uniform): symmetric positive definite closures
-  then reach 4/2 and 6/2 (interior/wall order) and Dirichlet Poisson becomes
-  third order (~10x smaller error); Neumann stays second order because the
-  decoupled wall vertex row is first order; 6/3 was not reached with up to
-  12 moved vertices. Integrating 4/2 and 6/2 needs a bounded-axis layout
-  with those vertex positions, closure tables in the high-order star kernel
-  and generalized extrusion moment weights. Scripts and results:
-  `tools/studies/sbp-wall-closures/`.
+- Symmetric high-order Hodge star closures reach second order at the walls
+  (4/2 and 6/2) and third-order Poisson only on the shifted layouts
+  (`AxisLayout::ShiftedDual` / `ShiftedBoth`: moved vertices next to each
+  wall, closure tables from `tools/generate_hodge_closures.py`). Still
+  open, as future research (studies in `tools/studies/sbp-wall-closures/`):
+  - the wall vertex cell stays decoupled (essential conditions need it),
+    so its row is first order and Neumann Poisson stays second order; a
+    different treatment of the cut dual cell would lift it;
+  - 6/3 (third order at the walls with order 6) was not reached with up to
+    12 moved vertices;
+  - with the uniform layouts' fixed measures, symmetric blocks cannot be
+    pointwise accurate to half the interior order (moment obstruction), so
+    those layouts keep the symmetric truncation (first order at the walls);
+  - mapped grids have no high-order star yet.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
@@ -209,7 +199,13 @@ including the high-order Hodge stars. Decisions recorded from the plan
 (2026-12-06): the dual-uniform layout has `h = L / (N + 1)`, `3h/2` primal
 cells at the walls with their dual vertex `h` from the wall, and `uniform`
 is ignored on periodic axes; the measured rates needed no corrected star
-entry for the off-centre boundary cells; the high-order stars use
+entry for the off-centre boundary cells; the shifted layouts (Chris,
+2026-12-07) replaced `Options::uniform` by `Options::layout` with no alias,
+ship both `ShiftedDual` and `ShiftedBoth` with precomputed closure tables
+(selection rule `error` for the free entries of the order-6 blocks), keep
+truncation on the uniform layouts, store the layout in the existing
+checkpoint attribute at format version 2, and keep `UniformPrimal` as the
+default; the high-order stars use
 symmetric truncation at walls and one sparse stencil per pair with its
 exact inverse (`HodgeOptions::sparse_from`). Still to do:
 
@@ -327,6 +323,16 @@ simplicial meshes.
   fourth-order face density and the advected density for densities hosted
   on the dual complex of an open grid (cut cells); and the exact derivative
   of the WENO weights in the advected density.
+
+- Bound-preserving limiters (done: `FaceBound::Positive`, `MixingRatio`
+  with `RatioBounds::Local`, `Global`, `Relaxed`, and the fourth-order
+  product correction of velocity orders 4 and 6 limited through the face's
+  effective value). Left: a bar-state version (Kuzmin's
+  monolithic convex limiting) paired with a graph viscosity would allow the
+  full upwind CFL number instead of 1/((1 + c) kappa) of it. The limiter
+  derivative (and that of a smooth switch with a limiter) is left out of the
+  Jacobians. Mixing ratios of forms hosted on the dual complex of an open
+  grid (cut cells) are not supported.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).

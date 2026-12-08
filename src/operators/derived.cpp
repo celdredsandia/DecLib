@@ -1656,14 +1656,14 @@ private:
 class LieVectorFieldJacobian final : public LinearOperator {
 public:
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
-                           LieFiber fiber)
+                           LieFiber fiber, const MixingRatio& mixing_ratio = {})
         : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
     {
         const int n = range_->manifold().dimension();
         const int k = range_->type().degree;
         OpPtr transport;
         if (k >= 1) {
-            const auto ik = InteriorProduct::create(domain_, range_, scheme);
+            const auto ik = InteriorProduct::create(domain_, range_, scheme, mixing_ratio);
             transport = derivative(ik->range()) * ik->approximate_jacobian_left(X, alpha);
         }
         if (k < n) {
@@ -1754,7 +1754,7 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     Expr L;
     std::shared_ptr<const AdjointFiberData> adjoint;
     if (k >= 1) {
-        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_);
+        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio);
         const OpPtr d = derivative(ik->range());
         if (cut)
             L = (*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha);
@@ -1812,6 +1812,9 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
         if (options.density || options.advected_density)
             throw TypeError("LieDerivative: the adjoint fiber term takes a velocity, not a mass flux with a density");
     }
+    if (options.mixing_ratio.carrier && (options.density || options.advected_density))
+        throw TypeError("LieDerivative: a mixing ratio transports by the carrier's mass flux; it cannot be combined "
+                        "with a density");
     if (options.advected_density) {
         const FormType& t = space->type();
         if (options.density)
@@ -1901,7 +1904,7 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
     if (has_cut_cells(*space_))
         throw TypeError("LieDerivative::vector_field_jacobian: forms hosted on the dual complex of a grid with a "
                         "non-periodic axis (cut cells) are not supported");
-    return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber);
+    return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio);
 }
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }
@@ -1914,6 +1917,7 @@ std::string LieDerivative::name() const
     if (options_.advected_density) s += ", F/rho(alpha)";
     if ((options_.density || options_.advected_density) && options_.density_order != 2)
         s += ", rho_bar order " + std::to_string(options_.density_order);
+    if (options_.mixing_ratio.carrier) s += ", mixing ratio";
     return s + ")";
 }
 

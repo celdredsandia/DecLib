@@ -188,6 +188,44 @@ TEST(Contract, NonlinearOperators)
             }
 }
 
+TEST(Contract, LimitedTransport)
+{
+    // FaceBound and MixingRatio limiters: the frozen linearizations and the
+    // Lie derivative of twisted n-forms, on positive data and a carrier, with
+    // the limited product correction of velocity order 4 in 2D and 3D.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::twisted_on_primal(), 1,
+                                               PETSC_COMM_WORLD, 3, layout);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const auto V = M->space(n, Orientation::Twisted);
+            const Form X = test::random_form(XS);
+            Form rho = test::random_form(V), a = test::random_form(V);
+            VecShift(rho.global_vec(), 2);
+            for (int vo : {2, 4})
+                for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+                    if (n == 1 && vo > 2) continue; // no product correction in 1D
+                    ExtrusionScheme::Options o;
+                    o.reconstruction = Reconstruction::WENO5;
+                    o.bound = FaceBound::Positive;
+                    o.ratio_bounds = rb;
+                    o.velocity_order = vo;
+                    const auto scheme = ExtrusionScheme::create(o);
+                    const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
+                    const MixingRatio mr{&rho, -0.5, 0.5};
+                    check_linear_contract(InteriorProduct::create(XS, V, scheme)->linearization(X, rho),
+                                          base + " positive linearization");
+                    check_linear_contract(InteriorProduct::create(XS, V, scheme, mr)->linearization(X, a),
+                                          base + " mixing-ratio linearization");
+                    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), rho, base + " Lie derivative");
+                    LieOptions lo;
+                    lo.mixing_ratio = mr;
+                    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
+                                                   base + " mixing-ratio Lie derivative");
+                }
+        }
+}
+
 TEST(Contract, InflowData)
 {
     // Exterior values make the interior product and the Lie derivative
@@ -274,11 +312,13 @@ TEST(Contract, HighOrderHodgeStars)
     // Both directions of every high-order pair (the sparse stencil and its
     // inverse, a Krylov solve that cannot be assembled), and the
     // codifferential and Hodge Laplacian built from them, on periodic and
-    // bounded grids of both layouts.
+    // bounded grids of every layout (closures on the shifted ones).
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (const auto& [periodic, layout] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 8, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
+                // The wall closures of the shifted layouts need 12 cells at order 6.
+                const PetscInt N = !periodic && test::is_shifted(layout) ? 12 : 8;
+                const auto M = test::make_manifold(n, N, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
                 for (int order : {4, 6})
                     for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full}) {
                         const HodgeOptions h = HodgeOptions::high_order(order, v);
