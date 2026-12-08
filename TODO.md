@@ -30,10 +30,13 @@ tested backends with timings.
 
 ## Wedge products involving twisted forms
 
-Only the straight ∧ straight cubical cup product exists. Products of
-straight with twisted forms and of twisted with twisted forms live on
-different complexes and need a design. Chris wants to design these together
-before any code is written.
+Only the straight ∧ straight cubical cup product exists. The plan in
+`TODO-trisk-cup-products.md` covers straight ∧ twisted products (pairing
+adjoints of the cup), twisted ∧ twisted products (Whitney triple forms),
+trace values of products on extended boundary cells, the TRiSK operators
+(R, W derived from R, Q, Phi) with wall closures that keep energy, total
+circulation and PV compatibility, and kinetic energies that avoid the
+Hollingsworth instability. Its open questions await Chris's review.
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,
