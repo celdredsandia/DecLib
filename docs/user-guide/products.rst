@@ -304,8 +304,12 @@ throws ``TypeError``.
 the same space held by reference) gets the face value
 :math:`\hat\alpha_f = \hat\rho_f\, \hat\sigma_f`, with :math:`\hat\rho_f` the
 carrier's face value (with its positivity limiter) and :math:`\hat\sigma_f`
-the WENO reconstruction of the ratio :math:`\sigma = \alpha / \rho`, limited
-for a face with upwind cell :math:`i` and downwind cell :math:`j` to
+the face ratio. That is sequential limiting: the target is
+:math:`\hat\alpha` 's own reconstruction, blended toward the upwind cell by
+the carrier's :math:`\theta_f` (so that :math:`\alpha = c\,\rho` gives
+:math:`c\,\hat\rho_f`), and its ratio to :math:`\hat\rho_f` is clipped
+toward the upwind ratio :math:`\sigma_i` into, for a face with upwind cell
+:math:`i` and downwind cell :math:`j`,
 
 .. math::
 
@@ -313,7 +317,10 @@ for a face with upwind cell :math:`i` and downwind cell :math:`j` to
    \bigl[\sigma_i - c\,(M_i - \sigma_i),\ \sigma_i + c\,(\sigma_i - m_i)\bigr],
 
 an interval that contains :math:`\sigma_i`, with :math:`c` = ``ratio_band``
-(default 1). So :math:`i_X \alpha = \hat\sigma\, i_X \rho` face by face: the
+(default 1). Where nothing is clipped the face value is :math:`\alpha` 's
+own reconstruction, at its full order (a reconstruction of the cell ratios
+:math:`\alpha_k / \rho_k` would be second order only, since they differ
+from averages of :math:`\sigma` by :math:`h^2 \rho' \sigma' / 12\rho`). So :math:`i_X \alpha = \hat\sigma\, i_X \rho` face by face: the
 ratio is transported by the carrier's mass flux, a uniform ratio exactly,
 and with positive densities forward Euler keeps
 :math:`m_i \le \sigma_i' \le M_i` if :math:`(1 + c)\, \kappa\, \Delta t
@@ -353,9 +360,26 @@ bounds, while plain WENO5 undershoots. On smooth data the ratio limiter with
 nothing; ``Local`` bounds change :math:`L_X \alpha` by about 1% at 80 cells.
 The limiter's derivative is left out of the Jacobians (Picard, like the WENO
 weights), and so is the derivative of a smooth upwind switch when a limiter
-is set. The bounds are proven for velocity order 2: at orders 4 and 6 the
-fourth-order product correction of top-degree forms in 2D and 3D is not a
-face value times :math:`u_f |f|` and is not limited.
+is set.
+
+**Velocity orders 4 and 6.** For top-degree forms in 2D and 3D the flux
+through a face adds the fourth-order product correction
+:math:`k \sum_a (\Delta_a u)(\Delta_a \hat\alpha)` from the face's
+tangential neighbours (:math:`k = h^2/48` per central difference on uniform
+cells), which is not a face value times :math:`u_f |f|`. The limiter treats
+the face's effective value :math:`\hat\alpha_f + P/u_f` instead: with
+``Positive`` the correction is scaled by the largest :math:`\theta` that
+keeps it in :math:`[0, \kappa\alpha_u]` (and dropped where :math:`u_f =
+0`); with a mixing ratio the carrier's flux :math:`F = u_f\hat\rho_f +
+\theta_\rho P_\rho` is limited that way, and the ratio's part
+:math:`P_\sigma = k \sum_a (\Delta_a u)(\Delta_a \hat\alpha - \hat\sigma_f
+\Delta_a \hat\rho)` by the largest :math:`\theta_\sigma` that keeps
+:math:`\hat\sigma_f + \theta_\sigma P_\sigma / F` in the ratio interval.
+The flux is then :math:`F` times a bounded ratio, the forward Euler bounds
+above hold unchanged, a uniform ratio is still exact, and unclipped the flux
+is the unlimited fourth-order one. The coefficients are frozen like the
+weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
+2D and 3D on the same problem.
 
 .. code-block:: cpp
 

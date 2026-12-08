@@ -287,8 +287,11 @@ machines with fewer cores.
    a near-vacuum step in 1D and 2D, against plain WENO5, which breaks them;
    exact transport of a uniform ratio; the frozen linearizations in the
    form and the vector field against ``apply``, their assembled matrices and
-   their adjoints; and on smooth data, that global or relaxed ratio bounds
-   leave the reconstruction unchanged while local bounds clip it.
+   their adjoints (1D–3D, velocity order 4 in 2D and 3D); on smooth data,
+   that global or relaxed ratio bounds leave the reconstruction unchanged
+   while local bounds clip it, and that an unclipped mixing ratio gives the
+   form's own reconstruction (velocity orders 2, 4, 6); and the bounds with
+   the limited product correction of velocity orders 4 and 6 in 2D and 3D.
 
 ``test_interior.cpp``
    The extrusion interior product: convergence for every reconstruction

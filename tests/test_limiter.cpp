@@ -26,12 +26,14 @@ Real lower_excess(const Form& s, const Form& rho, Real sigma)
     return vec_min(q);
 }
 
-// A compressive velocity of one sign: u = 1 + 0.5 sin(2 pi x_0) (+ a shear in 2D).
+// A compressive velocity of one sign: u = 1 + 0.5 sin(2 pi x_0) (+ shears in 2D
+// and 3D).
 test::VectorField velocity(int n)
 {
     return [n](std::span<const Real> x, Real* v) {
         v[0] = 1 + 0.5 * std::sin(2 * test::pi * x[0]);
         if (n > 1) v[1] = 0.6 + 0.4 * std::cos(2 * test::pi * (x[0] + x[1]));
+        if (n > 2) v[2] = 0.7 + 0.3 * std::sin(2 * test::pi * (x[1] - x[2]));
     };
 }
 
@@ -63,20 +65,22 @@ struct Problem {
     Real h;
 };
 
-Problem make_problem(int n, PetscInt N)
+Problem make_problem(int n, PetscInt N, int width = 3)
 {
-    const auto M = test::make_manifold(n, N, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
+    const auto M = test::make_manifold(n, N, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, width);
     const auto V = M->space(n, Orientation::Twisted);
     Form X = test::from_components(M->space(n - 1, Orientation::Twisted), test::flux_of(velocity(n), n), {4});
     return {M, V, std::move(X), Real(1) / N};
 }
 
-std::shared_ptr<const ExtrusionScheme> weno5(FaceBound bound, RatioBounds ratio = RatioBounds::Local)
+std::shared_ptr<const ExtrusionScheme> weno5(FaceBound bound, RatioBounds ratio = RatioBounds::Local,
+                                             int velocity_order = 2)
 {
     ExtrusionScheme::Options o;
     o.reconstruction = Reconstruction::WENO5;
     o.bound = bound;
     o.ratio_bounds = ratio;
+    o.velocity_order = velocity_order;
     return ExtrusionScheme::create(o);
 }
 
@@ -219,30 +223,31 @@ TEST(Limiter, MixingRatioKeepsTheEntropyBounds)
 
 TEST(Limiter, UniformRatioIsTransportedExactly)
 {
-    const auto p = make_problem(2, 24);
+    const auto p = make_problem(2, 24, 4);
     const Form rho = test::from_components(p.V, step_density(), {4});
     Form s = rho.copy();
     s.scale(3.7);
-    for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
-        const auto scheme = weno5(FaceBound::Positive, rb);
-        LieOptions o;
-        o.mixing_ratio = {&rho, 0.0, 10.0};
-        Form Lr = p.V->zeros(), Ls = p.V->zeros();
-        LieDerivative::create(p.X, p.V, scheme)->apply(rho, Lr);
-        LieDerivative::create(p.X, p.V, scheme, o)->apply(s, Ls);
-        Ls.axpy(-3.7, Lr);
-        EXPECT_LT(Ls.norm_max(), 1e-12 * Lr.norm_max());
-    }
+    for (int vo : {2, 6})
+        for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+            const auto scheme = weno5(FaceBound::Positive, rb, vo);
+            LieOptions o;
+            o.mixing_ratio = {&rho, 0.0, 10.0};
+            Form Lr = p.V->zeros(), Ls = p.V->zeros();
+            LieDerivative::create(p.X, p.V, scheme)->apply(rho, Lr);
+            LieDerivative::create(p.X, p.V, scheme, o)->apply(s, Ls);
+            Ls.axpy(-3.7, Lr);
+            EXPECT_LT(Ls.norm_max(), 1e-12 * Lr.norm_max());
+        }
 }
 
 TEST(Limiter, FrozenLinearizationsAreConsistent)
 {
-    for (int n : {1, 2}) {
-        const auto p = make_problem(n, n == 1 ? 32 : 12);
+    for (int n : {1, 2, 3}) {
+        const auto p = make_problem(n, n == 1 ? 32 : (n == 2 ? 12 : 8));
         const Form rho = test::from_components(p.V, step_density(), {4});
         const Form s = test::from_components(p.V, step_entropy(), {4});
         for (bool carrier : {false, true}) {
-            const auto scheme = weno5(FaceBound::Positive, RatioBounds::Relaxed);
+            const auto scheme = weno5(FaceBound::Positive, RatioBounds::Relaxed, n == 1 ? 2 : 4);
             const auto ip = carrier ? InteriorProduct::create(p.X.space_ptr(), p.V, scheme, {&rho, 0.2, 5.0})
                                     : InteriorProduct::create(p.X.space_ptr(), p.V, scheme);
             const Form& a = carrier ? s : rho;
@@ -311,4 +316,58 @@ TEST(Limiter, SmoothDataKeepFullOrderWithRelaxedOrGlobalBounds)
     EXPECT_LT(diff[1][1], 1e-14);                  // global bounds outside the data: inactive
     EXPECT_LT(diff[2][1], diff[0][1]);             // relaxed clips less than local
     EXPECT_LT(diff[2][1], diff[2][0] / 32 + 1e-14); // and its effect vanishes faster than h^5
+}
+
+TEST(Limiter, UnclippedMixingRatioIsTheReconstructionOfTheForm)
+{
+    // Without ratio bounds (and on positive data) the mixing-ratio face value
+    // is alpha's own reconstruction: the full order of WENO5, with the
+    // fourth-order product correction of velocity orders 4 and 6 too.
+    auto rho_f = [](std::span<const Real> x, std::span<Scalar> o) {
+        o[0] = 1 + 0.5 * std::sin(2 * test::pi * (x[0] + (x.size() > 1 ? x[1] : 0)));
+    };
+    auto s_f = [](std::span<const Real> x, std::span<Scalar> o) {
+        const Real y = x.size() > 1 ? x[1] : 0;
+        o[0] = (1 + 0.5 * std::sin(2 * test::pi * (x[0] + y))) * (2 + std::cos(2 * test::pi * (x[0] - 2 * y)));
+    };
+    const Real inf = std::numeric_limits<Real>::infinity();
+    for (int n : {1, 2})
+        for (int vo : {2, 4, 6}) {
+            const auto p = make_problem(n, n == 1 ? 40 : 20, 4);
+            const Form rho = test::from_components(p.V, rho_f, {6});
+            const Form s = test::from_components(p.V, s_f, {6});
+            const auto sc = weno5(FaceBound::Positive, RatioBounds::Global, vo);
+            LieOptions o;
+            o.mixing_ratio = {&rho, -inf, inf};
+            Form mixed = p.V->zeros(), plain = p.V->zeros();
+            LieDerivative::create(p.X, p.V, sc, o)->apply(s, mixed);
+            LieDerivative::create(p.X, p.V, sc)->apply(s, plain);
+            mixed.axpy(-1, plain);
+            EXPECT_LT(mixed.norm_max(), 1e-12 * plain.norm_max()) << "n = " << n << " velocity order " << vo;
+        }
+}
+
+TEST(Limiter, HighVelocityOrdersKeepTheBounds)
+{
+    // Velocity orders 4 and 6 add a product correction from the tangential
+    // neighbours of each face, limited with the face value: the bounds hold
+    // in 2D and 3D under the same time step.
+    for (int n : {2, 3})
+        for (int vo : {4, 6}) {
+            const PetscInt N = n == 2 ? 32 : 14;
+            const auto p = make_problem(n, N, 4);
+            const Real umax = 1.5 + (n - 1) * 1.0;
+            const Real dt = 0.25 * p.h / umax;
+            const int steps = N;
+            for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+                Form rho = test::from_components(p.V, step_density(), {4});
+                Form s = test::from_components(p.V, step_entropy(), {4});
+                const auto scheme = weno5(FaceBound::Positive, rb, vo);
+                const auto e = run(p, scheme, true, rho, s, dt, steps, 0.2, 5.0, MixingRatio{nullptr, 0.2, 5.0});
+                SCOPED_TRACE("n = " + std::to_string(n) + " " + scheme->name());
+                EXPECT_GE(e.rho, -1e-14);
+                EXPECT_GE(e.lower, -1e-13);
+                EXPECT_GE(e.upper, -1e-13);
+            }
+        }
 }

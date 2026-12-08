@@ -295,11 +295,9 @@ simplicial meshes.
   of the WENO weights in the advected density.
 
 - Bound-preserving limiters (done: `FaceBound::Positive`, `MixingRatio`
-  with `RatioBounds::Local`, `Global`, `Relaxed`). Left: the bounds are
-  proven for velocity order 2, where the flux is a face value times u |f|;
-  at orders 4 and 6 the fourth-order product correction of k = n forms in
-  2D and 3D is not limited, so it can still break them (limit it with the
-  same theta, or drop it at limited faces). A bar-state version (Kuzmin's
+  with `RatioBounds::Local`, `Global`, `Relaxed`, and the fourth-order
+  product correction of velocity orders 4 and 6 limited through the face's
+  effective value). Left: a bar-state version (Kuzmin's
   monolithic convex limiting) paired with a graph viscosity would allow the
   full upwind CFL number instead of 1/((1 + c) kappa) of it. The limiter
   derivative (and that of a smooth switch with a limiter) is left out of the

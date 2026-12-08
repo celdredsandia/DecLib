@@ -108,7 +108,7 @@ struct IxGrid {
     Real kappa = 2;         // face value <= kappa times the upwind density
     int ratio = RatioNone;  // a RatioKind: no carrier, or the bounds of the ratio alpha / carrier
     Real ratio_lo = 0, ratio_hi = 0, ratio_c = 1, ratio_relax = 0.5;
-    Scalar cscale[3] = {}, rscale[3] = {}; // WENO scales of the carrier and of the ratio, set per call
+    Scalar cscale[3] = {};                 // WENO scale of the carrier, set per call
     const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
     const Scalar* care = nullptr;          // its exterior values, or null
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
