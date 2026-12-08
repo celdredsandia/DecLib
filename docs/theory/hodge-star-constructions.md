@@ -292,6 +292,35 @@ does not bind.
   first order with the truncated stencil, second with the closure blocks
   of the shifted layouts.
 
+**The high-order star and the MGD basis.** On a uniform grid the
+deconvolution stencils of the high-order star are the reduction star of
+the mimetic Galerkin difference (MGD) basis. Take the Galerkin difference
+nodal functions $\phi_j$ of degree 3 or 5 (Banks and Hagstrom, 2016) and
+the edge functions that histopolate, $e_j = -\sum_{l \le j} \phi_l'$. The
+values of the edge functions at the dual vertices $c_i$ are
+
+```{math}
+h\, e_j(c_i) = D^{(4)}_{i-j} \ \text{(degree 3)}, \qquad
+h\, e_j(c_i) = D^{(6)}_{i-j} \ \text{(degree 5)},
+```
+
+the stencils $\tfrac{1}{24}[-1,\ 26,\ -1]$ and
+$\tfrac{1}{1920}[9,\ -116,\ 2134,\ -116,\ 9]$ of
+{ref}`high-order-hodge-stars`. So reconstructing with the MGD basis and
+integrating over the dual cells gives the Hodge stars of PAM: the `Pam`
+variant for $n$-forms, and the factor of both variants along each axis of
+the source cell. They are also the interior weights of the mimetic
+difference operators of the previous section: $D^{(4)}$ applied after a
+difference is the staggered stencil $\tfrac{1}{24}[1,\ -27,\ 27,\ -1]$, and
+$D^{(6)}$ gives $\tfrac{1}{1920}[-9,\ 125,\ -2250,\ 2250,\ -125,\ 9]$.
+
+Along the other axes, where the source is a point and the target cell has
+an extent, the three differ. The MGD reduction star integrates the nodal
+functions over the dual cell, which at degree 3 gives
+$\tfrac{1}{384}[-7,\ 44,\ 310,\ 44,\ -7]$. `Full` uses the shorter
+$C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]$, of the same order, and `Pam` uses
+the value at the centre.
+
 For every scheme, only one star of each primal-dual pair is the sparse
 matrix. The other is its exact inverse up to sign, applied by a solve, so
 that $\star\star = (-1)^{k(n-k)}$ holds as it does under exact commuting.
