@@ -8,10 +8,8 @@ move finished capabilities into the status list of `README.md` (see
 
 Interfaces that are declared but not implemented throw when they are built:
 `HodgeScheme::HighOrder` with a material or on `BoundaryHodgeStar`, the
-diagonal Hodge star and its materials (and full tensor materials),
-`VelocityGradient` (with the gradient fiber term of `LieDerivative` and the
-fourth-order face density of `DensityWeightedVelocity`) on mapped
-geometries, the diagonal star on non-orthogonal ones,
+diagonal Hodge star and its materials (and full tensor materials), the
+diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
 identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
@@ -169,17 +167,26 @@ form with a lumped-star Schur preconditioner as the documented solver route
 (`examples/curvilinear_mixed_poisson`). Step 7 is done: the extrusion
 interior product, the Lie derivative and the adjoint fiber term run on the
 reference grid of a mapped geometry (reference measures, `J^{-1} X` for
-vector velocities, flux over `det J` for fluxes).
+vector velocities, flux over `det J` for fluxes). Step 8a is done:
+`VelocityGradient` on mapped geometries (reference differences of the
+Piola proxy, chain rule with `J^{-1}`), so the gradient fiber term of
+tangent- and cotangent-valued forms, and the fourth-order face density of
+`DensityWeightedVelocity` (cell densities corrected for the variation of
+`det J`; stencil width 3).
 Still to do on mapped geometries, by plan step:
 
 - materials with the diagonal star on orthogonal mapped geometries
   (`pair_average` throws `TypeError`; the Galerkin, discrete geometric and
   metric-averaged stars take them), and the high-order
   star on orthogonal mapped geometries (after the plan);
-- `VelocityGradient` (so the gradient fiber term of tangent- and
-  cotangent-valued forms), the fourth-order face density of
-  `DensityWeightedVelocity`, and physical-space block-stencil
-  reconstructions on mapped geometries (step 8; they throw `TypeError`);
+- physical-space block-stencil reconstructions on mapped geometries
+  (step 8b: multi-dimensional k-exact stencils with the multi-resolution
+  WENO of Zhu and Qiu as the default; step 8c: the directional WENO of
+  Dumbser and Käser);
+- the velocity gradient at walls of mapped (and rectilinear) grids: its
+  largest error, from the one-sided differences of the proxy at the walls,
+  converges at 1.5 to 1.7 on the annulus between 32 and 64 cells (1.8 on
+  an identity-mapped box), second order in the interior;
 - flux velocities on curved maps: the reference velocity divides each face
   flux by `det J` at the face centre, a second-order conversion that caps
   velocity orders 4 and 6 at second order asymptotically (vector velocities
