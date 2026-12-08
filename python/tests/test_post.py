@@ -23,6 +23,7 @@ B = dl.Boundary
 MAPPINGS = [dl.GridMapping.straight_on_primal(), dl.GridMapping.twisted_on_primal()]
 ORIENTATIONS = [dl.Orientation.STRAIGHT, dl.Orientation.TWISTED]
 CELLS = (4, 5, 6)
+SHIFTED_CELLS = (6, 7, 6)
 LENGTHS = (1.0, 2.0, 3.0)
 ORIGIN = (0.5, 0.0, -1.0)
 
@@ -32,9 +33,9 @@ def boundaries(n):
     return [(B.PERIODIC,) * n, (B.GHOSTED,) * n, (B.GHOSTED, B.PERIODIC, B.GHOSTED)[:n]]
 
 
-def manifold(n, bnd, mapping, uniform=None):
-    topo = dl.StagTopology(CELLS[:n], boundary=bnd)
-    geom = dl.RectilinearGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n], uniform=uniform)
+def manifold(n, bnd, mapping, layout=None, cells=CELLS):
+    topo = dl.StagTopology(cells[:n], boundary=bnd)
+    geom = dl.RectilinearGeometry(topo, lengths=LENGTHS[:n], origin=ORIGIN[:n], layout=layout)
     return dl.DiscreteManifold(topo, geom, mapping)
 
 
@@ -135,10 +136,11 @@ def test_trim_periodic(tmp_path, n):
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_proxy_matches_proxy_reconstruction(tmp_path, n, mapping):
     """post.proxy equals the C++ ProxyReconstruction for every reading, location, type and boundary,
-    with uniform primal cells and with uniform dual cells on the bounded axes."""
+    with each layout on the bounded axes."""
     seed = 0
-    for bnd, uniform in [(b, u) for b in boundaries(n) for u in (None, ("dual",) * n)]:
-        M = manifold(n, bnd, mapping) if uniform is None else manifold(n, bnd, mapping, uniform=uniform)
+    for bnd, layout in [(b, u) for b in boundaries(n) for u in dl.AxisLayout]:
+        # The shifted layouts need 6 cells per bounded axis.
+        M = manifold(n, bnd, mapping, (layout,) * n, cells=SHIFTED_CELLS if "shifted" in layout else CELLS)
         for k in range(n + 1):
             for o in ORIENTATIONS:
                 for r in (1, 2):
@@ -322,32 +324,61 @@ def test_restrict(tmp_path, n):
 
 @pytest.mark.parametrize("mapping", MAPPINGS)
 @pytest.mark.parametrize("n", [1, 2, 3])
-def test_dual_uniform_layout(tmp_path, n, mapping):
-    """Meshes with uniform dual cells on bounded axes: positions, measures, densities and norms.
+def _layout_positions(layout, N, L):
+    """Vertex and dual vertex planes of a bounded axis on [0, L], written out independently of MeshData."""
+    if layout == "uniform_dual":
+        h = L / (N + 1)
+        return np.concatenate([[0], (np.arange(1, N) + 0.5) * h, [L]]), (np.arange(N) + 1) * h
+    h = L / N
+    x, c = np.arange(N + 1) * h, (np.arange(N) + 0.5) * h
+    c0, c1, x1 = math.sqrt(3) / 6, 47 / 24 - math.sqrt(3) / 6, 25 * (9 + math.sqrt(3)) / 312
+    if layout in ("shifted_dual", "shifted_both"):
+        c[0], c[-1] = c0 * h, L - c0 * h
+    if layout == "shifted_dual":
+        c[1], c[-2] = c1 * h, L - c1 * h
+    if layout == "shifted_both":
+        x[1], x[-2] = x1 * h, L - x1 * h
+    return x, c
 
-    Bounded x and z have uniform dual cells (h = L / (N + 1), boundary
-    elements of 3h/2); the periodic y axis keeps uniform primal cells.
+
+@pytest.mark.parametrize("layout", ["uniform_dual", "shifted_dual", "shifted_both"])
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_irregular_layouts(tmp_path, n, mapping, layout):
+    """Meshes with uniform dual cells or a shifted layout on bounded axes: positions, measures, densities
+    and norms.
+
+    Bounded x and z have the layout (uniform dual cells: h = L / (N + 1),
+    boundary elements of 3h/2; shifted: dual and primal vertices next to
+    the walls moved); the periodic y axis keeps uniform primal cells.
     """
     bnd = boundaries(n)[2]
-    M = manifold(n, bnd, mapping, uniform=("dual",) * n)
+    cells = SHIFTED_CELLS if "shifted" in layout else CELLS
+    M = manifold(n, bnd, mapping, (layout,) * n, cells=cells)
     m = post.MeshData.from_manifold(M)
-    assert m.uniform == ("dual", "primal", "dual")[:n]
+    assert m.layout == (layout, "uniform_primal", layout)[:n]
     vol = math.prod(LENGTHS[:n])
     for a in range(n):
-        N, L, o = CELLS[a], LENGTHS[a], ORIGIN[a]
+        N, L, o = cells[a], LENGTHS[a], ORIGIN[a]
         if a == 1:
-            assert not m.dual_uniform(a) and m.spacing[a] == pytest.approx(L / N)
+            assert not m.irregular(a) and m.spacing[a] == pytest.approx(L / N)
             continue
-        h = L / (N + 1)
-        assert m.dual_uniform(a) and m.spacing[a] == pytest.approx(h)
+        assert m.irregular(a) and m.dual_uniform(a) == (layout == "uniform_dual")
+        assert m.shifted(a) == (layout != "uniform_dual")
+        xr, cr = _layout_positions(layout, N, L)
+        assert m.spacing[a] == pytest.approx(L / (N + 1) if layout == "uniform_dual" else L / N)
         x = m.vertex_coordinates(a)
-        assert np.allclose(x, o + np.concatenate([[0], (np.arange(1, N) + 0.5) * h, [L]]))
-        assert np.allclose(m.center_coordinates(a), o + (np.arange(N) + 1) * h)
+        assert np.allclose(x, o + xr)
+        assert np.allclose(m.center_coordinates(a), o + cr)
         # Ghost planes mirror the interior across the walls.
         assert np.allclose(m.vertex(a, [-1, -2]), 2 * o - m.vertex(a, [1, 2]))
+        assert np.allclose(m.vertex(a, [N + 1, N + 2]), 2 * (o + L) - m.vertex(a, [N - 1, N - 2]))
+        assert np.allclose(m.centre(a, [-1, -2]), 2 * o - m.centre(a, [0, 1]))
         assert np.allclose(m.centre(a, [N, N + 1]), 2 * (o + L) - m.centre(a, [N - 1, N - 2]))
-        assert np.allclose(post.cells.axis_lengths(m, 0, a, "dual"), h)
+        bounds = np.concatenate([[0], cr, [L]])
+        assert np.allclose(post.cells.axis_lengths(m, 0, a, "dual"), np.diff(bounds))
         assert np.allclose(post.cells.axis_lengths(m, 1 << a, a, "primal"), np.diff(x))
+    assert m.min_spacing() == pytest.approx(min(np.diff(m.vertex_coordinates(a)).min() for a in range(n)))
     rng = np.random.default_rng(n)
     forms = {}
     for k in range(n + 1):
@@ -385,8 +416,9 @@ def test_dual_uniform_layout(tmp_path, n, mapping):
                     assert np.allclose(lin[s][0, ..., 0], c[b] + X @ g[b], atol=1e-11)
         one = post.load_form(tmp_path / "d.h5", f"c0{o.value}")
         assert post.norms(one, "integral")[0, 0] == pytest.approx(vol * forms[f"c0{o.value}"][1][0])
-    # The proxy of the linear primal-hosted n-form is exact at the dual vertices (h from the walls along x
-    # and z; it reads no neighbour along the periodic y axis, across which the field is not periodic).
+    # The proxy of the linear primal-hosted n-form is exact at the dual vertices (off the element midpoints
+    # next to the walls along x and z; it reads no neighbour along the periodic y axis, across which the
+    # field is not periodic).
     for o in ORIENTATIONS:
         k = n
         if post.load_form(tmp_path / "d.h5", f"l{k}{o.value}").complex != "primal":
@@ -431,10 +463,11 @@ def test_format_version_1_loads(tmp_path):
         g.attrs["geometry"] = np.bytes_(b"uniform")  # fixed length, as PETSc writes strings
         del g.attrs["uniform"]
     m = post.load_mesh(tmp_path / "v1.h5")
-    assert m.uniform is None and m.lengths == LENGTHS[:2]
+    assert m.layout is None and m.lengths == LENGTHS[:2]
+    assert not any(m.irregular(a) for a in range(2))
     with dl.CheckpointFile(tmp_path / "v1.h5", "r") as f:
         M2 = f.load_manifold("mesh")
-        assert M2.geometry.uniform == ("primal", "primal")
+        assert M2.geometry.layout == ("uniform_primal", "uniform_primal")
         assert M2.geometry.lengths == LENGTHS[:2]
         v = f.load(M2.space(0, dl.Orientation.STRAIGHT), "u")
         assert np.allclose(v.vec.getArray(), u.vec.getArray())
@@ -465,3 +498,26 @@ def test_post_imports_without_the_extension():
     )
     python_dir = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, "-c", code], check=True, cwd=python_dir)
+
+
+def test_shifted_layouts_in_files(tmp_path):
+    """The per-axis layout attribute holds the shifted layouts at format version 2; a layout this version
+    does not know is reported by both readers."""
+    M = manifold(2, boundaries(2)[1], MAPPINGS[0], ("shifted_dual", "shifted_both"), cells=SHIFTED_CELLS)
+    u = random_form(M.space(0, dl.Orientation.STRAIGHT), 4)
+    save(tmp_path / "s.h5", M, u=u)
+    with h5py.File(tmp_path / "s.h5", "r") as h:
+        assert int(h.attrs["declib_format_version"]) == 2
+        assert post.hdf5._str(h["meshes"]["mesh"].attrs["uniform"]) == "shifted_dual,shifted_both"
+    m = post.load_mesh(tmp_path / "s.h5")
+    assert m.layout == ("shifted_dual", "shifted_both")
+    with dl.CheckpointFile(tmp_path / "s.h5", "r") as f:
+        M2 = f.load_manifold("mesh")
+        assert M2.geometry.layout == ("shifted_dual", "shifted_both")
+        assert np.allclose(f.load(M2.space(0, dl.Orientation.STRAIGHT), "u").vec.getArray(), u.vec.getArray())
+    with h5py.File(tmp_path / "s.h5", "a") as h:
+        h["meshes"]["mesh"].attrs["uniform"] = np.bytes_(b"shifted_dual,graded")
+    with pytest.raises(ValueError, match="unknown axis layout 'graded'"):
+        post.load_mesh(tmp_path / "s.h5")
+    with dl.CheckpointFile(tmp_path / "s.h5", "r") as f, pytest.raises(Exception, match="unknown axis layout"):
+        f.load_manifold("mesh")

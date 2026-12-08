@@ -5,6 +5,7 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import enum
+import math
 
 from declib import _core
 from declib.core import Complex, Orientation
@@ -214,8 +215,18 @@ class HodgeScheme(enum.Enum):
     """Mass matrix of tensor-product Whitney forms on any rectilinear or structured mapped geometry,
     orthogonal or not; one direction of each pair is the sparse matrix and the other its inverse, a
     Krylov solve (see :class:`HodgeOptions`)."""
+    DISCRETE_GEOMETRIC = "discrete_geometric"
+    """Discrete geometric star of Codecasa, Specogna and Trevisan, with piecewise-uniform basis functions
+    built from edge, face and dual vectors on any rectilinear or structured mapped geometry; symmetric
+    positive definite up to the pairing signs and exact for uniform fields (see :class:`HodgeOptions`)."""
+    METRIC_AVERAGED = "metric_averaged"
+    """Metric-averaged star after Toy and Nair, a point stencil from the compound inverse metric with
+    four-point averaged cross terms on any rectilinear or structured mapped geometry; the diagonal star
+    on orthogonal grids, symmetric up to the pairing signs, and positive definite while the grid is not
+    too skewed (checked when the star is built; see :class:`HodgeOptions`)."""
     HIGH_ORDER = "high_order"
-    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at walls; see :class:`HodgeOptions`."""
+    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at the walls of uniform layouts
+    and closed by symmetric blocks on the shifted layouts; see :class:`HodgeOptions`."""
 
 
 class HighOrderVariant(enum.Enum):
@@ -246,11 +257,13 @@ class HodgeOptions:
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
     its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
     direction whose source cells span more axes, primal to dual on a tie; for
-    :attr:`HodgeScheme.GALERKIN` primal to dual for every pair."""
+    :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC` and
+    :attr:`HodgeScheme.METRIC_AVERAGED` primal to dual for every pair."""
     quadrature_points: int = 0
-    """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`; 0 picks
+    """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
+    each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
     the default (2 on rectilinear geometries, :math:`p + 2` for coordinates of degree :math:`p`, 5 for
-    analytic maps)."""
+    analytic maps). Ignored by :attr:`HodgeScheme.METRIC_AVERAGED`."""
     inverse_rtol: float = 1e-12
     """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair."""
     inverse_prefix: str = ""
@@ -265,6 +278,16 @@ class HodgeOptions:
     def galerkin(cls, quadrature_points: int = 0) -> HodgeOptions:
         """The Galerkin star with ``quadrature_points`` Gauss points per axis (0: the default)."""
         return cls(HodgeScheme.GALERKIN, quadrature_points=quadrature_points)
+
+    @classmethod
+    def discrete_geometric(cls, quadrature_points: int = 0) -> HodgeOptions:
+        """The discrete geometric star with ``quadrature_points`` Gauss points (0: the default)."""
+        return cls(HodgeScheme.DISCRETE_GEOMETRIC, quadrature_points=quadrature_points)
+
+    @classmethod
+    def metric_averaged(cls) -> HodgeOptions:
+        """The metric-averaged star."""
+        return cls(HodgeScheme.METRIC_AVERAGED)
 
     def _to_core(self) -> dict:
         def complex_name(c):
@@ -295,16 +318,17 @@ class HodgeStar(LinearOperator):
     domain : FormSpace
         Space of :math:`k`-forms of either orientation.
     scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
-        Discretization. With :meth:`HodgeOptions.high_order` or
-        :meth:`HodgeOptions.galerkin`, the direction of each primal-dual pair
-        that is not the sparse stencil or matrix is its exact inverse (a
+        Discretization. With :meth:`HodgeOptions.high_order`,
+        :meth:`HodgeOptions.galerkin`, :meth:`HodgeOptions.discrete_geometric` or
+        :meth:`HodgeOptions.metric_averaged`, the direction of each primal-dual pair that is not the sparse stencil or matrix is its exact inverse (a
         Krylov solve, not assemblable).
     material : declib.material.Material, optional
         Material coefficient :math:`w`: the star becomes
         :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
         per primal–dual pair for the diagonal star (see
         :class:`~declib.material.Material`), and :math:`w` inside the mass
-        matrix for the Galerkin star.
+        matrix for the Galerkin and discrete geometric stars (inside the metric coefficients for the
+        metric-averaged star).
     """
 
     def __init__(self, domain: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
@@ -718,6 +742,29 @@ class UpwindSwitch(enum.Enum):
     """:math:`\\theta(u) = (1 + u / \\sqrt{u^2 + \\delta^2}) / 2`. Smooth, with algebraic tails."""
 
 
+class FaceBound(enum.Enum):
+    """A bound the limited face values keep. Mirror of :cpp:enum:`declib::FaceBound`."""
+
+    NONE = "none"
+    """No limiter."""
+    POSITIVE = "positive"
+    """:math:`0 \\le \\hat a_f \\le \\kappa\\, a_u`: the face value blended with the upwind density
+    :math:`a_u`, so that forward Euler keeps densities nonnegative under
+    :math:`\\kappa\\, \\Delta t \\sum_{\\text{out}} u_f^+ |f| \\le |c|`. WENO reconstructions only."""
+
+
+class RatioBounds(enum.Enum):
+    """Bounds of the ratio of a mixing-ratio reconstruction. Mirror of :cpp:enum:`declib::RatioBounds`."""
+
+    LOCAL = "local"
+    """Smallest and largest ratio of the cell and its neighbours along the reconstruction axis."""
+    GLOBAL = "global"
+    """The bounds given with the carrier (``lower``, ``upper``)."""
+    RELAXED = "relaxed"
+    """The local bounds widened by ``ratio_relaxation`` times the largest second difference of the
+    ratio nearby, within the global bounds."""
+
+
 class ExtrusionScheme:
     """The extrusion interior product of Mullen, Memari, de Goes and Desbrun.
 
@@ -743,33 +790,67 @@ class ExtrusionScheme:
         :cpp:member:`declib::ExtrusionOptions::upwind_switch`.
     switch_width : float
         Velocity scale :math:`\\delta` of a smooth switch (positive).
+    bound : FaceBound
+        Limiter of the face values (WENO reconstructions only). See
+        :cpp:enum:`declib::FaceBound`.
+    bound_kappa : float
+        :math:`\\kappa \\ge 1` of :attr:`FaceBound.POSITIVE`.
+    ratio_bounds : RatioBounds
+        Bounds of a mixing-ratio reconstruction (with a carrier only). See
+        :cpp:enum:`declib::RatioBounds`.
+    ratio_band : float
+        :math:`c > 0`: how far an exported ratio may lie from its upwind cell's.
+    ratio_relaxation : float
+        Factor of the second differences in :attr:`RatioBounds.RELAXED`.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
                  weno_epsilon: float = 1.0, velocity_order: int = 2,
-                 upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0):
+                 upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0,
+                 bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
+                 ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
+                 ratio_relaxation: float = 0.5):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
             raise ValueError("a smooth upwind switch needs a positive switch_width")
+        if bound != FaceBound.NONE and reconstruction == Reconstruction.CENTERED:
+            raise TypeError("a face bound needs an upwind-biased reconstruction")
+        if not bound_kappa >= 1:
+            raise ValueError("bound_kappa must be at least 1")
+        if not ratio_band > 0:
+            raise ValueError("ratio_band must be positive")
+        if not ratio_relaxation >= 0:
+            raise ValueError("ratio_relaxation must not be negative")
         self.reconstruction = reconstruction
         self.weno_epsilon = weno_epsilon
         self.velocity_order = velocity_order
         self.upwind_switch = upwind_switch
         self.switch_width = switch_width
+        self.bound = bound
+        self.bound_kappa = bound_kappa
+        self.ratio_bounds = ratio_bounds
+        self.ratio_band = ratio_band
+        self.ratio_relaxation = ratio_relaxation
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order and
-        ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered)."""
+        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order,
+        ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
+        for :attr:`FaceBound.POSITIVE` and ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
+        if self.bound == FaceBound.POSITIVE:
+            suffix += "-positive"
+        if self.ratio_bounds != RatioBounds.LOCAL:
+            suffix += "-ratio-" + self.ratio_bounds.value
         return "extrusion-" + self.reconstruction.value + suffix
 
     def _args(self) -> tuple:
         return (self.reconstruction.value, self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
-                self.switch_width)
+                self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
+                self.ratio_relaxation)
 
     @property
     def stencil_width(self) -> int:
@@ -812,11 +893,22 @@ class InteriorProduct(BilinearOperator):
         Space of :math:`k`-forms, :math:`k \\ge 1`.
     scheme : ExtrusionScheme
         Discretization.
+    carrier : Form, optional
+        A density :math:`\\rho` in ``form_space`` for a mixing-ratio reconstruction
+        (:cpp:struct:`declib::MixingRatio`): the face values are
+        :math:`\\hat\\rho_f \\hat\\sigma_f` with :math:`\\hat\\sigma_f` the limited reconstruction of
+        :math:`\\alpha / \\rho`. Twisted scalar :math:`n`-forms and upwind or WENO schemes only. Held by
+        reference.
+    lower, upper : float
+        Global bounds of the ratio.
     """
 
-    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme):
+    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
+                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
-        self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args())
+        self._carrier = carrier
+        self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args(),
+                                           carrier._impl if carrier is not None else None, lower, upper)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -1121,17 +1213,26 @@ class LieDerivative(NonlinearOperator):
         be ``None``).
     density_order : int
         Order of the face density :math:`\\bar\\rho`, 2 or 4.
+    carrier : Form, optional
+        A density :math:`\\rho` in ``space`` that carries the form: mixing-ratio transport
+        :math:`L_X \\alpha = d(\\hat\\sigma\\, i_X \\rho)` with the limited ratio :math:`\\hat\\sigma` of
+        :math:`\\alpha / \\rho` (:cpp:member:`declib::LieOptions::mixing_ratio`). Not with a ``density``.
+    lower, upper : float
+        Global bounds of the ratio.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
-                 density: Form | None = None, advected_density: bool = False, density_order: int = 2):
+                 density: Form | None = None, advected_density: bool = False, density_order: int = 2,
+                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
+        self._carrier = carrier
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
                                          density._impl if density is not None else None, advected_density,
-                                         density_order)
+                                         density_order, carrier._impl if carrier is not None else None, lower,
+                                         upper)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

@@ -28,9 +28,9 @@ direction.
 Starting point: the work starts once `TODO-curvilinear-geometry.md` has
 fully landed, so this plan assumes its eight steps are in (the three
 low-order stars, curved boundary stars with full tensor materials, the
-mixed-form solver route, extrusion on mapped grids), and also the shifted
-wall layouts of `TODO-sbp-wall-layout.md` (`AxisLayout`). It does not
-depend on anything else.
+mixed-form solver route, extrusion on mapped grids). The shifted wall
+layouts (`AxisLayout`) and their closures for `HodgeScheme::HighOrder` are
+already in. It does not depend on anything else.
 
 Contents
 

@@ -10,9 +10,12 @@ using namespace declib::test::mapped;
 
 namespace {
 
-using Layout = std::array<Complex, 3>;
+using test::AxisLayout;
+using Layout = std::array<AxisLayout, 3>;
 constexpr Complex P = Complex::Primal;
 constexpr Complex D = Complex::Dual;
+constexpr AxisLayout UP = AxisLayout::UniformPrimal, UD = AxisLayout::UniformDual, SD = AxisLayout::ShiftedDual,
+                     SB = AxisLayout::ShiftedBoth;
 
 
 // Periodic everywhere, bounded everywhere, and bounded x and z with periodic y.
@@ -23,12 +26,12 @@ std::vector<std::array<bool, 3>> boundary_cases(int n)
     return c;
 }
 
-std::string label(int n, const std::array<bool, 3>& per, const Layout& u = {P, P, P})
+std::string label(int n, const std::array<bool, 3>& per, const Layout& u = {UP, UP, UP})
 {
     std::string s = "n=" + std::to_string(n) + " ";
     for (int a = 0; a < n; ++a) s += per[a] ? 'P' : 'B';
-    s += " uniform ";
-    for (int a = 0; a < n; ++a) s += u[a] == P ? 'p' : 'd';
+    s += " layout";
+    for (int a = 0; a < n; ++a) s += " " + test::layout_label(u[a]);
     return s;
 }
 
@@ -101,23 +104,25 @@ Real owned_sum(const CellField& f, int n, int ks)
 
 // With the identity map, an AnalyticGeometry reproduces the measures,
 // coordinates and all three de Rham maps of the RectilinearGeometry on the
-// same reference grid, on both layouts and anisotropic boxes.
+// same reference grid, on every layout and anisotropic boxes.
 TEST(AnalyticGeometry, IdentityMapReproducesRectilinear)
 {
     const std::array<Real, 3> lengths{1.0, 0.5, 2.0}, origin{0.25, -1.0, 0.5};
-    const std::vector<Layout> layouts{{P, P, P}, {D, D, D}, {D, P, D}};
+    // Six cells along z for the shifted layouts.
+    const std::array<PetscInt, 3> ncells{6, 5, 6};
+    const std::vector<Layout> layouts{{UP, UP, UP}, {UD, UD, UD}, {UD, UP, UD}, {SD, UP, SB}, {SB, UD, SD}};
     for (int n = 1; n <= 3; ++n)
         for (const auto& per : boundary_cases(n))
             for (const auto& u : layouts) {
                 auto build = [&]<int Dim>() {
-                    auto topo = topology<Dim>(per);
+                    auto topo = topology<Dim>(per, ncells);
                     typename stag::RectilinearGeometry<Dim>::Options ro;
                     typename stag::AnalyticGeometry<Dim>::Options ao;
                     ao.map = identity(Dim);
                     for (int a = 0; a < Dim; ++a) {
                         ro.lengths[a] = ao.lengths[a] = lengths[a];
                         ro.origin[a] = ao.origin[a] = origin[a];
-                        ro.uniform[a] = ao.uniform[a] = u[a];
+                        ro.layout[a] = ao.layout[a] = u[a];
                     }
                     return std::make_pair(
                         DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, ro),
@@ -456,13 +461,13 @@ Real max_abs_diff(const std::vector<Real>& a, const std::vector<Real>& b)
 // reflection) and the pieces of dual cells split at primal planes.
 TEST(PolynomialGeometry, IdentityReproducesRectilinear)
 {
-    const std::vector<Layout> layouts{{P, P, P}, {D, P, D}};
+    const std::vector<Layout> layouts{{UP, UP, UP}, {UD, UP, UD}, {SB, UP, SD}};
     for (int deg = 1; deg <= 3; ++deg)
         for (int n = 1; n <= 3; ++n)
             for (const auto& per : boundary_cases(n))
                 for (const auto& u : layouts) {
                     // In 3D: uniform primal cells, degrees 1 and 3 (2D covers the rest).
-                    if (n == 3 && (u[0] == D || deg == 2)) continue;
+                    if (n == 3 && (u[0] != UP || deg == 2)) continue;
                     auto build = [&]<int Dim>() {
                         auto topo = topology<Dim>(per);
                         typename stag::RectilinearGeometry<Dim>::Options ro;
@@ -470,7 +475,7 @@ TEST(PolynomialGeometry, IdentityReproducesRectilinear)
                         po.degree = deg;
                         for (int a = 0; a < Dim; ++a) {
                             ro.lengths[a] = po.lengths[a] = 1 + 0.5 * a;
-                            ro.uniform[a] = po.uniform[a] = u[a];
+                            ro.layout[a] = po.layout[a] = u[a];
                         }
                         return std::make_pair(
                             DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, ro),

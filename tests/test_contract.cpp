@@ -33,8 +33,8 @@ TEST(Contract, LinearOperators)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
                 for (int k = 0; k <= n; ++k)
                     for (Orientation o : orientations) {
                         const auto V = M->space(k, o);
@@ -98,8 +98,8 @@ TEST(Contract, ProxyReconstruction)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
                 for (Orientation o : orientations) {
                     const auto L = [&](const std::string& op) { return label(n, m, periodic, op); };
                     // Proxies live in spaces without a pairing partner of the same layout.
@@ -115,9 +115,9 @@ TEST(Contract, ProxyReconstruction)
 TEST(Contract, WedgeProducts)
 {
     for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, uniform] : test::grid_kinds) {
+        for (const auto& [periodic, layout] : test::grid_kinds) {
             const auto M =
-                test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, uniform);
+                test::make_manifold(n, 4, periodic, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 1, layout);
             for (int k = 0; k <= n; ++k)
                 for (int l = 0; k + l <= n; ++l)
                     for (auto v : {CupProduct::Variant::Plain, CupProduct::Variant::Symmetrized}) {
@@ -139,9 +139,9 @@ TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
+            for (const auto& [periodic, layout] : test::grid_kinds) {
                 // At least 3 cells per rank on 4 ranks.
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
                 for (bool flux : {true, false}) {
                     const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                          : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
@@ -173,8 +173,8 @@ TEST(Contract, NonlinearOperators)
 {
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
                 const auto XS = M->space(n - 1, Orientation::Twisted);
                 const Form X = test::random_form(XS);
                 for (int k = 0; k <= n; ++k)
@@ -186,6 +186,44 @@ TEST(Contract, NonlinearOperators)
                         EXPECT_EQ(L->has_exact_jacobian(), scheme->is_linear_in_form());
                     }
             }
+}
+
+TEST(Contract, LimitedTransport)
+{
+    // FaceBound and MixingRatio limiters: the frozen linearizations and the
+    // Lie derivative of twisted n-forms, on positive data and a carrier, with
+    // the limited product correction of velocity order 4 in 2D and 3D.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::twisted_on_primal(), 1,
+                                               PETSC_COMM_WORLD, 3, layout);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const auto V = M->space(n, Orientation::Twisted);
+            const Form X = test::random_form(XS);
+            Form rho = test::random_form(V), a = test::random_form(V);
+            VecShift(rho.global_vec(), 2);
+            for (int vo : {2, 4})
+                for (auto rb : {RatioBounds::Local, RatioBounds::Global, RatioBounds::Relaxed}) {
+                    if (n == 1 && vo > 2) continue; // no product correction in 1D
+                    ExtrusionScheme::Options o;
+                    o.reconstruction = Reconstruction::WENO5;
+                    o.bound = FaceBound::Positive;
+                    o.ratio_bounds = rb;
+                    o.velocity_order = vo;
+                    const auto scheme = ExtrusionScheme::create(o);
+                    const std::string base = label(n, GridMapping::twisted_on_primal(), periodic, scheme->name());
+                    const MixingRatio mr{&rho, -0.5, 0.5};
+                    check_linear_contract(InteriorProduct::create(XS, V, scheme)->linearization(X, rho),
+                                          base + " positive linearization");
+                    check_linear_contract(InteriorProduct::create(XS, V, scheme, mr)->linearization(X, a),
+                                          base + " mixing-ratio linearization");
+                    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme), rho, base + " Lie derivative");
+                    LieOptions lo;
+                    lo.mixing_ratio = mr;
+                    test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
+                                                   base + " mixing-ratio Lie derivative");
+                }
+        }
 }
 
 TEST(Contract, InflowData)
@@ -249,8 +287,8 @@ TEST(Contract, MaterialOperators)
     };
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
                 const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
                 MaterialSet ws;
                 for (int j = 0; j <= n; ++j) ws.set(j, w);
@@ -274,11 +312,13 @@ TEST(Contract, HighOrderHodgeStars)
     // Both directions of every high-order pair (the sparse stencil and its
     // inverse, a Krylov solve that cannot be assembled), and the
     // codifferential and Hodge Laplacian built from them, on periodic and
-    // bounded grids of both layouts.
+    // bounded grids of every layout (closures on the shifted ones).
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 8, periodic, m, 1, PETSC_COMM_WORLD, 2, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                // The wall closures of the shifted layouts need 12 cells at order 6.
+                const PetscInt N = !periodic && test::is_shifted(layout) ? 12 : 8;
+                const auto M = test::make_manifold(n, N, periodic, m, 1, PETSC_COMM_WORLD, 2, layout);
                 for (int order : {4, 6})
                     for (auto v : {HighOrderVariant::Pam, HighOrderVariant::Full}) {
                         const HodgeOptions h = HodgeOptions::high_order(order, v);
@@ -306,23 +346,21 @@ TEST(Contract, HighOrderHodgeStars)
             }
 }
 
-TEST(Contract, GalerkinHodgeStars)
+namespace {
+
+// The contract of a cell-matrix Hodge star scheme (Galerkin or discrete
+// geometric); `name` prefixes the operator labels.
+void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name)
 {
-    // Both directions of every Galerkin pair (the assembled mass matrix and
-    // its inverse, a Krylov solve that cannot be assembled), with and
-    // without a material, the codifferential and Hodge Laplacian built from
-    // them, and a bundle-valued star, on rectilinear grids of every kind
-    // and on a non-orthogonal analytic map.
     const auto coef = [](std::span<const Real> x, std::span<Real> v) {
         Real s = 2;
         for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
         v[0] = s;
     };
-    const HodgeOptions h(HodgeScheme::Galerkin);
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (int g = 0; g < 4; ++g) {
-                const bool mapped = g == 3;
+            for (int g = 0; g <= static_cast<int>(std::size(test::grid_kinds)); ++g) {
+                const bool mapped = g == static_cast<int>(std::size(test::grid_kinds)); // the last one: a mapped grid
                 const bool periodic = mapped || test::grid_kinds[g].periodic;
                 std::shared_ptr<const DiscreteManifold> M;
                 if (mapped) {
@@ -332,7 +370,7 @@ TEST(Contract, GalerkinHodgeStars)
                         o.jacobian = pm.jacobian();
                     }, {4, 4, 4}, m);
                 } else {
-                    M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, test::grid_kinds[g].uniform);
+                    M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, test::grid_kinds[g].layout);
                 }
                 const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
                 const std::string where = mapped ? " mapped" : "";
@@ -345,20 +383,44 @@ TEST(Contract, GalerkinHodgeStars)
                             test::ContractOptions c;
                             c.assembled = S->is_sparse();
                             c.tol = S->is_sparse() ? 1e-11 : 1e-8;
-                            check_linear_contract(S, L(mat ? "galerkin material star" : "galerkin star"), c);
+                            check_linear_contract(S, L((name + (mat ? " material star" : " star")).c_str()), c);
                         }
                         test::ContractOptions solve;
                         solve.assembled = false;
                         solve.tol = 1e-8;
-                        check_linear_contract(hodge_laplacian(V, h), L("galerkin hodge_laplacian"), solve);
-                        if (k > 0) check_linear_contract(codifferential(V, h), L("galerkin codifferential"), solve);
+                        check_linear_contract(hodge_laplacian(V, h), L((name + " hodge_laplacian").c_str()), solve);
+                        if (k > 0) check_linear_contract(codifferential(V, h), L((name + " codifferential").c_str()), solve);
                     }
                 const auto T = M->space(FormType{0, primal_of(m), Bundle::tangent(n)});
                 const auto S = HodgeStar::create(T, h);
                 test::ContractOptions c;
                 c.assembled = S->is_sparse();
-                check_linear_contract(S, label(n, m, periodic, "tangent-valued galerkin star" + where), c);
+                check_linear_contract(S, label(n, m, periodic, "tangent-valued " + name + " star" + where), c);
             }
+}
+
+} // namespace
+
+TEST(Contract, GalerkinHodgeStars)
+{
+    // Both directions of every Galerkin pair (the assembled mass matrix and
+    // its inverse, a Krylov solve that cannot be assembled), with and
+    // without a material, the codifferential and Hodge Laplacian built from
+    // them, and a bundle-valued star, on rectilinear grids of every kind
+    // and on a non-orthogonal analytic map.
+    check_cell_scheme_contract(HodgeScheme::Galerkin, "galerkin");
+}
+
+TEST(Contract, DiscreteGeometricHodgeStars)
+{
+    // The same for the discrete geometric star.
+    check_cell_scheme_contract(HodgeScheme::DiscreteGeometric, "dg");
+}
+
+TEST(Contract, MetricAveragedHodgeStars)
+{
+    // The same for the metric-averaged star.
+    check_cell_scheme_contract(HodgeScheme::MetricAveraged, "ma");
 }
 
 TEST(Contract, BundleOperators)
@@ -366,9 +428,9 @@ TEST(Contract, BundleOperators)
     // The velocity gradient and Lie derivatives of tangent- and
     // cotangent-valued forms, on periodic and open grids.
     for (int n = 1; n <= 3; ++n)
-        for (const auto& [periodic, uniform] : test::grid_kinds) {
+        for (const auto& [periodic, layout] : test::grid_kinds) {
             const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
-                                               PETSC_COMM_WORLD, 3, uniform);
+                                               PETSC_COMM_WORLD, 3, layout);
             for (bool flux : {true, false}) {
                 const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                      : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
@@ -400,8 +462,8 @@ TEST(Contract, PointwiseOperators)
     // random directions keep the densities in range.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, 4, periodic, m, 4, PETSC_COMM_WORLD, 1, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 4, PETSC_COMM_WORLD, 1, layout);
                 for (int k : {0, n})
                     for (Orientation o : orientations) {
                         const auto V = M->space(k, o);
@@ -429,8 +491,8 @@ TEST(Contract, ComposedOperators)
     // Jacobians of operators with several outputs.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
-            for (const auto& [periodic, uniform] : test::grid_kinds) {
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, uniform);
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
                 const auto XS = M->space(n - 1, Orientation::Twisted);
                 const Form Xf = test::random_form(XS);
                 const Expr X = Expr::parameter(Xf, "X"), Xa = Expr::argument(XS, "X");

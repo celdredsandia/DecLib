@@ -277,14 +277,9 @@ GridMappedGeometry<Dim>::GridMappedGeometry(std::shared_ptr<const Topology<Dim>>
         if (ref_.lengths[a] == 0) ref_.lengths[a] = 1;
         if (ref_.lengths[a] < 0) throw Error(std::string(who) + ": lengths must be positive");
         const bool periodic = topology_->periodic(a);
-        if (periodic) ref_.uniform[a] = Complex::Primal;
-        AxisGrid& g = axes_[a];
-        g.N = static_cast<int>(topology_->options().cells[a]);
-        g.periodic = periodic;
-        g.uniform = ref_.uniform[a];
-        g.origin = ref_.origin[a];
-        g.length = ref_.lengths[a];
-        g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+        if (periodic) ref_.layout[a] = AxisLayout::UniformPrimal;
+        axes_[a] = AxisGrid::make(static_cast<int>(topology_->options().cells[a]), periodic, ref_.layout[a],
+                                  ref_.origin[a], ref_.lengths[a]);
     }
 }
 
@@ -391,9 +386,9 @@ Real GridMappedGeometry<Dim>::origin(int axis) const
 }
 
 template <int Dim>
-Complex GridMappedGeometry<Dim>::uniform_complex(int axis) const
+AxisLayout GridMappedGeometry<Dim>::layout(int axis) const
 {
-    return ref_.uniform.at(axis);
+    return axes_.at(axis).layout;
 }
 
 template <int Dim>

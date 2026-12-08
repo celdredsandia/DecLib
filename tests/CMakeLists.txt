@@ -21,11 +21,14 @@ add_executable(declib_tests
   test_exterior_derivative.cpp
   test_hodge_star.cpp
   test_galerkin_star.cpp
+  test_discrete_geometric_star.cpp
+  test_metric_averaged_star.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp
   test_convergence.cpp
   test_interior.cpp
+  test_limiter.cpp
   test_lie_bundles.cpp
   test_inflow.cpp
   test_wedge.cpp

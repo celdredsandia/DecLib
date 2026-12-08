@@ -261,6 +261,144 @@ the sign. The scheme name gets ``-tanh`` or ``-algebraic``.
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.05)
 
+Bound-preserving limiters
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+WENO face values of a positive density can be negative, and a forward Euler
+step of :math:`\partial_t \alpha + d\, i_X \alpha = 0` with them can leave a
+cell with a negative density. Two limiters keep linear bounds of twisted
+:math:`n`-forms (densities). Both blend the face value with the upwind
+density :math:`\alpha_u` (the cell the sign of :math:`u^b` picks, whatever
+the upwind switch),
+
+.. math::
+
+   \hat\alpha_f \leftarrow \alpha_u + \theta_f\, (\hat\alpha_f - \alpha_u),
+   \qquad \theta_f \in [0, 1],
+
+with the largest :math:`\theta_f` that keeps the face value in a closed-form
+interval. Since the flux is :math:`u_f |f|\, \hat\alpha_f`, this is algebraic
+flux correction with the upwind flux as the low-order flux: the face's
+antidiffusive flux is scaled by :math:`\theta_f`, with no time step in the
+limiter. :math:`\theta_f` depends on the form the reconstruction reads,
+like the WENO weights, and is frozen with them, so every linearization
+(``linearization``, ``approximate_jacobian_left``,
+``LieDerivative::vector_field_jacobian``) is a linear map with an exact
+matrix-free adjoint; :math:`w \mapsto d\, i_w \alpha` with frozen weights is
+what makes a Lie–Poisson bracket skew, and it stays so.
+
+**Positivity** (``ExtrusionOptions::bound = FaceBound::Positive``,
+:cpp:enum:`declib::FaceBound`): :math:`0 \le \hat\alpha_f \le \kappa\,
+\alpha_u` with :math:`\kappa` = ``bound_kappa`` (default 2). What a cell
+imports is not negative and what it exports is at most :math:`\kappa` times
+its density, so a forward Euler step keeps nonnegative densities
+nonnegative if :math:`\kappa\, \Delta t \sum_{f\ \text{out}} u_f^+ |f| \le
+|c|` in every cell, and strong-stability-preserving Runge–Kutta methods
+inherit the bound. The upwind reconstruction keeps it already (the limiter
+does nothing there); the centered reconstruction is not upwind-biased and
+throws ``TypeError``.
+
+**Mixing ratio** (:cpp:struct:`declib::MixingRatio`, passed to
+``InteriorProduct::create`` or as ``LieOptions::mixing_ratio``): a density
+:math:`\alpha` carried by a density :math:`\rho` (the *carrier*, a form of
+the same space held by reference) gets the face value
+:math:`\hat\alpha_f = \hat\rho_f\, \hat\sigma_f`, with :math:`\hat\rho_f` the
+carrier's face value (with its positivity limiter) and :math:`\hat\sigma_f`
+the face ratio. That is sequential limiting: the target is
+:math:`\hat\alpha` 's own reconstruction, blended toward the upwind cell by
+the carrier's :math:`\theta_f` (so that :math:`\alpha = c\,\rho` gives
+:math:`c\,\hat\rho_f`), and its ratio to :math:`\hat\rho_f` is clipped
+toward the upwind ratio :math:`\sigma_i` into, for a face with upwind cell
+:math:`i` and downwind cell :math:`j`,
+
+.. math::
+
+   \hat\sigma_f \in [m_j, M_j] \cap
+   \bigl[\sigma_i - c\,(M_i - \sigma_i),\ \sigma_i + c\,(\sigma_i - m_i)\bigr],
+
+an interval that contains :math:`\sigma_i`, with :math:`c` = ``ratio_band``
+(default 1). Where nothing is clipped the face value is :math:`\alpha` 's
+own reconstruction, at its full order (a reconstruction of the cell ratios
+:math:`\alpha_k / \rho_k` would be second order only, since they differ
+from averages of :math:`\sigma` by :math:`h^2 \rho' \sigma' / 12\rho`). So :math:`i_X \alpha = \hat\sigma\, i_X \rho` face by face: the
+ratio is transported by the carrier's mass flux, a uniform ratio exactly,
+and with positive densities forward Euler keeps
+:math:`m_i \le \sigma_i' \le M_i` if :math:`(1 + c)\, \kappa\, \Delta t
+\sum_{f\ \text{out}} u_f^+ |f| \le |c_i|`. The bounds
+(``ExtrusionOptions::ratio_bounds``, :cpp:enum:`declib::RatioBounds`) are
+
+- ``Local``: the smallest and largest :math:`\sigma` of the cell and its two
+  neighbours along the reconstruction axis (within the global bounds), a
+  local minimum and maximum principle; it clips smooth extrema of
+  :math:`\sigma` to first order;
+- ``Global``: ``MixingRatio::lower`` and ``upper``; inactive on smooth data
+  whose range lies inside them;
+- ``Relaxed``: the local bounds widened by ``ratio_relaxation`` (default
+  0.5) times the largest second difference
+  :math:`|\sigma_{k-1} - 2\sigma_k + \sigma_{k+1}|` nearby, of order
+  :math:`h^2` on smooth data, then cut to the global bounds: the local
+  principle up to :math:`O(h^2)`, full order on smooth data, the global
+  bounds everywhere.
+
+For compressible Euler in the variables :math:`(\rho, m, s)` the invariant
+domain :math:`\rho > 0`, :math:`s \ge \sigma_{\min}\rho` is linear; with the
+entropy density carried by the mass density it becomes positivity of
+:math:`\rho` and :math:`\sigma \ge \sigma_{\min}`. For moisture or tracers
+:math:`\sigma` is the mixing ratio. The carrier must be positive on the
+cells the stencils read; cells where it is not are left out of the ratio
+stencils. Twisted scalar :math:`n`-forms only (not hosted on the dual
+complex of a grid with a non-periodic axis), with an upwind or WENO scheme.
+The scheme name gets ``-positive``, and ``-ratio-global`` or
+``-ratio-relaxed``.
+
+Measured (``tests/test_limiter.cpp``): advecting a density with a jump from
+1 to :math:`10^{-10}` and a ratio in three pieces by a compressive velocity,
+SSPRK3 at a quarter of the upwind CFL number keeps :math:`\rho \ge 0` and
+:math:`0.2 \le \sigma \le 5` to round-off in 1D and 2D with every choice of
+bounds, while plain WENO5 undershoots. On smooth data the ratio limiter with
+``Global`` bounds outside the data's range, or ``Relaxed`` bounds, changes
+nothing; ``Local`` bounds change :math:`L_X \alpha` by about 1% at 80 cells.
+The limiter's derivative is left out of the Jacobians (Picard, like the WENO
+weights), and so is the derivative of a smooth upwind switch when a limiter
+is set.
+
+**Velocity orders 4 and 6.** For top-degree forms in 2D and 3D the flux
+through a face adds the fourth-order product correction
+:math:`k \sum_a (\Delta_a u)(\Delta_a \hat\alpha)` from the face's
+tangential neighbours (:math:`k = h^2/48` per central difference on uniform
+cells), which is not a face value times :math:`u_f |f|`. The limiter treats
+the face's effective value :math:`\hat\alpha_f + P/u_f` instead: with
+``Positive`` the correction is scaled by the largest :math:`\theta` that
+keeps it in :math:`[0, \kappa\alpha_u]` (and dropped where :math:`u_f =
+0`); with a mixing ratio the carrier's flux :math:`F = u_f\hat\rho_f +
+\theta_\rho P_\rho` is limited that way, and the ratio's part
+:math:`P_\sigma = k \sum_a (\Delta_a u)(\Delta_a \hat\alpha - \hat\sigma_f
+\Delta_a \hat\rho)` by the largest :math:`\theta_\sigma` that keeps
+:math:`\hat\sigma_f + \theta_\sigma P_\sigma / F` in the ratio interval.
+The flux is then :math:`F` times a bounded ratio, the forward Euler bounds
+above hold unchanged, a uniform ratio is still exact, and unclipped the flux
+is the unlimited fourth-order one. The coefficients are frozen like the
+weights. Measured: velocity orders 4 and 6 keep the bounds to round-off in
+2D and 3D on the same problem.
+
+.. code-block:: cpp
+
+   ExtrusionOptions o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.bound          = FaceBound::Positive;
+   o.ratio_bounds   = RatioBounds::Relaxed;
+   auto s = ExtrusionScheme::create(o);       // "extrusion-weno5-positive-ratio-relaxed"
+   auto Lrho = LieDerivative::create(u, V, s);
+   LieOptions lo;
+   lo.mixing_ratio = {&rho, sigma_min, sigma_max};
+   auto Ls = LieDerivative::create(u, V, s, lo); // s carried by rho
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE,
+                          ratio_bounds=dl.RatioBounds.RELAXED)
+   Ls = dl.LieDerivative(u, V, s, carrier=rho, lower=sigma_min, upper=sigma_max)
+
 Convergence
 ~~~~~~~~~~~
 
@@ -681,7 +819,16 @@ Everything else (the fixed-argument operators, adjoints, linearizations,
 assembled matrices, :cpp:class:`declib::ProxyReconstruction`,
 :cpp:class:`declib::VelocityGradient` and the fourth-order
 :cpp:class:`declib::DensityWeightedVelocity`) reads the same positions, so
-the two layouts can be mixed freely across axes.
+the layouts can be mixed freely across axes.
+
+The shifted layouts (``ShiftedDual`` and ``ShiftedBoth``) move vertices
+within two cells of each wall. The kernels read their positions the same
+way, within three cells of the wall. Centered and WENO5 keep their rates on
+both families. WENO3 approaches first order from below for :math:`k \ge 1`
+(also for dual-hosted forms). Upwind behaves as with uniform primal cells on
+``ShiftedDual``, whose primal cells stay uniform, and as with uniform dual
+cells on ``ShiftedBoth``, whose primal cells next to the wall are
+:math:`0.86h` and :math:`1.14h` wide.
 
 .. code-block:: cpp
 

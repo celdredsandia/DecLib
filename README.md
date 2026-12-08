@@ -22,10 +22,12 @@ Implemented and tested on CPU (OpenMP backend):
   orientation hosted on the primal grid (`GridMapping::straight_on_primal()`
   or `GridMapping::twisted_on_primal()`).
 - Rectilinear Cartesian geometry (`RectilinearGeometry`), with its own uniform
-  spacing along each axis and, on each bounded axis, uniform primal cells
-  (half dual cells at the walls) or uniform dual cells (irregular boundary
-  elements): cell measures, coordinates, and the de Rham map that integrates
-  a smooth form over cells.
+  spacing along each axis and, on each bounded axis, a layout
+  (`AxisLayout`): uniform primal cells (half dual cells at the walls),
+  uniform dual cells (irregular boundary elements), or one of two shifted
+  layouts that move dual (and primal) vertices next to the walls for
+  symmetric high-order star closures: cell measures, coordinates, and the
+  de Rham map that integrates a smooth form over cells.
 - Mapped (curvilinear) geometries: the image of a rectilinear reference grid
   under a smooth map given in C++ or Python (`AnalyticGeometry`), under
   continuous piecewise-polynomial coordinates of degree 1–3
@@ -43,12 +45,26 @@ Implemented and tested on CPU (OpenMP backend):
   tensor-product cell-average/point stencils (`HodgeOptions`, PAM and Full
   variants), one sparse stencil per primal-dual pair and its exact Krylov
   inverse, so star star = ±1 and the codifferential stays the adjoint of d;
-  symmetric truncation at walls on both layouts.
+  symmetric truncation at walls on the uniform layouts and symmetric
+  closure blocks on the shifted ones (second order at the walls, third-order
+  Poisson).
 - Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
   geometries, orthogonal or not: the mass matrix of tensor-product Whitney
   forms on primal or dual cells, one sparse matrix per primal-dual pair and
   its exact Krylov inverse, scalar and diagonal-tensor materials inside the
   integrals; second-order Poisson solves on curvilinear grids.
+- Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
+  rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
+  piecewise-uniform cell matrices (with a 2D version), symmetric positive
+  definite and exact for uniform fields (patch test) on any quadrilateral
+  and for hexahedra with planar faces, with materials; second-order Poisson
+  solves on curvilinear grids.
+- Metric-averaged Hodge star (`HodgeScheme::MetricAveraged`) on rectilinear
+  and mapped geometries: the Toy–Nair C-grid metric conversion generalized
+  to every degree in 1D–3D, a point stencil with four-point averaged cross
+  terms, symmetric, the diagonal star on orthogonal grids and exact for
+  uniform fields on affine maps, with a positive-definiteness check at
+  creation and materials; second-order Poisson solves on curvilinear grids.
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with
@@ -85,6 +101,14 @@ Implemented and tested on CPU (OpenMP backend):
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`).
+- Bound-preserving limiters of the upwind-biased reconstructions of
+  densities: positive face values (`FaceBound::Positive`) and mixing-ratio
+  transport of a density by a carrier with local, global or relaxed bounds of
+  the ratio (`MixingRatio`, `RatioBounds`), so that forward Euler and SSP
+  Runge–Kutta steps keep positivity and ratio bounds (such as the
+  invariant domain of compressible Euler in mass and entropy density) under
+  a CFL condition; time-step free, frozen with the WENO weights, exact
+  adjoints.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
@@ -169,8 +193,7 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, the discrete geometric and metric-averaged Hodge stars, the
-interior product on mapped geometries,
+forms, the interior product on mapped geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 

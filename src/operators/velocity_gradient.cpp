@@ -111,10 +111,10 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
                             else if (lo) terms[c] = {{0, 1.5}, {1, -0.5}};
                             else if (hi) terms[c] = {{m - 1, 1.5}, {m - 2, -0.5}};
                             else terms[c] = {{e - 1, 0.5}, {e, 0.5}};
-                            // With uniform dual cells the same stencils, with the
+                            // On irregular axes (uniform dual cells, shifted layouts) the same stencils, with the
                             // weights of the polynomial through the dual vertices
                             // at their positions, at the target's position.
-                            if (c < n && G[c].dual_uniform() && terms[c].size() > 1) {
+                            if (c < n && G[c].irregular() && terms[c].size() > 1) {
                                 const Real x = on ? G[c].centre(e) : G[c].vertex(e);
                                 Real pos[3], w[3];
                                 const int cnt = static_cast<int>(terms[c].size());

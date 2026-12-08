@@ -250,8 +250,9 @@ the library knows is refused; files of version 1, which predate the
 ``uniform`` attribute, load with uniform primal cells. In short:
 
 - ``/meshes/<mesh>`` is a group whose attributes describe the mesh: cells,
-  boundaries, lengths, origin, the complex with uniform cells per axis
-  (``uniform``), mapping, and the decomposition that wrote it; a mapped
+  boundaries, lengths, origin, the layout of each axis (``uniform``:
+  ``primal``, ``dual``, ``shifted_dual`` or ``shifted_both``; a reader that
+  meets a value it does not know reports it), mapping, and the decomposition that wrote it; a mapped
   mesh adds ``orthogonal``, ``map_checksum``, ``dual_placement``
   (``"reference_centre"`` or ``"barycentric"``) and a subgroup
   ``coordinates`` with the physical coordinates of every primal cell's

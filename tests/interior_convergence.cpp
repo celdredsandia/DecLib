@@ -11,7 +11,8 @@
 // 4N; 0 for the defaults), recon one of centered, weno3, weno5 (default
 // all), eps the WENO epsilon coefficient (default 1), grid "periodic"
 // (default), "primal" (open box, uniform primal cells) or "dual" (open box,
-// uniform dual cells; 3h/2 primal cells at the walls), and lengths "unit"
+// uniform dual cells; 3h/2 primal cells at the walls), "shifted_dual" or
+// "shifted_both" (open box, shifted wall layouts), and lengths "unit"
 // (default) or "aniso" (box lengths 1, 0.5, 2: dx != dy != dz).
 #include <cstdlib>
 #include <cstring>
@@ -27,7 +28,7 @@ enum class Rep { Flux, Vector };
 
 Real weno_epsilon = 1;
 bool periodic = true;
-Complex uniform = Complex::Primal;
+test::AxisLayout layout = test::AxisLayout::UniformPrimal;
 bool aniso = false;
 
 const char* rep_name(Rep r) { return r == Rep::Flux ? "flux" : "vector"; }
@@ -46,7 +47,7 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
     const auto s = ExtrusionScheme::create(o);
     const Real L[3] = {1, aniso ? Real(0.5) : Real(1), aniso ? Real(2) : Real(1)};
     const auto M = test::make_box_manifold(n, {N, N, N}, {L[0], L[1], L[2]}, {periodic, periodic, periodic}, m,
-                                           s->stencil_width() + (periodic ? 0 : 1), {uniform, uniform, uniform});
+                                           s->stencil_width() + (periodic ? 0 : 1), {layout, layout, layout});
     const auto U = test::smooth_velocity();
     // The velocity is a flux (twisted (n-1)-form) or a straight tangent vector 0-form.
     const SpacePtr XS = rep == Rep::Flux ? M->space(n - 1, Orientation::Twisted)
@@ -112,7 +113,10 @@ int main(int argc, char** argv)
         weno_epsilon = argc > 5 ? std::atof(argv[5]) : 1;
         const std::string grid = argc > 6 ? argv[6] : "periodic";
         periodic = grid == "periodic";
-        uniform = grid == "dual" ? Complex::Dual : Complex::Primal;
+        layout = grid == "dual"           ? test::AxisLayout::UniformDual
+                 : grid == "shifted_dual" ? test::AxisLayout::ShiftedDual
+                 : grid == "shifted_both" ? test::AxisLayout::ShiftedBoth
+                                          : test::AxisLayout::UniformPrimal;
         aniso = argc > 7 && std::strcmp(argv[7], "aniso") == 0;
         const GridMapping m = twisted ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
         PetscPrintf(PETSC_COMM_WORLD, "%-3s %-2s %-6s %-9s %-2s | %-28s | %-28s\n", "n", "k", "X", "recon", "u",

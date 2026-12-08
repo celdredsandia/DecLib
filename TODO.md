@@ -46,8 +46,11 @@ and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
 inverse, symmetric truncation at walls on both layouts).
 `HodgeScheme::Galerkin` (Whitney mass matrices) works on rectilinear and
 mapped geometries, in both directions, with scalar and diagonal tensor
-materials. The discrete geometric and metric-averaged stars are steps 4 and
-5 of `TODO-curvilinear-geometry.md`.
+materials. `HodgeScheme::DiscreteGeometric` (Codecasa–Specogna–Trevisan
+piecewise-uniform cell matrices, with zero-sum face corrections) works on
+the same geometries, and so does `HodgeScheme::MetricAveraged` (the
+Toy–Nair metric conversion generalized to every degree: a point stencil
+with four-point averaged cross terms).
 `TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
 mimetic Galerkin difference basis (the Whitney star is its order-2 member),
 on rectilinear and mapped geometries, high order up to walls: the mass
@@ -56,11 +59,29 @@ matrix by default, and two variants that keep cell integrals on both grids
 symmetric in its own pairing with a solve in each direction). Its decisions
 and open questions are in its section J.
 
-- Galerkin star: assembled once on the host from batched Jacobian calls;
-  the device metric data of plan B.3 (with distributed CG nodes) would
-  move it to a Kokkos kernel.
+- Galerkin, discrete geometric and metric-averaged stars: assembled once
+  on the host from batched map and Jacobian calls; the device metric data of plan B.3 (with
+  distributed CG nodes) would move them to Kokkos kernels.
+- Discrete geometric star in 3D: the face-type construction (stars from
+  faces, and from dual faces) passes the patch test only where the faces
+  are planar; its face-local zero-sum correction cannot cancel the defect
+  of a twisted face. A global solve for the virtual face points (zero-sum
+  across all cells) may close that gap. Edge types (and every 2D star)
+  are exact on any cell. Dual faces cut at a wall are not corrected, and
+  dual cells cut at a wall use only domain dofs (no natural data), so the
+  dual-sourced stars are first order in the max norm there.
+- Metric-averaged star: positive definiteness is proved only through
+  scaled diagonal dominance, which fails on moderately skewed 3D grids
+  (row sum 1.24 on the perturbed test map); there it rests on a Lanczos
+  estimate of the smallest eigenvalue (0.48 there), which is not a proof.
+  A local criterion that sees the whole compound metric at a point (with
+  constant metric the star is positive definite for any skew) would make
+  the check rigorous and cheaper. Its cross terms use reference boxes, so
+  with barycentric dual vertices they differ from the dual cells by
+  `O(h^2)`.
 - An `is_symmetric()` query on operators (plan G.3) is not added yet; the
-  Galerkin star's inverse direction uses CG on its mass matrix directly.
+  Galerkin, discrete geometric and metric-averaged stars' inverse
+  directions use CG on their matrices directly.
 - Galerkin star with barycentric dual vertices: the dual-sourced direction
   integrates over the images of the reference dual boxes, not over the
   barycentric dual cells (`O(h^2)`).
@@ -74,38 +95,28 @@ and open questions are in its section J.
   likely answer.
 - `HodgeScheme::HighOrder` for `SkewLieDerivative`, which needs a diagonal
   star.
-- Summation-by-parts closures for `HodgeScheme::HighOrder` at walls: the
-  symmetric truncation keeps the star symmetric positive definite but is
-  first order in the max norm next to the walls (like the diagonal star),
-  so the stars are high order only in the interior and Poisson stays
-  second order on bounded grids. Closures that keep both symmetry and
-  order would lift that. Future research: a 1D study showed that, with the
-  cell measures fixed, symmetric wall blocks cannot be pointwise accurate to
-  half the interior order (row-wise exactness for linears conflicts with the
-  second moment of the interior stencil), and blocks accurate only in a
-  quadrature (weak) sense gave no gain over truncation in 1D Poisson,
-  becoming worse or indefinite at higher quadrature degree. Summation-by-parts
-  operators reach boundary accuracy partly by choosing their own boundary
-  norm weights; here that norm is fixed by the primal and dual measures, so
-  a gain needs a geometry redesign near walls (modified wall measures or a
-  different dual-cell definition) together with the closure. A follow-up 1D
-  study moved the first dual vertices next to each wall (y_0 = h/(2 sqrt 3),
-  y_1 = 1.6697 h, primal grid uniform): symmetric positive definite closures
-  then reach 4/2 and 6/2 (interior/wall order) and Dirichlet Poisson becomes
-  third order (~10x smaller error); Neumann stays second order because the
-  decoupled wall vertex row is first order; 6/3 was not reached with up to
-  12 moved vertices. Integrating 4/2 and 6/2 needs a bounded-axis layout
-  with those vertex positions, closure tables in the high-order star kernel
-  and generalized extrusion moment weights. Scripts and results:
-  `tools/studies/sbp-wall-closures/`.
+- Symmetric high-order Hodge star closures reach second order at the walls
+  (4/2 and 6/2) and third-order Poisson only on the shifted layouts
+  (`AxisLayout::ShiftedDual` / `ShiftedBoth`: moved vertices next to each
+  wall, closure tables from `tools/generate_hodge_closures.py`). Still
+  open, as future research (studies in `tools/studies/sbp-wall-closures/`):
+  - the wall vertex cell stays decoupled (essential conditions need it),
+    so its row is first order and Neumann Poisson stays second order; a
+    different treatment of the cut dual cell would lift it;
+  - 6/3 (third order at the walls with order 6) was not reached with up to
+    12 moved vertices;
+  - with the uniform layouts' fixed measures, symmetric blocks cannot be
+    pointwise accurate to half the interior order (moment obstruction), so
+    those layouts keep the symmetric truncation (first order at the walls);
+  - mapped grids have no high-order star yet.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
 - The same schemes for `BoundaryHodgeStar` (codimension-1 Whitney forms on
   the boundary faces; plan step 6, with full tensor materials).
 
-Done when: the discrete geometric and metric-averaged stars build on mapped
-geometries with the same identities as the Galerkin star.
+Done when: the boundary versions of the schemes are in (plan step 6) and
+the limitations above are lifted or accepted.
 
 ## Material boundary star
 
@@ -144,7 +155,7 @@ stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids come after it
 (`TODO-mgd-hodge-star.md`).
 
-Steps 1 to 3 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
+Steps 1 to 5 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
 `stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
 coordinates of degree 1-3, with `VertexGeometry` for degree 1), with
 measures, coordinates, all de Rham maps and the interpolant integrated on the
@@ -152,17 +163,19 @@ curved cells, shift-periodic seams, reference-centre or barycentric dual
 vertices, orthogonal maps that keep the diagonal star (stretched spacing),
 Piola proxies, Python, checkpoints (an analytic mesh reloads without its
 map as its degree-2 interpolant), XDMF curvilinear meshes and curved plots
-in `declib.post`, and the Galerkin star on every map, with materials.
+in `declib.post`, and the Galerkin, discrete geometric and metric-averaged
+stars on every map, with materials.
 Still to do on mapped geometries, by plan step:
 
-- the discrete geometric and metric-averaged stars (steps 4-5), materials
-  with the diagonal star on orthogonal mapped geometries (`pair_average`
-  throws `TypeError`; the Galerkin star takes them), and the high-order
+- materials with the diagonal star on orthogonal mapped geometries
+  (`pair_average` throws `TypeError`; the Galerkin, discrete geometric and
+  metric-averaged stars take them), and the high-order
   star on orthogonal mapped geometries (after the plan);
 - the interior product, Lie derivative and `VelocityGradient` on mapped
   geometries (steps 7-8; they throw `TypeError`);
 - precomputed device metric data (plan B.3): measures, de Rham maps and
-  the Galerkin star are computed on the host from batched map calls, which
+  the three non-diagonal stars are computed on the host from
+  batched map calls, which
   is enough while operators are assembled once; the CG nodes are
   replicated on every rank and should move to distributed, ghosted storage
   with it;
@@ -177,26 +190,37 @@ Still to do on mapped geometries, by plan step:
   orthogonal (its interpolant is orthogonal only up to `O(h^2)`), so the
   diagonal star needs the map passed again.
 
-`stag::RectilinearGeometry` (its own uniform spacing per axis, uniform
-primal or uniform dual cells per bounded axis) replaced `UniformGeometry`, and every operator works on both layouts,
+`stag::RectilinearGeometry` (its own uniform spacing per axis, and a
+`stag::AxisLayout` per bounded axis: uniform primal cells, uniform dual
+cells, or the shifted layouts for high-order star closures) replaced
+`UniformGeometry`, and every operator works on every layout,
 including the high-order Hodge stars. Decisions recorded from the plan
 (2026-12-06): the dual-uniform layout has `h = L / (N + 1)`, `3h/2` primal
 cells at the walls with their dual vertex `h` from the wall, and `uniform`
 is ignored on periodic axes; the measured rates needed no corrected star
-entry for the off-centre boundary cells; the high-order stars use
+entry for the off-centre boundary cells; the shifted layouts (Chris,
+2026-12-07) replaced `Options::uniform` by `Options::layout` with no alias,
+ship both `ShiftedDual` and `ShiftedBoth` with precomputed closure tables
+(selection rule `error` for the free entries of the order-6 blocks), keep
+truncation on the uniform layouts, store the layout in the existing
+checkpoint attribute at format version 2, and keep `UniformPrimal` as the
+default; the high-order stars use
 symmetric truncation at walls and one sparse stencil per pair with its
 exact inverse (`HodgeOptions::sparse_from`). Still to do:
 
-- on uniform dual cells, upwind's Lie derivative of primal-hosted
-  `k`-forms, `k >= 1`, keeps a bounded, non-shrinking error next to the
-  walls (its piecewise constant density on the `3h/2` cells), and WENO5 of
+- on uniform dual cells and on the shifted-both layout, upwind's Lie
+  derivative of primal-hosted `k`-forms, `k >= 1`, keeps a bounded,
+  non-shrinking error next to the walls (its piecewise constant density on
+  the irregular primal cells), and WENO5 of
   dual-hosted 0-forms is second order there (the trace that splits the cut
   cells of `d alpha`); a higher-order trace or upwind cell value would lift
   both.
 
 Mapped geometries keep the `Geometry` interface. Non-orthogonal ones need
-the Galerkin star (or one of the other two). With it the Poisson problem
-converges at second order on curvilinear grids (`test_galerkin_star.cpp`).
+the Galerkin, discrete geometric or metric-averaged star. With each the
+Poisson problem converges at second order on curvilinear grids
+(`test_galerkin_star.cpp`, `test_discrete_geometric_star.cpp`,
+`test_metric_averaged_star.cpp`).
 
 Done when: the remaining plan steps are in.
 
@@ -298,6 +322,16 @@ simplicial meshes.
   fourth-order face density and the advected density for densities hosted
   on the dual complex of an open grid (cut cells); and the exact derivative
   of the WENO weights in the advected density.
+
+- Bound-preserving limiters (done: `FaceBound::Positive`, `MixingRatio`
+  with `RatioBounds::Local`, `Global`, `Relaxed`, and the fourth-order
+  product correction of velocity orders 4 and 6 limited through the face's
+  effective value). Left: a bar-state version (Kuzmin's
+  monolithic convex limiting) paired with a graph viscosity would allow the
+  full upwind CFL number instead of 1/((1 + c) kappa) of it. The limiter
+  derivative (and that of a smooth switch with a limiter) is left out of the
+  Jacobians. Mixing ratios of forms hosted on the dual complex of an open
+  grid (cut cells) are not supported.
 
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).

@@ -353,6 +353,13 @@ struct LieOptions {
     bool advected_density = false;
     /// @brief Order of the face density \f$\bar\rho\f$, 2 or 4 (DensityWeightedVelocity).
     int density_order = 2;
+    /**
+     * @brief Mixing-ratio reconstruction of the transported density by a
+     *        carrier \f$\rho\f$ (see MixingRatio): \f$L_X \alpha = d(\hat\sigma\, i_X \rho)\f$
+     *        face by face, with the limited ratio \f$\hat\sigma\f$ of
+     *        \f$\alpha / \rho\f$. Twisted scalar \f$n\f$-forms only; not with a density.
+     */
+    MixingRatio mixing_ratio;
 };
 
 /**

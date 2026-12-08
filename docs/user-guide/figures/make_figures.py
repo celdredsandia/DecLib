@@ -869,18 +869,36 @@ def multi_form_layout():
 
 
 def rectilinear_layouts():
-    """One bounded axis with N = 4 elements in both layouts of RectilinearGeometry."""
-    W, H = 760, 330
+    """One bounded axis with N = 6 elements in the four layouts of RectilinearGeometry."""
+    W, H, dy = 820, 600, 128
     svg = Svg(W, H)
-    svg.text((20, 26), "The two layouts of a bounded axis (N = 4 elements on [0, L])", 14, INK, "start", "bold")
-    L, N, scale, x0 = 1.0, 4, 560, 150
-    layouts = {
-        "primal": (95, "uniform primal cells: h = L/N", [i / N for i in range(N + 1)],
-                   [(i + 0.5) / N for i in range(N)]),
-        "dual": (225, "uniform dual cells: h = L/(N+1)", [0.0] + [(i + 0.5) / (N + 1) for i in range(1, N)] + [L],
-                 [(i + 1) / (N + 1) for i in range(N)]),
-    }
-    for name, (y, title, xs, cs) in layouts.items():
+    svg.text((20, 26), "The four layouts of a bounded axis (N = 6 elements on [0, L])", 14, INK, "start", "bold")
+    L, N, scale, x0 = 1.0, 6, 620, 170
+    c0, c1, x1 = math.sqrt(3) / 6, 47 / 24 - math.sqrt(3) / 6, 25 * (9 + math.sqrt(3)) / 312
+    h = L / N
+    up_x, up_c = [i * h for i in range(N + 1)], [(i + 0.5) * h for i in range(N)]
+    sd_c = list(up_c)
+    sd_c[0], sd_c[1], sd_c[-2], sd_c[-1] = c0 * h, c1 * h, L - c1 * h, L - c0 * h
+    sb_x, sb_c = list(up_x), list(up_c)
+    sb_x[1], sb_x[-2] = x1 * h, L - x1 * h
+    sb_c[0], sb_c[-1] = c0 * h, L - c0 * h
+    hd = L / (N + 1)
+    layouts = [
+        ("uniform primal (default): h = L/N", h, up_x, up_c),
+        ("uniform dual: h = L/(N+1)", hd, [0.0] + [(i + 0.5) * hd for i in range(1, N)] + [L],
+         [(i + 1) * hd for i in range(N)]),
+        ("shifted dual: h = L/N, c_{0} and c_{1} moved", h, up_x, sd_c),
+        ("shifted both: h = L/N, c_{0} and x_{1} moved", h, sb_x, sb_c),
+    ]
+
+    def width_label(r):
+        for v, t in ((1, "h"), (1.5, "3h/2"), (0.5, "h/2")):
+            if abs(r - v) < 1e-9:
+                return t
+        return f"{r:.2f}h"
+
+    for row, (title, hh, xs, cs) in enumerate(layouts):
+        y = 92 + row * dy
         Q = proj1((x0, y), scale)
         svg.text((20, y - 38), title, 13, INK, "start", "bold")
         svg.text((20, y + 5), "primal", 12, PRIMAL, "start", "bold")
@@ -904,20 +922,13 @@ def rectilinear_layouts():
             svg.line(Q(c), D(c), FAINT, 1, dash="2 3")
         for x in (0.0, L):
             svg.line(add(Q(x), (0, -26)), add(D(x), (0, 26)), INK, 1.4)
-        # Width labels: first and second cell of each family.
-        h = L / N if name == "primal" else L / (N + 1)
-        pw = [xs[i + 1] - xs[i] for i in range(N)]
-        dw = [bounds[j + 1] - bounds[j] for j in range(len(bounds) - 1)]
-        for i in (0, 1, N - 1):
-            r = pw[i] / h
-            t = "h" if abs(r - 1) < 1e-12 else "3h/2"
-            svg.text(add(Q(0.5 * (xs[i] + xs[i + 1])), (0, -10)), t, 11, PRIMAL)
-        for j in (0, 1, len(dw) - 1):
-            r = dw[j] / h
-            t = "h" if abs(r - 1) < 1e-12 else "h/2"
-            svg.text(add(D(0.5 * (bounds[j] + bounds[j + 1])), (0, -8)), t, 11, DUAL)
-    svg.text((20, H - 18), "The walls (black) cut dual cells in the first layout and leave irregular primal cells in the second;"
-             " ghost layers mirror the interior.", 11, MUTED, "start")
+        # Width labels of the first three cells of each family (the other wall mirrors them).
+        for i in range(3):
+            svg.text(add(Q(0.5 * (xs[i] + xs[i + 1])), (0, 16)), width_label((xs[i + 1] - xs[i]) / hh), 10, PRIMAL)
+            svg.text(add(D(0.5 * (bounds[i] + bounds[i + 1])), (0, -8)),
+                     width_label((bounds[i + 1] - bounds[i]) / hh), 10, DUAL)
+    svg.text((20, H - 18), "Walls in black. Uniform primal cells cut the dual cells at the walls; the other layouts move"
+             " vertices next to them. Ghost layers mirror the interior.", 11, MUTED, "start")
     svg.write("rectilinear-layouts.svg")
 
 

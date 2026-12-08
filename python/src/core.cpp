@@ -4,6 +4,7 @@
 
 #include <petsc4py/petsc4py.h>
 #include <pybind11/functional.h>
+#include <limits>
 #include <optional>
 
 #include <pybind11/numpy.h>
@@ -77,6 +78,8 @@ HodgeScheme scheme(const std::string& s)
 {
     if (s == "diagonal") return HodgeScheme::Diagonal;
     if (s == "galerkin") return HodgeScheme::Galerkin;
+    if (s == "discrete_geometric") return HodgeScheme::DiscreteGeometric;
+    if (s == "metric_averaged") return HodgeScheme::MetricAveraged;
     if (s == "high_order") return HodgeScheme::HighOrder;
     throw py::value_error("unknown Hodge scheme " + s);
 }
@@ -119,6 +122,30 @@ Bundle bundle(const std::string& kind, int rank, const std::string& fiber)
     throw py::value_error("unsupported bundle kind " + kind);
 }
 
+// Axis layouts by name: "uniform_primal", "uniform_dual", "shifted_dual", "shifted_both".
+stag::AxisLayout axis_layout(const std::string& s)
+{
+    if (s == "uniform_primal") return stag::AxisLayout::UniformPrimal;
+    if (s == "uniform_dual") return stag::AxisLayout::UniformDual;
+    if (s == "shifted_dual") return stag::AxisLayout::ShiftedDual;
+    if (s == "shifted_both") return stag::AxisLayout::ShiftedBoth;
+    throw py::value_error("unknown axis layout: " + s);
+}
+
+const char* layout_name(stag::AxisLayout l)
+{
+    switch (l) {
+    case stag::AxisLayout::UniformDual:
+        return "uniform_dual";
+    case stag::AxisLayout::ShiftedDual:
+        return "shifted_dual";
+    case stag::AxisLayout::ShiftedBoth:
+        return "shifted_both";
+    default:
+        return "uniform_primal";
+    }
+}
+
 CellSet cellset(const std::string& c, int k) { return CellSet{complex_of(c), k}; }
 
 // ---------------------------------------------------------------- handles
@@ -149,6 +176,7 @@ struct PyOp {
 
 struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
+    std::shared_ptr<Form> carrier; // the carrier of a mixing-ratio interior product, or null
 };
 
 struct PyCheckpoint {
@@ -163,6 +191,7 @@ struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
     std::shared_ptr<Form> density; // or null
+    std::shared_ptr<Form> carrier; // the carrier of a mixing ratio, or null
 };
 
 struct PyDensityWeight {
@@ -556,9 +585,22 @@ private:
 };
 
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
-                                                      const std::string& sw = "sign", Real width = 0)
+                                                      const std::string& sw = "sign", Real width = 0,
+                                                      const std::string& bound = "none", Real kappa = 2,
+                                                      const std::string& ratio = "local", Real band = 1,
+                                                      Real relaxation = 0.5)
 {
     ExtrusionScheme::Options o;
+    if (bound == "none") o.bound = FaceBound::None;
+    else if (bound == "positive") o.bound = FaceBound::Positive;
+    else throw py::value_error("unknown face bound " + bound);
+    o.bound_kappa = kappa;
+    if (ratio == "local") o.ratio_bounds = RatioBounds::Local;
+    else if (ratio == "global") o.ratio_bounds = RatioBounds::Global;
+    else if (ratio == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
+    else throw py::value_error("unknown ratio bounds " + ratio);
+    o.ratio_band = band;
+    o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
     o.velocity_order = velocity_order;
     if (s == "centered") o.reconstruction = Reconstruction::Centered;
@@ -631,7 +673,7 @@ PyTopology make_stag_topology(const std::vector<PetscInt>& cells, const std::vec
 }
 
 PyGeometry make_rectilinear_geometry(const PyTopology& t, const std::vector<Real>& lengths,
-                                     const std::vector<Real>& origin, const std::vector<std::string>& uniform)
+                                     const std::vector<Real>& origin, const std::vector<std::string>& layout)
 {
     const auto build = [&]<int Dim>() -> PyGeometry {
         auto topo = std::dynamic_pointer_cast<const stag::Topology<Dim>>(t.p);
@@ -640,7 +682,7 @@ PyGeometry make_rectilinear_geometry(const PyTopology& t, const std::vector<Real
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
-            o.uniform[a] = complex_of(uniform.at(a));
+            o.layout[a] = axis_layout(layout.at(a));
         }
         return {stag::RectilinearGeometry<Dim>::create(topo, o)};
     };
@@ -679,8 +721,7 @@ DualPlacement placement_of(const std::string& s)
 
 PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, const py::object& jacobian,
                                   const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                  const std::vector<std::string>& uniform, bool orthogonal,
-                                  const std::string& placement)
+                                  const std::vector<std::string>& layout, bool orthogonal, const std::string& placement)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -694,7 +735,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
-            o.uniform[a] = complex_of(uniform.at(a));
+            o.layout[a] = axis_layout(layout.at(a));
         }
         return {stag::AnalyticGeometry<Dim>::create(topo, o)};
     };
@@ -708,7 +749,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
 // A PolynomialGeometry from flat nodes (x fastest) or from a map.
 PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes, const py::object& map, int degree,
                                     const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                    const std::vector<std::string>& uniform, bool orthogonal,
+                                    const std::vector<std::string>& layout, bool orthogonal,
                                     const std::string& placement)
 {
     const int n = t.p->dimension();
@@ -722,7 +763,7 @@ PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
             o.origin[a] = origin.at(a);
-            o.uniform[a] = complex_of(uniform.at(a));
+            o.layout[a] = axis_layout(layout.at(a));
         }
         if (!map.is_none()) return {stag::PolynomialGeometry<Dim>::interpolate(topo, py_map_function(map, Dim, Dim, "the map"), o)};
         auto arr = py::array_t<Real, py::array::c_style | py::array::forcecast>::ensure(nodes);
@@ -738,7 +779,7 @@ PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes
 
 // Reference node positions per axis of a polynomial geometry that would be built with these options.
 py::list polynomial_reference_nodes(const PyTopology& t, int degree, const std::vector<Real>& lengths,
-                                    const std::vector<Real>& origin, const std::vector<std::string>& uniform)
+                                    const std::vector<Real>& origin, const std::vector<std::string>& layout)
 {
     py::list out;
     const int n = t.p->dimension();
@@ -746,13 +787,9 @@ py::list polynomial_reference_nodes(const PyTopology& t, int degree, const std::
         const auto* s = dynamic_cast<const stag::Topology<Dim>*>(t.p.get());
         if (!s) throw TypeError("reference nodes need a structured topology");
         for (int a = 0; a < Dim; ++a) {
-            stag::AxisGrid g;
-            g.N = static_cast<int>(s->options().cells[a]);
-            g.periodic = s->periodic(a);
-            g.uniform = g.periodic ? Complex::Primal : complex_of(uniform.at(a));
-            g.origin = origin.at(a);
-            g.length = lengths.at(a) == 0 ? Real(1) : lengths.at(a);
-            g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+            const stag::AxisGrid g =
+                stag::AxisGrid::make(static_cast<int>(s->options().cells[a]), s->periodic(a), axis_layout(layout.at(a)),
+                                     origin.at(a), lengths.at(a) == 0 ? Real(1) : lengths.at(a));
             out.append(py::array_t<Real>(py::cast(stag::PolynomialGeometry<Dim>::reference_nodes(g, degree))));
         }
     };
@@ -788,21 +825,21 @@ py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_s
     return out;
 }
 
-// Reference lengths, origin, uniform complexes, whether a Jacobian was
+// Reference lengths, origin, axis layouts, whether a Jacobian was
 // given (analytic only) and periodic shifts of a structured mapped geometry.
 py::tuple mapped_extent(const PyGeometry& g)
 {
     const auto get = [&]<int Dim>(const stag::GridMappedGeometry<Dim>* u) -> py::tuple {
-        py::list lengths, origin, uniform, shifts;
+        py::list lengths, origin, layouts, shifts;
         for (int a = 0; a < Dim; ++a) {
             lengths.append(u->length(a));
             origin.append(u->origin(a));
-            uniform.append(u->uniform_complex(a) == Complex::Dual ? "dual" : "primal");
+            layouts.append(layout_name(u->layout(a)));
             const auto s = u->period_shift(a);
             shifts.append(std::vector<Real>(s.begin(), s.end()));
         }
         const auto* an = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(u);
-        return py::make_tuple(lengths, origin, uniform, an && an->has_jacobian(), shifts);
+        return py::make_tuple(lengths, origin, layouts, an && an->has_jacobian(), shifts);
     };
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<1>*>(g.p.get())) return get(u);
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<2>*>(g.p.get())) return get(u);
@@ -877,17 +914,17 @@ py::tuple stag_shape(const PyTopology& t)
     }
 }
 
-// Lengths, origin and uniform complexes of a rectilinear geometry.
+// Lengths, origin and axis layouts of a rectilinear geometry.
 py::tuple rectilinear_extent(const PyGeometry& g)
 {
     const auto get = [&]<int Dim>(const stag::RectilinearGeometry<Dim>* u) -> py::tuple {
-        py::list lengths, origin, uniform;
+        py::list lengths, origin, layouts;
         for (int a = 0; a < Dim; ++a) {
             lengths.append(u->length(a));
             origin.append(u->origin(a));
-            uniform.append(u->uniform_complex(a) == Complex::Dual ? "dual" : "primal");
+            layouts.append(layout_name(u->layout(a)));
         }
-        return py::make_tuple(lengths, origin, uniform);
+        return py::make_tuple(lengths, origin, layouts);
     };
     if (auto* u = dynamic_cast<const stag::RectilinearGeometry<1>*>(g.p.get())) return get(u);
     if (auto* u = dynamic_cast<const stag::RectilinearGeometry<2>*>(g.p.get())) return get(u);
@@ -1250,15 +1287,24 @@ PYBIND11_MODULE(_core, m)
         .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p}); })
         .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p}); })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
-            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p});
+            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier});
         })
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
-    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                                const std::string& sw, Real width) {
-        return PyBilinear{InteriorProduct::create(X.p, V.p, interior_scheme(recon, eps, vorder, sw, width))};
-    });
+    m.def(
+        "InteriorProduct",
+        [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
+           const PyForm* carrier, Real lower, Real upper) {
+            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax);
+            if (!carrier) return PyBilinear{InteriorProduct::create(X.p, V.p, scheme)};
+            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, MixingRatio{carrier->p.get(), lower, upper}),
+                              carrier->p};
+        },
+        py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
+        py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
+        py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+        py::arg("upper") = std::numeric_limits<Real>::infinity());
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
@@ -1269,33 +1315,39 @@ PYBIND11_MODULE(_core, m)
                                         fiber_product(fiber))};
     });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                               const std::string& sw, Real width) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width)), {X.p});
+                               const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax)), {X.p});
     });
     // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
         .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                         const std::string& sw, Real width, const std::string& fiber, const PyForm* density,
-                         bool advected, int order) {
+                         const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& fiber,
+                         const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
+                         Real upper) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
             o.density = rho.get();
             o.advected_density = advected;
             o.density_order = order;
-            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width), o), X.p,
-                         rho};
+            std::shared_ptr<Form> car = carrier ? carrier->p : nullptr;
+            o.mixing_ratio = MixingRatio{car.get(), lower, upper};
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax), o), X.p,
+                         rho, car};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
-             py::arg("width"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
-             py::arg("order") = 2)
+             py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
+             py::arg("relax"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
+             py::arg("order") = 2, py::arg("carrier") = nullptr,
+             py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+             py::arg("upper") = std::numeric_limits<Real>::infinity())
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
-        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier}); })
         .def("approximate_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);

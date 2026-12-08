@@ -719,8 +719,53 @@ Each step is its own pull request on a new branch:
    boxes (`O(h^2)`). Measured: star second order on periodic curved maps,
    first order (max) next to walls; Poisson 1.8–2.1 on curved maps (both
    hostings).
-4. Discrete geometric star (including the 2D derivation).
-5. Metric-averaged star.
+4. Discrete geometric star (including the 2D derivation). **Done.** As
+   built: `HodgeScheme::DiscreteGeometric` / `HodgeOptions::discrete_geometric()`,
+   assembled on the host (`src/stag/discrete_geometric.cpp`) into the same
+   `D M` form as the Galerkin star (CG + Jacobi inverse, reciprocal material
+   for the inverse direction). The 2D edge construction uses
+   `b_r = rot(C - m_r)` with `sum b a^T = V I`, exact on any quadrilateral.
+   The swapped direction is the same construction on dual cells (dual
+   edges/faces as the source, primal partners as targets), not the paper's
+   dual basis. With curved cells or barycentric duals the partner vectors
+   need not satisfy `sum b a^T = V I`, so corners of the partner pieces
+   are moved by zero-sum offsets that cancel between neighbouring cells:
+   edge points to chord midpoints (half dual edges in cut cells: their wall
+   end), and a face-local correction of the 3D edge type from the face's
+   defect tensor. The 3D edge type is then exact on any hexahedron; the 3D
+   face type only where faces are planar (a twisted face's defect cannot be
+   cancelled face-locally; a global solve is in `TODO.md`), and cut dual
+   faces are not corrected. Dual cells cut at a wall use only domain dofs,
+   with the dual vertex on the wall. Degrees 0 and `n` are diagonal (measure
+   ratio times the material averaged over the octant volumes). Materials
+   are scalar or diagonal tensors evaluated per region (or per primal cell
+   for piecewise-constant ones). Uniform reduction: 2D edges
+   `[1, 6, 1]/8`; 3D edges `1/2` on the edge, `1/12` (x4) and `1/24` (x4);
+   3D faces `[1, 4, 1]/6`; identity at degrees 0 and `n`. Measured: star
+   1.5–2.2 periodic curved maps, 1.15–1.96 on the annulus (walls);
+   Poisson 1.97–2.28. `is_symmetric()` still not added.
+5. Metric-averaged star. **Done.** As built:
+   `HodgeScheme::MetricAveraged` / `HodgeOptions::metric_averaged()`,
+   assembled on the host (`src/stag/metric_averaged.cpp`) into the `D M`
+   form of the other two stars (CG + Jacobi inverse, reciprocal material
+   for the inverse direction). Diagonal entries are the diagonal star's
+   measure ratio times `sqrt(G_A G_{A^c} / g)` at the pair centre (so it
+   is exactly the diagonal star on orthogonal grids); cross terms couple
+   source cells that swap one axis and share a source `(k+1)`-cell `U`,
+   weight `1/4 |U| kappa_AB(x_U) / (|a| |b|)` with `kappa` the compound
+   inverse metric times `sqrt g` read from the Jacobian at `U`'s centre
+   (not Toy and Nair's averaged `sqrt G`). The swapped direction is the
+   same formula on the dual source cells (equivalent to the covariant
+   form by Jacobi's complementary minors). Walls: boxes cut at the walls,
+   weight 1 when the other face of `U` is an extended boundary cell.
+   Exact for uniform fields on affine maps (periodic and bounded).
+   Positivity: diagonal dominance of the scaled matrix proves it but fails
+   on the 3D perturbed test map (1.24), so the check falls back to a
+   Lanczos estimate of the smallest scaled eigenvalue (TypeError below
+   `1e-3`; 0.48 there). Materials: scalar or diagonal tensor on the
+   Galerkin proxies, functions at box centres, piecewise-constant averaged
+   over the overlapped cells. Measured: star 1.4-2.05 periodic (3D on 12 to
+   24 cells), walls first order; Poisson 1.84-2.19.
 6. Boundary stars on curved boundaries, full tensor materials, mixed-form
    solver documentation and example (J.2–J.4).
 7. Extrusion in reference space on mapped grids (I.2), velocity

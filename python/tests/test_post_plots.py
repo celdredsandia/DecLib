@@ -20,9 +20,11 @@ from matplotlib.collections import LineCollection, PolyCollection  # noqa: E402
 from declib.post.mesh import plot_mesh  # noqa: E402
 
 
-def mesh(n, periodic, cells=(4, 3, 2), lengths=(2.0, 1.5, 1.0), uniform=None):
+def mesh(n, periodic, cells=(4, 3, 2), lengths=(2.0, 1.5, 1.0), layout=None):
+    if layout is not None and "shifted" in layout:
+        cells = (6, 6, 6)  # the shifted layouts need 6 cells per bounded axis
     return MeshData("m", n, tuple(cells[:n]), tuple(lengths[:n]), (0.0,) * n, tuple(periodic[:n]),
-                    uniform=None if uniform is None else (uniform,) * n)
+                    layout=None if layout is None else (layout,) * n)
 
 
 def box_measure(piece, axes, n):
@@ -33,11 +35,11 @@ def box_measure(piece, axes, n):
 PERIODICITIES = [(False, False, False), (True, True, True), (False, True, False)]
 
 
-@pytest.mark.parametrize("uniform", [None, "dual"])
+@pytest.mark.parametrize("layout", [None, "uniform_dual", "shifted_dual", "shifted_both"])
 @pytest.mark.parametrize("periodic", PERIODICITIES)
 @pytest.mark.parametrize("n", [1, 2, 3])
-def test_mesh_entities_counts_and_measures(n, periodic, uniform):
-    m = mesh(n, periodic, uniform=uniform)
+def test_mesh_entities_counts_and_measures(n, periodic, layout):
+    m = mesh(n, periodic, layout=layout)
     vol = math.prod(m.lengths)
     for k in range(n + 1):
         p = C.mesh_entities(m, "primal", k)
@@ -201,9 +203,9 @@ def test_plot_mesh_3d():
     pl.close()
 
 
-def test_dual_uniform_meshes_plot():
+def test_irregular_meshes_plot():
     """Meshes with uniform dual cells draw their irregular boundary elements where they are."""
-    m = mesh(2, (False, True), uniform="dual")
+    m = mesh(2, (False, True), layout="uniform_dual")
     fig, ax = plt.subplots()
     plot_mesh(m, which="both", ax=ax)
     segs = np.concatenate([c.get_segments() for c in ax.collections if isinstance(c, LineCollection)])
@@ -215,9 +217,13 @@ def test_dual_uniform_meshes_plot():
     plt.close(fig)
     pv = pytest.importorskip("pyvista")
     from declib.post.plot3d import image_grid
-    g = image_grid(mesh(3, (False, True, False), uniform="dual"))
+    g = image_grid(mesh(3, (False, True, False), layout="uniform_dual"))
     assert isinstance(g, pv.RectilinearGrid)
     assert np.allclose(g.x, [0, 0.6, 1.0, 1.4, 2.0])  # h = 2 / 5
+    gs = image_grid(mesh(3, (False, True, False), layout="shifted_both"))
+    assert isinstance(gs, pv.RectilinearGrid)
+    x1 = 25 * (9 + math.sqrt(3)) / 312 / 3  # h = 2 / 6
+    assert np.allclose(gs.x, [0, x1, 2 / 3, 1, 4 / 3, 2 - x1, 2])
     assert isinstance(image_grid(mesh(3, (False, True, False))), pv.ImageData)
 
 

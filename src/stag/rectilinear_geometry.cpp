@@ -36,14 +36,9 @@ RectilinearGeometry<Dim>::RectilinearGeometry(std::shared_ptr<const Topology<Dim
         if (options_.lengths[a] == 0) options_.lengths[a] = 1;
         if (options_.lengths[a] < 0) throw Error("RectilinearGeometry: lengths must be positive");
         const bool periodic = topology_->periodic(a);
-        if (periodic) options_.uniform[a] = Complex::Primal;
-        AxisGrid& g = axes_[a];
-        g.N = static_cast<int>(topology_->options().cells[a]);
-        g.periodic = periodic;
-        g.uniform = options_.uniform[a];
-        g.origin = options_.origin[a];
-        g.length = options_.lengths[a];
-        g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+        if (periodic) options_.layout[a] = AxisLayout::UniformPrimal;
+        axes_[a] = AxisGrid::make(static_cast<int>(topology_->options().cells[a]), periodic, options_.layout[a],
+                                  options_.origin[a], options_.lengths[a]);
     }
 }
 
@@ -77,9 +72,9 @@ Real RectilinearGeometry<Dim>::origin(int axis) const
 }
 
 template <int Dim>
-Complex RectilinearGeometry<Dim>::uniform_complex(int axis) const
+AxisLayout RectilinearGeometry<Dim>::layout(int axis) const
 {
-    return options_.uniform.at(axis);
+    return axes_.at(axis).layout;
 }
 
 template <int Dim>

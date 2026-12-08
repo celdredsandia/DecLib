@@ -3,6 +3,8 @@
 
 #include "stag/hodge_high_order.hpp"
 
+#include "stag/hodge_closure_tables.hpp"
+
 #include <bit>
 
 #include "declib/core/error.hpp"
@@ -52,15 +54,19 @@ AxisFamily family(const stag::AxisGrid& g, bool primal_type)
         f.hi = g.N;
         return f;
     }
+    // Regular cells: their positions match the uniform primal grid within
+    // the stencil, so the uniform 1D stencil is exact there. The others are
+    // decoupled (symmetric truncation). The shifted layouts use closure
+    // tables instead (build), and only need the count here.
     if (primal_type) {
-        // Primal intervals: all uniform on a primal-uniform axis; the 3h/2
-        // cells at the walls are irregular on a dual-uniform axis.
+        // Primal intervals with their dual points: the 3h/2 cells at the
+        // walls of a dual-uniform axis.
         f.count = g.N;
-        f.lo = g.dual_uniform() ? 1 : 0;
-        f.hi = g.dual_uniform() ? g.N - 1 : g.N;
+        const int irregular = g.dual_uniform() ? 1 : 0;
+        f.lo = irregular;
+        f.hi = g.N - irregular;
     } else {
-        // Dual intervals around the vertices: the ones crossing a wall are
-        // cut (half cells, or the outer part missing) on both layouts.
+        // Dual intervals around the vertices: the ones crossing a wall are cut.
         f.count = g.N + 1;
         f.lo = 1;
         f.hi = g.N;
@@ -74,6 +80,7 @@ HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int or
                                    const std::array<stag::AxisGrid, 3>& axes)
 {
     if (order != 4 && order != 6) throw TypeError("high-order Hodge star: the order must be 4 or 6");
+    ensure_kokkos(); // the tables are Kokkos views, possibly the first ones built
     const std::vector<Scalar> dec = deconvolution_weights(order);
     const std::vector<Scalar> con = convolution_weights(order);
     const int r = order / 2 - 1;
@@ -99,9 +106,26 @@ HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int or
                 Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_ho_table", f.count, 2 * ra + 1);
             row.host[a] = Kokkos::create_mirror(row.table[a]);
             const std::vector<Scalar>& w = along_src ? dec : con;
+            // Shifted layouts: symmetric closure blocks at the walls (the high
+            // wall mirrors the low one), the uniform stencil in between.
+            const ClosureTable ct = active && axes[a].shifted()
+                                        ? closure_table(axes[a].layout, order, (T >> a) & 1u, along_src)
+                                        : ClosureTable{};
+            if (active && axes[a].shifted() && (ct.rows == 0 || ct.width != 2 * ra + 1))
+                throw Error("high-order Hodge star: no wall closure table for this layout");
             for (int i = 0; i < f.count; ++i) {
                 if (!active) {
                     row.host[a](i, 0) = 1;
+                    continue;
+                }
+                if (ct.rows > 0 && (i < ct.rows || i >= f.count - ct.rows)) {
+                    const bool low = i < ct.rows && i < f.count - ct.rows;
+                    const int t = low ? i : f.count - 1 - i;
+                    for (int o = -ra; o <= ra; ++o) row.host[a](i, o + ra) = ct.w[t * ct.width + (low ? o : -o) + ra];
+                    continue;
+                }
+                if (ct.rows > 0) {
+                    for (int o = -ra; o <= ra; ++o) row.host[a](i, o + ra) = w[static_cast<std::size_t>(o + ra)];
                     continue;
                 }
                 Scalar off_sum = 0;

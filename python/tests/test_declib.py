@@ -38,15 +38,25 @@ def test_rectilinear_geometry():
     geom = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), origin=(0.0, -1.0, 2.0))
     assert geom.lengths == (1.0, 0.5, 3.0) and geom.origin == (0.0, -1.0, 2.0)
     assert [geom.spacing(a) for a in range(3)] == pytest.approx([0.25, 0.1, 0.5])
-    assert geom.uniform == ("primal", "primal", "primal")
+    L = dl.AxisLayout
+    assert geom.layout == (L.UNIFORM_PRIMAL,) * 3
     assert geom.is_orthogonal
-    # Ignored on a periodic axis; h = L / (N + 1) on a bounded one.
-    assert dl.RectilinearGeometry(topo, uniform=("primal", "dual", "primal")).uniform[1] == "primal"
-    gd = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), uniform=("dual", "primal", "dual"))
-    assert gd.uniform == ("dual", "primal", "dual")
+    # Ignored on a periodic axis; h = L / (N + 1) with uniform dual cells on a bounded one.
+    assert dl.RectilinearGeometry(topo, layout=("uniform_primal", "uniform_dual", "uniform_primal")).layout[1] == "uniform_primal"
+    gd = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), layout=(L.UNIFORM_DUAL, L.UNIFORM_PRIMAL, L.UNIFORM_DUAL))
+    assert gd.layout == ("uniform_dual", "uniform_primal", "uniform_dual")
+    assert all(isinstance(u, L) for u in gd.layout)
     assert [gd.spacing(a) for a in range(3)] == pytest.approx([0.2, 0.1, 3.0 / 7])
     with pytest.raises(ValueError):
-        dl.RectilinearGeometry(topo, uniform=("primal", "middle", "primal"))
+        dl.RectilinearGeometry(topo, layout=("uniform_primal", "middle", "uniform_primal"))
+    with pytest.raises(ValueError):
+        dl.RectilinearGeometry(topo, layout=("uniform_primal",) * 2)
+    # The shifted layouts keep h = L / N and need 6 cells on a bounded axis.
+    gs = dl.RectilinearGeometry(topo, lengths=(1.0, 0.5, 3.0), layout=("uniform_primal", "shifted_dual", "shifted_both"))
+    assert gs.layout == (L.UNIFORM_PRIMAL, L.UNIFORM_PRIMAL, L.SHIFTED_BOTH)
+    assert [gs.spacing(a) for a in range(3)] == pytest.approx([0.25, 0.1, 0.5])
+    with pytest.raises(Exception, match="6 cells"):
+        dl.RectilinearGeometry(topo, layout=("shifted_dual", "uniform_primal", "uniform_primal"))
     # The dual n-cells tile the box.
     M = dl.DiscreteManifold(topo, geom)
     star = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT))
@@ -839,10 +849,12 @@ def test_high_order_hodge_star(n):
 
 
 def test_high_order_hodge_star_bounded():
-    # Symmetric truncation at the walls keeps star star = +-1 on both layouts.
-    for uniform in ("primal", "dual"):
-        topo = dl.StagTopology((8, 6), boundary=dl.Boundary.GHOSTED, stencil_width=2)
-        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, uniform=(uniform,) * 2))
+    # Symmetric truncation (uniform layouts) and the wall closures (shifted layouts, 12 cells at
+    # order 6) keep star star = +-1 at the walls.
+    for layout in dl.AxisLayout:
+        cells = (12, 12) if "shifted" in layout else (8, 6)
+        topo = dl.StagTopology(cells, boundary=dl.Boundary.GHOSTED, stencil_width=2)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,) * 2))
         for k in range(3):
             h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.FULL)
             s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)
@@ -1134,3 +1146,77 @@ def test_post_mapped_meshes(tmp_path):
     ax = post.plot_mesh(mesh, which="both")
     assert len(ax.collections) > 0
     plt.close("all")
+
+
+def test_discrete_geometric_hodge_star():
+    m, jac = _perturbed()
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.discrete_geometric()
+    assert h.scheme == dl.HodgeScheme.DISCRETE_GEOMETRIC
+    for o in dl.Orientation:
+        for k in range(3):
+            s = dl.HodgeStar(M.space(k, o), h)
+            s2 = dl.HodgeStar(s.range, h)
+            x = random_form(s.domain)
+            y = s2(s(x))
+            y.axpy(-(-1) ** (k * (2 - k)), x)
+            assert y.norm("max") < 1e-9
+    s = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+    assert s.assemble().getSize()[0] == s.range.global_size
+    with pytest.raises(TypeError):
+        dl.HodgeStar(s.range, h).assemble()
+    # Patch test: a uniform 1-form goes to the de Rham map of its star exactly
+    # (up to the quadrature of the de Rham maps on the curved cells).
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    u = V.from_function(lambda x, y: (0.7, -0.4), order=10, kind=dl.FieldKind.ONE_FORM)
+    want = s.range.from_function(lambda x, y: (0.7, -0.4), order=10, kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    y = s(u)
+    y.axpy(-1.0, want)
+    assert y.norm("max") < 1e-10 * want.norm("max")
+    # The codifferential is the adjoint of d in the discrete geometric inner products.
+    for k in range(2):
+        V, W = M.space(k, dl.Orientation.STRAIGHT), M.space(k + 1, dl.Orientation.STRAIGHT)
+        a, b = random_form(V, 1), random_form(W, 2)
+        lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
+        rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
+        assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
+
+
+def test_metric_averaged_hodge_star():
+    m, jac = _perturbed()
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.metric_averaged()
+    assert h.scheme == dl.HodgeScheme.METRIC_AVERAGED
+    for o in dl.Orientation:
+        for k in range(3):
+            s = dl.HodgeStar(M.space(k, o), h)
+            s2 = dl.HodgeStar(s.range, h)
+            x = random_form(s.domain)
+            y = s2(s(x))
+            y.axpy(-(-1) ** (k * (2 - k)), x)
+            assert y.norm("max") < 1e-9
+    s = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+    assert s.assemble().getSize()[0] == s.range.global_size
+    with pytest.raises(TypeError):
+        dl.HodgeStar(s.range, h).assemble()
+    # On a shear (constant metric) a uniform 1-form goes to the de Rham map of its star exactly.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.GHOSTED)
+    S = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, lambda xi: xi @ A.T,
+                                                      jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    V = S.space(1, dl.Orientation.STRAIGHT)
+    s = dl.HodgeStar(V, h)
+    u = V.from_function(lambda x, y: (0.7, -0.4), kind=dl.FieldKind.ONE_FORM)
+    want = s.range.from_function(lambda x, y: (0.7, -0.4), kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    y = s(u)
+    y.axpy(-1.0, want)
+    assert y.norm("max") < 1e-11 * want.norm("max")
+    # The codifferential is the adjoint of d in the metric-averaged inner products.
+    for k in range(2):
+        V, W = M.space(k, dl.Orientation.STRAIGHT), M.space(k + 1, dl.Orientation.STRAIGHT)
+        a, b = random_form(V, 1), random_form(W, 2)
+        lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
+        rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
+        assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)

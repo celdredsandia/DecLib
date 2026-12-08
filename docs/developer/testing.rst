@@ -25,13 +25,15 @@ machines with fewer cores.
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
    and d, proxies, both cup products frozen on either side, every interior
-   product scheme frozen on either side and linearized, and the Lie
-   derivative for every scheme, in 1D–3D, both mappings, both orientations,
+   product scheme frozen on either side and linearized, the limited
+   (positive and mixing-ratio) linearizations, and the Lie
+   derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
    ``Form::copy_boundary_values_from``. It also covers material Hodge stars,
-   both directions of the Galerkin stars (with and without a material, on
+   both directions of the Galerkin, discrete geometric and metric-averaged
+   stars (with and without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
    bundle-valued) with their codifferentials and Hodge Laplacians, and
    the weighted mass, codifferential and Hodge Laplacian, the velocity
@@ -105,15 +107,20 @@ machines with fewer cores.
 ``test_hodge_star.cpp``
    :math:`\star\star = (-1)^{k(n-k)}`, positivity of
    :math:`\langle a, \star a \rangle`, half cells at the boundary. For the
-   high-order stars on anisotropic periodic, bounded (both layouts) and
+   high-order stars on anisotropic periodic, bounded (every layout) and
    mixed grids: :math:`\star\star = \pm 1`
    through the inverse for both choices of the sparse direction, symmetry
    and positivity in the pairing, the codifferential as the exact adjoint
    of :math:`d`, assembled and transposed actions, PAM's :math:`H_1` and
    :math:`H_2` entries, convergence of the star of the de Rham map at
    orders 4 and 6 and of the Hodge Laplacian on periodic grids, the
-   measured wall rates of the star and the second-order Poisson problem on
-   bounded grids, and the ``TypeError`` cases.
+   measured wall rates of the truncated star and the second-order Poisson
+   problem on bounded grids of the uniform layouts, the closure tables
+   against the geometry of their layout (exact for linears, symmetric, wall
+   vertex decoupled), the closure rates on the shifted layouts (interior
+   order 4 or 6, wall rows second order, wall vertex rows first order) and
+   their third-order Poisson problem, and the ``TypeError`` cases (stencil
+   width, too few cells on a shifted axis).
 ``test_galerkin_star.cpp``
    The Galerkin Hodge star on rectilinear grids (periodic, bounded with
    uniform dual cells) and mapped geometries (a periodic analytic sine
@@ -133,14 +140,45 @@ machines with fewer cores.
    readings, constant scalars and reciprocals; and piecewise-constant
    materials (the exact 1D nodal mass matrix, identities in 2D and 3D,
    tensor errors). ``mapped_common.hpp`` holds the maps and manifold
-   builders it shares with ``test_mapped_geometry.cpp``.
+   builders it shares with ``test_mapped_geometry.cpp`` and
+   ``test_discrete_geometric_star.cpp``.
+``test_discrete_geometric_star.cpp``
+   The discrete geometric Hodge star: it builds on non-orthogonal maps; the
+   patch test (a uniform field's de Rham map is mapped exactly to the de
+   Rham map of its dual) on random-vertex, CG2, sheared and plane-family
+   grids, periodic and bounded, every degree, both mappings and both
+   sparse directions, with the expected exceptions (3D face type on
+   non-planar faces); the uniform-grid rows (:math:`[1, 6, 1]/8` in 2D,
+   the 3D edge and face rows, identity at degrees 0 and :math:`n`);
+   :math:`\star\star = \pm 1` through the inverse, symmetry and
+   positivity in the pairing, the codifferential as the exact adjoint of
+   :math:`d`; assembled and transposed actions; convergence of the star of
+   the de Rham map on curved maps and second-order Poisson problems; a
+   constant diagonal tensor reproducing a linear change of variables and
+   piecewise-constant materials.
+``test_metric_averaged_star.cpp``
+   The metric-averaged Hodge star: it builds on non-orthogonal maps; the
+   positivity check (accepted on the curved test maps, where the 3D
+   diagonal dominance bound fails and the eigenvalue estimate decides, and
+   on a shear; a nearly degenerate shear throws ``TypeError``); exactness
+   for uniform fields on sheared grids, periodic and bounded, every degree
+   and both mappings (errors on CG2 cells printed); equality with the
+   diagonal star on orthogonal geometries (every rectilinear layout and the
+   polar annulus, both directions); :math:`\star\star = \pm 1` through
+   the inverse, symmetry and positivity in the pairing, the codifferential
+   as the exact adjoint of :math:`d`; assembled and transposed actions;
+   convergence of the star of the de Rham map on curved maps and
+   second-order Poisson problems; a constant diagonal tensor reproducing a
+   linear change of variables and piecewise-constant materials.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
-   uniform primal cells, uniform dual cells and a mix of both: every cell
+   every axis layout (uniform primal, uniform dual, shifted dual, shifted
+   both) and mixes: every cell
    measure is the product of its widths (checked against the layout formulas)
    and each family tiles the domain, coordinates, ghost mirroring and axis
-   grids, the ``uniform`` option, the interpolant, Stokes' theorem, the star identities, the
+   grids, the ``layout`` option (ignored on periodic axes, at least 6 cells
+   for the shifted layouts), the interpolant, Stokes' theorem, the star identities, the
    operators that read cell positions building on uniform dual cells,
    and second-order convergence of the Hodge Laplacian (periodic, every
    degree) and of the Poisson problem (bounded, every layout), on both
@@ -277,6 +315,19 @@ machines with fewer cores.
    primal-hosted :math:`k`-forms, :math:`k \ge 1`, with essential conditions
    on every face or on the low faces. Rates are printed in the log.
 
+``test_limiter.cpp``
+   Bound-preserving limiters of the extrusion interior product: option
+   checks and scheme names; positivity of densities and the ratio bounds of
+   a mixing-ratio transport (local, global and relaxed) over SSPRK3 runs of
+   a near-vacuum step in 1D and 2D, against plain WENO5, which breaks them;
+   exact transport of a uniform ratio; the frozen linearizations in the
+   form and the vector field against ``apply``, their assembled matrices and
+   their adjoints (1D–3D, velocity order 4 in 2D and 3D); on smooth data,
+   that global or relaxed ratio bounds leave the reconstruction unchanged
+   while local bounds clip it, and that an unclipped mixing ratio gives the
+   form's own reconstruction (velocity orders 2, 4, 6); and the bounds with
+   the limited product correction of velocity orders 4 and 6 in 2D and 3D.
+
 ``test_interior.cpp``
    The extrusion interior product: convergence for every reconstruction
    (rates 2, 1, 3 and 5 for centered, upwind, WENO3 and WENO5 with a constant
@@ -291,8 +342,8 @@ machines with fewer cores.
    WENO Picard Jacobian (reproduces :math:`L_X \alpha`, follows changes of
    :math:`\alpha`, ``apply``, ``assemble`` and ``shell`` agree, exact pairing
    adjoint), and rates on 0-forms (1 for upwind, 2 for the others). The
-   identities run on periodic grids and on bounded grids with uniform
-   primal and with uniform dual cells (``test::grid_kinds``).
+   identities run on periodic grids and on bounded grids with every axis
+   layout (``test::grid_kinds``; the shifted layouts get at least 6 cells).
 ``test_inflow.cpp``
    Exterior values (inflow data) on open grids: the de Rham map outside the
    domain (cells beyond, outer halves of cut dual cells, boundary planes),
@@ -303,17 +354,17 @@ machines with fewer cores.
    (the linear operator and the Jacobian are the linear part); dual-hosted
    forms closed by boundary fluxes (rates for every reconstruction, the
    Jacobian is the linear part, the densities telescope to the boundary
-   flux); narrow stencils rejected. The rates are checked with uniform
-   primal and with uniform dual cells, with the thresholds of the cells that
-   are irregular at the wall on each layout (half dual cells, or
-   :math:`3h/2` primal cells).
+   flux); narrow stencils rejected. The rates are checked on every axis
+   layout, with the thresholds of the cells that are irregular at the wall
+   on each (half dual cells, :math:`3h/2` primal cells, or the moved
+   vertices of the shifted layouts).
 ``test_lie_bundles.cpp``
    Bundle-valued Lie derivatives: trivial bundles match the scalar
    :math:`L_X` per component for every reconstruction, :math:`L_X Y = [X, Y]`
    exactly for affine :math:`X`, :math:`L_X\, df = d L_X f` at second order
    on covector-valued 0-forms, Jacobians and the linear operator agree on
    tangent and cotangent bundles, and the velocity gradient is exact for
-   affine fields (on bounded grids with either layout) and second order for
+   affine fields (on bounded grids with every layout) and second order for
    smooth ones.
 ``test_wedge.cpp``
    The cup product: exact Leibniz rule, associativity of the plain variant,
@@ -343,8 +394,8 @@ machines with fewer cores.
    fields everywhere (1D–3D, every degree and reading, both orientations,
    periodic and bounded, scalar and rank-2 fibers), second-order
    convergence on periodic grids and at least first order with boundaries
-   (both layouts), exact cell values for multilinear fields with boundaries
-   (both layouts), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
+   (every layout), exact cell values for multilinear fields with boundaries
+   (every layout), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
    agreeing.
 ``test_checkpoint.cpp``
    ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
@@ -356,7 +407,9 @@ machines with fewer cores.
    written on all ranks loaded on one and the other way round; time series
    with ``begin_step``, append mode, ``load_at_time``, negative steps and
    ``truncate``; boundary spaces and natural boundary data; proxies saved
-   per step and the XDMF file; and the errors for mismatched types, meshes,
+   per step and the XDMF file; round trips of the uniform dual and shifted
+   layouts (a mesh with other layouts is a different mesh) and their
+   rectilinear XDMF meshes; and the errors for mismatched types, meshes,
    names and steps.
 
 ``interior_convergence.cpp``
@@ -365,7 +418,7 @@ machines with fewer cores.
    dimension, degree, vector representation, reconstruction and velocity
    order. Arguments select the dimensions, mapping, grids, reconstruction,
    WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
-   with inflow data and uniform primal or uniform dual cells) and
+   with inflow data and one of the four axis layouts) and
    anisotropic box lengths.
 
 ``package/``
@@ -410,6 +463,12 @@ sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
 
+``python/tests/test_limiter.py`` checks the bound-preserving limiters
+through the Python interface: scheme names and option errors, forward Euler
+steps that keep positivity and the ratio bounds for every ``RatioBounds``,
+exact transport of a uniform ratio, and the contract of the frozen
+linearization and of the mixing-ratio Lie derivative.
+
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and
 assignment, the block operator contract (shell, ``MATNEST`` and monolithic
@@ -445,7 +504,11 @@ and periodic, bounded and mixed grids: linear forms on the primal complex
 and constant forms on either complex have the expected densities at the
 expected coordinates (this pins the stratum names, axis order, trimming and
 measures); ``post.proxy`` equals the C++ ``ProxyReconstruction`` for every
-reading and location; time series read by step, slice, list and time, and
+reading and location, on every axis layout; positions, measures,
+densities and proxies on the uniform dual and shifted layouts against
+independent formulas; the per-axis layout attribute (``shifted_dual``,
+``shifted_both``) at format version 2 and an unknown layout reported by
+both readers; time series read by step, slice, list and time, and
 lazily, agree; boundary-space forms and natural boundary data load;
 ``norms`` of constant forms give the domain volume (``l2``, ``l1``, ``max``, ``integral``); ``restrict`` of a fine
 de Rham map equals the coarse one; unknown format versions are refused; and

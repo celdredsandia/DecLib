@@ -416,17 +416,19 @@ non-periodic axis). A primal cell's measure is the product of its widths over
 the axes it spans, and so is a dual cell's. Kernels read the axis grids
 through :cpp:func:`declib::stag::axis_grids`.
 
-The option ``uniform`` chooses, per non-periodic axis, which complex has the
-uniform cells; on a periodic axis both complexes are uniform and the option
-is ignored. With :math:`N` elements on :math:`[x_0, x_0 + L]`:
+The option ``layout`` (:cpp:enum:`declib::stag::AxisLayout`, Python
+:class:`declib.geometry.AxisLayout`) chooses, per non-periodic axis, how
+the cells next to the walls are laid out; on a periodic axis both complexes
+are uniform and the option is ignored. With :math:`N` elements on
+:math:`[x_0, x_0 + L]`, the two uniform layouts are:
 
 .. list-table::
    :header-rows: 1
    :widths: 22 39 39
 
    * -
-     - uniform primal cells (default)
-     - uniform dual cells
+     - ``UniformPrimal`` (default)
+     - ``UniformDual``
    * - spacing
      - :math:`h = L / N`
      - :math:`h = L / (N + 1)`
@@ -445,19 +447,50 @@ is ignored. With :math:`N` elements on :math:`[x_0, x_0 + L]`:
      - :math:`h` everywhere, a distance :math:`h` from the wall to the
        first dual vertex
 
+The two shifted layouts start from ``UniformPrimal`` (:math:`h = L / N`)
+and move a few vertices next to each wall, mirrored at the other wall:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 39 39
+
+   * -
+     - ``ShiftedDual``
+     - ``ShiftedBoth``
+   * - moved dual vertices
+     - :math:`c_0 = x_0 + \tfrac{\sqrt3}{6} h \approx x_0 + 0.289 h`,
+       :math:`c_1 = x_0 + (\tfrac{47}{24} - \tfrac{\sqrt3}{6}) h \approx x_0 + 1.670 h`
+     - :math:`c_0 = x_0 + \tfrac{\sqrt3}{6} h`
+   * - moved primal vertices
+     - none
+     - :math:`x_1 = x_0 + \tfrac{25 (9 + \sqrt3)}{312} h \approx x_0 + 0.860 h`
+   * - fewest cells
+     - 6
+     - 6
+
 .. figure:: figures/rectilinear-layouts.svg
-   :alt: One bounded axis with four elements in both layouts: half dual cells at the walls with uniform primal cells, and boundary primal cells of three halves of h with uniform dual cells.
+   :alt: One bounded axis with six elements in the four layouts: half dual cells at the walls with uniform primal cells, boundary primal cells of three halves of h with uniform dual cells, and the moved dual and primal vertices of the two shifted layouts.
 
-   One bounded axis with :math:`N = 4` in both layouts. With uniform dual
-   cells no dual cell is cut by a wall, but the dual vertex of a boundary
-   element is off its centre.
+   One bounded axis with :math:`N = 6` in the four layouts, with the widths
+   of the first three cells of each family. With uniform dual cells no dual
+   cell is cut by a wall, but the dual vertex of a boundary element is off
+   its centre; the shifted layouts move vertices off the midpoints too.
 
-Ghost layers mirror the interior across each wall in both layouts. Uniform
+The shifted positions are chosen for symmetric high-order Hodge star
+closures at the walls: with them the dual cell widths integrate the linear
+functions exactly at the primal vertices next to the wall, and the primal
+cell widths at the dual vertices (see ``tools/generate_hodge_closures.py``).
+``HodgeScheme::HighOrder`` uses those closures on them, which makes the
+Poisson problem third order on bounded grids (see :doc:`linear-operators`);
+it needs at least 10 cells per shifted axis at order 4 and 12 at order 6.
+
+Ghost layers mirror the interior across each wall in every layout. Uniform
 dual cells suit forms hosted on the dual complex, which then have no half
 cells at the walls; the off-centre dual vertex of the boundary elements makes
 the diagonal Hodge star locally first order in one layer of cells per wall,
 and solutions stay second order (measured in ``tests/test_geometry.cpp``;
-convergence is approached from below for forms hosted on the primal complex).
+convergence is approached from below for forms hosted on the primal complex
+with uniform dual cells, and at full rate on the shifted layouts).
 The axes can be mixed freely: for example uniform dual cells along a bounded
 :math:`z` and uniform primal cells along :math:`x` and :math:`y`.
 
@@ -474,12 +507,12 @@ The axes can be mixed freely: for example uniform dual cells along a bounded
    geom = dl.RectilinearGeometry(topo, lengths=(2.0, 1.0, 0.5))
    hz = geom.spacing(2)
 
-Every operator works on both layouts. The ones that read cell positions
+Every operator works on every layout. The ones that read cell positions
 near a wall (the interior product, the Lie derivative,
 :cpp:class:`declib::ProxyReconstruction`, :cpp:class:`declib::VelocityGradient`
 and the fourth-order :cpp:class:`declib::DensityWeightedVelocity`) build
-their weights from the actual positions within a few cells of a wall with
-uniform dual cells, and use the uniform weights elsewhere; see
+their weights from the actual positions within a few cells of a wall on
+the uniform dual and shifted layouts, and use the uniform weights elsewhere; see
 :doc:`products` for the rates on each layout.
 
 .. code-block:: cpp
@@ -489,12 +522,14 @@ uniform dual cells, and use the uniform weights elsewhere; see
        PETSC_COMM_WORLD, {.cells = {32, 16, 8},
                           .boundary = {stag::Boundary::Periodic, stag::Boundary::Periodic, stag::Boundary::Ghosted}});
    auto geom_d = stag::RectilinearGeometry<3>::create(
-       topo_b, {.lengths = {2.0, 1.0, 0.5}, .uniform = {Complex::Primal, Complex::Primal, Complex::Dual}});
+       topo_b, {.lengths = {2.0, 1.0, 0.5},
+                .layout = {stag::AxisLayout::UniformPrimal, stag::AxisLayout::UniformPrimal, stag::AxisLayout::UniformDual}});
 
 .. code-block:: python
 
    topo_b = dl.StagTopology((32, 16, 8), boundary=(dl.Boundary.PERIODIC, dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
-   geom_d = dl.RectilinearGeometry(topo_b, lengths=(2.0, 1.0, 0.5), uniform=("primal", "primal", "dual"))
+   geom_d = dl.RectilinearGeometry(topo_b, lengths=(2.0, 1.0, 0.5),
+                                   layout=("uniform_primal", "uniform_primal", dl.AxisLayout.UNIFORM_DUAL))
 
 The Hodge Laplacian converges at second order on anisotropic grids, for
 every degree and on both mappings, like on uniform ones (measured in
@@ -508,7 +543,7 @@ Mapped (curvilinear) geometries
 *reference* grid under a map :math:`\Phi : \hat x \mapsto x`. The
 reference grid is exactly the grid a
 :cpp:class:`declib::stag::RectilinearGeometry` with the same ``lengths``,
-``origin`` and ``uniform`` options would build (one
+``origin`` and ``layout`` options would build (one
 :cpp:struct:`declib::stag::AxisGrid` per axis, read with
 ``reference_axis()``), and every primal cell is the image of its
 reference cell. The base class :cpp:class:`declib::MappedGeometry` gives the
@@ -580,8 +615,12 @@ then works, with the curved measures, like on a rectilinear grid. This is
 how to stretch the spacing along an axis. On any other map
 :cpp:func:`declib::Geometry::is_orthogonal` is false and the diagonal star
 throws :cpp:class:`declib::TypeError`; use the Galerkin star
-(``HodgeScheme::Galerkin``, :ref:`galerkin-hodge-star`), which works on
-every map, with or without a material. Metric-free operators (:math:`d`,
+(``HodgeScheme::Galerkin``, :ref:`galerkin-hodge-star`), the discrete
+geometric star (``HodgeScheme::DiscreteGeometric``,
+:ref:`discrete-geometric-hodge-star`) or the metric-averaged star
+(``HodgeScheme::MetricAveraged``, :ref:`metric-averaged-hodge-star`, on
+grids that are not too skewed), which work on every map, with or without a
+material. Metric-free operators (:math:`d`,
 the wedge product, pairings, the de Rham maps, checkpointing) work on every
 map.
 
@@ -599,7 +638,8 @@ map come back exactly; on curved maps the proxies are second order.
 
 Not implemented yet on mapped geometries (they throw
 :cpp:class:`declib::TypeError`): materials with the diagonal star (the
-Galerkin star takes them), the high-order Hodge star, the interior product
+Galerkin, discrete geometric and metric-averaged stars take them), the
+high-order Hodge star, the interior product
 and the operators built on it, and :cpp:class:`declib::VelocityGradient`.
 
 .. code-block:: cpp
@@ -726,5 +766,6 @@ Measures, coordinates, :math:`d`-commutation for both placements, the
 interpolant, periodic seams, reflection, polynomial reproduction, Piola
 proxies, checkpoints and the checks in ``create()`` are tested in
 ``tests/test_mapped_geometry.cpp``; the Galerkin star on mapped geometries in
-``tests/test_galerkin_star.cpp``. The discrete geometric and metric-averaged
-stars are planned in ``TODO.md``.
+``tests/test_galerkin_star.cpp``, the discrete geometric star in
+``tests/test_discrete_geometric_star.cpp`` and the metric-averaged star in
+``tests/test_metric_averaged_star.cpp``.

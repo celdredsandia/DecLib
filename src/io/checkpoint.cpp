@@ -101,9 +101,11 @@ struct MeshInfo {
     long long stencil_width = 1;
     Real lengths[3] = {1, 1, 1};
     Real origin[3] = {0, 0, 0};
-    Complex uniform[3] = {Complex::Primal, Complex::Primal, Complex::Primal};
+    stag::AxisLayout layout[3] = {stag::AxisLayout::UniformPrimal, stag::AxisLayout::UniformPrimal,
+                                  stag::AxisLayout::UniformPrimal};
     bool straight_on_primal = true;
-    std::string geometry = "rectilinear"; // or "analytic", "polynomial": lengths, origin, uniform describe the reference grid
+    std::string geometry =
+        "rectilinear"; // or "analytic", "polynomial": lengths, origin, layout describe the reference grid
     bool orthogonal = false;              // mapped: declared orthogonal map
     Real checksum = 0;                    // mapped: fingerprint of the map (sum of weighted point images)
     bool barycentric = false;             // mapped: barycentric dual placement
@@ -118,23 +120,43 @@ struct MeshInfo {
     // The axis grid of axis a, as RectilinearGeometry builds it.
     [[nodiscard]] stag::AxisGrid axis(int a) const
     {
-        stag::AxisGrid g;
-        g.N = static_cast<int>(cells[a]);
-        g.periodic = periodic(a);
-        g.uniform = g.periodic ? Complex::Primal : uniform[a];
-        g.origin = origin[a];
-        g.length = lengths[a];
-        g.h = lengths[a] / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
-        return g;
+        return stag::AxisGrid::make(static_cast<int>(cells[a]), periodic(a), layout[a], origin[a], lengths[a]);
     }
 
-    [[nodiscard]] bool dual_uniform() const
+    // True if some axis has positions off the uniform primal grid.
+    [[nodiscard]] bool irregular() const
     {
         for (int a = 0; a < dim; ++a)
-            if (axis(a).dual_uniform()) return true;
+            if (axis(a).irregular()) return true;
         return false;
     }
 };
+
+// Per-axis value of the mesh attribute "uniform": "primal" and "dual" (the
+// uniform layouts, as format version 2 has always written them),
+// "shifted_dual" and "shifted_both".
+const char* layout_name(stag::AxisLayout l)
+{
+    switch (l) {
+    case stag::AxisLayout::UniformDual:
+        return "dual";
+    case stag::AxisLayout::ShiftedDual:
+        return "shifted_dual";
+    case stag::AxisLayout::ShiftedBoth:
+        return "shifted_both";
+    default:
+        return "primal";
+    }
+}
+
+stag::AxisLayout layout_of(const std::string& c, const std::string& g)
+{
+    if (c == "primal") return stag::AxisLayout::UniformPrimal;
+    if (c == "dual") return stag::AxisLayout::UniformDual;
+    if (c == "shifted_dual") return stag::AxisLayout::ShiftedDual;
+    if (c == "shifted_both") return stag::AxisLayout::ShiftedBoth;
+    throw Error("checkpoint file: unknown axis layout \"" + c + "\" in " + g + " (written by a newer DecLib++?)");
+}
 
 bool same_real(Real a, Real b) { return std::abs(a - b) <= 1e-12 * std::max<Real>({Real(1), std::abs(a), std::abs(b)}); }
 
@@ -149,7 +171,7 @@ bool same_mesh(const MeshInfo& a, const MeshInfo& b)
         return false;
     for (int i = 0; i < a.dim; ++i)
         if (a.cells[i] != b.cells[i] || a.boundary[i] != b.boundary[i] || !same_real(a.lengths[i], b.lengths[i]) ||
-            !same_real(a.origin[i], b.origin[i]) || a.uniform[i] != b.uniform[i])
+            !same_real(a.origin[i], b.origin[i]) || a.layout[i] != b.layout[i])
             return false;
     return true;
 }
@@ -211,7 +233,7 @@ bool fill_info(const DiscreteManifold& M, MeshInfo& info)
         info.boundary[a] = o.boundary[a];
         info.lengths[a] = geom ? geom->length(a) : mapped->length(a);
         info.origin[a] = geom ? geom->origin(a) : mapped->origin(a);
-        info.uniform[a] = geom ? geom->uniform_complex(a) : mapped->uniform_complex(a);
+        info.layout[a] = geom ? geom->layout(a) : mapped->layout(a);
         info.ranks.push_back(static_cast<long long>(own[a].size()));
         info.ownership[a].assign(own[a].begin(), own[a].end());
     }
@@ -247,7 +269,7 @@ void write_mesh(PetscViewer v, const std::string& g, const MeshInfo& m)
     if (m.geometry == "polynomial") h::write_attr(v, g, "degree", static_cast<long long>(m.degree));
     h::write_array_attr(v, g, "lengths", std::span<const Real>(m.lengths, static_cast<std::size_t>(m.dim)));
     std::string u;
-    for (int a = 0; a < m.dim; ++a) u += std::string(a ? "," : "") + (m.uniform[a] == Complex::Dual ? "dual" : "primal");
+    for (int a = 0; a < m.dim; ++a) u += std::string(a ? "," : "") + layout_name(m.layout[a]);
     h::write_attr(v, g, "uniform", u);
     h::write_array_attr(v, g, "origin", std::span<const Real>(m.origin, static_cast<std::size_t>(m.dim)));
     h::write_array_attr(v, g, "ranks", std::span<const long long>(m.ranks));
@@ -298,8 +320,7 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
         if (uni.size() != cells.size()) throw Error("checkpoint file: inconsistent mesh attributes in " + g);
         for (int a = 0; a < m.dim; ++a) {
             const std::string& c = uni[static_cast<std::size_t>(a)];
-            if (c != "primal" && c != "dual") throw Error("checkpoint file: bad uniform complex in " + g);
-            m.uniform[a] = c == "dual" ? Complex::Dual : Complex::Primal;
+            m.layout[a] = layout_of(c, g);
         }
     }
     if (h::read_string_attr(v, g, "dual_boundary") != "extended")
@@ -341,7 +362,7 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
         for (int a = 0; a < Dim; ++a) {
             po.lengths[a] = m.lengths[a];
             po.origin[a] = m.origin[a];
-            po.uniform[a] = m.uniform[a];
+            po.layout[a] = m.layout[a];
         }
         return DiscreteManifold::create(topo, stag::PolynomialGeometry<Dim>::create(topo, nodes, po), mapping);
     }
@@ -354,7 +375,7 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
         for (int a = 0; a < Dim; ++a) {
             ao.lengths[a] = m.lengths[a];
             ao.origin[a] = m.origin[a];
-            ao.uniform[a] = m.uniform[a];
+            ao.layout[a] = m.layout[a];
         }
         auto ag = stag::AnalyticGeometry<Dim>::create(topo, ao);
         const Real c = map_checksum<Dim>(*topo, *ag);
@@ -366,7 +387,7 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
     for (int a = 0; a < Dim; ++a) {
         go.lengths[a] = m.lengths[a];
         go.origin[a] = m.origin[a];
-        go.uniform[a] = m.uniform[a];
+        go.layout[a] = m.layout[a];
     }
     auto geom = stag::RectilinearGeometry<Dim>::create(topo, go);
     return DiscreteManifold::create(topo, geom,
@@ -1285,7 +1306,8 @@ void CheckpointFile::write_xdmf(const std::string& xdmf_path) const
                   << "\" NumberType=\"Float\" Precision=\"8\" Format=\"HDF\">" << h5 << ":" << mesh_group(mesh)
                   << "/coordinates/vertex</DataItem>\n";
                 o << indent << "  </Geometry>\n";
-            } else if (m.dual_uniform()) {
+            }
+            else if (m.irregular()) {
                 // Irregular boundary cells: list the vertex planes of every axis (x first).
                 o << indent << "  <Topology TopologyType=\"" << m.dim << "DRectMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
                 o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "VXVYVZ" : "VXVY") << "\">\n";
@@ -1297,7 +1319,8 @@ void CheckpointFile::write_xdmf(const std::string& xdmf_path) const
                     o << "</DataItem>\n";
                 }
                 o << indent << "  </Geometry>\n";
-            } else {
+            }
+            else {
                 o << indent << "  <Topology TopologyType=\"" << m.dim << "DCoRectMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
                 o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "ORIGIN_DXDYDZ" : "ORIGIN_DXDY") << "\">\n";
                 o << indent << "    <DataItem Dimensions=\"" << m.dim << "\" NumberType=\"Float\" Precision=\"8\" Format=\"XML\">";
