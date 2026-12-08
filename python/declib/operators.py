@@ -748,6 +748,17 @@ class Reconstruction(enum.Enum):
     """Fifth-order WENO from the upwind side."""
 
 
+class ExtrusionStencil(enum.Enum):
+    """The cells an extrusion reconstruction reads. Mirror of :cpp:enum:`declib::ExtrusionStencil`."""
+
+    PENCIL = "pencil"
+    """One-dimensional rows of cells along each swept direction (dimension splitting)."""
+    BLOCK = "block"
+    """Multi-dimensional blocks of cells, with least-squares polynomials of degree 2 and 4 on :math:`3^n`
+    and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). No face bounds, mixing
+    ratios, smooth switches, dual-hosted forms on grids with walls or irregular layouts."""
+
+
 class UpwindSwitch(enum.Enum):
     """How upwind-biased reconstructions blend the two sides. Mirror of :cpp:enum:`declib::UpwindSwitch`."""
 
@@ -819,6 +830,9 @@ class ExtrusionScheme:
         :math:`c > 0`: how far an exported ratio may lie from its upwind cell's.
     ratio_relaxation : float
         Factor of the second differences in :attr:`RatioBounds.RELAXED`.
+    stencil : ExtrusionStencil
+        The cells the reconstruction reads. See
+        :cpp:member:`declib::ExtrusionOptions::stencil`.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -826,7 +840,7 @@ class ExtrusionScheme:
                  upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0,
                  bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
-                 ratio_relaxation: float = 0.5):
+                 ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
@@ -839,6 +853,12 @@ class ExtrusionScheme:
             raise ValueError("ratio_band must be positive")
         if not ratio_relaxation >= 0:
             raise ValueError("ratio_relaxation must not be negative")
+        if stencil == ExtrusionStencil.BLOCK:
+            if bound != FaceBound.NONE:
+                raise TypeError("block stencils do not support face bounds")
+            if upwind_switch != UpwindSwitch.SIGN and reconstruction != Reconstruction.CENTERED:
+                raise TypeError("block stencils need the sign upwind switch")
+        self.stencil = stencil
         self.reconstruction = reconstruction
         self.weno_epsilon = weno_epsilon
         self.velocity_order = velocity_order
@@ -854,7 +874,8 @@ class ExtrusionScheme:
     def name(self) -> str:
         """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order,
         ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
-        for :attr:`FaceBound.POSITIVE` and ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds."""
+        for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
+        and ``-block`` for :attr:`ExtrusionStencil.BLOCK`."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
@@ -862,17 +883,21 @@ class ExtrusionScheme:
             suffix += "-positive"
         if self.ratio_bounds != RatioBounds.LOCAL:
             suffix += "-ratio-" + self.ratio_bounds.value
+        if self.stencil == ExtrusionStencil.BLOCK:
+            suffix += "-block"
         return "extrusion-" + self.reconstruction.value + suffix
 
     def _args(self) -> tuple:
         return (self.reconstruction.value, self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
                 self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
-                self.ratio_relaxation)
+                self.ratio_relaxation, self.stencil.value)
 
     @property
     def stencil_width(self) -> int:
         """Halo width the scheme reads."""
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
+        if self.stencil == ExtrusionStencil.BLOCK:
+            recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 

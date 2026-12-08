@@ -27,6 +27,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/` | Implementations; `src/detail/petsc.hpp` has `DECLIB_PETSC` |
 | `src/stag/stencil.*` | Stencil engine for d and the diagonal star (Kokkos apply, COO assembly) |
 | `src/stag/interior.*` | Extrusion interior product kernel (reconstructions, linearization, assembly) |
+| `src/stag/block_tables.*` | Least-squares maps and smoothness matrices of the block-stencil reconstructions |
 | `src/stag/cup.*` | Cubical cup product kernel and fiber products |
 | `src/stag/reference_grid.hpp` | Quadrature loops over a rectilinear reference grid, shared by the rectilinear and mapped geometries (de Rham maps, interpolant) |
 | `src/stag/grid_mapped_geometry.cpp` | Shared code of the mapped geometries: batched quadrature on curved cells, barycentric dual patches, inverse map |

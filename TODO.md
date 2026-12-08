@@ -184,11 +184,11 @@ Still to do on mapped geometries, by plan step:
   Galerkin, discrete geometric and metric-averaged stars take them),
   diagonal boundary stars, high-order stars on general orthogonal maps, cheaper
   metric paths, separable-map constructors;
-- multi-dimensional block-stencil reconstructions, for the cross terms of
-  strongly deforming flows in 2D and 3D, selectable on rectilinear and
-  mapped grids (step 8c: k-exact blocks with the multi-resolution WENO of
-  Zhu and Qiu as the default; step 8d: the directional WENO of Dumbser and
-  Käser);
+- the directional WENO of Dumbser and Käser on block stencils (step 8d,
+  `ExtrusionStencil::Directional`); block stencils with face bounds,
+  mixing ratios, smooth upwind switches, dual-hosted forms on grids with
+  walls (cut cells) and irregular layouts (step 8c throws `TypeError` for
+  these);
 - the velocity gradient at walls of mapped (and rectilinear) grids: its
   largest error, from the one-sided differences of the proxy at the walls,
   converges at 1.5 to 1.7 on the annulus between 32 and 64 cells (1.8 on

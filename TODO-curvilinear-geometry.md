@@ -587,48 +587,69 @@ and smooth CG maps; for piecewise maps (1b, low-degree 1c) the pulled-back
 density jumps by the jump of `J` across cells, which limits the order of
 the wide stencils (to about 1–2 on 1b grids; measured in the tests).
 
-### I.3 Physical-space block-stencil reconstructions (new)
+### I.3 Block-stencil reconstructions (steps 8c, 8d)
 
-For piecewise maps and as the general method, reconstruct in physical
-space from multi-dimensional stencils, as the request anticipates:
+The first draft of this section put the blocks in physical space. Step 8b
+showed that the reference densities of every geometry are index-smooth
+(the order loss on degree-1 grids came from the pointwise metric), so the
+blocks live in the reference index space like the pencils, and they are a
+choice on rectilinear grids too: `ExtrusionOptions::stencil`
+(`ExtrusionStencil {Pencil, Block}`, default `Pencil`; 8d adds
+`Directional`). As built in 8c:
 
-- **Stencils:** blocks of `3^n` (centered, upwind, WENO3) and `5^n`
-  (WENO5) primal cells (or dual cells for dual-hosted forms) around the
-  face, with star-shaped subsets for the WENO candidates where block
-  candidates are ill conditioned (N.14).
-- **Centered and upwind:** k-exact polynomial reconstruction of the
-  density proxy (F.3) from cell averages, using the cell moments of the
-  mapped cells (precomputed per cell from B.3 and inverted with a small
-  least-squares solve per stencil, stored); centered uses the symmetric
-  block, upwind the upwind-biased one, with the same meaning (order 2 and
-  1) as on rectilinear grids.
-- **WENO3 / WENO5:** multi-resolution WENO (Zhu and Qiu, nested central
-  stencils `1, 3^n, 5^n`), which needs only centred blocks, has positive
-  linear weights on any mesh and reduces to the existing behaviour on a
-  uniform grid. Dumbser–Käser style multi-dimensional WENO with
-  directional (star-shaped) stencils is offered as a second option
-  (`WenoStencil {MultiResolution, Directional}`, default
-  `MultiResolution`), N.14. Smoothness indicators from the
-  polynomial derivatives integrated over the cell, `epsilon` scaled as
-  now (`weno_epsilon`).
-- **Extrusion integral:** `int_sigma i_X alpha_rec` by quadrature on the
-  curved cell (tangents from F.1), upwind side chosen per face from the
-  face-averaged flux (not per quadrature point, so the flux stays
-  single valued).
-- **Velocity interpolation** of order 2/4/6 becomes multi-dimensional
-  interpolation from the same blocks.
-- Boundaries: one-sided blocks near walls, with the closures of the
-  rectilinear plan (E) as the model.
+- **Cells and polynomials.** For a target `T` and direction `b` the cells
+  `T + b` have orientation `I = T + {b}`. Around a cell `C` of that
+  orientation, the block is the `(2L+1)^n` cells of the same orientation
+  at index offsets `-L..L` along every axis (`L = 1` or 2). The data are
+  averages along the axes of `I` and point values along the others. The
+  candidate `q_l` of level `l` is the polynomial of total degree `2l` in
+  the index coordinates around `C` that matches the average of `C` exactly
+  and the other cells of the level-`l` block in the least-squares sense
+  (k-exact; `q_1` is the constant `alpha_C`). The maps from the cells to
+  the coefficients are tabulated once per orientation and per wall shift.
+- **Walls.** Blocks that would cross a wall are shifted inward along that
+  axis (per axis, the smallest shift), so no candidate reads beyond the
+  wall; the tables hold every shift. An upwind cell beyond the wall (inflow
+  at a wall target) gives its exterior density (first order), like the
+  pencil fallback.
+- **Face value.** The density at `T`: the polynomial at the face of `C`
+  along `b`, averaged over `T` along its own axes, at `T` along the others.
+  Centered averages `q_2` of the two cells beside the face (bilinear,
+  4-cell symmetric along `b`); Upwind is `q_1` of the upwind cell (as the
+  pencil); WENO3 and WENO5 are the multi-resolution WENO of Zhu and Shu
+  (JCP 2018) on the upwind cell with levels `{q_1, q_2}` and
+  `{q_1, q_2, q_3}`.
+- **Multi-resolution weights** (Zhu and Shu 2018): `p_1 = q_1`,
+  `p_l = q_l / g_{l,l} - sum_{m<l} g_{m,l} / g_{l,l} p_m`, linear weights
+  `g_{m,l}` proportional to `10^{m-1}`; `beta_l = sum_{1<=|a|<=2l} int_C
+  (D^a p_l)^2` over the unit box around `C` (index units);
+  `beta_1` from the `2^n` linear corner stencils `{C, C +- e_a}` with
+  their own nonlinear weights (their 2D construction, in every dimension);
+  `tau = (sum_{l<L} |beta_L - beta_l| / (L-1))^2`,
+  `w_l ~ g_{l,L} (1 + tau / (beta_l + eps))`, `eps` scaled as for the
+  pencils (`weno_epsilon` times the mean squared density difference along
+  `b`). Frozen weights give the linear maps of the linearizations, exactly
+  as for the pencils.
+- **Velocity and product.** The velocity interpolation is unchanged. Above
+  velocity order 2 the fourth-order average of `u^b a_b` over `T` takes the
+  derivative of the density along each axis of `T` from the same
+  polynomial (the weighted `p_l` of WENO, `q_2` for the upwind and
+  centered schemes) instead of differences of neighbouring face values.
+- **Not supported (TypeError):** face bounds, mixing ratios, smooth upwind
+  switches, dual-hosted forms on grids with walls (cut cells), irregular
+  layouts (uniform dual cells, shifted layouts), and bounded axes with
+  fewer than `2L + 1` cells. Stencil width 3 for WENO5, 2 otherwise.
+- **8d** adds the Dumbser-Kaeser directional stencils as
+  `ExtrusionStencil::Directional`.
 
 ### I.4 Choice
 
-`ExtrusionOptions` gains `ReconstructionSpace {Reference, Physical}`
-(default: `Reference` for analytic and CG maps of degree ≥ 2,
-`Physical` for vertex (degree-1) geometries, N.15). On rectilinear grids
-both give the current numbers (a test). `LieDerivative`,
-`DensityWeightedVelocity`, `VelocityGradient` (gradient of the mapped
-proxy, by the chain rule `J^{-T} grad_xi`) and the adjoint fiber terms
-follow.
+Superseded in 8b/8c: there is no `ReconstructionSpace`. Every geometry
+reconstructs in the reference index space (index-smooth densities, smooth
+grid Jacobian from 8b), and the stencil shape is the choice
+(`ExtrusionOptions::stencil`, I.3). `LieDerivative`,
+`DensityWeightedVelocity`, `VelocityGradient` and the adjoint fiber terms
+follow the interior product's scheme.
 
 ## J. Everything else
 
@@ -940,6 +961,19 @@ Each step is its own pull request on a new branch:
    of the interior product and `VelocityGradient` read it. Measured on the
    degree-1 interpolant (eps 0.1, 2D, 32 to 64, vector, order 4): centered
    1.9-2.0, WENO3 1.8-2.1, WENO5 4.3, the rates of the analytic map.
+   **8c done.** As built (I.3): `ExtrusionOptions::stencil`
+   (`ExtrusionStencil {Pencil, Block}`), tables in `src/stag/block_tables.*`
+   (constrained least squares in long double per averaged mask, level and
+   wall shift; indicator matrices), block plans next to the pencil plans in
+   `src/stag/interior.cpp` (every action, transpose, assembly and mixed
+   operator has a block branch; separate kernel launches keep the pencil
+   kernels' stack small). Upstream exterior cells along `b` are inflow
+   data; elsewhere blocks shift inward. Measured (velocity order 6,
+   periodic): centered 4.0 (the `q_2` average is the four-cell centred
+   interpolation), WENO3 3.0 (2.8-2.9 in 3D), WENO5 5.0 in 2D and 4.6-4.7 in 3D (16 to 32);
+   open 2D box with inflow data, WENO3: `i_X` 3.0-3.3 and `L_X` 2.4-2.6
+   (pencils 1.9-2.1 and 1.0-1.5), WENO5: `L_X` 2.8-5.2. Perturbed map and
+   its cubic interpolant: WENO5 above 4 from 32 to 64 (3.9 from 16 to 32).
 
 Steps 3–5 and 7–8 are independent once 1–2 are in. Downstream items (L)
 follow the steps they list.
@@ -986,7 +1020,7 @@ Chris answered every question in review on 2026-12-07:
 12. **Barycentric star symmetry:** moot, the star is dropped (1).
 13. **Discrete geometric star in 2D:** derive it and verify it by the patch
     test.
-14. **Multi-dimensional WENO:** both, multi-resolution WENO (Zhu–Qiu,
+14. **Multi-dimensional WENO:** both, multi-resolution WENO (Zhu and Shu, J. Comput. Phys. 375, 2018; first written here as Zhu–Qiu;
     default) and Dumbser–Käser directional stencils, as options.
 15. **Default reconstruction space:** as proposed, reference for analytic
     and smooth CG maps (degree 2 and 3), physical for vertex geometries,

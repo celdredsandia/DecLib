@@ -4,6 +4,7 @@
 #include "stag/interior.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <bit>
 #include <cmath>
 
@@ -1025,6 +1026,411 @@ KOKKOS_INLINE_FUNCTION Scalar plan_form_coef(const IxPlan& P, int r)
     return s;
 }
 
+
+KOKKOS_INLINE_FUNCTION int block_code_dev(const int* s, int n)
+{
+    int code = 0, f = 1;
+    for (int a = 0; a < n; ++a, f *= 5) code += (s[a] + 2) * f;
+    return code;
+}
+
+// ---------------------------------------------------------------------------
+// Block stencils (ExtrusionStencil::Block).
+//
+// The density at T along b is reconstructed from a block of cells of the
+// orientation of T + b around a cell C beside T (the upwind one, or both for
+// the centered reconstruction): least-squares polynomials of degree 2 (3^n
+// cells) and 4 (5^n cells) in the index coordinates around C (BlockTables),
+// combined with the multi-resolution WENO weights of Zhu and Shu ("A new type
+// of multi-resolution WENO schemes with increasingly higher order of
+// accuracy", J. Comput. Phys. 375, 2018). The flux through T along b is
+//
+//   |T| (u_0 a_0 + sum_t k_t (u_{t+} - u_{t-}) a_t),
+//
+// a_0 = lam . v the face density and a_t = dlam_t . v twice its derivative
+// along the product axis t (the fourth-order average of u a over T), u_q
+// the velocities at T and at its neighbours along the product axes, k_t
+// from product_term(). The weights lam and dlam are frozen with the WENO
+// weights in the linearizations.
+struct BlockPlan {
+    int n = 1;                 // velocity targets: 1, 3 or 5
+    int q[5][3] = {};
+    Scalar u[5] = {}, ud[5] = {};
+    int nax = 0;
+    int pax[2] = {};           // the product axes
+    Scalar k[2] = {};
+    int ncell = 0;
+    int aidx[ix_block_cells];  // local index into alpha, or -1 (exterior datum, or outside the ghosted box)
+    Scalar ainv[ix_block_cells];
+    Scalar v[ix_block_cells];  // densities
+    unsigned char ext[ix_block_cells];
+    Scalar lam[ix_block_cells];
+    Scalar dlam[2][ix_block_cells];
+};
+
+// The indices along each axis that a block from a cell at its face sigma / 2
+// along b may read: the cells inside the domain, and along b also the cells
+// beyond the wall upstream of the face (exterior values: inflow data, as for
+// the pencils). Periodic axes are unbounded.
+struct BlockRange {
+    int lo[3] = {-1 << 28, -1 << 28, -1 << 28};
+    int hi[3] = {1 << 28, 1 << 28, 1 << 28};
+    KOKKOS_INLINE_FUNCTION bool inside(int a, int j) const { return j >= lo[a] && j <= hi[a]; }
+};
+
+KOKKOS_INLINE_FUNCTION BlockRange block_range(const IxGrid& g, const IxDir& d, int sigma)
+{
+    BlockRange r;
+    for (int a = 0; a < g.n; ++a) {
+        if (g.periodic[a]) continue;
+        const int top = ((d.a_mask >> a) & 1u) ? g.N[a] - 1 : g.N[a];
+        if (a != d.b || sigma < 0) r.lo[a] = 0;
+        if (a != d.b || sigma > 0) r.hi[a] = top;
+    }
+    return r;
+}
+
+// The smallest shift along a that keeps the cells j - L .. j + L in range.
+KOKKOS_INLINE_FUNCTION int block_shift(const BlockRange& r, int a, int j, int L)
+{
+    if (j - L < r.lo[a]) return r.lo[a] - (j - L);
+    if (j + L > r.hi[a]) return r.hi[a] - (j + L);
+    return 0;
+}
+
+// True if index j along axis a is a cell of the orientation of d's cells inside the domain.
+KOKKOS_INLINE_FUNCTION bool block_inside(const IxGrid& g, const IxDir& d, int a, int j)
+{
+    if (a >= g.n || g.periodic[a]) return true;
+    const int hi = ((d.a_mask >> a) & 1u) ? g.N[a] - 1 : g.N[a];
+    return j >= 0 && j <= hi;
+}
+
+KOKKOS_INLINE_FUNCTION Scalar ipow(Scalar x, int e)
+{
+    Scalar r = 1;
+    for (int i = 0; i < e; ++i) r *= x;
+    return r;
+}
+
+// The functional of monomial i at the face of C: the point sigma / 2 along
+// b, the average over [-1/2, 1/2] along the axes of T, the point 0 along the
+// others; with dax >= 0 the derivative along dax (an axis of T) at 0.
+KOKKOS_INLINE_FUNCTION Scalar block_functional(const IxGrid& g, int i, int b, int sigma, unsigned span, int dax)
+{
+    Scalar w = 1;
+    for (int a = 0; a < g.n; ++a) {
+        const int e = g.blk_exp[i][a];
+        if (a == dax) w *= e == 1 ? Scalar(1) : Scalar(0);
+        else if (a == b) w *= ipow(Scalar(0.5) * Scalar(sigma), e);
+        else if ((span >> a) & 1u) w *= (e % 2 != 0) ? Scalar(0) : ipow(Scalar(0.5), e) / Scalar(e + 1);
+        else w *= e == 0 ? Scalar(1) : Scalar(0);
+        if (w == Scalar(0)) return w;
+    }
+    return w;
+}
+
+KOKKOS_INLINE_FUNCTION Scalar block_quad(const Scalar* H, const Scalar* p, int m)
+{
+    Scalar s = 0;
+    for (int i = 0; i < m; ++i) {
+        Scalar r = 0;
+        for (int j = 0; j < m; ++j) r += H[i * m + j] * p[j];
+        s += p[i] * r;
+    }
+    return s;
+}
+
+// Zhu and Shu's beta_1: the linear polynomials on the corner stencils
+// {C, C +- e_a} (one neighbour per axis, inside the domain), combined with
+// their own nonlinear weights; then the squared gradient of the combination.
+// at(o) gives the plan index of the cell at offset o from C.
+template <class At>
+KOKKOS_INLINE_FUNCTION Scalar block_beta1(const IxGrid& g, const BlockRange& range, const int* jC, const BlockPlan& P,
+                                          int mc, Scalar eps, At&& at)
+{
+    Scalar sl[3][2] = {};
+    int ns[3] = {1, 1, 1};
+    for (int a = 0; a < g.n; ++a) {
+        int cnt = 0;
+        for (int side = -1; side <= 1; side += 2) {
+            if (!range.inside(a, jC[a] + side)) continue;
+            int o[3] = {0, 0, 0};
+            o[a] = side;
+            const Scalar dv = P.v[at(o)] - P.v[mc];
+            sl[a][cnt++] = side > 0 ? dv : -dv;
+        }
+        ns[a] = cnt > 0 ? cnt : 1;
+    }
+    Scalar beta[8], slope[8][3];
+    int K = 0;
+    for (int c2 = 0; c2 < (g.n > 2 ? ns[2] : 1); ++c2)
+        for (int c1 = 0; c1 < (g.n > 1 ? ns[1] : 1); ++c1)
+            for (int c0 = 0; c0 < ns[0]; ++c0) {
+                const int ch[3] = {c0, c1, c2};
+                Scalar bsum = 0;
+                for (int a = 0; a < 3; ++a) {
+                    slope[K][a] = a < g.n ? sl[a][ch[a]] : Scalar(0);
+                    bsum += slope[K][a] * slope[K][a];
+                }
+                beta[K++] = bsum;
+            }
+    Scalar tau = 0;
+    if (K > 1) {
+        for (int i = 0; i < K; ++i)
+            for (int j = i + 1; j < K; ++j) tau += Kokkos::abs(beta[i] - beta[j]);
+        tau /= Scalar(K * (K - 1) / 2);
+        tau *= tau;
+    }
+    Scalar w[8], ws = 0;
+    for (int i = 0; i < K; ++i) {
+        w[i] = Scalar(1) + tau / (beta[i] + eps);
+        ws += w[i];
+    }
+    Scalar b1 = 0;
+    for (int a = 0; a < g.n; ++a) {
+        Scalar s = 0;
+        for (int i = 0; i < K; ++i) s += w[i] * slope[i][a];
+        s /= ws;
+        b1 += s * s;
+    }
+    return b1;
+}
+
+enum BlockMode : int { BlockUpwind = 0, BlockLinear = 1, BlockWeno3 = 2, BlockWeno5 = 3 };
+
+// Adds to P the reconstruction from the cell at jC at its face sigma / 2
+// along b: wf times the face density into lam and wd times twice its
+// derivative along each product axis into dlam. BlockUpwind: q_1 (the
+// derivative from q_2); BlockLinear: q_2; BlockWeno3 and BlockWeno5: the
+// multi-resolution WENO combinations of {q_1, q_2} and {q_1, q_2, q_3}.
+KOKKOS_INLINE_FUNCTION void block_side(const IxGrid& g, const IxDir& d, int c, const int* jC, int sigma, int mode,
+                                       Scalar eps, const Scalar* A, const Scalar* AE, const Scalar* ma, Scalar wf,
+                                       Scalar wd, BlockPlan& P)
+{
+    const BlockRange range = block_range(g, d, sigma);
+    const int Lb = mode == BlockWeno5 ? 2 : 1, w = 2 * Lb + 1;
+    int sb[3] = {0, 0, 0}, s1[3] = {0, 0, 0};
+    for (int a = 0; a < g.n; ++a) {
+        sb[a] = block_shift(range, a, jC[a], Lb);
+        s1[a] = block_shift(range, a, jC[a], 1);
+    }
+    const int base = P.ncell, cells = g.blk_ncell[Lb];
+    for (int q = 0; q < cells; ++q) {
+        int jdx[3] = {jC[0], jC[1], jC[2]}, rest = q;
+        for (int a = 0; a < g.n; ++a) {
+            jdx[a] += sb[a] - Lb + rest % w;
+            rest /= w;
+        }
+        const int m = base + q;
+        P.ext[m] = 0;
+        P.lam[m] = 0;
+        P.dlam[0][m] = 0;
+        P.dlam[1][m] = 0;
+        if (!in_box(g.al, jdx)) {
+            P.aidx[m] = -1;
+            P.ainv[m] = 0;
+            P.v[m] = 0;
+            continue;
+        }
+        if (!block_inside(g, d, d.b, jdx[d.b])) {
+            // Beyond the wall upstream: the exterior density (zero without exterior values).
+            P.aidx[m] = -1;
+            P.ainv[m] = 0;
+            P.ext[m] = 1;
+            P.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+            continue;
+        }
+        const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
+        P.aidx[m] = idx;
+        P.ainv[m] = Scalar(1) / ma[g.mal.index(jdx[0], jdx[1], jdx[2], d.ma_slot)];
+        P.v[m] = A ? A[idx] * P.ainv[m] : Scalar(0);
+    }
+    P.ncell += cells;
+    auto at = [&](const int* o) {
+        int q = 0, f = 1;
+        for (int a = 0; a < g.n; ++a, f *= w) q += (o[a] - sb[a] + Lb) * f;
+        return base + q;
+    };
+    const int zero[3] = {0, 0, 0};
+    const int mc = at(zero);
+    const unsigned emask = d.alpha_dual ? (~d.a_mask & ((1u << g.n) - 1u)) : d.a_mask;
+    // Level 1: q_2 on the 3^n block shifted by s1.
+    const int nc1 = g.blk_ncoef[1], ncell1 = g.blk_ncell[1];
+    const Scalar* M1 = g.blk + g.blk_off[(emask * 3 + 1) * ix_block_codes + block_code_dev(s1, g.n)];
+    int idx1[27];
+    for (int q = 0; q < ncell1; ++q) {
+        int o[3] = {0, 0, 0}, rest = q;
+        for (int a = 0; a < g.n; ++a) {
+            o[a] = s1[a] - 1 + rest % 3;
+            rest /= 3;
+        }
+        idx1[q] = at(o);
+    }
+    Scalar c2[ix_block_coef] = {}, c3[ix_block_coef] = {};
+    for (int i = 0; i < nc1; ++i) {
+        Scalar s = 0;
+        for (int q = 0; q < ncell1; ++q) s += M1[i * ncell1 + q] * P.v[idx1[q]];
+        c2[i] = s;
+    }
+    const int nc2 = g.blk_ncoef[2], ncell2 = g.blk_ncell[2];
+    const Scalar* M2 = nullptr;
+    if (mode == BlockWeno5) {
+        M2 = g.blk + g.blk_off[(emask * 3 + 2) * ix_block_codes + block_code_dev(sb, g.n)];
+        for (int i = 0; i < nc2; ++i) {
+            Scalar s = 0;
+            for (int q = 0; q < ncell2; ++q) s += M2[i * ncell2 + q] * P.v[base + q];
+            c3[i] = s;
+        }
+    }
+    // Effective weights of q_1, q_2, q_3 in the face density and its derivatives.
+    Scalar W[3] = {0, 0, 0}, Wd[3] = {0, 0, 0};
+    if (mode == BlockUpwind) {
+        W[0] = 1;
+        Wd[1] = 1;
+    } else if (mode == BlockLinear) {
+        W[1] = Wd[1] = 1;
+    } else {
+        const Scalar vc = P.v[mc];
+        const Scalar b1 = block_beta1(g, range, jC, P, mc, eps, at);
+        const Scalar g12 = Scalar(1) / 11, g22 = Scalar(10) / 11;
+        Scalar p2[ix_block_coef] = {};
+        for (int i = 0; i < nc1; ++i) p2[i] = c2[i] / g22;
+        p2[0] -= g12 / g22 * vc;
+        const Scalar b2 = block_quad(g.blk + g.blk_h1, p2, nc1);
+        if (mode == BlockWeno3) {
+            const Scalar tau = (b2 - b1) * (b2 - b1);
+            const Scalar w1 = g12 * (Scalar(1) + tau / (b1 + eps)), w2 = g22 * (Scalar(1) + tau / (b2 + eps));
+            const Scalar o1 = w1 / (w1 + w2), o2 = w2 / (w1 + w2);
+            W[0] = o1 - o2 * g12 / g22;
+            W[1] = o2 / g22;
+        } else {
+            const Scalar g13 = Scalar(1) / 111, g23 = Scalar(10) / 111, g33 = Scalar(100) / 111;
+            Scalar p3[ix_block_coef];
+            for (int i = 0; i < nc2; ++i) p3[i] = (c3[i] - g23 * p2[i]) / g33;
+            p3[0] -= g13 / g33 * vc;
+            const Scalar b3 = block_quad(g.blk + g.blk_h2, p3, nc2);
+            Scalar tau = Scalar(0.5) * (Kokkos::abs(b3 - b1) + Kokkos::abs(b3 - b2));
+            tau *= tau;
+            const Scalar w1 = g13 * (Scalar(1) + tau / (b1 + eps)), w2 = g23 * (Scalar(1) + tau / (b2 + eps)),
+                         w3 = g33 * (Scalar(1) + tau / (b3 + eps));
+            const Scalar ws = w1 + w2 + w3;
+            const Scalar o1 = w1 / ws, o2 = w2 / ws, o3 = w3 / ws;
+            W[2] = o3 / g33;
+            W[1] = o2 / g22 - o3 * g23 / (g33 * g22);
+            W[0] = o1 - o2 * g12 / g22 - o3 * g13 / g33 + o3 * g23 * g12 / (g33 * g22);
+        }
+        for (int l = 0; l < 3; ++l) Wd[l] = W[l];
+    }
+    // Spread over the cells.
+    P.lam[mc] += wf * W[0];
+    const int ncf = mode == BlockWeno5 ? nc2 : nc1;
+    Scalar ef[ix_block_coef], ed[2][ix_block_coef];
+    for (int i = 0; i < ncf; ++i) {
+        ef[i] = block_functional(g, i, d.b, sigma, d.t_span, -1);
+        for (int t = 0; t < P.nax; ++t) ed[t][i] = Scalar(2) * block_functional(g, i, d.b, sigma, d.t_span, P.pax[t]);
+    }
+    if (W[1] != Scalar(0) || Wd[1] != Scalar(0))
+        for (int q = 0; q < ncell1; ++q) {
+            Scalar f = 0, dd[2] = {0, 0};
+            for (int i = 0; i < nc1; ++i) {
+                const Scalar mq = M1[i * ncell1 + q];
+                f += ef[i] * mq;
+                for (int t = 0; t < P.nax; ++t) dd[t] += ed[t][i] * mq;
+            }
+            P.lam[idx1[q]] += wf * W[1] * f;
+            for (int t = 0; t < P.nax; ++t) P.dlam[t][idx1[q]] += wd * Wd[1] * dd[t];
+        }
+    if (M2 && (W[2] != Scalar(0) || Wd[2] != Scalar(0)))
+        for (int q = 0; q < ncell2; ++q) {
+            Scalar f = 0, dd[2] = {0, 0};
+            for (int i = 0; i < nc2; ++i) {
+                const Scalar mq = M2[i * ncell2 + q];
+                f += ef[i] * mq;
+                for (int t = 0; t < P.nax; ++t) dd[t] += ed[t][i] * mq;
+            }
+            P.lam[base + q] += wf * W[2] * f;
+            for (int t = 0; t < P.nax; ++t) P.dlam[t][base + q] += wd * Wd[2] * dd[t];
+        }
+}
+
+// The block plan of the flux through the target at p along d, component c;
+// velocities as in make_plan.
+KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, const IxDir& d, int c, const int* p,
+                                            const Scalar* X, const Scalar* XE, const Scalar* XD, const Scalar* XDE,
+                                            const Scalar* A, const Scalar* AE, const Scalar* mx, const Scalar* ma,
+                                            BlockPlan& P)
+{
+    for (int a = 0; a < 3; ++a) P.q[0][a] = p[a];
+    int nax = 0;
+    for (int ax = 0; ax < g.n && nax < 2; ++ax) {
+        if (!product_axis(g, gr, p, ax)) continue;
+        for (int s2 = 0; s2 < 2; ++s2) {
+            int* t = P.q[1 + 2 * nax + s2];
+            for (int a = 0; a < 3; ++a) t[a] = p[a];
+            t[ax] += s2 == 0 ? 1 : -1;
+        }
+        P.k[nax] = product_term(g, gr, p, ax, Scalar(1));
+        P.pax[nax] = ax;
+        ++nax;
+    }
+    P.nax = nax;
+    P.n = 1 + 2 * nax;
+    for (int r = 0; r < P.n; ++r) {
+        const int* t = P.q[r];
+        P.ud[r] = XD ? velocity(g, d, t, XD, XDE, mx) : (X ? velocity(g, d, t, X, XE, mx) : Scalar(0));
+        P.u[r] = XD ? (X ? velocity(g, d, t, X, nullptr, mx) : Scalar(0)) : P.ud[r];
+    }
+    P.ncell = 0;
+    int jl[3] = {p[0], p[1], p[2]};
+    jl[d.b] += d.left_off;
+    int jr[3] = {jl[0], jl[1], jl[2]};
+    ++jr[d.b];
+    const Scalar eps = g.eps * g.scale[d.b][c] + eps_floor;
+    if (g.kind == ReconCentered) {
+        block_side(g, d, c, jl, 1, BlockLinear, eps, A, AE, ma, Scalar(0.5), Scalar(0.5), P);
+        block_side(g, d, c, jr, -1, BlockLinear, eps, A, AE, ma, Scalar(0.5), Scalar(0.5), P);
+        return;
+    }
+    const int mode = g.kind == ReconUpwind ? BlockUpwind : g.kind == ReconWeno3 ? BlockWeno3 : BlockWeno5;
+    const bool left = P.ud[0] >= Scalar(0);
+    block_side(g, d, c, left ? jl : jr, left ? 1 : -1, mode, eps, A, AE, ma, Scalar(1), Scalar(1), P);
+}
+
+// sum_q u_q W_q[m]: the coefficient of the density of cell m in the flux.
+KOKKOS_INLINE_FUNCTION Scalar block_form_coef(const BlockPlan& P, int m)
+{
+    Scalar s = P.u[0] * P.lam[m];
+    for (int t = 0; t < P.nax; ++t) s += P.k[t] * (P.u[1 + 2 * t] - P.u[2 + 2 * t]) * P.dlam[t][m];
+    return s;
+}
+
+// The weight of cell m in the coefficient of the velocity u_q.
+KOKKOS_INLINE_FUNCTION Scalar block_cell_weight(const BlockPlan& P, int q, int m)
+{
+    if (q == 0) return P.lam[m];
+    const int t = (q - 1) / 2;
+    return (q % 2 == 1 ? P.k[t] : -P.k[t]) * P.dlam[t][m];
+}
+
+// The coefficient of u_q: sum_m block_cell_weight(q, m) val(m).
+template <class V>
+KOKKOS_INLINE_FUNCTION void block_vel_coefs(const BlockPlan& P, V&& val, Scalar* cq)
+{
+    Scalar a0 = 0, at[2] = {0, 0};
+    for (int m = 0; m < P.ncell; ++m) {
+        const Scalar x = val(m);
+        if (x == Scalar(0)) continue;
+        a0 += P.lam[m] * x;
+        for (int t = 0; t < P.nax; ++t) at[t] += P.dlam[t][m] * x;
+    }
+    cq[0] = a0;
+    for (int t = 0; t < P.nax; ++t) {
+        cq[1 + 2 * t] = P.k[t] * at[t];
+        cq[2 + 2 * t] = -P.k[t] * at[t];
+    }
+}
+
 stag::detail::Box owned_box(DM dm, unsigned axes) { return stag::detail::owned_cells(dm, axes); }
 
 struct TopologyInfo {
@@ -1140,6 +1546,8 @@ struct CarrierAccess {
 
 void InteriorKernel::set_limiter(const IxLimiter& lim)
 {
+    if (grid_.block && (lim.bound != BoundNone || lim.carrier))
+        throw TypeError("interior product: block stencils do not support face bounds or mixing ratios");
     grid_.bound = lim.bound;
     grid_.kappa = lim.kappa;
     grid_.ratio = lim.carrier ? lim.ratio : RatioNone;
@@ -1150,11 +1558,36 @@ void InteriorKernel::set_limiter(const IxLimiter& lim)
     carrier_ = lim.carrier;
 }
 
+struct InteriorKernel::BlockStore {
+    BlockTables host;
+    Kokkos::View<Scalar*, MemSpace> data;
+    Kokkos::View<int*, MemSpace> offsets;
+};
+
 InteriorKernel::InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma,
-                               Vec mt, std::shared_ptr<_p_Vec> jinv, std::shared_ptr<_p_Vec> owned_mx)
+                               Vec mt, std::shared_ptr<_p_Vec> jinv, std::shared_ptr<_p_Vec> owned_mx,
+                               const BlockTables* blocks)
     : grid_(grid), groups_(std::move(groups)), xdm_(xdm), adm_(adm), tdm_(tdm), mx_(mx), ma_(ma), mt_(mt),
       jinv_(std::move(jinv)), owned_mx_(std::move(owned_mx))
 {
+    if (!blocks) return;
+    DECLIB_PETSC(PetscKokkosInitializeCheck());
+    auto store = std::make_shared<BlockStore>();
+    store->host = *blocks;
+    store->data = Kokkos::View<Scalar*, MemSpace>("declib::block_tables", store->host.data.size());
+    store->offsets = Kokkos::View<int*, MemSpace>("declib::block_offsets", store->host.offsets.size());
+    Kokkos::deep_copy(store->data, Kokkos::View<const Scalar*, Kokkos::HostSpace, Kokkos::MemoryUnmanaged>(
+                                       store->host.data.data(), store->host.data.size()));
+    Kokkos::deep_copy(store->offsets, Kokkos::View<const int*, Kokkos::HostSpace, Kokkos::MemoryUnmanaged>(
+                                          store->host.offsets.data(), store->host.offsets.size()));
+    blocks_ = std::move(store);
+}
+
+void InteriorKernel::bind_blocks(IxGrid& g, bool host) const
+{
+    if (!blocks_) return;
+    g.blk = host ? blocks_->host.data.data() : blocks_->data.data();
+    g.blk_off = host ? blocks_->host.offsets.data() : blocks_->offsets.data();
 }
 
 IxGrid InteriorKernel::grid_for(const Form* alpha) const
@@ -1274,6 +1707,7 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
     DECLIB_PETSC(VecGetKokkosView(yloc, &y));
     IxGrid gm = grid_for(&alpha);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    bind_blocks(gm, false);
     const IxGrid g = gm;
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
@@ -1281,6 +1715,29 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
         Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                  {box.hi[0], box.hi[1], box.hi[2]});
         const IxGroup gr = grp;
+        if (g.block) {
+            Kokkos::parallel_for(
+                "declib::interior_product_block", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                    const int p[3] = {i, j, k};
+                    const Scalar tm = mt(g.mtl.index(i, j, k, gr.mt_slot));
+                    for (int c = 0; c < g.ncomp; ++c) {
+                        Scalar acc = 0;
+                        for (int dd = 0; dd < gr.ndir; ++dd) {
+                            const IxDir& d = gr.dirs[dd];
+                            BlockPlan P;
+                            make_block_plan(g, gr, d, c, p, x.data(), xep, nullptr, nullptr, a.data(), aep, mx.data(),
+                                            ma.data(), P);
+                            Scalar cq[5];
+                            block_vel_coefs(P, [&](int m) { return P.v[m]; }, cq);
+                            Scalar val = 0;
+                            for (int r = 0; r < P.n; ++r) val += P.u[r] * cq[r];
+                            acc += d.sign * tm * val;
+                        }
+                        y(g.tl.index(i, j, k, gr.out_slot[c])) = acc;
+                    }
+                });
+            continue;
+        }
         Kokkos::parallel_for(
             "declib::interior_product", policy, KOKKOS_LAMBDA(int i, int j, int k) {
                 const int p[3] = {i, j, k};
@@ -1757,6 +2214,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
+    bind_blocks(gm, true);
     const IxGrid g = gm;
     // The weights are frozen at alpha_ref with its exterior values; the
     // entries are the derivatives with respect to the degrees of freedom.
@@ -1787,6 +2245,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
             v.push_back(coef * lam[m] * cell.ainv[m]);
         }
     };
+    auto block_plan = std::make_unique<BlockPlan>();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         for (int k = box.lo[2]; k < box.hi[2]; ++k)
@@ -1799,6 +2258,19 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
                         for (int dd = 0; dd < grp.ndir; ++dd) {
                             const IxDir& d = grp.dirs[dd];
                             const Scalar w = d.sign * tm;
+                            if (g.block) {
+                                auto& B = *block_plan;
+                                make_block_plan(g, grp, d, c, p, h.x, h.xe, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, B);
+                                for (int m = 0; m < B.ncell; ++m) {
+                                    if (B.aidx[m] < 0) continue;
+                                    const Scalar coef = w * block_form_coef(B, m);
+                                    if (coef == Scalar(0)) continue;
+                                    ri.push_back(row);
+                                    ci.push_back(B.aidx[m]);
+                                    v.push_back(coef * B.ainv[m]);
+                                }
+                                continue;
+                            }
                             IxPlan P;
                             make_plan(g, grp, d, c, p, h.x, h.xe, nullptr, nullptr, h.a, h.ae, h.mx, h.ma, P);
                             for (int r = 0; r < P.n; ++r) add(row, P.cell[r], P.lam[r], w * plan_form_coef(P, r));
@@ -1815,6 +2287,7 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
     IxGrid gm = grid_for(&alpha);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
+    bind_blocks(gm, true);
     const IxGrid g = gm;
     HostArrays h(nullptr, alpha.local_vec(), mx_, ma_, mt_, nullptr, alpha.exterior_vec());
     // The upwind side from Xdir, with its exterior values.
@@ -1847,6 +2320,7 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
             v.push_back(coef * cx);
         });
     };
+    auto block_plan = std::make_unique<BlockPlan>();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         for (int k = box.lo[2]; k < box.hi[2]; ++k)
@@ -1859,6 +2333,15 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
                         for (int dd = 0; dd < grp.ndir; ++dd) {
                             const IxDir& d = grp.dirs[dd];
                             const Scalar w = d.sign * tm;
+                            if (g.block) {
+                                auto& B = *block_plan;
+                                make_block_plan(g, grp, d, c, p, nullptr, nullptr, xd, xdx, h.a, h.ae, h.mx, h.ma, B);
+                                Scalar cq[5];
+                                block_vel_coefs(B, [&](int m) { return B.v[m]; }, cq);
+                                for (int q = 0; q < B.n; ++q)
+                                    if (cq[q] != Scalar(0)) add(row, d, B.q[q], w * cq[q]);
+                                continue;
+                            }
                             IxPlan P;
                             make_plan(g, grp, d, c, p, nullptr, nullptr, xd, xdx, h.a, h.ae, h.mx, h.ma, P);
                             Scalar a[5];
@@ -1954,6 +2437,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    bind_blocks(gm, false);
     const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
@@ -1974,6 +2458,29 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
         Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                  {box.hi[0], box.hi[1], box.hi[2]});
         const IxGroup gr = grp;
+        if (g.block) {
+            Kokkos::parallel_for(
+                "declib::interior_product_frozen_block", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                    const int p[3] = {i, j, k};
+                    const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                    for (int c = 0; c < g.ncomp; ++c) {
+                        Scalar acc = 0;
+                        for (int dd = 0; dd < gr.ndir; ++dd) {
+                            const IxDir& d = gr.dirs[dd];
+                            BlockPlan P;
+                            make_block_plan(g, gr, d, c, p, xd, xe, nullptr, nullptr, ad, ae, mx, ma, P);
+                            Scalar cq[5];
+                            block_vel_coefs(
+                                P, [&](int m) { return P.aidx[m] >= 0 ? P.ainv[m] * in[P.aidx[m]] : Scalar(0); }, cq);
+                            Scalar val = 0;
+                            for (int r = 0; r < P.n; ++r) val += P.u[r] * cq[r];
+                            acc += d.sign * tm * val;
+                        }
+                        o(g.tl.index(i, j, k, gr.out_slot[c])) = acc;
+                    }
+                });
+            continue;
+        }
         Kokkos::parallel_for(
             "declib::interior_product_frozen", policy, KOKKOS_LAMBDA(int i, int j, int k) {
                 const int p[3] = {i, j, k};
@@ -2013,6 +2520,7 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    bind_blocks(gm, false);
     const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), yv(y.local_vec());
     ReadView xev(X.exterior_vec()), aev(alpha_ref ? alpha_ref->exterior_vec() : nullptr);
@@ -2032,6 +2540,29 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
         Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                  {box.hi[0], box.hi[1], box.hi[2]});
         const IxGroup gr = grp;
+        if (g.block) {
+            Kokkos::parallel_for(
+                "declib::interior_product_transpose_form_block", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                    const int p[3] = {i, j, k};
+                    const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                    for (int c = 0; c < g.ncomp; ++c) {
+                        const Scalar yt = yd[g.tl.index(i, j, k, gr.out_slot[c])];
+                        if (yt == Scalar(0)) continue;
+                        for (int dd = 0; dd < gr.ndir; ++dd) {
+                            const IxDir& d = gr.dirs[dd];
+                            const Scalar w = d.sign * tm * yt;
+                            BlockPlan P;
+                            make_block_plan(g, gr, d, c, p, xd, xe, xdir, xdire, ad, ae, mx, ma, P);
+                            for (int m = 0; m < P.ncell; ++m) {
+                                if (P.aidx[m] < 0) continue;
+                                const Scalar coef = block_form_coef(P, m);
+                                if (coef != Scalar(0)) Kokkos::atomic_add(&o(P.aidx[m]), w * coef * P.ainv[m]);
+                            }
+                        }
+                    }
+                });
+            continue;
+        }
         Kokkos::parallel_for(
             "declib::interior_product_transpose_form", policy, KOKKOS_LAMBDA(int i, int j, int k) {
                 const int p[3] = {i, j, k};
@@ -2064,6 +2595,7 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
     IxGrid gm = grid_;
     CarrierAccess jinv_access(nullptr, gm, false, jinv_.get());
+    bind_blocks(gm, false);
     const IxGrid g = gm;
     ReadView av(alpha.local_vec()), aev(alpha.exterior_vec()), yv(y.local_vec()), mxv(mx_), mav(ma_), mtv(mt_);
     TransposeTarget out(xdm_);
@@ -2075,6 +2607,33 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
         Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                  {box.hi[0], box.hi[1], box.hi[2]});
         const IxGroup gr = grp;
+        if (g.block) {
+            Kokkos::parallel_for(
+                "declib::interior_product_transpose_vector_block", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                    const int p[3] = {i, j, k};
+                    const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                    for (int c = 0; c < g.ncomp; ++c) {
+                        const Scalar yt = yd[g.tl.index(i, j, k, gr.out_slot[c])];
+                        if (yt == Scalar(0)) continue;
+                        for (int dd = 0; dd < gr.ndir; ++dd) {
+                            const IxDir& d = gr.dirs[dd];
+                            const Scalar w = d.sign * tm * yt;
+                            BlockPlan P;
+                            make_block_plan(g, gr, d, c, p, nullptr, nullptr, nullptr, nullptr, ad, ae, mx, ma, P);
+                            Scalar cq[5];
+                            block_vel_coefs(P, [&](int m) { return P.v[m]; }, cq);
+                            for (int q = 0; q < P.n; ++q) {
+                                if (cq[q] == Scalar(0)) continue;
+                                const Scalar coef = w * cq[q];
+                                velocity_points(g, d, P.q[q], mx, false, [&](int idx, Scalar cx, Scalar) {
+                                    Kokkos::atomic_add(&o(idx), coef * cx);
+                                });
+                            }
+                        }
+                    }
+                });
+            continue;
+        }
         Kokkos::parallel_for(
             "declib::interior_product_transpose_vector", policy, KOKKOS_LAMBDA(int i, int j, int k) {
                 const int p[3] = {i, j, k};
@@ -2119,6 +2678,7 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
 {
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    bind_blocks(gm, false);
     const IxGrid g = gm;
     ReadView xdv(Xdir.local_vec()), xdev(Xdir.exterior_vec()), rv(alpha_ref.local_vec()),
         rev(alpha_ref.exterior_vec()), av(alpha.local_vec()), cv(c.local_vec());
@@ -2134,6 +2694,39 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
         Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
                                                                  {box.hi[0], box.hi[1], box.hi[2]});
         const IxGroup gr = grp;
+        if (g.block) {
+            Kokkos::parallel_for(
+                "declib::interior_product_mixed_block", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                    const int p[3] = {i, j, k};
+                    const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                    for (int cc = 0; cc < g.ncomp; ++cc) {
+                        const Scalar ct = cd[g.tl.index(i, j, k, gr.out_slot[cc])];
+                        if (ct == Scalar(0)) continue;
+                        for (int dd = 0; dd < gr.ndir; ++dd) {
+                            const IxDir& d = gr.dirs[dd];
+                            const Scalar w = d.sign * tm * ct;
+                            BlockPlan P;
+                            make_block_plan(g, gr, d, cc, p, nullptr, nullptr, xdir, xdire, rd, re, mx, ma, P);
+                            Scalar cq[5];
+                            block_vel_coefs(
+                                P,
+                                [&](int m) {
+                                    if (P.aidx[m] >= 0) return P.ainv[m] * ad[P.aidx[m]];
+                                    return (with_data && P.ext[m]) ? P.v[m] : Scalar(0);
+                                },
+                                cq);
+                            for (int q = 0; q < P.n; ++q) {
+                                if (cq[q] == Scalar(0)) continue;
+                                const Scalar coef = w * cq[q];
+                                velocity_points(g, d, P.q[q], mx, false, [&](int idx, Scalar cx, Scalar) {
+                                    Kokkos::atomic_add(&o(idx), coef * cx);
+                                });
+                            }
+                        }
+                    }
+                });
+            continue;
+        }
         Kokkos::parallel_for(
             "declib::interior_product_mixed", policy, KOKKOS_LAMBDA(int i, int j, int k) {
                 const int p[3] = {i, j, k};
@@ -2182,6 +2775,7 @@ Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, cons
 {
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
+    bind_blocks(gm, true);
     const IxGrid g = gm;
     HostArrays h(Xdir.local_vec(), alpha_ref.local_vec(), mx_, ma_, mt_, Xdir.exterior_vec(), alpha_ref.exterior_vec());
     const PetscScalar* cd;
@@ -2200,6 +2794,7 @@ Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, cons
             }
         });
     };
+    auto block_plan = std::make_unique<BlockPlan>();
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         for (int k = box.lo[2]; k < box.hi[2]; ++k)
@@ -2213,6 +2808,22 @@ Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, cons
                         for (int dd = 0; dd < grp.ndir; ++dd) {
                             const IxDir& d = grp.dirs[dd];
                             const Scalar w = d.sign * tm * ct;
+                            if (g.block) {
+                                auto& B = *block_plan;
+                                make_block_plan(g, grp, d, cc, p, nullptr, nullptr, h.x, h.xe, h.a, h.ae, h.mx, h.ma, B);
+                                for (int q = 0; q < B.n; ++q)
+                                    velocity_points(g, d, B.q[q], h.mx, false, [&](int idx, Scalar cx, Scalar) {
+                                        for (int m = 0; m < B.ncell; ++m) {
+                                            if (B.aidx[m] < 0) continue;
+                                            const Scalar wt = block_cell_weight(B, q, m);
+                                            if (wt == Scalar(0)) continue;
+                                            ri.push_back(idx);
+                                            ci.push_back(B.aidx[m]);
+                                            v.push_back(w * cx * wt * B.ainv[m]);
+                                        }
+                                    });
+                                continue;
+                            }
                             IxPlan P;
                             make_plan(g, grp, d, cc, p, nullptr, nullptr, h.x, h.xe, h.a, h.ae, h.mx, h.ma, P);
                             for (int q = 0; q < P.n; ++q)
@@ -2391,7 +3002,7 @@ std::shared_ptr<_p_Vec> flux_measure_table(const MappedGeometry& geom, const IxG
 
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order, int upwind_switch,
-                                    Real switch_width)
+                                    Real switch_width, bool block)
 {
     const DiscreteManifold& M = aspace.manifold();
     const int n = M.dimension();
@@ -2524,9 +3135,43 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         flux_measures = flux_measure_table(mg, g, fx.local_vec(), strata, xc, false);
         jinv = flux_measure_table(mg, g, fx.local_vec(), strata, xc, true);
     }
+    std::unique_ptr<BlockTables> tables;
+    if (block) {
+        const int L = kind == ReconWeno5 ? 2 : 1;
+        for (int a = 0; a < n; ++a) {
+            if (g.periodic[a]) continue;
+            if (g.ax[a].irregular())
+                throw TypeError("interior product: block stencils need uniform cells along every bounded axis "
+                                "(the uniform-primal layout)");
+            if (ac == Complex::Dual)
+                throw TypeError("interior product: block stencils do not support forms hosted on the dual complex "
+                                "of a grid with walls");
+            if (g.N[a] < 2 * L + 1)
+                throw TypeError("interior product: block stencils need at least " + std::to_string(2 * L + 1) +
+                                " cells along every bounded axis");
+        }
+        unsigned masks = 0;
+        for (const auto& grp : groups)
+            for (int dd = 0; dd < grp.ndir; ++dd) {
+                const IxDir& d = grp.dirs[dd];
+                const unsigned emask = d.alpha_dual ? stag::complement(d.a_mask, n) : d.a_mask;
+                masks |= 1u << emask;
+            }
+        tables = std::make_unique<BlockTables>(make_block_tables(n, L, masks, g.periodic));
+        g.block = 1;
+        g.blk_L = L;
+        for (int l = 0; l < 3; ++l) {
+            g.blk_ncoef[l] = tables->ncoef[l];
+            g.blk_ncell[l] = tables->ncell[l];
+        }
+        for (int i = 0; i < ix_block_coef; ++i)
+            for (int a = 0; a < 3; ++a) g.blk_exp[i][a] = tables->exps[i][a];
+        g.blk_h1 = tables->h_off[1];
+        g.blk_h2 = L > 1 ? tables->h_off[2] : 0;
+    }
     Vec mx = flux_measures ? flux_measures.get() : fx.local_vec();
     return InteriorKernel(g, std::move(groups), xspace.dm(), aspace.dm(), tspace.dm(), mx, fa.local_vec(),
-                          ft.local_vec(), std::move(jinv), std::move(flux_measures));
+                          ft.local_vec(), std::move(jinv), std::move(flux_measures), tables.get());
 }
 
 } // namespace declib::detail

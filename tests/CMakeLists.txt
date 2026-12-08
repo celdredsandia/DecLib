@@ -26,6 +26,7 @@ add_executable(declib_tests
   test_tensor_material.cpp
   test_curved_boundary_star.cpp
   test_curvilinear_extrusion.cpp
+  test_block_stencils.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp

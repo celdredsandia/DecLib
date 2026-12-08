@@ -443,6 +443,118 @@ discontinuities. With the default of 1, a step advected with WENO5 overshoots
 by about 1%. With 0.1 the overshoot drops to about 0.3%, and WENO3 needs
 grids roughly twice as fine to reach third order.
 
+Block stencils
+~~~~~~~~~~~~~~
+
+``ExtrusionOptions::stencil`` chooses which cells the reconstruction reads.
+``ExtrusionStencil::Pencil`` (the default) is everything above: rows of
+cells along each swept axis. ``ExtrusionStencil::Block`` reconstructs from
+multi-dimensional blocks, so the stencil and the smoothness indicators see
+variation across the swept axis as well, including the mixed derivatives
+of strongly deforming flows.
+
+For a target :math:`\sigma` and an axis :math:`b`, the cells
+:math:`\sigma + b` form an :math:`n`-dimensional array. Around a cell
+:math:`C` of that array, the candidate :math:`q_l` of level :math:`l` is
+the polynomial of total degree :math:`2l` in the index coordinates that
+
+* matches the density of :math:`C` exactly, and
+* matches the other cells of the :math:`(2l+1)^n` block around :math:`C`
+  in the least-squares sense.
+
+The data are averages along the axes the cells extend along and point
+values along the others. :math:`q_1` is the density of :math:`C`. The face
+density is the polynomial evaluated at the face of :math:`C` along
+:math:`b` and averaged over :math:`\sigma`.
+
+The four reconstructions on blocks:
+
+``Centered``
+   Averages the :math:`q_2` of the two cells beside the face. Bilinear.
+``Upwind``
+   Takes :math:`q_1` of the upwind cell, as the pencil does.
+``WENO3`` and ``WENO5``
+   Combine :math:`\{q_1, q_2\}` and :math:`\{q_1, q_2, q_3\}` on the
+   upwind cell with the multi-resolution WENO of Zhu and Shu (J. Comput.
+   Phys. 375, 2018). The candidates are
+   :math:`p_1 = q_1` and
+   :math:`p_l = q_l / \gamma_{l,l} - \sum_{m<l} (\gamma_{m,l} / \gamma_{l,l}) p_m`,
+   with linear weights :math:`\gamma_{m,l} \propto 10^{m-1}`. The
+   smoothness indicators are
+   :math:`\beta_l = \sum_{1 \le |a| \le 2l} \int_C (D^a p_l)^2` over the
+   unit box around :math:`C` (index units). :math:`\beta_1` combines the
+   linear polynomials on the :math:`2^n` corner stencils
+   :math:`\{C, C \pm e_a\}`. The nonlinear weights are
+   :math:`\omega_l \propto \gamma_{l,L}(1 + \tau / (\beta_l + \epsilon))`,
+   with :math:`\tau = (\sum_{l<L} |\beta_L - \beta_l| / (L-1))^2` and
+   :math:`\epsilon` scaled as for the pencils (``weno_epsilon``).
+
+At a wall, a block that would cross the wall is shifted inward, with one
+exception: along :math:`b`, the cells beyond the wall upstream of the face
+hold the exterior values and are read as inflow data, as for the pencils.
+Above velocity order 2, the fourth-order product average takes the
+derivatives of the density along :math:`\sigma` from the same polynomial.
+
+The weights are frozen in the linearizations exactly as for the pencils,
+so every operator, adjoint and Jacobian works with either stencil. Blocks
+run on the reference grid of a mapped geometry, like the pencils.
+
+The following raise ``TypeError`` with block stencils:
+
+* ``FaceBound`` and ``MixingRatio``;
+* a smooth ``UpwindSwitch``;
+* forms hosted on the dual complex of a grid with walls;
+* irregular layouts on a bounded axis;
+* bounded axes with fewer than :math:`2L + 1` cells.
+
+The stencil width is 3 for WENO5 and 2 otherwise (the velocity order can
+ask for more).
+
+Measured rates of :math:`i_X \alpha` with velocity order 6, periodic grids
+(``declib_interior_convergence ... block``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 16 28 28 28
+
+   * - Reconstruction
+     - 1D (128 → 256)
+     - 2D (32 → 64)
+     - 3D (16 → 32)
+   * - ``Centered``
+     - 4.0
+     - 4.0
+     - 3.8 to 3.9
+   * - ``WENO3``
+     - 3.0
+     - 2.9 to 3.0
+     - 2.8 to 2.9
+   * - ``WENO5``
+     - 4.7 to 4.9 (round-off near 1e-10)
+     - 5.0
+     - 4.6 to 4.7
+
+The centered block reconstruction is fourth order: averaging :math:`q_2`
+from both sides gives the symmetric four-cell interpolation along
+:math:`b`. On an open box with inflow data in 2D (32 to 64 cells), the WENO3
+blocks reach 3.0 to 3.3 for :math:`i_X \alpha` and 2.4 to 2.6 for
+:math:`L_X \alpha`, where the pencils reach 1.9 to 2.1 and 1.0 to 1.5. The
+cost per face is that of the blocks: up to :math:`5^3 = 125` cells and 35
+coefficients for WENO5 in 3D, against 6 cells for a pencil.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.velocity_order = 6;
+   o.stencil = ExtrusionStencil::Block;
+   const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=6, stencil=dl.ExtrusionStencil.BLOCK)
+   ip = dl.InteriorProduct(X.space, V, s)
+
 Curvilinear grids
 ~~~~~~~~~~~~~~~~~
 

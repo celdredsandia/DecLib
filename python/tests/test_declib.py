@@ -305,6 +305,36 @@ def test_weno_interior_product():
         ip.fix_left(X)
 
 
+def test_block_stencils():
+    # Multi-dimensional blocks with multi-resolution WENO: same order as the pencils on smooth data,
+    # the frozen linearization reproduces apply, and the unsupported options raise TypeError.
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=dl.ExtrusionStencil.BLOCK)
+    assert s.name == "extrusion-weno5-block" and s.stencil_width == 3
+    errors = []
+    for N in (16, 32):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
+                                                                 dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.STRAIGHT)
+        a = V.from_function(lambda x, y: math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y), order=8)
+        ip = dl.InteriorProduct(X.space, V, s)
+        c = ip(X, a)
+        d = ip.linearization(X, a)(a)
+        d -= c
+        assert d.norm("max") < 1e-11
+        # i_X (f dx^dy) = f (u dy - v dx): the de Rham map of the exact 1-form.
+        want = ip.range.from_function(
+            lambda x, y: [-0.5 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y),
+                          1.0 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)], order=8,
+            kind=dl.FieldKind.ONE_FORM)
+        c -= want
+        errors.append(c.norm("max") / want.norm("max"))
+    assert math.log2(errors[0] / errors[1]) > 4.5
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=dl.ExtrusionStencil.BLOCK)
+
+
 def test_vector_field_representations():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
