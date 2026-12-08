@@ -124,7 +124,6 @@ TEST(CurvilinearExtrusion, AgreesWithRectilinearGrids)
     // RectilinearGeometry; on an anisotropic scaling the linear ones do (the
     // WENO weights of the reference densities differ from those of the
     // physical densities). In 3D the centered and WENO5 reconstructions.
-    const std::array<PetscInt, 3> N{6, 7, 6};
     for (int n = 2; n <= 3; ++n)
         for (bool periodic : {true, false})
             for (const auto& m : mappings)
@@ -133,7 +132,10 @@ TEST(CurvilinearExtrusion, AgreesWithRectilinearGrids)
                         if (scaled && (r == Reconstruction::WENO3 || r == Reconstruction::WENO5)) continue;
                         if (n == 3 && (r == Reconstruction::Upwind || r == Reconstruction::WENO3)) continue;
                         const auto s = scheme(r, 4);
-                        const int width = s->stencil_width() + 1;
+                        const int width = s->stencil_width() + (periodic ? 0 : 1);
+                        // Every rank of a 2- or 4-rank run needs width cells along each axis.
+                        const std::array<PetscInt, 3> N = width > 3 ? std::array<PetscInt, 3>{8, 9, 8}
+                                                                    : std::array<PetscInt, 3>{6, 7, 6};
                         const std::array<bool, 3> per{periodic, periodic, periodic};
                         const auto A = analytic_manifold(n, per, [&](auto& o) {
                             o.map = scaled ? scaling(n) : identity(n);

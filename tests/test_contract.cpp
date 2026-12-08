@@ -470,7 +470,7 @@ TEST(Contract, CurvilinearInteriorProducts)
                                         : mp::analytic_manifold(n, {false, false, false}, [&](auto& o) {
                                               mp::annulus(n, o);
                                               o.map = mp::polar(n);
-                                          }, {6, 6, 6}, m, 4);
+                                          }, {8, 8, 8}, m, 4); // width 4 on each of 2 ranks along an axis
                 for (bool flux : {true, false}) {
                     const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
                                          : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
