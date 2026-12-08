@@ -376,8 +376,8 @@ V3 sliver(const Context& c, Points& pts, const V3& xi0, const V3& xi1)
 }
 
 // The cell matrix sum_r |tau_r| w_i(tau_r) . K_r w_j(tau_r) of the present
-// dofs, with K_r = sum_parts frac Kpart (diagonal, `kdiag` per part).
-void cell_matrix(int n, const std::vector<Dof>& dofs, const std::vector<std::array<Real, 3>>& kdiag,
+// dofs, with K_r = sum_parts frac Kpart (a symmetric 3 x 3 matrix, `kmat` per part).
+void cell_matrix(int n, const std::vector<Dof>& dofs, const std::vector<std::array<Real, 9>>& kmat,
                  std::vector<Real>& M)
 {
     const int m = static_cast<int>(dofs.size());
@@ -402,9 +402,9 @@ void cell_matrix(int n, const std::vector<Dof>& dofs, const std::vector<std::arr
             w[i] = (1 / V) * (bi - (dot(dr.a, bi) / t[r]) * dr.b);
             if (i == r) w[i] = w[i] + (1 / t[r]) * dr.b;
         }
-        V3 K{};
+        std::array<Real, 9> K{};
         for (int p = 0; p < dr.nsub; ++p)
-            for (int a = 0; a < 3; ++a) K[a] += dr.sub[p].frac * kdiag[part + p][a];
+            for (int a = 0; a < 9; ++a) K[a] += dr.sub[p].frac * kmat[part + p][a];
         part += dr.nsub;
         const Real vol = t[r] / n;
         for (int i = 0; i < m; ++i) {
@@ -412,7 +412,8 @@ void cell_matrix(int n, const std::vector<Dof>& dofs, const std::vector<std::arr
             for (int j = i; j < m; ++j) {
                 if (!dofs[j].present) continue;
                 Real s = 0;
-                for (int a = 0; a < n; ++a) s += w[i][a] * K[a] * w[j][a];
+                for (int a = 0; a < n; ++a)
+                    for (int b = 0; b < n; ++b) s += w[i][a] * K[a * 3 + b] * w[j][b];
                 M[i * m + j] += vol * s;
                 if (j != i) M[j * m + i] += vol * s;
             }
@@ -420,16 +421,23 @@ void cell_matrix(int n, const std::vector<Dof>& dofs, const std::vector<std::arr
     }
 }
 
-std::array<Real, 3> diag_of(const Real* w, int nmat, int n, bool swap2)
+// The 3 x 3 matrix acting on the reconstructed vector of a part, from the
+// n x n material matrix K (identity without material). For the 2D Flux
+// proxy the reconstructed vector is the edge vector, the flux proxy rotated
+// by a quarter turn R, so the matrix is R K R^T.
+std::array<Real, 9> matrix_of(const Real* K, int n, bool swap2)
 {
-    std::array<Real, 3> K{1, 1, 1};
-    if (nmat == 1) {
-        K = {w[0], w[0], w[0]};
-    } else if (nmat > 1) {
-        for (int a = 0; a < n; ++a) K[a] = w[a];
-        if (swap2) std::swap(K[0], K[1]);
+    std::array<Real, 9> M{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    if (!K) return M;
+    for (int a = 0; a < n; ++a)
+        for (int b = 0; b < n; ++b) M[a * 3 + b] = K[a * n + b];
+    if (swap2) {
+        M[0] = K[3];
+        M[4] = K[0];
+        M[1] = -K[1];
+        M[3] = -K[2];
     }
-    return K;
+    return M;
 }
 
 // Material values at points (pwc: at the centre of the primal n-cell).
@@ -437,8 +445,9 @@ class MaterialEval {
 public:
     MaterialEval(const Context& c, const Material* m) : c_(c), m_(m), pts_(c.n, c.mapped)
     {
-        if (m_) nmat_ = m_->components();
+        if (m_) nmat_ = c.n * c.n;
     }
+    // Values per part: the n x n matrix (Material::matrix()), 0 without material.
     int components() const { return nmat_; }
     // Values (nmat per point) of the parts, in order.
     void evaluate(const std::vector<const Sub*>& parts, std::vector<Real>& out)
@@ -465,12 +474,7 @@ public:
         }
         for (std::size_t p = 0; p < parts.size(); ++p) {
             std::span<Real> o(&out[p * static_cast<std::size_t>(nmat_)], static_cast<std::size_t>(nmat_));
-            m_->evaluate(std::span<const Real>(x[p].data(), static_cast<std::size_t>(n)), o);
-            for (auto& w : o) {
-                if (!(w > 0) || !std::isfinite(w))
-                    throw Error("Material: the coefficient must be positive and finite, got " + std::to_string(w));
-                if (m_->is_reciprocal()) w = 1 / w;
-            }
+            m_->matrix_at(std::span<const Real>(x[p].data(), static_cast<std::size_t>(n)), o);
         }
     }
 
@@ -699,7 +703,7 @@ Mat discrete_geometric_star(DM xdm, DM ydm, const Geometry& geometry, Complex so
     std::vector<char> fowned(static_cast<std::size_t>(nd));
     std::vector<Real> M, wv;
     std::vector<const Sub*> parts;
-    std::vector<std::array<Real, 3>> kdiag;
+    std::vector<std::array<Real, 9>> kmat;
     std::vector<int> fsign(static_cast<std::size_t>(nd));
     for (int f = 0; f < nd; ++f) fsign[f] = row_signs ? complement_sign(proto[f].axes, n) : 1;
 
@@ -973,11 +977,10 @@ Mat discrete_geometric_star(DM xdm, DM ydm, const Geometry& geometry, Complex so
                     if (d.present)
                         for (int p = 0; p < d.nsub; ++p) parts.push_back(&d.sub[p]);
                 meval.evaluate(parts, wv);
-                kdiag.resize(parts.size());
+                kmat.resize(parts.size());
                 for (std::size_t p = 0; p < parts.size(); ++p)
-                    kdiag[p] = material ? diag_of(&wv[p * static_cast<std::size_t>(nmat)], meval.components(), n, swap2)
-                                        : std::array<Real, 3>{1, 1, 1};
-                cell_matrix(n, dofs, kdiag, M);
+                    kmat[p] = matrix_of(material ? &wv[p * static_cast<std::size_t>(nmat)] : nullptr, n, swap2);
+                cell_matrix(n, dofs, kmat, M);
 
                 // Rows of the owned dofs.
                 for (int f = 0; f < nd; ++f) {

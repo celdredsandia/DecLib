@@ -11,6 +11,7 @@
 #include "declib/operators/pairing.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "stag/boundary_star.hpp"
 
 namespace declib {
 
@@ -54,21 +55,38 @@ Scalar signed_dot(Vec s, Vec a, Vec b)
 
 // --------------------------------------------------------------- boundary star
 
-BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeScheme scheme)
-    : domain_(on_boundary(std::move(domain), "BoundaryHodgeStar")), scheme_(scheme)
+BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeOptions options)
+    : domain_(on_boundary(std::move(domain), "BoundaryHodgeStar")), options_(options)
 {
-    if (scheme != HodgeScheme::Diagonal)
-        throw TypeError("BoundaryHodgeStar: only the Diagonal scheme is implemented so far");
+    const HodgeScheme scheme = options_.scheme;
+    if (scheme != HodgeScheme::Diagonal && scheme != HodgeScheme::Galerkin &&
+        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged)
+        throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric or "
+                        "MetricAveraged");
     const DiscreteManifold& M = domain_->manifold();
-    if (!M.geometry().is_orthogonal())
+    if (options_.is_diagonal() && !M.geometry().is_orthogonal())
         throw TypeError("BoundaryHodgeStar: the Diagonal scheme needs an orthogonal geometry");
     const FormType& t = domain_->type();
     const int n = M.dimension();
     range_ = M.boundary_space(n - 1 - t.degree, opposite(t.orientation), t.bundle);
     const auto* B = dynamic_cast<const BoundaryFormSpace*>(domain_.get());
     const int kc = B->cell_dimension();
-    // Primal to dual: |sigma'| / |sigma|. Dual to primal: (-1)^{k(n-1-k)} |sigma| / |sigma'|.
     const bool primal = domain_->cells().complex == Complex::Primal;
+    if (!detail::boundary_star_is_diagonal(options_, n, kc)) {
+        if (primal) {
+            mass_ = detail::boundary_mass(*domain_, options_, MATAIJKOKKOS);
+            return;
+        }
+        // The opposite direction: (-1)^{k(n-1-k)} times the inverse of the
+        // symmetric positive definite star of the primal-hosted range.
+        KSPOptions ko = options_.inverse_solver;
+        if (ko.ksp_type.empty()) ko.ksp_type = KSPCG;
+        if (ko.pc_type.empty() && !ko.preconditioner) ko.pc_type = PCJACOBI;
+        const Scalar sign = (kc * (n - 1 - kc)) % 2 ? -1 : 1;
+        inverse_ = sign * inverse(BoundaryHodgeStar::create(range_, options_), ko);
+        return;
+    }
+    // Primal to dual: |sigma'| / |sigma|. Dual to primal: (-1)^{k(n-1-k)} |sigma| / |sigma'|.
     DECLIB_PETSC(VecDuplicate(B->primal_measures(), &diagonal_));
     if (primal) {
         DECLIB_PETSC(VecPointwiseDivide(diagonal_, B->dual_measures(), B->primal_measures()));
@@ -78,14 +96,18 @@ BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeScheme scheme)
     }
 }
 
-BoundaryHodgeStar::~BoundaryHodgeStar() { VecDestroy(&diagonal_); }
-
-std::shared_ptr<const BoundaryHodgeStar> BoundaryHodgeStar::create(SpacePtr domain, HodgeScheme scheme)
+BoundaryHodgeStar::~BoundaryHodgeStar()
 {
-    return std::shared_ptr<const BoundaryHodgeStar>(new BoundaryHodgeStar(std::move(domain), scheme));
+    VecDestroy(&diagonal_);
+    MatDestroy(&mass_);
 }
 
-HodgeScheme BoundaryHodgeStar::scheme() const noexcept { return scheme_; }
+std::shared_ptr<const BoundaryHodgeStar> BoundaryHodgeStar::create(SpacePtr domain, HodgeOptions options)
+{
+    return std::shared_ptr<const BoundaryHodgeStar>(new BoundaryHodgeStar(std::move(domain), options));
+}
+
+HodgeScheme BoundaryHodgeStar::scheme() const noexcept { return options_.scheme; }
 
 const SpacePtr& BoundaryHodgeStar::domain() const noexcept { return domain_; }
 
@@ -94,18 +116,51 @@ const SpacePtr& BoundaryHodgeStar::range() const noexcept { return range_; }
 void BoundaryHodgeStar::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
+    if (inverse_) {
+        inverse_->apply(x, y);
+        return;
+    }
+    if (mass_) {
+        DECLIB_PETSC(MatMult(mass_, x.global_vec(), y.global_vec()));
+        return;
+    }
     DECLIB_PETSC(VecPointwiseMult(y.global_vec(), diagonal_, x.global_vec()));
 }
 
 void BoundaryHodgeStar::apply_transpose(const Form& y, Form& x) const
 {
     check_args(x, y);
+    if (inverse_) {
+        inverse_->apply_transpose(y, x);
+        return;
+    }
+    if (mass_) {
+        DECLIB_PETSC(MatMultTranspose(mass_, y.global_vec(), x.global_vec()));
+        return;
+    }
     DECLIB_PETSC(VecPointwiseMult(x.global_vec(), diagonal_, y.global_vec()));
 }
 
-Mat BoundaryHodgeStar::assemble(MatType type) const { return detail::diagonal_matrix(*range_, diagonal_, type); }
+Mat BoundaryHodgeStar::assemble(MatType type) const
+{
+    if (inverse_)
+        throw TypeError("BoundaryHodgeStar: " + name() +
+                        " is the inverse of a sparse boundary star (a dense matrix) and cannot be assembled");
+    if (mass_) return detail::boundary_mass(*domain_, options_, type);
+    return detail::diagonal_matrix(*range_, diagonal_, type);
+}
 
-std::string BoundaryHodgeStar::name() const { return "star_boundary" + std::to_string(domain_->type().degree); }
+std::string BoundaryHodgeStar::name() const
+{
+    std::string s = "star_boundary" + std::to_string(domain_->type().degree);
+    switch (options_.scheme) {
+    case HodgeScheme::Galerkin: s += "_galerkin"; break;
+    case HodgeScheme::DiscreteGeometric: s += "_dg"; break;
+    case HodgeScheme::MetricAveraged: s += "_ma"; break;
+    default: break;
+    }
+    return inverse_ ? s + "_inv" : s;
+}
 
 // ------------------------------------------------------------ boundary pairing
 
@@ -137,18 +192,18 @@ Scalar BoundaryTopologicalPairing::operator()(const Form& alpha, const Form& bet
 
 // ------------------------------------------------------ boundary inner product
 
-BoundaryInnerProduct::BoundaryInnerProduct(SpacePtr space, HodgeScheme scheme)
+BoundaryInnerProduct::BoundaryInnerProduct(SpacePtr space, const HodgeOptions& options)
     : space_(on_boundary(std::move(space), "BoundaryInnerProduct"))
 {
-    mass_ = BoundaryHodgeStar::create(space_, scheme);
+    mass_ = BoundaryHodgeStar::create(space_, options);
     signs_ = TopologicalPairing::signs(*space_);
 }
 
 BoundaryInnerProduct::~BoundaryInnerProduct() { VecDestroy(&signs_); }
 
-std::shared_ptr<const BoundaryInnerProduct> BoundaryInnerProduct::create(SpacePtr space, HodgeScheme scheme)
+std::shared_ptr<const BoundaryInnerProduct> BoundaryInnerProduct::create(SpacePtr space, HodgeOptions options)
 {
-    return std::shared_ptr<const BoundaryInnerProduct>(new BoundaryInnerProduct(std::move(space), scheme));
+    return std::shared_ptr<const BoundaryInnerProduct>(new BoundaryInnerProduct(std::move(space), options));
 }
 
 const SpacePtr& BoundaryInnerProduct::space() const noexcept { return space_; }

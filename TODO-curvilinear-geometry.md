@@ -767,7 +767,37 @@ Each step is its own pull request on a new branch:
    over the overlapped cells. Measured: star 1.4-2.05 periodic (3D on 12 to
    24 cells), walls first order; Poisson 1.84-2.19.
 6. Boundary stars on curved boundaries, full tensor materials, mixed-form
-   solver documentation and example (J.2–J.4).
+   solver documentation and example (J.2–J.4). **Done.** As built:
+   `BoundaryHodgeStar::create(space, HodgeOptions)` (and
+   `BoundaryInnerProduct`) take the three schemes on any rectilinear or
+   structured mapped geometry (`src/stag/boundary_star.cpp`): the sum over
+   boundary faces of the face's own `(n-1)`-dimensional star with the
+   surface metric `J_F^T J_F`; the boundary top degree and the discrete
+   geometric / metric-averaged 0-forms stay the diagonal ratio (every 2D
+   boundary star of those two). Sparse cases: Galerkin Q1 nodal and edge
+   mass matrices (0-forms; 1-forms in 3D), discrete geometric 1-forms in 3D
+   per face cell with `b = nu x (c - m)` in the chord plane, metric-averaged
+   1-forms in 3D (physical ratio times `sqrt(g_pp g_qq / g)` per face piece,
+   `-g_pq / (4 sqrt g)` per face cell). The primal-hosted side is always the
+   sparse one (`sparse_from` does not apply); the dual-hosted side is
+   `(-1)^{k(n-1-k)} M^{-1}` by CG + Jacobi, not assembled. Global indices of
+   the boundary values come from an allgather of the cell keys (the
+   boundary is small). Fixed on the way: the extended dual boundary cells of
+   mapped geometries were measured on the reference plane of the ghost dual
+   vertex (`h/2` outside the wall), a first-order error on curved walls
+   (the diagonal boundary star on the annulus converged at 0.9); they are
+   now measured in the wall plane, like `de_rham_boundary`. Full tensors
+   (J.4): `n(n+1)/2` components (upper triangle row-major, physical frame),
+   `Material::matrix()` (SPD check, matrix inverse for `reciprocal()`),
+   every kernel reads the `n x n` matrix; diagonal star and `pair_weights`
+   throw `TypeError`; checkpoints through `cell_values` / `from_form` with a
+   trivial bundle of rank `n(n+1)/2` (no format change). Mixed form (J.3):
+   `examples/curvilinear_mixed_poisson.{cpp,py}` and a section of
+   `solvers.rst`: PETSc's `selfp` Schur preconditioner is the lumped star
+   (`diag(A00)`), no new API; GMRES + Jacobi on the `D M` block. Measured:
+   boundary inner products 1.96-2.14 on curved non-orthogonal faces;
+   mixed Poisson rate 1.98, 1 outer, 10-12 Schur and 13-15 inner
+   iterations.
 7. Extrusion in reference space on mapped grids (I.2), velocity
    conversion, Lie derivative; K.7 (reference).
 8. Physical-space block-stencil reconstructions (I.3), both WENO stencil

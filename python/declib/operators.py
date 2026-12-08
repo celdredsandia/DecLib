@@ -528,20 +528,31 @@ class BoundaryTopologicalPairing:
 class BoundaryHodgeStar(LinearOperator):
     """The Hodge star of the boundary, :math:`\\Lambda^k(\\partial M) \\to \\tilde\\Lambda^{n-1-k}(\\partial M)`.
 
-    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. A diagonal linear
-    operator between boundary spaces, the ratio of codimension-1 measures of
-    the boundary dual cells and the primal boundary cells; it can be
-    assembled and inverted exactly. A domain space may be passed for its
+    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. With the diagonal
+    scheme a diagonal linear operator between boundary spaces, the ratio of
+    codimension-1 measures of the boundary dual cells and the primal boundary
+    cells; it can be assembled and inverted exactly. The Galerkin, discrete
+    geometric and metric-averaged schemes give the codimension-1 star of the
+    same scheme on curved or non-orthogonal boundaries: a sparse symmetric
+    positive definite matrix from primal-hosted forms, its inverse (a CG
+    solve) from dual-hosted ones. A domain space may be passed for its
     boundary space.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        A boundary space, or a domain space whose boundary space is used.
+    scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
+        The discretization.
     """
 
-    def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+    def __init__(self, domain: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL):
         self.domain = _on_boundary(domain)
         t = self.domain.type
         n = domain.manifold.dimension
         self.range = domain.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)
         self.scheme = scheme
-        self._impl = _core.BoundaryHodgeStar(domain._impl, scheme.value)
+        self._impl = _core.BoundaryHodgeStar(domain._impl, _hodge(scheme))
 
 
 class BoundaryExteriorDerivative(LinearOperator):
@@ -571,13 +582,14 @@ class BoundaryInnerProduct:
     """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
 
     Mirror of :cpp:class:`declib::BoundaryInnerProduct`. Symmetric positive
-    definite on a boundary space; :attr:`mass` is the boundary star. Domain
-    spaces and forms are accepted as for :class:`BoundaryTopologicalPairing`.
+    definite on a boundary space; :attr:`mass` is the boundary star
+    (:class:`BoundaryHodgeStar` of ``scheme``). Domain spaces and forms are
+    accepted as for :class:`BoundaryTopologicalPairing`.
     """
 
-    def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+    def __init__(self, space: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL):
         self.space = _on_boundary(space)
-        self._impl = _core.BoundaryInnerProduct(space._impl, scheme.value)
+        self._impl = _core.BoundaryInnerProduct(space._impl, _hodge(scheme))
         t = self.space.type
         n = space.manifold.dimension
         rng = space.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)

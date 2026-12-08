@@ -30,7 +30,7 @@ void check_high_order(const FormSpace& domain, const HodgeOptions& o, const Mate
                         std::to_string(sw));
 }
 
-// The proxy a diagonal tensor material acts on in the Galerkin star of
+// The proxy a tensor material acts on in the Galerkin star of
 // forms of type t (TypeError if it does not apply).
 detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* material)
 {
@@ -41,7 +41,7 @@ detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* m
     const int ds = straight ? t.degree : n - t.degree;
     const bool one = material->reading() == FieldKind::OneForm;
     if (ds != (one ? 1 : n - 1))
-        throw TypeError("HodgeStar: a diagonal tensor read as " + std::string(one ? "a 1-form" : "an (n-1)-form") +
+        throw TypeError("HodgeStar: a tensor read as " + std::string(one ? "a 1-form" : "an (n-1)-form") +
                         " does not apply to the star of " + std::to_string(t.degree) +
                         "-forms of this orientation; use a scalar coefficient");
     // A straight source is the form of the reading; a twisted source is its star.
@@ -137,6 +137,9 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                           options_.scheme == HodgeScheme::DiscreteGeometric ||
                           options_.scheme == HodgeScheme::MetricAveraged;
     const bool high = !options_.is_diagonal() && !galerkin;
+    if (material_ && material_->is_full_tensor() && !galerkin)
+        throw TypeError("HodgeStar: a full tensor material needs the Galerkin, discrete geometric or "
+                        "metric-averaged scheme");
     if (high) check_high_order(*domain_, options_, material_);
     if (high || galerkin) {
         const int ks = from.complex == Complex::Primal ? t.degree : n - t.degree;

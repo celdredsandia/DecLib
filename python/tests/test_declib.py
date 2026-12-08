@@ -1218,3 +1218,53 @@ def test_metric_averaged_hodge_star():
         lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
         rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
         assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
+
+
+def test_full_tensor_material():
+    # A full symmetric tensor on the reference box gives the star of a sheared box.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    det = np.linalg.det(A)
+    Ai = np.linalg.inv(A)
+    K = det * Ai @ Ai.T  # the 1-form proxy pulled back
+    topo = dl.StagTopology((5, 4), boundary=dl.Boundary.GHOSTED)
+    R = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, lambda xi: xi, orthogonal=True))
+    X = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, lambda xi: xi @ A.T,
+                                                      jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    w = dl.Material.from_function(R.geometry, lambda x, y: (K[0, 0], K[0, 1], K[1, 1]), components=3)
+    assert w.is_full_tensor and w.components == 3
+    assert np.allclose(w.matrix(0.2, 0.3), K)
+    assert np.allclose(w.reciprocal().matrix(0.2, 0.3), np.linalg.inv(K))
+    for h in (dl.HodgeOptions.galerkin(), dl.HodgeOptions.discrete_geometric(), dl.HodgeOptions.metric_averaged()):
+        sx = dl.HodgeStar(X.space(1, dl.Orientation.STRAIGHT), h)
+        sr = dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), h, w)
+        a = random_form(sx.domain)
+        ar = sr.domain.zeros()
+        ar.vec.setArray(a.vec.getArray())
+        yx, yr = sx(a), sr(ar)
+        assert np.max(np.abs(yx.vec.getArray() - yr.vec.getArray())) < 1e-10 * yx.norm("max")
+    with pytest.raises(TypeError):
+        dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL, w)
+    with pytest.raises(TypeError):
+        dl.Material.from_function(R.geometry, lambda x, y: (1.0, 0.0, 1.0, 2.0), components=4)
+
+
+def test_curved_boundary_hodge_star():
+    A = np.array([[1.0, 0.3, -0.2], [0.1, 0.9, 0.25], [-0.15, 0.2, 1.1]])
+    topo = dl.StagTopology((4, 4, 4), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, lambda xi: xi @ A.T,
+                                                      jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    with pytest.raises(TypeError):
+        dl.BoundaryHodgeStar(M.space(1, dl.Orientation.STRAIGHT))  # the diagonal star needs orthogonal cells
+    for scheme in (dl.HodgeScheme.GALERKIN, dl.HodgeScheme.DISCRETE_GEOMETRIC, dl.HodgeScheme.METRIC_AVERAGED):
+        for o in dl.Orientation:
+            B = M.boundary_space(1, o)
+            S = dl.BoundaryHodgeStar(B, dl.HodgeOptions(scheme))
+            T = dl.BoundaryHodgeStar(S.range, scheme)
+            a = random_form(B)
+            y = T(S(a))
+            y.axpy(1.0, a)  # star star = (-1)^{1 * 1} on boundary 1-forms in 3D
+            assert y.norm("max") < 1e-7 * a.norm("max")
+            I = dl.BoundaryInnerProduct(B, scheme)
+            b = random_form(B, 3)
+            assert I(a, b) == pytest.approx(I(b, a), rel=1e-7)
+            assert I(a, a) > 0

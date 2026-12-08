@@ -383,6 +383,36 @@ TEST(Contract, MetricAveragedHodgeStars)
     check_cell_scheme_contract(HodgeScheme::MetricAveraged, "ma");
 }
 
+TEST(Contract, CurvedBoundaryHodgeStars)
+{
+    // The boundary stars of the cell schemes on a sheared box (planar,
+    // non-orthogonal faces), every degree and host: the sparse direction
+    // assembled, the inverse direction matrix free.
+    const Real A[3][3] = {{1.0, 0.3, -0.2}, {0.1, 0.9, 0.25}, {-0.15, 0.2, 1.1}};
+    for (int n = 2; n <= 3; ++n) {
+        const auto M = test::mapped::analytic_manifold(n, {false, false, false}, [&](auto& o) {
+            o.map = test::mapped::per_point(n, [n, &A](const Real* xi, Real* x) {
+                for (int a = 0; a < n; ++a) {
+                    x[a] = 0;
+                    for (int b = 0; b < n; ++b) x[a] += A[a][b] * xi[b];
+                }
+            }, n);
+        }, {4, 4, 4});
+        for (auto scheme : {HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric, HodgeScheme::MetricAveraged})
+            for (int k = 0; k < n; ++k)
+                for (Orientation o : orientations) {
+                    const auto S = BoundaryHodgeStar::create(M->boundary_space(k, o), scheme);
+                    const bool dense = !S->is_diagonal() && S->domain()->cells().complex == Complex::Dual;
+                    test::ContractOptions c;
+                    c.assembled = !dense;
+                    c.tol = dense ? 1e-8 : 1e-11;
+                    check_linear_contract(S, label(n, GridMapping::straight_on_primal(), false,
+                                                   kname(("boundary star " + S->name()).c_str(), k, o)),
+                                          c);
+                }
+    }
+}
+
 TEST(Contract, BundleOperators)
 {
     // The velocity gradient and Lie derivatives of tangent- and

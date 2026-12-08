@@ -136,7 +136,8 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     if (tensor && proxy == GalerkinProxy::None)
         throw Error("galerkin_star: a tensor material needs a proxy");
     const bool pwc = material && material->is_piecewise_constant();
-    const int nmat = material ? material->components() : 0;
+    // The material is stored as its n x n matrix per point (Material::matrix()).
+    const int nmat = material ? n * n : 0;
 
     std::vector<double> gx, gw;
     stag::detail::gauss_legendre(q, gx, gw);
@@ -310,16 +311,10 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     } else {
                         x = xi;
                     }
-                    for (std::size_t p = 0; p < npts; ++p) {
-                        std::span<Real> out(&mat[p * static_cast<std::size_t>(nmat)], static_cast<std::size_t>(nmat));
-                        material->evaluate(std::span<const Real>(&x[p * n], static_cast<std::size_t>(n)), out);
-                        for (auto& w : out) {
-                            if (!(w > 0) || !std::isfinite(w))
-                                throw Error("Material: the coefficient must be positive and finite, got " +
-                                            std::to_string(w));
-                            if (material->is_reciprocal()) w = 1 / w;
-                        }
-                    }
+                    for (std::size_t p = 0; p < npts; ++p)
+                        material->matrix_at(
+                            std::span<const Real>(&x[p * n], static_cast<std::size_t>(n)),
+                            std::span<Real>(&mat[p * static_cast<std::size_t>(nmat)], static_cast<std::size_t>(nmat)));
                 }
 
                 // Local mass matrix.
@@ -353,11 +348,13 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                                 Real s = 0;
                                 if (proxy == GalerkinProxy::OneForm) {
                                     const int a = std::countr_zero(A), b = std::countr_zero(B);
-                                    for (int m = 0; m < n; ++m) s += w[m] * Ji[a * n + m] * Ji[b * n + m];
+                                    for (int m = 0; m < n; ++m)
+                                        for (int l = 0; l < n; ++l) s += Ji[a * n + m] * w[m * n + l] * Ji[b * n + l];
                                     kab = s * adet;
                                 } else {
                                     const int a = std::countr_zero(all & ~A), b = std::countr_zero(all & ~B);
-                                    for (int m = 0; m < n; ++m) s += w[m] * Jp[m * n + a] * Jp[m * n + b];
+                                    for (int m = 0; m < n; ++m)
+                                        for (int l = 0; l < n; ++l) s += Jp[m * n + a] * w[m * n + l] * Jp[l * n + b];
                                     kab = ((a + b) % 2 ? -s : s) / adet;
                                 }
                             } else {

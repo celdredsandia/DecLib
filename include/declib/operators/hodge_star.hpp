@@ -360,7 +360,7 @@ private:
  * boundary cell \f$\sigma\f$ and its boundary dual cell \f$\sigma'\f$
  * (made of one part \f$\sigma'_F\f$ per boundary face \f$F\f$ that holds
  * \f$\sigma\f$, \f$|\sigma'| = \sum_F |\sigma'_F|\f$) index the same value
- * in both spaces, so the star is diagonal:
+ * in both spaces, so the diagonal star (HodgeScheme::Diagonal) is
  * \f[
  *   (\star_\partial \alpha)_{\sigma'} = \frac{|\sigma'|}{|\sigma|}\, \alpha_\sigma ,
  *   \qquad
@@ -372,12 +372,48 @@ private:
  * \f$\langle \alpha, \star_\partial \alpha \rangle_\partial \ge 0\f$ and
  * \f$\star_\partial \star_\partial = (-1)^{k(n-1-k)}\f$ exactly.
  *
+ * It needs an orthogonal geometry, like the diagonal star of the domain.
+ *
+ * **Curved and non-orthogonal boundaries.** The Galerkin, discrete
+ * geometric and metric-averaged schemes give the codimension-1 version of
+ * the domain star of the same scheme, on any rectilinear or structured
+ * mapped geometry: the sum over the boundary faces \f$F\f$ of the star of
+ * \f$F\f$ as an \f$(n-1)\f$-dimensional grid of its own, with the
+ * surface metric \f$g_F = J_F^T J_F\f$ (\f$J_F\f$ the tangential columns
+ * of the Jacobian) and the geometry's measures of the boundary cells. From
+ * primal-hosted forms the star is a sparse symmetric positive definite mass
+ * matrix \f$M_\partial\f$:
+ * - the top degree of the boundary (\f$k = n-1\f$) is the diagonal ratio
+ *   above for every scheme, and so are boundary 0-forms for the discrete
+ *   geometric and metric-averaged schemes (their stars of 0-forms are
+ *   diagonal); in 2D every boundary star of these two schemes is diagonal;
+ * - Galerkin: the Q1 nodal (\f$k = 0\f$) and edge (\f$k = 1\f$ in 3D)
+ *   Whitney mass matrices of the boundary face cells, integrated with
+ *   HodgeOptions::quadrature_points Gauss points per axis;
+ * - discrete geometric, boundary 1-forms in 3D: per boundary face cell the
+ *   2D construction of the domain star, with \f$a_i\f$ the edge chords
+ *   and \f$b_i = \nu \times (c - m_i)\f$ the rotated chords of the dual
+ *   edge pieces in the plane of the cell (\f$\nu\f$ the unit normal of
+ *   the chord quadrilateral, \f$c\f$ the image of the reference centre,
+ *   \f$m_i\f$ the chord midpoint); exact for uniform tangential fields on
+ *   planar cells;
+ * - metric-averaged, boundary 1-forms in 3D: the 2D formula with the surface
+ *   metric, \f$|\sigma'_F|/|\sigma| \sqrt{g_{pp} g_{qq}/g}\f$ per face
+ *   piece on the diagonal and \f$-g_{pq}/(4\sqrt g)\f$ between the edges
+ *   along \f$p\f$ and along \f$q\f$ of each face cell; exact for uniform
+ *   fields on affine faces.
+ *
+ * The opposite direction is \f$(-1)^{k(n-1-k)} M_\partial^{-1}\f$, applied
+ * by CG with Jacobi (HodgeOptions::inverse_solver); it is not assembled.
+ * HodgeOptions::sparse_from does not apply to the boundary (the primal side
+ * is always the sparse one) and materials are not supported.
+ *
  * It is a LinearOperator like the star of the domain: assemble() gives the
- * diagonal matrix, inverse() is exact, and pairing_adjoint() uses the signs
- * of BoundaryTopologicalPairing. To start from a form of the domain, take
- * its boundary values first (Form::boundary_values(), Trace); to turn the
- * result into natural boundary data, use Form::set_boundary_values(const Form&).
- * Needs an orthogonal geometry.
+ * (diagonal or sparse) matrix, inverse() is exact for the diagonal one, and
+ * pairing_adjoint() uses the signs of BoundaryTopologicalPairing. To start
+ * from a form of the domain, take its boundary values first
+ * (Form::boundary_values(), Trace); to turn the result into natural
+ * boundary data, use Form::set_boundary_values(const Form&).
  */
 class BoundaryHodgeStar final : public LinearOperator {
 public:
@@ -385,35 +421,43 @@ public:
      * @brief Build \f$\star_\partial\f$ on @p domain.
      * @param domain A boundary space of \f$k\f$-forms hosted on either complex,
      *        or a domain space, in which case its boundary_space() is used.
-     * @param scheme Discretization; only HodgeScheme::Diagonal is implemented.
+     * @param options Discretization: HodgeScheme::Diagonal, Galerkin,
+     *        DiscreteGeometric or MetricAveraged (a HodgeScheme converts).
      * @return Operator with range the boundary space of degree \f$n-1-k\f$,
      *         opposite orientation and the same bundle.
-     * @throws TypeError for \f$n\f$-forms, another scheme, a non-orthogonal
-     *         geometry or a topology without extended dual boundary cells.
+     * @throws TypeError for \f$n\f$-forms, the high-order scheme, the
+     *         Diagonal scheme on a non-orthogonal geometry, another scheme
+     *         on a geometry without a structured reference grid, or a
+     *         topology without extended dual boundary cells.
      */
-    [[nodiscard]] static std::shared_ptr<const BoundaryHodgeStar>
-    create(SpacePtr domain, HodgeScheme scheme = HodgeScheme::Diagonal);
+    [[nodiscard]] static std::shared_ptr<const BoundaryHodgeStar> create(SpacePtr domain, HodgeOptions options = {});
 
     ~BoundaryHodgeStar() override;
 
     /// @brief The discretization in use.
     [[nodiscard]] HodgeScheme scheme() const noexcept;
 
+    /// @brief The options it was built with.
+    [[nodiscard]] const HodgeOptions& options() const noexcept { return options_; }
+
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
     void apply_transpose(const Form& y, Form& x) const override;
+    /// @throws TypeError for the opposite direction of a sparse star (a dense matrix).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
-    [[nodiscard]] bool is_diagonal() const noexcept override { return true; }
+    [[nodiscard]] bool is_diagonal() const noexcept override { return diagonal_ != nullptr; }
     [[nodiscard]] std::string name() const override;
 
 private:
-    BoundaryHodgeStar(SpacePtr domain, HodgeScheme scheme);
+    BoundaryHodgeStar(SpacePtr domain, HodgeOptions options);
 
     SpacePtr domain_;
     SpacePtr range_;
-    HodgeScheme scheme_;
-    Vec diagonal_ = nullptr;
+    HodgeOptions options_;
+    Vec diagonal_ = nullptr; // the diagonal star
+    Mat mass_ = nullptr;     // the sparse star from primal-hosted forms (MATAIJKOKKOS)
+    OpPtr inverse_;          // the opposite direction: (-1)^{k(n-1-k)} M^{-1}
 };
 
 } // namespace declib

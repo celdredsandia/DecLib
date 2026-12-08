@@ -568,7 +568,9 @@ Everything metric is an integral over reference cells:
 
 * the measure of a :math:`k`-cell :math:`A` is
   :math:`\int_{\hat A} \sqrt{\det (J_A^T J_A)}\, d\hat x`, with
-  :math:`J_A` the columns of :math:`J` along the axes of :math:`A`;
+  :math:`J_A` the columns of :math:`J` along the axes of :math:`A`; the
+  extended dual boundary cells are measured in the boundary (their reference
+  cells lie in the wall plane), so they are pieces of the curved boundary;
 * the de Rham map integrates the pullback :math:`\Phi^* \omega` over the
   reference cell, :math:`(\Phi^*\omega)_I = \sum_K \omega_K \det J[K, I]`
   (the minor of :math:`J` with rows :math:`K` and columns :math:`I`), at

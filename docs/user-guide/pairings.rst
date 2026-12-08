@@ -251,7 +251,7 @@ adjoint of the trace maps boundary data into the dual space of the domain.
 boundary space to the boundary space of degree :math:`n-1-k`, opposite
 orientation and the same bundle, with measures in :math:`\partial M`
 (codimension 1). A primal boundary cell and its boundary dual cell index the
-same value, so the star is diagonal:
+same value, so the diagonal star (the default, on orthogonal geometries) is
 
 .. math::
 
@@ -266,6 +266,69 @@ matrix, ``inverse()`` is exact, and
 a domain space it acts on its boundary space. See :doc:`linear-operators`
 for the star of the domain.
 
+**Curved and non-orthogonal boundaries.** Like the domain star, the
+diagonal boundary star needs an orthogonal geometry, and
+``BoundaryHodgeStar::create(space, options)`` takes the Galerkin, discrete
+geometric and metric-averaged schemes for the others (any rectilinear or
+structured mapped geometry). Each is the codimension-1 version of the domain
+star of the same scheme: the sum over the boundary faces :math:`F` of the
+star of :math:`F` as an :math:`(n-1)`-dimensional grid, with the surface
+metric :math:`g_F = J_F^T J_F` of the tangential columns of the Jacobian.
+From primal-hosted forms it is a sparse symmetric positive definite mass
+matrix :math:`M_\partial`; the opposite direction is
+:math:`(-1)^{k(n-1-k)} M_\partial^{-1}`, applied by CG with Jacobi
+(``HodgeOptions::inverse_solver``) and not assembled.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 50
+
+   * - Scheme
+     - Sparse cases
+     - Boundary star
+   * - Galerkin
+     - 0-forms; 1-forms in 3D
+     - Q1 nodal and edge Whitney mass matrices of the boundary face cells,
+       :math:`\int_F W_i \cdot g_F^{-1} W_j \sqrt{\det g_F}`, with
+       ``HodgeOptions::quadrature_points`` Gauss points per axis
+   * - Discrete geometric
+     - 1-forms in 3D
+     - per face cell the 2D construction of the domain star with
+       :math:`a_i` the edge chords and :math:`b_i = \nu \times (c - m_i)`
+       (:math:`\nu` the unit normal of the chord quadrilateral, :math:`c`
+       the image of the reference centre, :math:`m_i` the chord midpoint);
+       exact for uniform tangential fields on planar cells
+   * - Metric-averaged
+     - 1-forms in 3D
+     - :math:`|\sigma'_F|/|\sigma| \sqrt{g_{pp} g_{qq}/g}` per face piece
+       on the diagonal, :math:`-g_{pq}/(4\sqrt g)` between the edges along
+       :math:`p` and :math:`q` of each face cell; the diagonal star on
+       orthogonal grids, exact for uniform fields on affine faces
+
+The other cases (the top boundary degree :math:`k = n-1` for every scheme,
+0-forms for the discrete geometric and metric-averaged schemes, and so every
+2D boundary star of those two) are the diagonal ratio above on any geometry.
+The extended dual boundary cells lie in the boundary, so their measures are
+the measures of the curved boundary pieces. Measured in
+``test_curved_boundary_star.cpp``: the boundary inner product of the traces
+of smooth fields converges at second order to the surface integral on curved
+non-orthogonal faces (0-forms with the Galerkin star 2.00 in 2D and 3D,
+1-forms in 3D 1.96 Galerkin, 2.02 discrete geometric, 2.14 metric-averaged,
+6 to 12 cells), and the diagonal star does the same on the polar annulus
+(2.03); constants and uniform 1-forms are exact on affine faces.
+
+.. code-block:: cpp
+
+   auto B1 = M->boundary_space(1, Orientation::Straight);    // a curved 3D grid
+   auto S  = BoundaryHodgeStar::create(B1, HodgeScheme::Galerkin);   // sparse, SPD
+   auto I  = BoundaryInnerProduct::create(B1, HodgeOptions::metric_averaged());
+
+.. code-block:: python
+
+   B1 = M.boundary_space(1, dl.Orientation.STRAIGHT)
+   S = dl.BoundaryHodgeStar(B1, dl.HodgeScheme.GALERKIN)
+   I = dl.BoundaryInnerProduct(B1, dl.HodgeOptions.metric_averaged())
+
 **Boundary inner product.** :cpp:class:`declib::BoundaryInnerProduct` is
 :math:`(\alpha, \beta)_\partial = \langle \alpha, \star_\partial \beta \rangle_\partial`,
 the discrete :math:`\int_{\partial M} \alpha \cdot \beta`. The signs cancel,
@@ -276,7 +339,10 @@ the discrete :math:`\int_{\partial M} \alpha \cdot \beta`. The signs cancel,
 
 on a primal-hosted space (and with :math:`|\sigma| / |\sigma'|` on a
 dual-hosted one), so it is symmetric positive definite. Its ``mass()`` is the
-boundary star. Like the pairing it also takes domain forms.
+boundary star; with another scheme it is
+:math:`\langle \alpha, M_\partial \beta \rangle` (primal-hosted) or
+:math:`\langle \alpha, M_\partial^{-1} \beta \rangle` (dual-hosted), still
+symmetric positive definite. Like the pairing it also takes domain forms.
 
 .. code-block:: cpp
 
