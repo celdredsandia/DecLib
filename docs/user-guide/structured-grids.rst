@@ -641,8 +641,9 @@ map come back exactly; on curved maps the proxies are second order.
 Not implemented yet on mapped geometries (they throw
 :cpp:class:`declib::TypeError`): materials with the diagonal star (the
 Galerkin, discrete geometric and metric-averaged stars take them), the
-high-order Hodge star, the interior product
-and the operators built on it, and :cpp:class:`declib::VelocityGradient`.
+high-order Hodge star and :cpp:class:`declib::VelocityGradient`. The
+interior product and the Lie derivative run on the reference grid (see
+:doc:`products`).
 
 .. code-block:: cpp
 
