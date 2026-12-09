@@ -19,6 +19,8 @@
 #include "declib/stag/polynomial_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
+#include "stag/global_index.hpp"
+#include "stag/mgd_basis.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/small_matrix.hpp"
 #include "stag/stencil.hpp"
@@ -29,6 +31,7 @@ namespace {
 
 using stag::AxisGrid;
 using stag::complement_sign;
+using stag::detail::AxisBasis;
 
 // A piece of one axis of a source cell: the part between two primal planes,
 // inside primal cell `cell` (for piecewise-constant materials).
@@ -37,19 +40,29 @@ struct Piece {
     int cell = 0;
 };
 
-// One axis of a source cell: its extent (the support of the Whitney
-// functions) and its pieces.
+// One axis of a source cell: its interval in the source complex and its
+// pieces.
 struct CellAxis {
     Real lo = 0, hi = 1;
     Piece pieces[2];
     int npieces = 1;
 };
 
-// A face of the source cell: the axes it spans and, on the other axes, the
-// side it sits on (bit a set: the high side).
-struct LocalFace {
+// A basis function active on a source cell: the axes of its source cell
+// and, per axis, its position in the stencil of the cell (an edge function
+// along the axes it spans, a nodal function across).
+struct LocalFunction {
     unsigned axes = 0;
-    unsigned side = 0;
+    int loc[3] = {0, 0, 0};
+};
+
+// A column a basis function writes into: a dof, or (boundary) an extended
+// boundary cell of the domain, with a weight (1 except for extrapolated
+// edge and corner nodes).
+struct Target {
+    int idx[3] = {0, 0, 0};
+    Real w = 1;
+    bool boundary = false;
 };
 
 Real wrap(const AxisGrid& g, Real x)
@@ -62,15 +75,27 @@ Real wrap(const AxisGrid& g, Real x)
 
 } // namespace
 
-int galerkin_default_points(const Geometry& geometry)
+int galerkin_default_points(const Geometry& geometry, int p)
 {
-    if (stag::axis_grids(geometry)) return 2;
-    if (const auto* p = dynamic_cast<const stag::PolynomialGeometry<1>*>(&geometry)) return p->degree() + 2;
-    if (const auto* p = dynamic_cast<const stag::PolynomialGeometry<2>*>(&geometry)) return p->degree() + 2;
-    if (const auto* p = dynamic_cast<const stag::PolynomialGeometry<3>*>(&geometry)) return p->degree() + 2;
-    return 5;
+    if (stag::axis_grids(geometry)) return p + 1;
+    if (const auto* g = dynamic_cast<const stag::PolynomialGeometry<1>*>(&geometry)) return g->degree() + p + 1;
+    if (const auto* g = dynamic_cast<const stag::PolynomialGeometry<2>*>(&geometry)) return g->degree() + p + 1;
+    if (const auto* g = dynamic_cast<const stag::PolynomialGeometry<3>*>(&geometry)) return g->degree() + p + 1;
+    return p + 4;
 }
 
+void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y)
+{
+    if (!b.any) return;
+    const PetscScalar* x;
+    DECLIB_PETSC(VecGetArrayRead(xlocal, &x));
+    std::vector<PetscScalar> v(b.vals.size());
+    for (std::size_t e = 0; e < v.size(); ++e) v[e] = b.vals[e] * x[b.cols[e]];
+    DECLIB_PETSC(VecRestoreArrayRead(xlocal, &x));
+    DECLIB_PETSC(VecSetValues(y, static_cast<PetscInt>(v.size()), b.rows.data(), v.data(), ADD_VALUES));
+    DECLIB_PETSC(VecAssemblyBegin(y));
+    DECLIB_PETSC(VecAssemblyEnd(y));
+}
 void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y)
 {
     PetscInt dim = 0;
@@ -101,8 +126,9 @@ void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y)
     DECLIB_PETSC(DMRestoreLocalVector(ydm, &loc));
 }
 
-Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q,
-                  const Material* material, GalerkinProxy proxy, MatType type, bool row_signs)
+Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
+                  const Material* material, GalerkinProxy proxy, MatType type, bool row_signs,
+                  GalerkinBoundary* boundary)
 {
     const int n = geometry.topology().dimension();
     std::optional<std::array<AxisGrid, 3>> grids = stag::axis_grids(geometry);
@@ -121,15 +147,31 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     const unsigned all = (1u << n) - 1u;
     const bool primal = source == Complex::Primal;
 
-    // Local faces of degree k of a source cell.
-    std::vector<LocalFace> faces;
-    for (unsigned A = 0; A <= all; ++A) {
-        if (std::popcount(A) != k) continue;
-        const unsigned others = all & ~A;
-        for (unsigned s = 0; s <= others; ++s)
-            if ((s & ~others) == 0) faces.push_back({A, s});
+    std::array<AxisBasis, 3> B;
+    for (int a = 0; a < n; ++a) B[a] = AxisBasis::make(G[a], !primal, p);
+    // The wall nodes of the dual basis read natural data at orders 4 and 6;
+    // the Whitney basis (p = 1) merges them into the next node in.
+    const bool natural = p > 1;
+
+    // Source strata of degree k and the basis functions active on a cell.
+    std::vector<unsigned> strata;
+    for (unsigned A = 0; A <= all; ++A)
+        if (std::popcount(A) == k) strata.push_back(A);
+    const int ns = static_cast<int>(strata.size());
+    std::vector<LocalFunction> funcs;
+    std::vector<int> fstratum;
+    for (int si = 0; si < ns; ++si) {
+        const unsigned A = strata[si];
+        int ext[3] = {1, 1, 1};
+        for (int a = 0; a < n; ++a) ext[a] = ((A >> a) & 1u) ? p : p + 1;
+        for (int l2 = 0; l2 < ext[2]; ++l2)
+            for (int l1 = 0; l1 < ext[1]; ++l1)
+                for (int l0 = 0; l0 < ext[0]; ++l0) {
+                    funcs.push_back({A, {l0, l1, l2}});
+                    fstratum.push_back(si);
+                }
     }
-    const int nf = static_cast<int>(faces.size());
+    const int nf = static_cast<int>(funcs.size());
 
     // Material setup.
     const bool tensor = material && material->is_tensor();
@@ -143,109 +185,157 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     stag::detail::gauss_legendre(q, gx, gw);
 
     const auto xl = stag::detail::local_layout(xdm);
-    const auto yl = stag::detail::local_layout(ydm);
     const auto xs = stag::detail::slots_of(xdm, n);
-    const auto ys = stag::detail::slots_of(ydm, n);
-    std::array<stag::detail::Box, stag::detail::max_strata> owned;
-    for (unsigned T = 0; T <= all; ++T) owned[stag::detail::stratum_index(T, n)] = stag::detail::owned_cells(ydm, T);
+    const stag::detail::GlobalIndex xg(xdm), yg(ydm);
+    std::array<stag::detail::Box, stag::detail::max_strata> yowned, xowned;
+    for (unsigned T = 0; T <= all; ++T) {
+        yowned[stag::detail::stratum_index(T, n)] = stag::detail::owned_cells(ydm, T);
+        xowned[stag::detail::stratum_index(T, n)] = stag::detail::owned_cells(xdm, T);
+    }
 
     PetscInt c0[3] = {0, 0, 0}, cm[3] = {1, 1, 1};
     DECLIB_PETSC(DMStagGetCorners(ydm, &c0[0], &c0[1], &c0[2], &cm[0], &cm[1], &cm[2], nullptr, nullptr, nullptr));
 
-    // Range of source cells per axis.
-    int lo[3] = {0, 0, 0}, hi[3] = {1, 1, 1};
-    for (int a = 0; a < n; ++a) {
-        const int s = static_cast<int>(c0[a]), m = static_cast<int>(cm[a]), N = G[a].N;
-        if (primal) {
-            lo[a] = s - 1;
-            hi[a] = s + m;
-            if (!G[a].periodic) {
-                lo[a] = std::max(lo[a], 0);
-                hi[a] = std::min(hi[a], N);
-            }
+    // Source cells (intervals of the source complex) per axis that can touch
+    // an owned row or a boundary cell in this rank's ghost layers.
+    std::vector<int> cells[3];
+    for (int a = 0; a < 3; ++a) {
+        if (a >= n) {
+            cells[a] = {0};
+            continue;
+        }
+        const AxisBasis& b = B[a];
+        const int lo = static_cast<int>(c0[a]) - p - 2, hi = static_cast<int>(c0[a] + cm[a]) + p + 2;
+        if (b.periodic) {
+            if (hi - lo >= b.M)
+                for (int s = 0; s < b.M; ++s) cells[a].push_back(s);
+            else
+                for (int s = lo; s < hi; ++s) cells[a].push_back(b.wrap(s));
         } else {
-            lo[a] = s;
-            hi[a] = s + m + 1;
-            if (!G[a].periodic) hi[a] = std::min(hi[a], N + 1);
+            for (int s = std::max(lo, 0); s < std::min(hi, b.M); ++s) cells[a].push_back(s);
         }
     }
 
-    // One axis of the source cell with index i along axis a.
-    auto cell_axis = [&](int a, int i) {
+    // One axis of the source cell with interval s along axis a.
+    auto cell_axis = [&](int a, int s) {
         CellAxis c;
-        const AxisGrid& g = G[a];
+        const AxisBasis& b = B[a];
+        c.lo = b.node(s);
+        c.hi = b.node(s + 1);
         if (primal) {
-            c.lo = g.vertex(i);
-            c.hi = g.vertex(i + 1);
-            c.pieces[0] = {c.lo, c.hi, i};
+            c.pieces[0] = {c.lo, c.hi, s};
             c.npieces = 1;
             return c;
         }
-        // The dual cell around primal vertex i, cut at the walls, in two
+        // The dual cell around primal vertex s, cut at the walls, in two
         // pieces split at the vertex.
-        const bool low_wall = !g.periodic && i == 0;
-        const bool high_wall = !g.periodic && i == g.N;
-        const Real v = g.vertex(i);
-        c.lo = low_wall ? v : g.centre(i - 1);
-        c.hi = high_wall ? v : g.centre(i);
+        const bool low_wall = !b.periodic && s == 0;
+        const bool high_wall = !b.periodic && s == b.N;
+        const Real v = G[a].vertex(s);
         c.npieces = 0;
-        if (!low_wall) c.pieces[c.npieces++] = {c.lo, v, i - 1};
-        if (!high_wall) c.pieces[c.npieces++] = {v, c.hi, i};
+        if (!low_wall) c.pieces[c.npieces++] = {c.lo, v, s - 1};
+        if (!high_wall) c.pieces[c.npieces++] = {v, c.hi, s};
         return c;
     };
-
-    // Index of the dof of face f of the source cell `idx`. In a dual cell
-    // cut at a wall, a face on the wall side along a non-periodic axis it
-    // does not span is an extended boundary cell, not a dof: it is merged
-    // into the face on the other side, so the Whitney function of that dof
-    // is constant across the cut cell (the star is the congruence
-    // P^T M P of the full mass matrix with P copying the inner values to
-    // the wall). It stays symmetric positive definite and exact for
-    // constants, and never reads boundary data.
-    auto stratum_of = [&](const LocalFace& f) { return primal ? f.axes : (all & ~f.axes); };
-    auto dof_index = [&](const LocalFace& f, const int* idx, int* out) {
-        const unsigned T = stratum_of(f);
-        for (int a = 0; a < 3; ++a) out[a] = 0;
-        for (int a = 0; a < n; ++a) {
-            const bool spans = (f.axes >> a) & 1u;
-            const int sd = static_cast<int>((f.side >> a) & 1u);
-            out[a] = primal ? idx[a] + (spans ? 0 : sd) : (spans ? idx[a] : idx[a] - 1 + sd);
-            if (!G[a].periodic) {
-                const int top = ((T >> a) & 1u) ? G[a].N - 1 : G[a].N;
-                out[a] = std::clamp(out[a], 0, top);
-            }
-        }
+    auto stratum_of = [&](unsigned A) { return primal ? A : (all & ~A); };
+    auto in_box = [&](const stag::detail::Box& b, const int* o) {
+        for (int a = 0; a < n; ++a)
+            if (o[a] < b.lo[a] || o[a] >= b.hi[a]) return false;
+        return true;
     };
 
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> vals;
-    std::vector<Real> xi, x, J, wq, coef, mat, xc, matc;
+    std::vector<Real> xi, x, J, wq, coef, mat, xc, K;
     std::vector<int> pcell;
-    std::vector<Real> M(static_cast<std::size_t>(nf * nf));
-    std::vector<int> fidx(static_cast<std::size_t>(nf * 3));
-    std::vector<char> fowned(static_cast<std::size_t>(nf));
+    std::vector<Real> M(static_cast<std::size_t>(nf) * static_cast<std::size_t>(nf));
+    std::vector<Target> targets;
+    std::vector<int> toff(static_cast<std::size_t>(nf + 1));
+    std::vector<char> frow(static_cast<std::size_t>(nf)), fdof(static_cast<std::size_t>(nf));
     std::vector<int> fsign(static_cast<std::size_t>(nf));
-    for (int f = 0; f < nf; ++f) fsign[f] = row_signs ? complement_sign(faces[f].axes, n) : 1;
+    for (int f = 0; f < nf; ++f) fsign[f] = row_signs ? complement_sign(funcs[f].axes, n) : 1;
+    std::vector<Real> phi(static_cast<std::size_t>(3 * (p + 1))), edge(static_cast<std::size_t>(3 * (p + 1)));
+    std::vector<Real> wex(static_cast<std::size_t>(p + 1));
+    GalerkinBoundary bnd;
 
-    int idx[3];
-    for (idx[2] = lo[2]; idx[2] < hi[2]; ++idx[2])
-        for (idx[1] = lo[1]; idx[1] < hi[1]; ++idx[1])
-            for (idx[0] = lo[0]; idx[0] < hi[0]; ++idx[0]) {
+    int s[3];
+    for (int c2 : cells[2])
+        for (int c1 : cells[1])
+            for (int c0i : cells[0]) {
+                s[0] = c0i;
+                s[1] = c1;
+                s[2] = c2;
+                int st[3] = {0, 0, 0};
+                for (int a = 0; a < n; ++a) st[a] = B[a].stencil_start(s[a]);
+
+                // Rows and columns of the active functions.
+                targets.clear();
                 bool any = false;
                 for (int f = 0; f < nf; ++f) {
-                    int* o = &fidx[static_cast<std::size_t>(3 * f)];
-                    dof_index(faces[f], idx, o);
-                    const auto& b = owned[stag::detail::stratum_index(stratum_of(faces[f]), n)];
-                    bool in = true;
-                    for (int a = 0; a < n && in; ++a) in = o[a] >= b.lo[a] && o[a] < b.hi[a];
-                    fowned[f] = in;
-                    any = any || in;
+                    toff[f] = static_cast<int>(targets.size());
+                    const LocalFunction& lf = funcs[f];
+                    int idx[3] = {0, 0, 0};
+                    unsigned ext = 0;
+                    for (int a = 0; a < n; ++a) {
+                        const int t = st[a] + lf.loc[a];
+                        if ((lf.axes >> a) & 1u) {
+                            idx[a] = B[a].edge_storage(t);
+                        } else {
+                            idx[a] = B[a].node_storage(t);
+                            if (B[a].extended(t)) ext |= 1u << a;
+                        }
+                    }
+                    const int si = stag::detail::stratum_index(stratum_of(lf.axes), n);
+                    if (ext != 0 && !natural) {
+                        // Merge: the wall node's function joins that of the
+                        // next node in (constant extension to the wall), as
+                        // a row and as a column.
+                        for (int a = 0; a < n; ++a)
+                            if ((ext >> a) & 1u) idx[a] = std::clamp(idx[a], 0, B[a].N - 1);
+                        ext = 0;
+                    }
+                    fdof[f] = ext == 0;
+                    frow[f] = 0;
+                    if (ext == 0) {
+                        frow[f] = in_box(yowned[si], idx);
+                        any = any || frow[f];
+                        targets.push_back({{idx[0], idx[1], idx[2]}, 1, false});
+                        continue;
+                    }
+                    // A wall node: the first wall axis keeps its extended
+                    // cell, the others extrapolate along the face.
+                    const int a0 = std::countr_zero(ext);
+                    std::vector<Target> list{{{idx[0], idx[1], idx[2]}, 1, true}};
+                    for (int a = a0 + 1; a < n; ++a) {
+                        if (!((ext >> a) & 1u)) continue;
+                        const int first = B[a].wall_extrapolation(st[a] + lf.loc[a], wex.data());
+                        std::vector<Target> next;
+                        for (const Target& tg : list)
+                            for (int l = 0; l <= p; ++l) {
+                                Target t2 = tg;
+                                t2.idx[a] = B[a].node_storage(first + l);
+                                t2.w *= wex[l];
+                                next.push_back(t2);
+                            }
+                        list.swap(next);
+                    }
+                    const auto& xb = xowned[si];
+                    for (const Target& tg : list) {
+                        // Is the boundary cell in this rank's ghost layer?
+                        bool mine = tg.idx[a0] < 0 ? xb.lo[a0] == 0 : xb.hi[a0] == B[a0].N;
+                        for (int a = 0; a < n && mine; ++a)
+                            if (a != a0) mine = tg.idx[a] >= xb.lo[a] && tg.idx[a] < xb.hi[a];
+                        if (!mine) continue;
+                        targets.push_back(tg);
+                        any = true;
+                    }
                 }
+                toff[nf] = static_cast<int>(targets.size());
                 if (!any) continue;
 
                 // Quadrature points of the source cell.
                 CellAxis ax[3];
-                for (int a = 0; a < n; ++a) ax[a] = cell_axis(a, idx[a]);
+                for (int a = 0; a < n; ++a) ax[a] = cell_axis(a, s[a]);
                 std::size_t npts = 1, ppa[3] = {1, 1, 1};
                 for (int a = 0; a < n; ++a) {
                     ppa[a] = static_cast<std::size_t>(ax[a].npieces * q);
@@ -255,9 +345,8 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                 wq.assign(npts, 1);
                 coef.assign(npts * static_cast<std::size_t>(nf), 1);
                 pcell.assign(npts * n, 0);
-                for (std::size_t p = 0; p < npts; ++p) {
-                    std::size_t r = p;
-                    Real t[3] = {0, 0, 0};
+                for (std::size_t pt = 0; pt < npts; ++pt) {
+                    std::size_t r = pt;
                     for (int a = 0; a < n; ++a) {
                         const std::size_t ia = r % ppa[a];
                         r /= ppa[a];
@@ -265,20 +354,19 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                         const int g = static_cast<int>(ia % static_cast<std::size_t>(q));
                         const Real len = pc.hi - pc.lo;
                         const Real z = pc.lo + gx[g] * len;
-                        xi[p * n + a] = wrap(G[a], z);
-                        wq[p] *= gw[g] * len;
-                        t[a] = (z - ax[a].lo) / (ax[a].hi - ax[a].lo);
-                        pcell[p * n + a] = pc.cell;
+                        xi[pt * n + a] = wrap(G[a], z);
+                        wq[pt] *= gw[g] * len;
+                        pcell[pt * n + a] = pc.cell;
+                        B[a].eval(s[a], z, &phi[static_cast<std::size_t>(a * (p + 1))],
+                                  &edge[static_cast<std::size_t>(a * (p + 1))]);
                     }
                     for (int f = 0; f < nf; ++f) {
                         Real c = 1;
                         for (int a = 0; a < n; ++a) {
-                            if ((faces[f].axes >> a) & 1u)
-                                c /= ax[a].hi - ax[a].lo;
-                            else
-                                c *= ((faces[f].side >> a) & 1u) ? t[a] : 1 - t[a];
+                            const std::size_t o = static_cast<std::size_t>(a * (p + 1) + funcs[f].loc[a]);
+                            c *= ((funcs[f].axes >> a) & 1u) ? edge[o] : phi[o];
                         }
-                        coef[p * static_cast<std::size_t>(nf) + f] = c;
+                        coef[pt * static_cast<std::size_t>(nf) + f] = c;
                     }
                 }
 
@@ -287,8 +375,8 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                 if (mapped) {
                     mapped->jacobian(xi, J);
                 } else {
-                    for (std::size_t p = 0; p < npts; ++p)
-                        for (int a = 0; a < n; ++a) J[p * n * n + a * n + a] = 1;
+                    for (std::size_t pt = 0; pt < npts; ++pt)
+                        for (int a = 0; a < n; ++a) J[pt * n * n + a * n + a] = 1;
                 }
 
                 // Material at the points.
@@ -296,11 +384,11 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     mat.assign(npts * static_cast<std::size_t>(nmat), 0);
                     x.assign(npts * n, 0);
                     if (pwc) {
-                        for (std::size_t p = 0; p < npts; ++p)
+                        for (std::size_t pt = 0; pt < npts; ++pt)
                             for (int a = 0; a < n; ++a) {
-                                int c = pcell[p * n + a];
+                                int c = pcell[pt * n + a];
                                 if (G[a].periodic) c = ((c % G[a].N) + G[a].N) % G[a].N;
-                                x[p * n + a] = G[a].centre(c);
+                                x[pt * n + a] = G[a].centre(c);
                             }
                         if (mapped) {
                             xc = x;
@@ -311,16 +399,18 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     } else {
                         x = xi;
                     }
-                    for (std::size_t p = 0; p < npts; ++p)
+                    for (std::size_t pt = 0; pt < npts; ++pt)
                         material->matrix_at(
-                            std::span<const Real>(&x[p * n], static_cast<std::size_t>(n)),
-                            std::span<Real>(&mat[p * static_cast<std::size_t>(nmat)], static_cast<std::size_t>(nmat)));
+                            std::span<const Real>(&x[pt * n], static_cast<std::size_t>(n)),
+                            std::span<Real>(&mat[pt * static_cast<std::size_t>(nmat)], static_cast<std::size_t>(nmat)));
                 }
 
-                // Local mass matrix.
+                // Local mass matrix: K[A][B] per point (metric and material
+                // between the strata), then the basis functions.
                 std::fill(M.begin(), M.end(), Real(0));
-                for (std::size_t p = 0; p < npts; ++p) {
-                    const Real* Jp = &J[p * n * n];
+                K.assign(static_cast<std::size_t>(ns * ns), 0);
+                for (std::size_t pt = 0; pt < npts; ++pt) {
+                    const Real* Jp = &J[pt * n * n];
                     const Real det = stag::detail::minor_det(Jp, n, all, all);
                     const Real adet = std::abs(det);
                     // Inverse metric g^{-1} = J^{-1} J^{-T} and the inverse Jacobian.
@@ -334,58 +424,87 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     }
                     for (int a = 0; a < n; ++a)
                         for (int b = 0; b < n; ++b) {
-                            Real s = 0;
-                            for (int m = 0; m < n; ++m) s += Ji[a * n + m] * Ji[b * n + m];
-                            gi[a * n + b] = s;
+                            Real sum = 0;
+                            for (int m = 0; m < n; ++m) sum += Ji[a * n + m] * Ji[b * n + m];
+                            gi[a * n + b] = sum;
                         }
-                    const Real* w = material ? &mat[p * static_cast<std::size_t>(nmat)] : nullptr;
-                    const Real* cp = &coef[p * static_cast<std::size_t>(nf)];
-                    for (int f = 0; f < nf; ++f)
-                        for (int g = f; g < nf; ++g) {
-                            const unsigned A = faces[f].axes, B = faces[g].axes;
+                    const Real* w = material ? &mat[pt * static_cast<std::size_t>(nmat)] : nullptr;
+                    for (int ia = 0; ia < ns; ++ia)
+                        for (int ib = ia; ib < ns; ++ib) {
+                            const unsigned A = strata[ia], Bm = strata[ib];
                             Real kab;
                             if (tensor) {
-                                Real s = 0;
+                                Real sum = 0;
                                 if (proxy == GalerkinProxy::OneForm) {
-                                    const int a = std::countr_zero(A), b = std::countr_zero(B);
+                                    const int a = std::countr_zero(A), b = std::countr_zero(Bm);
                                     for (int m = 0; m < n; ++m)
-                                        for (int l = 0; l < n; ++l) s += Ji[a * n + m] * w[m * n + l] * Ji[b * n + l];
-                                    kab = s * adet;
+                                        for (int l = 0; l < n; ++l) sum += Ji[a * n + m] * w[m * n + l] * Ji[b * n + l];
+                                    kab = sum * adet;
                                 } else {
-                                    const int a = std::countr_zero(all & ~A), b = std::countr_zero(all & ~B);
+                                    const int a = std::countr_zero(all & ~A), b = std::countr_zero(all & ~Bm);
                                     for (int m = 0; m < n; ++m)
-                                        for (int l = 0; l < n; ++l) s += Jp[m * n + a] * w[m * n + l] * Jp[l * n + b];
-                                    kab = ((a + b) % 2 ? -s : s) / adet;
+                                        for (int l = 0; l < n; ++l) sum += Jp[m * n + a] * w[m * n + l] * Jp[l * n + b];
+                                    kab = ((a + b) % 2 ? -sum : sum) / adet;
                                 }
                             } else {
-                                kab = stag::detail::minor_det(gi, n, A, B) * adet;
+                                kab = stag::detail::minor_det(gi, n, A, Bm) * adet;
                                 if (w) kab *= w[0];
                             }
-                            const Real v = wq[p] * cp[f] * cp[g] * kab;
-                            M[f * nf + g] += v;
-                            if (g != f) M[g * nf + f] += v;
+                            K[static_cast<std::size_t>(ia * ns + ib)] = kab;
+                            K[static_cast<std::size_t>(ib * ns + ia)] = kab;
                         }
+                    const Real* cp = &coef[pt * static_cast<std::size_t>(nf)];
+                    for (int f = 0; f < nf; ++f) {
+                        const Real wf = wq[pt] * cp[f];
+                        if (wf == 0) continue;
+                        const Real* Kf = &K[static_cast<std::size_t>(fstratum[f] * ns)];
+                        Real* Mf = &M[static_cast<std::size_t>(f) * static_cast<std::size_t>(nf)];
+                        for (int g = f; g < nf; ++g) Mf[g] += wf * cp[g] * Kf[fstratum[g]];
+                    }
                 }
+                for (int f = 0; f < nf; ++f)
+                    for (int g = 0; g < f; ++g)
+                        M[static_cast<std::size_t>(f) * nf + g] = M[static_cast<std::size_t>(g) * nf + f];
 
-                // Rows of the owned dofs.
+                // Rows of the dofs: owned rows with dof columns, and every
+                // row with the boundary cells in this rank's ghost layers.
                 for (int f = 0; f < nf; ++f) {
-                    if (!fowned[f]) continue;
-                    const int* rf = &fidx[static_cast<std::size_t>(3 * f)];
-                    const int rs = stag::detail::stratum_index(stratum_of(faces[f]), n);
+                    if (!fdof[f]) continue;
+                    const Target& rt = targets[static_cast<std::size_t>(toff[f])];
+                    const unsigned rT = stratum_of(funcs[f].axes);
                     for (int g = 0; g < nf; ++g) {
-                        const Real v = fsign[f] * M[f * nf + g];
+                        const Real v = fsign[f] * M[static_cast<std::size_t>(f) * nf + g];
                         if (v == 0) continue;
-                        const int* cg = &fidx[static_cast<std::size_t>(3 * g)];
-                        const int cs = stag::detail::stratum_index(stratum_of(faces[g]), n);
-                        for (int c = 0; c < ncomp; ++c) {
-                            ri.push_back(yl.index(rf[0], rf[1], rf[2], ys.s[rs][c]));
-                            ci.push_back(xl.index(cg[0], cg[1], cg[2], xs.s[cs][c]));
-                            vals.push_back(v);
+                        const unsigned cT = stratum_of(funcs[g].axes);
+                        const int cs = stag::detail::stratum_index(cT, n);
+                        for (int e = toff[g]; e < toff[g + 1]; ++e) {
+                            const Target& tg = targets[static_cast<std::size_t>(e)];
+                            if (!tg.boundary && !frow[f]) continue;
+                            for (int c = 0; c < ncomp; ++c) {
+                                const PetscInt row = yg(rT, rt.idx[0], rt.idx[1], rt.idx[2], c);
+                                if (tg.boundary) {
+                                    bnd.rows.push_back(row);
+                                    bnd.cols.push_back(xl.index(tg.idx[0], tg.idx[1], tg.idx[2], xs.s[cs][c]));
+                                    bnd.vals.push_back(v * tg.w);
+                                } else {
+                                    ri.push_back(row);
+                                    ci.push_back(xg(cT, tg.idx[0], tg.idx[1], tg.idx[2], c));
+                                    vals.push_back(v);
+                                }
+                            }
                         }
                     }
                 }
             }
-    return assemble_coo_local(ydm, xdm, ri, ci, vals, type);
+    if (boundary) {
+        int mine = bnd.vals.empty() ? 0 : 1, some = 0;
+        MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(ydm));
+        if (MPI_Allreduce(&mine, &some, 1, MPI_INT, MPI_MAX, comm) != MPI_SUCCESS)
+            throw Error("galerkin_star: MPI_Allreduce failed");
+        bnd.any = some != 0;
+        *boundary = std::move(bnd);
+    }
+    return assemble_coo_global(ydm, xdm, ri, ci, vals, type);
 }
 
 } // namespace declib::detail

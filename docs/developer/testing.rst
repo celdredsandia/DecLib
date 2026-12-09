@@ -32,7 +32,8 @@ machines with fewer cores.
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
    ``Form::copy_boundary_values_from``. It also covers material Hodge stars,
-   both directions of the Galerkin, discrete geometric and metric-averaged
+   both directions of the Galerkin (Whitney, and MGD of order 4 in 1D and
+   2D), discrete geometric and metric-averaged
    stars (with and without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
    bundle-valued) with their codifferentials and Hodge Laplacians, and
@@ -141,11 +142,26 @@ machines with fewer cores.
    Poisson problems (primal-hosted Dirichlet, dual-hosted natural) with
    :math:`\star_0 L = -\tilde d \star_1 d` checked on the way; a constant
    diagonal tensor reproducing a linear change of variables in both
-   readings, constant scalars and reciprocals; and piecewise-constant
+   readings (also with the order-4 MGD basis), constant scalars and
+   reciprocals; and piecewise-constant
    materials (the exact 1D nodal mass matrix, identities in 2D and 3D,
    tensor errors). ``mapped_common.hpp`` holds the maps and manifold
    builders it shares with ``test_mapped_geometry.cpp`` and
    ``test_discrete_geometric_star.cpp``.
+``test_mgd_star.cpp``
+   The Galerkin stars of the mimetic Galerkin difference basis (orders 4
+   and 6): the per-axis basis tables on every layout and both complexes
+   (partition of unity, interpolation, polynomial reproduction, histopolation,
+   the Whitney functions at :math:`p = 1`, storage of the wall nodes); the
+   global indices against the DMStag local-to-global mapping; the options
+   and their ``TypeError`` cases; :math:`\star\star = \pm 1`, symmetry and
+   positivity, assembly and transpose and the codifferential's adjointness
+   for both sparse directions on rectilinear (every layout) and mapped
+   grids; the natural data a dual-sourced star reads (affine, linear part
+   assembled, the inverse with the result's data); the 1D star against
+   basis-weighted integrals computed from the tables; and Poisson rates of
+   order 4 and 6 at walls (primal-hosted Dirichlet, dual-hosted natural
+   data) on every bounded layout and on maps.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de

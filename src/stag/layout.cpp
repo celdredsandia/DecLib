@@ -1,6 +1,9 @@
 #include "declib/stag/detail/layout.hpp"
 
+#include <algorithm>
 #include <bit>
+
+#include "stag/global_index.hpp"
 
 #include "detail/petsc.hpp"
 
@@ -94,6 +97,103 @@ Slots slots_of(DM dm, int dim)
         }
     }
     return s;
+}
+
+GlobalIndex::GlobalIndex(DM dm)
+{
+    PetscInt dim = 0;
+    DECLIB_PETSC(DMGetDimension(dm, &dim));
+    n_ = static_cast<int>(dim);
+    PetscInt N[3] = {1, 1, 1}, r[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetGlobalSizes(dm, &N[0], &N[1], &N[2]));
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &r[0], &r[1], &r[2]));
+    DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+    DECLIB_PETSC(DMStagGetBoundaryTypes(dm, &bt[0], &bt[1], &bt[2]));
+    const PetscInt* l[3] = {nullptr, nullptr, nullptr};
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &l[0], &l[1], &l[2]));
+    for (int a = 0; a < 3; ++a) {
+        const bool used = a < n_;
+        N_[a] = used ? static_cast<int>(N[a]) : 1;
+        ranks_[a] = used ? static_cast<int>(r[a]) : 1;
+        periodic_[a] = !used || bt[a] == DM_BOUNDARY_PERIODIC;
+        start_[a].assign(static_cast<std::size_t>(ranks_[a] + 1), 0);
+        for (int q = 0; q < ranks_[a]; ++q)
+            start_[a][q + 1] = start_[a][q] + (used ? static_cast<int>(l[a][q]) : 1);
+    }
+    DECLIB_PETSC(DMStagGetDOF(dm, &dof_[0], &dof_[1], &dof_[2], &dof_[3]));
+    // Strata with dofs, in the order of their slots.
+    std::vector<std::pair<PetscInt, unsigned>> slots;
+    for (unsigned axes = 0; axes < (1u << n_); ++axes) {
+        if (dof_[std::popcount(axes)] == 0) continue;
+        PetscInt slot = 0;
+        DECLIB_PETSC(DMStagGetLocationSlot(dm, location_of(axes, n_), 0, &slot));
+        slots.emplace_back(slot, axes);
+    }
+    std::sort(slots.begin(), slots.end());
+    for (const auto& s : slots) order_.push_back(s.second);
+    // First global index of each rank, ranks in x-fastest order.
+    const int nranks = ranks_[0] * ranks_[1] * ranks_[2];
+    rank_offset_.assign(static_cast<std::size_t>(nranks + 1), 0);
+    for (int q = 0; q < nranks; ++q) {
+        const int rr[3] = {q % ranks_[0], (q / ranks_[0]) % ranks_[1], q / (ranks_[0] * ranks_[1])};
+        rank_offset_[q + 1] = rank_offset_[q] + rank_size(rr);
+    }
+}
+
+PetscInt GlobalIndex::dofs_at(unsigned dummy) const
+{
+    PetscInt s = 0;
+    for (unsigned axes : order_)
+        if ((axes & dummy) == 0) s += dof_[std::popcount(axes)];
+    return s;
+}
+
+PetscInt GlobalIndex::within(unsigned axes, int c, unsigned dummy) const
+{
+    PetscInt s = 0;
+    for (unsigned t : order_) {
+        if (t == axes) return s + c;
+        if ((t & dummy) == 0) s += dof_[std::popcount(t)];
+    }
+    throw Error("GlobalIndex: the stratum carries no dofs");
+}
+
+PetscInt GlobalIndex::rank_size(const int* r) const
+{
+    PetscInt cnt[3];
+    bool extra[3];
+    for (int a = 0; a < 3; ++a) {
+        cnt[a] = start_[a][r[a] + 1] - start_[a][r[a]];
+        extra[a] = !periodic_[a] && r[a] == ranks_[a] - 1;
+    }
+    auto row = [&](unsigned m) { return cnt[0] * dofs_at(m) + (extra[0] ? dofs_at(m | 1u) : 0); };
+    auto plane = [&](unsigned m) { return cnt[1] * row(m) + (extra[1] ? row(m | 2u) : 0); };
+    return cnt[2] * plane(0) + (extra[2] ? plane(4u) : 0);
+}
+
+PetscInt GlobalIndex::operator()(unsigned axes, int i, int j, int k, int c) const
+{
+    const int idx[3] = {i, j, k};
+    int r[3], loc[3];
+    PetscInt cnt[3];
+    bool extra[3];
+    for (int a = 0; a < 3; ++a) {
+        const auto& st = start_[a];
+        int q = static_cast<int>(std::upper_bound(st.begin(), st.end(), idx[a]) - st.begin()) - 1;
+        q = std::clamp(q, 0, ranks_[a] - 1);
+        r[a] = q;
+        loc[a] = idx[a] - st[q];
+        cnt[a] = st[q + 1] - st[q];
+        extra[a] = !periodic_[a] && q == ranks_[a] - 1;
+    }
+    auto row = [&](unsigned m) { return cnt[0] * dofs_at(m) + (extra[0] ? dofs_at(m | 1u) : 0); };
+    auto plane = [&](unsigned m) { return cnt[1] * row(m) + (extra[1] ? row(m | 2u) : 0); };
+    const unsigned mz = loc[2] == cnt[2] ? 4u : 0u;
+    const unsigned my = loc[1] == cnt[1] ? 2u : 0u;
+    const unsigned mx = loc[0] == cnt[0] ? 1u : 0u;
+    const int rank = r[0] + ranks_[0] * (r[1] + ranks_[1] * r[2]);
+    return rank_offset_[rank] + loc[2] * plane(0) + loc[1] * row(mz) + loc[0] * dofs_at(mz | my) +
+           within(axes, c, mz | my | mx);
 }
 
 } // namespace declib::stag::detail

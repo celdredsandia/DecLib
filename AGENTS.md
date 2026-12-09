@@ -30,7 +30,9 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/stag/cup.*` | Cubical cup product kernel and fiber products |
 | `src/stag/reference_grid.hpp` | Quadrature loops over a rectilinear reference grid, shared by the rectilinear and mapped geometries (de Rham maps, interpolant) |
 | `src/stag/grid_mapped_geometry.cpp` | Shared code of the mapped geometries: batched quadrature on curved cells, barycentric dual patches, inverse map |
-| `src/stag/galerkin.*` | Galerkin Hodge star: host COO assembly of Whitney mass matrices on primal or dual cells |
+| `src/stag/galerkin.*` | Galerkin Hodge star: host COO assembly (global indices) of Whitney and MGD mass matrices on primal or dual cells, natural-data columns at walls |
+| `src/stag/mgd_basis.hpp` | Per-axis tables of the mimetic Galerkin difference basis (nodal and edge functions, shifted wall stencils) |
+| `src/stag/global_index.hpp` | Global indices of any DMStag point from the ownership ranges, for assembly beyond the ghost layers |
 | `src/stag/discrete_geometric.*` | Discrete geometric Hodge star: piecewise-uniform cell matrices with zero-sum corrections, host COO assembly |
 | `src/stag/metric_averaged.*` | Metric-averaged Hodge star: point stencil from the compound inverse metric, positivity check, host COO assembly |
 | `src/stag/boundary_star.*` | Galerkin, discrete geometric and metric-averaged boundary stars: per-face surface-metric mass matrices, host COO assembly with gathered global indices |

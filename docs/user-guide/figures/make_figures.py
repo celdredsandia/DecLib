@@ -932,6 +932,85 @@ def rectilinear_layouts():
     svg.write("rectilinear-layouts.svg")
 
 
+def mgd_nodes(N, dual):
+    """Nodes of the MGD basis on [0, 1] with N uniform primal cells (bounded axis)."""
+    h = 1.0 / N
+    if not dual:
+        return [i * h for i in range(N + 1)]
+    return [0.0] + [(i + 0.5) * h for i in range(N)] + [1.0]
+
+
+def mgd_eval(y, p, s, x):
+    """Values at x in interval s of the p + 1 nodal and p edge functions of the stencil of s
+    (as src/stag/mgd_basis.hpp: Lagrange interpolant on p + 1 nodes, shifted inward at walls)."""
+    m, M = (p + 1) // 2, len(y) - 1
+    st = min(max(s - m + 1, 0), M - p)
+    nodes = y[st:st + p + 1]
+    phi, dphi = [], []
+    for l in range(p + 1):
+        v, dv = 1.0, 0.0
+        for r in range(p + 1):
+            if r == l:
+                continue
+            v *= (x - nodes[r]) / (nodes[l] - nodes[r])
+            t = 1.0 / (nodes[l] - nodes[r])
+            for q in range(p + 1):
+                if q not in (l, r):
+                    t *= (x - nodes[q]) / (nodes[l] - nodes[q])
+            dv += t
+        phi.append(v)
+        dphi.append(dv)
+    e, acc = [], 0.0
+    for l in range(p):
+        acc += dphi[l]
+        e.append(-acc)
+    return st, phi, e
+
+
+def mgd_basis():
+    """Nodal and edge functions of the MGD basis of degree p = 1, 3, 5 next to a wall."""
+    W, H = 860, 600
+    svg = Svg(W, H)
+    svg.text((20, 26), "Mimetic Galerkin difference basis on a bounded axis (N = 8 primal cells)", 14, INK, "start",
+             "bold")
+    N = 8
+    y = mgd_nodes(N, False)
+    pw, ph, top = 360, 120, 70
+    cols = [(60, "nodal functions φ_{0}, φ_{1}, φ_{4}"), (470, "edge functions e_{0}, e_{1}, e_{4} (×h)")]
+    colors = [DUAL, PRIMAL, INK]
+    for row, p in enumerate((1, 3, 5)):
+        y0 = top + row * (ph + 60)
+        for c, (x0, title) in enumerate(cols):
+            if row == 0:
+                svg.text((x0, top - 22), title, 12, INK, "start", "bold")
+            svg.text((x0 - 40, y0 + ph / 2), f"p = {p}", 12, MUTED, "start", "bold")
+            lo, hi = (-0.6, 1.6) if c == 0 else (-4.0, 3.5)
+
+            def P(xx, vv):
+                return (x0 + pw * xx, y0 + ph * (hi - vv) / (hi - lo))
+
+            svg.line(P(0, 0), P(1, 0), GRID, 1)
+            for i, xi in enumerate(y):
+                svg.line(P(xi, lo * 0.15), P(xi, -lo * 0.15), GRID, 1)
+            svg.line(P(0, lo), P(0, hi), INK, 1.6)
+            svg.line(P(1, lo), P(1, hi), INK, 1.6)
+            for idx, t in enumerate((0, 1, 4)):
+                pts = []
+                for s in range(N):
+                    for q in range(21):
+                        xx = y[s] + (y[s + 1] - y[s]) * q / 20
+                        st, phi, e = mgd_eval(y, p, s, xx)
+                        if c == 0:
+                            v = phi[t - st] if 0 <= t - st <= p else 0.0
+                        else:
+                            v = e[t - st] / N if 0 <= t - st < p else 0.0
+                        pts.append(P(xx, max(lo, min(hi, v))))
+                svg.polyline(pts, colors[idx], 1.8)
+    svg.text((20, H - 18), "Walls in black. Next to a wall the stencils of the p + 1 nodes shift inward (no ghost dofs);"
+             " p = 1 is the Whitney basis.", 11, MUTED, "start")
+    svg.write("mgd-basis.svg")
+
+
 def mapped_grid():
     """A reference grid and its image under a smooth map: AnalyticGeometry."""
     W, H = 760, 380
@@ -1073,6 +1152,7 @@ def main():
     layout_3d()
     primal_dual_grids()
     rectilinear_layouts()
+    mgd_basis()
     mapped_grid()
     barycentric_dual()
     dual_boundary()

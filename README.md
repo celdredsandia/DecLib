@@ -50,9 +50,11 @@ Implemented and tested on CPU (OpenMP backend):
   Poisson).
 - Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
   geometries, orthogonal or not: the mass matrix of tensor-product Whitney
-  forms on primal or dual cells, one sparse matrix per primal-dual pair and
-  its exact Krylov inverse, scalar, diagonal and full tensor materials
-  inside the integrals; second-order Poisson solves on curvilinear grids.
+  forms (order 2) or mimetic Galerkin difference forms (orders 4 and 6,
+  `HodgeOptions::mgd()`, high order up to the walls) on primal or dual
+  cells, one sparse matrix per primal-dual pair and its exact Krylov
+  inverse, scalar, diagonal and full tensor materials inside the integrals;
+  Poisson solves of order 2, 4 and 6 on curvilinear grids.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive
