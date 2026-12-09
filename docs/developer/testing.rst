@@ -181,7 +181,7 @@ machines with fewer cores.
    throw ``TypeError``), ``Material::matrix`` for scalars, diagonal and full
    tensors and their reciprocals (the matrix inverse), indefinite and
    non-finite tensors refused; the diagonal star and ``pair_weights``
-   refuse full tensors, 0-form stars refuse them for every scheme; on the
+   refuse full tensors that are not diagonal along the grid lines, 0-form stars refuse them for every scheme; on the
    reference box the pulled-back tensor reproduces the star of a sheared
    box to round-off for the Galerkin, discrete geometric and
    metric-averaged stars (periodic and bounded, 2D and 3D, both
@@ -291,6 +291,24 @@ machines with fewer cores.
    checks that ``ProxyReconstruction`` returns a constant field exactly on a
    non-orthogonal affine map for every reading and location, and converges
    on a curved CG grid.
+``test_orthogonal_maps.cpp``
+   Orthogonal mapped grids: the identity map declared orthogonal gives the
+   diamond averages and material stars of
+   :cpp:class:`declib::stag::RectilinearGeometry` (every average, degree,
+   orientation, layout; piecewise-constant materials); on a rotated and
+   scaled box the diagonal tensor components act along the grid lines and
+   all four schemes agree with the rectilinear box, a full tensor diagonal
+   in the grid frame equals its diagonal, a skew one throws; CG
+   interpolants of orthogonal maps are not orthogonal and
+   ``VertexGeometry`` refuses a declared orthogonality; Poisson with a
+   variable scalar material and with the radial–azimuthal tensor converges
+   at second order on the annulus (2D) and the cylindrical shell (3D) with
+   the diagonal and Galerkin stars, and on stretched boxes; the closed-form
+   metric (interior product, velocity gradient, Piola proxies) equals the
+   general path to round-off; separable maps (exact measures against the
+   general map and the finite-difference variant, tiling, exact
+   perimeters, the diagonal boundary star, vertex planes, invalid axis
+   maps).
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant
    materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`
@@ -488,7 +506,8 @@ machines with fewer cores.
    ``truncate``; boundary spaces and natural boundary data; proxies saved
    per step and the XDMF file; round trips of the uniform dual and shifted
    layouts (a mesh with other layouts is a different mesh) and their
-   rectilinear XDMF meshes; and the errors for mismatched types, meshes,
+   rectilinear XDMF meshes, and a separable map's vertex planes and
+   rectilinear XDMF mesh; and the errors for mismatched types, meshes,
    names and steps.
 
 ``interior_convergence.cpp``

@@ -81,7 +81,9 @@ struct ReferenceGrid {
  * with \f$R\f$ the unit tangents of the coordinate lines (the grid frame)
  * and \f$h_a\f$ the Lamé coefficients. It takes the diagonal Hodge star,
  * with materials (pair_average()), whose diagonal tensor components act
- * along the grid frame (see Material).
+ * along the grid frame (see Material). The interior product,
+ * VelocityGradient and ProxyReconstruction then use the metric in closed
+ * form: \f$J^{-1} = \mathrm{diag}(h)^{-2} J^T\f$, \f$\det J = \prod_a h_a\f$.
  *
  * Not implemented yet on these geometries (they throw TypeError): materials
  * of the diagonal star on non-orthogonal maps (use the Galerkin, discrete

@@ -271,8 +271,9 @@ Domain forms reach the boundary through the trace
 The diagonal star needs an orthogonal geometry
 (:cpp:func:`declib::Geometry::is_orthogonal`): a rectilinear geometry, or a
 mapped geometry with an orthogonal map such as polar coordinates or a
-stretched grid, where the measures are those of the curved cells (see
-:doc:`structured-grids`); on any other mapped geometry it throws
+stretched grid, where the measures are those of the curved cells and
+materials are averaged over the curved diamonds (see
+:ref:`orthogonal-maps`); on any other mapped geometry it throws
 :cpp:class:`declib::TypeError`. Higher-order stars, and the Galerkin and
 discrete geometric and metric-averaged stars, which work on any mapped
 geometry, are described below.
@@ -817,6 +818,8 @@ star has the smallest stencil (at most :math:`1 + 4k(n-k)` entries per row,
 against whole cell neighbourhoods for the other two) and the cheapest
 assembly, but needs a grid that is not too skewed.
 
+.. _material-hodge-star:
+
 Material Hodge star
 -------------------
 
@@ -874,6 +877,10 @@ box at a physical boundary), chosen with
        "In series along the integration cell, in parallel across the flux
        cell", as in the finite integration technique.
 
+On an orthogonal mapped geometry the diamond is the image of the reference
+box: the averages integrate in reference space with the weight
+:math:`\det J` and read :math:`w` at the image points (piecewise-constant
+materials at the image of each reference cell centre).
 All four are within :math:`O(h^2)` of the pointwise coefficient for a smooth
 :math:`w` (:math:`O(h)` on the half diamonds at a physical boundary, whose
 centroid is off the pair centre), and the weighted Hodge Laplacian built from
@@ -909,15 +916,22 @@ the axis of the cell holding the straight form (reading
 holding the twisted form (``FieldKind::NMinusOneForm``: an
 :math:`(n-1)`-form, proxy normal to the face). In 2D both readings apply to
 degree-1 forms and give different stars, so the reading is part of the
-material. A tensor on the star of 0-forms or :math:`n`-forms throws.
+material. A tensor on the star of 0-forms or :math:`n`-forms throws. On an
+orthogonal mapped geometry the components act along the coordinate lines
+(the grid frame :math:`R`, the unit tangents of the coordinate lines): every
+star applies :math:`R\,\mathrm{diag}(K_1, \dots, K_n)\,R^T`, and the
+diagonal star's pair weight is :math:`\bar K_i` along grid axis :math:`i`.
 
 **Full tensors.** A full symmetric positive definite tensor :math:`K(x)` has
 :math:`n(n+1)/2` components, the upper triangle row by row in the physical
 frame (:math:`K_{11}, K_{12}, K_{22}` in 2D;
 :math:`K_{11}, K_{12}, K_{13}, K_{22}, K_{23}, K_{33}` in 3D), for example an
 anisotropic conductivity whose principal axes are not the grid axes. It
-couples the axes, so the diagonal star cannot carry it (TypeError); the
-Galerkin, discrete geometric and metric-averaged stars apply it to the
+couples the axes, so the diagonal star takes it only where it is diagonal
+in the grid frame (:math:`R^T K R` diagonal to :math:`10^{-8}` relative at
+every quadrature point, :math:`R = I` on a rectilinear geometry; it then
+acts like the diagonal tensor of its diagonal) and throws TypeError
+otherwise, as does the high-order star; the Galerkin, discrete geometric and metric-averaged stars apply it to the
 physical proxy of the form of its reading, :math:`D = KE` for
 ``FieldKind::OneForm`` and :math:`H = KB` for ``FieldKind::NMinusOneForm``:
 :math:`J^{-1} K J^{-T}\det J` on 1-form proxies and :math:`J^T K J/\det J`
