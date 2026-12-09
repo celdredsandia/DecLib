@@ -94,6 +94,8 @@ HodgeOptions hodge_options(const py::dict& d)
         o.variant = HighOrderVariant::Pam;
     else if (v == "full")
         o.variant = HighOrderVariant::Full;
+    else if (v == "sbp")
+        o.variant = HighOrderVariant::Sbp;
     else
         throw py::value_error("unknown high-order variant " + v);
     const auto from = d["sparse_from"].cast<std::vector<std::optional<std::string>>>();
@@ -1232,6 +1234,11 @@ PYBIND11_MODULE(_core, m)
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");
         return py::make_tuple(PyOp{h->mass()}, h->is_sparse());
+    });
+    m.def("hodge_star_is_sparse", [](const PyOp& s) {
+        const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+        if (!h) throw py::type_error("hodge_star_is_sparse: not a HodgeStar");
+        return h->is_sparse();
     });
     m.def(
         "codifferential",

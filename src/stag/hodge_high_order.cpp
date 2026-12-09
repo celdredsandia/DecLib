@@ -4,6 +4,7 @@
 #include "stag/hodge_high_order.hpp"
 
 #include "stag/hodge_closure_tables.hpp"
+#include "stag/hodge_sbp_tables.hpp"
 
 #include <bit>
 
@@ -74,20 +75,75 @@ AxisFamily family(const stag::AxisGrid& g, bool primal_type)
     return f;
 }
 
+// Fill one axis of an Sbp row: the edge factor A / h (`edge`) or the vertex
+// factor Hn h (its reciprocal with `reciprocal`) for `count` cells.
+void fill_sbp_axis(HighOrderStar::Row& row, int a, const stag::AxisGrid& g, int order, bool edge, bool reciprocal)
+{
+    // Periodic axes: the interior stencil (the UniformPrimal table's interior row).
+    const SbpTable st = sbp_table(g.periodic ? stag::AxisLayout::UniformPrimal : g.layout, order);
+    if (!st.edge) throw Error("high-order Hodge star: no SBP table for this layout");
+    const Scalar h = g.h;
+    if (!edge) {
+        const int count = g.periodic ? g.N : g.N + 1;
+        row.radius[a] = 0;
+        row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", count, 1);
+        row.host[a] = Kokkos::create_mirror(row.table[a]);
+        for (int i = 0; i < count; ++i) {
+            Scalar w = 1;
+            if (!g.periodic) {
+                const int t = i < st.vertex_rows ? i : g.N - i; // distance to the nearer wall
+                if (t < st.vertex_rows) w = st.vertex[t];
+            }
+            row.host[a](i, 0) = reciprocal ? 1 / (w * h) : w * h;
+        }
+        Kokkos::deep_copy(row.table[a], row.host[a]);
+        return;
+    }
+    // The interior row is padded to the wall radius; periodic axes use its nonzero part only.
+    int ri = st.radius;
+    while (ri > 0 && st.interior[st.radius - ri] == 0) --ri;
+    const int ra = g.periodic ? ri : st.radius;
+    const int count = g.N;
+    row.radius[a] = ra;
+    row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", count, 2 * ra + 1);
+    row.host[a] = Kokkos::create_mirror(row.table[a]);
+    const int width = 2 * st.radius + 1;
+    for (int i = 0; i < count; ++i) {
+        const bool low = !g.periodic && i < st.edge_rows;
+        const bool high = !g.periodic && !low && count - 1 - i < st.edge_rows;
+        for (int o = -ra; o <= ra; ++o) {
+            Scalar w;
+            if (low)
+                w = st.edge[i * width + o + st.radius];
+            else if (high) // the mirror image of the low-wall row
+                w = st.edge[(count - 1 - i) * width - o + st.radius];
+            else
+                w = st.interior[o + st.radius];
+            row.host[a](i, o + ra) = w / h;
+        }
+    }
+    Kokkos::deep_copy(row.table[a], row.host[a]);
+}
+
 } // namespace
 
-HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int order, bool full,
+HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int order, HighOrderVariant variant,
                                    const std::array<stag::AxisGrid, 3>& axes)
 {
     if (order != 4 && order != 6) throw TypeError("high-order Hodge star: the order must be 4 or 6");
     ensure_kokkos(); // the tables are Kokkos views, possibly the first ones built
+    const bool full = variant == HighOrderVariant::Full;
+    const bool sbp = variant == HighOrderVariant::Sbp;
     const std::vector<Scalar> dec = deconvolution_weights(order);
     const std::vector<Scalar> con = convolution_weights(order);
     const int r = order / 2 - 1;
     HighOrderStar op;
     op.dim = n;
     op.ncomp = ncomp;
+    op.scaled = !sbp;
     const int ks = host == Complex::Primal ? k : n - k;
+    if (sbp && host == Complex::Dual && ks != 0)
+        throw Error("high-order Hodge star: a dual-sourced SBP star is only built on primal vertices");
     for (unsigned T = 0; T < (1u << n); ++T) {
         if (std::popcount(T) != ks) continue;
         Row row;
@@ -96,6 +152,21 @@ HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int or
         const unsigned form_axes = host == Complex::Primal ? T : stag::complement(T, n);
         row.sign = Scalar(stag::complement_sign(form_axes, n));
         const unsigned src_axes = host == Complex::Primal ? T : stag::complement(T, n);
+        if (sbp) {
+            for (int a = 0; a < 3; ++a) {
+                if (a < n) {
+                    fill_sbp_axis(row, a, axes[a], order, (T >> a) & 1u, host == Complex::Dual);
+                    continue;
+                }
+                row.radius[a] = 0;
+                row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", 1, 1);
+                row.host[a] = Kokkos::create_mirror(row.table[a]);
+                row.host[a](0, 0) = 1;
+                Kokkos::deep_copy(row.table[a], row.host[a]);
+            }
+            op.rows.push_back(std::move(row));
+            continue;
+        }
         for (int a = 0; a < 3; ++a) {
             const bool along_src = a < n && ((src_axes >> a) & 1u);
             const bool active = a < n && (along_src || full);
@@ -189,6 +260,7 @@ void HighOrderStar::apply(const Form& x, Form& y) const
         }
         const int sslot = ss.s[row.stratum][0];
         const Scalar sign = row.sign;
+        const bool scaled = this->scaled;
         const int r0 = row.radius[0], r1 = row.radius[1], r2 = row.radius[2];
         // Raw pointers into the tables: [index * (2 r + 1) + offset + r].
         const Scalar* t0 = row.table[0].data();
@@ -210,12 +282,12 @@ void HighOrderStar::apply(const Form& x, Form& y) const
                             for (int o0 = -r0; o0 <= r0; ++o0) {
                                 const Scalar w = w21 * t0[i * w0 + o0 + r0];
                                 if (w == 0) continue;
-                                acc += w * xp[xl.index(i + o0, j + o1, k + o2, sl_xy.x[c])] /
-                                       dp[sl.index(i + o0, j + o1, k + o2, sslot)];
+                                const Scalar xv = xp[xl.index(i + o0, j + o1, k + o2, sl_xy.x[c])];
+                                acc += scaled ? w * xv / dp[sl.index(i + o0, j + o1, k + o2, sslot)] : w * xv;
                             }
                         }
                     }
-                    yp[yl.index(i, j, k, sl_xy.y[c])] = sign * np_[sl.index(i, j, k, sslot)] * acc;
+                    yp[yl.index(i, j, k, sl_xy.y[c])] = scaled ? sign * np_[sl.index(i, j, k, sslot)] * acc : sign * acc;
                 }
             });
     }
@@ -251,14 +323,14 @@ Mat HighOrderStar::assemble(DM xdm, DM ydm, MatType type) const
         for (int k = b.lo[2]; k < b.hi[2]; ++k)
             for (int j = b.lo[1]; j < b.hi[1]; ++j)
                 for (int i = b.lo[0]; i < b.hi[0]; ++i) {
-                    const Scalar f = row.sign * nv[sl.index(i, j, k, sslot)];
+                    const Scalar f = scaled ? row.sign * nv[sl.index(i, j, k, sslot)] : row.sign;
                     for (int o2 = -r[2]; o2 <= r[2]; ++o2)
                         for (int o1 = -r[1]; o1 <= r[1]; ++o1)
                             for (int o0 = -r[0]; o0 <= r[0]; ++o0) {
                                 const Scalar w = row.host[2](k, o2 + r[2]) * row.host[1](j, o1 + r[1]) *
                                                  row.host[0](i, o0 + r[0]);
                                 if (w == 0) continue;
-                                const Scalar d = dv[sl.index(i + o0, j + o1, k + o2, sslot)];
+                                const Scalar d = scaled ? dv[sl.index(i + o0, j + o1, k + o2, sslot)] : 1;
                                 for (int c = 0; c < ncomp; ++c) {
                                     ri.push_back(yl.index(i, j, k, ys.s[row.stratum][c]));
                                     ci.push_back(xl.index(i + o0, j + o1, k + o2, xs.s[row.stratum][c]));

@@ -11,6 +11,7 @@
 
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
+#include "declib/operators/hodge_star.hpp"
 #include "declib/stag/axis_grid.hpp"
 
 namespace declib::detail {
@@ -33,6 +34,13 @@ namespace declib::detail {
 // next to each wall come from precomputed closure tables
 // (hodge_closure_tables.hpp): symmetric, positive definite and exact for
 // linear functions there, the wall vertex cell decoupled.
+//
+// HighOrderVariant::Sbp: the tables hold the full one-dimensional factors
+// of the summation-by-parts star (hodge_sbp_tables.hpp), the edge factor
+// A / h on the axes the source cells span and the vertex factor Hn h on the
+// others, and the measures are not used (scaled = false). A dual-sourced
+// Sbp star is built only on primal vertices (the inverse of the diagonal
+// star of primal 0-forms): reciprocal vertex factors.
 struct HighOrderStar {
     int dim = 0;
     int ncomp = 1;
@@ -45,12 +53,13 @@ struct HighOrderStar {
         Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>::host_mirror_type host[3]; // the same on the host
     };
     std::vector<Row> rows;
+    bool scaled = true; // multiply by |target| / |source| (false for Sbp, whose factors carry the lengths)
     // Ghosted local measure vectors of the target and source cells (not owned).
     Vec num = nullptr;
     Vec den = nullptr;
 
-    // The star of `order` 4 or 6 on k-forms hosted on `host` over `axes`.
-    static HighOrderStar build(int n, Complex host, int k, int ncomp, int order, bool full,
+    // The star of `order` 4 or 6 and `variant` on k-forms hosted on `host` over `axes`.
+    static HighOrderStar build(int n, Complex host, int k, int ncomp, int order, HighOrderVariant variant,
                                const std::array<stag::AxisGrid, 3>& axes);
 
     // y = S x on global forms.

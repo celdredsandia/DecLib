@@ -151,7 +151,8 @@ Consequences for the library:
   lengths. Apply, transpose (the factors are symmetric) and assembly reuse
   the existing code (H.6).
 - **Inverse.** The inverse direction is `sign * inverse`, a Krylov solve
-  preconditioned by the diagonal star, as now (H.7).
+  (H.7), preconditioned with PETSc's ILU of the assembled stencil (step 2:
+  the diagonal star does not converge on the wide wall rows; section J).
 - **Dual reduction helper** (H.5). A function that fills a dual-hosted
   form with the norm-weighted reduction of a `FormFunction`: the de Rham
   map of the Hodge dual on the primal partner space, followed by the star
@@ -293,3 +294,35 @@ last section of `tools/studies/sbp-norm-star/FINDINGS.md`.
   converges at third order at both orders, natural and essential data:
   it differentiates the wall layer of the 0-form error. The documentation
   in step 3 says so: order 6 brings no gain over order 4 for 1-forms.
+
+## J. What step 2 found
+
+Step 2 added the variant (enum, generated header
+`src/stag/hodge_sbp_tables.hpp`, kernel branch, checks, Python mirror,
+tests).
+
+- **Preconditioner.** The diagonal-star Jacobi of the other variants did
+  not converge for the 3D `UniformDual` order-6 inverse (533 s, no
+  convergence): the wide wall rows are far from the diagonal star. The
+  inverse is preconditioned instead with PETSc's default PC on the
+  assembled Sbp stencil (ILU, block Jacobi with ILU in parallel): 0.09 s
+  per solve on 28 x 18 x 18 after a setup of about 6 s.
+- **Dual-sourced vertex stars.** When the primal partner cells are
+  vertices, the inverse is the reciprocal of the diagonal vertex factor,
+  applied directly (`is_sparse()` true), as section D says.
+- **Stencil width on periodic axes** is the interior radius of the edge
+  factor, `order - 2` (2 at order 4, 4 at order 6), not `order / 2`.
+- **Cost (H.6).** On 24^3 bounded cells (local unoptimized build), per
+  apply / assembly of the sparse stars:
+
+  | star | Pam | Full | Sbp `UniformPrimal` | Sbp `UniformDual` |
+  |---|---|---|---|---|
+  | order 4, 2-forms | 0.006 s / 0.12 s | 0.014 s / 0.44 s | 0.012 s / 0.64 s | 0.012 s / 0.52 s |
+  | order 4, 3-forms | 0.005 s / 0.11 s | 0.005 s / 0.11 s | 0.021 s / 1.0 s | 0.018 s / 1.1 s |
+  | order 6, 2-forms | 0.015 s / 0.33 s | 0.071 s / 2.2 s | 0.046 s / 1.4 s | 0.044 s / 2.2 s |
+  | order 6, 3-forms | 0.018 s / 0.46 s | 0.018 s / 0.47 s | 0.073 s / 4.3 s | 0.097 s / 9.4 s |
+
+  Sbp's 0- and 1-form stars are cheaper than any (diagonal, and one axis
+  of A). The 3-form star at order 6 has 579 (`UniformPrimal`) and 770
+  (`UniformDual`) entries per row against Pam's 107. The factored kernel
+  is recorded in `TODO.md`.

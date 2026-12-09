@@ -42,7 +42,10 @@ associativity where they hold) and their convergence rates.
 
 `HodgeScheme::HighOrder` works on rectilinear grids (orders 4 and 6, `Pam`
 and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
-inverse, symmetric truncation at walls on both layouts).
+inverse, symmetric truncation at walls on both layouts; the `Sbp` variant
+with summation-by-parts wall blocks on both uniform layouts, whose boundary
+star, dual reduction helper, accuracy tests and documentation follow
+`TODO-sbp-norm-star.md`).
 `HodgeScheme::Galerkin` (Whitney mass matrices) works on rectilinear and
 mapped geometries, in both directions, with scalar, diagonal and full
 tensor materials. `HodgeScheme::DiscreteGeometric` (Codecasa–Specogna–Trevisan
@@ -117,6 +120,13 @@ paths and the MGD boundary star and reconstruction are its remaining steps.
     pointwise accurate to half the interior order (moment obstruction), so
     those layouts keep the symmetric truncation (first order at the walls);
   - mapped grids have no high-order star yet.
+- The `Sbp` high-order star applies its tensor product in one fused sweep
+  over the full stencil: a 3D cell star touches 9^3 source cells in the
+  interior at order 6 (Pam: 5^3), up to 15^3 near `UniformDual` corners.
+  Measured on 24^3 cells (unoptimized build): its 3-form star applies 4-5x
+  slower than Pam's and assembles 9-20x slower (579 and 770 entries per row
+  at order 6). The factored form (one 1D sweep per axis, 3 x 9 points per
+  cell) would cut both; assembly of the 3-form star is the costlier part.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.

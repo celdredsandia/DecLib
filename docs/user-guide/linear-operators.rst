@@ -317,6 +317,20 @@ axes with :math:`C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]` or
 :math:`C^{(6)} = \tfrac{1}{5760}[-17,\ 308,\ 5178,\ 308,\ -17]`, which gives
 the integral over the target cell to the order for every degree.
 
+``HighOrderVariant::Sbp`` is a summation-by-parts variant: per axis, the
+star is a diagonal vertex factor :math:`H_n` (norm weights) or a banded
+edge factor :math:`A = S^T H_c S`, symmetric positive definite, whose rows
+next to each wall come from precomputed blocks
+(``tools/generate_sbp_star.py``). It takes no measures: its dual cochains
+are norm-weighted values, not dual-cell integrals. The primal-sourced star
+is always the sparse one (``sparse_from`` set to ``Complex::Dual`` throws
+``TypeError``); a bounded axis must be ``UniformPrimal`` or ``UniformDual``
+with at least 10 cells (order 4) or 14 and 18 (order 6), and the topology
+stencil width must reach the wall radius of the edge factor, 3, 5 or 7.
+Its inverse is a Krylov solve preconditioned with ILU of the assembled
+stencil, because the wide wall rows are too far from the diagonal star for
+Jacobi.
+
 **One stencil per pair, and its inverse.** Of the two stars of a
 primal-dual pair (primal :math:`k_s`-cells and the dual cells crossing them)
 only one is the sparse stencil above; the other direction is its exact

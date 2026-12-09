@@ -821,7 +821,7 @@ def test_high_order_hodge_star(n):
     topo = dl.StagTopology((6,) * n, boundary=dl.Boundary.PERIODIC, stencil_width=2)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     for order in (4, 6):
-        for variant in dl.HighOrderVariant:
+        for variant in (dl.HighOrderVariant.PAM, dl.HighOrderVariant.FULL):
             h = dl.HodgeOptions.high_order(order, variant)
             for k in range(n + 1):
                 s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)
@@ -862,6 +862,45 @@ def test_high_order_hodge_star_bounded():
             y = dl.HodgeStar(s.range, h)(s(x))
             y.axpy(-(-1) ** (k * (2 - k)), x)
             assert y.norm("max") < 1e-9
+
+
+def test_sbp_hodge_star():
+    # The SBP variant on periodic and bounded grids of both uniform layouts: star star = +-1, the
+    # inverse of the primal 0-form star applied directly, and the codifferential adjoint to d.
+    for layout, order, cells, width in (("uniform_primal", 4, (12, 10), 3), ("uniform_dual", 4, (12, 10), 3),
+                                        ("uniform_primal", 6, (20, 14), 5), ("uniform_dual", 6, (28, 18), 7)):
+        for boundary in (dl.Boundary.PERIODIC, dl.Boundary.GHOSTED):
+            topo = dl.StagTopology(cells, boundary=boundary, stencil_width=width)
+            M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,) * 2))
+            h = dl.HodgeOptions.high_order(order, dl.HighOrderVariant.SBP)
+            for k in range(3):
+                s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)
+                s2 = dl.HodgeStar(s.range, h)
+                assert s.is_sparse and s2.is_sparse == (k == 0)
+                x = random_form(s.domain)
+                y = s2(s(x))
+                y.axpy(-(-1) ** (k * (2 - k)), x)
+                assert y.norm("max") < 1e-8
+            for k in range(2):
+                V, W = M.space(k, dl.Orientation.STRAIGHT), M.space(k + 1, dl.Orientation.STRAIGHT)
+                a, b = random_form(V, 1), random_form(W, 2)
+                lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
+                rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
+                assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
+    # Errors: a shifted layout, too few cells, a narrow stencil, a dual sparse direction.
+    h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+    for layout, cells, width in (("shifted_dual", (12,), 3), ("uniform_primal", (9,), 3),
+                                 ("uniform_primal", (12,), 2)):
+        topo = dl.StagTopology(cells, boundary=dl.Boundary.GHOSTED, stencil_width=width)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,)))
+        with pytest.raises(TypeError):
+            dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+    flipped = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+    flipped.sparse_from = (None, dl.Complex.DUAL, None, None)
+    topo = dl.StagTopology((12,), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), flipped)
 
 
 def test_high_order_hodge_star_errors():

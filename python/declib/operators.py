@@ -237,6 +237,13 @@ class HighOrderVariant(enum.Enum):
     """Deconvolve along the source cell's axes only, giving the point value at the target cell's centre times its measure."""
     FULL = "full"
     """Also convolve along the target cell's axes, giving the integral over the target cell to the order."""
+    SBP = "sbp"
+    """The norm weights of staggered summation-by-parts operators (interior order 4 or 6, wall order 2
+    or 3): an edge factor on the axes the primal source cell spans and a diagonal vertex factor on the
+    others, as a tensor product. Sparse from the primal complex only; non-periodic axes need the
+    ``uniform_primal`` or ``uniform_dual`` layout, at least 10 cells (order 4), 14 or 18 (order 6,
+    ``uniform_primal`` or ``uniform_dual``), and a topology stencil width of 3, 5 or 7. Its dual cochains
+    are norm-weighted values, not dual cell integrals. See :cpp:enumerator:`declib::HighOrderVariant::Sbp`."""
 
 
 class GalerkinVariant(enum.Enum):
@@ -273,8 +280,9 @@ class HodgeOptions:
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
     its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
     direction whose source cells span more axes, primal to dual on a tie; for
-    :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC` and
-    :attr:`HodgeScheme.METRIC_AVERAGED` primal to dual for every pair."""
+    :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC`,
+    :attr:`HodgeScheme.METRIC_AVERAGED` and :attr:`HighOrderVariant.SBP` primal to dual for every
+    pair (the SBP variant accepts no other choice)."""
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
@@ -367,6 +375,14 @@ class HodgeStar(LinearOperator):
         self.scheme = scheme
         self.material = material
         self._impl = _core.HodgeStar(domain._impl, _hodge(scheme), material._impl if material else None)
+
+    @property
+    def is_sparse(self) -> bool:
+        """Whether this star is applied directly (a stencil or sparse matrix), not by a solve.
+
+        Mirror of :cpp:func:`declib::HodgeStar::is_sparse`.
+        """
+        return _core.hodge_star_is_sparse(self._impl)
 
     def mass(self) -> LinearOperator:
         """The sparse star :math:`D M` of this pair. Mirror of :cpp:func:`declib::HodgeStar::mass`.
