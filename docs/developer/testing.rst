@@ -161,7 +161,8 @@ machines with fewer cores.
    assembled, the inverse with the result's data); the 1D star against
    basis-weighted integrals computed from the tables; and Poisson rates of
    order 4 and 6 at walls (primal-hosted Dirichlet, dual-hosted natural
-   data) on every bounded layout and on maps.
+   data) on every bounded layout and on maps (an analytic map, its CG3
+   interpolant at order 4 and its CG5 interpolant at order 6, the annulus).
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de
@@ -256,10 +257,12 @@ machines with fewer cores.
    orientation-reversing, non shift-periodic and falsely orthogonal maps,
    and the checkpoint round trip with the map check and the XDMF output
    (reloading without the map gives the degree-2
-   :cpp:class:`declib::stag::PolynomialGeometry`).
+   :cpp:class:`declib::stag::PolynomialGeometry`, or the degree-5 one, much
+   closer to the map, after saving with ``checkpoint_degree`` 5; bad
+   checkpoint degrees are rejected).
    For :cpp:class:`declib::stag::PolynomialGeometry` and
    :cpp:struct:`declib::stag::VertexGeometry`: CG coordinates of the
-   identity reproduce the rectilinear geometry (degrees 1–3, every layout,
+   identity reproduce the rectilinear geometry (degrees 1–5, every layout,
    polynomial forms integrated exactly); degree :math:`p` reproduces maps
    that are polynomials of degree :math:`p` (map, Jacobian, measures);
    :math:`d` commutes with the de Rham map in 1D–3D for both dual placements;

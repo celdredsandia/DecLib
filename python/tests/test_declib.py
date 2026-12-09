@@ -1068,9 +1068,27 @@ def test_analytic_geometry_checkpoint(tmp_path):
         with pytest.raises(RuntimeError):
             f.load_manifold("mesh", map=_perturbed(0.02)[0])
         M2 = f.load_manifold("mesh", map=m, jacobian=jac)
-        assert isinstance(M2.geometry, dl.AnalyticGeometry)
+        assert isinstance(M2.geometry, dl.AnalyticGeometry) and M2.geometry.checkpoint_degree == 2
         v = f.load(M2.space(0, dl.Orientation.STRAIGHT), "u")
         assert v.vec.getArray() == pytest.approx(u.vec.getArray())
+    # A higher checkpoint degree stores the nodes of that interpolant too: the mesh comes back
+    # without its map as the polynomial geometry of that degree, much closer to the map.
+    with pytest.raises(RuntimeError):
+        dl.AnalyticGeometry(topo, m, checkpoint_degree=6)
+    M5 = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, checkpoint_degree=5))
+    assert M5.geometry.checkpoint_degree == 5
+    path5 = tmp_path / "analytic5.h5"
+    with dl.CheckpointFile(path5, "w") as f:
+        f.save(M5, "mesh")
+    with dl.CheckpointFile(path5) as f:
+        P5 = f.load_manifold("mesh")
+        assert isinstance(P5.geometry, dl.PolynomialGeometry) and P5.geometry.degree == 5
+        assert P5.geometry.map(xi) == pytest.approx(m(xi), abs=1e-6)
+        assert f.load_manifold("mesh", map=m).geometry.checkpoint_degree == 5
+    from declib.post import load_mesh
+    mesh = load_mesh(path5, "mesh")
+    assert mesh.geometry == "analytic" and mesh.degree == 5
+    assert mesh.map(xi) == pytest.approx(m(xi), abs=1e-6)
 
 
 def _annulus(xi):
@@ -1110,7 +1128,16 @@ def test_polynomial_geometry(tmp_path):
     with pytest.raises(ValueError):
         dl.PolynomialGeometry(topo)
     with pytest.raises(RuntimeError):
-        dl.PolynomialGeometry(topo, map=cubic, degree=4)
+        dl.PolynomialGeometry(topo, map=cubic, degree=6)
+    # Degrees 4 and 5 (Gauss-Lobatto nodes) reproduce quartic and quintic maps.
+    for deg in (4, 5):
+        def poly(xi, deg=deg):
+            t = xi[:, 1]
+            return np.stack([xi[:, 0] + 0.05 * t**deg, t + 0.02 * t ** (deg - 1) * (1 - t)], axis=1)
+
+        g = dl.PolynomialGeometry(topo, map=poly, degree=deg)
+        assert g.degree == deg and g.nodes.shape == (4 * deg + 1, 5 * deg + 1, 2)
+        assert g.map(xi) == pytest.approx(poly(xi), abs=1e-13)
     # Stokes for the de Rham maps on the annulus, across the periodic seam, for both placements.
     for placement in (dl.DualPlacement.REFERENCE_CENTRE, dl.DualPlacement.BARYCENTRIC):
         M = _annulus_manifold(placement=placement)

@@ -514,6 +514,7 @@ std::shared_ptr<const DiscreteManifold> poisson_manifold(int which, int n, Petsc
             o.jacobian = pm.jacobian();
         }, nn, m);
     case 4: return polynomial_manifold(n, all_bounded, pm.map(), [&](auto& o) { o.degree = 3; }, nn, m);
+    case 6: return polynomial_manifold(n, all_bounded, pm.map(), [&](auto& o) { o.degree = 5; }, nn, m);
     default:
         return analytic_manifold(n, all_bounded, [&](auto& o) {
             annulus(n, o);
@@ -525,7 +526,7 @@ std::shared_ptr<const DiscreteManifold> poisson_manifold(int which, int n, Petsc
 const char* poisson_name(int which)
 {
     static const char* names[] = {"uniform primal", "uniform dual", "shifted both", "analytic perturbed box",
-                                  "CG3 perturbed box", "analytic annulus"};
+                                  "CG3 perturbed box", "analytic annulus", "CG5 perturbed box"};
     return names[which];
 }
 
@@ -567,23 +568,26 @@ Real poisson_error(int which, int n, PetscInt N, const GridMapping& m, int order
 // Poisson with MGD stars converges at order 4 and 6 up to the walls, in max
 // norm: primal-hosted with Dirichlet data and dual-hosted with homogeneous
 // natural data, on every bounded layout (3.99-5.0 at order 4, 6.1-6.9 at
-// order 6), a non-orthogonal analytic map and CG3 coordinates (order 4,
-// 3.8-4.0 over 16-32 cells) and the annulus (primal-hosted; 3.9 at order 4
-// over 32-64 cells, 5.85 at order 6 over 24-48).
+// order 6), a non-orthogonal analytic map, CG3 coordinates (order 4,
+// 3.8-4.0 over 16-32 cells), CG5 coordinates (order 6, 5.6-6.0 over 12-24
+// cells) and the annulus (primal-hosted; 3.9 at order 4 over 32-64 cells,
+// 5.85 at order 6 over 24-48).
 TEST(MgdHodgeStar, PoissonConvergence)
 {
     for (int order : {4, 6})
-        for (int which = 0; which < 6; ++which)
+        for (int which = 0; which < 7; ++which)
             for (int n = 1; n <= 2; ++n)
                 for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
                     if (which >= 3 && n == 1) continue;
-                    if (which == 4 && order == 6) continue; // CG3 coordinates cap the order at 4
+                    if (which == 4 && order == 6) continue; // CG5 coordinates cover order 6
+                    if (which == 6 && order == 4) continue; // CG3 coordinates cover order 4
                     if (which == 5 && m != GridMapping::straight_on_primal()) continue; // u does not vanish there
                     if (which == 3 && order == 6) continue; // the annulus covers order 6 on maps (cost)
                     // Maps are pre-asymptotic on coarser grids (order 4 on
                     // 8-16 cells: 3.2-3.5, the annulus 3.3 on 16-32; order 6
                     // on 12-24: 3.6).
                     PetscInt N0 = n == 1 ? 16 : which >= 3 ? (order == 4 ? 16 : 24) : (order == 4 ? 8 : 12);
+                    if (which == 6) N0 = 12;
                     if (which == 5 && order == 4) N0 = 32;
                     const Real e1 = poisson_error(which, n, N0, m, order);
                     const Real e2 = poisson_error(which, n, 2 * N0, m, order);

@@ -730,7 +730,8 @@ DualPlacement placement_of(const std::string& s)
 
 PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, const py::object& jacobian,
                                   const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                  const std::vector<std::string>& layout, bool orthogonal, const std::string& placement)
+                                  const std::vector<std::string>& layout, bool orthogonal, const std::string& placement,
+                                  int checkpoint_degree)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -740,6 +741,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
         o.map = py_map_function(map, Dim, Dim, "the map");
         o.jacobian = py_map_function(jacobian, Dim, Dim * Dim, "the Jacobian");
         o.orthogonal = orthogonal;
+        o.checkpoint_degree = checkpoint_degree;
         o.dual_placement = placement_of(placement);
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
@@ -848,7 +850,8 @@ py::tuple mapped_extent(const PyGeometry& g)
             shifts.append(std::vector<Real>(s.begin(), s.end()));
         }
         const auto* an = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(u);
-        return py::make_tuple(lengths, origin, layouts, an && an->has_jacobian(), shifts);
+        return py::make_tuple(lengths, origin, layouts, an && an->has_jacobian(), shifts,
+                              an ? an->checkpoint_degree() : 0);
     };
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<1>*>(g.p.get())) return get(u);
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<2>*>(g.p.get())) return get(u);
