@@ -1,0 +1,580 @@
+# Plan: cross-paired collocation Hodge stars of order 4 and 6
+
+This file is a plan, not documentation. It describes what to change, how
+the changes build on the code that exists, how they are tested and
+documented, and the questions Chris has to decide (section J). When the
+work is done this file is deleted and the matching items of `TODO.md` are
+removed or narrowed.
+
+Scope, as requested by Chris on 2026-12-09: a Hodge star of order 4 and 6
+for rectilinear and mapped (curvilinear, non-orthogonal) structured grids
+that is the high-order form of the metric-averaged star. It is built from
+point values (collocation) instead of basis functions:
+
+- the **mass matrix** `M` is a quadrature of the `L^2` inner product at the
+  staggered points of the grid, with the metric read at points. On
+  rectilinear grids it is the `Sbp` variant of the high-order star;
+- a metric-free, sparse **cross pairing** `P`, a tensor product of the 1D
+  deconvolution stencils, turns it into a star between cell integrals,
+  `star = P^{-T} M`, which is exactly symmetric positive definite in that
+  pairing and keeps the exact `d`.
+
+The construction and its measurements are in
+`tools/studies/cross-paired-collocation/` (`FINDINGS.md`, three scripts and
+their output). It is the collocation counterpart of the MGD `CrossPaired`
+star (`TODO-mgd-hodge-star.md`).
+
+This reverses an earlier position. On 2026-12-08 the staggered
+summation-by-parts star was ruled out for curvilinear grids, because its
+dual cochains are norm-weighted values and not cell integrals, and because
+of its positivity check (`docs/theory/hodge-star-constructions.md`,
+`TODO.md`). The cross pairing answers the first point: the same mass matrix
+read through `P` has cell integrals on both grids (B.4). A collocated form
+of the metric stencil answers the second (B.3).
+
+Starting point: `main` after the `Sbp` variant (`HighOrderVariant::Sbp`,
+its tables and `star_reduction`), the discrete metric
+(`GridMappedGeometry::grid_jacobian`) and the MGD mass star. Step 2 also
+needs the `CrossPairing` operator of the MGD cross-paired star (pull request
+81) to be merged.
+
+Contents
+
+- A. What exists
+- B. The construction
+- C. What the study measured
+- D. Where it sits next to the other high-order stars
+- E. The star
+- F. Implementation
+- G. Everything else
+- H. Tests
+- I. Documentation and order of work
+- J. Questions for Chris
+
+---
+
+## A. What exists
+
+- **Metric-averaged star** (`src/stag/metric_averaged.cpp`): a point
+  stencil from `kappa_AB = sqrt(g) det(g^{-1})_AB` with two-point averaged
+  cross terms; second order; positive definite when a diagonal-dominance
+  or Lanczos check passes. Sparse from the primal side, the other
+  direction a CG solve.
+- **High-order star** (`src/stag/hodge_high_order.cpp`), rectilinear only,
+  no materials. `Pam` and `Full` compose the measure ratio with the
+  deconvolution `[-1, 26, -1]/24` (order 4) or
+  `[9, -116, 2134, -116, 9]/1920` (order 6) along the source cell's axes,
+  and `Full` with the averages along the target cell's axes. `Sbp` uses the
+  factors of staggered SBP operators, per axis the edge factor
+  `A = S^T Hc S / h` and the diagonal node norm `Hn h`, with wall blocks of
+  order 2 (order 4) and 3 (order 6) on the `UniformPrimal` and
+  `UniformDual` layouts. Its tables (`src/stag/hodge_sbp_tables.hpp`, from
+  `tools/generate_sbp_star.py`) hold `A`, `Hn`, and also `S` and `Hc` for
+  the point reduction `S^T Hc` of dual-hosted data.
+- **MGD stars** (`src/stag/galerkin.cpp`, `mgd_basis.hpp`): the `Mass`
+  variant is in. The `CrossPaired` variant (`P^{-T} D M`, `P` the cross
+  matrix of the two bases), `HodgeStar::cross_pairing()` and the
+  `CrossPairing` operator are in pull request 81, with `P` assembled and
+  solved by GMRES with Jacobi.
+- **Geometry:** `RectilinearGeometry` with an `AxisLayout` per bounded
+  axis; `AnalyticGeometry` and `PolynomialGeometry` (CG degree 1 to 5) on a
+  uniform reference grid. `grid_jacobian()` gives a Jacobian that is smooth
+  across cells on polynomial geometries (sixth-order differences of the
+  map) and the exact one on analytic maps.
+- **Open plan item this touches:** `TODO-curvilinear-geometry.md` B.5 item
+  4, high-order stars on general orthogonal maps (decision O4, "study, then
+  implementation"). See J.9.
+
+## B. The construction
+
+Everything is done on the reference grid, where the cells are uniform and
+the pulled-back components of a smooth form are smooth.
+
+### B.1 One dimension, periodic
+
+Two stencils, the same on the vertices and on the cell centres:
+
+- `D`: cell integral to point value at the cell centre (deconvolution),
+  `[-1, 26, -1]/24` at order 4;
+- its inverse `D^{-1}`: point values to cell integrals. `D` is a
+  constant-coefficient circulant with symbol in `[1, 7/6]` (order 4) or
+  `[1, 1.242]` (order 6), so `D^{-1}` is a rapidly converging polynomial
+  in `D` (a factor 13 per term at order 4, measured).
+
+With `K1 = 1/(h Phi')` at the centres and `K0 = h Phi'` at the vertices:
+
+| | star between cell integrals | mass matrix | pairing |
+|---|---|---|---|
+| `k = 1`, edges to dual vertices | `S1 = K1 D` | `M1 = D^T K1 D` | `P1 = D` |
+| `k = 0`, vertices to dual edges | `S0 = D^{-1} K0` | `M0 = K0` (diagonal) | `P0 = D` |
+
+`M_k = P_k^T S_k`. `M1` and `M0` are the staggered SBP stars.
+`P0 d^T = d^T P1` (the stencils commute with differences), so
+`S0^{-1} d~ S1 = M0^{-1} d^T M1`: the DEC codifferential of the stars
+between cell integrals is exactly the adjoint of `d` in the mass matrices.
+
+### B.2 Every degree, every dimension
+
+For a primal `k`-cell spanning the axes `A`, whose dual cell spans the
+complement `A^c`:
+
+    G_A  = product over a in A   of D_a        cochain -> point values of the component
+    T                                           the metric at points (B.3), symmetric
+    M    = G_A^T  T  G_A                        mass matrix (with the pairing signs: D M)
+    star = A_{A^c}  T  G_A ,  A_{A^c} = product over a not in A of D_a^{-1}
+    P    = G_A (x) product over a not in A of D_a    so that  M = P^T star .
+
+Read from left to right, the star deconvolves the cell integral along the
+cell's own axes, applies the continuum star at the point, and integrates
+over the dual cell along the other axes. `P` is the pairing "deconvolve
+both cochains to the common point and multiply": a high-order quadrature
+of `int alpha ^ beta~`, the same on every map.
+
+Degrees 0 and `n` have a diagonal `T` (`sqrt(g)` at the vertices,
+`1/sqrt(g)` at the centres). `M_0` is diagonal, and the star of `n`-forms
+needs no inverse at all.
+
+### B.3 The metric at points
+
+`T` acts on the point values of the components, each at its own staggered
+points, with `kappa_AB = sqrt(g) det(g^{-1})_AB` and the material inside,
+as in the metric-averaged star. In up to three dimensions two different
+components always differ by one swapped axis pair, so the cross terms need
+one interpolation along each of two axes, the midpoint stencils
+`I = [-1, 9, 9, -1]/16` (order 4) or `[3, -25, 150, 150, -25, 3]/256`
+(order 6). Two forms of `T`, both symmetric by construction:
+
+- **`Averaged`:** `T_AA = kappa_AA` at the component's own points, and
+  `T_AB = (kappa_AB(x_A) I + I kappa_AB(x_B))/2`, the mean of "interpolate,
+  then multiply" and "multiply, then interpolate". Smallest stencil. It is
+  diagonal on orthogonal maps, where the star is then `D^{-1} kappa D`
+  with no cross terms. Positive definite for every map tried, but not by
+  construction: it gets the check of the metric-averaged star.
+- **`Collocated`:** `T = (1/m) sum_A E_A^T kappa(x_A) E_A`, where `E_A`
+  brings all `m` components to the points of component `A` (its own
+  component untouched). Each term is positive semidefinite because
+  `kappa` is positive definite at every point, and the terms have no
+  common null vector, so `T` is positive definite on every valid map with
+  no check. Its diagonal blocks are wider (`I^T kappa I`), also on
+  orthogonal maps.
+
+### B.4 What each side holds
+
+- Primal cochains: cell integrals.
+- `star b = P^{-T} M b`: integrals over the dual cells, to the order.
+- `M b`: the same dual form in the basis biorthogonal to `P`, the
+  norm-weighted values of the `Sbp` variant. `star_reduction` (the point
+  reduction `S^T Hc`) is `P^T` applied to a dual cochain of degree 0.
+
+### B.5 Walls
+
+Along a bounded axis the two deconvolutions become the two reconstructions
+of the staggered SBP operators, `Dc = S d` (primal edges to the points:
+the wall point, the centres, the other wall point) and `Dn = S~ d~` (dual
+edges, half cells included, to the nodes), with the diagonal norms `Hc`
+and `Hn` in the quadrature:
+
+    M = G^T (H T) G ,   G = product over A of S_a ,
+    H = product over A of Hc_a times product over A^c of Hn_a ,
+    star = (product over A^c of S~_a^{-1})  T  G ,    P^T = G^T H (product over A^c of S~_a) .
+
+- `S` is tall: its wall rows give the values of the result at the wall
+  points, which are the extended dual boundary cells. So the star of a
+  primal form produces the natural boundary data of its result (E.4).
+- `S~` is square (one dual edge per node) and banded; in the 1D study its
+  condition number is 2.8.
+- The wall rows are of order 2 at order 4 and of order 3 at order 6: both
+  grids hold cell integrals at that order next to a wall and at the full
+  order inside.
+- The cross terms need wall rows for the interpolation `I` between nodes
+  and points. Symmetry does not depend on them (the `Averaged` and
+  `Collocated` forms are symmetric for any `I`); their accuracy against
+  the norms `Hn`, `Hc` of the existing tables is the main open item of the
+  study step (I, step 1).
+
+## C. What the study measured
+
+`tools/studies/cross-paired-collocation/`, NumPy only.
+
+1. **1D periodic map** (`star1d.py`, `x = s + 0.5 sin(2 pi s)/(2 pi)`,
+   N = 16 to 256): both stars against true dual cochains at rate 4.00;
+   Poisson 4.00; `P^T S` symmetric to round-off; `P0 d^T = d^T P1` to
+   round-off; asymmetry in the cell-by-cell pairing O(h^2), as the limit of
+   second order requires. For comparison the symmetric part of the sparse
+   reduction star is second order.
+2. **2D periodic map** (`star2d.py`; shear 0.5, distortion 0.25, grid
+   lines down to 41 degrees apart, `det J` from 0.55 to 1.55), 1-forms,
+   N = 16 to 128:
+
+   | | N = 16 | 32 | 64 | 128 | rate |
+   |---|---|---|---|---|---|
+   | star against true dual cochains, `Averaged` | 3.8e-3 | 2.7e-4 | 1.7e-5 | 1.1e-6 | 3.99 |
+   | the same, `Collocated` | 8.6e-3 | 6.2e-4 | 4.0e-5 | 2.5e-6 | 3.99 |
+   | Poisson for 0-forms, `Averaged` | 1.1e-2 | 8.2e-4 | 5.4e-5 | 3.4e-6 | 3.99 |
+   | Poisson for 0-forms, `Collocated` | 1.0e-2 | 7.2e-4 | 4.5e-5 | 2.9e-6 | 3.98 |
+   | order 2 (metric-averaged type), Poisson | 6.6e-2 | 2.0e-2 | 5.2e-3 | 1.3e-3 | 1.97 |
+
+   Maxwell eigenvalues (`curl^T M2 curl e = lambda M1 e`, first 8 nonzero,
+   N = 8 to 32): rates 3.94 (`Averaged`) and 3.97 (`Collocated`), errors
+   2.2e-4 and 9.3e-5 at N = 32 against 1.2e-2 at order 2.
+3. **Positivity** (2D, N = 24, 14 maps up to grid lines 3.6 degrees apart
+   and distortions at 4 and 2 cells per wavelength): `T` positive definite
+   in every case for both forms. `Averaged` came closest to zero, 0.0045
+   against 0.022 for the smallest eigenvalue of `kappa`, on a rough map
+   with grid lines 4.5 degrees apart; `Collocated` had 0.054 there.
+4. **Sparse average instead of `D^{-1}`** (`[1, 22, 1]/24`): still order
+   4, symmetric in `P` only up to 5.8e-8 at N = 128. Not exact, so not
+   offered (E.2).
+5. **Uniform affine grids:** the star is exactly symmetric in the
+   cell-by-cell pairing as well (round-off).
+6. **1D walls** (`walls1d.py`, the 3 x 4 block of the first SBP study, map
+   `x = (e^{1.2 s} - 1)/(e^{1.2} - 1)`, N = 32 to 512): `K1 S` and
+   `S~^{-1} K0` against true dual cochains at rate 2 in the wall rows and 4
+   inside; Poisson at rate 3.0 with Dirichlet and with Neumann data
+   (1.3e-7 at N = 512).
+
+Not measured yet: three dimensions, 2-forms in 3D, walls with cross terms,
+order 6, materials, the library's stiffness-optimized tables. Step 1 does
+these before any library code.
+
+## D. Where it sits next to the other high-order stars
+
+| | `HighOrder` `Full` | `HighOrder` `Sbp` | MGD `CrossPaired` | this star |
+|---|---|---|---|---|
+| Geometries | rectilinear | rectilinear | all | all |
+| Construction | reduction | mass by quadrature | projection, exact integrals | projection, quadrature |
+| Symmetric in | cell pairing | cell pairing | cross pairing of the bases | cross pairing `P` of the deconvolutions |
+| Positive definite | yes | yes | yes | `Collocated` always, `Averaged` checked |
+| Dual side holds | cell integrals | norm-weighted values | cell integrals | cell integrals |
+| Order in rows next to a wall | 1, or 2 on shifted layouts | 2 / 3 | 4 / about 4 to 6 | 2 / 3 |
+| Poisson on bounded grids | 2 or 3 | 3 / 4 | 4 / 6 | 3 / 4 (1D measured at order 4) |
+| Materials | no | no | yes | yes |
+| Mass matrix row, 3D 1-forms on a map, order 4 | n/a | n/a | about 735 | 77 (`Averaged`) |
+| Pairing | identity | identity | banded, condition number about 2 | `D`, symbol in `[1, 7/6]` per axis |
+| `star_0` mass | diagonal | diagonal | banded | diagonal |
+
+On a rectilinear grid the mass matrix of this star is the `Sbp` star
+(a regression test, H.2), so `Sbp` gains a reading with cell integrals on
+the dual side, and through this scheme a mapped-grid and a material
+version.
+
+## E. The star
+
+### E.1 Options and API (proposal, J.1 to J.3)
+
+```cpp
+enum class HodgeScheme { ..., Collocation };
+enum class CollocationVariant { CrossPaired, Mass };
+enum class MetricStencil { Averaged, Collocated };
+struct HodgeOptions {
+    ...
+    CollocationVariant collocation_variant = CollocationVariant::CrossPaired;
+    MetricStencil metric_stencil = MetricStencil::Averaged;
+    static HodgeOptions collocation(int order = 4,
+                                    CollocationVariant variant = CollocationVariant::CrossPaired,
+                                    MetricStencil stencil = MetricStencil::Averaged);
+};
+```
+
+- `order` 4 or 6 (`effective_order()` default 4); 2 throws `TypeError` and
+  points to `MetricAveraged` (J.7).
+- `CrossPaired` (default): the star between cell integrals of B.2.
+  `Mass`: the star `D M`, whose range side holds norm-weighted values; on
+  rectilinear grids the `Sbp` star.
+- `HodgeStar::mass()` gives `D M` for both variants and
+  `HodgeStar::cross_pairing()` gives `P` for `CrossPaired`, as for the MGD
+  star. `CrossPairing::create(space, HodgeOptions)` is added next to the
+  existing `(space, order)` overload, which stays the MGD pairing (J.11).
+- `sparse_from`: `Primal` only; `Dual` throws (J.6).
+- Python mirrors of all of it.
+
+### E.2 Directions and solves
+
+| Variant | Primal to dual | Dual to primal |
+|---|---|---|
+| `CrossPaired` | `A_{A^c} T G`: one sparse product, then a 1D pairing solve along each of the `n - k` axes of the dual cell | `M^{-1} P^T`: one sparse product, then CG with `M` |
+| `Mass` | `D M`, sparse | `M^{-1} D`, CG |
+
+- **Pairing solves on periodic axes:** a fixed-degree Chebyshev polynomial
+  in `D` on the known interval of its symbol, applied matrix free (J.4).
+  The star is then exactly linear, the same polynomial serves the
+  transpose, and the pairing in which the star is exactly symmetric is
+  `G (x) q(D)^{-1}` with `q` that polynomial, equal to `P` to round-off at
+  about 12 terms.
+- **Pairing solves on bounded axes:** `S~` is banded and not symmetric
+  next to the walls. A banded LU along pencils where the axis is on one
+  rank, GMRES on the assembled 1D factor otherwise, sharing the
+  tensor-product solve code that step 4 of the MGD plan adds for its own
+  pairing. Step 1 checks whether a fixed polynomial also converges with
+  the wall rows.
+- **CG with `M`:** Jacobi by default, the assembled-`M` ILU that `Sbp`
+  uses when Jacobi stalls (3D, order 6).
+- `assemble()`: the `Mass` star assembles. The `CrossPaired` star throws
+  in both directions, like the MGD one; block and mixed formulations use
+  `mass()` and `cross_pairing()`.
+- The sparse-average form (C.4) is not offered: it is not exactly
+  symmetric in any pairing.
+
+### E.3 Degrees, layouts, sizes
+
+- Every degree `k = 0..n` in 1 to 3 dimensions, both grid mappings, both
+  orientations, bundle-valued forms componentwise, the 2D
+  1-form/`(n-1)`-form readings as for the metric-averaged star.
+- Periodic axes, and bounded axes with the `UniformPrimal` or
+  `UniformDual` layout; the shifted layouts throw, as for `Sbp`.
+- Minimum cells per bounded axis and topology stencil width: those of
+  `Sbp`, widened by the interpolation where cross terms exist (fixed in
+  step 1). Assembled matrices use global COO indices, so only the
+  matrix-free kernels of the last step need wide ghost layers.
+
+### E.4 Walls and natural data
+
+- The primal-sourced mass matrix reads no boundary data.
+- **Forward (`CrossPaired`, primal to dual):** the wall rows of `G` are the
+  values of the result on the extended dual boundary cells. Proposal
+  (J.12): the star writes them as the natural data of its result, so that
+  `d~` of the result is right next to the walls and the nested
+  codifferential equals `M^{-1} d^T M` there too. (The MGD cross-paired
+  star needs these data as input instead, and its nested Dirichlet problem
+  is first order without them.)
+- **Inverse (dual to primal):** reads the natural data of its argument
+  through the wall columns of `P^T`, affine, as the MGD star does.
+- Natural and essential data on the dual side are ordinary de Rham data
+  (cell integrals), not norm-weighted values. The `TODO.md` item on
+  `NaturalCondition::value` with `Sbp` does not arise for `CrossPaired`.
+
+### E.5 Geometries
+
+- `RectilinearGeometry` (uniform layouts) and every `GridMappedGeometry`
+  with reference-centre dual vertices. Barycentric dual vertices throw
+  `TypeError`: the dual cells must be the images of the reference dual
+  boxes.
+- The metric is read through `grid_jacobian()`, so polynomial geometries
+  of low degree keep the order (their element Jacobians jump at exactly
+  the points where this star reads the metric). Sixth-order differences
+  cap order 6 there at about 6; step 1 measures it.
+- Orthogonal maps: `Averaged` has a diagonal `T` and needs no positivity
+  check. Stretched (separable) maps reduce to a tensor product of 1D
+  factors with metric weights.
+
+### E.6 Materials
+
+- A scalar multiplies `kappa` at the points; diagonal and full tensors act
+  on the proxies as in the metric-averaged star (`J^{-1} K J^{-T} det J`
+  on 1-form proxies, `J^T K J / det J` on fluxes), using the per-point
+  `K[A][B]` table of the Galerkin kernel.
+- The inverse direction solves with the same `M` (no reciprocal material
+  is needed: `star_w^{-1}` is the exact inverse).
+- Smooth materials keep the order. Piecewise-constant materials are read
+  as the mean of the cells that meet at a point and limit the order, as
+  for every high-order star.
+
+## F. Implementation
+
+### F.1 Tables
+
+`tools/generate_sbp_star.py` already emits `S`, `Hc`, `Hn` and
+`A = S^T Hc S`. It gains, per layout and order:
+
+- `S~` (wall rows and interior row), from `Dn = Hn^{-1} (B - Q)^T`;
+- the wall rows of the two interpolations (nodes to points and back),
+  chosen in step 1;
+- the Chebyshev interval of `D` and the number of terms for round-off.
+
+Exact rationals where the block is unique, as now. The interior rows are
+the stencils of B.1 and B.3.
+
+### F.2 Assembly
+
+A new `src/stag/collocation.*`, with the loop structure and index
+handling of `metric_averaged.cpp` and the global COO helper
+(`global_index.hpp`):
+
+- `R = T G` (sparse, rows at the points of each component, wall points
+  included) and `M = G^T H R`, from per-axis table rows and the point
+  values of `kappa` (`grid_jacobian`, `minor_det`, material table);
+- `P^T = G^T H (x) S~` and the per-axis factors `S~` for the solves;
+- the positivity check of `Averaged` on the scaled `M` (the existing
+  diagonal-dominance test, then the Lanczos estimate).
+
+### F.3 Operators
+
+- `HodgeStar` with `HodgeScheme::Collocation`: four modes (two variants,
+  two directions) as compositions of the assembled pieces and the pairing
+  solves; `apply_transpose` composes the transposes (the polynomial is
+  its own transpose; the banded LU has a transposed solve).
+- `CrossPairing` and `InnerProduct` as in pull request 81, reading the
+  scheme from the options.
+- `codifferential()` and `hodge_laplacian()` with this scheme: built as
+  `M_{k-1}^{-1} d^T M_k` (J.12), which is the nested form exactly and has
+  one solve, none for 1-forms.
+
+### F.4 Cost
+
+Entries per row of `M` in the interior, order 4 (order 6 in brackets),
+`Averaged`, on a non-orthogonal map:
+
+| | 2D | 3D |
+|---|---|---|
+| `k = 0` | 1 | 1 |
+| `k = 1` | 41 | 77 (209) |
+| `k = 2` | 25 | 385 |
+| `k = 3` | | 125 |
+
+On orthogonal maps and rectilinear grids only the diagonal blocks remain
+(5, 25, 125). `Collocated` is several times wider in the middle degrees
+(2D 1-forms: 113). The forward `CrossPaired` star applies `R` (2D
+1-forms: 27 entries per row) and the 1D solves, and never needs `M`.
+
+### F.5 Fast paths (last step)
+
+Fused matrix-free Kokkos kernels for `R`, `M` and their transposes (the
+`TODO.md` item on the factored `Sbp` kernel is the rectilinear case),
+several polynomial sweeps per ghost exchange, and the distributed pencil
+solves shared with the MGD plan.
+
+## G. Everything else
+
+1. **Boundary star:** the codimension-1 version on boundary faces, with
+   the surface metric, so natural data convert at the same order.
+2. **Interior product, Lie derivative, `ProxyReconstruction`:** unchanged;
+   with `CrossPaired` both sides hold cell integrals, so they keep their
+   order on dual-hosted forms.
+3. **Solvers:** the documented route for problems with essential data is
+   the block form with `mass()` and `cross_pairing()`, as for the MGD
+   star; step 3 measures the nested form with the natural data of E.4.
+4. **`Sbp`:** stays as it is. Its docs gain the cross-paired reading and a
+   pointer to this scheme for mapped grids and materials; the statement
+   that summation-by-parts stars are ruled out on curvilinear grids
+   (theory page, `TODO.md`) is replaced.
+5. **Curvilinear plan B.5 item 4** (high-order stars on general orthogonal
+   maps): covered by this scheme if Chris agrees (J.9).
+6. **Uniform affine grids:** the sparse-average form is exactly symmetric
+   in the cell pairing there (C.5). Recorded in `TODO.md` as a possible
+   later special case, not planned.
+7. **Checkpointing:** nothing to store. **DMPlex:** out of scope
+   (tensor-product construction).
+
+## H. Tests
+
+Dimensions 1 to 3, both grid mappings, both orientations, periodic and
+bounded axes, 1, 2 and 4 ranks, grids that hold the stencil width per rank.
+
+1. **Tables:** accuracy conditions of `S`, `S~` and the interpolation wall
+   rows; the SBP identity `Hc Dc + (Hn Dn)^T = B`; positivity of the norms.
+2. **`Sbp` regression:** on rectilinear grids the `Mass` variant equals
+   `HighOrderVariant::Sbp` to round-off, orders 4 and 6, both layouts.
+3. **Identities:** `P^T star = D M`, symmetric positive definite up to the
+   signs; `P_k^T d~ = +- d^T P_{k+1}^T`; `star star = +-1`; the nested
+   codifferential equals `M^{-1} d^T M`; apply / transpose / assemble
+   agreement; `CrossPaired` `assemble()` throws; capability contract
+   (`tests/test_contract.cpp`).
+4. **Uniform affine grid:** the star is symmetric in the cell-by-cell
+   pairing; on an orthogonal map `Averaged` builds without the check and
+   has no cross blocks.
+5. **Positivity:** `Collocated` builds on a strongly sheared, rough map
+   where the `Averaged` check refuses.
+6. **Convergence:** star of the de Rham map against the de Rham map of
+   the continuum star on the other complex, both directions; Poisson and
+   the Hodge Laplacian of 1-forms, primal- and dual-hosted, essential and
+   natural data; Maxwell eigenvalues in 2D; the maps of
+   `tests/mapped_common.hpp` (analytic, CG 1 and CG 3 through
+   `grid_jacobian`). Rates recorded in the docs.
+7. **Materials:** a constant tensor reproduces a linear change of
+   variables; a smooth material keeps the order.
+8. **Python:** mirrors, both variants, one convergence check.
+9. **Runtime:** identities on small grids in CTest, 1D and 2D rates in
+   CTest, 3D rate tables in the convergence executable (as decided for the
+   MGD plan).
+
+## I. Documentation and order of work
+
+Documentation as `AGENTS.md` asks, in each step's pull request:
+`linear-operators.rst` (a section for the scheme: construction, the two
+variants, the two metric stencils, walls, measured rates, the table of D),
+`pairings.rst` (the cross pairing of the deconvolutions, the inner
+product), `boundary-conditions.rst` (natural data of results),
+`solvers.rst`, the theory page (a section and a table row; the
+summation-by-parts paragraph gains the cross-paired reading), a figure of
+the staggered points and stencils in `make_figures.py`, README, `TODO.md`,
+`testing.rst`, `architecture.rst`, `AGENTS.md` layout table.
+
+Each step is its own pull request on a new branch, started on Chris's go:
+
+1. **Study and tables (offline, no library code).** In
+   `tools/studies/cross-paired-collocation/`: 3D and 2-forms; order 6;
+   the library's stiffness-optimized tables on both uniform layouts
+   (`S~`, its conditioning, polynomial or banded solves); interpolation
+   wall rows and 2D/3D walls with cross terms; the nested form with
+   essential and natural data; positivity in 3D; `grid_jacobian` on CG 1;
+   a smooth material. The generator emits the new table rows (the header
+   changes land with step 2). Findings and any change to this plan go into
+   the same pull request.
+2. **The star on periodic axes.** Scheme, options and Python; assembly of
+   `R`, `M`, `P` (F.2); both variants and directions with the polynomial
+   pairing solve; `Averaged` with its check; scalar materials; rectilinear
+   and mapped geometries; `mass()`, `cross_pairing()`, `CrossPairing`,
+   `InnerProduct`, `codifferential`, `hodge_laplacian`; H.2 to H.6 on
+   periodic grids; docs. Bounded axes throw.
+3. **Walls.** Both uniform layouts: wall rows of `S`, `S~`, `I`, the
+   norms, natural data of results and arguments (E.4), pairing solves on
+   bounded axes; H.1 and the bounded cases of H.2 to H.6;
+   `boundary-conditions.rst`.
+4. **`Collocated` stencil and tensor materials** (H.5, H.7).
+5. **Boundary star, fast paths, wrap-up.** G.1, F.5, the theory page and
+   comparison tables, the `Sbp` docs (G.4), `TODO.md`; delete this file.
+
+Steps 3 and 4 are independent of each other once step 2 is in.
+
+## J. Questions for Chris
+
+Each has a recommendation; the plan above assumes it.
+
+1. **Name and place.** A new `HodgeScheme::Collocation`
+   (recommended), an `order` on `HodgeScheme::MetricAveraged`, or a
+   mapped-grid extension of `HodgeScheme::HighOrder` with `Sbp`? The
+   order-2 metric-averaged star samples the metric differently (measured
+   diagonal), so it is not this scheme at order 2, and `HighOrder` is a
+   reduction star in its other variants.
+2. **Variants.** `CrossPaired` as the default and `Mass` selectable
+   (recommended), or `CrossPaired` only with `mass()` as the way to reach
+   `M`? `Mass` on a mapped grid is the summation-by-parts star that was
+   ruled out as a star on 2026-12-08; it costs nothing to expose, and its
+   docs would say what its dual side holds.
+3. **Metric stencil.** `Averaged` by default with the positivity check
+   and `Collocated` as the option the error message points to
+   (recommended); or `Collocated` only (no check anywhere, several times
+   wider, not diagonal on orthogonal maps); or `Averaged` only.
+4. **Pairing solve on periodic axes.** A fixed-degree polynomial in `D`,
+   exact to round-off, matrix free and exactly linear (recommended), or a
+   Krylov solve to `inverse_solver` tolerance as in pull request 81?
+5. **Walls.** The 4/2 and 6/3 summation-by-parts closures of the existing
+   tables on the two uniform layouts (recommended): cell integrals of
+   order 2 or 3 in the rows next to a wall, Poisson of order 3 or 4. Full
+   order at walls stays with the MGD stars.
+6. **Metric side.** Primal only, `sparse_from` `Dual` throws (recommended,
+   as for `Sbp`), or also the dual-sourced construction?
+7. **Orders.** 4 and 6; order 2 throws (recommended). An order-2
+   `Collocated` star would be a metric-averaged star with no positivity
+   check; it could be added later if wanted.
+8. **Polynomial geometries.** Metric from `grid_jacobian()`
+   (recommended), with the measured cap at order 6 documented.
+9. **Orthogonal maps.** Let this scheme be the high-order star on general
+   orthogonal maps of the curvilinear plan (B.5 item 4, decision O4), so
+   that item closes with step 2 here (recommended)? The alternative there
+   was a tensor-product extension of `Pam`/`Full`/`Sbp` with transverse
+   metric factors, which would be symmetric in the cell pairing only to
+   second order on stretched grids.
+10. **Materials.** Scalar in step 2 and tensors in step 4 (recommended).
+11. **`CrossPairing`.** Add `create(space, HodgeOptions)` and keep
+    `create(space, order)` for the MGD pairing (recommended), or change
+    the existing signature?
+12. **Natural data of results and the codifferential.** The forward star
+    writes the natural data of its result from the wall rows, and
+    `codifferential()` / `hodge_laplacian()` are built as
+    `M^{-1} d^T M` (recommended). An operator that sets boundary values
+    of its output is new in the library; the alternative is to leave them
+    to the caller as the MGD star does.
+13. **Test budget.** As for the MGD plan: identities everywhere on small
+    grids, 1D and 2D rates in CTest, 3D tables in the convergence
+    executable (recommended).

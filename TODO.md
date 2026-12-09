@@ -64,6 +64,14 @@ the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
 `AnalyticGeometry` `checkpoint_degree`); the cross-paired variant, the fast
 paths and the MGD boundary star and reconstruction are its remaining steps.
 
+`TODO-cross-paired-collocation-star.md` plans a second family of order 4
+and 6 for rectilinear and mapped geometries, the high-order form of the
+metric-averaged star: the mass matrix is a quadrature at the staggered
+points (the `Sbp` star on rectilinear grids), and a metric-free pairing
+built from the deconvolution stencils turns it into a star between cell
+integrals that is symmetric in that pairing. Its open questions are in its
+section J; the study is in `tools/studies/cross-paired-collocation/`.
+
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the device metric data of plan B.3 (with
   distributed CG nodes) would move them to Kokkos kernels.
@@ -141,7 +149,10 @@ paths and the MGD boundary star and reconstruction are its remaining steps.
   before the solve. Reading the space's scheme there would need the space
   to know its stars.
 - `Sbp` has no material version, and no mapped-grid version (ruled out for
-  curvilinear grids, see `docs/theory/hodge-star-constructions.md`).
+  curvilinear grids on 2026-12-08, see
+  `docs/theory/hodge-star-constructions.md`;
+  `TODO-cross-paired-collocation-star.md` plans both through a cross
+  pairing that gives its dual side cell integrals).
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
