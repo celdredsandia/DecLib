@@ -489,6 +489,24 @@ The four reconstructions on blocks:
    with :math:`\tau = (\sum_{l<L} |\beta_L - \beta_l| / (L-1))^2` and
    :math:`\epsilon` scaled as for the pencils (``weno_epsilon``).
 
+``ExtrusionStencil::Directional`` keeps the blocks and replaces the
+multi-resolution weights of WENO3 and WENO5 with the directional
+candidates of Dumbser and Käser (J. Comput. Phys. 221, 2007). With
+:math:`L = 1` (WENO3) or 2 (WENO5), there are :math:`2n + 1` candidates of
+total degree :math:`2L`, all exact on the upwind cell :math:`C`:
+
+* the central one, :math:`q_L` on the block centred at :math:`C`;
+* :math:`2n` one-sided ones, on the blocks shifted by :math:`\pm L` along
+  each axis (clamped where a wall would be crossed).
+
+The weights are
+:math:`\omega_s \propto \lambda_s / (\sigma_s + \epsilon)^4`, with
+:math:`\lambda = 10^5` for the central candidate and 1 for the others, and
+:math:`\sigma_s` the indicator :math:`\beta` of the candidate. On smooth
+data the central candidate carries almost all of the weight, so the
+orders are those of ``Block``. Centered and Upwind are the same as for
+``Block``.
+
 At a wall, a block that would cross the wall is shifted inward, with one
 exception: along :math:`b`, the cells beyond the wall upstream of the face
 hold the exterior values and are read as inflow data, as for the pencils.
@@ -507,8 +525,10 @@ The following raise ``TypeError`` with block stencils:
 * irregular layouts on a bounded axis;
 * bounded axes with fewer than :math:`2L + 1` cells.
 
-The stencil width is 3 for WENO5 and 2 otherwise (the velocity order can
-ask for more).
+``Directional`` has the same restrictions. The stencil width is 3 for WENO5
+and 2 otherwise with ``Block``, and 5 for WENO5 and 3 for WENO3 with
+``Directional``, whose one-sided blocks reach :math:`2L` cells past the
+upwind cell (the velocity order can ask for more).
 
 Measured rates of :math:`i_X \alpha` with velocity order 6, periodic grids
 (``declib_interior_convergence ... block``):
@@ -538,9 +558,14 @@ The centered block reconstruction is fourth order: averaging :math:`q_2`
 from both sides gives the symmetric four-cell interpolation along
 :math:`b`. On an open box with inflow data in 2D (32 to 64 cells), the WENO3
 blocks reach 3.0 to 3.3 for :math:`i_X \alpha` and 2.4 to 2.6 for
-:math:`L_X \alpha`, where the pencils reach 1.9 to 2.1 and 1.0 to 1.5. The
+:math:`L_X \alpha`, where the pencils reach 1.9 to 2.1 and 1.0 to 1.5.
+``Directional`` gives the same rates on smooth data (within 0.1),
+periodic and on the open box. For a square advected diagonally, the face
+values of both block stencils overshoot the upwind range by 2 to 9% of the
+jump at the corners, where the pencils stay within 0.2%. The
 cost per face is that of the blocks: up to :math:`5^3 = 125` cells and 35
-coefficients for WENO5 in 3D, against 6 cells for a pencil.
+coefficients for WENO5 in 3D (425 cells for ``Directional``), against 6
+cells for a pencil.
 
 .. code-block:: cpp
 

@@ -626,6 +626,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.switch_width = width;
     if (stencil == "pencil") o.stencil = ExtrusionStencil::Pencil;
     else if (stencil == "block") o.stencil = ExtrusionStencil::Block;
+    else if (stencil == "directional") o.stencil = ExtrusionStencil::Directional;
     else throw py::value_error("unknown extrusion stencil " + stencil);
     return ExtrusionScheme::create(o);
 }

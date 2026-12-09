@@ -1354,6 +1354,121 @@ KOKKOS_INLINE_FUNCTION void block_side(const IxGrid& g, const IxDir& d, int c, c
         }
 }
 
+// Dumbser-Kaeser directional WENO on blocks (ExtrusionStencil::Directional):
+// the candidates are the degree-2L polynomials on the central block and on
+// the 2n one-sided blocks shifted by +-L along each axis (shifts clamped to
+// stay in range at walls), all matching the cell C exactly. Weights
+// lambda_s / (sigma_s + eps)^4 with lambda = 1e5 for the central block and 1
+// for the others, sigma_s = beta(p_s) (Dumbser and Kaeser, J. Comput. Phys.
+// 221, 2007). The cells of all candidates form one list (a cross of blocks).
+inline constexpr Scalar dk_central_weight = 1e5;
+inline constexpr int dk_power = 4;
+inline constexpr int ix_dk_box = 729; // (4L + 1)^n for L = 2, n = 3
+
+KOKKOS_INLINE_FUNCTION void block_side_directional(const IxGrid& g, const IxDir& d, int c, const int* jC, int sigma,
+                                                   int L, Scalar eps, const Scalar* A, const Scalar* AE,
+                                                   const Scalar* ma, Scalar wf, Scalar wd, BlockPlan& P)
+{
+    const BlockRange range = block_range(g, d, sigma);
+    const int w = 2 * L + 1, W = 4 * L + 1;
+    // Index of offset o (in -2L..2L per axis) in the plan, or -1 before it is gathered.
+    short where[ix_dk_box];
+    int box = 1;
+    for (int a = 0; a < g.n; ++a) box *= W;
+    for (int q = 0; q < box; ++q) where[q] = -1;
+    auto cell_of = [&](const int* o) {
+        int key = 0, f = 1;
+        for (int a = 0; a < g.n; ++a, f *= W) key += (o[a] + 2 * L) * f;
+        if (where[key] >= 0) return int(where[key]);
+        const int m = P.ncell++;
+        where[key] = static_cast<short>(m);
+        int jdx[3] = {jC[0], jC[1], jC[2]};
+        for (int a = 0; a < g.n; ++a) jdx[a] += o[a];
+        P.ext[m] = 0;
+        P.lam[m] = 0;
+        P.dlam[0][m] = 0;
+        P.dlam[1][m] = 0;
+        if (!in_box(g.al, jdx)) {
+            P.aidx[m] = -1;
+            P.ainv[m] = 0;
+            P.v[m] = 0;
+        } else if (!block_inside(g, d, d.b, jdx[d.b])) {
+            P.aidx[m] = -1;
+            P.ainv[m] = 0;
+            P.ext[m] = 1;
+            P.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+        } else {
+            const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
+            P.aidx[m] = idx;
+            P.ainv[m] = Scalar(1) / ma[g.mal.index(jdx[0], jdx[1], jdx[2], d.ma_slot)];
+            P.v[m] = A ? A[idx] * P.ainv[m] : Scalar(0);
+        }
+        return m;
+    };
+    const int zero[3] = {0, 0, 0};
+    (void)cell_of(zero); // the upwind cell first
+    const unsigned emask = d.alpha_dual ? (~d.a_mask & ((1u << g.n) - 1u)) : d.a_mask;
+    const int nc = g.blk_ncoef[L], ncell = g.blk_ncell[L];
+    const Scalar* H = g.blk + (L == 2 ? g.blk_h2 : g.blk_h1);
+    Scalar ef[ix_block_coef], ed[2][ix_block_coef];
+    for (int i = 0; i < nc; ++i) {
+        ef[i] = block_functional(g, i, d.b, sigma, d.t_span, -1);
+        for (int t = 0; t < P.nax; ++t) ed[t][i] = Scalar(2) * block_functional(g, i, d.b, sigma, d.t_span, P.pax[t]);
+    }
+    // Candidate s: shift, coefficients, indicator and weight; then spread.
+    const int ns = 1 + 2 * g.n;
+    Scalar omega[7], wsum = 0;
+    int shifts[7][3];
+    for (int s = 0; s < ns; ++s) {
+        int* sh = shifts[s];
+        for (int a = 0; a < 3; ++a) sh[a] = a < g.n ? block_shift(range, a, jC[a], L) : 0;
+        if (s > 0) {
+            const int a = (s - 1) / 2, dir = (s - 1) % 2 == 0 ? -1 : 1;
+            // The one-sided block along a, clamped to the shifts that stay in range.
+            const int lo = Kokkos::max(-L, range.lo[a] - jC[a] + L), hi = Kokkos::min(L, range.hi[a] - jC[a] - L);
+            sh[a] = Kokkos::min(Kokkos::max(dir * L, lo), hi);
+        }
+        const Scalar* M = g.blk + g.blk_off[(emask * 3 + L) * ix_block_codes + block_code_dev(sh, g.n)];
+        Scalar cs[ix_block_coef];
+        for (int i = 0; i < nc; ++i) cs[i] = 0;
+        for (int q = 0; q < ncell; ++q) {
+            int o[3] = {0, 0, 0}, rest = q;
+            for (int a = 0; a < g.n; ++a) {
+                o[a] = sh[a] - L + rest % w;
+                rest /= w;
+            }
+            const Scalar x = P.v[cell_of(o)];
+            for (int i = 0; i < nc; ++i) cs[i] += M[i * ncell + q] * x;
+        }
+        const Scalar sg = block_quad(H, cs, nc) + eps;
+        Scalar den = 1;
+        for (int r = 0; r < dk_power; ++r) den *= sg;
+        omega[s] = (s == 0 ? dk_central_weight : Scalar(1)) / den;
+        wsum += omega[s];
+    }
+    for (int s = 0; s < ns; ++s) {
+        const Scalar ws = omega[s] / wsum;
+        const int* sh = shifts[s];
+        const Scalar* M = g.blk + g.blk_off[(emask * 3 + L) * ix_block_codes + block_code_dev(sh, g.n)];
+        for (int q = 0; q < ncell; ++q) {
+            int o[3] = {0, 0, 0}, rest = q;
+            for (int a = 0; a < g.n; ++a) {
+                o[a] = sh[a] - L + rest % w;
+                rest /= w;
+            }
+            Scalar f = 0, dd[2] = {0, 0};
+            for (int i = 0; i < nc; ++i) {
+                const Scalar mq = M[i * ncell + q];
+                f += ef[i] * mq;
+                for (int t = 0; t < P.nax; ++t) dd[t] += ed[t][i] * mq;
+            }
+            const int m = cell_of(o);
+            P.lam[m] += wf * ws * f;
+            for (int t = 0; t < P.nax; ++t) P.dlam[t][m] += wd * ws * dd[t];
+        }
+    }
+}
+
 // The block plan of the flux through the target at p along d, component c;
 // velocities as in make_plan.
 KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, const IxDir& d, int c, const int* p,
@@ -1394,7 +1509,11 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
     }
     const int mode = g.kind == ReconUpwind ? BlockUpwind : g.kind == ReconWeno3 ? BlockWeno3 : BlockWeno5;
     const bool left = P.ud[0] >= Scalar(0);
-    block_side(g, d, c, left ? jl : jr, left ? 1 : -1, mode, eps, A, AE, ma, Scalar(1), Scalar(1), P);
+    if (g.blk_dir && mode != BlockUpwind)
+        block_side_directional(g, d, c, left ? jl : jr, left ? 1 : -1, mode == BlockWeno5 ? 2 : 1, eps, A, AE, ma,
+                               Scalar(1), Scalar(1), P);
+    else
+        block_side(g, d, c, left ? jl : jr, left ? 1 : -1, mode, eps, A, AE, ma, Scalar(1), Scalar(1), P);
 }
 
 // sum_q u_q W_q[m]: the coefficient of the density of cell m in the flux.
@@ -3002,8 +3121,9 @@ std::shared_ptr<_p_Vec> flux_measure_table(const MappedGeometry& geom, const IxG
 
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order, int upwind_switch,
-                                    Real switch_width, bool block)
+                                    Real switch_width, int stencil)
 {
+    const bool block = stencil != 0;
     const DiscreteManifold& M = aspace.manifold();
     const int n = M.dimension();
     TopologyInfo info;
@@ -3157,8 +3277,11 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
                 const unsigned emask = d.alpha_dual ? stag::complement(d.a_mask, n) : d.a_mask;
                 masks |= 1u << emask;
             }
-        tables = std::make_unique<BlockTables>(make_block_tables(n, L, masks, g.periodic));
+        // Directional candidates shift along periodic axes too.
+        const int bounded[3] = {0, 0, 0};
+        tables = std::make_unique<BlockTables>(make_block_tables(n, L, masks, stencil == 2 ? bounded : g.periodic));
         g.block = 1;
+        g.blk_dir = stencil == 2 ? 1 : 0;
         g.blk_L = L;
         for (int l = 0; l < 3; ++l) {
             g.blk_ncoef[l] = tables->ncoef[l];

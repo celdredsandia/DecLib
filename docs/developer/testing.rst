@@ -244,7 +244,11 @@ machines with fewer cores.
    above 2.6, WENO5 above 4.5, 4.2 in 3D); the Lie derivative on an open
    box with inflow data (WENO5 above 2.5); WENO5 above fourth order on the
    perturbed map and its cubic interpolant; the frozen linearization
-   reproducing the action; and the ``TypeError`` cases.
+   reproducing the action; the directional candidates
+   (:cpp:enumerator:`declib::ExtrusionStencil::Directional`) at the orders
+   of the blocks, and every stencil keeping face values near the range of
+   the upwind values for a square advected diagonally; and the
+   ``TypeError`` cases.
 ``test_curvilinear_extrusion.cpp``
    The extrusion interior product and the Lie derivative on structured
    mapped geometries (run on the reference grid): the identity map gives

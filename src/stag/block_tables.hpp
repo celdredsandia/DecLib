@@ -21,7 +21,7 @@
 
 namespace declib::detail {
 
-inline constexpr int ix_block_cells = 125; // cells of the widest block (5^3)
+inline constexpr int ix_block_cells = 425; // cells of the widest plan: the central 5^3 block and six one-sided ones
 inline constexpr int ix_block_coef = 35;   // coefficients of degree 4 in three dimensions
 inline constexpr int ix_block_codes = 125; // shift codes: sum_a (s_a + 2) 5^a
 

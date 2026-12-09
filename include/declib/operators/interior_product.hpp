@@ -126,7 +126,22 @@ enum class ExtrusionStencil {
      * irregular layouts (stag::AxisLayout other than UniformPrimal on a
      * bounded axis), and bounded axes with fewer than 5 cells (WENO5) or 3.
      */
-    Block
+    Block,
+    /**
+     * @brief Blocks with the directional WENO candidates of Dumbser and Käser.
+     *
+     * As Block, except for WENO3 and WENO5 (\f$L = 1, 2\f$): the candidates
+     * are the polynomials of degree \f$2L\f$ on the central block and on
+     * the \f$2n\f$ one-sided blocks shifted by \f$\pm L\f$ along each axis
+     * (clamped at walls), all matching the upwind cell exactly, with weights
+     * \f$\omega_s \propto \lambda_s / (\sigma_s + \epsilon)^4\f$,
+     * \f$\lambda = 10^5\f$ for the central block and 1 for the others,
+     * \f$\sigma_s\f$ the smoothness indicator of Block (J. Comput. Phys.
+     * 221, 2007). Centered and Upwind are those of Block. The one-sided
+     * blocks reach \f$2L\f$ cells past the upwind cell, so the stencil width
+     * is 3 for WENO3 and 5 for WENO5. Same restrictions as Block.
+     */
+    Directional
 };
 
 /**
@@ -349,7 +364,8 @@ public:
     /**
      * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3` or
      *        `extrusion-weno5`, with `-u4` or `-u6` appended for a velocity order above 2,
-     *        `-tanh` or `-algebraic` for a smooth upwind switch and `-block` for block stencils.
+     *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
+     *        block stencils.
      */
     [[nodiscard]] std::string name() const override;
     [[nodiscard]] bool supports(VectorRepresentation x, const FormType& form,

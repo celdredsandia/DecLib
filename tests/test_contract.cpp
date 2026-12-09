@@ -230,6 +230,40 @@ TEST(Contract, BlockInteriorProducts)
             }
 }
 
+TEST(Contract, DirectionalInteriorProducts)
+{
+    // ExtrusionStencil::Directional (WENO3 and WENO5, frozen weights) and its
+    // Lie derivative in 2D, periodic and with walls. The one-sided blocks
+    // reach 5 cells, so 10 cells per axis keep 5 per rank on 4 ranks.
+    auto with_dir = [](Reconstruction r) {
+        ExtrusionScheme::Options o;
+        o.reconstruction = r;
+        o.stencil = ExtrusionStencil::Directional;
+        return ExtrusionScheme::create(o);
+    };
+    const int n = 2;
+    for (const auto& m : mappings)
+        for (bool periodic : {true, false}) {
+            const auto M = test::make_manifold(n, 10, periodic, m, 1, PETSC_COMM_WORLD, 5);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const Form X = test::random_form(XS);
+            for (int k = 1; k <= n; ++k)
+                for (Orientation o : orientations) {
+                    const auto V = M->space(k, o);
+                    if (!periodic && V->cells().complex == Complex::Dual) continue;
+                    const Form a = test::random_form(V);
+                    for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
+                        check_linear_contract(InteriorProduct::create(XS, V, with_dir(r))->linearization(X, a),
+                                              "directional " + label(n, m, periodic, kname("i_X on ", k, o)) + " " +
+                                                  with_dir(r)->name());
+                }
+            const auto V = M->space(1, primal_of(m));
+            test::check_nonlinear_contract(*LieDerivative::create(X, V, with_dir(Reconstruction::WENO5)),
+                                           test::random_form(V),
+                                           "directional " + label(n, m, periodic, "Lie derivative k=1"));
+        }
+}
+
 TEST(Contract, NonlinearOperators)
 {
     for (int n = 1; n <= 3; ++n)

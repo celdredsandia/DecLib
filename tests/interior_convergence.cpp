@@ -20,7 +20,7 @@
 // "polynomial1" and "polynomial2" for degrees 1 and 2) or
 // "annulus" (polar or cylindrical coordinates on r in [1, 2], theta in
 // [0, pi/2], with inflow data; grid gives the reference layout, lengths
-// ignored), and stencil "pencil" (default) or "block" (ExtrusionStencil). On
+// ignored), and stencil "pencil" (default), "block" or "directional" (ExtrusionStencil). On
 // mapped geometries the extrusion runs on the reference grid.
 #include <cstdlib>
 #include <cstring>
@@ -156,6 +156,7 @@ int main(int argc, char** argv)
         aniso = argc > 7 && std::strcmp(argv[7], "aniso") == 0;
         geometry = argc > 8 ? argv[8] : "rectilinear";
         if (argc > 9 && std::strcmp(argv[9], "block") == 0) stencil = ExtrusionStencil::Block;
+        if (argc > 9 && std::strcmp(argv[9], "directional") == 0) stencil = ExtrusionStencil::Directional;
         if (geometry == "perturbed" || geometry.rfind("polynomial", 0) == 0) periodic = true;
         if (geometry == "annulus") periodic = false;
         const GridMapping m = twisted ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
