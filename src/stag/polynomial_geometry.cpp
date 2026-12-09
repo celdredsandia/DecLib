@@ -28,11 +28,21 @@ std::vector<Real> local_nodes(int degree)
     switch (degree) {
     case 1: return {0, 1};
     case 2: return {0, Real(0.5), 1};
+    // Degrees 3 to 5: the Gauss-Lobatto points of degree + 1 nodes, mapped to [0, 1].
     case 3: {
         const Real d = Real(0.5) / std::sqrt(Real(5));
         return {0, Real(0.5) - d, Real(0.5) + d, 1};
     }
-    default: throw Error("PolynomialGeometry: the degree must be 1, 2 or 3, not " + std::to_string(degree));
+    case 4: {
+        const Real d = Real(0.5) * std::sqrt(Real(3) / Real(7));
+        return {0, Real(0.5) - d, Real(0.5), Real(0.5) + d, 1};
+    }
+    case 5: {
+        const Real r = 2 * std::sqrt(Real(7)) / Real(21);
+        const Real d1 = Real(0.5) * std::sqrt(Real(1) / Real(3) + r), d2 = Real(0.5) * std::sqrt(Real(1) / Real(3) - r);
+        return {0, Real(0.5) - d1, Real(0.5) - d2, Real(0.5) + d2, Real(0.5) + d1, 1};
+    }
+    default: throw Error("PolynomialGeometry: the degree must be 1 to 5, not " + std::to_string(degree));
     }
 }
 
@@ -202,7 +212,7 @@ void PolynomialGeometry<Dim>::eval(const Real* xi, Real* x, Real* J, int depth) 
     Real shift[3] = {0, 0, 0};
     int e[3] = {0, 0, 0};
     Real width[3] = {1, 1, 1};
-    Real v[3][4] = {{1, 0, 0, 0}, {1, 0, 0, 0}, {1, 0, 0, 0}}, dv[3][4] = {};
+    Real v[3][6] = {{1, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0}}, dv[3][6] = {};
     for (int a = 0; a < Dim; ++a) {
         const AxisGrid& g = this->axes_[a];
         Real s = xi[a];

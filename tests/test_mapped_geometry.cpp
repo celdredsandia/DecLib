@@ -367,6 +367,12 @@ TEST(AnalyticGeometry, RejectsBadMaps)
     EXPECT_THROW((void)make({false, false, false}, Perturbed{2}.map(), true), Error);
     EXPECT_NO_THROW((void)make({true, true, false}, Perturbed{2}.map(), false));
     EXPECT_THROW((void)make({false, false, false}, MapFunction{}, false), Error);
+    for (int deg : {1, 6}) {
+        typename stag::AnalyticGeometry<2>::Options o;
+        o.map = Perturbed{2}.map();
+        o.checkpoint_degree = deg;
+        EXPECT_THROW((void)stag::AnalyticGeometry<2>::create(topology<2>({false, false, false}), o), Error) << deg;
+    }
 }
 
 // Saving a mesh with an analytic geometry stores the images of the
@@ -411,6 +417,40 @@ TEST(AnalyticGeometry, CheckpointRoundTrip)
                       1e-12);
         f->close();
     }
+    // A checkpoint degree above 2 stores the nodes of that interpolant too:
+    // without the map the mesh comes back as the polynomial geometry of that
+    // degree, much closer to the map than the degree-2 one.
+    for (int n = 2; n <= 3; ++n) {
+        const Perturbed pm{n};
+        Real err[2] = {0, 0};
+        for (int deg : {2, 5}) {
+            const auto M = analytic_manifold(n, {true, false, true}, [&](auto& opt) {
+                opt.map = pm.map();
+                opt.checkpoint_degree = deg;
+            });
+            {
+                auto f = CheckpointFile::open(PETSC_COMM_WORLD, path, FileMode::Write);
+                f->save(*M, "mesh");
+                f->close();
+            }
+            auto f = CheckpointFile::open(PETSC_COMM_WORLD, path, FileMode::Read);
+            const auto Mp = f->load_manifold("mesh");
+            const auto* pg = dynamic_cast<const stag::GridMappedGeometry<2>*>(&Mp->geometry());
+            const auto* pg3 = dynamic_cast<const stag::GridMappedGeometry<3>*>(&Mp->geometry());
+            ASSERT_TRUE(pg || pg3);
+            int got = 0;
+            if (n == 2) got = dynamic_cast<const stag::PolynomialGeometry<2>&>(Mp->geometry()).degree();
+            else got = dynamic_cast<const stag::PolynomialGeometry<3>&>(Mp->geometry()).degree();
+            EXPECT_EQ(got, deg) << "n=" << n;
+            err[deg == 5] = owned_diff(Mp->geometry().measure({P, n}), M->geometry().measure({P, n}), n, n);
+            // With the map: the analytic geometry, keeping its checkpoint degree.
+            const auto M2 = f->load_manifold("mesh", pm.map(), pm.jacobian());
+            if (n == 2) EXPECT_EQ(dynamic_cast<const stag::AnalyticGeometry<2>&>(M2->geometry()).checkpoint_degree(), deg);
+            else EXPECT_EQ(dynamic_cast<const stag::AnalyticGeometry<3>&>(M2->geometry()).checkpoint_degree(), deg);
+            f->close();
+        }
+        EXPECT_LT(err[1], 1e-3 * err[0]) << "n=" << n << " degree 2 " << err[0] << " degree 5 " << err[1];
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -427,7 +467,11 @@ MapFunction poly_map(int n, int p, Real eps = 0.05)
         Real v = 1;
         for (int b = 0; b < n; ++b) {
             const Real t = xi[b];
-            v *= p == 1 ? (1 + t) : p == 2 ? t * (1 - t) : t * (1 - t) * (t - Real(0.3));
+            Real q = p == 1 ? (1 + t) : t * (1 - t);
+            if (p >= 3) q *= t - Real(0.3);
+            if (p >= 4) q *= t - Real(0.7);
+            if (p >= 5) q *= t - Real(0.45);
+            v *= q;
         }
         for (int a = 0; a < n; ++a) x[a] = xi[a] + (a + 1) * eps * v;
     }, n);
@@ -464,12 +508,12 @@ Real max_abs_diff(const std::vector<Real>& a, const std::vector<Real>& b)
 TEST(PolynomialGeometry, IdentityReproducesRectilinear)
 {
     const std::vector<Layout> layouts{{UP, UP, UP}, {UD, UP, UD}, {SB, UP, SD}};
-    for (int deg = 1; deg <= 3; ++deg)
+    for (int deg = 1; deg <= 5; ++deg)
         for (int n = 1; n <= 3; ++n)
             for (const auto& per : boundary_cases(n))
                 for (const auto& u : layouts) {
-                    // In 3D: uniform primal cells, degrees 1 and 3 (2D covers the rest).
-                    if (n == 3 && (u[0] != UP || deg == 2)) continue;
+                    // In 3D: uniform primal cells, degrees 1, 3 and 5 (2D covers the rest).
+                    if (n == 3 && (u[0] != UP || deg % 2 == 0)) continue;
                     auto build = [&]<int Dim>() {
                         auto topo = topology<Dim>(per);
                         typename stag::RectilinearGeometry<Dim>::Options ro;
@@ -526,7 +570,7 @@ TEST(PolynomialGeometry, IdentityReproducesRectilinear)
 // ones at any point, and so do the primal measures.
 TEST(PolynomialGeometry, ReproducesPolynomialMaps)
 {
-    for (int deg = 1; deg <= 3; ++deg)
+    for (int deg = 1; deg <= 5; ++deg)
         for (int n = 1; n <= 3; ++n) {
             const MapFunction m = poly_map(n, deg);
             const auto G = polynomial_manifold(n, {false, false, false}, m, [&](auto& o) { o.degree = deg; });
@@ -556,14 +600,14 @@ TEST(PolynomialGeometry, ReproducesPolynomialMaps)
 // d R(w) = R(dw) up to quadrature error.
 TEST(PolynomialGeometry, DeRhamCommutesWithD)
 {
-    for (int deg = 1; deg <= 3; ++deg)
+    for (int deg = 1; deg <= 5; ++deg)
         for (DualPlacement place : {DualPlacement::ReferenceCentre, DualPlacement::Barycentric})
             for (int n = 1; n <= 3; ++n)
                 for (const auto& per : boundary_cases(n))
                     for (int k = 0; k < n; ++k)
                         for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
-                            // In 3D, degree 2 on every grid; degrees 1 and 3 on the periodic one.
-                            if (n == 3 && deg != 2 && !per[0]) continue;
+                            // In 3D, degree 2 on every grid; degrees 1, 3 and 5 on the periodic one.
+                            if (n == 3 && deg != 2 && (!per[0] || deg == 4)) continue;
                             bool periodic = true;
                             for (int a = 0; a < n; ++a) periodic = periodic && per[a];
                             if (o == Orientation::Twisted && !periodic) continue;
@@ -603,8 +647,9 @@ TEST(PolynomialGeometry, BarycentricDualCells)
                     << label(n, per) << " k=" << k;
             EXPECT_LT(local_diff(R->geometry().coordinates(D).local_vec(), B->geometry().coordinates(D).local_vec()), 1e-12);
         }
-    for (int deg = 1; deg <= 3; ++deg)
+    for (int deg = 1; deg <= 5; ++deg)
         for (int n = 2; n <= 3; ++n) {
+            if (n == 3 && deg == 4) continue; // cost
             const auto M = polynomial_manifold(n, {true, true, true}, Perturbed{n, 0.08}.map(), [&](auto& o) {
                 o.degree = deg;
                 o.dual_placement = DualPlacement::Barycentric;
@@ -664,8 +709,10 @@ TEST(PolynomialGeometry, RejectsBadNodes)
 {
     auto topo = topology<2>({true, false, false});
     typename stag::PolynomialGeometry<2>::Options o;
-    o.degree = 4;
-    EXPECT_THROW((void)stag::PolynomialGeometry<2>::interpolate(topo, identity(2), o), Error);
+    for (int deg : {0, 6}) {
+        o.degree = deg;
+        EXPECT_THROW((void)stag::PolynomialGeometry<2>::interpolate(topo, identity(2), o), Error) << deg;
+    }
     o.degree = 2;
     EXPECT_THROW((void)stag::PolynomialGeometry<2>::create(topo, std::vector<Real>(10, 0.0), o), Error);
     EXPECT_THROW((void)stag::PolynomialGeometry<2>::interpolate(topo, per_point(2, [](const Real* xi, Real* x) {
@@ -756,8 +803,9 @@ TEST(PolynomialGeometry, CheckpointRoundTrip)
 {
     if (!CheckpointFile::available()) GTEST_SKIP() << "built without HDF5";
     const std::string path = "polynomial_geometry_test.h5";
-    for (int deg = 1; deg <= 3; ++deg)
+    for (int deg = 1; deg <= 5; ++deg)
         for (int n = 1; n <= 3; ++n) {
+            if (n == 3 && deg == 4) continue; // cost
             const auto M = polynomial_manifold(n, {true, false, true}, Perturbed{n}.map(), [&](auto& o) {
                 o.degree = deg;
                 o.dual_placement = deg == 2 ? DualPlacement::Barycentric : DualPlacement::ReferenceCentre;

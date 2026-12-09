@@ -630,8 +630,20 @@ fine at order 4 and slow at order 6 in 3D.
 on the images of the reference dual boxes, an :math:`O(h^2)` change of the
 dual cells. ``GalerkinVariant::CrossPaired`` (a solve in both directions,
 cell integrals on both sides) and the MGD boundary star are not
-implemented yet. CG coordinates of degree :math:`r` cap the accuracy at
-order :math:`r + 1` (degree 3 for order 4).
+implemented yet.
+
+**Geometry.** The stars integrate on the mapped geometry as it is, so a
+problem posed on that geometry (data from fields evaluated at its points)
+converges at the star's order whatever the degree of its coordinates:
+order 6 on CG3, CG4 and CG5 interpolants of the same map gives the same
+errors (5.5 to 6.0). The degree :math:`r` of
+:cpp:class:`~declib::stag::PolynomialGeometry` coordinates limits how well
+the grid represents a given smooth domain: points and boundaries to
+:math:`O(h^{r+1})`, cell measures faster (on the annulus, 4.0 for degree 2
+and 6.0 for degree 3, round-off from degree 4 on 8 cells). Degrees 4 and 5
+match order 6 there, and an :cpp:class:`~declib::stag::AnalyticGeometry`
+built with ``checkpoint_degree`` 5 reloads from a checkpoint without its
+map at that accuracy.
 
 **Accuracy** (``test_mgd_star.cpp``, max norm, rates between the two
 grids):
@@ -656,10 +668,10 @@ grids):
      - 2
      - 4.0 to 5.0
      - 6.1 to 6.9
-   * - Poisson, 2D non-orthogonal analytic map and its CG3 interpolant (order 4, 16 to 32 cells), the analytic map at order 6 (24 to 48, not in CTest)
+   * - Poisson, 2D non-orthogonal analytic map and its CG3 interpolant (order 4, 16 to 32 cells), its CG5 interpolant at order 6 (12 to 24 cells; the analytic map 24 to 48, not in CTest)
      - 2
      - 3.8 to 4.0
-     - 5.5 to 5.9
+     - 5.5 to 6.0
    * - Poisson, 2D annulus, primal-hosted (32 to 64 cells; 24 to 48 at order 6)
      - 1.9
      - 3.9

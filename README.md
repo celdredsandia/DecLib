@@ -30,7 +30,7 @@ Implemented and tested on CPU (OpenMP backend):
   de Rham map that integrates a smooth form over cells.
 - Mapped (curvilinear) geometries: the image of a rectilinear reference grid
   under a smooth map given in C++ or Python (`AnalyticGeometry`), under
-  continuous piecewise-polynomial coordinates of degree 1–3
+  continuous piecewise-polynomial coordinates of degree 1–5
   (`PolynomialGeometry`), or through vertex coordinates (`VertexGeometry`),
   with measures, coordinates, de Rham maps and the interpolant integrated on
   the curved cells (tangents and normals follow each cell), dual vertices at

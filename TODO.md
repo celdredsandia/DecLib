@@ -57,11 +57,11 @@ mimetic Galerkin difference basis (the Whitney star is its order-2 member),
 on rectilinear and mapped geometries, high order up to walls: the mass
 matrix by default, and a cross-paired variant that keeps cell integrals on
 both grids and is symmetric in its own pairing, with a solve in each
-direction. Chris's decisions are in its section J. Step 1 is done: the MGD
-mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
-`HodgeStar::mass()`; CG coordinates of degree 4 and 5, the cross-paired
-variant, the fast paths and the MGD boundary star and reconstruction are
-its remaining steps.
+direction. Chris's decisions are in its section J. Steps 1 and 2 are done:
+the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
+`HodgeStar::mass()`, and CG coordinates of degree 4 and 5 (with
+`AnalyticGeometry` `checkpoint_degree`); the cross-paired variant, the fast
+paths and the MGD boundary star and reconstruction are its remaining steps.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the device metric data of plan B.3 (with
@@ -165,7 +165,7 @@ on dual-hosted spaces, with the convergence tests of
 ## Rectilinear and mapped geometries
 
 `TODO-curvilinear-geometry.md` plans curvilinear (mapped) geometries from an
-analytic map, vertex coordinates or CG coordinate fields of degree 1-3,
+analytic map, vertex coordinates or CG coordinate fields of degree 1-3 (now 1-5),
 stretched tensor-product spacing, three low-order non-diagonal Hodge stars
 (Galerkin, discrete geometric, metric-averaged) and extrusion
 reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids
@@ -173,12 +173,12 @@ are `TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
 
 Steps 1 to 6 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
 `stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
-coordinates of degree 1-3, with `VertexGeometry` for degree 1), with
+coordinates of degree 1-5, with `VertexGeometry` for degree 1), with
 measures, coordinates, all de Rham maps and the interpolant integrated on the
 curved cells, shift-periodic seams, reference-centre or barycentric dual
 vertices, orthogonal maps that keep the diagonal star (stretched spacing),
 Piola proxies, Python, checkpoints (an analytic mesh reloads without its
-map as its degree-2 interpolant), XDMF curvilinear meshes and curved plots
+map as its interpolant of degree `checkpoint_degree`, 2 by default), XDMF curvilinear meshes and curved plots
 in `declib.post`, the Galerkin, discrete geometric and metric-averaged
 stars on every map, with scalar, diagonal and full tensor materials, their
 boundary stars on curved boundaries (`BoundaryHodgeStar`), and the mixed

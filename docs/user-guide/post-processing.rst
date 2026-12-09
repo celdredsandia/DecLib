@@ -71,8 +71,9 @@ Meshes with a mapped geometry load too (see :doc:`structured-grids`). A
 describes the rectilinear *reference* grid with its usual fields and adds the
 CG coordinate nodes and their degree: the saved nodes of a
 :cpp:class:`declib::stag::PolynomialGeometry`, or, for an
-:cpp:class:`declib::stag::AnalyticGeometry`, the degree-2 interpolant of the
-saved coordinates (the geometry a reload without the map gives).
+:cpp:class:`declib::stag::AnalyticGeometry`, the interpolant of its checkpoint
+degree (degree 2 through the saved coordinates unless it was saved with a
+higher ``checkpoint_degree``: the geometry a reload without the map gives).
 :meth:`~declib.post.hdf5.MeshData.map` and
 :meth:`~declib.post.hdf5.MeshData.jacobian` evaluate the coordinates with
 NumPy (:mod:`declib.post.curvilinear`), as the library does: periodic seams

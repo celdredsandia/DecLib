@@ -49,6 +49,12 @@ public:
         bool orthogonal = false;
         /// DualPlacement::ReferenceCentre (default) or DualPlacement::Barycentric (see GridMappedGeometry).
         DualPlacement dual_placement = DualPlacement::ReferenceCentre;
+        /// Degree (2 to 5) of the CG interpolant that a checkpoint stores for
+        /// loading the mesh without its map. Degree 2 stores only the images
+        /// of the reference cell midpoints (`coordinates`); a higher degree
+        /// also stores the PolynomialGeometry nodes of that degree, so that a
+        /// reloaded mesh keeps the accuracy of the order-6 Galerkin star.
+        int checkpoint_degree = 2;
 
         /// @brief AxisLayout::UniformPrimal on every axis.
         static constexpr std::array<AxisLayout, Dim> default_layout() { return ReferenceGrid<Dim>::default_layout(); }
@@ -60,8 +66,9 @@ public:
      * Collective on the topology's communicator.
      * @throws Error for a null topology or map, a negative length, a map
      *         with \f$\det J \le 0\f$ at a reference cell centre, a map that is
-     *         not shift periodic on a periodic axis, or a map declared
-     *         orthogonal whose Jacobian is not.
+     *         not shift periodic on a periodic axis, a map declared
+     *         orthogonal whose Jacobian is not, or a checkpoint degree
+     *         outside 2 to 5.
      */
     [[nodiscard]] static std::shared_ptr<const AnalyticGeometry> create(std::shared_ptr<const Topology<Dim>> topology,
                                                                         const Options& options);
@@ -71,6 +78,9 @@ public:
     /// @brief True if Options::jacobian was given (false: finite differences).
     [[nodiscard]] bool has_jacobian() const noexcept;
 
+    /// @brief Options::checkpoint_degree.
+    [[nodiscard]] int checkpoint_degree() const noexcept { return checkpoint_degree_; }
+
     void map(std::span<const Real> xi, std::span<Real> x) const override;
     void jacobian(std::span<const Real> xi, std::span<Real> J) const override;
 
@@ -78,6 +88,7 @@ private:
     AnalyticGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options);
 
     MapFunction map_, jacobian_;
+    int checkpoint_degree_;
 };
 
 } // namespace declib::stag

@@ -76,7 +76,11 @@ map itself, which is code. Pass the map (and its Jacobian, if any) to
 map does not reproduce the saved mesh. Without the map, the mesh comes back
 as the degree-2 :cpp:class:`~declib::stag::PolynomialGeometry` interpolating
 the saved coordinates (the images of the reference midpoints of every primal
-cell), with the same reference grid and dual placement, so a file can be
+cell), with the same reference grid and dual placement. An analytic geometry
+built with a ``checkpoint_degree`` of 3 to 5 also saves the nodes of its
+interpolant of that degree, and comes back as that polynomial geometry
+instead, so that a reloaded mesh keeps the accuracy of the order-6 Galerkin
+star (:ref:`mgd-hodge-star`). Either way a file can be
 read without the code that wrote it (forms load into it unchanged; the
 geometry differs from the map by the interpolation error). Passing a map for
 a non-analytic mesh, or a Jacobian without a map, throws ``TypeError``.

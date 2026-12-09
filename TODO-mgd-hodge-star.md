@@ -733,6 +733,27 @@ Steps 2 and 3 are independent of each other once step 1 is in.
   covered by identities at order 4 on the bounded box), the MGD
   comparison table of G.7 in the docs (with step 3).
 
+**As built, step 2** (branch `claude/mgd-cg-geometry-deg45`):
+
+- `stag::PolynomialGeometry` degrees 4 and 5 with the Gauss-Lobatto nodes
+  (`0, 1/2 -+ sqrt(3/7)/2, 1/2, 1` and
+  `0, 1/2 -+ sqrt(1/3 +- 2 sqrt(7)/21)/2, 1`), checkpoint `degree` up to
+  5, `declib.post.curvilinear.LOCAL_NODES`, Python. The Galerkin default
+  quadrature `p + 1 + r` was already in place.
+- `AnalyticGeometry::Options::checkpoint_degree` (2 to 5, default 2, G.9):
+  above 2 a checkpoint also stores the `degree` attribute and the `nodes`
+  dataset of the interpolant of that degree (each rank maps the nodes it
+  owns in the node DMDA); `load_manifold` without the map rebuilds that
+  polynomial geometry, with the map it keeps the degree;
+  `declib.post` reads the nodes when present.
+- Measured: the coordinate degree does **not** cap the rate of problems
+  posed on the discrete geometry (data from fields at its points): order 6
+  Poisson on CG3, CG4 and CG5 interpolants of the perturbed box gives the
+  same errors (5.6 to 6.0 over 12-24-48 cells). The degree limits how well
+  the grid represents a given domain: points `O(h^{r+1})`, cell measures
+  faster (annulus: 4.0 for degree 2, 6.0 for degree 3, round-off from
+  degree 4 on 8 cells). The docs say this instead of a cap at `r + 1`.
+
 ## J. Decisions
 
 Chris decided these in the project thread and in his review of this plan
