@@ -599,7 +599,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
                                                       const std::string& sw = "sign", Real width = 0,
                                                       const std::string& bound = "none", Real kappa = 2,
                                                       const std::string& ratio = "local", Real band = 1,
-                                                      Real relaxation = 0.5)
+                                                      Real relaxation = 0.5, const std::string& stencil = "pencil")
 {
     ExtrusionScheme::Options o;
     if (bound == "none") o.bound = FaceBound::None;
@@ -624,6 +624,9 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (sw == "algebraic") o.upwind_switch = UpwindSwitch::Algebraic;
     else throw py::value_error("unknown upwind switch " + sw);
     o.switch_width = width;
+    if (stencil == "pencil") o.stencil = ExtrusionStencil::Pencil;
+    else if (stencil == "block") o.stencil = ExtrusionStencil::Block;
+    else throw py::value_error("unknown extrusion stencil " + stencil);
     return ExtrusionScheme::create(o);
 }
 
@@ -1351,15 +1354,15 @@ PYBIND11_MODULE(_core, m)
     m.def(
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-           const PyForm* carrier, Real lower, Real upper) {
-            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax);
+           const std::string& stencil, const PyForm* carrier, Real lower, Real upper) {
+            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
             if (!carrier) return PyBilinear{InteriorProduct::create(X.p, V.p, scheme)};
             return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, MixingRatio{carrier->p.get(), lower, upper}),
                               carrier->p};
         },
         py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
         py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
-        py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+        py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
         py::arg("upper") = std::numeric_limits<Real>::infinity());
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
@@ -1371,13 +1374,15 @@ PYBIND11_MODULE(_core, m)
                                         fiber_product(fiber))};
     });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                               const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax)), {X.p});
+                               const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
+                               const std::string& stencil) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil)), {X.p});
     });
     // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
         .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                         const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& fiber,
+                         const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& stencil,
+                         const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper) {
             LieOptions o;
@@ -1388,12 +1393,12 @@ PYBIND11_MODULE(_core, m)
             o.density_order = order;
             std::shared_ptr<Form> car = carrier ? carrier->p : nullptr;
             o.mixing_ratio = MixingRatio{car.get(), lower, upper};
-            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax), o), X.p,
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
                          rho, car};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
              py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
-             py::arg("relax"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
+             py::arg("relax"), py::arg("stencil"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
              py::arg("order") = 2, py::arg("carrier") = nullptr,
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
              py::arg("upper") = std::numeric_limits<Real>::infinity())

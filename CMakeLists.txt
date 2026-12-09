@@ -106,6 +106,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/cup.cpp
     src/stag/form_space.cpp
     src/stag/interior.cpp
+    src/stag/block_tables.cpp
     src/stag/layout.cpp
     src/stag/stencil.cpp
     src/stag/hodge_high_order.cpp

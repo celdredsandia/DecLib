@@ -111,7 +111,10 @@ Implemented and tested on CPU (OpenMP backend):
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
-  or 6, so WENO3 and WENO5 reach third and fifth order. Bundle-valued
+  or 6, so WENO3 and WENO5 reach third and fifth order. The reconstructions
+  read rows of cells along each swept axis (pencils) or multi-dimensional
+  blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and
+  5^n cells with the multi-resolution WENO of Zhu and Shu). Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`). On mapped geometries the extrusion runs on the
@@ -217,7 +220,7 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, multi-dimensional block-stencil reconstructions of the extrusion,
+forms, the directional (Dumbser–Käser) WENO stencils of the extrusion,
 connections with non-identity transport, and unstructured grids on
 `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.

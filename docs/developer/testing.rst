@@ -26,7 +26,8 @@ machines with fewer cores.
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
    and d, proxies, both cup products frozen on either side, every interior
    product scheme frozen on either side and linearized, the limited
-   (positive and mixing-ratio) linearizations, and the Lie
+   (positive and mixing-ratio) linearizations, the block-stencil schemes
+   (periodic, with walls and on a curved map), and the Lie
    derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
@@ -232,6 +233,18 @@ machines with fewer cores.
    grids; second-order convergence of boundary inner products on curved
    faces (rates printed), and of the diagonal boundary star on the polar
    annulus with the extended dual cells measured in the boundary.
+``test_block_stencils.cpp``
+   Block stencils of the extrusion interior product
+   (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
+   tables give the classical one-dimensional weights
+   :math:`(-1, 5, 2)/6` and :math:`(2, -13, 47, 27, -3)/60`, reproduce every
+   polynomial of their degree on shifted blocks for every averaged mask in
+   1D–3D, and have positive semidefinite smoothness matrices; orders on
+   periodic grids in 1D–3D for every reconstruction (centered and WENO3
+   above 2.6, WENO5 above 4.5, 4.2 in 3D); the Lie derivative on an open
+   box with inflow data (WENO5 above 2.5); WENO5 above fourth order on the
+   perturbed map and its cubic interpolant; the frozen linearization
+   reproducing the action; and the ``TypeError`` cases.
 ``test_curvilinear_extrusion.cpp``
    The extrusion interior product and the Lie derivative on structured
    mapped geometries (run on the reference grid): the identity map gives
@@ -532,9 +545,10 @@ machines with fewer cores.
    order. Arguments select the dimensions, mapping, grids, reconstruction,
    WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
    with inflow data and one of the four axis layouts),
-   anisotropic box lengths and the geometry (rectilinear, the perturbed
+   anisotropic box lengths, the geometry (rectilinear, the perturbed
    periodic map as an analytic or a degree-1, 2 or 3 polynomial geometry,
-   or the polar annulus with inflow data).
+   or the polar annulus with inflow data) and the stencil (pencil or
+   block).
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and

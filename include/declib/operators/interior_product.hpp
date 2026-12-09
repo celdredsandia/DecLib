@@ -91,6 +91,45 @@ enum class Reconstruction {
 };
 
 /**
+ * @brief The cells an extrusion reconstruction reads.
+ *
+ * Both run in the index space of the grid (the reference grid of a mapped
+ * geometry, see InteriorProduct) and give the same orders on smooth data.
+ */
+enum class ExtrusionStencil {
+    /// One-dimensional rows of cells along each swept direction (dimension splitting): the reconstructions
+    /// of Reconstruction, with Jiang and Shu WENO weights.
+    Pencil,
+    /**
+     * @brief Multi-dimensional blocks of cells around the upwind cell.
+     *
+     * For a target \f$\sigma\f$ and direction \f$b\f$, the cells
+     * \f$\sigma + b\f$ form an \f$n\f$-dimensional array. Around a cell
+     * \f$C\f$ of it, the candidate \f$q_l\f$ of level \f$l\f$ is the
+     * polynomial of total degree \f$2l\f$ in the index coordinates that
+     * matches the average of \f$C\f$ exactly and the other cells of the
+     * \f$(2l+1)^n\f$ block around \f$C\f$ in the least-squares sense
+     * (\f$q_1\f$ is the constant); averages along the axes of the cells,
+     * point values along the others. The face density is the polynomial at
+     * the face of \f$C\f$, averaged over \f$\sigma\f$. Centered averages
+     * \f$q_2\f$ of the two cells beside the face, Upwind takes \f$q_1\f$
+     * of the upwind cell, and WENO3 and WENO5 the multi-resolution WENO
+     * combination of \f$\{q_1, q_2\}\f$ and \f$\{q_1, q_2, q_3\}\f$
+     * on the upwind cell (Zhu and Shu, J. Comput. Phys. 375, 2018), whose
+     * smoothness indicators take every mixed derivative of the candidates.
+     * Blocks that would cross a wall are shifted inward. Above velocity
+     * order 2 the fourth-order product correction takes the derivatives of
+     * the density along \f$\sigma\f$ from the same polynomial.
+     *
+     * Not supported (TypeError): FaceBound, MixingRatio, a smooth
+     * UpwindSwitch, forms hosted on the dual complex of a grid with walls,
+     * irregular layouts (stag::AxisLayout other than UniformPrimal on a
+     * bounded axis), and bounded axes with fewer than 5 cells (WENO5) or 3.
+     */
+    Block
+};
+
+/**
  * @brief How upwind-biased reconstructions choose the upwind side of a face.
  *
  * The upwind, WENO3 and WENO5 reconstructions at a face are
@@ -214,6 +253,8 @@ struct ExtrusionOptions {
     Real ratio_band = 1;
     /// @brief The factor of the second differences that widens the local bounds in RatioBounds::Relaxed.
     Real ratio_relaxation = 0.5;
+    /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
+    ExtrusionStencil stencil = ExtrusionStencil::Pencil;
 };
 
 /**
@@ -307,8 +348,8 @@ public:
 
     /**
      * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3` or
-     *        `extrusion-weno5`, with `-u4` or `-u6` appended for a velocity order above 2
-     *        and `-tanh` or `-algebraic` for a smooth upwind switch.
+     *        `extrusion-weno5`, with `-u4` or `-u6` appended for a velocity order above 2,
+     *        `-tanh` or `-algebraic` for a smooth upwind switch and `-block` for block stencils.
      */
     [[nodiscard]] std::string name() const override;
     [[nodiscard]] bool supports(VectorRepresentation x, const FormType& form,

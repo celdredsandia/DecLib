@@ -4,7 +4,7 @@
 // velocity order on the periodic unit cube, or on an open box with inflow
 // data. Not part of CTest; run
 //
-//     ./build/tests/declib_interior_convergence [dims] [mapping] [N] [recon] [eps] [grid] [lengths] [geometry]
+//     ./build/tests/declib_interior_convergence [dims] [mapping] [N] [recon] [eps] [grid] [lengths] [geometry] [stencil]
 //
 // with dims a subset of "123" (default all), mapping "straight" or
 // "twisted" (default straight), N the coarsest grid (three grids N, 2N,
@@ -20,7 +20,8 @@
 // "polynomial1" and "polynomial2" for degrees 1 and 2) or
 // "annulus" (polar or cylindrical coordinates on r in [1, 2], theta in
 // [0, pi/2], with inflow data; grid gives the reference layout, lengths
-// ignored). On mapped geometries the extrusion runs on the reference grid.
+// ignored), and stencil "pencil" (default) or "block" (ExtrusionStencil). On
+// mapped geometries the extrusion runs on the reference grid.
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -38,6 +39,7 @@ bool periodic = true;
 test::AxisLayout layout = test::AxisLayout::UniformPrimal;
 bool aniso = false;
 std::string geometry = "rectilinear";
+ExtrusionStencil stencil = ExtrusionStencil::Pencil;
 
 const char* rep_name(Rep r) { return r == Rep::Flux ? "flux" : "vector"; }
 
@@ -52,6 +54,7 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
     o.reconstruction = recon;
     o.velocity_order = vorder;
     o.weno_epsilon = weno_epsilon;
+    o.stencil = stencil;
     const auto s = ExtrusionScheme::create(o);
     const Real L[3] = {1, aniso ? Real(0.5) : Real(1), aniso ? Real(2) : Real(1)};
     namespace mp = test::mapped;
@@ -152,6 +155,7 @@ int main(int argc, char** argv)
                                           : test::AxisLayout::UniformPrimal;
         aniso = argc > 7 && std::strcmp(argv[7], "aniso") == 0;
         geometry = argc > 8 ? argv[8] : "rectilinear";
+        if (argc > 9 && std::strcmp(argv[9], "block") == 0) stencil = ExtrusionStencil::Block;
         if (geometry == "perturbed" || geometry.rfind("polynomial", 0) == 0) periodic = true;
         if (geometry == "annulus") periodic = false;
         const GridMapping m = twisted ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();

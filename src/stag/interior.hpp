@@ -31,6 +31,7 @@
 #include "declib/forms/form.hpp"
 #include "declib/stag/axis_grid.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "stag/block_tables.hpp"
 
 namespace declib::detail {
 
@@ -135,13 +136,26 @@ struct IxGrid {
     const Scalar* jinv = nullptr;
     const Scalar* jinve = nullptr;
     const Scalar* mxe = nullptr;
+    // Block stencils (ExtrusionStencil::Block): multi-dimensional
+    // least-squares reconstructions with multi-resolution WENO weights (see
+    // BlockTables). blk_L is the widest level; the tables are bound per call
+    // (device or host).
+    int block = 0;
+    int blk_L = 0;
+    int blk_ncoef[3] = {1, 0, 0};
+    int blk_ncell[3] = {1, 0, 0};
+    signed char blk_exp[ix_block_coef][3] = {};
+    int blk_h1 = 0, blk_h2 = 0; // offsets in blk of the indicator matrices of levels 1 and 2
+    const Scalar* blk = nullptr;
+    const int* blk_off = nullptr;
 };
 
 class InteriorKernel {
 public:
     // Measure fields are ghosted local vectors owned by the geometry.
     InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt,
-                   std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr);
+                   std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr,
+                   const BlockTables* blocks = nullptr);
 
     // out = i_X alpha, with the configured reconstruction. The exterior
     // values of X and of alpha are read where they are set and the flag is
@@ -253,6 +267,10 @@ private:
     std::shared_ptr<_p_Vec> jinv_; // the tables of IxGrid::jinv and jinve, or of mxe, or null
     std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
     const Form* carrier_ = nullptr;
+    struct BlockStore;
+    std::shared_ptr<const BlockStore> blocks_; // block tables, host and device copies, or null
+    // Points the block-table pointers of g at the host or device copies.
+    void bind_blocks(IxGrid& g, bool host) const;
 
 public:
     // The carrier of a mixing-ratio reconstruction, or null.
@@ -264,9 +282,9 @@ public:
 // Build the kernel for X in `xspace` (a VelocityKind), alpha in `aspace` and
 // the result in `tspace`, with velocity interpolation of `velocity_order`
 // (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
-// width `switch_width`.
+// width `switch_width`; with `block`, the block stencils.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
-                                    int upwind_switch = UpwindSign, Real switch_width = 0);
+                                    int upwind_switch = UpwindSign, Real switch_width = 0, bool block = false);
 
 } // namespace declib::detail
