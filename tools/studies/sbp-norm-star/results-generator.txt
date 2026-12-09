@@ -1,0 +1,40 @@
+uniform_primal, order 4/2: block 4 points x 5 vertices, 4 free parameters
+  Hc (wall point first):  [0.05     0.989583 0.9375   1.022917]
+  Hn (wall vertex first): [0.372126 1.176425 0.9463   1.006286 0.998863]
+  edge factor: radius 2 (interior), 3 (wall rows), 4 wall rows; vertex factor: 5 wall entries; min_cells 10
+  at min_cells: A asymmetry 0e+00, eigenvalues of A in [1.000, 1.388], smallest weight 0.0500
+  stiffness: spectral radius of Hn^-1 d^T A d times h^2 = 5.49 (periodic interior stencil: 5.44)
+  accuracy residuals (N = 64): wall rows, degree <= 2: 1e-14; interior rows, degree <= 4: 7e-15
+  1D Poisson dirichlet: N=256 3.1e-08, rates [3.08 3.04 3.02]
+  1D Poisson neumann  : N=256 3.0e-08, rates [2.97 2.99 3.  ]
+
+uniform_primal, order 6/3: block 5 points x 7 vertices, 4 free parameters
+  Hc (wall point first):  [0.130794 0.835938 1.044965 0.986146 1.002158]
+  Hn (wall vertex first): [0.319622 1.369075 0.67905  1.174227 0.959609 0.995461 1.002956]
+  edge factor: radius 4 (interior), 5 (wall rows), 6 wall rows; vertex factor: 7 wall entries; min_cells 14
+  at min_cells: A asymmetry 0e+00, eigenvalues of A in [1.000, 1.916], smallest weight 0.1308
+  stiffness: spectral radius of Hn^-1 d^T A d times h^2 = 6.22 (periodic interior stencil: 6.17)
+  accuracy residuals (N = 64): wall rows, degree <= 3: 3e-14; interior rows, degree <= 6: 1e-14
+  1D Poisson dirichlet: N=256 1.5e-09, rates [4.23 4.14 4.08]
+  1D Poisson neumann  : N=256 1.5e-09, rates [4.23 4.14 4.08]
+
+uniform_dual, order 4/2: block 4 points x 5 vertices, 4 free parameters
+  Hc (wall point first):  [0.150503 1.840157 0.284843 1.224497]
+  Hn (wall vertex first): [0.597326 1.526767 0.882423 1.008552 0.984932]
+  edge factor: radius 2 (interior), 3 (wall rows), 4 wall rows; vertex factor: 5 wall entries; min_cells 10
+  at min_cells: A asymmetry 0e+00, eigenvalues of A in [0.718, 1.421], smallest weight 0.1505
+  stiffness: spectral radius of Hn^-1 d^T A d times h^2 = 5.49 (periodic interior stencil: 5.44)
+  accuracy residuals (N = 64): wall rows, degree <= 2: 4e-14; interior rows, degree <= 4: 2e-14
+  1D Poisson dirichlet: N=256 2.8e-07, rates [2.97 2.98 2.99]
+  1D Poisson neumann  : N=256 2.8e-07, rates [2.96 2.99 3.  ]
+
+uniform_dual, order 6/3: block 6 points x 9 vertices, 14 free parameters
+  Hc (wall point first):  [0.412757 0.906355 1.595623 0.272433 1.395728 0.917104]
+  Hn (wall vertex first): [0.474915 2.044906 0.361117 1.059692 0.927358 1.264484 0.881111 0.960277 1.026139]
+  edge factor: radius 4 (interior), 7 (wall rows), 8 wall rows; vertex factor: 9 wall entries; min_cells 18
+  at min_cells: A asymmetry 0e+00, eigenvalues of A in [0.100, 3.526], smallest weight 0.2724
+  stiffness: spectral radius of Hn^-1 d^T A d times h^2 = 6.16 (periodic interior stencil: 6.17)
+  accuracy residuals (N = 64): wall rows, degree <= 3: 2e-14; interior rows, degree <= 6: 2e-14
+  1D Poisson dirichlet: N=256 4.6e-08, rates [4.18 4.15 4.09]
+  1D Poisson neumann  : N=256 4.6e-08, rates [4.16 4.14 4.09]
+

@@ -3,7 +3,8 @@
 This file is a plan, not documentation. It describes what to add, how it
 builds on the code that exists now, how it is tested and documented, and
 the questions Chris decided in review on 2026-12-08 (section H, with his
-answers). When the work is done this file is deleted and the matching
+answers). Step 1 is done (section I has what it found and what it changes
+for steps 2 and 3). When the work is done this file is deleted and the matching
 item of `TODO.md` is removed or narrowed.
 
 Scope, as requested: use the norm weights of staggered summation-by-parts
@@ -63,8 +64,9 @@ Per axis there are two factors, in the units of the axis (spacing `h`):
 - **Vertex factor** `N = diag(Hn)`, for an axis the primal cell does not
   span (primal vertex, dual interval). In the interior `Hn = h`; next to a
   wall the SBP weights replace the dual cell lengths, for example
-  `h (17/48, 59/48, 43/48, 49/48)` at order 4 on `UniformPrimal`. Each
-  layout has its own weights.
+  `h (17/48, 59/48, 43/48, 49/48)` for the minimal order-4 block on
+  `UniformPrimal` (the library uses a larger, less stiff block; section
+  I). Each layout has its own weights.
 - **Edge factor** `A = S^T Hc S`, for an axis the primal cell spans (primal
   interval, dual point). `S` maps edge integrals to point values at the
   dual vertices and the two wall points, `Hc` is the point norm. In the
@@ -99,8 +101,9 @@ This is the cost, and it shapes the tests and the documentation.
 - The star is not a consistent map from cell integrals to cell integrals.
   The edge factor applied to exact edge integrals matches the point values
   at the dual vertices to second order in the interior and first order
-  next to a wall. The vertex factor at the wall vertex is `17/48 h u`
-  against the half-cell integral `h u / 2`. The accuracy is in the
+  next to a wall. The vertex factor at the wall vertex is, for example,
+  `17/48 h u` (minimal order-4 block) against the half-cell integral
+  `h u / 2`. The accuracy is in the
   composite operators (gradient, divergence, Laplacian) and in the
   quadrature sense.
 - So a dual cochain of this variant is a norm-weighted value: the star of
@@ -136,12 +139,14 @@ Consequences for the library:
 - **Tables.** Our own generator script `tools/generate_sbp_star.py`, grown
   from `stag_sbp.py`, writes the wall rows of `Hn` and of `A` for both
   layouts and orders 4 and 6 into a generated header, as
-  `generate_hodge_closures.py` does (H.2, H.3). The order-4 blocks are
-  unique and can be emitted as rationals.
+  `generate_hodge_closures.py` does (H.2, H.3):
+  `python3 tools/generate_sbp_star.py --cpp > src/stag/hodge_sbp_tables.hpp`
+  (`detail::sbp_table(layout, order)`). Every entry solves the SBP
+  conditions exactly (rational arithmetic).
 - **Kernel.** `src/stag/hodge_high_order.cpp` already applies a tensor
   product of per-axis tables indexed by global position, with a radius per
   axis. The variant adds a branch that fills the tables with the full
-  factors (`A` with radius 2 or 4 on spanned axes, `Hn` with radius 0 on
+  factors (`A` with its wall radius on spanned axes, `Hn` with radius 0 on
   the others) and skips the measure scalings, since the factors carry the
   lengths. Apply, transpose (the factors are symmetric) and assembly reuse
   the existing code (H.6).
@@ -157,9 +162,12 @@ Consequences for the library:
   next to `HodgeStar`, with a Python mirror) are settled in step 3.
 - **Checks at build time** (`check_high_order`): every bounded axis is
   `UniformPrimal` or `UniformDual` (H.4), and the shifted layouts throw;
-  the topology stencil width is at least 2 at order 4 and 4 at order 6;
+  the topology stencil width is at least the wall radius of the edge
+  factor (3 at order 4; 5 on `UniformPrimal` and 7 on `UniformDual` at
+  order 6; section I);
   every bounded axis has enough cells for two wall
-  blocks and an interior row (the generator reports the minimum). Each
+  blocks and an interior row: 10 at order 4, 14 (`UniformPrimal`) and 18
+  (`UniformDual`) at order 6 (`SbpTable::min_cells`). Each
   failure throws `TypeError`. Materials are not supported, as for the
   other variants.
 - **Anisotropy.** Each axis uses its own `h`, as now.
@@ -192,7 +200,7 @@ Consequences for the library:
   from the tables.
 - **Accuracy**: Poisson for 0-forms with Dirichlet and Neumann data, rates
   3 (order 4) and 4 (order 6) as in the study, and the Hodge Laplacian of
-  1-forms, whose rates step 1 measures first; the
+  1-forms, rate 3 at both orders (section I); the
   consistency of the star against the norm-weighted reduction; and the
   documented low rates against the de Rham map of the dual grid, so the
   documentation stays honest.
@@ -248,3 +256,40 @@ Chris decided every question in review on 2026-12-08:
 9. **Operators that read dual cochains as integrals: documentation only.**
 10. **Periodic grids: allowed.** The variant is the interior stencil alone
     there.
+
+## I. What step 1 found
+
+Step 1 added `tools/generate_sbp_star.py` and
+`tools/studies/sbp-norm-star/tensor_checks.py`; the numbers are in the
+last section of `tools/studies/sbp-norm-star/FINDINGS.md`.
+
+- **Selection rule (H.3), decided by Chris on PR #74: minimise stiffness
+  wherever possible.** Stiffness is the spectral radius of the 0-form
+  Laplacian times h^2. The minimal blocks are stiff (order 4: 9.2 on
+  `UniformPrimal`, 29.5 on `UniformDual`; order 6 by smallest residual:
+  30 and 406). One size larger, the free parameters bring every table to
+  the interior value (5.5 at order 4, 6.2 at order 6). Blocks: 4 x 5 at
+  order 4, 5 x 7 (`UniformPrimal`) and 6 x 9 (`UniformDual`) at order 6.
+  Rule: smallest stiffness with wall weights >= 0.05 and the smallest
+  eigenvalue of the edge factor >= 0.1, then the smallest degree-(p + 1)
+  residual within 1% of that stiffness. The order-4 tables are no longer
+  unique, so no longer simple fractions; all tables are still exact
+  solutions of the conditions.
+- **Accuracy of that choice.** Errors drop by 2 to 5 times on three
+  tables. On `UniformDual` at order 6 they grow by 5 to 6 times, same
+  rates.
+- **Tables.** Edge factor wall rows: 4 of radius 3 (order 4), 6 of
+  radius 5 (`UniformPrimal` order 6), 8 of radius 7 (`UniformDual` order
+  6); interior radius 2 and 4. Vertex factor: 5, 7 and 9 wall entries.
+  Smallest bounded axis: 10, 14 and 18 cells. The build-time stencil
+  width check needs the wall radius (3, 5, 7), not the interior one.
+- **Kernel (H.6).** The fused tensor-product kernel loops over the wall
+  radius on spanned axes, so a 3D cell star touches up to 15^3 source
+  cells near `UniformDual` corners at order 6, 9^3 in the interior (Pam
+  order 6: 5^3). Step 2 measures the cost; the factored form (one sweep
+  per axis) goes to `TODO.md` if it is too slow.
+- **Rates in 2D and 3D.** 0-form Poisson keeps 3 (order 4) and 4 (order 6)
+  with Dirichlet, Neumann and mixed data. The Hodge Laplacian of 1-forms
+  converges at third order at both orders, natural and essential data:
+  it differentiates the wall layer of the 0-form error. The documentation
+  in step 3 says so: order 6 brings no gain over order 4 for 1-forms.
