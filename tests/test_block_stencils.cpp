@@ -20,12 +20,13 @@ Orientation primal(const GridMapping& m)
     return m == GridMapping::straight_on_primal() ? Orientation::Straight : Orientation::Twisted;
 }
 
-std::shared_ptr<const ExtrusionScheme> block(Reconstruction r, int velocity_order = 2)
+std::shared_ptr<const ExtrusionScheme> block(Reconstruction r, int velocity_order = 2,
+                                              ExtrusionStencil stencil = ExtrusionStencil::Block)
 {
     ExtrusionScheme::Options o;
     o.reconstruction = r;
     o.velocity_order = velocity_order;
-    o.stencil = ExtrusionStencil::Block;
+    o.stencil = stencil;
     return ExtrusionScheme::create(o);
 }
 
@@ -258,10 +259,14 @@ TEST(BlockStencils, FrozenLinearizationReproducesApply)
     for (int n = 1; n <= 3; ++n)
         for (bool periodic : {true, false})
             for (Reconstruction r : {Reconstruction::Centered, Reconstruction::Upwind, Reconstruction::WENO3,
-                                     Reconstruction::WENO5}) {
-                const auto s = block(r, 4);
-                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, GridMapping::straight_on_primal(), 1,
-                                                   PETSC_COMM_WORLD, 3);
+                                     Reconstruction::WENO5})
+                for (ExtrusionStencil st : {ExtrusionStencil::Block, ExtrusionStencil::Directional}) {
+                if (st == ExtrusionStencil::Directional && (n == 3 || r != Reconstruction::WENO5)) continue;
+                const auto s = block(r, 4, st);
+                // Directional WENO5 reads 5 cells deep: at least 5 cells per rank on 4 ranks.
+                const PetscInt N = st == ExtrusionStencil::Directional ? (n == 1 ? 24 : 12) : (n == 1 ? 12 : 6);
+                const auto M = test::make_manifold(n, N, periodic, GridMapping::straight_on_primal(), 1,
+                                                   PETSC_COMM_WORLD, s->stencil_width());
                 const auto XS = M->space(n - 1, Orientation::Twisted);
                 const Form X = test::random_form(XS);
                 for (int k = 1; k <= n; ++k) {
@@ -273,7 +278,78 @@ TEST(BlockStencils, FrozenLinearizationReproducesApply)
                     EXPECT_LT(test::diff_max(got, want), 1e-11 * (1 + want.norm_max()))
                         << n << "D k=" << k << (periodic ? " periodic " : " bounded ") << s->name();
                 }
+                }
+}
+
+TEST(BlockStencils, DirectionalConverges)
+{
+    // The Dumbser-Kaeser candidates: the central block dominates on smooth
+    // data, so the orders are those of the central polynomial.
+    struct Case {
+        Reconstruction r;
+        Real min_rate;
+    };
+    for (const Case c : {Case{Reconstruction::WENO3, 2.6}, Case{Reconstruction::WENO5, 4.5}})
+        for (int n = 1; n <= 2; ++n)
+            for (int k = 1; k <= n; ++k) {
+                const auto s = block(c.r, 6, ExtrusionStencil::Directional);
+                const PetscInt N = n == 1 ? 32 : 16;
+                Real e[2];
+                for (int g = 0; g < 2; ++g) {
+                    const auto M = test::make_manifold(n, N << g, true, GridMapping::straight_on_primal(), 1,
+                                                       PETSC_COMM_WORLD, s->stencil_width());
+                    e[g] = error(M, k, Rep::Flux, s, false, false);
+                }
+                EXPECT_GT(std::log2(e[0] / e[1]), c.min_rate)
+                    << n << "D k=" << k << " " << s->name() << " errors " << e[0] << " " << e[1];
             }
+    // Walls with inflow data.
+    const auto s = block(Reconstruction::WENO5, 6, ExtrusionStencil::Directional);
+    for (int k = 0; k <= 2; ++k) {
+        Real e[2];
+        for (int g = 0; g < 2; ++g) {
+            const auto M = test::make_box_manifold(2, {PetscInt(32) << g, PetscInt(32) << g, 1}, {1, 1, 1},
+                                                   {false, false, false}, GridMapping::straight_on_primal(),
+                                                   s->stencil_width() + 1);
+            e[g] = error(M, k, Rep::Flux, s, true, true);
+        }
+        EXPECT_GT(std::log2(e[0] / e[1]), 2.5) << "walls k=" << k << " errors " << e[0] << " " << e[1];
+    }
+}
+
+TEST(BlockStencils, BoundedNearDiscontinuities)
+{
+    // A square of ones on zero, swept by a constant velocity: the WENO face
+    // values stay close to [0, 1] (the upwind ones are exactly in it), for
+    // pencils, blocks and directional blocks.
+    for (ExtrusionStencil st : {ExtrusionStencil::Pencil, ExtrusionStencil::Block, ExtrusionStencil::Directional})
+        for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5}) {
+            const auto s = block(r, 2, st);
+            const auto M = test::make_manifold(2, 32, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD,
+                                               s->stencil_width());
+            const auto XS = M->space(1, Orientation::Twisted);
+            const Form X = XS->from_vector_field(
+                [](std::span<const Real>, std::span<Real> v) {
+                    v[0] = 1;
+                    v[1] = 0.5;
+                },
+                FieldKind::NMinusOneForm, {2});
+            const auto V = M->space(2, Orientation::Straight);
+            const Form a = V->from_function(
+                [](std::span<const Real> x, std::span<Real> v) {
+                    v[0] = (x[0] > 0.3 && x[0] < 0.7 && x[1] > 0.25 && x[1] < 0.65) ? 1 : 0;
+                },
+                FieldKind::Components, {2});
+            const Form up = (*InteriorProduct::create(XS, V, ExtrusionScheme::upwind()))(X, a);
+            const Form got = (*InteriorProduct::create(XS, V, s))(X, a);
+            const Real top = up.norm_max();
+            EXPECT_LT(got.norm_max(), Real(1.1) * top) << s->name();
+            PetscReal lo;
+            VecMin(got.global_vec(), nullptr, &lo);
+            PetscReal ulo;
+            VecMin(up.global_vec(), nullptr, &ulo);
+            EXPECT_GT(lo, ulo - Real(0.1) * top) << s->name();
+        }
 }
 
 TEST(BlockStencils, Validation)
@@ -285,6 +361,13 @@ TEST(BlockStencils, Validation)
     EXPECT_EQ(ExtrusionScheme::create(o)->stencil_width(), 3);
     o.reconstruction = Reconstruction::WENO3;
     EXPECT_EQ(ExtrusionScheme::create(o)->stencil_width(), 2);
+    o.stencil = ExtrusionStencil::Directional;
+    EXPECT_EQ(ExtrusionScheme::create(o)->stencil_width(), 3);
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno3-directional");
+    o.reconstruction = Reconstruction::WENO5;
+    EXPECT_EQ(ExtrusionScheme::create(o)->stencil_width(), 5);
+    o.reconstruction = Reconstruction::WENO3;
+    o.stencil = ExtrusionStencil::Block;
     o.bound = FaceBound::Positive;
     EXPECT_THROW((void)ExtrusionScheme::create(o), TypeError);
     o.bound = FaceBound::None;

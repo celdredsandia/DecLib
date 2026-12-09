@@ -184,11 +184,13 @@ Still to do on mapped geometries, by plan step:
   Galerkin, discrete geometric and metric-averaged stars take them),
   diagonal boundary stars, high-order stars on general orthogonal maps, cheaper
   metric paths, separable-map constructors;
-- the directional WENO of Dumbser and Käser on block stencils (step 8d,
-  `ExtrusionStencil::Directional`); block stencils with face bounds,
-  mixing ratios, smooth upwind switches, dual-hosted forms on grids with
-  walls (cut cells) and irregular layouts (step 8c throws `TypeError` for
-  these);
+- block stencils (`Block` and `Directional`) with face bounds, mixing
+  ratios, smooth upwind switches, dual-hosted forms on grids with walls
+  (cut cells) and irregular layouts (they throw `TypeError` for these);
+  directional candidates on sectors (corner blocks) instead of the 2n
+  axis-shifted blocks, which would keep a square's corners closer to the
+  upwind range (the block stencils overshoot by 2 to 9% of the jump there,
+  pencils by under 0.2%);
 - the velocity gradient at walls of mapped (and rectilinear) grids: its
   largest error, from the one-sided differences of the proxy at the walls,
   converges at 1.5 to 1.7 on the annulus between 32 and 64 cells (1.8 on

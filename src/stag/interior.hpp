@@ -141,6 +141,7 @@ struct IxGrid {
     // BlockTables). blk_L is the widest level; the tables are bound per call
     // (device or host).
     int block = 0;
+    int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates for WENO (ExtrusionStencil::Directional)
     int blk_L = 0;
     int blk_ncoef[3] = {1, 0, 0};
     int blk_ncell[3] = {1, 0, 0};
@@ -282,9 +283,10 @@ public:
 // Build the kernel for X in `xspace` (a VelocityKind), alpha in `aspace` and
 // the result in `tspace`, with velocity interpolation of `velocity_order`
 // (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
-// width `switch_width`; with `block`, the block stencils.
+// width `switch_width`, and the stencil: 0 pencils, 1 blocks, 2 blocks with
+// directional WENO candidates.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
-                                    int upwind_switch = UpwindSign, Real switch_width = 0, bool block = false);
+                                    int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0);
 
 } // namespace declib::detail

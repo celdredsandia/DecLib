@@ -305,14 +305,18 @@ def test_weno_interior_product():
         ip.fix_left(X)
 
 
-def test_block_stencils():
-    # Multi-dimensional blocks with multi-resolution WENO: same order as the pencils on smooth data,
-    # the frozen linearization reproduces apply, and the unsupported options raise TypeError.
-    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=dl.ExtrusionStencil.BLOCK)
-    assert s.name == "extrusion-weno5-block" and s.stencil_width == 3
+@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
+def test_block_stencils(stencil):
+    # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of
+    # Dumbser and Kaeser: same order as the pencils on smooth data, the frozen linearization
+    # reproduces apply, and the unsupported options raise TypeError.
+    st = getattr(dl.ExtrusionStencil, stencil)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=st)
+    width = 3 if stencil == "BLOCK" else 5
+    assert s.name == "extrusion-weno5-" + stencil.lower() and s.stencil_width == width
     errors = []
     for N in (16, 32):
-        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=width)
         M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
         X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
                                                                  dl.FieldKind.N_MINUS_ONE_FORM)
@@ -332,7 +336,7 @@ def test_block_stencils():
         errors.append(c.norm("max") / want.norm("max"))
     assert math.log2(errors[0] / errors[1]) > 4.5
     with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=dl.ExtrusionStencil.BLOCK)
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=st)
 
 
 def test_vector_field_representations():

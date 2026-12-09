@@ -199,7 +199,7 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (!(options.bound_kappa >= 1)) throw Error("ExtrusionScheme: bound_kappa must be at least 1");
     if (!(options.ratio_band > 0)) throw Error("ExtrusionScheme: ratio_band must be positive");
     if (!(options.ratio_relaxation >= 0)) throw Error("ExtrusionScheme: ratio_relaxation must not be negative");
-    if (options.stencil == ExtrusionStencil::Block) {
+    if (options.stencil != ExtrusionStencil::Pencil) {
         if (options.bound != FaceBound::None)
             throw TypeError("ExtrusionScheme: block stencils do not support face bounds");
         if (options.upwind_switch != UpwindSwitch::Sign && options.reconstruction != Reconstruction::Centered)
@@ -242,6 +242,7 @@ std::string ExtrusionScheme::name() const
     if (options_.ratio_bounds == RatioBounds::Global) s += "-ratio-global";
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
+    if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
     return s;
 }
 
@@ -262,8 +263,14 @@ int ExtrusionScheme::stencil_width() const noexcept
     int recon = 1;
     if (options_.reconstruction == Reconstruction::WENO3) recon = 2;
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
-    // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis.
+    // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
+    // blocks of the directional candidates twice as far.
     if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
+    if (options_.stencil == ExtrusionStencil::Directional) {
+        recon = 2;
+        if (options_.reconstruction == Reconstruction::WENO3) recon = 3;
+        if (options_.reconstruction == Reconstruction::WENO5) recon = 5;
+    }
     // The velocity stencils reach order / 2 cells; above order 2 the product
     // correction also reads them at the neighbouring targets.
     const int velocity = options_.velocity_order / 2 + (options_.velocity_order > 2 ? 1 : 0);
@@ -297,7 +304,10 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_), e ? e->options().weno_epsilon : Real(1),
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
-        e ? e->options().switch_width : Real(0), e && e->options().stencil == ExtrusionStencil::Block));
+        e ? e->options().switch_width : Real(0),
+        !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
+        : e->options().stencil == ExtrusionStencil::Block ? 1
+                                                            : 2));
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;

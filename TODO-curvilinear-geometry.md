@@ -594,8 +594,8 @@ showed that the reference densities of every geometry are index-smooth
 (the order loss on degree-1 grids came from the pointwise metric), so the
 blocks live in the reference index space like the pencils, and they are a
 choice on rectilinear grids too: `ExtrusionOptions::stencil`
-(`ExtrusionStencil {Pencil, Block}`, default `Pencil`; 8d adds
-`Directional`). As built in 8c:
+(`ExtrusionStencil {Pencil, Block, Directional}`, default `Pencil`;
+8d added `Directional`). As built in 8c:
 
 - **Cells and polynomials.** For a target `T` and direction `b` the cells
   `T + b` have orientation `I = T + {b}`. Around a cell `C` of that
@@ -639,8 +639,13 @@ choice on rectilinear grids too: `ExtrusionOptions::stencil`
   switches, dual-hosted forms on grids with walls (cut cells), irregular
   layouts (uniform dual cells, shifted layouts), and bounded axes with
   fewer than `2L + 1` cells. Stencil width 3 for WENO5, 2 otherwise.
-- **8d** adds the Dumbser-Kaeser directional stencils as
-  `ExtrusionStencil::Directional`.
+- **8d** (done) adds the Dumbser-Kaeser directional candidates as
+  `ExtrusionStencil::Directional`: for WENO3 and WENO5 the `2n + 1`
+  candidates of degree `2L` are the central block and the blocks shifted
+  by `+-L` along each axis (clamped at walls), all exact on the upwind
+  cell, weighted `lambda_s / (sigma_s + eps)^4` with `lambda = 1e5`
+  (central) and 1, `sigma_s` the block indicator. Stencil width 3 / 5.
+  Same restrictions as `Block`.
 
 ### I.4 Choice
 
@@ -974,6 +979,15 @@ Each step is its own pull request on a new branch:
    open 2D box with inflow data, WENO3: `i_X` 3.0-3.3 and `L_X` 2.4-2.6
    (pencils 1.9-2.1 and 1.0-1.5), WENO5: `L_X` 2.8-5.2. Perturbed map and
    its cubic interpolant: WENO5 above 4 from 32 to 64 (3.9 from 16 to 32).
+   **8d done.** As built (I.3): `ExtrusionStencil::Directional`, a
+   candidate loop over the `2n + 1` shifted blocks in the block plan
+   (cells gathered once through an offset map, at most 425 cells for WENO5
+   in 3D); the tables of `Block` with every shift. Measured: the rates of
+   `Block` on smooth data (central weight `1e5`), periodic 2D WENO5 4.8-5.0,
+   WENO3 2.9-3.0; open 2D box WENO5 `i_X` 2.6-5.4 and `L_X` 2.8-5.2. A square
+   advected diagonally: overshoots 7-9% of the jump at the corners
+   (MR-WENO blocks 2-7%, pencils below 0.2%); sector candidates are in
+   TODO.md.
 
 Steps 3–5 and 7–8 are independent once 1–2 are in. Downstream items (L)
 follow the steps they list.

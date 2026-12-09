@@ -757,6 +757,9 @@ class ExtrusionStencil(enum.Enum):
     """Multi-dimensional blocks of cells, with least-squares polynomials of degree 2 and 4 on :math:`3^n`
     and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). No face bounds, mixing
     ratios, smooth switches, dual-hosted forms on grids with walls or irregular layouts."""
+    DIRECTIONAL = "directional"
+    """Blocks with the directional WENO candidates of Dumbser and Käser (central and one-sided blocks,
+    weights :math:`\\lambda_s / (\\sigma_s + \\epsilon)^4`) for WENO3 and WENO5."""
 
 
 class UpwindSwitch(enum.Enum):
@@ -853,7 +856,7 @@ class ExtrusionScheme:
             raise ValueError("ratio_band must be positive")
         if not ratio_relaxation >= 0:
             raise ValueError("ratio_relaxation must not be negative")
-        if stencil == ExtrusionStencil.BLOCK:
+        if stencil != ExtrusionStencil.PENCIL:
             if bound != FaceBound.NONE:
                 raise TypeError("block stencils do not support face bounds")
             if upwind_switch != UpwindSwitch.SIGN and reconstruction != Reconstruction.CENTERED:
@@ -875,7 +878,7 @@ class ExtrusionScheme:
         """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order,
         ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
-        and ``-block`` for :attr:`ExtrusionStencil.BLOCK`."""
+        and ``-block`` or ``-directional`` for block stencils."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
@@ -883,8 +886,8 @@ class ExtrusionScheme:
             suffix += "-positive"
         if self.ratio_bounds != RatioBounds.LOCAL:
             suffix += "-ratio-" + self.ratio_bounds.value
-        if self.stencil == ExtrusionStencil.BLOCK:
-            suffix += "-block"
+        if self.stencil != ExtrusionStencil.PENCIL:
+            suffix += "-" + self.stencil.value
         return "extrusion-" + self.reconstruction.value + suffix
 
     def _args(self) -> tuple:
@@ -898,6 +901,8 @@ class ExtrusionScheme:
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
         if self.stencil == ExtrusionStencil.BLOCK:
             recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
+        if self.stencil == ExtrusionStencil.DIRECTIONAL:
+            recon = {"weno3": 3, "weno5": 5}.get(self.reconstruction.value, 2)
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 
