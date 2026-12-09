@@ -464,8 +464,9 @@ TEST(Contract, CurvedBoundaryHodgeStars)
 TEST(Contract, CurvilinearInteriorProducts)
 {
     // The extrusion on a curved map (reference grid, J^{-1} velocities, det J
-    // fluxes): every capability of the interior product and the Lie
-    // derivative, periodic and with walls, both velocity representations.
+    // fluxes): every capability of the interior product, the Lie derivative
+    // and the velocity gradient, periodic and with walls, both velocity
+    // representations.
     namespace mp = test::mapped;
     for (int n = 2; n <= 3; ++n)
         for (bool periodic : {true, false})
@@ -505,6 +506,18 @@ TEST(Contract, CurvilinearInteriorProducts)
                                                            "curved " + label(n, m, periodic,
                                                                              "Lie derivative k=" + std::to_string(k)));
                         }
+                    // The velocity gradient (reference differences, chain rule
+                    // with J^{-1}) and the gradient fiber term it feeds.
+                    const std::string rep = flux ? "flux " : "vector ";
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations)
+                            check_linear_contract(VelocityGradient::create(XS, M->space(k, o)),
+                                                  "curved " + label(n, m, periodic,
+                                                                    rep + kname("velocity gradient to ", k, o)));
+                    const auto TV = M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+                    test::check_nonlinear_contract(*LieDerivative::create(X, TV, ExtrusionScheme::centered()),
+                                                   test::random_form(TV),
+                                                   "curved " + label(n, m, periodic, rep + "bundle Lie derivative"));
                 }
             }
 }

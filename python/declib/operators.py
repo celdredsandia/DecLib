@@ -519,8 +519,13 @@ class VelocityGradient(LinearOperator):
     and values in ``Bundle.trivial(n * n)`` (scalar in 1D), with
     :math:`\partial_b X^a` at component ``a * n + b``. The values are point
     values at the cell centers. Second order on uniform grids and exact for
-    affine :math:`X`; periodic grids only. :class:`LieDerivative` uses it
-    for forms valued in the tangent and cotangent bundles.
+    affine :math:`X`, up to the boundary. On a
+    :class:`~declib.geometry.MappedGeometry` the differences are taken on the
+    reference grid and the chain rule with the inverse Jacobian of the map
+    gives the physical gradient: second order on smooth maps, exact for
+    affine :math:`X` on affine maps.
+    :class:`LieDerivative` uses it for forms valued in the tangent and
+    cotangent bundles.
 
     Parameters
     ----------
@@ -1345,9 +1350,12 @@ class DensityWeightedVelocity:
     either side, so that :math:`i_X \\rho = F` for the centered scheme.
 
     With ``order=4`` the face density is a fourth-order average over the
-    face and :math:`X` the fourth-order average of :math:`u \\cdot n` (uniform
-    geometries, a stencil width of at least 2, and on open grids a density on
-    the primal complex).
+    face and :math:`X` the fourth-order average of :math:`u \\cdot n`
+    (rectilinear geometries with a stencil width of at least 2, structured
+    mapped geometries with at least 3, and on open grids a density on the
+    primal complex). On a mapped geometry the face density is interpolated on
+    the reference grid, from the reference averages of the physical density,
+    corrected for the variation of :math:`\\det J`.
 
     Parameters
     ----------

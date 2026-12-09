@@ -76,8 +76,8 @@ struct ReferenceGrid {
  * for a closed map such as the angle of an annulus.
  *
  * Not implemented yet on these geometries (they throw TypeError): materials
- * (pair_average()), VelocityGradient and the high-order Hodge star. The
- * extrusion interior product runs on reference_geometry(). The diagonal
+ * (pair_average()) and the high-order Hodge star. The extrusion interior
+ * product and VelocityGradient run on reference_geometry(). The diagonal
  * Hodge star needs an orthogonal map (ReferenceGrid::orthogonal).
  *
  * @tparam Dim Grid dimension (1, 2 or 3).

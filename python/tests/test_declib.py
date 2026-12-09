@@ -997,6 +997,20 @@ def test_curvilinear_interior_product():
             assert out.vec.array == pytest.approx(want, abs=1e-12)
 
 
+def test_curvilinear_velocity_gradient():
+    # Affine X = B x on a sheared grid with walls: reference differences of
+    # the Piola proxy and the chain rule with J^{-1} give B on every cell.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    B = np.array([[0.1, -0.7], [0.5, -0.3]])
+    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.GHOSTED)
+    geom = dl.AnalyticGeometry(topo, lambda xi: xi @ A.T, jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0))
+    M = dl.DiscreteManifold(topo, geom)
+    XS = M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.tangent(2))
+    X = XS.from_vector_field(lambda x, y: (B[0, 0] * x + B[0, 1] * y, B[1, 0] * x + B[1, 1] * y))
+    g = dl.VelocityGradient(XS, M.space(0, dl.Orientation.STRAIGHT))(X)
+    assert g.vec.array.reshape(-1, 4) == pytest.approx(np.tile(B.ravel(), (g.vec.array.size // 4, 1)), abs=1e-10)
+
+
 def test_galerkin_hodge_star():
     m, jac = _perturbed()
     topo = dl.StagTopology((5, 4), boundary=dl.Boundary.PERIODIC)

@@ -271,9 +271,26 @@ struct HodgeLaplacianTerms {
  * Near a non-periodic boundary the interpolation shifts to the four
  * nearest cells on one side, reading cells beyond the boundary only from
  * the exterior values of \f$\rho\f$; exterior values of \f$X\f$ are computed
- * the same way from those of \f$F\f$. It needs a rectilinear geometry, a
- * topology stencil width of at least 2 and, on a grid with a non-periodic
- * axis, a density hosted on the primal complex (whole cells).
+ * the same way from those of \f$F\f$. It needs a rectilinear geometry
+ * with a topology stencil width of at least 2, or a structured mapped
+ * geometry with at least 3, and, on a grid with a non-periodic axis, a
+ * density hosted on the primal complex (whole cells).
+ *
+ * On a structured mapped geometry the interpolation and the differences run
+ * on the reference grid, where \f$X(T) = \int_{\hat T} \hat f / \rho\f$ with
+ * \f$\hat f\f$ the reference density of \f$F\f$ and \f$\rho\f$ the physical
+ * density. The windows therefore read reference averages of \f$\rho\f$:
+ * \f$R / M\f$ (cell integral over physical measure) is
+ * \f$\langle \rho J \rangle / \langle J \rangle\f$ with \f$J = \det\f$ of the
+ * Jacobian of the map, so each cell's density is corrected to
+ * \f[
+ *   \langle \rho \rangle = \frac{R}{M} - \sum_c \frac{w_c^2}{12}\,
+ *       \frac{\partial_c \rho\; \partial_c \langle J \rangle}{\langle J \rangle},
+ * \f]
+ * with \f$w_c\f$ the reference width along axis \f$c\f$ and the derivatives
+ * from three neighbouring cells (\f$\langle J \rangle = M / |\hat\sigma|\f$).
+ * Without the correction the face density would be second order on a
+ * curved map.
  */
 class DensityWeightedVelocity : public std::enable_shared_from_this<DensityWeightedVelocity> {
 public:

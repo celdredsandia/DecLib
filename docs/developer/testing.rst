@@ -42,8 +42,9 @@ machines with fewer cores.
    sheared box (sparse direction assembled, inverse matrix free), the velocity
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
-   data) on open grids, interior products and Lie derivatives on a curved
-   periodic map and the polar annulus (both velocity representations),
+   data) on open grids, interior products, Lie derivatives (also of vector
+   0-forms) and the velocity gradient on a curved periodic map and the
+   polar annulus (both velocity representations),
    pointwise maps, the partial derivatives of
    pointwise binary operations and diagonal operators, and composed
    operators (as linear, bilinear and nonlinear operators, partial
@@ -230,7 +231,17 @@ machines with fewer cores.
    second order, WENO5 with fourth-order velocities above 2.7), on the
    cylinder in 3D, and of the Lie derivative on the annulus; the total of
    :math:`L_X \rho` vanishing on a periodic curved grid; and the adjoint
-   fiber term doing no work on the velocity.
+   fiber term doing no work on the velocity. The velocity gradient on
+   mapped geometries: exact for affine fields on a sheared grid with walls
+   (every target space, both mappings and representations), second order on
+   the perturbed periodic map and above 1.4 (the walls) on the annulus, and
+   :math:`L_X Y = [X, Y]` for vector 0-forms (exact for affine :math:`X` and
+   constant :math:`Y` with every reconstruction, converging on the
+   annulus). The fourth-order face density of
+   :cpp:class:`declib::DensityWeightedVelocity` on mapped geometries
+   (fourth order on the perturbed map and the annulus, rates printed), its
+   Jacobian against a Taylor expansion, and the stencil width of 3 it
+   needs there.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
