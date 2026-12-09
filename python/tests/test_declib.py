@@ -903,6 +903,56 @@ def test_sbp_hodge_star():
         dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), flipped)
 
 
+def test_sbp_boundary_star_and_data():
+    # The SBP boundary star: sparse and SPD from primal-hosted forms, star star = +-1, and the
+    # pairing of ones with its image the boundary measure. The natural data and the dual-side
+    # reduction of the variant agree with the star of the de Rham map for linear fields.
+    h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+    topo = dl.StagTopology((12, 10), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    for k in range(2):
+        B = M.boundary_space(k, dl.Orientation.STRAIGHT)
+        S = dl.BoundaryHodgeStar(B, h)
+        assert not S.is_diagonal
+        T = dl.BoundaryHodgeStar(S.range, h)
+        x = random_form(B, 3)
+        y = T(S(x))
+        y.axpy(-(-1) ** (k * (1 - k)), x)
+        assert y.norm("max") < 1e-8
+        A = S.assemble()
+        assert (A - A.transpose()).norm() < 1e-12 * A.norm()
+        if k == 0:
+            one = B.zeros()
+            one.vec.set(1.0)
+            assert abs(dl.BoundaryTopologicalPairing(B)(one, S(one)) - 4.0) < 1e-12
+    with pytest.raises(TypeError):
+        dl.BoundaryHodgeStar(dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=("shifted_dual",) * 2))
+                             .boundary_space(0, dl.Orientation.STRAIGHT), h)
+    # Dual-hosted 0-forms: the reduction is the star of the de Rham map of the partner for a
+    # linear field, and the de Rham map for the diagonal star.
+    V = dl.HodgeStar(M.space(2, dl.Orientation.STRAIGHT), h).range
+    P = dl.HodgeStar(V, h).range
+    def lin(x, y):
+        return [0.3 + 0.7 * x - 0.4 * y]
+    got = dl.star_reduction(V, lin, h)
+    want = dl.HodgeStar(P, h)(P.from_function(lin))
+    want.axpy(-1.0, got)
+    assert want.norm("max") < 1e-10
+    plain = dl.star_reduction(V, lin, dl.HodgeScheme.DIAGONAL)
+    plain.axpy(-1.0, V.from_function(lin))
+    assert plain.norm("max") < 1e-12
+    # Natural data with a scheme: the de Rham map for the diagonal star, norm-weighted values
+    # for the SBP variant.
+    w = V.zeros()
+    w.set_boundary_values(dl.BoundaryRegion.all(), lin, scheme=dl.HodgeScheme.DIAGONAL)
+    r = V.zeros()
+    r.set_boundary_values(dl.BoundaryRegion.all(), lin)
+    assert np.abs(w.boundary_values().to_numpy() - r.boundary_values().to_numpy()).max() < 1e-14
+    s = V.zeros()
+    s.set_boundary_values(dl.BoundaryRegion.all(), lin, scheme=h)
+    assert np.abs(s.boundary_values().to_numpy()).max() > 0
+
+
 def test_high_order_hodge_star_errors():
     topo = dl.StagTopology((6, 6), boundary=dl.Boundary.PERIODIC)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))

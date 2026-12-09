@@ -38,7 +38,8 @@ machines with fewer cores.
    rectilinear grids of every kind and a non-orthogonal analytic map, and
    bundle-valued) with their codifferentials and Hodge Laplacians, the
    ``Sbp`` high-order stars (orders 4 and 6, periodic and both uniform
-   layouts, 1D–3D) with their codifferentials and Hodge Laplacians, and
+   layouts, 1D–3D) with their codifferentials and Hodge Laplacians and,
+   on the bounded grids, their boundary stars (every degree and host), and
    the weighted mass, codifferential and Hodge Laplacian, the boundary stars
    of the Galerkin, discrete geometric and metric-averaged schemes on a
    sheared box (sparse direction assembled, inverse matrix free), the velocity
@@ -365,6 +366,24 @@ machines with fewer cores.
    converge at the expected rates (second order in :math:`L^2` and max norms
    on the primal complex, :math:`3/2` and 1 for the half cells of the dual
    complex), with and without materials.
+``test_sbp_star.cpp``
+   The boundary star, natural data, dual reduction and accuracy of the
+   ``Sbp`` variant: boundary :math:`\star\star = \pm 1`, symmetry and
+   positivity, assembly against application and :math:`\langle 1, \star
+   1\rangle_\partial` equal to the boundary measure (1D–3D, both mappings
+   and orientations, both uniform layouts and a mixed grid, orders 4 and
+   6), and its ``TypeError`` cases; ``set_boundary_values`` with options
+   (the de Rham map for other schemes and in 1D, face totals of a constant
+   equal to the de Rham map's, only the faces of the region);
+   ``star_reduction`` (the star of the de Rham map for the diagonal star,
+   and agreement with it for linear fields for ``Sbp``); and measured rates
+   on two grids: primal-hosted 0-form Poisson with Dirichlet and Neumann
+   data (above 2.7 at order 4, 3.6 at order 6), the 2D 1-form Hodge
+   Laplacian with nonzero essential or natural data on every face (above
+   1.8 and 2.6), and dual-hosted 0-form Poisson with ``star_reduction``
+   data (above 2.3 and 3.6; below 1.5 with de Rham data). Grids are raised
+   to hold the stencil width on every rank. ``sep_form.hpp`` holds the
+   separable test fields shared with ``test_natural_conditions.cpp``.
 ``test_solvers.cpp``
    Linear problems and solvers: essential conditions hold exactly and the
    equations hold elsewhere (Poisson in 1D–3D, both mappings, assembled and
@@ -539,7 +558,10 @@ seam and beyond the walls), measures tile the annulus, ``post.proxy`` equals
 the C++ ``ProxyReconstruction`` on the curved grid, and the 2D plots draw it.
 ``test_sbp_hodge_star`` checks the ``SBP`` high-order variant through the
 bindings: :math:`\star\star = \pm 1`, ``HodgeStar.is_sparse``, the adjoint
-codifferential, and the ``TypeError`` cases.
+codifferential, and the ``TypeError`` cases;
+``test_sbp_boundary_star_and_data`` its boundary star (symmetric, assembled,
+:math:`\star\star = \pm 1`, the perimeter), ``star_reduction`` and
+``set_boundary_values`` with a scheme.
 
 ``python/tests/test_contract.py`` checks the capability contract through the
 Python interface (transposes, ``assemble_transpose``, ``assemble_into``,

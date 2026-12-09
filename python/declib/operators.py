@@ -6,6 +6,7 @@ import builtins
 import dataclasses
 import enum
 import math
+from collections.abc import Callable
 
 from declib import _core
 from declib.core import Complex, Orientation
@@ -398,6 +399,37 @@ class HodgeStar(LinearOperator):
         return _Wrapped(self.range, self.domain, impl)
 
 
+def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | HodgeOptions,
+                   kind: FieldKind = FieldKind.COMPONENTS, order: int = 4) -> Form:
+    """The values of a field on ``space`` as the Hodge stars of ``scheme`` read them.
+
+    The star of the de Rham map of the Hodge dual of ``omega`` on the partner
+    space (degree :math:`n-k`, opposite orientation, the other complex),
+    with the Hodge dual taken in the Cartesian metric (rectilinear
+    geometries only). For the SBP variant of the high-order star and a space
+    hosted on the dual complex: point values weighted by :math:`S^T H_c`
+    along the axes the partner cells span and by the vertex factor
+    :math:`H_n h` along the others, the norm-weighted values its dual
+    cochains are. Mirror of :cpp:func:`declib::star_reduction`.
+
+    Parameters
+    ----------
+    space : FormSpace
+        Domain space of :math:`k`-forms on either complex.
+    omega : callable
+        ``omega(*x)`` returns values at the point ``x``, as for
+        :meth:`~declib.forms.FormSpace.from_function`.
+    scheme : HodgeScheme or HodgeOptions
+        The stars of the partner pair.
+    kind : FieldKind, optional
+        How ``omega`` is read, ``FieldKind.COMPONENTS`` by default.
+    order : int, default 4
+        Quadrature degree of the de Rham map.
+    """
+    impl = _core.star_reduction(space._impl, omega, kind.value, _hodge(scheme), order)
+    return Form._from_impl(space, impl)
+
+
 class TopologicalPairing:
     """Metric-free duality pairing between a space and its dual.
 
@@ -598,8 +630,13 @@ class BoundaryHodgeStar(LinearOperator):
     geometric and metric-averaged schemes give the codimension-1 star of the
     same scheme on curved or non-orthogonal boundaries: a sparse symmetric
     positive definite matrix from primal-hosted forms, its inverse (a CG
-    solve) from dual-hosted ones. A domain space may be passed for its
-    boundary space.
+    solve) from dual-hosted ones. The SBP variant of the high-order star
+    (``HodgeOptions.high_order(order, HighOrderVariant.SBP)``) gives, on
+    each face, the tensor product of its edge and vertex factors along the
+    tangential axes: sparse and symmetric positive definite from
+    primal-hosted forms of every degree, a CG solve the other way
+    (rectilinear geometries, uniform layouts). A domain space may be passed
+    for its boundary space.
 
     Parameters
     ----------

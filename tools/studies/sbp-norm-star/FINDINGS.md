@@ -136,3 +136,28 @@ The Hodge Laplacian of 1-forms converges at third order at both orders, with nat
 1D it is the gradient of a Neumann 0-form problem: the 0-form error at order 6 is fourth order but concentrated
 at the walls, and its difference quotient is third order there (interior rows are fourth order or better). So
 order 6 does not improve 1-forms over order 4 in the max norm.
+
+## In the library (correction and later findings)
+
+The variant is `HighOrderVariant::Sbp`; the user guide ("Summation-by-parts high-order stars") describes it.
+Decisions taken in review of the plan (2026-12-08): our own generator; order-6 free parameters chosen to
+minimise stiffness with positive weights (section above); `UniformPrimal` and `UniformDual` only (shifted
+layouts throw); a helper for dual-hosted data; the fused tensor-product kernel for now (the factored kernel is
+in `TODO.md`); Krylov inverse, preconditioned with ILU of the assembled stencil (Jacobi on the diagonal star
+did not converge for the 3D `UniformDual` order-6 inverse); the boundary star included; operators that read
+dual cochains as integrals documented only; periodic axes allowed (stencil width `order - 2`).
+
+**Dual-hosted data: point values, not the star of edge integrals.** The sections above equate the
+norm-weighted reduction with "the star of the primal reduction of the Hodge dual", i.e. `A` applied to edge
+integrals. They are not the same: along an axis the partner cell spans, the reduction that gives the variant's
+orders is `S^T H_c` applied to point values at the cell centres and walls. With `A` applied to edge integrals
+the 1D dual-hosted Poisson problem converges at 2.07 (order 4) and 3.02 (order 6); with the point reduction at
+3.01 and 4.04 (1D check with the factors of `generate_sbp_star.py`, N = 32 to 256). The library's `star_reduction` and the natural
+data of `Form::set_boundary_values(..., options)` use the point reduction; `tools/generate_sbp_star.py` now
+also emits the wall rows of `S` and `H_c` for it. In 2D, dual-hosted 0-form Poisson measures 2.5-3.0 (order
+4) and 4.0-4.4 (order 6), and about 1 with de Rham data.
+
+**1-forms with nonzero wall data.** The third-order 1-form rate above holds for the study's field, whose
+wall terms vanish. The 2D 1-form Hodge Laplacian with nonzero essential or natural data on every face
+measures 1.9-2.4 at order 4 and 3.0-3.15 at order 6 (18 to 36 cells; the diagonal star 0.7-1.9). With de Rham
+natural data instead of the norm-weighted reduction the error is O(1). The order-4 rate is open in `TODO.md`.

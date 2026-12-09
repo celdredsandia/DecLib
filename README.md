@@ -47,7 +47,11 @@ Implemented and tested on CPU (OpenMP backend):
   inverse, so star star = ±1 and the codifferential stays the adjoint of d;
   symmetric truncation at walls on the uniform layouts and symmetric
   closure blocks on the shifted ones (second order at the walls, third-order
-  Poisson).
+  Poisson). The summation-by-parts variant (`HighOrderVariant::Sbp`) on the
+  uniform layouts: norm factors per axis, a sparse SPD boundary star,
+  norm-weighted dual data (`star_reduction`, `set_boundary_values` with
+  options), and 0-form Poisson of order 3 and 4 with Dirichlet and Neumann
+  data.
 - Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
   geometries, orthogonal or not: the mass matrix of tensor-product Whitney
   forms (order 2) or mimetic Galerkin difference forms (orders 4 and 6,

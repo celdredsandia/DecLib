@@ -1181,6 +1181,11 @@ PYBIND11_MODULE(_core, m)
             f.p->set_boundary_values(r, form_function(std::move(omega)), field_kind_or_components(kind),
                                      Quadrature{order});
         })
+        .def("set_boundary_values_scheme", [](PyForm& f, const BoundaryRegion& r, py::object omega, int order,
+                                              const std::string& kind, const py::dict& sch) {
+            f.p->set_boundary_values(r, form_function(std::move(omega)), field_kind_or_components(kind),
+                                     hodge_options(sch), Quadrature{order});
+        })
         .def("set_boundary_values_from", [](PyForm& f, const PyForm& g) { f.p->set_boundary_values(*g.p); })
         .def("boundary_values", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_values())}; })
         .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
@@ -1230,6 +1235,14 @@ PYBIND11_MODULE(_core, m)
             return PyOp{HodgeStar::create(s.p, hodge_options(sch), w ? w->p : nullptr)};
         },
         py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
+    m.def(
+        "star_reduction",
+        [](const PySpace& s, py::object omega, const std::string& kind, const py::dict& sch, int order) {
+            return PyForm{std::make_shared<Form>(
+                star_reduction(s.p, form_function(std::move(omega)), field_kind_or_components(kind), hodge_options(sch),
+                               Quadrature{order}))};
+        },
+        py::arg("space"), py::arg("omega"), py::arg("kind"), py::arg("scheme"), py::arg("order") = 4);
     m.def("hodge_star_mass", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");

@@ -76,56 +76,104 @@ AxisFamily family(const stag::AxisGrid& g, bool primal_type)
 }
 
 // Fill one axis of an Sbp row: the edge factor A / h (`edge`) or the vertex
-// factor Hn h (its reciprocal with `reciprocal`) for `count` cells.
+// factor Hn h (its reciprocal with `reciprocal`).
 void fill_sbp_axis(HighOrderStar::Row& row, int a, const stag::AxisGrid& g, int order, bool edge, bool reciprocal)
+{
+    const SbpFactor f = sbp_factor(g, order, edge);
+    const int width = 2 * f.radius + 1;
+    row.radius[a] = f.radius;
+    row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", f.count, width);
+    row.host[a] = Kokkos::create_mirror(row.table[a]);
+    for (int i = 0; i < f.count; ++i)
+        for (int o = 0; o < width; ++o) {
+            const Scalar w = f.w[static_cast<std::size_t>(i * width + o)];
+            row.host[a](i, o) = reciprocal ? 1 / w : w;
+        }
+    Kokkos::deep_copy(row.table[a], row.host[a]);
+}
+
+} // namespace
+
+SbpFactor sbp_factor(const stag::AxisGrid& g, int order, bool edge)
 {
     // Periodic axes: the interior stencil (the UniformPrimal table's interior row).
     const SbpTable st = sbp_table(g.periodic ? stag::AxisLayout::UniformPrimal : g.layout, order);
     if (!st.edge) throw Error("high-order Hodge star: no SBP table for this layout");
     const Scalar h = g.h;
+    SbpFactor f;
     if (!edge) {
-        const int count = g.periodic ? g.N : g.N + 1;
-        row.radius[a] = 0;
-        row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", count, 1);
-        row.host[a] = Kokkos::create_mirror(row.table[a]);
-        for (int i = 0; i < count; ++i) {
-            Scalar w = 1;
-            if (!g.periodic) {
+        f.count = g.periodic ? g.N : g.N + 1;
+        f.radius = 0;
+        f.w.assign(static_cast<std::size_t>(f.count), h);
+        if (!g.periodic)
+            for (int i = 0; i < f.count; ++i) {
                 const int t = i < st.vertex_rows ? i : g.N - i; // distance to the nearer wall
-                if (t < st.vertex_rows) w = st.vertex[t];
+                if (t < st.vertex_rows) f.w[static_cast<std::size_t>(i)] = st.vertex[t] * h;
             }
-            row.host[a](i, 0) = reciprocal ? 1 / (w * h) : w * h;
-        }
-        Kokkos::deep_copy(row.table[a], row.host[a]);
-        return;
+        return f;
     }
     // The interior row is padded to the wall radius; periodic axes use its nonzero part only.
     int ri = st.radius;
     while (ri > 0 && st.interior[st.radius - ri] == 0) --ri;
-    const int ra = g.periodic ? ri : st.radius;
-    const int count = g.N;
-    row.radius[a] = ra;
-    row.table[a] = Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>("declib::hodge_sbp_table", count, 2 * ra + 1);
-    row.host[a] = Kokkos::create_mirror(row.table[a]);
-    const int width = 2 * st.radius + 1;
-    for (int i = 0; i < count; ++i) {
+    f.radius = g.periodic ? ri : st.radius;
+    f.count = g.N;
+    const int ra = f.radius, width = 2 * st.radius + 1;
+    f.w.assign(static_cast<std::size_t>(f.count * (2 * ra + 1)), 0);
+    for (int i = 0; i < f.count; ++i) {
         const bool low = !g.periodic && i < st.edge_rows;
-        const bool high = !g.periodic && !low && count - 1 - i < st.edge_rows;
+        const bool high = !g.periodic && !low && f.count - 1 - i < st.edge_rows;
         for (int o = -ra; o <= ra; ++o) {
             Scalar w;
             if (low)
                 w = st.edge[i * width + o + st.radius];
             else if (high) // the mirror image of the low-wall row
-                w = st.edge[(count - 1 - i) * width - o + st.radius];
+                w = st.edge[(f.count - 1 - i) * width - o + st.radius];
             else
                 w = st.interior[o + st.radius];
-            row.host[a](i, o + ra) = w / h;
+            f.w[static_cast<std::size_t>(i * (2 * ra + 1) + o + ra)] = w / h;
         }
     }
-    Kokkos::deep_copy(row.table[a], row.host[a]);
+    return f;
 }
 
-} // namespace
+SbpPointFactor sbp_point_factor(const stag::AxisGrid& g, int order)
+{
+    const SbpTable st = sbp_table(g.periodic ? stag::AxisLayout::UniformPrimal : g.layout, order);
+    if (!st.smap) throw Error("high-order Hodge star: no SBP table for this layout");
+    const int N = g.N, Rs = st.smap_radius;
+    SbpPointFactor f;
+    f.points.resize(static_cast<std::size_t>(N));
+    if (g.periodic) {
+        for (int i = 0; i < N; ++i)
+            for (int o = -Rs; o <= Rs; ++o) { // S[j][i] = s[i - j]
+                const int j = ((i - o) % N + N) % N;
+                f.points[static_cast<std::size_t>(i)].emplace_back(g.centre(j), st.smap_interior[o + Rs]);
+            }
+        return f;
+    }
+    auto S = [&](int j, int i) -> Scalar {
+        if (j < st.smap_rows) return i < st.smap_cols ? st.smap[j * st.smap_cols + i] : 0;
+        if (N + 1 - j < st.smap_rows) { // the mirror image of the low wall
+            const int jj = N + 1 - j, ii = N - 1 - i;
+            return ii < st.smap_cols ? st.smap[jj * st.smap_cols + ii] : 0;
+        }
+        const int o = i - (j - 1);
+        return o >= -Rs && o <= Rs ? st.smap_interior[o + Rs] : 0;
+    };
+    auto Hc = [&](int j) -> Scalar {
+        if (j < st.hc_rows) return st.hc[j];
+        if (N + 1 - j < st.hc_rows) return st.hc[N + 1 - j];
+        return 1;
+    };
+    for (int j = 0; j <= N + 1; ++j) {
+        const Real x = j == 0 ? g.vertex(0) : j == N + 1 ? g.vertex(N) : g.centre(j - 1);
+        for (int i = 0; i < N; ++i) {
+            const Scalar w = S(j, i);
+            if (w != 0) f.points[static_cast<std::size_t>(i)].emplace_back(x, w * Hc(j));
+        }
+    }
+    return f;
+}
 
 HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int order, HighOrderVariant variant,
                                    const std::array<stag::AxisGrid, 3>& axes)

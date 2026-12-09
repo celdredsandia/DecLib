@@ -389,6 +389,18 @@ TEST(Contract, SbpHodgeStars)
                             check_linear_contract(hodge_laplacian(V, h), L("sbp hodge_laplacian"), solve);
                             if (k > 0) check_linear_contract(codifferential(V, h), L("sbp codifferential"), solve);
                         }
+                    if (periodic) continue;
+                    // The boundary stars: sparse from primal-hosted forms (assembled),
+                    // the CG inverse from dual-hosted ones (matrix free).
+                    for (int k = 0; k < n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto S = BoundaryHodgeStar::create(M->boundary_space(k, o), h);
+                            const bool dense = S->domain()->cells().complex == Complex::Dual;
+                            test::ContractOptions c;
+                            c.assembled = !dense;
+                            c.tol = dense ? 1e-8 : 1e-11;
+                            check_linear_contract(S, label(n, m, periodic, kname("sbp boundary star", k, o) + opt), c);
+                        }
                 }
 }
 

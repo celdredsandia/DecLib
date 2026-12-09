@@ -261,9 +261,10 @@ the extended dual cells that lie in the boundary. Those are paired with the
 primal boundary cells by the boundary star
 :cpp:class:`declib::BoundaryHodgeStar`, a linear operator between boundary
 form spaces (:cpp:class:`declib::BoundaryFormSpace`) that uses measures in the
-boundary (codimension 1): diagonal by default, and the codimension-1 version
+boundary (codimension 1): diagonal by default, the codimension-1 version
 of the Galerkin, discrete geometric or metric-averaged star on curved or
-non-orthogonal boundaries; see :ref:`boundary-pairings`.
+non-orthogonal boundaries, and a sparse summation-by-parts star for the
+``Sbp`` variant (:ref:`sbp-hodge-star`); see :ref:`boundary-pairings`.
 Domain forms reach the boundary through the trace
 (:cpp:class:`declib::Trace`) or their natural boundary data
 (:cpp:func:`declib::Form::boundary_values`).
@@ -317,19 +318,10 @@ axes with :math:`C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]` or
 :math:`C^{(6)} = \tfrac{1}{5760}[-17,\ 308,\ 5178,\ 308,\ -17]`, which gives
 the integral over the target cell to the order for every degree.
 
-``HighOrderVariant::Sbp`` is a summation-by-parts variant: per axis, the
-star is a diagonal vertex factor :math:`H_n` (norm weights) or a banded
-edge factor :math:`A = S^T H_c S`, symmetric positive definite, whose rows
-next to each wall come from precomputed blocks
-(``tools/generate_sbp_star.py``). It takes no measures: its dual cochains
-are norm-weighted values, not dual-cell integrals. The primal-sourced star
-is always the sparse one (``sparse_from`` set to ``Complex::Dual`` throws
-``TypeError``); a bounded axis must be ``UniformPrimal`` or ``UniformDual``
-with at least 10 cells (order 4) or 14 and 18 (order 6), and the topology
-stencil width must reach the wall radius of the edge factor, 3, 5 or 7.
-Its inverse is a Krylov solve preconditioned with ILU of the assembled
-stencil, because the wide wall rows are too far from the diagonal star for
-Jacobi.
+``HighOrderVariant::Sbp`` is a summation-by-parts variant, with its own
+wall treatment and its own reading of dual cochains; it is described in
+:ref:`sbp-hodge-star`. The rest of this section is about ``Pam`` and
+``Full``.
 
 **One stencil per pair, and its inverse.** Of the two stars of a
 primal-dual pair (primal :math:`k_s`-cells and the dual cells crossing them)
@@ -407,9 +399,9 @@ For third-order Poisson solutions on bounded grids, pick a shifted layout.
 The decoupled wall vertex row is first order, so a Neumann problem, whose
 wall vertex values are unknowns, stays second order; see ``TODO.md``.
 
-**Limits.** Order 6 needs a topology stencil width of 2. Materials and the
-boundary star have no high-order version yet. Order 2 is the diagonal
-star.
+**Limits.** Order 6 needs a topology stencil width of 2. Materials have no
+high-order version yet, and neither has the boundary star of ``Pam`` and
+``Full`` (``Sbp`` has one). Order 2 is the diagonal star.
 
 .. code-block:: cpp
 
@@ -422,6 +414,150 @@ star.
    h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.FULL)
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
    L = dl.hodge_laplacian(M.space(1, dl.Orientation.STRAIGHT), h)
+
+.. _sbp-hodge-star:
+
+Summation-by-parts high-order stars
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``HighOrderVariant::Sbp`` (Python ``HighOrderVariant.SBP``) is the third
+variant of ``HodgeScheme::HighOrder``, at order 4 or 6 on a
+:cpp:class:`declib::stag::RectilinearGeometry`. It builds the star from the
+norms of a staggered summation-by-parts pair instead of cell measures, so
+that the 0-form Poisson problem converges at order 3 (order 4) or 4
+(order 6) with Dirichlet **and** Neumann data on the uniform layouts, where
+``Pam`` and ``Full`` are second order and the shifted layouts give third
+order for Dirichlet data only.
+
+**Two factors per axis.** Along each axis of :math:`N` cells of width
+:math:`h`, the star uses
+
+- the **vertex factor** :math:`H_n h`, diagonal, one positive weight per
+  primal vertex (1 in the interior, about 0.37, 1.18, 0.95, ... from the
+  wall at order 4 on uniform primal cells);
+- the **edge factor** :math:`A/h` with :math:`A = S^T H_c S`, one row per
+  primal edge. :math:`S` maps edge integrals to point values at the two
+  walls and the :math:`N` cell centres (exact for polynomials up to the
+  order), :math:`H_c` is the diagonal point norm on those points, so
+  :math:`A` is banded, symmetric and positive definite. In the interior
+  :math:`S` is the cell-average-to-point deconvolution of ``Pam``, so
+  :math:`A` is that deconvolution applied twice.
+
+The star of a primal :math:`k`-cell spanning the axes :math:`I` is the
+tensor product of the edge factor along :math:`I` and the vertex factor
+along the other axes, times the pairing sign; the star from the dual side is
+its inverse up to :math:`(-1)^{k(n-k)}`, a Krylov solve preconditioned with
+ILU of the assembled stencil (the wide wall rows are too far from the
+diagonal star for Jacobi). The primal-sourced direction is always the
+sparse one: ``sparse_from`` set to ``Complex::Dual`` throws ``TypeError``.
+The wall rows of :math:`S`, :math:`H_c` and :math:`H_n` are precomputed
+blocks, generated by ``tools/generate_sbp_star.py`` into
+``src/stag/hodge_sbp_tables.hpp``: among the blocks of the required
+accuracy the generator picks the least stiff (smallest spectral radius of
+:math:`H_n^{-1} d^T A d`, times :math:`h^2`) whose weights stay positive.
+A bounded axis must be ``UniformPrimal`` or ``UniformDual`` with at least
+10 cells (order 4) or 14 and 18 (order 6, the two layouts), and the
+topology stencil width must reach the wall radius of the edge factor, 3, 5
+or 7; ``create`` throws ``TypeError`` otherwise. Periodic axes use the
+interior stencils.
+
+**What the dual cochains are.** The variant takes no measures, and its
+dual cochains are **norm-weighted point values**, not dual-cell integrals:
+the star maps the primal de Rham map to the dual de Rham map only to second
+order in the interior and first order next to walls. Primal cochains stay
+true cell integrals. So data
+on a dual-hosted space, a right-hand side or a reference solution, must be
+given in the same reading. :cpp:func:`declib::star_reduction` (Python
+``dl.star_reduction``) gives it: on the dual cell of a primal cell
+:math:`\sigma`, the tensor product over the axes of
+:math:`\sum_j S_{ji} H_{c,j}\, \eta(x_j)` along each axis :math:`\sigma`
+spans (the point norm applied to the values at the cell centres and the
+walls, moved to the edge by :math:`S^T`) and :math:`H_{n,i} h\, \eta(x_i)`
+at the vertex along the others, with :math:`\eta` the Hodge dual of the
+field. For every other star, and on primal-hosted spaces,
+``star_reduction`` is the star of the de Rham map of the partner space.
+The star of the de Rham map (:math:`A` applied to edge integrals) is a
+lower-order reading for ``Sbp``: dual-hosted Poisson problems with it
+converge at 2 and 3 instead of 3 and 4, and with the dual de Rham map only
+at 1.
+
+Natural boundary data are read the same way:
+``Form::set_boundary_values(region, omega, kind, options)`` (Python
+``set_boundary_values(..., scheme=h)``) applies the face's version of the
+point reduction to the extended boundary cells, and the Hodge Laplacian of
+an expression passes its options there for the ``star_value``,
+``star_derivative_value`` and ``codifferential_value`` conditions (see
+:doc:`boundary-conditions`).
+
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with ``Sbp``
+options is, on each face, the tensor product over the tangential axes of
+the edge factor (along the axes the boundary cell spans) and the vertex
+factor (along the others), summed over the faces a cell lies in. It is
+sparse, symmetric and positive definite from primal-hosted boundary forms
+of every degree, assembles, and pairs the boundary 0-form 1 with the
+boundary measure exactly; the dual-hosted direction is its inverse, a CG
+solve. It is rectilinear only and has the same layout and cell-count
+limits as the domain star.
+
+**Accuracy.** Measured on bounded grids (``tests/test_sbp_star.cpp``, max
+norm, relative errors, two grids from 16 or 18 cells per axis):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Problem
+     - order 4
+     - order 6
+   * - 0-form Poisson, primal-hosted, Dirichlet or Neumann (1D, 2D; 3D at
+       order 4)
+     - 2.8–3.7
+     - 3.8–4.5
+   * - 0-form Poisson, dual-hosted, with ``star_reduction`` data and
+       reference
+     - 2.5–3.0
+     - 4.0–4.4
+   * - 1-form Hodge Laplacian in 2D, nonzero essential or natural data on
+       every face
+     - 1.9–2.4
+     - 3.0–3.15
+   * - same, diagonal star (order 2), for comparison
+     - 0.7–1.9
+     -
+
+The 1-form problem stays second order at order 4 with nonzero data on the
+walls (third order only for fields whose wall terms vanish); see
+``TODO.md``.
+
+**When to pick it.** Pick ``Sbp`` on uniform layouts for third- or
+fourth-order elliptic solutions with Neumann data, or when the Poisson
+problem is posed on primal 0-forms and data in the norm-weighted reading
+are acceptable. Pick ``Full`` on a shifted layout when dual cochains must
+be dual-cell integrals (conservation statements on dual cells, coupling to
+other operators that read integrals). ``Sbp`` costs more per application:
+its 3D order-6 cell star has 579 and 770 nonzeros per row on the two
+layouts against 107 for ``Pam``. Materials are not supported yet.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::high_order(4, HighOrderVariant::Sbp);
+   auto V = M->space(0, Orientation::Straight);                // primal-hosted
+   OpPtr L = hodge_laplacian(V, h);
+   auto W = HodgeStar::create(M->space(2, Orientation::Straight), h)->range();
+   Form f = star_reduction(W, rhs, FieldKind::Components, h);  // dual-hosted data
+   Form u = W->zeros();
+   u.set_boundary_values(BoundaryRegion::all(), g, FieldKind::Components, h);
+   auto B = BoundaryHodgeStar::create(M->boundary_space(0, Orientation::Straight), h);
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.SBP)
+   L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
+   W = dl.HodgeStar(M.space(2, dl.Orientation.STRAIGHT), h).range
+   f = dl.star_reduction(W, rhs, h)
+   u = W.zeros()
+   u.set_boundary_values(dl.BoundaryRegion.all(), g, scheme=h)
+   B = dl.BoundaryHodgeStar(M.boundary_space(0, dl.Orientation.STRAIGHT), h)
 
 .. _galerkin-hodge-star:
 

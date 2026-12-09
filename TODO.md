@@ -43,9 +43,9 @@ associativity where they hold) and their convergence rates.
 `HodgeScheme::HighOrder` works on rectilinear grids (orders 4 and 6, `Pam`
 and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
 inverse, symmetric truncation at walls on both layouts; the `Sbp` variant
-with summation-by-parts wall blocks on both uniform layouts, whose boundary
-star, dual reduction helper, accuracy tests and documentation follow
-`TODO-sbp-norm-star.md`).
+with summation-by-parts wall blocks on both uniform layouts, its sparse
+boundary star, norm-weighted natural data and the `star_reduction` helper
+for dual-hosted data).
 `HodgeScheme::Galerkin` (Whitney mass matrices) works on rectilinear and
 mapped geometries, in both directions, with scalar, diagonal and full
 tensor materials. `HodgeScheme::DiscreteGeometric` (Codecasa–Specogna–Trevisan
@@ -112,9 +112,9 @@ paths and the MGD boundary star and reconstruction are its remaining steps.
     different treatment of the cut dual cell would lift it;
   - 6/3 (third order at the walls with order 6) was not reached with up to
     12 moved vertices;
-    a summation-by-parts variant with norm weights reaches it in the
-    operator sense, on both uniform layouts (plan in
-    `TODO-sbp-norm-star.md`, tables from `tools/generate_sbp_star.py`,
+    the summation-by-parts variant `Sbp` reaches 0-form Poisson of order
+    4 at order 6 on both uniform layouts, with dual cochains as
+    norm-weighted values instead (tables from `tools/generate_sbp_star.py`,
     study in `tools/studies/sbp-norm-star/`);
   - with the uniform layouts' fixed measures, symmetric blocks cannot be
     pointwise accurate to half the interior order (moment obstruction), so
@@ -127,6 +127,21 @@ paths and the MGD boundary star and reconstruction are its remaining steps.
   slower than Pam's and assembles 9-20x slower (579 and 770 entries per row
   at order 6). The factored form (one 1D sweep per axis, 3 x 9 points per
   cell) would cut both; assembly of the 3-form star is the costlier part.
+- The `Sbp` 1-form Hodge Laplacian in 2D with nonzero essential or natural
+  data on the walls converges at order 2 (1.9-2.4) at order 4 and 3 at
+  order 6 (`SbpAccuracy.OneFormHodgeLaplacian`); the 0-form problems reach
+  3 and 4. Fields whose wall terms vanish give 3 at both orders, which is
+  what the step-1 study measured. Not understood yet.
+- `Sbp` data on dual-hosted spaces are norm-weighted values. The Hodge
+  Laplacian of an expression reduces its `star_value`,
+  `star_derivative_value` and `codifferential_value` data that way, but
+  `NaturalCondition::value` and `set_natural_values` still apply the de
+  Rham map, so dual-hosted `Sbp` Dirichlet data go through
+  `Form::set_boundary_values(region, omega, kind, options)` on the solution
+  before the solve. Reading the space's scheme there would need the space
+  to know its stars.
+- `Sbp` has no material version, and no mapped-grid version (ruled out for
+  curvilinear grids, see `docs/theory/hodge-star-constructions.md`).
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.

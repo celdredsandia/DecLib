@@ -50,6 +50,7 @@ add_executable(declib_tests
   test_multi.cpp
   test_solvers.cpp
   test_natural_conditions.cpp
+  test_sbp_star.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.

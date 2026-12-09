@@ -97,6 +97,7 @@ try:
         lie_derivative,
         mass,
         reconstruct_proxy,
+        star_reduction,
     )
     from declib.topology import Boundary, CellSet, StagTopology
     from declib import pointwise, solvers
@@ -227,4 +228,5 @@ __all__ = [
     "reconstruct_proxy",
     "schur_complement",
     "solvers",
+    "star_reduction",
 ]

@@ -1,9 +1,14 @@
 #include "declib/operators/hodge_star.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <span>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "declib/stag/orientation.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
@@ -12,6 +17,7 @@
 #include "stag/hodge_high_order.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 #include "stag/metric_averaged.hpp"
+#include "stag/reference_grid.hpp"
 #include "stag/stencil.hpp"
 
 namespace declib {
@@ -409,6 +415,129 @@ std::string HodgeStar::name() const
         s += "_ho" + std::to_string(options_.effective_order()) +
              (options_.variant == HighOrderVariant::Sbp ? "_sbp" : "") + (inverse_ ? "_inv" : "");
     return material_ ? s + "[" + material_->name() + "]" : s;
+}
+
+Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind kind, const HodgeOptions& options,
+                    Quadrature quad)
+{
+    if (!space) throw Error("star_reduction: null space");
+    if (space->is_boundary()) throw TypeError("star_reduction: needs a space of forms on the domain");
+    const DiscreteManifold& M = space->manifold();
+    if (!stag::axis_grids(M.geometry()))
+        throw TypeError("star_reduction: the Hodge dual of a field is taken in the Cartesian metric, so the geometry "
+                        "must be rectilinear");
+    const FormType& t = space->type();
+    const int n = M.dimension(), k = t.degree, r = t.bundle.rank();
+    const FormFunction w = components_of(omega, kind, t, n);
+    // eta = star^{-1} omega = (-1)^{k(n-k)} star omega, star dx^I = s(I) dx^{I^c}.
+    const int src = stag::detail::num_basis(n, k), dst = stag::detail::num_basis(n, n - k);
+    const Scalar sign = (k * (n - k)) % 2 ? -1 : 1;
+    const FormFunction eta = [w, n, k, r, src, dst, sign](std::span<const Real> x, std::span<Scalar> out) {
+        std::vector<Scalar> in(static_cast<std::size_t>(src * r));
+        w(x, in);
+        std::fill(out.begin(), out.end(), Scalar(0));
+        for (unsigned I = 0; I < (1u << n); ++I) {
+            if (std::popcount(I) != k) continue;
+            const unsigned C = ((1u << n) - 1u) & ~I;
+            const int i = stag::detail::basis_index(I, n), j = stag::detail::basis_index(C, n);
+            const Scalar s = sign * Scalar(stag::complement_sign(I, n));
+            for (int c = 0; c < r; ++c)
+                out[static_cast<std::size_t>(j * r + c)] = s * in[static_cast<std::size_t>(i * r + c)];
+        }
+        (void)dst;
+    };
+    const auto forward = HodgeStar::create(M.space(t), options);
+    const SpacePtr& P = forward->range();
+    const FieldKind pk = n == 2 && n - k == 1 ? FieldKind::OneForm : FieldKind::Components;
+    const auto back = HodgeStar::create(P, options);
+    const bool sbp = options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp &&
+                     !options.is_diagonal() && space->cells().complex == Complex::Dual;
+    Form out = space->zeros();
+    if (!sbp) {
+        const Form y = (*back)(P->from_function(eta, pk, quad));
+        DECLIB_PETSC(VecCopy(y.global_vec(), out.global_vec()));
+        return out;
+    }
+    // Sbp: per axis the partner cells span, S^T Hc applied to point values
+    // (walls included) in place of A applied to edge integrals; Hn h times the
+    // value at the vertex on the other axes. The sign of each value is that
+    // of the star applied to the de Rham map of the unit field (whose
+    // magnitude is the product of the vertex factors, as S^T Hc keeps
+    // constants).
+    const FormFunction ones = [](std::span<const Real>, std::span<Scalar> v) {
+        std::fill(v.begin(), v.end(), Scalar(1));
+    };
+    const Form unit = (*back)(P->from_function(ones, pk, quad));
+    const auto grids = stag::axis_grids(M.geometry());
+    const auto& G = *grids;
+    const int order = options.effective_order();
+    std::array<stag::detail::LocalLayout, 1> lay{stag::detail::local_layout(space->dm())};
+    const auto slots = stag::detail::slots_of(space->dm(), n);
+    std::array<detail::SbpPointFactor, 3> pf;
+    std::array<detail::SbpFactor, 3> vf;
+    for (int a = 0; a < n; ++a) {
+        pf[static_cast<std::size_t>(a)] = detail::sbp_point_factor(G[a], order);
+        vf[static_cast<std::size_t>(a)] = detail::sbp_factor(G[a], order, false);
+    }
+    Vec loc, uloc;
+    DECLIB_PETSC(DMGetLocalVector(space->dm(), &loc));
+    DECLIB_PETSC(DMGetLocalVector(space->dm(), &uloc));
+    DECLIB_PETSC(VecSet(loc, 0));
+    DECLIB_PETSC(DMGlobalToLocal(space->dm(), unit.global_vec(), INSERT_VALUES, uloc));
+    PetscScalar* a;
+    const PetscScalar* ua;
+    DECLIB_PETSC(VecGetArray(loc, &a));
+    DECLIB_PETSC(VecGetArrayRead(uloc, &ua));
+    std::vector<Scalar> vals(static_cast<std::size_t>(dst * r));
+    std::vector<Real> x(static_cast<std::size_t>(n));
+    std::vector<Scalar> acc(static_cast<std::size_t>(r));
+    for (unsigned T = 0; T < (1u << n); ++T) {
+        if (std::popcount(T) != n - k) continue; // the partner primal cells span T
+        const int si = stag::detail::stratum_index(T, n);
+        const int comp = stag::detail::basis_index(T, n);
+        const auto box = stag::detail::owned_cells(space->dm(), T);
+        for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+            for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                    const int idx[3] = {ii, jj, kk};
+                    // Per axis: the (coordinate, weight) list.
+                    std::array<std::vector<std::pair<Real, Scalar>>, 3> lists;
+                    for (int ax = 0; ax < n; ++ax) {
+                        const auto u = static_cast<std::size_t>(ax);
+                        if ((T >> ax) & 1u)
+                            lists[u] = pf[u].points[static_cast<std::size_t>(idx[ax])];
+                        else
+                            lists[u] = {{G[ax].vertex(idx[ax]), vf[u].w[static_cast<std::size_t>(idx[ax])]}};
+                    }
+                    std::fill(acc.begin(), acc.end(), Scalar(0));
+                    const std::size_t n0 = lists[0].size(), n1 = n > 1 ? lists[1].size() : 1,
+                                      n2 = n > 2 ? lists[2].size() : 1;
+                    for (std::size_t q2 = 0; q2 < n2; ++q2)
+                        for (std::size_t q1 = 0; q1 < n1; ++q1)
+                            for (std::size_t q0 = 0; q0 < n0; ++q0) {
+                                const std::size_t q[3] = {q0, q1, q2};
+                                Scalar w = 1;
+                                for (int ax = 0; ax < n; ++ax) {
+                                    const auto& e = lists[static_cast<std::size_t>(ax)][q[ax]];
+                                    x[static_cast<std::size_t>(ax)] = e.first;
+                                    w *= e.second;
+                                }
+                                eta(std::span<const Real>(x), std::span<Scalar>(vals));
+                                for (int c = 0; c < r; ++c)
+                                    acc[static_cast<std::size_t>(c)] += w * vals[static_cast<std::size_t>(comp * r + c)];
+                            }
+                    for (int c = 0; c < r; ++c) {
+                        const int li = lay[0].index(ii, jj, kk, slots.s[si][c]);
+                        a[li] = (ua[li] < 0 ? -1 : 1) * acc[static_cast<std::size_t>(c)];
+                    }
+                }
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(uloc, &ua));
+    DECLIB_PETSC(VecRestoreArray(loc, &a));
+    DECLIB_PETSC(DMLocalToGlobal(space->dm(), loc, INSERT_VALUES, out.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(space->dm(), &uloc));
+    DECLIB_PETSC(DMRestoreLocalVector(space->dm(), &loc));
+    return out;
 }
 
 } // namespace declib

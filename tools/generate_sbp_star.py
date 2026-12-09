@@ -402,7 +402,8 @@ def tables(order, layout):
     blk = find_block(order, layout)
     exact = True
     N = 40
-    Hn, A, _ = factors(N, order, blk, exact)
+    Hn, A, S = factors(N, order, blk, exact)
+    _, Hc, _ = operators(N, order, blk, exact)
     tol = 0 if exact else 1e-13
     nonzero = lambda row: np.nonzero(np.abs(row) > tol)[0]
     mid = N // 2
@@ -426,10 +427,32 @@ def tables(order, layout):
             if 0 <= i + o < N:
                 edge[i, o + R] = A[i, i + o]
     vrows = int(np.nonzero(np.abs(Hn[:N // 2] - 1) > tol)[0].max()) + 1
+    # The map S from edge integrals to point values (points: low wall, the N
+    # cell centres, high wall): wall rows over the first edges, and the
+    # interior row S[j, j - 1 + o], o = -Rs..Rs. The high wall mirrors it,
+    # S[N + 1 - j, N - 1 - i] = S[j, i]. Hc: the point norm, wall entries.
+    nzs = nonzero(S[mid])
+    Rs = max((mid - 1) - nzs.min(), nzs.max() - (mid - 1))
+    s_interior = np.array([S[mid, mid - 1 + o] for o in range(-Rs, Rs + 1)], dtype=S.dtype)
+    s_rows = 0
+    for j in range(N // 2):
+        ref = np.zeros(N, dtype=S.dtype)
+        if j >= 1:
+            for o in range(-Rs, Rs + 1):
+                if 0 <= j - 1 + o < N:
+                    ref[j - 1 + o] = s_interior[o + Rs]
+        if np.abs((S[j] - ref).astype(float)).max() > 1e-15 or (exact and any(v != 0 for v in S[j] - ref)):
+            s_rows = j + 1
+    s_cols = max(int(nonzero(S[j]).max()) + 1 for j in range(s_rows))
+    s_edge = np.array([[S[j, i] for i in range(s_cols)] for j in range(s_rows)], dtype=S.dtype)
+    hrows = int(np.nonzero(np.abs((Hc[:N // 2] - 1).astype(float)) > 1e-15)[0].max()) + 1
     out = {"edge": edge.astype(float), "vertex": Hn[:vrows].astype(float), "interior": interior.astype(float),
-           "radius": R, "interior_radius": Ri, "block": blk, "exact": None}
+           "radius": R, "interior_radius": Ri, "block": blk, "exact": None,
+           "smap": s_edge.astype(float), "smap_interior": s_interior.astype(float), "smap_radius": Rs,
+           "hc": Hc[:hrows].astype(float)}
     if exact:
-        out["exact"] = {"edge": edge, "vertex": Hn[:vrows].copy(), "interior": interior}
+        out["exact"] = {"edge": edge, "vertex": Hn[:vrows].copy(), "interior": interior, "smap": s_edge,
+                        "smap_interior": s_interior, "hc": Hc[:hrows].copy()}
     out["min_cells"] = min_cells(order, blk, out)
     return out
 
@@ -585,6 +608,15 @@ def cpp():
     print("    int vertex_rows = 0;")
     print("    int radius = 0;")
     print("    int min_cells = 0; ///< smallest number of cells of a bounded axis")
+    print("    // The map S from edge integrals to point values (points: low wall, cell")
+    print("    // centres, high wall) and the point norm Hc, for the point reduction S^T Hc.")
+    print("    const Scalar* smap = nullptr;          ///< smap_rows x smap_cols, row-major: S[j][i] for the wall points")
+    print("    const Scalar* smap_interior = nullptr; ///< 2 smap_radius + 1: S[j][j - 1 + o]")
+    print("    const Scalar* hc = nullptr;            ///< hc_rows wall entries of Hc (1 in the interior)")
+    print("    int smap_rows = 0;")
+    print("    int smap_cols = 0;")
+    print("    int smap_radius = 0;")
+    print("    int hc_rows = 0;")
     print("};")
     print()
     print("namespace sbp_tables {")
@@ -603,7 +635,17 @@ def cpp():
                   + ", ".join(cpp_number(v) for v in src["interior"]) + "};")
             print(f"inline constexpr Scalar {name}_vertex[{len(src['vertex'])}] = {{"
                   + ", ".join(cpp_number(v) for v in src["vertex"]) + "};")
-            meta[(layout, order)] = (name, E.shape[0], len(t["vertex"]), t["radius"], t["min_cells"])
+            Sm = src["smap"]
+            print(f"inline constexpr Scalar {name}_smap[{Sm.shape[0]}][{Sm.shape[1]}] = {{")
+            for row in Sm:
+                print("    {" + ", ".join(cpp_number(v) for v in row) + "},")
+            print("};")
+            print(f"inline constexpr Scalar {name}_smap_interior[{len(src['smap_interior'])}] = {{"
+                  + ", ".join(cpp_number(v) for v in src["smap_interior"]) + "};")
+            print(f"inline constexpr Scalar {name}_hc[{len(src['hc'])}] = {{"
+                  + ", ".join(cpp_number(v) for v in src["hc"]) + "};")
+            meta[(layout, order)] = (name, E.shape[0], len(t["vertex"]), t["radius"], t["min_cells"], Sm.shape[0],
+                                     Sm.shape[1], t["smap_radius"], len(t["hc"]))
     print("} // namespace sbp_tables")
     print()
     print("// The tables of a bounded UniformPrimal or UniformDual axis at order 4 or 6;")
@@ -613,9 +655,10 @@ def cpp():
     print("    using namespace sbp_tables;")
     for layout in LAYOUTS:
         for order in ORDERS:
-            name, er, vr, R, nmin = meta[(layout, order)]
+            name, er, vr, R, nmin, sr, sc, rs, hr = meta[(layout, order)]
             print(f"    if (layout == stag::AxisLayout::{ENUM[layout]} && order == {order})")
-            print(f"        return {{&{name}_edge[0][0], {name}_interior, {name}_vertex, {er}, {vr}, {R}, {nmin}}};")
+            print(f"        return {{&{name}_edge[0][0], {name}_interior, {name}_vertex, {er}, {vr}, {R}, {nmin},")
+            print(f"                &{name}_smap[0][0], {name}_smap_interior, {name}_hc, {sr}, {sc}, {rs}, {hr}}};")
     print("    return {};")
     print("}")
     print()
