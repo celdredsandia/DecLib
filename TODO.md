@@ -57,11 +57,21 @@ mimetic Galerkin difference basis (the Whitney star is its order-2 member),
 on rectilinear and mapped geometries, high order up to walls: the mass
 matrix by default, and a cross-paired variant that keeps cell integrals on
 both grids and is symmetric in its own pairing, with a solve in each
-direction. Chris's decisions are in its section J. Steps 1 and 2 are done:
+direction. Chris's decisions are in its section J. Steps 1 to 3 are done:
 the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
-`HodgeStar::mass()`, and CG coordinates of degree 4 and 5 (with
-`AnalyticGeometry` `checkpoint_degree`); the cross-paired variant, the fast
-paths and the MGD boundary star and reconstruction are its remaining steps.
+`HodgeStar::mass()`; CG coordinates of degree 4 and 5 (with
+`AnalyticGeometry` `checkpoint_degree`); and the cross-paired variant
+(`GalerkinVariant::CrossPaired`, `HodgeStar::cross_pairing()`,
+`CrossPairing`). The fast paths (with the exact tensor-product solves of
+the cross pairing, which is applied as an assembled matrix with GMRES and
+Jacobi for now) and the MGD boundary star and reconstruction are its
+remaining steps.
+- Cross-paired star at order 2 on bounded grids: the merged dual wall
+  functions of the Whitney basis do not commute with the dual `d` next to
+  walls, so its codifferential is the finite element adjoint only away from
+  the walls and its star rows are first order there. Natural-data wall
+  functions for the order-2 cross pairing alone would restore the commuting
+  identity; not decided.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the device metric data of plan B.3 (with

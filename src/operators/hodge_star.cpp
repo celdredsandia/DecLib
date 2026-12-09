@@ -5,6 +5,7 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "operators/cross_matrix.hpp"
 #include "stag/discrete_geometric.hpp"
 #include "stag/galerkin.hpp"
 #include "stag/hodge_high_order.hpp"
@@ -135,6 +136,12 @@ private:
     Mat mat_ = nullptr;
 };
 
+HodgeOptions mass_variant(HodgeOptions o)
+{
+    o.galerkin_variant = GalerkinVariant::Mass;
+    return o;
+}
+
 } // namespace
 
 HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material)
@@ -153,8 +160,6 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
         if (order != 2 && order != 4 && order != 6)
             throw TypeError("HodgeStar: the order of the Galerkin scheme must be 2, 4 or 6, not " +
                             std::to_string(order));
-        if (options_.galerkin_variant == GalerkinVariant::CrossPaired)
-            throw TypeError("HodgeStar: the cross-paired Galerkin star is not implemented yet");
     }
     if (options_.is_diagonal() && !G.is_orthogonal())
         throw TypeError("HodgeStar: the Diagonal scheme needs an orthogonal geometry");
@@ -172,6 +177,10 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     if (material_ && material_->is_full_tensor() && !galerkin)
         throw TypeError("HodgeStar: a full tensor material needs the Galerkin, discrete geometric or "
                         "metric-averaged scheme");
+    if (options_.scheme == HodgeScheme::Galerkin && options_.galerkin_variant == GalerkinVariant::CrossPaired) {
+        build_cross_paired();
+        return;
+    }
     if (high) check_high_order(*domain_, options_, material_);
     if (high || galerkin) {
         const int ks = from.complex == Complex::Primal ? t.degree : n - t.degree;
@@ -254,6 +263,93 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     stencil_ = std::make_shared<const detail::StencilOp>(std::move(op));
 }
 
+// The cross-paired star from the Mass star of the side that carries the
+// metric (S, HodgeOptions::sparse_from) and the cross pairing P:
+//   S primal: forward  y = P^{-T} (D M x - P_wall^T g(y)),  inverse y = (D M)^{-1} (P^T x + P_wall^T g(x));
+//   S dual:   forward  y = P^{-1} (D~ M~ x),                inverse y = (D~ M~)^{-1} (P x)
+// (the inverse Mass stars carry the sign (-1)^{k(n-k)} and, on the dual
+// side, read the natural data of their result).
+void HodgeStar::build_cross_paired()
+{
+    const FormType& t = domain_->type();
+    const DiscreteManifold& M = domain_->manifold();
+    const int n = M.dimension();
+    const int p = options_.effective_order() - 1;
+    if (p > 1 && M.geometry().dual_placement() == DualPlacement::Barycentric)
+        throw TypeError("HodgeStar: the cross-paired Galerkin star of order " + std::to_string(p + 1) +
+                        " needs reference-centre dual vertices (the dual basis lives on the reference dual boxes)");
+    const Complex from = domain_->cells().complex;
+    const int ks = from == Complex::Primal ? t.degree : n - t.degree;
+    const Complex S = options_.sparse_source(ks, n);
+    const bool forward = S == from;
+    const SpacePtr& primal = from == Complex::Primal ? domain_ : range_;
+    const SpacePtr& dual = from == Complex::Primal ? range_ : domain_;
+    // The Mass star of this direction (sparse forward, its inverse otherwise).
+    cross_mass_ = HodgeStar::create(domain_, mass_variant(options_), material_);
+    KSPOptions ko = options_.inverse_solver;
+    if (ko.ksp_type.empty()) ko.ksp_type = KSPGMRES;
+    if (ko.pc_type.empty() && !ko.preconditioner) ko.pc_type = PCJACOBI;
+    if (S == Complex::Primal) {
+        auto b = std::make_shared<detail::GalerkinBoundary>();
+        cross_x_ = std::make_shared<const detail::CrossMatrix>(dual, dual, ks, p, true, b.get());
+        if (b->any) cross_boundary_ = std::move(b);
+        cross_mode_ = forward ? 1 : 2;
+    } else {
+        cross_x_ = std::make_shared<const detail::CrossMatrix>(primal, primal, ks, p, false);
+        cross_mode_ = forward ? 3 : 4;
+    }
+    if (forward) cross_x_inv_ = inverse(cross_x_, ko);
+}
+
+void HodgeStar::apply_cross(const Form& x, Form& y) const
+{
+    switch (cross_mode_) {
+    case 1: {
+        Form z = (*cross_mass_)(x);
+        if (cross_boundary_ && y.has_boundary_values()) {
+            Form bg = z.space_ptr()->zeros();
+            detail::apply_galerkin_boundary(*cross_boundary_, y.local_vec(), bg.global_vec());
+            z.axpy(-1, bg);
+        }
+        cross_x_inv_->apply(z, y);
+        return;
+    }
+    case 2: {
+        Form z = (*cross_x_)(x);
+        if (cross_boundary_ && x.has_boundary_values())
+            detail::apply_galerkin_boundary(*cross_boundary_, x.local_vec(), z.global_vec());
+        cross_mass_->apply(z, y);
+        return;
+    }
+    case 3: cross_x_inv_->apply((*cross_mass_)(x), y); return;
+    default: cross_mass_->apply((*cross_x_)(x), y); return;
+    }
+}
+
+void HodgeStar::apply_transpose_cross(const Form& y, Form& x) const
+{
+    const bool forward = cross_mode_ == 1 || cross_mode_ == 3;
+    const OpPtr& first = forward ? cross_x_inv_ : cross_mass_;
+    const OpPtr& second = forward ? cross_mass_ : cross_x_;
+    Form z = first->domain()->zeros();
+    first->apply_transpose(y, z);
+    second->apply_transpose(z, x);
+}
+
+OpPtr HodgeStar::cross_pairing() const
+{
+    if (!cross_mode_) throw TypeError("HodgeStar::cross_pairing: " + name() + " is not a cross-paired Galerkin star");
+    if (!cross_pairing_) {
+        const bool primal_domain = domain_->cells().complex == Complex::Primal;
+        const SpacePtr& primal = primal_domain ? domain_ : range_;
+        const SpacePtr& dual = primal_domain ? range_ : domain_;
+        const int ks = primal->type().degree;
+        cross_pairing_ =
+            std::make_shared<const detail::CrossMatrix>(primal, dual, ks, options_.effective_order() - 1, false);
+    }
+    return cross_pairing_;
+}
+
 Mat HodgeStar::assemble_galerkin(MatType type) const
 {
     return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, true);
@@ -280,6 +376,10 @@ const SpacePtr& HodgeStar::range() const noexcept { return range_; }
 void HodgeStar::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
+    if (cross_mode_) {
+        apply_cross(x, y);
+        return;
+    }
     if (inverse_) {
         if (boundary_ && y.has_boundary_values()) {
             // The sparse star S of the range reads the natural data g of y:
@@ -310,6 +410,10 @@ void HodgeStar::apply(const Form& x, Form& y) const
 
 void HodgeStar::apply_transpose(const Form& y, Form& x) const
 {
+    if (cross_mode_) {
+        apply_transpose_cross(y, x);
+        return;
+    }
     if (inverse_) {
         inverse_->apply_transpose(y, x);
         return;
@@ -323,6 +427,10 @@ void HodgeStar::apply_transpose(const Form& y, Form& x) const
 
 Mat HodgeStar::assemble(MatType type) const
 {
+    if (cross_mode_)
+        throw TypeError("HodgeStar: " + name() +
+                        " is a cross-paired star (a solve in each direction) and cannot be assembled; use mass() "
+                        "and cross_pairing()");
     if (inverse_)
         throw TypeError("HodgeStar: " + name() +
                         " is the inverse of a sparse star (a dense matrix) and cannot be assembled");
@@ -337,6 +445,14 @@ OpPtr HodgeStar::mass() const
         options_.scheme != HodgeScheme::MetricAveraged)
         throw TypeError("HodgeStar::mass: " + name() +
                         " is not a Galerkin, discrete geometric or metric-averaged star");
+    if (!mass_ && cross_mode_) {
+        // The Mass star of the side with the metric.
+        const HodgeOptions m = mass_variant(options_);
+        if (cross_mode_ == 1 || cross_mode_ == 3)
+            mass_ = cross_mass_; // the forward Mass star, already built
+        else
+            mass_ = HodgeStar::create(range_, m, material_ ? material_->reciprocal() : nullptr);
+    }
     if (!mass_) {
         if (inverse_)
             mass_ = HodgeStar::create(range_, options_, material_ ? material_->reciprocal() : nullptr);
@@ -346,12 +462,15 @@ OpPtr HodgeStar::mass() const
     return mass_;
 }
 
-bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && options_.is_diagonal(); }
+bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && !cross_mode_ && options_.is_diagonal(); }
 
 std::string HodgeStar::name() const
 {
     std::string s = "star" + std::to_string(domain_->type().degree);
-    if (options_.scheme == HodgeScheme::Galerkin)
+    if (options_.scheme == HodgeScheme::Galerkin && cross_mode_)
+        s += std::string("_galerkin") + std::to_string(options_.effective_order()) + "_cross" +
+             (cross_mode_ % 2 == 0 ? "_inv" : "");
+    else if (options_.scheme == HodgeScheme::Galerkin)
         s += std::string("_galerkin") + galerkin_order_tag(options_) + (inverse_ ? "_inv" : "");
     else if (options_.scheme == HodgeScheme::DiscreteGeometric)
         s += std::string("_dg") + (inverse_ ? "_inv" : "");

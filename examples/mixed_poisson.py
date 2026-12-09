@@ -3,8 +3,8 @@
 The Python version of examples/mixed_poisson.cpp. The unknowns are a flux
 sigma (a primal 1-form) and a potential u (a primal 2-form):
 
-    [ s0        d^dagger s1 ] [sigma]   [  0   ]
-    [ s1 d      0           ] [  u  ] = [ s1 f ],
+    [ s0        d^dagger s1 ] [sigma]   [   0   ]
+    [ s1 d      0           ] [  u  ] = [ -s1 f ],
 
 so -lap u = f with u = 0 on the boundary. The solver uses MATNEST and
 PCFIELDSPLIT with a full Schur factorization preconditioned by the exact
@@ -54,6 +54,7 @@ def solve(N):
     f = d.range.from_function(lambda x, y: 2 * math.pi**2 * u_exact(x, y))
     b = A.range.zeros()
     b[1] = s1(f)
+    b[1] *= -1.0  # d^dagger s1 u = s0 delta u, so s1 d sigma = -s1 f gives -lap u = f
 
     problem = dl.LinearProblem(A, b)
     problem.set_schur_preconditioner(-1.0 * (A.block(1, 0) @ dl.inverse(A.block(0, 0)) @ A.block(0, 1)))
@@ -70,5 +71,6 @@ def solve(N):
 rate = math.log2(e16 / e32)
 PETSc.Sys.Print(f"max error of u: {e16:.3e} (16x16), {e32:.3e} (32x32), rate {rate:.2f}")
 PETSc.Sys.Print(f"outer iterations: {it16}, {it32}")
-if rate < 1.8 or it16 != 1 or it32 != 1:
+# u holds cell integrals: their error is h^2 times that of the cell averages (second order).
+if rate < 3.8 or it16 != 1 or it32 != 1:
     raise SystemExit("unexpected convergence")

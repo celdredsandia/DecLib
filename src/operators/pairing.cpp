@@ -10,7 +10,9 @@
 #include "declib/topology/topology.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
+#include "detail/mass_options.hpp"
 #include "detail/spaces.hpp"
+#include "operators/cross_matrix.hpp"
 
 namespace declib {
 
@@ -95,12 +97,74 @@ Vec TopologicalPairing::signs(const FormSpace& space)
     return out;
 }
 
+// ----------------------------------------------------------------- cross pairing
+
+CrossPairing::CrossPairing(SpacePtr space, int order) : left_(std::move(space))
+{
+    detail::require_domain_space(*left_, "CrossPairing", "BoundaryTopologicalPairing");
+    if (order != 2 && order != 4 && order != 6)
+        throw TypeError("CrossPairing: the order of the MGD bases must be 2, 4 or 6, not " + std::to_string(order));
+    right_ = left_->dual_space();
+    const DiscreteManifold& M = left_->manifold();
+    if (M.topology().backend() != Backend::Stag)
+        throw TypeError("CrossPairing: only structured grids are supported");
+    if (order > 2 && M.geometry().dual_placement() == DualPlacement::Barycentric)
+        throw TypeError("CrossPairing: the MGD bases of order " + std::to_string(order) +
+                        " need reference-centre dual vertices");
+    const bool primal_left = left_->cells().complex == Complex::Primal;
+    const SpacePtr& primal = primal_left ? left_ : right_;
+    const SpacePtr& dual = primal_left ? right_ : left_;
+    const int k = primal->type().degree;
+    matrix_ = std::make_shared<const detail::CrossMatrix>(primal, dual, k, order - 1, false);
+    auto b = std::make_shared<detail::GalerkinBoundary>();
+    transpose_ = std::make_shared<const detail::CrossMatrix>(dual, primal, k, order - 1, true, b.get());
+    if (b->any) boundary_ = std::move(b);
+    signs_ = TopologicalPairing::signs(*left_);
+}
+
+std::shared_ptr<const CrossPairing> CrossPairing::create(SpacePtr space, int order)
+{
+    if (!space) throw Error("CrossPairing::create: null space");
+    return std::shared_ptr<const CrossPairing>(new CrossPairing(std::move(space), order));
+}
+
+CrossPairing::~CrossPairing() { VecDestroy(&signs_); }
+
+const SpacePtr& CrossPairing::left() const noexcept { return left_; }
+
+const SpacePtr& CrossPairing::right() const noexcept { return right_; }
+
+const OpPtr& CrossPairing::matrix() const noexcept { return matrix_; }
+
+Scalar CrossPairing::operator()(const Form& alpha, const Form& beta) const
+{
+    if (!alpha.space().same_type_as(*left_) || !beta.space().same_type_as(*right_))
+        throw TypeError("CrossPairing: forms do not match the paired spaces");
+    // sum_i s_i (P a)_i b~_i = sum_j s_j a_j (P^T b~)_j (the signs are
+    // constant on each block of P), with the wall columns of P^T applied to
+    // the natural data of b~.
+    const bool primal_left = left_->cells().complex == Complex::Primal;
+    const Form& a = primal_left ? alpha : beta;
+    const Form& b = primal_left ? beta : alpha;
+    Form z = (*transpose_)(b);
+    if (boundary_ && b.has_boundary_values())
+        detail::apply_galerkin_boundary(*boundary_, b.local_vec(), z.global_vec());
+    Vec t;
+    DECLIB_PETSC(VecDuplicate(a.global_vec(), &t));
+    DECLIB_PETSC(VecPointwiseMult(t, signs_, a.global_vec()));
+    Scalar r;
+    const PetscErrorCode ierr = VecDot(t, z.global_vec(), &r);
+    VecDestroy(&t);
+    if (ierr) detail::throw_petsc(ierr, "VecDot", __FILE__, __LINE__);
+    return r;
+}
+
 // ----------------------------------------------------------------- inner product
 
 InnerProduct::InnerProduct(SpacePtr space, const HodgeOptions& scheme) : space_(std::move(space))
 {
     detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct");
-    mass_ = HodgeStar::create(space_, scheme);
+    mass_ = HodgeStar::create(space_, detail::mass_options(*space_, scheme, "InnerProduct"));
     signs_ = TopologicalPairing::signs(*space_);
 }
 

@@ -163,6 +163,22 @@ machines with fewer cores.
    order 4 and 6 at walls (primal-hosted Dirichlet, dual-hosted natural
    data) on every bounded layout and on maps (an analytic map, its CG3
    interpolant at order 4 and its CG5 interpolant at order 6, the annulus).
+   ``mgd_common.hpp`` holds the geometries and the manufactured solution it
+   shares with ``test_mgd_cross.cpp``.
+``test_mgd_cross.cpp``
+   The cross-paired MGD star (``GalerkinVariant::CrossPaired``) of orders
+   2, 4 and 6 with the metric on either side: the 1D star of the de Rham
+   map against the de Rham map of the star on every layout (cell integrals
+   on both complexes, with natural data of argument or result);
+   :math:`\star\star = \pm 1`, the cross pairing turning the star into
+   the Galerkin mass matrix (symmetric, positive), ``mass()`` against the
+   ``Mass`` star, transpose, ``assemble()`` refused, ``cross_pairing()``
+   assembled against applied, the codifferential's adjointness and the
+   inner product refused on the side without the metric, in 1D to 3D on
+   rectilinear and mapped grids; ``CrossPairing`` commuting with
+   :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
+   and the block form of the metric-side Poisson operator equal to the
+   finite element system of the mass matrices.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de

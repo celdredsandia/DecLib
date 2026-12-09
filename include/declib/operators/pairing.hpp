@@ -70,6 +70,63 @@ private:
 };
 
 /**
+ * @brief The cross pairing of the mimetic Galerkin difference (MGD) bases,
+ *        \f$\langle \alpha, \tilde\beta \rangle_P = \int_M R\alpha \wedge \tilde R \tilde\beta\f$.
+ *
+ * Pairs a \f$k\f$-form with a form of the complementary type, like the
+ * TopologicalPairing, through the MGD reconstructions of both arguments
+ * (the primal basis for the primal-hosted one, the dual basis for the
+ * dual-hosted one) of a given order:
+ * \f[
+ *   \langle \alpha, \tilde\beta \rangle_P = \sum_i s_i\, (P \alpha)_i\, \tilde\beta_i ,
+ * \f]
+ * with the cross pairing matrix \f$P_{ij} = \int \tilde W_i \wedge W_j\f$
+ * of HodgeStar::cross_pairing() (metric free, the tensor product of 1D cross
+ * matrices) and the signs \f$s_i\f$ of the TopologicalPairing. At order 2
+ * on a periodic grid it is not the cell-by-cell pairing: the Whitney bases
+ * of the two complexes are not biorthogonal.
+ *
+ * It is the pairing in which the cross-paired star
+ * (GalerkinVariant::CrossPaired) is symmetric: with the metric on the
+ * primal side, \f$\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta\f$,
+ * the Galerkin mass matrix. A dual-hosted argument on a bounded grid
+ * contributes its natural boundary data through the dual wall functions
+ * (orders 4 and 6) when the form carries them.
+ */
+class CrossPairing {
+public:
+    /**
+     * @brief The cross pairing between @p space and `space->dual_space()`.
+     * @param space The space of the first argument, primal- or dual-hosted.
+     * @param order The order of the MGD bases: 2, 4 or 6.
+     * @throws TypeError for another order, a geometry without a structured
+     *         reference grid, barycentric dual vertices at order 4 or 6, or
+     *         an axis with fewer than order cells.
+     */
+    [[nodiscard]] static std::shared_ptr<const CrossPairing> create(SpacePtr space, int order = 4);
+    /// @brief Space of the first argument.
+    [[nodiscard]] const SpacePtr& left() const noexcept;
+    /// @brief Space of the second argument, `left()->dual_space()`.
+    [[nodiscard]] const SpacePtr& right() const noexcept;
+    /// @brief The cross pairing matrix \f$P\f$, from the primal-hosted space to the dual-hosted one.
+    [[nodiscard]] const OpPtr& matrix() const noexcept;
+    /// @brief \f$\langle \alpha, \tilde\beta \rangle_P\f$, reduced over all ranks.
+    [[nodiscard]] Scalar operator()(const Form& alpha, const Form& beta) const;
+    ~CrossPairing();
+    CrossPairing(const CrossPairing&) = delete;
+    CrossPairing& operator=(const CrossPairing&) = delete;
+
+private:
+    CrossPairing(SpacePtr space, int order);
+    SpacePtr left_;
+    SpacePtr right_;
+    OpPtr matrix_;     // P, primal to dual
+    OpPtr transpose_;  // P^T, dual to primal (dual dofs)
+    std::shared_ptr<const detail::GalerkinBoundary> boundary_; // its wall columns (natural data)
+    Vec signs_ = nullptr;
+};
+
+/**
  * @brief The \f$L^2\f$ inner product \f$(\alpha, \beta) = \langle \alpha, \star\beta \rangle\f$ on a form space.
  *
  * Built from the TopologicalPairing and the HodgeStar of the space. With
@@ -77,6 +134,13 @@ private:
  * \f$(\alpha, \beta) = \sum_\tau \frac{|\tau'|}{|\tau|} \alpha_\tau \beta_\tau\f$,
  * so it is symmetric positive definite. Fibers of bundle-valued forms are
  * contracted with the Euclidean metric of the global Cartesian frame.
+ *
+ * With the cross-paired Galerkin star (GalerkinVariant::CrossPaired) the
+ * inner product uses its mass() on the side that carries the metric
+ * (HodgeOptions::sparse_from), \f$(\alpha, \beta) = \alpha^T M \beta\f$,
+ * which is symmetric positive definite; on the other side it throws
+ * TypeError (\f$\langle \alpha, \star\beta \rangle\f$ is not symmetric
+ * there).
  */
 class InnerProduct {
 public:

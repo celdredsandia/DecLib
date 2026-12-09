@@ -151,9 +151,14 @@ enum class GalerkinVariant {
     /// The mass matrix of the basis of the source complex.
     Mass,
     /**
-     * The cross-paired star \f$P^{-T} D M\f$ (one MGD basis per complex,
-     * joined by the metric-free cross pairing \f$P\f$). Not implemented
-     * yet: HodgeStar::create() throws TypeError.
+     * The cross-paired star: one basis per complex, joined by the
+     * metric-free cross pairing \f$P_{ij} = \int \tilde W_i \wedge W_j\f$
+     * (HodgeStar::cross_pairing()). With the metric on the primal side
+     * (HodgeOptions::sparse_from Primal) the star is \f$P^{-T} D M\f$ and
+     * its inverse \f$M^{-1} D P^T\f$; with the metric on the dual side,
+     * \f$P^{-1} \tilde D \tilde M\f$ and \f$(\tilde D \tilde M)^{-1} P\f$.
+     * Both sides hold cell integrals; no direction is sparse (a solve each
+     * way).
      */
     CrossPaired
 };
@@ -360,10 +365,10 @@ public:
      *         width of 0; for HodgeScheme::MetricAveraged also when the star
      *         is not diagonally dominant after diagonal scaling (a too
      *         skewed grid); for HodgeScheme::Galerkin also with an order
-     *         other than 2, 4 or 6, with GalerkinVariant::CrossPaired (not
-     *         implemented yet), with an axis of fewer than `order` cells,
-     *         and at orders 4 and 6 with a dual source complex on a mapped
-     *         geometry with DualPlacement::Barycentric; for
+     *         other than 2, 4 or 6, with an axis of fewer than `order`
+     *         cells, and at orders 4 and 6 with a dual source complex (or
+     *         GalerkinVariant::CrossPaired, which always uses the dual
+     *         basis) on a mapped geometry with DualPlacement::Barycentric; for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
      *         6 and, at orders 4 and 6, with a material, a
      *         non-rectilinear geometry or a topology stencil width below
@@ -385,7 +390,7 @@ public:
      *        high-order or Galerkin pair (or a diagonal star); false for the
      *        inverse, a solve.
      */
-    [[nodiscard]] bool is_sparse() const noexcept { return !inverse_; }
+    [[nodiscard]] bool is_sparse() const noexcept { return !inverse_ && cross_mode_ == 0; }
 
     /// @brief The material coefficient, or null for \f$w = 1\f$.
     [[nodiscard]] const MaterialPtr& material() const noexcept { return material_; }
@@ -401,16 +406,40 @@ public:
      * the sparse direction it is this star; on the inverse direction it is
      * the sparse star of the range with the reciprocal material, so that
      * this star is \f$(-1)^{k(n-k)}\f$ times its inverse. Assemblable.
+     * For GalerkinVariant::CrossPaired it is the mass-matrix star
+     * (GalerkinVariant::Mass) of the side that carries the metric, so that
+     * \f$P^T \star = D M\f$ (metric on the primal side) or
+     * \f$P \star = \tilde D \tilde M\f$ (dual side).
      *
      * @throws TypeError for the other schemes.
      */
     [[nodiscard]] OpPtr mass() const;
 
+    /**
+     * @brief The cross pairing \f$P\f$ of a cross-paired Galerkin pair:
+     *        \f$P_{ij} = \int \tilde W_i \wedge W_j\f$ from the primal
+     *        \f$k\f$-forms of the pair to its dual \f$(n-k)\f$-forms.
+     *
+     * \f$W_j\f$ is the primal basis function of primal \f$k\f$-cell
+     * \f$j\f$ and \f$\tilde W_i\f$ the dual basis function of the dual
+     * cell crossing primal cell \f$i\f$, oriented so that \f$P\f$ is the
+     * identity for biorthogonal bases. Metric free (the reference grid's
+     * tensor product of 1D cross matrices), the same on every map, sparse
+     * and assemblable; \f$a^T P^T \tilde b\f$ is the pairing
+     * \f$\int \Pi a \wedge \tilde\Pi \tilde b\f$ of the
+     * reconstructions (CrossPairing). It reads no natural data: the dual
+     * wall functions of orders 4 and 6 are not rows.
+     *
+     * @throws TypeError unless the star is GalerkinVariant::CrossPaired.
+     */
+    [[nodiscard]] OpPtr cross_pairing() const;
+
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
     void apply_transpose(const Form& y, Form& x) const override;
-    /// @throws TypeError for the inverse direction of a high-order or Galerkin pair (a dense matrix).
+    /// @throws TypeError for the inverse direction of a high-order or Galerkin pair, and for both
+    ///         directions of a cross-paired pair (dense matrices).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override;
     [[nodiscard]] std::string name() const override;
@@ -418,6 +447,9 @@ public:
 private:
     HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material);
     [[nodiscard]] Mat assemble_galerkin(MatType type) const;
+    void build_cross_paired();
+    void apply_cross(const Form& x, Form& y) const;
+    void apply_transpose_cross(const Form& y, Form& x) const;
 
     SpacePtr domain_;
     SpacePtr range_;
@@ -435,6 +467,14 @@ private:
     OpPtr signs_;              // inverse direction with boundary_: the row signs D
     Scalar inverse_sign_ = 1;  // inverse direction with boundary_: (-1)^{k(n-k)}
     mutable OpPtr mass_;                                // mass(), built on first use
+    // GalerkinVariant::CrossPaired: 1 and 2 metric on the primal side
+    // (forward, inverse), 3 and 4 on the dual side; 0 otherwise.
+    int cross_mode_ = 0;
+    OpPtr cross_mass_;     // the Mass star of this direction (sparse or its inverse)
+    OpPtr cross_x_;        // P^T on the dual space (primal metric) or P on the primal space (dual metric)
+    OpPtr cross_x_inv_;    // its Krylov inverse
+    std::shared_ptr<const detail::GalerkinBoundary> cross_boundary_; // wall columns of P^T
+    mutable OpPtr cross_pairing_;                                    // cross_pairing(), built on first use
 };
 
 /**
