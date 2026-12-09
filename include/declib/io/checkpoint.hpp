@@ -83,9 +83,12 @@ enum class FileMode {
  *   `vertex_planes_z`, the physical coordinates of its vertex planes. It
  *   reloads as any analytic mesh (the map passed to load_manifold() is not
  *   known to be separable).
- *   An analytic map is not saved: load_manifold() rebuilds the mesh with
- *   the map passed again, or without it as the degree-2 polynomial
- *   geometry through the saved coordinates.
+ *   An analytic mesh saved with stag::AnalyticGeometry::Options::checkpoint_degree
+ *   above 2 adds the same `degree` attribute and `nodes` dataset, holding
+ *   the nodes of its interpolant of that degree. An analytic map is not
+ *   saved: load_manifold() rebuilds the mesh with the map passed again, or
+ *   without it as the polynomial geometry of the saved `nodes` (or, at
+ *   checkpoint degree 2, of degree 2 through the saved coordinates).
  * - `/forms/<form>` is a group with the attributes `mesh`, `degree`,
  *   `orientation`, `complex`, `bundle_kind`, `bundle_rank`,
  *   `fiber_orientation`, `boundary_space` (1 for a BoundaryFormSpace),
@@ -180,8 +183,10 @@ public:
      *
      * A polynomial mesh comes back as the same stag::PolynomialGeometry. An
      * analytic mesh, whose map is not saved, comes back as the
-     * stag::PolynomialGeometry of degree 2 through its saved coordinates
-     * (the CG interpolant of the map, not declared orthogonal); pass the map
+     * stag::PolynomialGeometry of its checkpoint degree
+     * (stag::AnalyticGeometry::Options::checkpoint_degree, 2 by default:
+     * through its saved coordinates), the CG interpolant of the map, not
+     * declared orthogonal; pass the map
      * to the other overload to get the stag::AnalyticGeometry back.
      *
      * @param name  Mesh name.

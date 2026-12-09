@@ -63,6 +63,9 @@ BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeOptions options)
         scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged)
         throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric or "
                         "MetricAveraged");
+    if (scheme == HodgeScheme::Galerkin && options_.effective_order() != 2)
+        throw TypeError("BoundaryHodgeStar: the Galerkin scheme of order " + std::to_string(options_.effective_order()) +
+                        " (the MGD basis) is not implemented yet on the boundary; use order 2");
     const DiscreteManifold& M = domain_->manifold();
     if (options_.is_diagonal() && !M.geometry().is_orthogonal())
         throw TypeError("BoundaryHodgeStar: the Diagonal scheme needs an orthogonal geometry");

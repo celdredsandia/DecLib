@@ -553,7 +553,8 @@ The map comes from one of:
 * :cpp:class:`declib::stag::AnalyticGeometry`: a smooth function (and
   optionally its Jacobian);
 * :cpp:class:`declib::stag::PolynomialGeometry`: continuous
-  piecewise-polynomial (CG) coordinates of degree 1, 2 or 3, given by their
+  piecewise-polynomial (CG) coordinates of degree 1 to 5 (equispaced nodes
+  for degrees 1 and 2, Gauss–Lobatto nodes from degree 3), given by their
   nodes or interpolated from a function;
 * :cpp:struct:`declib::stag::VertexGeometry`: the vertex coordinates of the
   grid, a :cpp:class:`~declib::stag::PolynomialGeometry` of degree 1.

@@ -18,21 +18,22 @@ namespace {
 // Validate a high-order star of order 4 or 6 on `domain`.
 void check_high_order(const FormSpace& domain, const HodgeOptions& o, const MaterialPtr& material)
 {
+    const int order = o.effective_order();
     if (material) throw TypeError("HodgeStar: the high-order scheme does not support a material yet");
     const DiscreteManifold& M = domain.manifold();
     const auto axes = stag::axis_grids(M.geometry());
     if (!axes) throw TypeError("HodgeStar: the high-order scheme needs a rectilinear geometry");
     PetscInt sw = 0;
     DECLIB_PETSC(DMStagGetStencilWidth(domain.dm(), &sw));
-    if (sw < o.order / 2 - 1)
-        throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(o.order) +
-                        " needs a topology stencil width of at least " + std::to_string(o.order / 2 - 1) + ", not " +
+    if (sw < order / 2 - 1)
+        throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(order) +
+                        " needs a topology stencil width of at least " + std::to_string(order / 2 - 1) + ", not " +
                         std::to_string(sw));
     // The two wall closure blocks of a shifted axis need room for an interior row.
-    const int min_cells = o.order == 4 ? 10 : 12;
+    const int min_cells = order == 4 ? 10 : 12;
     for (int a = 0; a < M.dimension(); ++a)
         if ((*axes)[a].shifted() && (*axes)[a].N < min_cells)
-            throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(o.order) +
+            throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(order) +
                             " needs at least " + std::to_string(min_cells) +
                             " cells along an axis with a shifted layout, not " + std::to_string((*axes)[a].N));
 }
@@ -59,7 +60,7 @@ detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* m
 // the forms of `from` to the rows of `to` (with the row signs of the star,
 // or the plain symmetric positive definite matrix).
 Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOptions& o, const Material* material,
-                    MatType type, bool row_signs)
+                       MatType type, bool row_signs, detail::GalerkinBoundary* boundary = nullptr)
 {
     const FormType& t = from.type();
     const Geometry& G = from.manifold().geometry();
@@ -67,12 +68,27 @@ Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOp
     if (o.scheme == HodgeScheme::MetricAveraged)
         return detail::metric_averaged_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(),
                                             material, galerkin_proxy(t, n, material), type, row_signs);
-    const int q = o.quadrature_points > 0 ? o.quadrature_points : detail::galerkin_default_points(G);
-    if (o.scheme == HodgeScheme::DiscreteGeometric)
+    if (o.scheme == HodgeScheme::DiscreteGeometric) {
+        const int q = o.quadrature_points > 0 ? o.quadrature_points : detail::galerkin_default_points(G);
         return detail::discrete_geometric_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(),
                                                q, material, galerkin_proxy(t, n, material), type, row_signs);
-    return detail::galerkin_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(), q, material,
-                                 galerkin_proxy(t, n, material), type, row_signs);
+    }
+    // Galerkin: the basis of degree p = order - 1 (1: Whitney, 3 and 5: MGD).
+    const int p = o.effective_order() - 1;
+    if (p > 1 && from.cells().complex == Complex::Dual && G.dual_placement() == DualPlacement::Barycentric)
+        throw TypeError("HodgeStar: the Galerkin scheme of order " + std::to_string(p + 1) +
+                        " needs reference-centre dual vertices for a dual source complex (the dual basis lives on "
+                        "the reference dual boxes); use DualPlacement::ReferenceCentre or sparse_from Primal");
+    const int q = o.quadrature_points > 0 ? o.quadrature_points : detail::galerkin_default_points(G, p);
+    return detail::galerkin_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(), q, p,
+                                 material, galerkin_proxy(t, n, material), type, row_signs, boundary);
+}
+
+// "4" or "6" for an MGD Galerkin star, "" otherwise (names of operators).
+std::string galerkin_order_tag(const HodgeOptions& o)
+{
+    if (o.scheme != HodgeScheme::Galerkin || o.effective_order() == 2) return "";
+    return std::to_string(o.effective_order());
 }
 
 // The symmetric positive definite matrix M of a cell-matrix scheme (the star
@@ -80,10 +96,11 @@ Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOp
 // range, so the inverse direction of a pair solves with CG.
 class CellMass final : public LinearOperator {
 public:
-    CellMass(SpacePtr domain, SpacePtr range, const HodgeOptions& o, MaterialPtr material)
+    CellMass(SpacePtr domain, SpacePtr range, const HodgeOptions& o, MaterialPtr material,
+             detail::GalerkinBoundary* boundary = nullptr)
         : domain_(std::move(domain)), range_(std::move(range)), options_(o), material_(std::move(material))
     {
-        mat_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, false);
+        mat_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, false, boundary);
     }
     ~CellMass() override { MatDestroy(&mat_); }
     const SpacePtr& domain() const noexcept override { return domain_; }
@@ -106,7 +123,7 @@ public:
         const char* tag = options_.scheme == HodgeScheme::Galerkin             ? "galerkin"
                           : options_.scheme == HodgeScheme::DiscreteGeometric ? "dg"
                                                                               : "ma";
-        std::string s = std::string(tag) + "_mass" +
+        std::string s = std::string(tag) + galerkin_order_tag(options_) + "_mass" +
                         std::to_string(domain_->type().degree);
         return material_ ? s + "[" + material_->name() + "]" : s;
     }
@@ -128,9 +145,17 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     const DiscreteManifold& M = domain_->manifold();
     const Geometry& G = M.geometry();
     const int n = M.dimension();
-    if (options_.scheme == HodgeScheme::HighOrder && options_.order != 2 && options_.order != 4 && options_.order != 6)
+    const int order = options_.effective_order();
+    if (options_.scheme == HodgeScheme::HighOrder && order != 2 && order != 4 && order != 6)
         throw TypeError("HodgeStar: the order of the high-order scheme must be 2, 4 or 6, not " +
-                        std::to_string(options_.order));
+                        std::to_string(order));
+    if (options_.scheme == HodgeScheme::Galerkin) {
+        if (order != 2 && order != 4 && order != 6)
+            throw TypeError("HodgeStar: the order of the Galerkin scheme must be 2, 4 or 6, not " +
+                            std::to_string(order));
+        if (options_.galerkin_variant == GalerkinVariant::CrossPaired)
+            throw TypeError("HodgeStar: the cross-paired Galerkin star is not implemented yet");
+    }
     if (options_.is_diagonal() && !G.is_orthogonal())
         throw TypeError("HodgeStar: the Diagonal scheme needs an orthogonal geometry");
     if (M.topology().backend() != Backend::Stag) throw Error("HodgeStar: only structured grids are supported");
@@ -172,8 +197,18 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 detail::galerkin_row_signs(domain_->dm(), to.complex, r, t.bundle.rank(), signs.global_vec());
                 if (ko.ksp_type.empty()) ko.ksp_type = KSPCG;
                 if (ko.pc_type.empty() && !ko.preconditioner) ko.pc_type = PCJACOBI;
-                const OpPtr mass = std::make_shared<const CellMass>(range_, domain_, options_, back);
-                inverse_ = sign * (inverse(mass, ko) * diagonal(std::move(signs)));
+                // A dual-sourced Galerkin star reads natural data at walls:
+                // keep its boundary columns (without the row signs) so that
+                // apply() can use the natural data of the result.
+                auto b = std::make_shared<detail::GalerkinBoundary>();
+                const OpPtr mass = std::make_shared<const CellMass>(range_, domain_, options_, back, b.get());
+                OpPtr d = diagonal(std::move(signs));
+                if (b->any) {
+                    boundary_ = std::move(b);
+                    signs_ = d;
+                    inverse_sign_ = sign;
+                }
+                inverse_ = sign * (inverse(mass, ko) * std::move(d));
                 return;
             }
             // The high-order stencil is a small perturbation of the diagonal
@@ -187,7 +222,9 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
         }
     }
     if (galerkin) {
-        galerkin_ = assemble_galerkin(MATAIJKOKKOS);
+        auto b = std::make_shared<detail::GalerkinBoundary>();
+        galerkin_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, true, b.get());
+        if (b->any) boundary_ = std::move(b);
         return;
     }
 
@@ -195,7 +232,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     // range cell measure to the domain cell measure, times the high-order
     // stencil for HighOrder.
     if (high) {
-        auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), options_.order,
+        auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), order,
                                                options_.variant == HighOrderVariant::Full, *stag::axis_grids(G));
         op.num = G.measure(to).local_vec();
         op.den = G.measure(from).local_vec();
@@ -246,6 +283,16 @@ void HodgeStar::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
     if (inverse_) {
+        if (boundary_ && y.has_boundary_values()) {
+            // The sparse star S of the range reads the natural data g of y:
+            // S y = D M y + D B g = sign x, so y = inverse(x - sign D B g).
+            Form bg = domain_->zeros();
+            detail::apply_galerkin_boundary(*boundary_, y.local_vec(), bg.global_vec());
+            Form xs = x.copy();
+            xs.axpy(-inverse_sign_, (*signs_)(bg));
+            inverse_->apply(xs, y);
+            return;
+        }
         inverse_->apply(x, y);
         return;
     }
@@ -255,6 +302,9 @@ void HodgeStar::apply(const Form& x, Form& y) const
     }
     if (galerkin_) {
         DECLIB_PETSC(MatMult(galerkin_, x.global_vec(), y.global_vec()));
+        // Columns that read natural boundary data (dual sources at walls).
+        if (boundary_ && x.has_boundary_values())
+            detail::apply_galerkin_boundary(*boundary_, x.local_vec(), y.global_vec());
         return;
     }
     stencil_->apply(x, y);
@@ -283,19 +333,34 @@ Mat HodgeStar::assemble(MatType type) const
     return stencil_->assemble(domain_->dm(), range_->dm(), type);
 }
 
+OpPtr HodgeStar::mass() const
+{
+    if (options_.scheme != HodgeScheme::Galerkin && options_.scheme != HodgeScheme::DiscreteGeometric &&
+        options_.scheme != HodgeScheme::MetricAveraged)
+        throw TypeError("HodgeStar::mass: " + name() +
+                        " is not a Galerkin, discrete geometric or metric-averaged star");
+    if (!mass_) {
+        if (inverse_)
+            mass_ = HodgeStar::create(range_, options_, material_ ? material_->reciprocal() : nullptr);
+        else
+            mass_ = HodgeStar::create(domain_, options_, material_);
+    }
+    return mass_;
+}
+
 bool HodgeStar::is_diagonal() const noexcept { return !inverse_ && options_.is_diagonal(); }
 
 std::string HodgeStar::name() const
 {
     std::string s = "star" + std::to_string(domain_->type().degree);
     if (options_.scheme == HodgeScheme::Galerkin)
-        s += std::string("_galerkin") + (inverse_ ? "_inv" : "");
+        s += std::string("_galerkin") + galerkin_order_tag(options_) + (inverse_ ? "_inv" : "");
     else if (options_.scheme == HodgeScheme::DiscreteGeometric)
         s += std::string("_dg") + (inverse_ ? "_inv" : "");
     else if (options_.scheme == HodgeScheme::MetricAveraged)
         s += std::string("_ma") + (inverse_ ? "_inv" : "");
     else if (!options_.is_diagonal())
-        s += "_ho" + std::to_string(options_.order) + (inverse_ ? "_inv" : "");
+        s += "_ho" + std::to_string(options_.effective_order()) + (inverse_ ? "_inv" : "");
     return material_ ? s + "[" + material_->name() + "]" : s;
 }
 

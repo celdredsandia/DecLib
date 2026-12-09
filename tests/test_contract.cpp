@@ -443,15 +443,16 @@ TEST(Contract, HighOrderHodgeStars)
 namespace {
 
 // The contract of a cell-matrix Hodge star scheme (Galerkin or discrete
-// geometric); `name` prefixes the operator labels.
-void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name)
+// geometric) in dimensions 1 to `max_dim`; `name` prefixes the operator
+// labels.
+void check_cell_scheme_contract(const HodgeOptions& h, const std::string& name, int max_dim = 3)
 {
     const auto coef = [](std::span<const Real> x, std::span<Real> v) {
         Real s = 2;
         for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
         v[0] = s;
     };
-    for (int n = 1; n <= 3; ++n)
+    for (int n = 1; n <= max_dim; ++n)
         for (const auto& m : mappings)
             for (int g = 0; g <= static_cast<int>(std::size(test::grid_kinds)); ++g) {
                 const bool mapped = g == static_cast<int>(std::size(test::grid_kinds)); // the last one: a mapped grid
@@ -503,6 +504,13 @@ TEST(Contract, GalerkinHodgeStars)
     // them, and a bundle-valued star, on rectilinear grids of every kind
     // and on a non-orthogonal analytic map.
     check_cell_scheme_contract(HodgeScheme::Galerkin, "galerkin");
+}
+
+TEST(Contract, MgdHodgeStars)
+{
+    // The same for the Galerkin star of the order-4 MGD basis, in 1D and 2D
+    // (3D runs the same code path through the Whitney basis above).
+    check_cell_scheme_contract(HodgeOptions::mgd(4), "mgd4", 2);
 }
 
 TEST(Contract, DiscreteGeometricHodgeStars)

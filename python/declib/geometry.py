@@ -262,18 +262,24 @@ class AnalyticGeometry(MappedGeometry):
     dual_placement : DualPlacement, optional
         :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
         :attr:`DualPlacement.BARYCENTRIC`.
+    checkpoint_degree : int, optional
+        Degree (2 to 5, default 2) of the CG interpolant a checkpoint stores
+        for reloading the mesh without its map. Above 2 the file also holds
+        the :class:`PolynomialGeometry` nodes of that degree, so a reloaded
+        mesh keeps the accuracy of the order-6 Galerkin star.
 
     Raises
     ------
     RuntimeError
         If the map reverses orientation at a reference cell centre, is not
-        shift periodic on a periodic axis, or is declared orthogonal but is not.
+        shift periodic on a periodic axis, is declared orthogonal but is not,
+        or the checkpoint degree is outside 2 to 5.
     """
 
     def __init__(self, topology: StagTopology, map: Callable, jacobian: Callable | None = None,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
                  layout: Sequence[AxisLayout | str] | None = None, orthogonal: bool = False,
-                 dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
+                 dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE, checkpoint_degree: int = 2):
         n = topology.dimension
         lengths, origin, layout, placement = _reference_options(topology, lengths, origin, layout, dual_placement)
         self.topology = topology
@@ -281,7 +287,7 @@ class AnalyticGeometry(MappedGeometry):
         self._impl = _core.AnalyticGeometry(
             topology._impl, _batched(map, n, (n,)),
             None if jacobian is None else _batched(jacobian, n, (n, n)),
-            lengths, origin, layout, bool(orthogonal), placement)
+            lengths, origin, layout, bool(orthogonal), placement, int(checkpoint_degree))
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl, map: Callable | None = None,
@@ -295,6 +301,11 @@ class AnalyticGeometry(MappedGeometry):
     def has_jacobian(self) -> bool:
         """Whether a Jacobian was given (``False``: finite differences of the map)."""
         return bool(self._impl.mapped_extent()[3])
+
+    @property
+    def checkpoint_degree(self) -> int:
+        """Degree of the CG interpolant a checkpoint stores for reloading without the map."""
+        return int(self._impl.mapped_extent()[5])
 
     @classmethod
     def separable(cls, topology: StagTopology, maps: Sequence[Callable[[float], float]],
@@ -357,12 +368,14 @@ class AnalyticGeometry(MappedGeometry):
 
 
 class PolynomialGeometry(MappedGeometry):
-    """Curvilinear geometry from continuous piecewise-polynomial (CG) coordinates of degree 1, 2 or 3.
+    """Curvilinear geometry from continuous piecewise-polynomial (CG) coordinates of degree 1 to 5.
 
     Mirror of :cpp:class:`declib::stag::PolynomialGeometry`: on each primal
     :math:`n`-cell the map is the tensor-product Lagrange interpolant of
-    its nodes (equispaced for degrees 1 and 2, Gauss–Lobatto for degree 3),
-    continuous across cells. The node grid has :math:`pN_a + 1` nodes along
+    its nodes (equispaced for degrees 1 and 2, Gauss–Lobatto for degrees 3
+    to 5), continuous across cells. Coordinates of degree :math:`p`
+    represent a smooth domain to :math:`O(h^{p+1})`, so degrees 4 and 5
+    match the order-6 Galerkin star (:meth:`~declib.operators.HodgeOptions.mgd`). The node grid has :math:`pN_a + 1` nodes along
     axis ``a``, including the last plane of a periodic axis, which must be
     the first one shifted by a constant vector (zero for a closed grid).
     Beyond a wall the map is extended by point reflection.
@@ -380,7 +393,7 @@ class PolynomialGeometry(MappedGeometry):
         A batched map as for :class:`AnalyticGeometry`, interpolated at the
         nodes (polynomials of the degree are reproduced exactly).
     degree : int, optional
-        1, 2 (default) or 3.
+        1 to 5 (default 2).
     lengths, origin : sequence of float, optional
         The reference box; defaults to the unit box at the origin.
     layout : sequence of AxisLayout or str, optional

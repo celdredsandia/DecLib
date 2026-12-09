@@ -349,7 +349,11 @@ region (with a :cpp:enum:`declib::FieldKind` for degree-1 forms in 2D). Operator
 the dual exterior derivative then satisfies the discrete Stokes theorem with
 boundary terms, :math:`d R(\omega) = R(d\omega)` on every dual cell. By
 default the Laplacian of a 0-form on the dual complex therefore imposes
-:math:`u = 0` on the boundary.
+:math:`u = 0` on the boundary. The Galerkin Hodge stars of order 4 and 6
+read them too: their dual basis has its wall nodes on the boundary dual
+cells, so a dual-sourced star multiplies the natural data there, and its
+inverse direction uses the natural data of its result
+(:ref:`mgd-hodge-star`).
 
 Boundary data can also be given as a form on the boundary. The boundary
 form space of a dual-hosted space (:cpp:func:`declib::FormSpace::boundary_space`)

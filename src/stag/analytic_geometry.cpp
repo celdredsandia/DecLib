@@ -26,7 +26,7 @@ ReferenceGrid<Dim> reference_of(const typename AnalyticGeometry<Dim>::Options& o
 template <int Dim>
 AnalyticGeometry<Dim>::AnalyticGeometry(std::shared_ptr<const Topology<Dim>> topology, const Options& options)
     : GridMappedGeometry<Dim>(std::move(topology), reference_of<Dim>(options), false, "AnalyticGeometry"),
-      map_(options.map), jacobian_(options.jacobian)
+      map_(options.map), jacobian_(options.jacobian), checkpoint_degree_(options.checkpoint_degree)
 {
 }
 
@@ -36,6 +36,9 @@ std::shared_ptr<const AnalyticGeometry<Dim>> AnalyticGeometry<Dim>::create(std::
 {
     if (!topology) throw Error("AnalyticGeometry: null topology");
     if (!options.map) throw Error("AnalyticGeometry: the map is required");
+    if (options.checkpoint_degree < 2 || options.checkpoint_degree > 5)
+        throw Error("AnalyticGeometry: the checkpoint degree must be 2 to 5, not " +
+                    std::to_string(options.checkpoint_degree));
     auto g = std::shared_ptr<AnalyticGeometry<Dim>>(new AnalyticGeometry<Dim>(std::move(topology), options));
     g->validate(true);
     return g;

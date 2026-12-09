@@ -702,6 +702,58 @@ Each step is its own pull request on a new branch, started on Chris's go:
 
 Steps 2 and 3 are independent of each other once step 1 is in.
 
+**As built, step 1** (branch `claude/mgd-basis-mass-star`):
+
+- `src/stag/mgd_basis.hpp` (`AxisBasis`: nodes, shifted stencils,
+  `eval`, storage indices, wall extrapolation weights) and
+  `src/stag/global_index.hpp` (`GlobalIndex`: global PETSc index of any
+  DMStag point from the ownership ranges; checked against the
+  local-to-global mapping). `galerkin_star` takes the degree `p`, builds
+  the local functions as tensor products of `AxisBasis` entries, a
+  per-point `K[A][B]` metric/material table, global COO indices
+  (`assemble_coo_global`) and a `GalerkinBoundary` of natural-data columns
+  (held by the rank whose ghost layer has the boundary cell, any row
+  owner; applied with `VecSetValues(ADD_VALUES)`). Edge and corner wall
+  nodes extrapolate along the face from the first wall axis's boundary
+  cells.
+- `HodgeOptions::order` default 0 with `effective_order()`,
+  `GalerkinVariant` (`CrossPaired` throws "not implemented yet"),
+  `galerkin(q, order, variant)`, `mgd(order, variant)`;
+  `HodgeStar::mass()` for the three cell-matrix schemes. The inverse
+  direction of a dual-sourced pair uses the natural data of the **result
+  form** `y` (in place of the `apply(x, y, result_boundary)` overload of
+  E.4). `BoundaryHodgeStar` throws for order 4 and 6 until step 5.
+- Measured (`tests/test_mgd_star.cpp`): 1D weighted integrals 3.9-4.2 /
+  5.9-7.0 for 0-forms on every layout; 1-forms next to walls are order
+  `p` at order 6 (4.6-4.9: edge functions reproduce degree `p - 1`).
+  Poisson 4.0-5.0 / 6.1-6.9 on every bounded layout (primal Dirichlet,
+  dual natural), 3.8-4.0 on maps at order 4 (16-32 cells), 5.5-5.9 at
+  order 6 (24-48). Maps are pre-asymptotic on coarser grids (3.2-3.6).
+- Not done in this step: the 3D convergence executable (H.8; 3D is
+  covered by identities at order 4 on the bounded box), the MGD
+  comparison table of G.7 in the docs (with step 3).
+
+**As built, step 2** (branch `claude/mgd-cg-geometry-deg45`):
+
+- `stag::PolynomialGeometry` degrees 4 and 5 with the Gauss-Lobatto nodes
+  (`0, 1/2 -+ sqrt(3/7)/2, 1/2, 1` and
+  `0, 1/2 -+ sqrt(1/3 +- 2 sqrt(7)/21)/2, 1`), checkpoint `degree` up to
+  5, `declib.post.curvilinear.LOCAL_NODES`, Python. The Galerkin default
+  quadrature `p + 1 + r` was already in place.
+- `AnalyticGeometry::Options::checkpoint_degree` (2 to 5, default 2, G.9):
+  above 2 a checkpoint also stores the `degree` attribute and the `nodes`
+  dataset of the interpolant of that degree (each rank maps the nodes it
+  owns in the node DMDA); `load_manifold` without the map rebuilds that
+  polynomial geometry, with the map it keeps the degree;
+  `declib.post` reads the nodes when present.
+- Measured: the coordinate degree does **not** cap the rate of problems
+  posed on the discrete geometry (data from fields at its points): order 6
+  Poisson on CG3, CG4 and CG5 interpolants of the perturbed box gives the
+  same errors (5.6 to 6.0 over 12-24-48 cells). The degree limits how well
+  the grid represents a given domain: points `O(h^{r+1})`, cell measures
+  faster (annulus: 4.0 for degree 2, 6.0 for degree 3, round-off from
+  degree 4 on 8 cells). The docs say this instead of a cap at `r + 1`.
+
 ## J. Decisions
 
 Chris decided these in the project thread and in his review of this plan
@@ -720,8 +772,13 @@ on 2026-12-08:
 2. **API:** as in E.1 (`order` and `GalerkinVariant { Mass, CrossPaired }`
    on `HodgeScheme::Galerkin`, `order` default 0 = the scheme's default,
    `HodgeOptions::mgd()`).
-3. **The dual basis at walls:** reads natural boundary data at every
-   order, including 2, so there is one rule (E.4).
+3. **The dual basis at walls:** reads natural boundary data at orders 4
+   and 6; order 2 keeps the Whitney merge (revised by Chris on 2026-12-08
+   during step 1, decision card: with the wall node as natural data the
+   first interior dual node's function covers only 3/4 of its primal cell
+   in 1D, so the wall rows of a dual-sourced star are `O(1)` off cell
+   integrals, not `O(h^2)` as E.4 and D.1 said, and order 2 gains nothing
+   measurable from it).
 4. **Pairing and inner product with the cross-paired star:** the inner
    product goes through `mass()` (`a^T D M a`), and a `CrossPairing`
    operator is added next to the cell-by-cell `TopologicalPairing`, which

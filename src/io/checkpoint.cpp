@@ -109,11 +109,15 @@ struct MeshInfo {
     bool orthogonal = false;              // mapped: declared orthogonal map
     Real checksum = 0;                    // mapped: fingerprint of the map (sum of weighted point images)
     bool barycentric = false;             // mapped: barycentric dual placement
-    int degree = 0;                       // polynomial: degree of the coordinates
+    int degree = 0;                       // polynomial: degree of the coordinates; analytic: checkpoint degree
     bool separable = false;               // analytic: separable map x_a = f_a(xi_a)
     std::vector<Real> planes[3];          // separable: physical coordinates of the vertex planes
 
     [[nodiscard]] bool mapped() const { return geometry == "analytic" || geometry == "polynomial"; }
+    // A <g>/nodes dataset: always for a polynomial mesh, for an analytic one saved above degree 2.
+    [[nodiscard]] bool has_nodes() const { return geometry == "polynomial" || (geometry == "analytic" && degree > 2); }
+    // Degree of the polynomial geometry a mesh is rebuilt as without its map.
+    [[nodiscard]] int node_degree() const { return geometry == "polynomial" || degree > 2 ? degree : 2; }
     std::vector<long long> ranks;
     std::vector<long long> ownership[3];
 
@@ -224,8 +228,9 @@ bool fill_info(const DiscreteManifold& M, MeshInfo& info)
     const auto own = topo->ownership_ranges();
     if (mapped) {
         const auto* poly = dynamic_cast<const stag::PolynomialGeometry<Dim>*>(mapped);
+        const auto* an = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(mapped);
         info.geometry = poly ? "polynomial" : "analytic";
-        info.degree = poly ? poly->degree() : 0;
+        info.degree = poly ? poly->degree() : an ? an->checkpoint_degree() : 2;
         info.orthogonal = mapped->is_orthogonal() && Dim > 1;
         info.barycentric = mapped->dual_placement() == DualPlacement::Barycentric;
         info.checksum = map_checksum<Dim>(*topo, *mapped);
@@ -277,7 +282,7 @@ void write_mesh(PetscViewer v, const std::string& g, const MeshInfo& m)
                 h::write_array_attr(v, g, std::string("vertex_planes_") + axis_letters[a], std::span<const Real>(m.planes[a]));
         }
     }
-    if (m.geometry == "polynomial") h::write_attr(v, g, "degree", static_cast<long long>(m.degree));
+    if (m.has_nodes()) h::write_attr(v, g, "degree", static_cast<long long>(m.degree));
     h::write_array_attr(v, g, "lengths", std::span<const Real>(m.lengths, static_cast<std::size_t>(m.dim)));
     std::string u;
     for (int a = 0; a < m.dim; ++a) u += std::string(a ? "," : "") + layout_name(m.layout[a]);
@@ -316,7 +321,11 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
     }
     if (m.geometry == "polynomial") {
         m.degree = static_cast<int>(h::read_int_attr(v, g, "degree"));
-        if (m.degree < 1 || m.degree > 3) throw Error("checkpoint file: bad coordinate degree in " + g);
+        if (m.degree < 1 || m.degree > 5) throw Error("checkpoint file: bad coordinate degree in " + g);
+    } else if (m.geometry == "analytic") {
+        // Saved above degree 2: the nodes of the interpolant of that degree are stored too.
+        m.degree = h::has_attr(v, g, "degree") ? static_cast<int>(h::read_int_attr(v, g, "degree")) : 2;
+        if (m.degree < 2 || m.degree > 5) throw Error("checkpoint file: bad checkpoint degree in " + g);
     }
     m.dim = static_cast<int>(h::read_int_attr(v, g, "dim"));
     if (m.dim < 1 || m.dim > 3) throw Error("checkpoint file: bad dimension in " + g);
@@ -354,7 +363,7 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
 }
 
 // `nodes`: for a mesh rebuilt without its map, the node grid of its
-// polynomial geometry (degree m.degree, or 2 for an analytic mesh).
+// polynomial geometry (degree m.node_degree()).
 template <int Dim>
 std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const MeshInfo& m, bool reuse_layout,
                                                        const std::vector<PetscInt>& ranks, const MapFunction& map,
@@ -373,7 +382,7 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
         m.straight_on_primal ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal();
     if (m.mapped() && !map) {
         typename stag::PolynomialGeometry<Dim>::Options po;
-        po.degree = m.geometry == "polynomial" ? m.degree : 2;
+        po.degree = m.node_degree();
         // CG coordinates are never orthogonal (only analytic maps are).
         po.dual_placement = m.barycentric ? DualPlacement::Barycentric : DualPlacement::ReferenceCentre;
         for (int a = 0; a < Dim; ++a) {
@@ -389,6 +398,7 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
         ao.jacobian = jacobian;
         ao.orthogonal = m.orthogonal;
         ao.dual_placement = m.barycentric ? DualPlacement::Barycentric : DualPlacement::ReferenceCentre;
+        ao.checkpoint_degree = m.degree;
         for (int a = 0; a < Dim; ++a) {
             ao.lengths[a] = m.lengths[a];
             ao.origin[a] = m.origin[a];
@@ -771,11 +781,16 @@ struct CheckpointFile::Impl {
         return da;
     }
 
-    // The node grid of a polynomial geometry, dataset <g>/nodes of shape (nz, ny, nx, n).
+    // The node grid of a polynomial geometry, dataset <g>/nodes of shape (nz,
+    // ny, nx, n); for an analytic geometry with a checkpoint degree above 2,
+    // the nodes of its interpolant of that degree (images of the reference
+    // nodes, each rank mapping the nodes it owns in the node DMDA).
     template <int Dim>
     bool write_nodes(const DiscreteManifold& M, const std::string& g)
     {
         const auto* pg = dynamic_cast<const stag::PolynomialGeometry<Dim>*>(&M.geometry());
+        const auto* ag = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(&M.geometry());
+        if (ag) return write_analytic_nodes<Dim>(*ag, g);
         if (!pg) return false;
         std::vector<PetscInt> counts(pg->node_counts().begin(), pg->node_counts().end());
         DM da = node_dmda(counts, Dim);
@@ -804,15 +819,56 @@ struct CheckpointFile::Impl {
         return true;
     }
 
+    template <int Dim>
+    bool write_analytic_nodes(const stag::AnalyticGeometry<Dim>& ag, const std::string& g)
+    {
+        const int deg = ag.checkpoint_degree();
+        if (deg <= 2) return true;
+        std::array<std::vector<Real>, 3> r{std::vector<Real>{0}, std::vector<Real>{0}, std::vector<Real>{0}};
+        std::vector<PetscInt> counts;
+        for (int a = 0; a < Dim; ++a) {
+            r[a] = stag::PolynomialGeometry<Dim>::reference_nodes(ag.reference_axis(a), deg);
+            counts.push_back(static_cast<PetscInt>(r[a].size()));
+        }
+        DM da = node_dmda(counts, Dim);
+        Vec dv;
+        DECLIB_PETSC(DMCreateGlobalVector(da, &dv));
+        PetscInt c0[3] = {0, 0, 0}, cn[3] = {1, 1, 1};
+        DECLIB_PETSC(DMDAGetCorners(da, &c0[0], &c0[1], &c0[2], &cn[0], &cn[1], &cn[2]));
+        std::vector<Real> xi;
+        xi.reserve(static_cast<std::size_t>(cn[0] * cn[1] * cn[2]) * Dim);
+        for (PetscInt k = c0[2]; k < c0[2] + cn[2]; ++k)
+            for (PetscInt j = c0[1]; j < c0[1] + cn[1]; ++j)
+                for (PetscInt i = c0[0]; i < c0[0] + cn[0]; ++i) {
+                    const PetscInt e[3] = {i, j, k};
+                    for (int a = 0; a < Dim; ++a) xi.push_back(r[a][static_cast<std::size_t>(e[a])]);
+                }
+        std::vector<Real> x(xi.size());
+        if (!xi.empty()) ag.map(xi, x);
+        PetscScalar* p;
+        DECLIB_PETSC(VecGetArray(dv, &p));
+        for (std::size_t q = 0; q < x.size(); ++q) p[q] = x[q];
+        DECLIB_PETSC(VecRestoreArray(dv, &p));
+        DECLIB_PETSC(PetscObjectSetName(reinterpret_cast<PetscObject>(dv), "nodes"));
+        {
+            GroupScope gs(viewer, g);
+            DECLIB_PETSC(VecView(dv, viewer));
+        }
+        DECLIB_PETSC(VecDestroy(&dv));
+        DECLIB_PETSC(DMDestroy(&da));
+        return true;
+    }
+
     // The node grid of a saved mapped mesh, on every rank: <g>/nodes for a
-    // polynomial mesh, or the degree-2 nodes assembled from the coordinate
-    // strata of an analytic mesh.
+    // polynomial mesh or an analytic mesh saved above degree 2, otherwise
+    // the degree-2 nodes assembled from the coordinate strata of an
+    // analytic mesh.
     std::vector<Real> read_nodes(const MeshInfo& m, const std::string& g)
     {
         std::vector<PetscInt> counts;
-        const int p = m.geometry == "polynomial" ? m.degree : 2;
+        const int p = m.node_degree();
         for (int a = 0; a < m.dim; ++a) counts.push_back(static_cast<PetscInt>(p * m.cells[a] + 1));
-        if (m.geometry == "polynomial") {
+        if (m.has_nodes()) {
             if (!h::has_dataset(viewer, g + "/nodes")) throw Error("checkpoint file: missing dataset " + g + "/nodes");
             DM da = node_dmda(counts, m.dim);
             Vec dv;
@@ -1089,7 +1145,7 @@ void CheckpointFile::save(const DiscreteManifold& M, const std::string& name)
         if (info.mapped())
             (void)(impl_->write_coordinates<1>(M, g) || impl_->write_coordinates<2>(M, g) ||
                    impl_->write_coordinates<3>(M, g));
-        if (info.geometry == "polynomial")
+        if (info.has_nodes())
             (void)(impl_->write_nodes<1>(M, g) || impl_->write_nodes<2>(M, g) || impl_->write_nodes<3>(M, g));
     }
     impl_->remember(M, name);

@@ -221,6 +221,19 @@ Mat assemble_coo_local(DM ydm, DM xdm, std::vector<PetscInt>& ri, std::vector<Pe
     return A;
 }
 
+Mat assemble_coo_global(DM ydm, DM xdm, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
+                        std::vector<PetscScalar>& v, MatType type)
+{
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(ydm));
+    Mat A;
+    DECLIB_PETSC(MatCreate(comm, &A));
+    DECLIB_PETSC(MatSetSizes(A, global_local_size(ydm), global_local_size(xdm), PETSC_DETERMINE, PETSC_DETERMINE));
+    DECLIB_PETSC(MatSetType(A, type));
+    DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(v.size()), ri.data(), ci.data()));
+    DECLIB_PETSC(MatSetValuesCOO(A, v.data(), INSERT_VALUES));
+    return A;
+}
+
 StencilOp exterior_derivative_stencil(int n, Complex host, int k, int ncomp)
 {
     if (k < 0 || k >= n) throw TypeError("exterior derivative needs 0 <= k < n");
