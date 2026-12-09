@@ -64,6 +64,30 @@ inline bool solve_small(const Real* J, int n, Real* rhs)
     return true;
 }
 
+// The inverse of the row-major n x n matrix J into inv (row-major). With
+// `orthogonal` the columns of J are orthogonal (an orthogonal map,
+// J = R diag(h)), so J^{-1} = diag(h)^{-2} J^T and no system is solved;
+// otherwise Cramer's rule. False on a singular J.
+inline bool inverse_jacobian(const Real* J, int n, Real* inv, bool orthogonal)
+{
+    if (orthogonal) {
+        for (int b = 0; b < n; ++b) {
+            Real h2 = 0;
+            for (int i = 0; i < n; ++i) h2 += J[i * n + b] * J[i * n + b];
+            if (!(h2 > 0) || !std::isfinite(h2)) return false;
+            for (int c = 0; c < n; ++c) inv[b * n + c] = J[c * n + b] / h2;
+        }
+        return true;
+    }
+    for (int c = 0; c < n; ++c) {
+        Real col[3] = {0, 0, 0};
+        col[c] = 1;
+        if (!solve_small(J, n, col)) return false;
+        for (int b = 0; b < n; ++b) inv[b * n + c] = col[b];
+    }
+    return true;
+}
+
 // Unit tangents of the coordinate lines: the columns of J normalized, as
 // the columns of the row-major n x n matrix R (the grid frame of an
 // orthogonal map).

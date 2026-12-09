@@ -474,6 +474,73 @@ TEST(OrthogonalMaps, PoissonOnStretchedBoxConverges)
 // n-cells tile the box, dual edges join the images of the reference
 // centres), the same measures as the general analytic map up to
 // quadrature error, vertex planes, the diagonal boundary star (boundary dual
+
+// The closed-form metric of orthogonal maps (J^{-1} = diag(h)^{-2} J^T,
+// det J = prod h, the compound matrices of J^{-T}) gives the numbers of the
+// general path (Cramer's rule, compound inverses) up to round-off: the
+// annulus declared orthogonal against the same map undeclared, for the
+// reference velocities of the extrusion interior product, the velocity
+// gradient and the Piola proxies of 1-forms and (n-1)-forms.
+TEST(OrthogonalMaps, ClosedFormMetricMatchesGeneralPath)
+{
+    for (int n = 2; n <= 3; ++n) {
+        const PetscInt N = n == 2 ? 12 : 8;
+        auto make = [&](bool orthogonal) {
+            return analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                annulus(n, o);
+                o.map = polar(n);
+                o.orthogonal = orthogonal;
+            }, {N, N, N});
+        };
+        const auto A = make(true), B = make(false);
+        ASSERT_TRUE(A->geometry().is_orthogonal());
+        ASSERT_FALSE(B->geometry().is_orthogonal());
+        const auto U = test::smooth_velocity();
+        const FormFunction u = test::vector_of(U, n);
+        const FormType xt{0, Orientation::Straight, Bundle::tangent(n)};
+        auto velocity = [&](const std::shared_ptr<const DiscreteManifold>& M) {
+            Form X = M->space(xt)->from_vector_field(u, FieldKind::Components, {6});
+            X.set_exterior_values(u, FieldKind::Components, {6});
+            return X;
+        };
+        const std::string dim = std::to_string(n) + "D";
+
+        // i_X alpha with X a vector 0-form (reference velocity J^{-1} X).
+        ExtrusionScheme::Options eo;
+        eo.reconstruction = Reconstruction::Centered;
+        const auto scheme = ExtrusionScheme::create(eo);
+        for (int k : {1, n - 1, n}) {
+            auto ix = [&](const std::shared_ptr<const DiscreteManifold>& M) {
+                const auto V = M->space(k, Orientation::Straight);
+                const Form a = k == n ? V->from_function([](std::span<const Real> x, std::span<Scalar> v) {
+                    v[0] = 1 + 0.3 * x[0] * x[1];
+                }, Quadrature{6})
+                                      : V->from_vector_field(u, k == 1 ? FieldKind::OneForm : FieldKind::NMinusOneForm,
+                                                             {6});
+                return (*InteriorProduct::create(M->space(xt), V, scheme))(velocity(M), a);
+            };
+            EXPECT_LT(rel_diff(ix(A), ix(B)), 1e-11) << dim << " interior product k=" << k;
+        }
+
+        // The velocity gradient of a vector 0-form (chain rule with J^{-1}).
+        auto grad = [&](const std::shared_ptr<const DiscreteManifold>& M) {
+            return (*VelocityGradient::create(M->space(xt), M->space(0, Orientation::Straight)))(velocity(M));
+        };
+        EXPECT_LT(rel_diff(grad(A), grad(B)), 1e-11) << dim << " velocity gradient";
+
+        // Piola proxies at cells and vertices.
+        for (int k : {1, n - 1})
+            for (ProxyLocation at : {ProxyLocation::Cells, ProxyLocation::Vertices}) {
+                const FieldKind kind = k == 1 ? FieldKind::OneForm : FieldKind::NMinusOneForm;
+                auto proxy = [&](const std::shared_ptr<const DiscreteManifold>& M) {
+                    const auto V = M->space(k, Orientation::Straight);
+                    return (*ProxyReconstruction::create(V, kind, at))(V->from_vector_field(u, kind, {6}));
+                };
+                EXPECT_LT(rel_diff(proxy(A), proxy(B)), 1e-11)
+                    << dim << " proxy k=" << k << (at == ProxyLocation::Cells ? " cells" : " vertices");
+            }
+    }
+}
 // cells add up to the boundary area), and validation.
 TEST(OrthogonalMaps, SeparableMaps)
 {
