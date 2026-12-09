@@ -7,8 +7,8 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::HighOrder` with a material, on `BoundaryHodgeStar` or on
-mapped geometries, full tensor materials on the diagonal star unless they
+`HodgeScheme::HighOrder` with a material, on `BoundaryHodgeStar` (except
+`Sbp`) or on mapped geometries (except `Sbp` on orthogonal maps), full tensor materials on the diagonal star unless they
 are diagonal along the grid lines, materials on boundary Hodge stars, the
 diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
@@ -66,7 +66,7 @@ the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
 paths and the MGD boundary star and reconstruction are its remaining steps.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
-  on the host from batched map and Jacobian calls; the device metric data of plan B.3 (with
+  on the host from batched map and Jacobian calls; the precomputed device metric data (with
   distributed CG nodes) would move them to Kokkos kernels.
 - Discrete geometric star in 3D: the face-type construction (stars from
   faces, and from dual faces) passes the patch test only where the faces
@@ -85,7 +85,7 @@ paths and the MGD boundary star and reconstruction are its remaining steps.
   the check rigorous and cheaper. Its cross terms use reference boxes, so
   with barycentric dual vertices they differ from the dual cells by
   `O(h^2)`.
-- An `is_symmetric()` query on operators (plan G.3) is not added yet; the
+- An `is_symmetric()` query on operators is not added yet; the
   Galerkin, discrete geometric and metric-averaged stars' inverse
   directions use CG on their matrices directly.
 - Galerkin star with barycentric dual vertices: the dual-sourced direction
@@ -120,7 +120,7 @@ paths and the MGD boundary star and reconstruction are its remaining steps.
   - with the uniform layouts' fixed measures, symmetric blocks cannot be
     pointwise accurate to half the interior order (moment obstruction), so
     those layouts keep the symmetric truncation (first order at the walls);
-  - mapped grids have no high-order star yet.
+  - on mapped grids only `Sbp` runs, on orthogonal maps (below).
 - The `Sbp` high-order star applies its tensor product in one fused sweep
   over the full stencil: a 3D cell star touches 9^3 source cells in the
   interior at order 6 (Pam: 5^3), up to 15^3 near `UniformDual` corners.
@@ -141,8 +141,18 @@ paths and the MGD boundary star and reconstruction are its remaining steps.
   `Form::set_boundary_values(region, omega, kind, options)` on the solution
   before the solve. Reading the space's scheme there would need the space
   to know its stars.
-- `Sbp` has no material version, and no mapped-grid version (ruled out for
-  curvilinear grids, see `docs/theory/hodge-star-constructions.md`).
+- `Sbp` has no material version. On mapped grids it runs on orthogonal
+  analytic maps only, with the Lamé coefficients in its norms (domain and
+  boundary stars, `star_reduction`, natural data); non-orthogonal maps throw
+  (their off-diagonal metric would need a positivity check, see
+  `docs/theory/hodge-star-constructions.md`). `Pam` and `Full` throw on
+  every mapped geometry: with a varying metric weight their symmetric
+  versions are second order (study of 2026-12-09: on a stretched periodic
+  1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
+  and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
+- `star_reduction` on mapped geometries runs only for the `Sbp` case on an
+  orthogonal map; the other schemes (the star of the de Rham map of the
+  Hodge dual) would work on any map but are not enabled there yet.
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
@@ -188,51 +198,60 @@ on dual-hosted spaces, with the convergence tests of
 
 ## Rectilinear and mapped geometries
 
-`TODO-curvilinear-geometry.md` plans curvilinear (mapped) geometries from an
-analytic map, vertex coordinates or CG coordinate fields of degree 1-3 (now 1-5),
-stretched tensor-product spacing, three low-order non-diagonal Hodge stars
-(Galerkin, discrete geometric, metric-averaged) and extrusion
-reconstructions on curvilinear grids; its decisions are in its section N. High-order Hodge stars on curvilinear grids
+Curvilinear (mapped) geometries are in: `MappedGeometry`,
+`stag::GridMappedGeometry`, `stag::AnalyticGeometry` (a smooth map) and
+`stag::PolynomialGeometry` (CG coordinates of degree 1-5, with
+`VertexGeometry` for degree 1), with measures, coordinates, all de Rham maps
+and the interpolant integrated on the curved cells, shift-periodic seams,
+reference-centre or barycentric dual vertices, Piola proxies, Python,
+checkpoints (an analytic mesh reloads without its map as its interpolant of
+degree `checkpoint_degree`, 2 by default), XDMF curvilinear meshes and
+curved plots in `declib.post`; the Galerkin, discrete geometric and
+metric-averaged stars on every map, with scalar, diagonal and full tensor
+materials, their boundary stars on curved boundaries (`BoundaryHodgeStar`),
+and the mixed form with a lumped-star Schur preconditioner as the
+documented solver route (`examples/curvilinear_mixed_poisson`). The
+extrusion interior product, the Lie derivative and the adjoint fiber term
+run on the reference grid (reference measures, `J^{-1} X` for vector
+velocities, flux over `det J` for fluxes), with pencil, block (multi-D
+k-exact with MR-WENO) and directional (Dumbser-Käser) stencils;
+`VelocityGradient` and the fourth-order face density of
+`DensityWeightedVelocity` work on mapped grids, and the velocity
+conversions read `GridMappedGeometry::grid_jacobian()` (sixth-order
+differences of the map on `PolynomialGeometry`). Orthogonal analytic maps
+take materials with the diagonal star (diamond averages weighted by
+`det J`), diagonal tensors act along the grid lines in every star, the
+diagonal star takes full tensors that are diagonal in the grid frame, CG
+geometries are never orthogonal, the metric of orthogonal maps is used in
+closed form, `AnalyticGeometry::separable` builds stretched rectilinear
+grids with exact measures, saved vertex planes and rectilinear XDMF meshes,
+and the `Sbp` high-order star runs on orthogonal maps with the Lamé
+coefficients in its norms. High-order Galerkin stars on curvilinear grids
 are `TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
 
-Steps 1 to 6 are done: `MappedGeometry`, `stag::GridMappedGeometry`,
-`stag::AnalyticGeometry` (a smooth map) and `stag::PolynomialGeometry` (CG
-coordinates of degree 1-5, with `VertexGeometry` for degree 1), with
-measures, coordinates, all de Rham maps and the interpolant integrated on the
-curved cells, shift-periodic seams, reference-centre or barycentric dual
-vertices, orthogonal maps that keep the diagonal star (stretched spacing),
-Piola proxies, Python, checkpoints (an analytic mesh reloads without its
-map as its interpolant of degree `checkpoint_degree`, 2 by default), XDMF curvilinear meshes and curved plots
-in `declib.post`, the Galerkin, discrete geometric and metric-averaged
-stars on every map, with scalar, diagonal and full tensor materials, their
-boundary stars on curved boundaries (`BoundaryHodgeStar`), and the mixed
-form with a lumped-star Schur preconditioner as the documented solver route
-(`examples/curvilinear_mixed_poisson`). Step 7 is done: the extrusion
-interior product, the Lie derivative and the adjoint fiber term run on the
-reference grid of a mapped geometry (reference measures, `J^{-1} X` for
-vector velocities, flux over `det J` for fluxes). Step 8a is done:
-`VelocityGradient` on mapped geometries (reference differences of the
-Piola proxy, chain rule with `J^{-1}`), so the gradient fiber term of
-tangent- and cotangent-valued forms, and the fourth-order face density of
-`DensityWeightedVelocity` (cell densities corrected for the variation of
-`det J`; stencil width 3). Step 8b is done: the velocity conversions read
-`GridMappedGeometry::grid_jacobian()` (sixth-order differences of the map
-along the reference axes on `PolynomialGeometry`, whose element Jacobians
-jump; `jacobian()` on analytic maps), so vertex (degree-1) grids converge
-at the rates of the analytic maps. The first part of step 9 is done:
-orthogonal analytic maps take materials with the diagonal star (diamond
-averages weighted by `det J`), diagonal tensors act along the grid lines in
-every star, the diagonal star takes full tensors that are diagonal in the
-grid frame, CG geometries are never orthogonal, the metric of orthogonal
-maps is used in closed form, and `AnalyticGeometry::separable` builds
-stretched rectilinear grids with exact measures, saved vertex planes and
-rectilinear XDMF meshes.
-Still to do on mapped geometries, by plan step:
+Decisions recorded from the curvilinear plan (Chris, 2026-12-07 to
+2026-12-09): the Galerkin, discrete geometric and metric-averaged stars
+(the barycentric star is dropped, not symmetric in general);
+`VertexGeometry` is a degree-1 constructor of `PolynomialGeometry`; dual
+vertices at images of reference centres (default) or physical
+barycentres; the diagonal star throws on non-orthogonal grids and the
+default scheme stays `Diagonal`; the Jacobian of an analytic map is
+optional (sixth-order central difference otherwise); multilinear cells for
+vertex grids in 3D; CG coordinates only (no DG), Gauss-Lobatto nodes from
+degree 3; an analytic map checkpoints as its CG interpolant; `sparse_from`
+defaults to `Primal`; embedded surfaces, multi-block grids and the cubed
+sphere are out of scope for now; materials as functions of `x` or piecewise
+constant per cell; block stencils (k-exact with MR-WENO as default, and
+Dumbser-Käser) because dimension-split pencils miss cross terms in strongly
+deformational flow, selectable on rectilinear grids too; orthogonal maps
+are declared and checked (never detected), only analytic maps can be
+orthogonal, tensor components act in the grid frame, and the high-order
+stars target general orthogonal maps (Lamé coefficients varying across
+axes).
+Still to do on mapped geometries:
 
-- high-order stars on orthogonal maps (step 9, second part, plan section
-  B.5 item 4): the PAM and SBP stars with 1D metric factors, on general
-  orthogonal maps (Lamé coefficients varying across axes); the high-order
-  star throws `TypeError` on every mapped geometry until then;
+- high-order stars on maps that are not orthogonal (only `Sbp` on
+  orthogonal maps runs; see Non-diagonal Hodge stars);
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
   average over the boundary diamonds like the domain star;
@@ -259,7 +278,7 @@ Still to do on mapped geometries, by plan step:
   velocity orders 4 and 6 at second order asymptotically (vector velocities
   keep them); a higher-order conversion would deconvolve the reference flux
   density before dividing;
-- precomputed device metric data (plan B.3): measures, de Rham maps and
+- precomputed device metric data: measures, de Rham maps and
   the three non-diagonal stars are computed on the host from
   batched map calls, which
   is enough while operators are assembled once; the CG nodes are
@@ -268,7 +287,7 @@ Still to do on mapped geometries, by plan step:
 - XDMF subdivision of curved cells (`p^n` linear sub-cells per cell): the
   XDMF mesh now joins the vertices with straight edges; subdividing needs
   form data on the sub-cells, so it comes with `ProxyLocation::Nodes`
-  (point values at the coordinate nodes, plan F.3), not implemented yet;
+  (point values at the coordinate nodes), not implemented yet;
 - with barycentric dual vertices, the interpolant and `ProxyReconstruction`
   still read dual-hosted values at the reference centres, and `declib.post`
   draws and measures reference-centre dual cells: an `O(h^2)` offset;
@@ -308,7 +327,7 @@ Poisson problem converges at second order on curvilinear grids
 (`test_galerkin_star.cpp`, `test_discrete_geometric_star.cpp`,
 `test_metric_averaged_star.cpp`).
 
-Done when: the remaining plan steps are in.
+Done when: the items above are in.
 
 ## Non-trivial connections
 

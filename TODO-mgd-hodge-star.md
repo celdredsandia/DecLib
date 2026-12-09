@@ -23,8 +23,9 @@ on both grids and exact symmetry in that pairing, with a solve in each
 direction. A third candidate, reconstruct and integrate, was dropped
 because it is not symmetric (D.4).
 
-Starting point: the work starts once `TODO-curvilinear-geometry.md` has
-fully landed, so this plan assumes its eight steps are in (the three
+Starting point: the work starts once the curvilinear geometry plan has
+fully landed (it has; its decisions are in `TODO.md`), so this plan assumes
+its steps are in (the three
 low-order stars, curved boundary stars with full tensor materials, the
 mixed-form solver route, extrusion on mapped grids). The shifted wall
 layouts (`AxisLayout`) and their closures for `HodgeScheme::HighOrder` are

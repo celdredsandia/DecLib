@@ -1249,6 +1249,60 @@ def test_orthogonal_maps():
         dl.PolynomialGeometry(topo, map=lambda xi: xi, orthogonal=True)
 
 
+def test_sbp_on_orthogonal_maps():
+    # The SBP star on an orthogonal map: on the rotated and scaled box (constant Lame coefficients
+    # 1.3 and 0.7) it is the star of the rectilinear box [0, 1.3] x [0, 0.7], the boundary star
+    # and star_reduction too; Pam needs a rectilinear geometry, SBP an orthogonal map.
+    t = 0.6
+    Q = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    S = np.diag([1.3, 0.7])
+    topo = dl.StagTopology((12, 10), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    X = dl.DiscreteManifold(topo, dl.AnalyticGeometry(
+        topo, lambda xi: xi @ (Q @ S).T, jacobian=lambda xi: np.repeat((Q @ S)[None], xi.shape[0], axis=0),
+        orthogonal=True))
+    R = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.3, 0.7)))
+    h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+
+    def same(fx, fr, tol):
+        assert np.max(np.abs(fx.vec.getArray() - fr.vec.getArray())) < tol * (1 + fr.norm("max"))
+
+    for k in range(3):
+        sr = dl.HodgeStar(R.space(k, dl.Orientation.STRAIGHT), h)
+        sx = dl.HodgeStar(X.space(k, dl.Orientation.STRAIGHT), h)
+        assert sx.is_sparse
+        a = random_form(sr.domain)
+        ax = sx.domain.zeros()
+        ax.vec.setArray(a.vec.getArray())
+        same(sx(ax), sr(a), 1e-12)
+    for k in range(2):
+        br = dl.BoundaryHodgeStar(R.space(k, dl.Orientation.STRAIGHT).boundary_space(), h)
+        bx = dl.BoundaryHodgeStar(X.space(k, dl.Orientation.STRAIGHT).boundary_space(), h)
+        a = random_form(br.domain)
+        ax = bx.domain.zeros()
+        ax.vec.setArray(a.vec.getArray())
+        same(bx(ax), br(a), 1e-12)
+    # star_reduction of the dual 0-forms of the twisted mapping: the field in rotated coordinates.
+    Xt = dl.DiscreteManifold(topo, X.geometry, dl.GridMapping.twisted_on_primal())
+    Rt = dl.DiscreteManifold(topo, R.geometry, dl.GridMapping.twisted_on_primal())
+
+    def f_box(x, y):
+        return math.exp(0.3 * x) * math.cos(0.7 * y)
+
+    def f_rot(x, y):
+        y0, y1 = Q.T @ np.array([x, y])
+        return f_box(y0, y1)
+
+    rx = dl.star_reduction(Xt.space(0, dl.Orientation.STRAIGHT), f_rot, h)
+    rr = dl.star_reduction(Rt.space(0, dl.Orientation.STRAIGHT), f_box, h)
+    same(rx, rr, 1e-12)
+    with pytest.raises(TypeError):
+        dl.HodgeStar(X.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(4, dl.HighOrderVariant.PAM))
+    m, jac = _perturbed()
+    W = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(W.space(1, dl.Orientation.STRAIGHT), h)
+
+
 def test_analytic_geometry_checkpoint(tmp_path):
     topo = dl.StagTopology((5, 4), boundary=(dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
     m, jac = _perturbed()

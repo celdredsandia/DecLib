@@ -423,7 +423,8 @@ Summation-by-parts high-order stars
 
 ``HighOrderVariant::Sbp`` (Python ``HighOrderVariant.SBP``) is the third
 variant of ``HodgeScheme::HighOrder``, at order 4 or 6 on a
-:cpp:class:`declib::stag::RectilinearGeometry`. It builds the star from the
+:cpp:class:`declib::stag::RectilinearGeometry` or an orthogonal map
+(:ref:`below <sbp-orthogonal-maps>`). It builds the star from the
 norms of a staggered summation-by-parts pair instead of cell measures, so
 that the 0-form Poisson problem converges at order 3 (order 4) or 4
 (order 6) with Dirichlet **and** Neumann data on the uniform layouts, where
@@ -497,8 +498,41 @@ factor (along the others), summed over the faces a cell lies in. It is
 sparse, symmetric and positive definite from primal-hosted boundary forms
 of every degree, assembles, and pairs the boundary 0-form 1 with the
 boundary measure exactly; the dual-hosted direction is its inverse, a CG
-solve. It is rectilinear only and has the same layout and cell-count
-limits as the domain star.
+solve. It has the same layout and cell-count limits as the domain star.
+
+.. _sbp-orthogonal-maps:
+
+**On orthogonal maps.** On a mapped geometry declared orthogonal
+(:ref:`orthogonal-maps`), :math:`J = R\,\mathrm{diag}(L)` with Lame
+coefficients :math:`L_a`, the variant runs on the reference grid with the
+Lame coefficients inside the norms. Per stratum the star is
+:math:`s_T\, S^T D S`, with :math:`S` the tensor product of the point maps
+along the axes :math:`T` the primal cells span and
+
+.. math::
+
+   D = \prod_{a \in T} \frac{H_{c,a}}{h_a L_a} \prod_{a \notin T} H_{n,a} h_a L_a
+
+evaluated at the points of the stencil (the :math:`S` points along
+:math:`T`, the vertices along the other axes). It is assembled once, equals
+the rectilinear star on the identity map, and stays symmetric positive
+definite on every orthogonal map with no check. The boundary star puts the
+Lame coefficients of the tangential axes into its norms the same way (each
+wall is a coordinate surface). ``star_reduction`` and the natural data of
+``Form::set_boundary_values`` apply the reference weights to the reference
+components of the pull-back :math:`\Phi^*\omega`: the dual cell integral
+of :math:`\omega` is the reference cell integral of its pull-back, so no
+metric factor enters.
+
+``Pam`` and ``Full`` throw ``TypeError`` on mapped geometries. With a
+varying metric weight :math:`w`, the high-order star that is accurate
+(deconvolve, multiply by :math:`w`, convolve) is not symmetric, and every
+symmetric version (its symmetric part, or :math:`w^{1/2} D D w^{1/2}` with
+the deconvolution :math:`D`) is second order, already on a separable 1D
+map. The SBP form keeps the metric between the two :math:`S` factors, where
+it is diagonal, and loses nothing. Maps that are not orthogonal throw too: their off-diagonal metric
+terms would need a positivity check like the one of the metric-averaged
+star. Polynomial geometries are never orthogonal, so they throw as well.
 
 **Accuracy.** Measured on bounded grids (``tests/test_sbp_star.cpp``, max
 norm, relative errors, two grids from 16 or 18 cells per axis):
@@ -525,10 +559,24 @@ norm, relative errors, two grids from 16 or 18 cells per axis):
    * - same, diagonal star (order 2), for comparison
      - 0.7–1.9
      -
+   * - 0-form Poisson on the quarter annulus (orthogonal map,
+       ``tests/test_orthogonal_high_order.cpp``), primal-hosted Dirichlet
+       (2D, 3D shell at order 4)
+     - 2.9–3.4
+     - 3.7–3.8
+   * - same, Neumann data on the high faces
+     - 3.0–3.6
+     - 3.8–4.0
+   * - same, dual-hosted with ``star_reduction`` data and reference
+     - 2.9–3.5
+     - 3.9–4.0
 
 The 1-form problem stays second order at order 4 with nonzero data on the
 walls (third order only for fields whose wall terms vanish); see
-``TODO.md``.
+``TODO.md``. On the annulus order 6 is pre-asymptotic on coarse grids
+(rates 3.0–3.4 from 16 to 32 cells), so its rows start at 32 or 64 cells;
+the error constants are larger than on the unit box (about 100 times at
+order 6, where the curvature enters the wall blocks).
 
 **When to pick it.** Pick ``Sbp`` on uniform layouts for third- or
 fourth-order elliptic solutions with Neumann data, or when the Poisson

@@ -227,8 +227,9 @@ class HodgeScheme(enum.Enum):
     on orthogonal grids, symmetric up to the pairing signs, and positive definite while the grid is not
     too skewed (checked when the star is built; see :class:`HodgeOptions`)."""
     HIGH_ORDER = "high_order"
-    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at the walls of uniform layouts
-    and closed by symmetric blocks on the shifted layouts; see :class:`HodgeOptions`."""
+    """Order 4 or 6 stars on rectilinear geometries (the SBP variant also on orthogonal maps), symmetrically
+    truncated at the walls of uniform layouts and closed by symmetric blocks on the shifted layouts; see
+    :class:`HodgeOptions`."""
 
 
 class HighOrderVariant(enum.Enum):
@@ -244,7 +245,9 @@ class HighOrderVariant(enum.Enum):
     others, as a tensor product. Sparse from the primal complex only; non-periodic axes need the
     ``uniform_primal`` or ``uniform_dual`` layout, at least 10 cells (order 4), 14 or 18 (order 6,
     ``uniform_primal`` or ``uniform_dual``), and a topology stencil width of 3, 5 or 7. Its dual cochains
-    are norm-weighted values, not dual cell integrals. See :cpp:enumerator:`declib::HighOrderVariant::Sbp`."""
+    are norm-weighted values, not dual cell integrals. On orthogonal maps the Lame coefficients go into the
+    norms (symmetric positive definite on any such map); PAM and FULL need a rectilinear geometry. See
+    :cpp:enumerator:`declib::HighOrderVariant::Sbp`."""
 
 
 class GalerkinVariant(enum.Enum):
@@ -410,7 +413,9 @@ def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | Hodg
     hosted on the dual complex: point values weighted by :math:`S^T H_c`
     along the axes the partner cells span and by the vertex factor
     :math:`H_n h` along the others, the norm-weighted values its dual
-    cochains are. Mirror of :cpp:func:`declib::star_reduction`.
+    cochains are; this case also runs on orthogonal maps, with the reference
+    weights applied to the pull-back of ``omega``. Mirror of
+    :cpp:func:`declib::star_reduction`.
 
     Parameters
     ----------

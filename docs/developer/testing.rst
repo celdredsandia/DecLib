@@ -342,6 +342,20 @@ machines with fewer cores.
    general map and the finite-difference variant, tiling, exact
    perimeters, the diagonal boundary star, vertex planes, invalid axis
    maps).
+``test_orthogonal_high_order.cpp``
+   The ``Sbp`` high-order star on orthogonal maps: on the identity map
+   declared orthogonal the domain star (1D–3D, periodic and both bounded
+   layouts, both mappings and orientations, every degree), the boundary
+   star, ``star_reduction`` and the natural data equal the rectilinear
+   ones; on the quarter annulus and the cylindrical shell
+   :math:`\star\star = \pm 1`, symmetry, positivity and assembly against
+   application for the domain and boundary stars, and
+   :math:`\langle 1, \star 1\rangle_\partial` equal to the exact boundary
+   measure; Poisson rates on the annulus for primal-hosted Dirichlet and
+   Neumann data and dual-hosted data from ``star_reduction`` (above 2.7 or
+   2.3 at order 4, 3.6 at order 6); ``Pam`` and ``Full`` throw on mapped
+   geometries, ``Sbp`` on maps that are not orthogonal and on polynomial
+   geometries.
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant
    materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`
@@ -425,7 +439,9 @@ machines with fewer cores.
    1.8 and 2.6), and dual-hosted 0-form Poisson with ``star_reduction``
    data (above 2.3 and 3.6; below 1.5 with de Rham data). Grids are raised
    to hold the stencil width on every rank. ``sep_form.hpp`` holds the
-   separable test fields shared with ``test_natural_conditions.cpp``.
+   separable test fields shared with ``test_natural_conditions.cpp``, and
+   ``sbp_solve.hpp`` the Hodge Laplacian solves with boundary data shared
+   with ``test_orthogonal_high_order.cpp``.
 ``test_solvers.cpp``
    Linear problems and solvers: essential conditions hold exactly and the
    equations hold elsewhere (Poisson in 1D–3D, both mappings, assembled and

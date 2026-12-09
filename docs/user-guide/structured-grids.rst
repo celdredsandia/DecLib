@@ -639,8 +639,10 @@ averaged over the elements around a vertex inside the domain (vertices, where
 a piecewise map has one Jacobian per element). Constant fields on an affine
 map come back exactly; on curved maps the proxies are second order.
 
-Not implemented yet on mapped geometries (it throws
-:cpp:class:`declib::TypeError`): the high-order Hodge star. The interior product, the Lie derivative and
+The high-order Hodge star runs on mapped geometries only as the
+summation-by-parts variant on orthogonal maps (see :ref:`orthogonal-maps`);
+the ``Pam`` and ``Full`` variants throw :cpp:class:`declib::TypeError`
+there. The interior product, the Lie derivative and
 :cpp:class:`declib::VelocityGradient` run on the reference grid (see
 :doc:`products`).
 
@@ -706,6 +708,12 @@ primal cells, and the geometry uses this:
   :math:`J^{-1} = \mathrm{diag}(h)^{-2}J^T`, :math:`\det J = \prod_a h_a` and
   the compound matrices of :math:`J^{-T}` instead of solving with
   :math:`J`; the results agree with the general path to round-off.
+- **High-order stars.** ``HighOrderVariant::Sbp`` puts the Lamé
+  coefficients into its summation-by-parts norms, for the domain star, the
+  boundary star, ``star_reduction`` and its natural data, and stays
+  symmetric positive definite on every orthogonal map
+  (:ref:`SBP stars on orthogonal maps <sbp-orthogonal-maps>`). Poisson problems on the annulus converge at
+  order 3 (order 4) and 4 (order 6), as on rectilinear boxes.
 
 With these, Poisson problems with a variable scalar material or the
 radial–azimuthal tensor converge at second order with the diagonal star

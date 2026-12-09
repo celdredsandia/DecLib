@@ -13,6 +13,7 @@
 #include "forms/boundary_space_data.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "stag/boundary_star.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 
 namespace declib {
@@ -57,8 +58,13 @@ Scalar signed_dot(Vec s, Vec a, Vec b)
 // and enough cells for its two wall blocks.
 void check_sbp_boundary(const DiscreteManifold& M, int order)
 {
-    const auto axes = stag::axis_grids(M.geometry());
-    if (!axes) throw TypeError("BoundaryHodgeStar: the SBP high-order star needs a rectilinear geometry");
+    auto axes = stag::axis_grids(M.geometry());
+    if (!axes) {
+        axes = stag::reference_axis_grids(M.geometry());
+        if (!axes || !M.geometry().is_orthogonal())
+            throw TypeError("BoundaryHodgeStar: the SBP high-order star needs a rectilinear geometry or an orthogonal "
+                            "map");
+    }
     if (order != 4 && order != 6) throw TypeError("BoundaryHodgeStar: the SBP high-order star has order 4 or 6");
     for (int a = 0; a < M.dimension(); ++a) {
         const stag::AxisGrid& g = (*axes)[a];
