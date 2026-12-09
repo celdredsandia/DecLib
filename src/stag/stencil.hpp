@@ -55,6 +55,11 @@ struct StencilOp {
 Mat assemble_coo_local(DM ydm, DM xdm, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
                        std::vector<PetscScalar>& v, MatType type);
 
+// Assemble COO entries given as global indices (rows owned by this rank);
+// duplicates are summed.
+Mat assemble_coo_global(DM ydm, DM xdm, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
+                        std::vector<PetscScalar>& v, MatType type);
+
 // d on k-cochains hosted on `host`, with `ncomp` fiber components.
 StencilOp exterior_derivative_stencil(int n, Complex host, int k, int ncomp);
 

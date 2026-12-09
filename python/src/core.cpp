@@ -99,6 +99,15 @@ HodgeOptions hodge_options(const py::dict& d)
     const auto from = d["sparse_from"].cast<std::vector<std::optional<std::string>>>();
     for (std::size_t i = 0; i < from.size() && i < o.sparse_from.size(); ++i)
         if (from[i]) o.sparse_from[i] = complex_of(*from[i]);
+    if (d.contains("galerkin_variant")) {
+        const auto g = d["galerkin_variant"].cast<std::string>();
+        if (g == "mass")
+            o.galerkin_variant = GalerkinVariant::Mass;
+        else if (g == "cross_paired")
+            o.galerkin_variant = GalerkinVariant::CrossPaired;
+        else
+            throw py::value_error("unknown Galerkin variant " + g);
+    }
     if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
     if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
     if (d.contains("inverse_prefix")) o.inverse_solver.prefix = d["inverse_prefix"].cast<std::string>();
@@ -1216,6 +1225,11 @@ PYBIND11_MODULE(_core, m)
             return PyOp{HodgeStar::create(s.p, hodge_options(sch), w ? w->p : nullptr)};
         },
         py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
+    m.def("hodge_star_mass", [](const PyOp& s) {
+        const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+        if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");
+        return py::make_tuple(PyOp{h->mass()}, h->is_sparse());
+    });
     m.def(
         "codifferential",
         [](const PySpace& s, const py::dict& sch, const std::map<int, PyMaterial>& w) {

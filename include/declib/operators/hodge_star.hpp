@@ -18,6 +18,7 @@ namespace declib {
 namespace detail {
 struct StencilOp;
 struct HighOrderStar;
+struct GalerkinBoundary;
 } // namespace detail
 
 /// @brief Discretization of the Hodge star.
@@ -29,22 +30,36 @@ enum class HodgeScheme {
      */
     Diagonal,
     /**
-     * Mass matrix of the lowest-order tensor-product Whitney forms of the
-     * source complex, pulled back by the map of the geometry:
+     * Mass matrix of the tensor-product mimetic Galerkin difference (MGD)
+     * forms of the source complex, pulled back by the map of the geometry:
      * \f[ (\star\alpha)_i = s_i \sum_j (W_i, w\,W_j)_{L^2}\,\alpha_j , \f]
      * with \f$s_i\f$ the sign of the diagonal star on the source cell
-     * \f$i\f$ and \f$w\f$ the material. The Whitney forms of primal
-     * sources live on the primal \f$n\f$-cells, those of dual sources on
-     * the dual \f$n\f$-cells (the reference dual boxes, cut at the walls,
-     * mapped by the geometry). Symmetric positive definite up to the row
-     * signs on any rectilinear or structured mapped geometry, orthogonal or
-     * not. Of each primal-dual pair one direction is this sparse matrix and
-     * the other its inverse, a Krylov solve (HodgeOptions::sparse_from;
-     * primal sources are sparse by default), so
-     * \f$\star\star = (-1)^{k(n-k)}\f$ and the codifferential is the exact
-     * adjoint of \f$d\f$. On a uniform grid it is the tensor product of
-     * \f$[1, 4, 1]/6\f$ across the source cells and the identity along
-     * them; it is second order on smooth maps.
+     * \f$i\f$ and \f$w\f$ the material. HodgeOptions::order picks the
+     * basis: order 2 (the default) is the lowest-order Whitney basis, orders
+     * 4 and 6 the MGD bases of degree \f$p = 3, 5\f$ (Galerkin difference
+     * nodal functions of Banks and Hagstrom, with the edge functions
+     * \f$e_j = -\sum_{l \le j}\phi_l'\f$, so the reconstruction
+     * interpolates on 0-cells, histopolates on \f$k\f$-cells and commutes
+     * with \f$d\f$). The forms of primal sources live on the primal
+     * \f$n\f$-cells, those of dual sources on the dual \f$n\f$-cells
+     * (the reference dual boxes, cut at the walls, mapped by the
+     * geometry). Next to a wall the nodal stencils shift inward (no ghost
+     * dofs); for dual sources the wall nodes are the extended boundary
+     * cells, so the star reads natural boundary data there (affine; the
+     * matrix holds the linear part). Symmetric positive definite up to the
+     * row signs on any rectilinear or structured mapped geometry,
+     * orthogonal or not, at every order. Of each primal-dual pair one
+     * direction is this sparse matrix and the other its inverse, a Krylov
+     * solve (HodgeOptions::sparse_from; primal sources are sparse by
+     * default), so \f$\star\star = (-1)^{k(n-k)}\f$ and the
+     * codifferential is the exact adjoint of \f$d\f$. On a uniform grid
+     * at order 2 it is the tensor product of \f$[1, 4, 1]/6\f$ across the
+     * source cells and the identity along them. The range side holds the
+     * basis-weighted integrals \f$\int W_i \wedge \star\alpha\f$, which
+     * are of order \f$p + 1\f$ and differ from integrals over the target
+     * cells by \f$O(h^2)\f$; problems posed with the star and its inverse
+     * (Hodge Laplacians, codifferentials) converge at order \f$p + 1\f$.
+     * Every axis needs at least \f$p + 1\f$ cells.
      */
     Galerkin,
     /**
@@ -131,9 +146,22 @@ enum class HighOrderVariant {
     Full
 };
 
+/// @brief Which Galerkin star of a basis (HodgeScheme::Galerkin).
+enum class GalerkinVariant {
+    /// The mass matrix of the basis of the source complex.
+    Mass,
+    /**
+     * The cross-paired star \f$P^{-T} D M\f$ (one MGD basis per complex,
+     * joined by the metric-free cross pairing \f$P\f$). Not implemented
+     * yet: HodgeStar::create() throws TypeError.
+     */
+    CrossPaired
+};
+
 /**
  * @brief Discretization of a Hodge star: the scheme and, for
- *        HodgeScheme::HighOrder, its order, variant and directions.
+ *        HodgeScheme::HighOrder and HodgeScheme::Galerkin, its order,
+ *        variant and directions.
  *
  * Implicitly constructible from HodgeScheme, so every function that takes
  * a HodgeOptions also takes a plain scheme. One HodgeOptions passed to
@@ -142,8 +170,15 @@ enum class HighOrderVariant {
  */
 struct HodgeOptions {
     HodgeScheme scheme = HodgeScheme::Diagonal; ///< The discretization.
-    int order = 4;                              ///< 2, 4 or 6 for HodgeScheme::HighOrder (2 is the diagonal star).
+    /**
+     * 2, 4 or 6 for HodgeScheme::HighOrder (2 is the diagonal star) and
+     * HodgeScheme::Galerkin (2 is the Whitney basis, 4 and 6 the MGD bases
+     * of degree 3 and 5); 0 picks the scheme's default (effective_order()):
+     * 4 for HodgeScheme::HighOrder, 2 for HodgeScheme::Galerkin.
+     */
+    int order = 0;
     HighOrderVariant variant = HighOrderVariant::Pam; ///< The target of the high-order star.
+    GalerkinVariant galerkin_variant = GalerkinVariant::Mass; ///< The Galerkin star of the basis.
     /**
      * Per primal cell dimension \f$k_s = 0, \dots, 3\f$ of a primal-dual
      * pair: the complex whose cells are the source of the sparse stencil
@@ -160,9 +195,12 @@ struct HodgeOptions {
     /**
      * Gauss points per axis on each piece of a source cell (between two
      * primal planes) for HodgeScheme::Galerkin, and on each curved segment
-     * and face of HodgeScheme::DiscreteGeometric; 0 picks the default: 2 on
-     * rectilinear geometries (exact), \f$p + 2\f$ for coordinates of
-     * degree \f$p\f$ (stag::PolynomialGeometry), 5 for other maps.
+     * and face of HodgeScheme::DiscreteGeometric; 0 picks the default. For
+     * the Galerkin star of degree \f$p\f$ (order \f$p + 1\f$) it is
+     * \f$p + 1\f$ on rectilinear geometries (exact without a material),
+     * \f$p + 1 + r\f$ for coordinates of degree \f$r\f$
+     * (stag::PolynomialGeometry), \f$p + 4\f$ for other maps; for the
+     * discrete geometric star 2, \f$r + 2\f$ and 5.
      * HodgeScheme::MetricAveraged reads the metric at points and ignores it.
      */
     int quadrature_points = 0;
@@ -191,12 +229,25 @@ struct HodgeOptions {
         return o;
     }
 
-    /// @brief The Galerkin star with @p quadrature_points Gauss points per axis (0: the default).
-    static HodgeOptions galerkin(int quadrature_points = 0)
+    /**
+     * @brief The Galerkin star of @p order (2: Whitney, 4 and 6: MGD) and
+     *        @p variant, with @p quadrature_points Gauss points per axis
+     *        (0: the default).
+     */
+    static HodgeOptions galerkin(int quadrature_points = 0, int order = 2,
+                                 GalerkinVariant variant = GalerkinVariant::Mass)
     {
         HodgeOptions o(HodgeScheme::Galerkin);
         o.quadrature_points = quadrature_points;
+        o.order = order;
+        o.galerkin_variant = variant;
         return o;
+    }
+
+    /// @brief The Galerkin star of the mimetic Galerkin difference basis of @p order (4 or 6) and @p variant.
+    static HodgeOptions mgd(int order = 4, GalerkinVariant variant = GalerkinVariant::Mass)
+    {
+        return galerkin(0, order, variant);
     }
 
     /// @brief The discrete geometric star with @p quadrature_points Gauss points (0: the default).
@@ -233,10 +284,17 @@ struct HodgeOptions {
         return ks >= n - ks ? Complex::Primal : Complex::Dual;
     }
 
+    /// @brief The order in use: order, or the scheme's default when it is 0 (4 for HighOrder, 2 otherwise).
+    [[nodiscard]] int effective_order() const noexcept
+    {
+        if (order != 0) return order;
+        return scheme == HodgeScheme::HighOrder ? 4 : 2;
+    }
+
     /// @brief True for a star that is a ratio of measures (the Diagonal scheme, or HighOrder of order 2).
     [[nodiscard]] bool is_diagonal() const noexcept
     {
-        return scheme == HodgeScheme::Diagonal || (scheme == HodgeScheme::HighOrder && order == 2);
+        return scheme == HodgeScheme::Diagonal || (scheme == HodgeScheme::HighOrder && effective_order() == 2);
     }
 };
 
@@ -301,7 +359,11 @@ public:
      *         rectilinear or structured mapped one, or a topology stencil
      *         width of 0; for HodgeScheme::MetricAveraged also when the star
      *         is not diagonally dominant after diagonal scaling (a too
-     *         skewed grid); for
+     *         skewed grid); for HodgeScheme::Galerkin also with an order
+     *         other than 2, 4 or 6, with GalerkinVariant::CrossPaired (not
+     *         implemented yet), with an axis of fewer than `order` cells,
+     *         and at orders 4 and 6 with a dual source complex on a mapped
+     *         geometry with DualPlacement::Barycentric; for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
      *         6 and, at orders 4 and 6, with a material, a
      *         non-rectilinear geometry or a topology stencil width below
@@ -328,6 +390,22 @@ public:
     /// @brief The material coefficient, or null for \f$w = 1\f$.
     [[nodiscard]] const MaterialPtr& material() const noexcept { return material_; }
 
+    /**
+     * @brief The sparse star \f$D M\f$ of this pair, for block and mixed
+     *        formulations and energies.
+     *
+     * For HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric and
+     * HodgeScheme::MetricAveraged: the sparse direction of the pair (the
+     * pairing signs \f$D\f$ times the symmetric positive definite matrix
+     * \f$M\f$), from the source complex of HodgeOptions::sparse_from. On
+     * the sparse direction it is this star; on the inverse direction it is
+     * the sparse star of the range with the reciprocal material, so that
+     * this star is \f$(-1)^{k(n-k)}\f$ times its inverse. Assemblable.
+     *
+     * @throws TypeError for the other schemes.
+     */
+    [[nodiscard]] OpPtr mass() const;
+
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
@@ -350,6 +428,13 @@ private:
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
     Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)
+    // Columns of the sparse Galerkin star that read natural data: of this
+    // star (sparse direction), or of the sparse star of the range without
+    // its row signs (inverse direction, applied to the data of the result).
+    std::shared_ptr<const detail::GalerkinBoundary> boundary_;
+    OpPtr signs_;              // inverse direction with boundary_: the row signs D
+    Scalar inverse_sign_ = 1;  // inverse direction with boundary_: (-1)^{k(n-k)}
+    mutable OpPtr mass_;                                // mass(), built on first use
 };
 
 /**
@@ -430,6 +515,8 @@ public:
      * @return Operator with range the boundary space of degree \f$n-1-k\f$,
      *         opposite orientation and the same bundle.
      * @throws TypeError for \f$n\f$-forms, the high-order scheme, the
+     *         Galerkin scheme of order 4 or 6 (the MGD basis on the
+     *         boundary is not implemented yet), the
      *         Diagonal scheme on a non-orthogonal geometry, another scheme
      *         on a geometry without a structured reference grid, or a
      *         topology without extended dual boundary cells.

@@ -212,7 +212,8 @@ class HodgeScheme(enum.Enum):
     DIAGONAL = "diagonal"
     """Ratio of dual to primal measures; needs an orthogonal geometry."""
     GALERKIN = "galerkin"
-    """Mass matrix of tensor-product Whitney forms on any rectilinear or structured mapped geometry,
+    """Mass matrix of tensor-product Whitney forms (order 2) or mimetic Galerkin difference forms
+    (orders 4 and 6, :meth:`HodgeOptions.mgd`) on any rectilinear or structured mapped geometry,
     orthogonal or not; one direction of each pair is the sparse matrix and the other its inverse, a
     Krylov solve (see :class:`HodgeOptions`)."""
     DISCRETE_GEOMETRIC = "discrete_geometric"
@@ -238,6 +239,16 @@ class HighOrderVariant(enum.Enum):
     """Also convolve along the target cell's axes, giving the integral over the target cell to the order."""
 
 
+class GalerkinVariant(enum.Enum):
+    """Which Galerkin star of a basis. Mirror of :cpp:enum:`declib::GalerkinVariant`."""
+
+    MASS = "mass"
+    """The mass matrix of the basis of the source complex."""
+    CROSS_PAIRED = "cross_paired"
+    """The cross-paired star (one MGD basis per complex, joined by a metric-free cross pairing). Not
+    implemented yet: building it raises ``TypeError``."""
+
+
 @dataclasses.dataclass
 class HodgeOptions:
     """Discretization of a Hodge star. Mirror of :cpp:struct:`declib::HodgeOptions`.
@@ -248,10 +259,15 @@ class HodgeOptions:
 
     scheme: HodgeScheme = HodgeScheme.DIAGONAL
     """The discretization."""
-    order: int = 4
-    """2, 4 or 6 for :attr:`HodgeScheme.HIGH_ORDER` (2 is the diagonal star)."""
+    order: int = 0
+    """2, 4 or 6 for :attr:`HodgeScheme.HIGH_ORDER` (2 is the diagonal star) and
+    :attr:`HodgeScheme.GALERKIN` (2 is the Whitney basis, 4 and 6 the mimetic Galerkin difference
+    bases of degree 3 and 5); 0 picks the scheme's default: 4 for the high-order star, 2 for the
+    Galerkin star."""
     variant: HighOrderVariant = HighOrderVariant.PAM
     """The target of the high-order star."""
+    galerkin_variant: GalerkinVariant = GalerkinVariant.MASS
+    """The Galerkin star of the basis."""
     sparse_from: tuple = (None, None, None, None)
     """Per primal cell dimension :math:`k_s = 0, \\dots, 3`: the :class:`~declib.core.Complex` whose
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
@@ -262,8 +278,10 @@ class HodgeOptions:
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
-    the default (2 on rectilinear geometries, :math:`p + 2` for coordinates of degree :math:`p`, 5 for
-    analytic maps). Ignored by :attr:`HodgeScheme.METRIC_AVERAGED`."""
+    the default (for the Galerkin star of degree :math:`p`, order :math:`p + 1`: :math:`p + 1` on
+    rectilinear geometries, :math:`p + 1 + r` for coordinates of degree :math:`r`, :math:`p + 4` for
+    analytic maps; for the discrete geometric star 2, :math:`r + 2` and 5). Ignored by
+    :attr:`HodgeScheme.METRIC_AVERAGED`."""
     inverse_rtol: float = 1e-12
     """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair."""
     inverse_prefix: str = ""
@@ -275,9 +293,17 @@ class HodgeOptions:
         return cls(HodgeScheme.HIGH_ORDER, order, variant)
 
     @classmethod
-    def galerkin(cls, quadrature_points: int = 0) -> HodgeOptions:
-        """The Galerkin star with ``quadrature_points`` Gauss points per axis (0: the default)."""
-        return cls(HodgeScheme.GALERKIN, quadrature_points=quadrature_points)
+    def galerkin(cls, quadrature_points: int = 0, order: int = 2,
+                 variant: GalerkinVariant = GalerkinVariant.MASS) -> HodgeOptions:
+        """The Galerkin star of ``order`` (2: Whitney, 4 and 6: MGD) and ``variant``, with
+        ``quadrature_points`` Gauss points per axis (0: the default)."""
+        return cls(HodgeScheme.GALERKIN, order=order, galerkin_variant=variant,
+                   quadrature_points=quadrature_points)
+
+    @classmethod
+    def mgd(cls, order: int = 4, variant: GalerkinVariant = GalerkinVariant.MASS) -> HodgeOptions:
+        """The Galerkin star of the mimetic Galerkin difference basis of ``order`` (4 or 6)."""
+        return cls.galerkin(0, order, variant)
 
     @classmethod
     def discrete_geometric(cls, quadrature_points: int = 0) -> HodgeOptions:
@@ -297,6 +323,7 @@ class HodgeOptions:
 
         sparse = [complex_name(c) for c in self.sparse_from]
         return {"scheme": self.scheme.value, "order": int(self.order), "variant": self.variant.value,
+                "galerkin_variant": self.galerkin_variant.value,
                 "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
                 "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
@@ -340,6 +367,19 @@ class HodgeStar(LinearOperator):
         self.scheme = scheme
         self.material = material
         self._impl = _core.HodgeStar(domain._impl, _hodge(scheme), material._impl if material else None)
+
+    def mass(self) -> LinearOperator:
+        """The sparse star :math:`D M` of this pair. Mirror of :cpp:func:`declib::HodgeStar::mass`.
+
+        For the Galerkin, discrete geometric and metric-averaged schemes: the sparse direction of
+        the pair (this star, or the star of the range with the reciprocal material when this one is
+        the inverse, a solve), assemblable, for block formulations and energies. Raises
+        ``TypeError`` for the other schemes.
+        """
+        impl, sparse = _core.hodge_star_mass(self._impl)
+        if sparse:
+            return _Wrapped(self.domain, self.range, impl)
+        return _Wrapped(self.range, self.domain, impl)
 
 
 class TopologicalPairing:
