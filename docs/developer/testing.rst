@@ -36,7 +36,9 @@ machines with fewer cores.
    2D), discrete geometric and metric-averaged
    stars (with and without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
-   bundle-valued) with their codifferentials and Hodge Laplacians, and
+   bundle-valued) with their codifferentials and Hodge Laplacians, the
+   ``Sbp`` high-order stars (orders 4 and 6, periodic and both uniform
+   layouts, 1D–3D) with their codifferentials and Hodge Laplacians, and
    the weighted mass, codifferential and Hodge Laplacian, the boundary stars
    of the Galerkin, discrete geometric and metric-averaged schemes on a
    sheared box (sparse direction assembled, inverse matrix free), the velocity
@@ -126,6 +128,17 @@ machines with fewer cores.
    order 4 or 6, wall rows second order, wall vertex rows first order) and
    their third-order Poisson problem, and the ``TypeError`` cases (stencil
    width, too few cells on a shifted axis).
+   For the ``Sbp`` variant (``SbpHodgeStar.*``): the generated tables
+   (symmetric positive definite edge factor, positive vertex weights, the
+   summation-by-parts identity :math:`d^T A\, d\, u = -H_n u'' + B u'` with
+   :math:`B = \operatorname{diag}(-1, 0, \dots, 0, 1)` for :math:`u = x^m`, exactly, for degrees up to half the order
+   on every row and up to the order on interior rows), the one-dimensional factors (vertex weights summing to
+   the length, wall weight :math:`H_{n,0}h`), :math:`\star\star = \pm 1`,
+   which directions are sparse (every primal-sourced star and the inverse
+   of the diagonal vertex star), symmetry and positivity, the adjoint
+   codifferential on periodic, bounded and mixed grids of both uniform
+   layouts, and the ``TypeError`` cases (shifted layouts, a dual sparse
+   direction, too few cells, a narrow stencil).
 ``test_galerkin_star.cpp``
    The Galerkin Hodge star on rectilinear grids (periodic, bounded with
    uniform dual cells) and mapped geometries (a periodic analytic sine
@@ -510,6 +523,9 @@ without the map, Piola proxies of constant fields, and
 analytic mesh, its NumPy map and Jacobian equal the library's (across the
 seam and beyond the walls), measures tile the annulus, ``post.proxy`` equals
 the C++ ``ProxyReconstruction`` on the curved grid, and the 2D plots draw it.
+``test_sbp_hodge_star`` checks the ``SBP`` high-order variant through the
+bindings: :math:`\star\star = \pm 1`, ``HodgeStar.is_sparse``, the adjoint
+codifferential, and the ``TypeError`` cases.
 
 ``python/tests/test_contract.py`` checks the capability contract through the
 Python interface (transposes, ``assemble_transpose``, ``assemble_into``,

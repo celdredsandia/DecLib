@@ -1,5 +1,7 @@
 #include "declib/operators/hodge_star.hpp"
 
+#include <algorithm>
+
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
@@ -8,6 +10,7 @@
 #include "stag/discrete_geometric.hpp"
 #include "stag/galerkin.hpp"
 #include "stag/hodge_high_order.hpp"
+#include "stag/hodge_sbp_tables.hpp"
 #include "stag/metric_averaged.hpp"
 #include "stag/stencil.hpp"
 
@@ -25,6 +28,32 @@ void check_high_order(const FormSpace& domain, const HodgeOptions& o, const Mate
     if (!axes) throw TypeError("HodgeStar: the high-order scheme needs a rectilinear geometry");
     PetscInt sw = 0;
     DECLIB_PETSC(DMStagGetStencilWidth(domain.dm(), &sw));
+    if (o.variant == HighOrderVariant::Sbp) {
+        for (int ks = 0; ks < 4; ++ks)
+            if (o.sparse_from[static_cast<std::size_t>(ks)] == Complex::Dual)
+                throw TypeError("HodgeStar: the SBP high-order star is sparse from the primal complex only "
+                                "(sparse_from must not be Complex::Dual)");
+        // The edge factor's wall rows reach further than its interior stencil.
+        int width = order - 2; // interior radius of the edge factor
+        for (int a = 0; a < M.dimension(); ++a) {
+            const stag::AxisGrid& g = (*axes)[a];
+            if (g.periodic) continue;
+            if (g.layout != stag::AxisLayout::UniformPrimal && g.layout != stag::AxisLayout::UniformDual)
+                throw TypeError("HodgeStar: the SBP high-order star needs the UniformPrimal or UniformDual layout on "
+                                "non-periodic axes");
+            const detail::SbpTable st = detail::sbp_table(g.layout, order);
+            width = std::max(width, st.radius);
+            if (g.N < st.min_cells)
+                throw TypeError("HodgeStar: the SBP high-order star of order " + std::to_string(order) +
+                                " needs at least " + std::to_string(st.min_cells) +
+                                " cells along this non-periodic axis, not " + std::to_string(g.N));
+        }
+        if (sw < width)
+            throw TypeError("HodgeStar: the SBP high-order star of order " + std::to_string(order) +
+                            " on this grid needs a topology stencil width of at least " + std::to_string(width) +
+                            ", not " + std::to_string(sw));
+        return;
+    }
     if (sw < order / 2 - 1)
         throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(order) +
                         " needs a topology stencil width of at least " + std::to_string(order / 2 - 1) + ", not " +
@@ -209,12 +238,31 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 inverse_ = sign * (inverse(mass, ko) * std::move(d));
                 return;
             }
+            // The SBP star of primal 0-forms is diagonal, so its inverse
+            // (from dual n-forms) is the reciprocal diagonal, applied directly.
+            if (options_.scheme == HodgeScheme::HighOrder && options_.variant == HighOrderVariant::Sbp &&
+                n - t.degree == 0) {
+                auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), order,
+                                                       options_.variant, *stag::axis_grids(G));
+                op.num = G.measure(to).local_vec();
+                op.den = G.measure(from).local_vec();
+                high_ = std::make_shared<const detail::HighOrderStar>(std::move(op));
+                return;
+            }
             // The high-order stencil is a small perturbation of the diagonal
             // star (its condition number stays below 2 after diagonal
             // scaling), so a matrix-free Krylov solve preconditioned by the
             // diagonal star converges in a few iterations and never
             // assembles the stencil.
-            if (!ko.preconditioner) ko.preconditioner = HodgeStar::create(range_);
+            // The SBP star's wide wall rows are too far from diagonal for
+            // the diagonal star (no convergence for 3-forms on UniformDual
+            // at order 6, cubed through the tensor product): precondition
+            // with the assembled star itself, whose incomplete factorization
+            // (PETSc's default, block Jacobi with ILU in parallel) makes the
+            // solve take a few iterations.
+            if (!ko.preconditioner)
+                ko.preconditioner = options_.variant == HighOrderVariant::Sbp ? HodgeStar::create(range_, options_, back)
+                                                                              : HodgeStar::create(range_);
             inverse_ = sign * inverse(HodgeStar::create(range_, options_, back), ko);
             return;
         }
@@ -230,8 +278,8 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     // range cell measure to the domain cell measure, times the high-order
     // stencil for HighOrder.
     if (high) {
-        auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), order,
-                                               options_.variant == HighOrderVariant::Full, *stag::axis_grids(G));
+        auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), order, options_.variant,
+                                               *stag::axis_grids(G));
         op.num = G.measure(to).local_vec();
         op.den = G.measure(from).local_vec();
         high_ = std::make_shared<const detail::HighOrderStar>(std::move(op));
@@ -358,7 +406,8 @@ std::string HodgeStar::name() const
     else if (options_.scheme == HodgeScheme::MetricAveraged)
         s += std::string("_ma") + (inverse_ ? "_inv" : "");
     else if (!options_.is_diagonal())
-        s += "_ho" + std::to_string(options_.effective_order()) + (inverse_ ? "_inv" : "");
+        s += "_ho" + std::to_string(options_.effective_order()) +
+             (options_.variant == HighOrderVariant::Sbp ? "_sbp" : "") + (inverse_ ? "_inv" : "");
     return material_ ? s + "[" + material_->name() + "]" : s;
 }
 

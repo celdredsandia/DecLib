@@ -128,6 +128,9 @@ enum class HodgeScheme {
      * the rows next to each wall are symmetric positive definite closure
      * blocks exact for linear functions (second order there); those axes
      * need at least 10 cells at order 4 and 12 at order 6.
+     * HighOrderVariant::Sbp replaces the deconvolutions and the measure
+     * ratio by the one-dimensional factors of staggered summation-by-parts
+     * operators (see there).
      */
     HighOrder
 };
@@ -143,7 +146,43 @@ enum class HighOrderVariant {
      */
     Pam,
     /// Also convolve along the target cell's axes: the integral over the target cell, to the order.
-    Full
+    Full,
+    /**
+     * The norm weights of staggered summation-by-parts (SBP) operators,
+     * interior order 4 or 6 with wall order 2 or 3. Per axis there are two
+     * symmetric positive definite factors: on an axis the primal source
+     * cell spans, the edge factor \f$A = S^T H_c S / h\f$ (\f$S\f$ maps edge
+     * integrals to point values at the dual vertices and the wall points,
+     * \f$H_c\f$ is their quadrature norm; in the interior the Pam
+     * deconvolution applied twice); on the other axes the diagonal vertex
+     * factor \f$H_n h\f$ (the node norm, which replaces the dual cell
+     * lengths next to a wall). The star of primal \f$k\f$-forms on cells
+     * spanning the axes \f$T\f$ is
+     * \f[ \star = s_T \bigotimes_{a \in T} A_a \bigotimes_{a \notin T} H_{n,a} h_a , \f]
+     * with \f$s_T\f$ the pairing sign, and the dual-sourced star of the
+     * pair is its inverse times \f$(-1)^{k(n-k)}\f$. Besides the identities
+     * of every high-order star, the discrete Gauss theorem holds with the
+     * exact boundary term. The tables come from
+     * `tools/generate_sbp_star.py`; their blocks and free parameters make
+     * the 0-form Laplacian no stiffer than the interior stencil.
+     *
+     * Primal-hosted problems converge at order 3 (order 4) and 4 (order 6)
+     * for 0-forms with Dirichlet and Neumann data, and at order 3 for the
+     * Hodge Laplacian of 1-forms. The star is not consistent between cell
+     * integrals: its dual cochains are norm-weighted values (the star of
+     * the primal de Rham map of the Hodge dual), not dual cell integrals.
+     *
+     * The primal-sourced direction is the sparse one (HodgeOptions::sparse_from
+     * set to Complex::Dual throws TypeError); a dual-sourced star whose
+     * primal partner cells are vertices is the inverse of a diagonal matrix
+     * and is applied directly. Non-periodic axes must have the layout
+     * stag::AxisLayout::UniformPrimal or UniformDual, and at least 10
+     * cells at order 4, 14 (UniformPrimal) or 18 (UniformDual) at order 6;
+     * the topology stencil width must reach the wall rows: 3 at order 4, 5
+     * at order 6, 7 at order 6 with a UniformDual axis (on periodic grids
+     * 2 and 4).
+     */
+    Sbp
 };
 
 /// @brief Which Galerkin star of a basis (HodgeScheme::Galerkin).
@@ -188,8 +227,9 @@ struct HodgeOptions {
      * span more axes, primal \f$\to\f$ dual on a tie (\f$k_s = n/2\f$),
      * which gives PAM's \f$H_1\f$, \f$H_2\f$ and \f$\bar H_2\f$ for
      * HodgeScheme::HighOrder; Complex::Primal for every pair for
-     * HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric and
-     * HodgeScheme::MetricAveraged.
+     * HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric,
+     * HodgeScheme::MetricAveraged and HighOrderVariant::Sbp (which
+     * accepts no other choice).
      */
     std::array<std::optional<Complex>, 4> sparse_from{};
     /**
@@ -279,7 +319,7 @@ struct HodgeOptions {
         if (ks >= 0 && ks < 4 && sparse_from[static_cast<std::size_t>(ks)])
             return *sparse_from[static_cast<std::size_t>(ks)];
         if (scheme == HodgeScheme::Galerkin || scheme == HodgeScheme::DiscreteGeometric ||
-            scheme == HodgeScheme::MetricAveraged)
+            scheme == HodgeScheme::MetricAveraged || (scheme == HodgeScheme::HighOrder && variant == HighOrderVariant::Sbp))
             return Complex::Primal;
         return ks >= n - ks ? Complex::Primal : Complex::Dual;
     }
