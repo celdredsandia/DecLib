@@ -295,7 +295,9 @@ public:
      * @throws TypeError if the scheme does not support the geometry, if
      *         @p material lives on another geometry, or for a tensor
      *         material on a degree with no proxy axis (see Material); for
-     *         HodgeScheme::Diagonal with a non-orthogonal geometry; for
+     *         HodgeScheme::Diagonal with a non-orthogonal geometry, or with
+     *         a full tensor material that is not diagonal along the grid
+     *         lines; for
      *         HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric and
      *         HodgeScheme::MetricAveraged with a geometry other than a
      *         rectilinear or structured mapped one, or a topology stencil

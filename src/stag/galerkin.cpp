@@ -138,6 +138,8 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     const bool pwc = material && material->is_piecewise_constant();
     // The material is stored as its n x n matrix per point (Material::matrix()).
     const int nmat = material ? n * n : 0;
+    // On an orthogonal map the components of a diagonal tensor act along the grid lines.
+    const bool frame = mapped && geometry.is_orthogonal() && n > 1 && tensor && !material->is_full_tensor();
 
     std::vector<double> gx, gw;
     stag::detail::gauss_legendre(q, gx, gw);
@@ -311,10 +313,12 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     } else {
                         x = xi;
                     }
-                    for (std::size_t p = 0; p < npts; ++p)
-                        material->matrix_at(
-                            std::span<const Real>(&x[p * n], static_cast<std::size_t>(n)),
-                            std::span<Real>(&mat[p * static_cast<std::size_t>(nmat)], static_cast<std::size_t>(nmat)));
+                    for (std::size_t p = 0; p < npts; ++p) {
+                        Real* Kp = &mat[p * static_cast<std::size_t>(nmat)];
+                        material->matrix_at(std::span<const Real>(&x[p * n], static_cast<std::size_t>(n)),
+                                            std::span<Real>(Kp, static_cast<std::size_t>(nmat)));
+                        if (frame) stag::detail::rotate_to_grid_frame(&J[p * n * n], n, Kp);
+                    }
                 }
 
                 // Local mass matrix.

@@ -64,4 +64,32 @@ inline bool solve_small(const Real* J, int n, Real* rhs)
     return true;
 }
 
+// Unit tangents of the coordinate lines: the columns of J normalized, as
+// the columns of the row-major n x n matrix R (the grid frame of an
+// orthogonal map).
+inline void grid_frame(const Real* J, int n, Real* R)
+{
+    for (int a = 0; a < n; ++a) {
+        Real s = 0;
+        for (int i = 0; i < n; ++i) s += J[i * n + a] * J[i * n + a];
+        s = std::sqrt(s);
+        for (int i = 0; i < n; ++i) R[i * n + a] = J[i * n + a] / s;
+    }
+}
+
+// K <- R K R^T with R the grid frame of J: a diagonal tensor given by its
+// components along the coordinate lines, in Cartesian components.
+inline void rotate_to_grid_frame(const Real* J, int n, Real* K)
+{
+    Real R[9], T[9];
+    grid_frame(J, n, R);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            Real s = 0;
+            for (int a = 0; a < n; ++a) s += R[i * n + a] * K[a * n + a] * R[j * n + a];
+            T[i * n + j] = s;
+        }
+    for (int i = 0; i < n * n; ++i) K[i] = T[i];
+}
+
 } // namespace declib::stag::detail

@@ -327,23 +327,27 @@ class PolynomialGeometry(MappedGeometry):
     layout : sequence of AxisLayout or str, optional
         The layout of the reference cells along each axis, as for
         :class:`RectilinearGeometry`.
-    orthogonal : bool, optional
-        Declare that the Jacobian has orthogonal columns; checked on creation.
     dual_placement : DualPlacement, optional
         :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
         :attr:`DualPlacement.BARYCENTRIC`.
+
+    Notes
+    -----
+    A CG interpolant is never orthogonal (its cells are orthogonal only up to
+    the interpolation error), so it takes the Galerkin, discrete geometric or
+    metric-averaged Hodge star; declare an orthogonal map as an
+    :class:`AnalyticGeometry`.
 
     Raises
     ------
     RuntimeError
         For a bad degree or node count, a periodic axis whose last node plane
-        is not a shifted copy of the first, orientation-reversing nodes, or
-        a declared orthogonality that does not hold.
+        is not a shifted copy of the first, or orientation-reversing nodes.
     """
 
     def __init__(self, topology: StagTopology, nodes=None, map: Callable | None = None, degree: int = 2,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
-                 layout: Sequence[AxisLayout | str] | None = None, orthogonal: bool = False,
+                 layout: Sequence[AxisLayout | str] | None = None,
                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
         n = topology.dimension
         if (nodes is None) == (map is None):
@@ -358,7 +362,7 @@ class PolynomialGeometry(MappedGeometry):
         self.topology = topology
         self._impl = _core.PolynomialGeometry(
             topology._impl, flat, None if map is None else _batched(map, n, (n,)), int(degree),
-            lengths, origin, layout, bool(orthogonal), placement)
+            lengths, origin, layout, placement)
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl) -> PolynomialGeometry:
@@ -388,7 +392,6 @@ class PolynomialGeometry(MappedGeometry):
 
 def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | None = None,  # noqa: N802
                    origin: Sequence[float] | None = None, layout: Sequence[AxisLayout | str] | None = None,
-                   orthogonal: bool = False,
                    dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> PolynomialGeometry:
     """Geometry from vertex coordinates: a :class:`PolynomialGeometry` of degree 1.
 
@@ -403,8 +406,8 @@ def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | 
     vertices : numpy.ndarray
         Vertex coordinates of shape ``(N_x + 1, N_y + 1[, N_z + 1], n)``
         (``indexing="ij"``), including the last plane of a periodic axis.
-    lengths, origin, layout, orthogonal, dual_placement
-        As for :class:`AnalyticGeometry`.
+    lengths, origin, layout, dual_placement
+        As for :class:`AnalyticGeometry` (multilinear cells are never declared orthogonal).
     """
     return PolynomialGeometry(topology, nodes=vertices, degree=1, lengths=lengths, origin=origin, layout=layout,
-                              orthogonal=orthogonal, dual_placement=dual_placement)
+                              dual_placement=dual_placement)

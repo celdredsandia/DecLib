@@ -46,6 +46,13 @@ namespace declib::stag {
  * the mirror image of the interior for affine maps (as on a
  * RectilinearGeometry).
  *
+ * **Not orthogonal.** The cells of a CG interpolant are orthogonal only up
+ * to the interpolation error, even for the interpolant of an orthogonal map,
+ * so a PolynomialGeometry is never declared orthogonal (is_orthogonal() is
+ * false in 2D and 3D) and takes the Galerkin, discrete geometric or
+ * metric-averaged Hodge star. Declare an orthogonal map as an
+ * AnalyticGeometry.
+ *
  * @tparam Dim Grid dimension (1, 2 or 3).
  */
 template <int Dim>
@@ -58,8 +65,6 @@ public:
         std::array<Real, Dim> origin{};  ///< Low corner of the reference box.
         /// Layout of the reference cells along each axis (AxisLayout); ignored on periodic axes.
         std::array<AxisLayout, Dim> layout = default_layout();
-        /// Declare that the columns of the Jacobian are orthogonal (checked by create()).
-        bool orthogonal = false;
         /// DualPlacement::ReferenceCentre (default) or DualPlacement::Barycentric (see GridMappedGeometry).
         DualPlacement dual_placement = DualPlacement::ReferenceCentre;
 
@@ -75,7 +80,7 @@ public:
      * @throws Error for a degree other than 1, 2 or 3, a node array of the
      *         wrong size, a periodic axis whose last node plane is not the
      *         first one shifted by a constant vector, \f$\det J \le 0\f$ at a
-     *         reference cell centre, or a declared orthogonality that does not hold.
+     *         reference cell centre.
      */
     [[nodiscard]] static std::shared_ptr<const PolynomialGeometry>
     create(std::shared_ptr<const Topology<Dim>> topology, std::span<const Real> nodes, const Options& options = {});
@@ -134,6 +139,8 @@ struct VertexGeometry {
      *        periodic axis), \f$i\f$ varying fastest; the same on every rank.
      * @param reference The reference grid and options.
      * @throws Error as PolynomialGeometry::create().
+     * @throws TypeError if @p reference declares the map orthogonal (in 2D
+     *         and 3D): only an AnalyticGeometry can be orthogonal.
      */
     [[nodiscard]] static std::shared_ptr<const PolynomialGeometry<Dim>>
     create(std::shared_ptr<const Topology<Dim>> topology, std::span<const Real> vertices,

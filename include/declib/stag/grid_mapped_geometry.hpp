@@ -75,10 +75,18 @@ struct ReferenceGrid {
  * \f$\Phi(\hat x + L_a e_a) = \Phi(\hat x) + s_a\f$ (period_shift()), zero
  * for a closed map such as the angle of an annulus.
  *
+ * **Orthogonal maps.** A map declared orthogonal (ReferenceGrid::orthogonal,
+ * checked on creation) has \f$J = R\,\mathrm{diag}(h_1, \dots, h_n)\f$
+ * with \f$R\f$ the unit tangents of the coordinate lines (the grid frame)
+ * and \f$h_a\f$ the Lamé coefficients. It takes the diagonal Hodge star,
+ * with materials (pair_average()), whose diagonal tensor components act
+ * along the grid frame (see Material).
+ *
  * Not implemented yet on these geometries (they throw TypeError): materials
- * (pair_average()) and the high-order Hodge star. The extrusion interior
- * product and VelocityGradient run on reference_geometry(). The diagonal
- * Hodge star needs an orthogonal map (ReferenceGrid::orthogonal).
+ * of the diagonal star on non-orthogonal maps (use the Galerkin, discrete
+ * geometric or metric-averaged star) and the high-order Hodge star. The
+ * extrusion interior product and VelocityGradient run on
+ * reference_geometry().
  *
  * @tparam Dim Grid dimension (1, 2 or 3).
  */
@@ -156,6 +164,19 @@ public:
     [[nodiscard]] std::function<void(std::span<const Real>, std::span<Real>)>
     interpolant(const Form& f) const override;
     void de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext, Quadrature quad = {}) const override;
+    /**
+     * @brief Diamond averages of a material on an orthogonal map.
+     *
+     * The averages of RectilinearGeometry::pair_average() on the reference
+     * diamonds, weighted by \f$\det J\f$, with the material evaluated at
+     * the images of the quadrature points (of the reference cell centres for
+     * a piecewise-constant material). Diagonal tensor components act along
+     * the grid frame; a full tensor must be diagonal in it.
+     * @throws TypeError on a map that is not orthogonal, and in the cases of
+     *         Geometry::pair_average().
+     */
+    [[nodiscard]] std::unique_ptr<CellField> pair_average(const Material& material, int ks,
+                                                          Complex straight_host) const override;
 
 protected:
     /// @param piecewise True if \f$\Phi\f$ is only continuous across primal

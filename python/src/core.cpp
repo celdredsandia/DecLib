@@ -753,8 +753,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
 // A PolynomialGeometry from flat nodes (x fastest) or from a map.
 PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes, const py::object& map, int degree,
                                     const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                    const std::vector<std::string>& layout, bool orthogonal,
-                                    const std::string& placement)
+                                    const std::vector<std::string>& layout, const std::string& placement)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -762,7 +761,6 @@ PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes
         if (!topo) throw TypeError("PolynomialGeometry needs a structured topology");
         typename stag::PolynomialGeometry<Dim>::Options o;
         o.degree = degree;
-        o.orthogonal = orthogonal;
         o.dual_placement = placement_of(placement);
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);

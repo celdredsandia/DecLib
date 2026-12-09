@@ -18,7 +18,6 @@ ReferenceGrid<Dim> reference_of(const typename PolynomialGeometry<Dim>::Options&
     r.lengths = o.lengths;
     r.origin = o.origin;
     r.layout = o.layout;
-    r.orthogonal = o.orthogonal;
     r.dual_placement = o.dual_placement;
     return r;
 }
@@ -264,12 +263,14 @@ std::shared_ptr<const PolynomialGeometry<Dim>>
 VertexGeometry<Dim>::create(std::shared_ptr<const Topology<Dim>> topology, std::span<const Real> vertices,
                             const ReferenceGrid<Dim>& reference)
 {
+    if (reference.orthogonal && Dim > 1)
+        throw TypeError("VertexGeometry: multilinear cells are not orthogonal; only an AnalyticGeometry can be "
+                        "declared orthogonal");
     typename PolynomialGeometry<Dim>::Options o;
     o.degree = 1;
     o.lengths = reference.lengths;
     o.origin = reference.origin;
     o.layout = reference.layout;
-    o.orthogonal = reference.orthogonal;
     o.dual_placement = reference.dual_placement;
     return PolynomialGeometry<Dim>::create(std::move(topology), vertices, o);
 }

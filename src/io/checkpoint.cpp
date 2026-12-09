@@ -356,8 +356,7 @@ std::shared_ptr<const DiscreteManifold> build_manifold(MPI_Comm comm, const Mesh
     if (m.mapped() && !map) {
         typename stag::PolynomialGeometry<Dim>::Options po;
         po.degree = m.geometry == "polynomial" ? m.degree : 2;
-        // The interpolant of an orthogonal analytic map is orthogonal only up to O(h^2).
-        po.orthogonal = m.geometry == "polynomial" && m.orthogonal;
+        // CG coordinates are never orthogonal (only analytic maps are).
         po.dual_placement = m.barycentric ? DualPlacement::Barycentric : DualPlacement::ReferenceCentre;
         for (int a = 0; a < Dim; ++a) {
             po.lengths[a] = m.lengths[a];
