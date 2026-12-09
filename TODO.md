@@ -8,10 +8,8 @@ move finished capabilities into the status list of `README.md` (see
 
 Interfaces that are declared but not implemented throw when they are built:
 `HodgeScheme::HighOrder` with a material or on `BoundaryHodgeStar`, the
-diagonal Hodge star and its materials (and full tensor materials),
-`VelocityGradient` (with the gradient fiber term of `LieDerivative` and the
-fourth-order face density of `DensityWeightedVelocity`) on mapped
-geometries, the diagonal star on non-orthogonal ones,
+diagonal Hodge star and its materials (and full tensor materials), the
+diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
 identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
 
@@ -44,7 +42,10 @@ associativity where they hold) and their convergence rates.
 
 `HodgeScheme::HighOrder` works on rectilinear grids (orders 4 and 6, `Pam`
 and `Full` variants, one sparse stencil per primal-dual pair and its Krylov
-inverse, symmetric truncation at walls on both layouts).
+inverse, symmetric truncation at walls on both layouts; the `Sbp` variant
+with summation-by-parts wall blocks on both uniform layouts, its sparse
+boundary star, norm-weighted natural data and the `star_reduction` helper
+for dual-hosted data).
 `HodgeScheme::Galerkin` (Whitney mass matrices) works on rectilinear and
 mapped geometries, in both directions, with scalar, diagonal and full
 tensor materials. `HodgeScheme::DiscreteGeometric` (Codecasa–Specogna–Trevisan
@@ -121,13 +122,36 @@ remaining steps.
     different treatment of the cut dual cell would lift it;
   - 6/3 (third order at the walls with order 6) was not reached with up to
     12 moved vertices;
-    a summation-by-parts variant with norm weights reaches it in the
-    operator sense, on both uniform layouts (plan in
-    `TODO-sbp-norm-star.md`, study in `tools/studies/sbp-norm-star/`);
+    the summation-by-parts variant `Sbp` reaches 0-form Poisson of order
+    4 at order 6 on both uniform layouts, with dual cochains as
+    norm-weighted values instead (tables from `tools/generate_sbp_star.py`,
+    study in `tools/studies/sbp-norm-star/`);
   - with the uniform layouts' fixed measures, symmetric blocks cannot be
     pointwise accurate to half the interior order (moment obstruction), so
     those layouts keep the symmetric truncation (first order at the walls);
   - mapped grids have no high-order star yet.
+- The `Sbp` high-order star applies its tensor product in one fused sweep
+  over the full stencil: a 3D cell star touches 9^3 source cells in the
+  interior at order 6 (Pam: 5^3), up to 15^3 near `UniformDual` corners.
+  Measured on 24^3 cells (unoptimized build): its 3-form star applies 4-5x
+  slower than Pam's and assembles 9-20x slower (579 and 770 entries per row
+  at order 6). The factored form (one 1D sweep per axis, 3 x 9 points per
+  cell) would cut both; assembly of the 3-form star is the costlier part.
+- The `Sbp` 1-form Hodge Laplacian in 2D with nonzero essential or natural
+  data on the walls converges at order 2 (1.9-2.4) at order 4 and 3 at
+  order 6 (`SbpAccuracy.OneFormHodgeLaplacian`); the 0-form problems reach
+  3 and 4. Fields whose wall terms vanish give 3 at both orders, which is
+  what the step-1 study measured. Not understood yet.
+- `Sbp` data on dual-hosted spaces are norm-weighted values. The Hodge
+  Laplacian of an expression reduces its `star_value`,
+  `star_derivative_value` and `codifferential_value` data that way, but
+  `NaturalCondition::value` and `set_natural_values` still apply the de
+  Rham map, so dual-hosted `Sbp` Dirichlet data go through
+  `Form::set_boundary_values(region, omega, kind, options)` on the solution
+  before the solve. Reading the space's scheme there would need the space
+  to know its stars.
+- `Sbp` has no material version, and no mapped-grid version (ruled out for
+  curvilinear grids, see `docs/theory/hodge-star-constructions.md`).
 - The transpose of the sparse high-order star uses its assembled matrix
   (`LinearOperator`'s default); a matrix-free transpose kernel would avoid
   the assembly.
@@ -195,17 +219,26 @@ form with a lumped-star Schur preconditioner as the documented solver route
 (`examples/curvilinear_mixed_poisson`). Step 7 is done: the extrusion
 interior product, the Lie derivative and the adjoint fiber term run on the
 reference grid of a mapped geometry (reference measures, `J^{-1} X` for
-vector velocities, flux over `det J` for fluxes).
+vector velocities, flux over `det J` for fluxes). Step 8a is done:
+`VelocityGradient` on mapped geometries (reference differences of the
+Piola proxy, chain rule with `J^{-1}`), so the gradient fiber term of
+tangent- and cotangent-valued forms, and the fourth-order face density of
+`DensityWeightedVelocity` (cell densities corrected for the variation of
+`det J`; stencil width 3).
 Still to do on mapped geometries, by plan step:
 
 - materials with the diagonal star on orthogonal mapped geometries
   (`pair_average` throws `TypeError`; the Galerkin, discrete geometric and
   metric-averaged stars take them), and the high-order
   star on orthogonal mapped geometries (after the plan);
-- `VelocityGradient` (so the gradient fiber term of tangent- and
-  cotangent-valued forms), the fourth-order face density of
-  `DensityWeightedVelocity`, and physical-space block-stencil
-  reconstructions on mapped geometries (step 8; they throw `TypeError`);
+- physical-space block-stencil reconstructions on mapped geometries
+  (step 8b: multi-dimensional k-exact stencils with the multi-resolution
+  WENO of Zhu and Qiu as the default; step 8c: the directional WENO of
+  Dumbser and Käser);
+- the velocity gradient at walls of mapped (and rectilinear) grids: its
+  largest error, from the one-sided differences of the proxy at the walls,
+  converges at 1.5 to 1.7 on the annulus between 32 and 64 cells (1.8 on
+  an identity-mapped box), second order in the interior;
 - flux velocities on curved maps: the reference velocity divides each face
   flux by `det J` at the face centre, a second-order conversion that caps
   velocity orders 4 and 6 at second order asymptotically (vector velocities

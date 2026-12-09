@@ -16,6 +16,7 @@
 namespace declib {
 
 class MultiForm;
+struct HodgeOptions;
 
 /// @cond INTERNAL
 namespace detail {
@@ -133,6 +134,33 @@ public:
      */
     void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
                              Quadrature quad = {});
+
+    /**
+     * @brief Prescribe the natural boundary data that the Hodge star built
+     *        with @p options expects, given as a field read as @p kind.
+     *
+     * For every scheme but one this is set_boundary_values(region, omega,
+     * kind, quad), the de Rham map on the boundary dual cells: those stars
+     * read dual cochains as cell integrals. The summation-by-parts variant
+     * (HodgeScheme::HighOrder with HighOrderVariant::Sbp, order 4 or 6)
+     * reads them as norm-weighted values, so its data on the boundary dual
+     * cell \f$\sigma'_F\f$ in the face \f$F\f$ are the point reduction of
+     * star_reduction() on the face: the tensor product over the tangential
+     * axes of \f$S^T H_c\f$ applied to point values (cell centres and the
+     * two walls) along the axes \f$\sigma'_F\f$ spans and \f$H_n h\f$
+     * times the value at the vertex along the others, of the component
+     * \f$\omega_{I_F}\f$ (\f$I_F\f$ the axes \f$\sigma'_F\f$ spans) at
+     * the wall, with the sign of the de Rham map. Only these data keep the
+     * variant's Neumann problems at its order (de Rham data are O(1) wrong
+     * for 1-forms). On a rectilinear geometry only for Sbp; @p quad is not
+     * used there.
+     *
+     * @throws TypeError as set_boundary_values(region, omega, kind, quad),
+     *         and for the Sbp variant without a rectilinear geometry or
+     *         without its tables (a shifted layout, a short axis).
+     */
+    void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
+                             const HodgeOptions& options, Quadrature quad = {});
 
     /**
      * @brief Prescribe natural boundary data given as a form on the boundary.

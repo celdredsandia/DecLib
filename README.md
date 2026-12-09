@@ -47,7 +47,11 @@ Implemented and tested on CPU (OpenMP backend):
   inverse, so star star = ±1 and the codifferential stays the adjoint of d;
   symmetric truncation at walls on the uniform layouts and symmetric
   closure blocks on the shifted ones (second order at the walls, third-order
-  Poisson).
+  Poisson). The summation-by-parts variant (`HighOrderVariant::Sbp`) on the
+  uniform layouts: norm factors per axis, a sparse SPD boundary star,
+  norm-weighted dual data (`star_reduction`, `set_boundary_values` with
+  options), and 0-form Poisson of order 3 and 4 with Dirichlet and Neumann
+  data.
 - Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
   geometries, orthogonal or not: the mass matrix of tensor-product Whitney
   forms (order 2) or mimetic Galerkin difference forms (orders 4 and 6,
@@ -117,9 +121,11 @@ Implemented and tested on CPU (OpenMP backend):
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`). On mapped geometries the extrusion runs on the
   reference grid (reference velocity `J⁻¹X`, or flux over `det J`), for
-  every reconstruction, limiter and the Lie derivative of scalar and
-  trivial-bundle forms, with the rates of the rectilinear grids on smooth
-  maps.
+  every reconstruction, limiter and the Lie derivative of scalar, trivial-
+  and tangent/cotangent-bundle forms (`VelocityGradient` by the chain rule
+  with `J⁻¹`), with the rates of the rectilinear grids on smooth maps; the
+  fourth-order face density of `DensityWeightedVelocity` corrects its cell
+  densities for the variation of `det J` and stays fourth order.
 - Bound-preserving limiters of the upwind-biased reconstructions of
   densities: positive face values (`FaceBound::Positive`) and mixing-ratio
   transport of a density by a carrier with local, global or relaxed bounds of
@@ -214,8 +220,7 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, the velocity gradient and physical-space reconstructions on mapped
-geometries,
+forms, physical-space reconstructions on mapped geometries,
 connections with non-identity transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 

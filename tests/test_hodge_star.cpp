@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "stag/hodge_closure_tables.hpp"
+#include "stag/hodge_sbp_tables.hpp"
 
 using namespace declib;
 
@@ -756,4 +757,268 @@ TEST(HighOrderHodgeStar, BoundedPoisson)
                     EXPECT_LT(e2, 0.02) << what;
                 }
             }
+}
+
+// ------------------------------------------------------------ SBP stars
+
+namespace {
+
+const HoGrid sbp_grids[] = {
+    {"periodic", {true, true, true}, {UP, UP, UP}},
+    {"bounded primal-uniform", {false, false, false}, {UP, UP, UP}},
+    {"bounded dual-uniform", {false, false, false}, {UD, UD, UD}},
+    {"mixed", {false, true, false}, {UD, UP, UP}},
+};
+
+// The stencil width the SBP star of `order` needs on the first n axes of g.
+int sbp_width(int n, int order, const HoGrid& g)
+{
+    int w = order - 2; // interior radius of the edge factor
+    for (int a = 0; a < n; ++a)
+        if (!g.periodic[a]) w = std::max(w, detail::sbp_table(g.layout[a], order).radius);
+    return w;
+}
+
+// A box with enough cells for the wall blocks and for the stencil width on
+// 4 ranks (axis 0 is the longest, so it is the one split most).
+std::shared_ptr<const DiscreteManifold> sbp_manifold(int n, const GridMapping& m, int order, const HoGrid& g)
+{
+    const int w = sbp_width(n, order, g);
+    std::array<PetscInt, 3> cells{};
+    for (int a = 0; a < 3; ++a) {
+        const int walls = g.periodic[a] ? 0 : detail::sbp_table(g.layout[a], order).min_cells;
+        cells[a] = std::max(walls, (a == 0 ? 4 : 2) * w);
+    }
+    return test::make_box_manifold(n, cells, ho_lengths, g.periodic, m, w, g.layout);
+}
+
+std::string sbp_label(const HoGrid& g, int n, const GridMapping& m, Orientation o, int k, int order)
+{
+    return std::string(g.name) + " n=" + std::to_string(n) + " " + test::mapping_name(m) +
+           (o == Orientation::Straight ? " straight" : " twisted") + " k=" + std::to_string(k) + " order " +
+           std::to_string(order);
+}
+
+} // namespace
+
+// The generated tables: symmetric edge factor, positive vertex weights, and
+// the SBP identity for the 0-form Laplacian K = d^T A d: for polynomials of
+// degree up to p = order / 2, K x^d = B^T (x^d)' - Hn (x^d)'' with B the
+// exact boundary operator (all rows), and up to degree `order` in the rows
+// away from the walls.
+TEST(SbpHodgeStar, Tables)
+{
+    for (AxisLayout layout : {UP, UD})
+        for (int order : {4, 6}) {
+            const detail::SbpTable t = detail::sbp_table(layout, order);
+            ASSERT_NE(t.edge, nullptr);
+            const int N = 40, R = t.radius, W = 2 * R + 1;
+            const auto g = stag::AxisGrid::make(N, false, layout, 0.0, Real(layout == UD ? N + 1 : N)); // h = 1
+            const std::string what = std::string(layout == UP ? "uniform primal" : "uniform dual") + " order " +
+                                     std::to_string(order);
+            std::vector<Real> A(static_cast<std::size_t>(N * N), 0.0), Hn(static_cast<std::size_t>(N + 1), 1.0);
+            for (int i = 0; i < N; ++i)
+                for (int o = -R; o <= R; ++o) {
+                    const int j = i + o;
+                    if (j < 0 || j >= N) continue;
+                    Real w;
+                    if (i < t.edge_rows)
+                        w = t.edge[i * W + o + R];
+                    else if (N - 1 - i < t.edge_rows)
+                        w = t.edge[(N - 1 - i) * W - o + R];
+                    else
+                        w = t.interior[o + R];
+                    A[static_cast<std::size_t>(i * N + j)] = w;
+                }
+            for (int i = 0; i < t.vertex_rows; ++i) {
+                EXPECT_GT(t.vertex[i], 0) << what;
+                Hn[static_cast<std::size_t>(i)] = Hn[static_cast<std::size_t>(N - i)] = t.vertex[i];
+            }
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < N; ++j)
+                    EXPECT_NEAR(A[static_cast<std::size_t>(i * N + j)], A[static_cast<std::size_t>(j * N + i)], 1e-14)
+                        << what << " entries " << i << ", " << j;
+            // Positive definite: a Cholesky factorization succeeds.
+            std::vector<Real> L = A;
+            for (int j = 0; j < N; ++j) {
+                Real d = L[static_cast<std::size_t>(j * N + j)];
+                for (int q = 0; q < j; ++q) d -= L[static_cast<std::size_t>(j * N + q)] * L[static_cast<std::size_t>(j * N + q)];
+                ASSERT_GT(d, 1e-3) << what << " pivot " << j;
+                const Real s = std::sqrt(d);
+                L[static_cast<std::size_t>(j * N + j)] = s;
+                for (int i = j + 1; i < N; ++i) {
+                    Real v = L[static_cast<std::size_t>(i * N + j)];
+                    for (int q = 0; q < j; ++q) v -= L[static_cast<std::size_t>(i * N + q)] * L[static_cast<std::size_t>(j * N + q)];
+                    L[static_cast<std::size_t>(i * N + j)] = v / s;
+                }
+            }
+            const int p = order / 2;
+            const int interior = std::max(t.edge_rows, t.vertex_rows) + 2 * R;
+            for (int deg = 0; deg <= order; ++deg) {
+                const auto u = [&](Real x) { return std::pow(x / N, deg); };
+                const auto du = [&](Real x) { return deg ? deg * std::pow(x / N, deg - 1) / N : 0.0; };
+                const auto ddu = [&](Real x) { return deg > 1 ? deg * (deg - 1) * std::pow(x / N, deg - 2) / (N * N) : 0.0; };
+                std::vector<Real> e(static_cast<std::size_t>(N)); // d u on the edges
+                for (int i = 0; i < N; ++i) e[static_cast<std::size_t>(i)] = u(g.vertex(i + 1)) - u(g.vertex(i));
+                for (int jv = 0; jv <= N; ++jv) {
+                    if (deg > p && (jv < interior || jv > N - interior)) continue;
+                    // (d^T A e)_jv = (A e)_{jv-1} - (A e)_jv.
+                    Real Ku = 0;
+                    for (int q = 0; q < N; ++q) {
+                        const Real a = (jv >= 1 ? A[static_cast<std::size_t>((jv - 1) * N + q)] : 0) -
+                                       (jv < N ? A[static_cast<std::size_t>(jv * N + q)] : 0);
+                        Ku += a * e[static_cast<std::size_t>(q)];
+                    }
+                    Real want = -Hn[static_cast<std::size_t>(jv)] * ddu(g.vertex(jv));
+                    if (jv == 0) want -= du(g.vertex(0));
+                    if (jv == N) want += du(g.vertex(N));
+                    EXPECT_NEAR(Ku, want, 1e-12) << what << " vertex " << jv << " degree " << deg;
+                }
+            }
+        }
+}
+
+// star star = (-1)^{k(n-k)}, <a, *b> = <b, *a>, <a, *a> > 0, and the
+// sparse direction assembles to what it applies (with its transpose), on
+// periodic and bounded grids of both uniform layouts.
+TEST(SbpHodgeStar, Identities)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()})
+            for (const auto& g : sbp_grids)
+                for (int order : {4, 6}) {
+                    const auto M = sbp_manifold(n, m, order, g);
+                    const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Sbp);
+                    for (auto o : {Orientation::Straight, Orientation::Twisted})
+                        for (int k = 0; k <= n; ++k) {
+                            const std::string what = sbp_label(g, n, m, o, k, order);
+                            const auto s1 = HodgeStar::create(M->space(k, o), h);
+                            const auto s2 = HodgeStar::create(s1->range(), h);
+                            const bool primal = s1->domain()->cells().complex == Complex::Primal;
+                            const auto& sp = primal ? s1 : s2; // the primal-sourced star
+                            const auto& du = primal ? s2 : s1;
+                            EXPECT_TRUE(sp->is_sparse()) << what;
+                            // The dual-sourced star is applied directly when its partner is primal vertices.
+                            const int ks = sp->domain()->type().degree;
+                            EXPECT_EQ(du->is_sparse(), ks == 0) << what;
+                            EXPECT_FALSE(s1->is_diagonal()) << what;
+                            const Form x = test::random_form(s1->domain());
+                            Form y = (*s2)((*s1)(x));
+                            y.axpy(((k * (n - k)) % 2) ? 1 : -1, x);
+                            EXPECT_LT(y.norm_max(), 1e-8 * (1 + x.norm_max())) << what;
+                            const auto P = TopologicalPairing::create(s1->domain());
+                            const Form a = test::random_form(s1->domain());
+                            const Form b = test::random_form(s1->domain());
+                            const Scalar ab = (*P)(a, (*s1)(b));
+                            const Scalar ba = (*P)(b, (*s1)(a));
+                            EXPECT_NEAR(ab, ba, 1e-9 * (std::abs(ab) + std::abs(ba) + 1)) << what;
+                            EXPECT_GT((*P)(a, (*s1)(a)), 0) << what;
+                            if (o == Orientation::Twisted || n == 3) continue; // assembly: once per pair
+                            const Form xs = test::random_form(sp->domain());
+                            const Form ys = test::random_form(sp->range());
+                            Mat A = sp->assemble();
+                            Form Ax = sp->range()->zeros();
+                            MatMult(A, xs.global_vec(), Ax.global_vec());
+                            const Form Sx = (*sp)(xs);
+                            EXPECT_LT(test::diff_max(Ax, Sx), 1e-12 * (1 + Sx.norm_max())) << what;
+                            Form ATy = sp->domain()->zeros();
+                            MatMultTranspose(A, ys.global_vec(), ATy.global_vec());
+                            Form tr = sp->domain()->zeros();
+                            sp->apply_transpose(ys, tr);
+                            EXPECT_LT(test::diff_max(ATy, tr), 1e-12 * (1 + tr.norm_max())) << what;
+                            MatDestroy(&A);
+                        }
+                }
+}
+
+// The codifferential built from the SBP stars is the exact adjoint of d in
+// their inner products.
+TEST(SbpHodgeStar, CodifferentialIsAdjointOfD)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& g : sbp_grids)
+            for (int order : {4, 6}) {
+                const auto m = GridMapping::straight_on_primal();
+                const auto M = sbp_manifold(n, m, order, g);
+                const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Sbp);
+                for (auto o : {Orientation::Straight, Orientation::Twisted})
+                    for (int k = 0; k < n; ++k) {
+                        const auto V = M->space(k, o);
+                        const auto W = M->space(k + 1, o);
+                        const Form a = test::random_form(V);
+                        const Form b = test::random_form(W);
+                        const Scalar lhs = (*InnerProduct::create(W, h))((*ExteriorDerivative::create(V))(a), b);
+                        const Scalar rhs = (*InnerProduct::create(V, h))(a, (*codifferential(W, h))(b));
+                        EXPECT_NEAR(lhs, rhs, 1e-8 * (std::abs(lhs) + 1)) << sbp_label(g, n, m, o, k, order);
+                    }
+            }
+}
+
+// The 1D stars are the tables: the vertex factor h Hn on primal 0-forms and
+// the edge factor A / h on primal 1-forms (up to the pairing sign).
+TEST(SbpHodgeStar, OneDimensionalFactors)
+{
+    for (AxisLayout layout : {UP, UD})
+        for (int order : {4, 6}) {
+            const HoGrid g{"", {false, true, true}, {layout, UP, UP}};
+            const auto M = sbp_manifold(1, GridMapping::straight_on_primal(), order, g);
+            const stag::AxisGrid ax = (*stag::axis_grids(M->geometry()))[0];
+            const detail::SbpTable t = detail::sbp_table(layout, order);
+            const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Sbp);
+            const auto s0 = HodgeStar::create(M->space(0, Orientation::Straight), h);
+            Form one = s0->domain()->zeros();
+            one.fill(1);
+            // Sum of the vertex factor: the length of the axis (degree-0 accuracy).
+            Scalar total;
+            VecSum((*s0)(one).global_vec(), &total);
+            EXPECT_NEAR(std::abs(total), ax.length, 1e-12);
+            // Wall entry: h Hn_0.
+            const Form y = (*s0)(one);
+            const Scalar* v;
+            VecGetArrayRead(y.global_vec(), &v);
+            PetscInt lo;
+            VecGetOwnershipRange(y.global_vec(), &lo, nullptr);
+            if (lo == 0) EXPECT_NEAR(std::abs(v[0]), ax.h * t.vertex[0], 1e-13);
+            VecRestoreArrayRead(y.global_vec(), &v);
+        }
+}
+
+TEST(SbpHodgeStar, Errors)
+{
+    const HodgeOptions h4 = HodgeOptions::high_order(4, HighOrderVariant::Sbp);
+    const HodgeOptions h6 = HodgeOptions::high_order(6, HighOrderVariant::Sbp);
+    const auto star = [](const std::shared_ptr<const DiscreteManifold>& M, const HodgeOptions& h) {
+        return HodgeStar::create(M->space(1, Orientation::Straight), h);
+    };
+    // One rank each: these axes are too short to split with these stencil widths.
+    const auto line = [](PetscInt N, int w, AxisLayout l) {
+        return test::make_manifold(1, N, false, GridMapping::straight_on_primal(), 1, PETSC_COMM_SELF, w, l);
+    };
+    // Shifted layouts throw.
+    for (AxisLayout l : {SD, SB}) {
+        const auto M = line(20, 7, l);
+        EXPECT_THROW((void)star(M, h4), TypeError);
+    }
+    // Too few cells: 10 at order 4, 14 (UniformPrimal) and 18 (UniformDual) at order 6.
+    for (auto [l, order, N] : {std::tuple{UP, 4, 10}, std::tuple{UD, 4, 10}, std::tuple{UP, 6, 14},
+                               std::tuple{UD, 6, 18}}) {
+        const HodgeOptions& h = order == 4 ? h4 : h6;
+        const int w = detail::sbp_table(l, order).radius;
+        const auto ok = line(N, w, l);
+        EXPECT_NO_THROW((void)star(ok, h)) << order << " " << N;
+        const auto shortm = line(N - 1, w, l);
+        EXPECT_THROW((void)star(shortm, h), TypeError) << order << " " << N;
+        // The stencil width must reach the wall rows.
+        const auto narrow = line(N, w - 1, l);
+        EXPECT_THROW((void)star(narrow, h), TypeError) << order << " " << N;
+    }
+    // Sparse from the primal complex only.
+    const auto M = line(12, 3, UP);
+    HodgeOptions flip = h4;
+    flip.sparse_from[1] = Complex::Dual;
+    EXPECT_THROW((void)star(M, flip), TypeError);
+    // No materials.
+    EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), h4,
+                                         Material::constant(M->geometry_ptr(), 2.0)),
+                 TypeError);
 }

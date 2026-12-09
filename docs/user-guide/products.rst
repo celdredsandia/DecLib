@@ -476,9 +476,32 @@ is rectilinear the numbers are those of
 :cpp:class:`declib::stag::RectilinearGeometry` for the centered and upwind
 reconstructions (and for every reconstruction on the identity map); the
 WENO weights see the reference densities, so on a scaled map they differ.
-The gradient fiber term of tangent- and cotangent-valued forms needs
-:cpp:class:`declib::VelocityGradient`, which is not implemented on mapped
-geometries yet.
+
+The gradient fiber term of tangent- and cotangent-valued forms uses
+:cpp:class:`declib::VelocityGradient`. On a mapped geometry it differences
+the Cartesian components of :math:`X` (the Piola proxy) on the reference grid
+and applies the chain rule,
+:math:`\partial_c X^a = \sum_b \partial_{\xi_b} X^a\, (J^{-1})_{bc}`, with
+:math:`J` at the reference centre of each target cell. It is exact for
+affine :math:`X` on affine maps and second order on smooth maps in the
+interior; at the walls of the annulus its largest error converges at 1.5 to
+1.7 between 32 and 64 cells (1.8 on an identity-mapped box, from the
+one-sided differences of the proxy). :math:`L_X Y = [X, Y]` for vector
+0-forms follows: exact for affine :math:`X` and constant :math:`Y` on a
+sheared grid with walls, second order on the annulus.
+
+:cpp:class:`declib::DensityWeightedVelocity` with ``order = 4`` works on the
+reference grid too: :math:`X(T) = \int_{\hat T} \hat f / \rho`, with
+:math:`\hat f` the reference density of the mass flux and :math:`\rho` the
+physical density, so its windows read reference averages of :math:`\rho`.
+The cell values :math:`R / M` are averages over the physical cells, which
+differ from those by
+:math:`\sum_c \tfrac{w_c^2}{12} \partial_c \rho\, \partial_c \langle J \rangle / \langle J \rangle`,
+and each cell's density is corrected by that term (from three neighbouring
+cells along each axis, so the topology needs a stencil width of 3). The
+velocity is then fourth order: 3.9 on the perturbed periodic map and 3.7 on
+the annulus with and without exterior values between 16 and 32 cells
+(about 2.0 on the perturbed map without the correction).
 
 Observed rates of :math:`i_X \alpha` between 32 and 64 cells in 2D
 (relative max norm, velocity order 4, vector velocities, :math:`k = 1, 2`),

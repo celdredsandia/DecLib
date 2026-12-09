@@ -3,7 +3,10 @@
 // reference velocities J^{-1} X or flux / det J): agreement with
 // RectilinearGeometry on maps that are rectilinear, exactness for uniform
 // fields on affine maps, convergence on curved maps (periodic and with
-// walls), conservation, and the structure of the adjoint fiber term.
+// walls), conservation, and the structure of the adjoint fiber term. The
+// velocity gradient on mapped geometries (reference differences of the
+// Piola proxy and the chain rule with J^{-1}) and the gradient fiber term of
+// the Lie derivative of vector-valued forms.
 
 #include <array>
 #include <cmath>
@@ -12,6 +15,7 @@
 
 #include "common.hpp"
 #include "mapped_common.hpp"
+#include "operator_contract.hpp"
 
 using namespace declib;
 using namespace declib::test::mapped;
@@ -317,4 +321,289 @@ TEST(CurvilinearExtrusion, AdjointFiberDoesNoWorkOnTheVelocity)
             const Real work = (*TopologicalPairing::create(V))(Lm, u);
             EXPECT_LT(std::abs(work), 1e-12 * Lm.norm_max() * u.norm_max() * std::pow(6.0, n)) << n << "D " << s->name();
         }
+}
+
+namespace {
+
+// X = c + B x: an affine field, with gradient B (row-major, B[a n + b] = d_b X^a).
+struct AffineField {
+    int n;
+    Real c[3] = {0.3, -0.2, 0.25};
+    Real B[9] = {0.1, -0.7, 0.2, 0.5, -0.3, 0.4, -0.6, 0.15, 0.2};
+    test::VectorField field() const
+    {
+        return [*this](std::span<const Real> x, Real* v) {
+            for (int a = 0; a < n; ++a) {
+                v[a] = c[a];
+                for (int b = 0; b < n; ++b) v[a] += B[a * n + b] * x[b];
+            }
+        };
+    }
+};
+
+// Largest |f_i - want(i)| over all ranks.
+template <class Want>
+Real max_error(const Form& f, Want want)
+{
+    const PetscScalar* v;
+    PetscInt len;
+    VecGetLocalSize(f.global_vec(), &len);
+    VecGetArrayRead(f.global_vec(), &v);
+    Real e = 0;
+    for (PetscInt i = 0; i < len; ++i) e = std::max<Real>(e, std::abs(v[i] - want(i)));
+    VecRestoreArrayRead(f.global_vec(), &v);
+    MPI_Allreduce(MPI_IN_PLACE, &e, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+    return e;
+}
+
+// Central-difference gradient of U: out[a n + b] = d_b U^a.
+FormFunction gradient_of(const test::VectorField& U, int n)
+{
+    return [U, n](std::span<const Real> x, std::span<Scalar> out) {
+        const Real e = 1e-6;
+        for (int b = 0; b < n; ++b) {
+            Real xp[3], xm[3], vp[3], vm[3];
+            for (int c = 0; c < n; ++c) xp[c] = xm[c] = x[c];
+            xp[b] += e;
+            xm[b] -= e;
+            U(std::span<const Real>(xp, n), vp);
+            U(std::span<const Real>(xm, n), vm);
+            for (int a = 0; a < n; ++a) out[a * n + b] = (vp[a] - vm[a]) / (2 * e);
+        }
+    };
+}
+
+} // namespace
+
+TEST(CurvilinearVelocityGradient, ExactForAffineFieldsOnAffineMaps)
+{
+    // Affine X on a sheared grid with walls: the Piola proxy and the reference
+    // differences are exact, and the chain rule with the constant J^{-1} gives
+    // B on every cell, boundary cells included.
+    for (int n = 2; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool flux : {true, false}) {
+                const auto M = analytic_manifold(n, {false, false, false}, [&](auto& o) { o.map = shear(n); },
+                                                 {6, 6, 5}, m, 1);
+                const AffineField A{n};
+                const auto XS = velocity_space(M, flux);
+                const Form X = XS->from_vector_field(test::vector_of(A.field(), n), velocity_kind(flux), {6});
+                for (int k = 0; k <= n; ++k)
+                    for (Orientation o : {Orientation::Straight, Orientation::Twisted}) {
+                        const Form g = (*VelocityGradient::create(XS, M->space(k, o)))(X);
+                        EXPECT_LT(max_error(g, [&](PetscInt i) { return A.B[i % (n * n)]; }), 1e-10)
+                            << n << "D k=" << k << " " << test::mapping_name(m) << (flux ? " flux" : " vector");
+                    }
+            }
+}
+
+TEST(CurvilinearVelocityGradient, SecondOrderOnCurvedMaps)
+{
+    // A smooth X on the perturbed periodic map and on the annulus (one-sided
+    // differences at the walls), against the gradient at the cell points of
+    // a 0-form space. Second order on the periodic map; with walls the
+    // largest error, at the walls, converges at 1.5-1.7 on these grids (1.8
+    // on an identity-mapped box: the one-sided differences of the proxy).
+    for (bool annular : {false, true})
+        for (const auto& m : mappings)
+            for (bool flux : {true, false}) {
+                Real e[2];
+                for (int g = 0; g < 2; ++g) {
+                    const PetscInt N = (annular ? 32 : 16) << g;
+                    const auto M = annular ? annulus_manifold(2, N, m, 1) : perturbed_manifold(2, N, m, 1);
+                    const auto U = test::smooth_velocity();
+                    const auto XS = velocity_space(M, flux);
+                    const Form X = XS->from_vector_field(test::vector_of(U, 2), velocity_kind(flux), {6});
+                    const Form got = (*VelocityGradient::create(XS, M->space(0, Orientation::Straight)))(X);
+                    const auto P = M->space(FormType{0, Orientation::Straight, Bundle::trivial(4)});
+                    const Form want = P->from_function(gradient_of(U, 2), FieldKind::Components);
+                    e[g] = test::diff_max(got, want) / want.norm_max();
+                }
+                EXPECT_GT(std::log2(e[0] / e[1]), annular ? 1.4 : 1.8)
+                    << (annular ? "annulus " : "perturbed ") << test::mapping_name(m) << (flux ? " flux" : " vector")
+                    << ": errors " << e[0] << ", " << e[1];
+            }
+}
+
+TEST(CurvilinearVelocityGradient, LieDerivativeOfVectorsGivesTheBracket)
+{
+    // L_X Y = [X, Y] for tangent vector 0-forms (the gradient fiber term).
+    // With X affine and Y constant on a sheared grid with walls, [X, Y] = -B Y
+    // exactly for every reconstruction; with smooth X and Y on the annulus
+    // it converges.
+    for (int n = 2; n <= 3; ++n)
+        for (Reconstruction r : recons)
+            for (bool flux : {true, false}) {
+                const auto s = scheme(r);
+                const auto M = analytic_manifold(n, {false, false, false}, [&](auto& o) { o.map = shear(n); },
+                                                 {8, 8, 6}, GridMapping::straight_on_primal(), s->stencil_width() + 1);
+                const AffineField A{n};
+                const auto XS = velocity_space(M, flux);
+                Form X = XS->from_vector_field(test::vector_of(A.field(), n), velocity_kind(flux), {6});
+                X.set_exterior_values(test::vector_of(A.field(), n), velocity_kind(flux), {6});
+                const auto V = M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+                const Real Y[3] = {0.7, -0.4, 0.9};
+                const FormFunction y_fn = [Y, n](std::span<const Real>, std::span<Scalar> out) {
+                    for (int a = 0; a < n; ++a) out[a] = Y[a];
+                };
+                Form y = V->from_function(y_fn, FieldKind::Components);
+                y.set_exterior_values(y_fn, FieldKind::Components);
+                Form got = V->zeros();
+                LieDerivative::create(X, V, s)->apply(y, got);
+                const Real err = max_error(got, [&](PetscInt i) {
+                    const int a = static_cast<int>(i % n);
+                    Real want = 0;
+                    for (int b = 0; b < n; ++b) want -= A.B[a * n + b] * Y[b];
+                    return want;
+                });
+                EXPECT_LT(err, 1e-10) << n << "D " << s->name() << (flux ? " flux" : " vector");
+            }
+
+    const auto s = scheme(Reconstruction::Centered);
+    const test::VectorField W = [](std::span<const Real> x, Real* v) {
+        v[0] = std::cos(x[0] + 0.5 * x[1]);
+        v[1] = 0.3 + std::sin(x[0] * x[1]);
+    };
+    for (bool flux : {true, false}) {
+        Real e[2];
+        for (int g = 0; g < 2; ++g) {
+            const auto M = annulus_manifold(2, 16 << g, GridMapping::straight_on_primal(), s->stencil_width() + 1);
+            const auto U = test::smooth_velocity();
+            const auto XS = velocity_space(M, flux);
+            Form X = XS->from_vector_field(test::vector_of(U, 2), velocity_kind(flux), {6});
+            X.set_exterior_values(test::vector_of(U, 2), velocity_kind(flux), {6});
+            const auto V = M->space(FormType{0, Orientation::Straight, Bundle::tangent(2)});
+            Form y = V->from_function(test::vector_of(W, 2), FieldKind::Components);
+            y.set_exterior_values(test::vector_of(W, 2), FieldKind::Components);
+            Form got = V->zeros();
+            LieDerivative::create(X, V, s)->apply(y, got);
+            const FormFunction bracket = [U, W](std::span<const Real> x, std::span<Scalar> out) {
+                Scalar gu[4], gw[4];
+                gradient_of(U, 2)(x, gu);
+                gradient_of(W, 2)(x, gw);
+                Real u[2], w[2];
+                U(x, u);
+                W(x, w);
+                for (int a = 0; a < 2; ++a)
+                    out[a] = u[0] * gw[a * 2] + u[1] * gw[a * 2 + 1] - w[0] * gu[a * 2] - w[1] * gu[a * 2 + 1];
+            };
+            const Form want = V->from_function(bracket, FieldKind::Components);
+            e[g] = test::diff_max(got, want) / want.norm_max();
+        }
+        EXPECT_GT(std::log2(e[0] / e[1]), 1.7) << (flux ? "flux" : "vector") << ": errors " << e[0] << ", " << e[1];
+    }
+}
+
+namespace {
+
+void density_fn(std::span<const Real> x, std::span<Scalar> o)
+{
+    Real r = 1.5;
+    for (std::size_t a = 0; a < x.size(); ++a) r += 0.4 * std::cos(2 * test::pi * x[a] + 0.3 * Real(a + 1));
+    if (x.size() > 1) r += 0.2 * std::sin(2 * test::pi * (x[0] + x[1]));
+    o[0] = r;
+}
+
+// rho u.
+test::VectorField mass_flux_field(const test::VectorField& U)
+{
+    return [U](std::span<const Real> x, Real* v) {
+        U(x, v);
+        Scalar r;
+        density_fn(x, std::span<Scalar>(&r, 1));
+        for (std::size_t a = 0; a < x.size(); ++a) v[a] *= r;
+    };
+}
+
+// The density and the mass flux on M, with exterior values if `ext`.
+std::pair<Form, Form> density_and_mass_flux(const std::shared_ptr<const DiscreteManifold>& M, bool ext)
+{
+    const int n = M->dimension();
+    const auto FS = M->space(n - 1, Orientation::Twisted);
+    const auto RS = M->space(n, Orientation::Twisted);
+    Form rho = RS->from_function(density_fn, {6});
+    Form F = FS->from_function(test::flux_of(mass_flux_field(test::smooth_velocity()), n), FieldKind::NMinusOneForm, {6});
+    if (ext) {
+        rho.set_exterior_values(density_fn, {6});
+        F.set_exterior_values(test::flux_of(mass_flux_field(test::smooth_velocity()), n), FieldKind::NMinusOneForm, {6});
+    }
+    return {std::move(rho), std::move(F)};
+}
+
+} // namespace
+
+TEST(CurvilinearFaceDensity, FourthOrderOnCurvedMaps)
+{
+    // X = F / rho_bar with the fourth-order face density on the perturbed
+    // periodic map (both hosts of the density) and on the annulus (density
+    // on the primal complex, with and without exterior values): the reference
+    // averages of the physical density, corrected for the variation of
+    // det J, keep fourth order.
+    struct Case {
+        bool annular;
+        GridMapping m;
+        bool ext;
+    };
+    const Case cases[] = {{false, GridMapping::twisted_on_primal(), false},
+                          {false, GridMapping::straight_on_primal(), false},
+                          {true, GridMapping::twisted_on_primal(), false},
+                          {true, GridMapping::twisted_on_primal(), true}};
+    for (const Case& c : cases) {
+        Real e[2];
+        for (int g = 0; g < 2; ++g) {
+            const PetscInt N = 16 << g;
+            const auto M = c.annular ? annulus_manifold(2, N, c.m, 3) : perturbed_manifold(2, N, c.m, 3);
+            const auto [rho, F] = density_and_mass_flux(M, c.ext);
+            const auto FS = M->space(1, Orientation::Twisted);
+            const Form X = (*DensityWeightedVelocity::create(FS, M->space(2, Orientation::Twisted), 4))(F, rho);
+            EXPECT_EQ(X.has_exterior_values(), c.ext);
+            const Form want = FS->from_function(test::flux_of(test::smooth_velocity(), 2), FieldKind::NMinusOneForm, {6});
+            e[g] = test::diff_max(X, want) / want.norm_max();
+        }
+        const std::string what = std::string(c.annular ? "annulus " : "perturbed ") + test::mapping_name(c.m) +
+                                 (c.ext ? " with exterior values" : "");
+        PetscPrintf(PETSC_COMM_WORLD, "  fourth-order rho_bar, %s: %.3e -> %.3e\n", what.c_str(), e[0], e[1]);
+        EXPECT_GT(std::log2(e[0] / e[1]), 3.5) << what << ": errors " << e[0] << ", " << e[1];
+    }
+}
+
+TEST(CurvilinearFaceDensity, JacobianIsTheDerivative)
+{
+    // The derivative of F / rho_bar in rho, which on a mapped geometry also
+    // runs through the det J correction of the cell densities, against a
+    // Taylor expansion.
+    for (bool annular : {false, true})
+        for (bool ext : {false, true}) {
+            if (ext && !annular) continue;
+            const auto M = annular ? annulus_manifold(2, 8, GridMapping::twisted_on_primal(), 3)
+                                   : perturbed_manifold(2, 8, GridMapping::twisted_on_primal(), 3);
+            const auto [rho, F] = density_and_mass_flux(M, ext);
+            const auto RS = M->space(2, Orientation::Twisted);
+            const auto w = DensityWeightedVelocity::create(M->space(1, Orientation::Twisted), RS, 4);
+            const std::string what = std::string(annular ? "annulus" : "perturbed") + (ext ? " with exterior values" : "");
+            const OpPtr J = w->jacobian(F, rho);
+            test::check_linear_contract(J, what);
+            const Form v = test::random_form(RS);
+            const Form X0 = (*w)(F, rho), jv = (*J)(v);
+            Real prev = -1;
+            int quadratic = 0;
+            for (Real h = 1e-2; h > 3e-5; h /= 2) {
+                Form rp = rho.copy();
+                rp.axpy(h, v);
+                Form Xp = (*w)(F, rp);
+                Xp.axpy(-1, X0).axpy(-h, jv);
+                const Real err = Xp.norm_max();
+                if (prev > 0 && prev / err > 3.5) ++quadratic;
+                prev = err;
+            }
+            EXPECT_GE(quadratic, 4) << what;
+        }
+}
+
+TEST(CurvilinearFaceDensity, NeedsAStencilWidthOf3)
+{
+    const auto M = perturbed_manifold(2, 8, GridMapping::twisted_on_primal(), 2);
+    EXPECT_THROW((void)DensityWeightedVelocity::create(M->space(1, Orientation::Twisted),
+                                                       M->space(2, Orientation::Twisted), 4),
+                 TypeError);
 }

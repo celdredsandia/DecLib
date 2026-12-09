@@ -3,6 +3,7 @@
 // Jacobian and Jacobian adjoint.
 #include "mapped_common.hpp"
 #include "operator_contract.hpp"
+#include "stag/hodge_sbp_tables.hpp"
 
 using namespace declib;
 using test::check_linear_contract;
@@ -346,6 +347,63 @@ TEST(Contract, HighOrderHodgeStars)
             }
 }
 
+TEST(Contract, SbpHodgeStars)
+{
+    // The SBP variant: the sparse primal-sourced star, the dual-sourced
+    // direction (a solve, or the reciprocal diagonal on primal vertices),
+    // and the codifferential and Hodge Laplacian built from them, on
+    // periodic grids and bounded grids of both uniform layouts.
+    using test::AxisLayout;
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] :
+                 {std::pair{true, AxisLayout::UniformPrimal}, std::pair{false, AxisLayout::UniformPrimal},
+                  std::pair{false, AxisLayout::UniformDual}})
+                for (int order : {4, 6}) {
+                    // 3D at order 6 only on the periodic grid: the bounded 3D stars are
+                    // covered by SbpHodgeStar.Identities, and their assembly is costly here.
+                    if (n == 3 && order == 6 && !periodic) continue;
+                    const detail::SbpTable t = detail::sbp_table(layout, order);
+                    const int w = periodic ? order - 2 : t.radius;
+                    // Room for the wall blocks, and for the stencil width on 4 ranks.
+                    std::array<PetscInt, 3> cells{};
+                    for (int a = 0; a < 3; ++a) cells[a] = std::max(periodic ? 0 : t.min_cells, (a == 0 ? 4 : 2) * w);
+                    const std::array<bool, 3> per{periodic, periodic, periodic};
+                    const auto M = test::make_box_manifold(n, cells, {1, 1, 1}, per, m, w, {layout, layout, layout});
+                    const HodgeOptions h = HodgeOptions::high_order(order, HighOrderVariant::Sbp);
+                    const std::string opt = " sbp order " + std::to_string(order) +
+                                            (layout == AxisLayout::UniformDual ? " uniform dual" : "");
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto V = M->space(k, o);
+                            const auto L = [&](const char* op) { return label(n, m, periodic, kname(op, k, o) + opt); };
+                            const auto S = HodgeStar::create(V, h);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(S, L("sbp star"), c);
+                            if (n == 3) continue; // the composed operators: 1D and 2D
+                            test::ContractOptions solve;
+                            solve.assembled = false;
+                            solve.tol = 1e-8;
+                            check_linear_contract(hodge_laplacian(V, h), L("sbp hodge_laplacian"), solve);
+                            if (k > 0) check_linear_contract(codifferential(V, h), L("sbp codifferential"), solve);
+                        }
+                    if (periodic) continue;
+                    // The boundary stars: sparse from primal-hosted forms (assembled),
+                    // the CG inverse from dual-hosted ones (matrix free).
+                    for (int k = 0; k < n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto S = BoundaryHodgeStar::create(M->boundary_space(k, o), h);
+                            const bool dense = S->domain()->cells().complex == Complex::Dual;
+                            test::ContractOptions c;
+                            c.assembled = !dense;
+                            c.tol = dense ? 1e-8 : 1e-11;
+                            check_linear_contract(S, label(n, m, periodic, kname("sbp boundary star", k, o) + opt), c);
+                        }
+                }
+}
+
 namespace {
 
 // The contract of a cell-matrix Hodge star scheme (Galerkin or discrete
@@ -484,8 +542,9 @@ TEST(Contract, CurvedBoundaryHodgeStars)
 TEST(Contract, CurvilinearInteriorProducts)
 {
     // The extrusion on a curved map (reference grid, J^{-1} velocities, det J
-    // fluxes): every capability of the interior product and the Lie
-    // derivative, periodic and with walls, both velocity representations.
+    // fluxes): every capability of the interior product, the Lie derivative
+    // and the velocity gradient, periodic and with walls, both velocity
+    // representations.
     namespace mp = test::mapped;
     for (int n = 2; n <= 3; ++n)
         for (bool periodic : {true, false})
@@ -525,6 +584,18 @@ TEST(Contract, CurvilinearInteriorProducts)
                                                            "curved " + label(n, m, periodic,
                                                                              "Lie derivative k=" + std::to_string(k)));
                         }
+                    // The velocity gradient (reference differences, chain rule
+                    // with J^{-1}) and the gradient fiber term it feeds.
+                    const std::string rep = flux ? "flux " : "vector ";
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations)
+                            check_linear_contract(VelocityGradient::create(XS, M->space(k, o)),
+                                                  "curved " + label(n, m, periodic,
+                                                                    rep + kname("velocity gradient to ", k, o)));
+                    const auto TV = M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+                    test::check_nonlinear_contract(*LieDerivative::create(X, TV, ExtrusionScheme::centered()),
+                                                   test::random_form(TV),
+                                                   "curved " + label(n, m, periodic, rep + "bundle Lie derivative"));
                 }
             }
 }

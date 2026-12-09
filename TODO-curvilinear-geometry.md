@@ -823,7 +823,26 @@ Each step is its own pull request on a new branch:
 8. Physical-space block-stencil reconstructions (I.3), both WENO stencil
    options, velocity gradient,
    density-weighted velocity; K.7 (physical); delete this file and update
-   `TODO.md`.
+   `TODO.md`. Split in three pull requests (Chris, 2026-12-08): 8a the
+   velocity gradient and the fourth-order face density, 8b multi-dimensional
+   k-exact stencils with the multi-resolution WENO (default), 8c the
+   directional WENO (Dumbser-Käser); 8c deletes this file.
+   **8a done.** As built: `VelocityGradient` differences the Cartesian
+   components of the Piola proxy on the reference axis grids and applies
+   `d_c X^a = sum_b d_xi_b X^a (J^{-1})_{bc}`, `J` at the target's reference
+   centre (the matrix gains the off-diagonal `c != b` entries). Exact for
+   affine `X` on affine maps; second order on smooth maps, 1.5-1.7 in max
+   norm at the annulus walls (1.8 on an identity-mapped box: one-sided
+   differences of the proxy). The fourth-order face density works on the
+   reference grid: `X(T) = int_T^ f^ / rho`, so the windows need reference
+   averages of the physical density; `R / M = <rho J> / <J>`, corrected by
+   `- sum_c w_c^2/12 d_c rho d_c <J> / <J>` per cell (three cells per axis,
+   centred or one-sided; exterior cells too), a linear map of `rho` chained
+   into the Jacobian. Needs stencil width 3 on mapped geometries (the
+   correction's neighbours of the window cells stay in the ghosted box, so
+   the result does not depend on the partition). Measured (16 to 32): 3.9
+   on the perturbed map, 3.7 on the annulus with and without exterior
+   values; 2.0 on the perturbed map without the correction.
 
 Steps 3–5 and 7–8 are independent once 1–2 are in. Downstream items (L)
 follow the steps they list.

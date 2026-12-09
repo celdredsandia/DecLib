@@ -11,6 +11,7 @@
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 #include "stag/moments.hpp"
 #include "detail/mass_options.hpp"
 #include "detail/petsc.hpp"
@@ -182,11 +183,13 @@ struct DualData {
 // d applied to the form of `space` that holds `data` on its boundary cells
 // and zeros elsewhere: the constant part of d on a form with that data, as
 // an expression node; empty without data.
-Expr data_term(const OpPtr& d, const std::vector<DualData>& data, const char* name)
+// The data are reduced as the stars of `scheme` read them (norm-weighted for
+// the Sbp variant, see Form::set_boundary_values).
+Expr data_term(const OpPtr& d, const std::vector<DualData>& data, const char* name, const HodgeOptions& scheme)
 {
     if (data.empty()) return {};
     Form z = d->domain()->zeros();
-    for (const auto& c : data) z.set_boundary_values(c.region, c.function, c.kind);
+    for (const auto& c : data) z.set_boundary_values(c.region, c.function, c.kind, scheme);
     return Expr::constant((*d)(z), name);
 }
 
@@ -204,7 +207,7 @@ Expr codifferential_with(const Expr& x, const MaterialSet& materials, const Hodg
     const OpPtr s2 = HodgeStar::create(d->range(), scheme, lower ? lower->reciprocal() : nullptr);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     Expr inner = (*d)((*s1)(x));
-    if (Expr c = data_term(d, star_data, "d lift(tr *u)")) inner = inner + c;
+    if (Expr c = data_term(d, star_data, "d lift(tr *u)", scheme)) inner = inner + c;
     return sign * (*s2)(inner);
 }
 
@@ -285,7 +288,7 @@ HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& mate
             std::vector<DualData> data;
             for (const auto& c : V->natural_conditions())
                 if (c.codifferential_value) data.push_back({c.region, *c.codifferential_value, c.codifferential_kind});
-            if (Expr c = data_term(d, data, "d lift(tr delta u)"))
+            if (Expr c = data_term(d, data, "d lift(tr delta u)", scheme))
                 t.derivative_of_codifferential = t.derivative_of_codifferential + c;
         }
     }
@@ -831,6 +834,12 @@ bool is_rectilinear(const FormSpace& s)
     return stag::axis_grids(s.manifold().geometry()).has_value();
 }
 
+// A structured mapped geometry: the fourth-order face density works on its reference grid.
+bool is_grid_mapped(const FormSpace& s)
+{
+    return stag::reference_axis_grids(s.manifold().geometry()).has_value();
+}
+
 // One stratum of faces of the fourth-order face density: the slot of its
 // fluxes, its storage mask, its normal axis b and the offsets of the cells
 // on its low and high sides along b.
@@ -847,6 +856,7 @@ struct FaceGrid {
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
     stag::AxisGrid ax[3]; // positions of the primal vertices, which bound the density's cells
+    bool mapped = false;  // ax is the reference grid of a mapped geometry
     stag::detail::LocalLayout fl, rl;
     int rslot = 0;
     std::vector<FaceStratum> strata;
@@ -889,8 +899,12 @@ FaceGrid face_grid(const FormSpace& flux, const FormSpace& density)
     }
     g.fl = sd::local_layout(fdm);
     g.rl = sd::local_layout(rdm);
-    if (const auto axes = stag::axis_grids(density.manifold().geometry()))
+    if (const auto axes = stag::axis_grids(density.manifold().geometry())) {
         for (int a = 0; a < 3; ++a) g.ax[a] = (*axes)[a];
+    } else if (const auto ref = stag::reference_axis_grids(density.manifold().geometry())) {
+        for (int a = 0; a < 3; ++a) g.ax[a] = (*ref)[a];
+        g.mapped = true;
+    }
     const auto fs = sd::slots_of(fdm, g.n), rs = sd::slots_of(rdm, g.n);
     // The two cells beside each face: the terms of d from fluxes to densities.
     const auto d = detail::exterior_derivative_stencil(g.n, flux.cells().complex, g.n - 1, 1);
@@ -934,6 +948,14 @@ struct FaceWindow {
     bool inner[4] = {}; // the cell is inside the domain (else exterior data)
 };
 
+// A cell density of a mapped geometry as a linear combination of the cell
+// integrals of the density inside the domain, sum c[t] r[idx[t]], plus data.
+struct CellTerms {
+    int cnt = 0;
+    int idx[10] = {};
+    Scalar c[10] = {};
+};
+
 // Densities and fluxes of the fourth-order face density, over the ghosted
 // local layout of the fluxes.
 struct FaceDensities {
@@ -948,6 +970,7 @@ public:
                      const PetscScalar* oe, const PetscScalar* f, const PetscScalar* fe)
         : g_(g), r_(r), o_(o), re_(re), oe_(oe), f_(f), fe_(fe)
     {
+        if (g_.mapped) reference_densities();
         const auto& l = g_.fl;
         const std::size_t size = static_cast<std::size_t>(l.gn[0]) * l.gn[1] * l.gn[2] * l.epe;
         d_.rho.assign(size, 0);
@@ -1067,9 +1090,113 @@ public:
 
     const FaceDensities& densities() const { return d_; }
 
+    // On a mapped geometry: the dependence of the density of the cell at idx
+    // (inside, or exterior data) on the cell integrals inside the domain.
+    const CellTerms& cell_terms(int idx, bool inner) const
+    {
+        return (inner ? terms_ : terms_ext_)[static_cast<std::size_t>(idx)];
+    }
+
 private:
-    // R / M of the cell at idx: inside, or exterior data.
-    Scalar R(int idx, bool inner) const { return inner ? r_[idx] / o_[idx] : re_[idx] / oe_[idx]; }
+    // The density of the cell at idx (inside, or exterior data): R / M on a
+    // rectilinear geometry, the corrected reference average on a mapped one.
+    Scalar R(int idx, bool inner) const
+    {
+        if (g_.mapped) return (inner ? rt_ : rt_ext_)[static_cast<std::size_t>(idx)];
+        return Rp(idx, inner);
+    }
+    // R / M: the average of rho over the physical cell.
+    Scalar Rp(int idx, bool inner) const { return inner ? r_[idx] / o_[idx] : re_[idx] / oe_[idx]; }
+
+    // On a mapped geometry the windows interpolate along the reference grid,
+    // so they need the averages of the physical density rho over reference
+    // cells. R / M is the ratio <rho J> / <J> of reference averages (J the
+    // Jacobian determinant of the map, <J> = M / |reference cell|), and
+    // <rho J> = <rho> <J> + sum_c w_c^2 / 12 d_c rho d_c J + O(h^4) along
+    // each axis c of width w_c, so
+    //   <rho> = R / M - sum_c w_c^2 / 12 d_c rho d_c <J> / <J>,
+    // with the derivatives at the cell's centre from the averages of three
+    // cells along c (centred, else one-sided; skipped where there are none).
+    void reference_densities()
+    {
+        const auto& l = g_.rl;
+        const std::size_t size = static_cast<std::size_t>(l.gn[0]) * l.gn[1] * l.gn[2] * l.epe;
+        rt_.assign(size, 0);
+        rt_ext_.assign(size, 0);
+        terms_.assign(size, CellTerms{});
+        terms_ext_.assign(size, CellTerms{});
+        auto usable = [&](const int* q, int& idx, bool& inner) {
+            if (!g_.in_box(l, q)) return false;
+            idx = l.index(q[0], q[1], q[2], g_.rslot);
+            inner = g_.cell_inside(q);
+            if (inner) return o_[idx] != Scalar(0);
+            return re_ != nullptr && oe_ != nullptr && oe_[idx] != Scalar(0);
+        };
+        auto jac = [&](const int* q, int idx, bool inner) {
+            Real ref = 1;
+            for (int a = 0; a < g_.n; ++a) ref *= g_.ax[a].vertex(q[a] + 1) - g_.ax[a].vertex(q[a]);
+            return (inner ? o_[idx] : oe_[idx]) / ref;
+        };
+        for (int k = l.g0[2]; k < l.g0[2] + l.gn[2]; ++k)
+            for (int j = l.g0[1]; j < l.g0[1] + l.gn[1]; ++j)
+                for (int i = l.g0[0]; i < l.g0[0] + l.gn[0]; ++i) {
+                    const int q[3] = {i, j, k};
+                    int idx = 0;
+                    bool inner = false;
+                    if (!usable(q, idx, inner)) continue;
+                    CellTerms T;
+                    auto add = [&](int at, bool in, Scalar c) {
+                        if (!in) return; // exterior data: no dependence on rho
+                        T.idx[T.cnt] = at;
+                        T.c[T.cnt] = c / o_[at];
+                        ++T.cnt;
+                    };
+                    Scalar value = Rp(idx, inner);
+                    add(idx, inner, 1);
+                    const Scalar J0 = jac(q, idx, inner);
+                    for (int c = 0; c < g_.n; ++c) {
+                        int cells[3] = {};
+                        bool in[3] = {};
+                        int start = 0;
+                        bool found = false;
+                        for (int s0 : {-1, 0, -2}) {
+                            found = true;
+                            for (int t = 0; t < 3 && found; ++t) {
+                                int r[3] = {q[0], q[1], q[2]};
+                                r[c] += s0 + t;
+                                found = usable(r, cells[t], in[t]);
+                            }
+                            if (found) {
+                                start = s0;
+                                break;
+                            }
+                        }
+                        if (!found) continue;
+                        const stag::AxisGrid& G = g_.ax[c];
+                        Real lo[3], hi[3], w[3];
+                        for (int t = 0; t < 3; ++t) {
+                            lo[t] = G.vertex(q[c] + start + t);
+                            hi[t] = G.vertex(q[c] + start + t + 1);
+                        }
+                        const Real width = G.vertex(q[c] + 1) - G.vertex(q[c]);
+                        const Real xm = G.vertex(q[c]) + Real(0.5) * width;
+                        if (!stag::detail::moment_weights(3, lo, hi, xm, xm, 1, w)) continue;
+                        Scalar dJ = 0;
+                        for (int t = 0; t < 3; ++t) {
+                            int r[3] = {q[0], q[1], q[2]};
+                            r[c] += start + t;
+                            dJ += w[t] * jac(r, cells[t], in[t]);
+                        }
+                        const Scalar K = width * width / 12 * dJ / J0;
+                        for (int t = 0; t < 3; ++t) {
+                            value -= K * w[t] * Rp(cells[t], in[t]);
+                            add(cells[t], in[t], -K * w[t]);
+                        }
+                    }
+                    (inner ? rt_ : rt_ext_)[static_cast<std::size_t>(idx)] = value;
+                    (inner ? terms_ : terms_ext_)[static_cast<std::size_t>(idx)] = T;
+                }
+    }
 
     // The cells of the face density at p: four cells along b, centred if
     // they are usable, else shifted towards the side that has them, else the
@@ -1146,6 +1273,8 @@ private:
 
     const FaceGrid& g_;
     const PetscScalar *r_, *o_, *re_, *oe_, *f_, *fe_;
+    std::vector<Scalar> rt_, rt_ext_;           // mapped: densities of the cells inside / exterior
+    std::vector<CellTerms> terms_, terms_ext_; // mapped: their dependence on rho
     FaceDensities d_;
 };
 
@@ -1258,13 +1387,17 @@ std::shared_ptr<const DensityWeightedVelocity> DensityWeightedVelocity::create(S
         throw TypeError("DensityWeightedVelocity: the order of the face density must be 2 or 4, not " +
                         std::to_string(order));
     if (order == 4) {
-        if (!is_rectilinear(*density_space))
-            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a rectilinear geometry");
+        const bool mapped = !is_rectilinear(*density_space) && is_grid_mapped(*density_space);
+        if (!is_rectilinear(*density_space) && !mapped)
+            throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a rectilinear or a "
+                            "structured mapped geometry");
         PetscInt sw = 0;
         DECLIB_PETSC(DMStagGetStencilWidth(density_space->dm(), &sw));
-        if (sw < 2)
+        const PetscInt need = mapped ? 3 : 2;
+        if (sw < need)
             throw TypeError("DensityWeightedVelocity: the fourth-order face density needs a topology stencil "
-                            "width of at least 2, not " +
+                            "width of at least " +
+                            std::to_string(need) + (mapped ? " on a mapped geometry" : "") + ", not " +
                             std::to_string(sw));
         if (has_open_axis(*density_space) && density_space->cells().complex != Complex::Primal)
             throw TypeError("DensityWeightedVelocity: on a grid with a non-periodic axis the fourth-order face "
@@ -1407,6 +1540,15 @@ Mat DensityWeightedVelocity::assemble_jacobian(const Form& F, const Form& rho, M
                     for (const auto& [gi, dv] : dx) {
                         const FaceWindow& w = win[static_cast<std::size_t>(gi)];
                         for (int m = 0; m < w.cnt; ++m) {
+                            if (g.mapped) {
+                                const CellTerms& T = faces.cell_terms(w.idx[m], w.inner[m]);
+                                for (int t = 0; t < T.cnt; ++t) {
+                                    ri.push_back(fi);
+                                    ci.push_back(T.idx[t]);
+                                    v.push_back(dv * w.w[m] * T.c[t]);
+                                }
+                                continue;
+                            }
                             if (!w.inner[m]) continue;
                             ri.push_back(fi);
                             ci.push_back(w.idx[m]);

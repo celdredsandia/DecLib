@@ -821,7 +821,7 @@ def test_high_order_hodge_star(n):
     topo = dl.StagTopology((6,) * n, boundary=dl.Boundary.PERIODIC, stencil_width=2)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     for order in (4, 6):
-        for variant in dl.HighOrderVariant:
+        for variant in (dl.HighOrderVariant.PAM, dl.HighOrderVariant.FULL):
             h = dl.HodgeOptions.high_order(order, variant)
             for k in range(n + 1):
                 s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)
@@ -862,6 +862,95 @@ def test_high_order_hodge_star_bounded():
             y = dl.HodgeStar(s.range, h)(s(x))
             y.axpy(-(-1) ** (k * (2 - k)), x)
             assert y.norm("max") < 1e-9
+
+
+def test_sbp_hodge_star():
+    # The SBP variant on periodic and bounded grids of both uniform layouts: star star = +-1, the
+    # inverse of the primal 0-form star applied directly, and the codifferential adjoint to d.
+    for layout, order, cells, width in (("uniform_primal", 4, (12, 10), 3), ("uniform_dual", 4, (12, 10), 3),
+                                        ("uniform_primal", 6, (20, 14), 5), ("uniform_dual", 6, (28, 18), 7)):
+        for boundary in (dl.Boundary.PERIODIC, dl.Boundary.GHOSTED):
+            topo = dl.StagTopology(cells, boundary=boundary, stencil_width=width)
+            M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,) * 2))
+            h = dl.HodgeOptions.high_order(order, dl.HighOrderVariant.SBP)
+            for k in range(3):
+                s = dl.HodgeStar(M.space(k, dl.Orientation.STRAIGHT), h)
+                s2 = dl.HodgeStar(s.range, h)
+                assert s.is_sparse and s2.is_sparse == (k == 0)
+                x = random_form(s.domain)
+                y = s2(s(x))
+                y.axpy(-(-1) ** (k * (2 - k)), x)
+                assert y.norm("max") < 1e-8
+            for k in range(2):
+                V, W = M.space(k, dl.Orientation.STRAIGHT), M.space(k + 1, dl.Orientation.STRAIGHT)
+                a, b = random_form(V, 1), random_form(W, 2)
+                lhs = dl.InnerProduct(W, h)(dl.ExteriorDerivative(V)(a), b)
+                rhs = dl.InnerProduct(V, h)(a, dl.codifferential(W, h)(b))
+                assert lhs == pytest.approx(rhs, rel=1e-8, abs=1e-8)
+    # Errors: a shifted layout, too few cells, a narrow stencil, a dual sparse direction.
+    h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+    for layout, cells, width in (("shifted_dual", (12,), 3), ("uniform_primal", (9,), 3),
+                                 ("uniform_primal", (12,), 2)):
+        topo = dl.StagTopology(cells, boundary=dl.Boundary.GHOSTED, stencil_width=width)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=(layout,)))
+        with pytest.raises(TypeError):
+            dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+    flipped = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+    flipped.sparse_from = (None, dl.Complex.DUAL, None, None)
+    topo = dl.StagTopology((12,), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), flipped)
+
+
+def test_sbp_boundary_star_and_data():
+    # The SBP boundary star: sparse and SPD from primal-hosted forms, star star = +-1, and the
+    # pairing of ones with its image the boundary measure. The natural data and the dual-side
+    # reduction of the variant agree with the star of the de Rham map for linear fields.
+    h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+    topo = dl.StagTopology((12, 10), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    for k in range(2):
+        B = M.boundary_space(k, dl.Orientation.STRAIGHT)
+        S = dl.BoundaryHodgeStar(B, h)
+        assert not S.is_diagonal
+        T = dl.BoundaryHodgeStar(S.range, h)
+        x = random_form(B, 3)
+        y = T(S(x))
+        y.axpy(-(-1) ** (k * (1 - k)), x)
+        assert y.norm("max") < 1e-8
+        A = S.assemble()
+        assert (A - A.transpose()).norm() < 1e-12 * A.norm()
+        if k == 0:
+            one = B.zeros()
+            one.vec.set(1.0)
+            assert abs(dl.BoundaryTopologicalPairing(B)(one, S(one)) - 4.0) < 1e-12
+    with pytest.raises(TypeError):
+        dl.BoundaryHodgeStar(dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, layout=("shifted_dual",) * 2))
+                             .boundary_space(0, dl.Orientation.STRAIGHT), h)
+    # Dual-hosted 0-forms: the reduction is the star of the de Rham map of the partner for a
+    # linear field, and the de Rham map for the diagonal star.
+    V = dl.HodgeStar(M.space(2, dl.Orientation.STRAIGHT), h).range
+    P = dl.HodgeStar(V, h).range
+    def lin(x, y):
+        return [0.3 + 0.7 * x - 0.4 * y]
+    got = dl.star_reduction(V, lin, h)
+    want = dl.HodgeStar(P, h)(P.from_function(lin))
+    want.axpy(-1.0, got)
+    assert want.norm("max") < 1e-10
+    plain = dl.star_reduction(V, lin, dl.HodgeScheme.DIAGONAL)
+    plain.axpy(-1.0, V.from_function(lin))
+    assert plain.norm("max") < 1e-12
+    # Natural data with a scheme: the de Rham map for the diagonal star, norm-weighted values
+    # for the SBP variant.
+    w = V.zeros()
+    w.set_boundary_values(dl.BoundaryRegion.all(), lin, scheme=dl.HodgeScheme.DIAGONAL)
+    r = V.zeros()
+    r.set_boundary_values(dl.BoundaryRegion.all(), lin)
+    assert np.abs(w.boundary_values().to_numpy() - r.boundary_values().to_numpy()).max() < 1e-14
+    s = V.zeros()
+    s.set_boundary_values(dl.BoundaryRegion.all(), lin, scheme=h)
+    assert np.abs(s.boundary_values().to_numpy()).max() > 0
 
 
 def test_high_order_hodge_star_errors():
@@ -1045,6 +1134,20 @@ def test_curvilinear_interior_product():
         for r in (dl.Reconstruction.CENTERED, dl.Reconstruction.WENO5):
             out = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(r))(X, a)
             assert out.vec.array == pytest.approx(want, abs=1e-12)
+
+
+def test_curvilinear_velocity_gradient():
+    # Affine X = B x on a sheared grid with walls: reference differences of
+    # the Piola proxy and the chain rule with J^{-1} give B on every cell.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    B = np.array([[0.1, -0.7], [0.5, -0.3]])
+    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.GHOSTED)
+    geom = dl.AnalyticGeometry(topo, lambda xi: xi @ A.T, jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0))
+    M = dl.DiscreteManifold(topo, geom)
+    XS = M.space(0, dl.Orientation.STRAIGHT, dl.Bundle.tangent(2))
+    X = XS.from_vector_field(lambda x, y: (B[0, 0] * x + B[0, 1] * y, B[1, 0] * x + B[1, 1] * y))
+    g = dl.VelocityGradient(XS, M.space(0, dl.Orientation.STRAIGHT))(X)
+    assert g.vec.array.reshape(-1, 4) == pytest.approx(np.tile(B.ravel(), (g.vec.array.size // 4, 1)), abs=1e-10)
 
 
 def test_galerkin_hodge_star():

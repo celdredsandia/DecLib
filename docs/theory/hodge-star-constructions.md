@@ -5,7 +5,7 @@ This page sets out the ways to build one from a basis on each grid, when
 those ways give the same matrix, and why a star of order higher than two
 cannot be sparse, symmetric and a map between cell integrals all at once on
 a curvilinear or bounded grid. It ends with where each star of DecLib++
-sits, including the ones that are not implemented yet. The stars themselves are described in
+sits. The stars themselves are described in
 {doc}`../user-guide/linear-operators`.
 
 ## Setting
@@ -314,12 +314,12 @@ dual cochains hold.
   - cell pairing
   - cell integrals
   - 2; 3 on the shifted layouts with Dirichlet data
-* - High order, `Sbp` (not implemented yet)
+* - High order, `Sbp`
   - mass, by quadrature
   - yes
   - cell pairing
   - norm-weighted values
-  - 3 at order 4, 4 at order 6
+  - 3 at order 4, 4 at order 6 (0-forms)
 * - Galerkin, orders 4 and 6, `Mass`
   - mass
   - yes
@@ -334,8 +334,7 @@ dual cochains hold.
   - 4 and 6 (dual-hosted; metric side through the mass system)
 ```
 
-The orders of the stars that are not implemented yet come from one- and
-two-dimensional studies. For every scheme with a sparse star, only one star of each primal-dual pair is the sparse matrix.
+For every scheme with a sparse star, only one star of each primal-dual pair is the sparse matrix.
 The other is its exact inverse up to sign, applied by a solve, so that
 $\star\star = (-1)^{k(n-k)}$ holds as it does under exact commuting.
 
@@ -394,15 +393,15 @@ the value at the centre.
 
 ### The summation-by-parts variant
 
-Not implemented yet. The variant `Sbp` of the high-order star takes the
-other route at a wall, the summation-by-parts closure described above, on
+The variant `Sbp` of the high-order star (see the user guide, "Summation-by-parts
+high-order stars") takes the other route at a wall, the summation-by-parts closure described above, on
 rectilinear grids with the uniform primal or uniform dual
 layout. Along each axis it has two factors:
 
 - on an axis the primal cell does not span, the diagonal node norm $H_v$,
-  whose weights next to a wall replace the dual cell lengths
-  ($h\,(17/48,\ 59/48,\ 43/48,\ 49/48)$ at order 4 on the uniform primal
-  layout);
+  whose weights next to a wall replace the dual cell lengths (about
+  $h\,(0.37,\ 1.18,\ 0.95,\ 1.01,\ 1.00)$ at order 4 on the uniform
+  primal layout, the least stiff of the admissible blocks);
 - on an axis the primal cell spans, $A = S^T H_c S$, with $S$ the
   reconstruction from edge integrals to point values. In the interior $S$
   is the deconvolution stencil above divided by $h$, so $A$ is that
@@ -411,19 +410,26 @@ layout. Along each axis it has two factors:
 The star is the tensor product of the factors, symmetric positive definite
 by construction, and the discrete Gauss theorem holds with the exact
 boundary term. The gradient and divergence it builds are of order 2 next to
-a wall at interior order 4, and of order 3 at interior order 6. In one-
-and two-dimensional studies the Poisson problem for 0-forms then
-converges at orders 3 and 4, with Dirichlet and with Neumann data.
+a wall at interior order 4, and of order 3 at interior order 6. The
+Poisson problem for 0-forms then converges at orders 3 and 4, with
+Dirichlet and with Neumann data, in one, two and three dimensions. The
+1-form Hodge Laplacian with nonzero wall data converges at orders 2 and 3.
 
 What it gives up is the third property, more visibly than a Galerkin star
 does. Applied to exact cell integrals, the star matches the integrals over
 the dual cells to second order in the interior and to first order next to
-a wall; at the wall vertex the weight is $17/48\,h$ where the half dual
-cell measures $h/2$. Its dual cochains are norm-weighted values: the star
-of the primal reduction of the Hodge dual. Primal cochains stay cell
-integrals, so the variant suits problems posed on the primal grid. A
-dual-hosted problem set up with the de Rham map of the dual grid is first
-order; set up with the norm-weighted reduction it has the orders above.
+a wall; at the wall vertex the weight is about $0.37\,h$ where the half
+dual cell measures $h/2$. Its dual cochains are norm-weighted values. Along
+an axis the primal cell spans, the natural reading is $S^T H_c$ applied to
+point values of the Hodge dual (the point norm on cell centres and walls),
+not $A$ applied to its edge integrals: the two differ by
+$S^T H_c (S I - P)$, with $I$ the edge integrals and $P$ the point values,
+and $S I - P$ is the truncation error of the reconstruction, largest next
+to a wall. Primal cochains stay cell integrals, so
+the variant suits problems posed on the primal grid. A dual-hosted 0-form
+problem set up with the de Rham map of the dual grid is first order; with
+$A$ applied to edge integrals it is of order 2 and 3; with the point
+reduction (`star_reduction`) it is of order 3 and 4.
 
 ### The mimetic Galerkin difference stars
 

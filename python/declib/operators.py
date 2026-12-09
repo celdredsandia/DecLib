@@ -6,6 +6,7 @@ import builtins
 import dataclasses
 import enum
 import math
+from collections.abc import Callable
 
 from declib import _core
 from declib.core import Complex, Orientation
@@ -237,6 +238,13 @@ class HighOrderVariant(enum.Enum):
     """Deconvolve along the source cell's axes only, giving the point value at the target cell's centre times its measure."""
     FULL = "full"
     """Also convolve along the target cell's axes, giving the integral over the target cell to the order."""
+    SBP = "sbp"
+    """The norm weights of staggered summation-by-parts operators (interior order 4 or 6, wall order 2
+    or 3): an edge factor on the axes the primal source cell spans and a diagonal vertex factor on the
+    others, as a tensor product. Sparse from the primal complex only; non-periodic axes need the
+    ``uniform_primal`` or ``uniform_dual`` layout, at least 10 cells (order 4), 14 or 18 (order 6,
+    ``uniform_primal`` or ``uniform_dual``), and a topology stencil width of 3, 5 or 7. Its dual cochains
+    are norm-weighted values, not dual cell integrals. See :cpp:enumerator:`declib::HighOrderVariant::Sbp`."""
 
 
 class GalerkinVariant(enum.Enum):
@@ -274,8 +282,9 @@ class HodgeOptions:
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
     its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
     direction whose source cells span more axes, primal to dual on a tie; for
-    :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC` and
-    :attr:`HodgeScheme.METRIC_AVERAGED` primal to dual for every pair."""
+    :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC`,
+    :attr:`HodgeScheme.METRIC_AVERAGED` and :attr:`HighOrderVariant.SBP` primal to dual for every
+    pair (the SBP variant accepts no other choice)."""
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
@@ -370,6 +379,14 @@ class HodgeStar(LinearOperator):
         self.material = material
         self._impl = _core.HodgeStar(domain._impl, _hodge(scheme), material._impl if material else None)
 
+    @property
+    def is_sparse(self) -> bool:
+        """Whether this star is applied directly (a stencil or sparse matrix), not by a solve.
+
+        Mirror of :cpp:func:`declib::HodgeStar::is_sparse`.
+        """
+        return _core.hodge_star_is_sparse(self._impl)
+
     def mass(self) -> LinearOperator:
         """The sparse star :math:`D M` of this pair. Mirror of :cpp:func:`declib::HodgeStar::mass`.
 
@@ -394,6 +411,37 @@ class HodgeStar(LinearOperator):
         primal = self.domain.complex is Complex.PRIMAL
         p, d = (self.domain, self.range) if primal else (self.range, self.domain)
         return _Wrapped(p, d, impl)
+
+
+def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | HodgeOptions,
+                   kind: FieldKind = FieldKind.COMPONENTS, order: int = 4) -> Form:
+    """The values of a field on ``space`` as the Hodge stars of ``scheme`` read them.
+
+    The star of the de Rham map of the Hodge dual of ``omega`` on the partner
+    space (degree :math:`n-k`, opposite orientation, the other complex),
+    with the Hodge dual taken in the Cartesian metric (rectilinear
+    geometries only). For the SBP variant of the high-order star and a space
+    hosted on the dual complex: point values weighted by :math:`S^T H_c`
+    along the axes the partner cells span and by the vertex factor
+    :math:`H_n h` along the others, the norm-weighted values its dual
+    cochains are. Mirror of :cpp:func:`declib::star_reduction`.
+
+    Parameters
+    ----------
+    space : FormSpace
+        Domain space of :math:`k`-forms on either complex.
+    omega : callable
+        ``omega(*x)`` returns values at the point ``x``, as for
+        :meth:`~declib.forms.FormSpace.from_function`.
+    scheme : HodgeScheme or HodgeOptions
+        The stars of the partner pair.
+    kind : FieldKind, optional
+        How ``omega`` is read, ``FieldKind.COMPONENTS`` by default.
+    order : int, default 4
+        Quadrature degree of the de Rham map.
+    """
+    impl = _core.star_reduction(space._impl, omega, kind.value, _hodge(scheme), order)
+    return Form._from_impl(space, impl)
 
 
 class TopologicalPairing:
@@ -555,8 +603,13 @@ class VelocityGradient(LinearOperator):
     and values in ``Bundle.trivial(n * n)`` (scalar in 1D), with
     :math:`\partial_b X^a` at component ``a * n + b``. The values are point
     values at the cell centers. Second order on uniform grids and exact for
-    affine :math:`X`; periodic grids only. :class:`LieDerivative` uses it
-    for forms valued in the tangent and cotangent bundles.
+    affine :math:`X`, up to the boundary. On a
+    :class:`~declib.geometry.MappedGeometry` the differences are taken on the
+    reference grid and the chain rule with the inverse Jacobian of the map
+    gives the physical gradient: second order on smooth maps, exact for
+    affine :math:`X` on affine maps.
+    :class:`LieDerivative` uses it for forms valued in the tangent and
+    cotangent bundles.
 
     Parameters
     ----------
@@ -613,8 +666,13 @@ class BoundaryHodgeStar(LinearOperator):
     geometric and metric-averaged schemes give the codimension-1 star of the
     same scheme on curved or non-orthogonal boundaries: a sparse symmetric
     positive definite matrix from primal-hosted forms, its inverse (a CG
-    solve) from dual-hosted ones. A domain space may be passed for its
-    boundary space.
+    solve) from dual-hosted ones. The SBP variant of the high-order star
+    (``HodgeOptions.high_order(order, HighOrderVariant.SBP)``) gives, on
+    each face, the tensor product of its edge and vertex factors along the
+    tangential axes: sparse and symmetric positive definite from
+    primal-hosted forms of every degree, a CG solve the other way
+    (rectilinear geometries, uniform layouts). A domain space may be passed
+    for its boundary space.
 
     Parameters
     ----------
@@ -1381,9 +1439,12 @@ class DensityWeightedVelocity:
     either side, so that :math:`i_X \\rho = F` for the centered scheme.
 
     With ``order=4`` the face density is a fourth-order average over the
-    face and :math:`X` the fourth-order average of :math:`u \\cdot n` (uniform
-    geometries, a stencil width of at least 2, and on open grids a density on
-    the primal complex).
+    face and :math:`X` the fourth-order average of :math:`u \\cdot n`
+    (rectilinear geometries with a stencil width of at least 2, structured
+    mapped geometries with at least 3, and on open grids a density on the
+    primal complex). On a mapped geometry the face density is interpolated on
+    the reference grid, from the reference averages of the physical density,
+    corrected for the variation of :math:`\\det J`.
 
     Parameters
     ----------

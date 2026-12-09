@@ -36,14 +36,18 @@ machines with fewer cores.
    2D), discrete geometric and metric-averaged
    stars (with and without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
-   bundle-valued) with their codifferentials and Hodge Laplacians, and
+   bundle-valued) with their codifferentials and Hodge Laplacians, the
+   ``Sbp`` high-order stars (orders 4 and 6, periodic and both uniform
+   layouts, 1D–3D) with their codifferentials and Hodge Laplacians and,
+   on the bounded grids, their boundary stars (every degree and host), and
    the weighted mass, codifferential and Hodge Laplacian, the boundary stars
    of the Galerkin, discrete geometric and metric-averaged schemes on a
    sheared box (sparse direction assembled, inverse matrix free), the velocity
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
-   data) on open grids, interior products and Lie derivatives on a curved
-   periodic map and the polar annulus (both velocity representations),
+   data) on open grids, interior products, Lie derivatives (also of vector
+   0-forms) and the velocity gradient on a curved periodic map and the
+   polar annulus (both velocity representations),
    pointwise maps, the partial derivatives of
    pointwise binary operations and diagonal operators, and composed
    operators (as linear, bilinear and nonlinear operators, partial
@@ -126,6 +130,17 @@ machines with fewer cores.
    order 4 or 6, wall rows second order, wall vertex rows first order) and
    their third-order Poisson problem, and the ``TypeError`` cases (stencil
    width, too few cells on a shifted axis).
+   For the ``Sbp`` variant (``SbpHodgeStar.*``): the generated tables
+   (symmetric positive definite edge factor, positive vertex weights, the
+   summation-by-parts identity :math:`d^T A\, d\, u = -H_n u'' + B u'` with
+   :math:`B = \operatorname{diag}(-1, 0, \dots, 0, 1)` for :math:`u = x^m`, exactly, for degrees up to half the order
+   on every row and up to the order on interior rows), the one-dimensional factors (vertex weights summing to
+   the length, wall weight :math:`H_{n,0}h`), :math:`\star\star = \pm 1`,
+   which directions are sparse (every primal-sourced star and the inverse
+   of the diagonal vertex star), symmetry and positivity, the adjoint
+   codifferential on periodic, bounded and mixed grids of both uniform
+   layouts, and the ``TypeError`` cases (shifted layouts, a dual sparse
+   direction, too few cells, a narrow stencil).
 ``test_galerkin_star.cpp``
    The Galerkin Hodge star on rectilinear grids (periodic, bounded with
    uniform dual cells) and mapped geometries (a periodic analytic sine
@@ -246,7 +261,17 @@ machines with fewer cores.
    second order, WENO5 with fourth-order velocities above 2.7), on the
    cylinder in 3D, and of the Lie derivative on the annulus; the total of
    :math:`L_X \rho` vanishing on a periodic curved grid; and the adjoint
-   fiber term doing no work on the velocity.
+   fiber term doing no work on the velocity. The velocity gradient on
+   mapped geometries: exact for affine fields on a sheared grid with walls
+   (every target space, both mappings and representations), second order on
+   the perturbed periodic map and above 1.4 (the walls) on the annulus, and
+   :math:`L_X Y = [X, Y]` for vector 0-forms (exact for affine :math:`X` and
+   constant :math:`Y` with every reconstruction, converging on the
+   annulus). The fourth-order face density of
+   :cpp:class:`declib::DensityWeightedVelocity` on mapped geometries
+   (fourth order on the perturbed map and the annulus, rates printed), its
+   Jacobian against a Taylor expansion, and the stencil width of 3 it
+   needs there.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
@@ -357,6 +382,24 @@ machines with fewer cores.
    converge at the expected rates (second order in :math:`L^2` and max norms
    on the primal complex, :math:`3/2` and 1 for the half cells of the dual
    complex), with and without materials.
+``test_sbp_star.cpp``
+   The boundary star, natural data, dual reduction and accuracy of the
+   ``Sbp`` variant: boundary :math:`\star\star = \pm 1`, symmetry and
+   positivity, assembly against application and :math:`\langle 1, \star
+   1\rangle_\partial` equal to the boundary measure (1D–3D, both mappings
+   and orientations, both uniform layouts and a mixed grid, orders 4 and
+   6), and its ``TypeError`` cases; ``set_boundary_values`` with options
+   (the de Rham map for other schemes and in 1D, face totals of a constant
+   equal to the de Rham map's, only the faces of the region);
+   ``star_reduction`` (the star of the de Rham map for the diagonal star,
+   and agreement with it for linear fields for ``Sbp``); and measured rates
+   on two grids: primal-hosted 0-form Poisson with Dirichlet and Neumann
+   data (above 2.7 at order 4, 3.6 at order 6), the 2D 1-form Hodge
+   Laplacian with nonzero essential or natural data on every face (above
+   1.8 and 2.6), and dual-hosted 0-form Poisson with ``star_reduction``
+   data (above 2.3 and 3.6; below 1.5 with de Rham data). Grids are raised
+   to hold the stencil width on every rank. ``sep_form.hpp`` holds the
+   separable test fields shared with ``test_natural_conditions.cpp``.
 ``test_solvers.cpp``
    Linear problems and solvers: essential conditions hold exactly and the
    equations hold elsewhere (Poisson in 1D–3D, both mappings, assembled and
@@ -529,6 +572,12 @@ without the map, Piola proxies of constant fields, and
 analytic mesh, its NumPy map and Jacobian equal the library's (across the
 seam and beyond the walls), measures tile the annulus, ``post.proxy`` equals
 the C++ ``ProxyReconstruction`` on the curved grid, and the 2D plots draw it.
+``test_sbp_hodge_star`` checks the ``SBP`` high-order variant through the
+bindings: :math:`\star\star = \pm 1`, ``HodgeStar.is_sparse``, the adjoint
+codifferential, and the ``TypeError`` cases;
+``test_sbp_boundary_star_and_data`` its boundary star (symmetric, assembled,
+:math:`\star\star = \pm 1`, the perimeter), ``star_reduction`` and
+``set_boundary_values`` with a scheme.
 
 ``python/tests/test_contract.py`` checks the capability contract through the
 Python interface (transposes, ``assemble_transpose``, ``assemble_into``,
