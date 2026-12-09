@@ -296,6 +296,65 @@ class AnalyticGeometry(MappedGeometry):
         """Whether a Jacobian was given (``False``: finite differences of the map)."""
         return bool(self._impl.mapped_extent()[3])
 
+    @classmethod
+    def separable(cls, topology: StagTopology, maps: Sequence[Callable[[float], float]],
+                  derivatives: Sequence[Callable[[float], float]] | None = None,
+                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
+                  layout: Sequence[AxisLayout | str] | None = None,
+                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> AnalyticGeometry:
+        """A separable map ``x_a = f_a(xi_a)``: a stretched rectilinear grid.
+
+        Mirror of :cpp:func:`declib::stag::AnalyticGeometry::separable`. The
+        map is declared orthogonal (the diagonal Hodge star applies, with
+        materials), its measures are exact products of the 1D lengths
+        ``f_a(xi_1) - f_a(xi_0)``, and checkpoints write its vertex planes.
+
+        Parameters
+        ----------
+        topology : StagTopology
+            The structured complex.
+        maps : sequence of callable
+            One increasing scalar function ``f_a(t)`` per axis, called once per
+            point. On a periodic axis ``f_a(t + L_a) - f_a(t)`` must be constant.
+        derivatives : sequence of callable, optional
+            Their derivatives; default: sixth-order central differences.
+        lengths, origin, layout, dual_placement
+            As for :class:`AnalyticGeometry`.
+
+        Raises
+        ------
+        RuntimeError
+            If a function is not increasing at a reference cell centre, or as
+            :class:`AnalyticGeometry`.
+        """
+        n = topology.dimension
+        if len(maps) != n:
+            raise ValueError(f"give one function per axis ({n})")
+        lengths, origin, layout, placement = _reference_options(topology, lengths, origin, layout, dual_placement)
+        impl = _core.SeparableGeometry(topology._impl, list(maps), [] if derivatives is None else list(derivatives),
+                                       lengths, origin, layout, placement)
+        return cls._from_impl(topology, impl)
+
+    @property
+    def is_separable(self) -> bool:
+        """Whether the map was built by :meth:`separable`."""
+        return self._impl.separable_planes() is not None
+
+    def vertex_planes(self, axis: int) -> np.ndarray:
+        """The physical coordinates of the vertex planes along ``axis`` of a separable map.
+
+        Mirror of :cpp:func:`declib::stag::AnalyticGeometry::vertex_planes`.
+
+        Raises
+        ------
+        ValueError
+            If the map is not separable.
+        """
+        planes = self._impl.separable_planes()
+        if planes is None:
+            raise ValueError("the map is not separable")
+        return np.asarray(planes[axis])
+
 
 class PolynomialGeometry(MappedGeometry):
     """Curvilinear geometry from continuous piecewise-polynomial (CG) coordinates of degree 1, 2 or 3.

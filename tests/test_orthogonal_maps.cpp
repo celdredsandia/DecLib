@@ -5,6 +5,7 @@
 // with materials on the polar annulus.
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -273,6 +274,55 @@ TEST(OrthogonalMaps, OnlyAnalyticMapsAreOrthogonal)
 
 namespace {
 
+// Sum of a cell field over the owned cells of its family.
+Real owned_sum(const CellField& f, int n, int ks)
+{
+    DM dm;
+    VecGetDM(f.local_vec(), &dm);
+    const auto layout = stag::detail::local_layout(dm);
+    const auto slots = stag::detail::slots_of(dm, n);
+    const PetscScalar* a;
+    VecGetArrayRead(f.local_vec(), &a);
+    Real total = 0;
+    for (unsigned mask = 0; mask < (1u << n); ++mask) {
+        if (std::popcount(mask) != ks) continue;
+        const int slot = slots.s[stag::detail::stratum_index(mask, n)][0];
+        const auto box = stag::detail::owned_cells(dm, mask);
+        for (int k = box.lo[2]; k < box.hi[2]; ++k)
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) total += a[layout.index(i, j, k, slot)];
+    }
+    VecRestoreArrayRead(f.local_vec(), &a);
+    Real sum = 0;
+    MPI_Allreduce(&total, &sum, 1, MPIU_REAL, MPI_SUM, PETSC_COMM_WORLD);
+    return sum;
+}
+
+// The stretching x = xi + 0.15 sin(2 pi xi) / (2 pi) of [0, 1] (increasing, fixes 0 and 1).
+Real stretch(Real t) { return t + 0.15 * std::sin(2 * test::pi * t) / (2 * test::pi); }
+Real stretch_d(Real t) { return 1 + 0.15 * std::cos(2 * test::pi * t); }
+
+// The separable stretched box: x_a = stretch(xi_a), periodic axes shifted by 1.
+std::shared_ptr<const DiscreteManifold> stretched_manifold(int n, std::array<bool, 3> per, std::array<PetscInt, 3> N,
+                                                         bool derivatives = true)
+{
+    auto build = [&]<int Dim>() -> std::shared_ptr<const DiscreteManifold> {
+        auto topo = topology<Dim>(per, N);
+        std::array<typename stag::AnalyticGeometry<Dim>::AxisMap, Dim> axes;
+        for (int a = 0; a < Dim; ++a) {
+            axes[a].f = stretch;
+            if (derivatives) axes[a].derivative = stretch_d;
+        }
+        return DiscreteManifold::create(topo, stag::AnalyticGeometry<Dim>::separable(topo, axes),
+                                        GridMapping::straight_on_primal());
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
 // -div(K grad u) = f on the annulus (2D) or the cylindrical shell (3D) with
 // u = prod sin(pi x_a + 1/2) and the tensor K = k_t I + (k_r - k_t) r r^T
 // (radial and tangential components along the grid lines, k_z = k_t), or a
@@ -280,6 +330,7 @@ namespace {
 struct Problem {
     int n;
     bool scalar;
+    bool box = false; // stretched box: K = diag(kr, kt, kt) along the axes
     Real kr = 2.0, kt = 0.5;
 
     Real w(const Real* x) const { return 1 + 0.25 * x[0] * x[1]; }
@@ -319,6 +370,7 @@ struct Problem {
             for (int a = 0; a < n; ++a) s += gw[a] * g[a];
             return -s;
         }
+        if (box) return -(kr * H[0][0] + kt * (lap - H[0][0]));
         const Real r = std::hypot(x[0], x[1]);
         const Real e[2] = {x[0] / r, x[1] / r};
         Real eHe = 0, eg = 0;
@@ -332,15 +384,16 @@ struct Problem {
 
 // Primal-hosted 0-forms with Dirichlet data: -d~ star_1^K d u = star_0 f,
 // both stars of `scheme` (sparse from the primal complex).
-Real annulus_poisson_error(int n, PetscInt N, HodgeScheme scheme, bool scalar)
+Real annulus_poisson_error(int n, PetscInt N, HodgeScheme scheme, bool scalar, bool box = false)
 {
     const std::array<PetscInt, 3> nn{N, N, N};
-    const auto M = analytic_manifold(n, {false, false, false}, [&](auto& o) {
-        annulus(n, o);
-        o.map = polar(n);
-        o.orthogonal = true;
-    }, nn);
-    const Problem pb{n, scalar};
+    const auto M = box ? stretched_manifold(n, {false, false, false}, nn)
+                       : analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                             annulus(n, o);
+                             o.map = polar(n);
+                             o.orthogonal = true;
+                         }, nn);
+    const Problem pb{n, scalar, box};
     auto exact = [pb](std::span<const Real> x, std::span<Scalar> v) {
         Real g[3], H[3][3], u;
         pb.grad(x.data(), g, H, u);
@@ -399,4 +452,90 @@ TEST(OrthogonalMaps, PoissonWithMaterialsConverges)
                 // 1.69 for the Galerkin star with the scalar on the coarse 3D shell (6 to 12 cells).
                 EXPECT_GT(rate, n == 2 ? 1.85 : 1.6) << what;
             }
+}
+
+// The Poisson problem on the stretched box with the diagonal star carrying a
+// smooth scalar or a diagonal tensor converges at second order.
+TEST(OrthogonalMaps, PoissonOnStretchedBoxConverges)
+{
+    for (int n = 2; n <= 3; ++n)
+        for (bool scalar : {true, false}) {
+            const PetscInt N0 = n == 2 ? 8 : 6;
+            const Real e1 = annulus_poisson_error(n, N0, HodgeScheme::Diagonal, scalar, true);
+            const Real e2 = annulus_poisson_error(n, 2 * N0, HodgeScheme::Diagonal, scalar, true);
+            const Real rate = std::log2(e1 / e2);
+            const std::string what = "n=" + std::to_string(n) + (scalar ? " scalar" : " tensor");
+            std::printf("stretched box poisson %s: %.3e %.3e rate %.2f\n", what.c_str(), e1, e2, rate);
+            EXPECT_GT(rate, 1.8) << what;
+        }
+}
+
+// Separable maps: exact measures (products of 1D lengths, the primal
+// n-cells tile the box, dual edges join the images of the reference
+// centres), the same measures as the general analytic map up to
+// quadrature error, vertex planes, the diagonal boundary star (boundary dual
+// cells add up to the boundary area), and validation.
+TEST(OrthogonalMaps, SeparableMaps)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false}) {
+            const std::array<bool, 3> per{periodic, periodic, periodic};
+            const auto S = stretched_manifold(n, per, cells);
+            const auto F = stretched_manifold(n, per, cells, false); // derivatives by differences
+            const auto A = analytic_manifold(n, per, [n](auto& o) {
+                o.map = per_point(n, [n](const Real* xi, Real* x) {
+                    for (int a = 0; a < n; ++a) x[a] = stretch(xi[a]);
+                }, n);
+                o.orthogonal = true;
+            });
+            ASSERT_TRUE(S->geometry().is_orthogonal());
+            const std::string where = "n=" + std::to_string(n) + (periodic ? " periodic" : " bounded");
+            for (Complex c : {Complex::Primal, Complex::Dual})
+                for (int k = 0; k <= n; ++k) {
+                    Vec ms = S->geometry().measure({c, k}).local_vec(), ma = A->geometry().measure({c, k}).local_vec(),
+                        mf = F->geometry().measure({c, k}).local_vec();
+                    Vec t;
+                    VecDuplicate(ms, &t);
+                    VecWAXPY(t, -1, ma, ms);
+                    Real e, m;
+                    VecNorm(t, NORM_INFINITY, &e);
+                    VecNorm(ms, NORM_INFINITY, &m);
+                    EXPECT_LT(e, 1e-7 * m) << where << " k=" << k; // quadrature and differenced J of A
+                    VecWAXPY(t, -1, mf, ms);
+                    VecNorm(t, NORM_INFINITY, &e);
+                    EXPECT_LT(e, 1e-14 * m) << where << " k=" << k << " (measures do not use derivatives)";
+                    VecDestroy(&t);
+                }
+            // Owned primal n-cells tile [0, 1]^n.
+            EXPECT_NEAR(owned_sum(S->geometry().measure({Complex::Primal, n}), n, n), 1.0, 1e-13) << where;
+            if (n >= 2 && !periodic) {
+                const auto Vb = S->boundary_space(0, Orientation::Straight);
+                Scalar perim;
+                VecSum(dynamic_cast<const BoundaryFormSpace&>(*Vb).dual_measures(), &perim);
+                EXPECT_NEAR(perim, n == 2 ? 4.0 : 6.0, 1e-12) << where;
+                EXPECT_NO_THROW((void)BoundaryHodgeStar::create(Vb, HodgeScheme::Diagonal)) << where;
+            }
+        }
+    {
+        // Vertex planes and validation.
+        auto topo = topology<2>({false, true, false});
+        std::array<stag::AnalyticGeometry<2>::AxisMap, 2> axes;
+        axes[0].f = stretch;
+        axes[1].f = [](Real t) { return 2 * t; };
+        const auto G = stag::AnalyticGeometry<2>::separable(topo, axes);
+        EXPECT_TRUE(G->is_separable());
+        const auto planes = G->vertex_planes(1);
+        ASSERT_EQ(planes.size(), static_cast<std::size_t>(cells[1] + 1));
+        for (std::size_t i = 0; i < planes.size(); ++i)
+            EXPECT_NEAR(planes[i], 2.0 * static_cast<Real>(i) / cells[1], 1e-12);
+        axes[0].f = [](Real t) { return -t; };
+        EXPECT_THROW((void)stag::AnalyticGeometry<2>::separable(topo, axes), Error);
+        axes[0].f = nullptr;
+        EXPECT_THROW((void)stag::AnalyticGeometry<2>::separable(topo, axes), Error);
+        typename stag::AnalyticGeometry<2>::Options o;
+        o.map = polar(2);
+        annulus(2, o);
+        EXPECT_THROW((void)stag::AnalyticGeometry<2>::create(topology<2>({false, false, false}), o)->vertex_planes(0),
+                     Error);
+    }
 }

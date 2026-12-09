@@ -507,6 +507,10 @@ const CellField& GridMappedGeometry<Dim>::measure(CellSet cells) const
                 }
                 batch.clear();
                 first.clear();
+                // Barycentric dual cells are patches through the barycentres, not images of reference cells.
+                const bool exact = static_cast<bool>(separable_axes_[0]) &&
+                                   (cells.complex == Complex::Primal ||
+                                    ref_.dual_placement == DualPlacement::ReferenceCentre);
                 for (int i = g.g0[0]; i < g.g0[0] + g.gn[0]; ++i) {
                     const int idx[3] = {i, j, k};
                     double lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
@@ -522,9 +526,18 @@ const CellField& GridMappedGeometry<Dim>::measure(CellSet cells) const
                             (idx[ax] < 0 || idx[ax] >= axes_[ax].N))
                             lo[ax] = hi[ax] = idx[ax] < 0 ? axes_[ax].low() : axes_[ax].high();
                     }
+                    if (exact) {
+                        // A separable map: the product of the 1D lengths.
+                        Real m = 1;
+                        for (int ax = 0; ax < Dim; ++ax)
+                            if ((span >> ax) & 1u) m *= std::abs(separable_axes_[ax](hi[ax]) - separable_axes_[ax](lo[ax]));
+                        a[layout.index(i, j, k, slot)] = m;
+                        continue;
+                    }
                     first.push_back(batch.size());
                     acc.append_cell(span, cells.complex, lo, hi, qx, qw, batch);
                 }
+                if (exact) continue;
                 first.push_back(batch.size());
                 acc.finish(batch);
                 for (int ii = 0; ii < g.gn[0]; ++ii) {

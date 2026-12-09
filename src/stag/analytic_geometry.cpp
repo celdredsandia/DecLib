@@ -1,5 +1,6 @@
 #include "declib/stag/analytic_geometry.hpp"
 
+#include <string>
 #include <vector>
 
 #include "declib/core/error.hpp"
@@ -38,6 +39,63 @@ std::shared_ptr<const AnalyticGeometry<Dim>> AnalyticGeometry<Dim>::create(std::
     auto g = std::shared_ptr<AnalyticGeometry<Dim>>(new AnalyticGeometry<Dim>(std::move(topology), options));
     g->validate(true);
     return g;
+}
+
+template <int Dim>
+std::shared_ptr<const AnalyticGeometry<Dim>>
+AnalyticGeometry<Dim>::separable(std::shared_ptr<const Topology<Dim>> topology, const std::array<AxisMap, Dim>& axes,
+                                 Options options)
+{
+    if (!topology) throw Error("AnalyticGeometry::separable: null topology");
+    std::array<AxisMap, Dim> am = axes;
+    for (int a = 0; a < Dim; ++a) {
+        if (!am[a].f) throw Error("AnalyticGeometry::separable: the function of axis " + std::to_string(a) + " is missing");
+        if (!am[a].derivative) {
+            // Sixth-order central difference with step 2e-3 L_a.
+            const Real L = options.lengths[a] == 0 ? Real(1) : options.lengths[a];
+            const Real h = Real(2e-3) * L;
+            am[a].derivative = [f = am[a].f, h](Real x) {
+                return (-f(x - 3 * h) + 9 * f(x - 2 * h) - 45 * f(x - h) + 45 * f(x + h) - 9 * f(x + 2 * h) +
+                        f(x + 3 * h)) /
+                       (60 * h);
+            };
+        }
+    }
+    options.map = [am](std::span<const Real> xi, std::span<Real> x) {
+        for (std::size_t p = 0; p < xi.size() / Dim; ++p)
+            for (int a = 0; a < Dim; ++a) x[p * Dim + a] = am[a].f(xi[p * Dim + a]);
+    };
+    options.jacobian = [am](std::span<const Real> xi, std::span<Real> J) {
+        for (std::size_t p = 0; p < xi.size() / Dim; ++p)
+            for (int a = 0; a < Dim; ++a)
+                for (int b = 0; b < Dim; ++b)
+                    J[p * Dim * Dim + a * Dim + b] = a == b ? am[a].derivative(xi[p * Dim + a]) : Real(0);
+    };
+    options.orthogonal = true;
+    auto g = std::shared_ptr<AnalyticGeometry<Dim>>(new AnalyticGeometry<Dim>(std::move(topology), options));
+    g->separable_ = true;
+    g->axis_maps_ = am;
+    for (int a = 0; a < Dim; ++a) {
+        g->separable_axes_[a] = am[a].f;
+        const AxisGrid& ag = g->axes_[a];
+        for (int i = 0; i < ag.N; ++i)
+            if (!(am[a].derivative(ag.centre(i)) > 0))
+                throw Error("AnalyticGeometry::separable: the function of axis " + std::to_string(a) +
+                            " must be increasing (f' > 0 at every reference cell centre)");
+    }
+    g->validate(true);
+    return g;
+}
+
+template <int Dim>
+std::vector<Real> AnalyticGeometry<Dim>::vertex_planes(int axis) const
+{
+    if (!separable_) throw Error("AnalyticGeometry::vertex_planes: the map is not separable");
+    if (axis < 0 || axis >= Dim) throw Error("AnalyticGeometry::vertex_planes: axis out of range");
+    const AxisGrid& g = this->axes_[axis];
+    std::vector<Real> out(static_cast<std::size_t>(g.N) + 1);
+    for (int i = 0; i <= g.N; ++i) out[static_cast<std::size_t>(i)] = axis_maps_[axis].f(g.vertex(i));
+    return out;
 }
 
 template <int Dim>

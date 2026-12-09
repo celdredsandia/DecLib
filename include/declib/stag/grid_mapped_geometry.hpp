@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -194,6 +195,9 @@ protected:
     ReferenceGrid<Dim> ref_;
     std::array<AxisGrid, Dim> axes_;
     std::array<std::array<Real, Dim>, Dim> shifts_{};
+    /// The per-axis maps of a separable map (empty otherwise): measures are
+    /// then exact products of 1D lengths.
+    std::array<std::function<Real(Real)>, Dim> separable_axes_{};
     bool piecewise_ = false;
     bool orthogonal_ = false;
     const char* who_;

@@ -110,6 +110,8 @@ struct MeshInfo {
     Real checksum = 0;                    // mapped: fingerprint of the map (sum of weighted point images)
     bool barycentric = false;             // mapped: barycentric dual placement
     int degree = 0;                       // polynomial: degree of the coordinates
+    bool separable = false;               // analytic: separable map x_a = f_a(xi_a)
+    std::vector<Real> planes[3];          // separable: physical coordinates of the vertex planes
 
     [[nodiscard]] bool mapped() const { return geometry == "analytic" || geometry == "polynomial"; }
     std::vector<long long> ranks;
@@ -227,6 +229,10 @@ bool fill_info(const DiscreteManifold& M, MeshInfo& info)
         info.orthogonal = mapped->is_orthogonal() && Dim > 1;
         info.barycentric = mapped->dual_placement() == DualPlacement::Barycentric;
         info.checksum = map_checksum<Dim>(*topo, *mapped);
+        if (const auto* an = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(mapped); an && an->is_separable()) {
+            info.separable = true;
+            for (int a = 0; a < Dim; ++a) info.planes[a] = an->vertex_planes(a);
+        }
     }
     for (int a = 0; a < Dim; ++a) {
         info.cells[a] = o.cells[a];
@@ -265,6 +271,11 @@ void write_mesh(PetscViewer v, const std::string& g, const MeshInfo& m)
         h::write_attr(v, g, "orthogonal", static_cast<long long>(m.orthogonal ? 1 : 0));
         h::write_attr(v, g, "map_checksum", m.checksum);
         h::write_attr(v, g, "dual_placement", std::string(m.barycentric ? "barycentric" : "reference_centre"));
+        if (m.separable) {
+            h::write_attr(v, g, "separable", static_cast<long long>(1));
+            for (int a = 0; a < m.dim; ++a)
+                h::write_array_attr(v, g, std::string("vertex_planes_") + axis_letters[a], std::span<const Real>(m.planes[a]));
+        }
     }
     if (m.geometry == "polynomial") h::write_attr(v, g, "degree", static_cast<long long>(m.degree));
     h::write_array_attr(v, g, "lengths", std::span<const Real>(m.lengths, static_cast<std::size_t>(m.dim)));
@@ -294,6 +305,13 @@ MeshInfo read_mesh(PetscViewer v, const std::string& g)
             const std::string dp = h::read_string_attr(v, g, "dual_placement");
             if (dp != "barycentric" && dp != "reference_centre") throw Error("checkpoint file: bad dual placement in " + g);
             m.barycentric = dp == "barycentric";
+        }
+        if (h::has_attr(v, g, "separable") && h::read_int_attr(v, g, "separable") != 0) {
+            m.separable = true;
+            for (int a = 0; a < 3; ++a) {
+                const std::string name = std::string("vertex_planes_") + axis_letters[a];
+                if (h::has_attr(v, g, name)) m.planes[a] = h::read_real_array_attr(v, g, name);
+            }
         }
     }
     if (m.geometry == "polynomial") {
@@ -1295,7 +1313,20 @@ void CheckpointFile::write_xdmf(const std::string& xdmf_path) const
                               const std::string& gname) {
             o << indent << "<Grid Name=\"" << gname << "\" GridType=\"Uniform\">\n";
             if (t) o << indent << "  <Time Value=\"" << std::setprecision(17) << *t << "\"/>\n";
-            if (m.mapped()) {
+            if (m.separable) {
+                // A separable map: a rectilinear mesh through its vertex planes (x first).
+                o << indent << "  <Topology TopologyType=\"" << m.dim << "DRectMesh\" Dimensions=\"" << join(pts) << "\"/>\n";
+                o << indent << "  <Geometry GeometryType=\"" << (m.dim == 3 ? "VXVYVZ" : "VXVY") << "\">\n";
+                for (int a = 0; a < m.dim; ++a) {
+                    o << indent << "    <DataItem Dimensions=\"" << m.planes[a].size()
+                      << "\" NumberType=\"Float\" Precision=\"8\" Format=\"XML\">";
+                    for (std::size_t i = 0; i < m.planes[a].size(); ++i)
+                        o << std::setprecision(17) << m.planes[a][i] << (i + 1 < m.planes[a].size() ? " " : "");
+                    o << "</DataItem>\n";
+                }
+                o << indent << "  </Geometry>\n";
+            }
+            else if (m.mapped()) {
                 // Curvilinear: the saved vertex images (x first in each point).
                 std::vector<long long> cd = pts;
                 cd.push_back(m.dim);
