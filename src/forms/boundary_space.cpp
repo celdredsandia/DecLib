@@ -11,9 +11,14 @@
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/hodge_star.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "stag/hodge_high_order.hpp"
+#include "stag/hodge_sbp_tables.hpp"
+#include "stag/reference_grid.hpp"
 
 namespace declib {
 
@@ -352,6 +357,109 @@ void Form::set_boundary_values(const Form& g)
                 b.sign * w * v[c * static_cast<std::size_t>(d.r) + static_cast<std::size_t>(j)];
     }
     DECLIB_PETSC(VecRestoreArrayRead(g.global_vec(), &v));
+    DECLIB_PETSC(VecRestoreArray(l, &a));
+    mark_boundary_values_set();
+}
+
+void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
+                               const HodgeOptions& options, Quadrature quad)
+{
+    const bool sbp = options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp &&
+                     !options.is_diagonal();
+    if (!sbp) {
+        set_boundary_values(region, omega, kind, quad);
+        return;
+    }
+    if (space_->is_boundary() || space_->cells().complex != Complex::Dual)
+        throw TypeError("Form::set_boundary_values: forms hosted on the primal complex take essential "
+                        "conditions (FormSpace::with_essential), not natural boundary data");
+    const DiscreteManifold& M = space_->manifold();
+    const int n = M.dimension();
+    const auto axes = stag::axis_grids(M.geometry());
+    if (!axes) throw TypeError("Form::set_boundary_values: the SBP high-order star needs a rectilinear geometry");
+    const auto& G = *axes;
+    const int order = options.effective_order();
+    for (int a = 0; a < n; ++a) {
+        const stag::AxisGrid& g = G[a];
+        if (g.periodic) continue;
+        if (g.layout != stag::AxisLayout::UniformPrimal && g.layout != stag::AxisLayout::UniformDual)
+            throw TypeError("Form::set_boundary_values: the SBP high-order star needs the UniformPrimal or "
+                            "UniformDual layout on non-periodic axes");
+        if (g.N < detail::sbp_table(g.layout, order).min_cells)
+            throw TypeError("Form::set_boundary_values: too few cells along a non-periodic axis for the SBP "
+                            "high-order star of order " + std::to_string(order));
+    }
+    const int deg = space_->type().degree;
+    const FormFunction components = components_of(omega, kind, space_->type(), n);
+
+    // The pieces in the region and their orientations: the de Rham map of the
+    // form whose every component is 1 is +-|sigma'_F| there and zero elsewhere.
+    Form unit = space_->zeros();
+    unit.set_boundary_values(
+        region, [](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(1)); },
+        deg == 1 && n == 2 ? FieldKind::OneForm : FieldKind::Components);
+
+    const SpacePtr B = space_->boundary_space();
+    const auto& d = detail::boundary_data(*B);
+    const int r = d.r;
+    // Per tangential axis: the point reduction S^T Hc along the axes the
+    // primal boundary cell spans, the vertex factor Hn h along the others.
+    std::array<detail::SbpPointFactor, 3> pf;
+    std::array<detail::SbpFactor, 3> fv;
+    for (int a = 0; a < n; ++a) {
+        pf[static_cast<std::size_t>(a)] = detail::sbp_point_factor(G[a], order);
+        fv[static_cast<std::size_t>(a)] = detail::sbp_factor(G[a], order, false);
+    }
+    const int nbasis = sd::num_basis(n, deg);
+
+    (void)local_vec();
+    Vec l = local_vec();
+    DM dm = space_->dm();
+    const auto lay = sd::local_layout(dm);
+    const auto s = sd::slots_of(dm, n);
+    PetscScalar* a;
+    const PetscScalar* u;
+    DECLIB_PETSC(VecGetArray(l, &a));
+    DECLIB_PETSC(VecGetArrayRead(unit.local_vec(), &u));
+    std::vector<Scalar> acc(static_cast<std::size_t>(r)), vals(static_cast<std::size_t>(nbasis * r));
+    std::vector<Real> x(static_cast<std::size_t>(n));
+    for (const auto& b : d.pairs) {
+        const Real unit_value = u[local_index(lay, s, b.q, dual_axes(b), 0, n)];
+        if (unit_value == 0) continue; // not in the region
+        const Real eps = unit_value > 0 ? 1 : -1;
+        const unsigned all = (1u << n) - 1u;
+        const unsigned piece_axes = all & ~(b.axes | (1u << b.nb));
+        const int comp = sd::basis_index(piece_axes, n);
+        std::array<std::vector<std::pair<Real, Scalar>>, 3> lists;
+        for (int ax = 0; ax < n; ++ax) {
+            const auto ua = static_cast<std::size_t>(ax);
+            if (ax == b.nb)
+                lists[ua] = {{G[ax].vertex(b.p[ax]), Scalar(1)}};
+            else if ((b.axes >> ax) & 1u)
+                lists[ua] = pf[ua].points[static_cast<std::size_t>(b.p[ax])];
+            else
+                lists[ua] = {{G[ax].vertex(b.p[ax]), fv[ua].w[static_cast<std::size_t>(b.p[ax])]}};
+        }
+        std::fill(acc.begin(), acc.end(), Scalar(0));
+        const std::size_t n0 = lists[0].size(), n1 = n > 1 ? lists[1].size() : 1, n2 = n > 2 ? lists[2].size() : 1;
+        for (std::size_t q2 = 0; q2 < n2; ++q2)
+            for (std::size_t q1 = 0; q1 < n1; ++q1)
+                for (std::size_t q0 = 0; q0 < n0; ++q0) {
+                    const std::size_t q[3] = {q0, q1, q2};
+                    Scalar w = 1;
+                    for (int ax = 0; ax < n; ++ax) {
+                        const auto& e = lists[static_cast<std::size_t>(ax)][q[ax]];
+                        x[static_cast<std::size_t>(ax)] = e.first;
+                        w *= e.second;
+                    }
+                    std::fill(vals.begin(), vals.end(), Scalar(0));
+                    components(std::span<const Real>(x), std::span<Scalar>(vals));
+                    for (int c = 0; c < r; ++c)
+                        acc[static_cast<std::size_t>(c)] += w * vals[static_cast<std::size_t>(comp * r + c)];
+                }
+        for (int c = 0; c < r; ++c) a[local_index(lay, s, b.q, dual_axes(b), c, n)] = eps * acc[static_cast<std::size_t>(c)];
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(unit.local_vec(), &u));
     DECLIB_PETSC(VecRestoreArray(l, &a));
     mark_boundary_values_set();
 }

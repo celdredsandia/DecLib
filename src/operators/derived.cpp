@@ -182,11 +182,13 @@ struct DualData {
 // d applied to the form of `space` that holds `data` on its boundary cells
 // and zeros elsewhere: the constant part of d on a form with that data, as
 // an expression node; empty without data.
-Expr data_term(const OpPtr& d, const std::vector<DualData>& data, const char* name)
+// The data are reduced as the stars of `scheme` read them (norm-weighted for
+// the Sbp variant, see Form::set_boundary_values).
+Expr data_term(const OpPtr& d, const std::vector<DualData>& data, const char* name, const HodgeOptions& scheme)
 {
     if (data.empty()) return {};
     Form z = d->domain()->zeros();
-    for (const auto& c : data) z.set_boundary_values(c.region, c.function, c.kind);
+    for (const auto& c : data) z.set_boundary_values(c.region, c.function, c.kind, scheme);
     return Expr::constant((*d)(z), name);
 }
 
@@ -204,7 +206,7 @@ Expr codifferential_with(const Expr& x, const MaterialSet& materials, const Hodg
     const OpPtr s2 = HodgeStar::create(d->range(), scheme, lower ? lower->reciprocal() : nullptr);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     Expr inner = (*d)((*s1)(x));
-    if (Expr c = data_term(d, star_data, "d lift(tr *u)")) inner = inner + c;
+    if (Expr c = data_term(d, star_data, "d lift(tr *u)", scheme)) inner = inner + c;
     return sign * (*s2)(inner);
 }
 
@@ -285,7 +287,7 @@ HodgeLaplacianTerms hodge_laplacian_terms(const Expr& u, const MaterialSet& mate
             std::vector<DualData> data;
             for (const auto& c : V->natural_conditions())
                 if (c.codifferential_value) data.push_back({c.region, *c.codifferential_value, c.codifferential_kind});
-            if (Expr c = data_term(d, data, "d lift(tr delta u)"))
+            if (Expr c = data_term(d, data, "d lift(tr delta u)", scheme))
                 t.derivative_of_codifferential = t.derivative_of_codifferential + c;
         }
     }

@@ -22,6 +22,7 @@
 #include "forms/boundary_space_data.hpp"
 #include "stag/boundary.hpp"
 #include "stag/galerkin.hpp"
+#include "stag/hodge_high_order.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/small_matrix.hpp"
 
@@ -88,7 +89,9 @@ Real det_small(const Real* g, int m)
 
 bool boundary_star_is_diagonal(const HodgeOptions& options, int n, int kc)
 {
-    if (options.is_diagonal() || kc == n - 1) return true;
+    if (options.is_diagonal()) return true;
+    if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) return false;
+    if (kc == n - 1) return true;
     return kc == 0 && options.scheme != HodgeScheme::Galerkin;
 }
 
@@ -199,7 +202,48 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
         return out;
     };
 
-    if (options.scheme == HodgeScheme::Galerkin) {
+    if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) {
+        if (mapped) throw TypeError("BoundaryHodgeStar: the SBP high-order star needs a rectilinear geometry");
+        // Per face: the tensor product over its tangential axes of the edge
+        // factor A / h (axes the boundary cell spans) and the vertex factor
+        // Hn h (the others), as the domain star of an (n-1)-dimensional grid.
+        const int order = options.effective_order();
+        std::array<SbpFactor, 3> fe, fv;
+        for (int a = 0; a < n; ++a) {
+            fe[static_cast<std::size_t>(a)] = sbp_factor(G[a], order, true);
+            fv[static_cast<std::size_t>(a)] = sbp_factor(G[a], order, false);
+        }
+        for (const auto& b : d.pairs) {
+            int t[2] = {0, 0};
+            tangential(b.nb, t);
+            const PetscInt row = index_of(b.axes, b.p);
+            const SbpFactor* f[2] = {nullptr, nullptr};
+            int R[2] = {0, 0};
+            for (int j = 0; j < m; ++j) {
+                const auto a = static_cast<std::size_t>(t[j]);
+                f[j] = ((b.axes >> t[j]) & 1u) ? &fe[a] : &fv[a];
+                R[j] = f[j]->radius;
+            }
+            const int span0 = 2 * R[0] + 1, span1 = m == 2 ? 2 * R[1] + 1 : 1;
+            for (int o1 = 0; o1 < span1; ++o1)
+                for (int o0 = 0; o0 < span0; ++o0) {
+                    const int off[2] = {o0, o1};
+                    Real w = 1;
+                    int p[3] = {b.p[0], b.p[1], b.p[2]};
+                    bool inside = true;
+                    for (int j = 0; j < m; ++j) {
+                        const int a = t[j];
+                        const SbpFactor& fj = *f[j];
+                        w *= fj.w[static_cast<std::size_t>(b.p[a] * (2 * R[j] + 1) + off[j])];
+                        p[a] = b.p[a] + off[j] - R[j];
+                        if (!G[a].periodic && (p[a] < 0 || p[a] >= fj.count)) inside = false;
+                    }
+                    if (w == 0) continue;
+                    if (!inside) throw Error("BoundaryHodgeStar: an SBP wall row reaches beyond the wall");
+                    add(row, index_of(b.axes, p), w);
+                }
+        }
+    } else if (options.scheme == HodgeScheme::Galerkin) {
         const int q = options.quadrature_points > 0 ? options.quadrature_points : galerkin_default_points(geometry);
         std::vector<double> gx, gw;
         stag::detail::gauss_legendre(q, gx, gw);

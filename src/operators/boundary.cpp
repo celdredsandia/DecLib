@@ -11,7 +11,9 @@
 #include "declib/operators/pairing.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
 #include "stag/boundary_star.hpp"
+#include "stag/hodge_sbp_tables.hpp"
 
 namespace declib {
 
@@ -51,6 +53,27 @@ Scalar signed_dot(Vec s, Vec a, Vec b)
     return r;
 }
 
+// The tables of the SBP star along every non-periodic axis: a uniform layout
+// and enough cells for its two wall blocks.
+void check_sbp_boundary(const DiscreteManifold& M, int order)
+{
+    const auto axes = stag::axis_grids(M.geometry());
+    if (!axes) throw TypeError("BoundaryHodgeStar: the SBP high-order star needs a rectilinear geometry");
+    if (order != 4 && order != 6) throw TypeError("BoundaryHodgeStar: the SBP high-order star has order 4 or 6");
+    for (int a = 0; a < M.dimension(); ++a) {
+        const stag::AxisGrid& g = (*axes)[a];
+        if (g.periodic) continue;
+        if (g.layout != stag::AxisLayout::UniformPrimal && g.layout != stag::AxisLayout::UniformDual)
+            throw TypeError("BoundaryHodgeStar: the SBP high-order star needs the UniformPrimal or UniformDual "
+                            "layout on non-periodic axes");
+        const detail::SbpTable st = detail::sbp_table(g.layout, order);
+        if (g.N < st.min_cells)
+            throw TypeError("BoundaryHodgeStar: the SBP high-order star of order " + std::to_string(order) +
+                            " needs at least " + std::to_string(st.min_cells) +
+                            " cells along each non-periodic axis, not " + std::to_string(g.N));
+    }
+}
+
 } // namespace
 
 // --------------------------------------------------------------- boundary star
@@ -59,10 +82,12 @@ BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeOptions options)
     : domain_(on_boundary(std::move(domain), "BoundaryHodgeStar")), options_(options)
 {
     const HodgeScheme scheme = options_.scheme;
+    const bool sbp = scheme == HodgeScheme::HighOrder && options_.variant == HighOrderVariant::Sbp;
     if (scheme != HodgeScheme::Diagonal && scheme != HodgeScheme::Galerkin &&
-        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged)
-        throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric or "
-                        "MetricAveraged");
+        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged && !sbp)
+        throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric, "
+                        "MetricAveraged or HighOrder with the Sbp variant");
+    if (sbp && !options_.is_diagonal()) check_sbp_boundary(domain_->manifold(), options_.effective_order());
     if (scheme == HodgeScheme::Galerkin && options_.effective_order() != 2)
         throw TypeError("BoundaryHodgeStar: the Galerkin scheme of order " + std::to_string(options_.effective_order()) +
                         " (the MGD basis) is not implemented yet on the boundary; use order 2");
@@ -160,6 +185,9 @@ std::string BoundaryHodgeStar::name() const
     case HodgeScheme::Galerkin: s += "_galerkin"; break;
     case HodgeScheme::DiscreteGeometric: s += "_dg"; break;
     case HodgeScheme::MetricAveraged: s += "_ma"; break;
+    case HodgeScheme::HighOrder:
+        if (!options_.is_diagonal()) s += "_ho" + std::to_string(options_.effective_order()) + "_sbp";
+        break;
     default: break;
     }
     return inverse_ ? s + "_inv" : s;
