@@ -529,13 +529,29 @@ annulus :math:`r \in [1, 2]`, :math:`\theta \in [0, \pi/2]` with inflow data
 
 On the strongly perturbed map the WENO3 weights switch on the metric
 variation of the reference densities up to about 64 cells; with linear
-weights (a large ``weno_epsilon``) it is third order there too. The
-degree-3 :cpp:class:`declib::stag::PolynomialGeometry` interpolant of the
-same map gives the same rates. At the walls of the annulus the rates are
-those of an open rectilinear box (first order next to the walls for forms on
-cut dual cells). Reconstruction in physical space from multi-dimensional
-stencils, for maps whose pull-back is not smooth across cells, is not
-implemented yet.
+weights (a large ``weno_epsilon``) it is third order there too. At the walls
+of the annulus the rates are those of an open rectilinear box (first order
+next to the walls for forms on cut dual cells).
+
+**Piecewise maps.** A :cpp:class:`declib::stag::PolynomialGeometry` has one
+Jacobian per element, which jumps across element boundaries by
+:math:`O(h^p)`: a first-order error for the vertex (degree-1) grids if the
+velocity conversions read it at the points of :math:`X` and at face centres.
+The densities on the reference grid do not suffer from it: the cells of
+corresponding positions are images of smooth samples of the map, so the
+cochains over reference measures are smooth from one cell to the next. The
+conversions therefore read
+:cpp:func:`declib::stag::GridMappedGeometry::grid_jacobian` (``grid_jacobian``
+in Python): sixth-order differences of the map along the reference axes
+from seven points (centred, shifted inside at walls), and
+:cpp:func:`declib::MappedGeometry::jacobian` itself on an
+:cpp:class:`declib::stag::AnalyticGeometry`. With it the degree-1
+interpolant of the perturbed map gives the rates of the table (centered 1.9
+to 2.0, WENO3 1.8 to 2.1, WENO5 4.3 for vector velocities;
+``declib_interior_convergence 2 straight 16 "" 1 periodic - polynomial1``),
+where the pointwise Jacobian gave 0.9 to 1.0 for WENO5. The degree-2 and
+degree-3 interpolants give the rates of the analytic map.
+:cpp:class:`declib::VelocityGradient` reads the same Jacobian.
 
 .. code-block:: cpp
 

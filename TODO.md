@@ -214,17 +214,23 @@ vector velocities, flux over `det J` for fluxes). Step 8a is done:
 Piola proxy, chain rule with `J^{-1}`), so the gradient fiber term of
 tangent- and cotangent-valued forms, and the fourth-order face density of
 `DensityWeightedVelocity` (cell densities corrected for the variation of
-`det J`; stencil width 3).
+`det J`; stencil width 3). Step 8b is done: the velocity conversions read
+`GridMappedGeometry::grid_jacobian()` (sixth-order differences of the map
+along the reference axes on `PolynomialGeometry`, whose element Jacobians
+jump; `jacobian()` on analytic maps), so vertex (degree-1) grids converge
+at the rates of the analytic maps.
 Still to do on mapped geometries, by plan step:
 
-- materials with the diagonal star on orthogonal mapped geometries
-  (`pair_average` throws `TypeError`; the Galerkin, discrete geometric and
-  metric-averaged stars take them), and the high-order
-  star on orthogonal mapped geometries (after the plan);
-- physical-space block-stencil reconstructions on mapped geometries
-  (step 8b: multi-dimensional k-exact stencils with the multi-resolution
-  WENO of Zhu and Qiu as the default; step 8c: the directional WENO of
-  Dumbser and Käser);
+- orthogonal mapped grids as a special case (step 9, plan section B.5):
+  materials with the diagonal star (`pair_average` throws `TypeError`; the
+  Galerkin, discrete geometric and metric-averaged stars take them),
+  diagonal boundary stars, high-order stars on general orthogonal maps, cheaper
+  metric paths, separable-map constructors;
+- multi-dimensional block-stencil reconstructions, for the cross terms of
+  strongly deforming flows in 2D and 3D, selectable on rectilinear and
+  mapped grids (step 8c: k-exact blocks with the multi-resolution WENO of
+  Zhu and Qiu as the default; step 8d: the directional WENO of Dumbser and
+  Käser);
 - the velocity gradient at walls of mapped (and rectilinear) grids: its
   largest error, from the one-sided differences of the proxy at the walls,
   converges at 1.5 to 1.7 on the annulus between 32 and 64 cells (1.8 on

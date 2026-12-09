@@ -245,10 +245,14 @@ machines with fewer cores.
    second order, WENO5 with fourth-order velocities above 2.7), on the
    cylinder in 3D, and of the Lie derivative on the annulus; the total of
    :math:`L_X \rho` vanishing on a periodic curved grid; and the adjoint
-   fiber term doing no work on the velocity. The velocity gradient on
-   mapped geometries: exact for affine fields on a sheared grid with walls
+   fiber term doing no work on the velocity. Convergence on the degree-1
+   (vertex) interpolant of the perturbed map, both mappings and
+   representations (centered above 1.6, WENO5 with fourth-order velocities
+   above 2.7), through the grid Jacobian. The velocity gradient on mapped
+   geometries: exact for affine fields on a sheared grid with walls
    (every target space, both mappings and representations), second order on
-   the perturbed periodic map and above 1.4 (the walls) on the annulus, and
+   the perturbed periodic map (and on its degree-1 interpolant) and above
+   1.4 (the walls) on the annulus, and
    :math:`L_X Y = [X, Y]` for vector 0-forms (exact for affine :math:`X` and
    constant :math:`Y` with every reconstruction, converging on the
    annulus). The fourth-order face density of
@@ -289,7 +293,10 @@ machines with fewer cores.
    :cpp:struct:`declib::stag::VertexGeometry`: CG coordinates of the
    identity reproduce the rectilinear geometry (degrees 1–5, every layout,
    polynomial forms integrated exactly); degree :math:`p` reproduces maps
-   that are polynomials of degree :math:`p` (map, Jacobian, measures);
+   that are polynomials of degree :math:`p` (map, Jacobian, measures); the
+   grid Jacobian is the Jacobian on analytic maps, exact for the cubic maps
+   of the degree-3 interpolant, and converges above order 4.5 at the
+   vertices of degree-1 interpolants (periodic and with walls);
    :math:`d` commutes with the de Rham map in 1D–3D for both dual placements;
    barycentric dual cells equal the rectilinear ones on the identity and tile
    a curved periodic grid; a closed annulus (zero shift across the seam) has
@@ -526,8 +533,8 @@ machines with fewer cores.
    WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
    with inflow data and one of the four axis layouts),
    anisotropic box lengths and the geometry (rectilinear, the perturbed
-   periodic map as an analytic or a degree-3 polynomial geometry, or the
-   polar annulus with inflow data).
+   periodic map as an analytic or a degree-1, 2 or 3 polynomial geometry,
+   or the polar annulus with inflow data).
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and

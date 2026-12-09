@@ -188,6 +188,19 @@ class MappedGeometry(Geometry):
         n = self.topology.dimension
         return np.asarray(self._impl.jacobian_points(np.asarray(xi, dtype=float).reshape(-1, n)))
 
+    def grid_jacobian(self, xi) -> np.ndarray:
+        """Jacobians at the reference points ``xi`` that are smooth from one grid point to the next, shape ``(P, n, n)``.
+
+        Mirror of :cpp:func:`declib::stag::GridMappedGeometry::grid_jacobian`:
+        :meth:`jacobian` for an :class:`AnalyticGeometry`; for a
+        :class:`PolynomialGeometry`, whose Jacobian jumps between elements,
+        sixth-order differences of the map along the reference axes. The
+        interior product and :class:`~declib.operators.VelocityGradient`
+        convert velocities with it.
+        """
+        n = self.topology.dimension
+        return np.asarray(self._impl.grid_jacobian_points(np.asarray(xi, dtype=float).reshape(-1, n)))
+
     @property
     def lengths(self) -> tuple[float, ...]:
         """Reference extent :math:`L_a` per axis."""

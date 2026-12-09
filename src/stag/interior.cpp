@@ -2318,7 +2318,7 @@ std::shared_ptr<_p_Vec> inverse_jacobian_table(const MappedGeometry& geom, const
                     where.push_back(pass * size + l.index(i, j, k, 0));
                 }
     std::vector<Real> J(where.size() * static_cast<std::size_t>(n * n));
-    geom.jacobian(xi, J);
+    stag::grid_jacobian(geom, xi, J);
     Vec v;
     DECLIB_PETSC(VecCreate(PETSC_COMM_SELF, &v));
     DECLIB_PETSC(VecSetSizes(v, 6 * size, 6 * size));
@@ -2374,7 +2374,7 @@ std::shared_ptr<_p_Vec> flux_measure_table(const MappedGeometry& geom, const IxG
                 }
     }
     std::vector<Real> J(where.size() * static_cast<std::size_t>(n * n));
-    geom.jacobian(xi, J);
+    stag::grid_jacobian(geom, xi, J);
     Vec v;
     DECLIB_PETSC(VecDuplicate(mref, &v));
     DECLIB_PETSC(VecCopy(mref, v));

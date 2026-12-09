@@ -190,6 +190,88 @@ this task. It is offered as `AnalyticGeometry` with per-axis maps (or
 true, so every operator that needs a diagonal star keeps working on
 stretched grids (N.4).
 
+### B.5 Orthogonal mapped grids (step 9)
+
+Requested by Chris on 2026-12-08: treat orthogonal mapped grids as a
+special case, so that the diagonal Hodge star works with materials there
+and the other simplifications of orthogonality are used.
+
+**What exists.** `Options::orthogonal` on `AnalyticGeometry` and
+`PolynomialGeometry` declares that the columns of `J` are orthogonal;
+creation checks it (largest cosine between columns at the quadrature
+points) and `is_orthogonal()` then lets the diagonal star build. Nothing
+else uses it: `pair_average()` throws on mapped geometries (no materials
+with the diagonal star), the high-order stars throw, and every other
+operator takes the general path.
+
+**The structure.** On an orthogonal map `J = R diag(h_1, ..., h_n)` with
+`R` a rotation (the unit tangents of the coordinate lines) and `h_a` the
+Lamé coefficients. The metric is diagonal, the dual edge through a primal
+face (between images of reference centres) is a coordinate line normal to
+that face, and every metric quantity factors by axis. A separable map
+`x_a = f_a(xi_a)` (stretched rectilinear, B.4) is the sub-case with `R = I`
+and `h_a` depending on `xi_a` only.
+
+**Proposed work** (one PR unless the review splits it):
+
+1. **Materials with the diagonal star.** `GridMappedGeometry::pair_average()`
+   for orthogonal maps: the point, arithmetic, harmonic and layered
+   averages over each primal–dual diamond, with the curved quadrature of
+   B.3 (weights `det J`). Diagonal tensors act on the components in the
+   grid frame `R` (along the coordinate lines), so the pair weight of axis
+   `a` is the average of `K_a`. Full tensors are accepted by the diagonal
+   star when they are diagonal in the grid frame at every quadrature point
+   (checked, else `TypeError` as now), and then act like a diagonal tensor.
+2. **Diagonal star accuracy.** Measure-ratio stars with reference-centre
+   duals (the images of the reference dual are orthogonal to the primal
+   cells); tests of second order for `star` against the de Rham maps, of
+   the Hodge Laplacian (Poisson) with and without a variable material on
+   the annulus and a stretched box, and of agreement with the Galerkin,
+   discrete geometric and metric-averaged stars to `O(h^2)`. The exact
+   sparse codifferential and the assembled Hodge Laplacian then need no
+   dense inverse and no mixed form.
+3. **Boundary stars.** `BoundaryHodgeStar` with the diagonal scheme on the
+   walls of orthogonal maps (the boundary faces are coordinate surfaces,
+   so the surface metric is diagonal too), with materials.
+4. **High-order stars on orthogonal maps** (O4: general orthogonal maps).
+   The tensor-product PAM and SBP stars carry over to separable maps with
+   1D metric factors per axis (each 1D deconvolution acts on densities
+   relative to the mapped 1D measures); on general orthogonal maps the
+   Lamé coefficients vary across axes, so the factors become functions of
+   the transverse position, and the PR establishes the order (study, then
+   implementation).
+5. **Cheaper metric paths.** Where the general code applies `J`, `J^{-1}` or
+   `det J`, orthogonal maps store `h_a` and `R` instead: the velocity
+   conversion `J^{-1} X = diag(1/h) R^T X` of the extrusion, the flux
+   measures, the Piola proxies, `VelocityGradient`, the de Rham maps of
+   1-forms and (n-1)-forms. Same numbers up to round-off (a test), less
+   memory (n + n^2 instead of n^2 per point for `J` and `J^{-1}`; only `h_a`
+   for separable maps).
+6. **Separable maps** (B.4) as a constructor: per-axis maps
+   `f_a(xi_a)` (`AnalyticGeometry::separable`), with `R = I` and exact 1D
+   metric data, XDMF `RectMesh` output and `declib.post` support.
+   `PolynomialGeometry` throws for a declared orthogonality (O3).
+7. **Checkpoints, Python, docs.** The orthogonal flag and the separable
+   per-axis data in checkpoints; Python mirrors; a section of
+   `structured-grids.rst` (what orthogonality enables, how it is declared
+   and checked, measured rates); the diagonal star and material pages say
+   which schemes accept which materials on which geometries.
+
+**Decisions** (Chris, thread, 2026-12-08):
+
+- O1. **Tensor frame:** diagonal-tensor components in the grid frame,
+  along the coordinate lines.
+- O2. **Detection:** declared and checked, no automatic detection.
+- O3. **CG interpolants:** only analytic maps can be orthogonal.
+  `PolynomialGeometry` throws when `orthogonal` is declared, because its
+  cells are not actually orthogonal (its option goes away or throws;
+  checkpoints of orthogonal analytic maps reload as non-orthogonal, as now).
+- O4. **High-order stars:** on general orthogonal maps, not only separable
+  ones (Lamé coefficients varying across axes; the design of the 1D
+  deconvolutions with metric factors is part of that PR).
+- O5. **Default scheme:** stays `Diagonal`.
+- O6. **Split:** one PR for items 1-3 and 5-7, a second PR for item 4.
+
 ## C. Geometry from an analytic map (1a)
 
 ```cpp
@@ -822,11 +904,15 @@ Each step is its own pull request on a new branch:
    annulus with walls 2.0-2.8 / 2.3-2.7 / 2.6-3.4.
 8. Physical-space block-stencil reconstructions (I.3), both WENO stencil
    options, velocity gradient,
-   density-weighted velocity; K.7 (physical); delete this file and update
-   `TODO.md`. Split in three pull requests (Chris, 2026-12-08): 8a the
-   velocity gradient and the fourth-order face density, 8b multi-dimensional
-   k-exact stencils with the multi-resolution WENO (default), 8c the
-   directional WENO (Dumbser-Käser); 8c deletes this file.
+   density-weighted velocity; K.7 (physical). Split in pull requests (Chris, 2026-12-08): 8a the velocity
+   gradient and the fourth-order face density; 8b the smooth grid Jacobian
+   of the velocity conversions; 8c multi-dimensional k-exact block stencils
+   with the multi-resolution WENO (default); 8d the directional WENO
+   (Dumbser-Käser). Step 9 deletes this file. Chris first dropped the block
+   stencils for 8b, then brought them back the same day for the cross terms
+   of strongly deforming flows in 2D and 3D; they are selectable on
+   rectilinear grids too, not only through the physical reconstruction
+   space.
    **8a done.** As built: `VelocityGradient` differences the Cartesian
    components of the Piola proxy on the reference axis grids and applies
    `d_c X^a = sum_b d_xi_b X^a (J^{-1})_{bc}`, `J` at the target's reference
@@ -843,9 +929,29 @@ Each step is its own pull request on a new branch:
    the result does not depend on the partition). Measured (16 to 32): 3.9
    on the perturbed map, 3.7 on the annulus with and without exterior
    values; 2.0 on the perturbed map without the correction.
+   **8b done.** As built: on vertex grids the extrusion was first order
+   (WENO5 0.9-1.0), and the cause was the pointwise Jacobian at the
+   velocity points and face centres, which jumps between elements, not the
+   reconstruction: the cochains over reference measures are smooth samples.
+   `GridMappedGeometry::grid_jacobian()` (Python `grid_jacobian`) takes
+   sixth-order differences of the map along the reference axes on
+   `PolynomialGeometry`, seven points centred or shifted inside at walls,
+   and `jacobian()` on `AnalyticGeometry`; the `J^{-1}` and `det J` tables
+   of the interior product and `VelocityGradient` read it. Measured on the
+   degree-1 interpolant (eps 0.1, 2D, 32 to 64, vector, order 4): centered
+   1.9-2.0, WENO3 1.8-2.1, WENO5 4.3, the rates of the analytic map.
 
 Steps 3–5 and 7–8 are independent once 1–2 are in. Downstream items (L)
 follow the steps they list.
+
+9. Orthogonal mapped grids as a special case (B.5): materials with the
+   diagonal star (`pair_average()` on orthogonal maps), diagonal boundary
+   stars, high-order stars on general orthogonal maps, the cheaper metric paths,
+   separable-map constructors, checkpoints, Python and docs. Added by Chris
+   on 2026-12-08; his decisions O1-O6 in B.5 (two PRs: item 4, the
+   high-order stars on general orthogonal maps, is the second). Analytic
+   maps only: `PolynomialGeometry` throws for a declared orthogonality. The
+   second PR deletes this file and updates `TODO.md`.
 
 ## N. Decisions
 

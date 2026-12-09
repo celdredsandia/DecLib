@@ -822,7 +822,8 @@ const MappedGeometry& mapped_of(const PyGeometry& g)
 }
 
 // Evaluate the map (jac = false) or its Jacobian at the rows of xi, shape (P, n).
-py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi, bool jac)
+py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi, bool jac,
+                           bool grid = false)
 {
     const MappedGeometry& m = mapped_of(g);
     const int n = g.p->topology().dimension();
@@ -833,7 +834,8 @@ py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_s
     py::array_t<Real> out(shape);
     std::span<const Real> in(xi.data(), static_cast<std::size_t>(xi.size()));
     std::span<Real> o(out.mutable_data(), static_cast<std::size_t>(out.size()));
-    if (jac) m.jacobian(in, o);
+    if (grid) stag::grid_jacobian(m, in, o);
+    else if (jac) m.jacobian(in, o);
     else m.map(in, o);
     return out;
 }
@@ -1095,6 +1097,9 @@ PYBIND11_MODULE(_core, m)
         })
         .def("jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
             return eval_map(g, std::move(xi), true);
+        })
+        .def("grid_jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
+            return eval_map(g, std::move(xi), true, true);
         })
         .def("reference_geometry", [](const PyGeometry& g) {
             const Geometry* r = stag::reference_geometry(*g.p);
