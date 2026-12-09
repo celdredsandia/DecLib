@@ -532,6 +532,16 @@ private:
  *   along \f$p\f$ and along \f$q\f$ of each face cell; exact for uniform
  *   fields on affine faces.
  *
+ * **Summation-by-parts stars.** HodgeScheme::HighOrder with
+ * HighOrderVariant::Sbp gives the codimension-1 version of the domain Sbp
+ * star on rectilinear grids: on each face \f$F\f$ the tensor product over
+ * its tangential axes of the edge factor \f$A/h\f$ (axes the boundary cell
+ * spans) and the vertex factor \f$H_n h\f$ (the other tangential axes),
+ * summed over the faces a cell lies in. Every degree, the top one
+ * included, is a sparse symmetric positive definite matrix \f$M_\partial\f$
+ * from primal-hosted forms. It is the star whose dual cochains are the
+ * natural data of the variant (Form::set_boundary_values with HodgeOptions).
+ *
  * The opposite direction is \f$(-1)^{k(n-1-k)} M_\partial^{-1}\f$, applied
  * by CG with Jacobi (HodgeOptions::inverse_solver); it is not assembled.
  * HodgeOptions::sparse_from does not apply to the boundary (the primal side
@@ -551,10 +561,19 @@ public:
      * @param domain A boundary space of \f$k\f$-forms hosted on either complex,
      *        or a domain space, in which case its boundary_space() is used.
      * @param options Discretization: HodgeScheme::Diagonal, Galerkin,
-     *        DiscreteGeometric or MetricAveraged (a HodgeScheme converts).
+     *        DiscreteGeometric, MetricAveraged, or HighOrder with
+     *        HighOrderVariant::Sbp (a HodgeScheme converts). The Sbp
+     *        boundary star is, on each face, the domain Sbp star of the face
+     *        as an \f$(n-1)\f$-dimensional grid (the edge factor along the
+     *        axes the boundary cell spans, the vertex factor along the other
+     *        tangential axes), summed over the faces a cell lies in; it is
+     *        sparse from the primal complex, symmetric positive definite, and
+     *        needs the tables of the domain star along every non-periodic
+     *        axis (a uniform layout, enough cells).
      * @return Operator with range the boundary space of degree \f$n-1-k\f$,
      *         opposite orientation and the same bundle.
-     * @throws TypeError for \f$n\f$-forms, the high-order scheme, the
+     * @throws TypeError for \f$n\f$-forms, the Pam and Full high-order
+     *         variants, the Sbp variant on a shifted layout or a short axis, the
      *         Galerkin scheme of order 4 or 6 (the MGD basis on the
      *         boundary is not implemented yet), the
      *         Diagonal scheme on a non-orthogonal geometry, another scheme
@@ -590,5 +609,50 @@ private:
     Mat mass_ = nullptr;     // the sparse star from primal-hosted forms (MATAIJKOKKOS)
     OpPtr inverse_;          // the opposite direction: (-1)^{k(n-1-k)} M^{-1}
 };
+
+/**
+ * @brief The values of a field on @p space as the Hodge stars of @p options
+ *        read them.
+ *
+ * With \f$P\f$ the partner space of @p space (degree \f$n-k\f$, opposite
+ * orientation, the other complex; the range of its star) and
+ * \f$\eta = \star^{-1}\omega = (-1)^{k(n-k)} \star\omega\f$ the Hodge
+ * dual of @p omega in the Cartesian metric:
+ *
+ * - for every star but one, and for primal-hosted spaces, the result is
+ *   \f$\star_P\, R_P(\eta)\f$, with \f$R_P\f$ the de Rham map
+ *   (FormSpace::from_function). For a star that is consistent between cell
+ *   integrals it agrees with the de Rham map of @p omega to the order of the
+ *   star.
+ * - for the Sbp variant of HodgeScheme::HighOrder on a dual-hosted space,
+ *   whose dual cochains are norm-weighted values, it is the point reduction:
+ *   the value on the dual cell of the primal cell \f$\sigma\f$ is the
+ *   tensor product over the axes of, along each axis \f$\sigma\f$ spans,
+ *   \f$\sum_j S_{ji} H_{c,j}\, \eta(x_j)\f$ (the point norm
+ *   \f$H_c\f$ applied to the values at the cell centres and the two walls,
+ *   moved to edge \f$i\f$ by \f$S^T\f$, as in the edge factor
+ *   \f$A = S^T H_c S\f$), and along each other axis
+ *   \f$H_{n,i} h\, \eta(x_i)\f$ at the vertex, with the orientation sign
+ *   of the dual cell. It agrees with \f$\star_P R_P(\eta)\f$ for
+ *   linear fields, and dual-hosted Poisson problems with it converge at order
+ *   3 (order 4) and 4 (order 6); the star of the de Rham map (\f$A\f$
+ *   applied to edge integrals) gives only 2 and 3, and the dual-grid de
+ *   Rham map 1.
+ *
+ * The natural boundary data of the same reduction are set with
+ * Form::set_boundary_values(region, omega, kind, options).
+ *
+ * @param space Domain space of \f$k\f$-forms on either complex.
+ * @param omega The field, read as @p kind (see FieldKind).
+ * @param kind How @p omega is read.
+ * @param options The stars of the partner pair; the star from \f$P\f$
+ *        may be the inverse of a sparse one (a solve).
+ * @param quad Quadrature of the de Rham map on \f$P\f$.
+ * @throws TypeError for a boundary space, a geometry that is not
+ *         rectilinear, a @p kind that does not fit @p space, or anything
+ *         HodgeStar::create throws for the partner star.
+ */
+[[nodiscard]] Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind kind,
+                                  const HodgeOptions& options, Quadrature quad = {});
 
 } // namespace declib

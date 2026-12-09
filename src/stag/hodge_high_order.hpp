@@ -41,6 +41,30 @@ namespace declib::detail {
 // others, and the measures are not used (scaled = false). A dual-sourced
 // Sbp star is built only on primal vertices (the inverse of the diagonal
 // star of primal 0-forms): reciprocal vertex factors.
+// One-dimensional factor of the Sbp star along an axis: the edge factor
+// A / h (`edge`, rows over the N cells of the axis) or the vertex factor
+// Hn h (radius 0, rows over its N + 1 vertices, N on a periodic axis), with
+// the wall blocks of hodge_sbp_tables.hpp on a bounded axis and the interior
+// stencil on a periodic one. Row i holds the weights of offsets -radius to
+// radius at w[i * (2 radius + 1) + offset + radius].
+struct SbpFactor {
+    int radius = 0;
+    int count = 0;
+    std::vector<Scalar> w;
+};
+[[nodiscard]] SbpFactor sbp_factor(const stag::AxisGrid& g, int order, bool edge);
+
+// The point reduction S^T Hc of the Sbp star along an axis: S maps edge
+// integrals to point values at the points of the axis (on a bounded axis the
+// low wall, the N dual vertices and the high wall; on a periodic one the N
+// dual vertices) and Hc is their norm, so A = S^T Hc S. For each edge i,
+// points[i] lists the (coordinate, S[j][i] Hc[j]) of the points j it reads;
+// the weights of each edge sum to 1 (wall units, independent of h).
+struct SbpPointFactor {
+    std::vector<std::vector<std::pair<Real, Scalar>>> points;
+};
+[[nodiscard]] SbpPointFactor sbp_point_factor(const stag::AxisGrid& g, int order);
+
 struct HighOrderStar {
     int dim = 0;
     int ncomp = 1;
