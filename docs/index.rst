@@ -47,6 +47,12 @@ forms, on top of:
 
 .. toctree::
    :maxdepth: 2
+   :caption: Theory
+
+   theory/hodge-star-constructions
+
+.. toctree::
+   :maxdepth: 2
    :caption: API reference
 
    api/cpp
