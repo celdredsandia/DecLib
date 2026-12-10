@@ -198,10 +198,10 @@ machines with fewer cores.
    finite element system of the mass matrices.
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
-   periodic grids: the option defaults and names; the type errors (orders,
-   ``sparse_from`` dual, ``MetricStencil::Collocated``, tensor materials,
-   non-periodic axes, too few cells, the stencil width, barycentric dual
-   vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
+   periodic grids and with walls: the option defaults and names; the type
+   errors (orders, ``sparse_from`` dual, ``MetricStencil::Collocated``,
+   tensor materials, the shifted layouts, too few cells on periodic and
+   bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
    other options, the boundary star); the ``Mass`` variant equal to
    ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
    orthogonal periodic map (1D–3D, both mappings and orientations, every
@@ -224,8 +224,24 @@ machines with fewer cores.
    the Hodge Laplacian of every degree and of :math:`(\Delta + 1)u = f`
    solved matrix free, with the cross-paired stars at the order on both
    complexes and the ``Mass`` variant at the order on primal-hosted forms
-   and 2 on dual-hosted ones. The Python tests add the Maxwell eigenvalues
-   of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the order.
+   and 2 on dual-hosted ones. With walls: the shipped wall tables (positive
+   norms; interpolations adjoint in the norms with a norm-weighted block of
+   norm 1; polynomial degrees of :math:`S`, :math:`\tilde S` and both
+   interpolations, ``order - 1`` inside and ``order / 2 - 1`` at the walls;
+   the summation-by-parts identity of the pairing; the Chebyshev
+   polynomial of :math:`\tilde S` and its transpose reaching round-off);
+   ``Mass`` equal to ``Sbp`` on rectilinear boxes and an orthogonal map
+   that keeps the walls, both layouts; the identities above on rectilinear
+   boxes and the perturbed unit cube (1D–3D), with the natural data the
+   star writes on faces, edges and corners, :math:`\star\star = \pm 1`
+   from the primal side and the same pairing from the dual side; the
+   pairing commuting with :math:`d` for dual forms without natural data;
+   the rates of the star in both directions and of its natural data (2 and
+   3); the corner data of ``set_boundary_values(..., options)`` against
+   zero corners; Neumann Helmholtz problems of 0-forms (3 and 4) and
+   1-forms (2 and 3) in 1D and 2D. The Python tests add the Maxwell
+   eigenvalues of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the
+   order, a bounded box and a 1D rate with walls.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de

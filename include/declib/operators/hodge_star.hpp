@@ -169,9 +169,10 @@ enum class HodgeScheme {
      * integrals of \f$\star\alpha\f$ over the dual cells to the order,
      * and the star is symmetric positive definite in that pairing
      * (CrossPairing), \f$\langle \alpha, \star\beta \rangle_P =
-     * \alpha^T M \beta\f$. \f$P^{-1}\f$ is applied along each axis by a
-     * fixed Chebyshev polynomial in \f$D\f$ that reaches round-off (12
-     * terms at order 4, 13 at order 6), so the star is exactly linear.
+     * \alpha^T M \beta\f$. The star applies \f$T G\f$ and then, along
+     * each axis the dual cells span, \f$h D^{-1}\f$ by a fixed Chebyshev
+     * polynomial in \f$D\f$ that reaches round-off (12 terms at order 4,
+     * 13 at order 6), so it is exactly linear.
      * CollocationVariant::Mass is the star \f$s M\f$ itself, whose range
      * side holds norm-weighted values; on rectilinear geometries and
      * orthogonal maps it is HighOrderVariant::Sbp.
@@ -183,9 +184,26 @@ enum class HodgeScheme {
      * Stars of 0-forms have a diagonal \f$M\f$. Scalar materials
      * multiply \f$\kappa\f$ at the points (a piecewise-constant one as
      * the mean of the primal \f$n\f$-cells that meet at the point);
-     * tensor materials and non-periodic axes are not implemented yet. Every
-     * axis needs at least `order` cells and a topology stencil width of
-     * `order / 2 - 1`; the dual vertices must be the reference centres.
+     * tensor materials are not implemented yet. The dual vertices must be
+     * the reference centres.
+     *
+     * Walls: non-periodic axes need the UniformPrimal or UniformDual
+     * layout and at least 10 cells at order 4, 14 (UniformPrimal) or 19
+     * (UniformDual) at order 6; periodic axes need `order` cells. Along a
+     * bounded axis the points include the two walls, \f$D\f$ becomes the
+     * map \f$S\f$ of the summation-by-parts tables (cell integrals to the
+     * centres and the walls) with its norm \f$H_c\f$, the vertex norm
+     * \f$H_n\f$ enters \f$H\f$ along the other axes, the midpoint
+     * interpolations get wall rows adjoint in these norms, and the pairing
+     * solve uses the dual map \f$\tilde S\f$ (a Chebyshev polynomial of
+     * 25 to 34 terms). The forward star writes the values at the wall
+     * points as the natural boundary data of its result, also on the
+     * cells beyond two or more walls (edges and corners of the box), and
+     * the dual-sourced direction reads them: \f$\star\star = \pm 1\f$
+     * from the primal side and the star stays symmetric in the cross
+     * pairing. Natural data of an argument come from
+     * Form::set_boundary_values(region, omega, kind, options, quad). The
+     * wall rows are of order 2 (order 4) and 3 (order 6).
      * A polynomial geometry of degree 1 limits the star to second order
      * (its cells are second-order approximations); degree 2 and above keep
      * the order.
@@ -564,10 +582,11 @@ public:
      *         width below `order / 2 - 1`; for HodgeScheme::Collocation
      *         with an order other than 4 or 6, a geometry other than a
      *         rectilinear or structured mapped one, DualPlacement::Barycentric,
-     *         a non-periodic axis or MetricStencil::Collocated (not
-     *         implemented yet), a tensor material (not implemented yet), an
-     *         axis of fewer than `order` cells, a topology stencil width
-     *         below `order / 2 - 1`, HodgeOptions::sparse_from set to
+     *         MetricStencil::Collocated (not implemented yet), a tensor
+     *         material (not implemented yet), a periodic axis of fewer than
+     *         `order` cells, a non-periodic axis with a shifted layout or
+     *         fewer cells than its wall tables need (10; 14 or 19), a
+     *         topology stencil width of 0 with walls, HodgeOptions::sparse_from set to
      *         Complex::Dual, and when the mass matrix of
      *         MetricStencil::Averaged fails the positivity check (a too
      *         skewed grid).

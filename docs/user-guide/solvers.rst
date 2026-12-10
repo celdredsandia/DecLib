@@ -401,7 +401,7 @@ The cross-paired collocation star (:ref:`collocation-hodge-star`) has the
 same structure, :math:`\star = s\,P^{-T} M` with the pairing of the
 deconvolutions, so the same block system with its ``mass()`` blocks
 applies (``HodgeOptions::collocation(order)`` in place of the MGD options),
-on periodic axes.
+on periodic axes and with walls.
 
 **Eigenproblems.** The spectrum of the Hodge Laplacian
 :math:`\delta d = \pm \star^{-1} d^T \star d` needs no inverse either: it

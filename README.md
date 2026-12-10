@@ -70,7 +70,7 @@ Implemented and tested on CPU (OpenMP backend):
   systems (`examples/mgd_cross_paired_poisson`).
 - Collocation Hodge star (`HodgeScheme::Collocation`,
   `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
-  geometries with periodic axes, orthogonal or not: the high-order form of
+  geometries, orthogonal or not: the high-order form of
   the metric-averaged star, a point stencil of the metric between
   deconvolutions. Its mass matrix is the summation-by-parts star on
   rectilinear grids and orthogonal maps (`CollocationVariant::Mass`), and a
@@ -78,7 +78,10 @@ Implemented and tested on CPU (OpenMP backend):
   turns it into a star between cell integrals on both complexes that is
   symmetric in that pairing (`CollocationVariant::CrossPaired`); scalar
   materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
-  eigenvalues on skewed periodic maps. Walls are not implemented yet.
+  eigenvalues on skewed periodic maps. Walls on both uniform layouts: the
+  summation-by-parts closures (wall rows of order 2 and 3, Neumann problems
+  3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the
+  natural data of its result, edges and corners of the box included.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive

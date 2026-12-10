@@ -1353,17 +1353,32 @@ def test_collocation_star():
     # Orders 4 and 6 only, the metric on the primal complex, no collocated stencil yet.
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions.collocation(2))
-    with pytest.raises(TypeError):
-        dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 < 2
+    dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 is enough
+    with pytest.raises(TypeError):  # fewer than `order` cells on a periodic axis
+        t5 = dl.StagTopology((5, 8), boundary=dl.Boundary.PERIODIC)
+        dl.HodgeStar(dl.DiscreteManifold(t5, dl.RectilinearGeometry(t5)).space(1, dl.Orientation.STRAIGHT),
+                     dl.HodgeOptions.collocation(6))
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions(dl.HodgeScheme.COLLOCATION, sparse_from=(None, dl.Complex.DUAL, None, None)))
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions.collocation(4, stencil=dl.MetricStencil.COLLOCATED))
-    # Non-periodic axes are not implemented yet.
-    tb = dl.StagTopology((12, 12), boundary=dl.Boundary.GHOSTED, stencil_width=2)
-    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb))
+    # Walls: at least 10 cells at order 4 (UniformPrimal); the star writes
+    # the natural data of its result (also on the corners), so star star = 1
+    # and the pairing stays symmetric.
+    tb = dl.StagTopology((10, 11), boundary=dl.Boundary.GHOSTED)
+    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb, lengths=(1.3, 0.8)))
     with pytest.raises(TypeError):
-        dl.HodgeStar(B.space(1, dl.Orientation.STRAIGHT), h)
+        tc = dl.StagTopology((9, 11), boundary=dl.Boundary.GHOSTED)
+        dl.HodgeStar(dl.DiscreteManifold(tc, dl.RectilinearGeometry(tc)).space(1, dl.Orientation.STRAIGHT), h)
+    for k in range(3):
+        V = B.space(k, dl.Orientation.STRAIGHT)
+        s = dl.HodgeStar(V, h)
+        x, b = random_form(V), random_form(V, 3)
+        y = dl.HodgeStar(s.range, h)(s(x))
+        y.axpy(-(-1) ** (k * (2 - k)), x)
+        assert y.norm("max") < 1e-9
+        P = dl.CrossPairing(V, h)
+        assert P(x, s(b)) == pytest.approx(P(b, s(x)), rel=1e-9, abs=1e-12)
     # On a rectilinear grid the Mass variant is the SBP star.
     tr = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=2)
     R = dl.DiscreteManifold(tr, dl.RectilinearGeometry(tr, lengths=(1.3, 0.8)))
@@ -1389,6 +1404,25 @@ def test_collocation_star():
     for o in dl.Orientation:
         assert math.log2(error(16, o, 4) / error(32, o, 4)) > 3.6
         assert math.log2(error(24, o, 6) / error(48, o, 6)) > 5.5
+
+    # With walls: the summation-by-parts wall rows are of order 2 (order 4),
+    # from the dual complex with the natural data of the scheme.
+    def walled_error(N, o):
+        t1 = dl.StagTopology((N,), boundary=dl.Boundary.GHOSTED)
+        g1 = dl.AnalyticGeometry(t1, lambda xi: xi + 0.04 * np.sin(2 * math.pi * xi))
+        V = dl.DiscreteManifold(t1, g1).space(0, o)
+        f = lambda x: math.exp(math.sin(2 * math.pi * x))
+        x = V.from_function(f, order=12)
+        if V.complex == dl.Complex.DUAL:
+            x.set_boundary_values(dl.BoundaryRegion.all(), f, order=12, scheme=h)
+        s = dl.HodgeStar(V, h)
+        y = s(x)
+        want = s.range.from_function(f, order=12)
+        y -= want
+        return y.norm("max") / want.norm("max")
+
+    for o in dl.Orientation:
+        assert math.log2(walled_error(32, o) / walled_error(64, o)) > 1.7
 
 
 def test_collocation_maxwell_eigenvalues():
