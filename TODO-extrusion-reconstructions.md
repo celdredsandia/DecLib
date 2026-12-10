@@ -546,6 +546,22 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    cutoff variants indistinguishable; TENO8's wall rates erratic).
 4. **Adaptive order and multi-resolution on pencils:** WENO-AO(5,3),
    CWENO-Z, WENO-ZQ, 1D multi-resolution WENO, WENO7 (JS, Z, TENO weights).
+   *Done (this step's pull request).* As built: `Reconstruction::
+   AdaptiveOrder` with `AdaptiveOrderScheme {WenoAO, CentralWenoZ, WenoZQ,
+   MultiResolution}` (order 5, big stencil -2..2,
+   `ReconstructionOptions::adaptive`, `linear_weight_high`,
+   `linear_weight_low`; `adaptive_order(scheme, epsilon, velocity_order)`;
+   spec `"ao:<scheme>[:hi=][:lo=][:p=][:eps=]"`), WENO order 7 with every
+   weight rule (tau_7 of Castro, Costa and Don) and TENO order 7 (the WENO7
+   candidates, tau_7, CT 1e-7). Tables (`AoTables`) built on the host per
+   face like the candidate tables; fallback to the WENO family with
+   Jiang–Shu weights of order 5 (7) where the big stencil is cut. The
+   multi-resolution indicators measure q_l, not the hierarchical p_l (which
+   cost order); the block stencils got the same fix. Results:
+   `FINDINGS.md` section 4 (WENO7-Z with a tiny epsilon is the best bounded
+   scheme so far; the adaptive-order family does not beat WENO5-Z; WENO-ZQ
+   and MR-WENO not scale invariant and overshoot; TENO7 adds nothing over
+   TENO6).
 5. **Limiters:** TVD limited linear, MP5 and MP-WENO, extremum-preserving
    PPM, `FaceBound` and `MixingRatio` after every rule; 2D benchmarks J.4.
 6. **BVD:** THINC-BVD with the best polynomial schemes of steps 2–5.

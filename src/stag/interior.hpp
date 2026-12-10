@@ -40,9 +40,24 @@ namespace declib::detail {
 // ReconWeno is the WENO family of the reconstruction framework (any order
 // and weight rule, IxGrid::order and IxGrid::weights; order 6 is WENO-CU6,
 // IxGrid::cset); ReconTeno the targeted ENO schemes (IxGrid::cset);
+// ReconAdaptive the adaptive-order and multi-resolution schemes of a big
+// stencil and smaller candidates with free positive linear weights
+// (IxGrid::ao);
 // ReconWeno3 and ReconWeno5 are the Jiang-Shu presets with their literal
 // formulas.
-enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3, ReconWeno = 4, ReconTeno = 5 };
+enum ReconKind : int {
+    ReconCentered = 0,
+    ReconUpwind = 1,
+    ReconWeno3 = 2,
+    ReconWeno5 = 3,
+    ReconWeno = 4,
+    ReconTeno = 5,
+    ReconAdaptive = 6
+};
+// The adaptive-order and multi-resolution schemes (ReconAdaptive): WENO-AO(5,3)
+// of Balsara, Garain and Shu, CWENO-Z of Cravero et al., WENO-ZQ of Zhu and
+// Qiu, and the one-dimensional multi-resolution WENO of Zhu and Shu.
+enum AoKind : int { AoNone = 0, AoWenoAO = 1, AoCWenoZ = 2, AoWenoZQ = 3, AoMultiResolution = 4 };
 enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3 };
 
 // Parameters of the nonlinear weight rules of the WENO family.
@@ -59,6 +74,11 @@ struct WeightParams {
     int teno_smooth = 0;   // 1: smooth cutoff chi^s / (chi^s + C_T^s)
     Real teno_s = 4;       // its steepness s
     int teno_adaptive = 0; // 1: C_T from the scale-separation sensor of TENO-A
+    // Adaptive-order schemes: the scheme (an AoKind) and the linear weights
+    // gamma_Hi of the big stencil and gamma_Lo of the central candidate
+    // (see AoTables).
+    int ao = 0;
+    Real ao_hi = 0, ao_lo = 0;
 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
@@ -112,7 +132,7 @@ inline constexpr int rt_max_r = 4; // candidates of up to 4 cells (order 7)
 // downwind from the upwind cell: candidate k covers lo[k] .. lo[k] + r[k] -
 // 1, the big stencil blo .. bhi. up, cen and down are the three-cell
 // candidates (-2..0, -1..1, 0..2) that enter the global indicators tau.
-enum CandSetKind : int { CandNone = 0, CandTeno5 = 1, CandTeno6 = 2, CandTeno8 = 3, CandCU6 = 4 };
+enum CandSetKind : int { CandNone = 0, CandTeno5 = 1, CandTeno6 = 2, CandTeno8 = 3, CandCU6 = 4, CandTeno7 = 5 };
 inline constexpr int cs_max_k = 6; // candidates
 inline constexpr int cs_max_r = 5; // cells of a candidate
 inline constexpr int cs_max_b = 8; // cells of the big stencil
@@ -144,6 +164,12 @@ KOKKOS_INLINE_FUNCTION CandSet cand_set(int kind)
         s.lo[5] = 0, s.r[5] = 5;
         s.blo = -3, s.bhi = 4;
     }
+    if (kind == CandTeno7) {
+        // The four candidates of WENO7 (Balsara and Shu).
+        s.nc = 4;
+        for (int k = 0; k < 4; ++k) s.lo[k] = k - 3, s.r[k] = 4;
+        s.blo = -3, s.bhi = 3;
+    }
     if (kind == CandCU6) {
         s.nc = 4;
         s.lo[3] = 1, s.r[3] = 3;
@@ -166,6 +192,32 @@ struct RtCands {
     int ok = 0;
 };
 
+// The tables of the adaptive-order schemes for one face and side, over the
+// five cells -2..2 of their big stencil (offsets from the upwind cell,
+// counted downwind): the weights c[k] of component k's face value and the
+// matrices B[k] of its smoothness indicator v^T B v (Jiang and Shu's
+// definition over the upwind cell). Components:
+// - AoWenoAO and AoCWenoZ: 0 the polynomial of the five cells, 1..3 the
+//   parabolas on -2..0, -1..1, 0..2;
+// - AoWenoZQ: 0 the polynomial of the five cells (its indicator is that of
+//   the modified polynomial (P_0 - g_1 P_1 - g_2 P_2) / g_0), 1 and 2 the
+//   lines on -1..0 and 0..1;
+// - AoMultiResolution: 0 the upwind cell, 1 the parabola on -1..1, 2 the
+//   polynomial of the five cells; the indicators those of the hierarchical
+//   polynomials p_2 = (q_2 - g_12 q_1) / g_22 and p_3 = (q_3 - g_13 q_1 -
+//   g_23 p_2) / g_33 (B[1], B[2]; B[0] unused: beta_1 comes from the two
+//   one-sided slopes).
+// gam holds the linear weights of the components. ok = 0 if a polynomial
+// does not exist (the scheme falls back to the WENO family).
+inline constexpr int ao_max_k = 4;
+struct AoTables {
+    Real c[ao_max_k][5] = {};
+    Real B[ao_max_k][5][5] = {};
+    Real gam[ao_max_k] = {};
+    int nk = 0;
+    int ok = 0;
+};
+
 struct RtLevel {
     Real C[rt_max_r][rt_max_r] = {};
     Real d[rt_max_r] = {};
@@ -179,6 +231,7 @@ struct RtSide {
     Real e2[2] = {};                   // one-sided linear extrapolation from offsets -1, 0
     RtLevel lev[rt_max_r - 1];         // candidate sizes r = 2..rt_max_r
     RtCands tc;                        // the candidate set of the kernel (IxGrid::cset), if any
+    AoTables ao;                       // the adaptive-order scheme of the kernel (IxGrid::ao), if any
 };
 
 struct RtEntry {
@@ -248,6 +301,9 @@ struct IxGrid {
     int teno_smooth = 0;
     Real teno_s = 4;
     int teno_adaptive = 0;
+    // Adaptive-order schemes (see WeightParams, AoTables).
+    int ao = AoNone;
+    Real ao_hi = 0, ao_lo = 0;
     // Reconstruction tables (RtEntry), bound per call (device or host).
     // rt_lo[b][s], rt_cnt[b][s] and rt_off[b][s]: the indices of the left
     // neighbours of the faces near the low (s = 0) and high (s = 1) walls of
@@ -441,9 +497,9 @@ public:
 // the result in `tspace`, with velocity interpolation of `velocity_order`
 // (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
 // width `switch_width`, and the stencil: 0 pencils, 1 blocks, 2 blocks with
-// directional WENO candidates. For kind ReconWeno and ReconTeno, `order` and
-// `weights` (the rule and its parameters, the candidate set) choose the
-// member of the family.
+// directional WENO candidates. For kind ReconWeno, ReconTeno and
+// ReconAdaptive, `order` and `weights` (the rule and its parameters, the
+// candidate set, the adaptive-order scheme) choose the member of the family.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
                                     int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0,
