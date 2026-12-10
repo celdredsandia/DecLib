@@ -116,8 +116,8 @@ Implemented and tested on CPU (OpenMP backend):
   products for bundle-valued forms.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
-  `ReconstructionOptions` (order 3 or 5, Jiang–Shu weights; the framework for
-  further weight rules, with precomputed tables on irregular wall cells), its
+  `ReconstructionOptions` (order 3 or 5; Jiang–Shu, mapped, Z and Z+ weights,
+  domain-mean or fixed epsilon; precomputed tables on irregular wall cells), its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;

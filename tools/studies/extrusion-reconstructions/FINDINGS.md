@@ -4,7 +4,7 @@ The comparison study of `TODO-extrusion-reconstructions.md` (section J).
 Each step of the plan adds its schemes here. Raw outputs are in `results/`,
 produced by `run_baseline.sh` on an optimized build
 (`-DCMAKE_BUILD_TYPE=Release`, one rank per run, `OMP_NUM_THREADS=1`);
-`plot_baseline.py` draws the figures and `summarize_convergence.py` the rate
+`plot_study.py` draws the figures and `summarize_convergence.py` the rate
 table.
 
 ## 1. Baseline (the schemes the library has)
@@ -133,7 +133,124 @@ alike):
 The full table (both mappings, every layout) is
 `results/convergence-summary.txt`.
 
-## 2. Notes on the tools
+## 2. WENO weight rules (step 2)
+
+Rules: Jiang–Shu (`weno5`, `weno3`, the presets), mapped (Henrick et al.),
+Z (Borges et al.; WENO3-Z of Don and Borges), Z+ (Acker et al., lambda =
+N^(-2/3)), each with the domain-mean epsilon (coefficient 1 and 0.1) and
+the Z family also with the papers' fixed epsilon 1e-40
+(`run_weights.sh`, `results/weights/`, figures `spectral-weno5.png`,
+`spectral-weno3.png`, `jiangshu-p*-weno5.png`, `jiangshu-p*-weno3.png`,
+`jiangshu-p*-epsilon.png`).
+
+### 2.1 Critical points (`results/weights/critical.txt`)
+
+Error at 320 cells and rate on the finest pair:
+
+| scheme | eps coefficient 1 | 0.1 | fixed eps |
+|---|---|---|---|
+| weno5 (JS) | 1.6e-9, 5.00 | 1.9e-9, 5.00 | 3.2e-9, 4.89 (1e-6) |
+| weno5 mapped | 4.8e-10, 5.00 | 4.8e-10, 5.00 | |
+| weno5 Z | 4.8e-10, 5.00 | 4.8e-10, 5.00 | 4.8e-10, 5.00 |
+| weno5 Z+ | 4.8e-10, 4.91 | 5.2e-10, 4.93 | 1.6e-9, 4.08 |
+| weno3 (JS) | 4.8e-6, 3.02 | 1.4e-5, 3.03 | |
+| weno3 mapped | 1.7e-6, 3.00 | | |
+| weno3 Z | 1.7e-6, 3.00 | 1.7e-6, 3.00 | 1.4e-4, 2.12 |
+| weno3 Z+ | 1.7e-6, 3.00 | | |
+
+Mapped and Z cut the error by 3.4 (order 5) and 2.9 (order 3) against
+Jiang–Shu. With a fixed epsilon WENO5-Z keeps its order (tau_5 handles the
+critical points), Z+ drops to about 4 (its lambda term), and WENO3-Z drops
+to second order, as Don and Borges report for tau_3: the domain-mean
+epsilon is what keeps WENO3-Z at third order.
+
+### 2.2 Approximate dispersion relation (`results/weights/spectral.txt`)
+
+| scheme | Re within 0.01 up to | -Im below 0.01 up to | -Im at pi/2 | -Im at pi |
+|---|---|---|---|---|
+| weno5 (JS) | 0.88 | 0.69 | 0.27 | 1.21 |
+| weno5 mapped | 0.98 | 0.88 | 0.18 | 1.14 |
+| weno5 Z | 1.08 | 0.88 | 0.20 | 1.07 |
+| weno5 Z+ | 0.98 | 0.88 | 0.21 | 1.04 |
+| weno5 Z, fixed eps | 0.98 | 0.88 | 0.23 | 1.07 |
+| weno5 Z+, fixed eps | 1.08 | 1.08 | 0.23 | 0.96 |
+| weno3 (JS) | 0.69 | 0.39 | 0.82 | 1.33 |
+| weno3 mapped | 0.79 | 0.49 | 0.63 | 1.33 |
+| weno3 Z | 0.69 | 0.49 | 0.63 | 1.33 |
+| weno3 Z+ | 0.69 | 0.49 | 0.71 | 1.33 |
+
+Every new rule widens the band of resolved wavenumbers (dissipation below
+0.01 up to kh = 0.88 instead of 0.69 at order 5); Z+ with a fixed epsilon
+is the least dissipative.
+
+### 2.3 Jiang–Shu combination (`results/weights/jiangshu-p*.txt`)
+
+200 cells, SSP-RK3 at CFL 0.4; L1 error / overshoot after 1 and 10 periods:
+
+| scheme | 1 period | 10 periods |
+|---|---|---|
+| weno5 (JS) | 2.92e-2 / 2.7 % | 5.44e-2 / 3.5 % |
+| weno5 mapped | 2.67e-2 / 5.3 % | 4.78e-2 / 4.6 % |
+| weno5 Z | 2.62e-2 / 4.4 % | 4.77e-2 / 4.3 % |
+| weno5 Z+ | 2.55e-2 / 4.0 % | 4.72e-2 / 4.2 % |
+| weno5 JS, eps 1e-6 | 3.15e-2 / 0.09 % | 5.67e-2 / 2.0 % |
+| weno5 Z, eps 1e-40 | 2.56e-2 / 0.02 % | 4.40e-2 / 1.6 % |
+| weno5 Z+, eps 1e-40 | 2.41e-2 / 0.02 % | 3.70e-2 / none |
+| weno5 JS, coefficient 0.1 | 2.96e-2 / 0.8 % | 5.39e-2 / 2.0 % |
+| weno5 mapped, coefficient 0.1 | 2.48e-2 / 2.2 % | 4.72e-2 / 3.6 % |
+| weno5 Z, coefficient 0.1 | 2.38e-2 / 0.6 % | 4.50e-2 / 3.3 % |
+| weno5 Z+, coefficient 0.1 | 2.29e-2 / 0.9 % | 4.20e-2 / 3.1 % |
+| weno3 (JS) | 6.90e-2 / 1.8 % | 1.46e-1 / none |
+| weno3 mapped | 5.36e-2 / 3.9 % | 1.06e-1 / 3.4 % |
+| weno3 Z | 5.40e-2 / 3.9 % | 1.06e-1 / 3.2 % |
+| weno3 Z+ | 5.60e-2 / 2.8 % | 1.12e-1 / none |
+| weno3 Z, eps 1e-40 | 7.67e-2 / none | 1.97e-1 / none |
+| weno3 JS, coefficient 0.1 | 8.34e-2 / none | 1.97e-1 / none |
+| weno3 Z, coefficient 0.1 | 6.32e-2 / 1.9 % | 1.20e-1 / none |
+
+(Undershoots follow the overshoots; see the files.) The rules that resolve
+more wavenumbers also overshoot more with the domain-mean epsilon, because
+that epsilon, of the size of the smooth part's squared differences, pulls
+the weights next to a discontinuity towards the linear ones. The Z weights
+do not need it: with the fixed epsilon WENO5-Z and WENO5-Z+ have both the
+lowest errors (Z+ 32 % below Jiang–Shu after 10 periods) and the smallest
+overshoots. At order 3 the trade-off reverses: WENO3-Z needs the
+domain-mean epsilon for its order, and with it gains 22–27 % in L1 at the
+cost of 3–4 % overshoot.
+
+### 2.4 Order on smooth data (`results/weights/convergence-*.txt`, `results/weights/convergence-summary.txt`)
+
+Periodic grids, flux velocity, velocity order 6, finest rates
+`i_X` / `L_X` (coarsest grids 32, 16, 8 cells in 1D, 2D, 3D):
+
+| n | k | weno5 | mapped | Z | Z+ | Z fixed eps | weno3 | weno3 mapped | weno3 Z |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1 | 5.04/4.98 | 5.29/5.43 | 5.29/5.43 | 5.17/5.10 | 5.29/5.43 | 2.96/2.93 | 3.02/3.11 | 3.02/3.12 |
+| 2 | 2 | 5.04/5.04 | 5.08/4.87 | 5.00/4.88 | 4.94/4.62 | 5.00/5.14 | 2.98/2.10 | 3.97/3.72 | 3.97/3.70 |
+| 3 | 1 | 4.55/4.50 | 5.68/5.53 | 5.06/5.00 | 5.40/4.94 | 5.20/5.02 | 1.66/1.25 | 2.00/1.64 | 2.11/1.69 |
+| 3 | 3 | 4.62/4.76 | 5.73/5.69 | 5.01/5.14 | 5.24/4.41 | 5.14/5.26 | 2.14/2.17 | 2.33/2.44 | 2.33/2.49 |
+
+On the coarse grids where Jiang–Shu is still pre-asymptotic (3D, and 2D at
+order 3) the mapped and Z weights already have their order; Z+ lags a
+little in the Lie derivative. On the open box the walls set the rates as in
+section 1.4, and the new rules fall back to Jiang–Shu at the faces next to
+the walls, so all rules give the same wall-limited rates there.
+
+### 2.5 Summary for the later steps
+
+- Order 5: Z or Z+ with the fixed epsilon is the best of these rules on
+  every measure here (order at critical points for Z, resolution, error and
+  overshoot); mapped is dominated by Z (same accuracy, more overshoot,
+  costlier). Z+ with the fixed epsilon is the least dissipative and the
+  most accurate on the Jiang–Shu test but loses its order at critical
+  points.
+- Order 3: Z (or mapped) with the domain-mean epsilon is clearly better
+  than Jiang–Shu on smooth data and in L1, with more overshoot; the fixed
+  epsilon is not an option at order 3.
+- The epsilon question in `TODO.md` now has the evidence for every rule;
+  defaults stay as they are until step 9 (decision N.4).
+
+## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of
   reconstruction specs (`tests/recon_spec.hpp`) and gives open boxes the
