@@ -1250,6 +1250,32 @@ KOKKOS_INLINE_FUNCTION Scalar block_beta1(const IxGrid& g, const BlockRange& ran
 
 enum BlockMode : int { BlockUpwind = 0, BlockLinear = 1, BlockWeno3 = 2, BlockWeno5 = 3 };
 
+// The weight-rule hook of the multi-resolution blocks (Zhu and Shu 2018):
+// the normalized nonlinear weights o of K = 2 or 3 nested candidates with
+// linear weights gam and smoothness indicators beta. WeightsJiangShu is
+// their published rule, gam_k (1 + tau / (beta_k + eps)) with tau the
+// squared difference of the indicators (K = 2) or the squared mean of
+// |beta_K - beta_k| (K = 3).
+KOKKOS_INLINE_FUNCTION void mr_block_weights(int rule, int K, const Scalar* gam, const Scalar* beta, Scalar eps,
+                                             Scalar* o)
+{
+    Scalar w[3], ws = 0;
+    switch (rule) {
+    default: {
+        Scalar tau;
+        if (K == 2) tau = (beta[1] - beta[0]) * (beta[1] - beta[0]);
+        else {
+            tau = Scalar(0.5) * (Kokkos::abs(beta[2] - beta[0]) + Kokkos::abs(beta[2] - beta[1]));
+            tau *= tau;
+        }
+        for (int k = 0; k < K; ++k) w[k] = gam[k] * (Scalar(1) + tau / (beta[k] + eps));
+        break;
+    }
+    }
+    for (int k = 0; k < K; ++k) ws += w[k];
+    for (int k = 0; k < K; ++k) o[k] = w[k] / ws;
+}
+
 // Adds to P the reconstruction from the cell at jC at its face sigma / 2
 // along b: wf times the face density into lam and wd times twice its
 // derivative along each product axis into dlam. BlockUpwind: q_1 (the
@@ -1350,9 +1376,10 @@ KOKKOS_INLINE_FUNCTION void block_side(const IxGrid& g, const IxDir& d, int c, c
         p2[0] -= g12 / g22 * vc;
         const Scalar b2 = block_quad(g.blk + g.blk_h1, p2, nc1);
         if (mode == BlockWeno3) {
-            const Scalar tau = (b2 - b1) * (b2 - b1);
-            const Scalar w1 = g12 * (Scalar(1) + tau / (b1 + eps)), w2 = g22 * (Scalar(1) + tau / (b2 + eps));
-            const Scalar o1 = w1 / (w1 + w2), o2 = w2 / (w1 + w2);
+            const Scalar gam[2] = {g12, g22}, beta[2] = {b1, b2};
+            Scalar o[2];
+            mr_block_weights(g.weights, 2, gam, beta, eps, o);
+            const Scalar o1 = o[0], o2 = o[1];
             W[0] = o1 - o2 * g12 / g22;
             W[1] = o2 / g22;
         } else {
@@ -1361,12 +1388,10 @@ KOKKOS_INLINE_FUNCTION void block_side(const IxGrid& g, const IxDir& d, int c, c
             for (int i = 0; i < nc2; ++i) p3[i] = (c3[i] - g23 * p2[i]) / g33;
             p3[0] -= g13 / g33 * vc;
             const Scalar b3 = block_quad(g.blk + g.blk_h2, p3, nc2);
-            Scalar tau = Scalar(0.5) * (Kokkos::abs(b3 - b1) + Kokkos::abs(b3 - b2));
-            tau *= tau;
-            const Scalar w1 = g13 * (Scalar(1) + tau / (b1 + eps)), w2 = g23 * (Scalar(1) + tau / (b2 + eps)),
-                         w3 = g33 * (Scalar(1) + tau / (b3 + eps));
-            const Scalar ws = w1 + w2 + w3;
-            const Scalar o1 = w1 / ws, o2 = w2 / ws, o3 = w3 / ws;
+            const Scalar gam[3] = {g13, g23, g33}, beta[3] = {b1, b2, b3};
+            Scalar o[3];
+            mr_block_weights(g.weights, 3, gam, beta, eps, o);
+            const Scalar o1 = o[0], o2 = o[1], o3 = o[2];
             W[2] = o3 / g33;
             W[1] = o2 / g22 - o3 * g23 / (g33 * g22);
             W[0] = o1 - o2 * g12 / g22 - o3 * g13 / g33 + o3 * g23 * g12 / (g33 * g22);
@@ -1414,6 +1439,20 @@ KOKKOS_INLINE_FUNCTION void block_side(const IxGrid& g, const IxDir& d, int c, c
 // 221, 2007). The cells of all candidates form one list (a cross of blocks).
 inline constexpr Scalar dk_central_weight = 1e5;
 inline constexpr int dk_power = 4;
+
+// The weight-rule hook of the directional blocks: the unnormalized weight
+// of candidate s (0 the central block) with indicator plus epsilon sg.
+// WeightsJiangShu is Dumbser and Kaeser's lambda_s / sg^4.
+KOKKOS_INLINE_FUNCTION Scalar dk_block_weight(int rule, int s, Scalar sg)
+{
+    switch (rule) {
+    default: {
+        Scalar den = 1;
+        for (int r = 0; r < dk_power; ++r) den *= sg;
+        return (s == 0 ? dk_central_weight : Scalar(1)) / den;
+    }
+    }
+}
 inline constexpr int ix_dk_box = 729; // (4L + 1)^n for L = 2, n = 3
 
 KOKKOS_INLINE_FUNCTION void block_side_directional(const IxGrid& g, const IxDir& d, int c, const int* jC, int sigma,
@@ -1492,9 +1531,7 @@ KOKKOS_INLINE_FUNCTION void block_side_directional(const IxGrid& g, const IxDir&
             for (int i = 0; i < nc; ++i) cs[i] += M[i * ncell + q] * x;
         }
         const Scalar sg = block_quad(H, cs, nc) + eps;
-        Scalar den = 1;
-        for (int r = 0; r < dk_power; ++r) den *= sg;
-        omega[s] = (s == 0 ? dk_central_weight : Scalar(1)) / den;
+        omega[s] = dk_block_weight(g.weights, s, sg);
         wsum += omega[s];
     }
     for (int s = 0; s < ns; ++s) {

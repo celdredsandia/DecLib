@@ -618,6 +618,16 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
+    else if (s.rfind("weno:", 0) == 0) {
+        // "weno:<order>:<weights>": the WENO family.
+        const auto colon = s.find(':', 5);
+        if (colon == std::string::npos) throw py::value_error("bad WENO family spec " + s);
+        o.reconstruction = Reconstruction::WENO;
+        o.recon.order = std::stoi(s.substr(5, colon - 5));
+        const std::string w = s.substr(colon + 1);
+        if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
+        else throw py::value_error("unknown WENO weight rule " + w);
+    }
     else throw py::value_error("unknown reconstruction " + s);
     if (sw == "sign") o.upwind_switch = UpwindSwitch::Sign;
     else if (sw == "tanh") o.upwind_switch = UpwindSwitch::Tanh;

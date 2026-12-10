@@ -305,6 +305,29 @@ def test_weno_interior_product():
         ip.fix_left(X)
 
 
+@pytest.mark.parametrize("order", [3, 5])
+def test_weno_family(order):
+    # The WENO family with Jiang-Shu weights equals the WENO3/WENO5 presets to round-off.
+    recon = dl.ReconstructionOptions(order, dl.WenoWeights.JIANG_SHU)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon)
+    assert s.name == f"extrusion-weno{order}-jiang-shu" and s.stencil_width == (order + 1) // 2
+    preset = dl.ExtrusionScheme(dl.Reconstruction.WENO3 if order == 3 else dl.Reconstruction.WENO5)
+    for boundary in (dl.Boundary.PERIODIC, dl.Boundary.GHOSTED):
+        topo = dl.StagTopology((24, 20), boundary=boundary, stencil_width=3)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0 - y, 0.5 + x],
+                                                                 dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.TWISTED)
+        a = V.from_function(lambda x, y: 1.0 if (x - 0.4) ** 2 + (y - 0.5) ** 2 < 0.06 else 0.1, order=4)
+        c = dl.InteriorProduct(X.space, V, s)(X, a)
+        c -= dl.InteriorProduct(X.space, V, preset)(X, a)
+        assert c.norm("max") < 1e-12
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(7)
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
+
+
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of

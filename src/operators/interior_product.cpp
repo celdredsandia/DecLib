@@ -21,8 +21,17 @@ int recon_kind(const InteriorScheme& s)
     case Reconstruction::Upwind: return detail::ReconUpwind;
     case Reconstruction::WENO3: return detail::ReconWeno3;
     case Reconstruction::WENO5: return detail::ReconWeno5;
+    case Reconstruction::WENO: return detail::ReconWeno;
     }
     return detail::ReconCentered;
+}
+
+int weight_rule(WenoWeights w)
+{
+    switch (w) {
+    case WenoWeights::JiangShu: return detail::WeightsJiangShu;
+    }
+    return detail::WeightsJiangShu;
 }
 
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
@@ -199,6 +208,12 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (!(options.bound_kappa >= 1)) throw Error("ExtrusionScheme: bound_kappa must be at least 1");
     if (!(options.ratio_band > 0)) throw Error("ExtrusionScheme: ratio_band must be positive");
     if (!(options.ratio_relaxation >= 0)) throw Error("ExtrusionScheme: ratio_relaxation must not be negative");
+    if (options.reconstruction == Reconstruction::WENO) {
+        if (options.recon.order != 3 && options.recon.order != 5)
+            throw Error("ExtrusionScheme: the WENO family has orders 3 and 5");
+        if (options.stencil != ExtrusionStencil::Pencil)
+            throw TypeError("ExtrusionScheme: the WENO family runs on pencil stencils only");
+    }
     if (options.stencil != ExtrusionStencil::Pencil) {
         if (options.bound != FaceBound::None)
             throw TypeError("ExtrusionScheme: block stencils do not support face bounds");
@@ -224,6 +239,18 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::weno(int order, Real eps
     return create({order == 3 ? Reconstruction::WENO3 : Reconstruction::WENO5, epsilon, velocity_order});
 }
 
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::weno(int order, WenoWeights weights, Real epsilon,
+                                                            int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::WENO;
+    o.weno_epsilon = epsilon;
+    o.velocity_order = velocity_order;
+    o.recon.order = order;
+    o.recon.weights = weights;
+    return create(o);
+}
+
 std::string ExtrusionScheme::name() const
 {
     std::string s = "extrusion";
@@ -232,6 +259,12 @@ std::string ExtrusionScheme::name() const
     case Reconstruction::Upwind: s += "-upwind"; break;
     case Reconstruction::WENO3: s += "-weno3"; break;
     case Reconstruction::WENO5: s += "-weno5"; break;
+    case Reconstruction::WENO:
+        s += "-weno" + std::to_string(options_.recon.order);
+        switch (options_.recon.weights) {
+        case WenoWeights::JiangShu: s += "-jiang-shu"; break;
+        }
+        break;
     }
     if (options_.velocity_order != 2) s += "-u" + std::to_string(options_.velocity_order);
     if (options_.reconstruction != Reconstruction::Centered) {
@@ -263,6 +296,7 @@ int ExtrusionScheme::stencil_width() const noexcept
     int recon = 1;
     if (options_.reconstruction == Reconstruction::WENO3) recon = 2;
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
+    if (options_.reconstruction == Reconstruction::WENO) recon = (options_.recon.order + 1) / 2;
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
     if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
@@ -307,7 +341,8 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         e ? e->options().switch_width : Real(0),
         !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
         : e->options().stencil == ExtrusionStencil::Block ? 1
-                                                            : 2));
+                                                            : 2,
+        e ? e->options().recon.order : 0, e ? weight_rule(e->options().recon.weights) : detail::WeightsJiangShu));
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;
