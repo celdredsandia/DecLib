@@ -74,6 +74,7 @@ TEST(AdjointCup, IsThePairingAdjointOfTheCup)
         for (const auto& m : mappings)
             for (Grid g : grids(n))
                 for (bool sym : {true, false}) {
+                    if (!sym && g != Grid::Periodic) continue; // plain needs periodic axes
                     const auto M = make_grid(n, g, m);
                     for (int k = 0; k <= n; ++k)
                         for (int l = 0; k + l <= n; ++l) {
@@ -125,23 +126,15 @@ TEST(AdjointCup, TwistedFirstIsGradedCommutative)
             }
 }
 
-// Boundary data on the straight (dual) arguments of a product read by the
-// cup on the dual complex make the Leibniz rule exact only away from box
-// edges, where the cup would read extended cells of codimension two; give
-// them boundary data on channels and in 1D only.
-bool straight_boundary_data(const GridMapping& m, Grid g, int n)
-{
-    return !(m == GridMapping::twisted_on_primal() && g == Grid::Box && n > 1);
-}
-
 TEST(AdjointCup, LeibnizRuleIsExact)
 {
     // d(b ^ c~) = db ^ c~ + (-1)^k b ^ dc~ on every cell, with boundary data
-    // on c~ always and on b where straight_boundary_data allows.
+    // on both arguments.
     for (int n = 1; n <= 3; ++n)
         for (const auto& m : mappings)
             for (Grid g : grids(n))
                 for (bool sym : {true, false}) {
+                    if (!sym && g != Grid::Periodic) continue; // plain needs periodic axes
                     const auto M = make_grid(n, g, m);
                     const auto s = AdjointCup::create(variant_of(sym));
                     for (int k = 0; k <= n; ++k)
@@ -150,7 +143,7 @@ TEST(AdjointCup, LeibnizRuleIsExact)
                             const auto Vc = M->space(l, Orientation::Twisted);
                             Form b = test::random_form(Vb);
                             Form c = test::random_form(Vc);
-                            if (straight_boundary_data(m, g, n)) random_boundary_values(b, g);
+                            random_boundary_values(b, g);
                             random_boundary_values(c, g);
                             const Form db = derivative(b, g);
                             const Form dc = derivative(c, g);
@@ -166,8 +159,8 @@ TEST(AdjointCup, LeibnizRuleIsExact)
 TEST(CupProduct, LeibnizRuleIsExactWithBoundaryValues)
 {
     // On the dual complex, the trace boundary values make the Leibniz rule
-    // exact next to walls when the boundary data of da and db are the
-    // boundary derivatives of those of a and b (away from box edges).
+    // exact next to walls (box edges and corners included) when the boundary
+    // data of da and db are the boundary derivatives of those of a and b.
     for (int n = 1; n <= 3; ++n)
         for (Grid g : grids(n))
             for (bool sym : {false, true}) {
@@ -180,10 +173,8 @@ TEST(CupProduct, LeibnizRuleIsExactWithBoundaryValues)
                         const auto Vb = M->space(l, Orientation::Straight);
                         Form a = test::random_form(Va);
                         Form b = test::random_form(Vb);
-                        if (straight_boundary_data(m, g, n)) {
-                            random_boundary_values(a, g);
-                            random_boundary_values(b, g);
-                        }
+                        random_boundary_values(a, g);
+                        random_boundary_values(b, g);
                         const Form da = derivative(a, g);
                         const Form db = derivative(b, g);
                         const auto w = Wedge::create(Va, Vb, s);
@@ -262,6 +253,7 @@ TEST(AdjointCup, ConvergesToContinuousWedge)
             for (bool sym : {true, false})
                 for (int k = 0; k <= 2; ++k)
                     for (int l = 0; k + l <= 2; ++l) {
+                        if (!sym && g != Grid::Periodic) continue; // plain needs periodic axes
                         const Real e1 = error(16, m, g, sym, k, l), e2 = error(32, m, g, sym, k, l);
                         const Real rate = std::log2(e1 / e2);
                         PetscPrintf(PETSC_COMM_WORLD, "  adjoint cup 2D %d^%d~ %-18s %-8s %-11s error %.3e -> %.3e  rate %.2f\n",
@@ -270,8 +262,8 @@ TEST(AdjointCup, ConvergesToContinuousWedge)
                         // Symmetrized: second order on periodic grids, at least
                         // first order next to walls with straight_on_primal.
                         // Plain: first order on periodic grids. The wall rows of
-                        // twisted_on_primal (and of the plain variant) are not
-                        // consistent in general: printed only.
+                        // twisted_on_primal are not consistent in general (exact
+                        // Frobenius fixes them): printed only.
                         if (g == Grid::Periodic)
                             EXPECT_GT(rate, sym ? 1.8 : 0.75) << k << l << test::mapping_name(m);
                         else if (sym && m == GridMapping::straight_on_primal())
@@ -354,10 +346,52 @@ TEST(AdjointCup, Validation)
                  TypeError);
     EXPECT_THROW((void)Wedge::create(M->space(1, Orientation::Twisted), M->space(1, Orientation::Twisted), s),
                  TypeError);
+    // The plain variant needs periodic axes, with either mapping.
+    for (const auto& m : mappings) {
+        const auto B = make_grid(2, Grid::Channel, m);
+        EXPECT_THROW((void)Wedge::create(B->space(1, Orientation::Straight), B->space(0, Orientation::Twisted),
+                                         AdjointCup::create(CupProduct::Variant::Plain)),
+                     TypeError);
+        EXPECT_NO_THROW((void)Wedge::create(B->space(1, Orientation::Straight), B->space(0, Orientation::Twisted), s));
+    }
     EXPECT_THROW((void)Wedge::create(M->space(2, Orientation::Straight), M->space(1, Orientation::Twisted), s),
                  TypeError);
     // Twisted x twisted has no scheme yet.
     EXPECT_THROW((void)Wedge::create(M->space(1, Orientation::Twisted), M->space(1, Orientation::Twisted),
                                      CupProduct::create()),
                  TypeError);
+}
+
+
+TEST(CupProduct, LeibnizRuleIsExactAtBoxEdgesOnEveryLayout)
+{
+    // Where walls meet, the boundary data on extended cells outside the
+    // domain along two or three axes are filled from the faces with the
+    // measure-weighted split of merged boundary cells; the uneven pieces of
+    // the dual-uniform and shifted layouts check the weights.
+    for (int n = 2; n <= 3; ++n)
+        for (auto layout : test::bounded_layouts) {
+            const auto m = GridMapping::twisted_on_primal();
+            const PetscInt N = test::is_shifted(layout) ? stag::shifted_layout_min_cells : 4;
+            const auto M = test::make_box_manifold(n, {N, N, N}, {1, 1.5, 2}, {false, false, false}, m, 1,
+                                                   {layout, layout, layout});
+            const auto s = CupProduct::create(CupProduct::Variant::Symmetrized);
+            for (int k = 0; k <= n; ++k)
+                for (int l = 0; k + l + 1 <= n; ++l) {
+                    const auto Va = M->space(k, Orientation::Straight);
+                    const auto Vb = M->space(l, Orientation::Straight);
+                    Form a = test::random_form(Va);
+                    Form b = test::random_form(Vb);
+                    random_boundary_values(a, Grid::Box);
+                    random_boundary_values(b, Grid::Box);
+                    const Form da = derivative(a, Grid::Box);
+                    const Form db = derivative(b, Grid::Box);
+                    const auto w = Wedge::create(Va, Vb, s);
+                    const Form lhs = (*ExteriorDerivative::create(w->range()))((*w)(a, b));
+                    Form rhs = (*Wedge::create(da.space_ptr(), Vb, s))(da, b);
+                    rhs.axpy(k % 2 ? -1 : 1, (*Wedge::create(Va, db.space_ptr(), s))(a, db));
+                    EXPECT_LT(test::diff_max(lhs, rhs), 1e-12)
+                        << n << "D k=" << k << " l=" << l << " " << test::layout_label(layout);
+                }
+        }
 }

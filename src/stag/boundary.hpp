@@ -38,4 +38,12 @@ std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k);
 // boundary cells. Collective.
 void exchange_boundary_ghosts(DM dm, Vec local);
 
+// Fill the boundary data of a dual-hosted k-form on the extended cells that
+// lie outside the domain along two or more axes (where walls meet), so that
+// the dual exterior derivative across them agrees with the measure-weighted
+// split of merged boundary cells (Form::set_boundary_values(g)), and copy
+// them into the ghost region. `measure` is the ghosted local vector of the
+// measures of the dual (k+1)-cells. Collective.
+void fill_corner_ghosts(DM dm, Vec local, int k, Vec measure);
+
 } // namespace declib::stag::detail

@@ -360,6 +360,11 @@ CupKernel make_adjoint_cup_kernel(const FormSpace& left, const FormSpace& right,
     const auto ts = stag::detail::slots_of(ct.dm(), n);
     const auto cs = stag::detail::slots_of(c.dm(), n);
     const GridInfo g = grid_info(c.dm(), n);
+    if (!symmetrized)
+        for (int a = 0; a < n; ++a)
+            if (!g.periodic[a])
+                throw TypeError("adjoint cup product: the plain variant needs periodic axes (its rows next to walls "
+                                "are not consistent); use the symmetrized variant");
 
     // One term reading b at `boff` (slot sb) and c~ at `toff` (slot st).
     auto add_terms = [&](CupRow& row, int sb, int st, const int* boff, const int* toff, Scalar w, const int* lo,

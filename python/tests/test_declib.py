@@ -297,7 +297,11 @@ def test_adjoint_cup_frobenius_and_leibniz(mapping, boundary):
     assert cb.norm("max") < 1e-12
     none = dl.AdjointCup(symmetrized=False, boundary_values=dl.BoundaryValues.NONE)
     assert none.name == "adjoint-cup-plain"
-    dl.Wedge(S1, T1, none)(b, c)
+    if boundary == dl.Boundary.PERIODIC:
+        dl.Wedge(S1, T1, none)(b, c)
+    else:
+        with pytest.raises(TypeError):
+            dl.Wedge(S1, T1, none)
 
 
 def test_interior_product_adjoint_and_fixed_arguments():

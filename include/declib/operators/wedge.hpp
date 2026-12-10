@@ -102,11 +102,11 @@ public:
  * the Leibniz rule holds on every dual cell whenever the boundary data of
  * \f$da\f$ and \f$db\f$ are the boundary derivatives of those of \f$a\f$ and
  * \f$b\f$ (BoundaryExteriorDerivative), in particular when they are all zero.
- * Where two walls meet, the extended cells of codimension two that the
- * formula would read carry no data, so next to box edges (two dimensions
- * and up) the rule is exact only if the arguments' boundary data vanish
- * there. On the primal complex every cell is in the domain and nothing
- * changes.
+ * Where two walls meet, the formula also reads extended cells of
+ * codimension two and three, whose values Form::set_boundary_values() fills
+ * so that the boundary derivative stays consistent there, and the rule is
+ * exact next to box edges and vertices too. On the primal complex every
+ * cell is in the domain and nothing changes.
  */
 class CupProduct final : public WedgeScheme {
 public:
@@ -172,7 +172,8 @@ private:
  * (the default) the map \f$\tilde x \mapsto b \wedge \tilde x\f$ is the
  * graded pairing adjoint of \f$a \mapsto b \wedge a\f$, both second order;
  * with Variant::Plain it is associative with the cup and first order in
- * mixed degrees.
+ * mixed degrees. Its rows next to walls are not consistent, so the plain
+ * variant throws TypeError on grids with a non-periodic axis.
  *
  * **Walls.**
  * - With GridMapping::straight_on_primal() the result lives on the dual
@@ -188,7 +189,12 @@ private:
  * - With GridMapping::twisted_on_primal() the result lives on the primal
  *   complex and the cup reads the natural boundary data of the straight
  *   (dual) forms, so the Frobenius identity gains the terms of those data;
- *   it is exact when they vanish.
+ *   it is exact when they vanish. The rows on primal cells in a wall leave
+ *   out the cup terms that read the test form on extended cells, so they
+ *   are consistent only where the straight argument vanishes on the dual
+ *   cells cut by the wall (as in the TRiSK wall closure of this mapping).
+ *   Consistent rows there would cost the exact Frobenius identity, which
+ *   fixes the result on every primal cell.
  */
 class AdjointCup final : public WedgeScheme {
 public:

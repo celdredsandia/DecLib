@@ -707,7 +707,8 @@ class AdjointCup:
     ----------
     symmetrized : bool, default True
         Adjoint of the symmetrized cup (second order) or of the plain cup
-        (associative with it, first order).
+        (associative with it, first order; periodic axes only, since its
+        rows next to walls are not consistent).
     boundary_values : BoundaryValues, default BoundaryValues.TRACE
         Natural boundary data of a dual-hosted result.
     """

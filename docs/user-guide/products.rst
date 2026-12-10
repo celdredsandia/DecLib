@@ -104,10 +104,10 @@ then sees the product all the way to the wall, and the Leibniz rule holds on
 every dual cell when the boundary data of :math:`da` and :math:`db` are the
 boundary derivatives (:cpp:class:`declib::BoundaryExteriorDerivative`) of
 those of :math:`a` and :math:`b`, in particular when all of them are zero.
-Where two walls meet (box edges, from two dimensions up) the formula would
-read extended cells of codimension two, which carry no data, so there the
-rule is exact only when the arguments' boundary data vanish next to the
-edge. ``BoundaryValues::None`` leaves the result's boundary data alone. On
+Where two walls meet (box edges, from two dimensions up) the formula also
+reads extended cells of codimension two and three; setting boundary data
+fills those (see :ref:`corner values <dual-boundary-corner-values>`), and the rule is exact
+there too. ``BoundaryValues::None`` leaves the result's boundary data alone. On
 the primal complex every cell is in the domain and the policy has no effect.
 
 .. _straight-twisted-products:
@@ -152,7 +152,9 @@ exactly
 With the symmetrized cup, :math:`\tilde x \mapsto b \wedge \tilde x` is the
 graded pairing adjoint of :math:`a \mapsto b \wedge a`. With
 ``CupProduct::Variant::Plain`` the product is associative with the plain cup,
-:math:`(a \cup b) \wedge \tilde c = a \wedge (b \wedge \tilde c)`.
+:math:`(a \cup b) \wedge \tilde c = a \wedge (b \wedge \tilde c)`; its rows
+next to walls are not consistent, so the plain variant needs periodic axes
+(it throws ``TypeError`` on a grid with walls).
 
 **Walls.**
 
@@ -176,15 +178,15 @@ graded pairing adjoint of :math:`a \mapsto b \wedge a`. With
   terms that read the test form on extended cells, so they are consistent
   only where the straight argument vanishes on the dual cells cut by the
   wall (the TRiSK wall closure of this mapping holds the velocity there at
-  zero).
+  zero). Making them consistent would cost the exact Frobenius identity,
+  which fixes the result on every primal cell.
 
 **Accuracy.** Measured in 2D for every degree pair (max norm relative to the
 largest value, 16 → 32 cells): the symmetrized variant converges at second
 order on periodic grids (rates 1.84–2.07) and, with
 ``straight_on_primal``, at first order or better next to walls (0.98–2.02:
 the cells next to a wall are half cells with one-sided sums). The plain
-variant is first order (0.79–1.14) on periodic grids, and some of its wall
-rows are not consistent. The test ``AdjointCup.ConvergesToContinuousWedge``
+variant is first order (0.79–1.14) on periodic grids. The test ``AdjointCup.ConvergesToContinuousWedge``
 prints every rate.
 
 .. code-block:: cpp

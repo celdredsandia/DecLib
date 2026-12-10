@@ -788,11 +788,13 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 *Chris approved the plan on 2026-12-10 ("The plan looks good now"): the
 suggested defaults below stand where no decision is recorded.*
 
-*Step 1 findings (see `TODO.md`): trace values make Leibniz exact at walls
-except, on the dual complex, next to box edges (no data on codimension-two
-extended cells); `AdjointCup` wall rows are first order with
+*Step 1 findings (see `TODO.md`): trace values make Leibniz exact at walls,
+box edges included once the codimension-two and -three extended cells get
+values consistent with the measure split of merged boundary cells (filled
+when boundary data are set); `AdjointCup` wall rows are first order with
 `straight_on_primal` and not consistent in general with
-`twisted_on_primal`; boundary data now reach periodic and parallel ghost
+`twisted_on_primal` (kept, since exact Frobenius fixes them; Chris,
+2026-12-10), and the plain variant throws on grids with walls; boundary data now reach periodic and parallel ghost
 copies (they did not before).*
 
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,

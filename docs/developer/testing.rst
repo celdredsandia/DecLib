@@ -352,8 +352,11 @@ machines with fewer cores.
    arguments (boundary data of derivatives from the boundary derivative),
    associativity of the plain variant with the plain cup, convergence rates
    for every degree pair in 2D, fixed-argument assembly, the
-   ``BoundaryValues`` policy and validation. Also the Leibniz rule of the cup
-   product on the dual complex with its trace boundary values.
+   ``BoundaryValues`` policy and validation (the plain variant throws on grids
+   with walls). Also the Leibniz rule of the cup
+   product on the dual complex with its trace boundary values, on every
+   bounded layout in 2D and 3D with random boundary data (box edges and
+   vertices included).
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
