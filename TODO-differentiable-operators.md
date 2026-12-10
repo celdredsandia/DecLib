@@ -482,6 +482,27 @@ fused loop nests. The two fit as follows:
 - Nothing here adds a second evaluator: the transformed graphs run through
   `ComposedOperator::apply`, today's or the DSL's.
 
+Agreed with that plan (`TODO-stencil-dsl.md`, in its own pull request):
+
+- Its intermediate representation has `tangent` and `adjoint` of stencil
+  statements, composable for second order, so the transpose and partial
+  nodes of a lowerable operator need no hand-written kernel once the
+  operator is lowered. Adjoints of stencils are then generated in gather
+  form (each output point sums the contributions it receives), without
+  atomics or `ADD_VALUES`, at the price of covector ghosts and of point
+  values on a halo wider by the stencil radius; the scatter kernels of
+  section C remain the fallback and the reference they are tested against.
+- A `Linearization` rule is a stop-gradient mark in a statement. The frozen
+  extrusion `E` of section F is the extrusion statement with the side
+  switch and the weights behind that mark, and its exact derivative the
+  same statement without it. The extrusion is lowered late in that plan,
+  so the dual-number scalar is the bridge until then.
+- A value with its tangent, or with its adjoint, stays expressible as one
+  multi-output composed operator (section D), which is the unit the DSL
+  compiles and fuses.
+- Krylov inverses, assembled stars and Python-defined operators are not
+  lowered; their derivatives stay with the rules of section E.
+
 ## M. Python, documentation, tests
 
 - **Python:** every new method is mirrored (`tangent`, `adjoint`,
