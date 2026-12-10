@@ -405,8 +405,11 @@ reference (equilibrium) state whose deviation the nonlinear rules
 reconstruct, so that rest states of models with gravity or bathymetry
 (hydrostatic atmospheres of any stratification, thermal shallow water) and
 uniform states on mapped grids are kept to round-off, with limiters that
-respect the balance. Its open questions are in its section N; no library
-code exists yet.
+respect the balance, and a documented way to set discrete equilibria (the
+de Rham map of a continuous rest state is not one, which is why
+GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
+reconstruction). Its open questions are in its section N; no library code
+exists yet.
 
 - With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
   order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The

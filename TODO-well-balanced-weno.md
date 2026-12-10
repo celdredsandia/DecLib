@@ -12,17 +12,27 @@ are removed or narrowed.
 Scope, as requested: add well-balanced WENO to DecLib++. Nothing is
 implemented by this plan; steps run one at a time on Chris's go.
 
-A prototype study backs the statements marked "measured". Its script and
-output are in the project files folder, `well-balanced-study/` (not in the
-repository): `wb1d.py` (two periodic 1D staggered models written the way a
-DEC model is, with Jiang–Shu WENO5 and the domain-mean epsilon of this
-library), `results-1d.txt` and `FINDINGS.md`.
+The statements marked "measured" come from three places. The scripts and
+their output are in the project files folder, `well-balanced-study/` (not
+in the repository):
+
+- `wb1d.py`: two periodic 1D staggered models written the way a DEC model
+  is, with Jiang–Shu WENO5 and the domain-mean epsilon of this library;
+- `tswe_lp.py`: the three thermal lakes at rest of GEMINA-DEC in its
+  collocated Lie–Poisson form, in 1D, with WENO3;
+- `lake_lp.cpp`: the same three lakes in 2D with DecLib++'s own operators
+  (`approximate_jacobian_left` and its pairing adjoint, frozen at rest),
+  centered, WENO3 and WENO5.
+
+GEMINA-DEC's verification report (`tswe-lake-at-rest`) found that none of
+its three thermal lakes at rest is kept by WENO3 transport, with errors of
+second order. Sections B and C explain each of the three.
 
 Contents
 
 - A. What exists now
 - B. What well balanced means for a DEC model
-- C. Results of the prototype study
+- C. Results of the studies
 - D. Reconstructing the deviation from a reference
 - E. Reference face values and discrete equilibria
 - F. Limiters and bounds with a reference
@@ -82,59 +92,80 @@ Contents
 
 ### B.1 The balance condition
 
-Take a model in variational (curl) form: densities `D_i` (twisted
-`n`-forms: mass `rho`, entropy or potential temperature density `S`,
-buoyancy, tracers), a velocity 1-form `u`, and the 0-forms
+Take a model with densities `D_i` (twisted `n`-forms: mass or depth,
+entropy or buoyancy density, tracers) and the 0-forms
 `B_i = delta H / delta D_i` computed from the cell values through a Hodge
-star:
+star. In the momentum (Lie–Poisson) form GEMINA-DEC uses, and in the
+velocity (curl) form,
 
 ```
-dD_i/dt + d(s_i F) = 0,            F = i_u rho,  s_i = face value of D_i / rho  (s_rho = 1)
-du/dt  + (rotational term, proportional to F) + sum_i s_i dB_i = 0
+dD_i/dt + d(D_i,f u_f) = 0                          D_i,f = face value of D_i
+dm/dt + (advection of m) + sum_i D_i,f dB_i = 0      (momentum form, averaged to the cells)
+du/dt + (rotational term) + sum_i s_i dB_i = 0       (velocity form, s_i = D_i,f / rho_f)
 ```
 
-Energy conservation asks for the same face ratios `s_i` in both lines (the
-second is the pairing adjoint of the first with the reconstruction
-frozen). At rest `F = 0`, and the state is steady exactly when, on every
-face (dual edge),
+Energy conservation asks for the same face values in the transport and in
+the momentum equation (the second is the pairing adjoint of the first with
+the reconstruction frozen). At rest every flux vanishes, and the state is
+steady exactly when, on every face,
 
 ```
-sum_i s_i (dB_i) = 0.                                                  (*)
+sum_i D_i,f (dB_i)_f = 0.                                              (*)
 ```
 
-That is the only place a reconstruction enters a rest state. The
-momentum (Lie–Poisson) form gives the same condition: its term is the
-pairing adjoint of `X -> L_X D_i`, with the face values of `D_i`, and
-dividing by the face value of `rho` gives (*).
+That is the only place a reconstruction enters a rest state. Two things
+decide whether (*) holds: the face values, and whether the cell values are
+an equilibrium of the discrete model at all.
 
-### B.2 What is balanced already
+### B.2 The cells must be a discrete equilibrium
 
-Measured in the prototype (section C), with the plain reconstruction:
+(*) is a condition on cell values through the `B_i` the model computes.
+With the diagonal star `B_i` is a function of the cell means, so a lake at
+rest needs `⋆h + b` constant with the model's own `b`. The de Rham map
+(cell integrals) of a continuous lake, next to `b` sampled at the cell
+centres, misses that by `O(h^2)`, for every reconstruction, the centered
+one included. Measured with the library on GEMINA-DEC's lake (a) (uniform
+buoyancy, `h + b` constant, Gaussian mountain): the residual is 12%, 4.4%
+and 1.2% of either term at 16, 32 and 64 cells with centered, WENO3 and
+WENO5 alike, and round-off (`1e-14`) with all three when the cells are set
+from the centre values, `h = ⋆^{-1}(h0 - b)`. A reconstruction that reads
+only the cells cannot repair a state that is not a discrete equilibrium;
+the remedies are in section E.
 
-- **Lake at rest.** One density, `B = g(⋆h + b) + K`, so (*) is `dB = 0`:
-  no reconstruction. Every lake at rest is steady to round-off for every
-  rule and any bathymetry, steps included. (Collocated finite volume
-  schemes need hydrostatic reconstruction here because their dissipation
-  follows the wave speeds; the extrusion upwinds by `u`, which vanishes.)
-- **Isothermal rest states**, and any state with every `dB_i = 0`.
-- **Uniform ratios** (isentropic rest states): the rules reproduce
-  constants and the weights are scale invariant, so `s` at the faces is the
-  constant and (*) is `d(B_rho + s B_S) = 0`.
+### B.3 What is balanced already
 
-In each case the steady states are the discrete ones: the cell values for
-which the `B_i` computed by the model are constant. The de Rham map of a
-continuous equilibrium satisfies that to `O(h^2)` with the diagonal star,
-not exactly (section E).
+For cells that are a discrete equilibrium, measured (section C):
 
-### B.3 What is not
+- **One density** (shallow water with `B = g(⋆h + b) + K`): (*) is
+  `dB = 0`, with no reconstruction in it. Every such lake is steady to
+  round-off for every rule and any bathymetry, steps included.
+  (Collocated finite volume schemes need hydrostatic reconstruction here
+  because their dissipation follows the wave speeds; the extrusion upwinds
+  by `u`, which vanishes.)
+- **Every `dB_i = 0`** (isothermal rest states).
+- **Uniform ratios** (isentropic rest states; thermal lakes with uniform
+  buoyancy, GEMINA-DEC's lake (a)): the rules reproduce constants and the
+  weights are scale invariant, so `S_f = s0 h_f` to round-off (measured in
+  the library: `6e-16` with WENO3 and WENO5) and (*) reduces to a
+  difference of 0-forms.
+- **Uniform products, centered only**: the centered face values obey a
+  discrete product rule, `mean(h) dS + mean(S) dh = d(h S)`, which keeps
+  GEMINA-DEC's lake (b) (flat bottom, `h^2 s` constant) to round-off.
+  Upwind-biased and nonlinear rules lose it.
 
+### B.4 What is not
+
+- **Lakes like (b) with WENO**: residual 4.6e-3, 9.9e-4, 2.1e-4 of the
+  term with WENO3 at 16, 32, 64 cells (2.5e-3, 6.8e-4, 1.7e-4 with WENO5),
+  against round-off with the centered rule.
 - **General stratification**: rest states where a ratio and its conjugate
-  `B` both vary (entropy and temperature in a stratified atmosphere,
-  buoyancy and depth in thermal shallow water). (*) then fixes the face
-  ratio, `s_f = -(dB_rho)_f / (dB_S)_f`. An upwind-biased nonlinear
-  reconstruction misses it, flips between its two one-sided values with
-  the sign of a velocity that is zero, and its weights respond to the
-  background profile.
+  `B` both vary (GEMINA-DEC's lake (c), buoyancy following the mountain at
+  uniform depth; entropy and temperature in a stratified atmosphere). (*)
+  then fixes the face ratio, `s_f = -(dB_rho)_f / (dB_S)_f`, which no
+  consistent reconstruction of `s` hits: 2.0e-3 to 2.3e-4 with the
+  centered rule, 4.7e-2 to 3.6e-3 with WENO3. An upwind-biased rule also
+  flips between its two one-sided values with the sign of a velocity that
+  is zero, and its weights respond to the background profile.
 - **Perturbations of a rough background**, at rest or not: over stepped
   bathymetry or across an inversion the smoothness indicators see the
   background, so a smooth perturbation is reconstructed at low order.
@@ -143,7 +174,7 @@ not exactly (section E).
   the mass flux, the kinetic energy and the potential vorticity
   reconstruction, not only (*). Not targeted here (N.1).
 
-### B.4 The three properties this plan asks for
+### B.5 The three properties this plan asks for
 
 For a declared equilibrium, a reconstruction is well balanced if
 
@@ -156,7 +187,7 @@ For a declared equilibrium, a reconstruction is well balanced if
    the deviation from the equilibrium only, at the design order of the
    rule.
 
-### B.5 The approaches in the literature, in these terms
+### B.6 The approaches in the literature, in these terms
 
 - **Reconstructing an equilibrium variable** (`h + b` instead of `h`:
   Audusse, Bouchut, Bristeau, Klein and Perthame, SIAM J. Sci. Comput.
@@ -188,25 +219,29 @@ For a declared equilibrium, a reconstruction is well balanced if
   Math. 2018; Kurganov, Liu and Zeitlin, JCP 2020 for thermal rotating
   shallow water): N.1.
 
-## C. Results of the prototype study
+## C. Results of the studies
 
-`wb1d.py`, periodic 1D, cells for densities and faces for the velocity,
-SSP-RK3. Model A is compressible Euler with a potential in the form of
+### C.1 Staggered models in 1D (`wb1d.py`)
+
+Periodic 1D, cells for densities and faces for the velocity, SSP-RK3.
+Model A is compressible Euler with a potential in the velocity form of
 B.1 (`du/dt + d(K + Phi + g) + s_f dT = 0`, ideal gas, `g` the Gibbs
-function); model B is shallow water over bathymetry.
+function); model B is shallow water over bathymetry. Cells are set from
+the centre values.
 
-1. Isothermal and isentropic rest states and every lake at rest are
-   steady to round-off with plain WENO5 (residuals `1e-13` or zero).
+1. Isothermal and isentropic rest states and every one-density lake at
+   rest are steady to round-off with plain WENO5 (residuals `1e-13` or
+   zero).
 2. A rest state with `T` linear in `Phi` (entropy and temperature both
    vary) is not: the residual is 4.2e-4, 1.0e-4, 2.6e-5 at N = 32, 64,
-   128. That is second order, not fifth: the sampled state balances the
-   secant `-dB/dT`, which differs from any accurate face value of `s` by
+   128. That is second order, not fifth: the cells balance the secant
+   `-dB/dT`, which differs from any accurate face value of `s` by
    `O(h^2)`, so a better WENO does not help. With a kink in the lapse
    rate it is first order (6.3e-3, 2.8e-3, 1.3e-3). Spurious velocities at
    t = 2: 2.0e-5 to 1.5e-6.
 3. Reconstructing the deviation from a stored reference (section D) is
    steady to round-off (`1e-14` or below), smooth or kinked, with either
-   kind of reference (section E): secant face values on the sampled state,
+   kind of reference (section E): secant face values on the given cells,
    or centered face values on cells moved into discrete balance by a
    Newton solve (they move by 3.0e-6 at N = 32).
 4. An entropy pulse of size `eps` on that state, error of `u` over `eps`
@@ -219,8 +254,33 @@ function); model B is shallow water over bathymetry.
    to 2.3 times smaller over a step and 1.1 to 1.6 times smaller over
    cell-wise random bathymetry.
 
-So the work that matters is the stratified case (properties 1 and 2), and
-the gain for lakes is accuracy over rough bathymetry (property 3).
+### C.2 GEMINA-DEC's thermal lakes at rest (`tswe_lp.py`, `lake_lp.cpp`)
+
+The collocated Lie–Poisson form with `B_h = S/2`, `B_S = h/2 + b` at rest;
+lakes (a) `s = s0`, `h + b = h0`; (b) flat bottom, `h^2 s` constant; (c)
+`h = h0`, `s = s0 exp(-2b/h0)`. Residual of (*) over the size of one of
+its terms, 2D, library operators, 16 / 32 / 64 cells:
+
+| Lake | Cells from | Centered | WENO3 | WENO5 |
+|---|---|---|---|---|
+| a | centre values | 3e-15 / 7e-15 / 2e-14 | 3e-15 / 7e-15 / 2e-14 | 3e-15 / 7e-15 / 2e-14 |
+| a | de Rham map | 1.2e-1 / 4.4e-2 / 1.2e-2 | 1.2e-1 / 4.4e-2 / 1.2e-2 | 1.2e-1 / 4.4e-2 / 1.2e-2 |
+| b | centre values | 5e-15 / 7e-15 / 1e-14 | 4.6e-3 / 9.9e-4 / 2.1e-4 | 2.5e-3 / 6.8e-4 / 1.7e-4 |
+| b | de Rham map | 1.2e-3 / 3.4e-4 / 8.6e-5 | 5.7e-3 / 1.3e-3 / 3.0e-4 | 3.7e-3 / 1.0e-3 / 2.6e-4 |
+| c | centre values | 2.0e-3 / 8.0e-4 / 2.3e-4 | 4.7e-2 / 1.7e-2 / 3.6e-3 | 1.6e-2 / 4.6e-3 / 1.4e-3 |
+| c | de Rham map | 7.0e-2 / 2.3e-2 / 6.2e-3 | 8.9e-2 / 2.6e-2 / 6.4e-3 | 8.0e-2 / 2.3e-2 / 5.9e-3 |
+
+GEMINA-DEC sets its cells with the de Rham map, so its lake (a) fails for
+the reason of B.2 (it would fail the same way with centered transport),
+its lake (b) because WENO loses the product rule, and its lake (c) because
+no reconstruction meets the secant. In the 1D prototype the ratio form of
+section D with secant face values brings all six rows to round-off
+(`1e-15`): supplied face values make the given cells an equilibrium,
+whichever way they were set.
+
+So the work that matters is the stratified and product cases (properties 1
+and 2), a documented way to set discrete equilibria, and for one-density
+lakes the accuracy over rough bathymetry (property 3).
 
 ## D. Reconstructing the deviation from a reference
 
@@ -257,7 +317,7 @@ w_m = v_m - sigma_ref,m rho_m,     s_f = sigma_ref,f + (sum_m lam_m(w) w_m) / rh
 
 `alpha = (sigma_ref + c) rho` gives `s_f = sigma_ref,f + c` for every `c`
 and every carrier, by the scale invariance that makes uniform ratios exact
-now. This is the form the prototype measured (C.3, C.4). The offset is
+now. This is the form the prototype measured (C.1, C.2). The offset is
 `sigma_ref rho`, which follows the carrier in time.
 
 ### D.3 The same thing by composition
@@ -282,7 +342,7 @@ A stored reference balances that state and its affine family. A nonlinear
 family (isentropic atmospheres of different entropy, moving water) is
 balanced member by member only with a local equilibrium reconstruction
 (N.2). In the form of B.1 the isothermal and isentropic families are
-balanced without any reference (B.2), which is why the stored reference
+balanced without any reference (B.3), which is why the stored reference
 is enough for rest states.
 
 ## E. Reference face values and discrete equilibria
@@ -294,22 +354,28 @@ is enough for rest states.
   `ReferenceFace::Supplied` (read from a form).
 - **Order.** At rest the face order does not matter. In motion the
   reference is carried by the perturbation velocity through `r_f`, so the
-  face order caps the accuracy of the perturbation: C.4 is second order
-  with either reference. The centered reconstruction is second order now;
+  face order caps the accuracy of the perturbation: the pulse errors of
+  C.1 are second order with either reference. The centered reconstruction is second order now;
   centered face values of order 4 and 6 are new linear rules on the same
   slots (N.4), needed for a WENO5 perturbation to show its order on a
   smooth reference.
-- **Which state is the equilibrium.** (*) is a discrete condition. Two
-  ways to meet it, both measured (C.3):
-  1. keep the sampled cell values and supply the face values (*) asks for
-     (the secant `-(dB_rho)_f / (dB_S)_f`, a second-order face value by
-     the mean value theorem);
-  2. keep centered face values and move the cell values into discrete
+- **Which state is the equilibrium.** (*) is a discrete condition (B.2),
+  and the de Rham map of a continuous equilibrium does not meet it. Three
+  ways to get cells and faces that do, all measured (C.1, C.2):
+  1. where the equilibrium is a pointwise relation between the `B_i`
+     (lakes with uniform buoyancy, isothermal and isentropic states), set
+     the cell-centre values and apply the inverse star,
+     `h = ⋆^{-1}(h0 - b)`; no reference is needed;
+  2. keep the given cell values, however they were set, and supply the
+     face values (*) asks for (the secant `-(dB_rho)_f / (dB_S)_f`, a
+     second-order face value by the mean value theorem);
+  3. keep centered face values and move the cell values into discrete
      balance by solving (*) with `NonlinearSolver` on the model's own
      residual (a correction of `O(h^p)`, `p` the face order).
 
-  Both are the model's job, since (*) contains its Hamiltonian; the
-  library documents them and ships an example (N.12).
+  All three are the model's job, since (*) contains its Hamiltonian; the
+  library documents them and ships an example (N.12). The first one is
+  what GEMINA-DEC's lake (a) needs, with no change to the transport.
 - **Time-dependent references** are allowed: the forms are held by
   reference like a carrier, and a changed `Form::state()` invalidates
   cached matrices.
@@ -462,7 +528,11 @@ products and their adjoints):
 1. shallow water over smooth, stepped and rough bathymetry, 1D and 2D:
    lake at rest, LeVeque's small pulse (JCP 1998), a near-dry shore with
    `FaceBound::Positive`;
-2. thermal shallow water at rest with varying buoyancy;
+2. thermal shallow water at rest: GEMINA-DEC's three lakes (uniform
+   buoyancy over a mountain; flat bottom with `h^2 s` constant; uniform
+   depth with buoyancy following the mountain), in the velocity form and
+   in the collocated Lie–Poisson form, with cells from centre values and
+   from the de Rham map;
 3. compressible Euler with gravity, column and x–z slice, with walls:
    isothermal, isentropic, constant Brunt–Väisälä frequency and
    two-lapse-rate rest states; pulses of decreasing amplitude; the
@@ -488,8 +558,10 @@ pulse over its amplitude, convergence of the perturbation, cost per apply.
   perturbation;
 - property 3: the design order of the rule on a smooth deviation over a
   rough reference;
-- a model-level balance test: the pairing-adjoint term and the transport
-  term of a two-density model at a discrete equilibrium give zero;
+- model-level balance tests: the pairing-adjoint terms of a two-density
+  model at a discrete equilibrium sum to zero, for the three thermal lakes
+  of C.2 (with a reference where C.2 says one is needed, and without one
+  for lake (a) from centre values and lake (b) with the centered rule);
 - structure (`d L = L d`, conservation, `L_X f = i_X df`) with a
   reference; linearization plus lift equals `apply`; Jacobians against
   finite differences; `check_nonlinear_contract`;
@@ -542,7 +614,8 @@ Steps 3, 4 and 5 are independent once step 2 is in.
 ## N. Open questions, with suggested defaults
 
 1. **Target equilibria.** Rest states only (lake at rest, thermal shallow
-   water at rest, hydrostatic atmospheres of any stratification) plus
+   water at rest including GEMINA-DEC's three lakes, hydrostatic
+   atmospheres of any stratification) plus
    uniform states on mapped grids, or also moving equilibria (moving
    water, geostrophic balance)? The moving ones involve the kinetic
    energy and potential vorticity operators of the TRiSK plan and have no
@@ -577,9 +650,13 @@ Steps 3, 4 and 5 are independent once step 2 is in.
 11. **Uniform states on mapped grids.** Do the geometric carrier here
     (step 5), or leave uniform-state preservation to the reconstruction
     plan's measurement? *Default: here.*
-12. **Discrete equilibria.** An example and a docs section showing both
-    constructions, or a library helper as well? *Default: example and docs
-    only; the balance condition contains the model's Hamiltonian.*
+12. **Discrete equilibria.** An example and a docs section showing the
+    three constructions of section E, or a library helper as well?
+    GEMINA-DEC's lake (a) shows the trap: cells from the de Rham map are
+    not an equilibrium for any reconstruction. *Default: example and docs
+    only; the balance condition contains the model's Hamiltonian, and the
+    first construction is two library calls (a 0-form and the inverse
+    star).*
 13. **Time-dependent references.** Allowed, with their derivative left out
     of the Jacobians (as the carrier's is)? *Default: yes.*
 14. **Linearization.** `linearization()` returns the linear part and the
