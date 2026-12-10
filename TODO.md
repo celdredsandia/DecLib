@@ -503,6 +503,17 @@ needs the paper, and the obvious local analogue of the domain-mean epsilon
 (stencil-local squared differences) would grow with the jump at a
 discontinuity and switch the weights off there.
 
+`TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
+reference (equilibrium) state whose deviation the nonlinear rules
+reconstruct, so that rest states of models with gravity or bathymetry
+(hydrostatic atmospheres of any stratification, thermal shallow water) and
+uniform states on mapped grids are kept to round-off, with limiters that
+respect the balance, and a documented way to set discrete equilibria (the
+de Rham map of a continuous rest state is not one, which is why
+GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
+reconstruction). Its open questions are in its section N; no library code
+exists yet.
+
 - With velocity order 4 the product u^b α̂_b is averaged to fourth order,
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order
   6 averages it to sixth order on pencils (done). Left: the sixth-order
