@@ -287,10 +287,14 @@ machines with fewer cores.
    frozen linearization and its transpose, Lie derivative) in 1D–3D, on
    both mappings and orientations, every degree and every grid kind
    (periodic and the four bounded layouts, with inflow data), with a smooth
-   switch and velocity order 4, a face bound, and mixing ratios; the linear
-   and nonlinear operator contracts of its linearization and Lie
-   derivative; names, stencil widths, and the errors for unsupported
-   orders, block stencils and narrow halos.
+   switch and velocity order 4, a face bound, and mixing ratios; every
+   weight rule (Jiang–Shu, mapped, Z, Z+, with the domain-mean or a fixed
+   epsilon) reproduces quadratics (order 5) and linear forms (order 3) with
+   inflow data on every bounded layout in 1D–3D, is scale invariant with
+   the domain-mean epsilon, and converges at order on periodic data; the
+   linear and nonlinear operator contracts of the linearizations and Lie
+   derivatives of every rule; names, stencil widths, and the errors for
+   unsupported orders, parameters, block stencils and narrow halos.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares

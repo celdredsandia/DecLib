@@ -39,7 +39,15 @@ namespace declib::detail {
 // and weight rule, IxGrid::order and IxGrid::weights); ReconWeno3 and
 // ReconWeno5 are the Jiang-Shu presets with their literal formulas.
 enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3, ReconWeno = 4 };
-enum WeightRuleKind : int { WeightsJiangShu = 0 };
+enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3 };
+
+// Parameters of the nonlinear weight rules of the WENO family.
+struct WeightParams {
+    int rule = WeightsJiangShu; // a WeightRuleKind
+    Real z_power = 2;           // exponent p of WeightsZ
+    Real zplus_lambda = 0;      // lambda of WeightsZPlus; 0: N_b^(-2/3) per axis
+    int eps_fixed = 0;          // 1: the WENO epsilon is eps itself (not scaled by the densities)
+};
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
@@ -159,6 +167,9 @@ struct IxGrid {
     int slot_lo = ix_left - 2, slot_hi = ix_right + 2; // the slots the reconstruction reads
     int order = 0;                 // design order of the WENO family (ReconWeno)
     int weights = WeightsJiangShu; // its nonlinear weight rule, a WeightRuleKind
+    Real z_power = 2;              // exponent p of WeightsZ
+    Real zplus_lambda[3] = {};     // lambda of WeightsZPlus per axis
+    int eps_fixed = 0;             // 1: eps is the WENO epsilon itself (scale 1)
     // Reconstruction tables (RtEntry), bound per call (device or host).
     // rt_lo[b][s], rt_cnt[b][s] and rt_off[b][s]: the indices of the left
     // neighbours of the faces near the low (s = 0) and high (s = 1) walls of
@@ -351,10 +362,10 @@ public:
 // (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
 // width `switch_width`, and the stencil: 0 pencils, 1 blocks, 2 blocks with
 // directional WENO candidates. For kind ReconWeno, `order` and `weights`
-// (a WeightRuleKind) choose the member of the WENO family.
+// (the rule and its parameters) choose the member of the WENO family.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
                                     int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0,
-                                    int order = 0, int weights = WeightsJiangShu);
+                                    int order = 0, WeightParams weights = {});
 
 } // namespace declib::detail

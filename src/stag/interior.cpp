@@ -44,6 +44,7 @@ struct IxCell {
     Real h = 0;      // width of the uniform cells along b
     int inward = 1;  // +1 if the domain lies to the right of the face (next to the low boundary), else -1
     int tab = -1;    // entry of the face in the reconstruction tables (IxGrid::rt), when irregular
+    int axis = 0;    // the axis b of the reconstruction
 };
 
 // Where index i along axis a lies: inside the domain, on a cut (half) dual
@@ -323,6 +324,7 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
 {
     cell.valid = 0;
     cell.ext = 0;
+    cell.axis = d.b;
     const stag::AxisGrid& G = g.ax[d.b];
     const bool dual_uniform = d.b < g.n && G.dual_uniform();
     {
@@ -523,15 +525,60 @@ KOKKOS_INLINE_FUNCTION void recon_side_irregular(int kind, Scalar eps, const IxC
     lam[S(0)] = 1;
 }
 
+// Global smoothness indicator of the Z weights from the indicators of the
+// nk candidates (candidate 0 fully upwind): Borges et al. tau_5 =
+// |beta_0 - beta_2|, Don and Borges tau_3 = |beta_0 - beta_1|, Castro et al.
+// tau_7 = |beta_0 + 3 beta_1 - 3 beta_2 - beta_3|.
+KOKKOS_INLINE_FUNCTION Scalar z_tau(int nk, const Scalar* beta)
+{
+    if (nk == 2) return Kokkos::abs(beta[0] - beta[1]);
+    if (nk == 3) return Kokkos::abs(beta[0] - beta[2]);
+    return Kokkos::abs(beta[0] + 3 * beta[1] - 3 * beta[2] - beta[3]);
+}
+
 // Nonlinear weights w of the usable candidates (bit k of `use`) from their
-// linear weights d and smoothness indicators beta, by the weight rule (a
-// WeightRuleKind): Jiang and Shu, w_k proportional to d_k / (eps + beta_k)^2.
-KOKKOS_INLINE_FUNCTION void weno_weights(int /*rule*/, int nk, const Real* d, const Scalar* beta, unsigned use,
-                                         Scalar eps, Scalar* w)
+// linear weights d and smoothness indicators beta, by the weight rule of g
+// (a WeightRuleKind) along `axis`:
+// - Jiang and Shu: w_k proportional to d_k / (eps + beta_k)^2;
+// - mapped (Henrick, Aslam and Powers): the Jiang-Shu weights mapped by
+//   g_k(w) = w (d_k + d_k^2 - 3 d_k w + w^2) / (d_k^2 + w (1 - 2 d_k)), then
+//   normalized;
+// - Z (Borges et al.; Don and Borges for order 3): d_k (1 + (tau / (beta_k
+//   + eps))^p);
+// - Z+ (Acker, Borges and Costa): d_k (1 + ((tau + eps) / (beta_k + eps))^2
+//   + lambda (beta_k + eps) / (tau + eps)).
+// The mapped, Z and Z+ rules need every candidate; with fewer (next to a
+// wall) the weights are Jiang and Shu's.
+KOKKOS_INLINE_FUNCTION void weno_weights(const IxGrid& g, int axis, int nk, const Real* d, const Scalar* beta,
+                                         unsigned use, Scalar eps, Scalar* w)
 {
     Scalar a[rt_max_r], sum = 0;
+    const int rule = use == (1u << nk) - 1u ? g.weights : int(WeightsJiangShu);
+    if (rule == WeightsZ || rule == WeightsZPlus) {
+        const Scalar tau = z_tau(nk, beta);
+        for (int k = 0; k < nk; ++k) {
+            if (rule == WeightsZ) {
+                const Scalar q = tau / (beta[k] + eps);
+                a[k] = d[k] * (Scalar(1) + (g.z_power == Real(2) ? q * q : Kokkos::pow(q, Scalar(g.z_power))));
+            } else {
+                const Scalar q = (tau + eps) / (beta[k] + eps);
+                a[k] = d[k] * (Scalar(1) + q * q + Scalar(g.zplus_lambda[axis]) / q);
+            }
+            sum += a[k];
+        }
+        for (int k = 0; k < nk; ++k) w[k] = a[k] / sum;
+        return;
+    }
     for (int k = 0; k < nk; ++k) {
         a[k] = ((use >> k) & 1u) ? d[k] / ((eps + beta[k]) * (eps + beta[k])) : Scalar(0);
+        sum += a[k];
+    }
+    for (int k = 0; k < nk; ++k) w[k] = a[k] / sum;
+    if (rule != WeightsMapped) return;
+    sum = 0;
+    for (int k = 0; k < nk; ++k) {
+        const Scalar o = w[k], dk = d[k];
+        a[k] = o * (dk + dk * dk - 3 * dk * o + o * o) / (dk * dk + o * (1 - 2 * dk));
         sum += a[k];
     }
     for (int k = 0; k < nk; ++k) w[k] = a[k] / sum;
@@ -571,7 +618,7 @@ KOKKOS_INLINE_FUNCTION void recon_side_weno(const IxGrid& g, Scalar eps, const I
             beta[k] = b;
         }
         Scalar w[rt_max_r];
-        weno_weights(g.weights, r, L.d, beta, use, eps, w);
+        weno_weights(g, cell.axis, r, L.d, beta, use, eps, w);
         for (int k = 0; k < r; ++k)
             if ((use >> k) & 1u)
                 for (int q = 0; q < r; ++q) lam[S(k - r + 1 + q)] += w[k] * L.C[k][q];
@@ -1816,6 +1863,14 @@ IxGrid InteriorKernel::grid_for(const Form* alpha) const
 {
     IxGrid g = grid_;
     if (g.kind < ReconWeno3 || !alpha) return g;
+    if (g.eps_fixed) {
+        // The epsilon is grid_.eps itself.
+        for (int b = 0; b < 3; ++b) {
+            for (int c = 0; c < g.ncomp; ++c) g.scale[b][c] = 1;
+            g.cscale[b] = 1;
+        }
+        return g;
+    }
     using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
     ConstView a, ma, r;
     Vec aloc = alpha->local_vec();
@@ -3348,7 +3403,7 @@ std::shared_ptr<_p_Vec> flux_measure_table(const MappedGeometry& geom, const IxG
 
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order, int upwind_switch,
-                                    Real switch_width, int stencil, int order, int weights)
+                                    Real switch_width, int stencil, int order, WeightParams weights)
 {
     const bool block = stencil != 0;
     const DiscreteManifold& M = aspace.manifold();
@@ -3381,7 +3436,13 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     g.ncomp = ncomp;
     g.kind = kind;
     g.order = kind == ReconWeno ? order : 0;
-    g.weights = weights;
+    g.weights = weights.rule;
+    g.z_power = weights.z_power;
+    g.eps_fixed = weights.eps_fixed;
+    for (int a = 0; a < 3; ++a)
+        g.zplus_lambda[a] = weights.zplus_lambda > 0 ? weights.zplus_lambda
+                            : a < n                  ? std::pow(Real(info.N[a]), Real(-2) / 3)
+                                                     : Real(0);
     if (kind == ReconWeno && (order < 3 || order > 2 * rt_max_r - 1 || order % 2 == 0))
         throw Error("interior product: the WENO family has orders 3 to " + std::to_string(2 * rt_max_r - 1));
     if (kind == ReconWeno && block)

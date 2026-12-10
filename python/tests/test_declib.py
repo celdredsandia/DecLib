@@ -365,6 +365,41 @@ def test_weno_family(order):
         dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
 
 
+@pytest.mark.parametrize("weights", ["MAPPED", "Z", "Z_PLUS"])
+def test_weno_weight_rules(weights):
+    # The weight rules reproduce linear data with inflow values from the same function, keep the
+    # scale invariance of the domain-mean epsilon, and carry their parameters into the name.
+    w = getattr(dl.WenoWeights, weights)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, w))
+    assert s.name == "extrusion-weno5-" + w.value.replace("_", "-")
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    a.set_exterior_values(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * (0.3 + 2.0 * x - x * x))
+    got -= want
+    assert got.norm("max") < 1e-11
+    b = V.from_function(lambda x: 1.0 if x < 0.5 else 0.2, order=6)
+    y = ip(X, b)
+    b *= 1e-6
+    y2 = ip(X, b)
+    y2 *= 1e6
+    y2 -= y
+    assert y2.norm("max") < 1e-10 * y.norm("max")
+    fixed = dl.ReconstructionOptions(3, w, epsilon_scale=dl.EpsilonScale.FIXED, fixed_epsilon=1e-6)
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed).name == (
+        "extrusion-weno3-" + w.value.replace("_", "-") + "-eps1e-06")
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, w, z_power=3.0) if w != dl.WenoWeights.Z else dl.ReconstructionOptions(
+            5, w, z_power=0.0)
+
+
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of

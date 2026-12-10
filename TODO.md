@@ -439,11 +439,17 @@ WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
 BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
 with the sixth-order product correction and the exact Jacobians of the
 differentiable rules below; its decisions are in its section N. Its
-framework is in (`ReconstructionOptions`, `Reconstruction::WENO` with
-Jiang–Shu weights, eight pencil slots, precomputed irregular-cell tables,
-weight-rule hooks on blocks, the study driver `tests/extrusion_study.cpp`
-and the baseline in `tools/studies/extrusion-reconstructions/`); the
-remaining steps add the schemes.
+framework is in (`ReconstructionOptions`, `Reconstruction::WENO`, eight
+pencil slots, precomputed irregular-cell tables, weight-rule hooks on
+blocks, the study driver `tests/extrusion_study.cpp` and the baseline in
+`tools/studies/extrusion-reconstructions/`), and so are the mapped, Z and
+Z+ weights with a fixed-epsilon option (step 2); the remaining steps add
+TENO, adaptive-order and multi-resolution WENO, limiters, BVD and the block
+and Jacobian work. The local scale-invariant weights of Don, Li, Van Dao
+and Wang (2022) listed in the plan's D.1 are not in: their local scale
+needs the paper, and the obvious local analogue of the domain-mean epsilon
+(stencil-local squared differences) would grow with the jump at a
+discontinuity and switch the weights off there.
 
 - With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
   order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The
@@ -550,4 +556,8 @@ reads the files in Python with h5py only. Left:
 
 - **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
   WENO5 overshoot at a step from about 1% to about 0.3%, but WENO3 then
-  needs grids roughly twice as fine to reach third order.
+  needs grids roughly twice as fine to reach third order. The
+  reconstruction study (`tools/studies/extrusion-reconstructions/FINDINGS.md`
+  sections 1.3 and 2) measured every weight rule at 1, 0.1 and a fixed
+  1e-40: WENO5-Z and Z+ do best with the fixed epsilon, WENO3 rules need the
+  scaled one. Step 9 of the plan proposes the defaults.

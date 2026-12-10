@@ -1,9 +1,10 @@
 """Figures of the reconstruction study from results/: the approximate dispersion
 relation (spectral.txt) and the Jiang-Shu profiles (profile-p*-<spec>.txt).
 
-Usage: python plot_baseline.py [results dir] [schemes]
+Usage: python plot_study.py [results dir] [schemes] [suffix]
 with schemes a comma-separated list of specs (default upwind,centered,weno3,weno5).
-Writes spectral.png and jiangshu-p1.png, jiangshu-p10.png next to the results.
+Writes spectral<suffix>.png and jiangshu-p1<suffix>.png, jiangshu-p10<suffix>.png
+next to the results.
 """
 
 import pathlib
@@ -36,7 +37,7 @@ def style(ax):
     ax.set_axisbelow(True)
 
 
-def spectral(results, schemes):
+def spectral(results, schemes, suffix=""):
     cols = read_spectral(results / "spectral.txt")
     phi = cols["phi"]
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(8, 3.4), constrained_layout=True)
@@ -51,10 +52,10 @@ def spectral(results, schemes):
         style(a)
     a1.legend(frameon=False, fontsize=8)
     fig.suptitle("Approximate dispersion relation of the face reconstructions (sine mode, N = 64)", fontsize=10)
-    fig.savefig(results / "spectral.png", dpi=150)
+    fig.savefig(results / f"spectral{suffix}.png", dpi=150)
 
 
-def jiangshu(results, schemes, tag):
+def jiangshu(results, schemes, tag, suffix=""):
     fig, ax = plt.subplots(figsize=(8, 3.4), constrained_layout=True)
     drew_exact = False
     for i, s in enumerate(schemes):
@@ -72,16 +73,17 @@ def jiangshu(results, schemes, tag):
     style(ax)
     ax.legend(frameon=False, fontsize=8, ncol=len(schemes) + 1, loc="upper center")
     ax.set_ylim(-0.45, 1.25)
-    fig.savefig(results / f"jiangshu-{tag}.png", dpi=150)
+    fig.savefig(results / f"jiangshu-{tag}{suffix}.png", dpi=150)
 
 
 def main():
     here = pathlib.Path(__file__).resolve().parent
     results = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else here / "results"
     schemes = (sys.argv[2] if len(sys.argv) > 2 else "upwind,centered,weno3,weno5").split(",")
-    spectral(results, schemes)
+    suffix = sys.argv[3] if len(sys.argv) > 3 else ""
+    spectral(results, schemes, suffix)
     for tag in ("p1", "p10"):
-        jiangshu(results, schemes, tag)
+        jiangshu(results, schemes, tag, suffix)
 
 
 if __name__ == "__main__":

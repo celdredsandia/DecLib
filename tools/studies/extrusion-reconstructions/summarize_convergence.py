@@ -1,9 +1,9 @@
 """Table of the finest-grid rates of results/convergence-<grid>-<mapping>.txt.
 
 Usage: python summarize_convergence.py [results dir] [velocity order]
-For each grid kind, mapping, dimension and degree: the last rate of L_X alpha
-(and of i_X alpha for k >= 1) per reconstruction, flux velocity, at the given
-velocity order (default 6).
+For each grid kind and mapping, a table over dimension and degree of the last
+rate of i_X alpha (k >= 1) and L_X alpha per reconstruction spec in the file,
+flux velocity, at the given velocity order (default 6).
 """
 
 import pathlib
@@ -15,13 +15,12 @@ def main():
     results = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else here / "results"
     vo = sys.argv[2] if len(sys.argv) > 2 else "6"
     print(f"# finest-grid rates, flux velocity, velocity order {vo}: i_X / L_X")
-    print(f"{'grid':<14} {'mapping':<9} {'n':<2} {'k':<2} {'centered':<13} {'weno3':<13} {'weno5':<13}")
     for grid in ("periodic", "primal", "dual", "shifted_dual", "shifted_both"):
         for m in ("straight", "twisted"):
             path = results / f"convergence-{grid}-{m}.txt"
             if not path.exists():
                 continue
-            rows = {}
+            rows, specs = {}, []
             for line in path.read_text().splitlines():
                 parts = line.split("|")
                 if len(parts) != 3:
@@ -33,9 +32,11 @@ def main():
                 lie = parts[2].split()
                 rate = (ix[2] if len(ix) == 3 else "-") + "/" + (lie[2] if len(lie) == 3 else "n/a")
                 rows.setdefault((head[0], head[1]), {})[head[3]] = rate
+                if head[3] not in specs:
+                    specs.append(head[3])
+            print(f"\n## {grid}, {m}\n{'n':<2} {'k':<2} " + " ".join(f"{s:<18}" for s in specs))
             for (n, k), r in rows.items():
-                print(f"{grid:<14} {m:<9} {n:<2} {k:<2} {r.get('centered', ''):<13} {r.get('weno3', ''):<13} "
-                      f"{r.get('weno5', ''):<13}")
+                print(f"{n:<2} {k:<2} " + " ".join(f"{r.get(s, ''):<18}" for s in specs))
 
 
 if __name__ == "__main__":

@@ -511,9 +511,18 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    Study: `tests/extrusion_study.cpp` (critical, spectral, jiangshu),
    `interior_convergence` takes spec lists (`tests/recon_spec.hpp`, with
    `@<eps>`), `tools/studies/extrusion-reconstructions/run_baseline.sh`,
-   `plot_baseline.py`, `results/`, `FINDINGS.md`.
+   `plot_study.py`, `results/`, `FINDINGS.md`.
 2. **WENO weights:** WENO-M, WENO-Z, WENO-Z+, WENO3-Z; epsilon options
    (G); spectral plots.
+   *Done (this step's pull request).* As built: `WenoWeights {Mapped, Z,
+   ZPlus}`, `ReconstructionOptions::z_power` (Z only), `zplus_lambda`
+   (Z+ only; 0 gives `N_b^(-2/3)` per axis), `epsilon_scale`
+   (`EpsilonScale::DomainMean`, `Fixed`) and `fixed_epsilon` (1e-40);
+   tau_3, tau_5 (and tau_7 for step 4) in `z_tau`; mapped, Z and Z+ fall
+   back to Jiang–Shu at faces where wall candidates are dropped. The local
+   scale-invariant weights of Don et al. (D.1) are left out (see
+   `TODO.md`). Results: `FINDINGS.md` section 2 (order 5: Z or Z+ with
+   the fixed epsilon best; order 3: Z with the domain-mean epsilon).
 3. **TENO and the sixth-order product correction:** TENO5, TENO6, TENO8,
    adaptive and smooth cutoffs; WENO-CU6; the sixth-order product
    correction (I).

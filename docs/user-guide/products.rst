@@ -255,8 +255,9 @@ reconstruction is the only free choice, made with
        alpha)`` freezes them.
    * - ``WENO``
      - The WENO family: the order and the nonlinear weight rule come from
-       ``ExtrusionOptions::recon`` (:cpp:struct:`declib::ReconstructionOptions`).
-       With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
+       ``ExtrusionOptions::recon`` (:cpp:struct:`declib::ReconstructionOptions`):
+       Jiang–Shu, mapped, Z or Z+ weights, with the domain-mean or a fixed
+       :math:`\epsilon`. With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
        ``WENO5`` to round-off. Pencil stencils only. See
        `Reconstruction families`_.
 
@@ -284,10 +285,43 @@ reconstruction into parts that weight rules combine:
   :math:`\beta_k = \sum_{l \ge 1} h^{2l - 1} \int_{c} (p_k^{(l)})^2\,dx`
   over the upwind cell :math:`c`, a quadratic form :math:`v^T B_k v` in the
   densities :math:`v` of the substencil.
-- **Weight rule:** ``WenoWeights::JiangShu``,
-  :math:`\omega_k = \alpha_k / \sum_j \alpha_j` with
-  :math:`\alpha_k = d_k / (\epsilon_b + \beta_k)^2` and
-  :math:`\epsilon_b` as above.
+- **Weight rule** (``ReconstructionOptions::weights``):
+  :math:`\omega_k = \alpha_k / \sum_j \alpha_j` with, for the candidates
+  :math:`k = 0, \dots, r - 1` (0 fully upwind),
+
+  .. list-table::
+     :header-rows: 1
+     :widths: 16 54 30
+
+     * - ``WenoWeights``
+       - :math:`\alpha_k`
+       - Reference
+     * - ``JiangShu``
+       - :math:`d_k / (\epsilon_b + \beta_k)^2`
+       - Jiang and Shu (1996)
+     * - ``Mapped``
+       - the Jiang–Shu weights mapped by
+         :math:`g_k(\omega) = \omega (d_k + d_k^2 - 3 d_k \omega + \omega^2) / (d_k^2 + \omega (1 - 2 d_k))`
+       - Henrick, Aslam and Powers (2005)
+     * - ``Z``
+       - :math:`d_k \bigl(1 + (\tau / (\beta_k + \epsilon_b))^p\bigr)`,
+         :math:`p` = ``z_power`` (default 2)
+       - Borges et al. (2008); order 3: Don and Borges (2013)
+     * - ``ZPlus``
+       - :math:`d_k \bigl(1 + ((\tau + \epsilon_b) / (\beta_k + \epsilon_b))^2 + \lambda (\beta_k + \epsilon_b) / (\tau + \epsilon_b)\bigr)`,
+         :math:`\lambda` = ``zplus_lambda``, by default :math:`N_b^{-2/3}`
+       - Acker, Borges and Costa (2016)
+
+  with the global indicators :math:`\tau = |\beta_0 - \beta_1|` (order 3) and
+  :math:`\tau = |\beta_0 - \beta_2|` (order 5). The mapped, Z and Z+ rules
+  need every candidate: at a face next to a wall where some are dropped,
+  the weights are Jiang and Shu's.
+- **Epsilon** (``ReconstructionOptions::epsilon_scale``):
+  ``EpsilonScale::DomainMean`` (default) is :math:`\epsilon_b` as above;
+  ``EpsilonScale::Fixed`` is the constant ``fixed_epsilon`` (default
+  :math:`10^{-40}`, as in the papers of the Z weights), which is not scale
+  invariant but leaves the Z weights' :math:`\tau` alone to handle critical
+  points.
 
 On uniform cells the face values, linear weights and indicators are the
 literal tables of the presets. On the irregular cells next to the walls of
@@ -304,9 +338,65 @@ stencils.
 
 On Henrick, Aslam and Powers' :math:`\sin(\pi x - \sin(\pi x)/\pi)`,
 whose critical points have a vanishing first derivative, the face values of
-order 3 and 5 converge at rates 3.0 and 5.0 (``tools/studies/extrusion-reconstructions/``,
-which also holds the dispersion relation and the Jiang–Shu combination of
-every scheme).
+order 3 and 5 converge at rates 3.0 and 5.0 with every rule and the
+domain-mean epsilon; with a fixed :math:`\epsilon = 10^{-40}` WENO5-Z keeps
+5.0, WENO5-Z+ drops to about 4.1 and WENO3-Z to 2.0. Measured in 1D
+(``tools/studies/extrusion-reconstructions/``, ``FINDINGS.md`` section 2;
+200 cells, Jiang–Shu combination after one period, SSP-RK3 at CFL 0.4):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 14 18 20 18
+
+   * - Scheme
+     - Critical-point error, 320 cells
+     - Dissipation-free up to :math:`kh`
+     - Jiang–Shu L1 error
+     - Overshoot
+   * - WENO5 (Jiang–Shu)
+     - 1.6e-9
+     - 0.69
+     - 2.9e-2
+     - 2.7 %
+   * - WENO5 mapped
+     - 4.8e-10
+     - 0.88
+     - 2.7e-2
+     - 5.3 %
+   * - WENO5-Z
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 4.4 %
+   * - WENO5-Z+
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 4.0 %
+   * - WENO5-Z, fixed :math:`\epsilon`
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 0.02 %
+   * - WENO5-Z+, fixed :math:`\epsilon`
+     - 1.6e-9
+     - 1.08
+     - 2.4e-2
+     - 0.02 %
+   * - WENO3 (Jiang–Shu)
+     - 4.8e-6
+     - 0.39
+     - 6.9e-2
+     - 1.8 %
+   * - WENO3-Z
+     - 1.7e-6
+     - 0.49
+     - 5.4e-2
+     - 3.9 %
+
+("Dissipation-free up to" is the largest :math:`kh` with
+:math:`-\mathrm{Im}\,\varphi' < 0.01` in the approximate dispersion
+relation on 64 cells.)
 
 .. code-block:: cpp
 
@@ -318,12 +408,20 @@ every scheme).
    o.recon.order = 5;
    o.recon.weights = WenoWeights::JiangShu;
    auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-weno5-jiang-shu"
+   // WENO5-Z with the papers' fixed epsilon.
+   o.recon.weights = WenoWeights::Z;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;
+   auto z = ExtrusionScheme::create(o); // z->name() == "extrusion-weno5-z-eps1e-40"
 
 .. code-block:: python
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU))
    assert s.name == "extrusion-weno5-jiang-shu" and s.stencil_width == 3
+   z = dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z,
+                                                         epsilon_scale=dl.EpsilonScale.FIXED))
+   assert z.name == "extrusion-weno5-z-eps1e-40"
 
 Vector fields
 ~~~~~~~~~~~~~

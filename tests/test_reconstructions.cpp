@@ -1,7 +1,8 @@
 // The reconstruction framework of the extrusion interior product
 // (ReconstructionOptions): the WENO family with Jiang-Shu weights against
-// the WENO3 and WENO5 presets on every grid kind, its operator contract,
-// and its validation.
+// the WENO3 and WENO5 presets on every grid kind, the weight rules
+// (mapped, Z, Z+, fixed epsilon): polynomial reproduction, scale
+// invariance and order, the operator contract, and validation.
 #include "common.hpp"
 #include "operator_contract.hpp"
 
@@ -119,6 +120,142 @@ TEST(Reconstructions, WenoFamilyMatchesThePresets)
                 }
 }
 
+namespace {
+
+const WenoWeights all_rules[] = {WenoWeights::JiangShu, WenoWeights::Mapped, WenoWeights::Z, WenoWeights::ZPlus};
+
+std::shared_ptr<const ExtrusionScheme> rule_scheme(int order, WenoWeights w, bool fixed = false)
+{
+    ExtrusionScheme::Options o;
+    o.reconstruction = Reconstruction::WENO;
+    o.recon.order = order;
+    o.recon.weights = w;
+    if (fixed) o.recon.epsilon_scale = EpsilonScale::Fixed;
+    return ExtrusionScheme::create(o);
+}
+
+// A polynomial k-form of total degree `deg` (components differ).
+FormFunction poly_form(int ncomp, int deg)
+{
+    return [ncomp, deg](std::span<const Real> x, std::span<Scalar> v) {
+        for (int c = 0; c < ncomp; ++c) {
+            Real s = 0.4 + 0.2 * c;
+            for (std::size_t a = 0; a < x.size(); ++a) {
+                s += (0.7 - 0.3 * c + 0.2 * a) * x[a];
+                if (deg >= 2) s += (0.5 + 0.1 * c - 0.3 * a) * x[a] * x[(a + 1) % x.size()];
+            }
+            v[c] = s;
+        }
+    };
+}
+
+} // namespace
+
+TEST(Reconstructions, WeightRulesReproducePolynomials)
+{
+    // Every candidate of order 2r - 1 reproduces polynomials of degree r - 1
+    // on its cells (uniform or irregular), and every weight rule gives
+    // nonnegative weights summing to one, so with a constant velocity and
+    // inflow data from the same polynomial i_X alpha of a primal-hosted form
+    // is exact: quadratics for order 5, linear forms for order 3, on every
+    // bounded layout.
+    const test::VectorField U = [](std::span<const Real> x, Real* v) {
+        for (std::size_t a = 0; a < x.size(); ++a) v[a] = 0.6 - 0.25 * Real(a);
+    };
+    for (int n = 1; n <= 3; ++n)
+        for (test::AxisLayout layout : test::bounded_layouts)
+            for (Orientation O : {Orientation::Straight, Orientation::Twisted}) {
+                const GridMapping mapping =
+                    O == Orientation::Straight ? GridMapping::straight_on_primal() : GridMapping::twisted_on_primal();
+                const auto M = test::make_manifold(n, cells(n), false, mapping, 1, PETSC_COMM_WORLD, 4, layout);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                Form X = XS->from_vector_field(test::vector_of(U, n), FieldKind::NMinusOneForm, {6});
+                X.set_exterior_values(test::vector_of(U, n), FieldKind::NMinusOneForm, {6});
+                for (int k = 1; k <= n; ++k) {
+                    const auto V = M->space(k, O);
+                    for (int order : {3, 5}) {
+                        const FormFunction w = poly_form(test::binomial(n, k), order == 5 ? 2 : 1);
+                        Form a = test::from_components(V, w, {6});
+                        a.set_exterior_values(w, test::components_kind(*V), {6});
+                        for (WenoWeights rule : all_rules)
+                            for (bool fixed : {false, true}) {
+                                const auto ip = InteriorProduct::create(XS, V, rule_scheme(order, rule, fixed));
+                                const Form got = (*ip)(X, a);
+                                const Form want = test::from_components(ip->range(), test::interior_of(U, w, n, k), {6});
+                                EXPECT_LT(rel_diff(got, want), 1e-11)
+                                    << n << "D " << test::layout_label(layout) << ", degree " << k
+                                    << (O == Orientation::Straight ? " straight, " : " twisted, ") << ip->scheme().name();
+                            }
+                    }
+                }
+            }
+}
+
+TEST(Reconstructions, WeightRulesAreScaleInvariant)
+{
+    // With EpsilonScale::DomainMean the indicators, tau and epsilon all
+    // scale with the square of the form, so every rule gives
+    // i_X (c alpha) = c i_X alpha.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(n, cells(n), periodic, GridMapping::straight_on_primal(), 1,
+                                               PETSC_COMM_WORLD, 4, layout);
+            const auto XS = M->space(n - 1, Orientation::Twisted);
+            const Form X = test::random_form(XS);
+            const auto V = M->space(n, Orientation::Twisted);
+            const Form a = test::random_form(V);
+            Form ca = a.copy();
+            ca.scale(1e-7);
+            for (int order : {3, 5})
+                for (WenoWeights rule : all_rules) {
+                    const auto ip = InteriorProduct::create(XS, V, rule_scheme(order, rule));
+                    Form y = ip->range()->zeros(), cy = ip->range()->zeros();
+                    ip->apply(X, a, y);
+                    ip->apply(X, ca, cy);
+                    cy.scale(1e7);
+                    EXPECT_LT(rel_diff(cy, y), 1e-10) << n << "D " << test::grid_label(periodic, layout) << ", "
+                                                      << ip->scheme().name();
+                }
+        }
+}
+
+TEST(Reconstructions, WeightRulesConverge)
+{
+    // Order on smooth periodic data (1D and 2D, 32 and 64 cells per axis):
+    // i_X alpha of a k-form, k >= 1.
+    for (int n = 1; n <= 2; ++n)
+        for (int k = 1; k <= n; ++k)
+            for (int order : {3, 5})
+                for (WenoWeights rule : all_rules)
+                    for (bool fixed : {false, true}) {
+                        // The Z weights of order 3 lose their order at critical points with a fixed epsilon
+                        // (Don and Borges); the sine data have them.
+                        if (fixed && order == 3) continue;
+                        const auto s = rule_scheme(order, rule, fixed);
+                        Real e[2];
+                        for (int g = 0; g < 2; ++g) {
+                            const PetscInt N = 32 << g;
+                            const auto M = test::make_manifold(n, N, true, GridMapping::straight_on_primal(), 1,
+                                                               PETSC_COMM_WORLD, 4);
+                            const auto XS = M->space(n - 1, Orientation::Twisted);
+                            const test::VectorField U = test::smooth_velocity();
+                            const Form X = XS->from_vector_field(test::vector_of(U, n), FieldKind::NMinusOneForm, {6});
+                            const auto V = M->space(k, Orientation::Straight);
+                            const test::TrigForm w{n, k};
+                            const Form a = test::from_components(V, w.value(), {6});
+                            ExtrusionScheme::Options o = s->options();
+                            o.velocity_order = 6;
+                            const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+                            const Form got = (*ip)(X, a);
+                            const Form want = test::from_components(ip->range(), test::interior_of(U, w.value(), n, k), {6});
+                            e[g] = test::diff_max(got, want) / want.norm_max();
+                        }
+                        const Real rate = std::log2(e[0] / e[1]);
+                        EXPECT_GT(rate, order == 5 ? (n == 1 ? 4.5 : 3.7) : 2.5)
+                            << n << "D k=" << k << " " << s->name() << " errors " << e[0] << " " << e[1];
+                    }
+}
+
 TEST(Reconstructions, WenoFamilyContract)
 {
     // Frozen linearization and Picard Jacobian of the Lie derivative: the
@@ -132,11 +269,12 @@ TEST(Reconstructions, WenoFamilyContract)
             const auto V = M->space(k, Orientation::Twisted);
             const Form a = test::random_form(V);
             const std::string what = test::grid_label(periodic, layout) + ", degree " + std::to_string(k);
-            const auto s = ExtrusionScheme::weno(5, WenoWeights::JiangShu);
-            test::check_linear_contract(InteriorProduct::create(XS, V, s)->linearization(X, a),
-                                        what + " linearization");
-            test::check_nonlinear_contract(*LieDerivative::create(X, V, ExtrusionScheme::weno(3, WenoWeights::JiangShu)),
-                                           a, what + " Lie derivative");
+            for (WenoWeights rule : all_rules) {
+                test::check_linear_contract(InteriorProduct::create(XS, V, rule_scheme(5, rule))->linearization(X, a),
+                                            what + " linearization");
+                test::check_nonlinear_contract(*LieDerivative::create(X, V, rule_scheme(3, rule, rule == WenoWeights::Z)),
+                                               a, what + " Lie derivative");
+            }
         }
     }
 }
@@ -150,6 +288,33 @@ TEST(Reconstructions, Validation)
     EXPECT_FALSE(s->is_linear_in_form());
     EXPECT_THROW(ExtrusionScheme::weno(4, WenoWeights::JiangShu), Error);
     EXPECT_THROW(ExtrusionScheme::weno(7, WenoWeights::JiangShu), Error);
+    EXPECT_EQ(ExtrusionScheme::weno(5, WenoWeights::Mapped)->name(), "extrusion-weno5-mapped");
+    EXPECT_EQ(ExtrusionScheme::weno(3, WenoWeights::Z)->name(), "extrusion-weno3-z");
+    EXPECT_EQ(ExtrusionScheme::weno(5, WenoWeights::ZPlus)->name(), "extrusion-weno5-z-plus");
+    {
+        ExtrusionScheme::Options z;
+        z.reconstruction = Reconstruction::WENO;
+        z.recon.weights = WenoWeights::Z;
+        z.recon.z_power = 1.5;
+        z.recon.epsilon_scale = EpsilonScale::Fixed;
+        z.recon.fixed_epsilon = 1e-6;
+        EXPECT_EQ(ExtrusionScheme::create(z)->name(), "extrusion-weno5-z-p1.5-eps1e-06");
+        z.recon.z_power = 0;
+        EXPECT_THROW(ExtrusionScheme::create(z), Error);
+        z.recon.z_power = 2;
+        z.recon.fixed_epsilon = 0;
+        EXPECT_THROW(ExtrusionScheme::create(z), Error);
+        z.recon.fixed_epsilon = 1e-40;
+        z.recon.zplus_lambda = 0.1; // not for Z
+        EXPECT_THROW(ExtrusionScheme::create(z), Error);
+        z.recon.weights = WenoWeights::ZPlus;
+        EXPECT_EQ(ExtrusionScheme::create(z)->name(), "extrusion-weno5-z-plus-lambda0.1-eps1e-40");
+        z.recon.zplus_lambda = -1;
+        EXPECT_THROW(ExtrusionScheme::create(z), Error);
+        z.recon.zplus_lambda = 0;
+        z.recon.z_power = 3; // not for Z+
+        EXPECT_THROW(ExtrusionScheme::create(z), Error);
+    }
     ExtrusionScheme::Options o;
     o.reconstruction = Reconstruction::WENO;
     o.stencil = ExtrusionStencil::Block;

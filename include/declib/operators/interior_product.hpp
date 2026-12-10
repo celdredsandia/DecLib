@@ -114,18 +114,52 @@ enum class Reconstruction {
 /**
  * @brief The nonlinear weight rule of the WENO family (Reconstruction::WENO).
  *
- * With linear weights \f$d_k\f$, smoothness indicators \f$\beta_k\f$ and
- * \f$\epsilon\f$ as in ExtrusionOptions::weno_epsilon.
+ * With linear weights \f$d_k\f$, smoothness indicators \f$\beta_k\f$
+ * (candidate 0 fully upwind) and \f$\epsilon\f$ as in
+ * ExtrusionOptions::weno_epsilon (or ReconstructionOptions::fixed_epsilon),
+ * the weights are \f$\omega_k = \alpha_k / \sum_j \alpha_j\f$. The Z rules
+ * use the global indicator \f$\tau_3 = |\beta_0 - \beta_1|\f$ (order 3),
+ * \f$\tau_5 = |\beta_0 - \beta_2|\f$ (order 5). Mapped, Z and ZPlus need
+ * every candidate: at a face next to a wall where some are dropped, the
+ * weights are Jiang and Shu's.
  */
 enum class WenoWeights {
-    /// \f$\omega_k \propto d_k / (\epsilon + \beta_k)^2\f$ (Jiang and Shu, J. Comput. Phys. 126, 1996).
-    JiangShu
+    /// \f$\alpha_k = d_k / (\epsilon + \beta_k)^2\f$ (Jiang and Shu, J. Comput. Phys. 126, 1996).
+    JiangShu,
+    /// The Jiang-Shu weights mapped by
+    /// \f$g_k(\omega) = \omega (d_k + d_k^2 - 3 d_k \omega + \omega^2) / (d_k^2 + \omega (1 - 2 d_k))\f$
+    /// (Henrick, Aslam and Powers, J. Comput. Phys. 207, 2005), which keeps the order at critical points.
+    Mapped,
+    /// \f$\alpha_k = d_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with \f$p\f$ =
+    /// ReconstructionOptions::z_power (Borges, Carmona, Costa and Don, J. Comput. Phys. 227, 2008; order 3:
+    /// Don and Borges, J. Comput. Phys. 250, 2013).
+    Z,
+    /// \f$\alpha_k = d_k (1 + ((\tau + \epsilon) / (\beta_k + \epsilon))^2 +
+    /// \lambda (\beta_k + \epsilon) / (\tau + \epsilon))\f$ with \f$\lambda\f$ =
+    /// ReconstructionOptions::zplus_lambda (Acker, Borges and Costa, J. Comput. Phys. 313, 2016): raises the
+    /// weights of the less smooth candidates in smooth regions.
+    ZPlus
+};
+
+/// @brief How the WENO family scales its \f$\epsilon\f$ (Reconstruction::WENO).
+enum class EpsilonScale {
+    /// ExtrusionOptions::weno_epsilon times the domain mean of the squared differences of neighbouring densities
+    /// along the axis: scale and shift invariant, of order \f$h^2\f$ on smooth data (the presets' choice).
+    DomainMean,
+    /// The constant ReconstructionOptions::fixed_epsilon, as in the papers of the Z weights; not scale invariant.
+    Fixed
 };
 
 /// @brief Options of the reconstruction families (Reconstruction::WENO).
 struct ReconstructionOptions {
     int order = 5;                                ///< Design order of the family: 3 or 5.
     WenoWeights weights = WenoWeights::JiangShu;  ///< The nonlinear weight rule.
+    Real z_power = 2;                             ///< Exponent \f$p > 0\f$ of WenoWeights::Z.
+    /// \f$\lambda \ge 0\f$ of WenoWeights::ZPlus; 0 (default) gives \f$N_b^{-2/3}\f$ with \f$N_b\f$ the
+    /// number of cells along the reconstruction axis (Acker et al.'s \f$\Delta x^{2/3}\f$ on a unit length).
+    Real zplus_lambda = 0;
+    EpsilonScale epsilon_scale = EpsilonScale::DomainMean;  ///< How \f$\epsilon\f$ is scaled.
+    Real fixed_epsilon = 1e-40;  ///< \f$\epsilon > 0\f$ of EpsilonScale::Fixed.
 };
 
 /**
@@ -398,7 +432,8 @@ public:
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order = 5, Real epsilon = 1,
                                                                      int velocity_order = 2);
 
-    /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3 or 5 with the weight rule @p weights.
+    /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3 or 5 with the weight rule @p weights
+    ///        (default parameters).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order, WenoWeights weights, Real epsilon = 1,
                                                                      int velocity_order = 2);
 
@@ -408,7 +443,9 @@ public:
     /**
      * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3`,
      *        `extrusion-weno5`, or for the WENO family `extrusion-weno<order>-<weights>`
-     *        (`jiang-shu`), with `-u4` or `-u6` appended for a velocity order above 2,
+     *        (`jiang-shu`, `mapped`, `z`, `z-plus`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
+     *        `-lambda<lambda>` for a set \f$\lambda\f$, and `-eps<epsilon>` follows for
+     *        EpsilonScale::Fixed), with `-u4` or `-u6` appended for a velocity order above 2,
      *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
      *        block stencils.
      */

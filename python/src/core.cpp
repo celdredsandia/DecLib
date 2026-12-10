@@ -638,14 +638,35 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
     else if (s.rfind("weno:", 0) == 0) {
-        // "weno:<order>:<weights>": the WENO family.
-        const auto colon = s.find(':', 5);
-        if (colon == std::string::npos) throw py::value_error("bad WENO family spec " + s);
+        // "weno:<order>:<weights>[:p=<p>][:lambda=<lambda>][:eps=<epsilon>]": the WENO family
+        // (eps= selects EpsilonScale::Fixed).
+        std::vector<std::string> parts;
+        for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
+            next = s.find(':', at);
+            if (next == std::string::npos) next = s.size();
+            parts.push_back(s.substr(at, next - at));
+        }
+        if (parts.size() < 3) throw py::value_error("bad WENO family spec " + s);
         o.reconstruction = Reconstruction::WENO;
-        o.recon.order = std::stoi(s.substr(5, colon - 5));
-        const std::string w = s.substr(colon + 1);
+        o.recon.order = std::stoi(parts[1]);
+        const std::string& w = parts[2];
         if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
+        else if (w == "mapped") o.recon.weights = WenoWeights::Mapped;
+        else if (w == "z") o.recon.weights = WenoWeights::Z;
+        else if (w == "z_plus") o.recon.weights = WenoWeights::ZPlus;
         else throw py::value_error("unknown WENO weight rule " + w);
+        for (std::size_t i = 3; i < parts.size(); ++i) {
+            const auto eq = parts[i].find('=');
+            const std::string key = parts[i].substr(0, eq);
+            const Real value = eq == std::string::npos ? 0 : std::stod(parts[i].substr(eq + 1));
+            if (key == "p") o.recon.z_power = value;
+            else if (key == "lambda") o.recon.zplus_lambda = value;
+            else if (key == "eps") {
+                o.recon.epsilon_scale = EpsilonScale::Fixed;
+                o.recon.fixed_epsilon = value;
+            }
+            else throw py::value_error("unknown WENO family option " + parts[i]);
+        }
     }
     else throw py::value_error("unknown reconstruction " + s);
     if (sw == "sign") o.upwind_switch = UpwindSwitch::Sign;
