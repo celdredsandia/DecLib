@@ -567,6 +567,18 @@ reads the files in Python with h5py only. Left:
   `declib.post`. Done when: new files
   have no repeated plane and old files still load.
 
+## Differentiable operators
+
+`TODO-differentiable-operators.md` plans first- and second-order
+derivatives of every operator in tangent and adjoint mode: derivative
+operators of a `ComposedOperator` as composed operators, with respect to
+arguments and parameters; second-derivative rules per operator; exact
+derivatives of the extrusion's upwind switch and nonlinear weights;
+functionals built from expressions; linearized and transposed solves and a
+solve as a graph node. GEMINA-DEC uses them for adjoints, tangent linear
+models and Hessian-vector products of its time stepping. Its open questions
+are in its section P.
+
 ## Open questions for Chris
 
 - **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
