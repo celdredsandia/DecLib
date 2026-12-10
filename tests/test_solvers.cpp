@@ -1046,18 +1046,21 @@ TEST(NonlinearSolver, SchurPreconditionerFollowsTheIterate)
                 ++built;
                 return schur_complement(J);
             });
-            const std::vector<std::pair<const char*, const char*>> opts = {
+            // The splits are named after the components of the operator's domain space.
+            const std::string sigma = "-nlmixed_fieldsplit_" + F->domains()->name(0) + "_";
+            const std::string u = "-nlmixed_fieldsplit_" + F->domains()->name(1) + "_";
+            const std::vector<std::pair<std::string, std::string>> opts = {
                 {"-nlmixed_ksp_type", "fgmres"},
                 {"-nlmixed_pc_fieldsplit_type", "schur"},
                 {"-nlmixed_pc_fieldsplit_schur_fact_type", "full"},
-                {"-nlmixed_fieldsplit_sigma_ksp_type", "preonly"},
-                {"-nlmixed_fieldsplit_sigma_pc_type", "jacobi"},
-                {"-nlmixed_fieldsplit_u_ksp_type", "gmres"},
-                {"-nlmixed_fieldsplit_u_ksp_rtol", "1e-13"},
-                {"-nlmixed_fieldsplit_u_ksp_gmres_restart", "300"},
-                {"-nlmixed_fieldsplit_u_pc_type", "jacobi"},
+                {sigma + "ksp_type", "preonly"},
+                {sigma + "pc_type", "jacobi"},
+                {u + "ksp_type", "gmres"},
+                {u + "ksp_rtol", "1e-13"},
+                {u + "ksp_gmres_restart", "300"},
+                {u + "pc_type", "jacobi"},
             };
-            for (const auto& [k, v] : opts) set_option(k, v);
+            for (const auto& [k, v] : opts) set_option(k.c_str(), v.c_str());
             NonlinearSolver solver(PETSC_COMM_WORLD,
                                    {.prefix = "nlmixed_", .rtol = 1e-11, .atol = 1e-12, .linear_rtol = 1e-10});
             solver.set_problem(problem);
@@ -1079,7 +1082,7 @@ TEST(NonlinearSolver, SchurPreconditionerFollowsTheIterate)
             Mat want = schur_complement(problem->jacobian(x))->assemble();
             EXPECT_LT(test::mat_diff_norm(Sp, want), 1e-5 * test::detail::mat_norm(want));
             MatDestroy(&want);
-            for (const auto& [k, v] : opts) clear_option(k);
+            for (const auto& [k, v] : opts) clear_option(k.c_str());
         }
     const auto M = test::make_manifold(2, 4, false);
     const auto V = M->space(0, Orientation::Straight);
