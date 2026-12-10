@@ -96,12 +96,14 @@ the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
 `CrossPairing`). Step 4 is split in three: 4a (done) assembles each
 nonzero once (per-row sums, tensor-product rows on rectilinear grids
 without a material, sum-factorized cell integrals elsewhere) and solves
-exactly with tensor-product matrices where every axis is on one rank (the
-Mass inverse on rectilinear grids, the cross pairing everywhere); 4b (done)
+exactly with tensor-product matrices (the Mass inverse on rectilinear
+grids, the cross pairing everywhere); 4b (done)
 runs the sum-factorized cell integrals in a coloured Kokkos kernel and
 offers the matrix-free application of `M` (`HodgeOptions::matrix_free`,
-opt-in; assembled by default); 4c the distributed tensor-product solves
-(several ranks per axis, now GMRES or CG with Jacobi). Open after 4b: the
+opt-in; assembled by default); 4c (done) runs the exact solves also on
+grids split between ranks (the ranks of a grid line swap pencils with
+one all-to-all before the line solves and one after; the line solves
+run on the host). Open after 4b: the
 kernels have run only on the OpenMP and Serial backends (no GPU in CI);
 the metric factors are host callbacks evaluated serially (they dominate
 the matrix-free build); the matrix-free apply costs 5 to 7 times the

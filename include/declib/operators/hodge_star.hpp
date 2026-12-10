@@ -416,10 +416,11 @@ struct HodgeOptions {
      * pairing signs and solve with their symmetric positive definite matrix
      * by CG with Jacobi, unless KSPOptions::ksp_type or KSPOptions::pc_type
      * say otherwise. Left at its default, the Galerkin scheme solves
-     * exactly where its matrices are tensor products and every axis lies
-     * on one rank: the mass matrix on a rectilinear geometry without a
-     * material, and the cross pairing of GalerkinVariant::CrossPaired on
-     * every geometry (one LU solve of a 1D matrix per grid line and axis);
+     * exactly where its matrices are tensor products: the mass matrix on a
+     * rectilinear geometry without a material, and the cross pairing of
+     * GalerkinVariant::CrossPaired on every geometry (one LU solve of a 1D
+     * matrix per grid line and axis; along an axis split between ranks the
+     * ranks of a grid line exchange their pieces of the lines first);
      * setting any field (also KSPOptions::prefix) selects the Krylov solve.
      */
     KSPOptions inverse_solver = default_inverse_solver();

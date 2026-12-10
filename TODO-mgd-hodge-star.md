@@ -877,6 +877,24 @@ into 4a host speed-ups, 4b Kokkos sum-factorized kernel and matrix-free
   against 13 ms / 50 ms assembled. Moving the apply's tables into scratch
   made it slower (tried, reverted).
 
+**As built, step 4c** (branch `claude/mgd-distributed-tensor-solve`,
+stacked on 4b):
+
+- `TensorSolve` no longer needs every axis on one rank. Along a split
+  axis, the ranks of a grid line (`MPI_Comm_split` by the rank grid
+  coordinates of the other axes) swap pencils with one `MPI_Alltoallv`,
+  so that each holds whole lines for a contiguous share of the transverse
+  points, solve them with the 1D factor of the whole axis, and swap back.
+  Two all-to-alls per split axis, component and stratum. The extents of
+  the ranks on each line are gathered once at construction, and the 1D
+  factor sizes are checked against their sum.
+- 4 ranks, 3D 24^3 order 4 1-forms: inverse build 422 -> 2 ms, inverse
+  apply 96 -> 1.5 ms (CG with Jacobi -> exact); 2D order 6: 36 -> 1.3 ms.
+- Tests: `MgdFastPaths.DistributedTensorSolve` (random banded factors,
+  wrapped on periodic axes, against the Kronecker matrix assembled with
+  global indices, 1D-3D, unequal cell counts, both directions) and the
+  Krylov comparison extended to 3D.
+
 ## J. Decisions
 
 Chris decided these in the project thread and in his review of this plan

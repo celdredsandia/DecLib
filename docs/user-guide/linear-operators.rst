@@ -671,11 +671,13 @@ indefinite in general); the inverse direction is
 :math:`(-1)^{k(n-k)} M^{-1} D`: it flips the signs and solves with
 :math:`M` by CG with Jacobi (``HodgeOptions::inverse_solver``, relative
 tolerance :math:`10^{-12}`; ``KSPOptions::ksp_type`` and ``pc_type``
-choose others). On a rectilinear geometry without a material, with every
-axis on one rank and the default ``inverse_solver``, :math:`M` is the
-tensor product of 1D matrices on each stratum, and the solve is exact
-instead: one LU solve of a 1D matrix per grid line and axis (any
-``inverse_solver`` option selects the Krylov solve). ``assemble()`` on it
+choose others). On a rectilinear geometry without a material, with the
+default ``inverse_solver``, :math:`M` is the tensor product of 1D
+matrices on each stratum, and the solve is exact instead: one LU solve of
+a 1D matrix per grid line and axis (any ``inverse_solver`` option selects
+the Krylov solve). Along an axis split between ranks, the ranks of each
+grid line first exchange their pieces, so that each holds whole lines for
+a share of the transverse points, and send the solutions back. ``assemble()`` on it
 throws ``TypeError``. With the barycentric dual placement the dual-sourced
 direction still integrates over the images of the reference dual boxes, an
 :math:`O(h^2)` change of the dual cells.
@@ -976,9 +978,8 @@ grid is not the order-2 ``Mass`` star there). Each direction takes a
 solve: the inverse ``Mass`` direction as above (exact on rectilinear grids,
 CG otherwise), and :math:`P`, the tensor product of the 1D cross matrices
 on each stratum on every grid, by exact 1D LU solves along the grid lines
-when every axis is on one rank and ``HodgeOptions::inverse_solver`` is the
-default, else by GMRES with Jacobi on the assembled :math:`P`
-(distributed tensor-product solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
+(also on several ranks per axis) when ``HodgeOptions::inverse_solver`` is
+the default, else by GMRES with Jacobi on the assembled :math:`P`. ``assemble()`` throws ``TypeError``; the sparse pieces are
 ``mass()`` (the ``Mass`` star of the metric side, sparse from it) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space of the pair to
 the dual-hosted one, assemblable).

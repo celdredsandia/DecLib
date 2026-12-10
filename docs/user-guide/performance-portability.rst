@@ -42,11 +42,13 @@ the stars themselves):
   of 1D band matrices; only cells with natural data at walls are
   integrated.
 * On mapped grids, the cell integrals are sum-factorized axis by axis.
-* On one rank with the default ``inverse_solver``, the inverse of the mass
-  matrix (rectilinear grids without a material) and the cross pairing of
-  the cross-paired star (every geometry) are solved exactly, one 1D band
-  LU per grid line. Elsewhere, and whenever an ``inverse_solver`` option
-  is set, the solves are Krylov solves.
+* With the default ``inverse_solver``, the inverse of the mass matrix
+  (rectilinear grids without a material) and the cross pairing of the
+  cross-paired star (every geometry) are solved exactly, one 1D band LU
+  per grid line. Along an axis split between ranks, the ranks of each
+  grid line swap their pieces with one all-to-all before the line solves
+  and one after. Elsewhere, and whenever an ``inverse_solver`` option is
+  set, the solves are Krylov solves.
 
 Times on one core (Xeon, 2.1 GHz), straight primal 1-forms, before these
 paths and after; "inverse" is the star from the dual side, which solves
@@ -184,5 +186,42 @@ factors and does not gain from threads. Pick ``matrix_free`` when memory
 is short or the star is applied only a few times per build (a geometry
 that changes every step); keep the default otherwise.
 
-.. todo:: Add a table of tested backends, device timings and the
-   distributed tensor-product solves.
+Exact solves on several ranks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On a grid split between ranks, the exact tensor-product solves swap
+pencils along each split axis: the ranks of one grid line send each other
+their pieces (``MPI_Alltoallv`` in a communicator per grid line), solve
+whole lines for a share of the transverse points, and send the results
+back. Times on 4 ranks (one core each, Release build, straight primal
+1-forms), exact / Krylov (``-krylov 1``: CG or GMRES with Jacobi):
+
+.. list-table:: 4 MPI ranks
+   :header-rows: 1
+
+   * - Star
+     - Inverse build
+     - Inverse apply
+     - Apply
+   * - MGD Mass, order 4, 2D 128 x 128
+     - 1 ms / 37 ms
+     - 0.7 ms / 8.5 ms
+     -
+   * - MGD Mass, order 6, 2D 128 x 128
+     - 4 ms / 128 ms
+     - 1.3 ms / 36 ms
+     -
+   * - MGD Mass, order 4, 3D 24 x 24 x 24
+     - 2 ms / 422 ms
+     - 1.5 ms / 96 ms
+     -
+   * - MGD CrossPaired, order 4, 2D 128 x 128, wavy map
+     - 0.27 s / 0.42 s
+     - 21 ms / 26 ms
+     - 1.4 ms / 16 ms
+
+For the cross-paired star on the map, the forward direction solves with
+the cross pairing :math:`P` (exact), the inverse direction with the mass
+matrix of the map (CG with Jacobi either way).
+
+.. todo:: Add a table of tested backends and device timings.

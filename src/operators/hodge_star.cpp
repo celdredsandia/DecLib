@@ -609,13 +609,13 @@ void HodgeStar::build_cross_paired()
 // The exact inverse of the Mass star's matrix M (without row signs) from
 // source r-forms on `source`, from the layout of domain_ to range_, as a
 // tensor-product solve: on a rectilinear geometry, Galerkin scheme, no
-// material, every axis on one rank and the default inverse solver.
+// material and the default inverse solver.
 // Null otherwise.
 OpPtr HodgeStar::tensor_mass_inverse(int r, Complex source) const
 {
     const DiscreteManifold& M = domain_->manifold();
     const auto grids = stag::axis_grids(M.geometry());
-    if (options_.scheme != HodgeScheme::Galerkin || material_ || !grids || !detail::tensor_solvable(*domain_) ||
+    if (options_.scheme != HodgeScheme::Galerkin || material_ || !grids ||
         !detail::default_inverse_solver(options_.inverse_solver))
         return nullptr;
     const int n = M.dimension();
@@ -646,14 +646,14 @@ OpPtr HodgeStar::tensor_mass_inverse(int r, Complex source) const
 
 // The exact inverse of the cross pairing as cross_x_ applies it (P^T on
 // the dual space with transpose, P on the primal space otherwise), for
-// primal ks-cells, as a tensor-product solve: every axis on one rank and
-// the default inverse solver. Null otherwise.
+// primal ks-cells, as a tensor-product solve with the default inverse
+// solver. Null otherwise.
 OpPtr HodgeStar::tensor_cross_inverse(int ks, bool transpose) const
 {
     const DiscreteManifold& M = domain_->manifold();
     auto grids = stag::axis_grids(M.geometry());
     if (!grids) grids = stag::reference_axis_grids(M.geometry());
-    if (!grids || !detail::tensor_solvable(*domain_) || !detail::default_inverse_solver(options_.inverse_solver))
+    if (!grids || !detail::default_inverse_solver(options_.inverse_solver))
         return nullptr;
     const int n = M.dimension();
     const unsigned all = (1u << n) - 1u;
