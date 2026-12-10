@@ -230,6 +230,15 @@ class HodgeScheme(enum.Enum):
     """Order 4 or 6 stars on rectilinear geometries (the SBP variant also on orthogonal maps), symmetrically
     truncated at the walls of uniform layouts and closed by symmetric blocks on the shifted layouts; see
     :class:`HodgeOptions`."""
+    COLLOCATION = "collocation"
+    """Collocation star of order 4 or 6 on rectilinear and structured mapped geometries, orthogonal or
+    not (:meth:`HodgeOptions.collocation`): the summation-by-parts norms with the metric read at the
+    staggered points of the cells (cross terms through midpoint interpolations), and a metric-free
+    pairing of deconvolutions that turns its mass matrix into a star between cell integrals on both
+    complexes. The high-order form of :attr:`METRIC_AVERAGED`; on rectilinear grids and orthogonal maps
+    its mass matrix is the star of :attr:`HighOrderVariant.SBP`. Periodic axes only: non-periodic axes
+    are not implemented yet and raise ``TypeError``. See :class:`CollocationVariant` and
+    :class:`MetricStencil`."""
 
 
 class HighOrderVariant(enum.Enum):
@@ -261,6 +270,35 @@ class GalerkinVariant(enum.Enum):
     cell integrals on both complexes."""
 
 
+class CollocationVariant(enum.Enum):
+    """Which collocation star. Mirror of :cpp:enum:`declib::CollocationVariant`."""
+
+    CROSS_PAIRED = "cross_paired"
+    """The star between cell integrals, :math:`P^{-T} D M` from primal-hosted forms (the sparse mass
+    star, then one fixed-polynomial pairing solve per axis) and :math:`\\pm M^{-1} D P^T` from
+    dual-hosted ones (the pairing, then a Krylov solve). Symmetric in :class:`CrossPairing`; not
+    assemblable (use :meth:`HodgeStar.mass` and :meth:`HodgeStar.cross_pairing`)."""
+    MASS = "mass"
+    """The mass star :math:`D M` (sparse, symmetric positive definite up to the pairing signs) and its
+    inverse, a Krylov solve. Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
+    cell integrals, to the order. On rectilinear grids and orthogonal maps it is the star of
+    :attr:`HighOrderVariant.SBP`."""
+
+
+class MetricStencil(enum.Enum):
+    """How the collocation star reads the off-diagonal metric terms. Mirror of
+    :cpp:enum:`declib::MetricStencil`."""
+
+    AVERAGED = "averaged"
+    """Each cross term is the mean of the two orderings of "multiply by the metric at a point" and
+    "interpolate to the other component's points". Diagonal on rectilinear grids and orthogonal maps;
+    on other maps positive definite while the grid is not too skewed, which is checked when the star
+    is built (``TypeError`` otherwise)."""
+    COLLOCATED = "collocated"
+    """All components are interpolated to the points of each component and the full metric applied
+    there: positive definite on every valid map. Not implemented yet (raises ``TypeError``)."""
+
+
 @dataclasses.dataclass
 class HodgeOptions:
     """Discretization of a Hodge star. Mirror of :cpp:struct:`declib::HodgeOptions`.
@@ -274,20 +312,25 @@ class HodgeOptions:
     order: int = 0
     """2, 4 or 6 for :attr:`HodgeScheme.HIGH_ORDER` (2 is the diagonal star) and
     :attr:`HodgeScheme.GALERKIN` (2 is the Whitney basis, 4 and 6 the mimetic Galerkin difference
-    bases of degree 3 and 5); 0 picks the scheme's default: 4 for the high-order star, 2 for the
-    Galerkin star."""
+    bases of degree 3 and 5), 4 or 6 for :attr:`HodgeScheme.COLLOCATION`; 0 picks the scheme's
+    default: 4 for the high-order and collocation stars, 2 for the Galerkin star."""
     variant: HighOrderVariant = HighOrderVariant.PAM
     """The target of the high-order star."""
     galerkin_variant: GalerkinVariant = GalerkinVariant.MASS
     """The Galerkin star of the basis."""
+    collocation_variant: CollocationVariant = CollocationVariant.CROSS_PAIRED
+    """The collocation star, between cell integrals or the mass star."""
+    metric_stencil: MetricStencil = MetricStencil.AVERAGED
+    """How the collocation star reads the off-diagonal metric terms."""
     sparse_from: tuple = (None, None, None, None)
     """Per primal cell dimension :math:`k_s = 0, \\dots, 3`: the :class:`~declib.core.Complex` whose
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
     its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
     direction whose source cells span more axes, primal to dual on a tie; for
     :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC`,
-    :attr:`HodgeScheme.METRIC_AVERAGED` and :attr:`HighOrderVariant.SBP` primal to dual for every
-    pair (the SBP variant accepts no other choice)."""
+    :attr:`HodgeScheme.METRIC_AVERAGED`, :attr:`HodgeScheme.COLLOCATION` and
+    :attr:`HighOrderVariant.SBP` primal to dual for every pair (the SBP variant and the collocation
+    star accept no other choice)."""
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
@@ -297,7 +340,8 @@ class HodgeOptions:
     :attr:`HodgeScheme.METRIC_AVERAGED`."""
     inverse_rtol: float = 1e-12
     """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair (and of
-    the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`)."""
+    the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`; the pairing solves of
+    :attr:`CollocationVariant.CROSS_PAIRED` are a fixed polynomial and do not read it)."""
     inverse_prefix: str = ""
     """PETSc options prefix of that solve."""
 
@@ -329,6 +373,12 @@ class HodgeOptions:
         """The metric-averaged star."""
         return cls(HodgeScheme.METRIC_AVERAGED)
 
+    @classmethod
+    def collocation(cls, order: int = 4, variant: CollocationVariant = CollocationVariant.CROSS_PAIRED,
+                    stencil: MetricStencil = MetricStencil.AVERAGED) -> HodgeOptions:
+        """The collocation star of ``order`` (4 or 6), ``variant`` and metric ``stencil``."""
+        return cls(HodgeScheme.COLLOCATION, order=order, collocation_variant=variant, metric_stencil=stencil)
+
     def _to_core(self) -> dict:
         def complex_name(c):
             if c is None:
@@ -338,6 +388,8 @@ class HodgeOptions:
         sparse = [complex_name(c) for c in self.sparse_from]
         return {"scheme": self.scheme.value, "order": int(self.order), "variant": self.variant.value,
                 "galerkin_variant": self.galerkin_variant.value,
+                "collocation_variant": self.collocation_variant.value,
+                "metric_stencil": self.metric_stencil.value,
                 "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
                 "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
@@ -360,9 +412,10 @@ class HodgeStar(LinearOperator):
         Space of :math:`k`-forms of either orientation.
     scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
         Discretization. With :meth:`HodgeOptions.high_order`,
-        :meth:`HodgeOptions.galerkin`, :meth:`HodgeOptions.discrete_geometric` or
-        :meth:`HodgeOptions.metric_averaged`, the direction of each primal-dual pair that is not the sparse stencil or matrix is its exact inverse (a
-        Krylov solve, not assemblable).
+        :meth:`HodgeOptions.galerkin`, :meth:`HodgeOptions.discrete_geometric`,
+        :meth:`HodgeOptions.metric_averaged` or :meth:`HodgeOptions.collocation`, the direction of each
+        primal-dual pair that is not the sparse stencil or matrix is its exact inverse (a
+        Krylov solve, not assemblable); the cross-paired stars solve in both directions.
     material : declib.material.Material, optional
         Material coefficient :math:`w`: the star becomes
         :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
@@ -393,7 +446,7 @@ class HodgeStar(LinearOperator):
     def mass(self) -> LinearOperator:
         """The sparse star :math:`D M` of this pair. Mirror of :cpp:func:`declib::HodgeStar::mass`.
 
-        For the Galerkin, discrete geometric and metric-averaged schemes: the sparse direction of
+        For the Galerkin, discrete geometric, metric-averaged and collocation schemes: the sparse direction of
         the pair (this star, or the star of the range with the reciprocal material when this one is
         the inverse, a solve), assemblable, for block formulations and energies. Raises
         ``TypeError`` for the other schemes.
@@ -407,8 +460,9 @@ class HodgeStar(LinearOperator):
         """The cross pairing :math:`P_{ij} = \\int \\tilde W_i \\wedge W_j` of a cross-paired star.
 
         Mirror of :cpp:func:`declib::HodgeStar::cross_pairing`: from the primal-hosted space of the
-        pair to the dual-hosted one, metric free and assemblable. Raises ``TypeError`` unless the
-        star is :attr:`GalerkinVariant.CROSS_PAIRED`.
+        pair to the dual-hosted one, metric free and assemblable. For the collocation star it is the
+        tensor product of the 1D deconvolutions along every axis. Raises ``TypeError`` unless the
+        star is :attr:`GalerkinVariant.CROSS_PAIRED` or :attr:`CollocationVariant.CROSS_PAIRED`.
         """
         impl = _core.hodge_star_cross_pairing(self._impl)
         primal = self.domain.complex is Complex.PRIMAL
@@ -474,12 +528,26 @@ class CrossPairing:
     ``space.dual_space()`` through the MGD reconstructions of the given order (2, 4 or 6):
     :math:`\\sum_i s_i (P a)_i \\tilde b_i` with the cross pairing matrix :attr:`matrix` and the
     signs of :class:`TopologicalPairing`. The cross-paired star is symmetric in it.
+
+    Parameters
+    ----------
+    space : FormSpace
+        The space of the left argument, on either complex.
+    order : int or HodgeOptions, default 4
+        The order of the MGD bases, or the options of a cross-paired star:
+        :meth:`HodgeOptions.mgd` with :attr:`GalerkinVariant.CROSS_PAIRED` (the same pairing as its
+        order) or :meth:`HodgeOptions.collocation` with :attr:`CollocationVariant.CROSS_PAIRED`,
+        whose pairing is the tensor product of the 1D deconvolutions. Other options raise
+        ``TypeError``.
     """
 
-    def __init__(self, space: FormSpace, order: int = 4):
+    def __init__(self, space: FormSpace, order: int | HodgeOptions = 4):
         self.left = space
         self.right = space.dual_space()
-        self._impl = _core.CrossPairing(space._impl, order)
+        if isinstance(order, HodgeOptions):
+            self._impl = _core.CrossPairing(space._impl, order._to_core())
+        else:
+            self._impl = _core.CrossPairing(space._impl, int(order))
         primal = space.complex is Complex.PRIMAL
         p, d = (self.left, self.right) if primal else (self.right, self.left)
         self.matrix = _Wrapped(p, d, self._impl.matrix())

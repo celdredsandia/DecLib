@@ -326,6 +326,18 @@ dual cochains hold.
   - cell pairing
   - basis-weighted integrals
   - 4 and 6
+* - Collocation, `Mass`
+  - mass, by quadrature
+  - yes
+  - cell pairing
+  - pairing-weighted values
+  - periodic axes only so far: 4 and 6 for primal-hosted problems
+* - Collocation, `CrossPaired`
+  - projection, by quadrature
+  - no
+  - cross pairing
+  - cell integrals
+  - periodic axes only so far: 4 and 6 on both complexes
 * - Galerkin, `CrossPaired`
   - projection
   - no
@@ -443,8 +455,63 @@ star with a varying metric weight is a reduction star: its symmetric part,
 or the split $w^{1/2} D D w^{1/2}$, falls to second order already on a
 stretched one-dimensional grid, which is why `Pam` and `Full` stay
 rectilinear. On a map that is not orthogonal the off-diagonal metric terms
-would couple the $S$ factors of different axes, and the star would need a
-positivity check like the metric-averaged star.
+couple the $S$ factors of different axes; the collocation star below
+carries the construction there.
+
+### The collocation stars
+
+The scheme `Collocation` (see the user guide, "Collocation Hodge star")
+reads the summation-by-parts star as a quadrature and adds the pairing
+that goes with it. In the periodic interior the edge factor is
+$A = D^T D / h$ with $D$ the deconvolution, so the star of primal
+$k$-cells spanning the axes $Q$ is
+
+$$M = G^T H\,T\,G, \qquad G = \prod_{a \in Q} D_a / h_a ,$$
+
+the point values of the components, multiplied by the coefficients
+$\kappa = \sqrt g\,(g^{-1})^{(k)}$ of the continuum star at the staggered
+points of the cells, and summed with the weights $H = \prod_a h_a$. This
+is the mass star of a quadrature, and on a map that is not orthogonal the
+only new ingredient is the cross terms of $\kappa$, which join components
+that live at different points. The library interpolates them with the
+midpoint stencils and averages the two orderings of "multiply" and
+"interpolate" (`MetricStencil::Averaged`), which keeps $T$ symmetric, with
+the positivity check of the metric-averaged star, whose high-order form
+this is.
+
+**The cross-paired reading.** The mass star is $M = P^T S$ with
+$P = \prod_a D_a$ the deconvolution along every axis and
+$S = P^{-T} M$. Reading $S$ from the right: deconvolve the cell integral
+along the cell's own axes, apply the continuum star at the point, and
+integrate over the dual cell along the other axes (the inverse of a
+deconvolution turns point values into cell integrals). So $S$ maps cell
+integrals to cell integrals at the order of the stencils, on every smooth
+map, and it is symmetric positive definite in the pairing $P$:
+"deconvolve both cochains to the common point and multiply", a quadrature
+of $\int \alpha \wedge \tilde\beta$ that is metric free. This is the
+projection star of the table (`CrossPaired`), and $M$ is its mass star
+(`Mass`), whose dual cochains are $P^T$ applied to dual cell integrals:
+the norm-weighted values of the `Sbp` variant. The pairing commutes with
+the exterior derivatives, so the codifferential of the stars between cell
+integrals is exactly $M_{k-1}^{-1} d^T M_k$, the adjoint of $d$ in the mass
+matrices.
+
+$P^{-1}$ needs no linear solver on periodic axes: the symbol of $D$ lies
+in $[1, 7/6]$ at order 4 and $[1, 149/120]$ at order 6, and a fixed
+Chebyshev polynomial in $D$ of 12 or 13 terms is $D^{-1}$ to round-off.
+
+**Where it sits.** It satisfies the limit of second order the same way the
+cross-paired MGD star does: the star between cell integrals is not sparse
+and is symmetric in the cross pairing, not in the cell-by-cell pairing. On
+a uniform affine grid (a constant shear) $M$ and $P$ commute and the star
+is symmetric in both; the obstacle is the variation of the metric, not the
+skewness. Against the MGD stars it trades the Gram matrix (positive on
+every map with no check) for point evaluations of the metric, with no
+quadrature over cells and a pairing whose inverse is a fixed polynomial.
+Measured on a skewed periodic map: orders 4 and 6 for the star in both
+directions, the Hodge Laplacian of every degree on both complexes and the
+Maxwell eigenvalues in two dimensions. Non-periodic axes are not
+implemented yet.
 
 ### The mimetic Galerkin difference stars
 

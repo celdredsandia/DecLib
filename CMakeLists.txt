@@ -112,6 +112,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/stencil.cpp
     src/stag/hodge_high_order.cpp
     src/stag/galerkin.cpp
+    src/stag/collocation.cpp
     src/stag/cross_pairing.cpp
     src/stag/tensor_solve.cpp
     src/stag/discrete_geometric.cpp

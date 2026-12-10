@@ -1149,6 +1149,133 @@ def test_mgd_cross_paired_star():
         assert math.log2(error(16, o) / error(32, o)) > 3.7
 
 
+def test_collocation_star():
+    # Options: order 4, cross paired, the averaged metric stencil.
+    h = dl.HodgeOptions.collocation()
+    assert h.scheme == dl.HodgeScheme.COLLOCATION and h.order == 4
+    assert h.collocation_variant == dl.CollocationVariant.CROSS_PAIRED
+    assert h.metric_stencil == dl.MetricStencil.AVERAGED
+    h.inverse_rtol = 1e-14
+    hm = dl.HodgeOptions.collocation(4, dl.CollocationVariant.MASS)
+    hm.inverse_rtol = 1e-14
+    m, jac = _perturbed()
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)  # primal-hosted: the side with the metric
+        x = random_form(V)
+        for opt in (h, hm):
+            s = dl.HodgeStar(V, opt)
+            s2 = dl.HodgeStar(s.range, opt)
+            y = s2(s(x))
+            y.axpy(-(-1) ** (k * (2 - k)), x)
+            assert y.norm("max") < 1e-9
+        s = dl.HodgeStar(V, h)
+        assert not s.is_sparse and dl.HodgeStar(V, hm).is_sparse
+        with pytest.raises(TypeError):
+            s.assemble()
+        # The cross pairing turns the star into the mass matrix: symmetric, positive.
+        P = dl.CrossPairing(V, h)
+        T = dl.TopologicalPairing(V)
+        b = random_form(V, 3)
+        mass = s.mass()
+        assert mass.domain.type == V.type
+        ab, ba = P(x, s(b)), P(b, s(x))
+        assert ab == pytest.approx(ba, rel=1e-9, abs=1e-12)
+        assert ab == pytest.approx(T(x, mass(b)), rel=1e-9, abs=1e-12)
+        assert P(x, s(x)) > 0
+        assert dl.InnerProduct(V, h)(x, b) == pytest.approx(ab, rel=1e-9, abs=1e-12)
+        with pytest.raises(TypeError):
+            dl.InnerProduct(s.range, h)
+        d = mass(b)
+        d -= dl.HodgeStar(V, hm)(b)
+        assert d.norm("max") < 1e-13
+        C = s.cross_pairing()
+        assert C.domain.type == V.type and C.range.type == s.range.type
+        u = random_form(V, 5)
+        d = C(u)
+        d -= P.matrix(u)
+        assert d.norm("max") < 1e-14
+        with pytest.raises(TypeError):
+            dl.CrossPairing(V, hm)
+        with pytest.raises(TypeError):
+            dl.HodgeStar(V, hm).cross_pairing()
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    # Orders 4 and 6 only, the metric on the primal complex, no collocated stencil yet.
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions.collocation(2))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 < 2
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions(dl.HodgeScheme.COLLOCATION, sparse_from=(None, dl.Complex.DUAL, None, None)))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions.collocation(4, stencil=dl.MetricStencil.COLLOCATED))
+    # Non-periodic axes are not implemented yet.
+    tb = dl.StagTopology((12, 12), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(B.space(1, dl.Orientation.STRAIGHT), h)
+    # On a rectilinear grid the Mass variant is the SBP star.
+    tr = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=2)
+    R = dl.DiscreteManifold(tr, dl.RectilinearGeometry(tr, lengths=(1.3, 0.8)))
+    for k in range(3):
+        V = R.space(k, dl.Orientation.STRAIGHT)
+        A = dl.HodgeStar(V, hm).assemble()
+        S = dl.HodgeStar(V, dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)).assemble()
+        A.axpy(-1.0, S)
+        assert A.norm() < 1e-13 * S.norm()
+
+    # Cell integrals on both complexes at the order (1D, the perturbed map, from either side).
+    def error(N, o, order):
+        t1 = dl.StagTopology((N,), boundary=dl.Boundary.PERIODIC, stencil_width=order // 2 - 1)
+        g1 = dl.AnalyticGeometry(t1, lambda xi: xi + 0.04 * np.sin(2 * math.pi * xi))
+        V = dl.DiscreteManifold(t1, g1).space(0, o)
+        s = dl.HodgeStar(V, dl.HodgeOptions.collocation(order))
+        f = lambda x: math.exp(math.sin(2 * math.pi * x))
+        y = s(V.from_function(f, order=12))
+        want = s.range.from_function(f, order=12)
+        y -= want
+        return y.norm("max") / want.norm("max")
+
+    for o in dl.Orientation:
+        assert math.log2(error(16, o, 4) / error(32, o, 4)) > 3.6
+        assert math.log2(error(24, o, 6) / error(48, o, 6)) > 5.5
+
+
+def test_collocation_maxwell_eigenvalues():
+    # d^T M_2 d u = lambda M_1 u on the skewed periodic map of the unit torus:
+    # N^2 + 1 zero eigenvalues (gradients and the two harmonic forms), then
+    # the fourfold 4 pi^2, at the order of the star.
+    m, jac = _perturbed()
+
+    def error(N, order):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=order // 2 - 1)
+        M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+        h = dl.HodgeOptions.collocation(order, dl.CollocationVariant.MASS)
+        V1 = M.space(1, dl.Orientation.STRAIGHT)
+        d = dl.ExteriorDerivative(V1)
+
+        def dense(op):
+            A = op.assemble()  # kept alive while its entries are copied out
+            rows, cols = A.getSize()
+            return np.array(A.getValues(range(rows), range(cols)))
+
+        def spd(op):  # the mass matrix of a star: its rows without the pairing signs
+            A = dense(op)
+            return np.sign(np.diag(A))[:, None] * A
+
+        D, M1, M2 = dense(d), spd(dl.HodgeStar(V1, h)), spd(dl.HodgeStar(d.range, h))
+        assert np.abs(M1 - M1.T).max() < 1e-13 and np.abs(M2 - M2.T).max() < 1e-13
+        L = np.linalg.cholesky(M1)
+        Li = np.linalg.inv(L)
+        lam = np.linalg.eigvalsh(Li @ (D.T @ M2 @ D) @ Li.T)
+        assert np.abs(lam[: N * N + 1]).max() < 1e-8
+        return np.abs(lam[N * N + 1: N * N + 5] - 4 * math.pi**2).max() / (4 * math.pi**2)
+
+    assert math.log2(error(8, 4) / error(16, 4)) > 3.5
+    assert math.log2(error(10, 6) / error(20, 6)) > 5.3
+
+
 def test_curvilinear_interior_product():
     # A uniform velocity and 1-form on a sheared periodic grid: the extrusion
     # runs on the reference grid (J^{-1} X, flux / det J) and is exact.

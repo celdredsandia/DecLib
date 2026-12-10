@@ -25,7 +25,8 @@ their output). It is the collocation counterpart of the MGD `CrossPaired`
 star. Step 1 (the offline study in three dimensions, at order 6 and with
 walls, and the table generator) is done: its results are in section C and
 in section 6 of `FINDINGS.md`, and the sections below are updated to
-them.
+them. Step 2 (the star on periodic axes) is done too; what it built and
+measured is under step 2 in section I.
 
 This reverses an earlier position. On 2026-12-08 the staggered
 summation-by-parts star was ruled out for curvilinear grids, because its
@@ -462,8 +463,10 @@ struct HodgeOptions {
   on the proxies as in the metric-averaged star (`J^{-1} K J^{-T} det J`
   on 1-form proxies, `J^T K J / det J` on fluxes), using the per-point
   `K[A][B]` table of the Galerkin kernel.
-- The inverse direction solves with the same `M` (no reciprocal material
-  is needed: `star_w^{-1}` is the exact inverse).
+- The inverse direction solves with `M` and, as for every scheme of the
+  library, a star built from the dual-hosted space with the material `w`
+  inverts the primal-hosted star of `1/w` (`Material::reciprocal()`), so
+  `star_{1/w} star_w = +-1` exactly.
 - Smooth materials keep the order. Piecewise-constant materials are read
   as the mean of the cells that meet at a point and limit the order, as
   for every high-order star.
@@ -482,14 +485,16 @@ struct HodgeOptions {
   is 1 (no growth on three tables, two on `UniformDual` order 6);
 - the minimum number of cells.
 
-Built in step 1: `python3 tools/generate_sbp_star.py --collocation` prints
-these as a C++ fragment (`<layout>_<order>_dual`, `_to_points`,
+Built in step 1: `python3 tools/generate_sbp_star.py --collocation-walls`
+prints these as a C++ fragment (`<layout>_<order>_dual`, `_to_points`,
 `_to_vertices` and their interior rows), and the report mode prints their
 sizes, norm and condition numbers. `--cpp` still reproduces the committed
-`hodge_sbp_tables.hpp` exactly; the header gains the new arrays in step 2
-(periodic rows) and step 3 (wall rows). Still to add there: the Chebyshev
-interval and degree per table (measured in `walls.py`). The interior rows
-are the stencils of B.1 and B.3.
+`hodge_sbp_tables.hpp` exactly. Built in step 2: `--collocation` prints
+`src/stag/collocation_tables.hpp`, the periodic rows (the deconvolution and
+the midpoint interpolation of each order, the interval of the symbol of `D`
+and the number of Chebyshev terms, 12 and 13). Step 3 adds the wall rows
+there, with the Chebyshev interval and degree per wall table (measured in
+`walls.py`). The interior rows are the stencils of B.1 and B.3.
 
 ### F.2 Assembly
 
@@ -621,12 +626,35 @@ Each step is its own pull request on a new branch, started on Chris's go:
    natural data; positivity in 3D; `grid_jacobian` on polynomial
    geometries; materials. The generator prints the new table rows (the
    header changes land with steps 2 and 3). Results in C.7 to C.15.
-2. **The star on periodic axes.** Scheme, options and Python; assembly of
-   `R`, `M`, `P` (F.2); both variants and directions with the polynomial
-   pairing solve; `Averaged` with its check; scalar materials; rectilinear
-   and mapped geometries; `mass()`, `cross_pairing()`, `CrossPairing`,
-   `InnerProduct`, `codifferential`, `hodge_laplacian`; H.2 to H.6 on
-   periodic grids; docs. Bounded axes throw.
+2. **The star on periodic axes. Done.** Scheme, options and Python;
+   assembly of `M` and `P`; both variants and directions with the
+   polynomial pairing solve; `Averaged` with its check; scalar materials;
+   rectilinear and mapped geometries; `mass()`, `cross_pairing()`,
+   `CrossPairing`, `InnerProduct`, `codifferential`, `hodge_laplacian`;
+   H.2 to H.6 on periodic grids; docs. Bounded axes throw. As built:
+   - `src/stag/collocation.*` assembles `G` and `H T` in global COO
+     indices and forms `M = G^T (H T) G` with `MatPtAP`; `R = T G` is not
+     kept. The forward cross-paired star applies `s M` and then the
+     polynomial `q(P)` (`src/operators/collocation_pairing.hpp`, `StencilOp`
+     sweeps, one ghost exchange per term), which equals the `R` path of E.2
+     to round-off on periodic axes; the `R` kernels are the fast path of
+     step 5. `P` is `prod_a D_a` on every stratum.
+   - `codifferential()` and `hodge_laplacian()` use the `Mass` stars on
+     primal-hosted forms (J.12) and nest the stars of the variant on
+     dual-hosted ones.
+   - The positivity check is the one of the metric-averaged star, shared
+     (`check_positivity`). A wavy shear of slope up to `2 pi a` builds at
+     `a = 0.3` and is refused from 0.8 to 1 in 2D and 0.4 in 3D (8 cells).
+   - Measured on the skewed periodic map (CTest, max norm): star against
+     the de Rham map 3.85 to 3.98 and 5.76 to 5.94 (1D, 2D), 3.55 to 3.93
+     in 3D at order 4 over 12 to 24 cells; CG 3 the same, CG 1 order 2;
+     Hodge Laplacian and `(L + 1) u = f` of every degree on both complexes
+     3.4 to 4.0 and 5.5 to 5.9; the `Mass` variant the same on
+     primal-hosted forms and 2 on dual-hosted ones (read as cell
+     integrals); Maxwell eigenvalues in 2D 3.89, 3.98 and 5.80, 5.95.
+   - Entries per row of `M` are those of F.4 (measured), with 109 for 2D
+     1-forms and 1881 for 3D 2-forms at order 6.
+   - Not run in CTest: 3D at order 6.
 3. **Walls.** Both uniform layouts: wall rows of `S`, `S~`, `I`, the
    norms, natural data of results and arguments (E.4), pairing solves on
    bounded axes; H.1 and the bounded cases of H.2 to H.6;
@@ -681,7 +709,7 @@ recommended option; the sections above describe them.
     grids, 1D and 2D rates in CTest, 3D tables in the convergence
     executable.
 
-Open after step 1, to be put to Chris in the step that needs them:
+Open after steps 1 and 2, to be put to Chris in the step that needs them:
 
 - **Bounded pairing solves (step 3):** E.2 now uses the fixed polynomial
   on bounded axes too, the choice of J.4 carried over, since step 1 found

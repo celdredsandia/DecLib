@@ -195,6 +195,36 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_collocation_star.cpp``
+   The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
+   periodic grids: the option defaults and names; the type errors (orders,
+   ``sparse_from`` dual, ``MetricStencil::Collocated``, tensor materials,
+   non-periodic axes, too few cells, the stencil width, barycentric dual
+   vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
+   other options, the boundary star); the ``Mass`` variant equal to
+   ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
+   orthogonal periodic map (1D–3D, both mappings and orientations, every
+   degree); for both variants :math:`\star\star = \pm 1` and the
+   transpose, and for the cross-paired one the cross pairing turning the
+   star into the mass matrix (symmetric, positive, with independently
+   seeded random forms), ``mass()`` against the ``Mass`` star, the inner
+   product (refused on dual-hosted spaces), ``cross_pairing()`` assembled
+   against applied, the codifferential as the adjoint of :math:`d` and
+   equal to the nested :math:`\star^{-1} \tilde d \star`, on rectilinear,
+   orthogonal, skewed analytic and CG 3 grids; ``CrossPairing`` commuting
+   with :math:`d` and different from the cell-by-cell pairing; symmetry in
+   the cell-by-cell pairing on a uniform affine grid and not on a curved
+   one; the positivity check of ``MetricStencil::Averaged`` (a mild shear
+   builds, a strong one throws for the middle degrees, the Galerkin star
+   builds there); scalar materials (constant, smooth, piecewise constant,
+   the reciprocal as inverse, a smooth one at the order); convergence on
+   the skewed periodic map of the star against the de Rham map in both
+   directions (1D–3D), on CG 3 and CG 1 interpolants (the order, and 2), of
+   the Hodge Laplacian of every degree and of :math:`(\Delta + 1)u = f`
+   solved matrix free, with the cross-paired stars at the order on both
+   complexes and the ``Mass`` variant at the order on primal-hosted forms
+   and 2 on dual-hosted ones. The Python tests add the Maxwell eigenvalues
+   of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the order.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de

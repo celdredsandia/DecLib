@@ -11,6 +11,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "operators/collocation_pairing.hpp"
 #include "operators/cross_matrix.hpp"
 
 namespace declib {
@@ -121,10 +122,43 @@ CrossPairing::CrossPairing(SpacePtr space, int order) : left_(std::move(space))
     signs_ = TopologicalPairing::signs(*left_);
 }
 
+// The pairing of the deconvolutions of the collocation star.
+CrossPairing::CrossPairing(SpacePtr space, const HodgeOptions& options) : left_(std::move(space))
+{
+    detail::require_domain_space(*left_, "CrossPairing", "BoundaryTopologicalPairing");
+    right_ = left_->dual_space();
+    const DiscreteManifold& M = left_->manifold();
+    if (M.topology().backend() != Backend::Stag)
+        throw TypeError("CrossPairing: only structured grids are supported");
+    const bool primal_left = left_->cells().complex == Complex::Primal;
+    const SpacePtr& primal = primal_left ? left_ : right_;
+    const SpacePtr& dual = primal_left ? right_ : left_;
+    const int k = primal->type().degree;
+    const int order = options.effective_order();
+    matrix_ = std::make_shared<const detail::CollocationPairing>(primal, dual, k, order, false);
+    transpose_ = std::make_shared<const detail::CollocationPairing>(dual, primal, k, order, false);
+    signs_ = TopologicalPairing::signs(*left_);
+}
+
 std::shared_ptr<const CrossPairing> CrossPairing::create(SpacePtr space, int order)
 {
     if (!space) throw Error("CrossPairing::create: null space");
     return std::shared_ptr<const CrossPairing>(new CrossPairing(std::move(space), order));
+}
+
+std::shared_ptr<const CrossPairing> CrossPairing::create(SpacePtr space, const HodgeOptions& options)
+{
+    if (!space) throw Error("CrossPairing::create: null space");
+    if (options.scheme == HodgeScheme::Galerkin && options.galerkin_variant == GalerkinVariant::CrossPaired)
+        return create(std::move(space), options.effective_order());
+    if (options.scheme == HodgeScheme::Collocation && options.collocation_variant == CollocationVariant::CrossPaired) {
+        if (options.effective_order() != 4 && options.effective_order() != 6)
+            throw TypeError("CrossPairing: the order of the collocation scheme must be 4 or 6, not " +
+                            std::to_string(options.effective_order()));
+        return std::shared_ptr<const CrossPairing>(new CrossPairing(std::move(space), options));
+    }
+    throw TypeError("CrossPairing: the options must be a cross-paired star (GalerkinVariant::CrossPaired or "
+                    "CollocationVariant::CrossPaired)");
 }
 
 CrossPairing::~CrossPairing() { VecDestroy(&signs_); }

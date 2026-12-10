@@ -275,9 +275,9 @@ mapped geometry with an orthogonal map such as polar coordinates or a
 stretched grid, where the measures are those of the curved cells and
 materials are averaged over the curved diamonds (see
 :ref:`orthogonal-maps`); on any other mapped geometry it throws
-:cpp:class:`declib::TypeError`. Higher-order stars, and the Galerkin and
-discrete geometric and metric-averaged stars, which work on any mapped
-geometry, are described below.
+:cpp:class:`declib::TypeError`. Higher-order stars, and the Galerkin,
+discrete geometric, metric-averaged and collocation stars, which work on
+any mapped geometry, are described below.
 
 .. code-block:: python
 
@@ -530,9 +530,12 @@ varying metric weight :math:`w`, the high-order star that is accurate
 symmetric version (its symmetric part, or :math:`w^{1/2} D D w^{1/2}` with
 the deconvolution :math:`D`) is second order, already on a separable 1D
 map. The SBP form keeps the metric between the two :math:`S` factors, where
-it is diagonal, and loses nothing. Maps that are not orthogonal throw too: their off-diagonal metric
-terms would need a positivity check like the one of the metric-averaged
-star. Polynomial geometries are never orthogonal, so they throw as well.
+it is diagonal, and loses nothing. Maps that are not orthogonal throw too, and so do
+polynomial geometries (never orthogonal): their off-diagonal metric terms
+are the cross terms of the collocation star
+(:ref:`collocation-hodge-star`), whose ``Mass`` variant is this star on
+rectilinear grids and orthogonal maps and whose ``CrossPaired`` variant
+turns it into a star between cell integrals (periodic axes only so far).
 
 **Accuracy.** Measured on bounded grids (``tests/test_sbp_star.cpp``, max
 norm, relative errors, two grids from 16 or 18 cells per axis):
@@ -1372,6 +1375,234 @@ positive definite on every valid grid (a mass matrix); the metric-averaged
 star has the smallest stencil (at most :math:`1 + 4k(n-k)` entries per row,
 against whole cell neighbourhoods for the other two) and the cheapest
 assembly, but needs a grid that is not too skewed.
+
+.. _collocation-hodge-star:
+
+Collocation Hodge star (orders 4 and 6)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``HodgeScheme::Collocation`` (``HodgeOptions::collocation(order, variant,
+stencil)``) is the high-order form of the metric-averaged star: a point
+stencil of the metric on the staggered points of the reference grid, between
+one-dimensional deconvolutions. It works on rectilinear and structured
+mapped geometries, orthogonal or not, at order 4 or 6, and comes in two
+variants: a star between cell integrals on both complexes (``CrossPaired``,
+the default) and its mass matrix (``Mass``), which on rectilinear grids and
+orthogonal maps is the summation-by-parts star (:ref:`sbp-hodge-star`).
+**Non-periodic axes are not implemented yet** and throw ``TypeError``;
+everything below is for periodic axes.
+
+**Definition.** A primal :math:`k`-cell spanning the axes :math:`A` has a
+point: its centre along the axes of :math:`A` and its vertex along the
+others. Per axis, the deconvolution :math:`D` turns cell integrals into
+:math:`h` times the value at the centre, and the midpoint interpolation
+:math:`I` moves point values half a cell:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 43 43
+
+   * - Order
+     - :math:`D`
+     - :math:`I`
+   * - 4
+     - :math:`[-1, 26, -1]/24`
+     - :math:`[-1, 9, 9, -1]/16`
+   * - 6
+     - :math:`[9, -116, 2134, -116, 9]/1920`
+     - :math:`[3, -25, 150, 150, -25, 3]/256`
+
+With :math:`G = \prod_{a \in A} D_a/h_a` (cell integrals of the component
+:math:`A` to its values at the points) and :math:`H = \prod_a h_a`, the mass
+matrix is the quadrature of the :math:`L^2` inner product at the points,
+
+.. math::
+
+   M = G^T H\, T\, G, \qquad
+   T_{AA} = \kappa_{AA}(x_A), \qquad
+   T_{AB} = \tfrac12\big(\kappa_{AB}(x_A)\, I_{AB} + I_{AB}\, \kappa_{AB}(x_B)\big),
+
+with :math:`\kappa_{AB} = \sqrt g\,\det(g^{-1})_{AB}` the coefficients of the
+continuum star in reference coordinates, as for the metric-averaged star,
+read at the points through
+:cpp:func:`declib::stag::GridMappedGeometry::grid_jacobian`. Two different
+components differ by one swapped pair of axes, and :math:`I_{AB}` is the
+product of the two midpoint interpolations along them, so a cross term
+reads the 16 (order 4) or 36 (order 6) nearest points of the other
+component (``MetricStencil::Averaged``: the mean of "interpolate, then
+multiply" and "multiply, then interpolate", which makes :math:`T` and
+:math:`M` symmetric). Degrees 0 and :math:`n` have no cross terms, and
+:math:`M_0` is diagonal.
+
+.. figure:: figures/collocation-stencil.svg
+   :alt: The points of the two components of a 1-form in 2D, the deconvolution along an edge and the 16 points of a cross term.
+
+   The points of the two components of a 1-form in 2D and the two stencils
+   of the order-4 star.
+
+The **cross pairing** of the scheme is the deconvolution along every axis,
+
+.. math::
+
+   P = \prod_{a} D_a ,
+
+the same stencil on every stratum and every map (metric free, and symmetric
+on periodic axes, where :math:`P^T = P`): :math:`a^T P^T \tilde b` deconvolves both cochains to the
+common point of each cell pair and multiplies, a high-order quadrature of
+:math:`\int \alpha \wedge \tilde\beta`. The two variants, with :math:`s` the
+signs of the diagonal star:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Variant
+     - From primal :math:`k`-forms
+     - From dual :math:`(n-k)`-forms
+   * - ``CrossPaired``
+     - :math:`s\,P^{-T} M`: the sparse product, then the pairing solve
+     - :math:`(-1)^{k(n-k)} M^{-1} P^T s`: the pairing, then CG with :math:`M`
+   * - ``Mass``
+     - :math:`s\,M`, sparse (assemblable)
+     - :math:`(-1)^{k(n-k)} M^{-1} s`, CG with :math:`M`
+
+The **pairing solve** is not a Krylov iteration: the symbol of :math:`D`
+lies in :math:`[1, 7/6]` (order 4) or :math:`[1, 149/120]` (order 6), so
+:math:`D^{-1}` along each axis is a fixed Chebyshev polynomial in :math:`D`
+that reaches round-off in 12 (order 4) or 13 (order 6) terms, applied
+matrix free. The star is exactly linear and its transpose is the same
+sweep. The CG solves use ``HodgeOptions::inverse_solver``, as for the
+Galerkin star. ``assemble()`` of the ``CrossPaired`` star throws
+``TypeError``; its sparse pieces are ``mass()`` (the ``Mass`` star) and
+``cross_pairing()`` (:math:`P`, from the primal-hosted space to the
+dual-hosted one). The metric is always on the primal side:
+``HodgeOptions::sparse_from`` set to ``Complex::Dual`` throws.
+
+**What both sides hold.** With ``CrossPaired`` both complexes hold cell
+integrals: the star of the de Rham map of :math:`\alpha` is the de Rham map
+of :math:`\star\alpha` on the other complex to the order, in both
+directions, on skewed maps. With ``Mass`` the dual-hosted values are
+pairing-weighted, :math:`P^T` applied to the dual cell integrals, to the
+order (the norm-weighted values of the ``Sbp`` variant); read as cell
+integrals they are second order.
+
+**Symmetry.** The ``CrossPaired`` star is symmetric positive definite in
+the cross pairing (:cpp:class:`declib::CrossPairing` built from the same
+options), :math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta`,
+and that is the :cpp:class:`declib::InnerProduct` of the scheme (the mass
+matrix of the primal side; on dual-hosted spaces it throws ``TypeError``,
+as for the cross-paired MGD star). It is not symmetric in the cell-by-cell
+topological pairing on curved grids (no star between cell integrals can be,
+beyond second order; see the theory page). On a uniform affine grid (a
+constant shear) :math:`M` has constant coefficients and commutes with
+:math:`P`, and the star is symmetric in both pairings. The pairing commutes
+with :math:`d`,
+:math:`\langle d\alpha, \tilde\beta \rangle_P = (-1)^{k+1} \langle \alpha, \tilde d \tilde\beta \rangle_P`,
+so the codifferential of primal-hosted forms is
+:math:`\star^{-1} \tilde d \star = \pm M_{k-1}^{-1} d^T M_k` exactly, and
+``codifferential()`` and ``hodge_laplacian()`` build it that way for both
+variants (one CG solve, none for 1-forms). On dual-hosted forms they nest
+the stars of the variant.
+
+**Reductions.** Without cross terms in the metric (rectilinear grids and
+orthogonal maps) :math:`T` is diagonal and the ``Mass`` variant equals
+``HighOrderVariant::Sbp`` entry by entry, so this scheme adds the star
+between cell integrals to it there, and extends it to maps that are not
+orthogonal and to polynomial geometries.
+
+**Positive definiteness.** :math:`M_0` and :math:`M_n` are positive on every
+valid map. With cross terms, ``Averaged`` is positive definite on moderately
+skewed grids but not by construction, so ``HodgeStar::create()`` runs the
+check of the metric-averaged star on :math:`M` (strict diagonal dominance of
+the scaled matrix, else a Lanczos estimate of its smallest eigenvalue above
+:math:`10^{-3}`) and throws ``TypeError`` when it fails; the Galerkin star
+(``HodgeOptions::mgd``) builds on such grids. The margin is wide: a shear
+whose slope swings between :math:`\pm 2\pi a` along the grid (8 cells per
+axis) builds at :math:`a = 0.3` (grid lines 28 degrees apart) and is refused
+from :math:`a` between 0.8 and 1 in 2D and from :math:`a = 0.4` in 3D; finer
+grids tolerate more.
+``MetricStencil::Collocated``, positive definite on every valid map, is not
+implemented yet and throws.
+
+**Geometries and sizes.** Rectilinear geometries and every structured mapped
+geometry with reference-centre dual vertices (barycentric dual vertices
+throw: the dual cells must be the images of the reference dual boxes).
+Polynomial geometries of degree 2 and above keep the order; degree 1 gives
+order 2, since its cells are second-order approximations. Every axis needs
+at least ``order`` cells and the topology a stencil width of
+``order / 2 - 1`` (1 or 2) for the pairing sweeps; the assembled matrices
+use global indices and need no wider ghost layers. Entries per row of
+:math:`M` on a map that is not orthogonal, order 4 (order 6): 41 (109) for
+2D 1-forms, 77 (209) for 3D 1-forms, 385 (1881) for 3D 2-forms; without
+cross terms 5 (9) per spanned axis as a tensor product.
+
+**Materials.** A scalar coefficient multiplies :math:`\kappa` at the points
+(a piecewise-constant one, :cpp:func:`declib::Material::from_cells`, as the
+mean of the primal cells that meet at the point); the inverse direction
+inverts the star of the reciprocal material. A smooth coefficient keeps the
+order. Tensor materials are not implemented yet and throw.
+
+**Accuracy** (``tests/test_collocation_star.cpp`` and the Python tests, max
+norm, relative errors, on the periodic map
+:math:`x = \xi + 0.04 \prod_b \sin 2\pi\xi_b\,(1, \dots, 1)`, which is not
+orthogonal; 16 to 32 cells per axis at order 4 and 24 to 48 at order 6
+unless noted):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 24 24
+
+   * - Problem
+     - order 4
+     - order 6
+   * - Star of the de Rham map against the de Rham map of the star, every degree, both directions, 1D and 2D
+     - 3.85-3.98
+     - 5.76-5.94
+   * - Same in 3D (12 to 24 cells, pre-asymptotic)
+     - 3.55-3.93
+     - not run
+   * - Same with a smooth scalar material, 1D and 2D
+     - 3.63-3.96
+     - 5.70-5.93
+   * - Same on the CG 3 interpolant of the map, 2D
+     - 3.86-3.94
+     - 5.73-6.13
+   * - Same on its CG 1 interpolant, 2D
+     - 1.92-2.16
+     - 1.97-2.00
+   * - Hodge Laplacian of the de Rham map, every degree, both hosts, 1D and 2D (``CrossPaired``)
+     - 3.43-3.93
+     - 5.49-5.92
+   * - :math:`(\Delta + 1) u = f` solved, every degree, both hosts, 1D and 2D (12 to 24 and 16 to 32 cells)
+     - 3.77-3.97
+     - 5.60-5.87
+   * - The last two with ``Mass`` on dual-hosted forms (read as cell integrals)
+     - 1.91-2.27
+     - 1.97-2.03
+   * - Maxwell eigenvalue :math:`4\pi^2` of :math:`d^T M_2 d\, u = \lambda M_1 u` in 2D (8 to 16 to 32 and 10 to 20 to 40 cells)
+     - 3.89, 3.98
+     - 5.80, 5.95
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::collocation(4);          // cross paired, averaged stencil
+   auto V1 = M->space(1, Orientation::Straight);                 // primal-hosted 1-forms
+   auto s1 = HodgeStar::create(V1, h);                           // cell integrals to dual cell integrals
+   OpPtr mass = s1->mass();                                      // s M, sparse
+   OpPtr P = s1->cross_pairing();                                // metric free
+   Scalar e = (*CrossPairing::create(V1, h))(a, (*s1)(a));       // a^T M a > 0
+   OpPtr L = hodge_laplacian(V1, h);
+   auto sbp_like = HodgeStar::create(V1, HodgeOptions::collocation(6, CollocationVariant::Mass));
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.collocation(4)
+   V1 = M.space(1, dl.Orientation.STRAIGHT)
+   s1 = dl.HodgeStar(V1, h)
+   mass, P = s1.mass(), s1.cross_pairing()
+   e = dl.CrossPairing(V1, h)(a, s1(a))
+   L = dl.hodge_laplacian(V1, h)
+   sm = dl.HodgeStar(V1, dl.HodgeOptions.collocation(6, dl.CollocationVariant.MASS))
 
 .. _material-hodge-star:
 

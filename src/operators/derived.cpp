@@ -13,6 +13,7 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
 #include "stag/moments.hpp"
+#include "detail/mass_options.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "stag/stencil.hpp"
@@ -125,9 +126,10 @@ OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOp
     if (k < 1) throw TypeError("codifferential: needs a k-form with k >= 1");
     // delta_w = (-1)^(n(k+1)+1) star_{1/w_{k-1}} d star_{w_k}
     const MaterialPtr lower = materials[k - 1];
-    const OpPtr s1 = HodgeStar::create(space, scheme, materials[k]);
+    const HodgeOptions stars = detail::codifferential_options(*space, scheme);
+    const OpPtr s1 = HodgeStar::create(space, stars, materials[k]);
     const OpPtr d = derivative(s1->range());
-    const OpPtr s2 = HodgeStar::create(d->range(), scheme, lower ? lower->reciprocal() : nullptr);
+    const OpPtr s2 = HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     return sign * (s2 * (d * s1));
 }
@@ -201,9 +203,10 @@ Expr codifferential_with(const Expr& x, const MaterialSet& materials, const Hodg
     const int k = space->type().degree;
     if (k < 1) throw TypeError("codifferential: needs a k-form with k >= 1");
     const MaterialPtr lower = materials[k - 1];
-    const OpPtr s1 = HodgeStar::create(space, scheme, materials[k]);
+    const HodgeOptions stars = detail::codifferential_options(*space, scheme);
+    const OpPtr s1 = HodgeStar::create(space, stars, materials[k]);
     const OpPtr d = derivative(s1->range());
-    const OpPtr s2 = HodgeStar::create(d->range(), scheme, lower ? lower->reciprocal() : nullptr);
+    const OpPtr s2 = HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     Expr inner = (*d)((*s1)(x));
     if (Expr c = data_term(d, star_data, "d lift(tr *u)", scheme)) inner = inner + c;
