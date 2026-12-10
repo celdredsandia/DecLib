@@ -431,8 +431,8 @@ class Form:
         Hodge stars of that scheme read them: the de Rham map for every scheme
         but two. The collocation star also reads the cells beyond two or more
         walls (the edges and corners of the box), which this fills and the
-        plain form leaves at zero; the SBP variant of the high-order star
-        reads norm-weighted values (see
+        plain form derives from the faces (rate 2.2 to 2.5 there at order 6);
+        the SBP variant of the high-order star reads norm-weighted values (see
         :func:`~declib.operators.star_reduction`).
 
         Mirror of :cpp:func:`declib::Form::set_boundary_values`.

@@ -21,7 +21,7 @@ struct HodgeOptions;
 /// @cond INTERNAL
 namespace detail {
 struct ViewGroup;
-struct FormAccess;
+struct FormBoundaryWriter;
 }
 /// @endcond
 
@@ -148,8 +148,11 @@ public:
      * edges and corners of the box, where its point grid has points):
      * there the data are @p omega integrated along the axes the cell
      * spans, at the walls along the others (Geometry::de_rham_boundary_corners).
-     * The plain overloads leave those cells at zero; boundary_values()
-     * does not see them. The summation-by-parts variant
+     * The plain overloads fill those cells from the faces, as for every
+     * dual form, which costs the collocation star its order there (rate
+     * 2.2 to 2.5 instead of 3 at order 6); boundary_values() does not see
+     * them. The values written here are data of their own: copies of the
+     * boundary data keep them. The summation-by-parts variant
      * (HodgeScheme::HighOrder with HighOrderVariant::Sbp, order 4 or 6)
      * reads them as norm-weighted values, so its data on the boundary dual
      * cell \f$\sigma'_F\f$ in the face \f$F\f$ are the point reduction of
@@ -312,13 +315,16 @@ public:
 
 private:
     friend class MultiForm;
-    friend struct detail::FormAccess;
+    friend struct detail::FormBoundaryWriter;
     Form(SpacePtr space, Vec vec, bool owned);
     Form(SpacePtr space, Vec vec, std::shared_ptr<detail::ViewGroup> group);
     void sync() const noexcept;
 
-    // Record that the boundary data in the local vector were written.
-    void mark_boundary_values_set();
+    // Record that the boundary data in the local vector were written. With
+    // `corners_written` the writer also wrote the cells beyond two or more
+    // walls (the collocation star), which are then data of their own and
+    // are not derived from the faces.
+    void mark_boundary_values_set(bool corners_written = false);
 
     SpacePtr space_;
     Vec global_ = nullptr;
@@ -327,6 +333,7 @@ private:
     mutable PetscObjectState local_state_ = -1;
     PetscObjectState boundary_revision_ = 0;
     bool has_boundary_ = false;
+    bool explicit_corners_ = false; // the corner cells hold data of their own
     Vec exterior_ = nullptr;
     std::shared_ptr<detail::ViewGroup> group_; // set for the components of a MultiForm
 };

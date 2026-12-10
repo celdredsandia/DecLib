@@ -12,6 +12,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "forms/view_group.hpp"
+#include "stag/boundary.hpp"
 
 namespace declib {
 
@@ -85,7 +86,8 @@ Form Form::view_of(SpacePtr space, Vec vec)
 Form::Form(Form&& other) noexcept
     : space_(std::move(other.space_)), global_(other.global_), owns_global_(other.owns_global_),
       local_(other.local_), local_state_(other.local_state_), boundary_revision_(other.boundary_revision_),
-      has_boundary_(other.has_boundary_), exterior_(other.exterior_), group_(std::move(other.group_))
+      has_boundary_(other.has_boundary_), explicit_corners_(other.explicit_corners_), exterior_(other.exterior_),
+      group_(std::move(other.group_))
 {
     other.global_ = nullptr;
     other.local_ = nullptr;
@@ -119,6 +121,7 @@ Form& Form::operator=(Form&& other)
     local_state_ = other.local_state_;
     boundary_revision_ = other.boundary_revision_;
     has_boundary_ = other.has_boundary_;
+    explicit_corners_ = other.explicit_corners_;
     exterior_ = other.exterior_;
     group_ = std::move(other.group_);
     other.global_ = nullptr;
@@ -217,12 +220,25 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
     (void)local_vec();
     const FormFunction components = components_of(omega, kind, space_->type(), space_->manifold().dimension());
     space_->manifold().geometry().de_rham_boundary(components, region, *this, quad);
-    boundary_revision_ = next_revision++;
-    has_boundary_ = true;
+    mark_boundary_values_set();
 }
 
-void Form::mark_boundary_values_set()
+void Form::mark_boundary_values_set(bool corners_written)
 {
+    explicit_corners_ = corners_written;
+    // Operators read boundary data next to their own cells, also across
+    // periodic seams and rank boundaries: give the ghost copies the values.
+    DM dm = space_->dm();
+    PetscBool stag = PETSC_FALSE;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(dm), DMSTAG, &stag));
+    if (stag && !space_->is_boundary()) {
+        stag::detail::exchange_boundary_ghosts(dm, local_vec());
+        const int k = space_->type().degree;
+        const int n = space_->manifold().dimension();
+        if (space_->cells().complex == Complex::Dual && k <= n - 2 && !corners_written)
+            stag::detail::fill_corner_ghosts(
+                dm, local_vec(), k, space_->manifold().geometry().measure(CellSet{Complex::Dual, k + 1}).local_vec());
+    }
     boundary_revision_ = next_revision++;
     has_boundary_ = true;
 }
@@ -240,6 +256,7 @@ void Form::clear_boundary_values()
     DECLIB_PETSC(DMRestoreLocalVector(space_->dm(), &g));
     boundary_revision_ = next_revision++;
     has_boundary_ = false;
+    explicit_corners_ = false;
 }
 
 void Form::copy_boundary_values_from(const Form& other)
@@ -257,7 +274,7 @@ void Form::copy_boundary_values_from(const Form& other)
     // Owned and ghost values come back from this form's global vector; only
     // the boundary cells, which no scatter writes, keep other's values.
     DECLIB_PETSC(DMGlobalToLocal(space_->dm(), global_vec(), INSERT_VALUES, l));
-    mark_boundary_values_set();
+    mark_boundary_values_set(other.explicit_corners_);
 }
 
 Form Form::boundary_lift() const
@@ -275,6 +292,7 @@ Form Form::boundary_lift() const
     DECLIB_PETSC(DMRestoreGlobalVector(space_->dm(), &z));
     f.boundary_revision_ = next_revision++;
     f.has_boundary_ = true;
+    f.explicit_corners_ = explicit_corners_;
     return f;
 }
 
@@ -352,6 +370,7 @@ Form Form::copy() const
         DECLIB_PETSC(VecCopy(local_vec(), f.local_vec()));
         f.boundary_revision_ = next_revision++;
         f.has_boundary_ = true;
+        f.explicit_corners_ = explicit_corners_;
     }
     if (exterior_) f.set_exterior_values(*this);
     return f;

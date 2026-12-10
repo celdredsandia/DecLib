@@ -1574,8 +1574,9 @@ dimension per wall point less than the dual cochains with their data, and
 form the pairing does not see. Data for an argument (a Neumann flux, say)
 come from ``Form::set_boundary_values(region, omega, kind, options)``, which
 for this scheme is the de Rham map on the boundary dual cells plus the
-values on the edge and corner cells; the plain overload leaves those zero,
-which costs the order at the corners. The pairing commutes with :math:`d` up
+values on the edge and corner cells; the plain overload derives those from
+the faces (:ref:`corner values <dual-boundary-corner-values>`), which costs the order at the
+corners at order 6. The pairing commutes with :math:`d` up
 to a boundary term that holds the wall values of the dual form, so the
 codifferential ``M^{-1} d^T M`` of primal-hosted forms (natural conditions:
 no flux) is the nested :math:`\star^{-1}\tilde d\star` only for zero
@@ -1606,9 +1607,9 @@ errors, both layouts):
    * - Natural data written by the star against the de Rham map on the boundary dual cells
      - 2.15-2.91
      - 2.58-3.14
-   * - Same star from dual 0-forms in 2D with the corner data left at zero
-     - 0.22-0.82
-     - 0.05-0.08
+   * - Same star from dual 0-forms in 2D with the corner values derived from the faces (plain ``set_boundary_values``)
+     - 1.84-2.14
+     - 2.23-2.46
    * - :math:`(\Delta + 1) u = f`, 0-forms with zero normal derivative, 2D (32 to 64 and 48 to 96 cells)
      - 2.93, 3.02
      - 3.74, 4.05

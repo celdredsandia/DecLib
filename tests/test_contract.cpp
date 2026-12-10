@@ -137,6 +137,32 @@ TEST(Contract, WedgeProducts)
         }
 }
 
+TEST(Contract, AdjointCupProducts)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l)
+                        for (bool twisted_first : {false, true}) {
+                            auto Vk = M->space(k, Orientation::Straight);
+                            auto Vl = M->space(l, Orientation::Twisted);
+                            if (twisted_first) std::swap(Vk, Vl);
+                            const auto w = Wedge::create(Vk, Vl, AdjointCup::create());
+                            const Form a = test::random_form(Vk);
+                            const Form b = test::random_form(Vl);
+                            const std::string what =
+                                label(n, m, periodic,
+                                      std::string(twisted_first ? "twisted ^ straight " : "straight ^ twisted ") +
+                                          std::to_string(k) + "," + std::to_string(l));
+                            check_linear_contract(w->fix_left(a), what + " fix_left");
+                            check_linear_contract(w->fix_right(b), what + " fix_right");
+                            test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
+                        }
+            }
+}
+
 TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)

@@ -72,9 +72,9 @@ void require(const Form& f, const SpacePtr& s, const std::string& who, const cha
 
 // ---------------------------------------------------------------- schemes
 
-std::shared_ptr<const CupProduct> CupProduct::create(Variant variant)
+std::shared_ptr<const CupProduct> CupProduct::create(Variant variant, BoundaryValues boundary)
 {
-    return std::shared_ptr<const CupProduct>(new CupProduct(variant));
+    return std::shared_ptr<const CupProduct>(new CupProduct(variant, boundary));
 }
 
 std::string CupProduct::name() const { return variant_ == Variant::Plain ? "cup" : "cup-symmetrized"; }
@@ -82,6 +82,21 @@ std::string CupProduct::name() const { return variant_ == Variant::Plain ? "cup"
 bool CupProduct::supports(const FormType& left, const FormType& right, const GridMapping&) const
 {
     return left.orientation == Orientation::Straight && right.orientation == Orientation::Straight;
+}
+
+std::shared_ptr<const AdjointCup> AdjointCup::create(CupProduct::Variant variant, BoundaryValues boundary)
+{
+    return std::shared_ptr<const AdjointCup>(new AdjointCup(variant, boundary));
+}
+
+std::string AdjointCup::name() const
+{
+    return variant_ == CupProduct::Variant::Plain ? "adjoint-cup-plain" : "adjoint-cup";
+}
+
+bool AdjointCup::supports(const FormType& left, const FormType& right, const GridMapping&) const
+{
+    return left.orientation != right.orientation;
 }
 
 // ---------------------------------------------------------------- fibers
@@ -129,11 +144,16 @@ Wedge::Wedge(SpacePtr left, SpacePtr right, std::shared_ptr<const WedgeScheme> s
                         to_string(b));
     const Bundle rb = fiber_.result(a.bundle, b.bundle);
     range_ = M.space(FormType{a.degree + b.degree, product_orientation(a.orientation, b.orientation), rb});
-    const auto* cup = dynamic_cast<const CupProduct*>(scheme_.get());
-    if (!cup) throw TypeError("Wedge: unknown scheme " + scheme_->name());
-    kernel_ = std::make_shared<const detail::CupKernel>(
-        detail::make_cup_kernel(*left_, *right_, *range_, cup->variant() == CupProduct::Variant::Symmetrized,
-                                fiber_terms(fiber_.kind(), a.bundle.rank(), b.bundle.rank())));
+    const auto terms = fiber_terms(fiber_.kind(), a.bundle.rank(), b.bundle.rank());
+    const bool trace = scheme_->boundary_values() == BoundaryValues::Trace;
+    if (const auto* cup = dynamic_cast<const CupProduct*>(scheme_.get()))
+        kernel_ = std::make_shared<const detail::CupKernel>(detail::make_cup_kernel(
+            *left_, *right_, *range_, cup->variant() == CupProduct::Variant::Symmetrized, terms, trace));
+    else if (const auto* adj = dynamic_cast<const AdjointCup*>(scheme_.get()))
+        kernel_ = std::make_shared<const detail::CupKernel>(detail::make_adjoint_cup_kernel(
+            *left_, *right_, *range_, adj->variant() == CupProduct::Variant::Symmetrized, terms, trace));
+    else
+        throw TypeError("Wedge: unknown scheme " + scheme_->name());
 }
 
 std::shared_ptr<const Wedge> Wedge::create(SpacePtr left, SpacePtr right, std::shared_ptr<const WedgeScheme> scheme,

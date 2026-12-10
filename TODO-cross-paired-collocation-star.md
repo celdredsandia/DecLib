@@ -679,7 +679,11 @@ Each step is its own pull request on a new branch, started on Chris's go:
      extrapolation in `P^T` instead left 2D 2-forms off by 1e-2 to 5).
      `Form::set_boundary_values(region, omega, kind, options)` fills them
      for the collocation options (`Geometry::de_rham_boundary_corners`);
-     with zero corners the star of 2D dual 0-forms stops converging there.
+     with the corner values derived from the faces (as every dual form
+     gets them since the cup-product work) the order-6 star of 2D dual
+     0-forms drops to 2.2 to 2.5; the
+     values the star writes are marked as data of their own
+     (`FormBoundaryWriter::mark_with_corners`), so copies keep them.
    - From the dual side the star is a left inverse only (the dual cochain
      with its data has one value per wall point more than the range of the
      forward star); the pairing sees `star star b~ = +- b~`.

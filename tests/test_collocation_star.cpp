@@ -1300,10 +1300,13 @@ TEST(CollocationStar, BoundedCellIntegralsConverge)
                     }
 }
 
-// The natural data of the corner cells: with the data of
+// The natural data of the corner cells. With the data of
 // set_boundary_values(..., options) the star of dual 0-forms in 2D (whose
-// point grid has the four corners) converges; with the plain overload (the
-// corners zero) the error at the corners does not decrease.
+// point grid has the four corners) converges at the rate of the walls;
+// with the plain overload the corner cells hold values derived from the
+// faces (as for every dual form), which costs the order at order 6. The
+// corner values the forward star writes are data of their own: copying the
+// boundary data keeps them (the dual-sourced star of the copy is the same).
 TEST(CollocationStar, BoundedCornerData)
 {
     for (auto layout : {test::AxisLayout::UniformPrimal, test::AxisLayout::UniformDual})
@@ -1323,13 +1326,22 @@ TEST(CollocationStar, BoundedCornerData)
                 const Form want = test::from_components(S->range(), w.value(), Quadrature{8});
                 e[level] = test::diff_max((*S)(x), want) / want.norm_max();
                 ep[level] = test::diff_max((*S)(xp), want) / want.norm_max();
+                if (level == 0) {
+                    const auto Sp = HodgeStar::create(S->range(), h); // primal 2-forms to dual 0-forms
+                    const Form y = (*Sp)(rnd(S->range(), 1));
+                    Form yc = transfer(y, V);
+                    yc.copy_boundary_values_from(y);
+                    const Form a = (*S)(y), b = (*S)(yc), c = (*S)(y.copy());
+                    EXPECT_LT(test::diff_max(a, b), 1e-12 * a.norm_max()) << layout_name(layout) << " order " << order;
+                    EXPECT_LT(test::diff_max(a, c), 1e-12 * a.norm_max()) << layout_name(layout) << " order " << order;
+                }
             }
             const std::string what = std::string(layout_name(layout)) + " order " + std::to_string(order);
-            std::printf("collocation corner data %s: %.3e %.3e rate %.2f | corners zero %.3e %.3e rate %.2f\n", what.c_str(),
-                        e[0], e[1], std::log2(e[0] / e[1]), ep[0], ep[1], std::log2(ep[0] / ep[1]));
-            EXPECT_GT(std::log2(e[0] / e[1]), order == 4 ? 1.7 : 2.3) << what;
-            EXPECT_LT(std::log2(ep[0] / ep[1]), 1) << what;
-            EXPECT_GT(ep[1], 3 * e[1]) << what;
+            const Real rate = std::log2(e[0] / e[1]), rp = std::log2(ep[0] / ep[1]);
+            std::printf("collocation corner data %s: %.3e %.3e rate %.2f | corners from the faces %.3e %.3e rate %.2f\n",
+                        what.c_str(), e[0], e[1], rate, ep[0], ep[1], rp);
+            EXPECT_GT(rate, order == 4 ? 1.7 : 2.3) << what;
+            if (order == 6) EXPECT_LT(rp, rate - 0.4) << what;
         }
 }
 

@@ -880,16 +880,33 @@ class FiberProduct(enum.Enum):
     """Cross product of rank-3 fibers."""
 
 
+class BoundaryValues(enum.Enum):
+    """Values a product gives a dual-hosted result on extended dual boundary cells.
+
+    Mirror of :cpp:enum:`declib::BoundaryValues`.
+    """
+
+    TRACE = "trace"
+    """The product of the arguments' values on the boundary (default)."""
+    NONE = "none"
+    """Leave the boundary data of the result as they are."""
+
+
 class CupProduct:
     """The cubical cup product of straight forms. Mirror of :cpp:class:`declib::CupProduct`.
 
     Metric-free with an exact Leibniz rule. ``symmetrized=True`` averages
     with the opposite-corner product, which keeps the Leibniz rule and makes
-    the product graded commutative.
+    the product graded commutative. On the dual complex, ``boundary_values``
+    says whether the result gets natural boundary data (the same formula on
+    the extended dual boundary cells).
     """
 
-    def __init__(self, symmetrized: bool = False):
+    _scheme = "cup"
+
+    def __init__(self, symmetrized: bool = False, boundary_values: BoundaryValues = BoundaryValues.TRACE):
         self.symmetrized = symmetrized
+        self.boundary_values = boundary_values
 
     @property
     def name(self) -> str:
@@ -899,10 +916,54 @@ class CupProduct:
     exact_leibniz = True
     """The Leibniz rule holds to round-off."""
 
+    exact_frobenius = False
+    """The scheme has no products with twisted forms (see :class:`AdjointCup`)."""
+
     @property
     def exact_graded_commutativity(self) -> bool:
         """True for the symmetrized variant."""
         return self.symmetrized
+
+
+class AdjointCup:
+    """Product of a straight and a twisted form, the pairing adjoint of the cup product.
+
+    Mirror of :cpp:class:`declib::AdjointCup`. For a straight ``b`` and a
+    twisted ``c``, ``b ^ c`` is the twisted form with
+    ``<a, b ^ c> = <a cup b, c>`` for every straight ``a`` (topological
+    pairing); ``c ^ b = (-1)^(kl) b ^ c``. The result lives on the complex
+    that hosts twisted forms. Metric-free, with exact Frobenius and Leibniz
+    identities.
+
+    Parameters
+    ----------
+    symmetrized : bool, default True
+        Adjoint of the symmetrized cup (second order) or of the plain cup
+        (associative with it, first order; periodic axes only, since its
+        rows next to walls are not consistent).
+    boundary_values : BoundaryValues, default BoundaryValues.TRACE
+        Natural boundary data of a dual-hosted result.
+    """
+
+    _scheme = "adjoint-cup"
+
+    def __init__(self, symmetrized: bool = True, boundary_values: BoundaryValues = BoundaryValues.TRACE):
+        self.symmetrized = symmetrized
+        self.boundary_values = boundary_values
+
+    @property
+    def name(self) -> str:
+        """``adjoint-cup`` or ``adjoint-cup-plain``."""
+        return "adjoint-cup" if self.symmetrized else "adjoint-cup-plain"
+
+    exact_leibniz = True
+    """The Leibniz rule holds to round-off."""
+
+    exact_graded_commutativity = True
+    """The twisted-first product is defined by graded commutativity."""
+
+    exact_frobenius = True
+    """``<a, b ^ c> = <a cup b, c>`` holds to round-off."""
 
 
 def _fiber_result(fiber: FiberProduct, a: Bundle, b: Bundle) -> Bundle:
@@ -921,17 +982,19 @@ class Wedge(BilinearOperator):
     Parameters
     ----------
     left, right : FormSpace
-        Argument spaces; straight forms for :class:`CupProduct`.
-    scheme : CupProduct
+        Argument spaces: two straight forms for :class:`CupProduct`, one
+        straight and one twisted form for :class:`AdjointCup`.
+    scheme : CupProduct or AdjointCup
         Discretization.
     fiber : FiberProduct, default FiberProduct.SCALAR
         Product of the fibers for bundle-valued forms.
     """
 
-    def __init__(self, left: FormSpace, right: FormSpace, scheme: CupProduct,
+    def __init__(self, left: FormSpace, right: FormSpace, scheme: "CupProduct | AdjointCup",
                  fiber: FiberProduct = FiberProduct.SCALAR):
         self.left, self.right, self.scheme = left, right, scheme
-        self._impl = _core.Wedge(left._impl, right._impl, scheme.symmetrized, fiber.value)
+        self._impl = _core.Wedge(left._impl, right._impl, scheme._scheme, scheme.symmetrized,
+                                 scheme.boundary_values.value, fiber.value)
         lt, rt = left.type, right.type
         self.range = left.manifold.space(lt.degree + rt.degree, Orientation.STRAIGHT
                                          if lt.orientation == rt.orientation else Orientation.TWISTED,

@@ -11,14 +11,10 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_writer.hpp"
 #include "stag/collocation.hpp"
 
 namespace declib::detail {
-
-// Writes natural boundary data into a form's local vector.
-struct FormAccess {
-    static void mark_boundary_values_set(Form& f) { f.mark_boundary_values_set(); }
-};
 
 // The pieces of the collocation star between the primal k-forms of
 // `primal` and the dual forms of `dual`.
@@ -53,7 +49,7 @@ public:
         // them.
         Vec l = y.local_vec();
         ops_->forward(x.global_vec(), y.global_vec(), l);
-        FormAccess::mark_boundary_values_set(y);
+        FormBoundaryWriter::mark_with_corners(y);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {

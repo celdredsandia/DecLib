@@ -374,7 +374,7 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
         const FormFunction components =
             components_of(omega, kind, space_->type(), space_->manifold().dimension());
         space_->manifold().geometry().de_rham_boundary_corners(components, region, *this, quad);
-        mark_boundary_values_set();
+        mark_boundary_values_set(true);
         return;
     }
     const bool sbp = options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp &&
