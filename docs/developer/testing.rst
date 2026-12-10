@@ -264,6 +264,16 @@ machines with fewer cores.
    linear and nonlinear operator contracts of the linearizations and Lie
    derivatives of every rule; names, stencil widths, and the errors for
    unsupported orders, parameters, block stencils and narrow halos.
+``test_teno.cpp``
+   TENO5, TENO6, TENO8 (sharp, smooth and adaptive cutoffs) and WENO-CU6:
+   they reproduce quadratics with inflow data on every bounded layout in
+   1D–3D, are scale invariant with the domain-mean epsilon, and converge at
+   order 5, 6 and 6 on periodic data with velocity order 6; the sixth-order
+   product correction takes a 3D top-degree form to sixth order with WENO-CU6
+   at velocity order 6 and beats the fourth-order product; the linear and
+   nonlinear operator contracts of their linearizations and Lie
+   derivatives, and of the centered scheme at velocity order 6; names,
+   stencil widths, and the errors for unsupported orders and options.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares

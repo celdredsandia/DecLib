@@ -44,6 +44,8 @@ def spectral(results, schemes, suffix=""):
     a1.plot(phi, phi, color=EXACT, linewidth=1.5, label="exact")
     a2.plot(phi, 0 * phi, color=EXACT, linewidth=1.5, label="exact")
     for i, s in enumerate(schemes):
+        if s + ":re" not in cols:  # not in this spectral run
+            continue
         a1.plot(phi, cols[s + ":re"], color=COLORS[i], linestyle=STYLES[i], linewidth=2, label=s)
         a2.plot(phi, -cols[s + ":im"], color=COLORS[i], linestyle=STYLES[i], linewidth=2, label=s)
     a1.set(xlabel=r"$\varphi = k h$", ylabel=r"Re $\varphi'$", title="Dispersion")

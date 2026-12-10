@@ -23,11 +23,18 @@ int recon_kind(const InteriorScheme& s)
     case Reconstruction::WENO3: return detail::ReconWeno3;
     case Reconstruction::WENO5: return detail::ReconWeno5;
     case Reconstruction::WENO: return detail::ReconWeno;
+    case Reconstruction::TENO: return detail::ReconTeno;
     }
     return detail::ReconCentered;
 }
 
-detail::WeightParams weight_params(const ReconstructionOptions& r)
+// True for the families that read ReconstructionOptions.
+bool is_family(Reconstruction r) { return r == Reconstruction::WENO || r == Reconstruction::TENO; }
+
+// The published C_T of TENO by order.
+Real teno_default_cutoff(int order) { return order == 5 ? 1e-5 : order == 6 ? 1e-7 : 1e-8; }
+
+detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r)
 {
     detail::WeightParams w;
     switch (r.weights) {
@@ -35,10 +42,25 @@ detail::WeightParams weight_params(const ReconstructionOptions& r)
     case WenoWeights::Mapped: w.rule = detail::WeightsMapped; break;
     case WenoWeights::Z: w.rule = detail::WeightsZ; break;
     case WenoWeights::ZPlus: w.rule = detail::WeightsZPlus; break;
+    case WenoWeights::CentralUpwind: w.rule = detail::WeightsJiangShu; break;
     }
     w.z_power = r.z_power;
     w.zplus_lambda = r.zplus_lambda;
     w.eps_fixed = r.epsilon_scale == EpsilonScale::Fixed ? 1 : 0;
+    if (kind == Reconstruction::WENO && r.weights == WenoWeights::CentralUpwind) {
+        w.cset = detail::CandCU6;
+        w.gam_c = r.gamma_constant > 0 ? r.gamma_constant : Real(20);
+        w.gam_q = r.gamma_power > 0 ? r.gamma_power : Real(1);
+    }
+    if (kind == Reconstruction::TENO) {
+        w.cset = r.order == 5 ? detail::CandTeno5 : r.order == 6 ? detail::CandTeno6 : detail::CandTeno8;
+        w.gam_c = r.gamma_constant > 0 ? r.gamma_constant : Real(1);
+        w.gam_q = r.gamma_power > 0 ? r.gamma_power : Real(6);
+        w.teno_ct = r.teno_cutoff > 0 ? r.teno_cutoff : teno_default_cutoff(r.order);
+        w.teno_smooth = r.teno_cutoff_kind == TenoCutoff::Smooth ? 1 : 0;
+        w.teno_s = r.teno_steepness;
+        w.teno_adaptive = r.adaptive_cutoff ? 1 : 0;
+    }
     return w;
 }
 
@@ -224,18 +246,41 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (!(options.bound_kappa >= 1)) throw Error("ExtrusionScheme: bound_kappa must be at least 1");
     if (!(options.ratio_band > 0)) throw Error("ExtrusionScheme: ratio_band must be positive");
     if (!(options.ratio_relaxation >= 0)) throw Error("ExtrusionScheme: ratio_relaxation must not be negative");
-    if (options.reconstruction == Reconstruction::WENO) {
-        if (options.recon.order != 3 && options.recon.order != 5)
-            throw Error("ExtrusionScheme: the WENO family has orders 3 and 5");
+    if (is_family(options.reconstruction)) {
+        const ReconstructionOptions& r = options.recon;
+        const bool weno = options.reconstruction == Reconstruction::WENO;
+        const bool cu6 = weno && r.weights == WenoWeights::CentralUpwind;
+        if (weno && r.order != 3 && r.order != 5 && r.order != 6)
+            throw Error("ExtrusionScheme: the WENO family has orders 3, 5 and 6");
+        if (weno && (r.order == 6) != cu6)
+            throw Error("ExtrusionScheme: order 6 of the WENO family is WENO-CU6 (WenoWeights::CentralUpwind), "
+                        "which has order 6 only");
+        if (!weno && r.order != 5 && r.order != 6 && r.order != 8)
+            throw Error("ExtrusionScheme: TENO has orders 5, 6 and 8");
         if (options.stencil != ExtrusionStencil::Pencil)
-            throw TypeError("ExtrusionScheme: the WENO family runs on pencil stencils only");
-        if (!(options.recon.z_power > 0)) throw Error("ExtrusionScheme: z_power must be positive");
-        if (options.recon.z_power != 2 && options.recon.weights != WenoWeights::Z)
+            throw TypeError("ExtrusionScheme: the reconstruction families run on pencil stencils only");
+        if (!weno && r.weights != WenoWeights::JiangShu)
+            throw Error("ExtrusionScheme: TENO has its own weights; leave ReconstructionOptions::weights at JiangShu");
+        if (!(r.z_power > 0)) throw Error("ExtrusionScheme: z_power must be positive");
+        if (r.z_power != 2 && !(weno && r.weights == WenoWeights::Z))
             throw Error("ExtrusionScheme: z_power applies to WenoWeights::Z only");
-        if (!(options.recon.zplus_lambda >= 0)) throw Error("ExtrusionScheme: zplus_lambda must not be negative");
-        if (options.recon.zplus_lambda != 0 && options.recon.weights != WenoWeights::ZPlus)
+        if (!(r.zplus_lambda >= 0)) throw Error("ExtrusionScheme: zplus_lambda must not be negative");
+        if (r.zplus_lambda != 0 && !(weno && r.weights == WenoWeights::ZPlus))
             throw Error("ExtrusionScheme: zplus_lambda applies to WenoWeights::ZPlus only");
-        if (!(options.recon.fixed_epsilon > 0)) throw Error("ExtrusionScheme: fixed_epsilon must be positive");
+        if (!(r.fixed_epsilon > 0)) throw Error("ExtrusionScheme: fixed_epsilon must be positive");
+        if (!(r.gamma_constant >= 0)) throw Error("ExtrusionScheme: gamma_constant must not be negative");
+        if (!(r.gamma_power >= 0)) throw Error("ExtrusionScheme: gamma_power must not be negative");
+        if ((r.gamma_constant != 0 || r.gamma_power != 0) && weno && !cu6)
+            throw Error("ExtrusionScheme: gamma_constant and gamma_power apply to TENO and WENO-CU6 only");
+        if (!(r.teno_cutoff >= 0 && r.teno_cutoff < 1)) throw Error("ExtrusionScheme: teno_cutoff must be in [0, 1)");
+        if (!(r.teno_steepness > 0)) throw Error("ExtrusionScheme: teno_steepness must be positive");
+        if (weno && (r.teno_cutoff != 0 || r.teno_cutoff_kind != TenoCutoff::Sharp || r.teno_steepness != 4 ||
+                     r.adaptive_cutoff))
+            throw Error("ExtrusionScheme: the TENO cutoff options apply to Reconstruction::TENO only");
+        if (r.teno_steepness != 4 && r.teno_cutoff_kind != TenoCutoff::Smooth)
+            throw Error("ExtrusionScheme: teno_steepness applies to TenoCutoff::Smooth only");
+        if (r.adaptive_cutoff && r.teno_cutoff != 0)
+            throw Error("ExtrusionScheme: an adaptive cutoff sets C_T itself; leave teno_cutoff at 0");
     }
     if (options.stencil != ExtrusionStencil::Pencil) {
         if (options.bound != FaceBound::None)
@@ -274,6 +319,18 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::weno(int order, WenoWeig
     return create(o);
 }
 
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::teno(int order, TenoCutoff cutoff, Real epsilon,
+                                                            int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::TENO;
+    o.weno_epsilon = epsilon;
+    o.velocity_order = velocity_order;
+    o.recon.order = order;
+    o.recon.teno_cutoff_kind = cutoff;
+    return create(o);
+}
+
 std::string ExtrusionScheme::name() const
 {
     std::string s = "extrusion";
@@ -289,12 +346,24 @@ std::string ExtrusionScheme::name() const
         case WenoWeights::Mapped: s += "-mapped"; break;
         case WenoWeights::Z: s += "-z"; break;
         case WenoWeights::ZPlus: s += "-z-plus"; break;
+        case WenoWeights::CentralUpwind: s += "-central-upwind"; break;
         }
         if (options_.recon.z_power != 2) s += "-p" + name_number(options_.recon.z_power);
         if (options_.recon.zplus_lambda != 0) s += "-lambda" + name_number(options_.recon.zplus_lambda);
+        break;
+    case Reconstruction::TENO:
+        s += "-teno" + std::to_string(options_.recon.order);
+        if (options_.recon.teno_cutoff_kind == TenoCutoff::Smooth) s += "-smooth";
+        if (options_.recon.teno_steepness != 4) s += "-s" + name_number(options_.recon.teno_steepness);
+        if (options_.recon.adaptive_cutoff) s += "-adaptive";
+        if (options_.recon.teno_cutoff != 0) s += "-ct" + name_number(options_.recon.teno_cutoff);
+        break;
+    }
+    if (is_family(options_.reconstruction)) {
+        if (options_.recon.gamma_constant != 0) s += "-c" + name_number(options_.recon.gamma_constant);
+        if (options_.recon.gamma_power != 0) s += "-q" + name_number(options_.recon.gamma_power);
         if (options_.recon.epsilon_scale == EpsilonScale::Fixed)
             s += "-eps" + name_number(options_.recon.fixed_epsilon);
-        break;
     }
     if (options_.velocity_order != 2) s += "-u" + std::to_string(options_.velocity_order);
     if (options_.reconstruction != Reconstruction::Centered) {
@@ -327,6 +396,8 @@ int ExtrusionScheme::stencil_width() const noexcept
     if (options_.reconstruction == Reconstruction::WENO3) recon = 2;
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
     if (options_.reconstruction == Reconstruction::WENO) recon = (options_.recon.order + 1) / 2;
+    if (options_.reconstruction == Reconstruction::WENO && options_.recon.order == 6) recon = 3; // -2..3
+    if (options_.reconstruction == Reconstruction::TENO) recon = options_.recon.order == 8 ? 4 : 3;
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
     if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
@@ -368,7 +439,7 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_),
         !e ? Real(1)
-        : e->options().reconstruction == Reconstruction::WENO && e->options().recon.epsilon_scale == EpsilonScale::Fixed
+        : is_family(e->options().reconstruction) && e->options().recon.epsilon_scale == EpsilonScale::Fixed
             ? e->options().recon.fixed_epsilon
             : e->options().weno_epsilon,
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
@@ -376,7 +447,8 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
         : e->options().stencil == ExtrusionStencil::Block ? 1
                                                             : 2,
-        e ? e->options().recon.order : 0, e ? weight_params(e->options().recon) : detail::WeightParams{}));
+        e ? e->options().recon.order : 0,
+        e ? weight_params(e->options().reconstruction, e->options().recon) : detail::WeightParams{}));
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;

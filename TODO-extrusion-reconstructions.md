@@ -526,6 +526,23 @@ adds its schemes to the study and its results to `FINDINGS.md`:
 3. **TENO and the sixth-order product correction:** TENO5, TENO6, TENO8,
    adaptive and smooth cutoffs; WENO-CU6; the sixth-order product
    correction (I).
+   *Done (this step's pull request).* As built: `Reconstruction::TENO`
+   (orders 5, 6, 8; `teno(order, cutoff, ...)`), `WenoWeights::CentralUpwind`
+   (order 6), `TenoCutoff {Sharp, Smooth}`, `ReconstructionOptions::
+   gamma_constant`, `gamma_power`, `teno_cutoff`, `teno_cutoff_kind`,
+   `teno_steepness`, `adaptive_cutoff`; spec `"teno:<order>[:opts]"`.
+   Candidate sets with least-squares linear weights and Gauss-quadrature
+   indicator matrices built on the host (`make_cand_tables`, also for the
+   big stencil's indicator); where the big stencil is not available they
+   fall back to the WENO family with Jiang–Shu weights of order 5 (7 for
+   TENO8). tau_8 is taken like tau_6 and the TENO6/TENO8 cutoffs are
+   1e-7/1e-8 (to confirm, see `TODO.md`). The sixth-order product applies
+   at velocity order 6 on pencils, up to 13 targets with fourth-order
+   velocities at the extra ones (stencil width unchanged); it falls back to
+   fourth order near walls and irregular cells, and on blocks (moved to
+   step 7). Results: `FINDINGS.md` section 3 (TENO6/TENO8 with a tiny
+   epsilon best so far; the domain-mean epsilon is wrong for TENO and CU6;
+   cutoff variants indistinguishable; TENO8's wall rates erratic).
 4. **Adaptive order and multi-resolution on pencils:** WENO-AO(5,3),
    CWENO-Z, WENO-ZQ, 1D multi-resolution WENO, WENO7 (JS, Z, TENO weights).
 5. **Limiters:** TVD limited linear, MP5 and MP-WENO, extremum-preserving

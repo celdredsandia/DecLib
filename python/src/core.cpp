@@ -618,35 +618,47 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
-    else if (s.rfind("weno:", 0) == 0) {
-        // "weno:<order>:<weights>[:p=<p>][:lambda=<lambda>][:eps=<epsilon>]": the WENO family
-        // (eps= selects EpsilonScale::Fixed).
+    else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0) {
+        // "weno:<order>:<weights>[:<option>...]" (the WENO family) or "teno:<order>[:<option>...]",
+        // options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive and eps= (EpsilonScale::Fixed).
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
             if (next == std::string::npos) next = s.size();
             parts.push_back(s.substr(at, next - at));
         }
-        if (parts.size() < 3) throw py::value_error("bad WENO family spec " + s);
-        o.reconstruction = Reconstruction::WENO;
+        const bool teno = parts[0] == "teno";
+        if (parts.size() < (teno ? 2u : 3u)) throw py::value_error("bad reconstruction family spec " + s);
+        o.reconstruction = teno ? Reconstruction::TENO : Reconstruction::WENO;
         o.recon.order = std::stoi(parts[1]);
-        const std::string& w = parts[2];
-        if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
-        else if (w == "mapped") o.recon.weights = WenoWeights::Mapped;
-        else if (w == "z") o.recon.weights = WenoWeights::Z;
-        else if (w == "z_plus") o.recon.weights = WenoWeights::ZPlus;
-        else throw py::value_error("unknown WENO weight rule " + w);
-        for (std::size_t i = 3; i < parts.size(); ++i) {
+        std::size_t first = 2;
+        if (!teno) {
+            first = 3;
+            const std::string& w = parts[2];
+            if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
+            else if (w == "mapped") o.recon.weights = WenoWeights::Mapped;
+            else if (w == "z") o.recon.weights = WenoWeights::Z;
+            else if (w == "z_plus") o.recon.weights = WenoWeights::ZPlus;
+            else if (w == "central_upwind") o.recon.weights = WenoWeights::CentralUpwind;
+            else throw py::value_error("unknown WENO weight rule " + w);
+        }
+        for (std::size_t i = first; i < parts.size(); ++i) {
             const auto eq = parts[i].find('=');
             const std::string key = parts[i].substr(0, eq);
             const Real value = eq == std::string::npos ? 0 : std::stod(parts[i].substr(eq + 1));
             if (key == "p") o.recon.z_power = value;
             else if (key == "lambda") o.recon.zplus_lambda = value;
+            else if (key == "c") o.recon.gamma_constant = value;
+            else if (key == "q") o.recon.gamma_power = value;
+            else if (key == "ct") o.recon.teno_cutoff = value;
+            else if (key == "s") o.recon.teno_steepness = value;
+            else if (key == "smooth") o.recon.teno_cutoff_kind = TenoCutoff::Smooth;
+            else if (key == "adaptive") o.recon.adaptive_cutoff = true;
             else if (key == "eps") {
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
             }
-            else throw py::value_error("unknown WENO family option " + parts[i]);
+            else throw py::value_error("unknown reconstruction family option " + parts[i]);
         }
     }
     else throw py::value_error("unknown reconstruction " + s);
