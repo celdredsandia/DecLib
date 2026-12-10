@@ -354,15 +354,18 @@ as used in TRiSK by Ringler et al. (2010):
 q_e^APVM = q_e − τ (u · ∇q)_e
 ```
 
-- `(u · ∇q)_e` has two parts: along the twisted edge partner, `u_e` times
-  `(d̃q)_e` divided by its length (q's natural data at wall-edge midpoints
-  close the half edges); across it, the TRiSK tangential velocity (W
-  applied to the flux, divided by the edge depth, as in MPAS) times the
-  difference of q between the two S 2-cells sharing the edge's other
-  pair of ends.
+- `(u · ∇q)_e` has two parts. The twisted edge partner of e joins the two
+  S 2-cells that hold q on either side of e, so along it the velocity is
+  the TRiSK tangential velocity `v_e` (W applied to the flux, divided by
+  the edge depth, as in MPAS) and the gradient is `(d̃q)_e` over its
+  length (q's natural data at wall-edge midpoints close the half edges).
+  Along e itself the velocity is `u_e` (the circulation over the edge
+  length) and the gradient is the difference of q averaged to e's two end
+  vertices (over the S 2-cells around each, like MPAS's cell PV), over
+  the edge length.
 - τ, the anticipation time, is the scale-invariant choice of Chen,
-  Gunzburger and Ringler (2011, arXiv:1010.2723), τ = c |e| / |u_e| with a
-  user constant c (Chris's decision, K.14): no dt needed, the same on every
+  Gunzburger and Ringler (2011, arXiv:1010.2723), τ = c |e| / |u|_e with a
+  user constant c and `|u|_e` the speed from `u_e` and `v_e` (Chris's decision, K.14): no dt needed, the same on every
   refinement, consistent with time stepping living in user code. No
   fixed-τ option.
 - Properties: Q^TE keeps its symmetric factor `(q_e + q_e')/2`, so energy
@@ -381,38 +384,37 @@ q_e^APVM = q_e − τ (u · ∇q)_e
   convergence of a smooth PV advection test (APVM adds an O(τ) = O(h) term, so the
   measured order with `Apvm` is expected to be one).
 
-**WENO edge reconstruction** (added at Chris's request, 2026-12-09):
-`QEdgeReconstruction::Weno` computes q_e by an upwind-biased WENO
-reconstruction instead of the centred average, reusing the extrusion
-reconstruction kernels of `src/stag/interior.*` (WENO3 and WENO5 now; the
-TENO and other variants of `TODO-extrusion-reconstructions.md` as they
-land), in index space on rectilinear and mapped grids, like the extrusion.
+**WENO edge reconstruction** (added at Chris's request, 2026-12-09,
+simplified on his suggestion the same day): `QEdgeReconstruction::Weno`
+treats q as a cell quantity, one value per S 2-cell, and reconstructs it
+to the edge with the usual one-dimensional finite-volume WENO face
+reconstruction, the upwind version of `Centered`. The centred value
+averages the two S 2-cells that share e (the ends of its twisted edge
+partner); `Weno` uses the pencil of S 2-cells through them, along the
+axis normal to e, upwinded by the sign of the velocity across e (the
+TRiSK tangential velocity `v_e` above). It reuses the extrusion
+reconstruction kernels of `src/stag/interior.*` (WENO3 and WENO5 now;
+the TENO and other variants of `TODO-extrusion-reconstructions.md` as
+they land), in index space on rectilinear and mapped grids.
 
-- Where the values come from: q lives on the S 2-cells (T vertices). Along
-  the axis of the T edge partner of e the pencil reads q directly (q's
-  natural data at the wall-edge midpoints close it at walls, the way
-  dual-hosted forms are read by the extrusion); across that axis it reads
-  the centred edge values of the same edge family.
-- Upwinding: each axis is reconstructed from the side given by the sign
-  of the matching component of the edge velocity (u_e along the edge
-  partner, the TRiSK tangential velocity across it, as for APVM), and the
-  two one-sided corrections are added to the centred value,
-  `q_e = q_e^c + Σ_axes (q_e^{WENO,axis} − q_e^{c,axis})` (K.15).
+- Walls: a pencil that reaches a wall reads q's natural data at the
+  wall-edge midpoint as its last point, the way the extrusion reads
+  dual-hosted forms next to walls.
 - Properties: the factor `(q_e + q_e')/2` stays symmetric, so energy stays
   exact; WENO reproduces constants, so `Q(1) = W` and PV compatibility
   hold; the wall rules keep total circulation exact (wall–interior pairs
   use the interior edge's WENO value, wall–wall pairs the boundary q);
   potential enstrophy is dissipated near steep PV gradients only.
-- Like APVM it makes `TriskQ` depend on u (through the upwind side and
-  the tangential velocity), so it is a `NonlinearOperator`; Jacobian:
-  frozen-weight Picard by default, exact where the weights are
-  differentiable (the decision made for the extrusion reconstructions).
+- `TriskQ` then depends on u through the upwind side, so it is a
+  `NonlinearOperator`; Jacobian: frozen-weight Picard by default, exact
+  where the weights are differentiable (the decision made for the
+  extrusion reconstructions).
 - `weno_epsilon` and the WENO order follow the extrusion options
   (`InteriorScheme`), so one option type serves both.
 - Tests: energy exact, `q = 1` kept, circulation exact with each wall
   rule; a PV front advected without the overshoots of `Centered`; order
-  3 (WENO3) / 5 (WENO5, capped by the TRiSK operators at 2 overall) on a
-  smooth test of the edge values alone.
+  3 (WENO3) / 5 (WENO5) for the edge values alone on a smooth field (the
+  whole scheme stays second order).
 
 A `TriskPotentialVorticity` helper returns `q = η / (R h̃)` as a twisted
 0-form (pointwise ratio of two straight 2-forms, the existing pointwise
@@ -774,7 +776,6 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 14. **APVM time scale.** *Decided by Chris (2026-12-09): the
     scale-invariant τ = c |e| / |u_e| only; `Centered` stays the default
     edge reconstruction.*
-15. **WENO edge q: combining the two axes.** Add the two one-sided axis
-    corrections to the centred value (as written), or reconstruct only
-    along the axis of the larger velocity component (simpler, but the
-    switch is not smooth)? *Default: add both corrections.*
+15. **WENO edge q.** *Decided by Chris (2026-12-09): q as a cell
+    quantity with the usual 1D WENO face reconstruction across the edge,
+    upwinded by the velocity across it (the WENO version of `Centered`).*
