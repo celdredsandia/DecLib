@@ -7,6 +7,7 @@
 #include "stag/hodge_sbp_tables.hpp"
 
 #include <bit>
+#include <map>
 
 #include "declib/core/error.hpp"
 #include "declib/stag/detail/layout.hpp"
@@ -175,6 +176,194 @@ SbpPointFactor sbp_point_factor(const stag::AxisGrid& g, int order)
     return f;
 }
 
+SbpPointMap sbp_point_map(const stag::AxisGrid& g, int order)
+{
+    const SbpTable st = sbp_table(g.periodic ? stag::AxisLayout::UniformPrimal : g.layout, order);
+    if (!st.smap) throw Error("high-order Hodge star: no SBP table for this layout");
+    const int N = g.N, Rs = st.smap_radius;
+    SbpPointMap m;
+    m.reads.resize(static_cast<std::size_t>(N));
+    if (g.periodic) {
+        m.points.resize(static_cast<std::size_t>(N));
+        for (int j = 0; j < N; ++j) {
+            auto& pt = m.points[static_cast<std::size_t>(j)];
+            pt.x = g.centre(j);
+            for (int o = -Rs; o <= Rs; ++o) { // S[j][j + o] = s[o]
+                const Scalar w = st.smap_interior[o + Rs];
+                if (w == 0) continue;
+                pt.edges.emplace_back(j + o, w);
+                m.reads[static_cast<std::size_t>(((j + o) % N + N) % N)].emplace_back(j, w);
+            }
+        }
+        return m;
+    }
+    auto S = [&](int j, int i) -> Scalar {
+        if (j < st.smap_rows) return i < st.smap_cols ? st.smap[j * st.smap_cols + i] : 0;
+        if (N + 1 - j < st.smap_rows) { // the mirror image of the low wall
+            const int jj = N + 1 - j, ii = N - 1 - i;
+            return ii < st.smap_cols ? st.smap[jj * st.smap_cols + ii] : 0;
+        }
+        const int o = i - (j - 1);
+        return o >= -Rs && o <= Rs ? st.smap_interior[o + Rs] : 0;
+    };
+    auto Hc = [&](int j) -> Scalar {
+        if (j < st.hc_rows) return st.hc[j];
+        if (N + 1 - j < st.hc_rows) return st.hc[N + 1 - j];
+        return 1;
+    };
+    m.points.resize(static_cast<std::size_t>(N + 2));
+    for (int j = 0; j <= N + 1; ++j) {
+        auto& pt = m.points[static_cast<std::size_t>(j)];
+        pt.x = j == 0 ? g.vertex(0) : j == N + 1 ? g.vertex(N) : g.centre(j - 1);
+        pt.hc = Hc(j);
+        for (int i = 0; i < N; ++i) {
+            const Scalar w = S(j, i);
+            if (w == 0) continue;
+            pt.edges.emplace_back(i, w);
+            m.reads[static_cast<std::size_t>(i)].emplace_back(j, w);
+        }
+    }
+    return m;
+}
+
+HighOrderStar HighOrderStar::build_sbp_metric(int n, Complex host, int k, int ncomp, int order,
+                                              const std::array<stag::AxisGrid, 3>& axes, const LameFunction& lame,
+                                              DM xdm, DM ydm)
+{
+    if (order != 4 && order != 6) throw TypeError("high-order Hodge star: the order must be 4 or 6");
+    ensure_kokkos();
+    const int ks = host == Complex::Primal ? k : n - k;
+    if (host == Complex::Dual && ks != 0)
+        throw Error("high-order Hodge star: a dual-sourced SBP star is only built on primal vertices");
+    HighOrderStar op;
+    op.dim = n;
+    op.ncomp = ncomp;
+    op.scaled = false;
+    std::array<SbpPointMap, 3> pm;
+    std::array<SbpFactor, 3> vf;
+    for (int a = 0; a < n; ++a) {
+        pm[static_cast<std::size_t>(a)] = sbp_point_map(axes[a], order);
+        vf[static_cast<std::size_t>(a)] = sbp_factor(axes[a], order, false);
+    }
+    const auto xl = stag::detail::local_layout(xdm);
+    const auto yl = stag::detail::local_layout(ydm);
+    const auto xs = stag::detail::slots_of(xdm, n);
+    const auto ys = stag::detail::slots_of(ydm, n);
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    for (unsigned T = 0; T < (1u << n); ++T) {
+        if (std::popcount(T) != ks) continue;
+        const int stratum = stag::detail::stratum_index(T, n);
+        const unsigned form_axes = host == Complex::Primal ? T : stag::complement(T, n);
+        const Scalar sign = Scalar(stag::complement_sign(form_axes, n));
+        const auto box = stag::detail::owned_cells(ydm, T);
+        if (box.size() == 0) continue;
+        // Pass 1: the tensor-grid points (S point along E, vertex along the
+        // others) the owned rows read, keyed by their per-axis indices.
+        std::map<std::array<int, 3>, std::size_t> key;
+        std::vector<Real> xi;
+        auto point_of = [&](const std::array<int, 3>& q) {
+            auto [it, fresh] = key.emplace(q, key.size());
+            if (fresh)
+                for (int a = 0; a < n; ++a) {
+                    const auto u = static_cast<std::size_t>(a);
+                    if ((T >> a) & 1u) {
+                        const auto& pts = pm[u].points;
+                        const int c = static_cast<int>(pts.size());
+                        xi.push_back(pts[static_cast<std::size_t>(((q[u] % c) + c) % c)].x);
+                    } else
+                        xi.push_back(axes[a].vertex(q[u]));
+                }
+            return it->second;
+        };
+        auto for_points = [&](const int* idx, auto&& fn) { // the joint points reading cell idx, with S weights
+            std::array<std::vector<std::pair<int, Scalar>>, 3> lists;
+            for (int a = 0; a < 3; ++a) {
+                const auto u = static_cast<std::size_t>(a);
+                if (a < n && ((T >> a) & 1u)) {
+                    const int N = axes[a].N;
+                    for (const auto& [p, w] : pm[u].reads[static_cast<std::size_t>(((idx[a] % N) + N) % N)]) {
+                        // Periodic: unwrap the point next to idx (point j is the centre of edge j).
+                        int pp = p;
+                        if (axes[a].periodic) pp = idx[a] + ((p - idx[a]) % N + N + N / 2) % N - N / 2;
+                        lists[u].emplace_back(pp, w);
+                    }
+                } else
+                    lists[u] = {{a < n ? idx[a] : 0, Scalar(1)}};
+            }
+            for (const auto& e2 : lists[2])
+                for (const auto& e1 : lists[1])
+                    for (const auto& e0 : lists[0])
+                        fn(std::array<int, 3>{e0.first, e1.first, e2.first}, e0.second * e1.second * e2.second);
+        };
+        for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+            for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                    const int idx[3] = {ii, jj, kk};
+                    for_points(idx, [&](const std::array<int, 3>& q, Scalar) { (void)point_of(q); });
+                }
+        std::vector<Real> L(xi.size());
+        lame(std::span<const Real>(xi), std::span<Real>(L));
+        // The weight at each point: the norm of every axis times the metric factor.
+        auto weight = [&](const std::array<int, 3>& q) {
+            const std::size_t p = key.at(q);
+            Scalar w = sign;
+            for (int a = 0; a < n; ++a) {
+                const auto u = static_cast<std::size_t>(a);
+                const Real l = L[p * static_cast<std::size_t>(n) + u];
+                if ((T >> a) & 1u) {
+                    const auto& pts = pm[u].points;
+                    const int c = static_cast<int>(pts.size());
+                    w *= pts[static_cast<std::size_t>(((q[u] % c) + c) % c)].hc / (axes[a].h * l);
+                } else
+                    w *= vf[u].w[static_cast<std::size_t>(q[u])] * l;
+            }
+            return w;
+        };
+        for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+            for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                    const int idx[3] = {ii, jj, kk};
+                    std::map<std::array<int, 3>, Scalar> row; // column offsets -> value
+                    if (host == Complex::Dual) {
+                        row[{0, 0, 0}] = 1 / weight({ii, jj, kk}); // sign / (prod Hn h L)
+                    } else {
+                        for_points(idx, [&](const std::array<int, 3>& q, Scalar sq) {
+                            const Scalar wq = sq * weight(q);
+                            // The edges the point reads along E (identity on the other axes).
+                            std::array<std::vector<std::pair<int, Scalar>>, 3> lists;
+                            for (int a = 0; a < 3; ++a) {
+                                const auto u = static_cast<std::size_t>(a);
+                                if (a < n && ((T >> a) & 1u)) {
+                                    const auto& pts = pm[u].points;
+                                    const int c = static_cast<int>(pts.size());
+                                    const int pw = ((q[u] % c) + c) % c, shift = q[u] - pw; // unwrap periodic
+                                    for (const auto& [e, w] : pts[static_cast<std::size_t>(pw)].edges)
+                                        lists[u].emplace_back(e + shift - idx[a], w);
+                                } else
+                                    lists[u] = {{0, Scalar(1)}};
+                            }
+                            for (const auto& e2 : lists[2])
+                                for (const auto& e1 : lists[1])
+                                    for (const auto& e0 : lists[0])
+                                        row[{e0.first, e1.first, e2.first}] += wq * e0.second * e1.second * e2.second;
+                        });
+                    }
+                    for (const auto& [o, val] : row) {
+                        if (val == 0) continue;
+                        for (int c = 0; c < ncomp; ++c) {
+                            ri.push_back(yl.index(ii, jj, kk, ys.s[stratum][c]));
+                            ci.push_back(xl.index(ii + o[0], jj + o[1], kk + o[2], xs.s[stratum][c]));
+                            v.push_back(val);
+                        }
+                    }
+                }
+    }
+    Mat A = assemble_coo_local(ydm, xdm, ri, ci, v, MATAIJKOKKOS);
+    op.matrix = std::shared_ptr<_p_Mat>(A, [](Mat m) { MatDestroy(&m); });
+    return op;
+}
+
 HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int order, HighOrderVariant variant,
                                    const std::array<stag::AxisGrid, 3>& axes)
 {
@@ -270,6 +459,10 @@ HighOrderStar HighOrderStar::build(int n, Complex host, int k, int ncomp, int or
 
 void HighOrderStar::apply(const Form& x, Form& y) const
 {
+    if (matrix) {
+        DECLIB_PETSC(MatMult(matrix.get(), x.global_vec(), y.global_vec()));
+        return;
+    }
     using ConstView = Kokkos::View<const PetscScalar*, MemSpace>;
     using View = Kokkos::View<PetscScalar*, MemSpace>;
     DM xdm = x.space().dm();
@@ -350,6 +543,11 @@ void HighOrderStar::apply(const Form& x, Form& y) const
 
 Mat HighOrderStar::assemble(DM xdm, DM ydm, MatType type) const
 {
+    if (matrix) {
+        Mat out;
+        DECLIB_PETSC(MatConvert(matrix.get(), type, MAT_INITIAL_MATRIX, &out));
+        return out;
+    }
     DM mdm;
     DECLIB_PETSC(VecGetDM(num, &mdm));
     const auto xl = stag::detail::local_layout(xdm);

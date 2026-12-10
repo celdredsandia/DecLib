@@ -38,7 +38,10 @@ Implemented and tested on CPU (OpenMP backend):
   reconstruction with Piola maps, checkpoints with XDMF curvilinear output
   (an analytic mesh reloads without its map as its degree-2 interpolant),
   curved plots in `declib.post`, and the diagonal star on orthogonal maps
-  (stretched spacing, polar grids).
+  (stretched spacing, polar grids) with materials averaged over the curved
+  diamonds and tensors along the grid lines; separable maps
+  (`AnalyticGeometry::separable`) with exact measures and rectilinear XDMF
+  meshes; second-order Poisson solves with materials on the annulus.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
 - High-order Hodge stars (orders 4 and 6) on rectilinear grids:
@@ -51,14 +54,20 @@ Implemented and tested on CPU (OpenMP backend):
   uniform layouts: norm factors per axis, a sparse SPD boundary star,
   norm-weighted dual data (`star_reduction`, `set_boundary_values` with
   options), and 0-form Poisson of order 3 and 4 with Dirichlet and Neumann
-  data.
+  data, also on orthogonal maps (Lamé coefficients in the norms; the
+  annulus keeps orders 3 and 4).
 - Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
   geometries, orthogonal or not: the mass matrix of tensor-product Whitney
   forms (order 2) or mimetic Galerkin difference forms (orders 4 and 6,
   `HodgeOptions::mgd()`, high order up to the walls) on primal or dual
   cells, one sparse matrix per primal-dual pair and its exact Krylov
   inverse, scalar, diagonal and full tensor materials inside the integrals;
-  Poisson solves of order 2, 4 and 6 on curvilinear grids.
+  Poisson solves of order 2, 4 and 6 on curvilinear grids. The cross-paired
+  MGD variant (`GalerkinVariant::CrossPaired`) keeps cell integrals on both
+  complexes: one basis per grid joined by the metric-free cross pairing
+  (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
+  direction, symmetric in the cross pairing, sparse blocks for mixed
+  systems (`examples/mgd_cross_paired_poisson`).
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive

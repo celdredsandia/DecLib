@@ -734,6 +734,48 @@ DualPlacement placement_of(const std::string& s)
     throw py::value_error("dual placement must be 'reference_centre' or 'barycentric', not '" + s + "'");
 }
 
+// A separable AnalyticGeometry from one scalar callable per axis (and optional derivatives).
+PyGeometry make_separable_geometry(const PyTopology& t, const std::vector<py::object>& maps,
+                                   const std::vector<py::object>& derivatives, const std::vector<Real>& lengths,
+                                   const std::vector<Real>& origin, const std::vector<std::string>& layout,
+                                   const std::string& placement)
+{
+    const int n = t.p->dimension();
+    if (static_cast<int>(maps.size()) != n) throw py::value_error("separable: give one function per axis");
+    if (!derivatives.empty() && static_cast<int>(derivatives.size()) != n)
+        throw py::value_error("separable: give one derivative per axis, or none");
+    const auto scalar = [](py::object f) -> std::function<Real(Real)> {
+        if (f.is_none()) return {};
+        auto keep = std::make_shared<py::object>(std::move(f));
+        return [keep](Real x) {
+            py::gil_scoped_acquire gil;
+            return (*keep)(x).cast<Real>();
+        };
+    };
+    const auto build = [&]<int Dim>() -> PyGeometry {
+        auto topo = std::dynamic_pointer_cast<const stag::Topology<Dim>>(t.p);
+        if (!topo) throw TypeError("AnalyticGeometry needs a structured topology");
+        std::array<typename stag::AnalyticGeometry<Dim>::AxisMap, Dim> axes;
+        for (int a = 0; a < Dim; ++a) {
+            axes[a].f = scalar(maps[static_cast<std::size_t>(a)]);
+            if (!derivatives.empty()) axes[a].derivative = scalar(derivatives[static_cast<std::size_t>(a)]);
+        }
+        typename stag::AnalyticGeometry<Dim>::Options o;
+        o.dual_placement = placement_of(placement);
+        for (int a = 0; a < Dim; ++a) {
+            o.lengths[a] = lengths.at(a);
+            o.origin[a] = origin.at(a);
+            o.layout[a] = axis_layout(layout.at(a));
+        }
+        return {stag::AnalyticGeometry<Dim>::separable(topo, axes, o)};
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
 PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, const py::object& jacobian,
                                   const std::vector<Real>& lengths, const std::vector<Real>& origin,
                                   const std::vector<std::string>& layout, bool orthogonal, const std::string& placement,
@@ -766,8 +808,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
 // A PolynomialGeometry from flat nodes (x fastest) or from a map.
 PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes, const py::object& map, int degree,
                                     const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                    const std::vector<std::string>& layout, bool orthogonal,
-                                    const std::string& placement)
+                                    const std::vector<std::string>& layout, const std::string& placement)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -775,7 +816,6 @@ PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes
         if (!topo) throw TypeError("PolynomialGeometry needs a structured topology");
         typename stag::PolynomialGeometry<Dim>::Options o;
         o.degree = degree;
-        o.orthogonal = orthogonal;
         o.dual_placement = placement_of(placement);
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
@@ -1102,6 +1142,19 @@ PYBIND11_MODULE(_core, m)
         .def("jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
             return eval_map(g, std::move(xi), true);
         })
+        .def("separable_planes", [](const PyGeometry& g) -> py::object {
+            // The vertex planes of a separable AnalyticGeometry, or None.
+            const auto get = [&]<int Dim>(const stag::AnalyticGeometry<Dim>* an) -> py::object {
+                if (!an || !an->is_separable()) return py::none();
+                py::list planes;
+                for (int a = 0; a < Dim; ++a) planes.append(an->vertex_planes(a));
+                return planes;
+            };
+            if (auto* a = dynamic_cast<const stag::AnalyticGeometry<1>*>(g.p.get())) return get(a);
+            if (auto* a = dynamic_cast<const stag::AnalyticGeometry<2>*>(g.p.get())) return get(a);
+            if (auto* a = dynamic_cast<const stag::AnalyticGeometry<3>*>(g.p.get())) return get(a);
+            return py::none();
+        })
         .def("grid_jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
             return eval_map(g, std::move(xi), true, true);
         })
@@ -1113,6 +1166,7 @@ PYBIND11_MODULE(_core, m)
         });
     m.def("RectilinearGeometry", &make_rectilinear_geometry);
     m.def("AnalyticGeometry", &make_analytic_geometry);
+    m.def("SeparableGeometry", &make_separable_geometry);
     m.def("PolynomialGeometry", &make_polynomial_geometry);
     m.def("polynomial_reference_nodes", &polynomial_reference_nodes);
 
@@ -1255,7 +1309,15 @@ PYBIND11_MODULE(_core, m)
     m.def("hodge_star_mass", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");
-        return py::make_tuple(PyOp{h->mass()}, h->is_sparse());
+        // True when mass() maps the domain of the star (the sparse direction,
+        // or the metric side of a cross-paired star).
+        const OpPtr ms = h->mass();
+        return py::make_tuple(PyOp{ms}, ms->domain()->cells().complex == h->domain()->cells().complex);
+    });
+    m.def("hodge_star_cross_pairing", [](const PyOp& s) {
+        const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+        if (!h) throw py::type_error("hodge_star_cross_pairing: not a HodgeStar");
+        return PyOp{h->cross_pairing()};
     });
     m.def("hodge_star_is_sparse", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
@@ -1855,6 +1917,12 @@ PYBIND11_MODULE(_core, m)
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))
         .def("pair", [](const TopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
+    py::class_<CrossPairing, std::shared_ptr<CrossPairing>>(m, "CrossPairing")
+        .def(py::init([](const PySpace& s, int order) {
+            return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, order));
+        }))
+        .def("pair", [](const CrossPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); })
+        .def("matrix", [](const CrossPairing& P) { return PyOp{P.matrix()}; });
     py::class_<InnerProduct, std::shared_ptr<InnerProduct>>(m, "InnerProduct")
         .def(py::init([](const PySpace& s, const py::dict& sch) {
             return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, hodge_options(sch)));

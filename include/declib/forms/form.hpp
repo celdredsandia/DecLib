@@ -152,12 +152,15 @@ public:
      * \f$\omega_{I_F}\f$ (\f$I_F\f$ the axes \f$\sigma'_F\f$ spans) at
      * the wall, with the sign of the de Rham map. Only these data keep the
      * variant's Neumann problems at its order (de Rham data are O(1) wrong
-     * for 1-forms). On a rectilinear geometry only for Sbp; @p quad is not
-     * used there.
+     * for 1-forms). Sbp needs a rectilinear geometry or an orthogonal map;
+     * on a map the reference weights apply to the reference components of
+     * the pull-back of @p omega (no metric factor enters). @p quad is not
+     * used for Sbp.
      *
      * @throws TypeError as set_boundary_values(region, omega, kind, quad),
-     *         and for the Sbp variant without a rectilinear geometry or
-     *         without its tables (a shifted layout, a short axis).
+     *         and for the Sbp variant on a geometry that is neither
+     *         rectilinear nor an orthogonal map, or without its tables (a
+     *         shifted layout, a short axis).
      */
     void set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
                              const HodgeOptions& options, Quadrature quad = {});

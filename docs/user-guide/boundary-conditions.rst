@@ -353,7 +353,11 @@ default the Laplacian of a 0-form on the dual complex therefore imposes
 read them too: their dual basis has its wall nodes on the boundary dual
 cells, so a dual-sourced star multiplies the natural data there, and its
 inverse direction uses the natural data of its result
-(:ref:`mgd-hodge-star`).
+(:ref:`mgd-hodge-star`). The cross-paired MGD star reads them the same way
+in both directions, from the dual form of the pair, argument or result
+(:ref:`mgd-cross-paired-star`); a result without data reads zero there,
+which is what limits the nested primal-hosted Poisson problem with this
+star to first order.
 
 The summation-by-parts variant of the high-order star
 (``HighOrderVariant::Sbp``, :ref:`sbp-hodge-star`) reads dual cochains as

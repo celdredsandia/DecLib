@@ -111,7 +111,8 @@ enum class HodgeScheme {
     MetricAveraged,
     /**
      * Wider-stencil stars of order 4 or 6 (HodgeOptions::order) on
-     * rectilinear geometries: the diagonal ratio of measures composed with
+     * rectilinear geometries (HighOrderVariant::Sbp also on orthogonal
+     * maps): the diagonal ratio of measures composed with
      * one-dimensional cell-average-to-point deconvolutions along the axes
      * of the source cells (and point-to-cell-average convolutions along the
      * axes of the target cells with HighOrderVariant::Full), combined as a
@@ -181,6 +182,22 @@ enum class HighOrderVariant {
      * the topology stencil width must reach the wall rows: 3 at order 4, 5
      * at order 6, 7 at order 6 with a UniformDual axis (on periodic grids
      * 2 and 4).
+     *
+     * On an orthogonal map (Geometry::is_orthogonal(), \f$J = R\,
+     * \mathrm{diag}(L)\f$ with Lame coefficients \f$L_a\f$) the Lame
+     * coefficients go into the norms: per stratum the star is
+     * \f$s_T\, S^T D S\f$ with the tensor-product \f$S\f$ of the axes in
+     * \f$T\f$ and the diagonal \f$D = \prod_{a \in T} H_{c,a}/(h_a L_a)
+     * \prod_{a \notin T} H_{n,a} h_a L_a\f$ at the points of the stencil
+     * (the S points along \f$T\f$, the vertices along the other axes),
+     * assembled once. It is the rectilinear star on the identity map and
+     * stays symmetric positive definite with no condition on the map; the
+     * Poisson problem on the annulus converges at order 3 (order 4) and 4
+     * (order 6). Pam and Full throw on mapped geometries: with a varying
+     * metric factor no symmetric version of them is better than second
+     * order. Maps that are not orthogonal throw too (the off-diagonal
+     * metric terms would need the positivity check of the
+     * MetricAveraged star).
      */
     Sbp
 };
@@ -190,9 +207,14 @@ enum class GalerkinVariant {
     /// The mass matrix of the basis of the source complex.
     Mass,
     /**
-     * The cross-paired star \f$P^{-T} D M\f$ (one MGD basis per complex,
-     * joined by the metric-free cross pairing \f$P\f$). Not implemented
-     * yet: HodgeStar::create() throws TypeError.
+     * The cross-paired star: one basis per complex, joined by the
+     * metric-free cross pairing \f$P_{ij} = \int \tilde W_i \wedge W_j\f$
+     * (HodgeStar::cross_pairing()). With the metric on the primal side
+     * (HodgeOptions::sparse_from Primal) the star is \f$P^{-T} D M\f$ and
+     * its inverse \f$M^{-1} D P^T\f$; with the metric on the dual side,
+     * \f$P^{-1} \tilde D \tilde M\f$ and \f$(\tilde D \tilde M)^{-1} P\f$.
+     * Both sides hold cell integrals; no direction is sparse (a solve each
+     * way).
      */
     CrossPaired
 };
@@ -393,21 +415,24 @@ public:
      * @throws TypeError if the scheme does not support the geometry, if
      *         @p material lives on another geometry, or for a tensor
      *         material on a degree with no proxy axis (see Material); for
-     *         HodgeScheme::Diagonal with a non-orthogonal geometry; for
+     *         HodgeScheme::Diagonal with a non-orthogonal geometry, or with
+     *         a full tensor material that is not diagonal along the grid
+     *         lines; for
      *         HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric and
      *         HodgeScheme::MetricAveraged with a geometry other than a
      *         rectilinear or structured mapped one, or a topology stencil
      *         width of 0; for HodgeScheme::MetricAveraged also when the star
      *         is not diagonally dominant after diagonal scaling (a too
      *         skewed grid); for HodgeScheme::Galerkin also with an order
-     *         other than 2, 4 or 6, with GalerkinVariant::CrossPaired (not
-     *         implemented yet), with an axis of fewer than `order` cells,
-     *         and at orders 4 and 6 with a dual source complex on a mapped
-     *         geometry with DualPlacement::Barycentric; for
+     *         other than 2, 4 or 6, with an axis of fewer than `order`
+     *         cells, and at orders 4 and 6 with a dual source complex (or
+     *         GalerkinVariant::CrossPaired, which always uses the dual
+     *         basis) on a mapped geometry with DualPlacement::Barycentric; for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
      *         6 and, at orders 4 and 6, with a material, a
-     *         non-rectilinear geometry or a topology stencil width below
-     *         `order / 2 - 1`.
+     *         non-rectilinear geometry (HighOrderVariant::Sbp: neither
+     *         rectilinear nor an orthogonal map) or a topology stencil
+     *         width below `order / 2 - 1`.
      */
     [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain, HodgeOptions options = {},
                                                                  MaterialPtr material = nullptr);
@@ -425,7 +450,7 @@ public:
      *        high-order or Galerkin pair (or a diagonal star); false for the
      *        inverse, a solve.
      */
-    [[nodiscard]] bool is_sparse() const noexcept { return !inverse_; }
+    [[nodiscard]] bool is_sparse() const noexcept { return !inverse_ && cross_mode_ == 0; }
 
     /// @brief The material coefficient, or null for \f$w = 1\f$.
     [[nodiscard]] const MaterialPtr& material() const noexcept { return material_; }
@@ -441,16 +466,40 @@ public:
      * the sparse direction it is this star; on the inverse direction it is
      * the sparse star of the range with the reciprocal material, so that
      * this star is \f$(-1)^{k(n-k)}\f$ times its inverse. Assemblable.
+     * For GalerkinVariant::CrossPaired it is the mass-matrix star
+     * (GalerkinVariant::Mass) of the side that carries the metric, so that
+     * \f$P^T \star = D M\f$ (metric on the primal side) or
+     * \f$P \star = \tilde D \tilde M\f$ (dual side).
      *
      * @throws TypeError for the other schemes.
      */
     [[nodiscard]] OpPtr mass() const;
 
+    /**
+     * @brief The cross pairing \f$P\f$ of a cross-paired Galerkin pair:
+     *        \f$P_{ij} = \int \tilde W_i \wedge W_j\f$ from the primal
+     *        \f$k\f$-forms of the pair to its dual \f$(n-k)\f$-forms.
+     *
+     * \f$W_j\f$ is the primal basis function of primal \f$k\f$-cell
+     * \f$j\f$ and \f$\tilde W_i\f$ the dual basis function of the dual
+     * cell crossing primal cell \f$i\f$, oriented so that \f$P\f$ is the
+     * identity for biorthogonal bases. Metric free (the reference grid's
+     * tensor product of 1D cross matrices), the same on every map, sparse
+     * and assemblable; \f$a^T P^T \tilde b\f$ is the pairing
+     * \f$\int \Pi a \wedge \tilde\Pi \tilde b\f$ of the
+     * reconstructions (CrossPairing). It reads no natural data: the dual
+     * wall functions of orders 4 and 6 are not rows.
+     *
+     * @throws TypeError unless the star is GalerkinVariant::CrossPaired.
+     */
+    [[nodiscard]] OpPtr cross_pairing() const;
+
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& x, Form& y) const override;
     void apply_transpose(const Form& y, Form& x) const override;
-    /// @throws TypeError for the inverse direction of a high-order or Galerkin pair (a dense matrix).
+    /// @throws TypeError for the inverse direction of a high-order or Galerkin pair, and for both
+    ///         directions of a cross-paired pair (dense matrices).
     [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
     [[nodiscard]] bool is_diagonal() const noexcept override;
     [[nodiscard]] std::string name() const override;
@@ -458,6 +507,9 @@ public:
 private:
     HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material);
     [[nodiscard]] Mat assemble_galerkin(MatType type) const;
+    void build_cross_paired();
+    void apply_cross(const Form& x, Form& y) const;
+    void apply_transpose_cross(const Form& y, Form& x) const;
 
     SpacePtr domain_;
     SpacePtr range_;
@@ -475,6 +527,14 @@ private:
     OpPtr signs_;              // inverse direction with boundary_: the row signs D
     Scalar inverse_sign_ = 1;  // inverse direction with boundary_: (-1)^{k(n-k)}
     mutable OpPtr mass_;                                // mass(), built on first use
+    // GalerkinVariant::CrossPaired: 1 and 2 metric on the primal side
+    // (forward, inverse), 3 and 4 on the dual side; 0 otherwise.
+    int cross_mode_ = 0;
+    OpPtr cross_mass_;     // the Mass star of this direction (sparse or its inverse)
+    OpPtr cross_x_;        // P^T on the dual space (primal metric) or P on the primal space (dual metric)
+    OpPtr cross_x_inv_;    // its Krylov inverse
+    std::shared_ptr<const detail::GalerkinBoundary> cross_boundary_; // wall columns of P^T
+    mutable OpPtr cross_pairing_;                                    // cross_pairing(), built on first use
 };
 
 /**
@@ -534,12 +594,14 @@ private:
  *
  * **Summation-by-parts stars.** HodgeScheme::HighOrder with
  * HighOrderVariant::Sbp gives the codimension-1 version of the domain Sbp
- * star on rectilinear grids: on each face \f$F\f$ the tensor product over
+ * star on rectilinear grids and orthogonal maps: on each face \f$F\f$ the tensor product over
  * its tangential axes of the edge factor \f$A/h\f$ (axes the boundary cell
  * spans) and the vertex factor \f$H_n h\f$ (the other tangential axes),
  * summed over the faces a cell lies in. Every degree, the top one
  * included, is a sparse symmetric positive definite matrix \f$M_\partial\f$
- * from primal-hosted forms. It is the star whose dual cochains are the
+ * from primal-hosted forms. On an orthogonal map the Lame coefficients of
+ * the tangential axes enter the norms as in the domain star (each wall is a
+ * coordinate surface). It is the star whose dual cochains are the
  * natural data of the variant (Form::set_boundary_values with HodgeOptions).
  *
  * The opposite direction is \f$(-1)^{k(n-1-k)} M_\partial^{-1}\f$, applied
@@ -639,6 +701,13 @@ private:
  *   applied to edge integrals) gives only 2 and 3, and the dual-grid de
  *   Rham map 1.
  *
+ * On an orthogonal map (Geometry::is_orthogonal()) only this Sbp case
+ * applies, with the weights of the reference grid applied to the reference
+ * components of the pull-back \f$\Phi^*\omega\f$ (the dual cell integral
+ * of \f$\omega\f$ is the reference cell integral of its pull-back, so no
+ * metric factor enters); dual-hosted Poisson problems on the annulus keep
+ * orders 3 and 4.
+ *
  * The natural boundary data of the same reduction are set with
  * Form::set_boundary_values(region, omega, kind, options).
  *
@@ -649,8 +718,9 @@ private:
  *        may be the inverse of a sparse one (a solve).
  * @param quad Quadrature of the de Rham map on \f$P\f$.
  * @throws TypeError for a boundary space, a geometry that is not
- *         rectilinear, a @p kind that does not fit @p space, or anything
- *         HodgeStar::create throws for the partner star.
+ *         rectilinear (except the Sbp case on an orthogonal map), a @p kind
+ *         that does not fit @p space, or anything HodgeStar::create throws
+ *         for the partner star.
  */
 [[nodiscard]] Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind kind,
                                   const HodgeOptions& options, Quadrature quad = {});

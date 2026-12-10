@@ -476,6 +476,31 @@ public:
             std::span<Real> o(&out[p * static_cast<std::size_t>(nmat_)], static_cast<std::size_t>(nmat_));
             m_->matrix_at(std::span<const Real>(x[p].data(), static_cast<std::size_t>(n)), o);
         }
+        // On an orthogonal map the components of a diagonal tensor act along
+        // the grid lines: the frame at the reference point of each part
+        // (Newton's method on the map from the centre of its primal n-cell).
+        if (!(c_.mapped && c_.mapped->is_orthogonal() && n > 1 && m_->is_tensor() && !m_->is_full_tensor())) return;
+        for (std::size_t p = 0; p < parts.size(); ++p) {
+            Real xi[3] = {0, 0, 0}, y[3] = {0, 0, 0}, J[9];
+            for (int a = 0; a < n; ++a) xi[a] = c_.G[a].centre(parts[p]->cell[a]);
+            const std::span<const Real> xs(xi, static_cast<std::size_t>(n));
+            const std::span<Real> Js(J, static_cast<std::size_t>(n * n));
+            for (int it = 0; it < 8 && !m_->is_piecewise_constant(); ++it) {
+                c_.mapped->map(xs, std::span<Real>(y, static_cast<std::size_t>(n)));
+                c_.mapped->jacobian(xs, Js);
+                Real r[3] = {0, 0, 0}, rn = 0, xn = 0;
+                for (int a = 0; a < n; ++a) {
+                    r[a] = x[p][a] - y[a];
+                    rn += r[a] * r[a];
+                    xn += x[p][a] * x[p][a];
+                }
+                if (rn <= Real(1e-28) * (1 + xn)) break;
+                if (!stag::detail::solve_small(J, n, r)) break;
+                for (int a = 0; a < n; ++a) xi[a] += r[a];
+            }
+            c_.mapped->jacobian(xs, Js);
+            stag::detail::rotate_to_grid_frame(J, n, &out[p * static_cast<std::size_t>(nmat_)]);
+        }
     }
 
 private:

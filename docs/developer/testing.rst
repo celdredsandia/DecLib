@@ -179,6 +179,22 @@ machines with fewer cores.
    order 4 and 6 at walls (primal-hosted Dirichlet, dual-hosted natural
    data) on every bounded layout and on maps (an analytic map, its CG3
    interpolant at order 4 and its CG5 interpolant at order 6, the annulus).
+   ``mgd_common.hpp`` holds the geometries and the manufactured solution it
+   shares with ``test_mgd_cross.cpp``.
+``test_mgd_cross.cpp``
+   The cross-paired MGD star (``GalerkinVariant::CrossPaired``) of orders
+   2, 4 and 6 with the metric on either side: the 1D star of the de Rham
+   map against the de Rham map of the star on every layout (cell integrals
+   on both complexes, with natural data of argument or result);
+   :math:`\star\star = \pm 1`, the cross pairing turning the star into
+   the Galerkin mass matrix (symmetric, positive), ``mass()`` against the
+   ``Mass`` star, transpose, ``assemble()`` refused, ``cross_pairing()``
+   assembled against applied, the codifferential's adjointness and the
+   inner product refused on the side without the metric, in 1D to 3D on
+   rectilinear and mapped grids; ``CrossPairing`` commuting with
+   :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
+   and the block form of the metric-side Poisson operator equal to the
+   finite element system of the mass matrices.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de
@@ -212,7 +228,7 @@ machines with fewer cores.
    throw ``TypeError``), ``Material::matrix`` for scalars, diagonal and full
    tensors and their reciprocals (the matrix inverse), indefinite and
    non-finite tensors refused; the diagonal star and ``pair_weights``
-   refuse full tensors, 0-form stars refuse them for every scheme; on the
+   refuse full tensors that are not diagonal along the grid lines, 0-form stars refuse them for every scheme; on the
    reference box the pulled-back tensor reproduces the star of a sheared
    box to round-off for the Galerkin, discrete geometric and
    metric-averaged stars (periodic and bounded, 2D and 3D, both
@@ -324,6 +340,38 @@ machines with fewer cores.
    checks that ``ProxyReconstruction`` returns a constant field exactly on a
    non-orthogonal affine map for every reading and location, and converges
    on a curved CG grid.
+``test_orthogonal_maps.cpp``
+   Orthogonal mapped grids: the identity map declared orthogonal gives the
+   diamond averages and material stars of
+   :cpp:class:`declib::stag::RectilinearGeometry` (every average, degree,
+   orientation, layout; piecewise-constant materials); on a rotated and
+   scaled box the diagonal tensor components act along the grid lines and
+   all four schemes agree with the rectilinear box, a full tensor diagonal
+   in the grid frame equals its diagonal, a skew one throws; CG
+   interpolants of orthogonal maps are not orthogonal and
+   ``VertexGeometry`` refuses a declared orthogonality; Poisson with a
+   variable scalar material and with the radial–azimuthal tensor converges
+   at second order on the annulus (2D) and the cylindrical shell (3D) with
+   the diagonal and Galerkin stars, and on stretched boxes; the closed-form
+   metric (interior product, velocity gradient, Piola proxies) equals the
+   general path to round-off; separable maps (exact measures against the
+   general map and the finite-difference variant, tiling, exact
+   perimeters, the diagonal boundary star, vertex planes, invalid axis
+   maps).
+``test_orthogonal_high_order.cpp``
+   The ``Sbp`` high-order star on orthogonal maps: on the identity map
+   declared orthogonal the domain star (1D–3D, periodic and both bounded
+   layouts, both mappings and orientations, every degree), the boundary
+   star, ``star_reduction`` and the natural data equal the rectilinear
+   ones; on the quarter annulus and the cylindrical shell
+   :math:`\star\star = \pm 1`, symmetry, positivity and assembly against
+   application for the domain and boundary stars, and
+   :math:`\langle 1, \star 1\rangle_\partial` equal to the exact boundary
+   measure; Poisson rates on the annulus for primal-hosted Dirichlet and
+   Neumann data and dual-hosted data from ``star_reduction`` (above 2.7 or
+   2.3 at order 4, 3.6 at order 6); ``Pam`` and ``Full`` throw on mapped
+   geometries, ``Sbp`` on maps that are not orthogonal and on polynomial
+   geometries.
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant
    materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`
@@ -407,7 +455,9 @@ machines with fewer cores.
    1.8 and 2.6), and dual-hosted 0-form Poisson with ``star_reduction``
    data (above 2.3 and 3.6; below 1.5 with de Rham data). Grids are raised
    to hold the stencil width on every rank. ``sep_form.hpp`` holds the
-   separable test fields shared with ``test_natural_conditions.cpp``.
+   separable test fields shared with ``test_natural_conditions.cpp``, and
+   ``sbp_solve.hpp`` the Hodge Laplacian solves with boundary data shared
+   with ``test_orthogonal_high_order.cpp``.
 ``test_solvers.cpp``
    Linear problems and solvers: essential conditions hold exactly and the
    equations hold elsewhere (Poisson in 1D–3D, both mappings, assembled and
@@ -539,7 +589,8 @@ machines with fewer cores.
    ``truncate``; boundary spaces and natural boundary data; proxies saved
    per step and the XDMF file; round trips of the uniform dual and shifted
    layouts (a mesh with other layouts is a different mesh) and their
-   rectilinear XDMF meshes; and the errors for mismatched types, meshes,
+   rectilinear XDMF meshes, and a separable map's vertex planes and
+   rectilinear XDMF mesh; and the errors for mismatched types, meshes,
    names and steps.
 
 ``interior_convergence.cpp``

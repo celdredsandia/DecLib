@@ -22,9 +22,12 @@ add_executable(declib_tests
   test_hodge_star.cpp
   test_galerkin_star.cpp
   test_mgd_star.cpp
+  test_mgd_cross.cpp
   test_discrete_geometric_star.cpp
   test_metric_averaged_star.cpp
   test_tensor_material.cpp
+  test_orthogonal_maps.cpp
+  test_orthogonal_high_order.cpp
   test_curved_boundary_star.cpp
   test_curvilinear_extrusion.cpp
   test_block_stencils.cpp

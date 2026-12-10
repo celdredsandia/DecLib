@@ -6,8 +6,8 @@ boundary, and the Hodge stars are metric-averaged: sparse on primal 1-forms,
 diagonal on 2-forms. The unknowns are a flux sigma (a primal 1-form) and a
 potential u (a primal 2-form):
 
-    [ s0        d^dagger s1 ] [sigma]   [  0   ]
-    [ s1 d      0           ] [  u  ] = [ s1 f ],
+    [ s0        d^dagger s1 ] [sigma]   [   0   ]
+    [ s1 d      0           ] [  u  ] = [ -s1 f ],
 
 so -lap u = f with u = 0 on the boundary, and every block is sparse. The
 solver uses MATNEST and PCFIELDSPLIT with a full Schur factorization; PETSc's
@@ -68,6 +68,7 @@ def solve(N):
     f = d.range.from_function(lambda x, y: 2 * math.pi**2 * u_exact(x, y))
     b = A.range.zeros()
     b[1] = s1(f)
+    b[1] *= -1.0  # d^dagger s1 u = s0 delta u, so s1 d sigma = -s1 f gives -lap u = f
 
     solver = dl.LinearSolver(prefix="cmixed_", rtol=1e-8)
     solver.problem = dl.LinearProblem(A, b)
@@ -82,5 +83,6 @@ def solve(N):
 rate = math.log2(e16 / e32)
 PETSc.Sys.Print(f"max error of u: {e16:.3e} (16x16), {e32:.3e} (32x32), rate {rate:.2f}")
 PETSc.Sys.Print(f"outer iterations: {it16}, {it32}")
-if rate < 1.8 or it16 > 3 or it32 > 3:
+# u holds cell integrals: their error is h^2 times that of the cell averages (second order).
+if rate < 3.8 or it16 > 3 or it32 > 3:
     raise SystemExit("unexpected convergence")

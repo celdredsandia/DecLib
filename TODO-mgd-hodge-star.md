@@ -23,8 +23,9 @@ on both grids and exact symmetry in that pairing, with a solve in each
 direction. A third candidate, reconstruct and integrate, was dropped
 because it is not symmetric (D.4).
 
-Starting point: the work starts once `TODO-curvilinear-geometry.md` has
-fully landed, so this plan assumes its eight steps are in (the three
+Starting point: the work starts once the curvilinear geometry plan has
+fully landed (it has; its decisions are in `TODO.md`), so this plan assumes
+its steps are in (the three
 low-order stars, curved boundary stars with full tensor materials, the
 mixed-form solver route, extrusion on mapped grids). The shifted wall
 layouts (`AxisLayout`) and their closures for `HodgeScheme::HighOrder` are
@@ -753,6 +754,52 @@ Steps 2 and 3 are independent of each other once step 1 is in.
   the grid represents a given domain: points `O(h^{r+1})`, cell measures
   faster (annulus: 4.0 for degree 2, 6.0 for degree 3, round-off from
   degree 4 on 8 cells). The docs say this instead of a cap at `r + 1`.
+
+**As built, step 3** (branch `claude/mgd-cross-paired-star`, stacked on
+step 2):
+
+- `src/stag/cross_pairing.*`: `P_ij = int W~_i ^ W_j` by host COO assembly
+  (global indices), block diagonal over strata, tensor product of the 1D
+  cross matrices integrated exactly on the common refinement of the two
+  node sets; `P^T` with the dual wall functions as natural-data columns.
+  `src/operators/cross_matrix.hpp` wraps it as an operator.
+- `HodgeStar` with `CrossPaired`: the Mass star of the metric side
+  composed with `P` (four modes: metric primal/dual x forward/inverse); the
+  results' natural data enter through the wall columns (E.4).
+  `assemble()` throws; `mass()` is the metric side's Mass star;
+  `cross_pairing()` is `P` from the primal-hosted space to the dual-hosted
+  one. `CrossPairing` (pairing.hpp) is `sum_i s_i (P a)_i b~_i`, computed
+  as `sum_j s_j a_j (P^T b~)_j` so that natural data of `b~` count.
+  `InnerProduct` and `mass(space, scheme)` use the metric side's mass
+  matrix and throw `TypeError` on the other side.
+- Deviation from F.3: `P` is an assembled matrix and its solves are GMRES +
+  Jacobi on it (`inverse_solver`); the matrix-free application and the
+  exact per-axis banded solves move to step 4 with the other tensor-product
+  fast paths.
+- Measured (`test_mgd_cross.cpp`): 1D star of the de Rham map against the
+  de Rham map of the star, periodic 2 / 4 / 6 or better (half the cases
+  superconverge by 2); bounded, the wall rows give 1.0-1.3 at order 2
+  (merged wall functions), 3.8-4.2 at order 4 and 4.0-6.6 at order 6.
+  The closer look at the order-4 wall rows (C, finding 4): with the
+  natural-data wall rule they converge at 4, not at 3 as the 1D study had.
+  Dual-hosted Poisson (metric either side): 4.4-5.0 / 6.5-6.9 on bounded
+  layouts, 3.8-3.9 / 5.45-5.5 on the perturbed map.
+- Primal-hosted Poisson with Dirichlet data in the nested form is first
+  order at orders 4 and 6 (0.9-1.2): the essential rows drop wall rows of a
+  system that holds after multiplying by `P^T`, and the metric-side star
+  lacks its result's natural data. Multiplied by `P^T` it is the Mass FE
+  system exactly (`BlockFormIsTheMassSystem`), which is the documented
+  route (G.3); `examples/mgd_cross_paired_poisson` solves the mixed form
+  that way and moves `u` to the cell centres with the star (4.1; the Mass
+  star 1.0).
+- Order 2 on bounded grids: the merged dual wall functions break the
+  commuting identity next to walls, so the codifferential is not the FE
+  adjoint there (tests skip that check for order 2 bounded; TODO.md).
+- Found while writing the example: the mixed Poisson examples
+  (`mixed_poisson`, `curvilinear_mixed_poisson`) solved for `-u`
+  (`d^dagger s1 u = s0 delta u`, so the right-hand side is `-s1 f`); their
+  absolute error check passed because `2|u|` also scales as `h^2`. Fixed,
+  with the check raised to the cell-integral rate (4).
 
 ## J. Decisions
 

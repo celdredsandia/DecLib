@@ -424,6 +424,9 @@ Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex sourc
                 for (std::size_t m = 0; m < nm; ++m) mat[b * nm + m] += cw * w[m];
             }
             for (std::size_t m = 0; m < nm; ++m) mat[b * nm + m] /= tw;
+            // On an orthogonal map the components of a diagonal tensor act along the grid lines.
+            if (mapped && geometry.is_orthogonal() && n > 1 && material->is_tensor() && !material->is_full_tensor())
+                stag::detail::rotate_to_grid_frame(&J[b * n * n], n, &mat[b * nm]);
         }
     }
 

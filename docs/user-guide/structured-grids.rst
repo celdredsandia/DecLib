@@ -614,8 +614,8 @@ Jacobian returns ``(P, n, n)`` with ``J[p, i, a]`` :math:`= \partial x_i /
 polar coordinates or a separable stretching :math:`x_a = f_a(\hat x_a)`,
 keeps primal and dual cells perpendicular. Declare it with
 ``orthogonal = true``; ``create()`` checks it, and the diagonal Hodge star
-then works, with the curved measures, like on a rectilinear grid. This is
-how to stretch the spacing along an axis. On any other map
+then works, with the curved measures and with materials, like on a
+rectilinear grid (see :ref:`orthogonal-maps` below). On any other map
 :cpp:func:`declib::Geometry::is_orthogonal` is false and the diagonal star
 throws :cpp:class:`declib::TypeError`; use the Galerkin star
 (``HodgeScheme::Galerkin``, :ref:`galerkin-hodge-star`), the discrete
@@ -639,10 +639,10 @@ averaged over the elements around a vertex inside the domain (vertices, where
 a piecewise map has one Jacobian per element). Constant fields on an affine
 map come back exactly; on curved maps the proxies are second order.
 
-Not implemented yet on mapped geometries (they throw
-:cpp:class:`declib::TypeError`): materials with the diagonal star (the
-Galerkin, discrete geometric and metric-averaged stars take them)
-and the high-order Hodge star. The interior product, the Lie derivative and
+The high-order Hodge star runs on mapped geometries only as the
+summation-by-parts variant on orthogonal maps (see :ref:`orthogonal-maps`);
+the ``Pam`` and ``Full`` variants throw :cpp:class:`declib::TypeError`
+there. The interior product, the Lie derivative and
 :cpp:class:`declib::VelocityGradient` run on the reference grid (see
 :doc:`products`).
 
@@ -671,6 +671,80 @@ and the high-order Hodge star. The interior product, the Lie derivative and
    wavy = lambda xi: xi + 0.05 * np.sin(2 * np.pi * xi[:, ::-1])
    geom_w = dl.AnalyticGeometry(tp, wavy)
 
+.. _orthogonal-maps:
+
+Orthogonal and separable maps
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On an orthogonal map the Jacobian factors as :math:`J = R\,\mathrm{diag}(h_1,
+\dots, h_n)`, with :math:`R` the *grid frame* (the unit tangents of the
+coordinate lines) and :math:`h_a` the Lamé coefficients. The images of the
+reference dual cells (reference-centre duals) are then perpendicular to the
+primal cells, and the geometry uses this:
+
+- **Declared and checked.** Orthogonality is never detected: the map is
+  declared orthogonal (``orthogonal = true``) and ``create()`` throws if the
+  largest cosine between Jacobian columns at the quadrature points exceeds
+  :math:`10^{-8}`. Only an :cpp:class:`declib::stag::AnalyticGeometry` can
+  be orthogonal. A :cpp:class:`declib::stag::PolynomialGeometry` is not,
+  even when it interpolates an orthogonal map, since its cells are not
+  orthogonal (the Jacobian of the interpolant has :math:`O(h^p)` cosines),
+  and :cpp:struct:`declib::stag::VertexGeometry` throws
+  :cpp:class:`declib::TypeError` on a declared orthogonality.
+- **Diagonal star with materials.** The diagonal star weighs each
+  primal–dual pair with the diamond averages of :ref:`material-hodge-star`
+  over the curved diamond (reference-space quadrature weighted by
+  :math:`\det J`, the material read at the image point).
+- **Tensors in the grid frame.** The components of a diagonal tensor act
+  along the coordinate lines, :math:`K = R\,\mathrm{diag}(K_1, \dots,
+  K_n)\,R^T` (radial and azimuthal conductivities on an annulus), in every
+  star. The diagonal star also takes a full tensor that is diagonal in the
+  grid frame (:math:`R^T K R` diagonal to :math:`10^{-8}` relative at every
+  quadrature point; :cpp:class:`declib::TypeError` otherwise).
+- **Closed-form metric.** The reference velocities of the interior product
+  and the Lie derivative (:math:`J^{-1}X`), the chain rule of
+  :cpp:class:`declib::VelocityGradient` and the Piola matrices of
+  :cpp:class:`declib::ProxyReconstruction` use
+  :math:`J^{-1} = \mathrm{diag}(h)^{-2}J^T`, :math:`\det J = \prod_a h_a` and
+  the compound matrices of :math:`J^{-T}` instead of solving with
+  :math:`J`; the results agree with the general path to round-off.
+- **High-order stars.** ``HighOrderVariant::Sbp`` puts the Lamé
+  coefficients into its summation-by-parts norms, for the domain star, the
+  boundary star, ``star_reduction`` and its natural data, and stays
+  symmetric positive definite on every orthogonal map
+  (:ref:`SBP stars on orthogonal maps <sbp-orthogonal-maps>`). Poisson problems on the annulus converge at
+  order 3 (order 4) and 4 (order 6), as on rectilinear boxes.
+
+With these, Poisson problems with a variable scalar material or the
+radial–azimuthal tensor converge at second order with the diagonal star
+on the polar annulus (1.9–2.0 from 8 to 16 cells per axis in 2D, 1.7–2.0
+from 6 to 12 cells in 3D, the cylindrical shell), like with the Galerkin
+star, and at 1.9–2.0 (2D) and 1.9 (3D) on stretched boxes
+(``test_orthogonal_maps.cpp``).
+
+**Separable maps.** A map :math:`x_a = f_a(\hat x_a)` with every
+:math:`f_a` increasing (a stretched rectilinear grid) is built from its
+axis maps with :cpp:func:`declib::stag::AnalyticGeometry::separable`: the
+grid frame is the identity, primal measures and reference-centre dual
+measures are exact products of one-dimensional lengths
+:math:`f_a(\hat x_1) - f_a(\hat x_0)` (no quadrature), checkpoints save the
+vertex planes and XDMF writes a rectilinear grid (``2DRectMesh`` or
+``3DRectMesh``). The derivatives :math:`f_a'` are optional (a sixth-order
+central difference otherwise).
+
+.. code-block:: cpp
+
+   // A smooth increasing stretching of [0, 1] along both axes.
+   using AG = stag::AnalyticGeometry<2>;
+   auto f = [](Real t) { return t + 0.15 * std::sin(2 * std::numbers::pi * t) / (2 * std::numbers::pi); };
+   auto geom = AG::separable(topo, {AG::AxisMap{f}, AG::AxisMap{f}});
+
+.. code-block:: python
+
+   f = lambda t: t + 0.15 * np.sin(2 * np.pi * t) / (2 * np.pi)
+   geom = dl.AnalyticGeometry.separable(topo, (f, f))
+   geom.is_separable, geom.vertex_planes(0)
+
 Polynomial (CG) coordinates and vertex grids
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -696,8 +770,8 @@ reference coordinates, with straight edges and bilinear faces in 3D.
 one shifted by a constant vector :math:`s_a` (zero for a closed grid such as
 an annulus, :math:`L_a e_a` for a periodic grid in a box); the map wraps with
 it, :math:`\Phi(\hat x + L_a e_a) = \Phi(\hat x) + s_a`. ``create()``
-throws if the shift is not constant, if :math:`\det J \le 0` at a reference
-cell centre, or if a declared orthogonality does not hold.
+throws if the shift is not constant or if :math:`\det J \le 0` at a
+reference cell centre. It is never orthogonal (see :ref:`orthogonal-maps`).
 
 *Ghost cells.* Beyond a wall the map is extended by point reflection through
 the wall, :math:`\Phi(\hat x) = 2\Phi(\hat x_w) - \Phi(\hat x^*)`, with

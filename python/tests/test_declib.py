@@ -1084,8 +1084,6 @@ def test_mgd_hodge_star():
             d -= sparse(u)
             assert d.norm("max") < 1e-12
     with pytest.raises(TypeError):
-        dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED))
-    with pytest.raises(TypeError):
         dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(order=3))
 
     # The Hodge Laplacian of 0-forms converges at order 4 (1D, periodic).
@@ -1097,6 +1095,58 @@ def test_mgd_hodge_star():
         return y.norm("max") / exact.norm("max")
 
     assert math.log2(error(16) / error(32)) > 3.5
+
+
+def test_mgd_cross_paired_star():
+    h = dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED)
+    h.inverse_rtol = 1e-14
+    m, jac = _perturbed()
+    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)  # primal-hosted: the metric side by default
+        s = dl.HodgeStar(V, h)
+        s2 = dl.HodgeStar(s.range, h)
+        x = random_form(V)
+        y = s2(s(x))
+        y.axpy(-(-1) ** (k * (2 - k)), x)
+        assert y.norm("max") < 1e-8
+        with pytest.raises(TypeError):
+            s.assemble()
+        # The cross pairing turns the star into the Galerkin mass matrix: symmetric, positive.
+        P = dl.CrossPairing(V, 4)
+        T = dl.TopologicalPairing(V)
+        b = random_form(V, 3)
+        mass = s.mass()
+        assert mass.domain.type == V.type
+        ab, ba = P(x, s(b)), P(b, s(x))
+        assert ab == pytest.approx(ba, rel=1e-9, abs=1e-12)
+        assert ab == pytest.approx(T(x, mass(b)), rel=1e-9, abs=1e-12)
+        assert P(x, s(x)) > 0
+        assert dl.InnerProduct(V, h)(x, b) == pytest.approx(ab, rel=1e-9, abs=1e-12)
+        with pytest.raises(TypeError):
+            dl.InnerProduct(s.range, h)
+        C = s.cross_pairing()
+        assert C.domain.type == V.type and C.range.type == s.range.type
+        assert P.matrix.domain.type == V.type
+        u = random_form(V, 5)
+        d = C(u)
+        d -= P.matrix(u)
+        assert d.norm("max") < 1e-14
+
+    # Cell integrals on both complexes: the star of the de Rham map of u is
+    # the de Rham map of star u at order 4 (1D, periodic, from either side).
+    def error(N, o):
+        V = manifold(1, N).space(0, o)
+        s = dl.HodgeStar(V, h)
+        f = lambda x: math.exp(math.sin(2 * math.pi * x))
+        y = s(V.from_function(f, order=12))
+        want = s.range.from_function(f, order=12)
+        y -= want
+        return y.norm("max") / want.norm("max")
+
+    for o in dl.Orientation:
+        assert math.log2(error(16, o) / error(32, o)) > 3.7
 
 
 def test_curvilinear_interior_product():
@@ -1200,6 +1250,107 @@ def test_galerkin_hodge_star():
     tensor = dl.Material.from_cells(P.geometry, lambda x, y: (1.0, 2.0), components=2)
     with pytest.raises(TypeError):
         dl.HodgeStar(P.space(0, dl.Orientation.STRAIGHT), h, tensor)
+
+
+def test_orthogonal_maps():
+    # Materials with the diagonal star on an orthogonal map: a diagonal tensor acts along the grid
+    # lines, so the rotated and scaled box gives the star of the rectilinear box [0, 1.3] x [0, 0.7].
+    t = 0.6
+    Q = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    S = np.diag([1.3, 0.7])
+    topo = dl.StagTopology((6, 5), boundary=dl.Boundary.GHOSTED)
+    X = dl.DiscreteManifold(topo, dl.AnalyticGeometry(
+        topo, lambda xi: xi @ (Q @ S).T, jacobian=lambda xi: np.repeat((Q @ S)[None], xi.shape[0], axis=0),
+        orthogonal=True))
+    R = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.3, 0.7)))
+
+    def k(y0, y1):
+        return (1.5 + 0.3 * math.sin(4 * y0), 0.8 + 0.2 * math.cos(3 * y1))
+
+    def kx(x, y):
+        y0, y1 = Q.T @ np.array([x, y])
+        return k(y0, y1)
+
+    wr = dl.Material.from_function(R.geometry, k, components=2)
+    wx = dl.Material.from_function(X.geometry, kx, components=2)
+    sr = dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL, wr)
+    sx = dl.HodgeStar(X.space(1, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL, wx)
+    a = random_form(sr.domain)
+    ax = sx.domain.zeros()
+    ax.vec.setArray(a.vec.getArray())
+    yr, yx = sr(a), sx(ax)
+    assert np.max(np.abs(yx.vec.getArray() - yr.vec.getArray())) < 1e-10 * yr.norm("max")
+    # Separable maps: exact measures, vertex planes, the diagonal star with a material.
+    sep = dl.AnalyticGeometry.separable(topo, [lambda s: s + 0.1 * math.sin(2 * math.pi * s), lambda s: 2 * s])
+    assert sep.is_separable and sep.is_orthogonal
+    assert sep.vertex_planes(1) == pytest.approx(np.linspace(0.0, 2.0, 6))
+    star = dl.HodgeStar(dl.DiscreteManifold(topo, sep).space(0, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL,
+                        dl.Material.constant(sep, 3.0))
+    ones = star.domain.zeros()
+    ones.vec.set(1.0)
+    assert star(ones).vec.sum() == pytest.approx(6.0, rel=1e-12)
+    assert not X.geometry.is_separable
+    with pytest.raises(ValueError):
+        X.geometry.vertex_planes(0)
+    with pytest.raises(RuntimeError):
+        dl.AnalyticGeometry.separable(topo, [lambda s: -s, lambda s: s])
+    # CG interpolants are never orthogonal.
+    with pytest.raises(TypeError):
+        dl.PolynomialGeometry(topo, map=lambda xi: xi, orthogonal=True)
+
+
+def test_sbp_on_orthogonal_maps():
+    # The SBP star on an orthogonal map: on the rotated and scaled box (constant Lame coefficients
+    # 1.3 and 0.7) it is the star of the rectilinear box [0, 1.3] x [0, 0.7], the boundary star
+    # and star_reduction too; Pam needs a rectilinear geometry, SBP an orthogonal map.
+    t = 0.6
+    Q = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    S = np.diag([1.3, 0.7])
+    topo = dl.StagTopology((12, 10), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    X = dl.DiscreteManifold(topo, dl.AnalyticGeometry(
+        topo, lambda xi: xi @ (Q @ S).T, jacobian=lambda xi: np.repeat((Q @ S)[None], xi.shape[0], axis=0),
+        orthogonal=True))
+    R = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.3, 0.7)))
+    h = dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)
+
+    def same(fx, fr, tol):
+        assert np.max(np.abs(fx.vec.getArray() - fr.vec.getArray())) < tol * (1 + fr.norm("max"))
+
+    for k in range(3):
+        sr = dl.HodgeStar(R.space(k, dl.Orientation.STRAIGHT), h)
+        sx = dl.HodgeStar(X.space(k, dl.Orientation.STRAIGHT), h)
+        assert sx.is_sparse
+        a = random_form(sr.domain)
+        ax = sx.domain.zeros()
+        ax.vec.setArray(a.vec.getArray())
+        same(sx(ax), sr(a), 1e-12)
+    for k in range(2):
+        br = dl.BoundaryHodgeStar(R.space(k, dl.Orientation.STRAIGHT).boundary_space(), h)
+        bx = dl.BoundaryHodgeStar(X.space(k, dl.Orientation.STRAIGHT).boundary_space(), h)
+        a = random_form(br.domain)
+        ax = bx.domain.zeros()
+        ax.vec.setArray(a.vec.getArray())
+        same(bx(ax), br(a), 1e-12)
+    # star_reduction of the dual 0-forms of the twisted mapping: the field in rotated coordinates.
+    Xt = dl.DiscreteManifold(topo, X.geometry, dl.GridMapping.twisted_on_primal())
+    Rt = dl.DiscreteManifold(topo, R.geometry, dl.GridMapping.twisted_on_primal())
+
+    def f_box(x, y):
+        return math.exp(0.3 * x) * math.cos(0.7 * y)
+
+    def f_rot(x, y):
+        y0, y1 = Q.T @ np.array([x, y])
+        return f_box(y0, y1)
+
+    rx = dl.star_reduction(Xt.space(0, dl.Orientation.STRAIGHT), f_rot, h)
+    rr = dl.star_reduction(Rt.space(0, dl.Orientation.STRAIGHT), f_box, h)
+    same(rx, rr, 1e-12)
+    with pytest.raises(TypeError):
+        dl.HodgeStar(X.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.high_order(4, dl.HighOrderVariant.PAM))
+    m, jac = _perturbed()
+    W = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(W.space(1, dl.Orientation.STRAIGHT), h)
 
 
 def test_analytic_geometry_checkpoint(tmp_path):

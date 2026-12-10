@@ -307,6 +307,65 @@ class AnalyticGeometry(MappedGeometry):
         """Degree of the CG interpolant a checkpoint stores for reloading without the map."""
         return int(self._impl.mapped_extent()[5])
 
+    @classmethod
+    def separable(cls, topology: StagTopology, maps: Sequence[Callable[[float], float]],
+                  derivatives: Sequence[Callable[[float], float]] | None = None,
+                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
+                  layout: Sequence[AxisLayout | str] | None = None,
+                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> AnalyticGeometry:
+        """A separable map ``x_a = f_a(xi_a)``: a stretched rectilinear grid.
+
+        Mirror of :cpp:func:`declib::stag::AnalyticGeometry::separable`. The
+        map is declared orthogonal (the diagonal Hodge star applies, with
+        materials), its measures are exact products of the 1D lengths
+        ``f_a(xi_1) - f_a(xi_0)``, and checkpoints write its vertex planes.
+
+        Parameters
+        ----------
+        topology : StagTopology
+            The structured complex.
+        maps : sequence of callable
+            One increasing scalar function ``f_a(t)`` per axis, called once per
+            point. On a periodic axis ``f_a(t + L_a) - f_a(t)`` must be constant.
+        derivatives : sequence of callable, optional
+            Their derivatives; default: sixth-order central differences.
+        lengths, origin, layout, dual_placement
+            As for :class:`AnalyticGeometry`.
+
+        Raises
+        ------
+        RuntimeError
+            If a function is not increasing at a reference cell centre, or as
+            :class:`AnalyticGeometry`.
+        """
+        n = topology.dimension
+        if len(maps) != n:
+            raise ValueError(f"give one function per axis ({n})")
+        lengths, origin, layout, placement = _reference_options(topology, lengths, origin, layout, dual_placement)
+        impl = _core.SeparableGeometry(topology._impl, list(maps), [] if derivatives is None else list(derivatives),
+                                       lengths, origin, layout, placement)
+        return cls._from_impl(topology, impl)
+
+    @property
+    def is_separable(self) -> bool:
+        """Whether the map was built by :meth:`separable`."""
+        return self._impl.separable_planes() is not None
+
+    def vertex_planes(self, axis: int) -> np.ndarray:
+        """The physical coordinates of the vertex planes along ``axis`` of a separable map.
+
+        Mirror of :cpp:func:`declib::stag::AnalyticGeometry::vertex_planes`.
+
+        Raises
+        ------
+        ValueError
+            If the map is not separable.
+        """
+        planes = self._impl.separable_planes()
+        if planes is None:
+            raise ValueError("the map is not separable")
+        return np.asarray(planes[axis])
+
 
 class PolynomialGeometry(MappedGeometry):
     """Curvilinear geometry from continuous piecewise-polynomial (CG) coordinates of degree 1 to 5.
@@ -340,23 +399,27 @@ class PolynomialGeometry(MappedGeometry):
     layout : sequence of AxisLayout or str, optional
         The layout of the reference cells along each axis, as for
         :class:`RectilinearGeometry`.
-    orthogonal : bool, optional
-        Declare that the Jacobian has orthogonal columns; checked on creation.
     dual_placement : DualPlacement, optional
         :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
         :attr:`DualPlacement.BARYCENTRIC`.
+
+    Notes
+    -----
+    A CG interpolant is never orthogonal (its cells are orthogonal only up to
+    the interpolation error), so it takes the Galerkin, discrete geometric or
+    metric-averaged Hodge star; declare an orthogonal map as an
+    :class:`AnalyticGeometry`.
 
     Raises
     ------
     RuntimeError
         For a bad degree or node count, a periodic axis whose last node plane
-        is not a shifted copy of the first, orientation-reversing nodes, or
-        a declared orthogonality that does not hold.
+        is not a shifted copy of the first, or orientation-reversing nodes.
     """
 
     def __init__(self, topology: StagTopology, nodes=None, map: Callable | None = None, degree: int = 2,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
-                 layout: Sequence[AxisLayout | str] | None = None, orthogonal: bool = False,
+                 layout: Sequence[AxisLayout | str] | None = None,
                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
         n = topology.dimension
         if (nodes is None) == (map is None):
@@ -371,7 +434,7 @@ class PolynomialGeometry(MappedGeometry):
         self.topology = topology
         self._impl = _core.PolynomialGeometry(
             topology._impl, flat, None if map is None else _batched(map, n, (n,)), int(degree),
-            lengths, origin, layout, bool(orthogonal), placement)
+            lengths, origin, layout, placement)
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl) -> PolynomialGeometry:
@@ -401,7 +464,6 @@ class PolynomialGeometry(MappedGeometry):
 
 def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | None = None,  # noqa: N802
                    origin: Sequence[float] | None = None, layout: Sequence[AxisLayout | str] | None = None,
-                   orthogonal: bool = False,
                    dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> PolynomialGeometry:
     """Geometry from vertex coordinates: a :class:`PolynomialGeometry` of degree 1.
 
@@ -416,8 +478,8 @@ def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | 
     vertices : numpy.ndarray
         Vertex coordinates of shape ``(N_x + 1, N_y + 1[, N_z + 1], n)``
         (``indexing="ij"``), including the last plane of a periodic axis.
-    lengths, origin, layout, orthogonal, dual_placement
-        As for :class:`AnalyticGeometry`.
+    lengths, origin, layout, dual_placement
+        As for :class:`AnalyticGeometry` (multilinear cells are never declared orthogonal).
     """
     return PolynomialGeometry(topology, nodes=vertices, degree=1, lengths=lengths, origin=origin, layout=layout,
-                              orthogonal=orthogonal, dual_placement=dual_placement)
+                              dual_placement=dual_placement)

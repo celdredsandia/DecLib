@@ -66,10 +66,23 @@ bool invert_small(const std::vector<Real>& A, int m, std::vector<Real>& out)
 // or the reference vector) to the physical proxy at a point with Jacobian J:
 // the inverse transpose of the k-th compound matrix of J for components
 // (J^{-T} for OneForm), and J / det J for NMinusOneForm.
-std::vector<Real> piola(const Real* J, int n, int k, FieldKind kind)
+// On an orthogonal map (`orthogonal`), J^{-T} = J diag(h)^{-2} is explicit
+// and the inverse transpose of the compound matrix is the compound matrix of
+// J^{-T}, so no system is solved and det J = prod h.
+std::vector<Real> piola(const Real* J, int n, int k, FieldKind kind, bool orthogonal)
 {
     const unsigned all = (1u << n) - 1u;
-    const Real det = stag::detail::minor_det(J, n, all, all);
+    Real h2[3] = {1, 1, 1};
+    if (orthogonal)
+        for (int a = 0; a < n; ++a) {
+            h2[a] = 0;
+            for (int i = 0; i < n; ++i) h2[a] += J[i * n + a] * J[i * n + a];
+        }
+    Real det = 1;
+    if (orthogonal)
+        for (int a = 0; a < n; ++a) det *= std::sqrt(h2[a]);
+    else
+        det = stag::detail::minor_det(J, n, all, all);
     if (kind == FieldKind::NMinusOneForm) {
         std::vector<Real> M(static_cast<std::size_t>(n * n));
         for (int i = 0; i < n * n; ++i) M[static_cast<std::size_t>(i)] = J[i] / det;
@@ -79,6 +92,18 @@ std::vector<Real> piola(const Real* J, int n, int k, FieldKind kind)
     for (unsigned m = 0; m <= all; ++m)
         if (std::popcount(m) == k) sets.push_back(m);
     const int m = static_cast<int>(sets.size());
+    if (orthogonal) {
+        if (!(det > 0) || !std::isfinite(det)) throw Error("ProxyReconstruction: singular Jacobian of the map");
+        Real JiT[9];
+        for (int i = 0; i < n; ++i)
+            for (int a = 0; a < n; ++a) JiT[i * n + a] = J[i * n + a] / h2[a];
+        std::vector<Real> M(static_cast<std::size_t>(m * m));
+        for (int r = 0; r < m; ++r)
+            for (int c = 0; c < m; ++c)
+                M[static_cast<std::size_t>(r * m + c)] =
+                    k == 0 ? Real(1) : stag::detail::minor_det(JiT, n, sets[r], sets[c]);
+        return M;
+    }
     std::vector<Real> C(static_cast<std::size_t>(m * m)), Ci;
     for (int r = 0; r < m; ++r)
         for (int c = 0; c < m; ++c)
@@ -189,7 +214,7 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
         }
         for (std::size_t t = 0; t < piolas.size(); ++t) {
             for (auto& v : Jsum[t]) v /= cnt[t];
-            piolas[t] = piola(Jsum[t].data(), n, k, kind);
+            piolas[t] = piola(Jsum[t].data(), n, k, kind, mapped->is_orthogonal());
         }
     }
 

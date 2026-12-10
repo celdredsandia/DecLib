@@ -78,6 +78,11 @@ enum class FileMode {
  *   shifted by the period, not a copy of plane 0. A polynomial mesh adds
  *   the attribute `degree` and the dataset `nodes` of shape
  *   \f$(n_z, n_y, n_x, n)\f$ with its node grid (stag::PolynomialGeometry).
+ *   A separable analytic map (stag::AnalyticGeometry::separable()) adds
+ *   the attribute `separable` (1) and `vertex_planes_x`, `vertex_planes_y`,
+ *   `vertex_planes_z`, the physical coordinates of its vertex planes. It
+ *   reloads as any analytic mesh (the map passed to load_manifold() is not
+ *   known to be separable).
  *   An analytic mesh saved with stag::AnalyticGeometry::Options::checkpoint_degree
  *   above 2 adds the same `degree` attribute and `nodes` dataset, holding
  *   the nodes of its interpolant of that degree. An analytic map is not
@@ -302,9 +307,12 @@ public:
      * @brief Write an XDMF file at @p path describing this file's meshes and
      *        plottable forms, for ParaView and VisIt.
      *
-     * Each 2D or 3D mesh becomes a co-rectilinear grid (`2DCoRectMesh` or
-     * `3DCoRectMesh`), with a temporal collection when any of its forms is a
-     * time series. Forms stored on vertices (node data) or elements (cell
+     * Each 2D or 3D rectilinear mesh becomes a co-rectilinear grid
+     * (`2DCoRectMesh` or `3DCoRectMesh`; a rectilinear grid through its
+     * vertex planes, `2DRectMesh` or `3DRectMesh`, with irregular layouts or
+     * a separable map), a mapped mesh a curvilinear grid through its saved
+     * vertex images (`2DSMesh` or `3DSMesh`), with a temporal collection
+     * when any of its forms is a time series. Forms stored on vertices (node data) or elements (cell
      * data) become attributes: 0-forms, \f$n\f$-forms and the proxies of
      * ProxyReconstruction. A fiber of rank 3 is written as a vector, other
      * ranks as one scalar per component (`name_0`, `name_1`, ...). Forms of

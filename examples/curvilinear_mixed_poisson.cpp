@@ -7,8 +7,8 @@
 // The mixed form keeps every block sparse: the unknowns are a flux sigma (a
 // primal 1-form) and a potential u (a primal 2-form),
 //
-//     [ s0        d^dagger s1 ] [sigma]   [  0   ]
-//     [ s1 d      0           ] [  u  ] = [ s1 f ]
+//     [ s0        d^dagger s1 ] [sigma]   [   0   ]
+//     [ s1 d      0           ] [  u  ] = [ -s1 f ]
 //
 // with the metric-averaged stars s0 (sparse on primal 1-forms) and s1
 // (diagonal on 2-forms); so -lap u = f with u = 0 on the boundary.
@@ -72,6 +72,7 @@ Result solve(PetscInt N)
     });
     MultiForm b(A->range());
     b[1] = (*s1)(f);
+    b[1].scale(-1); // d^dagger s1 u = s0 delta u, so s1 d sigma = -s1 f gives -lap u = f
 
     auto problem = LinearProblem::create(A, b);
     LinearSolver solver(PETSC_COMM_WORLD, {.prefix = "cmixed_", .rtol = 1e-8});
@@ -107,7 +108,8 @@ int main(int argc, char** argv)
         PetscPrintf(PETSC_COMM_WORLD, "max error of u: %.3e (16x16), %.3e (32x32), rate %.2f\n", coarse.error,
                     fine.error, rate);
         PetscPrintf(PETSC_COMM_WORLD, "outer iterations: %d, %d\n", int(coarse.iterations), int(fine.iterations));
-        if (rate < 1.8 || coarse.iterations > 3 || fine.iterations > 3) {
+        // u holds cell integrals: their error is h^2 times that of the cell averages (second order).
+        if (rate < 3.8 || coarse.iterations > 3 || fine.iterations > 3) {
             PetscPrintf(PETSC_COMM_WORLD, "unexpected convergence\n");
             status = 1;
         }

@@ -7,15 +7,18 @@
 #include <vector>
 
 #include "declib/forms/form.hpp"
+#include "declib/geometry/material.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
+#include "stag/diamond_average.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/small_matrix.hpp"
 
 namespace declib::stag {
 
+using detail::grid_frame;
 using detail::minor_det;
 using detail::solve_small;
 using detail::volume_element;
@@ -504,6 +507,10 @@ const CellField& GridMappedGeometry<Dim>::measure(CellSet cells) const
                 }
                 batch.clear();
                 first.clear();
+                // Barycentric dual cells are patches through the barycentres, not images of reference cells.
+                const bool exact = static_cast<bool>(separable_axes_[0]) &&
+                                   (cells.complex == Complex::Primal ||
+                                    ref_.dual_placement == DualPlacement::ReferenceCentre);
                 for (int i = g.g0[0]; i < g.g0[0] + g.gn[0]; ++i) {
                     const int idx[3] = {i, j, k};
                     double lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
@@ -519,9 +526,18 @@ const CellField& GridMappedGeometry<Dim>::measure(CellSet cells) const
                             (idx[ax] < 0 || idx[ax] >= axes_[ax].N))
                             lo[ax] = hi[ax] = idx[ax] < 0 ? axes_[ax].low() : axes_[ax].high();
                     }
+                    if (exact) {
+                        // A separable map: the product of the 1D lengths.
+                        Real m = 1;
+                        for (int ax = 0; ax < Dim; ++ax)
+                            if ((span >> ax) & 1u) m *= std::abs(separable_axes_[ax](hi[ax]) - separable_axes_[ax](lo[ax]));
+                        a[layout.index(i, j, k, slot)] = m;
+                        continue;
+                    }
                     first.push_back(batch.size());
                     acc.append_cell(span, cells.complex, lo, hi, qx, qw, batch);
                 }
+                if (exact) continue;
                 first.push_back(batch.size());
                 acc.finish(batch);
                 for (int ii = 0; ii < g.gn[0]; ++ii) {
@@ -797,6 +813,25 @@ void GridMappedGeometry<Dim>::grid_jacobian(std::span<const Real> xi, std::span<
                 J[p * Dim * Dim + a * Dim + b] = d;
             }
     }
+}
+
+template <int Dim>
+std::unique_ptr<CellField> GridMappedGeometry<Dim>::pair_average(const Material& material, int ks,
+                                                             Complex straight_host) const
+{
+    if (&material.geometry() != this) throw TypeError("Material: the material lives on another geometry");
+    if (!orthogonal_)
+        throw TypeError(std::string(who_) + ": the diagonal Hodge star takes materials only on orthogonal maps "
+                        "(Options::orthogonal); use the Galerkin, discrete geometric or metric-averaged Hodge star");
+    auto hook = [this](const Real* xi, Real* x, Real& jac, Real* frame) {
+        Real J[Dim * Dim];
+        map(std::span<const Real>(xi, Dim), std::span<Real>(x, Dim));
+        jacobian(std::span<const Real>(xi, Dim), std::span<Real>(J, Dim * Dim));
+        const unsigned all = (1u << Dim) - 1u;
+        jac = std::abs(minor_det(J, Dim, all, all));
+        grid_frame(J, Dim, frame);
+    };
+    return detail::diamond_average<Dim>(*topology_, axes_, material, ks, straight_host, hook);
 }
 
 template class GridMappedGeometry<1>;

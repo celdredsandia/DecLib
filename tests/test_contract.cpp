@@ -571,6 +571,26 @@ TEST(Contract, MgdHodgeStars)
     check_cell_scheme_contract(HodgeOptions::mgd(4), "mgd4", 2);
 }
 
+TEST(Contract, MgdCrossPairedHodgeStars)
+{
+    // The cross-paired MGD star (a solve in each direction, not assemblable)
+    // and the operators built from it, in 1D and 2D, and its cross pairing
+    // P (assembled) on every grid kind.
+    check_cell_scheme_contract(HodgeOptions::mgd(4, GalerkinVariant::CrossPaired), "mgd4 cross", 2);
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& m : mappings)
+            for (const auto& kind : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, kind.periodic, m, 1, PETSC_COMM_WORLD, 1, kind.layout);
+                for (int k = 0; k <= n; ++k) {
+                    const auto S = std::dynamic_pointer_cast<const HodgeStar>(
+                        HodgeStar::create(M->space(k, Orientation::Straight),
+                                          HodgeOptions::mgd(4, GalerkinVariant::CrossPaired)));
+                    check_linear_contract(S->cross_pairing(),
+                                          label(n, m, kind.periodic, kname("mgd4 cross_pairing", k, Orientation::Straight)));
+                }
+            }
+}
+
 TEST(Contract, DiscreteGeometricHodgeStars)
 {
     // The same for the discrete geometric star.

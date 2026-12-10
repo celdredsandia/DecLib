@@ -227,8 +227,9 @@ class HodgeScheme(enum.Enum):
     on orthogonal grids, symmetric up to the pairing signs, and positive definite while the grid is not
     too skewed (checked when the star is built; see :class:`HodgeOptions`)."""
     HIGH_ORDER = "high_order"
-    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at the walls of uniform layouts
-    and closed by symmetric blocks on the shifted layouts; see :class:`HodgeOptions`."""
+    """Order 4 or 6 stars on rectilinear geometries (the SBP variant also on orthogonal maps), symmetrically
+    truncated at the walls of uniform layouts and closed by symmetric blocks on the shifted layouts; see
+    :class:`HodgeOptions`."""
 
 
 class HighOrderVariant(enum.Enum):
@@ -244,7 +245,9 @@ class HighOrderVariant(enum.Enum):
     others, as a tensor product. Sparse from the primal complex only; non-periodic axes need the
     ``uniform_primal`` or ``uniform_dual`` layout, at least 10 cells (order 4), 14 or 18 (order 6,
     ``uniform_primal`` or ``uniform_dual``), and a topology stencil width of 3, 5 or 7. Its dual cochains
-    are norm-weighted values, not dual cell integrals. See :cpp:enumerator:`declib::HighOrderVariant::Sbp`."""
+    are norm-weighted values, not dual cell integrals. On orthogonal maps the Lame coefficients go into the
+    norms (symmetric positive definite on any such map); PAM and FULL need a rectilinear geometry. See
+    :cpp:enumerator:`declib::HighOrderVariant::Sbp`."""
 
 
 class GalerkinVariant(enum.Enum):
@@ -253,8 +256,9 @@ class GalerkinVariant(enum.Enum):
     MASS = "mass"
     """The mass matrix of the basis of the source complex."""
     CROSS_PAIRED = "cross_paired"
-    """The cross-paired star (one MGD basis per complex, joined by a metric-free cross pairing). Not
-    implemented yet: building it raises ``TypeError``."""
+    """The cross-paired star (one MGD basis per complex, joined by the metric-free cross pairing
+    :meth:`HodgeStar.cross_pairing`): a solve in each direction, symmetric in :class:`CrossPairing`,
+    cell integrals on both complexes."""
 
 
 @dataclasses.dataclass
@@ -292,7 +296,8 @@ class HodgeOptions:
     analytic maps; for the discrete geometric star 2, :math:`r + 2` and 5). Ignored by
     :attr:`HodgeScheme.METRIC_AVERAGED`."""
     inverse_rtol: float = 1e-12
-    """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair."""
+    """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair (and of
+    the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`)."""
     inverse_prefix: str = ""
     """PETSc options prefix of that solve."""
 
@@ -393,10 +398,22 @@ class HodgeStar(LinearOperator):
         the inverse, a solve), assemblable, for block formulations and energies. Raises
         ``TypeError`` for the other schemes.
         """
-        impl, sparse = _core.hodge_star_mass(self._impl)
-        if sparse:
+        impl, forward = _core.hodge_star_mass(self._impl)
+        if forward:
             return _Wrapped(self.domain, self.range, impl)
         return _Wrapped(self.range, self.domain, impl)
+
+    def cross_pairing(self) -> LinearOperator:
+        """The cross pairing :math:`P_{ij} = \\int \\tilde W_i \\wedge W_j` of a cross-paired star.
+
+        Mirror of :cpp:func:`declib::HodgeStar::cross_pairing`: from the primal-hosted space of the
+        pair to the dual-hosted one, metric free and assemblable. Raises ``TypeError`` unless the
+        star is :attr:`GalerkinVariant.CROSS_PAIRED`.
+        """
+        impl = _core.hodge_star_cross_pairing(self._impl)
+        primal = self.domain.complex is Complex.PRIMAL
+        p, d = (self.domain, self.range) if primal else (self.range, self.domain)
+        return _Wrapped(p, d, impl)
 
 
 def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | HodgeOptions,
@@ -410,7 +427,9 @@ def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | Hodg
     hosted on the dual complex: point values weighted by :math:`S^T H_c`
     along the axes the partner cells span and by the vertex factor
     :math:`H_n h` along the others, the norm-weighted values its dual
-    cochains are. Mirror of :cpp:func:`declib::star_reduction`.
+    cochains are; this case also runs on orthogonal maps, with the reference
+    weights applied to the pull-back of ``omega``. Mirror of
+    :cpp:func:`declib::star_reduction`.
 
     Parameters
     ----------
@@ -443,6 +462,28 @@ class TopologicalPairing:
         self.left = space
         self.right = space.dual_space()
         self._impl = _core.TopologicalPairing(space._impl)
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.pair(a._impl, b._impl)
+
+
+class CrossPairing:
+    """The cross pairing of the MGD bases, :math:`\\langle a, \\tilde b \\rangle_P = \\int_M R a \\wedge \\tilde R \\tilde b`.
+
+    Mirror of :cpp:class:`declib::CrossPairing`. Pairs ``a`` in ``space`` with ``b`` in
+    ``space.dual_space()`` through the MGD reconstructions of the given order (2, 4 or 6):
+    :math:`\\sum_i s_i (P a)_i \\tilde b_i` with the cross pairing matrix :attr:`matrix` and the
+    signs of :class:`TopologicalPairing`. The cross-paired star is symmetric in it.
+    """
+
+    def __init__(self, space: FormSpace, order: int = 4):
+        self.left = space
+        self.right = space.dual_space()
+        self._impl = _core.CrossPairing(space._impl, order)
+        primal = space.complex is Complex.PRIMAL
+        p, d = (self.left, self.right) if primal else (self.right, self.left)
+        self.matrix = _Wrapped(p, d, self._impl.matrix())
+        """The cross pairing matrix :math:`P`, from the primal-hosted space to the dual-hosted one."""
 
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.pair(a._impl, b._impl)

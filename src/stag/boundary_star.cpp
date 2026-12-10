@@ -203,7 +203,6 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
     };
 
     if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) {
-        if (mapped) throw TypeError("BoundaryHodgeStar: the SBP high-order star needs a rectilinear geometry");
         // Per face: the tensor product over its tangential axes of the edge
         // factor A / h (axes the boundary cell spans) and the vertex factor
         // Hn h (the others), as the domain star of an (n-1)-dimensional grid.
@@ -213,6 +212,103 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
             fe[static_cast<std::size_t>(a)] = sbp_factor(G[a], order, true);
             fv[static_cast<std::size_t>(a)] = sbp_factor(G[a], order, false);
         }
+        if (mapped) {
+            // Orthogonal maps: as the domain star (HighOrderStar::build_sbp_metric),
+            // S^T diag(Hc w) S along the spanned tangential axes and Hn h w
+            // along the others, w = prod L_a (other tangential axes) / prod
+            // L_a (spanned axes) at each point of the wall.
+            if (!geometry.is_orthogonal())
+                throw TypeError("BoundaryHodgeStar: the SBP high-order star needs a rectilinear geometry or an "
+                                "orthogonal map");
+            std::array<SbpPointMap, 3> pm;
+            for (int a = 0; a < n; ++a) pm[static_cast<std::size_t>(a)] = sbp_point_map(G[a], order);
+            auto wrap = [&](int a, int q) {
+                const int c = static_cast<int>(pm[static_cast<std::size_t>(a)].points.size());
+                return ((q % c) + c) % c;
+            };
+            for (const auto& b : d.pairs) {
+                int t[2] = {0, 0};
+                tangential(b.nb, t);
+                const PetscInt row = index_of(b.axes, b.p);
+                // The joint points (S point along spanned tangential axes, the
+                // cell's vertex along the others) with their S weights.
+                std::array<std::vector<std::pair<int, Scalar>>, 2> lists;
+                for (int j = 0; j < m; ++j) {
+                    const int a = t[j];
+                    if ((b.axes >> a) & 1u) {
+                        const int N = G[a].N;
+                        for (const auto& [q, w] : pm[static_cast<std::size_t>(a)].reads[static_cast<std::size_t>(
+                                 ((b.p[a] % N) + N) % N)]) {
+                            int qq = q;
+                            if (G[a].periodic) qq = b.p[a] + ((q - b.p[a]) % N + N + N / 2) % N - N / 2;
+                            lists[static_cast<std::size_t>(j)].emplace_back(qq, w);
+                        }
+                    } else
+                        lists[static_cast<std::size_t>(j)] = {{b.p[a], Scalar(1)}};
+                }
+                if (m == 1) lists[1] = {{0, Scalar(1)}};
+                std::vector<Real> xi;
+                std::vector<std::array<int, 2>> qs;
+                std::vector<Scalar> sw;
+                for (const auto& e1 : lists[1])
+                    for (const auto& e0 : lists[0]) {
+                        const int q[2] = {e0.first, e1.first};
+                        std::array<Real, 3> x{};
+                        x[static_cast<std::size_t>(b.nb)] = G[b.nb].vertex(b.p[b.nb]);
+                        for (int j = 0; j < m; ++j) {
+                            const int a = t[j];
+                            x[static_cast<std::size_t>(a)] =
+                                (b.axes >> a) & 1u
+                                    ? pm[static_cast<std::size_t>(a)].points[static_cast<std::size_t>(wrap(a, q[j]))].x
+                                    : G[a].vertex(q[j]);
+                        }
+                        for (int a = 0; a < n; ++a) xi.push_back(x[static_cast<std::size_t>(a)]);
+                        qs.push_back({q[0], q[1]});
+                        sw.push_back(e0.second * e1.second);
+                    }
+                std::vector<Real> J;
+                ev.jacobian(xi, J);
+                for (std::size_t iq = 0; iq < qs.size(); ++iq) {
+                    Scalar w = sw[iq];
+                    for (int j = 0; j < m; ++j) {
+                        const int a = t[j];
+                        Real l = 0;
+                        for (int i = 0; i < n; ++i) {
+                            const Real v = J[iq * static_cast<std::size_t>(n * n) + static_cast<std::size_t>(i * n + a)];
+                            l += v * v;
+                        }
+                        l = std::sqrt(l);
+                        if ((b.axes >> a) & 1u)
+                            w *= pm[static_cast<std::size_t>(a)].points[static_cast<std::size_t>(wrap(a, qs[iq][j]))].hc /
+                                 (G[a].h * l);
+                        else
+                            w *= fv[static_cast<std::size_t>(a)].w[static_cast<std::size_t>(qs[iq][j])] * l;
+                    }
+                    // The cells the point reads along the spanned axes.
+                    std::array<std::vector<std::pair<int, Scalar>>, 2> cols;
+                    for (int j = 0; j < 2; ++j) {
+                        if (j >= m) {
+                            cols[static_cast<std::size_t>(j)] = {{0, Scalar(1)}};
+                            continue;
+                        }
+                        const int a = t[j];
+                        if ((b.axes >> a) & 1u) {
+                            const int pw = wrap(a, qs[iq][j]), shift = qs[iq][j] - pw;
+                            for (const auto& [e, sv] : pm[static_cast<std::size_t>(a)].points[static_cast<std::size_t>(pw)].edges)
+                                cols[static_cast<std::size_t>(j)].emplace_back(e + shift, sv);
+                        } else
+                            cols[static_cast<std::size_t>(j)] = {{b.p[a], Scalar(1)}};
+                    }
+                    for (const auto& c1 : cols[1])
+                        for (const auto& c0 : cols[0]) {
+                            int p[3] = {b.p[0], b.p[1], b.p[2]};
+                            p[t[0]] = c0.first;
+                            if (m == 2) p[t[1]] = c1.first;
+                            add(row, index_of(b.axes, p), w * c0.second * c1.second);
+                        }
+                }
+            }
+        } else
         for (const auto& b : d.pairs) {
             int t[2] = {0, 0};
             tangential(b.nb, t);

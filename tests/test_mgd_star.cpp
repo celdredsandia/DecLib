@@ -11,19 +11,18 @@
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "mapped_common.hpp"
+#include "mgd_common.hpp"
 #include "stag/global_index.hpp"
 #include "stag/mgd_basis.hpp"
 #include "stag/reference_grid.hpp"
 
 using namespace declib;
 using namespace declib::test::mapped;
+using namespace declib::test::mgd;
 using stag::AxisGrid;
 using stag::detail::AxisBasis;
 
 namespace {
-
-constexpr std::array<bool, 3> all_periodic{true, true, true};
-constexpr std::array<bool, 3> all_bounded{false, false, false};
 
 // sum_l (x_l - c)^d w_l against a reference value, for polynomial checks.
 Real pw(Real x, Real c, int d) { return std::pow(x - c, d); }
@@ -178,7 +177,12 @@ TEST(MgdHodgeStar, Options)
     EXPECT_THROW((void)HodgeStar::create(V, bad), TypeError);
     bad.order = 8;
     EXPECT_THROW((void)HodgeStar::create(V, bad), TypeError);
-    EXPECT_THROW((void)HodgeStar::create(V, HodgeOptions::mgd(4, GalerkinVariant::CrossPaired)), TypeError);
+    // The cross-paired star: a solve in each direction.
+    EXPECT_EQ(HodgeStar::create(V, HodgeOptions::mgd(4, GalerkinVariant::CrossPaired))->name(),
+              "star1_galerkin4_cross");
+    EXPECT_EQ(HodgeStar::create(M->space(1, Orientation::Twisted), HodgeOptions::mgd(6, GalerkinVariant::CrossPaired))
+                  ->name(),
+              "star1_galerkin6_cross_inv");
     // An axis needs at least `order` cells.
     EXPECT_THROW((void)HodgeStar::create(test::make_manifold(2, 5, true)->space(0, Orientation::Straight),
                                          HodgeOptions::mgd(6)),
@@ -195,6 +199,12 @@ TEST(MgdHodgeStar, Options)
     EXPECT_NO_THROW((void)HodgeStar::create(B->space(0, Orientation::Straight), HodgeOptions::mgd()));
     EXPECT_THROW((void)HodgeStar::create(B->space(0, Orientation::Twisted), flipped(HodgeOptions::mgd(), 2)),
                  TypeError);
+    // The cross-paired star uses both bases.
+    EXPECT_THROW((void)HodgeStar::create(B->space(0, Orientation::Straight),
+                                         HodgeOptions::mgd(4, GalerkinVariant::CrossPaired)),
+                 TypeError);
+    EXPECT_THROW((void)CrossPairing::create(B->space(0, Orientation::Straight), 4), TypeError);
+    EXPECT_NO_THROW((void)CrossPairing::create(B->space(0, Orientation::Straight), 2));
     // mass(): the sparse star of the pair, from either direction.
     const auto s = HodgeStar::create(V, HodgeOptions::mgd());
     const auto r = HodgeStar::create(s->range(), HodgeOptions::mgd());
@@ -206,54 +216,6 @@ TEST(MgdHodgeStar, Options)
     EXPECT_THROW((void)HodgeStar::create(V, HodgeScheme::Diagonal)->mass(), TypeError);
 }
 
-namespace {
-
-// The geometries of the identity tests, with at least `order` cells per axis.
-struct Case {
-    const char* name;
-    std::function<std::shared_ptr<const DiscreteManifold>(int, const GridMapping&, PetscInt)> make;
-};
-
-std::vector<Case> cases()
-{
-    auto box = [](test::AxisLayout l, bool periodic) {
-        return [l, periodic](int n, const GridMapping& m, PetscInt N) {
-            if (!periodic && test::is_shifted(l)) N = std::max<PetscInt>(N, stag::shifted_layout_min_cells);
-            return test::make_box_manifold(n, {N, N + 1, N}, {1.3, 0.8, 1.1},
-                                           periodic ? all_periodic : all_bounded, m, 1, {l, l, l});
-        };
-    };
-    return {
-        {"periodic", box(test::AxisLayout::UniformPrimal, true)},
-        {"bounded uniform primal", box(test::AxisLayout::UniformPrimal, false)},
-        {"bounded uniform dual", box(test::AxisLayout::UniformDual, false)},
-        {"bounded shifted both", box(test::AxisLayout::ShiftedBoth, false)},
-        {"analytic perturbed periodic",
-         [](int n, const GridMapping& m, PetscInt N) {
-             const Perturbed pm{n, 0.06};
-             return analytic_manifold(n, all_periodic, [&](auto& o) {
-                 o.map = pm.map();
-                 o.jacobian = pm.jacobian();
-             }, {N, N, N}, m);
-         }},
-        {"analytic annulus",
-         [](int n, const GridMapping& m, PetscInt N) {
-             if (n == 1)
-                 return analytic_manifold(
-                     1, all_bounded,
-                     [&](auto& o) {
-                         o.map = per_point(1, [](const Real* xi, Real* x) { x[0] = xi[0] + 0.1 * xi[0] * xi[0]; }, 1);
-                     },
-                     {N, N, N}, m);
-             return analytic_manifold(n, all_bounded, [&](auto& o) {
-                 annulus(n, o);
-                 o.map = polar(n);
-             }, {N, N, N}, m);
-         }},
-    };
-}
-
-} // namespace
 
 // Orders 4 and 6, both sparse directions of every pair, every geometry kind:
 // star star = (-1)^{k(n-k)}, <a, *b> = <b, *a> and <a, *a> > 0 (the mass
@@ -489,46 +451,6 @@ TEST(MgdHodgeStar, WeightedIntegrals1D)
 }
 
 namespace {
-
-FormFunction product_sine(int n, Real c, Real factor)
-{
-    return [=](std::span<const Real> x, std::span<Scalar> v) {
-        Real u = factor;
-        for (int a = 0; a < n; ++a) u *= std::sin(test::pi * x[a] + c);
-        v[0] = u;
-    };
-}
-
-// The bounded geometries of the Poisson tests on [0, 1]^n (or the annulus).
-std::shared_ptr<const DiscreteManifold> poisson_manifold(int which, int n, PetscInt N, const GridMapping& m)
-{
-    const std::array<PetscInt, 3> nn{N, N, N};
-    const Perturbed pm{n, 0.06};
-    switch (which) {
-    case 0: return test::make_manifold(n, N, false, m);
-    case 1: return test::make_manifold(n, N, false, m, 1, PETSC_COMM_WORLD, 1, test::AxisLayout::UniformDual);
-    case 2: return test::make_manifold(n, N, false, m, 1, PETSC_COMM_WORLD, 1, test::AxisLayout::ShiftedBoth);
-    case 3:
-        return analytic_manifold(n, all_bounded, [&](auto& o) {
-            o.map = pm.map();
-            o.jacobian = pm.jacobian();
-        }, nn, m);
-    case 4: return polynomial_manifold(n, all_bounded, pm.map(), [&](auto& o) { o.degree = 3; }, nn, m);
-    case 6: return polynomial_manifold(n, all_bounded, pm.map(), [&](auto& o) { o.degree = 5; }, nn, m);
-    default:
-        return analytic_manifold(n, all_bounded, [&](auto& o) {
-            annulus(n, o);
-            o.map = polar(n);
-        }, nn, m);
-    }
-}
-
-const char* poisson_name(int which)
-{
-    static const char* names[] = {"uniform primal", "uniform dual", "shifted both", "analytic perturbed box",
-                                  "CG3 perturbed box", "analytic annulus", "CG5 perturbed box"};
-    return names[which];
-}
 
 // Poisson for 0-forms with MGD stars: -d~ star_1 d u = star_0 f with both
 // stars sparse from the complex of u (an assembled matrix). Primal-hosted:

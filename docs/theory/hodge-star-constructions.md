@@ -5,7 +5,7 @@ This page sets out the ways to build one from a basis on each grid, when
 those ways give the same matrix, and why a star of order higher than two
 cannot be sparse, symmetric and a map between cell integrals all at once on
 a curvilinear or bounded grid. It ends with where each star of DecLib++
-sits, including the ones that are not implemented yet. The stars themselves are described in
+sits. The stars themselves are described in
 {doc}`../user-guide/linear-operators`.
 
 ## Setting
@@ -320,22 +320,21 @@ dual cochains hold.
   - cell pairing
   - norm-weighted values
   - 3 at order 4, 4 at order 6 (0-forms)
-* - Galerkin, orders 4 and 6, `Mass` (not implemented yet)
+* - Galerkin, orders 4 and 6, `Mass`
   - mass
   - yes
   - cell pairing
   - basis-weighted integrals
   - 4 and 6
-* - Galerkin, `CrossPaired` (not implemented yet)
+* - Galerkin, `CrossPaired`
   - projection
   - no
   - cross pairing
   - cell integrals
-  - 4 and 6
+  - 4 and 6 (dual-hosted; metric side through the mass system)
 ```
 
-The orders of the stars that are not implemented yet come from one- and
-two-dimensional studies. For every scheme with a sparse star, only one star of each primal-dual pair is the sparse matrix.
+For every scheme with a sparse star, only one star of each primal-dual pair is the sparse matrix.
 The other is its exact inverse up to sign, applied by a solve, so that
 $\star\star = (-1)^{k(n-k)}$ holds as it does under exact commuting.
 
@@ -432,9 +431,24 @@ problem set up with the de Rham map of the dual grid is first order; with
 $A$ applied to edge integrals it is of order 2 and 3; with the point
 reduction (`star_reduction`) it is of order 3 and 4.
 
+On an orthogonal map, $J = R\,\mathrm{diag}(L)$, the construction carries
+over on the reference grid: the Lamé coefficients enter as diagonal weights
+between the two $S$ factors,
+$\prod_{a \in T} H_{c,a}/(h_a L_a) \prod_{a \notin T} H_{v,a}\, h_a L_a$ at
+the points of the stencil, so the star stays symmetric positive definite
+with no check on the map, and its dual cochains are norm-weighted values of
+the pull-back. It stays in the corner of the mass star in the table above,
+and the Poisson problem on an annulus keeps orders 3 and 4. A deconvolution
+star with a varying metric weight is a reduction star: its symmetric part,
+or the split $w^{1/2} D D w^{1/2}$, falls to second order already on a
+stretched one-dimensional grid, which is why `Pam` and `Full` stay
+rectilinear. On a map that is not orthogonal the off-diagonal metric terms
+would couple the $S$ factors of different axes, and the star would need a
+positivity check like the metric-averaged star.
+
 ### The mimetic Galerkin difference stars
 
-Not implemented yet. The Galerkin star at orders 4 and 6 replaces the
+The Galerkin star at orders 4 and 6 replaces the
 Whitney forms by the mimetic Galerkin difference (MGD) basis of Eldred and
 Le Roux (2018, 2019), on rectilinear and mapped grids.
 
@@ -466,8 +480,8 @@ of the de Rham map on the other side.
 an MGD basis on each grid. With the primal grid carrying the metric it is
 $P^{-T} M$, and with the dual grid carrying it $\tilde M^{-1} P$, up to the
 pairing signs. Both grids hold cell integrals, to order $p + 1$ or better
-away from walls (about 3 in the rows next to a wall at order 4, in a
-one-dimensional study), so de Rham data and every operator that reads
+away from walls (order 4 in the rows next to a wall at orders 4 and 6, as
+measured in the library's tests), so de Rham data and every operator that reads
 cochains as integrals work on both sides. It is symmetric positive definite in the cross pairing on every
 grid. In the cell-by-cell pairing it is symmetric only on uniform periodic
 grids and at $p = 1$: next to a wall its relative asymmetry in a

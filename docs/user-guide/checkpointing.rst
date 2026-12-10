@@ -200,8 +200,9 @@ the datasets of the HDF5 file without copying them:
 
 - every 2D or 3D mesh becomes a co-rectilinear grid (``2DCoRectMesh`` or
   ``3DCoRectMesh``), or a rectilinear grid listing its vertex planes
-  (``2DRectMesh`` or ``3DRectMesh``) when an axis has uniform dual cells,
-  or, for a mapped geometry, a curvilinear grid (``2DSMesh`` or
+  (``2DRectMesh`` or ``3DRectMesh``) when an axis has uniform dual cells
+  or the map is separable (:cpp:func:`declib::stag::AnalyticGeometry::separable`),
+  or, for any other mapped geometry, a curvilinear grid (``2DSMesh`` or
   ``3DSMesh``) whose points are the saved vertex coordinates (curved cells
   are drawn with straight edges between their vertices), with a temporal
   collection when any of its forms is a time series;
@@ -264,7 +265,10 @@ the library knows is refused; files of version 1, which predate the
   last plane is the image of plane :math:`N`, not a copy of plane 0); a
   polynomial mesh also has ``degree`` and a dataset ``nodes`` of shape
   (:math:`pN_z+1`, :math:`pN_y+1`, :math:`pN_x+1`, n) with all its
-  coordinate nodes;
+  coordinate nodes; a separable analytic map adds ``separable`` (1) and
+  ``vertex_planes_x``, ``vertex_planes_y``, ``vertex_planes_z``, the
+  physical coordinates of its vertex planes (it reloads as any analytic
+  mesh: the map passed to ``load_manifold()`` is not known to be separable);
 - ``/forms/<form>`` is a group whose attributes give the form's mesh and
   type, with one dataset per stratum named after the primal cells that
   store the values (``vertex``, ``edge_x``, ..., ``face_xy``, ...,
