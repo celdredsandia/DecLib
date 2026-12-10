@@ -174,6 +174,14 @@ for `Ĩ ∧ (·)` on twisted 1-forms in 2D, and its PV compatibility
    interior edge) use q of the interior edge only, and for pairs of wall
    edges use the mean of q over that wall loop. Then **all three hold to
    round-off** (box, stretched box, off-centre, channel with two loops).
+   Chris's alternative (2026-12-09), local instead of the loop mean: q is
+   a twisted 0-form, so it has natural data on the extended boundary dual
+   vertices (the wall-edge midpoints), set from the initial condition
+   like the zero wall flux. Using those boundary values in the wall-wall
+   pairs keeps all three exact when they are **one constant per wall
+   loop** (verified, `q_boundary.py`); boundary values that vary along a
+   wall keep energy and PV compatibility but let the total circulation
+   drift (relative tendency 5e-4 to 4e-3 in the test).
 7. **Bounded products in general** follow one rule, verified for the
    Whitney twisted × twisted product (2D, both mappings) and the adjoint
    straight × twisted product (1D, both mappings):
@@ -383,7 +391,12 @@ wrapping), as for the solvers.
 ## G. Walls for TRiSK
 
 Both mappings get all three properties (C.5, C.6); they need different
-closures.
+closures. Chris chose (2026-12-09) `straight_on_primal` as the primary
+TRiSK mapping, since the mass flux, a twisted (n−1)-form, then takes its
+no-flux condition directly as data on the extended dual boundary; both
+mappings are kept and compared, because TRiSK with boundaries is not a
+settled scheme in the literature. G.2 is therefore the primary closure and
+G.1 the alternative.
 
 ### G.1 Mapping I (`twisted_on_primal`)
 
@@ -418,10 +431,24 @@ compatibility next to walls (K.2).
   (default ghost data).
 - **R, W** from F.1 and F.2 on the half and quarter dual cells, all edges
   dynamic, W antisymmetric on the full edge set.
-- **Q** with the Kelvin wall rule of C.6 (`QWallRule::Kelvin`): pairs
-  with exactly one wall edge use q of the other edge; pairs of wall edges
-  use the mean of q over their wall loop (`Plain` keeps Q^TE and loses
-  total circulation; K.3). This keeps antisymmetry and `Q(1) = W`.
+- **Boundary q**: q̃ is a twisted 0-form, so its natural data live on the
+  extended boundary dual vertices (wall-edge midpoints), like the wall
+  flux. They are set once from the initial condition and held fixed.
+- **Q** with a Kelvin wall rule (C.6): pairs with exactly one wall edge
+  use q of the other (interior) edge; pairs of wall edges use
+  - `QWallRule::BoundaryData` (proposed default): the boundary q values,
+    which must be one constant per wall loop for exact total circulation
+    (checked when Q is built; varying values are allowed with a
+    documented circulation drift, K.3);
+  - `QWallRule::LoopMean`: the mean of the current q over the wall loop
+    (exact for any data, non-local along each wall);
+  - `QWallRule::Plain`: Q^TE everywhere (total circulation not conserved).
+  All three keep antisymmetry and `Q(1) = W` (with boundary q = 1 when
+  q ≡ 1).
+- **Grid mapping docs**: `grid_mapping.hpp` and the structured-grids page
+  call `twisted_on_primal()` "the TRiSK convention"; that wording changes
+  to describe both TRiSK layouts (walls through mass points vs walls
+  through normal-velocity points).
 
 ### G.3 Hodge stars
 
@@ -593,17 +620,20 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 
 ## K. Open questions, with suggested defaults
 
-1. **Mappings for TRiSK.** Support both grid mappings (each with its own
-   wall closure, G.1/G.2) or only `twisted_on_primal`? *Default: both; the
-   docs recommend `twisted_on_primal` for walls because its closure
-   needs no non-local q.*
+1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
+   with `straight_on_primal` primary (no flux as data on the extended dual
+   boundary); the two wall closures are compared, since TRiSK with
+   boundaries is not settled in the literature.*
 2. **Mapping I wall circulation.** Advance `u_b` by `−d_∂ B_w` (Kelvin;
    all three properties) or hold it at zero (MPAS-style; PV compatibility
    lost next to walls)? *Default: advance it; `u_b = 0` as an option.*
-3. **Mapping II Q wall rule.** The Kelvin rule (q of the interior edge;
-   per-wall-loop mean of q for wall–wall pairs, a short non-local sum
-   along each wall) or plain Q^TE (total circulation not conserved)?
-   *Default: Kelvin, `Plain` as an option.*
+3. **Mapping II Q wall rule.** For wall–wall pairs: boundary q data
+   (Chris's suggestion; local, exact Kelvin only if constant along each
+   wall loop), the per-loop mean of q (exact always, non-local), or plain
+   Q^TE (no Kelvin)? When the boundary q data vary along a wall: allow
+   with the drift documented, or `TypeError`? *Default: `BoundaryData`
+   as the default rule, varying data allowed and documented,
+   `LoopMean` and `Plain` as options.*
 4. **Base cup of `AdjointCup`.** `Symmetrized` (graded self-adjoint,
    second order) or `Plain` (associative, first order in mixed degrees)?
    *Default: `Symmetrized`, both offered.*
