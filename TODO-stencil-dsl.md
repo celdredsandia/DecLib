@@ -19,8 +19,8 @@ elimination of temporaries for `ComposedOperator`s, and which gives
 derivatives and adjoints of what it compiles (tangent, adjoint and
 second-order kernels, the pieces of PDE-constrained optimization). Devito
 and Bricks are related efforts; XLA and MLIR are to be assessed as parts of
-the toolchain. A separate plan (`TODO-differentiable-operators.md`, in
-preparation) covers differentiation of operators and composed operators at
+the toolchain. A separate plan (`TODO-differentiable-operators.md`, pull
+request #98) covers differentiation of operators and composed operators at
 the level of the expression graph and its use in time stepping; section H
 states the interface between the two.
 
