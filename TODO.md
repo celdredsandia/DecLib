@@ -406,8 +406,11 @@ discontinuity and switch the weights off there.
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order
   6 averages it to sixth order on pencils (done). Left: the sixth-order
   product on block stencils (from the degree-4 polynomial of level 2; plan
-  step 7), and near walls and irregular cells, where it falls back to the
-  fourth-order one.
+  step 7), near walls and irregular cells, where it falls back to the
+  fourth-order one, and with face bounds, where it is off because clipping
+  its terms near vacuum broke the mixing-ratio cell bounds (3D
+  Limiter.HighVelocityOrdersKeepTheBounds; a bound-preserving way to limit
+  terms that reach two cells away is open).
 - The Lie derivative of a top-degree form, d i_X α, converges more slowly
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.

@@ -380,8 +380,8 @@ struct ExtrusionOptions {
      * and density is also computed to fourth order, and with order 6 on
      * pencil stencils to sixth order (from the targets two away along the
      * cell's axes and, for cells spanning two axes, the diagonal ones;
-     * fourth order near walls and next to irregular cells, and on block
-     * stencils). Near a non-periodic boundary the interpolation falls back
+     * fourth order near walls and next to irregular cells, on block
+     * stencils, and with a face bound). Near a non-periodic boundary the interpolation falls back
      * to lower orders.
      */
     int velocity_order = 2;

@@ -540,7 +540,10 @@ side along each axis of :math:`\sigma`, plus the four diagonal ones), and
 the velocity at the extra targets is interpolated to fourth order, which
 keeps the stencil width. Where those targets are not all full uniform
 cells (next to walls and on irregular cells) the product falls back to
-fourth order. Near a non-periodic boundary, stencils that would leave the full
+fourth order. Schemes with a face bound (``FaceBound::Positive``) keep the
+fourth-order product: near vacuum, clipping the sixth-order terms' part of
+a mixing ratio's correction pushed the ratios leaving nearly empty cells
+to the ends of the ratio interval and broke the cell bounds. Near a non-periodic boundary, stencils that would leave the full
 cells fall back to lower orders. Every velocity order keeps the centered
 scheme bilinear, so its adjoint stays exact and energy-conserving advection
 still conserves energy. The scheme's ``stencil_width`` grows to 3

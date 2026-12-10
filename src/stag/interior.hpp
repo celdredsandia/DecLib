@@ -19,7 +19,8 @@
 //   <u a> = <u><a> + sum_{c spanned by T} h_c^2 / 12 d_c<u> d_c<a> + O(h^4),
 //
 // with the derivatives from central differences of the neighbouring targets,
-// and at order 6 on pencils to sixth order (see make_plan()).
+// and at order 6 on pencils without a face bound to sixth order (see
+// make_plan()).
 #pragma once
 
 #include <memory>

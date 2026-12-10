@@ -1178,6 +1178,14 @@ KOKKOS_INLINE_FUNCTION bool product6_axis(const IxGrid& g, const IxGroup& gr, co
 // correction); u_0 of the main term keeps order 6. Each correction term is
 // c (Lu . u)(La . a) with vectors Lu, La over the targets.
 //
+// With a face bound the product stays fourth order (with velocities of the
+// velocity order, as before the sixth-order terms): those terms reach
+// targets two cells away, and near vacuum clipping their part of a mixing
+// ratio's correction drove the outflow ratios of nearly empty cells to the
+// ends of the ratio interval, which broke the cell bounds. The choice
+// depends on the scheme only, so a carrier and its ratio keep the same
+// fluxes.
+//
 // With FaceBound::Positive the correction is scaled by the largest theta
 // that keeps the effective face value a_0 + theta P / u_0 within [0, kappa
 // a_up], P the correction. With a mixing ratio the weights are those of the
@@ -1238,7 +1246,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         axl[nax] = ax;
         ip[nax] = add_target(ax, 1, -1, 0);
         im[nax] = add_target(ax, -1, -1, 0);
-        six[nax] = product6_axis(g, gr, p, ax);
+        six[nax] = g.bound == BoundNone && product6_axis(g, gr, p, ax);
         ++nax;
     }
     for (int s2 = 0; s2 < nax; ++s2) {
@@ -1277,7 +1285,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
     // Velocity samples: the targets at the velocity order, or with the
     // sixth-order correction u_0 at order 6 and the corrections' samples
     // (every target, order 4) after it.
-    const bool split = g.product == 2 && nax > 0;
+    const bool split = g.product == 2 && (six[0] || six[1]);
     P.nu = split ? P.n + 1 : P.n;
     auto ucor = [split](int r) { return split ? r + 1 : r; };
     for (int qv = 0; qv < P.nu; ++qv) {

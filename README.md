@@ -124,7 +124,7 @@ Implemented and tested on CPU (OpenMP backend):
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
-  or 6 (order 6 with a sixth-order product on pencils), so WENO3 and WENO5
+  or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5
   reach third and fifth order and TENO6 and WENO-CU6 sixth. The reconstructions
   read rows of cells along each swept axis (pencils) or multi-dimensional
   blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and

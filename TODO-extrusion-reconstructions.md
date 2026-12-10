@@ -539,7 +539,8 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    1e-7/1e-8 (to confirm, see `TODO.md`). The sixth-order product applies
    at velocity order 6 on pencils, up to 13 targets with fourth-order
    velocities at the extra ones (stencil width unchanged); it falls back to
-   fourth order near walls and irregular cells, and on blocks (moved to
+   fourth order near walls and irregular cells, with face bounds (it broke
+   the mixing-ratio cell bounds near vacuum), and on blocks (moved to
    step 7). Results: `FINDINGS.md` section 3 (TENO6/TENO8 with a tiny
    epsilon best so far; the domain-mean epsilon is wrong for TENO and CU6;
    cutoff variants indistinguishable; TENO8's wall rates erratic).

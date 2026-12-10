@@ -369,7 +369,9 @@ for `i_X`), so its wall behaviour needs a look before step 9 keeps it.
   stay as the WENO ones until step 9 (decision N.4); the study specs pass
   `eps=1e-40` or `@1e-30`.
 - The sixth-order product makes velocity order 6 sixth order on pencils
-  for every degree; blocks keep the fourth-order product until step 7.
+  for every degree; blocks keep the fourth-order product until step 7,
+  and so do schemes with a face bound (clipping the sixth-order terms near
+  vacuum broke the mixing-ratio cell bounds in 3D).
 
 ## Notes on the tools
 

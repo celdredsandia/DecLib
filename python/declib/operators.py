@@ -1149,7 +1149,10 @@ class ExtrusionScheme:
         difference of neighbouring densities. See
         :cpp:member:`declib::ExtrusionOptions::weno_epsilon`.
     velocity_order : int
-        Order of the centered velocity interpolation: 2, 4 or 6.
+        Order of the centered velocity interpolation: 2, 4 or 6. Above 2 the
+        product of velocity and density is averaged to fourth order, and with
+        6 on pencil stencils without a face bound to sixth order
+        (:cpp:member:`declib::ExtrusionOptions::velocity_order`).
     upwind_switch : UpwindSwitch
         How the upwind and WENO reconstructions blend the reconstructions
         from either side of a face with the velocity :math:`u` there:
