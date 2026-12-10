@@ -595,7 +595,7 @@ adds its results to `FINDINGS.md`:
    linearization with its lift, transposes, `approximate_jacobian_left`,
    contract, Python; pencils and blocks; tests of properties 1 to 3; the
    study driver with the shallow water cases and the baseline without a
-   reference. **Done** (branch `claude/well-balanced-offset-reference`):
+   reference. **Done** (pull request #101):
    the near-dry shore waits for step 4 (face bounds with a reference), and
    the Lie derivative with a reference throws on forms with cut cells and
    with the adjoint fiber term. Findings (`FINDINGS.md` section 1): lakes
