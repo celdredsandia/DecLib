@@ -375,15 +375,11 @@ q_e^APVM = q_e − τ (u · ∇q)_e
 - Q then depends on u through `q_e^APVM`, so `TriskQ` becomes a
   `NonlinearOperator` of (q̃, u, F̃) with that rule: exact Jacobian
   (the |u| in τ is differentiable away from u = 0, with a small
-  regularization), plus a
-  frozen-coefficient Picard option, as for `LieDerivative`.
+  regularization), plus a frozen-coefficient Picard option, as for `LieDerivative`.
 - Tests: energy exact and enstrophy decreasing for `Apvm` in the shallow
   water tests; `q = 1` kept; total circulation exact with each wall rule;
   convergence of a smooth PV advection test (APVM adds an O(τ) = O(h) term, so the
-  measured order with `Apvm` is expected to be one). A `TriskPotentialVorticity` helper returns
-`q = η / (R h̃)` as a twisted 0-form (pointwise ratio of two straight
-2-forms, the existing pointwise algebra), and Q is a `BilinearOperator`
-(q̃, x̃) ↦ straight 1-form with exact Jacobians in both arguments.
+  measured order with `Apvm` is expected to be one).
 
 **WENO edge reconstruction** (added at Chris's request, 2026-12-09):
 `QEdgeReconstruction::Weno` computes q_e by an upwind-biased WENO
@@ -417,6 +413,12 @@ land), in index space on rectilinear and mapped grids, like the extrusion.
   rule; a PV front advected without the overshoots of `Centered`; order
   3 (WENO3) / 5 (WENO5, capped by the TRiSK operators at 2 overall) on a
   smooth test of the edge values alone.
+
+A `TriskPotentialVorticity` helper returns `q = η / (R h̃)` as a twisted
+0-form (pointwise ratio of two straight 2-forms, the existing pointwise
+algebra). With `Centered` edge values Q is a `BilinearOperator`
+(q̃, x̃) ↦ straight 1-form with exact Jacobians in both arguments; with
+`Apvm` or `Weno` it is the `NonlinearOperator` described above.
 
 ### F.4 Phi: the kinetic energy wedge and the mass flux
 
