@@ -91,9 +91,8 @@ std::string label(const char* name, int n, const GridMapping& m, Orientation o, 
            std::to_string(order);
 }
 
-// A random form with its own seed, different on every rank:
-// test::random_form() restarts the same sequence on every call, so two of
-// its forms on one space are equal.
+// A random form with a seed chosen by the test, different on every rank
+// (reproducible whatever the order of the calls).
 Form rnd(const SpacePtr& space, unsigned long seed)
 {
     Form f = space->zeros();

@@ -99,11 +99,6 @@ and tensor materials; the boundary star and the fast paths.
   between two deconvolution sweeps, several polynomial sweeps per exchange)
   belong to the fast paths. In 3D at order 6 the 2-form matrix has 1881
   entries per row on a map that is not orthogonal.
-- `tests/common.hpp` `random_form()` restarts the same random sequence on
-  every call (and on every rank), so two forms it makes on one space are
-  equal and checks of the kind `<a, A b> = <b, A a>` built on it compare a
-  number with itself. `tests/test_collocation_star.cpp` seeds its forms
-  separately; the older tests should move to distinct seeds too.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
