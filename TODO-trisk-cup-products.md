@@ -29,7 +29,8 @@ Study scripts are in the project files folder, `trisk-study/` (not in the
 repository): `complex2d.py` (2D primal and extended dual complexes with
 walls), `trisk2d.py` (W from R, shallow water tendencies, both grid
 mappings), `whitney2d.py` and `whitney2d_extra.py` (twisted × twisted
-products from Whitney triple forms), `adjoint_cup1d.py` (straight ×
+products from Whitney triple forms), `q_boundary.py` (boundary q in the
+Kelvin wall rule), `adjoint_cup1d.py` (straight ×
 twisted products as pairing adjoints of the cup). Every "measured" or
 "verified" statement below comes from one of them.
 
@@ -386,7 +387,11 @@ water equations of the paper written with these operators,
 periodic and bounded (both mappings), with a short RK4 run showing energy
 and total circulation conserved to time-stepping error and q̃ ≡ 1 kept
 when it starts at 1. Time integration stays in user code (no `TS`
-wrapping), as for the solvers.
+wrapping), as for the solvers. The bounded runs compare the two wall
+closures side by side (both grid mappings, each `QWallRule`): the
+conserved quantities, and the error against reference solutions with
+walls (a coastal Kelvin wave in a channel, a steady geostrophic basin
+state), since neither closure is settled in the literature.
 
 ## G. Walls for TRiSK
 
