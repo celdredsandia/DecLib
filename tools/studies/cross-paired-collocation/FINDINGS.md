@@ -148,10 +148,8 @@ symmetric to round-off, and Poisson converges at rate 3.0 with Dirichlet and wit
 
 ### Not tested
 
-3D, forms of degree 2 in 3D, walls in 2D with cross terms (needs wall rows for the interpolation;
-with the "mean of the two orders" form any one-sided interpolation keeps the symmetry, but the wall
-accuracy of its transpose is open), order 6, materials, MPI. The `col` positivity argument is
-dimension-independent; the measurements are 2D.
+At the time of the first study: 3D, forms of degree 2 in 3D, walls in 2D with cross terms, order 6,
+materials. Section 6 covers these. Still open: MPI.
 
 ## 3. The Codecasa (discrete geometric) star
 
@@ -223,6 +221,212 @@ quadrature mass star with diagonal weights.
 4. **Out under the stated requirements:** reduction stars (not symmetric), symmetrized reduction
    stars (second order), and everything that adds degrees of freedom.
 
+## 6. Three dimensions, order 6, walls and tables (step 1 of the plan, 2026-12-09)
+
+Scripts `axis.py`, `colloc.py` (shared code for 1 to 3 dimensions, every degree, periodic and bounded
+axes), `periodic.py`, `walls.py`, `polynomial.py`; output in `results-periodic.txt`,
+`results-walls.txt`, `results-polynomial.txt`. The per-axis tables come from
+`tools/generate_sbp_star.py`, so the study runs on the library's stiffness-optimized `Sbp` tables.
+Errors are relative max errors against exact cell integrals (Gauss quadrature on every primal and
+dual cell). `'ma'` is the `Averaged` stencil, `'col'` the `Collocated` one, `'split'` is new (6.5).
+
+### 6.1 Periodic maps: every degree, both orders, 3D
+
+2D map as in section 2 (shear 0.5, distortion 0.25). 3D map with shear 0.4 on all three axis pairs
+and distortion 0.2: `det J` down to 0.48, grid lines down to 49 degrees apart.
+
+| star against true dual cochains | N = 16 | 32 | 64 | 128 | rate |
+|---|---|---|---|---|---|
+| 2D, 1-forms, order 4 `'ma'` | 7.5e-3 | 5.4e-4 | 3.6e-5 | 2.3e-6 | 3.98 |
+| 2D, 1-forms, order 6 `'ma'` | 1.7e-3 | 4.0e-5 | 6.8e-7 | 1.1e-8 | 5.97 |
+| 2D, 1-forms, order 6 `'col'` | 1.5e-3 | 3.3e-5 | 5.6e-7 | 8.9e-9 | 5.97 |
+| 2D, 2-forms, order 4 / 6 | 8.5e-4 / 1.1e-4 | 5.6e-5 / 2.0e-6 | 3.5e-6 / 3.2e-8 | 2.2e-7 / 5.1e-10 | 3.99 / 5.98 |
+
+| 3D, `'ma'` | N = 8 | 16 | 32 | 48 | last rate |
+|---|---|---|---|---|---|
+| 0-forms, order 4 / 6 | 1.2e-2 / 4.4e-3 | 9.1e-4 / 1.2e-4 | 6.4e-5 / 2.4e-6 | | 3.84 / 5.65 |
+| 1-forms, order 4 | 4.9e-2 | 6.6e-3 | 5.0e-4 | 1.0e-4 | 3.90 |
+| 1-forms, order 6 | 3.7e-2 | 2.2e-3 | 5.3e-5 | 5.0e-6 | 5.79 |
+| 2-forms, order 4 | 4.9e-2 | 6.8e-3 | 5.2e-4 | 1.1e-4 | 3.88 |
+| 2-forms, order 6 | 3.6e-2 | 2.1e-3 | 5.0e-5 | 4.8e-6 | 5.77 |
+| 3-forms, order 4 / 6 | 9.3e-3 / 3.5e-3 | 9.0e-4 / 1.2e-4 | 6.2e-5 / 2.3e-6 | | 3.87 / 5.74 |
+
+The star is symmetric in `P` to round-off in every row (1e-15 to 2e-14) and is not symmetric in the
+cell-by-cell pairing (3e-5 to 1e-2), as the limit of second order requires. In 3D the grids are
+still short of the asymptotic range at N = 32 (the map has a wavelength of one domain length and 49
+degree cells); the rates keep rising towards 4 and 6.
+
+Problems (`d^T M1 d u + M0 u = M0 f` for 0-forms; `d^T M2 d c + M1 c = M1 R(F)` for 1-forms in 3D):
+
+| | coarse | | fine | rate |
+|---|---|---|---|---|
+| 2D 0-forms, order 4 `'ma'` / `'col'` (N = 32, 64, 128) | 6.1e-5 / 2.2e-4 | 3.9e-6 / 1.4e-5 | 2.4e-7 / 8.9e-7 | 3.99 |
+| 2D 0-forms, order 6 `'ma'` / `'col'` | 2.0e-6 / 8.4e-6 | 3.2e-8 / 1.4e-7 | 5.1e-10 / 2.2e-9 | 5.99 |
+| 3D 0-forms, order 4 `'ma'` / `'col'` (N = 8, 16, 32) | 1.0e-2 / 4.2e-2 | 7.9e-4 / 3.0e-3 | 5.1e-5 / 1.9e-4 | 3.94 / 3.97 |
+| 3D 0-forms, order 6 `'ma'` / `'col'` | 2.9e-3 / 1.6e-2 | 7.9e-5 / 3.9e-4 | 1.4e-6 / 6.9e-6 | 5.79 / 5.81 |
+| 3D curl curl + mass, order 2 | 2.2 | 0.62 | 0.17 | 1.83 |
+| 3D curl curl + mass, order 4 `'ma'` / `'col'` | 0.68 / 0.37 | 6.1e-2 / 3.2e-2 | 4.3e-3 / 2.3e-3 | 3.82 / 3.85 |
+| 3D curl curl + mass, order 6 `'ma'` / `'col'` | 0.31 / 0.20 | 1.1e-2 / 6.0e-3 | 2.0e-4 / 1.2e-4 | 5.72 / 5.66 |
+
+Materials (0-forms, `-div K grad u + u = f`): a smooth scalar `w(x)` and a constant full tensor keep
+the order, 4.00 and 5.98 in 2D, 3.86 to 3.96 and 5.67 to 5.74 in 3D at N = 32.
+
+### 6.2 Positivity of the point stencil in 3D
+
+Smallest eigenvalue of `T` at N = 8 (13 maps, 1-forms and 2-forms, `results-periodic.txt` section 5):
+
+- `'col'` and `'split'` are positive definite on every map, as their construction says.
+- `'ma'` is positive on moderate maps (49 degrees: 0.45 against 0.40 for the smallest eigenvalue of
+  `kappa`) and **goes indefinite in 3D on strongly skewed coarse grids**: at grid lines 17 degrees
+  apart order 6 has -0.013 where `kappa` has 0.027; at 11 degrees both orders are negative; with a
+  distortion at 4 or 2 cells per wavelength it is negative from 18 degrees on. The 2D study had found
+  it positive down to 3.6 degrees. The check of `Averaged` is therefore needed, and in 3D it will
+  refuse grids that the second-order metric-averaged star accepts.
+- The price of `'col'`: on a Cartesian grid its smallest eigenvalue is `1/m` (1/2 for 1-forms in 2D,
+  1/3 for 1- and 2-forms in 3D) where `'ma'` has 1, because the interpolated terms vanish on the
+  highest grid mode.
+
+### 6.3 Stiffness and conditioning
+
+Spectral radius times `h^2` of the 0-form Laplacian `M0^{-1} d^T M1 d` and of curl curl
+`M1^{-1} d^T M2 d`, and the condition number of `M1` (order 4; order 6 in `results-periodic.txt`):
+
+| | `'ma'` | `'col'` | `'split'` | order 2 |
+|---|---|---|---|---|
+| 2D Cartesian: Laplacian / curl curl / cond | 10.9 / 10.9 / 1.36 | 5.4 / 21.8 / 2.12 | 8.2 / 14.5 / 1.48 | 8 / 8 / 1 |
+| 3D Cartesian | 16.3 / 16.3 / 1.36 | 5.4 / 16.3 / 3.11 | 9.1 / 16.3 / 1.91 | 12 / 12 / 1 |
+| 2D map | 21.5 / 14.3 / 7.0 | 12.4 / 29.7 / 7.2 | 15.0 / 21.9 / 7.0 | 15.7 / 10.5 / 5.7 |
+| 3D map | 27.2 / 22.8 / 6.0 | 13.5 / 25.4 / 8.6 | 15.5 / 22.2 / 6.8 | 19.7 / 16.4 / 4.8 |
+
+`'col'` damps the highest modes of `M1` and of `M2`: the 0-form Laplacian is less stiff (a larger
+explicit step for the wave equation), curl curl in 2D is twice as stiff (`M1` in the denominator),
+and the highest grid modes are weighted wrongly, which shows in its 3 to 5 times larger errors for
+0-form problems. Order 6 is about 13 percent stiffer than order 4.
+
+### 6.4 Pairing solves
+
+- **Periodic:** the symbol of `D` lies in `[1, 7/6]` (order 4) and `[1, 1.2417]` (order 6). The
+  Chebyshev polynomial `q` with the smallest `max |1 - x q(x)|` on that interval reaches round-off at
+  degree 10 (2e-15) and 12 (7e-16); degree 8 gives 4e-13 and 8e-12.
+- **Bounded:** `S~` is square, banded and not symmetric next to the walls. Wall rows 5 x 6
+  (`UniformPrimal` 4/2 and `UniformDual` 4/2, bands 4), 7 x 9 (`UniformPrimal` 6/3, bands 6), 9 x 11
+  (`UniformDual` 6/3, bands 8). Condition numbers 2.65, 3.01, 2.80, 4.18, independent of N. Its
+  spectrum is real and positive on three tables and has a small imaginary part (0.13) on
+  `UniformDual` 6/3. A Chebyshev iteration on the interval of the real parts converges on all four
+  to 1e-14 in 22 to 30 iterations, independent of N (24 to 384 cells). So a fixed polynomial of about
+  30 terms serves bounded axes as well; a banded LU along pencils needs one sweep.
+
+### 6.5 Interpolation at walls and a third metric stencil
+
+**Wall rows of the interpolation.** The cross terms interpolate between the vertices and the points
+(centres and wall points) of an axis. `T` is symmetric in the norm `H` only if the two directions
+are adjoint in the norms, `Hc Ixc = (Hn Icx)^T`, the condition O'Reilly and Petersson use for
+their staggered interpolation (so the plan's remark that any one-sided `I` keeps the symmetry was
+wrong on bounded axes). The norms agree as quadratures only to degree `2p - 1`, so both directions
+can be exact at walls to degree `p - 1` only (1 at order 4, 2 at order 6; interior 3 and 5): error
+order `p`, the same as the wall rows of `S` and `S~`.
+
+The conditions leave free parameters, and the choice matters. Taking the block with the smallest
+next-degree residual gave wall rows with large entries, and `'ma'` lost positivity at the walls even
+on a 66 degree map. What works: require the block to have norm 1 from the vertex norm to the point
+norm, `|Hc^{1/2} Ixc Hn^{-1/2}|_2 = 1`, which is the least possible value (constants are
+reproduced) and the value of the interior stencil. The generator takes the solution of the accuracy
+conditions of least weighted norm, `min sum E_kj^2/(Hc_k Hn_j)` with `E = Hc Ixc`, on the SBP block
+grown by one row and column until the norm is 1 (no growth on three tables, 8 x 11 on `UniformDual`
+6/3). With these rows `'ma'` stays above the smallest eigenvalue of `kappa` at walls on all four
+tables down to grid lines 12 degrees apart (2D, `results-walls.txt` section D).
+
+**`'split'` stencil (not in the plan).** Write `kappa = diag(s)/m + kappa_r` with
+`s_A = 1/(kappa^{-1})_AA`; `kappa_r` is positive semidefinite at every point. Put the first part at
+each component's own points and collocate only `kappa_r`. It is positive definite by construction
+like `'col'`, with less damping (smallest eigenvalue 5/9 against 1/3 in 3D Cartesian), stiffness and
+conditioning between the two (6.3), the smallest 2D star error of the three (1.2e-6 against 2.3e-6
+and 1.9e-6 at N = 128, order 4) and the smallest curl curl error in 3D (1.25e-3 against 4.3e-3 and
+2.3e-3). It is not better everywhere: the 3D star of 1-forms at N = 32 has 1.1e-3 against 5.0e-4
+for `'ma'` and 1.4e-3 for `'col'`, and the 0-form problems sit between the two (1.5e-4 against
+5.1e-5 and 1.9e-4). Its stencil is that of `'col'`. A candidate for the `Collocated` step of the
+plan.
+
+### 6.6 Walls
+
+The four tables (`UniformPrimal` and `UniformDual`, 4/2 and 6/3), 1D map `x = s + 0.1 sin(3 s)`, 2D
+map with shear 0.3 and distortion 0.2 (grid lines down to 66 degrees), 3D with shear 0.3 and
+distortion 0.15.
+
+- **Star against true dual cochains:** order 2 (4/2) and 3 (6/3) in the rows next to a wall, 4 and 6
+  in the middle half, for 0-, 1- and 2-forms in 2D with cross terms and both stencils; symmetric in
+  `P` to round-off (1e-15 to 1e-14).
+- **0-form problems** (`-Lap u + u = f`), rates at the finest pair:
+
+  | | 1D | 2D `'ma'` / `'col'` | 3D `'ma'` / `'col'` |
+  |---|---|---|---|
+  | `UniformPrimal` 4/2, Dirichlet | 2.9 | 3.0 / 3.0 | 3.0 / 2.9 |
+  | `UniformPrimal` 4/2, Neumann | 3.3 | 3.0 / 3.0 | 3.2 / 2.9 |
+  | `UniformPrimal` 6/3, Dirichlet | 4.0 | 3.9 / 3.9 | 4.1 / 3.9 |
+  | `UniformPrimal` 6/3, Neumann | 4.0 | 3.9 / 3.9 | 3.7 / 4.0 |
+  | `UniformDual` 4/2, Dirichlet | 3.0 | 3.0 / 3.0 | 2.9 / 2.7 |
+  | `UniformDual` 4/2, Neumann | 3.3 | 3.0 / 3.0 | 2.8 / 2.8 |
+  | `UniformDual` 6/3, Dirichlet | 3.9 | 3.8 / 3.8 | 3.9 / 3.8 |
+  | `UniformDual` 6/3, Neumann | 3.9 | 3.7 / 3.7 | 3.7 / 3.7 |
+
+  Dual-hosted 0-forms in 1D, with ordinary de Rham data on the dual side: 3.1 to 3.2 and 3.9 to
+  4.0 for Dirichlet and Neumann data. The `UniformDual` tables have larger errors than
+  `UniformPrimal` at the same N: 5 to 10 times at 4/2 and 20 to 30 times at 6/3 (3D, N = 40:
+  6.8e-5 against 3.4e-6), where their wall block is also the widest.
+- **1-form problem** (curl curl + mass in 2D, essential tangential data, nonzero at the walls): max
+  norm 1.9 to 2.0 (4/2) and 2.9 to 3.2 (6/3); root mean square 2.4 and 3.5. The half order between
+  the two norms says the error sits in a layer of a few cells at the walls with the amplitude of the
+  wall rows, and the solve does not smooth it as it does for 0-forms. This is the open `Sbp` item of
+  `TODO.md` (1.9 to 2.4 and 3.0 there), now seen with cross terms and with both stencils. A likely
+  reason, not proven: the wall-normal component of a 1-form next to a wall is controlled by the
+  mass term alone (curl does not see its normal variation), so its wall-row error is not divided by
+  a second difference.
+- **Weak boundary term:** `P_0^T d~ F + d^T P_1^T F = sum_a (B_a^T (x) prod_{b != a} Hn_b S~_b) F_a`
+  to round-off (7e-16): the natural data of the weak form are ordinary de Rham integrals over the
+  boundary dual cells, weighted by the tangential pairing.
+- **Nested codifferential:** with the wall rows of the forward star as natural data, the nested
+  `star^{-1} d~ star` equals `-M0^{-1} d^T M1` at interior vertices to round-off (4e-16) and differs
+  at wall vertices by the boundary flux term (O(1)), as it must. The nested Neumann problem, with
+  the wall rows overridden by the data, is `d^T M1' d` with the wall-point weights dropped: it
+  converges at 2.8 to 2.9 (4/2) and 3.0 to 3.6 (6/3) and with cross terms it is not symmetric (5e-3 to
+  2e-2 relative). The symmetric weak form `d^T M1 d` with the boundary term on the right-hand side
+  is the form to document for natural data.
+- **Sizes:** widest wall rows per table (rows x columns): `S~` as in 6.4; vertices to points 4 x 5,
+  5 x 7, 4 x 5, 8 x 11; points to vertices 5 x 7, 7 x 10, 5 x 7, 10 x 13. Minimum cells per bounded
+  axis 10, 14, 10, 18 (`UniformPrimal` 4, 6; `UniformDual` 4, 6), the same as `Sbp`.
+
+### 6.7 Polynomial geometries
+
+2D periodic map sampled as a continuous piecewise polynomial of degree 1 to 5 (`polynomial.py`),
+errors against the cells of that geometry:
+
+| metric source | star of 1-forms, order 4 / 6 | 0-form problem, order 4 / 6 |
+|---|---|---|
+| analytic map | 3.98 / 5.97 | 3.99 / 5.99 |
+| degree 1, element Jacobian | 1.0 / 1.0 | 1.1 / 1.1 |
+| degree 1, grid differences (`grid_jacobian`) | 2.0 / 2.0 | 2.0 / 2.0 |
+| degree 1, differences of the vertex lattice | 2.0 / 2.0 | 3.99 / 5.98 |
+| degree 2, 4, 5, grid differences | 3.98 / 5.97 to 6.01 | 3.99 / 5.98 |
+| degree 3, grid differences | 3.98 / 5.97 | 3.99 / 5.7 (9.4e-10 against 7.1e-10 at N = 128) |
+| degree 3, element Jacobian | 3.95 / 3.2 | 3.3 / 3.1 |
+
+- The plan expected `grid_jacobian()` to keep the order on low-degree geometries. **On degree 1 it
+  does not:** the differences sample the piecewise-linear map between vertices, where it is a
+  two-point average, and the star drops to order 2. Differencing the vertex positions with a wider
+  interpolant restores orders 4 and 6 for 0-form problems only; for forms of degree 1 and above the
+  straight-sided cells themselves are second-order approximations of the smooth cells, and the star
+  between true cochains of the piecewise-linear geometry is order 2 whatever metric is used.
+- From degree 2 on, `grid_jacobian()` gives the rates of the analytic map on these grids, with the
+  same star errors and 0-form errors within a factor of 2 at order 6. The
+  element Jacobian does not (degree 3 at order 6: 3.1), so the metric must come from
+  `grid_jacobian()`, as decided.
+
+### 6.8 Not tested
+
+MPI, bundle-valued forms, tensor materials at walls, the boundary star, piecewise-constant
+materials, the nested Dirichlet problem for dual-hosted forms in more than one dimension, order 6
+in 3D beyond N = 48 (periodic) and N = 40 (walls).
+
 ## References
 
 Fetched or confirmed by search in this session unless marked (m), which are cited from memory.
@@ -257,3 +461,10 @@ Fetched or confirmed by search in this session unless marked (m), which are cite
 - `star1d.py`, `results-1d.txt`: 1D periodic map; diagonal, reduction, symmetrized and cross-paired stars.
 - `star2d.py`, `results-2d.txt`: 2D periodic skewed map; the two versions of `T`, Poisson, Maxwell eigenvalues, positivity, the affine case. `--quick` runs smaller grids.
 - `walls1d.py`, `results-walls1d.txt`: 1D bounded map with the 4/2 SBP block.
+- `axis.py`, `colloc.py`: shared code of section 6 (per-axis operators from `tools/generate_sbp_star.py`; stars, pairings and exact cochains in 1 to 3 dimensions).
+- `periodic.py`, `results-periodic.txt`: periodic maps in 2D and 3D, every degree, orders 4 and 6, materials, positivity, stiffness, the periodic pairing solve.
+- `walls.py`, `results-walls.txt`: the four wall tables; 1D to 3D with cross terms, nested forms, positivity at walls.
+- `polynomial.py`, `results-polynomial.txt`: metric sources on piecewise-polynomial geometries.
+
+The three new scripts take `--quick` and run single-threaded in 10 to 30 minutes each
+(`OMP_NUM_THREADS=1`; threaded BLAS is much slower on these many small products).

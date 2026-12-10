@@ -20,9 +20,12 @@ point values (collocation) instead of basis functions:
   pairing and keeps the exact `d`.
 
 The construction and its measurements are in
-`tools/studies/cross-paired-collocation/` (`FINDINGS.md`, three scripts and
+`tools/studies/cross-paired-collocation/` (`FINDINGS.md`, the scripts and
 their output). It is the collocation counterpart of the MGD `CrossPaired`
-star (`TODO-mgd-hodge-star.md`).
+star. Step 1 (the offline study in three dimensions, at order 6 and with
+walls, and the table generator) is done: its results are in section C and
+in section 6 of `FINDINGS.md`, and the sections below are updated to
+them.
 
 This reverses an earlier position. On 2026-12-08 the staggered
 summation-by-parts star was ruled out for curvilinear grids, because its
@@ -158,15 +161,25 @@ one interpolation along each of two axes, the midpoint stencils
   `T_AB = (kappa_AB(x_A) I + I kappa_AB(x_B))/2`, the mean of "interpolate,
   then multiply" and "multiply, then interpolate". Smallest stencil. It is
   diagonal on orthogonal maps, where the star is then `D^{-1} kappa D`
-  with no cross terms. Positive definite for every map tried, but not by
-  construction: it gets the check of the metric-averaged star.
+  with no cross terms. Not positive definite by construction: it gets the
+  check of the metric-averaged star. In 2D it stayed positive on every map
+  tried; in 3D it goes indefinite on strongly skewed coarse grids (grid
+  lines less than about 20 degrees apart, C.9).
 - **`Collocated`:** `T = (1/m) sum_A E_A^T kappa(x_A) E_A`, where `E_A`
   brings all `m` components to the points of component `A` (its own
   component untouched). Each term is positive semidefinite because
   `kappa` is positive definite at every point, and the terms have no
   common null vector, so `T` is positive definite on every valid map with
   no check. Its diagonal blocks are wider (`I^T kappa I`), also on
-  orthogonal maps.
+  orthogonal maps, and it damps the highest grid modes: on a Cartesian
+  grid its smallest eigenvalue is `1/m` where `Averaged` has 1 (C.9, C.10).
+
+Step 1 found a third form with the positivity of `Collocated` and less of
+its damping (`'split'` in the study: `kappa = diag(s)/m + kappa_r` with
+`s_A = 1/(kappa^{-1})_AA`, the first part at each component's own points
+and only `kappa_r` collocated). It is not part of the decided options; step
+4 measures it at walls and asks Chris whether it replaces `Collocated` or
+joins it (J, open after step 1).
 
 ### B.4 What each side holds
 
@@ -196,11 +209,19 @@ and `Hn` in the quadrature:
 - The wall rows are of order 2 at order 4 and of order 3 at order 6: both
   grids hold cell integrals at that order next to a wall and at the full
   order inside.
-- The cross terms need wall rows for the interpolation `I` between nodes
-  and points. Symmetry does not depend on them (the `Averaged` and
-  `Collocated` forms are symmetric for any `I`); their accuracy against
-  the norms `Hn`, `Hc` of the existing tables is the main open item of the
-  study step (I, step 1).
+- The cross terms need wall rows for the interpolation between vertices
+  and points. On a bounded axis `T` is symmetric in the norm `H` only if
+  the two directions are adjoint in the norms, `Hc Ixc = (Hn Icx)^T` (the
+  condition of O'Reilly and Petersson). The two norms agree as quadratures
+  to degree `2p - 1` only, so both directions are exact at walls to degree
+  `p - 1` (1 at order 4, 2 at order 6): error order `p`, like the wall
+  rows of `S` and `S~`.
+- The free parameters of those rows are fixed by one rule (step 1): the
+  block has norm 1 from the vertex norm to the point norm,
+  `|Hc^{1/2} Ixc Hn^{-1/2}| = 1`, the least possible value and that of the
+  interior stencil. Blocks chosen for a small next-degree residual instead
+  had large entries and cost `Averaged` its positivity at walls on mild
+  maps.
 
 ## C. What the study measured
 
@@ -243,9 +264,59 @@ and `Hn` in the quadrature:
    inside; Poisson at rate 3.0 with Dirichlet and with Neumann data
    (1.3e-7 at N = 512).
 
-Not measured yet: three dimensions, 2-forms in 3D, walls with cross terms,
-order 6, materials, the library's stiffness-optimized tables. Step 1 does
-these before any library code.
+Step 1 (`periodic.py`, `walls.py`, `polynomial.py` on the generator's
+tables; `FINDINGS.md` section 6 has the tables):
+
+7. **Order 6 and every degree, periodic:** 2D star of 1-forms 5.97
+   (1.1e-8 at N = 128), 2-forms 5.98, 0-form problem 5.99 (5.1e-10). 3D
+   map with grid lines down to 49 degrees: stars of all four degrees at
+   3.84 to 3.90 and 5.65 to 5.79 at N = 32 to 48 (still rising), 0-form
+   problem 3.94 / 5.79, curl curl + mass for 1-forms 3.82 / 5.72 (4.3e-3
+   and 2.0e-4 at N = 32 against 0.17 at order 2). Symmetric in `P` to
+   round-off everywhere.
+8. **Materials:** a smooth scalar and a constant full tensor keep the
+   order in 2D (4.00 / 5.98) and 3D (3.9 / 5.7 at N = 32).
+9. **Positivity in 3D** (N = 8, 13 maps): `Collocated` positive on all.
+   `Averaged` positive on moderate maps and indefinite on strongly skewed
+   coarse ones (17 degrees: order 6 negative; 11 degrees: both orders;
+   with a distortion at 4 cells per wavelength from 18 degrees on).
+10. **Stiffness** (spectral radius times `h^2`, order 4, 3D Cartesian):
+    0-form Laplacian 16.3 (`Averaged`) and 5.4 (`Collocated`) against 12
+    at order 2; curl curl 16.3 for both; `cond(M1)` 1.36 and 3.11. In 2D
+    `Collocated` doubles the curl curl stiffness (21.8 against 10.9). Its
+    errors for 0-form problems are 3 to 5 times those of `Averaged`.
+11. **Pairing solves:** periodic, the polynomial reaches round-off at
+    degree 10 (order 4) and 12 (order 6). Bounded, `S~` has condition
+    numbers 2.65 to 4.18 and bands 4 to 8 on the four tables, and a
+    Chebyshev iteration converges to 1e-14 in 22 to 30 iterations,
+    independent of N, also on the one table whose spectrum is not real.
+12. **Walls with cross terms** (2D at 66 degrees, 3D; both layouts, both
+    orders, both stencils): star rows next to a wall 2 / 3, inside 4 / 6;
+    0-form problems with Dirichlet and Neumann data 2.7 to 3.3 (4/2) and
+    3.7 to 4.1 (6/3) in 1D, 2D and 3D; dual-hosted 0-forms in 1D with
+    ordinary de Rham data 3.1 / 3.9. The `UniformDual` tables have errors
+    5 to 10 times (4/2) and 20 to 30 times (6/3) those of `UniformPrimal`.
+13. **1-form problems at walls** (curl curl + mass, 2D, tangential data
+    nonzero at the walls): max norm 2 (4/2) and 3 (6/3), root mean square
+    2.4 and 3.5. The error is a layer at the walls with the amplitude of
+    the wall rows. This is the open `Sbp` item of `TODO.md`; the scheme
+    inherits it.
+14. **Nested forms:** the nested codifferential with the forward star's
+    wall rows as natural data equals `M0^{-1} d^T M1` at interior vertices
+    to round-off and differs at wall vertices by the boundary flux term.
+    The weak boundary term is exact:
+    `P_0^T d~ F + d^T P_1^T F = sum_a (B_a^T (x) prod_{b != a} Hn_b S~_b) F_a`.
+    Overriding the wall rows by Neumann data gives `d^T M1' d` with the
+    wall-point weights dropped: rates 2.8 to 3.6, and not symmetric when
+    there are cross terms.
+15. **Polynomial geometries:** degree 1 caps the star at order 2 with any
+    metric source (`grid_jacobian()` differences a piecewise-linear map,
+    and straight-sided cells are second-order themselves); degrees 2 to 5
+    through `grid_jacobian()` give the rates of the analytic map (3.98 /
+    5.97); element Jacobians do not (degree 3 at order 6: 3.1).
+
+Not measured: MPI, bundle-valued forms, tensor materials at walls, the
+boundary star, piecewise-constant materials.
 
 ## D. Where it sits next to the other high-order stars
 
@@ -257,7 +328,8 @@ these before any library code.
 | Positive definite | yes | yes | yes | `Collocated` always, `Averaged` checked |
 | Dual side holds | cell integrals | norm-weighted values | cell integrals | cell integrals |
 | Order in rows next to a wall | 1, or 2 on shifted layouts | 2 / 3 | 4 / about 4 to 6 | 2 / 3 |
-| Poisson on bounded grids | 2 or 3 | 3 / 4 | 4 / 6 | 3 / 4 (1D measured at order 4) |
+| Poisson on bounded grids | 2 or 3 | 3 / 4 | 4 / 6 | 3 / 4 (measured in 1D to 3D) |
+| 1-form problems on bounded grids | | 2 / 3 | | 2 / 3 |
 | Materials | no | no | yes | yes |
 | Mass matrix row, 3D 1-forms on a map, order 4 | n/a | n/a | about 735 | 77 (`Averaged`) |
 | Pairing | identity | identity | banded, condition number about 2 | `D`, symbol in `[1, 7/6]` per axis |
@@ -310,13 +382,16 @@ struct HodgeOptions {
   The star is then exactly linear, the same polynomial serves the
   transpose, and the pairing in which the star is exactly symmetric is
   `G (x) q(D)^{-1}` with `q` that polynomial, equal to `P` to round-off at
-  about 12 terms.
+  degree 10 (order 4) and 12 (order 6).
 - **Pairing solves on bounded axes:** `S~` is banded and not symmetric
-  next to the walls. A banded LU along pencils where the axis is on one
-  rank, GMRES on the assembled 1D factor otherwise, sharing the
-  tensor-product solve code that step 4 of the MGD plan adds for its own
-  pairing. Step 1 checks whether a fixed polynomial also converges with
-  the wall rows.
+  next to the walls. Step 1 measured that a fixed Chebyshev polynomial in
+  `S~` on the interval of its spectrum converges with the wall rows, to
+  1e-14 in 22 to 30 terms on the four tables, independent of N. So bounded
+  axes use the same matrix-free polynomial as periodic ones (interval and
+  degree per table from the generator), which keeps the star exactly
+  linear and needs no pencil solves across ranks. A banded LU along
+  pencils (bands 4 to 8) is the fast path of the last step, shared with
+  the tensor-product solves of the MGD plan.
 - **CG with `M`:** Jacobi by default, the assembled-`M` ILU that `Sbp`
   uses when Jacobi stalls (3D, order 6).
 - `assemble()`: the `Mass` star assembles. The `CrossPaired` star throws
@@ -332,10 +407,12 @@ struct HodgeOptions {
   1-form/`(n-1)`-form readings as for the metric-averaged star.
 - Periodic axes, and bounded axes with the `UniformPrimal` or
   `UniformDual` layout; the shifted layouts throw, as for `Sbp`.
-- Minimum cells per bounded axis and topology stencil width: those of
-  `Sbp`, widened by the interpolation where cross terms exist (fixed in
-  step 1). Assembled matrices use global COO indices, so only the
-  matrix-free kernels of the last step need wide ghost layers.
+- Minimum cells per bounded axis: 10 (`UniformPrimal` and `UniformDual`
+  at order 4), 14 (`UniformPrimal` order 6), 18 (`UniformDual` order 6),
+  the same as `Sbp`; the interpolation wall rows fit inside them (widest:
+  10 rows by 13 columns on `UniformDual` order 6). Assembled matrices use
+  global COO indices, so only the matrix-free kernels of the last step
+  need wide ghost layers.
 
 ### E.4 Walls and natural data
 
@@ -352,6 +429,13 @@ struct HodgeOptions {
 - Natural and essential data on the dual side are ordinary de Rham data
   (cell integrals), not norm-weighted values. The `TODO.md` item on
   `NaturalCondition::value` with `Sbp` does not arise for `CrossPaired`.
+- **Natural data of problems** enter through the weak form: `d^T M d` with
+  the exact boundary term of C.14 on the right-hand side, which is
+  symmetric. Overriding the wall rows of the forward star by the data (the
+  nested form) converges at the same rates but is not symmetric when there
+  are cross terms (C.14), so the docs point to the weak form.
+- 1-form problems with nonzero wall data converge at the order of the wall
+  rows (2 / 3), 0-form problems one order higher (C.12, C.13).
 
 ### E.5 Geometries
 
@@ -359,10 +443,12 @@ struct HodgeOptions {
   with reference-centre dual vertices. Barycentric dual vertices throw
   `TypeError`: the dual cells must be the images of the reference dual
   boxes.
-- The metric is read through `grid_jacobian()`, so polynomial geometries
-  of low degree keep the order (their element Jacobians jump at exactly
-  the points where this star reads the metric). Sixth-order differences
-  cap order 6 there at about 6; step 1 measures it.
+- The metric is read through `grid_jacobian()`: element Jacobians jump at
+  exactly the points where this star reads the metric and lose the order
+  (C.15). Measured in step 1: polynomial geometries of degree 2 and above
+  keep orders 4 and 6; **degree 1 gives order 2**, whatever the metric
+  source, because its cells are second-order approximations. The star
+  builds there with that cap documented, as for the MGD stars.
 - Orthogonal maps: `Averaged` has a diagonal `T` and needs no positivity
   check, and its mass matrix is the `Sbp` star of those maps (`S^T D S`
   with the Lamé coefficients in `D`), so the assembly of F.2 generalizes
@@ -390,12 +476,20 @@ struct HodgeOptions {
 `A = S^T Hc S`. It gains, per layout and order:
 
 - `S~` (wall rows and interior row), from `Dn = Hn^{-1} (B - Q)^T`;
-- the wall rows of the two interpolations (nodes to points and back),
-  chosen in step 1;
-- the Chebyshev interval of `D` and the number of terms for round-off.
+- the wall rows of the two interpolations (vertices to points and back),
+  by the rule of B.5: the least weighted-norm solution of the accuracy
+  conditions on the SBP block, grown by a row and a column until the norm
+  is 1 (no growth on three tables, two on `UniformDual` order 6);
+- the minimum number of cells.
 
-Exact rationals where the block is unique, as now. The interior rows are
-the stencils of B.1 and B.3.
+Built in step 1: `python3 tools/generate_sbp_star.py --collocation` prints
+these as a C++ fragment (`<layout>_<order>_dual`, `_to_points`,
+`_to_vertices` and their interior rows), and the report mode prints their
+sizes, norm and condition numbers. `--cpp` still reproduces the committed
+`hodge_sbp_tables.hpp` exactly; the header gains the new arrays in step 2
+(periodic rows) and step 3 (wall rows). Still to add there: the Chebyshev
+interval and degree per table (measured in `walls.py`). The interior rows
+are the stencils of B.1 and B.3.
 
 ### F.2 Assembly
 
@@ -490,13 +584,14 @@ bounded axes, 1, 2 and 4 ranks, grids that hold the stencil width per rank.
    pairing; on an orthogonal map `Averaged` builds without the check and
    has no cross blocks.
 5. **Positivity:** `Collocated` builds on a strongly sheared, rough map
-   where the `Averaged` check refuses.
+   where the `Averaged` check refuses (a 3D map of C.9 is one).
 6. **Convergence:** star of the de Rham map against the de Rham map of
    the continuum star on the other complex, both directions; Poisson and
    the Hodge Laplacian of 1-forms, primal- and dual-hosted, essential and
    natural data; Maxwell eigenvalues in 2D; the maps of
-   `tests/mapped_common.hpp` (analytic, CG 1 and CG 3 through
-   `grid_jacobian`). Rates recorded in the docs.
+   `tests/mapped_common.hpp` (analytic and CG 3 through `grid_jacobian`
+   at the order, CG 1 at order 2). Expected on bounded grids: 0-form
+   problems 3 / 4, 1-form problems 2 / 3. Rates recorded in the docs.
 7. **Materials:** a constant tensor reproduces a linear change of
    variables; a smooth material keeps the order.
 8. **Python:** mirrors, both variants, one convergence check.
@@ -518,15 +613,14 @@ the staggered points and stencils in `make_figures.py`, README, `TODO.md`,
 
 Each step is its own pull request on a new branch, started on Chris's go:
 
-1. **Study and tables (offline, no library code).** In
+1. **Study and tables (offline, no library code). Done.** In
    `tools/studies/cross-paired-collocation/`: 3D and 2-forms; order 6;
    the library's stiffness-optimized tables on both uniform layouts
-   (`S~`, its conditioning, polynomial or banded solves); interpolation
-   wall rows and 2D/3D walls with cross terms; the nested form with
-   essential and natural data; positivity in 3D; `grid_jacobian` on CG 1;
-   a smooth material. The generator emits the new table rows (the header
-   changes land with step 2). Findings and any change to this plan go into
-   the same pull request.
+   (`S~`, its conditioning, polynomial solves); interpolation wall rows
+   and 2D/3D walls with cross terms; the nested form with essential and
+   natural data; positivity in 3D; `grid_jacobian` on polynomial
+   geometries; materials. The generator prints the new table rows (the
+   header changes land with steps 2 and 3). Results in C.7 to C.15.
 2. **The star on periodic axes.** Scheme, options and Python; assembly of
    `R`, `M`, `P` (F.2); both variants and directions with the polynomial
    pairing solve; `Averaged` with its check; scalar materials; rectilinear
@@ -537,7 +631,8 @@ Each step is its own pull request on a new branch, started on Chris's go:
    norms, natural data of results and arguments (E.4), pairing solves on
    bounded axes; H.1 and the bounded cases of H.2 to H.6;
    `boundary-conditions.rst`.
-4. **`Collocated` stencil and tensor materials** (H.5, H.7).
+4. **`Collocated` stencil and tensor materials** (H.5, H.7), with the
+   `'split'` form of B.3 measured next to it at walls and in 3D.
 5. **Boundary star, fast paths, wrap-up.** G.1, F.5, the theory page and
    comparison tables, the `Sbp` docs (G.4), `TODO.md`; delete this file.
 
@@ -566,7 +661,8 @@ recommended option; the sections above describe them.
 6. **Metric side:** primal only; `sparse_from` `Dual` throws, as for `Sbp`.
 7. **Orders:** 4 and 6 only; order 2 throws and points to `MetricAveraged`.
 8. **Polynomial geometries:** the metric comes from `grid_jacobian()`, with
-   the measured cap at order 6 documented.
+   the measured cap documented. Step 1 measured it: none at degree 2 and
+   above on the grids tested; order 2 on degree-1 geometries (E.5).
 9. **Orthogonal maps:** this scheme is the high-order star on general
    orthogonal maps. The `Sbp` star reached those maps in its mass form
    while this plan was in review (it is the `Mass` variant there, a
@@ -584,3 +680,16 @@ recommended option; the sections above describe them.
 13. **Test budget:** as for the MGD plan: identities everywhere on small
     grids, 1D and 2D rates in CTest, 3D tables in the convergence
     executable.
+
+Open after step 1, to be put to Chris in the step that needs them:
+
+- **Bounded pairing solves (step 3):** E.2 now uses the fixed polynomial
+  on bounded axes too, the choice of J.4 carried over, since step 1 found
+  it converges with the wall rows. The alternative is a banded LU along
+  pencils from the start.
+- **A third metric stencil (step 4):** whether the `'split'` form of B.3
+  replaces `Collocated`, joins it as a third `MetricStencil`, or is left
+  out. It has the same positivity and stencil, and less damping.
+- **1-form problems at walls:** they converge at the order of the wall
+  rows (2 / 3), as for `Sbp`. Accepted as the scheme's documented rate
+  unless a fix is found for the `Sbp` item of `TODO.md`.
