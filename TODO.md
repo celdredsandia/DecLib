@@ -75,6 +75,15 @@ remaining steps.
   functions for the order-2 cross pairing alone would restore the commuting
   identity; not decided.
 
+`TODO-cross-paired-collocation-star.md` plans a second family of order 4
+and 6 for rectilinear and mapped geometries, the high-order form of the
+metric-averaged star: the mass matrix is a quadrature at the staggered
+points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
+metric-free pairing built from the deconvolution stencils turns it into a
+star between cell integrals that is symmetric in that pairing. Chris's
+decisions are in its section J; the study is in
+`tools/studies/cross-paired-collocation/`.
+
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
   distributed CG nodes) would move them to Kokkos kernels.
@@ -160,6 +169,9 @@ remaining steps.
   versions are second order (study of 2026-12-09: on a stretched periodic
   1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
   and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
+  `TODO-cross-paired-collocation-star.md` plans the materials and the
+  non-orthogonal maps, through a cross pairing that gives the dual side
+  cell integrals.
 - `star_reduction` on mapped geometries runs only for the `Sbp` case on an
   orthogonal map; the other schemes (the star of the de Rham map of the
   Hodge dual) would work on any map but are not enabled there yet.
@@ -261,7 +273,8 @@ axes).
 Still to do on mapped geometries:
 
 - high-order stars on maps that are not orthogonal (only `Sbp` on
-  orthogonal maps runs; see Non-diagonal Hodge stars);
+  orthogonal maps runs; see Non-diagonal Hodge stars and
+  `TODO-cross-paired-collocation-star.md`);
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
   average over the boundary diamonds like the domain star;
