@@ -517,3 +517,58 @@ TEST(CollocationMetric, DISABLED_Rates3D)
             }
         }
 }
+
+// The comparison table of the theory page (not run in CTest; run with
+// --gtest_also_run_disabled_tests): on the perturbed periodic unit square,
+// straight 1-forms, the cross-paired collocation stars (Averaged, Split)
+// against the cross-paired MGD star of the same order: the error of the
+// star of the de Rham map at 32 cells per axis and the rate from 16, the
+// entries per row of the mass matrix, and the time to build the star and
+// to apply it once (1 rank).
+TEST(CollocationMetric, DISABLED_CompareWithMgd)
+{
+    const int n = 2, k = 1;
+    const test::TrigForm w{n, k, {1, 1, 1}};
+    for (int order : {4, 6}) {
+        struct Entry {
+            const char* name;
+            HodgeOptions h;
+        };
+        HodgeOptions mgd = HodgeOptions::mgd(order, GalerkinVariant::CrossPaired);
+        mgd.inverse_solver.rtol = 1e-14;
+        const std::vector<Entry> list = {{"collocation averaged", colloc(order, MetricStencil::Averaged)},
+                                         {"collocation split", colloc(order, MetricStencil::Split)},
+                                         {"MGD cross paired", mgd}};
+        for (const auto& e : list) {
+            std::array<Real, 2> err{};
+            double build = 0, apply = 0;
+            PetscInt nnz = 0, rows = 0;
+            for (int level = 0; level < 2; ++level) {
+                const auto M = perturbed(n, 16 << level, false, order);
+                const auto V = M->space(k, Orientation::Straight);
+                const Form x = test::from_components(V, w.value(), Quadrature{8});
+                const double t0 = MPI_Wtime();
+                const auto S = HodgeStar::create(V, e.h);
+                const double t1 = MPI_Wtime();
+                const Form y = (*S)(x);
+                const double t2 = MPI_Wtime();
+                const Form want = test::from_components(S->range(), star_of(w.value(), n, k), Quadrature{8});
+                err[level] = test::diff_max(y, want) / want.norm_max();
+                build = t1 - t0;
+                apply = t2 - t1;
+                if (level == 1) {
+                    Mat A = S->mass()->assemble(MATAIJ);
+                    MatInfo info;
+                    MatGetInfo(A, MAT_GLOBAL_SUM, &info);
+                    MatGetSize(A, &rows, nullptr);
+                    nnz = static_cast<PetscInt>(info.nz_used);
+                    MatDestroy(&A);
+                }
+            }
+            std::printf("compare order %d %s: error %.3e rate %.2f, entries per row %.1f, build %.3f s, apply %.4f s\n",
+                        order, e.name, err[1], std::log2(err[0] / err[1]), static_cast<double>(nnz) / rows, build,
+                        apply);
+            std::fflush(stdout);
+        }
+    }
+}
