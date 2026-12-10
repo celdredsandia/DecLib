@@ -10,7 +10,7 @@
 
 namespace declib::stag::detail {
 
-inline constexpr int max_moment_points = 6;
+inline constexpr int max_moment_points = 8;
 
 // Average of s^m over [a, b], or a^m where a == b.
 KOKKOS_INLINE_FUNCTION Real monomial_average(Real a, Real b, int m)

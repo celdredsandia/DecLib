@@ -87,7 +87,45 @@ enum class Reconstruction {
     Centered, ///< Average of the two neighbouring cells: bilinear, second order, non-dissipative.
     Upwind,   ///< The upwind cell: first order, the basic scheme of Mullen et al.
     WENO3,    ///< Third-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
-    WENO5     ///< Fifth-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
+    WENO5,    ///< Fifth-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
+    /**
+     * @brief The WENO family, configured by ExtrusionOptions::recon (order and weight rule).
+     *
+     * Upwind-biased WENO on pencil stencils: at a face, the candidates are
+     * the \f$r = (\text{order} + 1)/2\f$ polynomials matching the averages
+     * of \f$r\f$ consecutive cells that include the upwind cell, the linear
+     * weights combine them into the polynomial of all \f$2r - 1\f$ cells, and
+     * the weight rule (WenoWeights) turns the linear weights and the
+     * smoothness indicators
+     * \f$\beta_k = \sum_{l=1}^{r-1} D^{2l-1} \int_U (p_k^{(l)})^2\,dx\f$
+     * (over the upwind cell \f$U\f$ of width \f$D\f$) into the nonlinear
+     * weights. Candidates, linear weights and indicator matrices come from
+     * the cell extents, so irregular cells next to walls (stag::AxisLayout)
+     * are handled like uniform ones. Near a wall the candidates that would
+     * read cells beyond it on the downwind side are dropped (the others'
+     * linear weights renormalized), and without the fully upwind candidate
+     * the family of the next lower order is used, down to the upwind cell.
+     * With WenoWeights::JiangShu, orders 3 and 5 give the numbers of WENO3
+     * and WENO5 to round-off. Pencil stencils only.
+     */
+    WENO
+};
+
+/**
+ * @brief The nonlinear weight rule of the WENO family (Reconstruction::WENO).
+ *
+ * With linear weights \f$d_k\f$, smoothness indicators \f$\beta_k\f$ and
+ * \f$\epsilon\f$ as in ExtrusionOptions::weno_epsilon.
+ */
+enum class WenoWeights {
+    /// \f$\omega_k \propto d_k / (\epsilon + \beta_k)^2\f$ (Jiang and Shu, J. Comput. Phys. 126, 1996).
+    JiangShu
+};
+
+/// @brief Options of the reconstruction families (Reconstruction::WENO).
+struct ReconstructionOptions {
+    int order = 5;                                ///< Design order of the family: 3 or 5.
+    WenoWeights weights = WenoWeights::JiangShu;  ///< The nonlinear weight rule.
 };
 
 /**
@@ -270,6 +308,8 @@ struct ExtrusionOptions {
     Real ratio_relaxation = 0.5;
     /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
+    /// @brief Order and weight rule of the reconstruction family (Reconstruction::WENO only).
+    ReconstructionOptions recon = {};
 };
 
 /**
@@ -358,12 +398,17 @@ public:
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order = 5, Real epsilon = 1,
                                                                      int velocity_order = 2);
 
+    /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3 or 5 with the weight rule @p weights.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order, WenoWeights weights, Real epsilon = 1,
+                                                                     int velocity_order = 2);
+
     /// @brief The options in use.
     [[nodiscard]] const Options& options() const noexcept { return options_; }
 
     /**
-     * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3` or
-     *        `extrusion-weno5`, with `-u4` or `-u6` appended for a velocity order above 2,
+     * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3`,
+     *        `extrusion-weno5`, or for the WENO family `extrusion-weno<order>-<weights>`
+     *        (`jiang-shu`), with `-u4` or `-u6` appended for a velocity order above 2,
      *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
      *        block stencils.
      */

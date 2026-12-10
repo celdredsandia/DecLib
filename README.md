@@ -129,7 +129,10 @@ Implemented and tested on CPU (OpenMP backend):
   Leibniz rule and graded commutativity, the TRiSK kinetic energy product);
   dual-hosted results carry trace values on the extended boundary cells.
 - The extrusion interior product of Mullen et al. (2011) with centered,
-  upwind, WENO3 and WENO5 reconstructions, its exact pairing adjoint, and the
+  upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
+  `ReconstructionOptions` (order 3 or 5, Jiang–Shu weights; the framework for
+  further weight rules, with precomputed tables on irregular wall cells), its
+  exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted

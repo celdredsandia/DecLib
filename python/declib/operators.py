@@ -1011,6 +1011,38 @@ class Reconstruction(enum.Enum):
     """Third-order WENO from the upwind side."""
     WENO5 = "weno5"
     """Fifth-order WENO from the upwind side."""
+    WENO = "weno"
+    """The WENO family, with the order and nonlinear weight rule from :class:`ReconstructionOptions`.
+    With :attr:`WenoWeights.JIANG_SHU` it equals :attr:`WENO3` and :attr:`WENO5` to round-off.
+    Pencil stencils only."""
+
+
+class WenoWeights(enum.Enum):
+    """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`."""
+
+    JIANG_SHU = "jiang_shu"
+    """The weights of Jiang and Shu, :math:`\\omega_k \\propto d_k / (\\epsilon + \\beta_k)^2`."""
+
+
+class ReconstructionOptions:
+    """Order and weight rule of the WENO family. Mirror of :cpp:struct:`declib::ReconstructionOptions`.
+
+    Parameters
+    ----------
+    order : int
+        Formal order on uniform cells: 3 or 5.
+    weights : WenoWeights
+        The nonlinear weight rule.
+    """
+
+    def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU):
+        if order not in (3, 5):
+            raise ValueError("the WENO family has orders 3 and 5")
+        self.order = order
+        self.weights = weights
+
+    def __repr__(self) -> str:
+        return f"ReconstructionOptions(order={self.order}, weights={self.weights})"
 
 
 class ExtrusionStencil(enum.Enum):
@@ -1101,6 +1133,9 @@ class ExtrusionScheme:
     stencil : ExtrusionStencil
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
+    recon : ReconstructionOptions, optional
+        Order and weight rule of :attr:`Reconstruction.WENO` (ignored by the other reconstructions).
+        Defaults to order 5 with Jiang-Shu weights.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -1108,7 +1143,8 @@ class ExtrusionScheme:
                  upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0,
                  bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
-                 ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL):
+                 ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
+                 recon: ReconstructionOptions | None = None):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
@@ -1121,6 +1157,10 @@ class ExtrusionScheme:
             raise ValueError("ratio_band must be positive")
         if not ratio_relaxation >= 0:
             raise ValueError("ratio_relaxation must not be negative")
+        if recon is None:
+            recon = ReconstructionOptions()
+        if reconstruction == Reconstruction.WENO and stencil != ExtrusionStencil.PENCIL:
+            raise TypeError("the WENO family runs on pencil stencils only")
         if stencil != ExtrusionStencil.PENCIL:
             if bound != FaceBound.NONE:
                 raise TypeError("block stencils do not support face bounds")
@@ -1128,6 +1168,7 @@ class ExtrusionScheme:
                 raise TypeError("block stencils need the sign upwind switch")
         self.stencil = stencil
         self.reconstruction = reconstruction
+        self.recon = recon
         self.weno_epsilon = weno_epsilon
         self.velocity_order = velocity_order
         self.upwind_switch = upwind_switch
@@ -1140,8 +1181,8 @@ class ExtrusionScheme:
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order,
-        ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
+        """``extrusion-<reconstruction>`` (``extrusion-weno<order>-jiang-shu`` for the WENO family),
+        with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
         and ``-block`` or ``-directional`` for block stencils."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
@@ -1153,10 +1194,20 @@ class ExtrusionScheme:
             suffix += "-ratio-" + self.ratio_bounds.value
         if self.stencil != ExtrusionStencil.PENCIL:
             suffix += "-" + self.stencil.value
-        return "extrusion-" + self.reconstruction.value + suffix
+        return "extrusion-" + self._recon_name() + suffix
+
+    def _recon_name(self) -> str:
+        if self.reconstruction == Reconstruction.WENO:
+            return f"weno{self.recon.order}-" + self.recon.weights.value.replace("_", "-")
+        return self.reconstruction.value
+
+    def _recon_spec(self) -> str:
+        if self.reconstruction == Reconstruction.WENO:
+            return f"weno:{self.recon.order}:{self.recon.weights.value}"
+        return self.reconstruction.value
 
     def _args(self) -> tuple:
-        return (self.reconstruction.value, self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
+        return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
                 self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
                 self.ratio_relaxation, self.stencil.value)
 
@@ -1164,6 +1215,8 @@ class ExtrusionScheme:
     def stencil_width(self) -> int:
         """Halo width the scheme reads."""
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
+        if self.reconstruction == Reconstruction.WENO:
+            recon = (self.recon.order + 1) // 2
         if self.stencil == ExtrusionStencil.BLOCK:
             recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
         if self.stencil == ExtrusionStencil.DIRECTIONAL:

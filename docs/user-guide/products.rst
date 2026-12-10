@@ -253,6 +253,12 @@ reconstruction is the only free choice, made with
        a non-periodic boundary see `Inflow data`_. The weights depend on
        the form, so the product is nonlinear in it; ``linearization(X,
        alpha)`` freezes them.
+   * - ``WENO``
+     - The WENO family: the order and the nonlinear weight rule come from
+       ``ExtrusionOptions::recon`` (:cpp:struct:`declib::ReconstructionOptions`).
+       With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
+       ``WENO5`` to round-off. Pencil stencils only. See
+       `Reconstruction families`_.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -262,6 +268,62 @@ points, where the usual fixed :math:`\epsilon = 10^{-6}` drops it to second
 order. At a discontinuity it stays far below the jump squared, so the
 weights still switch off stencils that cross it. It does not change when the
 form is scaled or shifted.
+
+Reconstruction families
+~~~~~~~~~~~~~~~~~~~~~~~
+
+``Reconstruction::WENO`` runs a generic pencil engine that splits a face
+reconstruction into parts that weight rules combine:
+
+- **Candidates:** for order :math:`2r - 1` the :math:`r` substencils of
+  :math:`r` cells that contain the upwind cell, each with the polynomial
+  :math:`p_k` of degree :math:`r - 1` whose cell averages match the
+  densities, and the linear weights :math:`d_k` that combine their face
+  values into the face value of the polynomial on all :math:`2r - 1` cells.
+- **Smoothness indicators:** the Jiang–Shu
+  :math:`\beta_k = \sum_{l \ge 1} h^{2l - 1} \int_{c} (p_k^{(l)})^2\,dx`
+  over the upwind cell :math:`c`, a quadratic form :math:`v^T B_k v` in the
+  densities :math:`v` of the substencil.
+- **Weight rule:** ``WenoWeights::JiangShu``,
+  :math:`\omega_k = \alpha_k / \sum_j \alpha_j` with
+  :math:`\alpha_k = d_k / (\epsilon_b + \beta_k)^2` and
+  :math:`\epsilon_b` as above.
+
+On uniform cells the face values, linear weights and indicators are the
+literal tables of the presets. On the irregular cells next to the walls of
+the dual-uniform and shifted layouts they come from the cell lengths
+(:cpp:enum:`declib::stag::AxisLayout`) and are computed once per axis and
+cell index when the operator is built, then read from a small device table.
+Stencils that would need a cell beyond the data fall back as the presets
+do (order 5 to order 3 to upwind). Face bounds, mixing ratios, smooth
+upwind switches, velocity orders and inflow data apply to the family as to
+the presets, and the frozen linearization holds the weights fixed. The
+topology needs a ``stencil_width`` of :math:`r`. The family runs on pencil
+stencils (``ExtrusionStencil::Pencil``) and throws ``TypeError`` with block
+stencils.
+
+On Henrick, Aslam and Powers' :math:`\sin(\pi x - \sin(\pi x)/\pi)`,
+whose critical points have a vanishing first derivative, the face values of
+order 3 and 5 converge at rates 3.0 and 5.0 (``tools/studies/extrusion-reconstructions/``,
+which also holds the dispersion relation and the Jiang–Shu combination of
+every scheme).
+
+.. code-block:: cpp
+
+   // Fifth-order WENO with Jiang-Shu weights through the family.
+   auto s = ExtrusionScheme::weno(5, WenoWeights::JiangShu);
+   // The same through the options.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.order = 5;
+   o.recon.weights = WenoWeights::JiangShu;
+   auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-weno5-jiang-shu"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU))
+   assert s.name == "extrusion-weno5-jiang-shu" and s.stencil_width == 3
 
 Vector fields
 ~~~~~~~~~~~~~

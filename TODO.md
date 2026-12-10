@@ -438,7 +438,12 @@ non-oscillatory, high-resolution reconstructions for the extrusion (other
 WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
 BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
 with the sixth-order product correction and the exact Jacobians of the
-differentiable rules below; its decisions are in its section N.
+differentiable rules below; its decisions are in its section N. Its
+framework is in (`ReconstructionOptions`, `Reconstruction::WENO` with
+Jiang–Shu weights, eight pencil slots, precomputed irregular-cell tables,
+weight-rule hooks on blocks, the study driver `tests/extrusion_study.cpp`
+and the baseline in `tools/studies/extrusion-reconstructions/`); the
+remaining steps add the schemes.
 
 - With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
   order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The
