@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <petscdmstag.h>
+#include <petscvec.h>
 
 #include "declib/core/types.hpp"
 
@@ -30,5 +31,11 @@ struct BoundaryPair {
 // The pairs whose cells this rank owns, for primal k-cells (0 <= k < n), on
 // every non-periodic face. `dm` is any DMStag of the topology.
 std::vector<BoundaryPair> boundary_pairs(DM dm, int n, int k);
+
+// Copy the natural boundary data (one layer outside the domain) of the
+// ghosted local vector `local` into its ghost region along the other axes
+// (periodic images and neighbouring ranks), from the ranks that own the
+// boundary cells. Collective.
+void exchange_boundary_ghosts(DM dm, Vec local);
 
 } // namespace declib::stag::detail

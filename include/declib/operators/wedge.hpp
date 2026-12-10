@@ -19,13 +19,24 @@ class CupKernel;
 } // namespace detail
 
 /**
+ * @brief Values that a product gives its result on extended dual boundary cells.
+ *
+ * A result hosted on the dual complex has natural boundary data on the
+ * extended dual boundary cells (Form::set_boundary_values()), which the dual
+ * exterior derivative reads next to the walls.
+ */
+enum class BoundaryValues {
+    Trace, ///< The product of the arguments' values on the boundary (default).
+    None   ///< No boundary data: the result's boundary data are left as they are.
+};
+
+/**
  * @brief A discretization of the wedge product.
  *
  * A scheme declares its properties so that Wedge can reject unsupported
  * argument types and the test suite can check exactly the identities it
- * claims. CupProduct is the only scheme so far; products between straight
- * and twisted forms (across the primal and dual complexes) are not designed
- * yet.
+ * claims. CupProduct multiplies straight forms; AdjointCup multiplies a
+ * straight form and a twisted one.
  */
 class WedgeScheme {
 public:
@@ -34,7 +45,7 @@ public:
     /// @brief Scheme name, also its PETSc options value (`-declib_wedge_type <name>`).
     [[nodiscard]] virtual std::string name() const = 0;
 
-    /// @brief True if the scheme reads no geometry (possible only when all forms share a complex).
+    /// @brief True if the scheme reads no geometry.
     [[nodiscard]] virtual bool is_metric_free() const noexcept = 0;
 
     /// @brief True if \f$d(a \wedge b) = da \wedge b + (-1)^k a \wedge db\f$ holds to round-off.
@@ -42,6 +53,17 @@ public:
 
     /// @brief True if \f$a \wedge b = (-1)^{kl}\, b \wedge a\f$ holds to round-off.
     [[nodiscard]] virtual bool exact_graded_commutativity() const noexcept = 0;
+
+    /**
+     * @brief True if the products with a twisted argument are pairing
+     *        adjoints of the products of straight forms,
+     *        \f$\langle a \wedge b, \tilde c\rangle = \langle a, b \wedge \tilde c\rangle\f$,
+     *        to round-off on periodic grids (TopologicalPairing).
+     */
+    [[nodiscard]] virtual bool exact_frobenius() const noexcept = 0;
+
+    /// @brief What the scheme gives a dual-hosted result on extended dual boundary cells.
+    [[nodiscard]] virtual BoundaryValues boundary_values() const noexcept = 0;
 
     /// @brief True if the scheme accepts arguments of these types on @p mapping.
     [[nodiscard]] virtual bool supports(const FormType& left, const FormType& right,
@@ -65,13 +87,26 @@ public:
  * \f$\epsilon(A, B)\f$ is the sign of \f$dx^A \wedge dx^B = \epsilon\, dx^S\f$.
  *
  * The product reads no geometry and satisfies the Leibniz rule
- * \f$d(a \cup b) = da \cup b + (-1)^k a \cup db\f$ exactly (on the dual
- * complex, away from cells whose boundary includes extended boundary
- * cells, whose values the result does not carry). It is associative but
- * not graded commutative. Variant::Symmetrized averages it with the
- * opposite-corner product,
+ * \f$d(a \cup b) = da \cup b + (-1)^k a \cup db\f$ exactly. It is
+ * associative but not graded commutative. Variant::Symmetrized averages it
+ * with the opposite-corner product,
  * \f$\tfrac12 (a \cup b + (-1)^{kl}\, b \cup a)\f$, which keeps the Leibniz
  * rule, becomes graded commutative and loses associativity.
+ *
+ * **Walls.** On the dual complex (GridMapping::twisted_on_primal()) the
+ * stencil next to a wall reads the arguments' natural boundary data, and
+ * with BoundaryValues::Trace the result gets natural boundary data of its
+ * own: the same formula evaluated on each extended dual boundary cell,
+ * which reads only the arguments' boundary data. The dual exterior
+ * derivative of the result then sees a product all the way to the wall, so
+ * the Leibniz rule holds on every dual cell whenever the boundary data of
+ * \f$da\f$ and \f$db\f$ are the boundary derivatives of those of \f$a\f$ and
+ * \f$b\f$ (BoundaryExteriorDerivative), in particular when they are all zero.
+ * Where two walls meet, the extended cells of codimension two that the
+ * formula would read carry no data, so next to box edges (two dimensions
+ * and up) the rule is exact only if the arguments' boundary data vanish
+ * there. On the primal complex every cell is in the domain and nothing
+ * changes.
  */
 class CupProduct final : public WedgeScheme {
 public:
@@ -82,7 +117,8 @@ public:
     };
 
     /// @brief A cup product scheme.
-    [[nodiscard]] static std::shared_ptr<const CupProduct> create(Variant variant = Variant::Plain);
+    [[nodiscard]] static std::shared_ptr<const CupProduct> create(Variant variant = Variant::Plain,
+                                                                  BoundaryValues boundary = BoundaryValues::Trace);
 
     /// @brief The variant in use.
     [[nodiscard]] Variant variant() const noexcept { return variant_; }
@@ -95,13 +131,91 @@ public:
     {
         return variant_ == Variant::Symmetrized;
     }
+    /// @brief False: the scheme has no products with twisted forms (see AdjointCup).
+    [[nodiscard]] bool exact_frobenius() const noexcept override { return false; }
+    [[nodiscard]] BoundaryValues boundary_values() const noexcept override { return boundary_; }
     /// @brief True for two straight forms.
     [[nodiscard]] bool supports(const FormType& left, const FormType& right,
                                 const GridMapping& mapping) const override;
 
 private:
-    explicit CupProduct(Variant variant) : variant_(variant) {}
+    CupProduct(Variant variant, BoundaryValues boundary) : variant_(variant), boundary_(boundary) {}
     Variant variant_;
+    BoundaryValues boundary_;
+};
+
+/**
+ * @brief The product of a straight form and a twisted form, defined as the
+ *        pairing adjoint of the cup product.
+ *
+ * For a straight \f$k\f$-form \f$b\f$ and a twisted \f$l\f$-form
+ * \f$\tilde c\f$, \f$k + l \le n\f$, the twisted \f$(k+l)\f$-form
+ * \f$b \wedge \tilde c\f$ is fixed by
+ * \f[
+ *   \langle a, b \wedge \tilde c\rangle = \langle a \cup b, \tilde c\rangle
+ *   \quad\text{for every straight } (n-k-l)\text{-form } a,
+ * \f]
+ * with \f$\cup\f$ the CupProduct of the chosen variant and
+ * \f$\langle\cdot,\cdot\rangle\f$ the TopologicalPairing (straight form
+ * first). The result lives on the complex that hosts twisted forms. The
+ * twisted-first product is \f$\tilde c \wedge b = (-1)^{kl}\, b \wedge \tilde c\f$.
+ * In 1D with the symmetrized cup, for example,
+ * \f$(b^0 \wedge \tilde c^0)_{i+1/2} = \tfrac12 (b_i + b_{i+1})\, \tilde c_{i+1/2}\f$;
+ * in 2D, \f$b^1 \wedge \tilde c^1\f$ on the twisted cell around a vertex
+ * \f$v\f$ is \f$\tfrac12 \sum_{e \ni v} \pm b_e \tilde c_e\f$, the
+ * kinetic energy product of TRiSK schemes.
+ *
+ * The product reads no geometry. The Frobenius identity above holds by
+ * construction, and the Leibniz rule
+ * \f$d(b \wedge \tilde c) = db \wedge \tilde c + (-1)^k b \wedge d\tilde c\f$
+ * holds exactly on periodic grids. With CupProduct::Variant::Symmetrized
+ * (the default) the map \f$\tilde x \mapsto b \wedge \tilde x\f$ is the
+ * graded pairing adjoint of \f$a \mapsto b \wedge a\f$, both second order;
+ * with Variant::Plain it is associative with the cup and first order in
+ * mixed degrees.
+ *
+ * **Walls.**
+ * - With GridMapping::straight_on_primal() the result lives on the dual
+ *   complex. The pairing above fixes it on every dual cell of the domain.
+ *   With BoundaryValues::Trace the result also gets natural boundary data:
+ *   the same construction one dimension down, with the
+ *   BoundaryTopologicalPairing of the traces,
+ *   \f$\langle \operatorname{tr} a, b \wedge \tilde c\rangle_\partial
+ *   = \langle \operatorname{tr} a \cup \operatorname{tr} b, \tilde c\rangle_\partial\f$,
+ *   which reads the natural boundary data of \f$\tilde c\f$. The Leibniz rule
+ *   then holds on every dual cell, whatever the boundary data of
+ *   \f$\tilde c\f$.
+ * - With GridMapping::twisted_on_primal() the result lives on the primal
+ *   complex and the cup reads the natural boundary data of the straight
+ *   (dual) forms, so the Frobenius identity gains the terms of those data;
+ *   it is exact when they vanish.
+ */
+class AdjointCup final : public WedgeScheme {
+public:
+    /// @brief The scheme, adjoint to the cup product of @p variant.
+    [[nodiscard]] static std::shared_ptr<const AdjointCup>
+    create(CupProduct::Variant variant = CupProduct::Variant::Symmetrized,
+           BoundaryValues boundary = BoundaryValues::Trace);
+
+    /// @brief The variant of the cup product it is adjoint to.
+    [[nodiscard]] CupProduct::Variant variant() const noexcept { return variant_; }
+
+    /// @brief `adjoint-cup` (symmetrized) or `adjoint-cup-plain`.
+    [[nodiscard]] std::string name() const override;
+    [[nodiscard]] bool is_metric_free() const noexcept override { return true; }
+    [[nodiscard]] bool exact_leibniz() const noexcept override { return true; }
+    /// @brief True: the twisted-first product is defined by graded commutativity.
+    [[nodiscard]] bool exact_graded_commutativity() const noexcept override { return true; }
+    [[nodiscard]] bool exact_frobenius() const noexcept override { return true; }
+    [[nodiscard]] BoundaryValues boundary_values() const noexcept override { return boundary_; }
+    /// @brief True for one straight and one twisted form, in either order.
+    [[nodiscard]] bool supports(const FormType& left, const FormType& right,
+                                const GridMapping& mapping) const override;
+
+private:
+    AdjointCup(CupProduct::Variant variant, BoundaryValues boundary) : variant_(variant), boundary_(boundary) {}
+    CupProduct::Variant variant_;
+    BoundaryValues boundary_;
 };
 
 /**
@@ -141,6 +255,11 @@ private:
  * The result orientation follows product_orientation(): straight
  * \f$\wedge\f$ straight and twisted \f$\wedge\f$ twisted are straight, mixed
  * products are twisted. The result degree is \f$k + l \le n\f$.
+ *
+ * With BoundaryValues::Trace, apply() also writes the result's natural
+ * boundary data (see the scheme). The fixed-argument operators of
+ * fix_left() and fix_right() act on the owned values: their matrices and
+ * transposes leave boundary data out, like every assembled operator.
  *
  * The scheme is a required argument with no default.
  */

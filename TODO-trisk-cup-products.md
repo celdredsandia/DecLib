@@ -723,6 +723,16 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 
 ## K. Open questions, with suggested defaults
 
+*Chris approved the plan on 2026-12-10 ("The plan looks good now"): the
+suggested defaults below stand where no decision is recorded.*
+
+*Step 1 findings (see `TODO.md`): trace values make Leibniz exact at walls
+except, on the dual complex, next to box edges (no data on codimension-two
+extended cells); `AdjointCup` wall rows are first order with
+`straight_on_primal` and not consistent in general with
+`twisted_on_primal`; boundary data now reach periodic and parallel ghost
+copies (they did not before).*
+
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
    boundary); the two wall closures are compared, since TRiSK with

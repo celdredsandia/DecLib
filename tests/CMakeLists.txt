@@ -30,6 +30,7 @@ add_executable(declib_tests
   test_lie_bundles.cpp
   test_inflow.cpp
   test_wedge.cpp
+  test_adjoint_cup.cpp
   test_boundary.cpp
   test_nonlinear.cpp
   test_advection.cpp

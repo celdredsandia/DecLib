@@ -12,7 +12,7 @@ Interfaces that are declared but not implemented throw when they are built:
 product and the operators built on it, `ProxyReconstruction` and
 `VelocityGradient` on mapped geometries (non-orthogonal ones, for the star),
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
+identity, wedge products of two twisted forms, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -30,13 +30,34 @@ tested backends with timings.
 
 ## Wedge products involving twisted forms
 
-Only the straight ∧ straight cubical cup product exists. The plan in
-`TODO-trisk-cup-products.md` covers straight ∧ twisted products (pairing
-adjoints of the cup), twisted ∧ twisted products (Whitney triple forms),
-trace values of products on extended boundary cells, the TRiSK operators
-(R, W derived from R, Q, Phi) with wall closures that keep energy, total
-circulation and PV compatibility, and kinetic energies that avoid the
-Hollingsworth instability. Its open questions await Chris's review.
+The straight ∧ straight cup product (with trace values on the dual complex)
+and the straight ∧ twisted product `AdjointCup` exist. The plan in
+`TODO-trisk-cup-products.md` continues with twisted ∧ twisted products
+(Whitney triple forms), the TRiSK operators (R, W derived from R, Q, Phi)
+with wall closures that keep energy, total circulation and PV compatibility,
+and kinetic energies that avoid the Hollingsworth instability.
+
+Found while adding `AdjointCup`:
+
+- Box edges on the dual complex: the cup product (and `AdjointCup` with
+  `twisted_on_primal`) reads extended cells of codimension two where two
+  walls meet, which carry no boundary data, so the Leibniz rule is exact
+  there only when the arguments' boundary data vanish next to the edge.
+  Corner values consistent with the measure-weighted split of
+  `Form::set_boundary_values(g)` (linear interpolation along the merged
+  boundary dual cell for 0-forms) would fix 2D; 3D needs values on box-edge
+  segments and box vertices too.
+- `AdjointCup` with `twisted_on_primal`: rows on primal wall cells leave out
+  the cup terms that read the test form's extended cells, so they are
+  inconsistent where the straight argument is nonzero on dual cells cut by
+  the wall (2D 1∧1: three quarters of the value). Attributing those terms to
+  the first interior dual layer (test forms whose boundary data repeat that
+  layer) would make them consistent; to be checked against Leibniz and
+  Frobenius.
+- `AdjointCup` with `straight_on_primal`: wall rows are first order (half
+  cells with one-sided sums), and the plain variant has inconsistent rows at
+  one wall. Using the boundary data of the twisted argument in the wall rows
+  could recover second order, at the price of a boundary term in Frobenius.
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,

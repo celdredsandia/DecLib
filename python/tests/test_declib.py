@@ -267,6 +267,39 @@ def test_cup_product_leibniz(mapping):
     assert lhs.norm("max") < 1e-12
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_adjoint_cup_frobenius_and_leibniz(mapping, boundary):
+    M = manifold(2, 5, boundary=boundary, mapping=mapping)
+    S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)
+    T1 = M.space(1, dl.Orientation.TWISTED)
+    s = dl.AdjointCup()
+    assert s.name == "adjoint-cup" and s.exact_frobenius
+    w = dl.Wedge(S1, T1, s)
+    assert w.range.type.orientation == dl.Orientation.TWISTED and w.range.type.degree == 2
+    a, b, c = random_form(S0, 1), random_form(S1, 2), random_form(T1, 3)
+    # <a, b ^ c> = <a cup b, c>
+    cup = dl.Wedge(S0, S1, dl.CupProduct(symmetrized=True))
+    lhs = dl.TopologicalPairing(S0)(a, w(b, c))
+    rhs = dl.TopologicalPairing(cup.range)(cup(a, b), c)
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(rhs))
+    # d(a ^ c) = da ^ c + a ^ dc~
+    wa = dl.Wedge(S0, T1, s)
+    left = dl.ExteriorDerivative(wa.range)(wa(a, c))
+    right = dl.Wedge(S1, T1, s)(dl.ExteriorDerivative(S0)(a), c)
+    dc = dl.ExteriorDerivative(T1)(c)
+    right.axpy(1.0, dl.Wedge(S0, dc.space, s)(a, dc))
+    left -= right
+    assert left.norm("max") < 1e-12
+    # twisted first: c ^ b = -b ^ c for two 1-forms
+    cb = dl.Wedge(T1, S1, s)(c, b)
+    cb.axpy(1.0, w(b, c))
+    assert cb.norm("max") < 1e-12
+    none = dl.AdjointCup(symmetrized=False, boundary_values=dl.BoundaryValues.NONE)
+    assert none.name == "adjoint-cup-plain"
+    dl.Wedge(S1, T1, none)(b, c)
+
+
 def test_interior_product_adjoint_and_fixed_arguments():
     M = manifold(2, 6)
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)

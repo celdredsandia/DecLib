@@ -80,8 +80,9 @@ It is not graded commutative and converges at first order.
 ``CupProduct::Variant::Symmetrized`` averages it with the opposite-corner
 product, :math:`\tfrac12 (a \cup b + (-1)^{kl} b \cup a)`. That keeps the
 Leibniz rule, makes the product graded commutative and second-order accurate,
-and gives up associativity. Products of straight with twisted forms, and of
-twisted with twisted forms, are not designed yet.
+and gives up associativity. Products of twisted with twisted forms are not
+designed yet; products of straight with twisted forms are described in
+:ref:`straight-twisted-products`.
 
 Bundle-valued forms combine their fibers with a
 :cpp:class:`declib::FiberProduct`: ``scalar``, ``scale`` (scalar times
@@ -92,6 +93,112 @@ vector), ``dot`` or ``cross``.
    auto V1 = M->space(1, Orientation::Straight);
    auto wedge = Wedge::create(V1, V1, CupProduct::create());
    Form c = (*wedge)(a, b);                 // a 2-form
+
+**Walls.** With :cpp:func:`declib::GridMapping::twisted_on_primal` straight
+forms live on the dual complex, and next to a wall the cup reads the
+arguments' natural boundary data on extended dual cells. The result gets
+natural boundary data of its own (``BoundaryValues::Trace``, the default):
+the same formula evaluated on each extended dual boundary cell, which reads
+only the arguments' boundary data. The dual exterior derivative of the result
+then sees the product all the way to the wall, and the Leibniz rule holds on
+every dual cell when the boundary data of :math:`da` and :math:`db` are the
+boundary derivatives (:cpp:class:`declib::BoundaryExteriorDerivative`) of
+those of :math:`a` and :math:`b`, in particular when all of them are zero.
+Where two walls meet (box edges, from two dimensions up) the formula would
+read extended cells of codimension two, which carry no data, so there the
+rule is exact only when the arguments' boundary data vanish next to the
+edge. ``BoundaryValues::None`` leaves the result's boundary data alone. On
+the primal complex every cell is in the domain and the policy has no effect.
+
+.. _straight-twisted-products:
+
+Straight and twisted products
+-----------------------------
+
+A straight :math:`k`-form :math:`b` (on the complex S that hosts straight
+forms) and a twisted :math:`l`-form :math:`\tilde c` (on the other complex,
+T) multiply to a twisted :math:`(k+l)`-form on T.
+:cpp:class:`declib::AdjointCup` defines it as the pairing adjoint of the cup
+product:
+
+.. math::
+
+   \langle a, b \wedge \tilde c\rangle = \langle a \cup b, \tilde c\rangle
+   \qquad\text{for every straight } (n-k-l)\text{-form } a,
+
+with :math:`\langle\cdot,\cdot\rangle` the topological pairing (straight
+form first, :cpp:class:`declib::TopologicalPairing`) and :math:`\cup` the
+cup product of the chosen variant (``Symmetrized`` by default). The
+twisted-first product is :math:`\tilde c \wedge b = (-1)^{kl}\, b \wedge \tilde c`.
+The stencil is the transpose of the cup's. In 1D with the symmetrized cup,
+
+.. math::
+
+   (b^0 \wedge \tilde c^1)_i = b_i\, \tilde c_i, \qquad
+   (b^0 \wedge \tilde c^0)_{i+1/2} = \tfrac12 (b_i + b_{i+1})\, \tilde c_{i+1/2}, \qquad
+   (b^1 \wedge \tilde c^0)_i = \tfrac12 (b_{i-1/2}\, \tilde c_{i-1/2} + b_{i+1/2}\, \tilde c_{i+1/2}),
+
+and in 2D :math:`b^1 \wedge \tilde c^1` on the twisted cell around a vertex
+:math:`v` is :math:`\tfrac12 \sum_{e \ni v} \pm b_e \tilde c_e`, the kinetic
+energy product of TRiSK schemes. The product reads no geometry and satisfies
+exactly
+
+- the Frobenius identity above (by construction),
+- the Leibniz rule
+  :math:`d(b \wedge \tilde c) = db \wedge \tilde c + (-1)^k\, b \wedge d\tilde c`,
+  with the exterior derivative of each complex,
+- graded commutativity (by definition of the twisted-first product).
+
+With the symmetrized cup, :math:`\tilde x \mapsto b \wedge \tilde x` is the
+graded pairing adjoint of :math:`a \mapsto b \wedge a`. With
+``CupProduct::Variant::Plain`` the product is associative with the plain cup,
+:math:`(a \cup b) \wedge \tilde c = a \wedge (b \wedge \tilde c)`.
+
+**Walls.**
+
+- With :cpp:func:`declib::GridMapping::straight_on_primal` the result lives
+  on the dual complex; the pairing fixes it on every dual cell of the domain
+  (cup terms on primal cells outside the domain are left out). With
+  ``BoundaryValues::Trace`` the result also gets natural boundary data from
+  the same construction one dimension down, with the boundary pairing of
+  traces,
+  :math:`\langle \operatorname{tr} a, b \wedge \tilde c\rangle_\partial
+  = \langle \operatorname{tr} a \cup \operatorname{tr} b, \tilde c\rangle_\partial`,
+  which reads the natural boundary data of :math:`\tilde c`. The Leibniz rule
+  then holds on every dual cell, box edges included, whatever the boundary
+  data of :math:`\tilde c`.
+- With :cpp:func:`declib::GridMapping::twisted_on_primal` the result lives
+  on the primal complex, which has no extended cells, and the cup reads the
+  natural boundary data of the straight (dual) forms. Frobenius holds
+  exactly when the test form :math:`a` has no boundary data (otherwise the
+  terms with those data are added), and the Leibniz rule as for the cup on
+  the dual complex. The rows on primal cells in a wall leave out the cup
+  terms that read the test form on extended cells, so they are consistent
+  only where the straight argument vanishes on the dual cells cut by the
+  wall (the TRiSK wall closure of this mapping holds the velocity there at
+  zero).
+
+**Accuracy.** Measured in 2D for every degree pair (max norm relative to the
+largest value, 16 → 32 cells): the symmetrized variant converges at second
+order on periodic grids (rates 1.84–2.07) and, with
+``straight_on_primal``, at first order or better next to walls (0.98–2.02:
+the cells next to a wall are half cells with one-sided sums). The plain
+variant is first order (0.79–1.14) on periodic grids, and some of its wall
+rows are not consistent. The test ``AdjointCup.ConvergesToContinuousWedge``
+prints every rate.
+
+.. code-block:: cpp
+
+   auto M  = /* ... */;                       // straight_on_primal
+   auto S1 = M->space(1, Orientation::Straight);
+   auto T1 = M->space(1, Orientation::Twisted);
+   auto ke = Wedge::create(S1, T1, AdjointCup::create());
+   Form k  = (*ke)(u, F);                    // twisted 2-form on the dual cells
+
+.. code-block:: python
+
+   ke = dl.Wedge(S1, T1, dl.AdjointCup())
+   k = ke(u, F)
 
 Interior product
 ----------------

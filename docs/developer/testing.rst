@@ -24,7 +24,8 @@ machines with fewer cores.
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products frozen on either side, every interior
+   and d, proxies, both cup products and the straight × twisted products
+   (either order) frozen on either side, every interior
    product scheme frozen on either side and linearized, and the Lie
    derivative for every scheme, in 1D–3D, both mappings, both orientations,
    periodic and bounded grids. It also checks that the frozen interior
@@ -343,6 +344,16 @@ machines with fewer cores.
    graded commutativity of the symmetrized one, convergence rates (1 and 2),
    fiber products, fixed-argument assembly, and an exact bilinear Taylor
    remainder.
+``test_adjoint_cup.cpp``
+   Products of straight and twisted forms (``AdjointCup``) on periodic, box
+   and channel grids in 1D–3D with both mappings: the Frobenius identity with
+   the cup, graded commutativity of the twisted-first product (boundary data
+   included), the exact Leibniz rule with random boundary data on the
+   arguments (boundary data of derivatives from the boundary derivative),
+   associativity of the plain variant with the plain cup, convergence rates
+   for every degree pair in 2D, fixed-argument assembly, the
+   ``BoundaryValues`` policy and validation. Also the Leibniz rule of the cup
+   product on the dual complex with its trace boundary values.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
