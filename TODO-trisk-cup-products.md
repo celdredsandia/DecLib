@@ -403,6 +403,29 @@ mappings are kept and compared, because TRiSK with boundaries is not a
 settled scheme in the literature. G.2 is therefore the primary closure and
 G.1 the alternative.
 
+Related literature (found 2026-12-09):
+
+- Ketefian and Jacobson (2009, JCP 228, "A mass, energy, vorticity, and
+  potential enstrophy conserving lateral fluid–land boundary scheme for the
+  shallow water equations"): AL81 on a C-grid with stair-step land, walls
+  through the normal-velocity points, prognostic flux-form vorticity at
+  boundary vorticity points over the fluid quarters of their control
+  volumes, boundary depth from constraints. Conserves mass, energy, total
+  vorticity and potential enstrophy, and requires a uniform q to stay
+  uniform. This is the G.1 layout and closure in finite-volume form; a
+  2011 follow-up (JCP) uses piecewise linear boundaries.
+- Bauer and Cotter (2018, JCP, arXiv:1801.00691): compatible finite
+  elements with slip boundaries; the boundary-vanishing PV space gives
+  boundary enstrophy sources, fixed by prognostic boundary vorticity
+  variables. Conserves energy, enstrophy and total PV.
+- Salmon (2009, J. Mar. Res. 67): square-mesh energy and potential
+  enstrophy scheme with walls (boundary weights 1/2, 1/4); mass,
+  circulation and potential enstrophy exact, energy to 0.04%; notes that
+  Poisson brackets with boundaries are "problematic".
+- No published treatment was found of the G.2 layout (walls through mass
+  points, no flux on the extended dual boundary) with all three
+  properties, nor of a Kelvin wall rule in Q.
+
 ### G.1 Mapping I (`twisted_on_primal`)
 
 - **No flux** is essential: the half dual edges crossing the walls are
