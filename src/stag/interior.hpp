@@ -21,6 +21,7 @@
 // with the derivatives from central differences of the neighbouring targets.
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include <petscdmstag.h>
@@ -30,12 +31,25 @@
 #include "declib/forms/form.hpp"
 #include "declib/stag/axis_grid.hpp"
 #include "declib/stag/detail/layout.hpp"
+#include "stag/block_tables.hpp"
 
 namespace declib::detail {
 
 enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
+enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
+enum RatioKind : int { RatioNone = 0, RatioLocal = 1, RatioGlobal = 2, RatioRelaxed = 3 };
+
+// The limiter of an InteriorKernel: the bound of the face values and, with
+// a carrier, the mixing-ratio reconstruction (see FaceBound, MixingRatio).
+struct IxLimiter {
+    int bound = BoundNone;
+    Real kappa = 2;
+    int ratio = RatioNone;
+    Real lo = 0, hi = 0, c = 1, relax = 0.5;
+    const Form* carrier = nullptr;
+};
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
 inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity stencil
@@ -61,6 +75,7 @@ struct IxDir {
     // Velocity component u^b at the target: a tensor product of IxAxis
     // stencils applied to X / |cell|, times rep_sign.
     int x_slot = 0;
+    int x_slots[3] = {};                             // slots of every component of a vector 0-form X
     int mx_slot = 0;
     unsigned x_mask = 0;                             // storage mask of the X cells read
     int x_dual = 0;                                  // 1 if X is hosted on the dual complex
@@ -91,6 +106,14 @@ struct IxGrid {
     Scalar scale[3][stag::detail::max_components] = {};
     int upwind_switch = UpwindSign; // how upwind-biased reconstructions blend the two sides
     Real switch_width = 0;          // velocity scale delta of a smooth switch
+    // Limiter of upwind-biased reconstructions (FaceBound, MixingRatio).
+    int bound = BoundNone;  // a BoundKind
+    Real kappa = 2;         // face value <= kappa times the upwind density
+    int ratio = RatioNone;  // a RatioKind: no carrier, or the bounds of the ratio alpha / carrier
+    Real ratio_lo = 0, ratio_hi = 0, ratio_c = 1, ratio_relax = 0.5;
+    Scalar cscale[3] = {};                 // WENO scale of the carrier, set per call
+    const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
+    const Scalar* care = nullptr;          // its exterior values, or null
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     int product = 0;       // 1: fourth-order average of u^b times the density over the target
     int N[3] = {1, 1, 1};
@@ -102,12 +125,38 @@ struct IxGrid {
     stag::AxisGrid ax[3];
     int irregular = 0;     // 1 if some axis has uniform dual cells
     stag::detail::LocalLayout xl, al, tl, mxl, mal, mtl;
+    // Mapped geometries. convert = 1: a vector 0-form X (Cartesian
+    // components), the reference velocity is J^{-1} X, with
+    // jinv[3 * xl.index(p, x_slots[c]) + b] = (J^{-1})_{bc} at the point p of
+    // X, and jinve the same at the points of the exterior values (dual
+    // vertices beyond a wall are on the wall for the values, outside for the
+    // exterior values). convert = 2: a flux X, mx holds |f^| det J and mxe
+    // the same for the exterior values. Bound per call (device or host).
+    int convert = 0;
+    const Scalar* jinv = nullptr;
+    const Scalar* jinve = nullptr;
+    const Scalar* mxe = nullptr;
+    // Block stencils (ExtrusionStencil::Block): multi-dimensional
+    // least-squares reconstructions with multi-resolution WENO weights (see
+    // BlockTables). blk_L is the widest level; the tables are bound per call
+    // (device or host).
+    int block = 0;
+    int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates for WENO (ExtrusionStencil::Directional)
+    int blk_L = 0;
+    int blk_ncoef[3] = {1, 0, 0};
+    int blk_ncell[3] = {1, 0, 0};
+    signed char blk_exp[ix_block_coef][3] = {};
+    int blk_h1 = 0, blk_h2 = 0; // offsets in blk of the indicator matrices of levels 1 and 2
+    const Scalar* blk = nullptr;
+    const int* blk_off = nullptr;
 };
 
 class InteriorKernel {
 public:
     // Measure fields are ghosted local vectors owned by the geometry.
-    InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt);
+    InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt,
+                   std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr,
+                   const BlockTables* blocks = nullptr);
 
     // out = i_X alpha, with the configured reconstruction. The exterior
     // values of X and of alpha are read where they are set and the flag is
@@ -200,7 +249,8 @@ public:
     [[nodiscard]] Mat assemble_mixed(const Form& Xdir, const Form& alpha_ref, const Form& c, MatType type) const;
 
 private:
-    // The grid with `range` set from alpha (WENO reconstructions only).
+    // The grid with `range` set from alpha (WENO reconstructions only), and
+    // the WENO scales of the carrier and the ratio with a carrier.
     IxGrid grid_for(const Form* alpha) const;
     // Shared walk over the boundary pieces: outflow entries go to (ri, ci, v),
     // inflow values are added to yloc (local layout of the cut cells), and
@@ -215,14 +265,28 @@ private:
     std::vector<IxGroup> groups_;
     DM xdm_, adm_, tdm_;
     Vec mx_, ma_, mt_;
+    std::shared_ptr<_p_Vec> jinv_; // the tables of IxGrid::jinv and jinve, or of mxe, or null
+    std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
+    const Form* carrier_ = nullptr;
+    struct BlockStore;
+    std::shared_ptr<const BlockStore> blocks_; // block tables, host and device copies, or null
+    // Points the block-table pointers of g at the host or device copies.
+    void bind_blocks(IxGrid& g, bool host) const;
+
+public:
+    // The carrier of a mixing-ratio reconstruction, or null.
+    [[nodiscard]] const Form* carrier() const noexcept { return carrier_; }
+    // Sets the limiter (before first use).
+    void set_limiter(const IxLimiter& lim);
 };
 
 // Build the kernel for X in `xspace` (a VelocityKind), alpha in `aspace` and
 // the result in `tspace`, with velocity interpolation of `velocity_order`
 // (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
-// width `switch_width`.
+// width `switch_width`, and the stencil: 0 pencils, 1 blocks, 2 blocks with
+// directional WENO candidates.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
-                                    int upwind_switch = UpwindSign, Real switch_width = 0);
+                                    int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0);
 
 } // namespace declib::detail

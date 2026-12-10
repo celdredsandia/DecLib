@@ -1,0 +1,49 @@
+map: sigma = 0.5, a = 0.25; det J in [0.55, 1.55], angle between grid lines down to 41 deg
+
+1. star of true primal cochains against true dual cochains, max norm (N = [16, 32, 64, 128])
+  order 2, metric-averaged type               3.12e-02  8.39e-03  2.12e-03  5.31e-04   rates  1.89  1.99  2.00
+     asymmetry in the cell pairing            2.19e-16  4.30e-16  2.14e-16  2.14e-16   rates -0.97  1.01  0.00
+     asymmetry in the pairing P               2.19e-16  4.30e-16  2.14e-16  2.14e-16   rates -0.97  1.01  0.00
+  order 4 'ma', exact A (cross-paired)        3.77e-03  2.66e-04  1.70e-05  1.07e-06   rates  3.82  3.97  3.99
+     asymmetry in the cell pairing            1.55e-02  4.10e-03  1.04e-03  2.60e-04   rates  1.92  1.98  2.00
+     asymmetry in the pairing P               1.00e-17  2.14e-16  1.00e-17  1.00e-17   rates -4.42  4.42  0.00
+  order 4 'ma', sparse A                      3.79e-03  2.68e-04  1.71e-05  1.08e-06   rates  3.82  3.97  3.99
+     asymmetry in the cell pairing            1.57e-02  4.11e-03  1.04e-03  2.60e-04   rates  1.93  1.98  2.00
+     asymmetry in the pairing P               2.12e-04  1.44e-05  9.17e-07  5.76e-08   rates  3.88  3.97  3.99
+  order 4 'col', exact A (cross-paired)       8.56e-03  6.22e-04  4.03e-05  2.53e-06   rates  3.78  3.95  3.99
+     asymmetry in the cell pairing            1.55e-02  4.10e-03  1.04e-03  2.60e-04   rates  1.92  1.98  2.00
+     asymmetry in the pairing P               4.34e-16  2.14e-16  4.27e-16  2.14e-16   rates  1.02 -1.00  1.00
+
+2. the same on the affine grid (sigma = 0.5, a = 0): asymmetry in the cell pairing
+  order 4 'ma', exact A: error                9.89e-04  6.56e-05  4.15e-06   rates  3.91  3.98
+     asymmetry in the cell pairing            2.14e-16  4.27e-16  2.14e-16   rates -1.00  1.00
+  order 4 'ma', sparse A: error               1.02e-03  6.80e-05  4.31e-06   rates  3.91  3.98
+     asymmetry in the cell pairing            1.00e-17  1.00e-17  2.14e-16   rates  0.00 -4.42
+
+3. Poisson for 0-forms, d^T M1 d u = M0 f, max error (N = [16, 32, 64, 128])
+  order 2                                     6.58e-02  1.96e-02  5.19e-03  1.32e-03   rates  1.75  1.91  1.97
+  order 4 'ma'                                1.08e-02  8.22e-04  5.36e-05  3.38e-06   rates  3.71  3.94  3.99
+  order 4 'col'                               1.02e-02  7.15e-04  4.54e-05  2.87e-06   rates  3.84  3.98  3.98
+
+4. Maxwell eigenvalues curl^T M2 curl e = lambda M1 e, first 8 nonzero, max rel. error (N = [8, 12, 16, 24, 32])
+  order 2                                     1.98e-01  8.60e-02  4.86e-02  2.17e-02  1.22e-02   rates  2.05  1.99  1.99  1.99
+  order 4 'ma'                                3.50e-02  9.29e-03  3.24e-03  6.79e-04  2.18e-04   rates  3.27  3.66  3.86  3.94
+  order 4 'col'                               1.93e-02  4.37e-03  1.44e-03  2.92e-04  9.30e-05   rates  3.67  3.86  3.94  3.97
+
+5. positivity of the point stencil T (N = 24): smallest eigenvalue against min eig of kappa
+   (m = wavenumber of the distortion: m = 6 is 4 cells per wavelength, m = 12 is 2)
+    sigma    a   m  min detJ  min angle  min eig kappa |   'ma' order 2   'ma' order 4   'col' order 4
+     0.00  0.00   1    1.000     90.0       1.0000    |       1.0000       1.0000       0.5000
+     1.00  0.00   1    1.000     45.0       0.3820    |       0.3820       0.3820       0.3246
+     4.00  0.00   1    1.000     14.0       0.0557    |       0.0557       0.0557       0.0549
+     0.50  0.25   1    0.557     40.7       0.3623    |       0.4193       0.3820       0.3356
+     1.00  0.40   1    0.253     15.7       0.1240    |       0.2112       0.1520       0.1295
+     2.00  0.30   1    0.256      7.6       0.0468    |       0.1097       0.0663       0.0516
+     3.00  0.25   1    0.201      3.6       0.0173    |       0.0642       0.0321       0.0213
+     0.00  0.55   1    0.331     35.3       0.3178    |       0.4138       0.3553       0.3105
+     1.00  0.40   3    0.296     15.7       0.1240    |       0.3135       0.2259       0.1630
+     1.00  0.40   6    0.442     17.7       0.1426    |       0.3684       0.2931       0.2149
+     2.00  0.30   6    0.390      8.9       0.0561    |       0.1440       0.1113       0.0989
+     3.00  0.25   6    0.270      4.5       0.0222    |       0.0311       0.0045       0.0537
+     1.00  0.40  12    1.000     39.8       0.3206    |       0.3977       0.3977       0.2958
+     3.00  0.25  12    1.000     17.7       0.0856    |       0.0635       0.0635       0.0837

@@ -106,11 +106,16 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/cup.cpp
     src/stag/form_space.cpp
     src/stag/interior.cpp
+    src/stag/block_tables.cpp
     src/stag/layout.cpp
     src/stag/stencil.cpp
     src/stag/hodge_high_order.cpp
     src/stag/galerkin.cpp
+    src/stag/collocation.cpp
+    src/stag/cross_pairing.cpp
     src/stag/discrete_geometric.cpp
+    src/stag/metric_averaged.cpp
+    src/stag/boundary_star.cpp
     src/stag/topology.cpp
     src/stag/analytic_geometry.cpp
     src/stag/grid_mapped_geometry.cpp

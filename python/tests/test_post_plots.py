@@ -239,6 +239,20 @@ def mapped_mesh(n, periodic, degree=2, cells=(4, 3, 2), eps=0.05):
                     degree=degree, nodes=nodes)
 
 
+@pytest.mark.parametrize("degree", [4, 5])
+def test_mapped_mesh_high_degree(degree):
+    """Gauss-Lobatto nodes of degrees 4 and 5: the map is exact at the nodes and the cells tile the box."""
+    from declib.post import curvilinear as CV
+
+    t = CV.local_nodes(degree)
+    assert len(t) == degree + 1 and t[0] == 0 and t[-1] == 1 and np.allclose(t, 1 - t[::-1])
+    m = mapped_mesh(2, (False, True), degree=degree)
+    xi = np.stack(np.meshgrid(*(CV.reference_nodes(m, a) for a in range(2)), indexing="ij"), axis=-1)
+    assert np.allclose(m.map(xi), m.nodes)
+    for c in ("primal", "dual"):
+        assert C.measures(m, 3 if c == "primal" else 0, c).sum() == pytest.approx(1.0, rel=1e-12)
+
+
 @pytest.mark.parametrize("periodic", PERIODICITIES)
 @pytest.mark.parametrize("n", [1, 2, 3])
 def test_mapped_mesh_entities(n, periodic):

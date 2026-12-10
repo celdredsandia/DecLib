@@ -369,7 +369,39 @@ region (with a :cpp:enum:`declib::FieldKind` for degree-1 forms in 2D). Operator
 the dual exterior derivative then satisfies the discrete Stokes theorem with
 boundary terms, :math:`d R(\omega) = R(d\omega)` on every dual cell. By
 default the Laplacian of a 0-form on the dual complex therefore imposes
-:math:`u = 0` on the boundary.
+:math:`u = 0` on the boundary. The Galerkin Hodge stars of order 4 and 6
+read them too: their dual basis has its wall nodes on the boundary dual
+cells, so a dual-sourced star multiplies the natural data there, and its
+inverse direction uses the natural data of its result
+(:ref:`mgd-hodge-star`). The cross-paired MGD star reads them the same way
+in both directions, from the dual form of the pair, argument or result
+(:ref:`mgd-cross-paired-star`); a result without data reads zero there,
+which is what limits the nested primal-hosted Poisson problem with this
+star to first order.
+
+The summation-by-parts variant of the high-order star
+(``HighOrderVariant::Sbp``, :ref:`sbp-hodge-star`) reads dual cochains as
+norm-weighted point values, so its natural data are those values too, not
+the de Rham map. ``set_boundary_values(region, omega, kind, options)``
+(Python ``set_boundary_values(region, omega, kind=..., scheme=h)``) gives
+them: for every other scheme it is the de Rham map, for ``Sbp`` the face's
+point reduction (:cpp:func:`declib::star_reduction`). The Hodge Laplacian
+of an expression passes its options there for the ``star_value``,
+``star_derivative_value`` and ``codifferential_value`` conditions, so
+Neumann problems of primal-hosted forms need nothing more. Two places still
+use the de Rham map: ``NaturalCondition::value`` and
+:cpp:func:`declib::set_natural_values`. For the Dirichlet data of a
+dual-hosted ``Sbp`` problem, set them on the solution form before solving,
+
+.. code-block:: cpp
+
+   Form x = W->zeros();
+   x.set_boundary_values(BoundaryRegion::all(), g, FieldKind::Components, h);
+   solver.solve(x);          // LinearSolver lifts the data of x
+
+and give the right-hand side with :cpp:func:`declib::star_reduction`. With
+de Rham data an ``Sbp`` 1-form problem is wrong by :math:`O(1)` and a
+dual-hosted 0-form problem first order.
 
 Boundary data can also be given as a form on the boundary. The boundary
 form space of a dual-hosted space (:cpp:func:`declib::FormSpace::boundary_space`)

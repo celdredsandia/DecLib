@@ -26,20 +26,31 @@ machines with fewer cores.
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
    and d, proxies, both cup products and the straight × twisted products
    (either order) frozen on either side, every interior
-   product scheme frozen on either side and linearized, and the Lie
-   derivative for every scheme, in 1D–3D, both mappings, both orientations,
+   product scheme frozen on either side and linearized, the limited
+   (positive and mixing-ratio) linearizations, the block-stencil schemes
+   (periodic, with walls and on a curved map), and the Lie
+   derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
    follows a changed upwind pattern, ``is_identity``, and
    ``Form::copy_boundary_values_from``. It also covers material Hodge stars,
-   both directions of the Galerkin and discrete geometric stars (with and
-   without a material, on
+   both directions of the Galerkin (Whitney, and MGD of order 4 in 1D and
+   2D), discrete geometric and metric-averaged
+   stars (with and without a material, on
    rectilinear grids of every kind and a non-orthogonal analytic map, and
-   bundle-valued) with their codifferentials and Hodge Laplacians, and
-   the weighted mass, codifferential and Hodge Laplacian, the velocity
+   bundle-valued) with their codifferentials and Hodge Laplacians, the
+   ``Sbp`` high-order stars (orders 4 and 6, periodic and both uniform
+   layouts, 1D–3D) with their codifferentials and Hodge Laplacians and,
+   on the bounded grids, their boundary stars (every degree and host), and
+   the weighted mass, codifferential and Hodge Laplacian, the boundary stars
+   of the Galerkin, discrete geometric and metric-averaged schemes on a
+   sheared box (sparse direction assembled, inverse matrix free), the velocity
    gradient, Lie derivatives of tangent- and cotangent-valued forms, and
    interior products and Lie derivatives with exterior values (inflow
-   data) on open grids, pointwise maps, the partial derivatives of
+   data) on open grids, interior products, Lie derivatives (also of vector
+   0-forms) and the velocity gradient on a curved periodic map and the
+   polar annulus (both velocity representations),
+   pointwise maps, the partial derivatives of
    pointwise binary operations and diagonal operators, and composed
    operators (as linear, bilinear and nonlinear operators, partial
    derivatives of two arguments, approximate WENO Jacobians, pointwise and
@@ -121,6 +132,17 @@ machines with fewer cores.
    order 4 or 6, wall rows second order, wall vertex rows first order) and
    their third-order Poisson problem, and the ``TypeError`` cases (stencil
    width, too few cells on a shifted axis).
+   For the ``Sbp`` variant (``SbpHodgeStar.*``): the generated tables
+   (symmetric positive definite edge factor, positive vertex weights, the
+   summation-by-parts identity :math:`d^T A\, d\, u = -H_n u'' + B u'` with
+   :math:`B = \operatorname{diag}(-1, 0, \dots, 0, 1)` for :math:`u = x^m`, exactly, for degrees up to half the order
+   on every row and up to the order on interior rows), the one-dimensional factors (vertex weights summing to
+   the length, wall weight :math:`H_{n,0}h`), :math:`\star\star = \pm 1`,
+   which directions are sparse (every primal-sourced star and the inverse
+   of the diagonal vertex star), symmetry and positivity, the adjoint
+   codifferential on periodic, bounded and mixed grids of both uniform
+   layouts, and the ``TypeError`` cases (shifted layouts, a dual sparse
+   direction, too few cells, a narrow stencil).
 ``test_galerkin_star.cpp``
    The Galerkin Hodge star on rectilinear grids (periodic, bounded with
    uniform dual cells) and mapped geometries (a periodic analytic sine
@@ -137,11 +159,73 @@ machines with fewer cores.
    Poisson problems (primal-hosted Dirichlet, dual-hosted natural) with
    :math:`\star_0 L = -\tilde d \star_1 d` checked on the way; a constant
    diagonal tensor reproducing a linear change of variables in both
-   readings, constant scalars and reciprocals; and piecewise-constant
+   readings (also with the order-4 MGD basis), constant scalars and
+   reciprocals; and piecewise-constant
    materials (the exact 1D nodal mass matrix, identities in 2D and 3D,
    tensor errors). ``mapped_common.hpp`` holds the maps and manifold
    builders it shares with ``test_mapped_geometry.cpp`` and
    ``test_discrete_geometric_star.cpp``.
+``test_mgd_star.cpp``
+   The Galerkin stars of the mimetic Galerkin difference basis (orders 4
+   and 6): the per-axis basis tables on every layout and both complexes
+   (partition of unity, interpolation, polynomial reproduction, histopolation,
+   the Whitney functions at :math:`p = 1`, storage of the wall nodes); the
+   global indices against the DMStag local-to-global mapping; the options
+   and their ``TypeError`` cases; :math:`\star\star = \pm 1`, symmetry and
+   positivity, assembly and transpose and the codifferential's adjointness
+   for both sparse directions on rectilinear (every layout) and mapped
+   grids; the natural data a dual-sourced star reads (affine, linear part
+   assembled, the inverse with the result's data); the 1D star against
+   basis-weighted integrals computed from the tables; and Poisson rates of
+   order 4 and 6 at walls (primal-hosted Dirichlet, dual-hosted natural
+   data) on every bounded layout and on maps (an analytic map, its CG3
+   interpolant at order 4 and its CG5 interpolant at order 6, the annulus).
+   ``mgd_common.hpp`` holds the geometries and the manufactured solution it
+   shares with ``test_mgd_cross.cpp``.
+``test_mgd_cross.cpp``
+   The cross-paired MGD star (``GalerkinVariant::CrossPaired``) of orders
+   2, 4 and 6 with the metric on either side: the 1D star of the de Rham
+   map against the de Rham map of the star on every layout (cell integrals
+   on both complexes, with natural data of argument or result);
+   :math:`\star\star = \pm 1`, the cross pairing turning the star into
+   the Galerkin mass matrix (symmetric, positive), ``mass()`` against the
+   ``Mass`` star, transpose, ``assemble()`` refused, ``cross_pairing()``
+   assembled against applied, the codifferential's adjointness and the
+   inner product refused on the side without the metric, in 1D to 3D on
+   rectilinear and mapped grids; ``CrossPairing`` commuting with
+   :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
+   and the block form of the metric-side Poisson operator equal to the
+   finite element system of the mass matrices.
+``test_collocation_star.cpp``
+   The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
+   periodic grids: the option defaults and names; the type errors (orders,
+   ``sparse_from`` dual, ``MetricStencil::Collocated``, tensor materials,
+   non-periodic axes, too few cells, the stencil width, barycentric dual
+   vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
+   other options, the boundary star); the ``Mass`` variant equal to
+   ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
+   orthogonal periodic map (1D–3D, both mappings and orientations, every
+   degree); for both variants :math:`\star\star = \pm 1` and the
+   transpose, and for the cross-paired one the cross pairing turning the
+   star into the mass matrix (symmetric, positive, with independently
+   seeded random forms), ``mass()`` against the ``Mass`` star, the inner
+   product (refused on dual-hosted spaces), ``cross_pairing()`` assembled
+   against applied, the codifferential as the adjoint of :math:`d` and
+   equal to the nested :math:`\star^{-1} \tilde d \star`, on rectilinear,
+   orthogonal, skewed analytic and CG 3 grids; ``CrossPairing`` commuting
+   with :math:`d` and different from the cell-by-cell pairing; symmetry in
+   the cell-by-cell pairing on a uniform affine grid and not on a curved
+   one; the positivity check of ``MetricStencil::Averaged`` (a mild shear
+   builds, a strong one throws for the middle degrees, the Galerkin star
+   builds there); scalar materials (constant, smooth, piecewise constant,
+   the reciprocal as inverse, a smooth one at the order); convergence on
+   the skewed periodic map of the star against the de Rham map in both
+   directions (1D–3D), on CG 3 and CG 1 interpolants (the order, and 2), of
+   the Hodge Laplacian of every degree and of :math:`(\Delta + 1)u = f`
+   solved matrix free, with the cross-paired stars at the order on both
+   complexes and the ``Mass`` variant at the order on primal-hosted forms
+   and 2 on dual-hosted ones. The Python tests add the Maxwell eigenvalues
+   of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the order.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de
@@ -156,6 +240,90 @@ machines with fewer cores.
    the de Rham map on curved maps and second-order Poisson problems; a
    constant diagonal tensor reproducing a linear change of variables and
    piecewise-constant materials.
+``test_metric_averaged_star.cpp``
+   The metric-averaged Hodge star: it builds on non-orthogonal maps; the
+   positivity check (accepted on the curved test maps, where the 3D
+   diagonal dominance bound fails and the eigenvalue estimate decides, and
+   on a shear; a nearly degenerate shear throws ``TypeError``); exactness
+   for uniform fields on sheared grids, periodic and bounded, every degree
+   and both mappings (errors on CG2 cells printed); equality with the
+   diagonal star on orthogonal geometries (every rectilinear layout and the
+   polar annulus, both directions); :math:`\star\star = \pm 1` through
+   the inverse, symmetry and positivity in the pairing, the codifferential
+   as the exact adjoint of :math:`d`; assembled and transposed actions;
+   convergence of the star of the de Rham map on curved maps and
+   second-order Poisson problems; a constant diagonal tensor reproducing a
+   linear change of variables and piecewise-constant materials.
+``test_tensor_material.cpp``
+   Full symmetric tensor materials: component counts (``n(n+1)/2``, others
+   throw ``TypeError``), ``Material::matrix`` for scalars, diagonal and full
+   tensors and their reciprocals (the matrix inverse), indefinite and
+   non-finite tensors refused; the diagonal star and ``pair_weights``
+   refuse full tensors that are not diagonal along the grid lines, 0-form stars refuse them for every scheme; on the
+   reference box the pulled-back tensor reproduces the star of a sheared
+   box to round-off for the Galerkin, discrete geometric and
+   metric-averaged stars (periodic and bounded, 2D and 3D, both
+   orientations and readings, both directions); a piecewise-constant full
+   tensor saved with ``cell_values`` and read back from a checkpoint gives
+   the same star, which differs from the star of its diagonal part.
+``test_curved_boundary_star.cpp``
+   Boundary Hodge stars of the Galerkin, discrete geometric and
+   metric-averaged schemes on a sheared box and on a curved non-orthogonal
+   map: symmetric positive inner products equal to the pairing with the
+   star, :math:`\star_\partial\star_\partial = (-1)^{k(n-1-k)}` through the
+   CG inverse, the star as an isometry, symmetric assembled sparse stars
+   that agree with their action and a refused assembly of the inverse;
+   which cases are sparse, and the Diagonal and high-order schemes refused
+   on non-orthogonal grids; exact inner products of constants and uniform
+   1-forms on affine faces; the metric-averaged boundary star equal to the
+   diagonal one and the Galerkin 0-form rows summing to it on rectilinear
+   grids; second-order convergence of boundary inner products on curved
+   faces (rates printed), and of the diagonal boundary star on the polar
+   annulus with the extended dual cells measured in the boundary.
+``test_block_stencils.cpp``
+   Block stencils of the extrusion interior product
+   (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
+   tables give the classical one-dimensional weights
+   :math:`(-1, 5, 2)/6` and :math:`(2, -13, 47, 27, -3)/60`, reproduce every
+   polynomial of their degree on shifted blocks for every averaged mask in
+   1D–3D, and have positive semidefinite smoothness matrices; orders on
+   periodic grids in 1D–3D for every reconstruction (centered and WENO3
+   above 2.6, WENO5 above 4.5, 4.2 in 3D); the Lie derivative on an open
+   box with inflow data (WENO5 above 2.5); WENO5 above fourth order on the
+   perturbed map and its cubic interpolant; the frozen linearization
+   reproducing the action; the directional candidates
+   (:cpp:enumerator:`declib::ExtrusionStencil::Directional`) at the orders
+   of the blocks, and every stencil keeping face values near the range of
+   the upwind values for a square advected diagonally; and the
+   ``TypeError`` cases.
+``test_curvilinear_extrusion.cpp``
+   The extrusion interior product and the Lie derivative on structured
+   mapped geometries (run on the reference grid): the identity map gives
+   the numbers of :cpp:class:`declib::stag::RectilinearGeometry` for every
+   reconstruction and an anisotropic scaling map for the linear ones,
+   periodic and with walls, both mappings and velocity representations;
+   uniform fields on a sheared periodic grid are advected exactly by every
+   reconstruction and velocity order (the :math:`J^{-1}` conversion of
+   vector velocities and the :math:`\det J` of fluxes); convergence on the
+   perturbed periodic map and the polar annulus with inflow data (centered
+   second order, WENO5 with fourth-order velocities above 2.7), on the
+   cylinder in 3D, and of the Lie derivative on the annulus; the total of
+   :math:`L_X \rho` vanishing on a periodic curved grid; and the adjoint
+   fiber term doing no work on the velocity. Convergence on the degree-1
+   (vertex) interpolant of the perturbed map, both mappings and
+   representations (centered above 1.6, WENO5 with fourth-order velocities
+   above 2.7), through the grid Jacobian. The velocity gradient on mapped
+   geometries: exact for affine fields on a sheared grid with walls
+   (every target space, both mappings and representations), second order on
+   the perturbed periodic map (and on its degree-1 interpolant) and above
+   1.4 (the walls) on the annulus, and
+   :math:`L_X Y = [X, Y]` for vector 0-forms (exact for affine :math:`X` and
+   constant :math:`Y` with every reconstruction, converging on the
+   annulus). The fourth-order face density of
+   :cpp:class:`declib::DensityWeightedVelocity` on mapped geometries
+   (fourth order on the perturbed map and the annulus, rates printed), its
+   Jacobian against a Taylor expansion, and the stencil width of 3 it
+   needs there.
 ``test_geometry.cpp``
    :cpp:class:`declib::stag::RectilinearGeometry` on anisotropic grids
    (different spacing along each axis), periodic, bounded and mixed, with
@@ -182,12 +350,17 @@ machines with fewer cores.
    orientation-reversing, non shift-periodic and falsely orthogonal maps,
    and the checkpoint round trip with the map check and the XDMF output
    (reloading without the map gives the degree-2
-   :cpp:class:`declib::stag::PolynomialGeometry`).
+   :cpp:class:`declib::stag::PolynomialGeometry`, or the degree-5 one, much
+   closer to the map, after saving with ``checkpoint_degree`` 5; bad
+   checkpoint degrees are rejected).
    For :cpp:class:`declib::stag::PolynomialGeometry` and
    :cpp:struct:`declib::stag::VertexGeometry`: CG coordinates of the
-   identity reproduce the rectilinear geometry (degrees 1–3, every layout,
+   identity reproduce the rectilinear geometry (degrees 1–5, every layout,
    polynomial forms integrated exactly); degree :math:`p` reproduces maps
-   that are polynomials of degree :math:`p` (map, Jacobian, measures);
+   that are polynomials of degree :math:`p` (map, Jacobian, measures); the
+   grid Jacobian is the Jacobian on analytic maps, exact for the cubic maps
+   of the degree-3 interpolant, and converges above order 4.5 at the
+   vertices of degree-1 interpolants (periodic and with walls);
    :math:`d` commutes with the de Rham map in 1D–3D for both dual placements;
    barycentric dual cells equal the rectilinear ones on the identity and tile
    a curved periodic grid; a closed annulus (zero shift across the seam) has
@@ -198,6 +371,38 @@ machines with fewer cores.
    checks that ``ProxyReconstruction`` returns a constant field exactly on a
    non-orthogonal affine map for every reading and location, and converges
    on a curved CG grid.
+``test_orthogonal_maps.cpp``
+   Orthogonal mapped grids: the identity map declared orthogonal gives the
+   diamond averages and material stars of
+   :cpp:class:`declib::stag::RectilinearGeometry` (every average, degree,
+   orientation, layout; piecewise-constant materials); on a rotated and
+   scaled box the diagonal tensor components act along the grid lines and
+   all four schemes agree with the rectilinear box, a full tensor diagonal
+   in the grid frame equals its diagonal, a skew one throws; CG
+   interpolants of orthogonal maps are not orthogonal and
+   ``VertexGeometry`` refuses a declared orthogonality; Poisson with a
+   variable scalar material and with the radial–azimuthal tensor converges
+   at second order on the annulus (2D) and the cylindrical shell (3D) with
+   the diagonal and Galerkin stars, and on stretched boxes; the closed-form
+   metric (interior product, velocity gradient, Piola proxies) equals the
+   general path to round-off; separable maps (exact measures against the
+   general map and the finite-difference variant, tiling, exact
+   perimeters, the diagonal boundary star, vertex planes, invalid axis
+   maps).
+``test_orthogonal_high_order.cpp``
+   The ``Sbp`` high-order star on orthogonal maps: on the identity map
+   declared orthogonal the domain star (1D–3D, periodic and both bounded
+   layouts, both mappings and orientations, every degree), the boundary
+   star, ``star_reduction`` and the natural data equal the rectilinear
+   ones; on the quarter annulus and the cylindrical shell
+   :math:`\star\star = \pm 1`, symmetry, positivity and assembly against
+   application for the domain and boundary stars, and
+   :math:`\langle 1, \star 1\rangle_\partial` equal to the exact boundary
+   measure; Poisson rates on the annulus for primal-hosted Dirichlet and
+   Neumann data and dual-hosted data from ``star_reduction`` (above 2.7 or
+   2.3 at order 4, 3.6 at order 6); ``Pam`` and ``Full`` throw on mapped
+   geometries, ``Sbp`` on maps that are not orthogonal and on polynomial
+   geometries.
 ``test_material.cpp``
    The material Hodge star and the weighted operators: unit and constant
    materials against the plain star, :math:`\star_{1/w}\star_w = \pm 1`
@@ -264,6 +469,26 @@ machines with fewer cores.
    converge at the expected rates (second order in :math:`L^2` and max norms
    on the primal complex, :math:`3/2` and 1 for the half cells of the dual
    complex), with and without materials.
+``test_sbp_star.cpp``
+   The boundary star, natural data, dual reduction and accuracy of the
+   ``Sbp`` variant: boundary :math:`\star\star = \pm 1`, symmetry and
+   positivity, assembly against application and :math:`\langle 1, \star
+   1\rangle_\partial` equal to the boundary measure (1D–3D, both mappings
+   and orientations, both uniform layouts and a mixed grid, orders 4 and
+   6), and its ``TypeError`` cases; ``set_boundary_values`` with options
+   (the de Rham map for other schemes and in 1D, face totals of a constant
+   equal to the de Rham map's, only the faces of the region);
+   ``star_reduction`` (the star of the de Rham map for the diagonal star,
+   and agreement with it for linear fields for ``Sbp``); and measured rates
+   on two grids: primal-hosted 0-form Poisson with Dirichlet and Neumann
+   data (above 2.7 at order 4, 3.6 at order 6), the 2D 1-form Hodge
+   Laplacian with nonzero essential or natural data on every face (above
+   1.8 and 2.6), and dual-hosted 0-form Poisson with ``star_reduction``
+   data (above 2.3 and 3.6; below 1.5 with de Rham data). Grids are raised
+   to hold the stencil width on every rank. ``sep_form.hpp`` holds the
+   separable test fields shared with ``test_natural_conditions.cpp``, and
+   ``sbp_solve.hpp`` the Hodge Laplacian solves with boundary data shared
+   with ``test_orthogonal_high_order.cpp``.
 ``test_solvers.cpp``
    Linear problems and solvers: essential conditions hold exactly and the
    equations hold elsewhere (Poisson in 1D–3D, both mappings, assembled and
@@ -300,6 +525,19 @@ machines with fewer cores.
    extended dual boundary cells (dual), and of Hodge Laplacian solves for
    primal-hosted :math:`k`-forms, :math:`k \ge 1`, with essential conditions
    on every face or on the low faces. Rates are printed in the log.
+
+``test_limiter.cpp``
+   Bound-preserving limiters of the extrusion interior product: option
+   checks and scheme names; positivity of densities and the ratio bounds of
+   a mixing-ratio transport (local, global and relaxed) over SSPRK3 runs of
+   a near-vacuum step in 1D and 2D, against plain WENO5, which breaks them;
+   exact transport of a uniform ratio; the frozen linearizations in the
+   form and the vector field against ``apply``, their assembled matrices and
+   their adjoints (1D–3D, velocity order 4 in 2D and 3D); on smooth data,
+   that global or relaxed ratio bounds leave the reconstruction unchanged
+   while local bounds clip it, and that an unclipped mixing ratio gives the
+   form's own reconstruction (velocity orders 2, 4, 6); and the bounds with
+   the limited product correction of velocity orders 4 and 6 in 2D and 3D.
 
 ``test_interior.cpp``
    The extrusion interior product: convergence for every reconstruction
@@ -395,7 +633,8 @@ machines with fewer cores.
    ``truncate``; boundary spaces and natural boundary data; proxies saved
    per step and the XDMF file; round trips of the uniform dual and shifted
    layouts (a mesh with other layouts is a different mesh) and their
-   rectilinear XDMF meshes; and the errors for mismatched types, meshes,
+   rectilinear XDMF meshes, and a separable map's vertex planes and
+   rectilinear XDMF mesh; and the errors for mismatched types, meshes,
    names and steps.
 
 ``interior_convergence.cpp``
@@ -404,8 +643,11 @@ machines with fewer cores.
    dimension, degree, vector representation, reconstruction and velocity
    order. Arguments select the dimensions, mapping, grids, reconstruction,
    WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
-   with inflow data and one of the four axis layouts) and
-   anisotropic box lengths.
+   with inflow data and one of the four axis layouts),
+   anisotropic box lengths, the geometry (rectilinear, the perturbed
+   periodic map as an analytic or a degree-1, 2 or 3 polynomial geometry,
+   or the polar annulus with inflow data) and the stencil (pencil or
+   block).
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and
@@ -434,6 +676,12 @@ without the map, Piola proxies of constant fields, and
 analytic mesh, its NumPy map and Jacobian equal the library's (across the
 seam and beyond the walls), measures tile the annulus, ``post.proxy`` equals
 the C++ ``ProxyReconstruction`` on the curved grid, and the 2D plots draw it.
+``test_sbp_hodge_star`` checks the ``SBP`` high-order variant through the
+bindings: :math:`\star\star = \pm 1`, ``HodgeStar.is_sparse``, the adjoint
+codifferential, and the ``TypeError`` cases;
+``test_sbp_boundary_star_and_data`` its boundary star (symmetric, assembled,
+:math:`\star\star = \pm 1`, the perimeter), ``star_reduction`` and
+``set_boundary_values`` with a scheme.
 
 ``python/tests/test_contract.py`` checks the capability contract through the
 Python interface (transposes, ``assemble_transpose``, ``assemble_into``,
@@ -448,6 +696,12 @@ through the Python interface: application, structure, ``as_linear`` against
 sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
+
+``python/tests/test_limiter.py`` checks the bound-preserving limiters
+through the Python interface: scheme names and option errors, forward Euler
+steps that keep positivity and the ratio bounds for every ``RatioBounds``,
+exact transport of a uniform ratio, and the contract of the frozen
+linearization and of the mixing-ratio Lie derivative.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and

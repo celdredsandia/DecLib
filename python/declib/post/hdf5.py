@@ -79,8 +79,8 @@ class MeshData:
     geometry: str = "rectilinear"
     """``"rectilinear"``, ``"analytic"`` or ``"polynomial"`` (the last two are mapped)."""
     degree: int = 1
-    """Polynomial degree of the coordinates of a mapped mesh (2 for an analytic mesh, read through its
-    degree-2 interpolant)."""
+    """Polynomial degree of the coordinates of a mapped mesh (for an analytic mesh, the degree of the
+    interpolant it is read through: its checkpoint degree, 2 by default)."""
     nodes: np.ndarray | None = field(default=None, compare=False, repr=False)
     """CG node coordinates of a mapped mesh, shape ``(pN_x + 1, ..., n)`` (``indexing="ij"``), the last
     plane of a periodic axis included; None for a rectilinear mesh."""
@@ -256,8 +256,8 @@ class MeshData:
 
         Structured topologies with a :class:`~declib.geometry.RectilinearGeometry`,
         :class:`~declib.geometry.PolynomialGeometry` (its nodes) or
-        :class:`~declib.geometry.AnalyticGeometry` (its degree-2 interpolant,
-        as a checkpoint file stores it) are described.
+        :class:`~declib.geometry.AnalyticGeometry` (its interpolant of degree
+        ``checkpoint_degree``, as a checkpoint file stores it) are described.
 
         Raises
         ------
@@ -280,11 +280,11 @@ class MeshData:
         if isinstance(geom, PolynomialGeometry):
             return replace(out, geometry="polynomial", degree=geom.degree, nodes=np.array(geom.nodes),
                            dual_placement=placement)
-        n = manifold.dimension
-        ref = np.meshgrid(*(_curv.reference_nodes(out, a, 2) for a in range(n)), indexing="ij")
+        n, p = manifold.dimension, geom.checkpoint_degree
+        ref = np.meshgrid(*(_curv.reference_nodes(out, a, p) for a in range(n)), indexing="ij")
         xi = np.stack(ref, axis=-1)
         nodes = geom.map(xi.reshape(-1, n)).reshape(xi.shape)
-        return replace(out, geometry="analytic", degree=2, nodes=nodes, dual_placement=placement)
+        return replace(out, geometry="analytic", degree=p, nodes=nodes, dual_placement=placement)
 
 
 @dataclass
@@ -494,7 +494,7 @@ def _mesh_from_group(name: str, g) -> MeshData:
     if geometry in ("analytic", "polynomial"):
         extra["geometry"] = geometry
         extra["dual_placement"] = _str(g.attrs.get("dual_placement", "reference_centre"))
-        if geometry == "polynomial":
+        if geometry == "polynomial" or "nodes" in g:  # an analytic mesh above degree 2 stores nodes too
             p = int(g.attrs["degree"])
             extra["nodes"] = _node_array(g["nodes"][...], tuple(p * N + 1 for N in cells), dim)
         else:  # read through the degree-2 interpolant, from the images of the reference midpoints

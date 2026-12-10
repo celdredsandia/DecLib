@@ -10,6 +10,9 @@
 #include "declib/operators/proxy.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
+#include "declib/geometry/mapped_geometry.hpp"
+#include "stag/small_matrix.hpp"
 #include "stag/moments.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
@@ -21,10 +24,13 @@ namespace {
 
 namespace sd = stag::detail;
 
+// The axis grids the differences are taken on: the grid of a rectilinear
+// geometry, or the reference grid of a structured mapped geometry.
 std::array<stag::AxisGrid, 3> grids_of(const Geometry& g)
 {
     if (const auto axes = stag::axis_grids(g)) return *axes;
-    throw TypeError("VelocityGradient: only rectilinear geometries are supported");
+    if (const auto axes = stag::reference_axis_grids(g)) return *axes;
+    throw TypeError("VelocityGradient: only rectilinear and structured mapped geometries are supported");
 }
 
 struct Term {
@@ -71,6 +77,10 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
     const int pstratum = sd::stratum_index(all, n);
     const int storage = range_->cells().complex == Complex::Primal ? t.degree : n - t.degree;
 
+    // On a mapped geometry the differences give d_xi_b X^a (X in Cartesian
+    // components, from the Piola proxy); the chain rule turns them into
+    // d_c X^a = sum_b d_xi_b X^a (J^{-1})_{bc}, J at the target's reference centre.
+    const auto* mapped = dynamic_cast<const MappedGeometry*>(&M.geometry());
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> vals;
     for (unsigned T = 0; T <= all; ++T) {
@@ -85,6 +95,14 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
             for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
                 for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
                     const int tgt[3] = {ii, jj, kk};
+                    Real jinv[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+                    if (mapped) {
+                        std::vector<Real> xi(static_cast<std::size_t>(n)), J(static_cast<std::size_t>(n * n));
+                        for (int c = 0; c < n; ++c) xi[c] = (T >> c) & 1u ? G[c].centre(tgt[c]) : G[c].vertex(tgt[c]);
+                        stag::grid_jacobian(*mapped, xi, J);
+                        if (!sd::inverse_jacobian(J.data(), n, jinv, mapped->is_orthogonal()))
+                            throw Error("VelocityGradient: singular Jacobian of the map");
+                    }
                     for (int b = 0; b < n; ++b) {
                         std::vector<Term> terms[3];
                         for (int c = 0; c < 3; ++c) {
@@ -131,11 +149,15 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
                             for (const auto& ty : terms[1])
                                 for (const auto& tx : terms[0]) {
                                     const Real w = tx.w * ty.w * tz.w;
-                                    for (int a = 0; a < n; ++a) {
-                                        ri.push_back(yl.index(ii, jj, kk, ys.s[ystratum][a * n + b]));
-                                        ci.push_back(pl.index(tx.p, ty.p, tz.p, ps.s[pstratum][a]));
-                                        vals.push_back(w);
-                                    }
+                                    for (int a = 0; a < n; ++a)
+                                        for (int c = 0; c < n; ++c) {
+                                            if (!mapped && c != b) continue;
+                                            const Real wc = mapped ? w * jinv[b * n + c] : w;
+                                            if (wc == Real(0)) continue;
+                                            ri.push_back(yl.index(ii, jj, kk, ys.s[ystratum][a * n + c]));
+                                            ci.push_back(pl.index(tx.p, ty.p, tz.p, ps.s[pstratum][a]));
+                                            vals.push_back(wc);
+                                        }
                                 }
                     }
                 }

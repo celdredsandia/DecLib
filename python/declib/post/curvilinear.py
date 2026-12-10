@@ -2,13 +2,13 @@
 
 A mapped mesh is the image of its rectilinear reference grid (the
 :class:`~declib.post.hdf5.MeshData` reference box, cells and layout) under
-continuous piecewise-polynomial (CG) coordinates of degree 1, 2 or 3, as
+continuous piecewise-polynomial (CG) coordinates of degree 1 to 5, as
 :class:`declib.geometry.PolynomialGeometry` defines them: on each primal
 :math:`n`-cell the map is the tensor-product Lagrange interpolant of its nodes
-(equispaced for degrees 1 and 2, Gauss–Lobatto for degree 3). An
-:class:`~declib.geometry.AnalyticGeometry` mesh is read through its degree-2
-interpolant, as when it is reloaded without its map. Everything here works on
-a mesh alone, with NumPy; :class:`~declib.post.hdf5.MeshData` uses it for its
+(equispaced for degrees 1 and 2, Gauss–Lobatto for degrees 3 to 5). An
+:class:`~declib.geometry.AnalyticGeometry` mesh is read through its interpolant
+of degree ``checkpoint_degree`` (2 by default), as when it is reloaded without
+its map. Everything here works on a mesh alone, with NumPy; :class:`~declib.post.hdf5.MeshData` uses it for its
 :meth:`~declib.post.hdf5.MeshData.map` and
 :meth:`~declib.post.hdf5.MeshData.jacobian`.
 """
@@ -24,13 +24,18 @@ LOCAL_NODES = {
     1: np.array([0.0, 1.0]),
     2: np.array([0.0, 0.5, 1.0]),
     3: np.array([0.0, 0.5 - 0.5 / np.sqrt(5.0), 0.5 + 0.5 / np.sqrt(5.0), 1.0]),
+    4: np.array([0.0, 0.5 - 0.5 * np.sqrt(3.0 / 7.0), 0.5, 0.5 + 0.5 * np.sqrt(3.0 / 7.0), 1.0]),
+    5: np.array([0.0, 0.5 - 0.5 * np.sqrt(1.0 / 3.0 + 2.0 * np.sqrt(7.0) / 21.0),
+                 0.5 - 0.5 * np.sqrt(1.0 / 3.0 - 2.0 * np.sqrt(7.0) / 21.0),
+                 0.5 + 0.5 * np.sqrt(1.0 / 3.0 - 2.0 * np.sqrt(7.0) / 21.0),
+                 0.5 + 0.5 * np.sqrt(1.0 / 3.0 + 2.0 * np.sqrt(7.0) / 21.0), 1.0]),
 }
 
 
 def local_nodes(degree: int) -> np.ndarray:
-    """Positions on [0, 1] of the Lagrange nodes of a cell for ``degree`` 1, 2 or 3."""
+    """Positions on [0, 1] of the Lagrange nodes of a cell for ``degree`` 1 to 5."""
     if degree not in LOCAL_NODES:
-        raise ValueError(f"the coordinate degree must be 1, 2 or 3, got {degree}")
+        raise ValueError(f"the coordinate degree must be 1 to 5, got {degree}")
     return LOCAL_NODES[degree]
 
 

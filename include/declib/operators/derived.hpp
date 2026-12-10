@@ -212,7 +212,10 @@ struct HodgeLaplacianTerms {
  * @brief Mass matrix \f$M : V \to V^*\f$ of the \f$L^2\f$ inner product.
  *
  * \f$(\alpha, \beta) = \langle \alpha, M \beta \rangle\f$; \f$M\f$ is
- * \f$\star\f$ up to sign.
+ * \f$\star\f$ up to sign. With the cross-paired Galerkin star
+ * (GalerkinVariant::CrossPaired) it is the Galerkin mass matrix of the side
+ * that carries the metric (HodgeStar::mass()), as for InnerProduct.
+ * @throws TypeError for the cross-paired star on the other side.
  */
 [[nodiscard]] OpPtr mass(SpacePtr space, const HodgeOptions& scheme = {});
 
@@ -271,9 +274,26 @@ struct HodgeLaplacianTerms {
  * Near a non-periodic boundary the interpolation shifts to the four
  * nearest cells on one side, reading cells beyond the boundary only from
  * the exterior values of \f$\rho\f$; exterior values of \f$X\f$ are computed
- * the same way from those of \f$F\f$. It needs a rectilinear geometry, a
- * topology stencil width of at least 2 and, on a grid with a non-periodic
- * axis, a density hosted on the primal complex (whole cells).
+ * the same way from those of \f$F\f$. It needs a rectilinear geometry
+ * with a topology stencil width of at least 2, or a structured mapped
+ * geometry with at least 3, and, on a grid with a non-periodic axis, a
+ * density hosted on the primal complex (whole cells).
+ *
+ * On a structured mapped geometry the interpolation and the differences run
+ * on the reference grid, where \f$X(T) = \int_{\hat T} \hat f / \rho\f$ with
+ * \f$\hat f\f$ the reference density of \f$F\f$ and \f$\rho\f$ the physical
+ * density. The windows therefore read reference averages of \f$\rho\f$:
+ * \f$R / M\f$ (cell integral over physical measure) is
+ * \f$\langle \rho J \rangle / \langle J \rangle\f$ with \f$J = \det\f$ of the
+ * Jacobian of the map, so each cell's density is corrected to
+ * \f[
+ *   \langle \rho \rangle = \frac{R}{M} - \sum_c \frac{w_c^2}{12}\,
+ *       \frac{\partial_c \rho\; \partial_c \langle J \rangle}{\langle J \rangle},
+ * \f]
+ * with \f$w_c\f$ the reference width along axis \f$c\f$ and the derivatives
+ * from three neighbouring cells (\f$\langle J \rangle = M / |\hat\sigma|\f$).
+ * Without the correction the face density would be second order on a
+ * curved map.
  */
 class DensityWeightedVelocity : public std::enable_shared_from_this<DensityWeightedVelocity> {
 public:
@@ -353,6 +373,13 @@ struct LieOptions {
     bool advected_density = false;
     /// @brief Order of the face density \f$\bar\rho\f$, 2 or 4 (DensityWeightedVelocity).
     int density_order = 2;
+    /**
+     * @brief Mixing-ratio reconstruction of the transported density by a
+     *        carrier \f$\rho\f$ (see MixingRatio): \f$L_X \alpha = d(\hat\sigma\, i_X \rho)\f$
+     *        face by face, with the limited ratio \f$\hat\sigma\f$ of
+     *        \f$\alpha / \rho\f$. Twisted scalar \f$n\f$-forms only; not with a density.
+     */
+    MixingRatio mixing_ratio;
 };
 
 /**

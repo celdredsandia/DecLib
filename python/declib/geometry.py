@@ -188,6 +188,19 @@ class MappedGeometry(Geometry):
         n = self.topology.dimension
         return np.asarray(self._impl.jacobian_points(np.asarray(xi, dtype=float).reshape(-1, n)))
 
+    def grid_jacobian(self, xi) -> np.ndarray:
+        """Jacobians at the reference points ``xi`` that are smooth from one grid point to the next, shape ``(P, n, n)``.
+
+        Mirror of :cpp:func:`declib::stag::GridMappedGeometry::grid_jacobian`:
+        :meth:`jacobian` for an :class:`AnalyticGeometry`; for a
+        :class:`PolynomialGeometry`, whose Jacobian jumps between elements,
+        sixth-order differences of the map along the reference axes. The
+        interior product and :class:`~declib.operators.VelocityGradient`
+        convert velocities with it.
+        """
+        n = self.topology.dimension
+        return np.asarray(self._impl.grid_jacobian_points(np.asarray(xi, dtype=float).reshape(-1, n)))
+
     @property
     def lengths(self) -> tuple[float, ...]:
         """Reference extent :math:`L_a` per axis."""
@@ -206,6 +219,16 @@ class MappedGeometry(Geometry):
     def period_shift(self, axis: int) -> tuple[float, ...]:
         """The shift ``map(xi + L_a e_a) - map(xi)`` of periodic axis ``axis`` (zero otherwise)."""
         return tuple(self._impl.mapped_extent()[4][axis])
+
+    @property
+    def reference_geometry(self) -> RectilinearGeometry:
+        """The reference grid as a :class:`RectilinearGeometry` on the same topology.
+
+        Mirror of :cpp:func:`declib::stag::GridMappedGeometry::reference_geometry`:
+        its measures are those of the reference cells, on which the extrusion
+        interior product runs.
+        """
+        return RectilinearGeometry._from_impl(self.topology, self._impl.reference_geometry())
 
 
 class AnalyticGeometry(MappedGeometry):
@@ -239,18 +262,24 @@ class AnalyticGeometry(MappedGeometry):
     dual_placement : DualPlacement, optional
         :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
         :attr:`DualPlacement.BARYCENTRIC`.
+    checkpoint_degree : int, optional
+        Degree (2 to 5, default 2) of the CG interpolant a checkpoint stores
+        for reloading the mesh without its map. Above 2 the file also holds
+        the :class:`PolynomialGeometry` nodes of that degree, so a reloaded
+        mesh keeps the accuracy of the order-6 Galerkin star.
 
     Raises
     ------
     RuntimeError
         If the map reverses orientation at a reference cell centre, is not
-        shift periodic on a periodic axis, or is declared orthogonal but is not.
+        shift periodic on a periodic axis, is declared orthogonal but is not,
+        or the checkpoint degree is outside 2 to 5.
     """
 
     def __init__(self, topology: StagTopology, map: Callable, jacobian: Callable | None = None,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
                  layout: Sequence[AxisLayout | str] | None = None, orthogonal: bool = False,
-                 dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
+                 dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE, checkpoint_degree: int = 2):
         n = topology.dimension
         lengths, origin, layout, placement = _reference_options(topology, lengths, origin, layout, dual_placement)
         self.topology = topology
@@ -258,7 +287,7 @@ class AnalyticGeometry(MappedGeometry):
         self._impl = _core.AnalyticGeometry(
             topology._impl, _batched(map, n, (n,)),
             None if jacobian is None else _batched(jacobian, n, (n, n)),
-            lengths, origin, layout, bool(orthogonal), placement)
+            lengths, origin, layout, bool(orthogonal), placement, int(checkpoint_degree))
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl, map: Callable | None = None,
@@ -273,14 +302,80 @@ class AnalyticGeometry(MappedGeometry):
         """Whether a Jacobian was given (``False``: finite differences of the map)."""
         return bool(self._impl.mapped_extent()[3])
 
+    @property
+    def checkpoint_degree(self) -> int:
+        """Degree of the CG interpolant a checkpoint stores for reloading without the map."""
+        return int(self._impl.mapped_extent()[5])
+
+    @classmethod
+    def separable(cls, topology: StagTopology, maps: Sequence[Callable[[float], float]],
+                  derivatives: Sequence[Callable[[float], float]] | None = None,
+                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
+                  layout: Sequence[AxisLayout | str] | None = None,
+                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> AnalyticGeometry:
+        """A separable map ``x_a = f_a(xi_a)``: a stretched rectilinear grid.
+
+        Mirror of :cpp:func:`declib::stag::AnalyticGeometry::separable`. The
+        map is declared orthogonal (the diagonal Hodge star applies, with
+        materials), its measures are exact products of the 1D lengths
+        ``f_a(xi_1) - f_a(xi_0)``, and checkpoints write its vertex planes.
+
+        Parameters
+        ----------
+        topology : StagTopology
+            The structured complex.
+        maps : sequence of callable
+            One increasing scalar function ``f_a(t)`` per axis, called once per
+            point. On a periodic axis ``f_a(t + L_a) - f_a(t)`` must be constant.
+        derivatives : sequence of callable, optional
+            Their derivatives; default: sixth-order central differences.
+        lengths, origin, layout, dual_placement
+            As for :class:`AnalyticGeometry`.
+
+        Raises
+        ------
+        RuntimeError
+            If a function is not increasing at a reference cell centre, or as
+            :class:`AnalyticGeometry`.
+        """
+        n = topology.dimension
+        if len(maps) != n:
+            raise ValueError(f"give one function per axis ({n})")
+        lengths, origin, layout, placement = _reference_options(topology, lengths, origin, layout, dual_placement)
+        impl = _core.SeparableGeometry(topology._impl, list(maps), [] if derivatives is None else list(derivatives),
+                                       lengths, origin, layout, placement)
+        return cls._from_impl(topology, impl)
+
+    @property
+    def is_separable(self) -> bool:
+        """Whether the map was built by :meth:`separable`."""
+        return self._impl.separable_planes() is not None
+
+    def vertex_planes(self, axis: int) -> np.ndarray:
+        """The physical coordinates of the vertex planes along ``axis`` of a separable map.
+
+        Mirror of :cpp:func:`declib::stag::AnalyticGeometry::vertex_planes`.
+
+        Raises
+        ------
+        ValueError
+            If the map is not separable.
+        """
+        planes = self._impl.separable_planes()
+        if planes is None:
+            raise ValueError("the map is not separable")
+        return np.asarray(planes[axis])
+
 
 class PolynomialGeometry(MappedGeometry):
-    """Curvilinear geometry from continuous piecewise-polynomial (CG) coordinates of degree 1, 2 or 3.
+    """Curvilinear geometry from continuous piecewise-polynomial (CG) coordinates of degree 1 to 5.
 
     Mirror of :cpp:class:`declib::stag::PolynomialGeometry`: on each primal
     :math:`n`-cell the map is the tensor-product Lagrange interpolant of
-    its nodes (equispaced for degrees 1 and 2, Gauss–Lobatto for degree 3),
-    continuous across cells. The node grid has :math:`pN_a + 1` nodes along
+    its nodes (equispaced for degrees 1 and 2, Gauss–Lobatto for degrees 3
+    to 5), continuous across cells. Coordinates of degree :math:`p`
+    represent a smooth domain to :math:`O(h^{p+1})`, so degrees 4 and 5
+    match the order-6 Galerkin star (:meth:`~declib.operators.HodgeOptions.mgd`). The node grid has :math:`pN_a + 1` nodes along
     axis ``a``, including the last plane of a periodic axis, which must be
     the first one shifted by a constant vector (zero for a closed grid).
     Beyond a wall the map is extended by point reflection.
@@ -298,29 +393,33 @@ class PolynomialGeometry(MappedGeometry):
         A batched map as for :class:`AnalyticGeometry`, interpolated at the
         nodes (polynomials of the degree are reproduced exactly).
     degree : int, optional
-        1, 2 (default) or 3.
+        1 to 5 (default 2).
     lengths, origin : sequence of float, optional
         The reference box; defaults to the unit box at the origin.
     layout : sequence of AxisLayout or str, optional
         The layout of the reference cells along each axis, as for
         :class:`RectilinearGeometry`.
-    orthogonal : bool, optional
-        Declare that the Jacobian has orthogonal columns; checked on creation.
     dual_placement : DualPlacement, optional
         :attr:`DualPlacement.REFERENCE_CENTRE` (default) or
         :attr:`DualPlacement.BARYCENTRIC`.
+
+    Notes
+    -----
+    A CG interpolant is never orthogonal (its cells are orthogonal only up to
+    the interpolation error), so it takes the Galerkin, discrete geometric or
+    metric-averaged Hodge star; declare an orthogonal map as an
+    :class:`AnalyticGeometry`.
 
     Raises
     ------
     RuntimeError
         For a bad degree or node count, a periodic axis whose last node plane
-        is not a shifted copy of the first, orientation-reversing nodes, or
-        a declared orthogonality that does not hold.
+        is not a shifted copy of the first, or orientation-reversing nodes.
     """
 
     def __init__(self, topology: StagTopology, nodes=None, map: Callable | None = None, degree: int = 2,
                  lengths: Sequence[float] | None = None, origin: Sequence[float] | None = None,
-                 layout: Sequence[AxisLayout | str] | None = None, orthogonal: bool = False,
+                 layout: Sequence[AxisLayout | str] | None = None,
                  dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE):
         n = topology.dimension
         if (nodes is None) == (map is None):
@@ -335,7 +434,7 @@ class PolynomialGeometry(MappedGeometry):
         self.topology = topology
         self._impl = _core.PolynomialGeometry(
             topology._impl, flat, None if map is None else _batched(map, n, (n,)), int(degree),
-            lengths, origin, layout, bool(orthogonal), placement)
+            lengths, origin, layout, placement)
 
     @classmethod
     def _from_impl(cls, topology: StagTopology, impl) -> PolynomialGeometry:
@@ -365,7 +464,6 @@ class PolynomialGeometry(MappedGeometry):
 
 def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | None = None,  # noqa: N802
                    origin: Sequence[float] | None = None, layout: Sequence[AxisLayout | str] | None = None,
-                   orthogonal: bool = False,
                    dual_placement: DualPlacement | str = DualPlacement.REFERENCE_CENTRE) -> PolynomialGeometry:
     """Geometry from vertex coordinates: a :class:`PolynomialGeometry` of degree 1.
 
@@ -380,8 +478,8 @@ def VertexGeometry(topology: StagTopology, vertices, lengths: Sequence[float] | 
     vertices : numpy.ndarray
         Vertex coordinates of shape ``(N_x + 1, N_y + 1[, N_z + 1], n)``
         (``indexing="ij"``), including the last plane of a periodic axis.
-    lengths, origin, layout, orthogonal, dual_placement
-        As for :class:`AnalyticGeometry`.
+    lengths, origin, layout, dual_placement
+        As for :class:`AnalyticGeometry` (multilinear cells are never declared orthogonal).
     """
     return PolynomialGeometry(topology, nodes=vertices, degree=1, lengths=lengths, origin=origin, layout=layout,
-                              orthogonal=orthogonal, dual_placement=dual_placement)
+                              dual_placement=dual_placement)

@@ -4,6 +4,7 @@
 
 #include <petsc4py/petsc4py.h>
 #include <pybind11/functional.h>
+#include <limits>
 #include <optional>
 
 #include <pybind11/numpy.h>
@@ -78,7 +79,9 @@ HodgeScheme scheme(const std::string& s)
     if (s == "diagonal") return HodgeScheme::Diagonal;
     if (s == "galerkin") return HodgeScheme::Galerkin;
     if (s == "discrete_geometric") return HodgeScheme::DiscreteGeometric;
+    if (s == "metric_averaged") return HodgeScheme::MetricAveraged;
     if (s == "high_order") return HodgeScheme::HighOrder;
+    if (s == "collocation") return HodgeScheme::Collocation;
     throw py::value_error("unknown Hodge scheme " + s);
 }
 
@@ -92,11 +95,40 @@ HodgeOptions hodge_options(const py::dict& d)
         o.variant = HighOrderVariant::Pam;
     else if (v == "full")
         o.variant = HighOrderVariant::Full;
+    else if (v == "sbp")
+        o.variant = HighOrderVariant::Sbp;
     else
         throw py::value_error("unknown high-order variant " + v);
     const auto from = d["sparse_from"].cast<std::vector<std::optional<std::string>>>();
     for (std::size_t i = 0; i < from.size() && i < o.sparse_from.size(); ++i)
         if (from[i]) o.sparse_from[i] = complex_of(*from[i]);
+    if (d.contains("galerkin_variant")) {
+        const auto g = d["galerkin_variant"].cast<std::string>();
+        if (g == "mass")
+            o.galerkin_variant = GalerkinVariant::Mass;
+        else if (g == "cross_paired")
+            o.galerkin_variant = GalerkinVariant::CrossPaired;
+        else
+            throw py::value_error("unknown Galerkin variant " + g);
+    }
+    if (d.contains("collocation_variant")) {
+        const auto c = d["collocation_variant"].cast<std::string>();
+        if (c == "cross_paired")
+            o.collocation_variant = CollocationVariant::CrossPaired;
+        else if (c == "mass")
+            o.collocation_variant = CollocationVariant::Mass;
+        else
+            throw py::value_error("unknown collocation variant " + c);
+    }
+    if (d.contains("metric_stencil")) {
+        const auto c = d["metric_stencil"].cast<std::string>();
+        if (c == "averaged")
+            o.metric_stencil = MetricStencil::Averaged;
+        else if (c == "collocated")
+            o.metric_stencil = MetricStencil::Collocated;
+        else
+            throw py::value_error("unknown metric stencil " + c);
+    }
     if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
     if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
     if (d.contains("inverse_prefix")) o.inverse_solver.prefix = d["inverse_prefix"].cast<std::string>();
@@ -174,6 +206,7 @@ struct PyOp {
 
 struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
+    std::shared_ptr<Form> carrier; // the carrier of a mixing-ratio interior product, or null
 };
 
 struct PyCheckpoint {
@@ -188,6 +221,7 @@ struct PyLie {
     std::shared_ptr<const LieDerivative> p;
     std::shared_ptr<Form> X;
     std::shared_ptr<Form> density; // or null
+    std::shared_ptr<Form> carrier; // the carrier of a mixing ratio, or null
 };
 
 struct PyDensityWeight {
@@ -581,9 +615,22 @@ private:
 };
 
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
-                                                      const std::string& sw = "sign", Real width = 0)
+                                                      const std::string& sw = "sign", Real width = 0,
+                                                      const std::string& bound = "none", Real kappa = 2,
+                                                      const std::string& ratio = "local", Real band = 1,
+                                                      Real relaxation = 0.5, const std::string& stencil = "pencil")
 {
     ExtrusionScheme::Options o;
+    if (bound == "none") o.bound = FaceBound::None;
+    else if (bound == "positive") o.bound = FaceBound::Positive;
+    else throw py::value_error("unknown face bound " + bound);
+    o.bound_kappa = kappa;
+    if (ratio == "local") o.ratio_bounds = RatioBounds::Local;
+    else if (ratio == "global") o.ratio_bounds = RatioBounds::Global;
+    else if (ratio == "relaxed") o.ratio_bounds = RatioBounds::Relaxed;
+    else throw py::value_error("unknown ratio bounds " + ratio);
+    o.ratio_band = band;
+    o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
     o.velocity_order = velocity_order;
     if (s == "centered") o.reconstruction = Reconstruction::Centered;
@@ -596,6 +643,10 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (sw == "algebraic") o.upwind_switch = UpwindSwitch::Algebraic;
     else throw py::value_error("unknown upwind switch " + sw);
     o.switch_width = width;
+    if (stencil == "pencil") o.stencil = ExtrusionStencil::Pencil;
+    else if (stencil == "block") o.stencil = ExtrusionStencil::Block;
+    else if (stencil == "directional") o.stencil = ExtrusionStencil::Directional;
+    else throw py::value_error("unknown extrusion stencil " + stencil);
     return ExtrusionScheme::create(o);
 }
 
@@ -702,9 +753,52 @@ DualPlacement placement_of(const std::string& s)
     throw py::value_error("dual placement must be 'reference_centre' or 'barycentric', not '" + s + "'");
 }
 
+// A separable AnalyticGeometry from one scalar callable per axis (and optional derivatives).
+PyGeometry make_separable_geometry(const PyTopology& t, const std::vector<py::object>& maps,
+                                   const std::vector<py::object>& derivatives, const std::vector<Real>& lengths,
+                                   const std::vector<Real>& origin, const std::vector<std::string>& layout,
+                                   const std::string& placement)
+{
+    const int n = t.p->dimension();
+    if (static_cast<int>(maps.size()) != n) throw py::value_error("separable: give one function per axis");
+    if (!derivatives.empty() && static_cast<int>(derivatives.size()) != n)
+        throw py::value_error("separable: give one derivative per axis, or none");
+    const auto scalar = [](py::object f) -> std::function<Real(Real)> {
+        if (f.is_none()) return {};
+        auto keep = std::make_shared<py::object>(std::move(f));
+        return [keep](Real x) {
+            py::gil_scoped_acquire gil;
+            return (*keep)(x).cast<Real>();
+        };
+    };
+    const auto build = [&]<int Dim>() -> PyGeometry {
+        auto topo = std::dynamic_pointer_cast<const stag::Topology<Dim>>(t.p);
+        if (!topo) throw TypeError("AnalyticGeometry needs a structured topology");
+        std::array<typename stag::AnalyticGeometry<Dim>::AxisMap, Dim> axes;
+        for (int a = 0; a < Dim; ++a) {
+            axes[a].f = scalar(maps[static_cast<std::size_t>(a)]);
+            if (!derivatives.empty()) axes[a].derivative = scalar(derivatives[static_cast<std::size_t>(a)]);
+        }
+        typename stag::AnalyticGeometry<Dim>::Options o;
+        o.dual_placement = placement_of(placement);
+        for (int a = 0; a < Dim; ++a) {
+            o.lengths[a] = lengths.at(a);
+            o.origin[a] = origin.at(a);
+            o.layout[a] = axis_layout(layout.at(a));
+        }
+        return {stag::AnalyticGeometry<Dim>::separable(topo, axes, o)};
+    };
+    switch (n) {
+    case 1: return build.template operator()<1>();
+    case 2: return build.template operator()<2>();
+    default: return build.template operator()<3>();
+    }
+}
+
 PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, const py::object& jacobian,
                                   const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                  const std::vector<std::string>& layout, bool orthogonal, const std::string& placement)
+                                  const std::vector<std::string>& layout, bool orthogonal, const std::string& placement,
+                                  int checkpoint_degree)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -714,6 +808,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
         o.map = py_map_function(map, Dim, Dim, "the map");
         o.jacobian = py_map_function(jacobian, Dim, Dim * Dim, "the Jacobian");
         o.orthogonal = orthogonal;
+        o.checkpoint_degree = checkpoint_degree;
         o.dual_placement = placement_of(placement);
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
@@ -732,8 +827,7 @@ PyGeometry make_analytic_geometry(const PyTopology& t, const py::object& map, co
 // A PolynomialGeometry from flat nodes (x fastest) or from a map.
 PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes, const py::object& map, int degree,
                                     const std::vector<Real>& lengths, const std::vector<Real>& origin,
-                                    const std::vector<std::string>& layout, bool orthogonal,
-                                    const std::string& placement)
+                                    const std::vector<std::string>& layout, const std::string& placement)
 {
     const int n = t.p->dimension();
     const auto build = [&]<int Dim>() -> PyGeometry {
@@ -741,7 +835,6 @@ PyGeometry make_polynomial_geometry(const PyTopology& t, const py::object& nodes
         if (!topo) throw TypeError("PolynomialGeometry needs a structured topology");
         typename stag::PolynomialGeometry<Dim>::Options o;
         o.degree = degree;
-        o.orthogonal = orthogonal;
         o.dual_placement = placement_of(placement);
         for (int a = 0; a < Dim; ++a) {
             o.lengths[a] = lengths.at(a);
@@ -792,7 +885,8 @@ const MappedGeometry& mapped_of(const PyGeometry& g)
 }
 
 // Evaluate the map (jac = false) or its Jacobian at the rows of xi, shape (P, n).
-py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi, bool jac)
+py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi, bool jac,
+                           bool grid = false)
 {
     const MappedGeometry& m = mapped_of(g);
     const int n = g.p->topology().dimension();
@@ -803,7 +897,8 @@ py::array_t<Real> eval_map(const PyGeometry& g, py::array_t<Real, py::array::c_s
     py::array_t<Real> out(shape);
     std::span<const Real> in(xi.data(), static_cast<std::size_t>(xi.size()));
     std::span<Real> o(out.mutable_data(), static_cast<std::size_t>(out.size()));
-    if (jac) m.jacobian(in, o);
+    if (grid) stag::grid_jacobian(m, in, o);
+    else if (jac) m.jacobian(in, o);
     else m.map(in, o);
     return out;
 }
@@ -822,7 +917,8 @@ py::tuple mapped_extent(const PyGeometry& g)
             shifts.append(std::vector<Real>(s.begin(), s.end()));
         }
         const auto* an = dynamic_cast<const stag::AnalyticGeometry<Dim>*>(u);
-        return py::make_tuple(lengths, origin, layouts, an && an->has_jacobian(), shifts);
+        return py::make_tuple(lengths, origin, layouts, an && an->has_jacobian(), shifts,
+                              an ? an->checkpoint_degree() : 0);
     };
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<1>*>(g.p.get())) return get(u);
     if (auto* u = dynamic_cast<const stag::GridMappedGeometry<2>*>(g.p.get())) return get(u);
@@ -1064,9 +1160,32 @@ PYBIND11_MODULE(_core, m)
         })
         .def("jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
             return eval_map(g, std::move(xi), true);
+        })
+        .def("separable_planes", [](const PyGeometry& g) -> py::object {
+            // The vertex planes of a separable AnalyticGeometry, or None.
+            const auto get = [&]<int Dim>(const stag::AnalyticGeometry<Dim>* an) -> py::object {
+                if (!an || !an->is_separable()) return py::none();
+                py::list planes;
+                for (int a = 0; a < Dim; ++a) planes.append(an->vertex_planes(a));
+                return planes;
+            };
+            if (auto* a = dynamic_cast<const stag::AnalyticGeometry<1>*>(g.p.get())) return get(a);
+            if (auto* a = dynamic_cast<const stag::AnalyticGeometry<2>*>(g.p.get())) return get(a);
+            if (auto* a = dynamic_cast<const stag::AnalyticGeometry<3>*>(g.p.get())) return get(a);
+            return py::none();
+        })
+        .def("grid_jacobian_points", [](const PyGeometry& g, py::array_t<Real, py::array::c_style | py::array::forcecast> xi) {
+            return eval_map(g, std::move(xi), true, true);
+        })
+        .def("reference_geometry", [](const PyGeometry& g) {
+            const Geometry* r = stag::reference_geometry(*g.p);
+            if (!r) throw TypeError("reference_geometry() needs a structured mapped geometry");
+            // Shares ownership with the mapped geometry, which keeps it.
+            return PyGeometry{std::shared_ptr<const Geometry>(g.p, r)};
         });
     m.def("RectilinearGeometry", &make_rectilinear_geometry);
     m.def("AnalyticGeometry", &make_analytic_geometry);
+    m.def("SeparableGeometry", &make_separable_geometry);
     m.def("PolynomialGeometry", &make_polynomial_geometry);
     m.def("polynomial_reference_nodes", &polynomial_reference_nodes);
 
@@ -1144,6 +1263,11 @@ PYBIND11_MODULE(_core, m)
             f.p->set_boundary_values(r, form_function(std::move(omega)), field_kind_or_components(kind),
                                      Quadrature{order});
         })
+        .def("set_boundary_values_scheme", [](PyForm& f, const BoundaryRegion& r, py::object omega, int order,
+                                              const std::string& kind, const py::dict& sch) {
+            f.p->set_boundary_values(r, form_function(std::move(omega)), field_kind_or_components(kind),
+                                     hodge_options(sch), Quadrature{order});
+        })
         .def("set_boundary_values_from", [](PyForm& f, const PyForm& g) { f.p->set_boundary_values(*g.p); })
         .def("boundary_values", [](const PyForm& f) { return PyForm{std::make_shared<Form>(f.p->boundary_values())}; })
         .def("clear_boundary_values", [](PyForm& f) { f.p->clear_boundary_values(); })
@@ -1194,6 +1318,32 @@ PYBIND11_MODULE(_core, m)
         },
         py::arg("space"), py::arg("scheme"), py::arg("material") = py::none());
     m.def(
+        "star_reduction",
+        [](const PySpace& s, py::object omega, const std::string& kind, const py::dict& sch, int order) {
+            return PyForm{std::make_shared<Form>(
+                star_reduction(s.p, form_function(std::move(omega)), field_kind_or_components(kind), hodge_options(sch),
+                               Quadrature{order}))};
+        },
+        py::arg("space"), py::arg("omega"), py::arg("kind"), py::arg("scheme"), py::arg("order") = 4);
+    m.def("hodge_star_mass", [](const PyOp& s) {
+        const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+        if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");
+        // True when mass() maps the domain of the star (the sparse direction,
+        // or the metric side of a cross-paired star).
+        const OpPtr ms = h->mass();
+        return py::make_tuple(PyOp{ms}, ms->domain()->cells().complex == h->domain()->cells().complex);
+    });
+    m.def("hodge_star_cross_pairing", [](const PyOp& s) {
+        const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+        if (!h) throw py::type_error("hodge_star_cross_pairing: not a HodgeStar");
+        return PyOp{h->cross_pairing()};
+    });
+    m.def("hodge_star_is_sparse", [](const PyOp& s) {
+        const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+        if (!h) throw py::type_error("hodge_star_is_sparse: not a HodgeStar");
+        return h->is_sparse();
+    });
+    m.def(
         "codifferential",
         [](const PySpace& s, const py::dict& sch, const std::map<int, PyMaterial>& w) {
             return PyOp{codifferential(s.p, material_set(w), hodge_options(sch))};
@@ -1226,6 +1376,14 @@ PYBIND11_MODULE(_core, m)
         py::arg("space"), py::arg("scheme"), py::arg("materials") = std::map<int, PyMaterial>{});
     py::class_<PyMaterial>(m, "Material")
         .def("components", [](const PyMaterial& w) { return w.p->components(); })
+        .def("is_full_tensor", [](const PyMaterial& w) { return w.p->is_full_tensor(); })
+        .def("matrix",
+             [](const PyMaterial& w, const std::vector<Real>& x) {
+                 const int n = w.p->geometry().topology().dimension();
+                 std::vector<Real> K(static_cast<std::size_t>(n * n));
+                 w.p->matrix_at(x, K);
+                 return K;
+             })
         .def("is_piecewise_constant", [](const PyMaterial& w) { return w.p->is_piecewise_constant(); })
         .def("is_reciprocal", [](const PyMaterial& w) { return w.p->is_reciprocal(); })
         .def("average", [](const PyMaterial& w) { return to_string(w.p->average()); })
@@ -1270,15 +1428,24 @@ PYBIND11_MODULE(_core, m)
         .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p}); })
         .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p}); })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
-            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p});
+            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier});
         })
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
-    m.def("InteriorProduct", [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                                const std::string& sw, Real width) {
-        return PyBilinear{InteriorProduct::create(X.p, V.p, interior_scheme(recon, eps, vorder, sw, width))};
-    });
+    m.def(
+        "InteriorProduct",
+        [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
+           const std::string& stencil, const PyForm* carrier, Real lower, Real upper) {
+            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
+            if (!carrier) return PyBilinear{InteriorProduct::create(X.p, V.p, scheme)};
+            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, MixingRatio{carrier->p.get(), lower, upper}),
+                              carrier->p};
+        },
+        py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
+        py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
+        py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+        py::arg("upper") = std::numeric_limits<Real>::infinity());
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
@@ -1303,33 +1470,41 @@ PYBIND11_MODULE(_core, m)
         return PyBilinear{Wedge::create(a.p, b.p, s, fiber_product(fiber))};
     });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                               const std::string& sw, Real width) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width)), {X.p});
+                               const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
+                               const std::string& stencil) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil)), {X.p});
     });
     // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
         .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
-                         const std::string& sw, Real width, const std::string& fiber, const PyForm* density,
-                         bool advected, int order) {
+                         const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& stencil,
+                         const std::string& fiber,
+                         const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
+                         Real upper) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
             o.density = rho.get();
             o.advected_density = advected;
             o.density_order = order;
-            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width), o), X.p,
-                         rho};
+            std::shared_ptr<Form> car = carrier ? carrier->p : nullptr;
+            o.mixing_ratio = MixingRatio{car.get(), lower, upper};
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
+                         rho, car};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
-             py::arg("width"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
-             py::arg("order") = 2)
+             py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
+             py::arg("relax"), py::arg("stencil"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
+             py::arg("order") = 2, py::arg("carrier") = nullptr,
+             py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+             py::arg("upper") = std::numeric_limits<Real>::infinity())
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
-        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p}); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier}); })
         .def("approximate_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);
@@ -1775,6 +1950,15 @@ PYBIND11_MODULE(_core, m)
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))
         .def("pair", [](const TopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
+    py::class_<CrossPairing, std::shared_ptr<CrossPairing>>(m, "CrossPairing")
+        .def(py::init([](const PySpace& s, int order) {
+            return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, order));
+        }))
+        .def(py::init([](const PySpace& s, const py::dict& options) {
+            return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, hodge_options(options)));
+        }))
+        .def("pair", [](const CrossPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); })
+        .def("matrix", [](const CrossPairing& P) { return PyOp{P.matrix()}; });
     py::class_<InnerProduct, std::shared_ptr<InnerProduct>>(m, "InnerProduct")
         .def(py::init([](const PySpace& s, const py::dict& sch) {
             return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, hodge_options(sch)));
@@ -1787,13 +1971,13 @@ PYBIND11_MODULE(_core, m)
         }))
         .def("pair", [](const BoundaryTopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
     py::class_<BoundaryInnerProduct, std::shared_ptr<BoundaryInnerProduct>>(m, "BoundaryInnerProduct")
-        .def(py::init([](const PySpace& s, const std::string& sch) {
-            return std::const_pointer_cast<BoundaryInnerProduct>(BoundaryInnerProduct::create(s.p, scheme(sch)));
+        .def(py::init([](const PySpace& s, const py::dict& sch) {
+            return std::const_pointer_cast<BoundaryInnerProduct>(BoundaryInnerProduct::create(s.p, hodge_options(sch)));
         }))
         .def("inner", [](const BoundaryInnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); })
         .def("mass", [](const BoundaryInnerProduct& I) { return PyOp{I.mass()}; });
-    m.def("BoundaryHodgeStar", [](const PySpace& s, const std::string& sch) {
-        return PyOp{BoundaryHodgeStar::create(s.p, scheme(sch))};
+    m.def("BoundaryHodgeStar", [](const PySpace& s, const py::dict& sch) {
+        return PyOp{BoundaryHodgeStar::create(s.p, hodge_options(sch))};
     });
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
     m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });

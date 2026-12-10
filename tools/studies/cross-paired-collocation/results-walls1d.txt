@@ -1,0 +1,9 @@
+4/2 block: Hc = [0.111111 0.875    1.013889]  Hn = [0.354167 1.229167 0.895833 1.020833]
+x = (exp(b s) - 1)/(exp(b) - 1), b = 1.2, N = [32, 64, 128, 256, 512]
+  S1 = K1 S vs true dual 0-cochain, near walls    1.30e-02  2.37e-03  4.58e-04  9.62e-05  2.32e-05   rates  2.46  2.37  2.25  2.05
+  S1 = K1 S vs true dual 0-cochain, interior      1.05e-06  6.57e-08  4.76e-09  3.26e-10  2.13e-11   rates  4.00  3.79  3.87  3.94
+  S0 = St^-1 K0 vs true dual 1-cochain, near walls  1.32e-03  2.42e-04  4.83e-05  1.05e-05  2.41e-06   rates  2.44  2.33  2.21  2.12
+  S0 = St^-1 K0 vs true dual 1-cochain, interior  1.07e-06  8.94e-08  6.38e-09  4.25e-10  2.74e-11   rates  3.57  3.81  3.91  3.95
+  cond(St): 2.82 2.82 2.82 2.82 2.82   |K - K^T|: 1e-16 3e-17 5e-17 5e-17 5e-17
+  Poisson, Dirichlet                              3.77e-04  5.62e-05  7.59e-06  9.84e-07  1.25e-07   rates  2.74  2.89  2.95  2.97
+  Poisson, Neumann                                3.78e-04  5.58e-05  7.57e-06  9.83e-07  1.25e-07   rates  2.76  2.88  2.95  2.97

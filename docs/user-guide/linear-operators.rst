@@ -259,9 +259,12 @@ This is the star of the domain. On a grid with boundaries it maps primal
 cells to the dual cells crossing them, half cells included, and never reaches
 the extended dual cells that lie in the boundary. Those are paired with the
 primal boundary cells by the boundary star
-:cpp:class:`declib::BoundaryHodgeStar`, a diagonal linear operator between
-boundary form spaces (:cpp:class:`declib::BoundaryFormSpace`) that uses
-measures in the boundary (codimension 1); see :ref:`boundary-pairings`.
+:cpp:class:`declib::BoundaryHodgeStar`, a linear operator between boundary
+form spaces (:cpp:class:`declib::BoundaryFormSpace`) that uses measures in the
+boundary (codimension 1): diagonal by default, the codimension-1 version
+of the Galerkin, discrete geometric or metric-averaged star on curved or
+non-orthogonal boundaries, and a sparse summation-by-parts star for the
+``Sbp`` variant (:ref:`sbp-hodge-star`); see :ref:`boundary-pairings`.
 Domain forms reach the boundary through the trace
 (:cpp:class:`declib::Trace`) or their natural boundary data
 (:cpp:func:`declib::Form::boundary_values`).
@@ -269,11 +272,12 @@ Domain forms reach the boundary through the trace
 The diagonal star needs an orthogonal geometry
 (:cpp:func:`declib::Geometry::is_orthogonal`): a rectilinear geometry, or a
 mapped geometry with an orthogonal map such as polar coordinates or a
-stretched grid, where the measures are those of the curved cells (see
-:doc:`structured-grids`); on any other mapped geometry it throws
-:cpp:class:`declib::TypeError`. Higher-order stars, and the Galerkin and
-discrete geometric stars, which work on any mapped geometry, are described
-below.
+stretched grid, where the measures are those of the curved cells and
+materials are averaged over the curved diamonds (see
+:ref:`orthogonal-maps`); on any other mapped geometry it throws
+:cpp:class:`declib::TypeError`. Higher-order stars, and the Galerkin,
+discrete geometric, metric-averaged and collocation stars, which work on
+any mapped geometry, are described below.
 
 .. code-block:: python
 
@@ -314,6 +318,11 @@ mean. ``HighOrderVariant::Full`` also convolves along the target cell's
 axes with :math:`C^{(4)} = \tfrac{1}{24}[1,\ 22,\ 1]` or
 :math:`C^{(6)} = \tfrac{1}{5760}[-17,\ 308,\ 5178,\ 308,\ -17]`, which gives
 the integral over the target cell to the order for every degree.
+
+``HighOrderVariant::Sbp`` is a summation-by-parts variant, with its own
+wall treatment and its own reading of dual cochains; it is described in
+:ref:`sbp-hodge-star`. The rest of this section is about ``Pam`` and
+``Full``.
 
 **One stencil per pair, and its inverse.** Of the two stars of a
 primal-dual pair (primal :math:`k_s`-cells and the dual cells crossing them)
@@ -391,9 +400,9 @@ For third-order Poisson solutions on bounded grids, pick a shifted layout.
 The decoupled wall vertex row is first order, so a Neumann problem, whose
 wall vertex values are unknowns, stays second order; see ``TODO.md``.
 
-**Limits.** Order 6 needs a topology stencil width of 2. Materials and the
-boundary star have no high-order version yet. Order 2 is the diagonal
-star.
+**Limits.** Order 6 needs a topology stencil width of 2. Materials have no
+high-order version yet, and neither has the boundary star of ``Pam`` and
+``Full`` (``Sbp`` has one). Order 2 is the diagonal star.
 
 .. code-block:: cpp
 
@@ -407,14 +416,211 @@ star.
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
    L = dl.hodge_laplacian(M.space(1, dl.Orientation.STRAIGHT), h)
 
+.. _sbp-hodge-star:
+
+Summation-by-parts high-order stars
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``HighOrderVariant::Sbp`` (Python ``HighOrderVariant.SBP``) is the third
+variant of ``HodgeScheme::HighOrder``, at order 4 or 6 on a
+:cpp:class:`declib::stag::RectilinearGeometry` or an orthogonal map
+(:ref:`below <sbp-orthogonal-maps>`). It builds the star from the
+norms of a staggered summation-by-parts pair instead of cell measures, so
+that the 0-form Poisson problem converges at order 3 (order 4) or 4
+(order 6) with Dirichlet **and** Neumann data on the uniform layouts, where
+``Pam`` and ``Full`` are second order and the shifted layouts give third
+order for Dirichlet data only.
+
+**Two factors per axis.** Along each axis of :math:`N` cells of width
+:math:`h`, the star uses
+
+- the **vertex factor** :math:`H_n h`, diagonal, one positive weight per
+  primal vertex (1 in the interior, about 0.37, 1.18, 0.95, ... from the
+  wall at order 4 on uniform primal cells);
+- the **edge factor** :math:`A/h` with :math:`A = S^T H_c S`, one row per
+  primal edge. :math:`S` maps edge integrals to point values at the two
+  walls and the :math:`N` cell centres (exact for polynomials up to the
+  order), :math:`H_c` is the diagonal point norm on those points, so
+  :math:`A` is banded, symmetric and positive definite. In the interior
+  :math:`S` is the cell-average-to-point deconvolution of ``Pam``, so
+  :math:`A` is that deconvolution applied twice.
+
+The star of a primal :math:`k`-cell spanning the axes :math:`I` is the
+tensor product of the edge factor along :math:`I` and the vertex factor
+along the other axes, times the pairing sign; the star from the dual side is
+its inverse up to :math:`(-1)^{k(n-k)}`, a Krylov solve preconditioned with
+ILU of the assembled stencil (the wide wall rows are too far from the
+diagonal star for Jacobi). The primal-sourced direction is always the
+sparse one: ``sparse_from`` set to ``Complex::Dual`` throws ``TypeError``.
+The wall rows of :math:`S`, :math:`H_c` and :math:`H_n` are precomputed
+blocks, generated by ``tools/generate_sbp_star.py`` into
+``src/stag/hodge_sbp_tables.hpp``: among the blocks of the required
+accuracy the generator picks the least stiff (smallest spectral radius of
+:math:`H_n^{-1} d^T A d`, times :math:`h^2`) whose weights stay positive.
+A bounded axis must be ``UniformPrimal`` or ``UniformDual`` with at least
+10 cells (order 4) or 14 and 18 (order 6, the two layouts), and the
+topology stencil width must reach the wall radius of the edge factor, 3, 5
+or 7; ``create`` throws ``TypeError`` otherwise. Periodic axes use the
+interior stencils.
+
+**What the dual cochains are.** The variant takes no measures, and its
+dual cochains are **norm-weighted point values**, not dual-cell integrals:
+the star maps the primal de Rham map to the dual de Rham map only to second
+order in the interior and first order next to walls. Primal cochains stay
+true cell integrals. So data
+on a dual-hosted space, a right-hand side or a reference solution, must be
+given in the same reading. :cpp:func:`declib::star_reduction` (Python
+``dl.star_reduction``) gives it: on the dual cell of a primal cell
+:math:`\sigma`, the tensor product over the axes of
+:math:`\sum_j S_{ji} H_{c,j}\, \eta(x_j)` along each axis :math:`\sigma`
+spans (the point norm applied to the values at the cell centres and the
+walls, moved to the edge by :math:`S^T`) and :math:`H_{n,i} h\, \eta(x_i)`
+at the vertex along the others, with :math:`\eta` the Hodge dual of the
+field. For every other star, and on primal-hosted spaces,
+``star_reduction`` is the star of the de Rham map of the partner space.
+The star of the de Rham map (:math:`A` applied to edge integrals) is a
+lower-order reading for ``Sbp``: dual-hosted Poisson problems with it
+converge at 2 and 3 instead of 3 and 4, and with the dual de Rham map only
+at 1.
+
+Natural boundary data are read the same way:
+``Form::set_boundary_values(region, omega, kind, options)`` (Python
+``set_boundary_values(..., scheme=h)``) applies the face's version of the
+point reduction to the extended boundary cells, and the Hodge Laplacian of
+an expression passes its options there for the ``star_value``,
+``star_derivative_value`` and ``codifferential_value`` conditions (see
+:doc:`boundary-conditions`).
+
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with ``Sbp``
+options is, on each face, the tensor product over the tangential axes of
+the edge factor (along the axes the boundary cell spans) and the vertex
+factor (along the others), summed over the faces a cell lies in. It is
+sparse, symmetric and positive definite from primal-hosted boundary forms
+of every degree, assembles, and pairs the boundary 0-form 1 with the
+boundary measure exactly; the dual-hosted direction is its inverse, a CG
+solve. It has the same layout and cell-count limits as the domain star.
+
+.. _sbp-orthogonal-maps:
+
+**On orthogonal maps.** On a mapped geometry declared orthogonal
+(:ref:`orthogonal-maps`), :math:`J = R\,\mathrm{diag}(L)` with Lame
+coefficients :math:`L_a`, the variant runs on the reference grid with the
+Lame coefficients inside the norms. Per stratum the star is
+:math:`s_T\, S^T D S`, with :math:`S` the tensor product of the point maps
+along the axes :math:`T` the primal cells span and
+
+.. math::
+
+   D = \prod_{a \in T} \frac{H_{c,a}}{h_a L_a} \prod_{a \notin T} H_{n,a} h_a L_a
+
+evaluated at the points of the stencil (the :math:`S` points along
+:math:`T`, the vertices along the other axes). It is assembled once, equals
+the rectilinear star on the identity map, and stays symmetric positive
+definite on every orthogonal map with no check. The boundary star puts the
+Lame coefficients of the tangential axes into its norms the same way (each
+wall is a coordinate surface). ``star_reduction`` and the natural data of
+``Form::set_boundary_values`` apply the reference weights to the reference
+components of the pull-back :math:`\Phi^*\omega`: the dual cell integral
+of :math:`\omega` is the reference cell integral of its pull-back, so no
+metric factor enters.
+
+``Pam`` and ``Full`` throw ``TypeError`` on mapped geometries. With a
+varying metric weight :math:`w`, the high-order star that is accurate
+(deconvolve, multiply by :math:`w`, convolve) is not symmetric, and every
+symmetric version (its symmetric part, or :math:`w^{1/2} D D w^{1/2}` with
+the deconvolution :math:`D`) is second order, already on a separable 1D
+map. The SBP form keeps the metric between the two :math:`S` factors, where
+it is diagonal, and loses nothing. Maps that are not orthogonal throw too, and so do
+polynomial geometries (never orthogonal): their off-diagonal metric terms
+are the cross terms of the collocation star
+(:ref:`collocation-hodge-star`), whose ``Mass`` variant is this star on
+rectilinear grids and orthogonal maps and whose ``CrossPaired`` variant
+turns it into a star between cell integrals (periodic axes only so far).
+
+**Accuracy.** Measured on bounded grids (``tests/test_sbp_star.cpp``, max
+norm, relative errors, two grids from 16 or 18 cells per axis):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Problem
+     - order 4
+     - order 6
+   * - 0-form Poisson, primal-hosted, Dirichlet or Neumann (1D, 2D; 3D at
+       order 4)
+     - 2.8–3.7
+     - 3.8–4.5
+   * - 0-form Poisson, dual-hosted, with ``star_reduction`` data and
+       reference
+     - 2.5–3.0
+     - 4.0–4.4
+   * - 1-form Hodge Laplacian in 2D, nonzero essential or natural data on
+       every face
+     - 1.9–2.4
+     - 3.0–3.15
+   * - same, diagonal star (order 2), for comparison
+     - 0.7–1.9
+     -
+   * - 0-form Poisson on the quarter annulus (orthogonal map,
+       ``tests/test_orthogonal_high_order.cpp``), primal-hosted Dirichlet
+       (2D, 3D shell at order 4)
+     - 2.9–3.4
+     - 3.7–3.8
+   * - same, Neumann data on the high faces
+     - 3.0–3.6
+     - 3.8–4.0
+   * - same, dual-hosted with ``star_reduction`` data and reference
+     - 2.9–3.5
+     - 3.9–4.0
+
+The 1-form problem stays second order at order 4 with nonzero data on the
+walls (third order only for fields whose wall terms vanish); see
+``TODO.md``. On the annulus order 6 is pre-asymptotic on coarse grids
+(rates 3.0–3.4 from 16 to 32 cells), so its rows start at 32 or 64 cells;
+the error constants are larger than on the unit box (about 100 times at
+order 6, where the curvature enters the wall blocks).
+
+**When to pick it.** Pick ``Sbp`` on uniform layouts for third- or
+fourth-order elliptic solutions with Neumann data, or when the Poisson
+problem is posed on primal 0-forms and data in the norm-weighted reading
+are acceptable. Pick ``Full`` on a shifted layout when dual cochains must
+be dual-cell integrals (conservation statements on dual cells, coupling to
+other operators that read integrals). ``Sbp`` costs more per application:
+its 3D order-6 cell star has 579 and 770 nonzeros per row on the two
+layouts against 107 for ``Pam``. Materials are not supported yet.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::high_order(4, HighOrderVariant::Sbp);
+   auto V = M->space(0, Orientation::Straight);                // primal-hosted
+   OpPtr L = hodge_laplacian(V, h);
+   auto W = HodgeStar::create(M->space(2, Orientation::Straight), h)->range();
+   Form f = star_reduction(W, rhs, FieldKind::Components, h);  // dual-hosted data
+   Form u = W->zeros();
+   u.set_boundary_values(BoundaryRegion::all(), g, FieldKind::Components, h);
+   auto B = BoundaryHodgeStar::create(M->boundary_space(0, Orientation::Straight), h);
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.high_order(6, dl.HighOrderVariant.SBP)
+   L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
+   W = dl.HodgeStar(M.space(2, dl.Orientation.STRAIGHT), h).range
+   f = dl.star_reduction(W, rhs, h)
+   u = W.zeros()
+   u.set_boundary_values(dl.BoundaryRegion.all(), g, scheme=h)
+   B = dl.BoundaryHodgeStar(M.boundary_space(0, dl.Orientation.STRAIGHT), h)
+
 .. _galerkin-hodge-star:
 
-Galerkin Hodge star
-~~~~~~~~~~~~~~~~~~~
+Galerkin Hodge stars: Whitney and MGD bases
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``HodgeScheme::Galerkin`` (``HodgeOptions::galerkin()``) is the mass matrix
-of the lowest-order tensor-product Whitney forms of the source complex,
-pulled back by the map of the geometry. It works on every rectilinear and
+of a tensor-product basis of the source complex, pulled back by the map of
+the geometry: the lowest-order Whitney forms at order 2 (the default,
+described first) and the mimetic Galerkin difference bases at orders 4
+and 6 (:ref:`mgd-hodge-star`). It works on every rectilinear and
 structured mapped geometry (:doc:`structured-grids`), orthogonal or not, so
 it is the star to use on curvilinear grids, where the diagonal star throws.
 For a source cell :math:`i` spanning the axes :math:`A_i`,
@@ -444,7 +650,7 @@ kind for 1- and :math:`(n-1)`-forms, and a diagonal :math:`1/|\tau|` for
 :math:`n`-cells, the reference boxes between neighbouring cell centres,
 cut at the walls and integrated in pieces between primal planes. In a dual
 cell cut at a wall the Whitney functions of the extended boundary cells
-are merged into those of the inner cells (the congruence
+are merged into those of the inner cells at order 2 (the congruence
 :math:`P^T M P`, with :math:`P` copying the inner values onto the wall),
 so the star stays symmetric positive definite and exact for constants and
 never reads boundary data. As for the high-order stars, of each primal-dual
@@ -470,11 +676,14 @@ direction still integrates over the images of the reference dual boxes, an
 :math:`O(h^2)` change of the dual cells.
 
 **Quadrature.** ``HodgeOptions::quadrature_points`` Gauss points per axis on
-each piece of a cell (0: 2 on rectilinear geometries, which is exact,
-:math:`p + 2` for coordinates of degree :math:`p`, 5 for analytic maps).
+each piece of a cell (0: the default; for the basis of degree :math:`p`,
+order :math:`p + 1`, it is :math:`p + 1` on rectilinear geometries, exact
+without a material, :math:`p + 1 + r` for coordinates of degree
+:math:`r`, :math:`p + 4` for analytic maps, so 2, :math:`r + 2` and 5 for
+the Whitney basis).
 
-**Materials.** A scalar material multiplies the integrand; a diagonal tensor
-acts on the physical proxy of the source forms, the vector
+**Materials.** A scalar material multiplies the integrand; a diagonal or
+full tensor acts on the physical proxy of the source forms, the vector
 :math:`J^{-T}\hat e_a` of a 1-form or the Piola flux
 :math:`J\hat F/\det J` of an :math:`(n-1)`-form, chosen by the reading as
 for the diagonal star (``FieldKind::OneForm``: the straight member of the
@@ -533,6 +742,345 @@ not), the reason the discrete geometric star exists
    h = dl.HodgeOptions.galerkin()
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
    L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
+
+.. _mgd-hodge-star:
+
+Mimetic Galerkin difference bases (orders 4 and 6)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``HodgeOptions::mgd(order)`` (``HodgeOptions::galerkin(0, order)``, order 4
+or 6) builds the same Galerkin star with the mimetic Galerkin difference
+(MGD) basis of odd degree :math:`p = 3, 5` in place of the Whitney basis,
+which is its :math:`p = 1` member (Eldred and Le Roux, *J. Comput. Phys.*
+2018, doi:10.1016/j.jcp.2018.06.007, and 2019 for quadrilaterals; the
+nodal functions are the Galerkin difference functions of Banks and
+Hagstrom, *J. Comput. Phys.* 313, 2016). Along one axis, with nodes
+:math:`y_0 < y_1 < \dots` (the primal vertices for primal sources, the
+dual vertices for dual sources):
+
+- the **nodal functions** :math:`\phi_t` are, on each interval
+  :math:`[y_s, y_{s+1}]`, the degree-:math:`p` Lagrange basis of the
+  :math:`p + 1` nodes :math:`s - m + 1, \dots, s + m`
+  (:math:`p = 2m - 1`): continuous, interpolating, reproducing degree
+  :math:`p`;
+- the **edge functions** are :math:`e_t = -\sum_{l \le t} \phi_l'`:
+  piecewise of degree :math:`p - 1`, histopolating
+  (:math:`\int_{y_s}^{y_{s+1}} e_t = \delta_{st}`), reproducing degree
+  :math:`p - 1`.
+
+So the reconstruction of a cochain interpolates on 0-cells and
+histopolates on :math:`k`-cells, and its derivative is the reconstruction
+of :math:`d` of the cochain: with the library's :math:`d` the MGD star is a
+finite element exterior calculus discretization, and nothing else changes.
+The :math:`k`-form functions are tensor products (edge functions along the
+axes of the cell, nodal functions across), pulled back by the map as the
+Whitney forms are, and the mass matrix is built exactly as above (same
+metric, materials, pieces, row signs, both directions, inverse by CG).
+
+.. figure:: figures/mgd-basis.svg
+   :alt: Nodal and edge functions of the MGD basis of degree 1, 3 and 5 next to a wall.
+
+   Nodal and edge functions of degree 1 (Whitney), 3 and 5 on a bounded axis.
+
+**Walls.** No ghost dofs are added: next to a wall the nodal stencils shift
+inward (the extrapolation closure of Galerkin difference methods), so the
+functions stay interpolating and polynomial-reproducing up to the wall, and
+the edge functions follow. On the primal complex the wall vertex is a dof
+(essential conditions act on it as usual). On the dual complex the nodes
+along a bounded axis are the wall vertex, the cell centres and the other
+wall vertex; the wall nodes are the extended boundary cells, which hold
+natural boundary data, so at orders 4 and 6 a **dual-sourced star reads the
+natural data** of its argument there (affine: ``assemble()`` gives the
+linear part and :cpp:func:`declib::Form::boundary_lift` the rest; a
+function on wall nodes of two or three axes, at an edge or corner of the
+domain, is extrapolated along the face from the boundary cells of the first
+axis). The inverse direction of such a pair uses the natural data of its
+**result** form, when it has any: :math:`S z = D M z + D B g = \pm y` is
+solved for :math:`z` with the data :math:`g` of :math:`z`. Without data the wall
+nodes read zero. The order-2 Whitney star keeps merging the wall functions
+instead (above), its behaviour unchanged.
+
+**What the range side holds.** The row of target cell :math:`i` is the
+**basis-weighted integral** :math:`s_i\int W_i \wedge w\star\alpha`, the
+starred field integrated against basis function :math:`i`, spread over
+:math:`2p` cells. In the interior it differs from the integral over the
+target cell by :math:`O(h^2)` (in 1D for 0-forms
+:math:`\int\phi_i u = h u_i + O(h^{p+1})` against
+:math:`h u_i + h^3 u''/24`), as it does for the Whitney star, where its own
+second-order error hides it. Next to a wall the difference is larger for
+dual sources: the first interior dual node's function covers only part of
+its primal cell (3/4 in 1D, the wall node taking the rest). Inside the
+codifferential and the Hodge Laplacian the star and its inverse cancel and
+the method is the finite element method of the MGD complex, at full order.
+Data meant for the range side are put there as the star of the source-side
+de Rham map; keep advected and plotted fields on the source side of their
+pair (``HodgeOptions::sparse_from``).
+
+**Sizes and cost.** Every axis needs at least :math:`p + 1` cells
+(``TypeError`` otherwise). The rows reach :math:`p` cells further than the
+Whitney star's: the matrix is assembled with global COO indices computed
+from the DMStag ownership ranges, so the topology's stencil width can stay
+1. Nonzeros per row in 3D for :math:`k = 0, 1, 2, 3` (per component): 27,
+9, 3, 1 at order 2; 343, 245, 175, 125 at order 4; 1331, 1089, 891, 729
+at order 6 (more on mapped grids, where components couple). At
+:math:`k = n` the mass matrix is no longer diagonal. The assembly loops
+over the quadrature points of every cell (:math:`O((p+1)^{3n})` per cell),
+fine at order 4 and slow at order 6 in 3D.
+
+**Restrictions.** With ``DualPlacement::Barycentric`` the dual basis
+(dual-sourced directions) throws ``TypeError`` at orders 4 and 6: it lives
+on the images of the reference dual boxes, an :math:`O(h^2)` change of the
+dual cells; the same holds for the cross-paired variant below, which uses
+the dual basis in both directions. The MGD boundary star is not
+implemented yet.
+
+**Geometry.** The stars integrate on the mapped geometry as it is, so a
+problem posed on that geometry (data from fields evaluated at its points)
+converges at the star's order whatever the degree of its coordinates:
+order 6 on CG3, CG4 and CG5 interpolants of the same map gives the same
+errors (5.5 to 6.0). The degree :math:`r` of
+:cpp:class:`~declib::stag::PolynomialGeometry` coordinates limits how well
+the grid represents a given smooth domain: points and boundaries to
+:math:`O(h^{r+1})`, cell measures faster (on the annulus, 4.0 for degree 2
+and 6.0 for degree 3, round-off from degree 4 on 8 cells). Degrees 4 and 5
+match order 6 there, and an :cpp:class:`~declib::stag::AnalyticGeometry`
+built with ``checkpoint_degree`` 5 reloads from a checkpoint without its
+map at that accuracy.
+
+**Accuracy** (``test_mgd_star.cpp``, max norm, rates between the two
+grids):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 18 18 18
+
+   * - Check
+     - Order 2
+     - Order 4
+     - Order 6
+   * - 1D star of the de Rham map against the basis-weighted integrals, every layout, primal and dual 0-forms (32 to 64 cells; 64 to 128 at order 6)
+     - 1.9 (dual walls 1.1 to 1.5)
+     - 3.9 to 4.2
+     - 5.9 to 7.0
+   * - Same, 1-forms (periodic / bounded)
+     - exact
+     - 3.9 / 3.9 to 4.2
+     - 6.0 / 4.6 to 4.9
+   * - Poisson for 0-forms, primal-hosted (Dirichlet) and dual-hosted (homogeneous natural data), every bounded layout, 1D (16 to 32 cells) and 2D (8 to 16; 12 to 24 at order 6)
+     - 2
+     - 4.0 to 5.0
+     - 6.1 to 6.9
+   * - Poisson, 2D non-orthogonal analytic map and its CG3 interpolant (order 4, 16 to 32 cells), its CG5 interpolant at order 6 (12 to 24 cells; the analytic map 24 to 48, not in CTest)
+     - 2
+     - 3.8 to 4.0
+     - 5.5 to 6.0
+   * - Poisson, 2D annulus, primal-hosted (32 to 64 cells; 24 to 48 at order 6)
+     - 1.9
+     - 3.9
+     - 5.85
+
+Edge functions reproduce degree :math:`p - 1`, so 1-form data next to
+walls enter at order :math:`p` (5 at order 6); Poisson keeps order
+:math:`p + 1` everywhere. On mapped grids the rates are pre-asymptotic on
+coarse grids (order 4 on 8 to 16 cells: 3.2 to 3.5; order 6 on 12 to 24:
+3.6). The mass matrices are symmetric positive definite on every geometry
+and at every wall, with condition numbers independent of the grid size.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::mgd(4);               // or galerkin(0, 4)
+   auto s0 = HodgeStar::create(M->space(0, Orientation::Straight), h);  // sparse: D M
+   OpPtr L = hodge_laplacian(M->space(0, Orientation::Straight), h);
+   OpPtr DM = HodgeStar::create(s0->range(), h)->mass();    // the sparse star, from the inverse
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.mgd(4)
+   s0 = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), h)
+   DM = dl.HodgeStar(s0.range, h).mass()
+
+.. _mgd-cross-paired-star:
+
+Cross-paired MGD star
+^^^^^^^^^^^^^^^^^^^^^
+
+``HodgeOptions::mgd(order, GalerkinVariant::CrossPaired)`` uses one MGD
+basis per complex, :math:`W_j` on the primal cells and :math:`\tilde W_i`
+on the dual cells, joined by the **cross pairing**
+
+.. math::
+
+   P_{ij} = \int \tilde W_i \wedge W_j ,
+
+with :math:`i` the dual cell crossing primal cell :math:`i`, oriented like
+the topological pairing so that :math:`P` would be the identity for
+biorthogonal bases. :math:`P` is metric free: on the reference grid it is
+block diagonal over the strata of primal :math:`k`-cells, each block the
+tensor product over the axes of the 1D cross matrices
+:math:`\int \tilde\phi_t\, e_j` (axes the cell spans) and
+:math:`\int \tilde e_s\, \phi_j` (the others), integrated exactly. It is
+the same matrix on every map, non-symmetric, banded (half-bandwidth about
+:math:`p` per axis) and well conditioned (about 2 per axis). The side named
+by ``HodgeOptions::sparse_from`` (primal by default) carries the metric
+through its Galerkin mass matrix :math:`D M` (the ``Mass`` star of that
+side, with its row signs :math:`D`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Metric on
+     - Star from the primal complex
+     - Star from the dual complex
+   * - primal (default)
+     - :math:`y = P^{-T} D M x`: solve :math:`P^T y + P_\partial^T g(y) = D M x`
+     - :math:`y = \pm (D M)^{-1} (P^T x + P_\partial^T g(x))`
+   * - dual
+     - :math:`y = \pm (\tilde D \tilde M)^{-1} P x` (reads :math:`g(y)`)
+     - :math:`y = P^{-1} \tilde D \tilde M x` (reads :math:`g(x)`)
+
+:math:`P_\partial` holds the columns of the dual wall functions, which
+multiply the natural boundary data :math:`g` of the dual form, the
+argument's or the result's, as for the dual-sourced ``Mass`` star; without
+data they read zero. They read natural data at every order: at order 2
+too, where the ``Mass`` star merges the dual wall functions into the inner
+ones, both :math:`P` and :math:`\tilde D \tilde M` of the cross-paired
+star keep them (so ``mass()`` with the metric on the dual side of a bounded
+grid is not the order-2 ``Mass`` star there). Each direction takes a solve: the
+inverse ``Mass`` direction by CG, and :math:`P` by GMRES with Jacobi on the
+assembled :math:`P` (``HodgeOptions::inverse_solver``; exact tensor-product
+solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
+``mass()`` (the ``Mass`` star of the metric side, sparse from it) and
+``cross_pairing()`` (:math:`P`, from the primal-hosted space of the pair to
+the dual-hosted one, assemblable).
+
+**What both sides hold.** Cell integrals: the star of the de Rham map of
+:math:`\alpha` is the de Rham map of :math:`\star\alpha` on the other
+complex, to the order of the bases away from walls, so data on either side
+are plain de Rham maps and every operator that reads cochains as cell
+integrals (interior products, plotting) sees the right values on both.
+Next to walls the rows of the star converge at order 4 at orders 4 and 6
+(order 1 at order 2: the Whitney cross pairing's wall rows are first
+order).
+
+**Symmetry.** The star is not symmetric in the cell-by-cell topological
+pairing (no star between cell integrals can be, beyond second order; see
+:doc:`../theory/hodge-star-constructions`), but it is in the cross pairing
+(:cpp:class:`declib::CrossPairing`, :doc:`pairings`):
+:math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta`, the
+Galerkin mass matrix, symmetric positive definite. The inner product and
+``mass(space, scheme)`` use :math:`M` on the side with the metric and throw
+``TypeError`` on the other. The cross pairing commutes with :math:`d`
+(:math:`P_{k+1}^T \tilde d = \pm d^T P_k^T`), so the codifferential of the
+cross-paired star is the finite element adjoint of :math:`d`
+(:math:`M_k^{-1} d^T M_{k+1}`), exactly at every order, on periodic and
+bounded grids (the dual wall functions read natural data, so the identity
+holds up to the walls).
+
+**Solving with it.** A problem posed on the side without the metric (for
+example a dual-hosted Poisson problem with the default ``sparse_from``)
+uses the star's solves directly and converges at the order of the bases,
+or better. On the metric side, the nested form
+:math:`-\tilde d \star d u = \star f` with essential conditions is first
+order at orders 4 and 6: the essential rows drop wall rows of a system that
+only holds after multiplying by :math:`P^T`, and the star does not know the
+natural data of its result there. Multiplied by :math:`P^T` row by row it
+is the finite element system of the mass matrices,
+:math:`d^T M_1 d\, u = M_0 f` (``BlockFormIsTheMassSystem`` in the tests),
+sparse and symmetric: solve that with the ``mass()`` blocks and use the
+cross-paired star to move the result to the other complex
+(``examples/mgd_cross_paired_poisson``, :doc:`solvers`).
+
+**Accuracy** (``test_mgd_cross.cpp``, max norm, rates between the two
+grids):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 18 18 18
+
+   * - Check
+     - Order 2
+     - Order 4
+     - Order 6
+   * - 1D star of the de Rham map against the de Rham map of the star, every layout, both complexes, 0- and 1-forms, metric on either side, periodic (16 to 32 cells; 32 to 64 at order 6)
+     - 1.9 to 4.0
+     - 5.3 to 7.4
+     - 9.5 to 11.5
+   * - Same, bounded (the rows next to the walls)
+     - 1.0 to 1.1 (1.8 to 2.0 for some pairs)
+     - 3.8 to 4.2
+     - 4.0 to 6.6
+   * - Poisson for dual-hosted 0-forms with homogeneous natural data, metric on either side, every bounded layout, 1D (16 to 32 cells) and 2D (8 to 16; 12 to 24 at order 6)
+     - 1.8 to 2.1
+     - 4.4 to 5.0
+     - 6.5 to 6.9
+   * - Same, 2D non-orthogonal analytic map and its CG3 interpolant (16 to 32 cells; 24 to 48 at order 6, not in CTest)
+     - 1.9 to 2.0
+     - 3.8 to 3.9
+     - 5.45 to 5.5
+   * - Mixed Poisson in block form on a curved map, the potential moved to the cell centres by the star (``examples/mgd_cross_paired_poisson``, 16 to 32 cells)
+     -
+     - 4.1 (``Mass``: 1.0)
+     -
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::mgd(4, GalerkinVariant::CrossPaired);
+   auto s = std::dynamic_pointer_cast<const HodgeStar>(HodgeStar::create(M->space(0, Orientation::Straight), h));
+   Form y = (*s)(x);                          // a solve with P^T
+   OpPtr DM = s->mass(), P = s->cross_pairing();  // sparse, assemblable
+   Scalar e = (*CrossPairing::create(s->domain(), 4))(x, y);  // x^T M x > 0
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED)
+   s = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), h)
+   y = s(x)
+   DM, P = s.mass(), s.cross_pairing()
+   e = dl.CrossPairing(s.domain, 4)(x, y)
+
+The three high-order families side by side:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * -
+     - ``HodgeScheme::HighOrder``
+     - MGD ``Mass``
+     - MGD ``CrossPaired``
+   * - Geometries
+     - rectilinear
+     - all structured
+     - all structured
+   * - Symmetric
+     - yes
+     - yes
+     - in the cross pairing
+   * - Star rows at walls
+     - 1, or 2 on shifted layouts
+     - full order (basis-weighted integrals)
+     - 4 at orders 4 and 6
+   * - Poisson
+     - 2, or 3 on shifted layouts
+     - full order
+     - full order (dual-hosted; metric side through the mass system)
+   * - Range side holds
+     - point values (``Pam``) or cell integrals (``Full``)
+     - basis-weighted integrals
+     - cell integrals
+   * - Materials
+     - no
+     - yes
+     - yes
+   * - Sparse direction
+     - yes
+     - yes
+     - no (``mass()`` and ``cross_pairing()`` are)
+   * - Row width per axis (order 4)
+     - 3
+     - 5 to 7
+     - 5 to 7 (:math:`M`), 7 (:math:`P`)
 
 .. _discrete-geometric-hodge-star:
 
@@ -629,7 +1177,7 @@ curved segments and faces (same defaults as the Galerkin star); the dual
 vertices are those of the geometry's dual placement (reference centres or
 barycentres).
 
-**Materials.** Scalars and diagonal tensors, on the same proxies as the
+**Materials.** Scalars, diagonal and full tensors, on the same proxies as the
 Galerkin star (1-form proxies for edges, fluxes for faces, chosen by the
 reading in 2D). Each region is split into the parts in each primal
 :math:`n`-cell (two pyramids, apexes at the ends of the edge, for edges;
@@ -687,6 +1235,364 @@ on the annulus.
    s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
    L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
 
+.. _metric-averaged-hodge-star:
+
+Metric-averaged Hodge star
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``HodgeScheme::MetricAveraged`` (``HodgeOptions::metric_averaged()``)
+generalizes the C-grid conversion of Toy and Nair (*Mon. Wea. Rev.*
+145(3), 2017) between covariant and contravariant components to every
+degree in one to three dimensions. It is a point stencil, not a cell
+matrix: the diagonal star corrected by the metric's off-diagonal terms,
+averaged from the nearest neighbours. Like the Galerkin and discrete
+geometric stars it works on every rectilinear and structured mapped
+geometry, in both directions, with materials; it is the cheapest of the
+three to build and has the smallest stencil.
+
+**Definition.** In reference coordinates the star of a :math:`k`-form is
+:math:`(\star\alpha)_{A^c} = s_A \sum_B \kappa_{AB}\,\alpha_B` with
+:math:`\kappa_{AB} = \sqrt g\,\det (g^{-1})_{AB}`, the :math:`k`-th compound
+of the inverse metric (the :math:`k\times k` minor with rows :math:`A` and
+columns :math:`B`) times the volume element. For a source cell :math:`a`
+spanning the axes :math:`A`, the stored star is :math:`s_A M` with
+
+.. math::
+
+   M_{aa} = \frac{|\star a|}{|a|}\, \kappa_{AA}\sqrt{\frac{G_A}{G_{A^c}}}
+          = \frac{|\star a|}{|a|}\sqrt{\frac{G_A\, G_{A^c}}{g}},
+   \qquad
+   M_{ab} = \sum_U w_a w_b\, \frac{|U|\, \kappa_{AB}(x_U)}{|a|_{\mathrm{ref}}\, |b|_{\mathrm{ref}}},
+
+where :math:`|\star a|/|a|` is the diagonal star (the geometry's measures),
+:math:`G_A` the Gram determinant of the columns :math:`A` of the Jacobian,
+read at the centre of the pair, so the factor
+:math:`\sqrt{G_A G_{A^c}/g} \ge 1` measures the non-orthogonality
+(:math:`1/\sin\theta` for 2D edges). The cross terms couple :math:`a` with
+the source cells :math:`b` spanning :math:`B = A - p + q` (:math:`p \in A`,
+:math:`q \notin A`: one axis swapped) that share a source
+:math:`(k+1)`-cell :math:`U` spanning :math:`A + q` with it. :math:`U` has
+two faces of each kind, so every pair of swapped axes gives four neighbours
+(Toy and Nair's four-point average in 2D, and one such average in each
+plane in 3D), with weights :math:`w = 1/2`; :math:`|U|` is the reference box
+of :math:`U` times its complementary cell, :math:`x_U` its centre, and
+:math:`|a|_{\mathrm{ref}}` the reference measure of :math:`a`. Degrees 0
+and :math:`n` are diagonal. The metric is read from the map's Jacobian at
+those points (Toy and Nair average :math:`\sqrt g` from cell centres
+instead). :math:`M` is symmetric by construction: the pair :math:`(a, b)`
+meets the same :math:`U` from both sides.
+
+**Exactness and reductions.** On an orthogonal geometry
+:math:`\kappa_{AB} = 0` for :math:`A \ne B` and the factor is 1, so the star
+*is* the diagonal star (every layout, polar maps, stretched grids). On an
+affine map (constant metric) it is exact for uniform fields, on periodic
+and bounded grids, every degree, both directions: the four-point averages
+reproduce a uniform field and at a wall the single shared cell :math:`U`
+(half the weight) meets the half dual cell. On curved cells it is not
+exact for uniform fields (it is second order, like the Galerkin star).
+
+**Walls.** The boxes follow the cut cells: a box that crosses a wall stops
+there. For dual sources a shared cell :math:`U` whose face on the wall side
+is an extended boundary cell (not a dof) gives its weight 1 to the other
+face, so the star never reads boundary data.
+
+**Positive definiteness.** With a constant metric the star is positive
+definite on every grid: per Fourier mode its symbol is
+:math:`C\,\mathcal G\,C + \operatorname{diag}\big((1 - c_i^2)\mathcal G_{ii}\big)`
+with :math:`\mathcal G` the (compound) metric and :math:`C = \operatorname{diag}(c_i)`,
+:math:`c_i = \cos(\theta_i/2)`. With a varying metric that holds only
+approximately, so ``HodgeStar::create()`` checks it: the scaled matrix
+:math:`S = D^{-1/2} M D^{-1/2}` (:math:`D` the diagonal) passes when it is
+strictly diagonally dominant, which proves it (the off-diagonal row sums
+are :math:`|\rho|` in the 2D interior, :math:`|\rho|(1/\sqrt2 + 1/2)` next to
+a wall and :math:`|\rho_{xy}| + |\rho_{xz}|` for 3D edges, with
+:math:`\rho = \kappa_{AB}/\sqrt{\kappa_{AA}\kappa_{BB}}` the cosine of the
+angle between the grid lines in the metric), and otherwise when the Lanczos
+estimate of the smallest eigenvalue of :math:`S` from a CG solve exceeds
+:math:`10^{-3}`. A grid that fails throws :cpp:class:`declib::TypeError`
+(use the Galerkin or discrete geometric star there). On the 3D perturbed
+test map the row sum of edges is 1.24 and the estimate 0.48; a shear with
+:math:`|\rho| = 1 - 5\cdot 10^{-5}` is refused.
+
+**Both directions, inverse, materials.** The same formula with the source
+cells of the other complex (dual :math:`k`-cells spanning :math:`A`, located
+at the primal cells they cross) gives the swapped direction; by Jacobi's
+complementary minor theorem this is the covariant form
+:math:`\kappa = \det g_{A^cB^c}/\sqrt g` up to the orientation signs. The
+default sparse direction, the inverse (sign flip and CG on :math:`M` with
+Jacobi) and ``HodgeOptions::inverse_solver`` are those of the Galerkin star;
+``HodgeOptions::quadrature_points`` is ignored. A scalar material
+multiplies :math:`\kappa`; a diagonal or full tensor acts on the same proxies as for
+the Galerkin star (:math:`J^{-1}KJ^{-T}` on 1-form proxies,
+:math:`J^TKJ/\det J` on fluxes), read at the box centres (functions) or
+averaged over the primal cells each box overlaps, weighted by volume
+(:cpp:func:`declib::Material::from_cells`). The inverse direction inverts
+the star of the reciprocal material.
+
+**Accuracy** (``test_metric_averaged_star.cpp``, max norm, 8 to 16 cells per
+axis in 2D, 12 to 24 for the periodic 3D map, 6 to 12 on the 3D annulus).
+The star of the de Rham map against the de Rham map of the continuum star
+converges at about second order on the periodic perturbed maps (1.4-2.05 in
+2D, analytic and CG2 with barycentric duals; 1.4-2.0 in 3D, where 6 to 12
+cells are pre-asymptotic for edges and faces at 0.9-1.4, and 24 to 48 cells
+give 1.85-1.99 for edges);
+the inverse directions of 1-forms converge slowest. On the annulus (an
+orthogonal map, where it is the diagonal star) the stars that involve the
+cut dual cells are first order at the walls (1.06-1.3). The Poisson problem
+for 0-forms converges at second order: 1.84-2.19 on the perturbed box
+(primal-hosted with Dirichlet data and dual-hosted with natural data,
+analytic and CG2), 2.03 (2D) and 2.02 (3D) on the annulus.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::metric_averaged();
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), h);   // sparse
+   OpPtr L = hodge_laplacian(M->space(0, Orientation::Straight), h);
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.metric_averaged()
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), h)
+   L = dl.hodge_laplacian(M.space(0, dl.Orientation.STRAIGHT), h)
+
+**Choosing among the three.** All three are symmetric, second order on
+smooth maps and give second-order Poisson solves. The discrete geometric
+star is exact for uniform fields on general cells; the Galerkin star is
+positive definite on every valid grid (a mass matrix); the metric-averaged
+star has the smallest stencil (at most :math:`1 + 4k(n-k)` entries per row,
+against whole cell neighbourhoods for the other two) and the cheapest
+assembly, but needs a grid that is not too skewed.
+
+.. _collocation-hodge-star:
+
+Collocation Hodge star (orders 4 and 6)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``HodgeScheme::Collocation`` (``HodgeOptions::collocation(order, variant,
+stencil)``) is the high-order form of the metric-averaged star: a point
+stencil of the metric on the staggered points of the reference grid, between
+one-dimensional deconvolutions. It works on rectilinear and structured
+mapped geometries, orthogonal or not, at order 4 or 6, and comes in two
+variants: a star between cell integrals on both complexes (``CrossPaired``,
+the default) and its mass matrix (``Mass``), which on rectilinear grids and
+orthogonal maps is the summation-by-parts star (:ref:`sbp-hodge-star`).
+**Non-periodic axes are not implemented yet** and throw ``TypeError``;
+everything below is for periodic axes.
+
+**Definition.** A primal :math:`k`-cell spanning the axes :math:`A` has a
+point: its centre along the axes of :math:`A` and its vertex along the
+others. Per axis, the deconvolution :math:`D` turns cell integrals into
+:math:`h` times the value at the centre, and the midpoint interpolation
+:math:`I` moves point values half a cell:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 43 43
+
+   * - Order
+     - :math:`D`
+     - :math:`I`
+   * - 4
+     - :math:`[-1, 26, -1]/24`
+     - :math:`[-1, 9, 9, -1]/16`
+   * - 6
+     - :math:`[9, -116, 2134, -116, 9]/1920`
+     - :math:`[3, -25, 150, 150, -25, 3]/256`
+
+With :math:`G = \prod_{a \in A} D_a/h_a` (cell integrals of the component
+:math:`A` to its values at the points) and :math:`H = \prod_a h_a`, the mass
+matrix is the quadrature of the :math:`L^2` inner product at the points,
+
+.. math::
+
+   M = G^T H\, T\, G, \qquad
+   T_{AA} = \kappa_{AA}(x_A), \qquad
+   T_{AB} = \tfrac12\big(\kappa_{AB}(x_A)\, I_{AB} + I_{AB}\, \kappa_{AB}(x_B)\big),
+
+with :math:`\kappa_{AB} = \sqrt g\,\det(g^{-1})_{AB}` the coefficients of the
+continuum star in reference coordinates, as for the metric-averaged star,
+read at the points through
+:cpp:func:`declib::stag::GridMappedGeometry::grid_jacobian`. Two different
+components differ by one swapped pair of axes, and :math:`I_{AB}` is the
+product of the two midpoint interpolations along them, so a cross term
+reads the 16 (order 4) or 36 (order 6) nearest points of the other
+component (``MetricStencil::Averaged``: the mean of "interpolate, then
+multiply" and "multiply, then interpolate", which makes :math:`T` and
+:math:`M` symmetric). Degrees 0 and :math:`n` have no cross terms, and
+:math:`M_0` is diagonal.
+
+.. figure:: figures/collocation-stencil.svg
+   :alt: The points of the two components of a 1-form in 2D, the deconvolution along an edge and the 16 points of a cross term.
+
+   The points of the two components of a 1-form in 2D and the two stencils
+   of the order-4 star.
+
+The **cross pairing** of the scheme is the deconvolution along every axis,
+
+.. math::
+
+   P = \prod_{a} D_a ,
+
+the same stencil on every stratum and every map (metric free, and symmetric
+on periodic axes, where :math:`P^T = P`): :math:`a^T P^T \tilde b` deconvolves both cochains to the
+common point of each cell pair and multiplies, a high-order quadrature of
+:math:`\int \alpha \wedge \tilde\beta`. The two variants, with :math:`s` the
+signs of the diagonal star:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Variant
+     - From primal :math:`k`-forms
+     - From dual :math:`(n-k)`-forms
+   * - ``CrossPaired``
+     - :math:`s\,P^{-T} M`: the sparse product, then the pairing solve
+     - :math:`(-1)^{k(n-k)} M^{-1} P^T s`: the pairing, then CG with :math:`M`
+   * - ``Mass``
+     - :math:`s\,M`, sparse (assemblable)
+     - :math:`(-1)^{k(n-k)} M^{-1} s`, CG with :math:`M`
+
+The **pairing solve** is not a Krylov iteration: the symbol of :math:`D`
+lies in :math:`[1, 7/6]` (order 4) or :math:`[1, 149/120]` (order 6), so
+:math:`D^{-1}` along each axis is a fixed Chebyshev polynomial in :math:`D`
+that reaches round-off in 12 (order 4) or 13 (order 6) terms, applied
+matrix free. The star is exactly linear and its transpose is the same
+sweep. The CG solves use ``HodgeOptions::inverse_solver``, as for the
+Galerkin star. ``assemble()`` of the ``CrossPaired`` star throws
+``TypeError``; its sparse pieces are ``mass()`` (the ``Mass`` star) and
+``cross_pairing()`` (:math:`P`, from the primal-hosted space to the
+dual-hosted one). The metric is always on the primal side:
+``HodgeOptions::sparse_from`` set to ``Complex::Dual`` throws.
+
+**What both sides hold.** With ``CrossPaired`` both complexes hold cell
+integrals: the star of the de Rham map of :math:`\alpha` is the de Rham map
+of :math:`\star\alpha` on the other complex to the order, in both
+directions, on skewed maps. With ``Mass`` the dual-hosted values are
+pairing-weighted, :math:`P^T` applied to the dual cell integrals, to the
+order (the norm-weighted values of the ``Sbp`` variant); read as cell
+integrals they are second order.
+
+**Symmetry.** The ``CrossPaired`` star is symmetric positive definite in
+the cross pairing (:cpp:class:`declib::CrossPairing` built from the same
+options), :math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta`,
+and that is the :cpp:class:`declib::InnerProduct` of the scheme (the mass
+matrix of the primal side; on dual-hosted spaces it throws ``TypeError``,
+as for the cross-paired MGD star). It is not symmetric in the cell-by-cell
+topological pairing on curved grids (no star between cell integrals can be,
+beyond second order; see the theory page). On a uniform affine grid (a
+constant shear) :math:`M` has constant coefficients and commutes with
+:math:`P`, and the star is symmetric in both pairings. The pairing commutes
+with :math:`d`,
+:math:`\langle d\alpha, \tilde\beta \rangle_P = (-1)^{k+1} \langle \alpha, \tilde d \tilde\beta \rangle_P`,
+so the codifferential of primal-hosted forms is
+:math:`\star^{-1} \tilde d \star = \pm M_{k-1}^{-1} d^T M_k` exactly, and
+``codifferential()`` and ``hodge_laplacian()`` build it that way for both
+variants (one CG solve, none for 1-forms). On dual-hosted forms they nest
+the stars of the variant.
+
+**Reductions.** Without cross terms in the metric (rectilinear grids and
+orthogonal maps) :math:`T` is diagonal and the ``Mass`` variant equals
+``HighOrderVariant::Sbp`` entry by entry, so this scheme adds the star
+between cell integrals to it there, and extends it to maps that are not
+orthogonal and to polynomial geometries.
+
+**Positive definiteness.** :math:`M_0` and :math:`M_n` are positive on every
+valid map. With cross terms, ``Averaged`` is positive definite on moderately
+skewed grids but not by construction, so ``HodgeStar::create()`` runs the
+check of the metric-averaged star on :math:`M` (strict diagonal dominance of
+the scaled matrix, else a Lanczos estimate of its smallest eigenvalue above
+:math:`10^{-3}`) and throws ``TypeError`` when it fails; the Galerkin star
+(``HodgeOptions::mgd``) builds on such grids. The margin is wide: a shear
+whose slope swings between :math:`\pm 2\pi a` along the grid (8 cells per
+axis) builds at :math:`a = 0.3` (grid lines 28 degrees apart) and is refused
+from :math:`a` between 0.8 and 1 in 2D and from :math:`a = 0.4` in 3D; finer
+grids tolerate more.
+``MetricStencil::Collocated``, positive definite on every valid map, is not
+implemented yet and throws.
+
+**Geometries and sizes.** Rectilinear geometries and every structured mapped
+geometry with reference-centre dual vertices (barycentric dual vertices
+throw: the dual cells must be the images of the reference dual boxes).
+Polynomial geometries of degree 2 and above keep the order; degree 1 gives
+order 2, since its cells are second-order approximations. Every axis needs
+at least ``order`` cells and the topology a stencil width of
+``order / 2 - 1`` (1 or 2) for the pairing sweeps; the assembled matrices
+use global indices and need no wider ghost layers. Entries per row of
+:math:`M` on a map that is not orthogonal, order 4 (order 6): 41 (109) for
+2D 1-forms, 77 (209) for 3D 1-forms, 385 (1881) for 3D 2-forms; without
+cross terms 5 (9) per spanned axis as a tensor product.
+
+**Materials.** A scalar coefficient multiplies :math:`\kappa` at the points
+(a piecewise-constant one, :cpp:func:`declib::Material::from_cells`, as the
+mean of the primal cells that meet at the point); the inverse direction
+inverts the star of the reciprocal material. A smooth coefficient keeps the
+order. Tensor materials are not implemented yet and throw.
+
+**Accuracy** (``tests/test_collocation_star.cpp`` and the Python tests, max
+norm, relative errors, on the periodic map
+:math:`x = \xi + 0.04 \prod_b \sin 2\pi\xi_b\,(1, \dots, 1)`, which is not
+orthogonal; 16 to 32 cells per axis at order 4 and 24 to 48 at order 6
+unless noted):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 24 24
+
+   * - Problem
+     - order 4
+     - order 6
+   * - Star of the de Rham map against the de Rham map of the star, every degree, both directions, 1D and 2D
+     - 3.85-3.98
+     - 5.76-5.94
+   * - Same in 3D (12 to 24 cells, pre-asymptotic)
+     - 3.55-3.93
+     - not run
+   * - Same with a smooth scalar material, 1D and 2D
+     - 3.63-3.96
+     - 5.70-5.93
+   * - Same on the CG 3 interpolant of the map, 2D
+     - 3.86-3.94
+     - 5.73-6.13
+   * - Same on its CG 1 interpolant, 2D
+     - 1.92-2.16
+     - 1.97-2.00
+   * - Hodge Laplacian of the de Rham map, every degree, both hosts, 1D and 2D (``CrossPaired``)
+     - 3.43-3.93
+     - 5.49-5.92
+   * - :math:`(\Delta + 1) u = f` solved, every degree, both hosts, 1D and 2D (12 to 24 and 16 to 32 cells)
+     - 3.77-3.97
+     - 5.60-5.87
+   * - The last two with ``Mass`` on dual-hosted forms (read as cell integrals)
+     - 1.91-2.27
+     - 1.97-2.03
+   * - Maxwell eigenvalue :math:`4\pi^2` of :math:`d^T M_2 d\, u = \lambda M_1 u` in 2D (8 to 16 to 32 and 10 to 20 to 40 cells)
+     - 3.89, 3.98
+     - 5.80, 5.95
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::collocation(4);          // cross paired, averaged stencil
+   auto V1 = M->space(1, Orientation::Straight);                 // primal-hosted 1-forms
+   auto s1 = HodgeStar::create(V1, h);                           // cell integrals to dual cell integrals
+   OpPtr mass = s1->mass();                                      // s M, sparse
+   OpPtr P = s1->cross_pairing();                                // metric free
+   Scalar e = (*CrossPairing::create(V1, h))(a, (*s1)(a));       // a^T M a > 0
+   OpPtr L = hodge_laplacian(V1, h);
+   auto sbp_like = HodgeStar::create(V1, HodgeOptions::collocation(6, CollocationVariant::Mass));
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.collocation(4)
+   V1 = M.space(1, dl.Orientation.STRAIGHT)
+   s1 = dl.HodgeStar(V1, h)
+   mass, P = s1.mass(), s1.cross_pairing()
+   e = dl.CrossPairing(V1, h)(a, s1(a))
+   L = dl.hodge_laplacian(V1, h)
+   sm = dl.HodgeStar(V1, dl.HodgeOptions.collocation(6, dl.CollocationVariant.MASS))
+
+.. _material-hodge-star:
+
 Material Hodge star
 -------------------
 
@@ -694,12 +1600,14 @@ A material coefficient (permittivity, conductivity, density, inverse
 permeability, ...) enters exterior calculus through the star:
 :math:`\star_w = w\star`, so that the weighted inner product of
 :math:`j`-forms is :math:`(\alpha, \beta)_{w} = \int \alpha \wedge \star_w \beta`.
-:cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`, or
-the diagonal entries of a diagonal tensor, and
+:cpp:class:`declib::Material` holds a positive coefficient :math:`w(x)`,
+the diagonal entries of a diagonal tensor, or a full symmetric positive
+definite tensor, and
 :cpp:func:`declib::HodgeStar::create` takes it as an optional third argument.
-The Galerkin and discrete geometric stars put :math:`w` inside their
-matrices instead (see :ref:`galerkin-hodge-star` and
-:ref:`discrete-geometric-hodge-star`); the identities below hold for it too, except
+The Galerkin, discrete geometric and metric-averaged stars put :math:`w`
+inside their matrices instead (see :ref:`galerkin-hodge-star`,
+:ref:`discrete-geometric-hodge-star` and :ref:`metric-averaged-hodge-star`);
+the identities below hold for them too, except
 :math:`\star_w\star_w = \pm\bar w^2`. The diagonal scheme multiplies the
 entry of every primal–dual pair
 :math:`(\sigma, \star\sigma)` by one averaged value :math:`\bar w_\sigma`,
@@ -742,6 +1650,10 @@ box at a physical boundary), chosen with
        "In series along the integration cell, in parallel across the flux
        cell", as in the finite integration technique.
 
+On an orthogonal mapped geometry the diamond is the image of the reference
+box: the averages integrate in reference space with the weight
+:math:`\det J` and read :math:`w` at the image points (piecewise-constant
+materials at the image of each reference cell centre).
 All four are within :math:`O(h^2)` of the pointwise coefficient for a smooth
 :math:`w` (:math:`O(h)` on the half diamonds at a physical boundary, whose
 centroid is off the pair centre), and the weighted Hodge Laplacian built from
@@ -777,7 +1689,56 @@ the axis of the cell holding the straight form (reading
 holding the twisted form (``FieldKind::NMinusOneForm``: an
 :math:`(n-1)`-form, proxy normal to the face). In 2D both readings apply to
 degree-1 forms and give different stars, so the reading is part of the
-material. A tensor on the star of 0-forms or :math:`n`-forms throws.
+material. A tensor on the star of 0-forms or :math:`n`-forms throws. On an
+orthogonal mapped geometry the components act along the coordinate lines
+(the grid frame :math:`R`, the unit tangents of the coordinate lines): every
+star applies :math:`R\,\mathrm{diag}(K_1, \dots, K_n)\,R^T`, and the
+diagonal star's pair weight is :math:`\bar K_i` along grid axis :math:`i`.
+
+**Full tensors.** A full symmetric positive definite tensor :math:`K(x)` has
+:math:`n(n+1)/2` components, the upper triangle row by row in the physical
+frame (:math:`K_{11}, K_{12}, K_{22}` in 2D;
+:math:`K_{11}, K_{12}, K_{13}, K_{22}, K_{23}, K_{33}` in 3D), for example an
+anisotropic conductivity whose principal axes are not the grid axes. It
+couples the axes, so the diagonal star takes it only where it is diagonal
+in the grid frame (:math:`R^T K R` diagonal to :math:`10^{-8}` relative at
+every quadrature point, :math:`R = I` on a rectilinear geometry; it then
+acts like the diagonal tensor of its diagonal) and throws TypeError
+otherwise, as does the high-order star; the Galerkin, discrete geometric and metric-averaged stars apply it to the
+physical proxy of the form of its reading, :math:`D = KE` for
+``FieldKind::OneForm`` and :math:`H = KB` for ``FieldKind::NMinusOneForm``:
+:math:`J^{-1} K J^{-T}\det J` on 1-form proxies and :math:`J^T K J/\det J`
+on fluxes in the Galerkin and metric-averaged stars, and :math:`K` on each
+region's reconstructed vector in the discrete geometric star (rotated,
+:math:`R K R^T`, for the 2D flux reading). Its reciprocal() is the matrix
+inverse :math:`K^{-1}`, so the inverse direction inverts the star of
+:math:`K^{-1}`. Piecewise-constant tensors average the matrices.
+:cpp:func:`declib::Material::matrix` gives the :math:`n \times n` matrix of
+any coefficient (:math:`wI`, the diagonal, or the full tensor; inverted for a
+reciprocal) and checks that it is symmetric positive definite.
+``cell_values()``, ``from_form()`` and ``from_checkpoint()`` take tensors of
+every kind (a 0-form valued in a trivial bundle of rank
+:math:`n(n+1)/2`). On the reference box with the pulled-back tensor
+:math:`K = |\det A| A^{-1}A^{-T}` (1-form proxy) or :math:`A^T A/|\det A|`
+(flux) each of the three stars reproduces the star of the image of the box
+under the affine map :math:`x = A\hat x` to round-off
+(``test_tensor_material.cpp``).
+
+.. code-block:: cpp
+
+   // An anisotropic conductivity rotated by 30 degrees: K = R diag(10, 1) R^T.
+   auto K = Material::from_function(M->geometry_ptr(), [](std::span<const Real>, std::span<Real> v) {
+       const Real c = std::cos(M_PI / 6), s = std::sin(M_PI / 6);
+       v[0] = 10 * c * c + s * s; v[1] = 9 * c * s; v[2] = 10 * s * s + c * c;
+   }, 3);
+   auto s1 = HodgeStar::create(M->space(1, Orientation::Straight), HodgeOptions::galerkin(), K);
+
+.. code-block:: python
+
+   c, s = math.cos(math.pi / 6), math.sin(math.pi / 6)
+   K = dl.Material.from_function(M.geometry, lambda x, y: (10 * c * c + s * s, 9 * c * s, 10 * s * s + c * c),
+                                 components=3)
+   s1 = dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(), K)
 
 **Coefficients from data.** :cpp:func:`declib::Material::from_form` builds a
 material from a 0-form: hosted on the dual complex (values at cell centres)
