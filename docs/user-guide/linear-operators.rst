@@ -671,7 +671,12 @@ indefinite in general); the inverse direction is
 :math:`(-1)^{k(n-k)} M^{-1} D`: it flips the signs and solves with
 :math:`M` by CG with Jacobi (``HodgeOptions::inverse_solver``, relative
 tolerance :math:`10^{-12}`; ``KSPOptions::ksp_type`` and ``pc_type``
-choose others). ``assemble()`` on it throws ``TypeError``. With the barycentric dual placement the dual-sourced
+choose others). On a rectilinear geometry without a material, with every
+axis on one rank and the default ``inverse_solver``, :math:`M` is the
+tensor product of 1D matrices on each stratum, and the solve is exact
+instead: one LU solve of a 1D matrix per grid line and axis (any
+``inverse_solver`` option selects the Krylov solve). ``assemble()`` on it
+throws ``TypeError``. With the barycentric dual placement the dual-sourced
 direction still integrates over the images of the reference dual boxes, an
 :math:`O(h^2)` change of the dual cells.
 
@@ -823,9 +828,14 @@ from the DMStag ownership ranges, so the topology's stencil width can stay
 1. Nonzeros per row in 3D for :math:`k = 0, 1, 2, 3` (per component): 27,
 9, 3, 1 at order 2; 343, 245, 175, 125 at order 4; 1331, 1089, 891, 729
 at order 6 (more on mapped grids, where components couple). At
-:math:`k = n` the mass matrix is no longer diagonal. The assembly loops
-over the quadrature points of every cell (:math:`O((p+1)^{3n})` per cell),
-fine at order 4 and slow at order 6 in 3D.
+:math:`k = n` the mass matrix is no longer diagonal. Each nonzero is one
+COO entry: the cell contributions are summed per row first. On a
+rectilinear geometry without a material the rows are products of 1D
+matrices (no cell loop, except for the natural-data columns next to
+walls); otherwise the cell integrals are sum-factorized, axis by axis
+(:math:`O((p+1)^{2n} q)` per cell and pair of strata, with :math:`q`
+points per axis). :doc:`performance-portability` lists build and solve
+times.
 
 **Restrictions.** With ``DualPlacement::Barycentric`` the dual basis
 (dual-sourced directions) throws ``TypeError`` at orders 4 and 6: it lives
@@ -946,10 +956,13 @@ data they read zero. They read natural data at every order: at order 2
 too, where the ``Mass`` star merges the dual wall functions into the inner
 ones, both :math:`P` and :math:`\tilde D \tilde M` of the cross-paired
 star keep them (so ``mass()`` with the metric on the dual side of a bounded
-grid is not the order-2 ``Mass`` star there). Each direction takes a solve: the
-inverse ``Mass`` direction by CG, and :math:`P` by GMRES with Jacobi on the
-assembled :math:`P` (``HodgeOptions::inverse_solver``; exact tensor-product
-solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
+grid is not the order-2 ``Mass`` star there). Each direction takes a
+solve: the inverse ``Mass`` direction as above (exact on rectilinear grids,
+CG otherwise), and :math:`P`, the tensor product of the 1D cross matrices
+on each stratum on every grid, by exact 1D LU solves along the grid lines
+when every axis is on one rank and ``HodgeOptions::inverse_solver`` is the
+default, else by GMRES with Jacobi on the assembled :math:`P`
+(distributed tensor-product solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
 ``mass()`` (the ``Mass`` star of the metric side, sparse from it) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space of the pair to
 the dual-hosted one, assemblable).

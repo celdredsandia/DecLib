@@ -1,11 +1,14 @@
 // Internal: the cross pairing of the primal and dual MGD bases on structured grids.
 #pragma once
 
+#include <vector>
+
 #include <petscdmstag.h>
 #include <petscmat.h>
 
 #include "declib/core/types.hpp"
 #include "declib/geometry/geometry.hpp"
+#include "declib/stag/axis_grid.hpp"
 #include "stag/galerkin.hpp"
 
 namespace declib::detail {
@@ -45,5 +48,17 @@ namespace declib::detail {
 // p + 1 cells.
 Mat cross_pairing(DM rdm, DM cdm, const Geometry& geometry, int k, int ncomp, int p, bool transpose, MatType type,
                   GalerkinBoundary* boundary = nullptr);
+
+// The two 1D cross matrices of one axis as dense matrices on the dofs,
+// rows and columns by storage index from 0: node (int phi~_t e_j, the dual
+// node dofs against the primal edges, nn x nn) and edge (int e~_s phi_j, the
+// dual intervals against the primal nodes, ne x ne). The cross pairing of a
+// stratum is the tensor product of these (node along the axes the primal
+// cells span) without its wall columns.
+struct AxisCrossDense {
+    int nn = 0, ne = 0;
+    std::vector<Real> node, edge;
+};
+AxisCrossDense axis_cross_dense(const stag::AxisGrid& g, int p);
 
 } // namespace declib::detail

@@ -21,7 +21,9 @@
 #include "operators/cross_matrix.hpp"
 #include "stag/collocation.hpp"
 #include "stag/discrete_geometric.hpp"
+#include "stag/cross_pairing.hpp"
 #include "stag/galerkin.hpp"
+#include "stag/tensor_solve.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 #include "stag/metric_averaged.hpp"
@@ -217,8 +219,11 @@ public:
     }
     Mat assemble(MatType type) const override
     {
-        return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, false, nullptr,
-                                  natural_walls_);
+        // A copy of the matrix already built (a Krylov inverse assembles its
+        // operator for the preconditioner), converted to `type`.
+        Mat A = nullptr;
+        DECLIB_PETSC(MatConvert(mat_, type, MAT_INITIAL_MATRIX, &A));
+        return A;
     }
     std::string name() const override
     {
@@ -238,6 +243,17 @@ private:
     bool natural_walls_ = false;
     Mat mat_ = nullptr;
 };
+
+// True when every axis of the geometry is periodic (no natural data).
+bool all_periodic(const Geometry& G, int n)
+{
+    auto grids = stag::axis_grids(G);
+    if (!grids) grids = stag::reference_axis_grids(G);
+    if (!grids) return false;
+    for (int a = 0; a < n; ++a)
+        if (!(*grids)[a].periodic) return false;
+    return true;
+}
 
 HodgeOptions mass_variant(HodgeOptions o)
 {
@@ -318,21 +334,28 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 const int r = n - k;
                 Form signs = domain_->zeros();
                 detail::galerkin_row_signs(domain_->dm(), to.complex, r, t.bundle.rank(), signs.global_vec());
+                // On a rectilinear grid without a material, on one rank and
+                // with the default inverse solver, M is the tensor product
+                // of 1D matrices per stratum: solve exactly, axis by axis.
+                OpPtr solve = tensor_mass_inverse(r, to.complex);
                 if (ko.ksp_type.empty()) ko.ksp_type = KSPCG;
                 if (ko.pc_type.empty() && !ko.preconditioner) ko.pc_type = PCJACOBI;
                 // A dual-sourced Galerkin star reads natural data at walls:
                 // keep its boundary columns (without the row signs) so that
                 // apply() can use the natural data of the result.
                 auto b = std::make_shared<detail::GalerkinBoundary>();
-                const OpPtr mass =
-                    std::make_shared<const CellMass>(range_, domain_, options_, back, b.get(), natural_walls_);
                 OpPtr d = diagonal(std::move(signs));
+                if (!solve || (to.complex == Complex::Dual && !all_periodic(G, n))) {
+                    const OpPtr mass =
+                        std::make_shared<const CellMass>(range_, domain_, options_, back, b.get(), natural_walls_);
+                    if (!solve) solve = inverse(mass, ko);
+                }
                 if (b->any) {
                     boundary_ = std::move(b);
                     signs_ = d;
                     inverse_sign_ = sign;
                 }
-                inverse_ = sign * (inverse(mass, ko) * std::move(d));
+                inverse_ = sign * (std::move(solve) * std::move(d));
                 return;
             }
             // The SBP star of primal 0-forms is diagonal, so its inverse
@@ -439,7 +462,93 @@ void HodgeStar::build_cross_paired()
         cross_x_ = std::make_shared<const detail::CrossMatrix>(primal, primal, ks, p, false);
         cross_mode_ = forward ? 3 : 4;
     }
-    if (forward) cross_x_inv_ = inverse(cross_x_, ko);
+    if (forward) {
+        cross_x_inv_ = tensor_cross_inverse(ks, S == Complex::Primal);
+        if (!cross_x_inv_) cross_x_inv_ = inverse(cross_x_, ko);
+    }
+}
+
+// The exact inverse of the Mass star's matrix M (without row signs) from
+// source r-forms on `source`, from the layout of domain_ to range_, as a
+// tensor-product solve: on a rectilinear geometry, Galerkin scheme, no
+// material, every axis on one rank and the default inverse solver.
+// Null otherwise.
+OpPtr HodgeStar::tensor_mass_inverse(int r, Complex source) const
+{
+    const DiscreteManifold& M = domain_->manifold();
+    const auto grids = stag::axis_grids(M.geometry());
+    if (options_.scheme != HodgeScheme::Galerkin || material_ || !grids || !detail::tensor_solvable(*domain_) ||
+        !detail::default_inverse_solver(options_.inverse_solver))
+        return nullptr;
+    const int n = M.dimension();
+    const unsigned all = (1u << n) - 1u;
+    const int p = options_.effective_order() - 1;
+    const bool natural = p > 1 || natural_walls_;
+    const int q = options_.quadrature_points > 0 ? options_.quadrature_points
+                                                 : detail::galerkin_default_points(M.geometry(), p);
+    const bool dual = source == Complex::Dual;
+    std::shared_ptr<const detail::AxisFactor> f[3][2];
+    for (int a = 0; a < n; ++a)
+        for (int e = 0; e < 2; ++e) {
+            int size = 0;
+            const auto m = detail::galerkin_axis_matrix((*grids)[a], dual, p, q, natural, e != 0, size);
+            f[a][e] = std::make_shared<const detail::AxisFactor>(size, m);
+        }
+    std::vector<detail::TensorBlock> blocks;
+    for (unsigned A = 0; A <= all; ++A) {
+        if (std::popcount(A) != r) continue;
+        detail::TensorBlock b;
+        b.axes = dual ? (all & ~A) : A;
+        for (int a = 0; a < n; ++a) b.factor[static_cast<std::size_t>(a)] = f[a][(A >> a) & 1u];
+        blocks.push_back(std::move(b));
+    }
+    return std::make_shared<const detail::TensorSolve>(domain_, range_, std::move(blocks),
+                                                      "galerkin" + std::to_string(p + 1) + "_mass_solve");
+}
+
+// The exact inverse of the cross pairing as cross_x_ applies it (P^T on
+// the dual space with transpose, P on the primal space otherwise), for
+// primal ks-cells, as a tensor-product solve: every axis on one rank and
+// the default inverse solver. Null otherwise.
+OpPtr HodgeStar::tensor_cross_inverse(int ks, bool transpose) const
+{
+    const DiscreteManifold& M = domain_->manifold();
+    auto grids = stag::axis_grids(M.geometry());
+    if (!grids) grids = stag::reference_axis_grids(M.geometry());
+    if (!grids || !detail::tensor_solvable(*domain_) || !detail::default_inverse_solver(options_.inverse_solver))
+        return nullptr;
+    const int n = M.dimension();
+    const unsigned all = (1u << n) - 1u;
+    const int p = options_.effective_order() - 1;
+    std::shared_ptr<const detail::AxisFactor> f[3][2];
+    auto tr = [](int m, const std::vector<Real>& a) {
+        std::vector<Real> t(a.size());
+        for (int i = 0; i < m; ++i)
+            for (int j = 0; j < m; ++j)
+                t[static_cast<std::size_t>(j) * m + i] = a[static_cast<std::size_t>(i) * m + j];
+        return t;
+    };
+    try {
+        for (int a = 0; a < n; ++a) {
+            const detail::AxisCrossDense X = detail::axis_cross_dense((*grids)[a], p);
+            f[a][1] = std::make_shared<const detail::AxisFactor>(X.nn, transpose ? tr(X.nn, X.node) : X.node);
+            f[a][0] = std::make_shared<const detail::AxisFactor>(X.ne, transpose ? tr(X.ne, X.edge) : X.edge);
+        }
+    } catch (const Error&) {
+        return nullptr; // a 1D factor without a pivot-free leading block: the Krylov solve
+    }
+    std::vector<detail::TensorBlock> blocks;
+    for (unsigned A = 0; A <= all; ++A) {
+        if (std::popcount(A) != ks) continue;
+        detail::TensorBlock b;
+        b.axes = A;
+        for (int a = 0; a < n; ++a) b.factor[static_cast<std::size_t>(a)] = f[a][(A >> a) & 1u];
+        blocks.push_back(std::move(b));
+    }
+    const SpacePtr& sp = cross_x_->domain();
+    return std::make_shared<const detail::TensorSolve>(cross_x_->range(), sp, std::move(blocks),
+                                                      std::string(transpose ? "crossT" : "cross") +
+                                                          std::to_string(p + 1) + "_solve");
 }
 
 void HodgeStar::apply_cross(const Form& x, Form& y) const

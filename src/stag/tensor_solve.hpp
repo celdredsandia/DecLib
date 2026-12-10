@@ -1,0 +1,97 @@
+// Internal: exact solves with tensor-product matrices on structured grids.
+#pragma once
+
+#include <array>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "declib/core/types.hpp"
+#include "declib/forms/form.hpp"
+#include "declib/forms/form_space.hpp"
+#include "declib/operators/linear_operator.hpp"
+
+namespace declib::detail {
+
+// A square matrix of one axis with its LU factorization (partial
+// pivoting): the 1D factor of a tensor-product matrix. Rows and columns are
+// storage indices along the axis, from 0. Banded matrices (half-bandwidths
+// kl below and ku above the diagonal) are factored in band storage, and
+// periodic ones (the band wraps around the corners) as a band with a dense
+// border of the last kl + ku rows and columns (a Schur complement), so a
+// solve costs O(n (kl + ku)); small matrices are factored densely.
+class AxisFactor {
+public:
+    AxisFactor() = default;
+    // Factors the row-major n x n matrix `a`. Throws Error when it is singular.
+    AxisFactor(int n, const std::vector<Real>& a);
+
+    [[nodiscard]] int size() const noexcept { return n_; }
+    // x <- A^{-1} x (transpose: A^{-T} x) for the n entries x[0], x[s], x[2s], ...
+    // `work` holds at least size() entries.
+    void solve(Real* x, std::ptrdiff_t stride, bool transpose, Real* work) const;
+
+private:
+    // LU of a band matrix of order m with half-bandwidths kl, ku (row i
+    // stores columns i - kl to i + ku + kl, the fill of the pivoting).
+    struct Band {
+        int m = 0, kl = 0, ku = 0, w = 1;
+        std::vector<Real> ab;
+        std::vector<int> piv;
+        Real& at(int i, int j) { return ab[static_cast<std::size_t>(i) * w + (j - i + kl)]; }
+        [[nodiscard]] Real at(int i, int j) const { return ab[static_cast<std::size_t>(i) * w + (j - i + kl)]; }
+        void factor();
+        void solve(Real* b, bool transpose) const;
+    };
+    int n_ = 0;
+    int m_ = 0; // order of the band block (n_ without a border)
+    Band band_;
+    // Border (periodic): A = [A11 A12; A21 A22], A11 = band_, b = n_ - m_;
+    // Z = A11^{-1} A12 and W = A11^{-T} A21^T (m_ x b, column-major), S the
+    // Schur complement A22 - A21 Z, LU in s_ / spiv_ (dense b x b).
+    std::vector<Real> a12_, a21_, z_, wt_, s_;
+    std::vector<int> spiv_;
+};
+
+// The factors of one stratum: the matrix restricted to the stratum is
+// scale * (A_0 x A_1 x A_2) (Kronecker product over the axes, axis 0
+// fastest), with rows on the points of the stratum in the row space and
+// columns on its points in the column space.
+struct TensorBlock {
+    unsigned axes = 0; // primal stratum (axis mask of the DMStag points)
+    std::array<std::shared_ptr<const AxisFactor>, 3> factor{};
+    Real scale = 1;
+};
+
+// The inverse of a tensor-product matrix A, block diagonal over strata:
+// apply() maps a form of `rows` (the range of A) to one of `cols` (its
+// domain), apply_transpose() the reverse with A^{-T}. Exact: one LU solve
+// per pencil and axis. Every axis of the grid must lie on one rank
+// (tensor_solvable()).
+class TensorSolve final : public LinearOperator {
+public:
+    TensorSolve(SpacePtr rows, SpacePtr cols, std::vector<TensorBlock> blocks, std::string name);
+    const SpacePtr& domain() const noexcept override { return rows_; }
+    const SpacePtr& range() const noexcept override { return cols_; }
+    void apply(const Form& x, Form& y) const override;
+    void apply_transpose(const Form& y, Form& x) const override;
+    Mat assemble(MatType type) const override;
+    std::string name() const override { return name_; }
+
+private:
+    void solve(const Form& x, Form& y, bool transpose) const;
+
+    SpacePtr rows_, cols_;
+    std::vector<TensorBlock> blocks_;
+    std::string name_;
+};
+
+// True when no axis of the space's grid is split between ranks, so that
+// TensorSolve can run (each rank then holds the whole grid: one rank).
+[[nodiscard]] bool tensor_solvable(const FormSpace& space);
+
+// True when `o` asks for nothing but the defaults (no type, preconditioner
+// or prefix), so an exact solve may replace the Krylov solve.
+[[nodiscard]] bool default_inverse_solver(const KSPOptions& o);
+
+} // namespace declib::detail
