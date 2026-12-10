@@ -267,6 +267,43 @@ def test_cup_product_leibniz(mapping):
     assert lhs.norm("max") < 1e-12
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_adjoint_cup_frobenius_and_leibniz(mapping, boundary):
+    M = manifold(2, 5, boundary=boundary, mapping=mapping)
+    S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)
+    T1 = M.space(1, dl.Orientation.TWISTED)
+    s = dl.AdjointCup()
+    assert s.name == "adjoint-cup" and s.exact_frobenius
+    w = dl.Wedge(S1, T1, s)
+    assert w.range.type.orientation == dl.Orientation.TWISTED and w.range.type.degree == 2
+    a, b, c = random_form(S0, 1), random_form(S1, 2), random_form(T1, 3)
+    # <a, b ^ c> = <a cup b, c>
+    cup = dl.Wedge(S0, S1, dl.CupProduct(symmetrized=True))
+    lhs = dl.TopologicalPairing(S0)(a, w(b, c))
+    rhs = dl.TopologicalPairing(cup.range)(cup(a, b), c)
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(rhs))
+    # d(a ^ c) = da ^ c + a ^ dc~
+    wa = dl.Wedge(S0, T1, s)
+    left = dl.ExteriorDerivative(wa.range)(wa(a, c))
+    right = dl.Wedge(S1, T1, s)(dl.ExteriorDerivative(S0)(a), c)
+    dc = dl.ExteriorDerivative(T1)(c)
+    right.axpy(1.0, dl.Wedge(S0, dc.space, s)(a, dc))
+    left -= right
+    assert left.norm("max") < 1e-12
+    # twisted first: c ^ b = -b ^ c for two 1-forms
+    cb = dl.Wedge(T1, S1, s)(c, b)
+    cb.axpy(1.0, w(b, c))
+    assert cb.norm("max") < 1e-12
+    none = dl.AdjointCup(symmetrized=False, boundary_values=dl.BoundaryValues.NONE)
+    assert none.name == "adjoint-cup-plain"
+    if boundary == dl.Boundary.PERIODIC:
+        dl.Wedge(S1, T1, none)(b, c)
+    else:
+        with pytest.raises(TypeError):
+            dl.Wedge(S1, T1, none)
+
+
 def test_interior_product_adjoint_and_fixed_arguments():
     M = manifold(2, 6)
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
@@ -303,6 +340,118 @@ def test_weno_interior_product():
     assert d.norm("max") < 1e-12
     with pytest.raises(TypeError):
         ip.fix_left(X)
+
+
+@pytest.mark.parametrize("order", [3, 5])
+def test_weno_family(order):
+    # The WENO family with Jiang-Shu weights equals the WENO3/WENO5 presets to round-off.
+    recon = dl.ReconstructionOptions(order, dl.WenoWeights.JIANG_SHU)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon)
+    assert s.name == f"extrusion-weno{order}-jiang-shu" and s.stencil_width == (order + 1) // 2
+    preset = dl.ExtrusionScheme(dl.Reconstruction.WENO3 if order == 3 else dl.Reconstruction.WENO5)
+    for boundary in (dl.Boundary.PERIODIC, dl.Boundary.GHOSTED):
+        topo = dl.StagTopology((24, 20), boundary=boundary, stencil_width=3)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0 - y, 0.5 + x],
+                                                                 dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.TWISTED)
+        a = V.from_function(lambda x, y: 1.0 if (x - 0.4) ** 2 + (y - 0.5) ** 2 < 0.06 else 0.1, order=4)
+        c = dl.InteriorProduct(X.space, V, s)(X, a)
+        c -= dl.InteriorProduct(X.space, V, preset)(X, a)
+        assert c.norm("max") < 1e-12
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(7)
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
+
+
+@pytest.mark.parametrize("weights", ["MAPPED", "Z", "Z_PLUS"])
+def test_weno_weight_rules(weights):
+    # The weight rules reproduce linear data with inflow values from the same function, keep the
+    # scale invariance of the domain-mean epsilon, and carry their parameters into the name.
+    w = getattr(dl.WenoWeights, weights)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, w))
+    assert s.name == "extrusion-weno5-" + w.value.replace("_", "-")
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    a.set_exterior_values(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * (0.3 + 2.0 * x - x * x))
+    got -= want
+    assert got.norm("max") < 1e-11
+    b = V.from_function(lambda x: 1.0 if x < 0.5 else 0.2, order=6)
+    y = ip(X, b)
+    b *= 1e-6
+    y2 = ip(X, b)
+    y2 *= 1e6
+    y2 -= y
+    assert y2.norm("max") < 1e-10 * y.norm("max")
+    fixed = dl.ReconstructionOptions(3, w, epsilon_scale=dl.EpsilonScale.FIXED, fixed_epsilon=1e-6)
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed).name == (
+        "extrusion-weno3-" + w.value.replace("_", "-") + "-eps1e-06")
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, w, z_power=3.0) if w != dl.WenoWeights.Z else dl.ReconstructionOptions(
+            5, w, z_power=0.0)
+
+
+@pytest.mark.parametrize("variant", ["teno5", "teno6_smooth", "teno8_adaptive", "cu6"])
+def test_teno_and_cu6(variant):
+    # TENO and WENO-CU6 reproduce quadratics with inflow values from the same function (falling
+    # back to the WENO family near the walls), keep the scale invariance of the domain-mean
+    # epsilon, carry their options into the name and the stencil width, and check them.
+    if variant == "cu6":
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                               recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
+        name, width = "extrusion-weno6-central-upwind", 3
+    else:
+        order = int(variant[4])
+        r = dl.ReconstructionOptions(order, teno_cutoff_kind=dl.TenoCutoff.SMOOTH if "smooth" in variant
+                                     else dl.TenoCutoff.SHARP, adaptive_cutoff="adaptive" in variant)
+        s = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r)
+        name = f"extrusion-teno{order}" + ("-smooth" if "smooth" in variant else "") + (
+            "-adaptive" if "adaptive" in variant else "")
+        width = 4 if order == 8 else 3
+    assert s.name == name
+    assert s.stencil_width == width
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    a.set_exterior_values(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * (0.3 + 2.0 * x - x * x))
+    got -= want
+    assert got.norm("max") < 1e-10
+    b = V.from_function(lambda x: 1.0 if x < 0.5 else 0.2, order=6)
+    y = ip(X, b)
+    b *= 1e-6
+    y2 = ip(X, b)
+    y2 *= 1e6
+    y2 -= y
+    assert y2.norm("max") < 1e-9 * y.norm("max")
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(3))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(6))
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, teno_cutoff=1e-6, adaptive_cutoff=True)
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, teno_steepness=2.0)
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                           recon=dl.ReconstructionOptions(5, teno_cutoff_kind=dl.TenoCutoff.SMOOTH))
+    r = dl.ReconstructionOptions(8, teno_cutoff=1e-6, gamma_power=4.0, epsilon_scale=dl.EpsilonScale.FIXED)
+    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4-eps1e-40"
 
 
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
@@ -1147,6 +1296,133 @@ def test_mgd_cross_paired_star():
 
     for o in dl.Orientation:
         assert math.log2(error(16, o) / error(32, o)) > 3.7
+
+
+def test_collocation_star():
+    # Options: order 4, cross paired, the averaged metric stencil.
+    h = dl.HodgeOptions.collocation()
+    assert h.scheme == dl.HodgeScheme.COLLOCATION and h.order == 4
+    assert h.collocation_variant == dl.CollocationVariant.CROSS_PAIRED
+    assert h.metric_stencil == dl.MetricStencil.AVERAGED
+    h.inverse_rtol = 1e-14
+    hm = dl.HodgeOptions.collocation(4, dl.CollocationVariant.MASS)
+    hm.inverse_rtol = 1e-14
+    m, jac = _perturbed()
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)  # primal-hosted: the side with the metric
+        x = random_form(V)
+        for opt in (h, hm):
+            s = dl.HodgeStar(V, opt)
+            s2 = dl.HodgeStar(s.range, opt)
+            y = s2(s(x))
+            y.axpy(-(-1) ** (k * (2 - k)), x)
+            assert y.norm("max") < 1e-9
+        s = dl.HodgeStar(V, h)
+        assert not s.is_sparse and dl.HodgeStar(V, hm).is_sparse
+        with pytest.raises(TypeError):
+            s.assemble()
+        # The cross pairing turns the star into the mass matrix: symmetric, positive.
+        P = dl.CrossPairing(V, h)
+        T = dl.TopologicalPairing(V)
+        b = random_form(V, 3)
+        mass = s.mass()
+        assert mass.domain.type == V.type
+        ab, ba = P(x, s(b)), P(b, s(x))
+        assert ab == pytest.approx(ba, rel=1e-9, abs=1e-12)
+        assert ab == pytest.approx(T(x, mass(b)), rel=1e-9, abs=1e-12)
+        assert P(x, s(x)) > 0
+        assert dl.InnerProduct(V, h)(x, b) == pytest.approx(ab, rel=1e-9, abs=1e-12)
+        with pytest.raises(TypeError):
+            dl.InnerProduct(s.range, h)
+        d = mass(b)
+        d -= dl.HodgeStar(V, hm)(b)
+        assert d.norm("max") < 1e-13
+        C = s.cross_pairing()
+        assert C.domain.type == V.type and C.range.type == s.range.type
+        u = random_form(V, 5)
+        d = C(u)
+        d -= P.matrix(u)
+        assert d.norm("max") < 1e-14
+        with pytest.raises(TypeError):
+            dl.CrossPairing(V, hm)
+        with pytest.raises(TypeError):
+            dl.HodgeStar(V, hm).cross_pairing()
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    # Orders 4 and 6 only, the metric on the primal complex, no collocated stencil yet.
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions.collocation(2))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 < 2
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions(dl.HodgeScheme.COLLOCATION, sparse_from=(None, dl.Complex.DUAL, None, None)))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(V, dl.HodgeOptions.collocation(4, stencil=dl.MetricStencil.COLLOCATED))
+    # Non-periodic axes are not implemented yet.
+    tb = dl.StagTopology((12, 12), boundary=dl.Boundary.GHOSTED, stencil_width=2)
+    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb))
+    with pytest.raises(TypeError):
+        dl.HodgeStar(B.space(1, dl.Orientation.STRAIGHT), h)
+    # On a rectilinear grid the Mass variant is the SBP star.
+    tr = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=2)
+    R = dl.DiscreteManifold(tr, dl.RectilinearGeometry(tr, lengths=(1.3, 0.8)))
+    for k in range(3):
+        V = R.space(k, dl.Orientation.STRAIGHT)
+        A = dl.HodgeStar(V, hm).assemble()
+        S = dl.HodgeStar(V, dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)).assemble()
+        A.axpy(-1.0, S)
+        assert A.norm() < 1e-13 * S.norm()
+
+    # Cell integrals on both complexes at the order (1D, the perturbed map, from either side).
+    def error(N, o, order):
+        t1 = dl.StagTopology((N,), boundary=dl.Boundary.PERIODIC, stencil_width=order // 2 - 1)
+        g1 = dl.AnalyticGeometry(t1, lambda xi: xi + 0.04 * np.sin(2 * math.pi * xi))
+        V = dl.DiscreteManifold(t1, g1).space(0, o)
+        s = dl.HodgeStar(V, dl.HodgeOptions.collocation(order))
+        f = lambda x: math.exp(math.sin(2 * math.pi * x))
+        y = s(V.from_function(f, order=12))
+        want = s.range.from_function(f, order=12)
+        y -= want
+        return y.norm("max") / want.norm("max")
+
+    for o in dl.Orientation:
+        assert math.log2(error(16, o, 4) / error(32, o, 4)) > 3.6
+        assert math.log2(error(24, o, 6) / error(48, o, 6)) > 5.5
+
+
+def test_collocation_maxwell_eigenvalues():
+    # d^T M_2 d u = lambda M_1 u on the skewed periodic map of the unit torus:
+    # N^2 + 1 zero eigenvalues (gradients and the two harmonic forms), then
+    # the fourfold 4 pi^2, at the order of the star.
+    m, jac = _perturbed()
+
+    def error(N, order):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=order // 2 - 1)
+        M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+        h = dl.HodgeOptions.collocation(order, dl.CollocationVariant.MASS)
+        V1 = M.space(1, dl.Orientation.STRAIGHT)
+        d = dl.ExteriorDerivative(V1)
+
+        def dense(op):
+            A = op.assemble()  # kept alive while its entries are copied out
+            rows, cols = A.getSize()
+            return np.array(A.getValues(range(rows), range(cols)))
+
+        def spd(op):  # the mass matrix of a star: its rows without the pairing signs
+            A = dense(op)
+            return np.sign(np.diag(A))[:, None] * A
+
+        D, M1, M2 = dense(d), spd(dl.HodgeStar(V1, h)), spd(dl.HodgeStar(d.range, h))
+        assert np.abs(M1 - M1.T).max() < 1e-13 and np.abs(M2 - M2.T).max() < 1e-13
+        L = np.linalg.cholesky(M1)
+        Li = np.linalg.inv(L)
+        lam = np.linalg.eigvalsh(Li @ (D.T @ M2 @ D) @ Li.T)
+        assert np.abs(lam[: N * N + 1]).max() < 1e-8
+        return np.abs(lam[N * N + 1: N * N + 5] - 4 * math.pi**2).max() / (4 * math.pi**2)
+
+    assert math.log2(error(8, 4) / error(16, 4)) > 3.5
+    assert math.log2(error(10, 6) / error(20, 6)) > 5.3
 
 
 def test_curvilinear_interior_product():

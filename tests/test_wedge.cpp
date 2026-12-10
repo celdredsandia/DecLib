@@ -11,11 +11,6 @@ std::shared_ptr<const CupProduct> variant(bool symmetrized)
     return CupProduct::create(symmetrized ? CupProduct::Variant::Symmetrized : CupProduct::Variant::Plain);
 }
 
-// Straight forms are on the dual complex with twisted_on_primal; there the
-// result carries no boundary data, so exact identities are checked on
-// periodic grids only.
-bool skip(const GridMapping& m, bool periodic) { return m == GridMapping::twisted_on_primal() && !periodic; }
-
 } // namespace
 
 TEST(Wedge, LeibnizRuleIsExact)
@@ -24,7 +19,6 @@ TEST(Wedge, LeibnizRuleIsExact)
         for (const auto& m : mappings)
             for (bool periodic : {true, false})
                 for (bool sym : {false, true}) {
-                    if (skip(m, periodic)) continue;
                     const auto M = test::make_manifold(n, 4, periodic, m);
                     for (int k = 0; k <= n; ++k)
                         for (int l = 0; k + l + 1 <= n; ++l) {

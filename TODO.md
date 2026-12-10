@@ -12,7 +12,7 @@ Interfaces that are declared but not implemented throw when they are built:
 are diagonal along the grid lines, materials on boundary Hodge stars, the
 diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
+identity, wedge products of two twisted forms, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -30,10 +30,27 @@ tested backends with timings.
 
 ## Wedge products involving twisted forms
 
-Only the straight ∧ straight cubical cup product exists. Products of
-straight with twisted forms and of twisted with twisted forms live on
-different complexes and need a design. Chris wants to design these together
-before any code is written.
+The straight ∧ straight cup product (with trace values on the dual complex)
+and the straight ∧ twisted product `AdjointCup` exist. The plan in
+`TODO-trisk-cup-products.md` continues with twisted ∧ twisted products
+(Whitney triple forms), the TRiSK operators (R, W derived from R, Q, Phi)
+with wall closures that keep energy, total circulation and PV compatibility,
+and kinetic energies that avoid the Hollingsworth instability.
+
+Found while adding `AdjointCup`:
+
+- `AdjointCup` with `twisted_on_primal`: rows on primal wall cells leave out
+  the cup terms that read the test form's extended cells, so they are
+  inconsistent where the straight argument is nonzero on dual cells cut by
+  the wall (2D 1∧1: three quarters of the value). Kept, with exact
+  Frobenius (Chris, 2026-12-10): Frobenius fixes every primal row, and
+  attributing those terms to the first interior dual layer made the rows
+  consistent but broke the Leibniz rule.
+- `AdjointCup` with `straight_on_primal`: wall rows are first order (half
+  cells with one-sided sums). Using the boundary data of the twisted
+  argument in the wall rows could recover second order, at the price of a
+  boundary term in Frobenius. The plain variant throws on grids with walls
+  (inconsistent wall rows).
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,
@@ -64,10 +81,18 @@ the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
 `HodgeStar::mass()`; CG coordinates of degree 4 and 5 (with
 `AnalyticGeometry` `checkpoint_degree`); and the cross-paired variant
 (`GalerkinVariant::CrossPaired`, `HodgeStar::cross_pairing()`,
-`CrossPairing`). The fast paths (with the exact tensor-product solves of
-the cross pairing, which is applied as an assembled matrix with GMRES and
-Jacobi for now) and the MGD boundary star and reconstruction are its
-remaining steps.
+`CrossPairing`). Step 4 is split in three: 4a (done) assembles each
+nonzero once (per-row sums, tensor-product rows on rectilinear grids
+without a material, sum-factorized cell integrals elsewhere) and solves
+exactly with tensor-product matrices where every axis is on one rank (the
+Mass inverse on rectilinear grids, the cross pairing everywhere); 4b is
+the Kokkos kernel of the sum-factorized cell integrals and the
+matrix-free application of `M` where the stencil width allows; 4c the
+distributed tensor-product solves (several ranks per axis, now GMRES or
+CG with Jacobi). Still open with them: the 1D factors of the reference
+grid as preconditioner of the Mass inverse on mapped grids (CG with
+Jacobi now, 0.3 s per application for 1-forms at order 4 on a curved
+16^3 grid), and the MGD boundary star and reconstruction (step 5).
 - Cross-paired star at order 2 on bounded grids: its codifferential is
   the finite element adjoint up to the walls (natural-data dual wall
   functions in the cross pairing and in the dual mass matrix), but the
@@ -81,10 +106,23 @@ points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
 metric-free pairing built from the deconvolution stencils turns it into a
 star between cell integrals that is symmetric in that pairing. Chris's
 decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`. Its first step (the study in
-three dimensions, at order 6 and with walls, and the wall tables printed by
-`tools/generate_sbp_star.py --collocation`) is done; no library code
-exists yet.
+`tools/studies/cross-paired-collocation/`. Steps 1 and 2 are done: the
+study in three dimensions, at order 6 and with walls, and the star on
+periodic axes (`HodgeOptions::collocation()`, `CollocationVariant`,
+`MetricStencil::Averaged`, scalar materials, `HodgeStar::mass()` and
+`cross_pairing()`, `CrossPairing::create(space, options)`, the
+codifferential as `M^{-1} d^T M`). Its remaining steps: walls (both uniform
+layouts, natural data, the wall tables printed by
+`tools/generate_sbp_star.py --collocation-walls`); `MetricStencil::Collocated`
+and tensor materials; the boundary star and the fast paths.
+- The collocation mass matrix is assembled as a sparse triple product
+  (`MatPtAP` of the point stencil with the deconvolution) on the host and
+  applied as an assembled matrix; the forward cross-paired star applies it
+  and then the pairing polynomial (12 or 13 sweeps per axis, one ghost
+  exchange each). The factored matrix-free kernels (the point stencil
+  between two deconvolution sweeps, several polynomial sweeps per exchange)
+  belong to the fast paths. In 3D at order 6 the 2-form matrix has 1881
+  entries per row on a map that is not orthogonal.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
@@ -175,9 +213,10 @@ exists yet.
   versions are second order (study of 2026-12-09: on a stretched periodic
   1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
   and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
-  `TODO-cross-paired-collocation-star.md` plans the materials and the
-  non-orthogonal maps, through a cross pairing that gives the dual side
-  cell integrals.
+  The collocation star (`HodgeScheme::Collocation`) covers scalar
+  materials and the non-orthogonal maps on periodic axes, with a cross
+  pairing that gives the dual side cell integrals;
+  `TODO-cross-paired-collocation-star.md` plans its walls.
 - `star_reduction` on mapped geometries runs only for the `Sbp` case on an
   orthogonal map; the other schemes (the star of the de Rham map of the
   Hodge dual) would work on any map but are not enabled there yet.
@@ -278,8 +317,9 @@ stars target general orthogonal maps (Lamé coefficients varying across
 axes).
 Still to do on mapped geometries:
 
-- high-order stars on maps that are not orthogonal (only `Sbp` on
-  orthogonal maps runs; see Non-diagonal Hodge stars and
+- high-order stars on maps that are not orthogonal with walls (`Sbp` runs
+  on orthogonal maps, the collocation star on any map with periodic axes;
+  see Non-diagonal Hodge stars and
   `TODO-cross-paired-collocation-star.md`);
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
@@ -398,7 +438,28 @@ non-oscillatory, high-resolution reconstructions for the extrusion (other
 WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
 BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
 with the sixth-order product correction and the exact Jacobians of the
-differentiable rules below; its decisions are in its section N.
+differentiable rules below; its decisions are in its section N. Its
+framework is in (`ReconstructionOptions`, `Reconstruction::WENO`, eight
+pencil slots, precomputed irregular-cell tables, weight-rule hooks on
+blocks, the study driver `tests/extrusion_study.cpp` and the baseline in
+`tools/studies/extrusion-reconstructions/`), and so are the mapped, Z and
+Z+ weights with a fixed-epsilon option (step 2), and TENO5, TENO6, TENO8
+(sharp, smooth and adaptive cutoffs), WENO-CU6 and the sixth-order product
+correction on pencils (step 3); the remaining steps add adaptive-order and
+multi-resolution WENO, limiters, BVD and the block and Jacobian work. Two
+choices of step 3 to confirm against the papers: tau_8 of TENO8 is taken
+as tau_6 (|beta_big - (beta_up + beta_down + 4 beta_cen)/6|) with the big
+stencil's indicator, and the default cutoffs of TENO6 and TENO8 are 1e-7
+and 1e-8 (only TENO5's 1e-5 and the TENO-A constants were checked).
+TENO and WENO-CU6 overshoot by 6-12 % with the domain-mean epsilon and
+need a fixed or tiny one (FINDINGS.md section 3); their defaults stay
+with the family's until step 9. TENO8 falls back to WENO7 next to walls,
+where its errors are small but its rates on coarse open boxes are erratic
+(3D k = 3: 6.9 then 1.0); look at it before keeping TENO8. The local scale-invariant weights of Don, Li, Van Dao
+and Wang (2022) listed in the plan's D.1 are not in: their local scale
+needs the paper, and the obvious local analogue of the domain-mean epsilon
+(stencil-local squared differences) would grow with the jump at a
+discontinuity and switch the weights off there.
 
 `TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
 reference (equilibrium) state whose deviation the nonlinear rules
@@ -411,10 +472,15 @@ GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
 reconstruction). Its open questions are in its section N; no library code
 exists yet.
 
-- With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
-  order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The
-  fifth-order term still dominates on practical grids. A sixth-order product
-  correction would remove the cap.
+- With velocity order 4 the product u^b α̂_b is averaged to fourth order,
+  which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order
+  6 averages it to sixth order on pencils (done). Left: the sixth-order
+  product on block stencils (from the degree-4 polynomial of level 2; plan
+  step 7), near walls and irregular cells, where it falls back to the
+  fourth-order one, and with face bounds, where it is off because clipping
+  its terms near vacuum broke the mixing-ratio cell bounds (3D
+  Limiter.HighVelocityOrdersKeepTheBounds; a bound-preserving way to limit
+  terms that reach two cells away is open).
 - The Lie derivative of a top-degree form, d i_X α, converges more slowly
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
@@ -516,4 +582,8 @@ reads the files in Python with h5py only. Left:
 
 - **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
   WENO5 overshoot at a step from about 1% to about 0.3%, but WENO3 then
-  needs grids roughly twice as fine to reach third order.
+  needs grids roughly twice as fine to reach third order. The
+  reconstruction study (`tools/studies/extrusion-reconstructions/FINDINGS.md`
+  sections 1.3 and 2) measured every weight rule at 1, 0.1 and a fixed
+  1e-40: WENO5-Z and Z+ do best with the fixed epsilon, WENO3 rules need the
+  scaled one. Step 9 of the plan proposes the defaults.

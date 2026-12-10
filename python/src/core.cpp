@@ -81,6 +81,7 @@ HodgeScheme scheme(const std::string& s)
     if (s == "discrete_geometric") return HodgeScheme::DiscreteGeometric;
     if (s == "metric_averaged") return HodgeScheme::MetricAveraged;
     if (s == "high_order") return HodgeScheme::HighOrder;
+    if (s == "collocation") return HodgeScheme::Collocation;
     throw py::value_error("unknown Hodge scheme " + s);
 }
 
@@ -109,6 +110,24 @@ HodgeOptions hodge_options(const py::dict& d)
             o.galerkin_variant = GalerkinVariant::CrossPaired;
         else
             throw py::value_error("unknown Galerkin variant " + g);
+    }
+    if (d.contains("collocation_variant")) {
+        const auto c = d["collocation_variant"].cast<std::string>();
+        if (c == "cross_paired")
+            o.collocation_variant = CollocationVariant::CrossPaired;
+        else if (c == "mass")
+            o.collocation_variant = CollocationVariant::Mass;
+        else
+            throw py::value_error("unknown collocation variant " + c);
+    }
+    if (d.contains("metric_stencil")) {
+        const auto c = d["metric_stencil"].cast<std::string>();
+        if (c == "averaged")
+            o.metric_stencil = MetricStencil::Averaged;
+        else if (c == "collocated")
+            o.metric_stencil = MetricStencil::Collocated;
+        else
+            throw py::value_error("unknown metric stencil " + c);
     }
     if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
     if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
@@ -618,6 +637,49 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
+    else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0) {
+        // "weno:<order>:<weights>[:<option>...]" (the WENO family) or "teno:<order>[:<option>...]",
+        // options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive and eps= (EpsilonScale::Fixed).
+        std::vector<std::string> parts;
+        for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
+            next = s.find(':', at);
+            if (next == std::string::npos) next = s.size();
+            parts.push_back(s.substr(at, next - at));
+        }
+        const bool teno = parts[0] == "teno";
+        if (parts.size() < (teno ? 2u : 3u)) throw py::value_error("bad reconstruction family spec " + s);
+        o.reconstruction = teno ? Reconstruction::TENO : Reconstruction::WENO;
+        o.recon.order = std::stoi(parts[1]);
+        std::size_t first = 2;
+        if (!teno) {
+            first = 3;
+            const std::string& w = parts[2];
+            if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
+            else if (w == "mapped") o.recon.weights = WenoWeights::Mapped;
+            else if (w == "z") o.recon.weights = WenoWeights::Z;
+            else if (w == "z_plus") o.recon.weights = WenoWeights::ZPlus;
+            else if (w == "central_upwind") o.recon.weights = WenoWeights::CentralUpwind;
+            else throw py::value_error("unknown WENO weight rule " + w);
+        }
+        for (std::size_t i = first; i < parts.size(); ++i) {
+            const auto eq = parts[i].find('=');
+            const std::string key = parts[i].substr(0, eq);
+            const Real value = eq == std::string::npos ? 0 : std::stod(parts[i].substr(eq + 1));
+            if (key == "p") o.recon.z_power = value;
+            else if (key == "lambda") o.recon.zplus_lambda = value;
+            else if (key == "c") o.recon.gamma_constant = value;
+            else if (key == "q") o.recon.gamma_power = value;
+            else if (key == "ct") o.recon.teno_cutoff = value;
+            else if (key == "s") o.recon.teno_steepness = value;
+            else if (key == "smooth") o.recon.teno_cutoff_kind = TenoCutoff::Smooth;
+            else if (key == "adaptive") o.recon.adaptive_cutoff = true;
+            else if (key == "eps") {
+                o.recon.epsilon_scale = EpsilonScale::Fixed;
+                o.recon.fixed_epsilon = value;
+            }
+            else throw py::value_error("unknown reconstruction family option " + parts[i]);
+        }
+    }
     else throw py::value_error("unknown reconstruction " + s);
     if (sw == "sign") o.upwind_switch = UpwindSwitch::Sign;
     else if (sw == "tanh") o.upwind_switch = UpwindSwitch::Tanh;
@@ -1430,11 +1492,25 @@ PYBIND11_MODULE(_core, m)
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
-    m.def("Wedge", [](const PySpace& a, const PySpace& b, bool symmetrized, const std::string& fiber) {
-        return PyBilinear{Wedge::create(a.p, b.p,
-                                        CupProduct::create(symmetrized ? CupProduct::Variant::Symmetrized
-                                                                       : CupProduct::Variant::Plain),
-                                        fiber_product(fiber))};
+    // scheme: "cup" or "adjoint-cup"; boundary: "trace" or "none".
+    m.def("Wedge", [](const PySpace& a, const PySpace& b, const std::string& scheme, bool symmetrized,
+                      const std::string& boundary, const std::string& fiber) {
+        const auto v = symmetrized ? CupProduct::Variant::Symmetrized : CupProduct::Variant::Plain;
+        BoundaryValues bv;
+        if (boundary == "trace")
+            bv = BoundaryValues::Trace;
+        else if (boundary == "none")
+            bv = BoundaryValues::None;
+        else
+            throw TypeError("unknown boundary values policy '" + boundary + "'");
+        std::shared_ptr<const WedgeScheme> s;
+        if (scheme == "cup")
+            s = CupProduct::create(v, bv);
+        else if (scheme == "adjoint-cup")
+            s = AdjointCup::create(v, bv);
+        else
+            throw TypeError("unknown wedge scheme '" + scheme + "'");
+        return PyBilinear{Wedge::create(a.p, b.p, s, fiber_product(fiber))};
     });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                                const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
@@ -1920,6 +1996,9 @@ PYBIND11_MODULE(_core, m)
     py::class_<CrossPairing, std::shared_ptr<CrossPairing>>(m, "CrossPairing")
         .def(py::init([](const PySpace& s, int order) {
             return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, order));
+        }))
+        .def(py::init([](const PySpace& s, const py::dict& options) {
+            return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, hodge_options(options)));
         }))
         .def("pair", [](const CrossPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); })
         .def("matrix", [](const CrossPairing& P) { return PyOp{P.matrix()}; });

@@ -18,7 +18,9 @@
 //
 //   <u a> = <u><a> + sum_{c spanned by T} h_c^2 / 12 d_c<u> d_c<a> + O(h^4),
 //
-// with the derivatives from central differences of the neighbouring targets.
+// with the derivatives from central differences of the neighbouring targets,
+// and at order 6 on pencils without a face bound to sixth order (see
+// make_plan()).
 #pragma once
 
 #include <memory>
@@ -35,7 +37,29 @@
 
 namespace declib::detail {
 
-enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3 };
+// ReconWeno is the WENO family of the reconstruction framework (any order
+// and weight rule, IxGrid::order and IxGrid::weights; order 6 is WENO-CU6,
+// IxGrid::cset); ReconTeno the targeted ENO schemes (IxGrid::cset);
+// ReconWeno3 and ReconWeno5 are the Jiang-Shu presets with their literal
+// formulas.
+enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3, ReconWeno = 4, ReconTeno = 5 };
+enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3 };
+
+// Parameters of the nonlinear weight rules of the WENO family.
+struct WeightParams {
+    int rule = WeightsJiangShu; // a WeightRuleKind
+    Real z_power = 2;           // exponent p of WeightsZ
+    Real zplus_lambda = 0;      // lambda of WeightsZPlus; 0: N_b^(-2/3) per axis
+    int eps_fixed = 0;          // 1: the WENO epsilon is eps itself (not scaled by the densities)
+    // Candidate-set schemes (TENO, WENO-CU6): the set (a CandSetKind) and the
+    // smoothness measure gamma_k = (gam_c + tau / (beta_k + eps))^gam_q.
+    int cset = 0;
+    Real gam_c = 1, gam_q = 6;
+    Real teno_ct = 1e-5;   // the TENO cutoff C_T
+    int teno_smooth = 0;   // 1: smooth cutoff chi^s / (chi^s + C_T^s)
+    Real teno_s = 4;       // its steepness s
+    int teno_adaptive = 0; // 1: C_T from the scale-separation sensor of TENO-A
+};
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
@@ -53,7 +77,117 @@ struct IxLimiter {
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
 inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity stencil
-inline constexpr int ix_slots = 6;    // reconstruction cells: offsets -2..3 from the left neighbour
+// Reconstruction cells along a pencil: offsets -3..4 from the left
+// neighbour of the face, so the face lies between slots ix_left and
+// ix_right. A scheme reads the slots slot_lo..slot_hi of IxGrid.
+inline constexpr int ix_slots = 8;
+inline constexpr int ix_left = 3;
+inline constexpr int ix_right = 4;
+
+// Reconstruction tables of the pencils (the reconstruction framework).
+//
+// For one face and one side (the reconstruction from the left, u > 0, or
+// from the right), with offsets j from the upwind cell counted downwind:
+//
+// - the Jiang-Shu WENO5 and WENO3 data of the presets on irregular cells,
+//   in the arithmetic of their literal formulas: the candidate weights at
+//   the face, the linear weights and the derivative weights at the centre
+//   of the upwind cell that their smoothness indicators use, and the
+//   one-sided linear extrapolation of WENO3's fallback;
+// - for each candidate size r = 2..rt_max_r, the data of the WENO family:
+//   the r candidates of r cells (candidate k covers the offsets
+//   k - r + 1 .. k), their weights C at the face, the linear weights d that
+//   combine them into the polynomial of the 2r - 1 cells, and the matrices
+//   B of their smoothness indicators beta_k = v^T B_k v,
+//
+//     beta(p) = sum_{l = 1}^{r - 1} D^(2l - 1) int_U (p^(l))^2 dx,
+//
+//   over the upwind cell U of width D (Jiang and Shu's definition).
+//
+// Entry 0 of a table is the uniform grid (unit cells); the others are the
+// faces next to the walls of axes with irregular cells (IxGrid::rt_lo etc.).
+inline constexpr int rt_max_r = 4; // candidates of up to 4 cells (order 7)
+
+// Candidate sets of mixed sizes (TENO and WENO-CU6), with offsets counted
+// downwind from the upwind cell: candidate k covers lo[k] .. lo[k] + r[k] -
+// 1, the big stencil blo .. bhi. up, cen and down are the three-cell
+// candidates (-2..0, -1..1, 0..2) that enter the global indicators tau.
+enum CandSetKind : int { CandNone = 0, CandTeno5 = 1, CandTeno6 = 2, CandTeno8 = 3, CandCU6 = 4 };
+inline constexpr int cs_max_k = 6; // candidates
+inline constexpr int cs_max_r = 5; // cells of a candidate
+inline constexpr int cs_max_b = 8; // cells of the big stencil
+
+struct CandSet {
+    int nc = 0;
+    int lo[cs_max_k] = {};
+    int r[cs_max_k] = {};
+    int blo = 0, bhi = 0;
+    int up = 0, cen = 1, down = 2;
+};
+
+KOKKOS_INLINE_FUNCTION CandSet cand_set(int kind)
+{
+    CandSet s;
+    s.nc = 3;
+    s.lo[0] = -2, s.r[0] = 3; // upwind
+    s.lo[1] = -1, s.r[1] = 3; // central
+    s.lo[2] = 0, s.r[2] = 3;  // downwind
+    s.blo = -2, s.bhi = 2;
+    if (kind == CandTeno6 || kind == CandTeno8) {
+        s.nc = 4;
+        s.lo[3] = 0, s.r[3] = 4;
+        s.bhi = 3;
+    }
+    if (kind == CandTeno8) {
+        s.nc = 6;
+        s.lo[4] = -3, s.r[4] = 4;
+        s.lo[5] = 0, s.r[5] = 5;
+        s.blo = -3, s.bhi = 4;
+    }
+    if (kind == CandCU6) {
+        s.nc = 4;
+        s.lo[3] = 1, s.r[3] = 3;
+        s.bhi = 3;
+    }
+    return s;
+}
+
+// The tables of a candidate set for one face and side: candidate weights C
+// at the face, linear weights d (combining them into the polynomial of the
+// big stencil), indicator matrices B of the candidates and Bb of the big
+// stencil (Jiang and Shu's definition, as for RtLevel). ok = 0 if the linear
+// weights do not exist or are not all positive (irregular cells): the
+// scheme then falls back to the WENO family.
+struct RtCands {
+    Real C[cs_max_k][cs_max_r] = {};
+    Real d[cs_max_k] = {};
+    Real B[cs_max_k][cs_max_r][cs_max_r] = {};
+    Real Bb[cs_max_b][cs_max_b] = {};
+    int ok = 0;
+};
+
+struct RtLevel {
+    Real C[rt_max_r][rt_max_r] = {};
+    Real d[rt_max_r] = {};
+    Real B[rt_max_r][rt_max_r][rt_max_r] = {};
+};
+
+struct RtSide {
+    Real D = 1;                        // width of the upwind cell
+    Real c5[3][3] = {}, d5[3] = {}, w51[3][3] = {}, w52[3][3] = {};
+    Real c3[2][2] = {}, d3[2] = {}, w31[2][2] = {};
+    Real e2[2] = {};                   // one-sided linear extrapolation from offsets -1, 0
+    RtLevel lev[rt_max_r - 1];         // candidate sizes r = 2..rt_max_r
+    RtCands tc;                        // the candidate set of the kernel (IxGrid::cset), if any
+};
+
+struct RtEntry {
+    RtSide side[2];                    // from the left, from the right
+    // The centered reconstruction next to irregular cells: three cells (the
+    // third on the inner side) with the h^2/6 shift, or the two beside the face.
+    Real cw3[3] = {}, cw2[2] = {};
+    int c3ok = 0, c2ok = 0;
+};
 
 // One-dimensional velocity interpolation along one axis, for each order.
 // Point q of order o reads the source at offset lo[o] + q from the target.
@@ -101,6 +235,25 @@ struct IxGrid {
     int n = 0;
     int ncomp = 1;
     int kind = ReconCentered;
+    int slot_lo = ix_left - 2, slot_hi = ix_right + 2; // the slots the reconstruction reads
+    int order = 0;                 // design order of the WENO family (ReconWeno)
+    int weights = WeightsJiangShu; // its nonlinear weight rule, a WeightRuleKind
+    Real z_power = 2;              // exponent p of WeightsZ
+    Real zplus_lambda[3] = {};     // lambda of WeightsZPlus per axis
+    int eps_fixed = 0;             // 1: eps is the WENO epsilon itself (scale 1)
+    // Candidate-set schemes (see WeightParams): TENO and WENO-CU6.
+    int cset = CandNone;
+    Real gam_c = 1, gam_q = 6;
+    Real teno_ct = 1e-5;
+    int teno_smooth = 0;
+    Real teno_s = 4;
+    int teno_adaptive = 0;
+    // Reconstruction tables (RtEntry), bound per call (device or host).
+    // rt_lo[b][s], rt_cnt[b][s] and rt_off[b][s]: the indices of the left
+    // neighbours of the faces near the low (s = 0) and high (s = 1) walls of
+    // axis b that read irregular cells, and the first of their entries.
+    const RtEntry* rt = nullptr;
+    int rt_lo[3][2] = {}, rt_cnt[3][2] = {}, rt_off[3][2] = {};
     Real eps = 1; // WENO epsilon along b for fiber component c = eps * scale[b][c]
     // Mean squared difference of neighbouring densities of component c along b, set per call.
     Scalar scale[3][stag::detail::max_components] = {};
@@ -115,7 +268,9 @@ struct IxGrid {
     const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
     const Scalar* care = nullptr;          // its exterior values, or null
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
-    int product = 0;       // 1: fourth-order average of u^b times the density over the target
+    // Average over the target of u^b times the density: 0 the product of the
+    // averages, 1 fourth order, 2 sixth order (velocity order 6 on pencils).
+    int product = 0;
     int N[3] = {1, 1, 1};
     int periodic[3] = {1, 1, 1};
     Real h[3] = {0, 0, 0}; // grid spacing on rectilinear geometries, 0 otherwise
@@ -156,7 +311,7 @@ public:
     // Measure fields are ghosted local vectors owned by the geometry.
     InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt,
                    std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr,
-                   const BlockTables* blocks = nullptr);
+                   const BlockTables* blocks = nullptr, std::vector<RtEntry> recon_tables = {});
 
     // out = i_X alpha, with the configured reconstruction. The exterior
     // values of X and of alpha are read where they are set and the flag is
@@ -270,8 +425,10 @@ private:
     const Form* carrier_ = nullptr;
     struct BlockStore;
     std::shared_ptr<const BlockStore> blocks_; // block tables, host and device copies, or null
-    // Points the block-table pointers of g at the host or device copies.
-    void bind_blocks(IxGrid& g, bool host) const;
+    struct ReconStore;
+    std::shared_ptr<const ReconStore> recon_; // reconstruction tables, host and device copies
+    // Points the table pointers of g (blocks, reconstructions) at the host or device copies.
+    void bind_tables(IxGrid& g, bool host) const;
 
 public:
     // The carrier of a mixing-ratio reconstruction, or null.
@@ -284,9 +441,12 @@ public:
 // the result in `tspace`, with velocity interpolation of `velocity_order`
 // (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
 // width `switch_width`, and the stencil: 0 pencils, 1 blocks, 2 blocks with
-// directional WENO candidates.
+// directional WENO candidates. For kind ReconWeno and ReconTeno, `order` and
+// `weights` (the rule and its parameters, the candidate set) choose the
+// member of the family.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
-                                    int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0);
+                                    int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0,
+                                    int order = 0, WeightParams weights = {});
 
 } // namespace declib::detail

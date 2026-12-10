@@ -1146,6 +1146,55 @@ def barycentric_dual():
     svg.write("barycentric-dual.svg")
 
 
+def collocation_stencil():
+    """The staggered points and the two stencils of the collocation star of 1-forms in 2D (order 4)."""
+    W, H = 760, 412
+    svg = Svg(W, H)
+    svg.text((20, 26), "Collocation star of 1-forms, order 4: the points of the two components and the stencils",
+             14, INK, "start", "bold")
+    N, size = 5, 280
+
+    def panel(x0, title):
+        def P(u, v):
+            return (x0 + size * u / N, 350 - size * v / N)
+
+        svg.text((x0, 52), title, 13, INK, "start", "bold")
+        for i in range(N + 1):
+            svg.line(P(i, 0), P(i, N), GRID, 1.2)
+            svg.line(P(0, i), P(N, i), GRID, 1.2)
+        # The points of the dx-component (midpoints of the x-edges) and of the dy-component.
+        for i in range(N):
+            for j in range(N + 1):
+                svg.circle(P(i + 0.5, j), 2.6, FAINT)
+                square(svg, P(j, i + 0.5), FAINT, 2.6)
+        return P
+
+    # Left: the deconvolution along the edge, cell integrals to the point value.
+    P = panel(60, "G: edge integrals to the value at a point")
+    j = 2
+    for i, w in ((1, "-1/24"), (2, "26/24"), (3, "-1/24")):
+        thick(svg, P, (i, j), (i + 1, j), PRIMAL, 4.0)
+        svg.text(add(P(i + 0.5, j), (0, -12)), w, 11, PRIMAL)
+    svg.circle(P(2.5, j), 5.5, INK)
+    svg.text(add(P(2.5, j), (0, 22)), "x_{A}", 12, INK, italic=True)
+    # Right: the cross term reads the other component at 4 x 4 points.
+    P = panel(430, "T: the other component interpolated to that point")
+    weights = (-1, 9, 9, -1)
+    for a in range(4):
+        for b in range(4):
+            q = (1 + a, 0.5 + b)  # y-edge midpoints around the x-edge midpoint (2.5, 2)
+            square(svg, P(*q), DUAL, 4.2)
+    for a in range(4):
+        svg.text(add(P(1 + a, 4.5 - 0.5), (0, -30)), f"{weights[a]}/16", 10, DUAL)
+        svg.text(add(P(4, 0.5 + a), (30, 4)), f"{weights[a]}/16", 10, DUAL)
+    svg.circle(P(2.5, 2), 5.5, INK)
+    svg.text((20, H - 30), "Circles: points of the dx-component (midpoints of the x-edges); squares: points of "
+             "the dy-component.", 11, MUTED, "start")
+    svg.text((20, H - 14), "The cross term of the metric reads the 16 nearest points of the other component, "
+             "with the product of the two midpoint interpolations.", 11, MUTED, "start")
+    svg.write("collocation-stencil.svg")
+
+
 def main():
     layout_1d()
     layout_2d()
@@ -1155,6 +1204,7 @@ def main():
     mgd_basis()
     mapped_grid()
     barycentric_dual()
+    collocation_stencil()
     dual_boundary()
     dual_storage()
     multi_form_layout()

@@ -44,4 +44,22 @@ namespace declib::detail {
 Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp,
                          const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true);
 
+// The positivity check of a symmetric matrix M (rows and columns in the same
+// numbering) after symmetric diagonal scaling S = D^{-1/2} M D^{-1/2},
+// D = |diag(M)|: the largest off-diagonal row sum of |S| (strict diagonal
+// dominance, below 1, proves positive definiteness), and when that bound
+// fails an estimate of the smallest eigenvalue of S from the Lanczos process
+// of a CG solve (0 when CG meets a direction of non-positive curvature).
+struct Positivity {
+    Real row_sum = 0;
+    Real lambda_min = 1;
+    bool estimated = false;
+};
+
+// The smallest scaled eigenvalue accepted when diagonal dominance fails.
+inline constexpr Real positivity_floor = 1e-3;
+
+// Collective on the matrix's communicator.
+Positivity check_positivity(Mat M);
+
 } // namespace declib::detail

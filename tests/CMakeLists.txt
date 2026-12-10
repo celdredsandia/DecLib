@@ -23,6 +23,8 @@ add_executable(declib_tests
   test_galerkin_star.cpp
   test_mgd_star.cpp
   test_mgd_cross.cpp
+  test_mgd_fast_paths.cpp
+  test_collocation_star.cpp
   test_discrete_geometric_star.cpp
   test_metric_averaged_star.cpp
   test_tensor_material.cpp
@@ -31,6 +33,8 @@ add_executable(declib_tests
   test_curved_boundary_star.cpp
   test_curvilinear_extrusion.cpp
   test_block_stencils.cpp
+  test_reconstructions.cpp
+  test_teno.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp
@@ -40,6 +44,7 @@ add_executable(declib_tests
   test_lie_bundles.cpp
   test_inflow.cpp
   test_wedge.cpp
+  test_adjoint_cup.cpp
   test_boundary.cpp
   test_nonlinear.cpp
   test_advection.cpp
@@ -63,6 +68,10 @@ target_include_directories(declib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # Convergence study of the interior product and Lie derivative (not a test).
 add_executable(declib_interior_convergence interior_convergence.cpp)
 target_link_libraries(declib_interior_convergence PRIVATE DecLib::declib GTest::gtest)
+
+# Comparison study of the extrusion reconstructions on 1D grids (not a test).
+add_executable(declib_extrusion_study extrusion_study.cpp)
+target_link_libraries(declib_extrusion_study PRIVATE DecLib::declib GTest::gtest)
 
 # Extra flags for mpiexec, e.g. --oversubscribe on small machines.
 set(DECLIB_MPIEXEC_PREFLAGS "" CACHE STRING "Flags passed to mpiexec before the test executable")

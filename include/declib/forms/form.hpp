@@ -21,6 +21,7 @@ struct HodgeOptions;
 /// @cond INTERNAL
 namespace detail {
 struct ViewGroup;
+struct FormBoundaryWriter;
 }
 /// @endcond
 
@@ -304,6 +305,7 @@ public:
 
 private:
     friend class MultiForm;
+    friend struct detail::FormBoundaryWriter;
     Form(SpacePtr space, Vec vec, bool owned);
     Form(SpacePtr space, Vec vec, std::shared_ptr<detail::ViewGroup> group);
     void sync() const noexcept;

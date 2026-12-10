@@ -24,7 +24,8 @@ machines with fewer cores.
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products frozen on either side, every interior
+   and d, proxies, both cup products and the straight × twisted products
+   (either order) frozen on either side, every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), and the Lie
@@ -195,6 +196,36 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_collocation_star.cpp``
+   The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
+   periodic grids: the option defaults and names; the type errors (orders,
+   ``sparse_from`` dual, ``MetricStencil::Collocated``, tensor materials,
+   non-periodic axes, too few cells, the stencil width, barycentric dual
+   vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
+   other options, the boundary star); the ``Mass`` variant equal to
+   ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
+   orthogonal periodic map (1D–3D, both mappings and orientations, every
+   degree); for both variants :math:`\star\star = \pm 1` and the
+   transpose, and for the cross-paired one the cross pairing turning the
+   star into the mass matrix (symmetric, positive, with independently
+   seeded random forms), ``mass()`` against the ``Mass`` star, the inner
+   product (refused on dual-hosted spaces), ``cross_pairing()`` assembled
+   against applied, the codifferential as the adjoint of :math:`d` and
+   equal to the nested :math:`\star^{-1} \tilde d \star`, on rectilinear,
+   orthogonal, skewed analytic and CG 3 grids; ``CrossPairing`` commuting
+   with :math:`d` and different from the cell-by-cell pairing; symmetry in
+   the cell-by-cell pairing on a uniform affine grid and not on a curved
+   one; the positivity check of ``MetricStencil::Averaged`` (a mild shear
+   builds, a strong one throws for the middle degrees, the Galerkin star
+   builds there); scalar materials (constant, smooth, piecewise constant,
+   the reciprocal as inverse, a smooth one at the order); convergence on
+   the skewed periodic map of the star against the de Rham map in both
+   directions (1D–3D), on CG 3 and CG 1 interpolants (the order, and 2), of
+   the Hodge Laplacian of every degree and of :math:`(\Delta + 1)u = f`
+   solved matrix free, with the cross-paired stars at the order on both
+   complexes and the ``Mass`` variant at the order on primal-hosted forms
+   and 2 on dual-hosted ones. The Python tests add the Maxwell eigenvalues
+   of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the order.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de
@@ -249,6 +280,31 @@ machines with fewer cores.
    grids; second-order convergence of boundary inner products on curved
    faces (rates printed), and of the diagonal boundary star on the polar
    annulus with the extended dual cells measured in the boundary.
+``test_reconstructions.cpp``
+   The reconstruction framework of the extrusion interior product
+   (:cpp:struct:`declib::ReconstructionOptions`): the WENO family with
+   Jiang–Shu weights gives the WENO3 and WENO5 numbers to round-off (apply,
+   frozen linearization and its transpose, Lie derivative) in 1D–3D, on
+   both mappings and orientations, every degree and every grid kind
+   (periodic and the four bounded layouts, with inflow data), with a smooth
+   switch and velocity order 4, a face bound, and mixing ratios; every
+   weight rule (Jiang–Shu, mapped, Z, Z+, with the domain-mean or a fixed
+   epsilon) reproduces quadratics (order 5) and linear forms (order 3) with
+   inflow data on every bounded layout in 1D–3D, is scale invariant with
+   the domain-mean epsilon, and converges at order on periodic data; the
+   linear and nonlinear operator contracts of the linearizations and Lie
+   derivatives of every rule; names, stencil widths, and the errors for
+   unsupported orders, parameters, block stencils and narrow halos.
+``test_teno.cpp``
+   TENO5, TENO6, TENO8 (sharp, smooth and adaptive cutoffs) and WENO-CU6:
+   they reproduce quadratics with inflow data on every bounded layout in
+   1D–3D, are scale invariant with the domain-mean epsilon, and converge at
+   order 5, 6 and 6 on periodic data with velocity order 6; the sixth-order
+   product correction takes a 3D top-degree form to sixth order with WENO-CU6
+   at velocity order 6 and beats the fourth-order product; the linear and
+   nonlinear operator contracts of their linearizations and Lie
+   derivatives, and of the centered scheme at velocity order 6; names,
+   stencil widths, and the errors for unsupported orders and options.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
@@ -551,6 +607,19 @@ machines with fewer cores.
    graded commutativity of the symmetrized one, convergence rates (1 and 2),
    fiber products, fixed-argument assembly, and an exact bilinear Taylor
    remainder.
+``test_adjoint_cup.cpp``
+   Products of straight and twisted forms (``AdjointCup``) on periodic, box
+   and channel grids in 1D–3D with both mappings: the Frobenius identity with
+   the cup, graded commutativity of the twisted-first product (boundary data
+   included), the exact Leibniz rule with random boundary data on the
+   arguments (boundary data of derivatives from the boundary derivative),
+   associativity of the plain variant with the plain cup, convergence rates
+   for every degree pair in 2D, fixed-argument assembly, the
+   ``BoundaryValues`` policy and validation (the plain variant throws on grids
+   with walls). Also the Leibniz rule of the cup
+   product on the dual complex with its trace boundary values, on every
+   bounded layout in 2D and 3D with random boundary data (box edges and
+   vertices included).
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
@@ -597,13 +666,26 @@ machines with fewer cores.
    Not a test: ``build/tests/declib_interior_convergence`` prints the error
    and rate of :math:`i_X \alpha` and :math:`L_X \alpha` for every
    dimension, degree, vector representation, reconstruction and velocity
-   order. Arguments select the dimensions, mapping, grids, reconstruction,
-   WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
+   order. Arguments select the dimensions, mapping, grids, the
+   reconstructions (a comma-separated list of specs from
+   ``tests/recon_spec.hpp``: ``centered``, ``upwind``, ``weno3``,
+   ``weno5`` or ``weno:<order>:<weights>``, each optionally with
+   ``@<eps>``), the WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
    with inflow data and one of the four axis layouts),
    anisotropic box lengths, the geometry (rectilinear, the perturbed
    periodic map as an analytic or a degree-1, 2 or 3 polynomial geometry,
    or the polar annulus with inflow data) and the stencil (pencil or
    block).
+
+``extrusion_study.cpp``
+   Not a test: ``build/tests/declib_extrusion_study`` compares
+   reconstructions on 1D periodic grids, with its own SSP-RK3 loop:
+   face-value errors and rates at critical points (Henrick, Aslam and
+   Powers), the approximate dispersion relation (Pirozzoli), and the
+   Jiang–Shu combination (L1 and max errors, over- and undershoot, total
+   variation increase, profiles). ``tools/studies/extrusion-reconstructions/``
+   holds the script that runs it with ``declib_interior_convergence`` on an
+   optimized build, the results, the figures and ``FINDINGS.md``.
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and

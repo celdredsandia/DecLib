@@ -1,0 +1,203 @@
+// Tests of the fast paths of the Galerkin (Whitney and MGD) Hodge stars:
+// the tensor-product assembly on rectilinear grids against the cell loop
+// of a mapped geometry with the identity map, and the exact tensor-product
+// solves (Mass inverse, cross pairing) against the Krylov solves.
+#include <cmath>
+#include <string>
+
+#include "common.hpp"
+#include "mapped_common.hpp"
+#include "mgd_common.hpp"
+#include "stag/tensor_solve.hpp"
+
+using namespace declib;
+using namespace declib::test::mapped;
+using namespace declib::test::mgd;
+
+namespace {
+
+// The identity map with its exact Jacobian.
+MapFunction identity_jacobian(int n)
+{
+    return per_point(n, [n](const Real*, Real* J) {
+        for (int a = 0; a < n * n; ++a) J[a] = (a % (n + 1) == 0) ? 1 : 0;
+    }, n * n);
+}
+
+std::shared_ptr<const DiscreteManifold> identity_manifold(int n, bool periodic, PetscInt N, const GridMapping& m)
+{
+    const std::array<bool, 3> per{periodic, periodic, periodic};
+    return analytic_manifold(n, per, [&](auto& o) {
+        o.map = identity(n);
+        o.jacobian = identity_jacobian(n);
+    }, {N, N, N}, m);
+}
+
+Real mat_diff(Mat A, Mat B)
+{
+    Mat D;
+    MatDuplicate(A, MAT_COPY_VALUES, &D);
+    MatAXPY(D, -1, B, DIFFERENT_NONZERO_PATTERN);
+    PetscReal d = 0, a = 0;
+    MatNorm(D, NORM_INFINITY, &d);
+    MatNorm(A, NORM_INFINITY, &a);
+    MatDestroy(&D);
+    return d / a;
+}
+
+} // namespace
+
+// On a rectilinear grid without a material the Galerkin star is assembled
+// from 1D factors (tensor-product rows); with the identity map the cell
+// loop of mapped geometries (sum-factorized cell integrals) builds the same
+// matrix and the same natural-data columns. Orders 2, 4 and 6, both
+// complexes, every degree, periodic and bounded.
+TEST(MgdFastPaths, TensorAssemblyMatchesCellLoop)
+{
+    for (int order : {2, 4, 6})
+        for (int n = 1; n <= 3; ++n)
+            for (bool periodic : {true, false})
+                for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+                    if (n == 3 && order == 6) continue; // cost
+                    const PetscInt N = std::max(order, 4) + (n == 3 ? 0 : 2);
+                    const auto R = test::make_manifold(n, N, periodic, m);
+                    const auto I = identity_manifold(n, periodic, N, m);
+                    for (int k = 0; k <= n; ++k) {
+                        const std::string what = "order " + std::to_string(order) + " n=" + std::to_string(n) +
+                                                 (periodic ? " periodic" : " bounded") +
+                                                 (m == GridMapping::straight_on_primal() ? " primal" : " dual") +
+                                                 " k=" + std::to_string(k);
+                        HodgeOptions h = HodgeOptions::mgd(order);
+                        for (auto& sf : h.sparse_from)
+                            sf = m == GridMapping::straight_on_primal() ? Complex::Primal : Complex::Dual;
+                        const auto Vr = R->space(k, Orientation::Straight);
+                        const auto Vi = I->space(k, Orientation::Straight);
+                        const auto Sr = HodgeStar::create(Vr, h);
+                        const auto Si = HodgeStar::create(Vi, h);
+                        Mat Ar = Sr->assemble(MATAIJ), Ai = Si->assemble(MATAIJ);
+                        EXPECT_LT(mat_diff(Ar, Ai), 1e-12) << what;
+                        MatDestroy(&Ar);
+                        MatDestroy(&Ai);
+                        // Natural data (dual sources on bounded grids).
+                        if (!periodic && m != GridMapping::straight_on_primal()) {
+                            const FormFunction g = [](std::span<const Real> x, std::span<Scalar> v) {
+                                for (auto& e : v) e = std::cos(x[0] + 2 * x[x.size() - 1]);
+                            };
+                            Form xr = Vr->from_function(g, test::components_kind(*Vr));
+                            Form xi = Vi->from_function(g, test::components_kind(*Vi));
+                            xr.set_boundary_values(BoundaryRegion::all(), g, test::components_kind(*Vr), Quadrature{6});
+                            xi.set_boundary_values(BoundaryRegion::all(), g, test::components_kind(*Vi), Quadrature{6});
+                            const Form yr = (*Sr)(xr), yi = (*Si)(xi);
+                            Form d = yr.copy();
+                            VecAXPY(d.global_vec(), -1, yi.global_vec());
+                            EXPECT_LT(d.norm_max(), 1e-12 * yr.norm_max()) << what;
+                        }
+                    }
+                }
+}
+
+// The exact tensor-product solves (one rank, default inverse solver)
+// against Krylov solves (selected by any inverse_solver option): the
+// inverse direction of the Mass star on rectilinear grids, and both
+// directions of the cross-paired star with the metric on either side, on
+// rectilinear and mapped grids (the cross pairing is metric free).
+TEST(MgdFastPaths, ExactTensorSolvesMatchKrylov)
+{
+    const auto list = cases();
+    for (int order : {2, 4, 6})
+        for (std::size_t ci : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{5}})
+            for (int n = 1; n <= 2; ++n)
+                for (auto variant : {GalerkinVariant::Mass, GalerkinVariant::CrossPaired})
+                    for (Complex metric : {Complex::Primal, Complex::Dual}) {
+                        const auto M = list[ci].make(n, GridMapping::straight_on_primal(), std::max(order, 4));
+                        for (int k = 0; k <= n; ++k)
+                            for (auto o : {Orientation::Straight, Orientation::Twisted}) {
+                                HodgeOptions h = HodgeOptions::mgd(order, variant);
+                                for (auto& s : h.sparse_from) s = metric;
+                                HodgeOptions hk = h;
+                                hk.inverse_solver.ksp_type = KSPGMRES;
+                                hk.inverse_solver.rtol = 1e-14;
+                                const auto V = M->space(k, o);
+                                const auto a = HodgeStar::create(V, h);
+                                if (a->is_sparse()) continue;
+                                const auto b = HodgeStar::create(V, hk);
+                                const Form x = test::random_form(V);
+                                const Form ya = (*a)(x);
+                                const std::string what = std::string(list[ci].name) + " order " +
+                                                         std::to_string(order) + " n=" + std::to_string(n) + " " +
+                                                         a->name();
+                                EXPECT_LT(test::diff_max(ya, (*b)(x)), 1e-9 * ya.norm_max()) << what;
+                                // The transpose.
+                                const Form w = test::random_form(a->range());
+                                Form ta = V->zeros(), tb = V->zeros();
+                                a->apply_transpose(w, ta);
+                                b->apply_transpose(w, tb);
+                                EXPECT_LT(test::diff_max(ta, tb), 1e-9 * ta.norm_max()) << what;
+                            }
+                    }
+}
+
+// The exact solves need every axis on one rank: true on one rank in every
+// dimension (DMStag leaves the rank counts of missing axes unset), false
+// once an axis is split.
+TEST(MgdFastPaths, TensorSolvableOnOneRank)
+{
+    const auto list = cases();
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (int n = 1; n <= 3; ++n) {
+        const auto M = list[0].make(n, GridMapping::straight_on_primal(), 8);
+        const auto V = M->space(0, Orientation::Straight);
+        PetscInt r[3] = {1, 1, 1};
+        DMStagGetNumRanks(V->dm(), &r[0], n > 1 ? &r[1] : nullptr, n > 2 ? &r[2] : nullptr);
+        bool one = true;
+        for (int a = 0; a < n; ++a) one = one && r[a] == 1;
+        EXPECT_EQ(detail::tensor_solvable(*V), one) << "n=" << n;
+        if (size == 1) EXPECT_TRUE(detail::tensor_solvable(*V)) << "n=" << n;
+    }
+}
+
+// The 1D factors of the tensor-product solves: band storage, a band that
+// wraps around the corners (periodic: band plus dense border) and dense,
+// against a dense solve, both orientations.
+TEST(MgdFastPaths, AxisFactorSolves)
+{
+    for (int n : {6, 40, 97})
+        for (int kl : {1, 3})
+            for (int ku : {0, 2, 5})
+                for (bool wraps : {false, true}) {
+                    std::vector<Real> a(static_cast<std::size_t>(n * n), 0);
+                    unsigned seed = 7u * n + 3u * kl + ku + (wraps ? 1000u : 0u);
+                    auto rnd = [&] {
+                        seed = seed * 1103515245u + 12345u;
+                        return static_cast<Real>((seed >> 8) % 2001) / 1000 - 1;
+                    };
+                    for (int i = 0; i < n; ++i)
+                        for (int d = -kl; d <= ku; ++d) {
+                            int j = i + d;
+                            if (j < 0 || j >= n) {
+                                if (!wraps) continue;
+                                j = (j + n) % n;
+                            }
+                            a[static_cast<std::size_t>(i * n + j)] += d == 0 ? 4 + rnd() : rnd();
+                        }
+                    const detail::AxisFactor f(n, a);
+                    std::vector<Real> x(static_cast<std::size_t>(2 * n)), w(static_cast<std::size_t>(n));
+                    for (bool transpose : {false, true}) {
+                        std::vector<Real> b(static_cast<std::size_t>(n));
+                        for (auto& v : b) v = rnd();
+                        for (int i = 0; i < n; ++i) x[static_cast<std::size_t>(2 * i)] = b[static_cast<std::size_t>(i)];
+                        f.solve(x.data(), 2, transpose, w.data());
+                        Real err = 0;
+                        for (int i = 0; i < n; ++i) {
+                            Real r = -b[static_cast<std::size_t>(i)];
+                            for (int j = 0; j < n; ++j)
+                                r += (transpose ? a[static_cast<std::size_t>(j * n + i)] : a[static_cast<std::size_t>(i * n + j)]) *
+                                     x[static_cast<std::size_t>(2 * j)];
+                            err = std::max(err, std::abs(r));
+                        }
+                        EXPECT_LT(err, 1e-12) << "n=" << n << " kl=" << kl << " ku=" << ku << " wraps=" << wraps
+                                              << " transpose=" << transpose;
+                    }
+                }
+}

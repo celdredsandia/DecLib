@@ -493,11 +493,57 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    pencils and blocks, precomputed irregular-cell tables, eight slots,
    presets bit-identical, Python, the study driver with benchmarks J.1–J.3
    for the existing schemes (the baseline).
+   *Done (this step's pull request).* As built: `Reconstruction::WENO` with
+   `ReconstructionOptions {order, weights}` (orders 3 and 5,
+   `WenoWeights::JiangShu`; `weno(order, weights, ...)`; Python
+   `ReconstructionOptions`, `WenoWeights`, spec `"weno:<order>:<weights>"`
+   in the binding); the generic engine builds candidates, linear weights
+   and Jiang–Shu indicator matrices for any odd order up to 7 (enabled
+   orders are validated in `ExtrusionScheme::create`, so later steps only
+   widen that check); irregular-cell tables per axis and global index,
+   built on the host once per operator (`RtEntry`, also used by the presets
+   on irregular cells, with the presets' arithmetic); `ix_slots = 8` with an
+   active window per scheme; block weight rules behind `mr_block_weights`
+   and `dk_block_weight` (keyed by `IxGrid::weights`). Presets stay
+   bit-identical (a scratch dump of apply, linearization, transposes and
+   Lie Jacobians over every grid kind and stencil compared byte for byte);
+   the family equals the presets to round-off (`tests/test_reconstructions.cpp`).
+   Study: `tests/extrusion_study.cpp` (critical, spectral, jiangshu),
+   `interior_convergence` takes spec lists (`tests/recon_spec.hpp`, with
+   `@<eps>`), `tools/studies/extrusion-reconstructions/run_baseline.sh`,
+   `plot_study.py`, `results/`, `FINDINGS.md`.
 2. **WENO weights:** WENO-M, WENO-Z, WENO-Z+, WENO3-Z; epsilon options
    (G); spectral plots.
+   *Done (this step's pull request).* As built: `WenoWeights {Mapped, Z,
+   ZPlus}`, `ReconstructionOptions::z_power` (Z only), `zplus_lambda`
+   (Z+ only; 0 gives `N_b^(-2/3)` per axis), `epsilon_scale`
+   (`EpsilonScale::DomainMean`, `Fixed`) and `fixed_epsilon` (1e-40);
+   tau_3, tau_5 (and tau_7 for step 4) in `z_tau`; mapped, Z and Z+ fall
+   back to Jiang–Shu at faces where wall candidates are dropped. The local
+   scale-invariant weights of Don et al. (D.1) are left out (see
+   `TODO.md`). Results: `FINDINGS.md` section 2 (order 5: Z or Z+ with
+   the fixed epsilon best; order 3: Z with the domain-mean epsilon).
 3. **TENO and the sixth-order product correction:** TENO5, TENO6, TENO8,
    adaptive and smooth cutoffs; WENO-CU6; the sixth-order product
    correction (I).
+   *Done (this step's pull request).* As built: `Reconstruction::TENO`
+   (orders 5, 6, 8; `teno(order, cutoff, ...)`), `WenoWeights::CentralUpwind`
+   (order 6), `TenoCutoff {Sharp, Smooth}`, `ReconstructionOptions::
+   gamma_constant`, `gamma_power`, `teno_cutoff`, `teno_cutoff_kind`,
+   `teno_steepness`, `adaptive_cutoff`; spec `"teno:<order>[:opts]"`.
+   Candidate sets with least-squares linear weights and Gauss-quadrature
+   indicator matrices built on the host (`make_cand_tables`, also for the
+   big stencil's indicator); where the big stencil is not available they
+   fall back to the WENO family with Jiang–Shu weights of order 5 (7 for
+   TENO8). tau_8 is taken like tau_6 and the TENO6/TENO8 cutoffs are
+   1e-7/1e-8 (to confirm, see `TODO.md`). The sixth-order product applies
+   at velocity order 6 on pencils, up to 13 targets with fourth-order
+   velocities at the extra ones (stencil width unchanged); it falls back to
+   fourth order near walls and irregular cells, with face bounds (it broke
+   the mixing-ratio cell bounds near vacuum), and on blocks (moved to
+   step 7). Results: `FINDINGS.md` section 3 (TENO6/TENO8 with a tiny
+   epsilon best so far; the domain-mean epsilon is wrong for TENO and CU6;
+   cutoff variants indistinguishable; TENO8's wall rates erratic).
 4. **Adaptive order and multi-resolution on pencils:** WENO-AO(5,3),
    CWENO-Z, WENO-ZQ, 1D multi-resolution WENO, WENO7 (JS, Z, TENO weights).
 5. **Limiters:** TVD limited linear, MP5 and MP-WENO, extremum-preserving

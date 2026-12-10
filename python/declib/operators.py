@@ -230,6 +230,15 @@ class HodgeScheme(enum.Enum):
     """Order 4 or 6 stars on rectilinear geometries (the SBP variant also on orthogonal maps), symmetrically
     truncated at the walls of uniform layouts and closed by symmetric blocks on the shifted layouts; see
     :class:`HodgeOptions`."""
+    COLLOCATION = "collocation"
+    """Collocation star of order 4 or 6 on rectilinear and structured mapped geometries, orthogonal or
+    not (:meth:`HodgeOptions.collocation`): the summation-by-parts norms with the metric read at the
+    staggered points of the cells (cross terms through midpoint interpolations), and a metric-free
+    pairing of deconvolutions that turns its mass matrix into a star between cell integrals on both
+    complexes. The high-order form of :attr:`METRIC_AVERAGED`; on rectilinear grids and orthogonal maps
+    its mass matrix is the star of :attr:`HighOrderVariant.SBP`. Periodic axes only: non-periodic axes
+    are not implemented yet and raise ``TypeError``. See :class:`CollocationVariant` and
+    :class:`MetricStencil`."""
 
 
 class HighOrderVariant(enum.Enum):
@@ -261,6 +270,35 @@ class GalerkinVariant(enum.Enum):
     cell integrals on both complexes."""
 
 
+class CollocationVariant(enum.Enum):
+    """Which collocation star. Mirror of :cpp:enum:`declib::CollocationVariant`."""
+
+    CROSS_PAIRED = "cross_paired"
+    """The star between cell integrals, :math:`P^{-T} D M` from primal-hosted forms (the sparse mass
+    star, then one fixed-polynomial pairing solve per axis) and :math:`\\pm M^{-1} D P^T` from
+    dual-hosted ones (the pairing, then a Krylov solve). Symmetric in :class:`CrossPairing`; not
+    assemblable (use :meth:`HodgeStar.mass` and :meth:`HodgeStar.cross_pairing`)."""
+    MASS = "mass"
+    """The mass star :math:`D M` (sparse, symmetric positive definite up to the pairing signs) and its
+    inverse, a Krylov solve. Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
+    cell integrals, to the order. On rectilinear grids and orthogonal maps it is the star of
+    :attr:`HighOrderVariant.SBP`."""
+
+
+class MetricStencil(enum.Enum):
+    """How the collocation star reads the off-diagonal metric terms. Mirror of
+    :cpp:enum:`declib::MetricStencil`."""
+
+    AVERAGED = "averaged"
+    """Each cross term is the mean of the two orderings of "multiply by the metric at a point" and
+    "interpolate to the other component's points". Diagonal on rectilinear grids and orthogonal maps;
+    on other maps positive definite while the grid is not too skewed, which is checked when the star
+    is built (``TypeError`` otherwise)."""
+    COLLOCATED = "collocated"
+    """All components are interpolated to the points of each component and the full metric applied
+    there: positive definite on every valid map. Not implemented yet (raises ``TypeError``)."""
+
+
 @dataclasses.dataclass
 class HodgeOptions:
     """Discretization of a Hodge star. Mirror of :cpp:struct:`declib::HodgeOptions`.
@@ -274,20 +312,25 @@ class HodgeOptions:
     order: int = 0
     """2, 4 or 6 for :attr:`HodgeScheme.HIGH_ORDER` (2 is the diagonal star) and
     :attr:`HodgeScheme.GALERKIN` (2 is the Whitney basis, 4 and 6 the mimetic Galerkin difference
-    bases of degree 3 and 5); 0 picks the scheme's default: 4 for the high-order star, 2 for the
-    Galerkin star."""
+    bases of degree 3 and 5), 4 or 6 for :attr:`HodgeScheme.COLLOCATION`; 0 picks the scheme's
+    default: 4 for the high-order and collocation stars, 2 for the Galerkin star."""
     variant: HighOrderVariant = HighOrderVariant.PAM
     """The target of the high-order star."""
     galerkin_variant: GalerkinVariant = GalerkinVariant.MASS
     """The Galerkin star of the basis."""
+    collocation_variant: CollocationVariant = CollocationVariant.CROSS_PAIRED
+    """The collocation star, between cell integrals or the mass star."""
+    metric_stencil: MetricStencil = MetricStencil.AVERAGED
+    """How the collocation star reads the off-diagonal metric terms."""
     sparse_from: tuple = (None, None, None, None)
     """Per primal cell dimension :math:`k_s = 0, \\dots, 3`: the :class:`~declib.core.Complex` whose
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
     its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
     direction whose source cells span more axes, primal to dual on a tie; for
     :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC`,
-    :attr:`HodgeScheme.METRIC_AVERAGED` and :attr:`HighOrderVariant.SBP` primal to dual for every
-    pair (the SBP variant accepts no other choice)."""
+    :attr:`HodgeScheme.METRIC_AVERAGED`, :attr:`HodgeScheme.COLLOCATION` and
+    :attr:`HighOrderVariant.SBP` primal to dual for every pair (the SBP variant and the collocation
+    star accept no other choice)."""
     quadrature_points: int = 0
     """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
     each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
@@ -297,7 +340,8 @@ class HodgeOptions:
     :attr:`HodgeScheme.METRIC_AVERAGED`."""
     inverse_rtol: float = 1e-12
     """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair (and of
-    the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`)."""
+    the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`; the pairing solves of
+    :attr:`CollocationVariant.CROSS_PAIRED` are a fixed polynomial and do not read it)."""
     inverse_prefix: str = ""
     """PETSc options prefix of that solve."""
 
@@ -329,6 +373,12 @@ class HodgeOptions:
         """The metric-averaged star."""
         return cls(HodgeScheme.METRIC_AVERAGED)
 
+    @classmethod
+    def collocation(cls, order: int = 4, variant: CollocationVariant = CollocationVariant.CROSS_PAIRED,
+                    stencil: MetricStencil = MetricStencil.AVERAGED) -> HodgeOptions:
+        """The collocation star of ``order`` (4 or 6), ``variant`` and metric ``stencil``."""
+        return cls(HodgeScheme.COLLOCATION, order=order, collocation_variant=variant, metric_stencil=stencil)
+
     def _to_core(self) -> dict:
         def complex_name(c):
             if c is None:
@@ -338,6 +388,8 @@ class HodgeOptions:
         sparse = [complex_name(c) for c in self.sparse_from]
         return {"scheme": self.scheme.value, "order": int(self.order), "variant": self.variant.value,
                 "galerkin_variant": self.galerkin_variant.value,
+                "collocation_variant": self.collocation_variant.value,
+                "metric_stencil": self.metric_stencil.value,
                 "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
                 "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
@@ -360,9 +412,10 @@ class HodgeStar(LinearOperator):
         Space of :math:`k`-forms of either orientation.
     scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
         Discretization. With :meth:`HodgeOptions.high_order`,
-        :meth:`HodgeOptions.galerkin`, :meth:`HodgeOptions.discrete_geometric` or
-        :meth:`HodgeOptions.metric_averaged`, the direction of each primal-dual pair that is not the sparse stencil or matrix is its exact inverse (a
-        Krylov solve, not assemblable).
+        :meth:`HodgeOptions.galerkin`, :meth:`HodgeOptions.discrete_geometric`,
+        :meth:`HodgeOptions.metric_averaged` or :meth:`HodgeOptions.collocation`, the direction of each
+        primal-dual pair that is not the sparse stencil or matrix is its exact inverse (a
+        Krylov solve, not assemblable); the cross-paired stars solve in both directions.
     material : declib.material.Material, optional
         Material coefficient :math:`w`: the star becomes
         :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
@@ -393,7 +446,7 @@ class HodgeStar(LinearOperator):
     def mass(self) -> LinearOperator:
         """The sparse star :math:`D M` of this pair. Mirror of :cpp:func:`declib::HodgeStar::mass`.
 
-        For the Galerkin, discrete geometric and metric-averaged schemes: the sparse direction of
+        For the Galerkin, discrete geometric, metric-averaged and collocation schemes: the sparse direction of
         the pair (this star, or the star of the range with the reciprocal material when this one is
         the inverse, a solve), assemblable, for block formulations and energies. Raises
         ``TypeError`` for the other schemes.
@@ -407,8 +460,9 @@ class HodgeStar(LinearOperator):
         """The cross pairing :math:`P_{ij} = \\int \\tilde W_i \\wedge W_j` of a cross-paired star.
 
         Mirror of :cpp:func:`declib::HodgeStar::cross_pairing`: from the primal-hosted space of the
-        pair to the dual-hosted one, metric free and assemblable. Raises ``TypeError`` unless the
-        star is :attr:`GalerkinVariant.CROSS_PAIRED`.
+        pair to the dual-hosted one, metric free and assemblable. For the collocation star it is the
+        tensor product of the 1D deconvolutions along every axis. Raises ``TypeError`` unless the
+        star is :attr:`GalerkinVariant.CROSS_PAIRED` or :attr:`CollocationVariant.CROSS_PAIRED`.
         """
         impl = _core.hodge_star_cross_pairing(self._impl)
         primal = self.domain.complex is Complex.PRIMAL
@@ -474,12 +528,26 @@ class CrossPairing:
     ``space.dual_space()`` through the MGD reconstructions of the given order (2, 4 or 6):
     :math:`\\sum_i s_i (P a)_i \\tilde b_i` with the cross pairing matrix :attr:`matrix` and the
     signs of :class:`TopologicalPairing`. The cross-paired star is symmetric in it.
+
+    Parameters
+    ----------
+    space : FormSpace
+        The space of the left argument, on either complex.
+    order : int or HodgeOptions, default 4
+        The order of the MGD bases, or the options of a cross-paired star:
+        :meth:`HodgeOptions.mgd` with :attr:`GalerkinVariant.CROSS_PAIRED` (the same pairing as its
+        order) or :meth:`HodgeOptions.collocation` with :attr:`CollocationVariant.CROSS_PAIRED`,
+        whose pairing is the tensor product of the 1D deconvolutions. Other options raise
+        ``TypeError``.
     """
 
-    def __init__(self, space: FormSpace, order: int = 4):
+    def __init__(self, space: FormSpace, order: int | HodgeOptions = 4):
         self.left = space
         self.right = space.dual_space()
-        self._impl = _core.CrossPairing(space._impl, order)
+        if isinstance(order, HodgeOptions):
+            self._impl = _core.CrossPairing(space._impl, order._to_core())
+        else:
+            self._impl = _core.CrossPairing(space._impl, int(order))
         primal = space.complex is Complex.PRIMAL
         p, d = (self.left, self.right) if primal else (self.right, self.left)
         self.matrix = _Wrapped(p, d, self._impl.matrix())
@@ -811,16 +879,33 @@ class FiberProduct(enum.Enum):
     """Cross product of rank-3 fibers."""
 
 
+class BoundaryValues(enum.Enum):
+    """Values a product gives a dual-hosted result on extended dual boundary cells.
+
+    Mirror of :cpp:enum:`declib::BoundaryValues`.
+    """
+
+    TRACE = "trace"
+    """The product of the arguments' values on the boundary (default)."""
+    NONE = "none"
+    """Leave the boundary data of the result as they are."""
+
+
 class CupProduct:
     """The cubical cup product of straight forms. Mirror of :cpp:class:`declib::CupProduct`.
 
     Metric-free with an exact Leibniz rule. ``symmetrized=True`` averages
     with the opposite-corner product, which keeps the Leibniz rule and makes
-    the product graded commutative.
+    the product graded commutative. On the dual complex, ``boundary_values``
+    says whether the result gets natural boundary data (the same formula on
+    the extended dual boundary cells).
     """
 
-    def __init__(self, symmetrized: bool = False):
+    _scheme = "cup"
+
+    def __init__(self, symmetrized: bool = False, boundary_values: BoundaryValues = BoundaryValues.TRACE):
         self.symmetrized = symmetrized
+        self.boundary_values = boundary_values
 
     @property
     def name(self) -> str:
@@ -830,10 +915,54 @@ class CupProduct:
     exact_leibniz = True
     """The Leibniz rule holds to round-off."""
 
+    exact_frobenius = False
+    """The scheme has no products with twisted forms (see :class:`AdjointCup`)."""
+
     @property
     def exact_graded_commutativity(self) -> bool:
         """True for the symmetrized variant."""
         return self.symmetrized
+
+
+class AdjointCup:
+    """Product of a straight and a twisted form, the pairing adjoint of the cup product.
+
+    Mirror of :cpp:class:`declib::AdjointCup`. For a straight ``b`` and a
+    twisted ``c``, ``b ^ c`` is the twisted form with
+    ``<a, b ^ c> = <a cup b, c>`` for every straight ``a`` (topological
+    pairing); ``c ^ b = (-1)^(kl) b ^ c``. The result lives on the complex
+    that hosts twisted forms. Metric-free, with exact Frobenius and Leibniz
+    identities.
+
+    Parameters
+    ----------
+    symmetrized : bool, default True
+        Adjoint of the symmetrized cup (second order) or of the plain cup
+        (associative with it, first order; periodic axes only, since its
+        rows next to walls are not consistent).
+    boundary_values : BoundaryValues, default BoundaryValues.TRACE
+        Natural boundary data of a dual-hosted result.
+    """
+
+    _scheme = "adjoint-cup"
+
+    def __init__(self, symmetrized: bool = True, boundary_values: BoundaryValues = BoundaryValues.TRACE):
+        self.symmetrized = symmetrized
+        self.boundary_values = boundary_values
+
+    @property
+    def name(self) -> str:
+        """``adjoint-cup`` or ``adjoint-cup-plain``."""
+        return "adjoint-cup" if self.symmetrized else "adjoint-cup-plain"
+
+    exact_leibniz = True
+    """The Leibniz rule holds to round-off."""
+
+    exact_graded_commutativity = True
+    """The twisted-first product is defined by graded commutativity."""
+
+    exact_frobenius = True
+    """``<a, b ^ c> = <a cup b, c>`` holds to round-off."""
 
 
 def _fiber_result(fiber: FiberProduct, a: Bundle, b: Bundle) -> Bundle:
@@ -852,17 +981,19 @@ class Wedge(BilinearOperator):
     Parameters
     ----------
     left, right : FormSpace
-        Argument spaces; straight forms for :class:`CupProduct`.
-    scheme : CupProduct
+        Argument spaces: two straight forms for :class:`CupProduct`, one
+        straight and one twisted form for :class:`AdjointCup`.
+    scheme : CupProduct or AdjointCup
         Discretization.
     fiber : FiberProduct, default FiberProduct.SCALAR
         Product of the fibers for bundle-valued forms.
     """
 
-    def __init__(self, left: FormSpace, right: FormSpace, scheme: CupProduct,
+    def __init__(self, left: FormSpace, right: FormSpace, scheme: "CupProduct | AdjointCup",
                  fiber: FiberProduct = FiberProduct.SCALAR):
         self.left, self.right, self.scheme = left, right, scheme
-        self._impl = _core.Wedge(left._impl, right._impl, scheme.symmetrized, fiber.value)
+        self._impl = _core.Wedge(left._impl, right._impl, scheme._scheme, scheme.symmetrized,
+                                 scheme.boundary_values.value, fiber.value)
         lt, rt = left.type, right.type
         self.range = left.manifold.space(lt.degree + rt.degree, Orientation.STRAIGHT
                                          if lt.orientation == rt.orientation else Orientation.TWISTED,
@@ -880,6 +1011,209 @@ class Reconstruction(enum.Enum):
     """Third-order WENO from the upwind side."""
     WENO5 = "weno5"
     """Fifth-order WENO from the upwind side."""
+    WENO = "weno"
+    """The WENO family, with the order and nonlinear weight rule from :class:`ReconstructionOptions`.
+    With :attr:`WenoWeights.JIANG_SHU` it equals :attr:`WENO3` and :attr:`WENO5` to round-off; order 6
+    is WENO-CU6 (:attr:`WenoWeights.CENTRAL_UPWIND`). Pencil stencils only."""
+    TENO = "teno"
+    """Targeted ENO of order 5, 6 or 8 (Fu, Hu and Adams 2016), with the cutoff and parameters from
+    :class:`ReconstructionOptions`. TENO6 and TENO8 read downwind cells. See
+    :cpp:enumerator:`declib::Reconstruction::TENO`. Pencil stencils only."""
+
+
+class WenoWeights(enum.Enum):
+    """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`.
+
+    Mapped, Z and Z+ need every candidate; at faces next to a wall where some are dropped the weights
+    are Jiang and Shu's.
+    """
+
+    JIANG_SHU = "jiang_shu"
+    """The weights of Jiang and Shu, :math:`\\alpha_k = d_k / (\\epsilon + \\beta_k)^2`."""
+    MAPPED = "mapped"
+    """The Jiang-Shu weights mapped towards the linear weights (Henrick, Aslam and Powers 2005)."""
+    Z = "z"
+    """The weights of Borges et al., :math:`\\alpha_k = d_k (1 + (\\tau / (\\beta_k + \\epsilon))^p)`
+    (Don and Borges at order 3)."""
+    Z_PLUS = "z_plus"
+    """The weights of Acker, Borges and Costa,
+    :math:`\\alpha_k = d_k (1 + ((\\tau + \\epsilon) / (\\beta_k + \\epsilon))^2
+    + \\lambda (\\beta_k + \\epsilon) / (\\tau + \\epsilon))`."""
+    CENTRAL_UPWIND = "central_upwind"
+    """WENO-CU6 of Hu, Wang and Adams (order 6 only), with a downwind candidate and
+    :math:`\\alpha_k = d_k (C + \\tau_6 / (\\beta_k + \\epsilon))^q`."""
+
+
+class TenoCutoff(enum.Enum):
+    """The cutoff of :attr:`Reconstruction.TENO`. Mirror of :cpp:enum:`declib::TenoCutoff`."""
+
+    SHARP = "sharp"
+    """Candidates with :math:`\\chi_k < C_T` are dropped (the papers' choice)."""
+    SMOOTH = "smooth"
+    """:math:`\\delta_k = \\chi_k^s / (\\chi_k^s + C_T^s)`: differentiable weights."""
+
+
+class EpsilonScale(enum.Enum):
+    """How the WENO family scales its epsilon. Mirror of :cpp:enum:`declib::EpsilonScale`."""
+
+    DOMAIN_MEAN = "domain_mean"
+    """``weno_epsilon`` times the domain mean of the squared neighbour differences (scale invariant)."""
+    FIXED = "fixed"
+    """The constant ``fixed_epsilon`` (not scale invariant)."""
+
+
+class ReconstructionOptions:
+    """Order and parameters of the reconstruction families (:attr:`Reconstruction.WENO`,
+    :attr:`Reconstruction.TENO`). Mirror of :cpp:struct:`declib::ReconstructionOptions`.
+
+    Parameters
+    ----------
+    order : int
+        Formal order on uniform cells: 3, 5 or 6 (:attr:`WenoWeights.CENTRAL_UPWIND`) for the WENO
+        family, 5, 6 or 8 for TENO.
+    weights : WenoWeights
+        The nonlinear weight rule of the WENO family (TENO leaves it at Jiang-Shu).
+    z_power : float
+        Exponent :math:`p > 0` of :attr:`WenoWeights.Z`.
+    zplus_lambda : float
+        :math:`\\lambda \\ge 0` of :attr:`WenoWeights.Z_PLUS`; 0 gives :math:`N_b^{-2/3}` per axis.
+    epsilon_scale : EpsilonScale
+        How epsilon is scaled.
+    fixed_epsilon : float
+        Epsilon of :attr:`EpsilonScale.FIXED`.
+    gamma_constant : float
+        :math:`C \\ge 0` of the smoothness measure :math:`(C + \\tau / (\\beta_k + \\epsilon))^q` of TENO
+        and WENO-CU6; 0 gives the published value (1 for TENO, 20 for WENO-CU6).
+    gamma_power : float
+        Its exponent :math:`q \\ge 0`; 0 gives the published value (6 for TENO, 1 for WENO-CU6).
+    teno_cutoff : float
+        :math:`C_T` of TENO in :math:`[0, 1)`; 0 gives 1e-5, 1e-7 and 1e-8 for orders 5, 6 and 8.
+    teno_cutoff_kind : TenoCutoff
+        Sharp or smooth cutoff.
+    teno_steepness : float
+        Steepness :math:`s > 0` of :attr:`TenoCutoff.SMOOTH`.
+    adaptive_cutoff : bool
+        TENO-A: :math:`C_T` from a local scale-separation sensor (excludes ``teno_cutoff``). See
+        :cpp:member:`declib::ReconstructionOptions::adaptive_cutoff`.
+    """
+
+    def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
+                 zplus_lambda: float = 0.0, epsilon_scale: EpsilonScale = EpsilonScale.DOMAIN_MEAN,
+                 fixed_epsilon: float = 1e-40, gamma_constant: float = 0.0, gamma_power: float = 0.0,
+                 teno_cutoff: float = 0.0, teno_cutoff_kind: TenoCutoff = TenoCutoff.SHARP,
+                 teno_steepness: float = 4.0, adaptive_cutoff: bool = False):
+        if order not in (3, 5, 6, 8):
+            raise ValueError("the reconstruction families have orders 3, 5, 6 (WENO) and 5, 6, 8 (TENO)")
+        if not z_power > 0:
+            raise ValueError("z_power must be positive")
+        if z_power != 2 and weights != WenoWeights.Z:
+            raise ValueError("z_power applies to WenoWeights.Z only")
+        if not zplus_lambda >= 0:
+            raise ValueError("zplus_lambda must not be negative")
+        if zplus_lambda != 0 and weights != WenoWeights.Z_PLUS:
+            raise ValueError("zplus_lambda applies to WenoWeights.Z_PLUS only")
+        if not fixed_epsilon > 0:
+            raise ValueError("fixed_epsilon must be positive")
+        if not gamma_constant >= 0:
+            raise ValueError("gamma_constant must not be negative")
+        if not gamma_power >= 0:
+            raise ValueError("gamma_power must not be negative")
+        if not 0 <= teno_cutoff < 1:
+            raise ValueError("teno_cutoff must be in [0, 1)")
+        if not teno_steepness > 0:
+            raise ValueError("teno_steepness must be positive")
+        if teno_steepness != 4 and teno_cutoff_kind != TenoCutoff.SMOOTH:
+            raise ValueError("teno_steepness applies to TenoCutoff.SMOOTH only")
+        if adaptive_cutoff and teno_cutoff != 0:
+            raise ValueError("an adaptive cutoff sets C_T itself; leave teno_cutoff at 0")
+        self.order = order
+        self.weights = weights
+        self.z_power = z_power
+        self.zplus_lambda = zplus_lambda
+        self.epsilon_scale = epsilon_scale
+        self.fixed_epsilon = fixed_epsilon
+        self.gamma_constant = gamma_constant
+        self.gamma_power = gamma_power
+        self.teno_cutoff = teno_cutoff
+        self.teno_cutoff_kind = teno_cutoff_kind
+        self.teno_steepness = teno_steepness
+        self.adaptive_cutoff = adaptive_cutoff
+
+    def _teno_options(self) -> bool:
+        return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
+                or self.adaptive_cutoff)
+
+    def _check(self, teno: bool) -> None:
+        """Checks the options against the family (``teno``), as :cpp:func:`declib::ExtrusionScheme::create`."""
+        cu6 = not teno and self.weights == WenoWeights.CENTRAL_UPWIND
+        if teno:
+            if self.order not in (5, 6, 8):
+                raise ValueError("TENO has orders 5, 6 and 8")
+            if self.weights != WenoWeights.JIANG_SHU:
+                raise ValueError("TENO has its own weights; leave weights at JIANG_SHU")
+        else:
+            if self.order not in (3, 5, 6):
+                raise ValueError("the WENO family has orders 3, 5 and 6")
+            if (self.order == 6) != cu6:
+                raise ValueError("order 6 of the WENO family is WENO-CU6 (WenoWeights.CENTRAL_UPWIND), "
+                                 "which has order 6 only")
+            if (self.gamma_constant != 0 or self.gamma_power != 0) and not cu6:
+                raise ValueError("gamma_constant and gamma_power apply to TENO and WENO-CU6 only")
+            if self._teno_options():
+                raise ValueError("the TENO cutoff options apply to Reconstruction.TENO only")
+
+    def _suffix(self, teno: bool = False) -> str:
+        s = ""
+        if self.z_power != 2:
+            s += f"-p{self.z_power:g}"
+        if self.zplus_lambda != 0:
+            s += f"-lambda{self.zplus_lambda:g}"
+        if teno:
+            if self.teno_cutoff_kind == TenoCutoff.SMOOTH:
+                s += "-smooth"
+            if self.teno_steepness != 4:
+                s += f"-s{self.teno_steepness:g}"
+            if self.adaptive_cutoff:
+                s += "-adaptive"
+            if self.teno_cutoff != 0:
+                s += f"-ct{self.teno_cutoff:g}"
+        if self.gamma_constant != 0:
+            s += f"-c{self.gamma_constant:g}"
+        if self.gamma_power != 0:
+            s += f"-q{self.gamma_power:g}"
+        if self.epsilon_scale == EpsilonScale.FIXED:
+            s += f"-eps{self.fixed_epsilon:g}"
+        return s
+
+    def _spec(self, teno: bool = False) -> str:
+        s = f"teno:{self.order}" if teno else f"weno:{self.order}:{self.weights.value}"
+        if self.z_power != 2:
+            s += f":p={self.z_power!r}"
+        if self.zplus_lambda != 0:
+            s += f":lambda={self.zplus_lambda!r}"
+        if self.gamma_constant != 0:
+            s += f":c={self.gamma_constant!r}"
+        if self.gamma_power != 0:
+            s += f":q={self.gamma_power!r}"
+        if self.teno_cutoff != 0:
+            s += f":ct={self.teno_cutoff!r}"
+        if self.teno_cutoff_kind == TenoCutoff.SMOOTH:
+            s += ":smooth"
+        if self.teno_steepness != 4:
+            s += f":s={self.teno_steepness!r}"
+        if self.adaptive_cutoff:
+            s += ":adaptive"
+        if self.epsilon_scale == EpsilonScale.FIXED:
+            s += f":eps={self.fixed_epsilon!r}"
+        return s
+
+    def __repr__(self) -> str:
+        return (f"ReconstructionOptions(order={self.order}, weights={self.weights}, z_power={self.z_power}, "
+                f"zplus_lambda={self.zplus_lambda}, epsilon_scale={self.epsilon_scale}, "
+                f"fixed_epsilon={self.fixed_epsilon}, gamma_constant={self.gamma_constant}, "
+                f"gamma_power={self.gamma_power}, teno_cutoff={self.teno_cutoff}, "
+                f"teno_cutoff_kind={self.teno_cutoff_kind}, teno_steepness={self.teno_steepness}, "
+                f"adaptive_cutoff={self.adaptive_cutoff})")
 
 
 class ExtrusionStencil(enum.Enum):
@@ -946,7 +1280,10 @@ class ExtrusionScheme:
         difference of neighbouring densities. See
         :cpp:member:`declib::ExtrusionOptions::weno_epsilon`.
     velocity_order : int
-        Order of the centered velocity interpolation: 2, 4 or 6.
+        Order of the centered velocity interpolation: 2, 4 or 6. Above 2 the
+        product of velocity and density is averaged to fourth order, and with
+        6 on pencil stencils without a face bound to sixth order
+        (:cpp:member:`declib::ExtrusionOptions::velocity_order`).
     upwind_switch : UpwindSwitch
         How the upwind and WENO reconstructions blend the reconstructions
         from either side of a face with the velocity :math:`u` there:
@@ -970,6 +1307,9 @@ class ExtrusionScheme:
     stencil : ExtrusionStencil
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
+    recon : ReconstructionOptions, optional
+        Order and parameters of :attr:`Reconstruction.WENO` and :attr:`Reconstruction.TENO` (ignored by
+        the other reconstructions). Defaults to order 5 with Jiang-Shu weights.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -977,7 +1317,8 @@ class ExtrusionScheme:
                  upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0,
                  bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
-                 ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL):
+                 ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
+                 recon: ReconstructionOptions | None = None):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
@@ -990,6 +1331,12 @@ class ExtrusionScheme:
             raise ValueError("ratio_band must be positive")
         if not ratio_relaxation >= 0:
             raise ValueError("ratio_relaxation must not be negative")
+        if recon is None:
+            recon = ReconstructionOptions()
+        if reconstruction in (Reconstruction.WENO, Reconstruction.TENO):
+            recon._check(reconstruction == Reconstruction.TENO)
+            if stencil != ExtrusionStencil.PENCIL:
+                raise TypeError("the reconstruction families run on pencil stencils only")
         if stencil != ExtrusionStencil.PENCIL:
             if bound != FaceBound.NONE:
                 raise TypeError("block stencils do not support face bounds")
@@ -997,6 +1344,7 @@ class ExtrusionScheme:
                 raise TypeError("block stencils need the sign upwind switch")
         self.stencil = stencil
         self.reconstruction = reconstruction
+        self.recon = recon
         self.weno_epsilon = weno_epsilon
         self.velocity_order = velocity_order
         self.upwind_switch = upwind_switch
@@ -1009,8 +1357,9 @@ class ExtrusionScheme:
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order,
-        ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
+        """``extrusion-<reconstruction>`` (``extrusion-weno<order>-<weights>`` for the WENO family,
+        ``extrusion-teno<order>`` for TENO, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
+        with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
         and ``-block`` or ``-directional`` for block stencils."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
@@ -1022,10 +1371,24 @@ class ExtrusionScheme:
             suffix += "-ratio-" + self.ratio_bounds.value
         if self.stencil != ExtrusionStencil.PENCIL:
             suffix += "-" + self.stencil.value
-        return "extrusion-" + self.reconstruction.value + suffix
+        return "extrusion-" + self._recon_name() + suffix
+
+    def _recon_name(self) -> str:
+        if self.reconstruction == Reconstruction.WENO:
+            return f"weno{self.recon.order}-" + self.recon.weights.value.replace("_", "-") + self.recon._suffix()
+        if self.reconstruction == Reconstruction.TENO:
+            return f"teno{self.recon.order}" + self.recon._suffix(True)
+        return self.reconstruction.value
+
+    def _recon_spec(self) -> str:
+        if self.reconstruction == Reconstruction.WENO:
+            return self.recon._spec()
+        if self.reconstruction == Reconstruction.TENO:
+            return self.recon._spec(True)
+        return self.reconstruction.value
 
     def _args(self) -> tuple:
-        return (self.reconstruction.value, self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
+        return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
                 self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
                 self.ratio_relaxation, self.stencil.value)
 
@@ -1033,6 +1396,10 @@ class ExtrusionScheme:
     def stencil_width(self) -> int:
         """Halo width the scheme reads."""
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
+        if self.reconstruction == Reconstruction.WENO:
+            recon = 3 if self.recon.order == 6 else (self.recon.order + 1) // 2
+        if self.reconstruction == Reconstruction.TENO:
+            recon = 4 if self.recon.order == 8 else 3
         if self.stencil == ExtrusionStencil.BLOCK:
             recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
         if self.stencil == ExtrusionStencil.DIRECTIONAL:

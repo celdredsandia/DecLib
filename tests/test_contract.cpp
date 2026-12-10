@@ -136,6 +136,32 @@ TEST(Contract, WedgeProducts)
         }
 }
 
+TEST(Contract, AdjointCupProducts)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l)
+                        for (bool twisted_first : {false, true}) {
+                            auto Vk = M->space(k, Orientation::Straight);
+                            auto Vl = M->space(l, Orientation::Twisted);
+                            if (twisted_first) std::swap(Vk, Vl);
+                            const auto w = Wedge::create(Vk, Vl, AdjointCup::create());
+                            const Form a = test::random_form(Vk);
+                            const Form b = test::random_form(Vl);
+                            const std::string what =
+                                label(n, m, periodic,
+                                      std::string(twisted_first ? "twisted ^ straight " : "straight ^ twisted ") +
+                                          std::to_string(k) + "," + std::to_string(l));
+                            check_linear_contract(w->fix_left(a), what + " fix_left");
+                            check_linear_contract(w->fix_right(b), what + " fix_right");
+                            test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
+                        }
+            }
+}
+
 TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)
@@ -589,6 +615,76 @@ TEST(Contract, MgdCrossPairedHodgeStars)
                                           label(n, m, kind.periodic, kname("mgd4 cross_pairing", k, Orientation::Straight)));
                 }
             }
+}
+
+TEST(Contract, CollocationHodgeStars)
+{
+    // The collocation star on periodic grids (rectilinear and a
+    // non-orthogonal analytic map), orders 4 and 6: the Mass variant (the
+    // assembled mass matrix and its inverse, a Krylov solve) and the
+    // cross-paired one (the polynomial pairing solve or the Krylov solve,
+    // neither assemblable), with and without a scalar material, the
+    // codifferential and Hodge Laplacian built from them, a bundle-valued
+    // star and the cross pairing (assembled). 3D at order 4, the stars only.
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) {
+        Real s = 2;
+        for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
+        v[0] = s;
+    };
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (int order : {4, 6})
+                for (bool mapped : {false, true}) {
+                    if (n == 3 && (order == 6 || m != GridMapping::straight_on_primal())) continue;
+                    // Room for the stencil width on every rank.
+                    const int sw = order / 2 - 1;
+                    const PetscInt N = std::max<PetscInt>(order, (n == 1 ? size : std::min(size, 2)) * sw);
+                    std::shared_ptr<const DiscreteManifold> M;
+                    if (mapped) {
+                        const test::mapped::Perturbed pm{n, 0.06};
+                        M = test::mapped::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                            o.map = pm.map();
+                            o.jacobian = pm.jacobian();
+                        }, {N, N, N}, m, sw);
+                    } else {
+                        M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, {true, true, true}, m, sw);
+                    }
+                    const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                    for (auto v : {CollocationVariant::Mass, CollocationVariant::CrossPaired}) {
+                        const HodgeOptions h = HodgeOptions::collocation(order, v);
+                        const std::string name = std::string("collocation") + std::to_string(order) +
+                                                 (v == CollocationVariant::Mass ? " mass" : " cross") +
+                                                 (mapped ? " mapped" : "");
+                        for (int k = 0; k <= n; ++k)
+                            for (Orientation o : orientations) {
+                                const auto V = M->space(k, o);
+                                const auto L = [&](const char* op) { return label(n, m, true, kname(op, k, o) + " " + name); };
+                                for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                                    const auto S = HodgeStar::create(V, h, mat);
+                                    test::ContractOptions c;
+                                    c.assembled = S->is_sparse();
+                                    c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                                    check_linear_contract(S, L(mat ? "material star" : "star"), c);
+                                }
+                                if (n == 3) continue;
+                                test::ContractOptions solve;
+                                solve.assembled = false;
+                                solve.tol = 1e-8;
+                                check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
+                                if (k > 0) check_linear_contract(codifferential(V, h), L("codifferential"), solve);
+                                if (v == CollocationVariant::CrossPaired && V->cells().complex == Complex::Primal)
+                                    check_linear_contract(HodgeStar::create(V, h)->cross_pairing(), L("cross_pairing"));
+                            }
+                        const auto T = M->space(FormType{0, primal_of(m), Bundle::tangent(n)});
+                        const auto S = HodgeStar::create(T, h);
+                        test::ContractOptions c;
+                        c.assembled = S->is_sparse();
+                        c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                        check_linear_contract(S, label(n, m, true, "tangent-valued star " + name), c);
+                    }
+                }
 }
 
 TEST(Contract, DiscreteGeometricHodgeStars)

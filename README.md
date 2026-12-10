@@ -68,6 +68,17 @@ Implemented and tested on CPU (OpenMP backend):
   (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
   direction, symmetric in the cross pairing, sparse blocks for mixed
   systems (`examples/mgd_cross_paired_poisson`).
+- Collocation Hodge star (`HodgeScheme::Collocation`,
+  `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
+  geometries with periodic axes, orthogonal or not: the high-order form of
+  the metric-averaged star, a point stencil of the metric between
+  deconvolutions. Its mass matrix is the summation-by-parts star on
+  rectilinear grids and orthogonal maps (`CollocationVariant::Mass`), and a
+  metric-free pairing of deconvolutions, inverted by a fixed polynomial,
+  turns it into a star between cell integrals on both complexes that is
+  symmetric in that pairing (`CollocationVariant::CrossPaired`); scalar
+  materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
+  eigenvalues on skewed periodic maps. Walls are not implemented yet.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive
@@ -113,14 +124,22 @@ Implemented and tested on CPU (OpenMP backend):
   dual space.
 - The cubical cup product as a wedge of straight forms (topological, exact
   Leibniz rule; plain or symmetrized), with scalar, dot and cross fiber
-  products for bundle-valued forms.
+  products for bundle-valued forms, and the product of straight and twisted
+  forms as its pairing adjoint (`AdjointCup`: exact Frobenius identity,
+  Leibniz rule and graded commutativity, the TRiSK kinetic energy product);
+  dual-hosted results carry trace values on the extended boundary cells.
 - The extrusion interior product of Mullen et al. (2011) with centered,
-  upwind, WENO3 and WENO5 reconstructions, its exact pairing adjoint, and the
+  upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
+  `ReconstructionOptions` (order 3 or 5; Jiang–Shu, mapped, Z and Z+ weights,
+  domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
+  WENO-CU6, TENO5, TENO6 and TENO8 with sharp, smooth or adaptive cutoffs, its
+  exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
-  or 6, so WENO3 and WENO5 reach third and fifth order. The reconstructions
+  or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5
+  reach third and fifth order and TENO6 and WENO-CU6 sixth. The reconstructions
   read rows of cells along each swept axis (pencils) or multi-dimensional
   blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and
   5^n cells with the multi-resolution WENO of Zhu and Shu, or with the
@@ -229,7 +248,7 @@ on both grid mappings, periodic or with essential conditions, and the test suite
 Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
-Not yet implemented: GPU verification, wedge products involving twisted
+Not yet implemented: GPU verification, wedge products of two twisted
 forms, connections with non-identity transport, and unstructured grids on
 `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
@@ -302,6 +321,7 @@ The design and the reasons behind it are in
 | `python/src/core.cpp` | pybind11 extension `declib._core` |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstart programs in C++ and Python |
+| `benchmarks/` | Timing programs (`hodge_star_benchmark`) |
 | `cmake/` | Template of the CMake package configuration (`DecLibConfig.cmake`) |
 | `docs/` | Sphinx documentation, the design document, Doxygen config |
 | `.github/workflows/` | CI (build and test) and docs (build and deploy) |

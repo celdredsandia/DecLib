@@ -53,11 +53,12 @@ Contents
   `(k-1)`-cells they sweep, on pencil, block and directional stencils, on
   rectilinear grids and on the reference grid of mapped geometries
   (`include/declib/operators/interior_product.hpp`, `src/stag/interior.*`).
-  The reconstruction framework (`Reconstruction::WENO`,
-  `ReconstructionOptions`, the pencil engine with per-cell tables) is
-  step 1 of `TODO-extrusion-reconstructions.md` (pull request #90); its
-  steps 2 to 9 add weight rules, TENO, limiters, block rules and exact
-  Jacobians.
+  Steps 1 to 3 of `TODO-extrusion-reconstructions.md` are in: the
+  reconstruction framework (`Reconstruction::WENO` and `TENO`,
+  `ReconstructionOptions`, `EpsilonScale`, the pencil engine with
+  per-cell tables), the mapped, Z, Z+ and central-upwind weights, TENO
+  and the sixth-order product on pencils. Its steps 4 to 9 add
+  adaptive-order rules, limiters, BVD, block rules and exact Jacobians.
 - Every rule gives the weights `lam` of a linear combination of the cells
   it reads, and everything downstream (action, frozen matrix, matrix-free
   transposes, the mixed operator, boundary fluxes of cut cells) sees only
@@ -510,8 +511,8 @@ struct ReferenceState {
   `mixing_ratio()` and `make_plan()`, the functions step 5 of the
   reconstruction plan also touches; it runs after whichever of the two is
   merged first, rebased on it.
-- Dependencies on that plan: its step 1 (pull request #90) before step 1
-  here; its step 7 before the ratio form on blocks (step 5 here); its
+- Dependencies on that plan: its step 1 before step 1 here (done); its
+  step 7 before the ratio form on blocks (step 5 here); its
   step 8 before the exact Jacobians (step 6 here).
 - Decisions of that plan carried over: time stepping stays in user
   libraries (the study driver has its own loops); exact Jacobians wherever
@@ -612,6 +613,11 @@ adds its results to `FINDINGS.md`:
 Steps 3, 4 and 5 are independent once step 2 is in.
 
 ## N. Open questions, with suggested defaults
+
+Chris asked to start executing the plan on 2026-12-10 without answering
+these individually, so the suggested defaults below are the working
+decisions; any of them can still be changed in review of the step that
+uses it.
 
 1. **Target equilibria.** Rest states only (lake at rest, thermal shallow
    water at rest including GEMINA-DEC's three lakes, hydrostatic

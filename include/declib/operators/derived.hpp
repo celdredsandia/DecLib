@@ -386,7 +386,7 @@ struct LieOptions {
  * @brief The Lie derivative \f$\alpha \mapsto L_X \alpha = d\, i_X \alpha + i_X\, d\alpha\f$ for any interior product scheme.
  *
  * Cartan's formula with the extrusion interior product of any
- * reconstruction: centered, upwind, WENO3 or WENO5. With a WENO
+ * reconstruction: centered, upwind, WENO3, WENO5 or the WENO family. With a WENO
  * reconstruction the weights depend on the form, so \f$L_X\f$ is a
  * NonlinearOperator in \f$\alpha\f$ for a fixed vector field \f$X\f$;
  * with the centered and upwind reconstructions it is linear, and

@@ -8,8 +8,9 @@
 //
 // with dims a subset of "123" (default all), mapping "straight" or
 // "twisted" (default straight), N the coarsest grid (three grids N, 2N,
-// 4N; 0 for the defaults), recon one of centered, weno3, weno5 (default
-// all), eps the WENO epsilon coefficient (default 1), grid "periodic"
+// 4N; 0 for the defaults), recon a comma-separated list of reconstruction
+// specs (centered, upwind, weno3, weno5, weno:<order>:<weights>; see
+// recon_spec.hpp; default centered,weno3,weno5), eps the WENO epsilon coefficient (default 1), grid "periodic"
 // (default), "primal" (open box, uniform primal cells) or "dual" (open box,
 // uniform dual cells; 3h/2 primal cells at the walls), "shifted_dual" or
 // "shifted_both" (open box, shifted wall layouts), lengths "unit"
@@ -21,12 +22,14 @@
 // "annulus" (polar or cylindrical coordinates on r in [1, 2], theta in
 // [0, pi/2], with inflow data; grid gives the reference layout, lengths
 // ignored), and stencil "pencil" (default), "block" or "directional" (ExtrusionStencil). On
-// mapped geometries the extrusion runs on the reference grid.
+// mapped geometries the extrusion runs on the reference grid. On open boxes the
+// Lie error of dual-hosted k-forms, k >= 1, prints n/a (see errors()).
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
 #include "mapped_common.hpp"
+#include "recon_spec.hpp"
 
 using namespace declib;
 
@@ -48,17 +51,18 @@ struct Errors {
     Real lie = 0; // L_X alpha
 };
 
-Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstruction recon, int vorder)
+Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, const std::string& recon, int vorder)
 {
     ExtrusionScheme::Options o;
-    o.reconstruction = recon;
-    o.velocity_order = vorder;
     o.weno_epsilon = weno_epsilon;
+    test::apply_recon_spec(recon, o);
+    o.velocity_order = vorder;
     o.stencil = stencil;
     const auto s = ExtrusionScheme::create(o);
     const Real L[3] = {1, aniso ? Real(0.5) : Real(1), aniso ? Real(2) : Real(1)};
     namespace mp = test::mapped;
-    const int width = s->stencil_width() + (periodic ? 0 : 1);
+    // Open boxes: one more cell for the exterior values of d alpha, and 3 for dual-hosted forms.
+    const int width = periodic ? s->stencil_width() : std::max(s->stencil_width() + 1, 3);
     std::shared_ptr<const DiscreteManifold> M;
     const mp::Perturbed P{n, Real(0.1)};
     if (geometry == "perturbed")
@@ -121,19 +125,12 @@ Errors errors(int n, int k, PetscInt N, const GridMapping& m, Rep rep, Reconstru
         lie = V->zeros();
         LieDerivative::create(X, V, s)->apply(a, lie);
     }
-    e.lie = test::diff_max(lie, want_lie) / want_lie.norm_max();
+    // On an open box the reference d R(i_X alpha) of a dual-hosted k-form, k >= 1, does not hold the
+    // de Rham map on the cut cells at the walls (test_inflow.cpp measures that case against the exact
+    // Lie derivative of a constant velocity): no Lie error there.
+    if (!periodic && k >= 1 && V->cells().complex == Complex::Dual) e.lie = -1;
+    else e.lie = test::diff_max(lie, want_lie) / want_lie.norm_max();
     return e;
-}
-
-const char* recon_name(Reconstruction r)
-{
-    switch (r) {
-    case Reconstruction::Centered: return "centered";
-    case Reconstruction::Upwind: return "upwind";
-    case Reconstruction::WENO3: return "weno3";
-    case Reconstruction::WENO5: return "weno5";
-    }
-    return "";
 }
 
 } // namespace
@@ -145,7 +142,7 @@ int main(int argc, char** argv)
         const std::string dims = argc > 1 ? argv[1] : "123";
         const bool twisted = argc > 2 && std::strcmp(argv[2], "twisted") == 0;
         const PetscInt base = argc > 3 ? std::atoi(argv[3]) : 0; // coarsest grid, 0 for the defaults
-        const std::string only = argc > 4 ? argv[4] : "";         // reconstruction to run, empty for all
+        const std::string specs = argc > 4 && argv[4][0] ? argv[4] : "centered,weno3,weno5";
         weno_epsilon = argc > 5 ? std::atof(argv[5]) : 1;
         const std::string grid = argc > 6 ? argv[6] : "periodic";
         periodic = grid == "periodic";
@@ -160,7 +157,7 @@ int main(int argc, char** argv)
         if (geometry == "perturbed" || geometry.rfind("polynomial", 0) == 0) periodic = true;
         if (geometry == "annulus") periodic = false;
         const GridMapping m = twisted ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
-        PetscPrintf(PETSC_COMM_WORLD, "%-3s %-2s %-6s %-9s %-2s | %-28s | %-28s\n", "n", "k", "X", "recon", "u",
+        PetscPrintf(PETSC_COMM_WORLD, "%-3s %-2s %-6s %-14s %-2s | %-28s | %-28s\n", "n", "k", "X", "recon", "u",
                     "i_X alpha: errors, rates", "L_X alpha: errors, rates");
         for (char dc : dims) {
             const int n = dc - '0';
@@ -168,9 +165,8 @@ int main(int argc, char** argv)
             const PetscInt grids[3] = {c0, 2 * c0, 4 * c0};
             for (int k = 0; k <= n; ++k)
                 for (Rep rep : {Rep::Flux, Rep::Vector})
-                    for (Reconstruction r : {Reconstruction::Centered, Reconstruction::WENO3, Reconstruction::WENO5})
+                    for (const std::string& r : test::split_specs(specs))
                         for (int vo : {2, 4, 6}) {
-                            if (!only.empty() && only != recon_name(r)) continue;
                             Errors e[3];
                             for (int g = 0; g < 3; ++g) e[g] = errors(n, k, grids[g], m, rep, r, vo);
                             auto rate = [](Real a, Real b) { return a > 0 && b > 0 ? std::log2(a / b) : 0.0; };
@@ -178,10 +174,12 @@ int main(int argc, char** argv)
                             if (k >= 1)
                                 std::snprintf(ix, sizeof ix, "%.1e %5.2f %5.2f", e[2].ix, rate(e[0].ix, e[1].ix),
                                               rate(e[1].ix, e[2].ix));
-                            std::snprintf(lie, sizeof lie, "%.1e %5.2f %5.2f", e[2].lie, rate(e[0].lie, e[1].lie),
-                                          rate(e[1].lie, e[2].lie));
-                            PetscPrintf(PETSC_COMM_WORLD, "%-3d %-2d %-6s %-9s %-2d | %-28s | %-28s\n", n, k,
-                                        rep_name(rep), recon_name(r), vo, ix, lie);
+                            if (e[2].lie < 0) std::snprintf(lie, sizeof lie, "n/a");
+                            else
+                                std::snprintf(lie, sizeof lie, "%.1e %5.2f %5.2f", e[2].lie, rate(e[0].lie, e[1].lie),
+                                              rate(e[1].lie, e[2].lie));
+                            PetscPrintf(PETSC_COMM_WORLD, "%-3d %-2d %-6s %-14s %-2d | %-28s | %-28s\n", n, k,
+                                        rep_name(rep), r.c_str(), vo, ix, lie);
                         }
         }
     }

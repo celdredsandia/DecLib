@@ -397,6 +397,12 @@ LU of the ``selfp`` approximation (about 20 iterations), and the
    A = dl.MultiOperator([[M1, d.pairing_adjoint() @ M2], [M2 @ d, None]], W)
    uc = s1(x["u"])
 
+The cross-paired collocation star (:ref:`collocation-hodge-star`) has the
+same structure, :math:`\star = s\,P^{-T} M` with the pairing of the
+deconvolutions, so the same block system with its ``mass()`` blocks
+applies (``HodgeOptions::collocation(order)`` in place of the MGD options),
+on periodic axes.
+
 **Eigenproblems.** The spectrum of the Hodge Laplacian
 :math:`\delta d = \pm \star^{-1} d^T \star d` needs no inverse either: it
 is the generalized problem :math:`d^T S\, d\, x = \lambda\, M x` with the
