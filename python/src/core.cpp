@@ -81,6 +81,7 @@ HodgeScheme scheme(const std::string& s)
     if (s == "discrete_geometric") return HodgeScheme::DiscreteGeometric;
     if (s == "metric_averaged") return HodgeScheme::MetricAveraged;
     if (s == "high_order") return HodgeScheme::HighOrder;
+    if (s == "collocation") return HodgeScheme::Collocation;
     throw py::value_error("unknown Hodge scheme " + s);
 }
 
@@ -109,6 +110,24 @@ HodgeOptions hodge_options(const py::dict& d)
             o.galerkin_variant = GalerkinVariant::CrossPaired;
         else
             throw py::value_error("unknown Galerkin variant " + g);
+    }
+    if (d.contains("collocation_variant")) {
+        const auto c = d["collocation_variant"].cast<std::string>();
+        if (c == "cross_paired")
+            o.collocation_variant = CollocationVariant::CrossPaired;
+        else if (c == "mass")
+            o.collocation_variant = CollocationVariant::Mass;
+        else
+            throw py::value_error("unknown collocation variant " + c);
+    }
+    if (d.contains("metric_stencil")) {
+        const auto c = d["metric_stencil"].cast<std::string>();
+        if (c == "averaged")
+            o.metric_stencil = MetricStencil::Averaged;
+        else if (c == "collocated")
+            o.metric_stencil = MetricStencil::Collocated;
+        else
+            throw py::value_error("unknown metric stencil " + c);
     }
     if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
     if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
@@ -1920,6 +1939,9 @@ PYBIND11_MODULE(_core, m)
     py::class_<CrossPairing, std::shared_ptr<CrossPairing>>(m, "CrossPairing")
         .def(py::init([](const PySpace& s, int order) {
             return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, order));
+        }))
+        .def(py::init([](const PySpace& s, const py::dict& options) {
+            return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, hodge_options(options)));
         }))
         .def("pair", [](const CrossPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); })
         .def("matrix", [](const CrossPairing& P) { return PyOp{P.matrix()}; });

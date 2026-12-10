@@ -92,6 +92,15 @@ private:
  * the Galerkin mass matrix. A dual-hosted argument on a bounded grid
  * contributes its natural boundary data through the dual wall functions
  * (at every order) when the form carries them.
+ *
+ * **Collocation star.** With the options of a cross-paired collocation
+ * star (CollocationVariant::CrossPaired) the matrix is the pairing of the
+ * deconvolutions, \f$P = \prod_{a \in A} D_a^T \prod_{a \notin A} D_a\f$
+ * on the cells spanning the axes \f$A\f$ (HodgeStar::cross_pairing()),
+ * in which that star is symmetric,
+ * \f$\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta\f$ with
+ * \f$M\f$ its mass matrix. It is a quadrature of
+ * \f$\int \alpha \wedge \tilde\beta\f$ of the order of the star.
  */
 class CrossPairing {
 public:
@@ -104,6 +113,19 @@ public:
      *         an axis with fewer than order cells.
      */
     [[nodiscard]] static std::shared_ptr<const CrossPairing> create(SpacePtr space, int order = 4);
+    /**
+     * @brief The cross pairing of the cross-paired star of @p options
+     *        between @p space and `space->dual_space()`.
+     * @param space The space of the first argument, primal- or dual-hosted.
+     * @param options A cross-paired star: HodgeScheme::Galerkin with
+     *        GalerkinVariant::CrossPaired (the MGD pairing of its order, as
+     *        create(space, order)) or HodgeScheme::Collocation with
+     *        CollocationVariant::CrossPaired (the pairing of the
+     *        deconvolutions).
+     * @throws TypeError for other options, and as HodgeStar::create() for
+     *         the star of @p options on @p space.
+     */
+    [[nodiscard]] static std::shared_ptr<const CrossPairing> create(SpacePtr space, const HodgeOptions& options);
     /// @brief Space of the first argument.
     [[nodiscard]] const SpacePtr& left() const noexcept;
     /// @brief Space of the second argument, `left()->dual_space()`.
@@ -118,6 +140,7 @@ public:
 
 private:
     CrossPairing(SpacePtr space, int order);
+    CrossPairing(SpacePtr space, const HodgeOptions& options);
     SpacePtr left_;
     SpacePtr right_;
     OpPtr matrix_;     // P, primal to dual
