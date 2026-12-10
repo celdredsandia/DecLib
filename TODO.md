@@ -30,10 +30,13 @@ tested backends with timings.
 
 ## Wedge products involving twisted forms
 
-Only the straight ∧ straight cubical cup product exists. Products of
-straight with twisted forms and of twisted with twisted forms live on
-different complexes and need a design. Chris wants to design these together
-before any code is written.
+Only the straight ∧ straight cubical cup product exists. The plan in
+`TODO-trisk-cup-products.md` covers straight ∧ twisted products (pairing
+adjoints of the cup), twisted ∧ twisted products (Whitney triple forms),
+trace values of products on extended boundary cells, the TRiSK operators
+(R, W derived from R, Q, Phi) with wall closures that keep energy, total
+circulation and PV compatibility, and kinetic energies that avoid the
+Hollingsworth instability. Its open questions await Chris's review.
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,
@@ -422,6 +425,13 @@ Stokes, adjointness, Hodge Laplacian and Poisson convergence) pass on
 simplicial meshes.
 
 ## Interior product refinements
+
+`TODO-extrusion-reconstructions.md` plans a broad comparison of
+non-oscillatory, high-resolution reconstructions for the extrusion (other
+WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
+BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
+with the sixth-order product correction and the exact Jacobians of the
+differentiable rules below; its decisions are in its section N.
 
 - With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
   order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The
