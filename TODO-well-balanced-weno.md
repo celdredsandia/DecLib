@@ -595,7 +595,16 @@ adds its results to `FINDINGS.md`:
    linearization with its lift, transposes, `approximate_jacobian_left`,
    contract, Python; pencils and blocks; tests of properties 1 to 3; the
    study driver with the shallow water cases and the baseline without a
-   reference.
+   reference. **Done** (branch `claude/well-balanced-offset-reference`):
+   the near-dry shore waits for step 4 (face bounds with a reference), and
+   the Lie derivative with a reference throws on forms with cut cells and
+   with the adjoint fiber term. Findings (`FINDINGS.md` section 1): lakes
+   at rest from centre values are steady to round-off for every rule with
+   or without a reference, from the de Rham map `O(h^2)` for every rule;
+   over a step a smooth pulse converges at 1.8 without a reference and 2.0
+   with one (25% smaller error at 200 cells), and with a reference every
+   rule gives the same error (the model's); the second interior product
+   costs 1.7 to 2.1 times a plain apply in 1D.
 2. **Ratio references and supplied faces.** `ReferenceState::carrier` with
    `MixingRatio`, `ReferenceFace::Supplied`; the thermal shallow water and
    Euler cases of the study; `examples/hydrostatic_balance` with both ways

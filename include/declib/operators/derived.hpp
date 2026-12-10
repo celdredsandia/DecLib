@@ -380,6 +380,17 @@ struct LieOptions {
      *        \f$\alpha / \rho\f$. Twisted scalar \f$n\f$-forms only; not with a density.
      */
     MixingRatio mixing_ratio;
+    /**
+     * @brief Reference state \f$\alpha_{\mathrm{ref}}\f$ (see ReferenceState), or none.
+     *        When set, both interior products reconstruct the deviation from
+     *        the reference and add the reference's centered face values:
+     *        \f$L_X \alpha = d\, i_X^{\mathrm{ref}} \alpha + i_X^{\mathrm{ref}}\, d\alpha\f$,
+     *        with \f$d\alpha_{\mathrm{ref}}\f$ the reference of the second term.
+     *        The operator is then affine in \f$\alpha\f$ for the centered and
+     *        upwind reconstructions. Not with LieFiber::Adjoint, a mixing
+     *        ratio, or forms with cut cells (not implemented yet).
+     */
+    ReferenceState reference;
 };
 
 /**
@@ -492,6 +503,21 @@ struct LieOptions {
  * Not on forms hosted on the dual complex of a grid with a non-periodic
  * axis (cut cells).
  *
+ * **Reference state.** With LieOptions::reference = \f$\alpha_{\mathrm{ref}}\f$
+ * both interior products are built with InteriorProduct::create(..., ReferenceState):
+ * \f[
+ *   L_X \alpha = d\,\bigl(i_X^{s}(\alpha - \alpha_{\mathrm{ref}}) + i_X^{c}\alpha_{\mathrm{ref}}\bigr)
+ *     + i_X^{s}(d\alpha - d\alpha_{\mathrm{ref}}) + i_X^{c}\, d\alpha_{\mathrm{ref}},
+ * \f]
+ * with \f$s\f$ the scheme and \f$c\f$ the centered reconstruction. For
+ * \f$\alpha = \alpha_{\mathrm{ref}}\f$ this is the centered Lie derivative of
+ * the reference, whatever the scheme; the scheme's oscillation control
+ * acts on the deviation. \f$d\alpha_{\mathrm{ref}}\f$ is recomputed by apply()
+ * and the Jacobian methods when the reference changes. jacobian() is the
+ * linear part (the weights frozen at the deviation), which is exact for the
+ * centered and upwind reconstructions; composed() then uses
+ * Linearization::Approximate.
+ *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
  */
@@ -513,7 +539,11 @@ public:
      *         grid and @p X is in `space->dual_space()`, for a density
      *         unless @p X is a scalar flux and the density a twisted scalar
      *         \f$n\f$-form on the same manifold, and for an advected density
-     *         unless @p space holds twisted scalar \f$n\f$-forms without cut cells.
+     *         unless @p space holds twisted scalar \f$n\f$-forms without cut cells,
+     *         and for a reference state not in @p space, with natural
+     *         boundary data, with a scheme that is not an ExtrusionScheme or has
+     *         a face bound, with LieFiber::Adjoint, a mixing ratio, or on forms
+     *         with cut cells.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
                                                                      std::shared_ptr<const InteriorScheme> scheme,
@@ -539,7 +569,7 @@ public:
     /// @brief The Picard linearization at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
     /// @brief True for the centered and upwind reconstructions, false for WENO (jacobian() is then Picard); with an
-    ///        advected density true for the centered reconstruction only.
+    ///        advected density true for the centered reconstruction only. A reference state does not change it.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
 
     /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().
@@ -598,6 +628,7 @@ private:
     LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme, LieOptions options);
     void check(const Form& alpha) const;
     void refresh_velocity() const;
+    void refresh_reference() const;
     [[nodiscard]] Linearization kind() const noexcept;
 
     const Form* X_;
@@ -609,6 +640,8 @@ private:
     std::shared_ptr<const InteriorScheme> scheme_;
     std::shared_ptr<const ComposedOperator> G_;
     bool needs_derivative_ = false; // k < n: the i_X d term
+    std::shared_ptr<Form> dref_;    // d alpha_ref, with a reference state and k < n
+    mutable PetscObjectState dref_seen_ = -1;
 };
 
 } // namespace declib

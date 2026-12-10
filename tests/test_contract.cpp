@@ -347,6 +347,36 @@ TEST(Contract, LimitedTransport)
         }
 }
 
+TEST(Contract, ReferenceStates)
+{
+    // Interior products and Lie derivatives whose reconstruction reads the
+    // deviation from a reference state (ReferenceState): the linear part, the
+    // derivative in the vector field and the Lie derivative's Jacobians.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const Form X = test::random_form(XS);
+                for (int k = 0; k <= n; ++k) {
+                    const auto V = M->space(k, primal_of(m));
+                    const Form ref = test::random_form(V), a = test::random_form(V);
+                    for (auto scheme : {ExtrusionScheme::upwind(), ExtrusionScheme::weno(5)}) {
+                        const std::string base = label(n, m, periodic, "k=" + std::to_string(k) + " " + scheme->name());
+                        if (k >= 1) {
+                            const auto ip = InteriorProduct::create(XS, V, scheme, ReferenceState{&ref});
+                            check_linear_contract(ip->linearization(X, a), base + " reference linearization");
+                            check_linear_contract(ip->approximate_jacobian_left(X, a), base + " reference derivative in X");
+                        }
+                        LieOptions lo;
+                        lo.reference.form = &ref;
+                        test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
+                                                       base + " reference Lie derivative");
+                    }
+                }
+            }
+}
+
 TEST(Contract, InflowData)
 {
     // Exterior values make the interior product and the Lie derivative

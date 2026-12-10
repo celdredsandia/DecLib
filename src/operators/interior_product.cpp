@@ -72,22 +72,71 @@ std::string name_number(Real x)
     return buf;
 }
 
+// w = alpha - alpha_ref (the deviation from a reference state): owned
+// values, exterior values (those of alpha minus those of the reference) and
+// the natural boundary data of alpha.
+void deviation_into(const Form& alpha, const Form& ref, Form& w)
+{
+    if (ref.has_boundary_values())
+        throw Error("InteriorProduct: a reference state with natural boundary data is not supported");
+    DECLIB_PETSC(VecWAXPY(w.global_vec(), -1, ref.global_vec(), alpha.global_vec()));
+    if (alpha.has_exterior_values() || ref.has_exterior_values()) {
+        Vec e = w.exterior_vec_mut();
+        if (alpha.has_exterior_values())
+            DECLIB_PETSC(VecCopy(alpha.exterior_vec(), e));
+        else
+            DECLIB_PETSC(VecSet(e, 0));
+        if (ref.has_exterior_values()) DECLIB_PETSC(VecAXPY(e, -1, ref.exterior_vec()));
+    } else {
+        w.clear_exterior_values();
+    }
+    w.copy_boundary_values_from(alpha);
+}
+
+// The deviation of a form held by reference from a reference state, as a
+// form of its own (stable address), recomputed when either changes.
+class Deviation {
+public:
+    Deviation(const Form& alpha, const Form& ref) : alpha_(&alpha), ref_(&ref), w_(alpha.space_ptr()->zeros()) {}
+    // The deviation, brought up to date.
+    const Form& get() const
+    {
+        const PetscObjectState s = alpha_->state() + ref_->state();
+        if (s != seen_) {
+            deviation_into(*alpha_, *ref_, w_);
+            seen_ = s;
+        }
+        return w_;
+    }
+    // The form that holds it (not refreshed).
+    const Form& form() const noexcept { return w_; }
+
+private:
+    const Form* alpha_;
+    const Form* ref_;
+    mutable Form w_;
+    mutable PetscObjectState seen_ = -1;
+};
+
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
 // reconstruction frozen at (X, alpha_ref) (any scheme).
 class InFormOp final : public LinearOperator {
 public:
     // `layout`, if given, is the form the operator linearizes at: when it has
     // exterior values, cut dual cells are read as whole cells (as with the
-    // data, which only shift the result).
+    // data, which only shift the result). With `dev` (a reference state),
+    // alpha_ref and layout are its deviation form, refreshed before use.
     InFormOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-             const Form& X, const Form* alpha_ref, const Form* layout = nullptr)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout)
+             const Form& X, const Form* alpha_ref, const Form* layout = nullptr,
+             std::shared_ptr<const Deviation> dev = nullptr)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout), dev_(std::move(dev))
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->right(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
     void apply(const Form& x, Form& y) const override
     {
+        sync();
         if (!ref_)
             kernel_->apply(*X_, x, y, true, false, exterior_layout());
         else
@@ -95,10 +144,12 @@ public:
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        sync();
         kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout());
     }
     Mat assemble(MatType type) const override
     {
+        sync();
         return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout());
     }
     std::string name() const override { return ref_ ? "linearized i_X" : "i_X"; }
@@ -106,11 +157,16 @@ public:
 protected:
     PetscObjectState cache_key() const override
     {
+        sync();
         const Form* car = kernel_->carrier();
         return X_->state() + (ref_ ? ref_->state() : 0) + (layout_ ? layout_->state() : 0) + (car ? car->state() : 0);
     }
 
 private:
+    void sync() const
+    {
+        if (dev_) (void)dev_->get();
+    }
     bool exterior_layout() const { return layout_ && layout_->has_exterior_values(); }
 
     std::shared_ptr<const InteriorProduct> ip_;
@@ -118,6 +174,7 @@ private:
     const Form* X_;
     const Form* ref_;
     const Form* layout_;
+    std::shared_ptr<const Deviation> dev_;
 };
 
 // X -> i_X alpha with alpha fixed (bilinear schemes).
@@ -151,9 +208,10 @@ private:
 // (Xdir, alpha), as an assembled matrix that follows Xdir and alpha.
 class FrozenInVectorOp final : public LinearOperator {
 public:
+    // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
     FrozenInVectorOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-                     const Form& Xdir, const Form& alpha)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), Xdir_(&Xdir), alpha_(&alpha)
+                     const Form& Xdir, const Form& alpha, std::shared_ptr<const Deviation> dev = nullptr)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), Xdir_(&Xdir), alpha_(&alpha), dev_(std::move(dev))
     {
     }
     ~FrozenInVectorOp() override { MatDestroy(&A_); }
@@ -171,12 +229,17 @@ public:
     }
     // Assembled in the requested type rather than converted: some PETSc
     // versions cannot multiply a matrix converted to a Kokkos type.
-    Mat assemble(MatType type) const override { return kernel_->assemble_in_vector(*alpha_, type, Xdir_); }
+    Mat assemble(MatType type) const override
+    {
+        if (dev_) (void)dev_->get();
+        return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
+    }
     std::string name() const override { return "i_(.) alpha (frozen)"; }
 
 private:
     Mat matrix() const
     {
+        if (dev_) (void)dev_->get();
         const Form* car = kernel_->carrier();
         const PetscObjectState s = Xdir_->state() + alpha_->state() + (car ? car->state() : 0);
         if (!A_ || s != seen_) {
@@ -190,6 +253,7 @@ private:
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form *Xdir_, *alpha_;
+    std::shared_ptr<const Deviation> dev_;
     mutable Mat A_ = nullptr;
     mutable PetscObjectState seen_ = -1;
 };
@@ -415,9 +479,9 @@ int ExtrusionScheme::stencil_width() const noexcept
 // ---------------------------------------------------------------- interior product
 
 InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-                                 MixingRatio mixing_ratio)
+                                 MixingRatio mixing_ratio, ReferenceState reference)
     : vector_space_(std::move(vector_space)), form_space_(std::move(form_space)), scheme_(std::move(scheme)),
-      mixing_ratio_(mixing_ratio)
+      mixing_ratio_(mixing_ratio), reference_(reference)
 {
     const DiscreteManifold& M = form_space_->manifold();
     if (&vector_space_->manifold() != &M) throw TypeError("InteriorProduct: spaces on different manifolds");
@@ -467,6 +531,13 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         kernel->set_limiter(lim);
     }
     kernel_ = std::move(kernel);
+    if (reference_.form) {
+        // The reference's face values: the centered reconstruction on pencils, with the scheme's velocity
+        // interpolation, so that both parts sum to one set of face values.
+        reference_kernel_ = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
+            *vector_space_, *form_space_, *range_, velocity, detail::ReconCentered, Real(1),
+            e ? e->options().velocity_order : 2, detail::UpwindSign, Real(0), 0, 0, detail::WeightParams{}));
+    }
 }
 
 std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
@@ -511,13 +582,38 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio));
 }
 
+std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
+                                                               std::shared_ptr<const InteriorScheme> scheme,
+                                                               ReferenceState reference)
+{
+    if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
+    if (!reference.form) return create(std::move(vector_space), std::move(form_space), std::move(scheme));
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
+    if (!e) throw TypeError("InteriorProduct: a reference state needs an ExtrusionScheme, not " + scheme->name());
+    if (e->options().bound != FaceBound::None)
+        throw TypeError("InteriorProduct: face bounds with a reference state are not implemented yet");
+    if (!reference.form->space().same_type_as(*form_space) ||
+        &reference.form->space().manifold() != &form_space->manifold())
+        throw TypeError("InteriorProduct: the reference state must be in the space of the form, " +
+                        to_string(form_space->type()));
+    if (reference.form->has_boundary_values())
+        throw TypeError("InteriorProduct: a reference state with natural boundary data is not supported");
+    return std::shared_ptr<const InteriorProduct>(new InteriorProduct(
+        std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}, reference));
+}
+
 const MixingRatio& InteriorProduct::mixing_ratio() const noexcept { return mixing_ratio_; }
+
+const ReferenceState& InteriorProduct::reference() const noexcept { return reference_; }
 
 VectorRepresentation InteriorProduct::representation() const noexcept { return representation_; }
 
 bool InteriorProduct::is_linear_in_left() const noexcept { return scheme_->is_bilinear(); }
 
-bool InteriorProduct::is_linear_in_right() const noexcept { return scheme_->is_linear_in_form(); }
+bool InteriorProduct::is_linear_in_right() const noexcept
+{
+    return scheme_->is_linear_in_form() && !reference_.form;
+}
 
 OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
 
@@ -526,8 +622,13 @@ OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alph
     if (scheme_->is_bilinear()) return fix_right(alpha);
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
-    return std::make_shared<const FrozenInVectorOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
-                                                    kernel_, X, alpha);
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (!reference_.form) return std::make_shared<const FrozenInVectorOp>(self, kernel_, X, alpha);
+    // The frozen reconstruction of the deviation plus the reference's face values.
+    auto dev = std::make_shared<const Deviation>(alpha, *reference_.form);
+    const OpPtr frozen = std::make_shared<const FrozenInVectorOp>(self, kernel_, X, dev->form(), dev);
+    const OpPtr ref = std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
+    return frozen + ref;
 }
 
 const InteriorScheme& InteriorProduct::scheme() const noexcept { return *scheme_; }
@@ -540,15 +641,31 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     require(out, range_, name(), "output");
-    kernel_->apply(X, alpha, out);
+    if (!reference_.form) {
+        kernel_->apply(X, alpha, out);
+        return;
+    }
+    if (!deviation_) {
+        deviation_ = std::make_unique<Form>(form_space_->zeros());
+        shift_ = std::make_unique<Form>(range_->zeros());
+    }
+    deviation_into(alpha, *reference_.form, *deviation_);
+    kernel_->apply(X, *deviation_, out);
+    reference_kernel_->apply(X, *reference_.form, *shift_);
+    out.axpy(1, *shift_);
 }
 
-std::string InteriorProduct::name() const { return "InteriorProduct(" + scheme_->name() + ")"; }
+std::string InteriorProduct::name() const
+{
+    return "InteriorProduct(" + scheme_->name() + (reference_.form ? ", reference" : "") + ")";
+}
 
 OpPtr InteriorProduct::fix_left(const Form& X) const
 {
     if (!scheme_->is_linear_in_form())
         throw TypeError(name() + ": the scheme is not linear in the form; use linearization(X, alpha)");
+    if (reference_.form)
+        throw TypeError(name() + ": with a reference state the map is affine in the form; use linearization(X, alpha)");
     require(X, vector_space_, name(), "vector field");
     return std::make_shared<const InFormOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
                                             kernel_, X, nullptr);
@@ -567,8 +684,23 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (reference_.form) {
+        auto dev = std::make_shared<const Deviation>(alpha, *reference_.form);
+        const Form* w = &dev->form();
+        return std::make_shared<const InFormOp>(self, kernel_, X, scheme_->is_linear_in_form() ? nullptr : w, w, dev);
+    }
     if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr, &alpha);
     return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha);
+}
+
+Form InteriorProduct::linearization_lift(const Form& X, const Form& alpha) const
+{
+    Form out = range_->zeros();
+    apply(X, alpha, out);
+    Form lin = range_->zeros();
+    linearization(X, alpha)->apply(alpha, lin);
+    out.axpy(-1, lin);
+    return out;
 }
 
 std::shared_ptr<const InteriorProductAdjoint> InteriorProduct::adjoint() const
