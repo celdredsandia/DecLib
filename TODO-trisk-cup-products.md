@@ -360,11 +360,11 @@ q_e^APVM = q_e − τ (u · ∇q)_e
   applied to the flux, divided by the edge depth, as in MPAS) times the
   difference of q between the two S 2-cells sharing the edge's other
   pair of ends.
-- τ, the anticipation time: `ApvmTime::Fixed(tau)` (Ringler et al. use
-  τ = dt/2; DecLib keeps time stepping in user code, so the user passes
-  it) or `ApvmTime::ScaleInvariant(c)`, τ = c |e| / |u_e| (Chen, Gunzburger
-  and Ringler 2011, arXiv:1010.2723), which needs no dt and is the same on
-  every refinement (K.14).
+- τ, the anticipation time, is the scale-invariant choice of Chen,
+  Gunzburger and Ringler (2011, arXiv:1010.2723), τ = c |e| / |u_e| with a
+  user constant c (Chris's decision, K.14): no dt needed, the same on every
+  refinement, consistent with time stepping living in user code. No
+  fixed-τ option.
 - Properties: Q^TE keeps its symmetric factor `(q_e + q_e')/2`, so energy
   stays exact; a uniform q has zero gradient, so `Q(1) = W` and PV
   compatibility hold; potential enstrophy is dissipated at the grid
@@ -374,13 +374,13 @@ q_e^APVM = q_e − τ (u · ∇q)_e
   `Accurate` Q too.
 - Q then depends on u through `q_e^APVM`, so `TriskQ` becomes a
   `NonlinearOperator` of (q̃, u, F̃) with that rule: exact Jacobian
-  (q_e is bilinear in q and u for `Fixed`; the |u| in `ScaleInvariant` is
-  differentiable away from u = 0, with a small regularization), plus a
+  (the |u| in τ is differentiable away from u = 0, with a small
+  regularization), plus a
   frozen-coefficient Picard option, as for `LieDerivative`.
 - Tests: energy exact and enstrophy decreasing for `Apvm` in the shallow
   water tests; `q = 1` kept; total circulation exact with each wall rule;
-  convergence of a smooth PV advection test (APVM is first order in τ, so
-  second order only when τ scales with h). A `TriskPotentialVorticity` helper returns
+  convergence of a smooth PV advection test (APVM adds an O(τ) = O(h) term, so the
+  measured order with `Apvm` is expected to be one). A `TriskPotentialVorticity` helper returns
 `q = η / (R h̃)` as a twisted 0-form (pointwise ratio of two straight
 2-forms, the existing pointwise algebra), and Q is a `BilinearOperator`
 (q̃, x̃) ↦ straight 1-form with exact Jacobians in both arguments.
@@ -736,9 +736,6 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
     boundary pairing term (exact identity with `BoundaryTopologicalPairing`)
     rather than changing the products at walls? *Default: accept and
     document.*
-14. **APVM time scale.** Offer both `Fixed(tau)` (user passes τ, e.g.
-    dt/2) and the scale-invariant `ScaleInvariant(c)` of Chen, Gunzburger
-    and Ringler? Which is the default when `Apvm` is chosen? *Default:
-    both, `ScaleInvariant` default (no dt needed, matching that time
-    stepping lives in user code); `Centered` stays the default edge
-    reconstruction.*
+14. **APVM time scale.** *Decided by Chris (2026-12-09): the
+    scale-invariant τ = c |e| / |u_e| only; `Centered` stays the default
+    edge reconstruction.*
