@@ -343,7 +343,44 @@ handling is in G.
   question (K.6).
 
 `q_e` averages q over the two S 2-cells at the ends of the twisted edge
-partner of e. A `TriskPotentialVorticity` helper returns
+partner of e (`QEdgeReconstruction::Centered`).
+
+**APVM edge reconstruction** (added at Chris's request, 2026-12-09):
+`QEdgeReconstruction::Apvm` replaces the centred edge value by the
+anticipated potential vorticity method of Sadourny and Basdevant (1985),
+as used in TRiSK by Ringler et al. (2010):
+
+```
+q_e^APVM = q_e − τ (u · ∇q)_e
+```
+
+- `(u · ∇q)_e` has two parts: along the twisted edge partner, `u_e` times
+  `(d̃q)_e` divided by its length (q's natural data at wall-edge midpoints
+  close the half edges); across it, the TRiSK tangential velocity (W
+  applied to the flux, divided by the edge depth, as in MPAS) times the
+  difference of q between the two S 2-cells sharing the edge's other
+  pair of ends.
+- τ, the anticipation time: `ApvmTime::Fixed(tau)` (Ringler et al. use
+  τ = dt/2; DecLib keeps time stepping in user code, so the user passes
+  it) or `ApvmTime::ScaleInvariant(c)`, τ = c |e| / |u_e| (Chen, Gunzburger
+  and Ringler 2011, arXiv:1010.2723), which needs no dt and is the same on
+  every refinement (K.14).
+- Properties: Q^TE keeps its symmetric factor `(q_e + q_e')/2`, so energy
+  stays exact; a uniform q has zero gradient, so `Q(1) = W` and PV
+  compatibility hold; potential enstrophy is dissipated at the grid
+  scale, which is its purpose. In the Kelvin wall rule, wall–interior
+  pairs use the APVM value of the interior edge and wall–wall pairs keep
+  the boundary q, so total circulation stays exact. Works with
+  `Accurate` Q too.
+- Q then depends on u through `q_e^APVM`, so `TriskQ` becomes a
+  `NonlinearOperator` of (q̃, u, F̃) with that rule: exact Jacobian
+  (q_e is bilinear in q and u for `Fixed`; the |u| in `ScaleInvariant` is
+  differentiable away from u = 0, with a small regularization), plus a
+  frozen-coefficient Picard option, as for `LieDerivative`.
+- Tests: energy exact and enstrophy decreasing for `Apvm` in the shallow
+  water tests; `q = 1` kept; total circulation exact with each wall rule;
+  convergence of a smooth PV advection test (APVM is first order in τ, so
+  second order only when τ scales with h). A `TriskPotentialVorticity` helper returns
 `q = η / (R h̃)` as a twisted 0-form (pointwise ratio of two straight
 2-forms, the existing pointwise algebra), and Q is a `BilinearOperator`
 (q̃, x̃) ↦ straight 1-form with exact Jacobians in both arguments.
@@ -640,7 +677,8 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 1. Scheme interface, trace boundary values for `CupProduct` on the dual
    complex, `AdjointCup` with tests and docs.
 2. `WhitneyCup` with tests and docs (including the `Ĩ ∧` cochain map).
-3. TRiSK R, W, Q (`EnergyConserving`, `Accurate`), PV helper, `Combinatorial`
+3. TRiSK R, W, Q (`EnergyConserving`, `Accurate`, centred and APVM edge
+   q), PV helper, `Combinatorial`
    and `Metric` Phi with `KineticEnergy` and `MassFlux`, both wall
    closures, the shallow water example.
 4. Hollingsworth kinetic energies (`Blended`, `Hollingsworth`, `Custom`)
@@ -698,3 +736,9 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
     boundary pairing term (exact identity with `BoundaryTopologicalPairing`)
     rather than changing the products at walls? *Default: accept and
     document.*
+14. **APVM time scale.** Offer both `Fixed(tau)` (user passes τ, e.g.
+    dt/2) and the scale-invariant `ScaleInvariant(c)` of Chen, Gunzburger
+    and Ringler? Which is the default when `Apvm` is chosen? *Default:
+    both, `ScaleInvariant` default (no dt needed, matching that time
+    stepping lives in user code); `Centered` stays the default edge
+    reconstruction.*
