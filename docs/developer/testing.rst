@@ -23,10 +23,10 @@ machines with fewer cores.
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
-   algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products, the straight × twisted products
-   (either order) and the Whitney product of twisted forms frozen on either
-   side, every interior
+   algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
+   trace, projections, boundary stars and d, proxies, both cup products,
+   the straight × twisted products (either order) and the Whitney product
+   of twisted forms frozen on either side, every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), and the Lie
@@ -197,6 +197,16 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_mgd_fast_paths.cpp``
+   The fast paths of the Galerkin stars: the Kronecker-product rows on
+   rectilinear grids against the cell loop (orders 2, 4, 6, 1D to 3D,
+   periodic and bounded); the exact tensor-product solves against the
+   Krylov solves and the 1D band factor solves; when the exact solves
+   apply; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   the assembled one (forward, transpose, ``assemble()`` and the inverse,
+   orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
+   periodic map and the annulus with a material), with its ``TypeError``
+   cases (ghost layers too narrow, other schemes).
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
    periodic grids and with walls: the option defaults and names; the type

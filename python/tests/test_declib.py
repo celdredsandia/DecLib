@@ -1329,6 +1329,26 @@ def test_mgd_hodge_star():
     assert math.log2(error(16) / error(32)) > 3.5
 
 
+def test_mgd_matrix_free():
+    # The matrix-free mass star applies the same matrix as the assembled one.
+    m, jac = _perturbed()
+    topo = dl.StagTopology((10, 10), boundary=dl.Boundary.PERIODIC, stencil_width=5)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.mgd(4)
+    hf = dl.HodgeOptions.mgd(4)
+    hf.matrix_free = True
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        a, f = dl.HodgeStar(V, h), dl.HodgeStar(V, hf)
+        x = random_form(V)
+        d = f(x)
+        d -= a(x)
+        assert d.norm("max") < 1e-12 * a(x).norm("max")
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT),
+                     dl.HodgeOptions(dl.HodgeScheme.HIGH_ORDER, matrix_free=True))
+
+
 def test_mgd_cross_paired_star():
     h = dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED)
     h.inverse_rtol = 1e-14

@@ -680,6 +680,22 @@ throws ``TypeError``. With the barycentric dual placement the dual-sourced
 direction still integrates over the images of the reference dual boxes, an
 :math:`O(h^2)` change of the dual cells.
 
+**Matrix-free mass matrix.** With ``HodgeOptions::matrix_free`` (default
+``false``) the star does not store :math:`DM`: each application integrates
+the cells again with a Kokkos kernel (interpolate the source to the
+quadrature points axis by axis, apply the metric and material factors kept
+per point, integrate back against the test functions). It builds several
+times faster and holds far less memory, but each application costs about
+5 to 7 times the flops of the assembled product, and the inverse direction
+is always a CG solve with Jacobi preconditioning (the diagonal of
+:math:`M` is computed by the same kernel), unless the exact tensor-product
+solve of rectilinear grids applies. ``assemble()`` still assembles. The
+ghost layers of the topology must hold the basis functions of the cells a
+rank owns: a stencil width of ``order + 1`` is enough, a narrower one
+throws ``TypeError`` when a function would reach past it. Other schemes
+throw ``TypeError`` with ``matrix_free``. Timings are in
+:doc:`performance-portability`.
+
 **Quadrature.** ``HodgeOptions::quadrature_points`` Gauss points per axis on
 each piece of a cell (0: the default; for the basis of degree :math:`p`,
 order :math:`p + 1`, it is :math:`p + 1` on rectilinear geometries, exact

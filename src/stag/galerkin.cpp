@@ -4,6 +4,7 @@
 #include "stag/galerkin.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <optional>
@@ -142,6 +143,454 @@ Real wrap(const AxisGrid& g, Real x)
 
 } // namespace
 
+// One accumulator block (pair of row and column strata): dense over the
+// column offsets lo + [0, w) per axis for each owned row point (row box
+// extents ext), at offset `off` of the accumulator array.
+struct SfBlock {
+    long off = 0, size = 1;
+    int lo[3] = {0, 0, 0}, w[3] = {1, 1, 1}, ext[3] = {1, 1, 1};
+};
+
+struct SfParams {
+    int n = 1, p = 1, ns = 1, npair = 1;
+    unsigned strata[3] = {0, 0, 0};
+    Real sign[3] = {1, 1, 1};
+    int pair[3][3] = {};
+    SfBlock block[9];
+    int lmax[3] = {1, 1, 1}, pmax[3] = {1, 1, 1};
+};
+
+// Adds the local mass matrices of the cells [begin, end) of `cells` (three
+// axis cell indices per cell) between dof functions into the accumulator
+// blocks of owned rows: per pair of strata, M_fg = sum_pt K_AB(pt) prod_a
+// psi_f,a psi_g,a contracted axis by axis, K at [cell][pt][pair] (pt axis 0
+// fastest, pair = prm.pair[A][B]). The cells of one call must not share a
+// row (one colour), so the additions need no atomics. At most p = 5.
+void sf_accumulate(const SfParams& prm, const SfAxis& ax0, const SfAxis& ax1, const SfAxis& ax2,
+                   const Kokkos::View<const int*, MemSpace>& cells, long begin, long end,
+                   const Kokkos::View<const Real*, MemSpace>& K, long kstride, const Kokkos::View<Real*, MemSpace>& acc)
+{
+    using Policy = Kokkos::TeamPolicy<ExecSpace>;
+    using Scratch = Kokkos::View<Real*, ExecSpace::scratch_memory_space, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+    if (end <= begin) return;
+    constexpr int L = 6; // at most p + 1 functions per axis
+    const int pm = std::max({prm.pmax[0], prm.pmax[1], prm.pmax[2]});
+    const int s0n = prm.lmax[0] * prm.pmax[1] * prm.pmax[2];
+    const int s1n = prm.lmax[0] * prm.lmax[1] * prm.pmax[2];
+    const int s2n = prm.lmax[2] * prm.pmax[2]; // axis-2 weights
+    const int tn = 6 * pm * L; // psi of both strata on the three axes
+    int nloc = 1;
+    for (int a = 0; a < prm.n; ++a) nloc *= (prm.p + 1);
+    const int mn = nloc * nloc; // local block
+    const std::size_t bytes = Scratch::shmem_size(s0n) + Scratch::shmem_size(s1n) + Scratch::shmem_size(s2n) +
+                              Scratch::shmem_size(tn) + Scratch::shmem_size(mn);
+    Policy policy(static_cast<int>(end - begin), 1);
+    policy.set_scratch_size(1, Kokkos::PerTeam(bytes));
+    const SfParams P = prm;
+    const SfAxis a0 = ax0, a1 = ax1, a2 = ax2;
+    Kokkos::parallel_for(
+        "declib::galerkin_sum_factorization", policy, KOKKOS_LAMBDA(const Policy::member_type& team) {
+            const long c = begin + team.league_rank();
+            Scratch sf0(team.team_scratch(1), s0n), sf1(team.team_scratch(1), s1n), w2(team.team_scratch(1), s2n),
+                tb(team.team_scratch(1), tn), ml(team.team_scratch(1), mn);
+            const SfAxis* A[3] = {&a0, &a1, &a2};
+            const int ci[3] = {cells(3 * c), cells(3 * c + 1), cells(3 * c + 2)};
+            const int np[3] = {a0.npt(ci[0]), a1.npt(ci[1]), a2.npt(ci[2])};
+            const Real* Kc = K.data() + c * kstride;
+            for (int ia = 0; ia < P.ns; ++ia)
+                for (int ib = ia; ib < P.ns; ++ib) {
+                    const SfBlock& bd = P.block[ia * P.ns + ib]; // rows of A, columns of B
+                    const SfBlock& bm = P.block[ib * P.ns + ia]; // rows of B, columns of A
+                    const bool mirror = ia != ib;
+                    int la[3], lb[3];
+                    // Per axis: psi tables, row offsets (-1: not an owned
+                    // dof row), column flags and column offsets.
+                    int rA[3][L], rB[3][L], cA[3][L], cB[3][L], oD[3][L * L], oM[3][L * L];
+                    Real* pA[3];
+                    Real* pB[3];
+                    long rs_d = 1, rs_m = 1, ws_d = 1, ws_m = 1;
+                    for (int a = 0; a < 3; ++a) {
+                        const SfAxis& x = *A[a];
+                        const int ka = (P.strata[ia] >> a) & 1u, kb = (P.strata[ib] >> a) & 1u;
+                        la[a] = a < P.n ? (ka ? P.p : P.p + 1) : 1;
+                        lb[a] = a < P.n ? (kb ? P.p : P.p + 1) : 1;
+                        pA[a] = &tb((2 * a) * pm * L);
+                        pB[a] = &tb((2 * a + 1) * pm * L);
+                        for (int q = 0; q < np[a]; ++q) {
+                            for (int l = 0; l < la[a]; ++l) pA[a][q * L + l] = x.tab(((ci[a] * 2 + ka) * x.pmax + q) * x.p1 + l);
+                            for (int m = 0; m < lb[a]; ++m) pB[a][q * L + m] = x.tab(((ci[a] * 2 + kb) * x.pmax + q) * x.p1 + m);
+                        }
+                        const int fa = (ci[a] * 2 + ka) * x.p1, fb = (ci[a] * 2 + kb) * x.p1;
+                        for (int l = 0; l < la[a]; ++l) {
+                            rA[a][l] = x.rowc(fa + l) < 0 ? -1 : static_cast<int>(x.rowc(fa + l) * rs_d);
+                            cA[a][l] = x.dof(fa + l);
+                        }
+                        for (int m = 0; m < lb[a]; ++m) {
+                            rB[a][m] = x.rowc(fb + m) < 0 ? -1 : static_cast<int>(x.rowc(fb + m) * rs_m);
+                            cB[a][m] = x.dof(fb + m);
+                        }
+                        for (int l = 0; l < la[a]; ++l)
+                            for (int m = 0; m < lb[a]; ++m) {
+                                const int d = x.raw(fb + m) - x.raw(fa + l);
+                                oD[a][l * L + m] = static_cast<int>((d - bd.lo[a]) * ws_d);
+                                oM[a][m * L + l] = static_cast<int>((-d - bm.lo[a]) * ws_m);
+                            }
+                        rs_d *= bd.ext[a];
+                        rs_m *= bm.ext[a];
+                        ws_d *= bd.w[a];
+                        ws_m *= bm.w[a];
+                    }
+                    const int pr = P.pair[ia][ib];
+                    const int L0 = la[0] * lb[0], L1 = la[1] * lb[1];
+                    // Axis 0: sf0[(l0 m0)][q1][q2].
+                    for (int i = 0; i < L0 * np[1] * np[2]; ++i) sf0(i) = 0;
+                    for (int q2 = 0; q2 < np[2]; ++q2)
+                        for (int q1 = 0; q1 < np[1]; ++q1)
+                            for (int q0 = 0; q0 < np[0]; ++q0) {
+                                const Real k = Kc[((q2 * np[1] + q1) * np[0] + q0) * P.npair + pr];
+                                if (k == 0) continue;
+                                const Real* ya = &pA[0][q0 * L];
+                                const Real* yb = &pB[0][q0 * L];
+                                for (int l = 0; l < la[0]; ++l) {
+                                    const Real kl = k * ya[l];
+                                    for (int m = 0; m < lb[0]; ++m) sf0(((l * lb[0] + m) * np[1] + q1) * np[2] + q2) += kl * yb[m];
+                                }
+                            }
+                    // Axis 1: sf1[(l0 m0)][(l1 m1)][q2].
+                    for (int i = 0; i < L0 * L1 * np[2]; ++i) sf1(i) = 0;
+                    for (int i0 = 0; i0 < L0; ++i0)
+                        for (int q1 = 0; q1 < np[1]; ++q1) {
+                            const Real* in = &sf0((i0 * np[1] + q1) * np[2]);
+                            for (int l = 0; l < la[1]; ++l)
+                                for (int m = 0; m < lb[1]; ++m) {
+                                    const Real w = pA[1][q1 * L + l] * pB[1][q1 * L + m];
+                                    Real* out = &sf1((i0 * L1 + l * lb[1] + m) * np[2]);
+                                    for (int q2 = 0; q2 < np[2]; ++q2) out[q2] += w * in[q2];
+                                }
+                        }
+                    // Axis 2 into the local block ml[(l0 m0)][(l1 m1)][(l2 m2)], as a
+                    // product with the axis-2 weights w2[q2][(l2 m2)].
+                    const int L2 = la[2] * lb[2];
+                    for (int l = 0; l < la[2]; ++l)
+                        for (int m = 0; m < lb[2]; ++m)
+                            for (int q2 = 0; q2 < np[2]; ++q2)
+                                w2(q2 * L2 + l * lb[2] + m) = pA[2][q2 * L + l] * pB[2][q2 * L + m];
+                    for (int r = 0; r < L0 * L1; ++r) {
+                        Real* out = &ml(r * L2);
+                        for (int i2 = 0; i2 < L2; ++i2) out[i2] = 0;
+                        const Real* in = &sf1(r * np[2]);
+                        for (int q2 = 0; q2 < np[2]; ++q2) {
+                            const Real a = in[q2];
+                            const Real* w = &w2(q2 * L2);
+                            for (int i2 = 0; i2 < L2; ++i2) out[i2] += a * w[i2];
+                        }
+                    }
+                    const int nfa = la[0] * la[1] * la[2], nfb = lb[0] * lb[1] * lb[2];
+                    auto mloc = [&](int l0, int l1, int l2, int m0, int m1, int m2) {
+                        return ml(((l0 * lb[0] + m0) * L1 + l1 * lb[1] + m1) * L2 + l2 * lb[2] + m2);
+                    };
+                    // Rows of A (columns of B), then for distinct strata rows of B
+                    // (columns of A), row by row.
+                    const Real sa = P.sign[ia], sb = P.sign[ib];
+                    for (int f = 0; f < nfa; ++f) {
+                        const int l0 = f % la[0], l1 = (f / la[0]) % la[1], l2 = f / (la[0] * la[1]);
+                        if (rA[0][l0] < 0 || rA[1][l1] < 0 || rA[2][l2] < 0) continue;
+                        Real* row = &acc(bd.off + (rA[0][l0] + rA[1][l1] + rA[2][l2]) * bd.size);
+                        for (int g = 0; g < nfb; ++g) {
+                            const int m0 = g % lb[0], m1 = (g / lb[0]) % lb[1], m2 = g / (lb[0] * lb[1]);
+                            if (!cB[0][m0] || !cB[1][m1] || !cB[2][m2]) continue;
+                            row[oD[0][l0 * L + m0] + oD[1][l1 * L + m1] + oD[2][l2 * L + m2]] +=
+                                sa * mloc(l0, l1, l2, m0, m1, m2);
+                        }
+                    }
+                    if (!mirror) continue;
+                    for (int g = 0; g < nfb; ++g) {
+                        const int m0 = g % lb[0], m1 = (g / lb[0]) % lb[1], m2 = g / (lb[0] * lb[1]);
+                        if (rB[0][m0] < 0 || rB[1][m1] < 0 || rB[2][m2] < 0) continue;
+                        Real* row = &acc(bm.off + (rB[0][m0] + rB[1][m1] + rB[2][m2]) * bm.size);
+                        for (int f = 0; f < nfa; ++f) {
+                            const int l0 = f % la[0], l1 = (f / la[0]) % la[1], l2 = f / (la[0] * la[1]);
+                            if (!cA[0][l0] || !cA[1][l1] || !cA[2][l2]) continue;
+                            row[oM[0][m0 * L + l0] + oM[1][m1 * L + l1] + oM[2][m2 * L + l2]] +=
+                                sb * mloc(l0, l1, l2, m0, m1, m2);
+                        }
+                    }
+                }
+        });
+}
+
+namespace {
+
+// Scratch sizes of the matrix-free kernels: the interpolated values of every
+// stratum, two contraction buffers and the local coefficients.
+struct MfSizes {
+    int ppc, buf, loc;
+};
+
+MfSizes mf_sizes(const GalerkinMassKernel& k)
+{
+    MfSizes z{1, 1, 1};
+    const int pm = std::max({k.pmax[0], k.pmax[1], k.pmax[2], k.p + 1});
+    for (int a = 0; a < 3; ++a) z.ppc *= k.pmax[a];
+    for (int a = 0; a < k.n; ++a) {
+        z.buf *= pm;
+        z.loc *= k.p + 1;
+    }
+    return z;
+}
+
+} // namespace
+
+void GalerkinMassKernel::apply(const Kokkos::View<const Scalar*, MemSpace>& in, const Kokkos::View<Scalar*, MemSpace>& out,
+                               bool transpose) const
+{
+    using Policy = Kokkos::TeamPolicy<ExecSpace>;
+    using Scratch = Kokkos::View<Real*, ExecSpace::scratch_memory_space, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+    const MfSizes z = mf_sizes(*this);
+    const std::size_t bytes = Scratch::shmem_size(static_cast<std::size_t>(ns * z.ppc)) + 2 * Scratch::shmem_size(z.buf) +
+                              Scratch::shmem_size(z.loc) + Scratch::shmem_size(z.ppc);
+    const SfAxis a0 = ax[0], a1 = ax[1], a2 = ax[2];
+    const auto cl = cells;
+    const auto Kv = K;
+    const long ks = kstride;
+    const stag::detail::LocalLayout gl = transpose ? yl : xl, sl = transpose ? xl : yl;
+    struct Small {
+        int n, p, ns, npair, ncomp, ppc;
+        unsigned strata[3];
+        Real gsign[3], ssign[3];
+        int pair[3][3];
+        int gslot[3][stag::detail::max_components], sslot[3][stag::detail::max_components];
+    } P{};
+    P.n = n;
+    P.p = p;
+    P.ns = ns;
+    P.npair = npair;
+    P.ncomp = ncomp;
+    P.ppc = z.ppc;
+    for (int i = 0; i < ns; ++i) {
+        P.strata[i] = strata[i];
+        P.gsign[i] = transpose ? sign[i] : 1;
+        P.ssign[i] = transpose ? 1 : sign[i];
+        for (int j = 0; j < 3; ++j) P.pair[i][j] = pair[i][j];
+        for (int c = 0; c < ncomp; ++c) {
+            P.gslot[i][c] = transpose ? yslot[i][c] : xslot[i][c];
+            P.sslot[i][c] = transpose ? xslot[i][c] : yslot[i][c];
+        }
+    }
+    for (std::size_t g = 0; g + 1 < cstart.size(); ++g) {
+        const long begin = cstart[g], count = cstart[g + 1] - cstart[g];
+        if (count <= 0) continue;
+        Policy policy(static_cast<int>(count), 1);
+        policy.set_scratch_size(1, Kokkos::PerTeam(bytes));
+        Kokkos::parallel_for(
+            "declib::galerkin_mass_apply", policy, KOKKOS_LAMBDA(const Policy::member_type& team) {
+                const long c = begin + team.league_rank();
+                Scratch U(team.team_scratch(1), P.ns * P.ppc), t1(team.team_scratch(1), z.buf),
+                    t2(team.team_scratch(1), z.buf), u(team.team_scratch(1), z.loc), V(team.team_scratch(1), P.ppc);
+                const SfAxis* A[3] = {&a0, &a1, &a2};
+                const int ci[3] = {cl(3 * c), cl(3 * c + 1), cl(3 * c + 2)};
+                const int np[3] = {a0.npt(ci[0]), a1.npt(ci[1]), a2.npt(ci[2])};
+                const Real* Kc = Kv.data() + c * ks;
+                auto psi = [&](int a, int kind, int pt, int l) {
+                    const SfAxis& x = *A[a];
+                    return x.tab(((ci[a] * 2 + kind) * x.pmax + pt) * x.p1 + l);
+                };
+                auto fidx = [&](int a, int kind, int l) { return (ci[a] * 2 + kind) * A[a]->p1 + l; };
+                for (int comp = 0; comp < P.ncomp; ++comp) {
+                    // Interpolate every stratum to the points.
+                    for (int ib = 0; ib < P.ns; ++ib) {
+                        int kb[3], lb[3];
+                        for (int a = 0; a < 3; ++a) {
+                            kb[a] = (P.strata[ib] >> a) & 1u;
+                            lb[a] = a < P.n ? (kb[a] ? P.p : P.p + 1) : 1;
+                        }
+                        for (int m2 = 0; m2 < lb[2]; ++m2)
+                            for (int m1 = 0; m1 < lb[1]; ++m1)
+                                for (int m0 = 0; m0 < lb[0]; ++m0) {
+                                    const int f0 = fidx(0, kb[0], m0), f1 = fidx(1, kb[1], m1), f2 = fidx(2, kb[2], m2);
+                                    Real v = 0;
+                                    if (a0.dof(f0) && a1.dof(f1) && a2.dof(f2))
+                                        v = P.gsign[ib] * in(gl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.gslot[ib][comp]));
+                                    u((m2 * lb[1] + m1) * lb[0] + m0) = v;
+                                }
+                        // t1[m2][m1][q0], t2[m2][q1][q0], U[q2][q1][q0].
+                        for (int m2 = 0; m2 < lb[2]; ++m2)
+                            for (int m1 = 0; m1 < lb[1]; ++m1)
+                                for (int q0 = 0; q0 < np[0]; ++q0) {
+                                    Real v = 0;
+                                    for (int m0 = 0; m0 < lb[0]; ++m0) v += psi(0, kb[0], q0, m0) * u((m2 * lb[1] + m1) * lb[0] + m0);
+                                    t1((m2 * lb[1] + m1) * np[0] + q0) = v;
+                                }
+                        for (int m2 = 0; m2 < lb[2]; ++m2)
+                            for (int q1 = 0; q1 < np[1]; ++q1)
+                                for (int q0 = 0; q0 < np[0]; ++q0) {
+                                    Real v = 0;
+                                    for (int m1 = 0; m1 < lb[1]; ++m1) v += psi(1, kb[1], q1, m1) * t1((m2 * lb[1] + m1) * np[0] + q0);
+                                    t2((m2 * np[1] + q1) * np[0] + q0) = v;
+                                }
+                        for (int q2 = 0; q2 < np[2]; ++q2)
+                            for (int q1 = 0; q1 < np[1]; ++q1)
+                                for (int q0 = 0; q0 < np[0]; ++q0) {
+                                    Real v = 0;
+                                    for (int m2 = 0; m2 < lb[2]; ++m2) v += psi(2, kb[2], q2, m2) * t2((m2 * np[1] + q1) * np[0] + q0);
+                                    U(ib * P.ppc + (q2 * np[1] + q1) * np[0] + q0) = v;
+                                }
+                    }
+                    const int npts = np[0] * np[1] * np[2];
+                    for (int ia = 0; ia < P.ns; ++ia) {
+                        int ka[3], la[3];
+                        for (int a = 0; a < 3; ++a) {
+                            ka[a] = (P.strata[ia] >> a) & 1u;
+                            la[a] = a < P.n ? (ka[a] ? P.p : P.p + 1) : 1;
+                        }
+                        for (int pt = 0; pt < npts; ++pt) {
+                            Real v = 0;
+                            for (int ib = 0; ib < P.ns; ++ib) v += Kc[pt * P.npair + P.pair[ia][ib]] * U(ib * P.ppc + pt);
+                            V(pt) = v;
+                        }
+                        // t2[q0][q1][l2] = sum_q2, t1[q0][l1][l2] = sum_q1, u[l0][l1][l2] = sum_q0.
+                        for (int l2 = 0; l2 < la[2]; ++l2)
+                            for (int q1 = 0; q1 < np[1]; ++q1)
+                                for (int q0 = 0; q0 < np[0]; ++q0) {
+                                    Real v = 0;
+                                    for (int q2 = 0; q2 < np[2]; ++q2) v += psi(2, ka[2], q2, l2) * V((q2 * np[1] + q1) * np[0] + q0);
+                                    t2((l2 * np[1] + q1) * np[0] + q0) = v;
+                                }
+                        for (int l2 = 0; l2 < la[2]; ++l2)
+                            for (int l1 = 0; l1 < la[1]; ++l1)
+                                for (int q0 = 0; q0 < np[0]; ++q0) {
+                                    Real v = 0;
+                                    for (int q1 = 0; q1 < np[1]; ++q1) v += psi(1, ka[1], q1, l1) * t2((l2 * np[1] + q1) * np[0] + q0);
+                                    t1((l2 * la[1] + l1) * np[0] + q0) = v;
+                                }
+                        for (int l2 = 0; l2 < la[2]; ++l2)
+                            for (int l1 = 0; l1 < la[1]; ++l1)
+                                for (int l0 = 0; l0 < la[0]; ++l0) {
+                                    const int f0 = fidx(0, ka[0], l0), f1 = fidx(1, ka[1], l1), f2 = fidx(2, ka[2], l2);
+                                    if (!a0.dof(f0) || !a1.dof(f1) || !a2.dof(f2)) continue;
+                                    Real v = 0;
+                                    for (int q0 = 0; q0 < np[0]; ++q0) v += psi(0, ka[0], q0, l0) * t1((l2 * la[1] + l1) * np[0] + q0);
+                                    out(sl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.sslot[ia][comp])) += P.ssign[ia] * v;
+                                }
+                    }
+                }
+            });
+    }
+    Kokkos::fence();
+}
+
+void GalerkinMassKernel::diagonal(const Kokkos::View<Scalar*, MemSpace>& out) const
+{
+    using Policy = Kokkos::TeamPolicy<ExecSpace>;
+    using Scratch = Kokkos::View<Real*, ExecSpace::scratch_memory_space, Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
+    const MfSizes z = mf_sizes(*this);
+    constexpr int L = 6;
+    const int pm = std::max({pmax[0], pmax[1], pmax[2]});
+    const std::size_t bytes = 2 * Scratch::shmem_size(z.buf) + Scratch::shmem_size(static_cast<std::size_t>(3 * pm * L));
+    const SfAxis a0 = ax[0], a1 = ax[1], a2 = ax[2];
+    const auto cl = cells;
+    const auto Kv = K;
+    const long ks = kstride;
+    const stag::detail::LocalLayout sl = yl;
+    struct Small {
+        int n, p, ns, npair, ncomp, pm;
+        unsigned strata[3];
+        Real sign[3];
+        int pair[3][3];
+        int slot[3][stag::detail::max_components];
+    } P{};
+    P.n = n;
+    P.p = p;
+    P.ns = ns;
+    P.npair = npair;
+    P.ncomp = ncomp;
+    P.pm = pm;
+    for (int i = 0; i < ns; ++i) {
+        P.strata[i] = strata[i];
+        P.sign[i] = sign[i];
+        for (int j = 0; j < 3; ++j) P.pair[i][j] = pair[i][j];
+        for (int c = 0; c < ncomp; ++c) P.slot[i][c] = yslot[i][c];
+    }
+    for (std::size_t g = 0; g + 1 < cstart.size(); ++g) {
+        const long begin = cstart[g], count = cstart[g + 1] - cstart[g];
+        if (count <= 0) continue;
+        Policy policy(static_cast<int>(count), 1);
+        policy.set_scratch_size(1, Kokkos::PerTeam(bytes));
+        Kokkos::parallel_for(
+            "declib::galerkin_mass_diagonal", policy, KOKKOS_LAMBDA(const Policy::member_type& team) {
+                const long c = begin + team.league_rank();
+                Scratch t1(team.team_scratch(1), z.buf), t2(team.team_scratch(1), z.buf),
+                    sq(team.team_scratch(1), 3 * P.pm * L);
+                const SfAxis* A[3] = {&a0, &a1, &a2};
+                const int ci[3] = {cl(3 * c), cl(3 * c + 1), cl(3 * c + 2)};
+                const int np[3] = {a0.npt(ci[0]), a1.npt(ci[1]), a2.npt(ci[2])};
+                const Real* Kc = Kv.data() + c * ks;
+                for (int ia = 0; ia < P.ns; ++ia) {
+                    int ka[3], la[3];
+                    // Per axis: functions with the same storage index (a merged
+                    // wall node) act as one; rep[a][l] is the first of them.
+                    int rep[3][L];
+                    for (int a = 0; a < 3; ++a) {
+                        const SfAxis& x = *A[a];
+                        ka[a] = (P.strata[ia] >> a) & 1u;
+                        la[a] = a < P.n ? (ka[a] ? P.p : P.p + 1) : 1;
+                        const int fa = (ci[a] * 2 + ka[a]) * x.p1;
+                        for (int l = 0; l < la[a]; ++l) {
+                            rep[a][l] = l;
+                            for (int e = 0; e < l; ++e)
+                                if (x.raw(fa + e) == x.raw(fa + l)) {
+                                    rep[a][l] = e;
+                                    break;
+                                }
+                        }
+                        // Squares of the combined functions at the points.
+                        for (int q = 0; q < np[a]; ++q)
+                            for (int l = 0; l < la[a]; ++l) {
+                                if (rep[a][l] != l) continue;
+                                Real v = 0;
+                                for (int e = 0; e < la[a]; ++e)
+                                    if (rep[a][e] == l) v += x.tab(((ci[a] * 2 + ka[a]) * x.pmax + q) * x.p1 + e);
+                                sq((a * P.pm + q) * L + l) = v * v;
+                            }
+                    }
+                    const int pr = P.pair[ia][ia];
+                    for (int l2 = 0; l2 < la[2]; ++l2)
+                        for (int q1 = 0; q1 < np[1]; ++q1)
+                            for (int q0 = 0; q0 < np[0]; ++q0) {
+                                Real v = 0;
+                                if (rep[2][l2] == l2)
+                                    for (int q2 = 0; q2 < np[2]; ++q2)
+                                        v += sq((2 * P.pm + q2) * L + l2) * Kc[((q2 * np[1] + q1) * np[0] + q0) * P.npair + pr];
+                                t2((l2 * np[1] + q1) * np[0] + q0) = v;
+                            }
+                    for (int l2 = 0; l2 < la[2]; ++l2)
+                        for (int l1 = 0; l1 < la[1]; ++l1)
+                            for (int q0 = 0; q0 < np[0]; ++q0) {
+                                Real v = 0;
+                                if (rep[1][l1] == l1)
+                                    for (int q1 = 0; q1 < np[1]; ++q1)
+                                        v += sq((1 * P.pm + q1) * L + l1) * t2((l2 * np[1] + q1) * np[0] + q0);
+                                t1((l2 * la[1] + l1) * np[0] + q0) = v;
+                            }
+                    for (int l2 = 0; l2 < la[2]; ++l2)
+                        for (int l1 = 0; l1 < la[1]; ++l1)
+                            for (int l0 = 0; l0 < la[0]; ++l0) {
+                                if (rep[0][l0] != l0 || rep[1][l1] != l1 || rep[2][l2] != l2) continue;
+                                const int f0 = (ci[0] * 2 + ka[0]) * a0.p1 + l0, f1 = (ci[1] * 2 + ka[1]) * a1.p1 + l1,
+                                          f2 = (ci[2] * 2 + ka[2]) * a2.p1 + l2;
+                                if (!a0.dof(f0) || !a1.dof(f1) || !a2.dof(f2)) continue;
+                                Real v = 0;
+                                for (int q0 = 0; q0 < np[0]; ++q0)
+                                    v += sq(q0 * L + l0) * t1((l2 * la[1] + l1) * np[0] + q0);
+                                for (int comp = 0; comp < P.ncomp; ++comp)
+                                    out(sl.index(a0.raw(f0), a1.raw(f1), a2.raw(f2), P.slot[ia][comp])) += P.sign[ia] * v;
+                            }
+                }
+            });
+    }
+    Kokkos::fence();
+}
+
 int galerkin_default_points(const Geometry& geometry, int p)
 {
     if (stag::axis_grids(geometry)) return p + 1;
@@ -195,7 +644,7 @@ void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y)
 
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
                   const Material* material, GalerkinProxy proxy, MatType type, bool row_signs,
-                  GalerkinBoundary* boundary, bool natural_walls)
+                  GalerkinBoundary* boundary, bool natural_walls, GalerkinMassKernel* kernel)
 {
     const int n = geometry.topology().dimension();
     std::optional<std::array<AxisGrid, 3>> grids = stag::axis_grids(geometry);
@@ -328,11 +777,12 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     // block over the column offsets. Every cell adds its local matrix there,
     // and each nonzero becomes one COO entry (one global index) at the end.
     struct Block {
-        int lo[3] = {0, 0, 0}, w[3] = {1, 1, 1};
+        int lo[3] = {0, 0, 0}, w[3] = {1, 1, 1}, ext[3] = {1, 1, 1};
         std::size_t size = 1; // entries per row point
-        std::vector<Real> v;
+        std::size_t off = 0;  // first entry in the accumulator array
     };
     std::vector<Block> acc(static_cast<std::size_t>(ns * ns));
+    std::size_t acc_total = 0;
     for (int fi = 0; fi < ns; ++fi)
         for (int gi = 0; gi < ns; ++gi) {
             Block& bl = acc[static_cast<std::size_t>(fi * ns + gi)];
@@ -343,10 +793,15 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                 bl.lo[a] = off_lo[a][re][ce];
                 bl.w[a] = off_w[a][re][ce];
                 bl.size *= static_cast<std::size_t>(bl.w[a]);
-                rows *= static_cast<std::size_t>(std::max(box.hi[a] - box.lo[a], 0));
+                bl.ext[a] = std::max(box.hi[a] - box.lo[a], 0);
+                rows *= static_cast<std::size_t>(bl.ext[a]);
             }
-            bl.v.assign(rows * bl.size, 0);
+            bl.off = acc_total;
+            acc_total += rows * bl.size;
         }
+    DECLIB_PETSC(PetscKokkosInitializeCheck());
+    Kokkos::View<Real*, MemSpace> accv("declib::galerkin_accumulators", kernel ? 0 : acc_total);
+    auto acch = Kokkos::create_mirror_view(accv);
     // Separable cells: on a rectilinear geometry without a material the
     // local mass matrix is the tensor product of 1D cell matrices.
     const bool separable = !mapped && !material;
@@ -355,8 +810,6 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     auto m1 = [&](int a, int re, int ce, int l, int m) -> Real& {
         return m1d[static_cast<std::size_t>((((a * 2 + re) * 2 + ce) * (p + 1) + l) * (p + 1) + m)];
     };
-    std::vector<int> raw(static_cast<std::size_t>(3 * nf));
-    std::vector<std::size_t> frowpos(static_cast<std::size_t>(nf));
 
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> vals;
@@ -375,7 +828,7 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     // Separable: the dof part is the tensor product of 1D matrices, one
     // band per axis and pair of function kinds (rows by storage index,
     // wrapped on periodic axes, offset by one for the dual wall rows).
-    if (separable) {
+    if (separable && !kernel) {
         std::vector<Real> band[3][2][2];
         for (int a = 0; a < n; ++a) {
             const AxisBasis& b = B[a];
@@ -404,7 +857,7 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                         const int r[3] = {box.lo[0] + r0, box.lo[1] + r1, box.lo[2] + r2};
                         const Real* row[3] = {nullptr, nullptr, nullptr};
                         for (int a = 0; a < n; ++a) row[a] = bd[a] + static_cast<std::size_t>((r[a] + 1) * bl.w[a]);
-                        Real* out = &bl.v[pos * bl.size];
+                        Real* out = &acch(bl.off + pos * bl.size);
                         const int w0 = bl.w[0], w1 = n > 1 ? bl.w[1] : 1, w2 = n > 2 ? bl.w[2] : 1;
                         std::size_t o = 0;
                         for (int d2 = 0; d2 < w2; ++d2) {
@@ -417,6 +870,114 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     }
         }
     }
+
+    // Metric and material factors K[pt][A][B] (times the quadrature weight)
+    // at the npts points in xi, wq, pcell.
+    auto compute_k = [&](std::size_t npts) {
+        // Metric at the points.
+        J.assign(npts * n * n, 0);
+        if (mapped) {
+            // In batches that stay in cache (a finite-difference Jacobian
+            // evaluates the map at 6 n shifted copies of the points).
+            constexpr std::size_t batch = 2048;
+            for (std::size_t b0 = 0; b0 < npts; b0 += batch) {
+                const std::size_t nb = std::min(batch, npts - b0);
+                mapped->jacobian(std::span<const Real>(&xi[b0 * n], nb * n),
+                                 std::span<Real>(&J[b0 * n * n], nb * n * n));
+            }
+        } else {
+            for (std::size_t pt = 0; pt < npts; ++pt)
+                for (int a = 0; a < n; ++a) J[pt * n * n + a * n + a] = 1;
+        }
+
+        // Material at the points.
+        if (material) {
+            mat.assign(npts * static_cast<std::size_t>(nmat), 0);
+            x.assign(npts * n, 0);
+            if (pwc) {
+                for (std::size_t pt = 0; pt < npts; ++pt)
+                    for (int a = 0; a < n; ++a) {
+                        int c = pcell[pt * n + a];
+                        if (G[a].periodic) c = ((c % G[a].N) + G[a].N) % G[a].N;
+                        x[pt * n + a] = G[a].centre(c);
+                    }
+                if (mapped) {
+                    xc = x;
+                    mapped->map(xc, x);
+                }
+            } else if (mapped) {
+                mapped->map(xi, x);
+            } else {
+                x = xi;
+            }
+            for (std::size_t pt = 0; pt < npts; ++pt) {
+                Real* Kp = &mat[pt * static_cast<std::size_t>(nmat)];
+                material->matrix_at(std::span<const Real>(&x[pt * n], static_cast<std::size_t>(n)),
+                                    std::span<Real>(Kp, static_cast<std::size_t>(nmat)));
+                if (frame) stag::detail::rotate_to_grid_frame(&J[pt * n * n], n, Kp);
+            }
+        }
+
+        // Local mass matrix: K[A][B] per point (metric and material
+        // between the strata), then the basis functions.
+        K.assign(npts * static_cast<std::size_t>(ns * ns), 0);
+        // Pure arithmetic per point (the user callbacks above stay serial).
+        int singular = 0;
+        Kokkos::parallel_reduce(
+            "declib::galerkin_metric_factors",
+            Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>(0, static_cast<long>(npts)),
+            [&](long ipt, int& bad) {
+            const std::size_t pt = static_cast<std::size_t>(ipt);
+            Real* Kp = &K[pt * static_cast<std::size_t>(ns * ns)];
+            const Real* Jp = &J[pt * n * n];
+            const Real det = stag::detail::minor_det(Jp, n, all, all);
+            const Real adet = std::abs(det);
+            // Inverse metric g^{-1} = J^{-1} J^{-T} and the inverse Jacobian.
+            Real Ji[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, gi[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+            for (int b = 0; b < n; ++b) {
+                Real col[3] = {0, 0, 0};
+                col[b] = 1;
+                if (!stag::detail::solve_small(Jp, n, col)) {
+                    bad = 1;
+                    return;
+                }
+                for (int a = 0; a < n; ++a) Ji[a * n + b] = col[a];
+            }
+            for (int a = 0; a < n; ++a)
+                for (int b = 0; b < n; ++b) {
+                    Real sum = 0;
+                    for (int m = 0; m < n; ++m) sum += Ji[a * n + m] * Ji[b * n + m];
+                    gi[a * n + b] = sum;
+                }
+            const Real* w = material ? &mat[pt * static_cast<std::size_t>(nmat)] : nullptr;
+            for (int ia = 0; ia < ns; ++ia)
+                for (int ib = ia; ib < ns; ++ib) {
+                    const unsigned A = strata[ia], Bm = strata[ib];
+                    Real kab;
+                    if (tensor) {
+                        Real sum = 0;
+                        if (proxy == GalerkinProxy::OneForm) {
+                            const int a = std::countr_zero(A), b = std::countr_zero(Bm);
+                            for (int m = 0; m < n; ++m)
+                                for (int l = 0; l < n; ++l) sum += Ji[a * n + m] * w[m * n + l] * Ji[b * n + l];
+                            kab = sum * adet;
+                        } else {
+                            const int a = std::countr_zero(all & ~A), b = std::countr_zero(all & ~Bm);
+                            for (int m = 0; m < n; ++m)
+                                for (int l = 0; l < n; ++l) sum += Jp[m * n + a] * w[m * n + l] * Jp[l * n + b];
+                            kab = ((a + b) % 2 ? -sum : sum) / adet;
+                        }
+                    } else {
+                        kab = stag::detail::minor_det(gi, n, A, Bm) * adet;
+                        if (w) kab *= w[0];
+                    }
+                    Kp[ia * ns + ib] = kab * wq[pt];
+                    Kp[ib * ns + ia] = kab * wq[pt];
+                }
+            },
+            Kokkos::Max<int>(singular));
+        if (singular > 0) throw Error("HodgeStar: the map of the geometry is singular at a quadrature point");
+    };
 
     // Per-axis basis tables of the current cell (non-separable path) and the
     // sum factorization of the local matrix block between strata ia and ib
@@ -490,6 +1051,469 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     }
     };
 
+    // Not separable: the dof part by the sum-factorization kernel over the
+    // cells with an owned dof row, in chunks along the last axis (the
+    // metric factors K are computed on the host and stored per point).
+    if (!separable && !kernel) {
+        int ylo[3][2] = {}, yhi[3][2] = {};
+        for (int a = 0; a < n; ++a)
+            for (int bit = 0; bit < 2; ++bit) {
+                const auto& box = yowned[stag::detail::stratum_index(static_cast<unsigned>(bit) << a, n)];
+                ylo[a][bit] = box.lo[a];
+                yhi[a][bit] = box.hi[a];
+            }
+        if (p > 5) throw Error("galerkin_star: the sum-factorization kernel handles orders up to 6");
+        SfAxis ax[3];
+        std::vector<int> kept[3], colour[3];
+        int ncolour[3] = {1, 1, 1};
+        for (int a = 0; a < 3; ++a) {
+            SfAxis& X = ax[a];
+            if (a >= n) {
+                kept[a] = {0};
+                colour[a] = {0};
+                X.npt = Kokkos::View<int*, MemSpace>("declib::sf_npt", 1);
+                X.tab = Kokkos::View<Real*, MemSpace>("declib::sf_tab", 2);
+                X.raw = Kokkos::View<int*, MemSpace>("declib::sf_raw", 2);
+                X.rowc = Kokkos::View<int*, MemSpace>("declib::sf_rowc", 2);
+                X.dof = Kokkos::View<int*, MemSpace>("declib::sf_dof", 2);
+                Kokkos::deep_copy(X.npt, 1);
+                Kokkos::deep_copy(X.tab, Real(1));
+                Kokkos::deep_copy(X.dof, 1);
+                continue;
+            }
+            const AxisBasis& b = B[a];
+            // Storage index (wrapped; merged wall nodes clamped) and dof flag
+            // of function l of kind `kind` on interval sa.
+            auto fun = [&](int sa, int kind, int l, int& idx, bool& dof) {
+                const int t = b.stencil_start(sa) + l;
+                dof = kind || !(natural && b.extended(t));
+                idx = kind ? b.edge_storage(t) : b.node_storage(t);
+                if (!kind && !natural && b.extended(t)) idx = std::clamp(idx, 0, b.N - 1);
+            };
+            for (int sa : cells[a]) {
+                bool own = false;
+                for (int kind = 0; kind < 2 && !own; ++kind)
+                    for (int l = 0; l < (kind ? p : p + 1); ++l) {
+                        int idx;
+                        bool dof;
+                        fun(sa, kind, l, idx, dof);
+                        const int yb = primal ? kind : 1 - kind;
+                        if (dof && idx >= ylo[a][yb] && idx < yhi[a][yb]) own = true;
+                    }
+                if (own) kept[a].push_back(sa);
+            }
+            // Greedy colouring of the kept cells: cells of one colour write
+            // disjoint owned rows along this axis.
+            {
+                std::vector<std::vector<long>> rows(kept[a].size());
+                for (std::size_t c = 0; c < kept[a].size(); ++c)
+                    for (int kind = 0; kind < 2; ++kind)
+                        for (int l = 0; l < (kind ? p : p + 1); ++l) {
+                            int idx;
+                            bool dof;
+                            fun(kept[a][c], kind, l, idx, dof);
+                            const int yb = primal ? kind : 1 - kind;
+                            if (dof && idx >= ylo[a][yb] && idx < yhi[a][yb]) rows[c].push_back(2L * idx + kind);
+                        }
+                colour[a].assign(kept[a].size(), 0);
+                for (std::size_t c = 0; c < kept[a].size(); ++c) {
+                    std::vector<char> used(kept[a].size() + 1, 0);
+                    for (std::size_t e = 0; e < c; ++e) {
+                        bool clash = false;
+                        for (long r : rows[c])
+                            if (std::find(rows[e].begin(), rows[e].end(), r) != rows[e].end()) clash = true;
+                        if (clash) used[static_cast<std::size_t>(colour[a][e])] = 1;
+                    }
+                    int col = 0;
+                    while (used[static_cast<std::size_t>(col)]) ++col;
+                    colour[a][c] = col;
+                    ncolour[a] = std::max(ncolour[a], col + 1);
+                }
+            }
+            const int nc = static_cast<int>(kept[a].size());
+            X.p1 = p + 1;
+            X.pmax = 1;
+            for (int sa : kept[a]) X.pmax = std::max(X.pmax, cell_pieces(b, sa).npieces * q);
+            const std::size_t nfun = static_cast<std::size_t>(std::max(nc, 1)) * 2 * static_cast<std::size_t>(p + 1);
+            X.npt = Kokkos::View<int*, MemSpace>("declib::sf_npt", static_cast<std::size_t>(std::max(nc, 1)));
+            X.tab = Kokkos::View<Real*, MemSpace>("declib::sf_tab", nfun * static_cast<std::size_t>(X.pmax));
+            X.raw = Kokkos::View<int*, MemSpace>("declib::sf_raw", nfun);
+            X.rowc = Kokkos::View<int*, MemSpace>("declib::sf_rowc", nfun);
+            X.dof = Kokkos::View<int*, MemSpace>("declib::sf_dof", nfun);
+            auto hnpt = Kokkos::create_mirror_view(X.npt);
+            auto htab = Kokkos::create_mirror_view(X.tab);
+            auto hraw = Kokkos::create_mirror_view(X.raw);
+            auto hrowc = Kokkos::create_mirror_view(X.rowc);
+            auto hdof = Kokkos::create_mirror_view(X.dof);
+            Kokkos::deep_copy(htab, Real(0));
+            for (int c = 0; c < nc; ++c) {
+                const int sa = kept[a][static_cast<std::size_t>(c)];
+                const CellAxis cx = cell_pieces(b, sa);
+                hnpt(c) = cx.npieces * q;
+                Real* ph = &phi[0];
+                Real* ed = &edge[0];
+                for (int pt = 0; pt < cx.npieces * q; ++pt) {
+                    const Piece& pc = cx.pieces[pt / q];
+                    b.eval(sa, pc.lo + gx[static_cast<std::size_t>(pt % q)] * (pc.hi - pc.lo), ph, ed);
+                    for (int l = 0; l <= p; ++l) {
+                        htab(((c * 2 + 0) * X.pmax + pt) * X.p1 + l) = ph[l];
+                        if (l < p) htab(((c * 2 + 1) * X.pmax + pt) * X.p1 + l) = ed[l];
+                    }
+                }
+                for (int kind = 0; kind < 2; ++kind)
+                    for (int l = 0; l <= p; ++l) {
+                        const int i = (c * 2 + kind) * X.p1 + l;
+                        hraw(i) = 0;
+                        hrowc(i) = -1;
+                        hdof(i) = 0;
+                        if (kind && l == p) continue;
+                        int idx;
+                        bool dof;
+                        fun(sa, kind, l, idx, dof);
+                        const int yb = primal ? kind : 1 - kind;
+                        hraw(i) = raw_index(a, b.stencil_start(sa) + l, kind != 0);
+                        hdof(i) = dof ? 1 : 0;
+                        if (dof && idx >= ylo[a][yb] && idx < yhi[a][yb]) hrowc(i) = idx - ylo[a][yb];
+                    }
+            }
+            Kokkos::deep_copy(X.npt, hnpt);
+            Kokkos::deep_copy(X.tab, htab);
+            Kokkos::deep_copy(X.raw, hraw);
+            Kokkos::deep_copy(X.rowc, hrowc);
+            Kokkos::deep_copy(X.dof, hdof);
+        }
+
+        SfParams prm;
+        prm.n = n;
+        prm.p = p;
+        prm.ns = ns;
+        int npair = 0;
+        for (int ia = 0; ia < ns; ++ia) {
+            prm.strata[ia] = strata[static_cast<std::size_t>(ia)];
+            prm.sign[ia] = row_signs ? complement_sign(strata[static_cast<std::size_t>(ia)], n) : 1;
+            for (int ib = ia; ib < ns; ++ib) prm.pair[ia][ib] = prm.pair[ib][ia] = npair++;
+        }
+        prm.npair = npair;
+        for (int i = 0; i < ns * ns; ++i) {
+            const Block& bl = acc[static_cast<std::size_t>(i)];
+            SfBlock& sb = prm.block[i];
+            sb.off = static_cast<long>(bl.off);
+            sb.size = static_cast<long>(bl.size);
+            for (int a = 0; a < 3; ++a) {
+                sb.lo[a] = a < n ? bl.lo[a] : 0;
+                sb.w[a] = a < n ? bl.w[a] : 1;
+                sb.ext[a] = a < n ? bl.ext[a] : 1;
+            }
+        }
+        for (int a = 0; a < 3; ++a) {
+            prm.lmax[a] = a < n ? (p + 1) * (p + 1) : 1;
+            prm.pmax[a] = ax[a].pmax;
+        }
+
+        // Chunks of planes of the last axis, at most about 2^20 points each.
+        const int last = n - 1;
+        std::size_t plane = 1, ppc = 1;
+        for (int a = 0; a < n; ++a) {
+            ppc *= static_cast<std::size_t>(ax[a].pmax);
+            if (a != last) plane *= kept[a].size();
+        }
+        const std::size_t per_chunk =
+            std::max<std::size_t>(1, (std::size_t{1} << 16) / std::max<std::size_t>(1, plane * ppc));
+        const long kstride = static_cast<long>(ppc) * npair;
+        CellAxis cxs[3];
+        for (std::size_t z0 = 0; z0 < kept[last].size(); z0 += per_chunk) {
+            const std::size_t z1 = std::min(kept[last].size(), z0 + per_chunk);
+            std::vector<int> clist;
+            std::vector<std::size_t> cbase;
+            std::size_t npts = 0;
+            int lc[3] = {0, 0, 0}, lo3[3] = {0, 0, 0}, hi3[3] = {1, 1, 1};
+            for (int a = 0; a < n; ++a) hi3[a] = static_cast<int>(kept[a].size());
+            lo3[last] = static_cast<int>(z0);
+            hi3[last] = static_cast<int>(z1);
+            // Cells grouped by colour (the tuple of the axis colours).
+            std::vector<std::array<int, 4>> order;
+            for (lc[2] = lo3[2]; lc[2] < hi3[2]; ++lc[2])
+                for (lc[1] = lo3[1]; lc[1] < hi3[1]; ++lc[1])
+                    for (lc[0] = lo3[0]; lc[0] < hi3[0]; ++lc[0]) {
+                        const int col = colour[0][static_cast<std::size_t>(lc[0])] +
+                                        ncolour[0] * (colour[1][static_cast<std::size_t>(lc[1])] +
+                                                      ncolour[1] * colour[2][static_cast<std::size_t>(lc[2])]);
+                        order.push_back({col, lc[0], lc[1], lc[2]});
+                    }
+            std::stable_sort(order.begin(), order.end(),
+                             [](const std::array<int, 4>& x, const std::array<int, 4>& y) { return x[0] < y[0]; });
+            std::vector<long> cstart;
+            for (std::size_t i = 0; i < order.size(); ++i) {
+                if (i == 0 || order[i][0] != order[i - 1][0]) cstart.push_back(static_cast<long>(i));
+                lc[0] = order[i][1];
+                lc[1] = order[i][2];
+                lc[2] = order[i][3];
+                std::size_t np_c = 1;
+                for (int a = 0; a < n; ++a)
+                    np_c *= static_cast<std::size_t>(cell_pieces(B[a], kept[a][static_cast<std::size_t>(lc[a])]).npieces * q);
+                clist.insert(clist.end(), {lc[0], lc[1], lc[2]});
+                cbase.push_back(npts);
+                npts += np_c;
+            }
+            const std::size_t nc = cbase.size();
+            xi.assign(npts * n, 0);
+            wq.assign(npts, 1);
+            pcell.assign(npts * n, 0);
+            for (std::size_t c = 0; c < nc; ++c) {
+                std::size_t ppa[3] = {1, 1, 1}, np_c = 1;
+                for (int a = 0; a < n; ++a) {
+                    cxs[a] = cell_pieces(B[a], kept[a][static_cast<std::size_t>(clist[3 * c + a])]);
+                    ppa[a] = static_cast<std::size_t>(cxs[a].npieces * q);
+                    np_c *= ppa[a];
+                }
+                for (std::size_t pt = 0; pt < np_c; ++pt) {
+                    const std::size_t gp = cbase[c] + pt;
+                    std::size_t r = pt;
+                    for (int a = 0; a < n; ++a) {
+                        const std::size_t ia = r % ppa[a];
+                        r /= ppa[a];
+                        const Piece& pc = cxs[a].pieces[ia / static_cast<std::size_t>(q)];
+                        const int g = static_cast<int>(ia % static_cast<std::size_t>(q));
+                        const Real len = pc.hi - pc.lo;
+                        xi[gp * n + a] = wrap(G[a], pc.lo + gx[static_cast<std::size_t>(g)] * len);
+                        wq[gp] *= gw[static_cast<std::size_t>(g)] * len;
+                        pcell[gp * n + a] = pc.cell;
+                    }
+                }
+            }
+            compute_k(npts);
+            Kokkos::View<Real*, MemSpace> Kd("declib::sf_k", nc * static_cast<std::size_t>(kstride));
+            auto Kh = Kokkos::create_mirror_view(Kd);
+            for (std::size_t c = 0; c < nc; ++c) {
+                const std::size_t np_c = (c + 1 < nc ? cbase[c + 1] : npts) - cbase[c];
+                for (std::size_t pt = 0; pt < np_c; ++pt) {
+                    const Real* Kp = &K[(cbase[c] + pt) * static_cast<std::size_t>(ns * ns)];
+                    for (int ia = 0; ia < ns; ++ia)
+                        for (int ib = ia; ib < ns; ++ib)
+                            Kh(c * static_cast<std::size_t>(kstride) + pt * static_cast<std::size_t>(npair) +
+                               static_cast<std::size_t>(prm.pair[ia][ib])) = Kp[ia * ns + ib];
+                }
+            }
+            Kokkos::deep_copy(Kd, Kh);
+            Kokkos::View<int*, MemSpace> cd("declib::sf_cells", clist.size());
+            auto ch = Kokkos::create_mirror_view(cd);
+            for (std::size_t i = 0; i < clist.size(); ++i) ch(i) = clist[i];
+            Kokkos::deep_copy(cd, ch);
+            cstart.push_back(static_cast<long>(order.size()));
+            for (std::size_t g = 0; g + 1 < cstart.size(); ++g)
+                sf_accumulate(prm, ax[0], ax[1], ax[2], cd, cstart[g], cstart[g + 1], Kd, kstride, accv);
+        }
+        Kokkos::deep_copy(acch, accv);
+    }
+
+    // Matrix-free: the tables, metric factors and colouring of the cells
+    // this rank owns (dual cells by their primal vertex).
+    if (kernel) {
+        if (p > 5) throw Error("galerkin_star: the sum-factorization kernel handles orders up to 6");
+        GalerkinMassKernel& km = *kernel;
+        km = GalerkinMassKernel{};
+        km.n = n;
+        km.p = p;
+        km.ns = ns;
+        km.ncomp = ncomp;
+        km.xl = xl;
+        km.yl = stag::detail::local_layout(ydm);
+        const auto ys = stag::detail::slots_of(ydm, n);
+        int npair = 0;
+        for (int ia = 0; ia < ns; ++ia) {
+            const unsigned A = strata[static_cast<std::size_t>(ia)];
+            km.strata[ia] = A;
+            km.sign[ia] = row_signs ? complement_sign(A, n) : 1;
+            const int si = stag::detail::stratum_index(stratum_of(A), n);
+            for (int c = 0; c < ncomp; ++c) {
+                km.xslot[ia][c] = xs.s[si][c];
+                km.yslot[ia][c] = ys.s[si][c];
+            }
+            for (int ib = ia; ib < ns; ++ib) km.pair[ia][ib] = km.pair[ib][ia] = npair++;
+        }
+        km.npair = npair;
+        std::vector<int> own[3], colour[3];
+        int ncolour[3] = {1, 1, 1};
+        for (int a = 0; a < 3; ++a) {
+            SfAxis& X = km.ax[a];
+            if (a >= n) {
+                own[a] = {0};
+                colour[a] = {0};
+                X.npt = Kokkos::View<int*, MemSpace>("declib::sf_npt", 1);
+                X.tab = Kokkos::View<Real*, MemSpace>("declib::sf_tab", 2);
+                X.raw = Kokkos::View<int*, MemSpace>("declib::sf_raw", 2);
+                X.rowc = Kokkos::View<int*, MemSpace>("declib::sf_rowc", 2);
+                X.dof = Kokkos::View<int*, MemSpace>("declib::sf_dof", 2);
+                Kokkos::deep_copy(X.npt, 1);
+                Kokkos::deep_copy(X.tab, Real(1));
+                Kokkos::deep_copy(X.dof, 1);
+                continue;
+            }
+            const AxisBasis& b = B[a];
+            const int lo = static_cast<int>(c0[a]), hi = static_cast<int>(c0[a] + cm[a]);
+            for (int sa = lo; sa < hi; ++sa) own[a].push_back(sa);
+            if (!primal && !b.periodic && hi == b.N) own[a].push_back(b.N);
+            // Raw indices (local element index) of the dof functions, checked
+            // against the ghost layers of both layouts.
+            auto dof_of = [&](int sa, int kind, int l) {
+                const int t = b.stencil_start(sa) + l;
+                return kind || !(natural && b.extended(t));
+            };
+            const auto& yl = km.yl;
+            std::vector<std::vector<long>> rows(own[a].size());
+            for (std::size_t c = 0; c < own[a].size(); ++c)
+                for (int kind = 0; kind < 2; ++kind)
+                    for (int l = 0; l < (kind ? p : p + 1); ++l) {
+                        if (!dof_of(own[a][c], kind, l)) continue;
+                        const int r = raw_index(a, b.stencil_start(own[a][c]) + l, kind != 0);
+                        if (r < xl.g0[a] || r >= xl.g0[a] + xl.gn[a] || r < yl.g0[a] || r >= yl.g0[a] + yl.gn[a])
+                            throw TypeError("HodgeStar: the matrix-free Galerkin star of order " + std::to_string(p + 1) +
+                                            " needs a topology stencil width of at least " + std::to_string(p + 2) +
+                                            " (stag::Topology options stencil_width)");
+                        rows[c].push_back(2L * r + kind);
+                    }
+            colour[a].assign(own[a].size(), 0);
+            for (std::size_t c = 0; c < own[a].size(); ++c) {
+                std::vector<char> used(own[a].size() + 1, 0);
+                for (std::size_t e = 0; e < c; ++e) {
+                    bool clash = false;
+                    for (long r : rows[c])
+                        if (std::find(rows[e].begin(), rows[e].end(), r) != rows[e].end()) clash = true;
+                    if (clash) used[static_cast<std::size_t>(colour[a][e])] = 1;
+                }
+                int col = 0;
+                while (used[static_cast<std::size_t>(col)]) ++col;
+                colour[a][c] = col;
+                ncolour[a] = std::max(ncolour[a], col + 1);
+            }
+            const int nc = static_cast<int>(own[a].size());
+            X.p1 = p + 1;
+            X.pmax = 1;
+            for (int sa : own[a]) X.pmax = std::max(X.pmax, cell_pieces(b, sa).npieces * q);
+            const std::size_t nfun = static_cast<std::size_t>(std::max(nc, 1)) * 2 * static_cast<std::size_t>(p + 1);
+            X.npt = Kokkos::View<int*, MemSpace>("declib::sf_npt", static_cast<std::size_t>(std::max(nc, 1)));
+            X.tab = Kokkos::View<Real*, MemSpace>("declib::sf_tab", nfun * static_cast<std::size_t>(X.pmax));
+            X.raw = Kokkos::View<int*, MemSpace>("declib::sf_raw", nfun);
+            X.rowc = Kokkos::View<int*, MemSpace>("declib::sf_rowc", nfun);
+            X.dof = Kokkos::View<int*, MemSpace>("declib::sf_dof", nfun);
+            auto hnpt = Kokkos::create_mirror_view(X.npt);
+            auto htab = Kokkos::create_mirror_view(X.tab);
+            auto hraw = Kokkos::create_mirror_view(X.raw);
+            auto hdof = Kokkos::create_mirror_view(X.dof);
+            Kokkos::deep_copy(htab, Real(0));
+            for (int c = 0; c < nc; ++c) {
+                const int sa = own[a][static_cast<std::size_t>(c)];
+                const CellAxis cx = cell_pieces(b, sa);
+                hnpt(c) = cx.npieces * q;
+                for (int pt = 0; pt < cx.npieces * q; ++pt) {
+                    const Piece& pc = cx.pieces[pt / q];
+                    b.eval(sa, pc.lo + gx[static_cast<std::size_t>(pt % q)] * (pc.hi - pc.lo), phi.data(), edge.data());
+                    for (int l = 0; l <= p; ++l) {
+                        htab(((c * 2 + 0) * X.pmax + pt) * X.p1 + l) = phi[static_cast<std::size_t>(l)];
+                        if (l < p) htab(((c * 2 + 1) * X.pmax + pt) * X.p1 + l) = edge[static_cast<std::size_t>(l)];
+                    }
+                }
+                for (int kind = 0; kind < 2; ++kind)
+                    for (int l = 0; l <= p; ++l) {
+                        const int i = (c * 2 + kind) * X.p1 + l;
+                        hraw(i) = 0;
+                        hdof(i) = 0;
+                        if (kind && l == p) continue;
+                        hraw(i) = raw_index(a, b.stencil_start(sa) + l, kind != 0);
+                        hdof(i) = dof_of(sa, kind, l) ? 1 : 0;
+                    }
+            }
+            Kokkos::deep_copy(X.npt, hnpt);
+            Kokkos::deep_copy(X.tab, htab);
+            Kokkos::deep_copy(X.raw, hraw);
+            Kokkos::deep_copy(X.dof, hdof);
+            Kokkos::deep_copy(X.rowc, -1);
+        }
+        std::size_t ppc = 1;
+        for (int a = 0; a < 3; ++a) {
+            km.pmax[a] = km.ax[a].pmax;
+            ppc *= static_cast<std::size_t>(km.ax[a].pmax);
+        }
+        km.kstride = static_cast<long>(ppc) * npair;
+        // Cells grouped by colour.
+        std::vector<std::array<int, 4>> order;
+        int lc[3] = {0, 0, 0};
+        for (lc[2] = 0; lc[2] < static_cast<int>(own[2].size()); ++lc[2])
+            for (lc[1] = 0; lc[1] < static_cast<int>(own[1].size()); ++lc[1])
+                for (lc[0] = 0; lc[0] < static_cast<int>(own[0].size()); ++lc[0])
+                    order.push_back({colour[0][static_cast<std::size_t>(lc[0])] +
+                                         ncolour[0] * (colour[1][static_cast<std::size_t>(lc[1])] +
+                                                       ncolour[1] * colour[2][static_cast<std::size_t>(lc[2])]),
+                                     lc[0], lc[1], lc[2]});
+        std::stable_sort(order.begin(), order.end(),
+                         [](const std::array<int, 4>& u, const std::array<int, 4>& v) { return u[0] < v[0]; });
+        const std::size_t ncell = order.size();
+        km.cells = Kokkos::View<int*, MemSpace>("declib::sf_cells", 3 * ncell);
+        auto ch = Kokkos::create_mirror_view(km.cells);
+        for (std::size_t i = 0; i < ncell; ++i) {
+            if (i == 0 || order[i][0] != order[i - 1][0]) km.cstart.push_back(static_cast<long>(i));
+            for (int a = 0; a < 3; ++a) ch(3 * i + a) = order[i][static_cast<std::size_t>(a + 1)];
+        }
+        km.cstart.push_back(static_cast<long>(ncell));
+        Kokkos::deep_copy(km.cells, ch);
+        // Metric factors, in chunks of about 2^16 points.
+        km.K = Kokkos::View<Real*, MemSpace>("declib::sf_k", std::max<std::size_t>(1, ncell) * ppc * npair);
+        auto Kh = Kokkos::create_mirror_view(km.K);
+        CellAxis cxs[3];
+        for (std::size_t c0i = 0; c0i < ncell;) {
+            std::vector<std::size_t> cbase;
+            std::size_t npts = 0, c1i = c0i;
+            for (; c1i < ncell && npts < (std::size_t{1} << 16); ++c1i) {
+                std::size_t np_c = 1;
+                for (int a = 0; a < n; ++a)
+                    np_c *= static_cast<std::size_t>(
+                        cell_pieces(B[a], own[a][static_cast<std::size_t>(order[c1i][static_cast<std::size_t>(a + 1)])])
+                            .npieces *
+                        q);
+                cbase.push_back(npts);
+                npts += np_c;
+            }
+            xi.assign(npts * n, 0);
+            wq.assign(npts, 1);
+            pcell.assign(npts * n, 0);
+            for (std::size_t c = c0i; c < c1i; ++c) {
+                std::size_t ppa[3] = {1, 1, 1}, np_c = 1;
+                for (int a = 0; a < n; ++a) {
+                    cxs[a] = cell_pieces(B[a], own[a][static_cast<std::size_t>(order[c][static_cast<std::size_t>(a + 1)])]);
+                    ppa[a] = static_cast<std::size_t>(cxs[a].npieces * q);
+                    np_c *= ppa[a];
+                }
+                for (std::size_t pt = 0; pt < np_c; ++pt) {
+                    const std::size_t gp = cbase[c - c0i] + pt;
+                    std::size_t r = pt;
+                    for (int a = 0; a < n; ++a) {
+                        const std::size_t ia = r % ppa[a];
+                        r /= ppa[a];
+                        const Piece& pc = cxs[a].pieces[ia / static_cast<std::size_t>(q)];
+                        const int g = static_cast<int>(ia % static_cast<std::size_t>(q));
+                        const Real len = pc.hi - pc.lo;
+                        xi[gp * n + a] = wrap(G[a], pc.lo + gx[static_cast<std::size_t>(g)] * len);
+                        wq[gp] *= gw[static_cast<std::size_t>(g)] * len;
+                        pcell[gp * n + a] = pc.cell;
+                    }
+                }
+            }
+            compute_k(npts);
+            for (std::size_t c = c0i; c < c1i; ++c) {
+                const std::size_t b0 = cbase[c - c0i];
+                const std::size_t np_c = (c + 1 < c1i ? cbase[c + 1 - c0i] : npts) - b0;
+                for (std::size_t pt = 0; pt < np_c; ++pt)
+                    for (int ia = 0; ia < ns; ++ia)
+                        for (int ib = ia; ib < ns; ++ib)
+                            Kh(c * static_cast<std::size_t>(km.kstride) + pt * static_cast<std::size_t>(npair) +
+                               static_cast<std::size_t>(km.pair[ia][ib])) =
+                                K[(b0 + pt) * static_cast<std::size_t>(ns * ns) + static_cast<std::size_t>(ia * ns + ib)];
+            }
+            c0i = c1i;
+        }
+        Kokkos::deep_copy(km.K, Kh);
+    }
+
     int s[3];
     for (int c2 : cells[2])
         for (int c1 : cells[1])
@@ -513,7 +1537,6 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                         const bool edge_a = (lf.axes >> a) & 1u;
                         idx[a] = edge_a ? B[a].edge_storage(t) : B[a].node_storage(t);
                         if (!edge_a && B[a].extended(t)) ext |= 1u << a;
-                        raw[static_cast<std::size_t>(f * 3 + a)] = raw_index(a, t, edge_a);
                     }
                     const int si = stag::detail::stratum_index(stratum_of(lf.axes), n);
                     if (ext != 0 && !natural) {
@@ -528,15 +1551,6 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     frow[f] = 0;
                     if (ext == 0) {
                         frow[f] = in_box(yowned[si], idx);
-                        if (frow[f]) {
-                            // Position of the row point in the owned box of its stratum.
-                            const auto& box = yowned[si];
-                            std::size_t pos = 0;
-                            for (int a = n - 1; a >= 0; --a)
-                                pos = pos * static_cast<std::size_t>(box.hi[a] - box.lo[a]) +
-                                      static_cast<std::size_t>(idx[a] - box.lo[a]);
-                            frowpos[f] = pos;
-                        }
                         any = any || frow[f];
                         targets.push_back({{idx[0], idx[1], idx[2]}, 1, false});
                         continue;
@@ -571,9 +1585,10 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                 }
                 toff[nf] = static_cast<int>(targets.size());
                 if (!any) continue;
-                // Separable: the dof part is already in the accumulators; only
-                // cells with natural-data columns remain.
-                if (separable && std::all_of(fdof.begin(), fdof.end(), [](char c) { return c != 0; })) continue;
+                // The dof part is already in the accumulators (tensor-product
+                // rows or the sum-factorization kernel); only cells with
+                // natural-data columns remain.
+                if (std::all_of(fdof.begin(), fdof.end(), [](char c) { return c != 0; })) continue;
 
                 CellAxis ax[3];
                 for (int a = 0; a < n; ++a) ax[a] = cell_axis(a, s[a]);
@@ -643,93 +1658,8 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                         }
                     }
 
-                    // Metric at the points.
-                    J.assign(npts * n * n, 0);
-                    if (mapped) {
-                        mapped->jacobian(xi, J);
-                    } else {
-                        for (std::size_t pt = 0; pt < npts; ++pt)
-                            for (int a = 0; a < n; ++a) J[pt * n * n + a * n + a] = 1;
-                    }
-
-                    // Material at the points.
-                    if (material) {
-                        mat.assign(npts * static_cast<std::size_t>(nmat), 0);
-                        x.assign(npts * n, 0);
-                        if (pwc) {
-                            for (std::size_t pt = 0; pt < npts; ++pt)
-                                for (int a = 0; a < n; ++a) {
-                                    int c = pcell[pt * n + a];
-                                    if (G[a].periodic) c = ((c % G[a].N) + G[a].N) % G[a].N;
-                                    x[pt * n + a] = G[a].centre(c);
-                                }
-                            if (mapped) {
-                                xc = x;
-                                mapped->map(xc, x);
-                            }
-                        } else if (mapped) {
-                            mapped->map(xi, x);
-                        } else {
-                            x = xi;
-                        }
-                        for (std::size_t pt = 0; pt < npts; ++pt) {
-                            Real* Kp = &mat[pt * static_cast<std::size_t>(nmat)];
-                            material->matrix_at(std::span<const Real>(&x[pt * n], static_cast<std::size_t>(n)),
-                                                std::span<Real>(Kp, static_cast<std::size_t>(nmat)));
-                            if (frame) stag::detail::rotate_to_grid_frame(&J[pt * n * n], n, Kp);
-                        }
-                    }
-
-                    // Local mass matrix: K[A][B] per point (metric and material
-                    // between the strata), then the basis functions.
                     std::fill(M.begin(), M.end(), Real(0));
-                    K.assign(npts * static_cast<std::size_t>(ns * ns), 0);
-                    for (std::size_t pt = 0; pt < npts; ++pt) {
-                        Real* Kp = &K[pt * static_cast<std::size_t>(ns * ns)];
-                        const Real* Jp = &J[pt * n * n];
-                        const Real det = stag::detail::minor_det(Jp, n, all, all);
-                        const Real adet = std::abs(det);
-                        // Inverse metric g^{-1} = J^{-1} J^{-T} and the inverse Jacobian.
-                        Real Ji[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, gi[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-                        for (int b = 0; b < n; ++b) {
-                            Real col[3] = {0, 0, 0};
-                            col[b] = 1;
-                            if (!stag::detail::solve_small(Jp, n, col))
-                                throw Error("HodgeStar: the map of the geometry is singular at a quadrature point");
-                            for (int a = 0; a < n; ++a) Ji[a * n + b] = col[a];
-                        }
-                        for (int a = 0; a < n; ++a)
-                            for (int b = 0; b < n; ++b) {
-                                Real sum = 0;
-                                for (int m = 0; m < n; ++m) sum += Ji[a * n + m] * Ji[b * n + m];
-                                gi[a * n + b] = sum;
-                            }
-                        const Real* w = material ? &mat[pt * static_cast<std::size_t>(nmat)] : nullptr;
-                        for (int ia = 0; ia < ns; ++ia)
-                            for (int ib = ia; ib < ns; ++ib) {
-                                const unsigned A = strata[ia], Bm = strata[ib];
-                                Real kab;
-                                if (tensor) {
-                                    Real sum = 0;
-                                    if (proxy == GalerkinProxy::OneForm) {
-                                        const int a = std::countr_zero(A), b = std::countr_zero(Bm);
-                                        for (int m = 0; m < n; ++m)
-                                            for (int l = 0; l < n; ++l) sum += Ji[a * n + m] * w[m * n + l] * Ji[b * n + l];
-                                        kab = sum * adet;
-                                    } else {
-                                        const int a = std::countr_zero(all & ~A), b = std::countr_zero(all & ~Bm);
-                                        for (int m = 0; m < n; ++m)
-                                            for (int l = 0; l < n; ++l) sum += Jp[m * n + a] * w[m * n + l] * Jp[l * n + b];
-                                        kab = ((a + b) % 2 ? -sum : sum) / adet;
-                                    }
-                                } else {
-                                    kab = stag::detail::minor_det(gi, n, A, Bm) * adet;
-                                    if (w) kab *= w[0];
-                                }
-                                Kp[ia * ns + ib] = kab * wq[pt];
-                                Kp[ib * ns + ia] = kab * wq[pt];
-                            }
-                    }
+                    compute_k(npts);
                     // Sum factorization per pair of strata: contract the points
                     // axis by axis, M_fg = sum_pt K_AB(pt) prod_a psi_f,a psi_g,a.
                     for (int ia = 0; ia < ns; ++ia)
@@ -747,21 +1677,10 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                     if (!fdof[f]) continue;
                     const Target& rt = targets[static_cast<std::size_t>(toff[f])];
                     const unsigned rT = stratum_of(funcs[f].axes);
-                    const int* rf = &raw[static_cast<std::size_t>(f * 3)];
                     for (int g = 0; g < nf; ++g) {
                         const Real v = fsign[f] * M[static_cast<std::size_t>(f) * nf + g];
                         if (v == 0) continue;
-                        if (fdof[g]) {
-                            if (!frow[f] || separable) continue;
-                            Block& bl = acc[static_cast<std::size_t>(fstratum[f] * ns + fstratum[g])];
-                            const int* rg = &raw[static_cast<std::size_t>(g * 3)];
-                            std::size_t o = 0;
-                            for (int a = n - 1; a >= 0; --a)
-                                o = o * static_cast<std::size_t>(bl.w[a]) +
-                                    static_cast<std::size_t>(rg[a] - rf[a] - bl.lo[a]);
-                            bl.v[frowpos[f] * bl.size + o] += v;
-                            continue;
-                        }
+                        if (fdof[g]) continue;
                         const unsigned cT = stratum_of(funcs[g].axes);
                         const int cs = stag::detail::stratum_index(cT, n);
                         for (int e = toff[g]; e < toff[g + 1]; ++e) {
@@ -776,39 +1695,76 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
                 }
             }
 
-    // One COO entry per nonzero of the accumulators (per component).
-    for (int fi = 0; fi < ns; ++fi) {
-        const unsigned rT = stratum_of(strata[fi]);
-        const auto& box = yowned[stag::detail::stratum_index(rT, n)];
-        int ext[3] = {1, 1, 1};
-        for (int a = 0; a < n; ++a) ext[a] = std::max(box.hi[a] - box.lo[a], 0);
-        for (int gi = 0; gi < ns; ++gi) {
-            const Block& bl = acc[static_cast<std::size_t>(fi * ns + gi)];
-            const unsigned cT = stratum_of(strata[gi]);
-            std::size_t pos = 0;
-            for (int r2 = 0; r2 < ext[2]; ++r2)
-                for (int r1 = 0; r1 < ext[1]; ++r1)
-                    for (int r0 = 0; r0 < ext[0]; ++r0, ++pos) {
-                        const int r[3] = {box.lo[0] + r0, box.lo[1] + r1, box.lo[2] + r2};
-                        const Real* bv = &bl.v[pos * bl.size];
-                        for (std::size_t o = 0; o < bl.size; ++o) {
-                            if (bv[o] == 0) continue;
-                            int col[3] = {0, 0, 0};
-                            std::size_t t = o;
-                            for (int a = 0; a < n; ++a) {
-                                const int d = static_cast<int>(t % static_cast<std::size_t>(bl.w[a])) + bl.lo[a];
-                                t /= static_cast<std::size_t>(bl.w[a]);
-                                col[a] = r[a] + d;
-                                if (B[a].periodic) col[a] = B[a].wrap(col[a]);
-                            }
-                            for (int c = 0; c < ncomp; ++c) {
-                                ri.push_back(yg(rT, r[0], r[1], r[2], c));
-                                ci.push_back(xg(cT, col[0], col[1], col[2], c));
-                                vals.push_back(bv[o]);
-                            }
-                        }
-                    }
-        }
+    // One COO entry per nonzero of the accumulators (per component): count
+    // per row point, then fill, both in parallel on the host.
+    if (!kernel) {
+        using HostRange = Kokkos::RangePolicy<Kokkos::DefaultHostExecutionSpace>;
+        struct Seg {
+            int fi, gi;
+            long first, rows; // first row point of the segment in the global count
+        };
+        std::vector<Seg> segs;
+        long nrows = 0;
+        for (int fi = 0; fi < ns; ++fi)
+            for (int gi = 0; gi < ns; ++gi) {
+                const Block& bl = acc[static_cast<std::size_t>(fi * ns + gi)];
+                const long rows = static_cast<long>(bl.ext[0]) * (n > 1 ? bl.ext[1] : 1) * (n > 2 ? bl.ext[2] : 1);
+                segs.push_back({fi, gi, nrows, rows});
+                nrows += rows;
+            }
+        auto seg_of = [&](long r) {
+            std::size_t k = 0;
+            while (k + 1 < segs.size() && segs[k + 1].first <= r) ++k;
+            return k;
+        };
+        std::vector<long> start(static_cast<std::size_t>(nrows) + 1, 0);
+        Kokkos::parallel_for("declib::galerkin_coo_count", HostRange(0, nrows), [&](long r) {
+            const Seg& sg = segs[seg_of(r)];
+            const Block& bl = acc[static_cast<std::size_t>(sg.fi * ns + sg.gi)];
+            const Real* bv = &acch(bl.off + static_cast<std::size_t>(r - sg.first) * bl.size);
+            long c = 0;
+            for (std::size_t o = 0; o < bl.size; ++o) c += bv[o] != 0;
+            start[static_cast<std::size_t>(r) + 1] = c * ncomp;
+        });
+        for (long r = 0; r < nrows; ++r) start[static_cast<std::size_t>(r) + 1] += start[static_cast<std::size_t>(r)];
+        const std::size_t base = ri.size(), total = static_cast<std::size_t>(start.back());
+        ri.resize(base + total);
+        ci.resize(base + total);
+        vals.resize(base + total);
+        Kokkos::parallel_for("declib::galerkin_coo_fill", HostRange(0, nrows), [&](long rr) {
+            const Seg& sg = segs[seg_of(rr)];
+            const Block& bl = acc[static_cast<std::size_t>(sg.fi * ns + sg.gi)];
+            const unsigned rT = stratum_of(strata[static_cast<std::size_t>(sg.fi)]);
+            const unsigned cT = stratum_of(strata[static_cast<std::size_t>(sg.gi)]);
+            const auto& box = yowned[stag::detail::stratum_index(rT, n)];
+            const long pos = rr - sg.first;
+            int r[3] = {box.lo[0], box.lo[1], box.lo[2]};
+            {
+                long t = pos;
+                for (int a = 0; a < n; ++a) {
+                    r[a] += static_cast<int>(t % bl.ext[a]);
+                    t /= bl.ext[a];
+                }
+            }
+            const Real* bv = &acch(bl.off + static_cast<std::size_t>(pos) * bl.size);
+            std::size_t e = base + static_cast<std::size_t>(start[static_cast<std::size_t>(rr)]);
+            for (std::size_t o = 0; o < bl.size; ++o) {
+                if (bv[o] == 0) continue;
+                int col[3] = {0, 0, 0};
+                std::size_t t = o;
+                for (int a = 0; a < n; ++a) {
+                    const int d = static_cast<int>(t % static_cast<std::size_t>(bl.w[a])) + bl.lo[a];
+                    t /= static_cast<std::size_t>(bl.w[a]);
+                    col[a] = r[a] + d;
+                    if (B[a].periodic) col[a] = B[a].wrap(col[a]);
+                }
+                for (int c = 0; c < ncomp; ++c, ++e) {
+                    ri[e] = yg(rT, r[0], r[1], r[2], c);
+                    ci[e] = xg(cT, col[0], col[1], col[2], c);
+                    vals[e] = bv[o];
+                }
+            }
+        });
     }
     if (boundary) {
         int mine = bnd.vals.empty() ? 0 : 1, some = 0;
@@ -818,6 +1774,7 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
         bnd.any = some != 0;
         *boundary = std::move(bnd);
     }
+    if (kernel) return nullptr;
     return assemble_coo_global(ydm, xdm, ri, ci, vals, type);
 }
 

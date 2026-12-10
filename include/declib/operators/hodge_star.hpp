@@ -389,6 +389,23 @@ struct HodgeOptions {
      */
     int quadrature_points = 0;
     /**
+     * HodgeScheme::Galerkin only: apply the mass matrix without assembling
+     * it. A Kokkos kernel integrates each cell by sum factorization from
+     * the metric and material factors stored at its quadrature points
+     * (built once). The sparse direction applies it (and its transpose);
+     * the inverse direction runs CG on it, preconditioned by Jacobi with
+     * its diagonal, unless the exact tensor-product solve applies (see
+     * inverse_solver) or KSPOptions::preconditioner is set. assemble()
+     * still assembles the matrix. Off by default: the kernel skips the
+     * assembly, which dominates the build at orders 4 and 6, but costs
+     * several times the arithmetic of a sparse matrix-vector product per
+     * application on CPUs, and on curved grids its stored point data can
+     * exceed the matrix. The topology's ghost layers must cover the basis
+     * functions of the cells each rank owns: a stencil width of the order
+     * plus one is enough (TypeError otherwise).
+     */
+    bool matrix_free = false;
+    /**
      * Krylov solver of the inverse direction of a non-diagonal pair
      * (HodgeScheme::HighOrder, HodgeScheme::Galerkin,
      * HodgeScheme::DiscreteGeometric, HodgeScheme::MetricAveraged or
@@ -702,6 +719,7 @@ private:
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
     Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)
+    OpPtr galerkin_mf_;                                 // the same, matrix free (HodgeOptions::matrix_free)
     // Columns of the sparse Galerkin star that read natural data: of this
     // star (sparse direction), or of the sparse star of the range without
     // its row signs (inverse direction, applied to the data of the result).

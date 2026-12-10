@@ -67,7 +67,8 @@ Implemented and tested on CPU (OpenMP backend):
   complexes: one basis per grid joined by the metric-free cross pairing
   (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
   direction, symmetric in the cross pairing, sparse blocks for mixed
-  systems (`examples/mgd_cross_paired_poisson`).
+  systems (`examples/mgd_cross_paired_poisson`). The cell integrals run in a Kokkos kernel; `HodgeOptions::matrix_free`
+  applies the mass matrix without storing it.
 - Collocation Hodge star (`HodgeScheme::Collocation`,
   `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
   geometries, orthogonal or not: the high-order form of

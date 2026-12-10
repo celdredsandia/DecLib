@@ -10,6 +10,7 @@
 #include "declib/geometry/geometry.hpp"
 #include "declib/geometry/material.hpp"
 #include "declib/stag/axis_grid.hpp"
+#include "declib/stag/detail/layout.hpp"
 
 namespace declib::detail {
 
@@ -32,6 +33,51 @@ struct GalerkinBoundary {
 // y += the boundary part of `b` applied to the ghosted local vector
 // `xlocal` of the domain. Collective; does nothing unless b.any.
 void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y);
+
+// Device tables of one axis for the sum-factorized cell integrals, per cell
+// c of the axis's cell list and function kind (0 nodal, 1 edge): basis
+// values at the cell's points, unwrapped storage index (the element index
+// in the ghosted local vector), coordinate of the row in this rank's owned
+// box (-1 when the function is not an owned dof row; assembly only) and
+// whether the function is a dof (not natural data at a wall).
+struct SfAxis {
+    int pmax = 1, p1 = 1;
+    Kokkos::View<int*, MemSpace> npt;  // [c]
+    Kokkos::View<Real*, MemSpace> tab; // [((c * 2 + kind) * pmax + pt) * p1 + l]
+    Kokkos::View<int*, MemSpace> raw;  // [(c * 2 + kind) * p1 + l]
+    Kokkos::View<int*, MemSpace> rowc; // [(c * 2 + kind) * p1 + l]
+    Kokkos::View<int*, MemSpace> dof;  // [(c * 2 + kind) * p1 + l]
+};
+
+// The matrix-free Galerkin mass matrix of galerkin_star() (the dof part):
+// the basis tables of the cells this rank owns (each source cell on one
+// rank), the metric and material factors K_AB at their quadrature points,
+// and a colouring of the cells so that cells of one colour write disjoint
+// entries of the local vector. Built by galerkin_star() with a non-null
+// `kernel` argument.
+struct GalerkinMassKernel {
+    int n = 1, p = 1, ns = 1, npair = 1, ncomp = 1;
+    unsigned strata[3] = {0, 0, 0}; // source strata
+    Real sign[3] = {1, 1, 1};       // row signs (1 without row signs)
+    int pair[3][3] = {};
+    int pmax[3] = {1, 1, 1};
+    SfAxis ax[3];
+    Kokkos::View<int*, MemSpace> cells; // three axis cell indices per cell, grouped by colour
+    std::vector<long> cstart;           // first cell of each colour, and the cell count
+    Kokkos::View<Real*, MemSpace> K;    // [cell][pt][pair]
+    long kstride = 1;
+    stag::detail::LocalLayout xl, yl;   // local layouts of the domain and range
+    int xslot[3][stag::detail::max_components] = {}, yslot[3][stag::detail::max_components] = {};
+
+    // out += S in on ghosted local arrays: S = D M from the domain layout
+    // to the range layout, or with `transpose` S^T = M D from the range
+    // layout to the domain layout. Sum the ghost entries of `out` with
+    // DMLocalToGlobal(..., ADD_VALUES, ...).
+    void apply(const Kokkos::View<const Scalar*, MemSpace>& in, const Kokkos::View<Scalar*, MemSpace>& out,
+               bool transpose) const;
+    // out += the diagonal of D M, in the range layout (ghost entries to sum).
+    void diagonal(const Kokkos::View<Scalar*, MemSpace>& out) const;
+};
 
 // Assembled Galerkin star from k-forms hosted on `source` (dofs in the
 // layout of `xdm`) to the (n-k)-forms of the opposite complex on the same
@@ -75,9 +121,16 @@ void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y);
 // `natural_walls` is true: then its wall nodes read natural data as those
 // of the MGD bases do (the cross-paired star of order 2, whose cross
 // pairing must commute with the dual d).
+//
+// With a non-null `kernel` nothing is assembled (the result is null): the
+// matrix-free data of the dof part go to `kernel` (the boundary columns
+// still go to `boundary`). Throws TypeError when the topology's ghost
+// layers do not cover the basis functions of the owned cells (a stencil
+// width of p + 2 is enough).
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
                   const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true,
-                  GalerkinBoundary* boundary = nullptr, bool natural_walls = false);
+                  GalerkinBoundary* boundary = nullptr, bool natural_walls = false,
+                  GalerkinMassKernel* kernel = nullptr);
 
 // The 1D factor of galerkin_star() on a rectilinear axis without a
 // material: the dense matrix int psi_i psi_j over the axis between the dof

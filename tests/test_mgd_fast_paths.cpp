@@ -137,6 +137,102 @@ TEST(MgdFastPaths, ExactTensorSolvesMatchKrylov)
                     }
 }
 
+// The matrix-free Galerkin star (HodgeOptions::matrix_free) against the
+// assembled one: both directions, the transpose, the natural-data columns,
+// assembly, a material; orders 2, 4 and 6 on rectilinear and mapped grids,
+// periodic and bounded, primal and dual sources, every degree.
+TEST(MgdFastPaths, MatrixFreeMatchesAssembled)
+{
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (int order : {2, 4, 6})
+        for (int n = 1; n <= 3; ++n)
+            for (int geo = 0; geo < 4; ++geo)
+                for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+                    if (n == 3 && (order == 6 || geo == 2 || (order == 4 && geo != 0))) continue; // cost
+                    if (geo == 3 && n == 1) continue;
+                    const int sw = order + 1;
+                    // Every rank holds at least sw cells along each axis.
+                    const PetscInt N = std::max<PetscInt>(order + 2, (n == 1 ? size : (size > 1 ? 2 : 1)) * sw);
+                    std::shared_ptr<const DiscreteManifold> M;
+                    const bool periodic = geo == 0 || geo == 2;
+                    if (geo < 2)
+                        M = test::make_box_manifold(n, {N, N + 1, N}, {1.3, 0.8, 1.1},
+                                                    {periodic, periodic, periodic}, m, sw);
+                    else if (geo == 2)
+                        M = analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                            const Perturbed pm{n, 0.06};
+                            o.map = pm.map();
+                            o.jacobian = pm.jacobian();
+                        }, {N, N, N}, m, sw);
+                    else
+                        M = analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                            annulus(n, o);
+                            o.map = polar(n);
+                        }, {N, N, N}, m, sw);
+                    const Complex host = m == GridMapping::straight_on_primal() ? Complex::Primal : Complex::Dual;
+                    for (int k = 0; k <= n; ++k)
+                        for (bool with_material : {false, true}) {
+                            if (with_material && (k != 0 || geo != 3)) continue;
+                            const std::string what = "order " + std::to_string(order) + " n=" + std::to_string(n) +
+                                                     " geometry " + std::to_string(geo) +
+                                                     (host == Complex::Primal ? " primal" : " dual") +
+                                                     " k=" + std::to_string(k) + (with_material ? " material" : "");
+                            HodgeOptions h = HodgeOptions::mgd(order);
+                            for (auto& sf : h.sparse_from) sf = host;
+                            h.inverse_solver.rtol = 1e-14;
+                            HodgeOptions hf = h;
+                            hf.matrix_free = true;
+                            MaterialPtr w;
+                            if (with_material)
+                                w = Material::from_function(M->geometry().shared_from_this(),
+                                                            [](std::span<const Real> x, std::span<Real> v) {
+                                                                v[0] = 1.5 + 0.5 * std::sin(3 * x[0]);
+                                                            });
+                            const auto V = M->space(k, Orientation::Straight);
+                            const auto A = HodgeStar::create(V, h, w), F = HodgeStar::create(V, hf, w);
+                            const FormFunction g = [](std::span<const Real> x, std::span<Scalar> v) {
+                                for (auto& e : v) e = std::cos(x[0] + 2 * x[x.size() - 1]);
+                            };
+                            Form x = V->from_function(g, test::components_kind(*V));
+                            if (!periodic && host == Complex::Dual)
+                                x.set_boundary_values(BoundaryRegion::all(), g, test::components_kind(*V), Quadrature{6});
+                            const Form ya = (*A)(x), yf = (*F)(x);
+                            EXPECT_LT(test::diff_max(ya, yf), 1e-12 * ya.norm_max()) << what;
+                            const Form r = test::random_form(A->range());
+                            Form ta = V->zeros(), tf = V->zeros();
+                            A->apply_transpose(r, ta);
+                            F->apply_transpose(r, tf);
+                            EXPECT_LT(test::diff_max(ta, tf), 1e-12 * ta.norm_max()) << what;
+                            Mat Ma = A->assemble(MATAIJ), Mf = F->assemble(MATAIJ);
+                            EXPECT_LT(mat_diff(Ma, Mf), 1e-14) << what;
+                            MatDestroy(&Ma);
+                            MatDestroy(&Mf);
+                            // The inverse direction (CG on the kernel unless the exact
+                            // tensor solve applies).
+                            if (n == 3) continue; // cost
+                            const MaterialPtr wr = w ? w->reciprocal() : nullptr;
+                            const auto Ai = HodgeStar::create(A->range(), h, wr), Fi = HodgeStar::create(A->range(), hf, wr);
+                            const Form za = (*Ai)(ya), zf = (*Fi)(ya);
+                            EXPECT_LT(test::diff_max(za, zf), 1e-9 * za.norm_max()) << what;
+                        }
+                }
+}
+
+// The matrix-free star needs ghost layers that cover the basis functions
+// of the owned cells (here periodic images), and the Galerkin scheme.
+TEST(MgdFastPaths, MatrixFreeErrors)
+{
+    const auto M = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 1);
+    HodgeOptions h = HodgeOptions::mgd(4);
+    h.matrix_free = true;
+    EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), h), TypeError);
+    HodgeOptions d = HodgeOptions::high_order(4);
+    d.matrix_free = true;
+    EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), d), TypeError);
+}
+
 // The exact solves need every axis on one rank: true on one rank in every
 // dimension (DMStag leaves the rank counts of missing axes unset), false
 // once an axis is split.
