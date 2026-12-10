@@ -750,6 +750,14 @@ TEST(Contract, CollocationHodgeStars)
                                 check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
                                 if (v == CollocationVariant::CrossPaired && V->cells().complex == Complex::Primal)
                                     check_linear_contract(HodgeStar::create(V, h)->cross_pairing(), L("cross_pairing"));
+                                // The boundary star (both hosts), 2D.
+                                if (n == 2 && k < n) {
+                                    const auto Bs = BoundaryHodgeStar::create(V->boundary_space(), h);
+                                    test::ContractOptions bc;
+                                    bc.assembled = V->cells().complex == Complex::Primal;
+                                    bc.tol = bc.assembled ? 1e-11 : 1e-8;
+                                    check_linear_contract(Bs, L("boundary star"), bc);
+                                }
                             }
                     }
                 }

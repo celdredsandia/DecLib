@@ -5,6 +5,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <petscdmstag.h>
@@ -119,5 +120,23 @@ private:
 // (or M without `row_signs`).
 Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
                      const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true);
+
+// The mass matrix of the collocation star on one boundary face (normal
+// axis nb, low or high wall) for primal boundary kc-cells: the
+// (n-1)-dimensional construction on the face grid with the surface metric,
+// kappa = sqrt(det g_F) det(g_F^{-1})_AB of the tangential axes, read at the
+// face points through grid_jacobian(), and the metric stencil `stencil`.
+// The cells of the face are numbered locally (`cells`: axes and index in
+// the domain grid) and `rows` holds M_F row by row. The whole face is built
+// on every rank that calls it.
+struct FaceCell {
+    unsigned axes = 0;
+    int p[3] = {0, 0, 0};
+};
+struct FaceMass {
+    std::vector<FaceCell> cells;
+    std::vector<std::vector<std::pair<int, Real>>> rows;
+};
+FaceMass collocation_face_mass(const Geometry& geometry, int nb, bool high, int kc, int order, MetricStencil stencil);
 
 } // namespace declib::detail
