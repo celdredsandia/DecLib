@@ -342,7 +342,27 @@ boundary around each boundary vertex, and so on.
    vertex) has one boundary dual piece in each face.
 
 The boundary dual cells are stored in the ghost layer of the form's local
-vector, outside the owned values, so ghost exchanges keep them. Their values
+vector, outside the owned values, so ghost exchanges keep them. Setting
+boundary data also copies them into the ghost region along the other axes
+(periodic images and neighbouring ranks), so a stencil that reads boundary
+data next to a cell owned by another rank sees the same values.
+
+.. _dual-boundary-corner-values:
+
+Where two or three walls meet, the ghost layer also has cells outside the
+box along two or three axes at once (on the box edges and vertices). No
+boundary dual cell lives there, but products such as the cup product read
+them, so setting the boundary data of a dual :math:`k`-form with
+:math:`k \le n-2` fills them too: each such cell gets the value that makes
+the dual exterior derivative of the padded form agree, on the boundary
+pieces that meet it, with the split of the merged boundary dual cell by
+measure, the same split that ``set_boundary_values(g)`` uses. A value on a
+box vertex in 3D comes from the three box-edge segments around it (their
+mean for 0-forms, the smallest values consistent with the three faces for
+1-forms). These cells are not data of their own: they follow from the
+boundary data on the faces.
+
+Their values
 are zero unless they are set with :cpp:func:`declib::Form::set_boundary_values`,
 which applies the de Rham map of a given form on the boundary dual cells of a
 region (with a :cpp:enum:`declib::FieldKind` for degree-1 forms in 2D). Operators read them wherever their stencils reach the boundary, and
@@ -427,6 +447,13 @@ right-hand side (:doc:`solvers`).
 Changing the boundary data of a form changes :cpp:func:`declib::Form::state`,
 so operators that hold the form as a frozen argument rebuild their cached
 matrices.
+
+Products give their dual-hosted results boundary data of their own
+(``BoundaryValues::Trace``, the default of the wedge schemes): the cup
+product on the dual complex evaluates its formula on the extended cells, and
+the straight × twisted product uses the boundary pairing of traces. This
+keeps the Leibniz rule exact next to walls; see :ref:`straight-twisted-products`
+and the wedge product section of :doc:`products`.
 
 Degrees of freedom on the dual complex
 --------------------------------------

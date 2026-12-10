@@ -87,6 +87,11 @@ def test_frozen_products(n):
             w = dl.Wedge(Vk, Vl, dl.CupProduct())
             check_linear(w.fix_left(random_form(Vk, 6)))
             check_linear(w.fix_right(random_form(Vl, 7)))
+            Tl = M.space(l, dl.Orientation.TWISTED)
+            for left, right in ((Vk, Tl), (Tl, Vk)):
+                w = dl.Wedge(left, right, dl.AdjointCup())
+                check_linear(w.fix_left(random_form(left, 8)))
+                check_linear(w.fix_right(random_form(right, 9)))
 
 
 def test_is_identity():

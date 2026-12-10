@@ -12,7 +12,7 @@ Interfaces that are declared but not implemented throw when they are built:
 are diagonal along the grid lines, materials on boundary Hodge stars, the
 diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
+identity, wedge products of two twisted forms, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -30,13 +30,27 @@ tested backends with timings.
 
 ## Wedge products involving twisted forms
 
-Only the straight ∧ straight cubical cup product exists. The plan in
-`TODO-trisk-cup-products.md` covers straight ∧ twisted products (pairing
-adjoints of the cup), twisted ∧ twisted products (Whitney triple forms),
-trace values of products on extended boundary cells, the TRiSK operators
-(R, W derived from R, Q, Phi) with wall closures that keep energy, total
-circulation and PV compatibility, and kinetic energies that avoid the
-Hollingsworth instability. Its open questions await Chris's review.
+The straight ∧ straight cup product (with trace values on the dual complex)
+and the straight ∧ twisted product `AdjointCup` exist. The plan in
+`TODO-trisk-cup-products.md` continues with twisted ∧ twisted products
+(Whitney triple forms), the TRiSK operators (R, W derived from R, Q, Phi)
+with wall closures that keep energy, total circulation and PV compatibility,
+and kinetic energies that avoid the Hollingsworth instability.
+
+Found while adding `AdjointCup`:
+
+- `AdjointCup` with `twisted_on_primal`: rows on primal wall cells leave out
+  the cup terms that read the test form's extended cells, so they are
+  inconsistent where the straight argument is nonzero on dual cells cut by
+  the wall (2D 1∧1: three quarters of the value). Kept, with exact
+  Frobenius (Chris, 2026-12-10): Frobenius fixes every primal row, and
+  attributing those terms to the first interior dual layer made the rows
+  consistent but broke the Leibniz rule.
+- `AdjointCup` with `straight_on_primal`: wall rows are first order (half
+  cells with one-sided sums). Using the boundary data of the twisted
+  argument in the wall rows could recover second order, at the price of a
+  boundary term in Frobenius. The plain variant throws on grids with walls
+  (inconsistent wall rows).
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,

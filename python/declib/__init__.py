@@ -49,11 +49,13 @@ try:
     from declib.manifold import Connection, DiscreteManifold
     from declib.mapping import GridMapping
     from declib.operators import (
+        AdjointCup,
         BilinearOperator,
         BoundaryExteriorDerivative,
         BoundaryHodgeStar,
         BoundaryInnerProduct,
         BoundaryTopologicalPairing,
+        BoundaryValues,
         CovariantExteriorDerivative,
         CrossPairing,
         CupProduct,
@@ -148,6 +150,8 @@ __all__ = [
     "CheckpointFile",
     "Connection",
     "CovariantExteriorDerivative",
+    "AdjointCup",
+    "BoundaryValues",
     "CrossPairing",
     "CupProduct",
     "AxisLayout",

@@ -12,6 +12,7 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
 #include "forms/view_group.hpp"
+#include "stag/boundary.hpp"
 
 namespace declib {
 
@@ -217,12 +218,24 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
     (void)local_vec();
     const FormFunction components = components_of(omega, kind, space_->type(), space_->manifold().dimension());
     space_->manifold().geometry().de_rham_boundary(components, region, *this, quad);
-    boundary_revision_ = next_revision++;
-    has_boundary_ = true;
+    mark_boundary_values_set();
 }
 
 void Form::mark_boundary_values_set()
 {
+    // Operators read boundary data next to their own cells, also across
+    // periodic seams and rank boundaries: give the ghost copies the values.
+    DM dm = space_->dm();
+    PetscBool stag = PETSC_FALSE;
+    DECLIB_PETSC(PetscObjectTypeCompare(reinterpret_cast<PetscObject>(dm), DMSTAG, &stag));
+    if (stag && !space_->is_boundary()) {
+        stag::detail::exchange_boundary_ghosts(dm, local_vec());
+        const int k = space_->type().degree;
+        const int n = space_->manifold().dimension();
+        if (space_->cells().complex == Complex::Dual && k <= n - 2)
+            stag::detail::fill_corner_ghosts(
+                dm, local_vec(), k, space_->manifold().geometry().measure(CellSet{Complex::Dual, k + 1}).local_vec());
+    }
     boundary_revision_ = next_revision++;
     has_boundary_ = true;
 }

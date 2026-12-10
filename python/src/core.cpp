@@ -1449,11 +1449,25 @@ PYBIND11_MODULE(_core, m)
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
-    m.def("Wedge", [](const PySpace& a, const PySpace& b, bool symmetrized, const std::string& fiber) {
-        return PyBilinear{Wedge::create(a.p, b.p,
-                                        CupProduct::create(symmetrized ? CupProduct::Variant::Symmetrized
-                                                                       : CupProduct::Variant::Plain),
-                                        fiber_product(fiber))};
+    // scheme: "cup" or "adjoint-cup"; boundary: "trace" or "none".
+    m.def("Wedge", [](const PySpace& a, const PySpace& b, const std::string& scheme, bool symmetrized,
+                      const std::string& boundary, const std::string& fiber) {
+        const auto v = symmetrized ? CupProduct::Variant::Symmetrized : CupProduct::Variant::Plain;
+        BoundaryValues bv;
+        if (boundary == "trace")
+            bv = BoundaryValues::Trace;
+        else if (boundary == "none")
+            bv = BoundaryValues::None;
+        else
+            throw TypeError("unknown boundary values policy '" + boundary + "'");
+        std::shared_ptr<const WedgeScheme> s;
+        if (scheme == "cup")
+            s = CupProduct::create(v, bv);
+        else if (scheme == "adjoint-cup")
+            s = AdjointCup::create(v, bv);
+        else
+            throw TypeError("unknown wedge scheme '" + scheme + "'");
+        return PyBilinear{Wedge::create(a.p, b.p, s, fiber_product(fiber))};
     });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                                const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
