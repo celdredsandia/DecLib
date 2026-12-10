@@ -38,6 +38,9 @@ private:
     std::vector<PetscInt> rank_offset_;     // first global index of each rank
     PetscInt dof_[4] = {0, 0, 0, 0};
     std::vector<unsigned> order_; // strata with dofs, in slot order
+    PetscInt dofs_at_[8] = {0, 0, 0, 0, 0, 0, 0, 0}; // dofs_at() per dummy mask
+    PetscInt within_[8][8] = {};                       // within() per stratum and dummy mask, component 0
+    bool has_dofs_[8] = {};                            // strata with dofs
 
     [[nodiscard]] PetscInt dofs_at(unsigned dummy) const;
     [[nodiscard]] PetscInt within(unsigned axes, int c, unsigned dummy) const;

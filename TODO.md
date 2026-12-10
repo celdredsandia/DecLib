@@ -64,10 +64,18 @@ the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
 `HodgeStar::mass()`; CG coordinates of degree 4 and 5 (with
 `AnalyticGeometry` `checkpoint_degree`); and the cross-paired variant
 (`GalerkinVariant::CrossPaired`, `HodgeStar::cross_pairing()`,
-`CrossPairing`). The fast paths (with the exact tensor-product solves of
-the cross pairing, which is applied as an assembled matrix with GMRES and
-Jacobi for now) and the MGD boundary star and reconstruction are its
-remaining steps.
+`CrossPairing`). Step 4 is split in three: 4a (done) assembles each
+nonzero once (per-row sums, tensor-product rows on rectilinear grids
+without a material, sum-factorized cell integrals elsewhere) and solves
+exactly with tensor-product matrices where every axis is on one rank (the
+Mass inverse on rectilinear grids, the cross pairing everywhere); 4b is
+the Kokkos kernel of the sum-factorized cell integrals and the
+matrix-free application of `M` where the stencil width allows; 4c the
+distributed tensor-product solves (several ranks per axis, now GMRES or
+CG with Jacobi). Still open with them: the 1D factors of the reference
+grid as preconditioner of the Mass inverse on mapped grids (CG with
+Jacobi now, 0.3 s per application for 1-forms at order 4 on a curved
+16^3 grid), and the MGD boundary star and reconstruction (step 5).
 - Cross-paired star at order 2 on bounded grids: its codifferential is
   the finite element adjoint up to the walls (natural-data dual wall
   functions in the cross pairing and in the dual mass matrix), but the

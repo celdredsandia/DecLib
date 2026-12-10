@@ -302,6 +302,7 @@ The design and the reasons behind it are in
 | `python/src/core.cpp` | pybind11 extension `declib._core` |
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstart programs in C++ and Python |
+| `benchmarks/` | Timing programs (`hodge_star_benchmark`) |
 | `cmake/` | Template of the CMake package configuration (`DecLibConfig.cmake`) |
 | `docs/` | Sphinx documentation, the design document, Doxygen config |
 | `.github/workflows/` | CI (build and test) and docs (build and deploy) |

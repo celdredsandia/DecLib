@@ -111,6 +111,23 @@ AxisCross axis_cross(const AxisGrid& g, int p)
 
 } // namespace
 
+AxisCrossDense axis_cross_dense(const stag::AxisGrid& g, int p)
+{
+    const AxisCross X = axis_cross(g, p);
+    AxisCrossDense d;
+    const int N = g.N;
+    d.nn = N;                          // dual node dofs (storage 0..N-1) x primal edges
+    d.ne = g.periodic ? N : N + 1;     // dual intervals x primal nodes
+    d.node.assign(static_cast<std::size_t>(d.nn) * d.nn, 0);
+    d.edge.assign(static_cast<std::size_t>(d.ne) * d.ne, 0);
+    for (int r = 0; r < d.nn; ++r)
+        for (const auto& e : X.node.row(r))
+            if (e.first >= 0 && e.first < d.nn) d.node[static_cast<std::size_t>(r) * d.nn + e.first] += e.second;
+    for (int r = 0; r < d.ne; ++r)
+        for (const auto& e : X.edge.row(r)) d.edge[static_cast<std::size_t>(r) * d.ne + e.first] += e.second;
+    return d;
+}
+
 Mat cross_pairing(DM rdm, DM cdm, const Geometry& geometry, int k, int ncomp, int p, bool transpose, MatType type,
                   GalerkinBoundary* boundary)
 {

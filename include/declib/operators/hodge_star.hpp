@@ -284,7 +284,13 @@ struct HodgeOptions {
      * preconditioned by the diagonal star; the Galerkin, discrete geometric
      * and metric-averaged schemes flip the pairing signs and solve with
      * their symmetric positive definite matrix by CG with Jacobi, unless
-     * KSPOptions::ksp_type or KSPOptions::pc_type say otherwise.
+     * KSPOptions::ksp_type or KSPOptions::pc_type say otherwise. Left at
+     * its default, the Galerkin scheme solves exactly where its matrices
+     * are tensor products and every axis lies on one rank: the mass matrix
+     * on a rectilinear geometry without a material, and the cross pairing
+     * of GalerkinVariant::CrossPaired on every geometry (one LU solve of a
+     * 1D matrix per grid line and axis); setting any field (also
+     * KSPOptions::prefix) selects the Krylov solve.
      */
     KSPOptions inverse_solver = default_inverse_solver();
 
@@ -524,6 +530,8 @@ private:
                                                               const char*);
     [[nodiscard]] Mat assemble_galerkin(MatType type) const;
     void build_cross_paired();
+    [[nodiscard]] OpPtr tensor_mass_inverse(int r, Complex source) const;
+    [[nodiscard]] OpPtr tensor_cross_inverse(int ks, bool transpose) const;
     void apply_cross(const Form& x, Form& y) const;
     void apply_transpose_cross(const Form& y, Form& x) const;
 

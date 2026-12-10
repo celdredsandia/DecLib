@@ -23,6 +23,7 @@ add_executable(declib_tests
   test_galerkin_star.cpp
   test_mgd_star.cpp
   test_mgd_cross.cpp
+  test_mgd_fast_paths.cpp
   test_discrete_geometric_star.cpp
   test_metric_averaged_star.cpp
   test_tensor_material.cpp

@@ -131,6 +131,18 @@ GlobalIndex::GlobalIndex(DM dm)
     }
     std::sort(slots.begin(), slots.end());
     for (const auto& s : slots) order_.push_back(s.second);
+    // Tables of dofs_at() and within() (without the component), which every
+    // index computation reads several times.
+    for (unsigned dummy = 0; dummy < 8; ++dummy) {
+        PetscInt sum = 0;
+        for (unsigned t : order_) {
+            within_[t][dummy] = sum;
+            if ((t & dummy) == 0) sum += dof_[std::popcount(t)];
+        }
+        dofs_at_[dummy] = sum;
+    }
+    for (unsigned t = 0; t < 8; ++t) has_dofs_[t] = false;
+    for (unsigned t : order_) has_dofs_[t] = true;
     // First global index of each rank, ranks in x-fastest order.
     const int nranks = ranks_[0] * ranks_[1] * ranks_[2];
     rank_offset_.assign(static_cast<std::size_t>(nranks + 1), 0);
@@ -140,22 +152,12 @@ GlobalIndex::GlobalIndex(DM dm)
     }
 }
 
-PetscInt GlobalIndex::dofs_at(unsigned dummy) const
-{
-    PetscInt s = 0;
-    for (unsigned axes : order_)
-        if ((axes & dummy) == 0) s += dof_[std::popcount(axes)];
-    return s;
-}
+PetscInt GlobalIndex::dofs_at(unsigned dummy) const { return dofs_at_[dummy & 7u]; }
 
 PetscInt GlobalIndex::within(unsigned axes, int c, unsigned dummy) const
 {
-    PetscInt s = 0;
-    for (unsigned t : order_) {
-        if (t == axes) return s + c;
-        if ((t & dummy) == 0) s += dof_[std::popcount(t)];
-    }
-    throw Error("GlobalIndex: the stratum carries no dofs");
+    if (axes > 7u || !has_dofs_[axes]) throw Error("GlobalIndex: the stratum carries no dofs");
+    return within_[axes][dummy & 7u] + c;
 }
 
 PetscInt GlobalIndex::rank_size(const int* r) const
@@ -179,8 +181,11 @@ PetscInt GlobalIndex::operator()(unsigned axes, int i, int j, int k, int c) cons
     bool extra[3];
     for (int a = 0; a < 3; ++a) {
         const auto& st = start_[a];
-        int q = static_cast<int>(std::upper_bound(st.begin(), st.end(), idx[a]) - st.begin()) - 1;
-        q = std::clamp(q, 0, ranks_[a] - 1);
+        int q = 0;
+        if (ranks_[a] > 1) {
+            q = static_cast<int>(std::upper_bound(st.begin(), st.end(), idx[a]) - st.begin()) - 1;
+            q = std::clamp(q, 0, ranks_[a] - 1);
+        }
         r[a] = q;
         loc[a] = idx[a] - st[q];
         cnt[a] = st[q + 1] - st[q];

@@ -9,6 +9,7 @@
 #include "declib/core/types.hpp"
 #include "declib/geometry/geometry.hpp"
 #include "declib/geometry/material.hpp"
+#include "declib/stag/axis_grid.hpp"
 
 namespace declib::detail {
 
@@ -77,6 +78,16 @@ void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y);
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
                   const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true,
                   GalerkinBoundary* boundary = nullptr, bool natural_walls = false);
+
+// The 1D factor of galerkin_star() on a rectilinear axis without a
+// material: the dense matrix int psi_i psi_j over the axis between the dof
+// functions (nodal, or edge with `edge`) of degree p of the primal (dual
+// false) or dual complex, with q Gauss points per piece; rows and columns
+// are storage indices from 0, `size` of them (wrapped on periodic axes).
+// The star of a stratum is the sign of its rows times the tensor product of
+// these factors (edge along the axes the source cells span).
+std::vector<Real> galerkin_axis_matrix(const stag::AxisGrid& g, bool dual, int p, int q, bool natural, bool edge,
+                                       int& size);
 
 // The row signs s_i of galerkin_star() from `source` k-forms, as the global
 // vector `y` of `ydm` (the layout of the range): complement_sign of the axes

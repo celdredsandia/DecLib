@@ -4,6 +4,7 @@ project(DecLibPP VERSION 0.1.0 LANGUAGES C CXX)
 option(DECLIB_BUILD_LIBRARY "Build the C++ library (needs PETSc configured with Kokkos)" ON)
 option(DECLIB_BUILD_TESTS "Build the C++ test suite" ON)
 option(DECLIB_BUILD_EXAMPLES "Build the examples" ON)
+option(DECLIB_BUILD_BENCHMARKS "Build the benchmark programs" ON)
 option(DECLIB_BUILD_PYTHON "Build the pybind11 extension declib._core" OFF)
 option(DECLIB_BUILD_DOCS "Build the Sphinx/Doxygen documentation" OFF)
 set(DECLIB_ENABLE_HDF5 AUTO CACHE STRING
@@ -112,6 +113,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/hodge_high_order.cpp
     src/stag/galerkin.cpp
     src/stag/cross_pairing.cpp
+    src/stag/tensor_solve.cpp
     src/stag/discrete_geometric.cpp
     src/stag/metric_averaged.cpp
     src/stag/boundary_star.cpp
@@ -161,6 +163,10 @@ if(DECLIB_BUILD_LIBRARY)
 
   if(DECLIB_BUILD_EXAMPLES)
     add_subdirectory(examples)
+  endif()
+
+  if(DECLIB_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
   endif()
 
   if(DECLIB_BUILD_PYTHON)

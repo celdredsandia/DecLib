@@ -810,6 +810,38 @@ step 2):
   absolute error check passed because `2|u|` also scales as `h^2`. Fixed,
   with the check raised to the cell-integral rate (4).
 
+**As built, step 4a** (branch `claude/mgd-performance`; Chris split step 4
+into 4a host speed-ups, 4b Kokkos sum-factorized kernel and matrix-free
+`M`, 4c distributed tensor solves, 2026-12-09):
+
+- Baseline (3D 16^3, one core, release): over half of the build time was
+  global index lookups and one COO entry per cell pair. `GlobalIndex` is
+  now table driven (no search with one rank per axis) and the mass matrix
+  is summed per row into dense blocks over the exact 1D band widths, so
+  each nonzero gives one COO entry.
+- Rectilinear without a material: rows are Kronecker products of the 1D
+  bands (`axis_mass_entries`); the cell loop runs only for cells with
+  natural-data columns. A constant per-axis material still takes the cell
+  loop (not worth a path of its own yet).
+- Mapped grids: cell integrals sum-factorized per stratum pair, axis by
+  axis (host code; the Kokkos kernel is 4b).
+- Exact solves (`detail::TensorSolve`, `src/stag/tensor_solve.*`): one 1D
+  LU per grid line (band with partial pivoting; periodic wrapped bands as
+  band plus dense border with a Schur complement; dense when `n <= 4` band
+  widths). Used on one rank with the default `inverse_solver` for the Mass
+  inverse (rectilinear, no material) and for the cross pairing (every
+  geometry, `P` is metric free). The 1D factors as CG preconditioner on
+  mapped grids (F.5) is not done: TODO.md.
+- `CellMass::assemble` copies its matrix instead of rebuilding it.
+- `benchmarks/hodge_star_benchmark` and a benchmark section in the
+  performance page (tables before/after). 2D 128^2 order 4 1-forms: build
+  1.49 -> 0.20 s, inverse build 2.66 s -> 1 ms, inverse apply 21.7 ->
+  2.1 ms; 3D 16^3 order 6 0-forms: build 64 -> 0.40 s. At order 2 the CG
+  solve stays slightly faster than the exact one (0.6 vs 1.3 ms in 2D).
+- Found: `DMStagGetNumRanks` leaves the counts of missing axes unset, so
+  the "one rank per axis" check must read only existing axes (the exact
+  solves were off in 1D and 2D before that).
+
 ## J. Decisions
 
 Chris decided these in the project thread and in his review of this plan
