@@ -70,7 +70,7 @@ Implemented and tested on CPU (OpenMP backend):
   systems (`examples/mgd_cross_paired_poisson`).
 - Collocation Hodge star (`HodgeScheme::Collocation`,
   `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
-  geometries with periodic axes, orthogonal or not: the high-order form of
+  geometries, orthogonal or not: the high-order form of
   the metric-averaged star, a point stencil of the metric between
   deconvolutions. Its mass matrix is the summation-by-parts star on
   rectilinear grids and orthogonal maps (`CollocationVariant::Mass`), and a
@@ -78,7 +78,10 @@ Implemented and tested on CPU (OpenMP backend):
   turns it into a star between cell integrals on both complexes that is
   symmetric in that pairing (`CollocationVariant::CrossPaired`); scalar
   materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
-  eigenvalues on skewed periodic maps. Walls are not implemented yet.
+  eigenvalues on skewed periodic maps. Walls on both uniform layouts: the
+  summation-by-parts closures (wall rows of order 2 and 3, Neumann problems
+  3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the
+  natural data of its result, edges and corners of the box included.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive
@@ -126,13 +129,17 @@ Implemented and tested on CPU (OpenMP backend):
   Leibniz rule; plain or symmetrized), with scalar, dot and cross fiber
   products for bundle-valued forms, and the product of straight and twisted
   forms as its pairing adjoint (`AdjointCup`: exact Frobenius identity,
-  Leibniz rule and graded commutativity, the TRiSK kinetic energy product);
-  dual-hosted results carry trace values on the extended boundary cells.
+  Leibniz rule and graded commutativity, the TRiSK kinetic energy product),
+  and the product of two twisted forms from Whitney triple forms
+  (`WhitneyCup`: exact Leibniz, Frobenius and graded commutativity; the
+  TRiSK R and C-grid average as `1 ∧ x`); dual-hosted results carry trace
+  values on the extended boundary cells.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
-  `ReconstructionOptions` (order 3 or 5; Jiang–Shu, mapped, Z and Z+ weights,
+  `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
   domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
-  WENO-CU6, TENO5, TENO6 and TENO8 with sharp, smooth or adaptive cutoffs, its
+  WENO-CU6, TENO5 to TENO8 with sharp, smooth or adaptive cutoffs, the
+  adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO, its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
@@ -256,9 +263,8 @@ on both grid mappings, periodic or with essential conditions, and the test suite
 Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
-Not yet implemented: GPU verification, wedge products of two twisted
-forms, connections with non-identity transport, and unstructured grids on
-`DMPlex`.
+Not yet implemented: GPU verification, connections with non-identity
+transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
 ## Example

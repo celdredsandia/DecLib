@@ -35,6 +35,7 @@ add_executable(declib_tests
   test_block_stencils.cpp
   test_reconstructions.cpp
   test_teno.cpp
+  test_adaptive_order.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp
@@ -45,6 +46,7 @@ add_executable(declib_tests
   test_inflow.cpp
   test_wedge.cpp
   test_adjoint_cup.cpp
+    test_whitney_cup.cpp
   test_boundary.cpp
   test_nonlinear.cpp
   test_advection.cpp

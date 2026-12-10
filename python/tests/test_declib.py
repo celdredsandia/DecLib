@@ -304,6 +304,37 @@ def test_adjoint_cup_frobenius_and_leibniz(mapping, boundary):
             dl.Wedge(S1, T1, none)
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_whitney_cup_identities(mapping, boundary):
+    M = manifold(2, 5, boundary=boundary, mapping=mapping)
+    T0, T1 = M.space(0, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    s = dl.WhitneyCup()
+    assert s.name == "whitney-cup" and s.exact_frobenius and s.exact_leibniz
+    w = dl.Wedge(T1, T1, s)
+    assert w.range.type.orientation == dl.Orientation.STRAIGHT and w.range.type.degree == 2
+    a, b, c = random_form(T0, 1), random_form(T1, 2), random_form(T1, 3)
+    # <a ^ b, c> = <a, b ^ c>
+    wab = dl.Wedge(T0, T1, s)
+    lhs = dl.TopologicalPairing(wab.range)(wab(a, b), c)
+    rhs = dl.TopologicalPairing(T0)(a, w(b, c))
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(rhs))
+    # d(a ^ b) = da ^ b + a ^ db
+    left = dl.ExteriorDerivative(wab.range)(wab(a, b))
+    da, db = dl.ExteriorDerivative(T0)(a), dl.ExteriorDerivative(T1)(b)
+    right = dl.Wedge(T1, T1, s)(da, b)
+    right.axpy(1.0, dl.Wedge(T0, db.space, s)(a, db))
+    left -= right
+    assert left.norm("max") < 1e-12
+    # graded commutativity: c ^ b = -b ^ c for two 1-forms
+    cb = w(c, b)
+    cb.axpy(1.0, w(b, c))
+    assert cb.norm("max") < 1e-12
+    dl.Wedge(T1, T1, dl.WhitneyCup(boundary_values=dl.BoundaryValues.NONE))(b, c)
+    with pytest.raises(TypeError):
+        dl.Wedge(M.space(1, dl.Orientation.STRAIGHT), T1, s)
+
+
 def test_interior_product_adjoint_and_fixed_arguments():
     M = manifold(2, 6)
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
@@ -360,7 +391,7 @@ def test_weno_family(order):
         c -= dl.InteriorProduct(X.space, V, preset)(X, a)
         assert c.norm("max") < 1e-12
     with pytest.raises(ValueError):
-        dl.ReconstructionOptions(7)
+        dl.ReconstructionOptions(9)
     with pytest.raises(TypeError):
         dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
 
@@ -452,6 +483,58 @@ def test_teno_and_cu6(variant):
                            recon=dl.ReconstructionOptions(5, teno_cutoff_kind=dl.TenoCutoff.SMOOTH))
     r = dl.ReconstructionOptions(8, teno_cutoff=1e-6, gamma_power=4.0, epsilon_scale=dl.EpsilonScale.FIXED)
     assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4-eps1e-40"
+
+
+@pytest.mark.parametrize("variant", ["weno_ao", "cweno_z", "weno_zq", "multi_resolution", "weno7_z", "teno7"])
+def test_adaptive_order(variant):
+    # The adaptive-order family (WENO-AO, CWENO-Z, WENO-ZQ, multi-resolution WENO) and the order-7
+    # schemes reproduce the polynomials of their candidates with inflow values from the same
+    # function (falling back to the WENO family near the walls), carry their options into the name
+    # and the stencil width, and check them.
+    if variant in ("weno7_z", "teno7"):
+        family = dl.Reconstruction.WENO if variant == "weno7_z" else dl.Reconstruction.TENO
+        r = dl.ReconstructionOptions(7, dl.WenoWeights.Z if variant == "weno7_z" else dl.WenoWeights.JIANG_SHU)
+        name, width, degree = ("extrusion-weno7-z" if variant == "weno7_z" else "extrusion-teno7"), 4, 3
+    else:
+        family = dl.Reconstruction.ADAPTIVE_ORDER
+        scheme = dl.AdaptiveOrderScheme(variant)
+        r = dl.ReconstructionOptions(5, adaptive=scheme)
+        name = {"weno_ao": "extrusion-weno-ao5", "cweno_z": "extrusion-cweno-z5", "weno_zq": "extrusion-weno-zq5",
+                "multi_resolution": "extrusion-mr-weno5"}[variant]
+        width, degree = 3, {"weno_ao": 2, "cweno_z": 2, "weno_zq": 1, "multi_resolution": 0}[variant]
+    s = dl.ExtrusionScheme(family, recon=r)
+    assert s.name == name
+    assert s.stencil_width == width
+    f = [lambda x: 0.3, lambda x: 0.3 + 2.0 * x, lambda x: 0.3 + 2.0 * x - x * x,
+         lambda x: 0.3 + 2.0 * x - x * x + 0.5 * x ** 3][degree]
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    if family == dl.Reconstruction.ADAPTIVE_ORDER:
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(family, recon=dl.ReconstructionOptions(7, adaptive=scheme))
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, adaptive=scheme)
+                               if scheme != dl.AdaptiveOrderScheme.WENO_AO
+                               else dl.ReconstructionOptions(5, linear_weight_high=0.9))
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, linear_weight_high=1.0)
+    hi = dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO, linear_weight_high=0.9,
+                                  linear_weight_low=0.8)
+    assert dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER, recon=hi).name == "extrusion-weno-ao5-hi0.9-lo0.8"
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER, recon=dl.ReconstructionOptions(
+            5, adaptive=dl.AdaptiveOrderScheme.MULTI_RESOLUTION, linear_weight_high=0.9))
 
 
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
@@ -1353,17 +1436,32 @@ def test_collocation_star():
     # Orders 4 and 6 only, the metric on the primal complex, no collocated stencil yet.
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions.collocation(2))
-    with pytest.raises(TypeError):
-        dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 < 2
+    dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 is enough
+    with pytest.raises(TypeError):  # fewer than `order` cells on a periodic axis
+        t5 = dl.StagTopology((5, 8), boundary=dl.Boundary.PERIODIC)
+        dl.HodgeStar(dl.DiscreteManifold(t5, dl.RectilinearGeometry(t5)).space(1, dl.Orientation.STRAIGHT),
+                     dl.HodgeOptions.collocation(6))
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions(dl.HodgeScheme.COLLOCATION, sparse_from=(None, dl.Complex.DUAL, None, None)))
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions.collocation(4, stencil=dl.MetricStencil.COLLOCATED))
-    # Non-periodic axes are not implemented yet.
-    tb = dl.StagTopology((12, 12), boundary=dl.Boundary.GHOSTED, stencil_width=2)
-    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb))
+    # Walls: at least 10 cells at order 4 (UniformPrimal); the star writes
+    # the natural data of its result (also on the corners), so star star = 1
+    # and the pairing stays symmetric.
+    tb = dl.StagTopology((10, 11), boundary=dl.Boundary.GHOSTED)
+    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb, lengths=(1.3, 0.8)))
     with pytest.raises(TypeError):
-        dl.HodgeStar(B.space(1, dl.Orientation.STRAIGHT), h)
+        tc = dl.StagTopology((9, 11), boundary=dl.Boundary.GHOSTED)
+        dl.HodgeStar(dl.DiscreteManifold(tc, dl.RectilinearGeometry(tc)).space(1, dl.Orientation.STRAIGHT), h)
+    for k in range(3):
+        V = B.space(k, dl.Orientation.STRAIGHT)
+        s = dl.HodgeStar(V, h)
+        x, b = random_form(V), random_form(V, 3)
+        y = dl.HodgeStar(s.range, h)(s(x))
+        y.axpy(-(-1) ** (k * (2 - k)), x)
+        assert y.norm("max") < 1e-9
+        P = dl.CrossPairing(V, h)
+        assert P(x, s(b)) == pytest.approx(P(b, s(x)), rel=1e-9, abs=1e-12)
     # On a rectilinear grid the Mass variant is the SBP star.
     tr = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=2)
     R = dl.DiscreteManifold(tr, dl.RectilinearGeometry(tr, lengths=(1.3, 0.8)))
@@ -1389,6 +1487,25 @@ def test_collocation_star():
     for o in dl.Orientation:
         assert math.log2(error(16, o, 4) / error(32, o, 4)) > 3.6
         assert math.log2(error(24, o, 6) / error(48, o, 6)) > 5.5
+
+    # With walls: the summation-by-parts wall rows are of order 2 (order 4),
+    # from the dual complex with the natural data of the scheme.
+    def walled_error(N, o):
+        t1 = dl.StagTopology((N,), boundary=dl.Boundary.GHOSTED)
+        g1 = dl.AnalyticGeometry(t1, lambda xi: xi + 0.04 * np.sin(2 * math.pi * xi))
+        V = dl.DiscreteManifold(t1, g1).space(0, o)
+        f = lambda x: math.exp(math.sin(2 * math.pi * x))
+        x = V.from_function(f, order=12)
+        if V.complex == dl.Complex.DUAL:
+            x.set_boundary_values(dl.BoundaryRegion.all(), f, order=12, scheme=h)
+        s = dl.HodgeStar(V, h)
+        y = s(x)
+        want = s.range.from_function(f, order=12)
+        y -= want
+        return y.norm("max") / want.norm("max")
+
+    for o in dl.Orientation:
+        assert math.log2(walled_error(32, o) / walled_error(64, o)) > 1.7
 
 
 def test_collocation_maxwell_eigenvalues():

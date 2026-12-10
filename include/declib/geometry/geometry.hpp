@@ -163,6 +163,21 @@ public:
                                   Quadrature quad = {}) const = 0;
 
     /**
+     * @brief De Rham map onto the corner cells of the extended dual complex.
+     *
+     * The cells outside the domain beyond two or more walls (edges and
+     * corners of a box) next to the boundary dual cells in @p region:
+     * @p omega integrated over the cell's extent along the axes it spans,
+     * taken at the walls along the others. de_rham_boundary() leaves these
+     * cells alone; the collocation Hodge star reads them as natural data
+     * (see Form::set_boundary_values(region, omega, kind, options, quad)).
+     *
+     * @throws TypeError on geometries without such cells (the default).
+     */
+    virtual void de_rham_boundary_corners(const FormFunction& omega, const BoundaryRegion& region, Form& out,
+                                          Quadrature quad = {}) const;
+
+    /**
      * @brief Diamond averages of a material coefficient, one per primal–dual pair.
      *
      * Computes \f$\bar w_\sigma\f$ (see CoefficientAverage) for every pair of

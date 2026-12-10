@@ -1046,19 +1046,19 @@ TEST(NonlinearSolver, SchurPreconditionerFollowsTheIterate)
                 ++built;
                 return schur_complement(J);
             });
-            // The splits are named after the components of the operator's domain space.
-            const std::string sigma = "-nlmixed_fieldsplit_" + F->domains()->name(0) + "_";
-            const std::string u = "-nlmixed_fieldsplit_" + F->domains()->name(1) + "_";
+            // The splits carry the names of the domain's fields.
+            const std::string sp = "-nlmixed_fieldsplit_" + F->domains()->name(0) + "_";
+            const std::string up = "-nlmixed_fieldsplit_" + F->domains()->name(1) + "_";
             const std::vector<std::pair<std::string, std::string>> opts = {
                 {"-nlmixed_ksp_type", "fgmres"},
                 {"-nlmixed_pc_fieldsplit_type", "schur"},
                 {"-nlmixed_pc_fieldsplit_schur_fact_type", "full"},
-                {sigma + "ksp_type", "preonly"},
-                {sigma + "pc_type", "jacobi"},
-                {u + "ksp_type", "gmres"},
-                {u + "ksp_rtol", "1e-13"},
-                {u + "ksp_gmres_restart", "300"},
-                {u + "pc_type", "jacobi"},
+                {sp + "ksp_type", "preonly"},
+                {sp + "pc_type", "jacobi"},
+                {up + "ksp_type", "gmres"},
+                {up + "ksp_rtol", "1e-13"},
+                {up + "ksp_gmres_restart", "300"},
+                {up + "pc_type", "jacobi"},
             };
             for (const auto& [k, v] : opts) set_option(k.c_str(), v.c_str());
             NonlinearSolver solver(PETSC_COMM_WORLD,

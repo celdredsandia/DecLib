@@ -373,6 +373,150 @@ for `i_X`), so its wall behaviour needs a look before step 9 keeps it.
   and so do schemes with a face bound (clipping the sixth-order terms near
   vacuum broke the mixing-ratio cell bounds in 3D).
 
+## 4. Adaptive order, multi-resolution and order 7 (step 4)
+
+Schemes: the adaptive-order family of order 5 on the big stencil -2..2
+(`Reconstruction::AdaptiveOrder`): WENO-AO(5,3) (Balsara, Garain and Shu
+2016, gamma_Hi = gamma_Lo = 0.85), CWENO-Z (Cravero et al. 2017,
+gamma_Hi = 0.75, parabolas 1:2:1, tau = |beta_1 - beta_3|), WENO-ZQ (Zhu
+and Qiu 2016, gamma_Hi = 0.98, two 2-cell lines) and the 1D
+multi-resolution WENO (Zhu and Shu 2018, nested stencils of 1, 3, 5 cells);
+WENO7 with Jiang–Shu, mapped, Z and Z+ weights (tau_7 = |beta_0 + 3 beta_1
+- 3 beta_2 - beta_3|) and TENO7 (the four WENO7 candidates, tau_7, CT =
+1e-7). Each with the domain-mean epsilon, some with the fixed 1e-40 and
+the tiny coefficient 1e-30 (`run_ao.sh`, `results/ao/`, figures
+`spectral-*.png`, `jiangshu-p*-ao.png`, `-ao-fixed.png`, `-order7.png`,
+`-best.png`).
+
+**Multi-resolution indicators.** The first runs measured the indicators of
+the hierarchical polynomials p_2 = (q_2 - g_12 q_1)/g_22 and p_3, as the
+block stencils did. Their derivatives differ from beta_1's by 21 % at
+leading order (p_2' = 1.1 q_2'), so tau ~ h^4 and the weights leave the
+linear ones at O(h^2): the 1D 0-form Lie derivative fell to 4.27 then 3.65
+(32-64-128 cells), and so did the block stencils' WENO5. With the
+indicators of q_2 and q_3 both give 4.97/4.97. Both now measure q_l
+(`tests/test_adaptive_order.cpp`, `MultiResolutionIndicators`).
+
+### 4.1 Critical points (`results/ao/critical.txt`)
+
+| scheme | error at 320 | rate |
+|---|---|---|
+| WENO-AO, CWENO-Z, WENO-ZQ, MR-WENO | 4.8e-10 | 5.00 |
+| WENO7 mapped, Z, Z+, TENO7 | 2.5e-13 | 6.99 |
+| WENO7 (JS) | 2.9e-13 | 6.94 |
+| WENO5 (JS) | 1.6e-9 | 5.00 |
+| WENO5-Z, fixed eps | 4.8e-10 | 5.00 |
+
+Every scheme keeps its order at critical points with every epsilon
+variant; WENO-ZQ and MR-WENO with the fixed epsilon are erratic below 80
+cells (rates 5.7-8.1) and settle at 5.00. The adaptive-order errors equal
+WENO5-Z's: on smooth data all of them give the quintic of -2..2.
+
+### 4.2 Approximate dispersion relation (`results/ao/spectral.txt`)
+
+| scheme | Re within 0.01 up to | -Im below 0.01 up to | -Im at pi/2 | -Im at pi |
+|---|---|---|---|---|
+| WENO-AO | 1.08 | 0.88 | 0.22 | 1.38 |
+| CWENO-Z | 1.08 | 0.88 | 0.16 | 1.07 |
+| WENO-ZQ | 1.08 | 0.88 | 0.23 | 1.48 |
+| MR-WENO | 0.98 | 0.88 | 0.22 | 1.37 |
+| WENO7 (JS) | 0.98 | 0.88 | 0.26 | 1.05 |
+| WENO7 mapped | 1.08 | 1.08 | 0.17 | 1.03 |
+| WENO7-Z | 1.28 | 1.18 | 0.13 | 0.91 |
+| WENO7-Z+ | 1.37 | 1.28 | 0.14 | 0.78 |
+| TENO7 | 1.28 | 1.18 | 0.06 | 0.91 |
+| WENO5-Z, fixed eps | 0.98 | 0.88 | 0.23 | 1.07 |
+
+The adaptive-order schemes have the band of WENO5 (their linear scheme is
+the same upwind quintic) and, except CWENO-Z, more dissipation at the grid
+scale, where they drop to the parabolas or lines. WENO7 widens the
+dissipation-free band to 1.2-1.3 with Z, Z+ and TENO weights, less than
+TENO6 (1.77) and TENO8 (1.67), whose linear schemes are central or
+central-biased.
+
+### 4.3 Jiang–Shu combination (`results/ao/jiangshu-p*.txt`)
+
+200 cells, SSP-RK3 at CFL 0.4; L1 error / overshoot:
+
+| scheme | eps | 1 period | 10 periods |
+|---|---|---|---|
+| WENO-AO | domain mean | 2.67e-2 / 6.0 % | 4.76e-2 / 4.9 % |
+| CWENO-Z | domain mean | 2.61e-2 / 4.4 % | 4.76e-2 / 4.1 % |
+| WENO-ZQ | domain mean | 2.66e-2 / 6.6 % | 4.76e-2 / 5.1 % |
+| MR-WENO | domain mean | 2.66e-2 / 6.9 % | 4.76e-2 / 5.2 % |
+| WENO-AO | 1e-40 | 2.30e-2 / 0.002 % | 4.07e-2 / 3.5 % |
+| CWENO-Z | 1e-40 | 2.54e-2 / 0.005 % | 4.65e-2 / none |
+| WENO-ZQ | 1e-40 | 2.57e-2 / 4.5 % | 4.53e-2 / 4.7 % |
+| MR-WENO | 1e-40 | 2.60e-2 / 4.8 % | 4.67e-2 / 4.5 % |
+| WENO7 (JS) | domain mean | 2.13e-2 / 4.0 % | 3.79e-2 / 4.5 % |
+| WENO7-Z | domain mean | 1.97e-2 / 4.1 % | 3.64e-2 / 5.3 % |
+| WENO7-Z | 1e-40 | 1.89e-2 / none | 3.09e-2 / none |
+| TENO7 | 1e-40 | 1.68e-2 / 0.14 % | 3.25e-2 / 1.4 % (3.1 % under) |
+| TENO6 | 1e-40 | 1.87e-2 / 1.5 % | 3.03e-2 / 0.08 % |
+| TENO8 | 1e-40 | 1.55e-2 / 1.1 % | 2.77e-2 / 0.6 % |
+| WENO5-Z | 1e-40 | 2.56e-2 / 0.02 % | 4.40e-2 / 1.6 % |
+
+(The 1e-30 x mean rows equal the 1e-40 ones for WENO-AO and CWENO-Z and
+are within 1 % for TENO7.) With the
+domain-mean epsilon every new scheme overshoots by 4-7 %, as TENO did.
+WENO-ZQ and MR-WENO compare tau with beta at different powers (tau is a
+squared difference of indicators, no power on the ratio), so their
+weights are not scale invariant and they overshoot by 4-5 % with the fixed
+epsilon too; with the published absolute epsilons (1e-6 to 1e-10 on O(1)
+data) they would sit between the two. WENO-AO with the fixed epsilon has
+the lowest one-period error of the order-5 schemes (10 % below WENO5-Z)
+but overshoots after ten periods; CWENO-Z stays bounded but is no more
+accurate than WENO5-Z. WENO7-Z with the fixed epsilon has no overshoot at
+all and is within 2 % of TENO6 after ten periods; TENO7 is less accurate
+than TENO6 and undershoots.
+
+### 4.4 Order on smooth data (`results/ao/convergence-*.txt`, `results/ao/convergence-summary.txt`)
+
+Periodic grids, flux velocity, velocity order 6, finest rates
+`i_X` / `L_X` (coarsest grids 32, 16, 8 cells in 1D, 2D, 3D), straight
+forms:
+
+| n | k | WENO-AO | CWENO-Z | WENO-ZQ | MR-WENO | WENO7-Z | TENO7 | WENO5 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 0 | -/4.97 | -/4.97 | -/4.97 | -/4.97 | -/6.00 | -/6.00 | -/4.98 |
+| 1 | 1 | 5.29/5.43 | 5.29/5.43 | 5.29/5.43 | 5.29/5.43 | 6.00/5.99 | 6.00/5.99 | 5.04/4.98 |
+| 2 | 1 | 4.99/4.97 | 4.98/4.96 | 4.98/5.58 | 4.98/5.91 | 6.99/6.86 | 6.99/6.87 | 5.02/5.07 |
+| 2 | 2 | 5.01/4.99 | 5.00/4.97 | 5.00/5.04 | 5.00/5.01 | 6.98/6.90 | 6.98/6.86 | 5.04/5.09 |
+| 3 | 1 | 4.91/5.00 | 4.79/4.97 | 4.85/4.44 | 4.83/4.75 | 7.44/7.59 | 6.74/6.63 | 4.55/4.54 |
+| 3 | 2 | 5.02/5.07 | 4.89/4.99 | 4.90/3.64 | 4.93/4.17 | 7.34/7.34 | 6.85/6.53 | 4.68/4.77 |
+| 3 | 3 | 5.00/4.92 | 4.92/4.71 | 4.91/5.77 | 4.93/5.42 | 7.36/7.90 | 6.85/6.79 | 4.62/4.78 |
+
+The order-5 schemes give 5; WENO-ZQ and MR-WENO wander in the 3D Lie
+derivative on these coarse grids (3.6-5.8; twisted forms give 4.7-5.4), the
+others do not. The order-7 schemes are capped at 6 by the sixth-order
+product in 1D and reach 6.5-7.9 in 2D and 3D, where the reconstruction
+error still dominates; with a constant velocity WENO7 gives 7.0 in 1D
+(`AdaptiveOrder.SeventhOrderWithConstantVelocity`), except the Jiang–Shu
+and Z+ weights with a fixed tiny epsilon, which drop to 6 at critical
+points.
+
+On the open box the adaptive-order schemes fall back to WENO5 (Jiang–Shu)
+near the walls and give exactly its numbers. WENO7 and TENO7 fall back to
+WENO7 (Jiang–Shu), as TENO8 does, with the same erratic rates on the
+coarse 3D grids (k = 3: 6.9 then 1.0). On finer 1D grids (128-512 cells)
+the rates settle: `i_X` 3.9 and `L_X` 2.9 for WENO7-Z against 3.0 and 2.0
+for WENO5, with errors 300x smaller, so the erratic numbers of TENO8 in
+section 3.4 are pre-asymptotic too.
+
+### 4.5 Summary for the later steps
+
+- The adaptive-order family buys nothing over WENO5-Z with the fixed
+  epsilon on these tests, except WENO-AO's lower one-period error (which
+  it loses after ten periods by overshooting). WENO-ZQ and MR-WENO are not
+  scale invariant and overshoot with either epsilon: candidates for
+  removal in step 9. The adaptive-order schemes keep the WENO epsilon
+  default until then (N.4).
+- WENO7-Z with a fixed or tiny epsilon is the best bounded scheme so far:
+  no overshoot, ten-period L1 within 2 % of TENO6 and 12 % above TENO8.
+  TENO7 adds nothing over TENO6.
+- The multi-resolution weights must measure the stencil polynomials q_l,
+  not the hierarchical p_l (fixed on blocks too).
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

@@ -138,8 +138,17 @@ free, the same stencil for every degree, commutes with :math:`d` in the
 same way, and is the pairing in which the cross-paired collocation star is
 symmetric positive definite,
 :math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta`.
-Other options throw ``TypeError``, as do non-periodic axes (not implemented
-yet for this scheme).
+With walls, :math:`D` becomes the summation-by-parts map :math:`S` along the
+axes the primal cell spans (cell integrals to the centres and the two walls,
+weighted by its norm :math:`H_c`) and the dual map :math:`\tilde S` with the
+vertex norm :math:`H_n` along the others,
+:math:`P^T = \prod_{a \in A} S_a^T H_{c,a} \prod_{b \notin A} H_{n,b} \tilde S_b`,
+and the wall points of the dual cochain are its natural boundary data
+(written by the forward star, set by
+``Form::set_boundary_values(region, omega, kind, options)``): the pairing
+reads them, so it stays exact with the stars, and it commutes with
+:math:`d` for dual forms without natural data (the boundary term holds the
+wall values). Other options throw ``TypeError``.
 
 .. code-block:: cpp
 

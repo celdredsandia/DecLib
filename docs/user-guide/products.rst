@@ -80,9 +80,9 @@ It is not graded commutative and converges at first order.
 ``CupProduct::Variant::Symmetrized`` averages it with the opposite-corner
 product, :math:`\tfrac12 (a \cup b + (-1)^{kl} b \cup a)`. That keeps the
 Leibniz rule, makes the product graded commutative and second-order accurate,
-and gives up associativity. Products of twisted with twisted forms are not
-designed yet; products of straight with twisted forms are described in
-:ref:`straight-twisted-products`.
+and gives up associativity. Products of straight with twisted forms are
+described in :ref:`straight-twisted-products`, products of two twisted forms
+in :ref:`twisted-twisted-products`.
 
 Bundle-valued forms combine their fibers with a
 :cpp:class:`declib::FiberProduct`: ``scalar``, ``scale`` (scalar times
@@ -202,6 +202,94 @@ prints every rate.
    ke = dl.Wedge(S1, T1, dl.AdjointCup())
    k = ke(u, F)
 
+.. _twisted-twisted-products:
+
+Products of twisted forms
+-------------------------
+
+:cpp:class:`declib::WhitneyCup` multiplies two twisted forms. Twisted forms
+live on one complex (the dual one with ``straight_on_primal``, the primal one
+with ``twisted_on_primal``), and their product is a straight form on the
+other complex, defined by the Whitney triple integral
+
+.. math::
+
+   \langle \tilde a \wedge \tilde b, \tilde c\rangle
+     = \sum_Q \int_Q W(\tilde a) \wedge W(\tilde b) \wedge W(\tilde c)
+
+for every twisted :math:`(n-k-l)`-form :math:`\tilde c` (topological pairing,
+straight form first). :math:`W` is the cubical Whitney (tensor-product)
+interpolation on the complex that hosts twisted forms and :math:`Q` runs over
+its top cells, each mapped to the unit cube. On a top cell every axis is
+spanned by exactly one of the three forms: that form contributes its cochain
+value, the other two contribute 1D hats, and
+
+.. math::
+
+   \int_0^1 \phi_p \phi_q = \tfrac13 \ (p = q), \qquad \tfrac16 \ (p \ne q),
+
+so every coefficient is a product of :math:`1/3` and :math:`1/6` over the
+axes, times the sign of :math:`dx^A \wedge dx^B \wedge dx^C`. In 2D the
+product of two twisted 0-forms weighs the vertices of each cell like the
+bilinear mass matrix, and :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x`
+gives each vertex a quarter of each of its cells for a twisted 2-form (the
+TRiSK :math:`R` with weights 1/4) and :math:`\pm 1/4` of each edge of a cell
+perpendicular to a given one for a twisted 1-form (the four-point C-grid
+average). The product reads no geometry at all, not even the positions of
+dual vertices, so it is the same on rectilinear and mapped geometries, and it
+satisfies exactly
+
+- the Leibniz rule
+  :math:`d(\tilde a \wedge \tilde b) = d\tilde a \wedge \tilde b + (-1)^k\, \tilde a \wedge d\tilde b`,
+- graded commutativity,
+  :math:`\tilde a \wedge \tilde b = (-1)^{kl}\, \tilde b \wedge \tilde a`,
+- the Frobenius identity
+  :math:`\langle \tilde a \wedge \tilde b, \tilde c\rangle = \langle \tilde a, \tilde b \wedge \tilde c\rangle`,
+
+and :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x` is a cochain map from
+twisted to straight forms. It is not associative.
+
+**Walls.**
+
+- With :cpp:func:`declib::GridMapping::straight_on_primal` the twisted forms
+  live on the dual complex, whose extended boundary cells are cells of the
+  Whitney complex like any other (the half cells at walls count as whole
+  cubes): the arguments' natural boundary data enter the product there. The
+  result lives on the primal complex, so the Leibniz rule holds with no extra
+  values when the boundary data of :math:`d\tilde a` and :math:`d\tilde b`
+  are the boundary derivatives of those of :math:`\tilde a` and
+  :math:`\tilde b`. Frobenius holds when only :math:`\tilde b` has boundary
+  data (the pairings leave the extended cells out). The rows next to walls
+  are not consistent: the hat of the first dual vertex covers three quarters
+  of its primal cell (half cells weighed as whole ones), so
+  :math:`\tilde 1 \wedge \tilde x` gives 3/4 of a constant 2-form there.
+- With :cpp:func:`declib::GridMapping::twisted_on_primal` the result lives
+  on the dual complex. With ``BoundaryValues::Trace`` (the default) it gets
+  natural boundary data: the same construction in each face, from the
+  arguments' values on the primal cells of the face. The Leibniz rule then
+  holds on every dual cell, box edges included, and Frobenius with the
+  domain pairing.
+
+**Accuracy.** Measured in 2D for every degree pair (max norm relative to the
+largest value, 16 → 32 cells): second order on periodic grids (rates
+1.84–1.92) and with ``twisted_on_primal`` on box and channel grids (1.84–1.92).
+With ``straight_on_primal`` the wall rows above keep the error from
+converging at walls. The test ``WhitneyCup.ConvergesToContinuousWedge``
+prints every rate.
+
+.. code-block:: cpp
+
+   auto M  = /* ... */;
+   auto T0 = M->space(0, Orientation::Twisted);
+   auto T2 = M->space(2, Orientation::Twisted);
+   auto R  = Wedge::create(T0, T2, WhitneyCup::create());
+   Form eta = (*R)(one, zeta);               // straight 2-form: 1~ ^ zeta~
+
+.. code-block:: python
+
+   R = dl.Wedge(T0, T2, dl.WhitneyCup())
+   eta = R(one, zeta)
+
 Interior product
 ----------------
 
@@ -256,16 +344,23 @@ reconstruction is the only free choice, made with
    * - ``WENO``
      - The WENO family: the order and the nonlinear weight rule come from
        ``ExtrusionOptions::recon`` (:cpp:struct:`declib::ReconstructionOptions`):
-       Jiang–Shu, mapped, Z or Z+ weights at orders 3 and 5, and the
+       Jiang–Shu, mapped, Z or Z+ weights at orders 3, 5 and 7, and the
        central-upwind WENO-CU6 at order 6, with the domain-mean or a fixed
        :math:`\epsilon`. With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
        ``WENO5`` to round-off. Pencil stencils only. See
        `Reconstruction families`_.
    * - ``TENO``
-     - Targeted ENO of orders 5, 6 and 8 (Fu, Hu and Adams): candidates that
+     - Targeted ENO of orders 5 to 8 (Fu, Hu and Adams): candidates that
        the smoothness sensor marks as crossing a discontinuity get weight
        zero, the others keep their linear weights. Sharp, smooth or adaptive
        cutoff. Pencil stencils only. See `TENO and WENO-CU6`_.
+   * - ``AdaptiveOrder``
+     - Adaptive-order WENO of order 5 (``ReconstructionOptions::adaptive``):
+       WENO-AO(5,3), CWENO-Z, WENO-ZQ and the one-dimensional
+       multi-resolution WENO. The polynomial on the whole stencil is one
+       candidate next to lower-degree ones, and its weight falls back to
+       theirs at a discontinuity. Pencil stencils only. See
+       `Adaptive order and multi-resolution`_.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -318,8 +413,10 @@ reconstruction into parts that weight rules combine:
          :math:`\lambda` = ``zplus_lambda``, by default :math:`N_b^{-2/3}`
        - Acker, Borges and Costa (2016)
 
-  with the global indicators :math:`\tau = |\beta_0 - \beta_1|` (order 3) and
-  :math:`\tau = |\beta_0 - \beta_2|` (order 5). The mapped, Z and Z+ rules
+  with the global indicators :math:`\tau = |\beta_0 - \beta_1|` (order 3),
+  :math:`\tau = |\beta_0 - \beta_2|` (order 5) and
+  :math:`\tau = |\beta_0 + 3\beta_1 - 3\beta_2 - \beta_3|` (order 7; Castro,
+  Costa and Don 2011). The mapped, Z and Z+ rules
   need every candidate: at a face next to a wall where some are dropped,
   the weights are Jiang and Shu's.
 - **Epsilon** (``ReconstructionOptions::epsilon_scale``):
@@ -335,7 +432,7 @@ the dual-uniform and shifted layouts they come from the cell lengths
 (:cpp:enum:`declib::stag::AxisLayout`) and are computed once per axis and
 cell index when the operator is built, then read from a small device table.
 Stencils that would need a cell beyond the data fall back as the presets
-do (order 5 to order 3 to upwind). Face bounds, mixing ratios, smooth
+do (order 7 to 5 to 3 to upwind). Face bounds, mixing ratios, smooth
 upwind switches, velocity orders and inflow data apply to the family as to
 the presets, and the frozen linearization holds the weights fixed. The
 topology needs a ``stencil_width`` of :math:`r`. The family runs on pencil
@@ -448,6 +545,9 @@ the upwind cell, offsets counted downwind from it (0 is the upwind cell):
    * - TENO6
      - TENO5's and [0, 3]
      - 1/20, 9/20, 3/10, 1/5
+   * - TENO7
+     - [-3, 0], [-2, 1], [-1, 2], [0, 3]
+     - 1/35, 12/35, 18/35, 4/35
    * - TENO8
      - TENO6's, [-3, 0] and [0, 4]
      - 2/35, 3/7, 9/35, 6/35, 1/70, 1/14
@@ -456,8 +556,9 @@ the upwind cell, offsets counted downwind from it (0 is the upwind cell):
      - 1/20, 9/20, 9/20, 1/20
 
 The :math:`d_k` combine the candidates' face values into the face value of
-the polynomial on the whole stencil (orders 5, 6 and 8; the order-6 and
-order-8 stencils are central or central-biased). The smoothness indicators
+the polynomial on the whole stencil (orders 5 to 8; the order-6 and
+order-8 stencils are central or central-biased, TENO7 has the candidates
+of WENO7). The smoothness indicators
 are those of the family. TENO measures each candidate with
 
 .. math::
@@ -466,11 +567,15 @@ are those of the family. TENO measures each candidate with
    \chi_k = \gamma_k / \textstyle\sum_j \gamma_j,
 
 :math:`C = 1`, :math:`q = 6` (``gamma_constant``, ``gamma_power``),
-:math:`\tau = |\beta_0 - \beta_2|` at order 5 and
-:math:`\tau = |\beta_{\rm big} - (\beta_0 + \beta_2 + 4 \beta_1)/6|` above,
+:math:`\tau = |\beta_0 - \beta_2|` at order 5,
+:math:`\tau = |\beta_0 + 3\beta_1 - 3\beta_2 - \beta_3|` at order 7 (that
+of WENO7-Z) and
+:math:`\tau = |\beta_{\rm big} - (\beta_0 + \beta_2 + 4 \beta_1)/6|` at
+orders 6 and 8,
 with :math:`\beta_{\rm big}` the indicator of the whole stencil, and
 switches each candidate with a cutoff :math:`C_T` (``teno_cutoff``; default
-:math:`10^{-5}`, :math:`10^{-7}`, :math:`10^{-8}` at orders 5, 6, 8):
+:math:`10^{-5}`, :math:`10^{-7}`, :math:`10^{-7}`, :math:`10^{-8}` at orders
+5, 6, 7, 8; order 7 takes that of order 6, no published value):
 
 - ``TenoCutoff::Sharp``: :math:`\delta_k = 0` if :math:`\chi_k < C_T`,
   else 1 (Fu, Hu and Adams 2016);
@@ -490,8 +595,9 @@ cutoff)`` builds the TENO schemes.
 
 Where the whole stencil is not available (next to a wall, or on the
 irregular cells of the dual-uniform and shifted layouts) they fall back to
-the family with Jiang–Shu weights of order 5 (order 7 for TENO8). The
-topology needs a ``stencil_width`` of 3 (4 for TENO8). Face bounds, mixing
+the family with Jiang–Shu weights of order 5 (order 7 for TENO7 and
+TENO8). The topology needs a ``stencil_width`` of 3 (4 for TENO7 and
+TENO8). Face bounds, mixing
 ratios, upwind switches, velocity orders and inflow data apply as to the
 family, and the frozen linearization holds the weights :math:`\omega_k`
 fixed.
@@ -571,6 +677,159 @@ by less than 1 %. With velocity order 6 the periodic rates are 5 (TENO5),
    c = dl.ExtrusionScheme(dl.Reconstruction.WENO,
                           recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
    assert c.name == "extrusion-weno6-central-upwind"
+
+Adaptive order and multi-resolution
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``Reconstruction::AdaptiveOrder`` (order 5, ``ReconstructionOptions::adaptive``
+picks the scheme) reconstructs from the polynomial :math:`P_0` on the big
+stencil [-2, 2] and smaller candidates :math:`P_k` with positive linear
+weights :math:`\gamma_k` that sum to one, recombined as
+
+.. math::
+
+   \hat\alpha = \frac{\omega_0}{\gamma_0}\Bigl(P_0 - \sum_{k \ge 1} \gamma_k P_k\Bigr)
+               + \sum_{k \ge 1} \omega_k P_k,
+
+which is :math:`P_0` when :math:`\omega = \gamma` and falls back to the
+small candidates when :math:`\omega_0 \to 0`. The weights are
+:math:`\omega_k = \alpha_k / \sum_j \alpha_j` with :math:`\epsilon_b` as for
+the family:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 30 52
+
+   * - ``AdaptiveOrderScheme``
+     - Candidates, :math:`\gamma`
+     - :math:`\alpha_k`
+   * - ``WenoAO``
+     - [-2, 2]; [-2, 0], [-1, 1], [0, 2];
+       :math:`\gamma_0 = \gamma_{Hi}`, the central parabola
+       :math:`(1 - \gamma_{Hi})\gamma_{Lo}`, the outer ones half the rest;
+       :math:`\gamma_{Hi} = \gamma_{Lo} = 0.85`
+     - :math:`\gamma_k (1 + (\tau / (\beta_k + \epsilon_b))^2)`,
+       :math:`\tau` the mean of :math:`|\beta_0 - \beta_k|` (Balsara, Garain
+       and Shu 2016)
+   * - ``CentralWenoZ``
+     - the same, :math:`\gamma_{Hi} = 0.75`, :math:`\gamma_{Lo} = 0.5`
+       (parabolas 1:2:1)
+     - :math:`\gamma_k (1 + (\tau / (\beta_k + \epsilon_b))^p)`,
+       :math:`\tau = |\beta_{[-2,0]} - \beta_{[0,2]}|`, :math:`p` =
+       ``z_power`` (Cravero, Puppo, Semplice and Visconti 2017)
+   * - ``WenoZQ``
+     - [-2, 2]; [-1, 0], [0, 1]; :math:`\gamma_0 = \gamma_{Hi} = 0.98`
+     - :math:`\gamma_k (1 + \tau / (\beta_k + \epsilon_b))`,
+       :math:`\tau` the square of the mean of :math:`|\beta_0 - \beta_k|`,
+       :math:`\beta_0` that of :math:`(P_0 - \sum_k \gamma_k P_k)/\gamma_0`
+       (Zhu and Qiu 2016)
+   * - ``MultiResolution``
+     - nested [0], [-1, 1], [-2, 2] with the hierarchical combination of
+       the blocks, :math:`\gamma = (1, 10, 100)/111`
+     - :math:`\gamma_k (1 + \tau / (\beta_k + \epsilon_b))`,
+       :math:`\tau` the square of the mean of :math:`|\beta_3 - \beta_k|`;
+       :math:`\beta_1` the squared slope of the two one-sided lines combined
+       by their own weights, :math:`\beta_2, \beta_3` those of the stencil
+       polynomials (Zhu and Shu 2018)
+
+``linear_weight_high`` and ``linear_weight_low`` replace
+:math:`\gamma_{Hi}` (WENO-AO, CWENO-Z, WENO-ZQ) and :math:`\gamma_{Lo}`
+(WENO-AO, CWENO-Z). The indicators are those of the family, summed over
+all derivatives of each polynomial. WENO-ZQ and the multi-resolution
+scheme compare :math:`\tau` and :math:`\beta` at different powers, as
+published, so they are not scale invariant. On the irregular cells of the
+dual-uniform and shifted layouts the polynomials and indicators come from
+the cell lengths, as for the family; where a cell of [-2, 2] is missing
+(next to a wall) they fall back to the family with Jiang–Shu weights of
+order 5. The stencil width is 3. ``ExtrusionScheme::adaptive_order(scheme, epsilon,
+velocity_order)`` builds them.
+
+WENO7 (``Reconstruction::WENO`` with ``order = 7``, every weight rule) and
+TENO7 (``Reconstruction::TENO``, ``order = 7``) need a ``stencil_width`` of
+4. Measured in 1D (``FINDINGS.md`` section 4; columns as in the TENO
+table, Jiang–Shu combination after 1 and 10 periods):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 16 16 15 15 16
+
+   * - Scheme
+     - Critical-point error, 320 cells
+     - Dissipation-free up to :math:`kh`
+     - L1, 1 period
+     - L1, 10 periods
+     - Overshoot, 10 periods
+   * - WENO-AO, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.3e-2
+     - 4.1e-2
+     - 3.5 %
+   * - CWENO-Z, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.5e-2
+     - 4.7e-2
+     - none
+   * - WENO-ZQ, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 4.5e-2
+     - 4.7 %
+   * - MR-WENO, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 4.7e-2
+     - 4.5 %
+   * - WENO7-Z, :math:`\epsilon = 10^{-40}`
+     - 2.5e-13
+     - 1.18
+     - 1.9e-2
+     - 3.1e-2
+     - none
+   * - TENO7, :math:`\epsilon = 10^{-40}`
+     - 2.5e-13
+     - 1.18
+     - 1.7e-2
+     - 3.3e-2
+     - 1.4 %
+   * - WENO5-Z, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 4.4e-2
+     - 1.6 %
+
+With the domain-mean epsilon all of them overshoot by 4 to 7 %. On smooth
+periodic data with velocity order 6 the adaptive-order schemes converge at
+5 and WENO7 and TENO7 at 6 in 1D (the sixth-order product caps them) and
+6.5 to 7.9 in 2D and 3D; with a constant velocity WENO7 gives 7. Next to
+walls WENO7 gives :math:`i_X` 3.9 and :math:`L_X` 2.9 against WENO5's 3
+and 2 (1D, 128 to 512 cells).
+
+.. code-block:: cpp
+
+   // WENO-AO(5,3) with the fixed epsilon.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::AdaptiveOrder;
+   o.recon.adaptive = AdaptiveOrderScheme::WenoAO;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;
+   auto a = ExtrusionScheme::create(o); // a->name() == "extrusion-weno-ao5-eps1e-40"
+   // CWENO-Z through the factory.
+   auto c = ExtrusionScheme::adaptive_order(AdaptiveOrderScheme::CentralWenoZ); // "extrusion-cweno-z5"
+   // WENO7-Z.
+   auto z = ExtrusionScheme::weno(7, WenoWeights::Z); // "extrusion-weno7-z", stencil width 4
+
+.. code-block:: python
+
+   a = dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER,
+                          recon=dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO,
+                                                         epsilon_scale=dl.EpsilonScale.FIXED))
+   assert a.name == "extrusion-weno-ao5-eps1e-40" and a.stencil_width == 3
+   z = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z))
+   assert z.name == "extrusion-weno7-z" and z.stencil_width == 4
 
 Vector fields
 ~~~~~~~~~~~~~
@@ -921,8 +1180,11 @@ The four reconstructions on blocks:
    :math:`p_l = q_l / \gamma_{l,l} - \sum_{m<l} (\gamma_{m,l} / \gamma_{l,l}) p_m`,
    with linear weights :math:`\gamma_{m,l} \propto 10^{m-1}`. The
    smoothness indicators are
-   :math:`\beta_l = \sum_{1 \le |a| \le 2l} \int_C (D^a p_l)^2` over the
-   unit box around :math:`C` (index units). :math:`\beta_1` combines the
+   :math:`\beta_l = \sum_{1 \le |a| \le 2l} \int_C (D^a q_l)^2` over the
+   unit box around :math:`C` (index units); those of the :math:`p_l`
+   differ from :math:`\beta_1` by :math:`O(h^2)` relative on smooth data,
+   which moves the weights off the linear ones by as much and costs order
+   (3.7 instead of 5 on 1D 0-forms from 64 to 128 cells). :math:`\beta_1` combines the
    linear polynomials on the :math:`2^n` corner stencils
    :math:`\{C, C \pm e_a\}`. The nonlinear weights are
    :math:`\omega_l \propto \gamma_{l,L}(1 + \tau / (\beta_l + \epsilon))`,

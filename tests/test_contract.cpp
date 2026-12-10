@@ -3,6 +3,7 @@
 // Jacobian and Jacobian adjoint.
 #include "mapped_common.hpp"
 #include "operator_contract.hpp"
+#include "stag/collocation_tables.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 
 using namespace declib;
@@ -159,6 +160,28 @@ TEST(Contract, AdjointCupProducts)
                             check_linear_contract(w->fix_right(b), what + " fix_right");
                             test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
                         }
+            }
+}
+
+TEST(Contract, WhitneyCupProducts)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l) {
+                        const auto Vk = M->space(k, Orientation::Twisted);
+                        const auto Vl = M->space(l, Orientation::Twisted);
+                        const auto w = Wedge::create(Vk, Vl, WhitneyCup::create());
+                        const Form a = test::random_form(Vk);
+                        const Form b = test::random_form(Vl);
+                        const std::string what =
+                            label(n, m, periodic, "whitney cup " + std::to_string(k) + "," + std::to_string(l));
+                        check_linear_contract(w->fix_left(a), what + " fix_left");
+                        check_linear_contract(w->fix_right(b), what + " fix_right");
+                        test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
+                    }
             }
 }
 
@@ -649,8 +672,8 @@ TEST(Contract, MgdCrossPairedHodgeStars)
 
 TEST(Contract, CollocationHodgeStars)
 {
-    // The collocation star on periodic grids (rectilinear and a
-    // non-orthogonal analytic map), orders 4 and 6: the Mass variant (the
+    // The collocation star on periodic grids and with walls (rectilinear and
+    // a non-orthogonal analytic map), orders 4 and 6: the Mass variant (the
     // assembled mass matrix and its inverse, a Krylov solve) and the
     // cross-paired one (the polynomial pairing solve or the Krylov solve,
     // neither assemblable), with and without a scalar material, the
@@ -713,6 +736,50 @@ TEST(Contract, CollocationHodgeStars)
                         c.assembled = S->is_sparse();
                         c.tol = S->is_sparse() ? 1e-11 : 1e-8;
                         check_linear_contract(S, label(n, m, true, "tangent-valued star " + name), c);
+                    }
+                }
+    // With walls on every axis (1D and 2D): the rectilinear box with the
+    // UniformDual layout and the perturbed unit square with UniformPrimal,
+    // at the smallest cell counts of the tables.
+    for (int n = 1; n <= 2; ++n)
+        for (const auto& m : mappings)
+            for (int order : {4, 6})
+                for (bool mapped : {false, true}) {
+                    const auto layout = mapped ? stag::AxisLayout::UniformPrimal : stag::AxisLayout::UniformDual;
+                    const PetscInt N = std::max<PetscInt>(detail::collocation_walls(layout, order).min_cells,
+                                                          n == 1 ? size : std::min(size, 2));
+                    std::shared_ptr<const DiscreteManifold> M;
+                    if (mapped) {
+                        const test::mapped::Perturbed pm{n, 0.04};
+                        M = test::mapped::analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                            o.map = pm.map();
+                            o.jacobian = pm.jacobian();
+                        }, {N, N, N}, m, 1);
+                    } else {
+                        M = test::make_box_manifold(n, {N, N + 1, N}, {1.3, 0.8, 1}, {false, false, false}, m, 1,
+                                                    {layout, layout, layout});
+                    }
+                    for (auto v : {CollocationVariant::Mass, CollocationVariant::CrossPaired}) {
+                        const HodgeOptions h = HodgeOptions::collocation(order, v);
+                        const std::string name = std::string("walled collocation") + std::to_string(order) +
+                                                 (v == CollocationVariant::Mass ? " mass" : " cross") +
+                                                 (mapped ? " mapped" : "");
+                        for (int k = 0; k <= n; ++k)
+                            for (Orientation o : orientations) {
+                                const auto V = M->space(k, o);
+                                const auto L = [&](const char* op) { return label(n, m, false, kname(op, k, o) + " " + name); };
+                                const auto S = HodgeStar::create(V, h);
+                                test::ContractOptions c;
+                                c.assembled = S->is_sparse();
+                                c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                                check_linear_contract(S, L("star"), c);
+                                test::ContractOptions solve;
+                                solve.assembled = false;
+                                solve.tol = 1e-8;
+                                check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
+                                if (v == CollocationVariant::CrossPaired && V->cells().complex == Complex::Primal)
+                                    check_linear_contract(HodgeStar::create(V, h)->cross_pairing(), L("cross_pairing"));
+                            }
                     }
                 }
 }

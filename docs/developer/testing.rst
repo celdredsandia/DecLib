@@ -24,8 +24,9 @@ machines with fewer cores.
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products and the straight × twisted products
-   (either order) frozen on either side, every interior
+   and d, proxies, both cup products, the straight × twisted products
+   (either order) and the Whitney product of twisted forms frozen on either
+   side, every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), the interior products and
@@ -199,10 +200,10 @@ machines with fewer cores.
    finite element system of the mass matrices.
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
-   periodic grids: the option defaults and names; the type errors (orders,
-   ``sparse_from`` dual, ``MetricStencil::Collocated``, tensor materials,
-   non-periodic axes, too few cells, the stencil width, barycentric dual
-   vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
+   periodic grids and with walls: the option defaults and names; the type
+   errors (orders, ``sparse_from`` dual, ``MetricStencil::Collocated``,
+   tensor materials, the shifted layouts, too few cells on periodic and
+   bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
    other options, the boundary star); the ``Mass`` variant equal to
    ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
    orthogonal periodic map (1D–3D, both mappings and orientations, every
@@ -225,8 +226,24 @@ machines with fewer cores.
    the Hodge Laplacian of every degree and of :math:`(\Delta + 1)u = f`
    solved matrix free, with the cross-paired stars at the order on both
    complexes and the ``Mass`` variant at the order on primal-hosted forms
-   and 2 on dual-hosted ones. The Python tests add the Maxwell eigenvalues
-   of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the order.
+   and 2 on dual-hosted ones. With walls: the shipped wall tables (positive
+   norms; interpolations adjoint in the norms with a norm-weighted block of
+   norm 1; polynomial degrees of :math:`S`, :math:`\tilde S` and both
+   interpolations, ``order - 1`` inside and ``order / 2 - 1`` at the walls;
+   the summation-by-parts identity of the pairing; the Chebyshev
+   polynomial of :math:`\tilde S` and its transpose reaching round-off);
+   ``Mass`` equal to ``Sbp`` on rectilinear boxes and an orthogonal map
+   that keeps the walls, both layouts; the identities above on rectilinear
+   boxes and the perturbed unit cube (1D–3D), with the natural data the
+   star writes on faces, edges and corners, :math:`\star\star = \pm 1`
+   from the primal side and the same pairing from the dual side; the
+   pairing commuting with :math:`d` for dual forms without natural data;
+   the rates of the star in both directions and of its natural data (2 and
+   3); the corner data of ``set_boundary_values(..., options)`` against
+   zero corners; Neumann Helmholtz problems of 0-forms (3 and 4) and
+   1-forms (2 and 3) in 1D and 2D. The Python tests add the Maxwell
+   eigenvalues of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the
+   order, a bounded box and a 1D rate with walls.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de
@@ -321,6 +338,18 @@ machines with fewer cores.
    :math:`d L = L d`, :math:`L f = i\, df` and conservation; its Jacobian is
    the linear part (exact for centered and upwind), follows a changed
    reference and keeps the nonlinear contract; and the construction errors.
+``test_adaptive_order.cpp``
+   The adaptive-order family (WENO-AO(5,3), CWENO-Z, WENO-ZQ and the 1D
+   multi-resolution WENO), WENO7 with every weight rule and TENO7: they
+   reproduce the polynomials of their candidates (quadratics, linears,
+   constants, cubics) with inflow data on every bounded layout in 1D–3D,
+   WENO-AO, CWENO-Z and the order-7 schemes are scale invariant with the
+   domain-mean epsilon, the order-5 schemes converge at 5 and the order-7
+   ones at 6 on periodic data with velocity order 6 (WENO7 at 7 with a
+   constant velocity); the multi-resolution indicators keep order 5 on 1D
+   0-forms on pencils and blocks; the linear and nonlinear operator
+   contracts of their linearizations and Lie derivatives; names, stencil
+   widths, and the errors for unsupported orders and options.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
@@ -636,6 +665,15 @@ machines with fewer cores.
    product on the dual complex with its trace boundary values, on every
    bounded layout in 2D and 3D with random boundary data (box edges and
    vertices included).
+``test_whitney_cup.cpp``
+   Products of two twisted forms (``WhitneyCup``) on periodic, box and
+   channel grids in 1D–3D with both mappings: the exact Leibniz rule with
+   random boundary data on the arguments (also on every bounded layout in 2D
+   and 3D), graded commutativity (boundary data included), the Frobenius
+   identity, the cochain map :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x`
+   (commutes with d; the TRiSK R and C-grid average weights in 2D),
+   convergence rates for every degree pair in 2D, fixed-argument assembly,
+   the ``BoundaryValues`` policy and validation.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,

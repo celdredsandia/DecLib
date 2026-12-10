@@ -657,7 +657,8 @@ KOKKOS_INLINE_FUNCTION Scalar cs_pow(Scalar x, Real q)
 // g(m)))) with g(m) = (1 - m)^4 (1 + 4 m), m = 1 - min(1, eta / C_r) and eta
 // the smallest of the sensors
 //   eta_j = (|2 D_{j+1/2} D_{j-1/2}| + e) / (D_{j+1/2}^2 + D_{j-1/2}^2 + e)
-// over the cells j = -1 .. jmax (counted downwind from the upwind cell),
+// over the cells j = jmin .. jmax (counted downwind from the upwind cell;
+// -1 .. 1 for TENO5, -2 .. 2 for TENO7, -1 .. 2 for TENO6 and TENO8),
 // D_{j+1/2} the difference of neighbouring densities and e = 0.9 C_r / (1 -
 // 0.9 C_r) xi^2 times the domain-mean scale (the papers' xi^2 unscaled with
 // EpsilonScale::Fixed). a1 = 10.5, a2 = 3.5, xi = 1e-3, C_r = 0.25 for
@@ -666,12 +667,13 @@ KOKKOS_INLINE_FUNCTION Scalar teno_adaptive_ct(const IxGrid& g, Scalar eps, cons
 {
     auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
     const Real Cr = g.cset == CandTeno5 ? Real(0.25) : Real(0.23);
+    const int jmin = g.cset == CandTeno7 ? -2 : -1;
     const int jmax = g.cset == CandTeno5 ? 1 : 2;
     // The domain-mean scale of these densities (eps = g.eps scale + eps_floor).
     const Scalar scale = g.eps_fixed ? Scalar(1) : (eps - eps_floor) / Scalar(g.eps);
     const Scalar e = Scalar(0.9 * Cr / (1 - 0.9 * Cr) * 1e-6) * scale + eps_floor;
     Scalar eta = 1e300;
-    for (int j = -1; j <= jmax; ++j) {
+    for (int j = jmin; j <= jmax; ++j) {
         const Scalar dp = cell.v[S(j + 1)] - cell.v[S(j)], dm = cell.v[S(j)] - cell.v[S(j - 1)];
         const Scalar ej = (Kokkos::abs(2 * dp * dm) + e) / (dp * dp + dm * dm + e);
         eta = Kokkos::min(eta, ej);
@@ -690,7 +692,9 @@ KOKKOS_INLINE_FUNCTION Scalar teno_adaptive_ct(const IxGrid& g, Scalar eps, cons
 //   delta_k = 0 if chi_k < C_T else 1 (sharp) or chi_k^s / (chi_k^s + C_T^s)
 //   (smooth), w_k = d_k delta_k / sum d delta. tau_5 = |beta_up -
 //   beta_down|; tau_6 and tau_8 = |beta_big - (beta_up + beta_down + 4
-//   beta_cen) / 6| with beta_big the indicator of the big stencil.
+//   beta_cen) / 6| with beta_big the indicator of the big stencil. TENO7
+//   applies the TENO weights to the four candidates of WENO7 with Castro,
+//   Costa and Don's tau_7 = |beta_0 + 3 beta_1 - 3 beta_2 - beta_3|.
 // - WENO-CU6 (Hu, Wang and Adams, J. Comput. Phys. 229, 2010): alpha_k =
 //   d_k (C + tau_6 / (beta_k + eps))^q with the downwind candidate's
 //   indicator replaced by beta_big, w = alpha / sum alpha.
@@ -709,7 +713,7 @@ KOKKOS_INLINE_FUNCTION void recon_side_cand(const IxGrid& g, Scalar eps, const I
     bool full = T.ok != 0;
     for (int j = cs.blo; j <= cs.bhi && full; ++j) full = ok(j);
     if (!full) {
-        recon_side_weno(g, eps, cell, right, lam, g.cset == CandTeno8 ? 4 : 3);
+        recon_side_weno(g, eps, cell, right, lam, g.cset == CandTeno8 || g.cset == CandTeno7 ? 4 : 3);
         return;
     }
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
@@ -727,6 +731,8 @@ KOKKOS_INLINE_FUNCTION void recon_side_cand(const IxGrid& g, Scalar eps, const I
     Scalar tau;
     if (g.cset == CandTeno5) {
         tau = Kokkos::abs(beta[cs.up] - beta[cs.down]);
+    } else if (g.cset == CandTeno7) {
+        tau = z_tau(4, beta);
     } else {
         const int nb = cs.bhi - cs.blo + 1;
         Scalar bb = 0;
@@ -772,9 +778,118 @@ KOKKOS_INLINE_FUNCTION void recon_side_cand(const IxGrid& g, Scalar eps, const I
     }
 }
 
+// The adaptive-order and multi-resolution schemes (IxGrid::ao), from the
+// tables of the face (AoTables): a polynomial P_0 of the big stencil -2..2
+// and smaller candidates P_k with positive linear weights g_k summing to 1,
+// recombined as
+//
+//   (w_0 / g_0) (P_0 - sum_{k >= 1} g_k P_k) + sum_{k >= 1} w_k P_k,
+//
+// which is P_0 for w = g. The nonlinear weights w = alpha / sum alpha:
+// - WENO-AO(5,3) (Balsara, Garain and Shu, J. Comput. Phys. 326, 2016):
+//   alpha_k = g_k (1 + (tau / (beta_k + eps))^2), tau the mean of |beta_0 -
+//   beta_k| over the three parabolas;
+// - CWENO-Z (Cravero, Puppo, Semplice and Visconti, Comput. Fluids 156,
+//   2017): alpha_k = g_k (1 + (tau / (beta_k + eps))^p), tau = |beta_1 -
+//   beta_3| (the outer parabolas), p = IxGrid::z_power;
+// - WENO-ZQ (Zhu and Qiu, J. Comput. Phys. 318, 2016): alpha_k = g_k (1 +
+//   tau / (beta_k + eps)), tau the squared mean of |beta_0 - beta_k| over
+//   the two lines, beta_0 that of the modified polynomial;
+// - multi-resolution WENO (Zhu and Shu, J. Comput. Phys. 375, 2018), on the
+//   nested central stencils 0, -1..1, -2..2 with the hierarchical
+//   polynomials and weights 1/111, 10/111, 100/111 (as on the blocks):
+//   alpha_k = g_k (1 + tau / (beta_k + eps)), tau the squared mean of
+//   |beta_3 - beta_k|, beta_1 the squared slope of the two one-sided lines
+//   combined by their own weights, beta_2 and beta_3 the indicators of the
+//   polynomials q_2 and q_3 of the stencils (those of the hierarchical p_2
+//   and p_3 differ by O(h^2) relative on smooth data, which lets the weights
+//   leave the linear ones at O(h^2) and costs order: 3.7 against 5.0 on 1D
+//   0-forms, 64 to 128 cells).
+// Without every cell of -2..2 usable (walls) the WENO family of Jiang-Shu
+// weights from three-cell candidates down (fallback).
+KOKKOS_INLINE_FUNCTION void recon_side_ao(const IxGrid& g, Scalar eps, const IxCell& cell, bool right, Scalar* lam)
+{
+    const unsigned valid = cell.valid, ext = cell.ext;
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
+    auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
+    const AoTables& T = g.rt[cell.irregular && cell.tab >= 0 ? cell.tab : 0].side[right ? 1 : 0].ao;
+    bool full = T.ok != 0;
+    for (int j = -2; j <= 2 && full; ++j) full = ok(j);
+    if (!full) {
+        recon_side_weno(g, eps, cell, right, lam, 3);
+        return;
+    }
+    for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+    Scalar v[5];
+    for (int q = 0; q < 5; ++q) v[q] = cell.v[S(q - 2)];
+    auto quad = [&](int k) {
+        Scalar b = 0;
+        for (int q = 0; q < 5; ++q) {
+            Scalar row = 0;
+            for (int q2 = 0; q2 < 5; ++q2) row += T.B[k][q][q2] * v[q2];
+            b += v[q] * row;
+        }
+        return b;
+    };
+    const int K = T.nk;
+    Scalar beta[ao_max_k] = {}, a[ao_max_k] = {}, W[ao_max_k] = {}, sum = 0;
+    if (g.ao == AoMultiResolution) {
+        // beta_1: the one-sided slopes combined by weights 1 + t / (b + eps).
+        const Scalar sm = v[2] - v[1], sp = v[3] - v[2];
+        const Scalar bm = sm * sm, bp = sp * sp, t = (bm - bp) * (bm - bp);
+        const Scalar wm = Scalar(1) + t / (bm + eps), wp = Scalar(1) + t / (bp + eps);
+        const Scalar sl = (wm * sm + wp * sp) / (wm + wp);
+        beta[0] = sl * sl;
+        beta[1] = quad(1);
+        beta[2] = quad(2);
+        Scalar tau = Scalar(0.5) * (Kokkos::abs(beta[2] - beta[0]) + Kokkos::abs(beta[2] - beta[1]));
+        tau *= tau;
+        for (int k = 0; k < 3; ++k) {
+            a[k] = Scalar(T.gam[k]) * (Scalar(1) + tau / (beta[k] + eps));
+            sum += a[k];
+        }
+        const Scalar o1 = a[0] / sum, o2 = a[1] / sum, o3 = a[2] / sum;
+        const Scalar g12 = Scalar(1) / 11, g22 = Scalar(10) / 11;
+        const Scalar g13 = Scalar(1) / 111, g23 = Scalar(10) / 111, g33 = Scalar(100) / 111;
+        W[2] = o3 / g33;
+        W[1] = o2 / g22 - o3 * g23 / (g33 * g22);
+        W[0] = o1 - o2 * g12 / g22 - o3 * g13 / g33 + o3 * g23 * g12 / (g33 * g22);
+    } else {
+        for (int k = 0; k < K; ++k) beta[k] = quad(k);
+        Scalar tau = 0;
+        if (g.ao == AoWenoAO) {
+            for (int k = 1; k < K; ++k) tau += Kokkos::abs(beta[0] - beta[k]);
+            tau /= Scalar(K - 1);
+        } else if (g.ao == AoCWenoZ) {
+            tau = Kokkos::abs(beta[1] - beta[3]);
+        } else {
+            tau = Scalar(0.5) * (Kokkos::abs(beta[0] - beta[1]) + Kokkos::abs(beta[0] - beta[2]));
+            tau *= tau;
+        }
+        for (int k = 0; k < K; ++k) {
+            const Scalar q = tau / (beta[k] + eps);
+            Scalar f;
+            if (g.ao == AoWenoAO) f = q * q;
+            else if (g.ao == AoCWenoZ) f = g.z_power == Real(2) ? q * q : Kokkos::pow(q, Scalar(g.z_power));
+            else f = q;
+            a[k] = Scalar(T.gam[k]) * (Scalar(1) + f);
+            sum += a[k];
+        }
+        const Scalar w0 = a[0] / sum;
+        W[0] = w0 / Scalar(T.gam[0]);
+        for (int k = 1; k < K; ++k) W[k] = a[k] / sum - w0 * Scalar(T.gam[k]) / Scalar(T.gam[0]);
+    }
+    for (int k = 0; k < K; ++k)
+        for (int q = 0; q < 5; ++q) lam[S(q - 2)] += W[k] * T.c[k][q];
+}
+
 KOKKOS_INLINE_FUNCTION void recon_side(const IxGrid& g, Scalar eps, const IxCell& cell, bool right, Scalar* lam)
 {
     const int kind = g.kind;
+    if (g.ao != AoNone) {
+        recon_side_ao(g, eps, cell, right, lam);
+        return;
+    }
     if (g.cset != CandNone) {
         recon_side_cand(g, eps, cell, right, lam);
         return;
@@ -1697,7 +1812,10 @@ KOKKOS_INLINE_FUNCTION void block_side(const IxGrid& g, const IxDir& d, int c, c
         Scalar p2[ix_block_coef] = {};
         for (int i = 0; i < nc1; ++i) p2[i] = c2[i] / g22;
         p2[0] -= g12 / g22 * vc;
-        const Scalar b2 = block_quad(g.blk + g.blk_h1, p2, nc1);
+        // beta_2 and beta_3 measure q_2 and q_3: the indicators of the hierarchical p_2 and p_3
+        // differ from beta_1 by O(h^2) relative on smooth data, which lets the weights leave the
+        // linear ones at O(h^2) (order 3.7 instead of 5 on 1D 0-forms, 64 to 128 cells).
+        const Scalar b2 = block_quad(g.blk + g.blk_h1, c2, nc1);
         if (mode == BlockWeno3) {
             const Scalar gam[2] = {g12, g22}, beta[2] = {b1, b2};
             Scalar o[2];
@@ -1710,7 +1828,7 @@ KOKKOS_INLINE_FUNCTION void block_side(const IxGrid& g, const IxDir& d, int c, c
             Scalar p3[ix_block_coef];
             for (int i = 0; i < nc2; ++i) p3[i] = (c3[i] - g23 * p2[i]) / g33;
             p3[0] -= g13 / g33 * vc;
-            const Scalar b3 = block_quad(g.blk + g.blk_h2, p3, nc2);
+            const Scalar b3 = block_quad(g.blk + g.blk_h2, c3, nc2);
             const Scalar gam[3] = {g13, g23, g33}, beta[3] = {b1, b2, b3};
             Scalar o[3];
             mr_block_weights(g.weights, 3, gam, beta, eps, o);
@@ -3573,8 +3691,87 @@ void make_cand_tables(int cset, const Real* lo, const Real* hi, Real xf, Real um
     if (cset != CandTeno5) indicator(cs.blo, nb, &T.Bb[0][0], cs_max_b);
 }
 
-RtEntry make_recon_entry(const Real* lo, const Real* hi, Real xf, Real h, int inward, int cset)
+// The tables of adaptive-order scheme `ao` (see AoTables) for one side,
+// with the linear weights gamma_Hi = hi and gamma_Lo = lo; arguments as for
+// make_cand_tables().
+template <class SlotOf>
+void make_ao_tables(int ao, Real ghi, Real glo, const Real* lo, const Real* hi, Real xf, Real um, Real D, SlotOf S,
+                    AoTables& T)
 {
+    using stag::detail::moment_weights;
+    // Weights over the five cells -2..2 of the polynomial matching the cells
+    // j0 .. j0 + cnt - 1: its value at xf (deriv 0) or derivative at x.
+    auto poly = [&](int j0, int cnt, int deriv, Real x, Real* w5) {
+        Real l[ix_slots], u[ix_slots], w[ix_slots];
+        for (int q = 0; q < cnt; ++q) {
+            l[q] = lo[S(j0 + q)];
+            u[q] = hi[S(j0 + q)];
+        }
+        for (int q = 0; q < 5; ++q) w5[q] = 0;
+        const bool good = moment_weights(cnt, l, u, x, x, deriv, w);
+        for (int q = 0; q < cnt; ++q) w5[j0 + q + 2] = w[q];
+        return good;
+    };
+    // The components (first cell, cell count) and linear weights.
+    int j0[ao_max_k] = {}, cnt[ao_max_k] = {};
+    T.ok = 1;
+    if (ao == AoWenoAO || ao == AoCWenoZ) {
+        T.nk = 4;
+        j0[0] = -2, cnt[0] = 5;
+        for (int k = 1; k < 4; ++k) j0[k] = k - 3, cnt[k] = 3;
+        T.gam[0] = ghi;
+        T.gam[2] = (1 - ghi) * glo;
+        T.gam[1] = T.gam[3] = (1 - ghi) * (1 - glo) / 2;
+    } else if (ao == AoWenoZQ) {
+        T.nk = 3;
+        j0[0] = -2, cnt[0] = 5;
+        j0[1] = -1, cnt[1] = 2;
+        j0[2] = 0, cnt[2] = 2;
+        T.gam[0] = ghi;
+        T.gam[1] = T.gam[2] = (1 - ghi) / 2;
+    } else {
+        T.nk = 3;
+        j0[0] = 0, cnt[0] = 1;
+        j0[1] = -1, cnt[1] = 3;
+        j0[2] = -2, cnt[2] = 5;
+        T.gam[0] = Real(1) / 111, T.gam[1] = Real(10) / 111, T.gam[2] = Real(100) / 111;
+    }
+    for (int k = 0; k < T.nk; ++k)
+        if (!poly(j0[k], cnt[k], 0, xf, T.c[k])) T.ok = 0;
+    // Derivative weights of the polynomial whose indicator component k uses.
+    auto deriv = [&](int k, int l, Real x, Real* w5) {
+        Real a[5], b[5], c[5];
+        if (ao == AoWenoZQ && k == 0) {
+            poly(-2, 5, l, x, a);
+            poly(-1, 2, l, x, b);
+            poly(0, 2, l, x, c);
+            for (int q = 0; q < 5; ++q) w5[q] = (a[q] - T.gam[1] * b[q] - T.gam[2] * c[q]) / T.gam[0];
+            return;
+        }
+        poly(j0[k], cnt[k], l, x, w5);
+    };
+    // Indicator matrices over the upwind cell (7-point Gauss quadrature).
+    Real gx[7], gw[7];
+    gauss_legendre(7, gx, gw);
+    for (int k = 0; k < T.nk; ++k) {
+        if (ao == AoMultiResolution && k == 0) continue;
+        int lmax = cnt[k] - 1;
+        if (ao == AoWenoZQ && k == 0) lmax = 4;
+        for (int l = 1; l <= lmax; ++l) {
+            const Real scale = std::pow(D, 2 * l - 1) * D * Real(0.5);
+            for (int qp = 0; qp < 7; ++qp) {
+                Real w[5];
+                deriv(k, l, um + Real(0.5) * D * gx[qp], w);
+                for (int q = 0; q < 5; ++q)
+                    for (int q2 = 0; q2 < 5; ++q2) T.B[k][q][q2] += scale * gw[qp] * w[q] * w[q2];
+            }
+        }
+    }
+}
+
+RtEntry make_recon_entry(const Real* lo, const Real* hi, Real xf, Real h, int inward, const IxGrid& g)
+{
+    const int cset = g.cset;
     using stag::detail::moment_weights;
     RtEntry E;
     for (int side = 0; side < 2; ++side) {
@@ -3639,6 +3836,7 @@ RtEntry make_recon_entry(const Real* lo, const Real* hi, Real xf, Real h, int in
                 }
         }
         if (cset != CandNone) make_cand_tables(cset, lo, hi, xf, um, T.D, S, T.tc);
+        if (g.ao != AoNone) make_ao_tables(g.ao, g.ao_hi, g.ao_lo, lo, hi, xf, um, T.D, S, T.ao);
     }
     // The centered reconstruction next to irregular cells.
     const int s3 = inward > 0 ? ix_right + 1 : ix_left - 1;
@@ -3660,7 +3858,7 @@ std::vector<RtEntry> make_recon_tables(IxGrid& g, int alpha_dual, int left_off)
         lo[m] = Real(m - ix_left - 1);
         hi[m] = lo[m] + 1;
     }
-    t.push_back(make_recon_entry(lo, hi, 0, 1, 1, g.cset));
+    t.push_back(make_recon_entry(lo, hi, 0, 1, 1, g));
     for (int b = 0; b < g.n; ++b) {
         const stag::AxisGrid& G = g.ax[b];
         if (!G.irregular()) continue;
@@ -3677,7 +3875,7 @@ std::vector<RtEntry> make_recon_tables(IxGrid& g, int alpha_dual, int left_off)
                 for (int m = 0; m < ix_slots; ++m) slot_extent(g, b, alpha_dual, jL + m - ix_left, lo[m], hi[m]);
                 const int p = jL - left_off;
                 const Real xf = alpha_dual ? G.centre(p) : G.vertex(p);
-                t.push_back(make_recon_entry(lo, hi, xf, G.h, 2 * p < N ? 1 : -1, g.cset));
+                t.push_back(make_recon_entry(lo, hi, xf, G.h, 2 * p < N ? 1 : -1, g));
             }
         }
     }
@@ -3814,13 +4012,17 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     g.n = n;
     g.ncomp = ncomp;
     g.kind = kind;
-    const bool family = kind == ReconWeno || kind == ReconTeno;
+    const bool family = kind == ReconWeno || kind == ReconTeno || kind == ReconAdaptive;
     g.order = family ? order : 0;
     g.weights = weights.rule;
     g.z_power = weights.z_power;
     g.eps_fixed = weights.eps_fixed;
     g.cset = family ? weights.cset : int(CandNone);
-    if (g.cset != CandNone) g.weights = WeightsJiangShu; // the weights of the fallback near walls
+    g.ao = kind == ReconAdaptive ? weights.ao : int(AoNone);
+    g.ao_hi = weights.ao_hi;
+    g.ao_lo = weights.ao_lo;
+    // The weights of the fallback near walls.
+    if (g.cset != CandNone || g.ao != AoNone) g.weights = WeightsJiangShu;
     g.gam_c = weights.gam_c;
     g.gam_q = weights.gam_q;
     g.teno_ct = weights.teno_ct;
@@ -3835,8 +4037,14 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         throw Error("interior product: the WENO family has orders 3 to " + std::to_string(2 * rt_max_r - 1));
     if (kind == ReconWeno && g.cset != CandNone && g.cset != CandCU6)
         throw Error("interior product: the WENO family's only candidate set is WENO-CU6");
-    if (kind == ReconTeno && g.cset != CandTeno5 && g.cset != CandTeno6 && g.cset != CandTeno8)
-        throw Error("interior product: TENO needs the candidate set of TENO5, TENO6 or TENO8");
+    if (kind == ReconTeno && g.cset != CandTeno5 && g.cset != CandTeno6 && g.cset != CandTeno7 && g.cset != CandTeno8)
+        throw Error("interior product: TENO needs the candidate set of TENO5, TENO6, TENO7 or TENO8");
+    if (kind == ReconAdaptive && (g.ao == AoNone || g.cset != CandNone))
+        throw Error("interior product: the adaptive-order family needs one of its schemes");
+    if (g.ao != AoNone && g.ao != AoMultiResolution && !(g.ao_hi > 0 && g.ao_hi < 1))
+        throw Error("interior product: the linear weight of the big stencil must lie in (0, 1)");
+    if ((g.ao == AoWenoAO || g.ao == AoCWenoZ) && !(g.ao_lo > 0 && g.ao_lo < 1))
+        throw Error("interior product: the linear weight of the central candidate must lie in (0, 1)");
     if (family && block)
         throw TypeError("interior product: the reconstruction families run on pencil stencils only");
     // The slots the reconstruction reads: r - 1 cells beyond the faces'

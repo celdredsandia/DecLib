@@ -639,21 +639,31 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
-    else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0) {
-        // "weno:<order>:<weights>[:<option>...]" (the WENO family) or "teno:<order>[:<option>...]",
-        // options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive and eps= (EpsilonScale::Fixed).
+    else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0 || s.rfind("ao:", 0) == 0) {
+        // "weno:<order>:<weights>[:<option>...]" (the WENO family), "teno:<order>[:<option>...]" or
+        // "ao:<scheme>[:<option>...]" (the adaptive-order family: weno_ao, cweno_z, weno_zq,
+        // multi_resolution), options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive, hi=, lo= and eps=
+        // (EpsilonScale::Fixed).
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
             if (next == std::string::npos) next = s.size();
             parts.push_back(s.substr(at, next - at));
         }
-        const bool teno = parts[0] == "teno";
-        if (parts.size() < (teno ? 2u : 3u)) throw py::value_error("bad reconstruction family spec " + s);
-        o.reconstruction = teno ? Reconstruction::TENO : Reconstruction::WENO;
-        o.recon.order = std::stoi(parts[1]);
+        const bool teno = parts[0] == "teno", ao = parts[0] == "ao";
+        if (parts.size() < (teno || ao ? 2u : 3u)) throw py::value_error("bad reconstruction family spec " + s);
+        o.reconstruction = teno ? Reconstruction::TENO : ao ? Reconstruction::AdaptiveOrder : Reconstruction::WENO;
         std::size_t first = 2;
-        if (!teno) {
+        if (ao) {
+            const std::string& a = parts[1];
+            if (a == "weno_ao") o.recon.adaptive = AdaptiveOrderScheme::WenoAO;
+            else if (a == "cweno_z") o.recon.adaptive = AdaptiveOrderScheme::CentralWenoZ;
+            else if (a == "weno_zq") o.recon.adaptive = AdaptiveOrderScheme::WenoZQ;
+            else if (a == "multi_resolution") o.recon.adaptive = AdaptiveOrderScheme::MultiResolution;
+            else throw py::value_error("unknown adaptive-order scheme " + a);
+        }
+        else o.recon.order = std::stoi(parts[1]);
+        if (!teno && !ao) {
             first = 3;
             const std::string& w = parts[2];
             if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
@@ -675,6 +685,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else if (key == "s") o.recon.teno_steepness = value;
             else if (key == "smooth") o.recon.teno_cutoff_kind = TenoCutoff::Smooth;
             else if (key == "adaptive") o.recon.adaptive_cutoff = true;
+            else if (key == "hi") o.recon.linear_weight_high = value;
+            else if (key == "lo") o.recon.linear_weight_low = value;
             else if (key == "eps") {
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
@@ -1503,7 +1515,7 @@ PYBIND11_MODULE(_core, m)
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
-    // scheme: "cup" or "adjoint-cup"; boundary: "trace" or "none".
+    // scheme: "cup", "adjoint-cup" or "whitney-cup"; boundary: "trace" or "none".
     m.def("Wedge", [](const PySpace& a, const PySpace& b, const std::string& scheme, bool symmetrized,
                       const std::string& boundary, const std::string& fiber) {
         const auto v = symmetrized ? CupProduct::Variant::Symmetrized : CupProduct::Variant::Plain;
@@ -1519,6 +1531,8 @@ PYBIND11_MODULE(_core, m)
             s = CupProduct::create(v, bv);
         else if (scheme == "adjoint-cup")
             s = AdjointCup::create(v, bv);
+        else if (scheme == "whitney-cup")
+            s = WhitneyCup::create(bv);
         else
             throw TypeError("unknown wedge scheme '" + scheme + "'");
         return PyBilinear{Wedge::create(a.p, b.p, s, fiber_product(fiber))};

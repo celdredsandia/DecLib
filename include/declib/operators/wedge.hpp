@@ -36,7 +36,7 @@ enum class BoundaryValues {
  * A scheme declares its properties so that Wedge can reject unsupported
  * argument types and the test suite can check exactly the identities it
  * claims. CupProduct multiplies straight forms; AdjointCup multiplies a
- * straight form and a twisted one.
+ * straight form and a twisted one; WhitneyCup multiplies twisted forms.
  */
 class WedgeScheme {
 public:
@@ -221,6 +221,73 @@ public:
 private:
     AdjointCup(CupProduct::Variant variant, BoundaryValues boundary) : variant_(variant), boundary_(boundary) {}
     CupProduct::Variant variant_;
+    BoundaryValues boundary_;
+};
+
+/**
+ * @brief The product of two twisted forms from Whitney triple forms.
+ *
+ * For twisted forms \f$\tilde a\f$ (degree \f$k\f$) and \f$\tilde b\f$
+ * (degree \f$l\f$), \f$\tilde a \wedge \tilde b\f$ is the straight
+ * \f$(k+l)\f$-form defined by
+ * \f[
+ *   \langle \tilde a \wedge \tilde b, \tilde c\rangle
+ *     = \sum_Q \int_Q W(\tilde a) \wedge W(\tilde b) \wedge W(\tilde c)
+ * \f]
+ * for every twisted \f$(n-k-l)\f$-form \f$\tilde c\f$ (TopologicalPairing),
+ * where \f$W\f$ is the cubical Whitney (tensor-product) interpolation on
+ * the complex that hosts twisted forms and \f$Q\f$ runs over its top
+ * cells, each taken as a unit cube. Each axis is spanned by exactly one of
+ * the three forms; that form gives its cochain value, the other two give
+ * 1D hats, and \f$\int_0^1 \phi_p \phi_q\f$ is \f$1/3\f$ for
+ * \f$p = q\f$ and \f$1/6\f$ otherwise. The result lives on the complex
+ * that hosts straight forms.
+ *
+ * In 2D, \f$\tilde 1 \wedge \tilde x\f$ for a twisted 2-form gives each
+ * vertex a quarter of each surrounding cell (the TRiSK R with weights
+ * 1/4), and for a twisted 1-form \f$\pm 1/4\f$ of each perpendicular edge
+ * pair of a cell (the four-point C-grid average), so
+ * \f$\tilde x \mapsto \tilde 1 \wedge \tilde x\f$ is a cochain map from
+ * twisted to straight forms.
+ *
+ * The product reads no geometry (not even the positions of dual vertices),
+ * is second order, and satisfies exactly the Leibniz rule, graded
+ * commutativity and the Frobenius identity
+ * \f$\langle \tilde a \wedge \tilde b, \tilde c\rangle
+ *    = \langle \tilde a, \tilde b \wedge \tilde c\rangle\f$. It is not
+ * associative.
+ *
+ * **Walls.**
+ * - With GridMapping::straight_on_primal() the twisted forms live on the
+ *   dual complex, whose extended boundary cells are ordinary cells of the
+ *   Whitney complex: the arguments' natural boundary data enter through the
+ *   cells cut by the walls. The result lives on the primal complex, so the
+ *   Leibniz rule holds with no extra values; the Frobenius identity holds
+ *   when \f$\tilde c\f$ has no boundary data.
+ * - With GridMapping::twisted_on_primal() the result lives on the dual
+ *   complex. With BoundaryValues::Trace it also gets natural boundary data:
+ *   the same construction in each face, from the arguments' values on the
+ *   primal cells of the face. The Leibniz rule then holds on every dual
+ *   cell, and Frobenius holds with the domain pairing.
+ */
+class WhitneyCup final : public WedgeScheme {
+public:
+    /// @brief The scheme.
+    [[nodiscard]] static std::shared_ptr<const WhitneyCup> create(BoundaryValues boundary = BoundaryValues::Trace);
+
+    /// @brief `whitney-cup`.
+    [[nodiscard]] std::string name() const override;
+    [[nodiscard]] bool is_metric_free() const noexcept override { return true; }
+    [[nodiscard]] bool exact_leibniz() const noexcept override { return true; }
+    [[nodiscard]] bool exact_graded_commutativity() const noexcept override { return true; }
+    [[nodiscard]] bool exact_frobenius() const noexcept override { return true; }
+    [[nodiscard]] BoundaryValues boundary_values() const noexcept override { return boundary_; }
+    /// @brief True for two twisted forms.
+    [[nodiscard]] bool supports(const FormType& left, const FormType& right,
+                                const GridMapping& mapping) const override;
+
+private:
+    explicit WhitneyCup(BoundaryValues boundary) : boundary_(boundary) {}
     BoundaryValues boundary_;
 };
 

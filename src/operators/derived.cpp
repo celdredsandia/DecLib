@@ -118,6 +118,42 @@ OpPtr fiber_term(const Form& X, const SpacePtr& space, const char* who)
 
 } // namespace
 
+namespace {
+
+// The linear part of a star that writes the natural data of its result (the
+// forward cross-paired collocation star): inside a composition the next
+// operator would read those data, a channel that apply_transpose() and
+// assemble() do not have. Intermediate forms of the compositions below carry
+// zero natural data, as with every other star; data enter as explicit terms.
+class WithoutNaturalData final : public LinearOperator {
+public:
+    explicit WithoutNaturalData(OpPtr op) : op_(std::move(op)) {}
+    const SpacePtr& domain() const noexcept override { return op_->domain(); }
+    const SpacePtr& range() const noexcept override { return op_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        op_->apply(x, y);
+        y.clear_boundary_values();
+    }
+    void apply_transpose(const Form& y, Form& x) const override { op_->apply_transpose(y, x); }
+    Mat assemble(MatType type) const override { return op_->assemble(type); }
+    PetscObjectState cache_key() const override { return op_->cache_key(); }
+    std::string name() const override { return op_->name(); }
+
+private:
+    OpPtr op_;
+};
+
+OpPtr linear_part(const OpPtr& star, const HodgeOptions& options)
+{
+    const bool writes = options.scheme == HodgeScheme::Collocation &&
+                        options.collocation_variant == CollocationVariant::CrossPaired &&
+                        star->domain()->cells().complex == Complex::Primal;
+    return writes ? std::make_shared<const WithoutNaturalData>(star) : star;
+}
+
+} // namespace
+
 OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("codifferential: null space");
@@ -129,9 +165,10 @@ OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOp
     const HodgeOptions stars = detail::codifferential_options(*space, scheme);
     const OpPtr s1 = HodgeStar::create(space, stars, materials[k]);
     const OpPtr d = derivative(s1->range());
-    const OpPtr s2 = HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr);
+    const OpPtr s2 =
+        linear_part(HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr), stars);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
-    return sign * (s2 * (d * s1));
+    return sign * (s2 * (d * linear_part(s1, stars)));
 }
 
 OpPtr codifferential(SpacePtr space, const HodgeOptions& scheme)
@@ -204,9 +241,10 @@ Expr codifferential_with(const Expr& x, const MaterialSet& materials, const Hodg
     if (k < 1) throw TypeError("codifferential: needs a k-form with k >= 1");
     const MaterialPtr lower = materials[k - 1];
     const HodgeOptions stars = detail::codifferential_options(*space, scheme);
-    const OpPtr s1 = HodgeStar::create(space, stars, materials[k]);
+    const OpPtr s1 = linear_part(HodgeStar::create(space, stars, materials[k]), stars);
     const OpPtr d = derivative(s1->range());
-    const OpPtr s2 = HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr);
+    const OpPtr s2 =
+        linear_part(HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr), stars);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     Expr inner = (*d)((*s1)(x));
     if (Expr c = data_term(d, star_data, "d lift(tr *u)", scheme)) inner = inner + c;

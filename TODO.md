@@ -12,7 +12,7 @@ Interfaces that are declared but not implemented throw when they are built:
 are diagonal along the grid lines, materials on boundary Hodge stars, the
 diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products of two twisted forms, and `Backend::Plex` spaces.
+identity, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -30,10 +30,10 @@ tested backends with timings.
 
 ## Wedge products involving twisted forms
 
-The straight ∧ straight cup product (with trace values on the dual complex)
-and the straight ∧ twisted product `AdjointCup` exist. The plan in
-`TODO-trisk-cup-products.md` continues with twisted ∧ twisted products
-(Whitney triple forms), the TRiSK operators (R, W derived from R, Q, Phi)
+The straight ∧ straight cup product (with trace values on the dual complex),
+the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
+product `WhitneyCup` exist. The plan in `TODO-trisk-cup-products.md`
+continues with the TRiSK operators (R, W derived from R, Q, Phi)
 with wall closures that keep energy, total circulation and PV compatibility,
 and kinetic energies that avoid the Hollingsworth instability.
 
@@ -51,6 +51,18 @@ Found while adding `AdjointCup`:
   argument in the wall rows could recover second order, at the price of a
   boundary term in Frobenius. The plain variant throws on grids with walls
   (inconsistent wall rows).
+
+Found while adding `WhitneyCup`:
+
+- With `straight_on_primal` the rows next to walls are not consistent: the
+  Whitney complex counts the half dual cells at walls as whole cubes, so the
+  hat of the first dual vertex covers three quarters of its primal cell
+  (`1 ∧ x` gives 3/4 of a constant 2-form there, 9/16 in box corners).
+  Merging the hats of extended vertices into their interior neighbours (as
+  the MGD dual basis does at order 2) would make the rows consistent, but
+  the test forms would then no longer commute with d, so the Leibniz rule
+  would likely go; the TRiSK `Metric` R of the plan weighs half cells by
+  their measure instead.
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,
@@ -106,23 +118,40 @@ points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
 metric-free pairing built from the deconvolution stencils turns it into a
 star between cell integrals that is symmetric in that pairing. Chris's
 decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`. Steps 1 and 2 are done: the
-study in three dimensions, at order 6 and with walls, and the star on
-periodic axes (`HodgeOptions::collocation()`, `CollocationVariant`,
+`tools/studies/cross-paired-collocation/`. Steps 1 to 3 are done: the
+study in three dimensions, at order 6 and with walls; the star on periodic
+axes (`HodgeOptions::collocation()`, `CollocationVariant`,
 `MetricStencil::Averaged`, scalar materials, `HodgeStar::mass()` and
 `cross_pairing()`, `CrossPairing::create(space, options)`, the
-codifferential as `M^{-1} d^T M`). Its remaining steps: walls (both uniform
-layouts, natural data, the wall tables printed by
-`tools/generate_sbp_star.py --collocation-walls`); `MetricStencil::Collocated`
-and tensor materials; the boundary star and the fast paths.
-- The collocation mass matrix is assembled as a sparse triple product
-  (`MatPtAP` of the point stencil with the deconvolution) on the host and
-  applied as an assembled matrix; the forward cross-paired star applies it
-  and then the pairing polynomial (12 or 13 sweeps per axis, one ghost
-  exchange each). The factored matrix-free kernels (the point stencil
-  between two deconvolution sweeps, several polynomial sweeps per exchange)
+codifferential as `M^{-1} d^T M`); and walls on both uniform layouts (wall
+tables from `tools/generate_sbp_star.py --collocation`, natural data written
+by the forward star on faces, edges and corners, Chebyshev solves with
+`S~`). Its remaining steps: `MetricStencil::Collocated` and tensor
+materials; the boundary star and the fast paths.
+- The collocation operators are assembled on the host in global COO
+  indices on an extended point space (`G`, `T`, `M = MatPtAP`, `R = T G`,
+  `S~` per axis and stratum) and applied as PETSc matrices; the forward
+  cross-paired star applies `R` and then 12 to 34 Chebyshev terms per dual
+  axis on sub-vectors. The factored matrix-free kernels (the point stencil
+  between two deconvolution sweeps, several polynomial terms per exchange)
   belong to the fast paths. In 3D at order 6 the 2-form matrix has 1881
   entries per row on a map that is not orthogonal.
+- Collocation star with walls: the edge and corner values of the natural
+  data (written by the forward star, read by the pairing) are not seen by
+  `Form::boundary_values()` or the boundary form space, and only
+  `set_boundary_values(region, omega, kind, options)` fills them for an
+  argument; the plain overloads, `NaturalCondition::value` and
+  `set_natural_values` derive them from the faces, as for every dual form
+  (rate 2.2 to 2.5 instead of 3 at order 6). The
+  nested codifferential `star^{-1} d~ star` of primal-hosted forms differs
+  from `M^{-1} d^T M` by a boundary term in the natural data the star
+  writes; `codifferential()` uses the latter (no-flux conditions).
+  `codifferential()` and `hodge_laplacian()` drop the data the forward star
+  writes into their intermediate forms (zero data, consistent transposes);
+  user compositions such as `d~ star` read them, which `apply_transpose()`
+  and `assemble()` do not track.
+  `UniformDual` at order 6 needs 19 cells per bounded axis and is
+  pre-asymptotic below about 50 in 1D.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
@@ -214,9 +243,8 @@ and tensor materials; the boundary star and the fast paths.
   1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
   and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
   The collocation star (`HodgeScheme::Collocation`) covers scalar
-  materials and the non-orthogonal maps on periodic axes, with a cross
-  pairing that gives the dual side cell integrals;
-  `TODO-cross-paired-collocation-star.md` plans its walls.
+  materials and the non-orthogonal maps, periodic or with walls, with a
+  cross pairing that gives the dual side cell integrals.
 - `star_reduction` on mapped geometries runs only for the `Sbp` case on an
   orthogonal map; the other schemes (the star of the de Rham map of the
   Hodge dual) would work on any map but are not enabled there yet.
@@ -317,10 +345,10 @@ stars target general orthogonal maps (Lamé coefficients varying across
 axes).
 Still to do on mapped geometries:
 
-- high-order stars on maps that are not orthogonal with walls (`Sbp` runs
-  on orthogonal maps, the collocation star on any map with periodic axes;
-  see Non-diagonal Hodge stars and
-  `TODO-cross-paired-collocation-star.md`);
+- high-order stars on maps that are not orthogonal with walls: the
+  collocation star covers them (orders 4 and 6, wall rows 2 and 3); its
+  tensor materials and boundary star are planned in
+  `TODO-cross-paired-collocation-star.md`;
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
   average over the boundary diamonds like the domain star;
@@ -445,8 +473,20 @@ blocks, the study driver `tests/extrusion_study.cpp` and the baseline in
 `tools/studies/extrusion-reconstructions/`), and so are the mapped, Z and
 Z+ weights with a fixed-epsilon option (step 2), and TENO5, TENO6, TENO8
 (sharp, smooth and adaptive cutoffs), WENO-CU6 and the sixth-order product
-correction on pencils (step 3); the remaining steps add adaptive-order and
-multi-resolution WENO, limiters, BVD and the block and Jacobian work. Two
+correction on pencils (step 3), and the adaptive-order family (WENO-AO(5,3),
+CWENO-Z, WENO-ZQ, 1D multi-resolution WENO), WENO7 with every weight rule
+and TENO7 on pencils (step 4); the remaining steps add limiters, BVD and the
+block and Jacobian work. Choices of step 4 to confirm against the papers:
+TENO7 uses tau_7 = |beta_0 + 3 beta_1 - 3 beta_2 - beta_3| (that of WENO7-Z)
+and the cutoff 1e-7 of TENO6 (no published TENO7 found); CWENO-Z takes
+gamma_Hi = 0.75 with parabolas 1:2:1 and beta_0 of the big stencil's
+polynomial; WENO-ZQ measures beta_0 on the modified polynomial
+(P_0 - sum gamma_k P_k) / gamma_0. WENO-ZQ and the multi-resolution WENO
+are not scale invariant (as published) and overshoot by 4-5 % with either
+epsilon (FINDINGS.md section 4): candidates for removal in step 9. The
+multi-resolution weights (pencils and blocks) now measure the stencil
+polynomials q_l instead of the hierarchical p_l, whose indicators cost
+order (3.7 instead of 5 on 1D 0-forms). Two
 choices of step 3 to confirm against the papers: tau_8 of TENO8 is taken
 as tau_6 (|beta_big - (beta_up + beta_down + 4 beta_cen)/6|) with the big
 stencil's indicator, and the default cutoffs of TENO6 and TENO8 are 1e-7
@@ -455,7 +495,9 @@ TENO and WENO-CU6 overshoot by 6-12 % with the domain-mean epsilon and
 need a fixed or tiny one (FINDINGS.md section 3); their defaults stay
 with the family's until step 9. TENO8 falls back to WENO7 next to walls,
 where its errors are small but its rates on coarse open boxes are erratic
-(3D k = 3: 6.9 then 1.0); look at it before keeping TENO8. The local scale-invariant weights of Don, Li, Van Dao
+(3D k = 3: 6.9 then 1.0); on finer 1D grids the WENO7 fallback settles
+at i_X 3.9 and L_X 2.9 (WENO5: 3 and 2), so these are pre-asymptotic
+(FINDINGS.md section 4.4). The local scale-invariant weights of Don, Li, Van Dao
 and Wang (2022) listed in the plan's D.1 are not in: their local scale
 needs the paper, and the obvious local analogue of the domain-mean epsilon
 (stencil-local squared differences) would grow with the jump at a
