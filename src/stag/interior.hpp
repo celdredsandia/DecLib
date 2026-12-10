@@ -53,7 +53,12 @@ struct IxLimiter {
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
 inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity stencil
-inline constexpr int ix_slots = 6;    // reconstruction cells: offsets -2..3 from the left neighbour
+// Reconstruction cells along a pencil: offsets -3..4 from the left
+// neighbour of the face, so the face lies between slots ix_left and
+// ix_right. A scheme reads the slots slot_lo..slot_hi of IxGrid.
+inline constexpr int ix_slots = 8;
+inline constexpr int ix_left = 3;
+inline constexpr int ix_right = 4;
 
 // One-dimensional velocity interpolation along one axis, for each order.
 // Point q of order o reads the source at offset lo[o] + q from the target.
@@ -101,6 +106,7 @@ struct IxGrid {
     int n = 0;
     int ncomp = 1;
     int kind = ReconCentered;
+    int slot_lo = ix_left - 2, slot_hi = ix_right + 2; // the slots the reconstruction reads
     Real eps = 1; // WENO epsilon along b for fiber component c = eps * scale[b][c]
     // Mean squared difference of neighbouring densities of component c along b, set per call.
     Scalar scale[3][stag::detail::max_components] = {};

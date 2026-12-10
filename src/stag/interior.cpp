@@ -319,9 +319,9 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
         // Slots that reach cells whose positions differ from the uniform
         // primal grid: the boundary cells with uniform dual cells, the first
         // three cells (and their mirror images) on the shifted layouts.
-        const int j0 = p[d.b] + d.left_off - 2;
+        const int j0 = p[d.b] + d.left_off + g.slot_lo - ix_left;
         const int reach = G.shifted() ? 3 : 1;
-        cell.irregular = d.b < g.n && G.irregular() && (j0 <= reach || j0 + ix_slots - 1 >= g.N[d.b] - reach) ? 1 : 0;
+        cell.irregular = d.b < g.n && G.irregular() && (j0 <= reach || j0 + g.slot_hi - g.slot_lo >= g.N[d.b] - reach) ? 1 : 0;
         if (cell.irregular) {
             cell.xf = d.alpha_dual ? G.centre(p[d.b]) : G.vertex(p[d.b]);
             cell.h = G.h;
@@ -335,11 +335,14 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
     // slots are cells of width h in a row (shift_out).
     const bool shift_out = dual_uniform && d.alpha_dual != 0;
     for (int m = 0; m < ix_slots; ++m) {
-        int jdx[3] = {p[0], p[1], p[2]};
-        jdx[d.b] += d.left_off + m - 2;
         cell.aidx[m] = -1;
         cell.ainv[m] = 0;
         cell.v[m] = 0;
+        cell.lo[m] = cell.hi[m] = 0;
+    }
+    for (int m = g.slot_lo; m <= g.slot_hi; ++m) {
+        int jdx[3] = {p[0], p[1], p[2]};
+        jdx[d.b] += d.left_off + m - ix_left;
         bool outer = false;
         if (shift_out && (jdx[d.b] < 0 || jdx[d.b] > g.N[d.b])) {
             const int j = jdx[d.b], N = g.N[d.b];
@@ -435,8 +438,8 @@ KOKKOS_INLINE_FUNCTION void density(const IxGrid& g, const IxDir& d, int c, cons
     }
 }
 
-// Reconstruction weights lam (over the six slots) of the density at the face
-// between slots 2 and 3, upwind with respect to u. A slot is usable if it is
+// Reconstruction weights lam (over the slots) of the density at the face
+// between slots ix_left and ix_right, upwind with respect to u. A slot is usable if it is
 // a full cell inside the domain, or holds exterior data and lies on the
 // upwind side of the face (the upwind cell or beyond it): exterior data are
 // inflow data. Stencils that need an unusable slot fall back: WENO5 to its
@@ -457,7 +460,7 @@ KOKKOS_INLINE_FUNCTION void recon_side_irregular(int kind, Scalar eps, const IxC
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
     const Scalar* v = cell.v;
     const unsigned valid = cell.valid, ext = cell.ext;
-    auto S = [right](int j) { return right ? 3 - j : 2 + j; };
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
     auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
     // Weights at the face of the polynomial matching the cells j0 .. j0 + cnt - 1
     // (offsets from the upwind cell), or with deriv > 0 its derivative at the
@@ -542,7 +545,7 @@ KOKKOS_INLINE_FUNCTION void recon_side(int kind, Scalar eps, const IxCell& cell,
     const unsigned valid = cell.valid, ext = cell.ext;
     for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
     // Slot of the cell at offset j from the upwind cell, counted downwind.
-    auto S = [right](int j) { return right ? 3 - j : 2 + j; };
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
     auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
     if (kind == ReconWeno5 && ok(-2) && ok(-1) && ok(0)) {
         // Jiang and Shu (1996), over the substencils that are usable.
@@ -609,7 +612,7 @@ KOKKOS_INLINE_FUNCTION Scalar upwind_slope(int sw, Real delta, Scalar u)
     return 0;
 }
 
-// The reconstruction at the face between slots 2 and 3 for velocity u: the
+// The reconstruction at the face between slots ix_left and ix_right for velocity u: the
 // centered average, or theta(u) times the reconstruction from the left plus
 // (1 - theta(u)) times the one from the right (recon_side()).
 KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Scalar eps, const IxCell& cell, Scalar u, Scalar* lam)
@@ -620,24 +623,25 @@ KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Scalar eps, const IxCell& cel
         // of the two cells, or next to irregular cells the linear function
         // through their averages.
         for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
-        lam[2] = lam[3] = Scalar(0.5);
+        lam[ix_left] = lam[ix_right] = Scalar(0.5);
         if (cell.irregular) {
             // On uniform cells the average of the two cells is the value at
             // the face plus h^2/6 times the second derivative; next to
             // irregular cells three cells (the third on the inner side) give
             // the same, so that differences of neighbouring faces stay
             // second order.
-            const int s3 = cell.inward > 0 ? 4 : 1;
-            const Real lo[3] = {cell.lo[2], cell.lo[3], cell.lo[s3]}, hi[3] = {cell.hi[2], cell.hi[3], cell.hi[s3]};
+            const int s3 = cell.inward > 0 ? ix_right + 1 : ix_left - 1;
+            const Real lo[3] = {cell.lo[ix_left], cell.lo[ix_right], cell.lo[s3]},
+                       hi[3] = {cell.hi[ix_left], cell.hi[ix_right], cell.hi[s3]};
             Real w[3];
             if ((cell.aidx[s3] >= 0 || ((cell.ext >> s3) & 1u)) &&
                 stag::detail::moment_weights(3, lo, hi, cell.xf, cell.xf, 0, w, cell.h * cell.h / 6)) {
-                lam[2] = w[0];
-                lam[3] = w[1];
+                lam[ix_left] = w[0];
+                lam[ix_right] = w[1];
                 lam[s3] = w[2];
             } else if (stag::detail::moment_weights(2, lo, hi, cell.xf, cell.xf, 0, w)) {
-                lam[2] = w[0];
-                lam[3] = w[1];
+                lam[ix_left] = w[0];
+                lam[ix_right] = w[1];
             }
         }
         return;
@@ -700,7 +704,7 @@ KOKKOS_INLINE_FUNCTION void bound_positive(Real kappa, const Scalar* v, int up, 
     blend_upwind(positive_theta(kappa, v, up, lam), up, lam);
 }
 
-// Bounds [lo, hi] of the ratio in the cell at slot j (2 or 3) of a ratio
+// Bounds [lo, hi] of the ratio in the cell at slot j (ix_left or ix_right) of a ratio
 // cell r (usable slots: valid or exterior data), for the RatioKind of g.
 // A cell that is not usable (beyond an outflow boundary) gets no bounds.
 KOKKOS_INLINE_FUNCTION void ratio_bounds(const IxGrid& g, const IxCell& r, int j, Real& lo, Real& hi)
@@ -793,7 +797,7 @@ KOKKOS_INLINE_FUNCTION void mixing_ratio(const IxGrid& g, const IxDir& d, const 
         }
     }
     sc.valid |= 1u << up; // the upwind cell is always read
-    const int dn = up == 2 ? 3 : 2;
+    const int dn = up == ix_left ? ix_right : ix_left;
     Real lo_d, hi_d, lo_u, hi_u;
     ratio_bounds(g, sc, dn, lo_d, hi_d);
     ratio_bounds(g, sc, up, lo_u, hi_u);
@@ -830,7 +834,7 @@ KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, const in
                                        const IxCell& cell, Scalar* lam)
 {
     if (g.kind < ReconWeno3) return;
-    const int up = u < Scalar(0) ? 3 : 2;
+    const int up = u < Scalar(0) ? ix_right : ix_left;
     if (mixing(g)) {
         IxRatio R;
         mixing_ratio(g, d, p, ma, u, up, cell, lam, R);
@@ -946,7 +950,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         density(g, d, c, t, A, AE, ma, P.cell[r]);
         recon(g, g.eps * g.scale[d.b][c] + eps_floor, P.cell[r], P.ud[r], P.lam[r]);
         if (mix) {
-            mixing_ratio(g, d, t, ma, P.ud[r], P.ud[r] < Scalar(0) ? 3 : 2, P.cell[r], P.lam[r], R[r]);
+            mixing_ratio(g, d, t, ma, P.ud[r], P.ud[r] < Scalar(0) ? ix_right : ix_left, P.cell[r], P.lam[r], R[r]);
             for (int m = 0; m < ix_slots; ++m) P.lam[r][m] = R[r].mu[m];
         } else {
             limit_face(g, d, t, ma, P.ud[r], P.cell[r], P.lam[r]);
@@ -956,7 +960,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         for (int b = 0; b < 5; ++b) P.C[a][b] = 0;
     const bool bounded = g.kind >= ReconWeno3 && g.bound == BoundPositive;
     const Scalar u0 = P.ud[0];
-    const int up = u0 < Scalar(0) ? 3 : 2;
+    const int up = u0 < Scalar(0) ? ix_right : ix_left;
     if (!mix) {
         P.C[0][0] = 1;
         if (nax == 0) return;
