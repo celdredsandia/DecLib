@@ -1,6 +1,7 @@
 #include "declib/operators/interior_product.hpp"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -26,12 +27,27 @@ int recon_kind(const InteriorScheme& s)
     return detail::ReconCentered;
 }
 
-int weight_rule(WenoWeights w)
+detail::WeightParams weight_params(const ReconstructionOptions& r)
 {
-    switch (w) {
-    case WenoWeights::JiangShu: return detail::WeightsJiangShu;
+    detail::WeightParams w;
+    switch (r.weights) {
+    case WenoWeights::JiangShu: w.rule = detail::WeightsJiangShu; break;
+    case WenoWeights::Mapped: w.rule = detail::WeightsMapped; break;
+    case WenoWeights::Z: w.rule = detail::WeightsZ; break;
+    case WenoWeights::ZPlus: w.rule = detail::WeightsZPlus; break;
     }
-    return detail::WeightsJiangShu;
+    w.z_power = r.z_power;
+    w.zplus_lambda = r.zplus_lambda;
+    w.eps_fixed = r.epsilon_scale == EpsilonScale::Fixed ? 1 : 0;
+    return w;
+}
+
+// A number in a scheme name: %g, with "." kept.
+std::string name_number(Real x)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%g", double(x));
+    return buf;
 }
 
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
@@ -213,6 +229,13 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
             throw Error("ExtrusionScheme: the WENO family has orders 3 and 5");
         if (options.stencil != ExtrusionStencil::Pencil)
             throw TypeError("ExtrusionScheme: the WENO family runs on pencil stencils only");
+        if (!(options.recon.z_power > 0)) throw Error("ExtrusionScheme: z_power must be positive");
+        if (options.recon.z_power != 2 && options.recon.weights != WenoWeights::Z)
+            throw Error("ExtrusionScheme: z_power applies to WenoWeights::Z only");
+        if (!(options.recon.zplus_lambda >= 0)) throw Error("ExtrusionScheme: zplus_lambda must not be negative");
+        if (options.recon.zplus_lambda != 0 && options.recon.weights != WenoWeights::ZPlus)
+            throw Error("ExtrusionScheme: zplus_lambda applies to WenoWeights::ZPlus only");
+        if (!(options.recon.fixed_epsilon > 0)) throw Error("ExtrusionScheme: fixed_epsilon must be positive");
     }
     if (options.stencil != ExtrusionStencil::Pencil) {
         if (options.bound != FaceBound::None)
@@ -263,7 +286,14 @@ std::string ExtrusionScheme::name() const
         s += "-weno" + std::to_string(options_.recon.order);
         switch (options_.recon.weights) {
         case WenoWeights::JiangShu: s += "-jiang-shu"; break;
+        case WenoWeights::Mapped: s += "-mapped"; break;
+        case WenoWeights::Z: s += "-z"; break;
+        case WenoWeights::ZPlus: s += "-z-plus"; break;
         }
+        if (options_.recon.z_power != 2) s += "-p" + name_number(options_.recon.z_power);
+        if (options_.recon.zplus_lambda != 0) s += "-lambda" + name_number(options_.recon.zplus_lambda);
+        if (options_.recon.epsilon_scale == EpsilonScale::Fixed)
+            s += "-eps" + name_number(options_.recon.fixed_epsilon);
         break;
     }
     if (options_.velocity_order != 2) s += "-u" + std::to_string(options_.velocity_order);
@@ -336,13 +366,17 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
     auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
-        *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_), e ? e->options().weno_epsilon : Real(1),
+        *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_),
+        !e ? Real(1)
+        : e->options().reconstruction == Reconstruction::WENO && e->options().recon.epsilon_scale == EpsilonScale::Fixed
+            ? e->options().recon.fixed_epsilon
+            : e->options().weno_epsilon,
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
         e ? e->options().switch_width : Real(0),
         !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
         : e->options().stencil == ExtrusionStencil::Block ? 1
                                                             : 2,
-        e ? e->options().recon.order : 0, e ? weight_rule(e->options().recon.weights) : detail::WeightsJiangShu));
+        e ? e->options().recon.order : 0, e ? weight_params(e->options().recon) : detail::WeightParams{}));
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;

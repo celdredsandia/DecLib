@@ -887,10 +887,32 @@ class Reconstruction(enum.Enum):
 
 
 class WenoWeights(enum.Enum):
-    """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`."""
+    """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`.
+
+    Mapped, Z and Z+ need every candidate; at faces next to a wall where some are dropped the weights
+    are Jiang and Shu's.
+    """
 
     JIANG_SHU = "jiang_shu"
-    """The weights of Jiang and Shu, :math:`\\omega_k \\propto d_k / (\\epsilon + \\beta_k)^2`."""
+    """The weights of Jiang and Shu, :math:`\\alpha_k = d_k / (\\epsilon + \\beta_k)^2`."""
+    MAPPED = "mapped"
+    """The Jiang-Shu weights mapped towards the linear weights (Henrick, Aslam and Powers 2005)."""
+    Z = "z"
+    """The weights of Borges et al., :math:`\\alpha_k = d_k (1 + (\\tau / (\\beta_k + \\epsilon))^p)`
+    (Don and Borges at order 3)."""
+    Z_PLUS = "z_plus"
+    """The weights of Acker, Borges and Costa,
+    :math:`\\alpha_k = d_k (1 + ((\\tau + \\epsilon) / (\\beta_k + \\epsilon))^2
+    + \\lambda (\\beta_k + \\epsilon) / (\\tau + \\epsilon))`."""
+
+
+class EpsilonScale(enum.Enum):
+    """How the WENO family scales its epsilon. Mirror of :cpp:enum:`declib::EpsilonScale`."""
+
+    DOMAIN_MEAN = "domain_mean"
+    """``weno_epsilon`` times the domain mean of the squared neighbour differences (scale invariant)."""
+    FIXED = "fixed"
+    """The constant ``fixed_epsilon`` (not scale invariant)."""
 
 
 class ReconstructionOptions:
@@ -902,16 +924,62 @@ class ReconstructionOptions:
         Formal order on uniform cells: 3 or 5.
     weights : WenoWeights
         The nonlinear weight rule.
+    z_power : float
+        Exponent :math:`p > 0` of :attr:`WenoWeights.Z`.
+    zplus_lambda : float
+        :math:`\\lambda \\ge 0` of :attr:`WenoWeights.Z_PLUS`; 0 gives :math:`N_b^{-2/3}` per axis.
+    epsilon_scale : EpsilonScale
+        How epsilon is scaled.
+    fixed_epsilon : float
+        Epsilon of :attr:`EpsilonScale.FIXED`.
     """
 
-    def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU):
+    def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
+                 zplus_lambda: float = 0.0, epsilon_scale: EpsilonScale = EpsilonScale.DOMAIN_MEAN,
+                 fixed_epsilon: float = 1e-40):
         if order not in (3, 5):
             raise ValueError("the WENO family has orders 3 and 5")
+        if not z_power > 0:
+            raise ValueError("z_power must be positive")
+        if z_power != 2 and weights != WenoWeights.Z:
+            raise ValueError("z_power applies to WenoWeights.Z only")
+        if not zplus_lambda >= 0:
+            raise ValueError("zplus_lambda must not be negative")
+        if zplus_lambda != 0 and weights != WenoWeights.Z_PLUS:
+            raise ValueError("zplus_lambda applies to WenoWeights.Z_PLUS only")
+        if not fixed_epsilon > 0:
+            raise ValueError("fixed_epsilon must be positive")
         self.order = order
         self.weights = weights
+        self.z_power = z_power
+        self.zplus_lambda = zplus_lambda
+        self.epsilon_scale = epsilon_scale
+        self.fixed_epsilon = fixed_epsilon
+
+    def _suffix(self) -> str:
+        s = ""
+        if self.z_power != 2:
+            s += f"-p{self.z_power:g}"
+        if self.zplus_lambda != 0:
+            s += f"-lambda{self.zplus_lambda:g}"
+        if self.epsilon_scale == EpsilonScale.FIXED:
+            s += f"-eps{self.fixed_epsilon:g}"
+        return s
+
+    def _spec(self) -> str:
+        s = f"weno:{self.order}:{self.weights.value}"
+        if self.z_power != 2:
+            s += f":p={self.z_power!r}"
+        if self.zplus_lambda != 0:
+            s += f":lambda={self.zplus_lambda!r}"
+        if self.epsilon_scale == EpsilonScale.FIXED:
+            s += f":eps={self.fixed_epsilon!r}"
+        return s
 
     def __repr__(self) -> str:
-        return f"ReconstructionOptions(order={self.order}, weights={self.weights})"
+        return (f"ReconstructionOptions(order={self.order}, weights={self.weights}, z_power={self.z_power}, "
+                f"zplus_lambda={self.zplus_lambda}, epsilon_scale={self.epsilon_scale}, "
+                f"fixed_epsilon={self.fixed_epsilon})")
 
 
 class ExtrusionStencil(enum.Enum):
@@ -1067,12 +1135,12 @@ class ExtrusionScheme:
 
     def _recon_name(self) -> str:
         if self.reconstruction == Reconstruction.WENO:
-            return f"weno{self.recon.order}-" + self.recon.weights.value.replace("_", "-")
+            return f"weno{self.recon.order}-" + self.recon.weights.value.replace("_", "-") + self.recon._suffix()
         return self.reconstruction.value
 
     def _recon_spec(self) -> str:
         if self.reconstruction == Reconstruction.WENO:
-            return f"weno:{self.recon.order}:{self.recon.weights.value}"
+            return self.recon._spec()
         return self.reconstruction.value
 
     def _args(self) -> tuple:
