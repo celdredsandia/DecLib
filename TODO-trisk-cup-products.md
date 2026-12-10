@@ -27,6 +27,9 @@ Scope, as requested:
 4. An energy conserving upwinded mass flux, the DEC form of the depth
    part of Wimmer, Cotter and Bauer (JCP 2020), as an option of the mass
    flux (added at Chris's request, 2026-12-10; F.4).
+5. A study of open boundaries: whether the three properties survive as
+   balance laws, with mass, energy and total circulation changing only by
+   boundary fluxes (added at Chris's request, 2026-12-10; G.4).
 
 Study scripts are in the project files folder, `trisk-study/` (not in the
 repository): `complex2d.py` (2D primal and extended dual complexes with
@@ -45,7 +48,7 @@ Contents
 - D. Twisted × twisted products: `WhitneyCup`
 - E. Straight × twisted products: `AdjointCup`
 - F. TRiSK operators: R, W, Q, Phi
-- G. Walls for TRiSK
+- G. Walls (and open boundaries) for TRiSK
 - H. Kinetic energy and the Hollingsworth instability
 - I. Implementation
 - J. Tests, documentation and order of work
@@ -522,7 +525,7 @@ state), since neither closure is settled in the literature. An option
 switches on the upwinded mass flux of F.4 (with a steepening wave run
 comparing centred and upwinded depth at exact energy).
 
-## G. Walls for TRiSK
+## G. Walls (and open boundaries) for TRiSK
 
 Both mappings get all three properties (C.5, C.6); they need different
 closures. Chris chose (2026-12-09) `straight_on_primal` as the primary
@@ -613,6 +616,69 @@ Mapping I needs the wall flux `(⋆u)` to vanish when `u = 0` on wall
 edges, which holds for the diagonal star. Stars whose wall rows couple to
 interior edges (high order, Galerkin, metric-averaged) would need the
 no-flux condition on `⋆u` instead (K.5). Mapping II has no such issue.
+
+### G.4 Open boundaries (study)
+
+Added 2026-12-10 at Chris's request: at open boundaries (inflow, outflow,
+radiation conditions) can the scheme still have the three properties, with
+conservation replaced by exact balance laws, so that mass, energy and
+total circulation change only by boundary fluxes, and q̃ ≡ 1 stays 1?
+
+Continuous budgets to reproduce, for a closed boundary loop:
+`d/dt ∫ h = −∮ F·n`, `dE/dt = −∮ B F·n` (the PV flux does no work,
+`q F^⊥ · F = 0`), `d/dt ∫ q h = d/dt ∮ u·t = −∮ q F·n` (`∮ dB = 0`; on
+an open segment between walls the end values of B enter). PV
+compatibility: uniform q stays uniform when the inflowing q equals it.
+
+What the operators already give, and what to work out (expectations from
+the structure, to be verified):
+
+- **Mass**: exact with boundary flux in both mappings. Mapping II: the
+  open-boundary flux is natural data of F̃ on the extended dual boundary
+  (as the wall flux is, but time-dependent), and the dual d̃ satisfies
+  Stokes with boundary terms. Mapping I: the half edges crossing an open
+  boundary stop being constrained to zero.
+- **Energy**: summation by parts with boundary data gives the boundary
+  pairing `−<tr B, F̃_b>_∂`. Q is antisymmetric on the full edge set, so
+  on the interior edges `<F̃, Q F̃>` leaves the boundary-edge rows
+  `−Σ_b F̃_b (Q F̃)_b`. Either they join the energy flux through a
+  modified boundary Bernoulli value (the `B_w` of G.1 generalised), or
+  the PV flux is dropped on open-boundary edges (a consistency cost).
+  The study decides which, and whether the result is exactly
+  `dE/dt = −<B*, F̃_b>_∂` with a consistent `B*`.
+- **Total circulation**: the boundary q of G.2 becomes inflow data where
+  `F̃_b` enters and an upwinded interior value where it leaves (a
+  generalisation of `QWallRule::BoundaryData`); the Kelvin wall rule
+  should then give `d/dt Σ η = −Σ_b q_b F̃_b` exactly (plus the end-point
+  B terms on open segments). To check with the wall-wall pairs where an
+  open segment meets a wall.
+- **PV compatibility**: `Q(1) = W` must keep holding with the boundary
+  rows, which needs boundary q = 1 when q ≡ 1 (inflow data 1, outflow
+  value from the interior): expected for both mappings.
+- **Mapping I**: the essential `u = 0` on wall-crossing half edges is
+  replaced by data or a radiation condition; `u_b` and `B_w` become
+  boundary data and outputs.
+- **Which conditions**: characteristic and Flather-type conditions on
+  the normal flux and depth, chosen so that the boundary energy flux of
+  the linearised problem is bounded by the data (energy stability).
+  The depth upwinding of F.4 takes ĥ from the inflow data on open edges.
+
+Literature to start from: port-Hamiltonian systems, whose Stokes-Dirac
+structures are exactly "conservation up to boundary ports" (Seslija, van
+der Schaft and Scherpen, J. Geom. Phys. 2012, arXiv:1111.6403, a DEC
+discretization; "Port-Hamiltonian systems on discrete manifolds",
+arXiv:1201.5764); energy-stable open boundary conditions for the shallow
+water equations (Ghader and Nordström, Dyn. Atmos. Oceans 2014;
+Nordström, arXiv:2511.04197, boundary flux functions with provable
+bounds for nonlinear problems with open boundaries); characteristic
+open boundaries in ocean models (Blayo and Debreu, Ocean Modelling
+2005; Flather 1976).
+
+Deliverable: an extension of the study prototype (`trisk2d.py`) with
+open edges (a channel with inflow and outflow; a Kelvin wave leaving the
+domain), the budgets above measured to round-off for both mappings, then
+a recommendation: the boundary data of F̃, q̃ and B on an open
+`BoundaryRegion`, the closure helpers, and the conditions to offer.
 
 ## H. Kinetic energy and the Hollingsworth instability
 
@@ -781,7 +847,9 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
    mass flux (`MassFluxRatio`), both wall closures, the shallow water
    example.
 4. Hollingsworth kinetic energies (`Blended`, `Hollingsworth`, `Custom`)
-   and the linear stability test; deletes this file.
+   and the linear stability test.
+5. Open boundaries (G.4): the study first, then the boundary data and
+   closures it recommends; deletes this file.
 
 ## K. Open questions, with suggested defaults
 
@@ -858,3 +926,8 @@ copies (they did not before).*
     first-order upwind allowed (PV noise documented); the Hollingsworth
     variants use their diagonal edge depth in r; built in step 3 with Phi
     and the mass flux. *Default: as written (added 2026-12-10).*
+17. **Open boundaries (G.4).** Study first and implement in step 5 only
+    if the balance laws come out exact (otherwise record the findings in
+    `TODO.md`)? Which conditions first: prescribed inflow flux and depth,
+    and a Flather-type radiation condition at outflow? *Default: yes to
+    both (added 2026-12-10).*
