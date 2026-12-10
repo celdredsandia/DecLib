@@ -68,6 +68,17 @@ Implemented and tested on CPU (OpenMP backend):
   (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
   direction, symmetric in the cross pairing, sparse blocks for mixed
   systems (`examples/mgd_cross_paired_poisson`).
+- Collocation Hodge star (`HodgeScheme::Collocation`,
+  `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
+  geometries with periodic axes, orthogonal or not: the high-order form of
+  the metric-averaged star, a point stencil of the metric between
+  deconvolutions. Its mass matrix is the summation-by-parts star on
+  rectilinear grids and orthogonal maps (`CollocationVariant::Mass`), and a
+  metric-free pairing of deconvolutions, inverted by a fixed polynomial,
+  turns it into a star between cell integrals on both complexes that is
+  symmetric in that pairing (`CollocationVariant::CrossPaired`); scalar
+  materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
+  eigenvalues on skewed periodic maps. Walls are not implemented yet.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive

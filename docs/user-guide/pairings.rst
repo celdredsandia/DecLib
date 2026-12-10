@@ -117,16 +117,45 @@ metric on the primal side,
 :math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta = \langle \alpha, D M \beta \rangle`,
 the Galerkin mass matrix of the ``mass()`` of the star.
 
+**The pairing of the collocation star.** ``CrossPairing::create(space,
+options)`` reads the pairing from the options of a cross-paired star: the
+MGD pairing above for ``HodgeOptions::mgd(order,
+GalerkinVariant::CrossPaired)``, and for
+``HodgeOptions::collocation(order)`` (:ref:`collocation-hodge-star`) the
+pairing of the deconvolutions,
+
+.. math::
+
+   \langle \alpha, \tilde\beta \rangle_P = \sum_i s_i\, (P \alpha)_i\, \tilde\beta_i ,
+   \qquad P = \prod_a D_a ,
+
+with :math:`D_a` the deconvolution along the axis :math:`a` (cell integral
+to :math:`h` times the value at the centre): both cochains are brought to
+the common point of each primal-dual cell pair and multiplied, a quadrature
+of :math:`\int \alpha \wedge \tilde\beta` of order 4 or 6. It is metric
+free, the same stencil for every degree, commutes with :math:`d` in the
+same way, and is the pairing in which the cross-paired collocation star is
+symmetric positive definite,
+:math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta`.
+Other options throw ``TypeError``, as do non-periodic axes (not implemented
+yet for this scheme).
+
 .. code-block:: cpp
 
    const HodgeOptions h = HodgeOptions::mgd(4, GalerkinVariant::CrossPaired);
    auto P = CrossPairing::create(V, 4);             // V x V*, MGD bases of order 4
    Scalar e = (*P)(a, (*HodgeStar::create(V, h))(a));   // a^T M a > 0
 
+   const HodgeOptions c = HodgeOptions::collocation(4);
+   auto Pc = CrossPairing::create(V, c);            // the pairing of the collocation star
+   Scalar ec = (*Pc)(a, (*HodgeStar::create(V, c))(a));
+
 .. code-block:: python
 
    P = dl.CrossPairing(V, 4)
    e = P(a, dl.HodgeStar(V, h)(a))
+   c = dl.HodgeOptions.collocation(4)
+   ec = dl.CrossPairing(V, c)(a, dl.HodgeStar(V, c)(a))
 
 Inner product
 -------------
@@ -164,7 +193,10 @@ matrix of the MGD basis. With the cross-paired MGD star the inner product
 uses that mass matrix of the side that carries the metric
 (``HodgeOptions::sparse_from``), symmetric positive definite, and throws
 ``TypeError`` on the other side, where
-:math:`\langle \alpha, \star\beta \rangle` is not symmetric.
+:math:`\langle \alpha, \star\beta \rangle` is not symmetric. The
+collocation star (:ref:`collocation-hodge-star`) follows the same rule:
+its inner product is the mass matrix :math:`M = G^T H T G` of the
+primal-hosted forms, for both of its variants.
 
 .. code-block:: cpp
 

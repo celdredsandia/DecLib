@@ -82,10 +82,28 @@ points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
 metric-free pairing built from the deconvolution stencils turns it into a
 star between cell integrals that is symmetric in that pairing. Chris's
 decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`. Its first step (the study in
-three dimensions, at order 6 and with walls, and the wall tables printed by
-`tools/generate_sbp_star.py --collocation`) is done; no library code
-exists yet.
+`tools/studies/cross-paired-collocation/`. Steps 1 and 2 are done: the
+study in three dimensions, at order 6 and with walls, and the star on
+periodic axes (`HodgeOptions::collocation()`, `CollocationVariant`,
+`MetricStencil::Averaged`, scalar materials, `HodgeStar::mass()` and
+`cross_pairing()`, `CrossPairing::create(space, options)`, the
+codifferential as `M^{-1} d^T M`). Its remaining steps: walls (both uniform
+layouts, natural data, the wall tables printed by
+`tools/generate_sbp_star.py --collocation-walls`); `MetricStencil::Collocated`
+and tensor materials; the boundary star and the fast paths.
+- The collocation mass matrix is assembled as a sparse triple product
+  (`MatPtAP` of the point stencil with the deconvolution) on the host and
+  applied as an assembled matrix; the forward cross-paired star applies it
+  and then the pairing polynomial (12 or 13 sweeps per axis, one ghost
+  exchange each). The factored matrix-free kernels (the point stencil
+  between two deconvolution sweeps, several polynomial sweeps per exchange)
+  belong to the fast paths. In 3D at order 6 the 2-form matrix has 1881
+  entries per row on a map that is not orthogonal.
+- `tests/common.hpp` `random_form()` restarts the same random sequence on
+  every call (and on every rank), so two forms it makes on one space are
+  equal and checks of the kind `<a, A b> = <b, A a>` built on it compare a
+  number with itself. `tests/test_collocation_star.cpp` seeds its forms
+  separately; the older tests should move to distinct seeds too.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
@@ -176,9 +194,10 @@ exists yet.
   versions are second order (study of 2026-12-09: on a stretched periodic
   1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
   and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
-  `TODO-cross-paired-collocation-star.md` plans the materials and the
-  non-orthogonal maps, through a cross pairing that gives the dual side
-  cell integrals.
+  The collocation star (`HodgeScheme::Collocation`) covers scalar
+  materials and the non-orthogonal maps on periodic axes, with a cross
+  pairing that gives the dual side cell integrals;
+  `TODO-cross-paired-collocation-star.md` plans its walls.
 - `star_reduction` on mapped geometries runs only for the `Sbp` case on an
   orthogonal map; the other schemes (the star of the de Rham map of the
   Hodge dual) would work on any map but are not enabled there yet.
@@ -279,8 +298,9 @@ stars target general orthogonal maps (Lamé coefficients varying across
 axes).
 Still to do on mapped geometries:
 
-- high-order stars on maps that are not orthogonal (only `Sbp` on
-  orthogonal maps runs; see Non-diagonal Hodge stars and
+- high-order stars on maps that are not orthogonal with walls (`Sbp` runs
+  on orthogonal maps, the collocation star on any map with periodic axes;
+  see Non-diagonal Hodge stars and
   `TODO-cross-paired-collocation-star.md`);
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
