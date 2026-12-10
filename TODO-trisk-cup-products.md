@@ -24,6 +24,9 @@ Scope, as requested:
    exact Leibniz rules together with the (anti)symmetry that makes the
    multiplication operators graded self-adjoint under the topological
    pairing.
+4. An energy conserving upwinded mass flux, the DEC form of the depth
+   part of Wimmer, Cotter and Bauer (JCP 2020), as an option of the mass
+   flux (added at Chris's request, 2026-12-10; F.4).
 
 Study scripts are in the project files folder, `trisk-study/` (not in the
 repository): `complex2d.py` (2D primal and extended dual complexes with
@@ -449,6 +452,56 @@ split between two half cells (mapping II).
 (h̃, u) ↦ F̃, linear in each argument, so both slot into the composed /
 solver layer.
 
+**Upwinded mass flux (energy conserving).** Added 2026-12-10 at Chris's
+request ("Add the depth part to DecLib"): the DEC form of the depth part
+of Wimmer, Cotter and Bauer (JCP 401, 2020, 109016, arXiv:1901.06349,
+eqs 2.3.8-2.3.9, their lowest-order lumped form). With the face ratio
+`r_e = ĥ_e / h_e`, where `ĥ_e` is the density of h̃ reconstructed at the
+twisted edge e along its normal and upwinded by the sign of `F̃_e`, and
+`h_e` is Phi's edge depth:
+
+```
+∂h̃/∂t = −d̃ (r ⊙ F̃),     ∂u/∂t = −Q(q̃) F̃ − r ⊙ d B
+```
+
+- `ĥ_e` from the extrusion reconstructions (upwind, WENO, the later TENO
+  and limiter variants, `FaceBound::Positive`), the same reuse of
+  `src/stag/interior.*` as the WENO edge q of F.3. `Centered` gives
+  `r = 1` with the `Combinatorial` Phi and is the default, so the three
+  exact properties below stay the default behaviour.
+- Q keeps the unmodified F̃; the Hamiltonian, Phi, `KineticEnergy` and
+  `MassFlux` do not change. `r ⊙ F̃ = i_X h̃` with `X = F̃ / h_e` (their
+  recovered velocity).
+- Energy is exact for every reconstruction:
+  `<F̃, r ⊙ dB> + <B, d̃(r ⊙ F̃)> = 0` by summation by parts, because the
+  same r multiplies both terms. Mass and periodic total circulation stay
+  exact.
+- Lost when `r ≠ 1`: PV compatibility (`d(r ⊙ dB) ≠ 0`, so q̃ ≡ 1 is not
+  kept; second-order defect for reconstructions of order 3 and up, O(1)
+  noise along velocity sign changes for first-order upwind) and Kelvin at
+  walls (the wall-loop circulation gets `−Σ r_e (dB)_e`, so the Kelvin Q
+  wall rules of G.2 and the `B_w` closure of G.1 no longer make it exact).
+  Energy stays exact with either wall closure, since `r ⊙ F̃` vanishes
+  where F̃ does.
+- Library shape: one operator frozen at the state, `MassFluxRatio(h̃, F̃)`,
+  the diagonal map `F̃ ↦ r ⊙ F̃` on twisted 1-forms; the gradient term is
+  its pairing adjoint applied to `dB`. One kernel builds r for both, so the
+  two cannot differ. r comes from Phi's diagonal edge depth (also for the
+  `Metric` and Hollingsworth Phi; no recovery solve). Jacobian: exact for
+  the linear rules, frozen-weight Picard for WENO, as for the extrusion.
+- Walls: mapping I has no wall fluxes, so r on wall edges does not matter.
+  In mapping II h̃ is dual-hosted on cells cut by the walls, where the
+  extrusion closures are first order and `advected_density` is not offered;
+  set `r = 1` on edges whose stencil reaches a wall unless the cut-cell
+  face density is extended (energy stays exact for any r).
+- Prototype (uniform periodic C-grid, numpy): energy, mass and circulation
+  at round-off for every rule; second order for rules of order 3 and up;
+  waves on a mean flow damped, waves about rest untouched; after wave
+  breaking TV(h) drops from 4.0 (centred) to 1.4-2.9 at exact energy;
+  nothing visible on the smooth double vortex. Study:
+  `/mnt/project-files/energy-upwind-dec/` (FINDINGS.md sections 3.2, 3.6,
+  5; `swe2d.py`).
+
 ### F.5 The shallow water example
 
 `examples/trisk_shallow_water.{cpp,py}`: the Hamiltonian rotating shallow
@@ -465,7 +518,9 @@ wrapping), as for the solvers. The bounded runs compare the two wall
 closures side by side (both grid mappings, each `QWallRule`): the
 conserved quantities, and the error against reference solutions with
 walls (a coastal Kelvin wave in a channel, a steady geostrophic basin
-state), since neither closure is settled in the literature.
+state), since neither closure is settled in the literature. An option
+switches on the upwinded mass flux of F.4 (with a steepening wave run
+comparing centred and upwinded depth at exact energy).
 
 ## G. Walls for TRiSK
 
@@ -664,7 +719,9 @@ operators already work.
   Accurate}`, `QWallRule {Kelvin, Plain}`), `KineticEnergy`
   (`NonlinearOperator`, `PhiScheme {Combinatorial, Metric, Blended,
   Hollingsworth, Custom}`), `MassFlux` (`BilinearOperator`),
-  `TriskPotentialVorticity` (function), `TriskWallClosure` (mapping I).
+  `TriskPotentialVorticity` (function), `TriskWallClosure` (mapping I),
+  `MassFluxRatio` (frozen diagonal operator of F.4, taking a
+  `Reconstruction`).
 - W assembled on the host per twisted cell from R (closed form F.2), COO
   into `MATAIJKOKKOS`, applied as a stencil kernel; sub-cell measures for
   metric R from the geometry's existing measure readers.
@@ -692,6 +749,10 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
   `Combinatorial`; shallow water tendencies: `dE/dt = 0`,
   `d/dt Σ η = 0`, `η_t = R h̃_t` when Q = W, for both mappings and both
   wall closures, on box and channel grids, rectilinear and mapped.
+- Upwinded mass flux: `dE/dt = 0` to round-off for every reconstruction
+  (periodic and bounded, both mappings); mass and periodic circulation
+  exact; `r = 1` for `Centered` with the `Combinatorial` Phi; the PV
+  defect and its order measured; contract tests of `MassFluxRatio`.
 - Hollingsworth: H.3.
 - Contract tests for every new operator; parallel on 1, 2, 4 ranks with
   at least 4 cells per axis per rank.
@@ -716,8 +777,9 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 2. `WhitneyCup` with tests and docs (including the `Ĩ ∧` cochain map).
 3. TRiSK R, W, Q (`EnergyConserving`, `Accurate`, centred, APVM and
    WENO edge q), PV helper, `Combinatorial`
-   and `Metric` Phi with `KineticEnergy` and `MassFlux`, both wall
-   closures, the shallow water example.
+   and `Metric` Phi with `KineticEnergy` and `MassFlux`, the upwinded
+   mass flux (`MassFluxRatio`), both wall closures, the shallow water
+   example.
 4. Hollingsworth kinetic energies (`Blended`, `Hollingsworth`, `Custom`)
    and the linear stability test; deletes this file.
 
@@ -779,3 +841,8 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 15. **WENO edge q.** *Decided by Chris (2026-12-09): q as a cell
     quantity with the usual 1D WENO face reconstruction across the edge,
     upwinded by the velocity across it (the WENO version of `Centered`).*
+16. **Upwinded mass flux (F.4).** Off by default (`Centered`), with the
+    loss of PV compatibility and of wall Kelvin documented when it is on;
+    first-order upwind allowed (PV noise documented); the Hollingsworth
+    variants use their diagonal edge depth in r; built in step 3 with Phi
+    and the mass flux. *Default: as written (added 2026-12-10).*
