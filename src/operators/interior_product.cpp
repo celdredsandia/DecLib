@@ -24,15 +24,26 @@ int recon_kind(const InteriorScheme& s)
     case Reconstruction::WENO5: return detail::ReconWeno5;
     case Reconstruction::WENO: return detail::ReconWeno;
     case Reconstruction::TENO: return detail::ReconTeno;
+    case Reconstruction::AdaptiveOrder: return detail::ReconAdaptive;
     }
     return detail::ReconCentered;
 }
 
 // True for the families that read ReconstructionOptions.
-bool is_family(Reconstruction r) { return r == Reconstruction::WENO || r == Reconstruction::TENO; }
+bool is_family(Reconstruction r)
+{
+    return r == Reconstruction::WENO || r == Reconstruction::TENO || r == Reconstruction::AdaptiveOrder;
+}
 
-// The published C_T of TENO by order.
-Real teno_default_cutoff(int order) { return order == 5 ? 1e-5 : order == 6 ? 1e-7 : 1e-8; }
+// The published C_T of TENO by order (order 7: that of order 6).
+Real teno_default_cutoff(int order) { return order == 5 ? 1e-5 : order <= 7 ? 1e-7 : 1e-8; }
+
+// The published linear weights gamma_Hi and gamma_Lo of the adaptive-order schemes.
+Real ao_default_high(AdaptiveOrderScheme a)
+{
+    return a == AdaptiveOrderScheme::WenoAO ? 0.85 : a == AdaptiveOrderScheme::CentralWenoZ ? 0.75 : 0.98;
+}
+Real ao_default_low(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.5; }
 
 detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r)
 {
@@ -53,13 +64,26 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         w.gam_q = r.gamma_power > 0 ? r.gamma_power : Real(1);
     }
     if (kind == Reconstruction::TENO) {
-        w.cset = r.order == 5 ? detail::CandTeno5 : r.order == 6 ? detail::CandTeno6 : detail::CandTeno8;
+        w.cset = r.order == 5   ? detail::CandTeno5
+                 : r.order == 6 ? detail::CandTeno6
+                 : r.order == 7 ? detail::CandTeno7
+                                : detail::CandTeno8;
         w.gam_c = r.gamma_constant > 0 ? r.gamma_constant : Real(1);
         w.gam_q = r.gamma_power > 0 ? r.gamma_power : Real(6);
         w.teno_ct = r.teno_cutoff > 0 ? r.teno_cutoff : teno_default_cutoff(r.order);
         w.teno_smooth = r.teno_cutoff_kind == TenoCutoff::Smooth ? 1 : 0;
         w.teno_s = r.teno_steepness;
         w.teno_adaptive = r.adaptive_cutoff ? 1 : 0;
+    }
+    if (kind == Reconstruction::AdaptiveOrder) {
+        switch (r.adaptive) {
+        case AdaptiveOrderScheme::WenoAO: w.ao = detail::AoWenoAO; break;
+        case AdaptiveOrderScheme::CentralWenoZ: w.ao = detail::AoCWenoZ; break;
+        case AdaptiveOrderScheme::WenoZQ: w.ao = detail::AoWenoZQ; break;
+        case AdaptiveOrderScheme::MultiResolution: w.ao = detail::AoMultiResolution; break;
+        }
+        w.ao_hi = r.linear_weight_high > 0 ? r.linear_weight_high : ao_default_high(r.adaptive);
+        w.ao_lo = r.linear_weight_low > 0 ? r.linear_weight_low : ao_default_low(r.adaptive);
     }
     return w;
 }
@@ -249,38 +273,54 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (is_family(options.reconstruction)) {
         const ReconstructionOptions& r = options.recon;
         const bool weno = options.reconstruction == Reconstruction::WENO;
+        const bool teno = options.reconstruction == Reconstruction::TENO;
+        const bool ao = options.reconstruction == Reconstruction::AdaptiveOrder;
         const bool cu6 = weno && r.weights == WenoWeights::CentralUpwind;
-        if (weno && r.order != 3 && r.order != 5 && r.order != 6)
-            throw Error("ExtrusionScheme: the WENO family has orders 3, 5 and 6");
+        const bool cwenoz = ao && r.adaptive == AdaptiveOrderScheme::CentralWenoZ;
+        if (weno && r.order != 3 && r.order != 5 && r.order != 6 && r.order != 7)
+            throw Error("ExtrusionScheme: the WENO family has orders 3, 5, 6 and 7");
         if (weno && (r.order == 6) != cu6)
             throw Error("ExtrusionScheme: order 6 of the WENO family is WENO-CU6 (WenoWeights::CentralUpwind), "
                         "which has order 6 only");
-        if (!weno && r.order != 5 && r.order != 6 && r.order != 8)
-            throw Error("ExtrusionScheme: TENO has orders 5, 6 and 8");
+        if (teno && (r.order < 5 || r.order > 8))
+            throw Error("ExtrusionScheme: TENO has orders 5, 6, 7 and 8");
+        if (ao && r.order != 5) throw Error("ExtrusionScheme: the adaptive-order family has order 5");
         if (options.stencil != ExtrusionStencil::Pencil)
             throw TypeError("ExtrusionScheme: the reconstruction families run on pencil stencils only");
         if (!weno && r.weights != WenoWeights::JiangShu)
-            throw Error("ExtrusionScheme: TENO has its own weights; leave ReconstructionOptions::weights at JiangShu");
+            throw Error("ExtrusionScheme: TENO and the adaptive-order family have their own weights; leave "
+                        "ReconstructionOptions::weights at JiangShu");
         if (!(r.z_power > 0)) throw Error("ExtrusionScheme: z_power must be positive");
-        if (r.z_power != 2 && !(weno && r.weights == WenoWeights::Z))
-            throw Error("ExtrusionScheme: z_power applies to WenoWeights::Z only");
+        if (r.z_power != 2 && !(weno && r.weights == WenoWeights::Z) && !cwenoz)
+            throw Error("ExtrusionScheme: z_power applies to WenoWeights::Z and AdaptiveOrderScheme::CentralWenoZ only");
         if (!(r.zplus_lambda >= 0)) throw Error("ExtrusionScheme: zplus_lambda must not be negative");
         if (r.zplus_lambda != 0 && !(weno && r.weights == WenoWeights::ZPlus))
             throw Error("ExtrusionScheme: zplus_lambda applies to WenoWeights::ZPlus only");
         if (!(r.fixed_epsilon > 0)) throw Error("ExtrusionScheme: fixed_epsilon must be positive");
         if (!(r.gamma_constant >= 0)) throw Error("ExtrusionScheme: gamma_constant must not be negative");
         if (!(r.gamma_power >= 0)) throw Error("ExtrusionScheme: gamma_power must not be negative");
-        if ((r.gamma_constant != 0 || r.gamma_power != 0) && weno && !cu6)
+        if ((r.gamma_constant != 0 || r.gamma_power != 0) && ((weno && !cu6) || ao))
             throw Error("ExtrusionScheme: gamma_constant and gamma_power apply to TENO and WENO-CU6 only");
         if (!(r.teno_cutoff >= 0 && r.teno_cutoff < 1)) throw Error("ExtrusionScheme: teno_cutoff must be in [0, 1)");
         if (!(r.teno_steepness > 0)) throw Error("ExtrusionScheme: teno_steepness must be positive");
-        if (weno && (r.teno_cutoff != 0 || r.teno_cutoff_kind != TenoCutoff::Sharp || r.teno_steepness != 4 ||
-                     r.adaptive_cutoff))
+        if (!teno && (r.teno_cutoff != 0 || r.teno_cutoff_kind != TenoCutoff::Sharp || r.teno_steepness != 4 ||
+                      r.adaptive_cutoff))
             throw Error("ExtrusionScheme: the TENO cutoff options apply to Reconstruction::TENO only");
         if (r.teno_steepness != 4 && r.teno_cutoff_kind != TenoCutoff::Smooth)
             throw Error("ExtrusionScheme: teno_steepness applies to TenoCutoff::Smooth only");
         if (r.adaptive_cutoff && r.teno_cutoff != 0)
             throw Error("ExtrusionScheme: an adaptive cutoff sets C_T itself; leave teno_cutoff at 0");
+        if (!(r.linear_weight_high >= 0 && r.linear_weight_high < 1))
+            throw Error("ExtrusionScheme: linear_weight_high must be in [0, 1)");
+        if (!(r.linear_weight_low >= 0 && r.linear_weight_low < 1))
+            throw Error("ExtrusionScheme: linear_weight_low must be in [0, 1)");
+        if (r.adaptive != AdaptiveOrderScheme::WenoAO && !ao)
+            throw Error("ExtrusionScheme: ReconstructionOptions::adaptive applies to Reconstruction::AdaptiveOrder only");
+        if (r.linear_weight_high != 0 && (!ao || r.adaptive == AdaptiveOrderScheme::MultiResolution))
+            throw Error("ExtrusionScheme: linear_weight_high applies to the adaptive-order schemes with free linear "
+                        "weights (WenoAO, CentralWenoZ, WenoZQ)");
+        if (r.linear_weight_low != 0 && !(ao && (r.adaptive == AdaptiveOrderScheme::WenoAO || cwenoz)))
+            throw Error("ExtrusionScheme: linear_weight_low applies to AdaptiveOrderScheme::WenoAO and CentralWenoZ only");
     }
     if (options.stencil != ExtrusionStencil::Pencil) {
         if (options.bound != FaceBound::None)
@@ -331,6 +371,17 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::teno(int order, TenoCuto
     return create(o);
 }
 
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::adaptive_order(AdaptiveOrderScheme scheme, Real epsilon,
+                                                                      int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::AdaptiveOrder;
+    o.weno_epsilon = epsilon;
+    o.velocity_order = velocity_order;
+    o.recon.adaptive = scheme;
+    return create(o);
+}
+
 std::string ExtrusionScheme::name() const
 {
     std::string s = "extrusion";
@@ -357,6 +408,17 @@ std::string ExtrusionScheme::name() const
         if (options_.recon.teno_steepness != 4) s += "-s" + name_number(options_.recon.teno_steepness);
         if (options_.recon.adaptive_cutoff) s += "-adaptive";
         if (options_.recon.teno_cutoff != 0) s += "-ct" + name_number(options_.recon.teno_cutoff);
+        break;
+    case Reconstruction::AdaptiveOrder:
+        switch (options_.recon.adaptive) {
+        case AdaptiveOrderScheme::WenoAO: s += "-weno-ao5"; break;
+        case AdaptiveOrderScheme::CentralWenoZ: s += "-cweno-z5"; break;
+        case AdaptiveOrderScheme::WenoZQ: s += "-weno-zq5"; break;
+        case AdaptiveOrderScheme::MultiResolution: s += "-mr-weno5"; break;
+        }
+        if (options_.recon.z_power != 2) s += "-p" + name_number(options_.recon.z_power);
+        if (options_.recon.linear_weight_high != 0) s += "-hi" + name_number(options_.recon.linear_weight_high);
+        if (options_.recon.linear_weight_low != 0) s += "-lo" + name_number(options_.recon.linear_weight_low);
         break;
     }
     if (is_family(options_.reconstruction)) {
@@ -397,7 +459,8 @@ int ExtrusionScheme::stencil_width() const noexcept
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
     if (options_.reconstruction == Reconstruction::WENO) recon = (options_.recon.order + 1) / 2;
     if (options_.reconstruction == Reconstruction::WENO && options_.recon.order == 6) recon = 3; // -2..3
-    if (options_.reconstruction == Reconstruction::TENO) recon = options_.recon.order == 8 ? 4 : 3;
+    if (options_.reconstruction == Reconstruction::TENO) recon = options_.recon.order >= 7 ? 4 : 3;
+    if (options_.reconstruction == Reconstruction::AdaptiveOrder) recon = 3;
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
     if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;

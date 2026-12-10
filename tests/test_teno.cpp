@@ -220,7 +220,7 @@ TEST(Teno, Validation)
     EXPECT_EQ(ExtrusionScheme::weno(6, WenoWeights::CentralUpwind)->name(), "extrusion-weno6-central-upwind");
     EXPECT_EQ(ExtrusionScheme::weno(6, WenoWeights::CentralUpwind)->stencil_width(), 3);
     EXPECT_FALSE(ExtrusionScheme::teno()->is_linear_in_form());
-    EXPECT_THROW(ExtrusionScheme::teno(7), Error);
+    EXPECT_THROW(ExtrusionScheme::teno(9), Error);
     EXPECT_THROW(ExtrusionScheme::teno(3), Error);
     EXPECT_THROW(ExtrusionScheme::weno(6, WenoWeights::Z), Error);
     EXPECT_THROW(ExtrusionScheme::weno(5, WenoWeights::CentralUpwind), Error);

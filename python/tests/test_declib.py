@@ -360,7 +360,7 @@ def test_weno_family(order):
         c -= dl.InteriorProduct(X.space, V, preset)(X, a)
         assert c.norm("max") < 1e-12
     with pytest.raises(ValueError):
-        dl.ReconstructionOptions(7)
+        dl.ReconstructionOptions(9)
     with pytest.raises(TypeError):
         dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
 
@@ -452,6 +452,58 @@ def test_teno_and_cu6(variant):
                            recon=dl.ReconstructionOptions(5, teno_cutoff_kind=dl.TenoCutoff.SMOOTH))
     r = dl.ReconstructionOptions(8, teno_cutoff=1e-6, gamma_power=4.0, epsilon_scale=dl.EpsilonScale.FIXED)
     assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4-eps1e-40"
+
+
+@pytest.mark.parametrize("variant", ["weno_ao", "cweno_z", "weno_zq", "multi_resolution", "weno7_z", "teno7"])
+def test_adaptive_order(variant):
+    # The adaptive-order family (WENO-AO, CWENO-Z, WENO-ZQ, multi-resolution WENO) and the order-7
+    # schemes reproduce the polynomials of their candidates with inflow values from the same
+    # function (falling back to the WENO family near the walls), carry their options into the name
+    # and the stencil width, and check them.
+    if variant in ("weno7_z", "teno7"):
+        family = dl.Reconstruction.WENO if variant == "weno7_z" else dl.Reconstruction.TENO
+        r = dl.ReconstructionOptions(7, dl.WenoWeights.Z if variant == "weno7_z" else dl.WenoWeights.JIANG_SHU)
+        name, width, degree = ("extrusion-weno7-z" if variant == "weno7_z" else "extrusion-teno7"), 4, 3
+    else:
+        family = dl.Reconstruction.ADAPTIVE_ORDER
+        scheme = dl.AdaptiveOrderScheme(variant)
+        r = dl.ReconstructionOptions(5, adaptive=scheme)
+        name = {"weno_ao": "extrusion-weno-ao5", "cweno_z": "extrusion-cweno-z5", "weno_zq": "extrusion-weno-zq5",
+                "multi_resolution": "extrusion-mr-weno5"}[variant]
+        width, degree = 3, {"weno_ao": 2, "cweno_z": 2, "weno_zq": 1, "multi_resolution": 0}[variant]
+    s = dl.ExtrusionScheme(family, recon=r)
+    assert s.name == name
+    assert s.stencil_width == width
+    f = [lambda x: 0.3, lambda x: 0.3 + 2.0 * x, lambda x: 0.3 + 2.0 * x - x * x,
+         lambda x: 0.3 + 2.0 * x - x * x + 0.5 * x ** 3][degree]
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    if family == dl.Reconstruction.ADAPTIVE_ORDER:
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(family, recon=dl.ReconstructionOptions(7, adaptive=scheme))
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, adaptive=scheme)
+                               if scheme != dl.AdaptiveOrderScheme.WENO_AO
+                               else dl.ReconstructionOptions(5, linear_weight_high=0.9))
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, linear_weight_high=1.0)
+    hi = dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO, linear_weight_high=0.9,
+                                  linear_weight_low=0.8)
+    assert dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER, recon=hi).name == "extrusion-weno-ao5-hi0.9-lo0.8"
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER, recon=dl.ReconstructionOptions(
+            5, adaptive=dl.AdaptiveOrderScheme.MULTI_RESOLUTION, linear_weight_high=0.9))
 
 
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])

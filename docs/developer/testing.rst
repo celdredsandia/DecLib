@@ -305,6 +305,18 @@ machines with fewer cores.
    nonlinear operator contracts of their linearizations and Lie
    derivatives, and of the centered scheme at velocity order 6; names,
    stencil widths, and the errors for unsupported orders and options.
+``test_adaptive_order.cpp``
+   The adaptive-order family (WENO-AO(5,3), CWENO-Z, WENO-ZQ and the 1D
+   multi-resolution WENO), WENO7 with every weight rule and TENO7: they
+   reproduce the polynomials of their candidates (quadratics, linears,
+   constants, cubics) with inflow data on every bounded layout in 1D–3D,
+   WENO-AO, CWENO-Z and the order-7 schemes are scale invariant with the
+   domain-mean epsilon, the order-5 schemes converge at 5 and the order-7
+   ones at 6 on periodic data with velocity order 6 (WENO7 at 7 with a
+   constant velocity); the multi-resolution indicators keep order 5 on 1D
+   0-forms on pencils and blocks; the linear and nonlinear operator
+   contracts of their linearizations and Lie derivatives; names, stencil
+   widths, and the errors for unsupported orders and options.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares

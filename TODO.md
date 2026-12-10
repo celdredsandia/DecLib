@@ -445,8 +445,20 @@ blocks, the study driver `tests/extrusion_study.cpp` and the baseline in
 `tools/studies/extrusion-reconstructions/`), and so are the mapped, Z and
 Z+ weights with a fixed-epsilon option (step 2), and TENO5, TENO6, TENO8
 (sharp, smooth and adaptive cutoffs), WENO-CU6 and the sixth-order product
-correction on pencils (step 3); the remaining steps add adaptive-order and
-multi-resolution WENO, limiters, BVD and the block and Jacobian work. Two
+correction on pencils (step 3), and the adaptive-order family (WENO-AO(5,3),
+CWENO-Z, WENO-ZQ, 1D multi-resolution WENO), WENO7 with every weight rule
+and TENO7 on pencils (step 4); the remaining steps add limiters, BVD and the
+block and Jacobian work. Choices of step 4 to confirm against the papers:
+TENO7 uses tau_7 = |beta_0 + 3 beta_1 - 3 beta_2 - beta_3| (that of WENO7-Z)
+and the cutoff 1e-7 of TENO6 (no published TENO7 found); CWENO-Z takes
+gamma_Hi = 0.75 with parabolas 1:2:1 and beta_0 of the big stencil's
+polynomial; WENO-ZQ measures beta_0 on the modified polynomial
+(P_0 - sum gamma_k P_k) / gamma_0. WENO-ZQ and the multi-resolution WENO
+are not scale invariant (as published) and overshoot by 4-5 % with either
+epsilon (FINDINGS.md section 4): candidates for removal in step 9. The
+multi-resolution weights (pencils and blocks) now measure the stencil
+polynomials q_l instead of the hierarchical p_l, whose indicators cost
+order (3.7 instead of 5 on 1D 0-forms). Two
 choices of step 3 to confirm against the papers: tau_8 of TENO8 is taken
 as tau_6 (|beta_big - (beta_up + beta_down + 4 beta_cen)/6|) with the big
 stencil's indicator, and the default cutoffs of TENO6 and TENO8 are 1e-7
@@ -455,7 +467,9 @@ TENO and WENO-CU6 overshoot by 6-12 % with the domain-mean epsilon and
 need a fixed or tiny one (FINDINGS.md section 3); their defaults stay
 with the family's until step 9. TENO8 falls back to WENO7 next to walls,
 where its errors are small but its rates on coarse open boxes are erratic
-(3D k = 3: 6.9 then 1.0); look at it before keeping TENO8. The local scale-invariant weights of Don, Li, Van Dao
+(3D k = 3: 6.9 then 1.0); on finer 1D grids the WENO7 fallback settles
+at i_X 3.9 and L_X 2.9 (WENO5: 3 and 2), so these are pre-asymptotic
+(FINDINGS.md section 4.4). The local scale-invariant weights of Don, Li, Van Dao
 and Wang (2022) listed in the plan's D.1 are not in: their local scale
 needs the paper, and the obvious local analogue of the domain-mean epsilon
 (stencil-local squared differences) would grow with the jump at a

@@ -287,7 +287,7 @@ TEST(Reconstructions, Validation)
     EXPECT_EQ(ExtrusionScheme::weno(5, WenoWeights::JiangShu)->stencil_width(), 3);
     EXPECT_FALSE(s->is_linear_in_form());
     EXPECT_THROW(ExtrusionScheme::weno(4, WenoWeights::JiangShu), Error);
-    EXPECT_THROW(ExtrusionScheme::weno(7, WenoWeights::JiangShu), Error);
+    EXPECT_THROW(ExtrusionScheme::weno(9, WenoWeights::JiangShu), Error);
     EXPECT_EQ(ExtrusionScheme::weno(5, WenoWeights::Mapped)->name(), "extrusion-weno5-mapped");
     EXPECT_EQ(ExtrusionScheme::weno(3, WenoWeights::Z)->name(), "extrusion-weno3-z");
     EXPECT_EQ(ExtrusionScheme::weno(5, WenoWeights::ZPlus)->name(), "extrusion-weno5-z-plus");
