@@ -35,7 +35,11 @@
 
 namespace declib::detail {
 
-enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3 };
+// ReconWeno is the WENO family of the reconstruction framework (any order
+// and weight rule, IxGrid::order and IxGrid::weights); ReconWeno3 and
+// ReconWeno5 are the Jiang-Shu presets with their literal formulas.
+enum ReconKind : int { ReconCentered = 0, ReconUpwind = 1, ReconWeno3 = 2, ReconWeno5 = 3, ReconWeno = 4 };
+enum WeightRuleKind : int { WeightsJiangShu = 0 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
@@ -59,6 +63,52 @@ inline constexpr int ix_vel_pts = 6;  // points of a one-dimensional velocity st
 inline constexpr int ix_slots = 8;
 inline constexpr int ix_left = 3;
 inline constexpr int ix_right = 4;
+
+// Reconstruction tables of the pencils (the reconstruction framework).
+//
+// For one face and one side (the reconstruction from the left, u > 0, or
+// from the right), with offsets j from the upwind cell counted downwind:
+//
+// - the Jiang-Shu WENO5 and WENO3 data of the presets on irregular cells,
+//   in the arithmetic of their literal formulas: the candidate weights at
+//   the face, the linear weights and the derivative weights at the centre
+//   of the upwind cell that their smoothness indicators use, and the
+//   one-sided linear extrapolation of WENO3's fallback;
+// - for each candidate size r = 2..rt_max_r, the data of the WENO family:
+//   the r candidates of r cells (candidate k covers the offsets
+//   k - r + 1 .. k), their weights C at the face, the linear weights d that
+//   combine them into the polynomial of the 2r - 1 cells, and the matrices
+//   B of their smoothness indicators beta_k = v^T B_k v,
+//
+//     beta(p) = sum_{l = 1}^{r - 1} D^(2l - 1) int_U (p^(l))^2 dx,
+//
+//   over the upwind cell U of width D (Jiang and Shu's definition).
+//
+// Entry 0 of a table is the uniform grid (unit cells); the others are the
+// faces next to the walls of axes with irregular cells (IxGrid::rt_lo etc.).
+inline constexpr int rt_max_r = 4; // candidates of up to 4 cells (order 7)
+
+struct RtLevel {
+    Real C[rt_max_r][rt_max_r] = {};
+    Real d[rt_max_r] = {};
+    Real B[rt_max_r][rt_max_r][rt_max_r] = {};
+};
+
+struct RtSide {
+    Real D = 1;                        // width of the upwind cell
+    Real c5[3][3] = {}, d5[3] = {}, w51[3][3] = {}, w52[3][3] = {};
+    Real c3[2][2] = {}, d3[2] = {}, w31[2][2] = {};
+    Real e2[2] = {};                   // one-sided linear extrapolation from offsets -1, 0
+    RtLevel lev[rt_max_r - 1];         // candidate sizes r = 2..rt_max_r
+};
+
+struct RtEntry {
+    RtSide side[2];                    // from the left, from the right
+    // The centered reconstruction next to irregular cells: three cells (the
+    // third on the inner side) with the h^2/6 shift, or the two beside the face.
+    Real cw3[3] = {}, cw2[2] = {};
+    int c3ok = 0, c2ok = 0;
+};
 
 // One-dimensional velocity interpolation along one axis, for each order.
 // Point q of order o reads the source at offset lo[o] + q from the target.
@@ -107,6 +157,14 @@ struct IxGrid {
     int ncomp = 1;
     int kind = ReconCentered;
     int slot_lo = ix_left - 2, slot_hi = ix_right + 2; // the slots the reconstruction reads
+    int order = 0;                 // design order of the WENO family (ReconWeno)
+    int weights = WeightsJiangShu; // its nonlinear weight rule, a WeightRuleKind
+    // Reconstruction tables (RtEntry), bound per call (device or host).
+    // rt_lo[b][s], rt_cnt[b][s] and rt_off[b][s]: the indices of the left
+    // neighbours of the faces near the low (s = 0) and high (s = 1) walls of
+    // axis b that read irregular cells, and the first of their entries.
+    const RtEntry* rt = nullptr;
+    int rt_lo[3][2] = {}, rt_cnt[3][2] = {}, rt_off[3][2] = {};
     Real eps = 1; // WENO epsilon along b for fiber component c = eps * scale[b][c]
     // Mean squared difference of neighbouring densities of component c along b, set per call.
     Scalar scale[3][stag::detail::max_components] = {};
@@ -162,7 +220,7 @@ public:
     // Measure fields are ghosted local vectors owned by the geometry.
     InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt,
                    std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr,
-                   const BlockTables* blocks = nullptr);
+                   const BlockTables* blocks = nullptr, std::vector<RtEntry> recon_tables = {});
 
     // out = i_X alpha, with the configured reconstruction. The exterior
     // values of X and of alpha are read where they are set and the flag is
@@ -276,8 +334,10 @@ private:
     const Form* carrier_ = nullptr;
     struct BlockStore;
     std::shared_ptr<const BlockStore> blocks_; // block tables, host and device copies, or null
-    // Points the block-table pointers of g at the host or device copies.
-    void bind_blocks(IxGrid& g, bool host) const;
+    struct ReconStore;
+    std::shared_ptr<const ReconStore> recon_; // reconstruction tables, host and device copies
+    // Points the table pointers of g (blocks, reconstructions) at the host or device copies.
+    void bind_tables(IxGrid& g, bool host) const;
 
 public:
     // The carrier of a mixing-ratio reconstruction, or null.
@@ -290,9 +350,11 @@ public:
 // the result in `tspace`, with velocity interpolation of `velocity_order`
 // (2, 4 or 6) and the upwind switch `upwind_switch` (an UpwindSwitchKind) of
 // width `switch_width`, and the stencil: 0 pencils, 1 blocks, 2 blocks with
-// directional WENO candidates.
+// directional WENO candidates. For kind ReconWeno, `order` and `weights`
+// (a WeightRuleKind) choose the member of the WENO family.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
-                                    int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0);
+                                    int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0,
+                                    int order = 0, int weights = WeightsJiangShu);
 
 } // namespace declib::detail
