@@ -7,8 +7,9 @@ move finished capabilities into the status list of `README.md` (see
 `AGENTS.md`).
 
 Interfaces that are declared but not implemented throw when they are built:
-`HodgeScheme::HighOrder` with a material or on `BoundaryHodgeStar`, the
-diagonal Hodge star and its materials (and full tensor materials), the
+`HodgeScheme::HighOrder` with a material, on `BoundaryHodgeStar` or on
+mapped geometries, full tensor materials on the diagonal star unless they
+are diagonal along the grid lines, materials on boundary Hodge stars, the
 diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
 identity, wedge products with twisted arguments, and `Backend::Plex` spaces.
@@ -218,14 +219,30 @@ tangent- and cotangent-valued forms, and the fourth-order face density of
 `GridMappedGeometry::grid_jacobian()` (sixth-order differences of the map
 along the reference axes on `PolynomialGeometry`, whose element Jacobians
 jump; `jacobian()` on analytic maps), so vertex (degree-1) grids converge
-at the rates of the analytic maps.
+at the rates of the analytic maps. The first part of step 9 is done:
+orthogonal analytic maps take materials with the diagonal star (diamond
+averages weighted by `det J`), diagonal tensors act along the grid lines in
+every star, the diagonal star takes full tensors that are diagonal in the
+grid frame, CG geometries are never orthogonal, the metric of orthogonal
+maps is used in closed form, and `AnalyticGeometry::separable` builds
+stretched rectilinear grids with exact measures, saved vertex planes and
+rectilinear XDMF meshes.
 Still to do on mapped geometries, by plan step:
 
-- orthogonal mapped grids as a special case (step 9, plan section B.5):
-  materials with the diagonal star (`pair_average` throws `TypeError`; the
-  Galerkin, discrete geometric and metric-averaged stars take them),
-  diagonal boundary stars, high-order stars on general orthogonal maps, cheaper
-  metric paths, separable-map constructors;
+- high-order stars on orthogonal maps (step 9, second part, plan section
+  B.5 item 4): the PAM and SBP stars with 1D metric factors, on general
+  orthogonal maps (Lamé coefficients varying across axes); the high-order
+  star throws `TypeError` on every mapped geometry until then;
+- materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
+  takes no material; on orthogonal maps the diagonal boundary star would
+  average over the boundary diamonds like the domain star;
+- less metric memory on orthogonal maps: the closed-form metric removes the
+  solves, but the interior product tables still hold `n^2` entries of
+  `J^{-1}` per point; storing `h_a` and `R` (only `h_a` on separable maps)
+  needs a kernel layout per geometry kind;
+- a separable mesh reloads like any analytic mesh (with its map, or as the
+  degree-2 interpolant without it); its saved vertex planes would allow a
+  separable reload with interpolated axis maps;
 - block stencils (`Block` and `Directional`) with face bounds, mixing
   ratios, smooth upwind switches, dual-hosted forms on grids with walls
   (cut cells) and irregular layouts (they throw `TypeError` for these);
@@ -255,8 +272,8 @@ Still to do on mapped geometries, by plan step:
 - with barycentric dual vertices, the interpolant and `ProxyReconstruction`
   still read dual-hosted values at the reference centres, and `declib.post`
   draws and measures reference-centre dual cells: an `O(h^2)` offset;
-- an orthogonal analytic mesh reloaded without its map is not declared
-  orthogonal (its interpolant is orthogonal only up to `O(h^2)`), so the
+- an orthogonal analytic mesh reloaded without its map is not orthogonal
+  (it becomes its CG interpolant, which is never orthogonal), so the
   diagonal star needs the map passed again.
 
 `stag::RectilinearGeometry` (its own uniform spacing per axis, and a

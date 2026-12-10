@@ -38,7 +38,10 @@ Implemented and tested on CPU (OpenMP backend):
   reconstruction with Piola maps, checkpoints with XDMF curvilinear output
   (an analytic mesh reloads without its map as its degree-2 interpolant),
   curved plots in `declib.post`, and the diagonal star on orthogonal maps
-  (stretched spacing, polar grids).
+  (stretched spacing, polar grids) with materials averaged over the curved
+  diamonds and tensors along the grid lines; separable maps
+  (`AnalyticGeometry::separable`) with exact measures and rectilinear XDMF
+  meshes; second-order Poisson solves with materials on the annulus.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
 - High-order Hodge stars (orders 4 and 6) on rectilinear grids:

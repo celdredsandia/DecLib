@@ -1001,6 +1001,37 @@ follow the steps they list.
    maps only: `PolynomialGeometry` throws for a declared orthogonality. The
    second PR deletes this file and updates `TODO.md`.
 
+   **First PR done.** As built: `src/stag/diamond_average.hpp` holds the
+   diamond averages for both geometries (a map hook gives the image point,
+   `|det J|` and the grid frame; identity on rectilinear grids), and
+   `GridMappedGeometry::pair_average()` uses it on orthogonal maps
+   (reference quadrature weighted by `det J`, piecewise-constant materials
+   read at the image of the reference cell centre). Diagonal tensors are
+   rotated to `R diag(K) R^T` in the Galerkin, metric-averaged and discrete
+   geometric kernels (the last inverts the map by Newton from the cell's
+   reference centre to find the grid frame at a physical point). The
+   diagonal star takes a full tensor where `R^T K R` is diagonal to `1e-8`
+   relative, else `TypeError` (from `pair_weights()`); the high-order star
+   still refuses full tensors. `PolynomialGeometry` lost its `orthogonal`
+   option and `VertexGeometry` throws on `ReferenceGrid::orthogonal`.
+   Closed-form metric (item 5): `inverse_jacobian()` (`diag(h)^{-2} J^T`) in
+   the interior product table and `VelocityGradient`, compound matrices of
+   `J^{-T}` and `det J = prod h` in the Piola matrices; equal to the general
+   path to 1e-13. The memory reduction (storing `h` and `R`) needs a kernel
+   layout per geometry kind and is in `TODO.md`. Boundary stars take no
+   material for any scheme, so item 3 reduces to the existing diagonal
+   boundary star on orthogonal maps (exact perimeters on separable maps);
+   materials on boundary stars are in `TODO.md`. Separable maps:
+   `AnalyticGeometry::separable()` (sixth-order difference derivative by
+   default, `f' > 0` checked), exact measures of primal cells and
+   reference-centre duals, `vertex_planes()`, checkpoint attributes
+   `separable` and `vertex_planes_x/y/z`, XDMF `2DRectMesh`/`3DRectMesh`.
+   Measured: Poisson with variable scalar and radial–azimuthal tensor
+   materials, diagonal star, 1.9–2.0 on the annulus (8 -> 16), 1.7–2.0 on
+   the cylindrical shell (6 -> 12, coarse), 2.0 (2D) and 1.9 (3D) on
+   stretched boxes; separable measures equal the general map's to 1e-7 (its
+   quadrature) and the finite-difference variant's to 1e-14.
+
 ## N. Decisions
 
 Chris answered every question in review on 2026-12-07:

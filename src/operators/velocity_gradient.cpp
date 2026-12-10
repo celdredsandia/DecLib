@@ -100,13 +100,8 @@ VelocityGradient::VelocityGradient(SpacePtr vector_space, SpacePtr target)
                         std::vector<Real> xi(static_cast<std::size_t>(n)), J(static_cast<std::size_t>(n * n));
                         for (int c = 0; c < n; ++c) xi[c] = (T >> c) & 1u ? G[c].centre(tgt[c]) : G[c].vertex(tgt[c]);
                         stag::grid_jacobian(*mapped, xi, J);
-                        for (int c = 0; c < n; ++c) {
-                            Real col[3] = {0, 0, 0};
-                            col[c] = 1;
-                            if (!sd::solve_small(J.data(), n, col))
-                                throw Error("VelocityGradient: singular Jacobian of the map");
-                            for (int b = 0; b < n; ++b) jinv[b * n + c] = col[b];
-                        }
+                        if (!sd::inverse_jacobian(J.data(), n, jinv, mapped->is_orthogonal()))
+                            throw Error("VelocityGradient: singular Jacobian of the map");
                     }
                     for (int b = 0; b < n; ++b) {
                         std::vector<Term> terms[3];

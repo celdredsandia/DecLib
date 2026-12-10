@@ -202,9 +202,6 @@ void Material::matrix_at(std::span<const Real> x, std::span<Real> K) const
 
 const CellField& Material::pair_weights(int ks, Complex straight_host) const
 {
-    if (full_)
-        throw TypeError("Material: a full tensor coefficient couples the axes and has no pair weights; use the "
-                        "Galerkin, discrete geometric or metric-averaged Hodge star (HodgeScheme)");
     std::lock_guard lock(mutex_);
     const auto key = std::make_pair(ks, static_cast<int>(straight_host));
     if (auto it = weights_.find(key); it != weights_.end()) return *it->second;

@@ -1202,6 +1202,53 @@ def test_galerkin_hodge_star():
         dl.HodgeStar(P.space(0, dl.Orientation.STRAIGHT), h, tensor)
 
 
+def test_orthogonal_maps():
+    # Materials with the diagonal star on an orthogonal map: a diagonal tensor acts along the grid
+    # lines, so the rotated and scaled box gives the star of the rectilinear box [0, 1.3] x [0, 0.7].
+    t = 0.6
+    Q = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    S = np.diag([1.3, 0.7])
+    topo = dl.StagTopology((6, 5), boundary=dl.Boundary.GHOSTED)
+    X = dl.DiscreteManifold(topo, dl.AnalyticGeometry(
+        topo, lambda xi: xi @ (Q @ S).T, jacobian=lambda xi: np.repeat((Q @ S)[None], xi.shape[0], axis=0),
+        orthogonal=True))
+    R = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo, lengths=(1.3, 0.7)))
+
+    def k(y0, y1):
+        return (1.5 + 0.3 * math.sin(4 * y0), 0.8 + 0.2 * math.cos(3 * y1))
+
+    def kx(x, y):
+        y0, y1 = Q.T @ np.array([x, y])
+        return k(y0, y1)
+
+    wr = dl.Material.from_function(R.geometry, k, components=2)
+    wx = dl.Material.from_function(X.geometry, kx, components=2)
+    sr = dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL, wr)
+    sx = dl.HodgeStar(X.space(1, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL, wx)
+    a = random_form(sr.domain)
+    ax = sx.domain.zeros()
+    ax.vec.setArray(a.vec.getArray())
+    yr, yx = sr(a), sx(ax)
+    assert np.max(np.abs(yx.vec.getArray() - yr.vec.getArray())) < 1e-10 * yr.norm("max")
+    # Separable maps: exact measures, vertex planes, the diagonal star with a material.
+    sep = dl.AnalyticGeometry.separable(topo, [lambda s: s + 0.1 * math.sin(2 * math.pi * s), lambda s: 2 * s])
+    assert sep.is_separable and sep.is_orthogonal
+    assert sep.vertex_planes(1) == pytest.approx(np.linspace(0.0, 2.0, 6))
+    star = dl.HodgeStar(dl.DiscreteManifold(topo, sep).space(0, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL,
+                        dl.Material.constant(sep, 3.0))
+    ones = star.domain.zeros()
+    ones.vec.set(1.0)
+    assert star(ones).vec.sum() == pytest.approx(6.0, rel=1e-12)
+    assert not X.geometry.is_separable
+    with pytest.raises(ValueError):
+        X.geometry.vertex_planes(0)
+    with pytest.raises(RuntimeError):
+        dl.AnalyticGeometry.separable(topo, [lambda s: -s, lambda s: s])
+    # CG interpolants are never orthogonal.
+    with pytest.raises(TypeError):
+        dl.PolynomialGeometry(topo, map=lambda xi: xi, orthogonal=True)
+
+
 def test_analytic_geometry_checkpoint(tmp_path):
     topo = dl.StagTopology((5, 4), boundary=(dl.Boundary.PERIODIC, dl.Boundary.GHOSTED))
     m, jac = _perturbed()

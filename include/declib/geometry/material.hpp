@@ -128,9 +128,19 @@ struct MaterialOptions {
  * the reading is part of the material. A tensor material on a star with no
  * such axis (degrees 0 and \f$n\f$, or the wrong reading) throws.
  *
+ * The components \f$K_i\f$ act along the grid lines (the grid frame):
+ * along the coordinate axes on a rectilinear grid, and along the unit
+ * tangents of the coordinate lines \f$R = J\,\mathrm{diag}(|J e_i|)^{-1}\f$
+ * on an orthogonal mapped geometry (Geometry::is_orthogonal()), where every
+ * Hodge star reads the tensor as \f$R\,\mathrm{diag}(K)\,R^T\f$. On a
+ * non-orthogonal mapped geometry they are Cartesian components.
+ *
  * **Full tensors.** A full symmetric tensor (\f$n(n+1)/2\f$ components,
- * \f$n \ge 2\f$) couples the axes, so the diagonal star cannot carry it
- * (pair_weights() throws TypeError). The Galerkin, discrete geometric and
+ * \f$n \ge 2\f$, Cartesian components) couples the axes. The diagonal
+ * star takes it only where it is diagonal in the grid frame
+ * (\f$R^T K R\f$ diagonal at every quadrature point, up to a relative
+ * \f$10^{-8}\f$), as the diagonal tensor of its diagonal entries;
+ * elsewhere pair_weights() throws TypeError. The Galerkin, discrete geometric and
  * metric-averaged stars (HodgeScheme) apply it to the physical vector
  * proxy of the form of its reading: \f$D = K E\f$ for the OneForm
  * reading (\f$E\f$ a straight 1-form), \f$H = K B\f$ for the
@@ -281,7 +291,9 @@ public:
      *        average and the axis of a tensor component).
      * @return A CellField on the primal \f$ks\f$-cells, ghosted like Geometry::measure().
      * @throws TypeError for a tensor material on pairs with no proxy axis
-     *         for its reading, and for a full tensor.
+     *         for its reading, for a full tensor that is not diagonal in the
+     *         grid frame, and on geometries without materials for the
+     *         diagonal star (non-orthogonal mapped geometries).
      */
     [[nodiscard]] const CellField& pair_weights(int ks, Complex straight_host) const;
 

@@ -547,3 +547,47 @@ TEST(Checkpoint, ShiftedLayouts)
         std::remove(xdmf.c_str());
     }
 }
+
+// A separable analytic map writes its vertex planes and becomes a
+// rectilinear XDMF mesh through them; it reloads as any analytic mesh (the
+// degree-2 interpolant without the map), with its forms.
+TEST(Checkpoint, SeparableMap)
+{
+    REQUIRE_HDF5();
+    TempFile tmp("separable");
+    const std::string xdmf = "declib_ckpt_separable_np" + std::to_string(world_size()) + ".xmf";
+    typename stag::Topology<2>::Options to;
+    to.cells = {4, 6};
+    to.boundary = {stag::Boundary::Ghosted, stag::Boundary::Periodic};
+    auto topo = stag::Topology<2>::create(PETSC_COMM_WORLD, to);
+    std::array<stag::AnalyticGeometry<2>::AxisMap, 2> axes;
+    axes[0].f = [](Real t) { return t * t + t; };
+    axes[1].f = [](Real t) { return 0.5 * t; };
+    const auto M = DiscreteManifold::create(topo, stag::AnalyticGeometry<2>::separable(topo, axes),
+                                            GridMapping::straight_on_primal());
+    Form p = smooth_form(M->space(0, Orientation::Straight), 4);
+    {
+        auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Write);
+        f->save(*M, "mesh");
+        f->save(p, "p");
+        f->write_xdmf(xdmf);
+    }
+    {
+        auto f = CheckpointFile::open(PETSC_COMM_WORLD, tmp.path, FileMode::Read);
+        EXPECT_EQ(vdiff(f->load(M->space(0, Orientation::Straight), "p"), p), 0);
+        const auto M2 = f->load_manifold("mesh");
+        EXPECT_FALSE(M2->geometry().is_orthogonal()); // the CG interpolant
+        EXPECT_EQ(vdiff(f->load(M2->space(0, Orientation::Straight), "p"), p), 0);
+    }
+    if (world_rank() == 0) {
+        std::ifstream in(xdmf);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string s = ss.str();
+        EXPECT_NE(s.find("2DRectMesh\" Dimensions=\"7 5\""), std::string::npos) << s;
+        // x = t^2 + t at t = 0, 1/4, 1/2, 3/4, 1.
+        EXPECT_NE(s.find(">0 0.3125 0.75 1.3125 2<"), std::string::npos) << s;
+        EXPECT_NE(s.find(">0 0.083333333333333"), std::string::npos) << s; // y = t / 2, t = i / 6
+        std::remove(xdmf.c_str());
+    }
+}

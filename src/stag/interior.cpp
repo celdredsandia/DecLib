@@ -3058,13 +3058,8 @@ std::shared_ptr<_p_Vec> inverse_jacobian_table(const MappedGeometry& geom, const
     DECLIB_PETSC(VecGetArray(v, &t));
     for (std::size_t q = 0; q < where.size(); ++q) {
         Real inv[9];
-        bool ok = true;
-        for (int c = 0; c < n && ok; ++c) {
-            Real col[3] = {0, 0, 0};
-            col[c] = 1;
-            ok = stag::detail::solve_small(J.data() + q * static_cast<std::size_t>(n * n), n, col);
-            for (int b = 0; b < n; ++b) inv[b * n + c] = col[b];
-        }
+        const bool ok = stag::detail::inverse_jacobian(J.data() + q * static_cast<std::size_t>(n * n), n, inv,
+                                                       geom.is_orthogonal());
         if (!ok) {
             VecRestoreArray(v, &t);
             VecDestroy(&v);

@@ -204,8 +204,10 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                           options_.scheme == HodgeScheme::DiscreteGeometric ||
                           options_.scheme == HodgeScheme::MetricAveraged;
     const bool high = !options_.is_diagonal() && !galerkin;
-    if (material_ && material_->is_full_tensor() && !galerkin)
-        throw TypeError("HodgeStar: a full tensor material needs the Galerkin, discrete geometric or "
+    // A full tensor couples the axes; the diagonal star takes it where it is
+    // diagonal along the grid lines (checked by Material::pair_weights()).
+    if (material_ && material_->is_full_tensor() && high)
+        throw TypeError("HodgeStar: a full tensor material needs the Diagonal, Galerkin, discrete geometric or "
                         "metric-averaged scheme");
     if (high) check_high_order(*domain_, options_, material_);
     if (high || galerkin) {

@@ -763,7 +763,6 @@ TEST(PolynomialGeometry, AnnulusAcrossTheSeam)
     typename stag::PolynomialGeometry<2>::Options o;
     o.lengths = {1.0, 2 * test::pi};
     o.origin = {1.0, 0.0};
-    o.orthogonal = false;
     auto g2 = stag::PolynomialGeometry<2>::interpolate(topo, polar(2), o);
     const auto M2 = DiscreteManifold::create(topo, g2, GridMapping::straight_on_primal());
     EXPECT_NEAR(owned_sum(M2->geometry().measure({P, 2}), 2, 2), 3 * test::pi, 2e-3);
