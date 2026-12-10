@@ -70,6 +70,63 @@ private:
 };
 
 /**
+ * @brief The cross pairing of the mimetic Galerkin difference (MGD) bases,
+ *        \f$\langle \alpha, \tilde\beta \rangle_P = \int_M R\alpha \wedge \tilde R \tilde\beta\f$.
+ *
+ * Pairs a \f$k\f$-form with a form of the complementary type, like the
+ * TopologicalPairing, through the MGD reconstructions of both arguments
+ * (the primal basis for the primal-hosted one, the dual basis for the
+ * dual-hosted one) of a given order:
+ * \f[
+ *   \langle \alpha, \tilde\beta \rangle_P = \sum_i s_i\, (P \alpha)_i\, \tilde\beta_i ,
+ * \f]
+ * with the cross pairing matrix \f$P_{ij} = \int \tilde W_i \wedge W_j\f$
+ * of HodgeStar::cross_pairing() (metric free, the tensor product of 1D cross
+ * matrices) and the signs \f$s_i\f$ of the TopologicalPairing. At order 2
+ * on a periodic grid it is not the cell-by-cell pairing: the Whitney bases
+ * of the two complexes are not biorthogonal.
+ *
+ * It is the pairing in which the cross-paired star
+ * (GalerkinVariant::CrossPaired) is symmetric: with the metric on the
+ * primal side, \f$\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta\f$,
+ * the Galerkin mass matrix. A dual-hosted argument on a bounded grid
+ * contributes its natural boundary data through the dual wall functions
+ * (orders 4 and 6) when the form carries them.
+ */
+class CrossPairing {
+public:
+    /**
+     * @brief The cross pairing between @p space and `space->dual_space()`.
+     * @param space The space of the first argument, primal- or dual-hosted.
+     * @param order The order of the MGD bases: 2, 4 or 6.
+     * @throws TypeError for another order, a geometry without a structured
+     *         reference grid, barycentric dual vertices at order 4 or 6, or
+     *         an axis with fewer than order cells.
+     */
+    [[nodiscard]] static std::shared_ptr<const CrossPairing> create(SpacePtr space, int order = 4);
+    /// @brief Space of the first argument.
+    [[nodiscard]] const SpacePtr& left() const noexcept;
+    /// @brief Space of the second argument, `left()->dual_space()`.
+    [[nodiscard]] const SpacePtr& right() const noexcept;
+    /// @brief The cross pairing matrix \f$P\f$, from the primal-hosted space to the dual-hosted one.
+    [[nodiscard]] const OpPtr& matrix() const noexcept;
+    /// @brief \f$\langle \alpha, \tilde\beta \rangle_P\f$, reduced over all ranks.
+    [[nodiscard]] Scalar operator()(const Form& alpha, const Form& beta) const;
+    ~CrossPairing();
+    CrossPairing(const CrossPairing&) = delete;
+    CrossPairing& operator=(const CrossPairing&) = delete;
+
+private:
+    CrossPairing(SpacePtr space, int order);
+    SpacePtr left_;
+    SpacePtr right_;
+    OpPtr matrix_;     // P, primal to dual
+    OpPtr transpose_;  // P^T, dual to primal (dual dofs)
+    std::shared_ptr<const detail::GalerkinBoundary> boundary_; // its wall columns (natural data)
+    Vec signs_ = nullptr;
+};
+
+/**
  * @brief The \f$L^2\f$ inner product \f$(\alpha, \beta) = \langle \alpha, \star\beta \rangle\f$ on a form space.
  *
  * Built from the TopologicalPairing and the HodgeStar of the space. With
@@ -77,6 +134,13 @@ private:
  * \f$(\alpha, \beta) = \sum_\tau \frac{|\tau'|}{|\tau|} \alpha_\tau \beta_\tau\f$,
  * so it is symmetric positive definite. Fibers of bundle-valued forms are
  * contracted with the Euclidean metric of the global Cartesian frame.
+ *
+ * With the cross-paired Galerkin star (GalerkinVariant::CrossPaired) the
+ * inner product uses its mass() on the side that carries the metric
+ * (HodgeOptions::sparse_from), \f$(\alpha, \beta) = \alpha^T M \beta\f$,
+ * which is symmetric positive definite; on the other side it throws
+ * TypeError (\f$\langle \alpha, \star\beta \rangle\f$ is not symmetric
+ * there).
  */
 class InnerProduct {
 public:
@@ -169,24 +233,30 @@ private:
  *        \f$(\alpha, \beta)_\partial = \langle \alpha, \star_\partial \beta \rangle_\partial\f$.
  *
  * Built from the BoundaryTopologicalPairing and the BoundaryHodgeStar of a
- * boundary space; the signs cancel, so
+ * boundary space; the signs cancel, so with the diagonal star
  * \f[
  *   (\alpha, \beta)_\partial = \sum_{\sigma \subset \partial M} \frac{|\sigma'|}{|\sigma|}\, \alpha_\sigma \beta_\sigma
  * \f]
  * on a primal-hosted space and \f$\sum |\sigma| / |\sigma'|\, \alpha_{\sigma'} \beta_{\sigma'}\f$
  * on a dual-hosted one, with codimension-1 measures: symmetric positive
  * definite, the discrete \f$\int_{\partial M} \alpha \cdot \beta\f$. Its
- * mass() is the boundary star. As for the pairing, the arguments may also
+ * mass() is the boundary star; with the Galerkin, discrete geometric and
+ * metric-averaged schemes (curved or non-orthogonal boundaries) it is the
+ * sparse mass matrix \f$\langle \alpha, M_\partial \beta \rangle\f$ on a
+ * primal-hosted space and \f$\langle \alpha, M_\partial^{-1} \beta \rangle\f$
+ * on a dual-hosted one, still symmetric positive definite. As for the pairing, the arguments may also
  * be forms of the domain space, read through Form::boundary_values().
  */
 class BoundaryInnerProduct {
 public:
     /**
      * @brief The boundary inner product on @p space (a boundary space, or a domain space whose boundary_space() is used).
-     * @throws TypeError for \f$n\f$-forms, or without extended dual boundary cells.
+     * @param space The boundary space.
+     * @param options The scheme of its boundary star (BoundaryHodgeStar::create()).
+     * @throws TypeError for \f$n\f$-forms, or without extended dual boundary
+     *         cells, and as BoundaryHodgeStar::create().
      */
-    [[nodiscard]] static std::shared_ptr<const BoundaryInnerProduct>
-    create(SpacePtr space, HodgeScheme scheme = HodgeScheme::Diagonal);
+    [[nodiscard]] static std::shared_ptr<const BoundaryInnerProduct> create(SpacePtr space, HodgeOptions options = {});
 
     /// @brief The boundary space of both arguments.
     [[nodiscard]] const SpacePtr& space() const noexcept;
@@ -202,7 +272,7 @@ public:
     BoundaryInnerProduct& operator=(const BoundaryInnerProduct&) = delete;
 
 private:
-    BoundaryInnerProduct(SpacePtr space, HodgeScheme scheme);
+    BoundaryInnerProduct(SpacePtr space, const HodgeOptions& options);
 
     SpacePtr space_;
     OpPtr mass_;

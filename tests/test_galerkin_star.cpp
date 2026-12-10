@@ -22,15 +22,6 @@ struct Case {
     std::function<std::shared_ptr<const DiscreteManifold>(int, const GridMapping&)> make;
 };
 
-// x = (r cos theta, r sin theta[, z]) on [1, 2] x [0, pi/2] [x [0, 1]].
-void annulus(int n, auto& o)
-{
-    o.lengths[0] = 1;
-    o.origin[0] = 1;
-    o.lengths[1] = test::pi / 2;
-    if (n == 3) o.lengths[2] = 1;
-}
-
 std::vector<Case> cases()
 {
     return {
@@ -40,8 +31,9 @@ std::vector<Case> cases()
          }},
         {"rectilinear bounded dual-uniform",
          [](int n, const GridMapping& m) {
-             return test::make_box_manifold(n, cells, {1.3, 0.8, 1.1}, all_bounded, m, 1,
-                                            {Complex::Dual, Complex::Dual, Complex::Dual});
+             return test::make_box_manifold(
+                 n, cells, {1.3, 0.8, 1.1}, all_bounded, m, 1,
+                 {test::AxisLayout::UniformDual, test::AxisLayout::UniformDual, test::AxisLayout::UniformDual});
          }},
         {"analytic perturbed periodic",
          [](int n, const GridMapping& m) {
@@ -61,22 +53,19 @@ std::vector<Case> cases()
          }},
         {"analytic annulus",
          [](int n, const GridMapping& m) {
-             if (n == 1) return analytic_manifold(1, all_bounded, [&](auto& o) {
-                 o.map = per_point(1, [](const Real* xi, Real* x) { x[0] = xi[0] + 0.1 * xi[0] * xi[0]; }, 1);
-             }, cells, m);
+             if (n == 1)
+                 return analytic_manifold(
+                     1, all_bounded,
+                     [&](auto& o) {
+                         o.map = per_point(1, [](const Real* xi, Real* x) { x[0] = xi[0] + 0.1 * xi[0] * xi[0]; }, 1);
+                     },
+                     cells, m);
              return analytic_manifold(n, all_bounded, [&](auto& o) {
                  annulus(n, o);
                  o.map = polar(n);
              }, cells, m);
          }},
     };
-}
-
-// The options with every pair's sparse direction reversed.
-HodgeOptions flipped(HodgeOptions o, int n)
-{
-    for (int ks = 0; ks <= n; ++ks) o.sparse_from[static_cast<std::size_t>(ks)] = opposite(o.sparse_source(ks, n));
-    return o;
 }
 
 std::string label(const Case& c, int n, const GridMapping& m, Orientation o, int k, bool flip)
@@ -280,36 +269,6 @@ TEST(GalerkinHodgeStar, UniformGridReduction)
 
 namespace {
 
-// The continuum star of the dx-coefficients of a k-form in n dimensions:
-// star dx^I = sign(I, I^c) dx^{I^c}.
-FormFunction star_of(const FormFunction& f, int n, int k)
-{
-    return [f, n, k](std::span<const Real> x, std::span<Scalar> out) {
-        const auto src = test::basis(n, k);
-        const auto dst = test::basis(n, n - k);
-        std::vector<Scalar> in(src.size());
-        f(x, in);
-        for (std::size_t I = 0; I < src.size(); ++I) {
-            const unsigned c = stag::complement(src[I], n);
-            const int sign = stag::complement_sign(src[I], n);
-            for (std::size_t J = 0; J < dst.size(); ++J)
-                if (dst[J] == c) out[J] = sign * in[I];
-        }
-    };
-}
-
-// A smooth k-form on the physical domains of the convergence tests.
-FormFunction smooth_form(int n, int k)
-{
-    return [n, k](std::span<const Real> x, std::span<Scalar> out) {
-        for (int I = 0; I < test::binomial(n, k); ++I) {
-            Real v = 1;
-            for (int a = 0; a < n; ++a) v *= std::cos(1.3 * x[a] + 0.4 * I + 0.2 * a);
-            out[I] = v;
-        }
-    };
-}
-
 // The curved geometries of the convergence tests, on N cells per axis.
 struct CurvedCase {
     const char* name;
@@ -355,22 +314,35 @@ std::vector<CurvedCase> curved_cases()
 }
 
 // Relative max errors of star(R w) against R(star w), for the sparse and
-// the inverse direction from the space of k-forms of orientation o.
-std::array<Real, 2> star_errors(const CurvedCase& c, int n, int k, Orientation o, const GridMapping& m, PetscInt N)
+// the inverse direction from the space of k-forms of orientation o. Forms
+// hosted on the dual complex of a bounded grid carry the natural boundary
+// data of their field, which the dual-sourced star reads at the walls (the
+// input of a dual-sourced sparse star, the result of its inverse).
+std::array<Real, 2> star_errors(const CurvedCase& c, int n, int k, Orientation o, const GridMapping& m, PetscInt N,
+                                int order = 2)
 {
     const auto M = c.make(n, N, m);
     const auto V = M->space(k, o);
-    const Quadrature q{6};
+    const Quadrature q{8};
     const FormFunction w = c.periodic ? test::TrigForm{n, k, {1, 1, 1}}.value() : smooth_form(n, k);
-    const Form x = test::from_components(V, w, q);
+    Form x = test::from_components(V, w, q);
+    auto natural = [&](const FormSpace& S) {
+        return !c.periodic && S.cells().complex == Complex::Dual && S.type().degree < n;
+    };
+    if (natural(*V)) x.set_boundary_values(BoundaryRegion::all(), w, test::components_kind(*V), q);
     std::array<Real, 2> e{};
     for (int i = 0; i < 2; ++i) {
-        HodgeOptions h(HodgeScheme::Galerkin);
+        HodgeOptions h = HodgeOptions::galerkin(0, order);
         const int ks = V->cells().complex == Complex::Primal ? k : n - k;
         h.sparse_from[static_cast<std::size_t>(ks)] = i == 0 ? V->cells().complex : opposite(V->cells().complex);
         const auto s = HodgeStar::create(V, h);
-        const Form want = test::from_components(s->range(), star_of(w, n, k), q);
-        e[static_cast<std::size_t>(i)] = test::diff_max((*s)(x), want) / want.norm_max();
+        const FormFunction sw = star_of(w, n, k);
+        const Form want = test::from_components(s->range(), sw, q);
+        Form y = s->range()->zeros();
+        if (natural(*s->range()))
+            y.set_boundary_values(BoundaryRegion::all(), sw, test::components_kind(*s->range()), q);
+        s->apply(x, y);
+        e[static_cast<std::size_t>(i)] = test::diff_max(y, want) / want.norm_max();
     }
     return e;
 }
@@ -517,73 +489,86 @@ TEST(GalerkinHodgeStar, PoissonConvergence)
 // x = A xi (A diagonal) the star without a material equals the star of the
 // reference box with the material det A (k = 0), det A A^{-2} on 1-form
 // proxies, A^2 / det A on flux proxies, 1 / det A (k = n). A constant
-// scalar c gives c star, and its reciprocal 1/c star.
+// scalar c gives c star, and its reciprocal 1/c star. The same holds for
+// the MGD basis of order 4 (the basis lives on the reference grid; 1D and
+// 2D).
 TEST(GalerkinHodgeStar, MaterialChangeOfVariables)
 {
     const std::array<Real, 3> A{1.7, 0.6, 1.3};
-    for (int n = 1; n <= 3; ++n)
-        for (bool periodic : {true, false}) {
-            const std::array<bool, 3> per{periodic, periodic, periodic};
-            const auto R = test::make_box_manifold(n, cells, {1, 1, 1}, per);
-            const auto X = analytic_manifold(n, per, [&](auto& o) {
-                o.map = per_point(n, [n, A](const Real* xi, Real* x) {
-                    for (int a = 0; a < n; ++a) x[a] = A[a] * xi[a];
-                }, n);
-                o.orthogonal = true;
-            });
-            Real det = 1;
-            for (int a = 0; a < n; ++a) det *= A[a];
-            const auto geo = R->geometry().shared_from_this();
-            for (auto o : {Orientation::Straight, Orientation::Twisted})
-                for (int k = 0; k <= n; ++k) {
-                    const bool straight = o == Orientation::Straight;
-                    const int ds = straight ? k : n - k; // degree of the pair's straight form
-                    std::vector<MaterialPtr> mats;
-                    if (k == 0) mats.push_back(Material::constant(geo, det));
-                    if (k == n) mats.push_back(Material::constant(geo, 1 / det));
-                    for (FieldKind reading : {FieldKind::OneForm, FieldKind::NMinusOneForm}) {
-                        if (n == 1 || ds != (reading == FieldKind::OneForm ? 1 : n - 1)) continue;
-                        // A straight source is the form of the reading; a twisted source is its star.
-                        const bool one_form_proxy = straight == (reading == FieldKind::OneForm);
-                        MaterialOptions mo;
-                        mo.reading = reading;
-                        mats.push_back(Material::from_function(geo, [n, A, det, one_form_proxy](
-                                                                        std::span<const Real>, std::span<Real> v) {
-                            for (int a = 0; a < n; ++a) v[a] = one_form_proxy ? det / (A[a] * A[a]) : A[a] * A[a] / det;
-                        }, n, mo));
+    for (int order : {2, 4})
+        for (int n = 1; n <= 3; ++n)
+            for (bool periodic : {true, false}) {
+                if (order == 4 && n == 3) continue; // cost; the same code as 2D
+                const std::array<bool, 3> per{periodic, periodic, periodic};
+                const auto R = test::make_box_manifold(n, cells, {1, 1, 1}, per);
+                const auto X = analytic_manifold(n, per, [&](auto& o) {
+                    o.map = per_point(n, [n, A](const Real* xi, Real* x) {
+                        for (int a = 0; a < n; ++a) x[a] = A[a] * xi[a];
+                    }, n);
+                    o.orthogonal = true;
+                });
+                Real det = 1;
+                for (int a = 0; a < n; ++a) det *= A[a];
+                const auto geo = R->geometry().shared_from_this();
+                for (auto o : {Orientation::Straight, Orientation::Twisted})
+                    for (int k = 0; k <= n; ++k) {
+                        const bool straight = o == Orientation::Straight;
+                        const int ds = straight ? k : n - k; // degree of the pair's straight form
+                        std::vector<MaterialPtr> mats;
+                        if (k == 0) mats.push_back(Material::constant(geo, det));
+                        if (k == n) mats.push_back(Material::constant(geo, 1 / det));
+                        for (FieldKind reading : {FieldKind::OneForm, FieldKind::NMinusOneForm}) {
+                            if (n == 1 || ds != (reading == FieldKind::OneForm ? 1 : n - 1)) continue;
+                            // A straight source is the form of the reading; a twisted source is its star.
+                            const bool one_form_proxy = straight == (reading == FieldKind::OneForm);
+                            MaterialOptions mo;
+                            mo.reading = reading;
+                            mats.push_back(Material::from_function(geo, [n, A, det, one_form_proxy](
+                                                                            std::span<const Real>, std::span<Real> v) {
+                                for (int a = 0; a < n; ++a)
+                                    v[a] = one_form_proxy ? det / (A[a] * A[a]) : A[a] * A[a] / det;
+                            }, n, mo));
+                        }
+                        const auto sx = HodgeStar::create(X->space(k, o), HodgeOptions::galerkin(0, order));
+                        const Form ax = test::random_form(sx->domain());
+                        const Form yx = (*sx)(ax);
+                        for (const auto& mat : mats) {
+                            const auto sr = HodgeStar::create(R->space(k, o), HodgeOptions::galerkin(0, order), mat);
+                            Form ar = sr->domain()->zeros();
+                            VecCopy(ax.global_vec(), ar.global_vec());
+                            const Form yr = (*sr)(ar);
+                            Vec t;
+                            VecDuplicate(yr.global_vec(), &t);
+                            VecWAXPY(t, -1, yx.global_vec(), yr.global_vec());
+                            Real e;
+                            VecNorm(t, NORM_INFINITY, &e);
+                            VecDestroy(&t);
+                            EXPECT_LT(e, 1e-12 * yx.norm_max())
+                                << "order " << order << " n=" << n << (periodic ? " periodic" : " bounded")
+                                << (straight ? " straight" : " twisted")
+                                << " k=" << k << " " << mat->name();
+                        }
+                        // Constant scalars and their reciprocals. A dual-sourced star
+                        // applies a CG solve: tighten its tolerance so that the three
+                        // solves agree to the bound below.
+                        const auto c = Material::constant(X->geometry().shared_from_this(), 2.5);
+                        HodgeOptions hs = HodgeOptions::galerkin(0, order);
+                        hs.inverse_solver.rtol = 1e-14;
+                        const auto s0 = HodgeStar::create(X->space(k, o), hs);
+                        const auto sc = HodgeStar::create(X->space(k, o), hs, c);
+                        const auto si = HodgeStar::create(X->space(k, o), hs, c->reciprocal());
+                        Form y0 = (*s0)(ax);
+                        Form yc = (*sc)(ax);
+                        Form yi = (*si)(ax);
+                        yc.axpy(-2.5, y0);
+                        yi.axpy(-1 / 2.5, y0);
+                        const std::string tag = "order " + std::to_string(order) + " n=" + std::to_string(n) +
+                                                (periodic ? " periodic" : " bounded") +
+                                                (straight ? " straight" : " twisted") + " k=" + std::to_string(k);
+                        EXPECT_LT(yc.norm_max(), 1e-12 * y0.norm_max()) << tag << " " << yc.norm_max() / y0.norm_max();
+                        EXPECT_LT(yi.norm_max(), 1e-12 * y0.norm_max()) << tag << " " << yi.norm_max() / y0.norm_max();
                     }
-                    const auto sx = HodgeStar::create(X->space(k, o), HodgeScheme::Galerkin);
-                    const Form ax = test::random_form(sx->domain());
-                    const Form yx = (*sx)(ax);
-                    for (const auto& mat : mats) {
-                        const auto sr = HodgeStar::create(R->space(k, o), HodgeScheme::Galerkin, mat);
-                        Form ar = sr->domain()->zeros();
-                        VecCopy(ax.global_vec(), ar.global_vec());
-                        const Form yr = (*sr)(ar);
-                        Vec t;
-                        VecDuplicate(yr.global_vec(), &t);
-                        VecWAXPY(t, -1, yx.global_vec(), yr.global_vec());
-                        Real e;
-                        VecNorm(t, NORM_INFINITY, &e);
-                        VecDestroy(&t);
-                        EXPECT_LT(e, 1e-12 * yx.norm_max())
-                            << "n=" << n << (periodic ? " periodic" : " bounded") << (straight ? " straight" : " twisted")
-                            << " k=" << k << " " << mat->name();
-                    }
-                    // Constant scalars and their reciprocals.
-                    const auto c = Material::constant(X->geometry().shared_from_this(), 2.5);
-                    const auto s0 = HodgeStar::create(X->space(k, o), HodgeScheme::Galerkin);
-                    const auto sc = HodgeStar::create(X->space(k, o), HodgeScheme::Galerkin, c);
-                    const auto si = HodgeStar::create(X->space(k, o), HodgeScheme::Galerkin, c->reciprocal());
-                    Form y0 = (*s0)(ax);
-                    Form yc = (*sc)(ax);
-                    Form yi = (*si)(ax);
-                    yc.axpy(-2.5, y0);
-                    yi.axpy(-1 / 2.5, y0);
-                    EXPECT_LT(yc.norm_max(), 1e-12 * y0.norm_max()) << "n=" << n << " k=" << k;
-                    EXPECT_LT(yi.norm_max(), 1e-12 * y0.norm_max()) << "n=" << n << " k=" << k;
-                }
-        }
+            }
 }
 
 // A piecewise-constant material along cell faces: in 1D the star of

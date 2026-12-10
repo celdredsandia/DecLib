@@ -22,13 +22,15 @@ Implemented and tested on CPU (OpenMP backend):
   orientation hosted on the primal grid (`GridMapping::straight_on_primal()`
   or `GridMapping::twisted_on_primal()`).
 - Rectilinear Cartesian geometry (`RectilinearGeometry`), with its own uniform
-  spacing along each axis and, on each bounded axis, uniform primal cells
-  (half dual cells at the walls) or uniform dual cells (irregular boundary
-  elements): cell measures, coordinates, and the de Rham map that integrates
-  a smooth form over cells.
+  spacing along each axis and, on each bounded axis, a layout
+  (`AxisLayout`): uniform primal cells (half dual cells at the walls),
+  uniform dual cells (irregular boundary elements), or one of two shifted
+  layouts that move dual (and primal) vertices next to the walls for
+  symmetric high-order star closures: cell measures, coordinates, and the
+  de Rham map that integrates a smooth form over cells.
 - Mapped (curvilinear) geometries: the image of a rectilinear reference grid
   under a smooth map given in C++ or Python (`AnalyticGeometry`), under
-  continuous piecewise-polynomial coordinates of degree 1–3
+  continuous piecewise-polynomial coordinates of degree 1–5
   (`PolynomialGeometry`), or through vertex coordinates (`VertexGeometry`),
   with measures, coordinates, de Rham maps and the interpolant integrated on
   the curved cells (tangents and normals follow each cell), dual vertices at
@@ -36,19 +38,56 @@ Implemented and tested on CPU (OpenMP backend):
   reconstruction with Piola maps, checkpoints with XDMF curvilinear output
   (an analytic mesh reloads without its map as its degree-2 interpolant),
   curved plots in `declib.post`, and the diagonal star on orthogonal maps
-  (stretched spacing, polar grids).
+  (stretched spacing, polar grids) with materials averaged over the curved
+  diamonds and tensors along the grid lines; separable maps
+  (`AnalyticGeometry::separable`) with exact measures and rectilinear XDMF
+  meshes; second-order Poisson solves with materials on the annulus.
 - Operators: exterior derivative, diagonal Hodge star, duality pairing and
   pairing adjoints, codifferential, Hodge Laplacian, mass.
 - High-order Hodge stars (orders 4 and 6) on rectilinear grids:
   tensor-product cell-average/point stencils (`HodgeOptions`, PAM and Full
   variants), one sparse stencil per primal-dual pair and its exact Krylov
   inverse, so star star = ±1 and the codifferential stays the adjoint of d;
-  symmetric truncation at walls on both layouts.
+  symmetric truncation at walls on the uniform layouts and symmetric
+  closure blocks on the shifted ones (second order at the walls, third-order
+  Poisson). The summation-by-parts variant (`HighOrderVariant::Sbp`) on the
+  uniform layouts: norm factors per axis, a sparse SPD boundary star,
+  norm-weighted dual data (`star_reduction`, `set_boundary_values` with
+  options), and 0-form Poisson of order 3 and 4 with Dirichlet and Neumann
+  data, also on orthogonal maps (Lamé coefficients in the norms; the
+  annulus keeps orders 3 and 4).
 - Galerkin Hodge star (`HodgeScheme::Galerkin`) on rectilinear and mapped
   geometries, orthogonal or not: the mass matrix of tensor-product Whitney
-  forms on primal or dual cells, one sparse matrix per primal-dual pair and
-  its exact Krylov inverse, scalar and diagonal-tensor materials inside the
-  integrals; second-order Poisson solves on curvilinear grids.
+  forms (order 2) or mimetic Galerkin difference forms (orders 4 and 6,
+  `HodgeOptions::mgd()`, high order up to the walls) on primal or dual
+  cells, one sparse matrix per primal-dual pair and its exact Krylov
+  inverse, scalar, diagonal and full tensor materials inside the integrals;
+  Poisson solves of order 2, 4 and 6 on curvilinear grids. The cross-paired
+  MGD variant (`GalerkinVariant::CrossPaired`) keeps cell integrals on both
+  complexes: one basis per grid joined by the metric-free cross pairing
+  (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
+  direction, symmetric in the cross pairing, sparse blocks for mixed
+  systems (`examples/mgd_cross_paired_poisson`).
+- Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
+  rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
+  piecewise-uniform cell matrices (with a 2D version), symmetric positive
+  definite and exact for uniform fields (patch test) on any quadrilateral
+  and for hexahedra with planar faces, with materials; second-order Poisson
+  solves on curvilinear grids.
+- Metric-averaged Hodge star (`HodgeScheme::MetricAveraged`) on rectilinear
+  and mapped geometries: the Toy–Nair C-grid metric conversion generalized
+  to every degree in 1D–3D, a point stencil with four-point averaged cross
+  terms, symmetric, the diagonal star on orthogonal grids and exact for
+  uniform fields on affine maps, with a positive-definiteness check at
+  creation and materials; second-order Poisson solves on curvilinear grids.
+- Full symmetric positive definite tensor materials (anisotropic
+  coefficients off the grid axes) in the Galerkin, discrete geometric and
+  metric-averaged stars, with the matrix inverse as reciprocal and
+  checkpointing; exact under affine changes of variables.
+- Mixed formulations on curvilinear grids: `[⋆, d†⋆; ⋆d, 0]` keeps every
+  block sparse when one direction of the star is a dense inverse, with
+  PETSc's `selfp` Schur preconditioner as the lumped star
+  (`examples/curvilinear_mixed_poisson`).
 - Material Hodge stars: diagonal stars weighted by a positive, spatially
   varying scalar or diagonal-tensor coefficient (`Material`), averaged over
   each primal–dual diamond (point, arithmetic, harmonic or layered), with
@@ -81,10 +120,30 @@ Implemented and tested on CPU (OpenMP backend):
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
-  or 6, so WENO3 and WENO5 reach third and fifth order. Bundle-valued
+  or 6, so WENO3 and WENO5 reach third and fifth order. The reconstructions
+  read rows of cells along each swept axis (pencils) or multi-dimensional
+  blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and
+  5^n cells with the multi-resolution WENO of Zhu and Shu, or with the
+  directional candidates of Dumbser and Käser). Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
-  (`VelocityGradient`).
+  (`VelocityGradient`). On mapped geometries the extrusion runs on the
+  reference grid (reference velocity `J⁻¹X`, or flux over `det J`), for
+  every reconstruction, limiter and the Lie derivative of scalar, trivial-
+  and tangent/cotangent-bundle forms (`VelocityGradient` by the chain rule
+  with `J⁻¹`), with the rates of the rectilinear grids on smooth maps and
+  on vertex (degree-1) grids, where the velocity conversions read a smooth
+  grid Jacobian (sixth-order differences of the map); the
+  fourth-order face density of `DensityWeightedVelocity` corrects its cell
+  densities for the variation of `det J` and stays fourth order.
+- Bound-preserving limiters of the upwind-biased reconstructions of
+  densities: positive face values (`FaceBound::Positive`) and mixing-ratio
+  transport of a density by a carrier with local, global or relaxed bounds of
+  the ratio (`MixingRatio`, `RatioBounds`), so that forward Euler and SSP
+  Runge–Kutta steps keep positivity and ratio bounds (such as the
+  invariant domain of compressible Euler in mass and entropy density) under
+  a CFL condition; time-step free, frozen with the WENO weights, exact
+  adjoints.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
@@ -133,7 +192,9 @@ Implemented and tested on CPU (OpenMP backend):
   spaces (`FormSpace::boundary_space`) hold traces of primal-hosted forms
   (`Trace`) and natural boundary data of dual-hosted ones, one value per
   boundary cell; the boundary star is a diagonal, assemblable operator
-  between them with codimension-1 measures, and the boundary pairing makes
+  between them with codimension-1 measures (on curved or non-orthogonal
+  boundaries the Galerkin, discrete geometric or metric-averaged boundary
+  star, second order on curved faces), and the boundary pairing makes
   summation by parts exact with its boundary term. The boundary exterior
   derivative (`BoundaryExteriorDerivative`) acts on boundary spaces of both
   complexes (d∘d = 0, tr d = d tr, Stokes on the boundary cells), and
@@ -169,9 +230,8 @@ Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
 Not yet implemented: GPU verification, wedge products involving twisted
-forms, the discrete geometric and metric-averaged Hodge stars, the
-interior product on mapped geometries,
-connections with non-identity transport, and unstructured grids on `DMPlex`.
+forms, connections with non-identity transport, and unstructured grids on
+`DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
 ## Example

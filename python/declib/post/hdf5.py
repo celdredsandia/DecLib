@@ -15,6 +15,19 @@ from declib.post import curvilinear as _curv
 #: Versions of the checkpoint layout this module reads.
 SUPPORTED_FORMAT_VERSIONS = (1, 2)
 
+#: Axis layouts of a :class:`MeshData` (the values of :class:`declib.geometry.AxisLayout`).
+LAYOUTS = ("uniform_primal", "uniform_dual", "shifted_dual", "shifted_both")
+#: Distance of the first dual vertex from the wall on the shifted layouts, in units of :math:`h`
+#: (:math:`\sqrt3/6`).
+SHIFTED_C0 = 3**0.5 / 6
+#: Distance of the second dual vertex from the wall on ``"shifted_dual"``, in units of :math:`h`.
+SHIFTED_DUAL_C1 = 47 / 24 - SHIFTED_C0
+#: Distance of the first interior primal vertex from the wall on ``"shifted_both"``, in units of :math:`h`.
+SHIFTED_BOTH_X1 = 25 * (9 + 3**0.5) / 312
+# Per-axis "uniform" attribute values of a checkpoint file.
+_FILE_LAYOUTS = {"primal": "uniform_primal", "dual": "uniform_dual",
+                 "shifted_dual": "shifted_dual", "shifted_both": "shifted_both"}
+
 
 def _h5py():
     try:
@@ -37,7 +50,7 @@ class MeshData:
     (``data.mesh``), or read a live mesh with :meth:`from_manifold`.
 
     For a mapped mesh (:attr:`mapped`), :attr:`lengths`, :attr:`origin`,
-    :attr:`uniform`, :meth:`vertex` and :meth:`centre` describe the
+    :attr:`layout`, :meth:`vertex` and :meth:`centre` describe the
     rectilinear *reference* grid, and :meth:`map` takes reference points to
     physical ones through the CG coordinates :attr:`nodes` of degree
     :attr:`degree` (see :mod:`declib.post.curvilinear`). Coordinates,
@@ -58,15 +71,16 @@ class MeshData:
     """Whether each axis is periodic."""
     mapping: str = "straight_on_primal"
     """``"straight_on_primal"`` or ``"twisted_on_primal"``."""
-    uniform: tuple[str, ...] | None = None
-    """The complex with uniform cells per axis, ``"primal"`` or ``"dual"``
-    (``None``: ``"primal"`` on every axis, as in files of format version 1).
-    ``"dual"`` only matters on a non-periodic axis."""
+    layout: tuple[str, ...] | None = None
+    """Cell layout per axis, one of ``LAYOUTS`` (the values of
+    :class:`declib.geometry.AxisLayout`; ``None``: ``"uniform_primal"`` on
+    every axis, as in files of format version 1). Only matters on a
+    non-periodic axis."""
     geometry: str = "rectilinear"
     """``"rectilinear"``, ``"analytic"`` or ``"polynomial"`` (the last two are mapped)."""
     degree: int = 1
-    """Polynomial degree of the coordinates of a mapped mesh (2 for an analytic mesh, read through its
-    degree-2 interpolant)."""
+    """Polynomial degree of the coordinates of a mapped mesh (for an analytic mesh, the degree of the
+    interpolant it is read through: its checkpoint degree, 2 by default)."""
     nodes: np.ndarray | None = field(default=None, compare=False, repr=False)
     """CG node coordinates of a mapped mesh, shape ``(pN_x + 1, ..., n)`` (``indexing="ij"``), the last
     plane of a periodic axis included; None for a rectilinear mesh."""
@@ -76,9 +90,12 @@ class MeshData:
     :math:`O(h^2)`."""
 
     def __post_init__(self):
-        if self.uniform is not None:
-            if len(self.uniform) != self.dim or any(u not in ("primal", "dual") for u in self.uniform):
-                raise ValueError(f"uniform must hold 'primal' or 'dual' per axis, got {self.uniform!r}")
+        if self.layout is not None:
+            if len(self.layout) != self.dim or any(u not in LAYOUTS for u in self.layout):
+                raise ValueError(f"layout must hold one of {LAYOUTS} per axis, got {self.layout!r}")
+            for a in range(self.dim):
+                if self.shifted(a) and self.cells[a] < 6:
+                    raise ValueError(f"a shifted layout needs at least 6 cells along the axis, got {self.cells[a]}")
         if self.geometry not in ("rectilinear", "analytic", "polynomial"):
             raise ValueError(f"unknown geometry {self.geometry!r}")
         if self.mapped:
@@ -137,26 +154,51 @@ class MeshData:
     def min_spacing(self) -> float:
         """Smallest distance between neighbouring primal vertices (:attr:`spacing` on a rectilinear mesh)."""
         if not self.mapped:
-            return float(min(self.spacing))
+            return float(min(np.diff(self.vertex_coordinates(a)).min() for a in range(self.dim)))
         grids = np.meshgrid(*(self.vertex_coordinates(a) for a in range(self.dim)), indexing="ij")
         x = self.map(np.stack(grids, axis=-1))
         return float(min(np.linalg.norm(np.diff(x, axis=a), axis=-1).min() for a in range(self.dim)))
 
+    def axis_layout(self, axis: int) -> str:
+        """Effective layout of ``axis``: ``"uniform_primal"`` on a periodic axis, else :attr:`layout`."""
+        if self.layout is None or self.periodic[axis]:
+            return "uniform_primal"
+        return self.layout[axis]
+
     def dual_uniform(self, axis: int) -> bool:
         """Whether ``axis`` is non-periodic with uniform dual cells (irregular primal cells at the walls)."""
-        return self.uniform is not None and self.uniform[axis] == "dual" and not self.periodic[axis]
+        return self.axis_layout(axis) == "uniform_dual"
+
+    def shifted(self, axis: int) -> bool:
+        """Whether ``axis`` is non-periodic with a shifted layout (moved vertices next to the walls)."""
+        return self.axis_layout(axis) in ("shifted_dual", "shifted_both")
+
+    def irregular(self, axis: int) -> bool:
+        """Whether some cells next to the walls of ``axis`` differ from the uniform primal layout."""
+        return self.axis_layout(axis) != "uniform_primal"
 
     @property
     def spacing(self) -> tuple[float, ...]:
-        """Uniform cell size :math:`h` per axis, :math:`L / N` (or :math:`L / (N + 1)` with uniform dual cells)."""
+        """Uniform cell size :math:`h` per axis, :math:`L / N` (or :math:`L / (N + 1)` with uniform dual cells).
+
+        On a shifted layout the cells next to the walls differ from it (see :meth:`vertex`)."""
         return tuple(L / (N + 1 if self.dual_uniform(a) else N)
                      for a, (L, N) in enumerate(zip(self.lengths, self.cells)))
 
     def vertex(self, axis: int, i) -> np.ndarray:
         """Primal vertex plane :math:`x_i` along ``axis`` for (an array of) indices ``i``, ghost indices included."""
         i = np.asarray(i, dtype=float)
-        o, h, N = self.origin[axis], self.spacing[axis], self.cells[axis]
-        if not self.dual_uniform(axis):
+        o, h, N, L = self.origin[axis], self.spacing[axis], self.cells[axis], self.lengths[axis]
+        lay = self.axis_layout(axis)
+        if lay == "shifted_both":  # x_1 and x_{N-1} moved; mirror image beyond the walls
+            def inside(j):
+                x = o + h * j
+                x = np.where(j == 1, o + SHIFTED_BOTH_X1 * h, x)
+                return np.where(j == N - 1, o + L - SHIFTED_BOTH_X1 * h, x)
+            x = inside(i)
+            x = np.where(i < 0, 2 * o - inside(-i), x)
+            return np.where(i > N, 2 * (o + L) - inside(2 * N - i), x)
+        if lay != "uniform_dual":
             return o + h * i
         x = o + h * (i + 0.5)
         x = np.where(i < 0, o + h * (i - 0.5), x)
@@ -169,11 +211,27 @@ class MeshData:
 
         With uniform primal cells it is the element midpoint; with uniform
         dual cells it is :math:`o + (i + 1) h`, a distance :math:`h` from the
-        wall for the boundary elements.
+        wall for the boundary elements. The shifted layouts move the first
+        (``"shifted_both"``) or first two (``"shifted_dual"``) dual vertices
+        next to each wall to ``SHIFTED_C0`` :math:`h` and
+        ``SHIFTED_DUAL_C1`` :math:`h` from it.
         """
         i = np.asarray(i, dtype=float)
-        o, h, N = self.origin[axis], self.spacing[axis], self.cells[axis]
-        if not self.dual_uniform(axis):
+        o, h, N, L = self.origin[axis], self.spacing[axis], self.cells[axis], self.lengths[axis]
+        lay = self.axis_layout(axis)
+        if lay in ("shifted_dual", "shifted_both"):  # mirror image beyond the walls
+            def inside(j):
+                c = o + h * (j + 0.5)
+                k = np.minimum(j, N - 1 - j)
+                d = np.where(k == 0, SHIFTED_C0, np.nan)
+                if lay == "shifted_dual":
+                    d = np.where(k == 1, SHIFTED_DUAL_C1, d)
+                moved = np.where(k == j, o + d * h, o + L - d * h)
+                return np.where(np.isnan(d), c, moved)
+            c = inside(i)
+            c = np.where(i < 0, 2 * o - inside(-1 - i), c)
+            return np.where(i >= N, 2 * (o + L) - inside(2 * N - 1 - i), c)
+        if lay != "uniform_dual":
             return o + h * (i + 0.5)
         c = o + h * (i + 1)
         c = np.where(i < 0, o + h * i, c)
@@ -198,8 +256,8 @@ class MeshData:
 
         Structured topologies with a :class:`~declib.geometry.RectilinearGeometry`,
         :class:`~declib.geometry.PolynomialGeometry` (its nodes) or
-        :class:`~declib.geometry.AnalyticGeometry` (its degree-2 interpolant,
-        as a checkpoint file stores it) are described.
+        :class:`~declib.geometry.AnalyticGeometry` (its interpolant of degree
+        ``checkpoint_degree``, as a checkpoint file stores it) are described.
 
         Raises
         ------
@@ -214,18 +272,19 @@ class MeshData:
         if not isinstance(geom, RectilinearGeometry | PolynomialGeometry | AnalyticGeometry):
             raise ValueError(f"declib.post cannot describe a {type(geom).__name__}")
         out = cls(name="", dim=manifold.dimension, cells=topo.cells, lengths=geom.lengths,
-                  origin=geom.origin, periodic=topo.periodic, mapping=mapping, uniform=geom.uniform)
+                  origin=geom.origin, periodic=topo.periodic, mapping=mapping,
+                  layout=tuple(lay.value for lay in geom.layout))
         if isinstance(geom, RectilinearGeometry):
             return out
         placement = geom.dual_placement.value
         if isinstance(geom, PolynomialGeometry):
             return replace(out, geometry="polynomial", degree=geom.degree, nodes=np.array(geom.nodes),
                            dual_placement=placement)
-        n = manifold.dimension
-        ref = np.meshgrid(*(_curv.reference_nodes(out, a, 2) for a in range(n)), indexing="ij")
+        n, p = manifold.dimension, geom.checkpoint_degree
+        ref = np.meshgrid(*(_curv.reference_nodes(out, a, p) for a in range(n)), indexing="ij")
         xi = np.stack(ref, axis=-1)
         nodes = geom.map(xi.reshape(-1, n)).reshape(xi.shape)
-        return replace(out, geometry="analytic", degree=2, nodes=nodes, dual_placement=placement)
+        return replace(out, geometry="analytic", degree=p, nodes=nodes, dual_placement=placement)
 
 
 @dataclass
@@ -421,9 +480,13 @@ def _mesh_from_group(name: str, g) -> MeshData:
     geometry = _str(g.attrs.get("geometry", "uniform"))
     if geometry not in ("uniform", "rectilinear", "analytic", "polynomial"):
         raise ValueError(f"mesh {name!r}: unknown geometry {geometry!r}")
-    uniform = None
+    layout = None
     if "uniform" in g.attrs:
-        uniform = tuple(u.strip() for u in _str(g.attrs["uniform"]).split(","))
+        names = [u.strip() for u in _str(g.attrs["uniform"]).split(",")]
+        unknown = [u for u in names if u not in _FILE_LAYOUTS]
+        if unknown:
+            raise ValueError(f"mesh {name!r}: unknown axis layout {unknown[0]!r} (written by a newer DecLib++?)")
+        layout = tuple(_FILE_LAYOUTS[u] for u in names)
     dim = int(g.attrs["dim"])
     bnd = _str(g.attrs["boundary"]).split(",")
     cells = tuple(int(v) for v in np.atleast_1d(g.attrs["cells"]))
@@ -431,7 +494,7 @@ def _mesh_from_group(name: str, g) -> MeshData:
     if geometry in ("analytic", "polynomial"):
         extra["geometry"] = geometry
         extra["dual_placement"] = _str(g.attrs.get("dual_placement", "reference_centre"))
-        if geometry == "polynomial":
+        if geometry == "polynomial" or "nodes" in g:  # an analytic mesh above degree 2 stores nodes too
             p = int(g.attrs["degree"])
             extra["nodes"] = _node_array(g["nodes"][...], tuple(p * N + 1 for N in cells), dim)
         else:  # read through the degree-2 interpolant, from the images of the reference midpoints
@@ -450,7 +513,7 @@ def _mesh_from_group(name: str, g) -> MeshData:
         origin=tuple(float(v) for v in np.atleast_1d(g.attrs["origin"])),
         periodic=tuple(b.strip() == "periodic" for b in bnd),
         mapping=_str(g.attrs["mapping"]),
-        uniform=uniform,
+        layout=layout,
         **extra,
     )
 

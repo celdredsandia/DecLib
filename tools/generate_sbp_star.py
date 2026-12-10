@@ -1,0 +1,681 @@
+#!/usr/bin/env python3
+"""Wall tables of the summation-by-parts (SBP) variant of the high-order Hodge star.
+
+Generates the one-dimensional factors of `HighOrderVariant::Sbp` on the
+`UniformPrimal` and `UniformDual` layouts, interior orders 4 and 6 (wall
+orders 2 and 3). The construction and the measurements are in
+`tools/studies/sbp-norm-star/` (`FINDINGS.md`); the tensor-product checks in
+2D and 3D are `tools/studies/sbp-norm-star/tensor_checks.py`, which imports
+this script.
+
+Grid of one axis in wall units (spacing h = 1), N primal cells, N + 1 primal
+vertices x_j and N + 2 points c_k (the dual vertices and the two wall points):
+
+- UniformPrimal: x_j = j; c_0 = 0, c_k = k - 1/2, c_{N+1} = N.
+- UniformDual: x_0 = 0, x_j = j + 1/2, x_N = N + 1; c_k = k (the primal wall
+  cells are 3/2 wide, the axis is N + 1 long).
+
+A staggered SBP pair is `Dc` (vertex values to derivatives at the points) and
+`Dn` (point values to derivatives at the vertices) with diagonal norms `Hc`
+(points) and `Hn` (vertices) and
+
+    Hc Dc + (Hn Dn)^T = B,    B = diag(-1, 0, ..., 0, 1) on the points x vertices,
+
+the exact boundary operator. With `Q = Hc Dc`, the accuracy conditions of both
+operators (degree <= p next to the walls, 2p in the interior, p = order / 2)
+are linear in the wall block of `Q` and the wall weights of `Hc` and `Hn`.
+
+`Dc` annihilates constants, so `Dc = S d` with `d` the exact differences along
+the primal edges and `S` a map from edge integrals to point values. The two
+factors of the star are
+
+- vertex factor `N = diag(Hn)` (an axis the primal cell does not span);
+- edge factor `A = S^T Hc S` (an axis the primal cell spans), banded and
+  symmetric positive definite; in the interior it is the `Pam`
+  cell-average-to-point stencil applied twice.
+
+Block sizes and free parameters are chosen to make the operator as little
+stiff as the conditions allow: the stiffness is the spectral radius of the
+0-form Laplacian `Hn^-1 d^T A d` times h^2 (RHO_N cells), which bounds
+explicit time steps. The smallest blocks with free parameters already reach
+the stiffness of the interior stencil (5.44 at order 4, 6.17 at order 6);
+the minimal blocks do not (the unique order-4 blocks give 9.2 and 29.5, the
+5 x 7 order-6 block on `UniformDual` 19). So BLOCKS lists 4 x 5 at order 4,
+5 x 7 (`UniformPrimal`) and 6 x 9 (`UniformDual`) at order 6, and the rule
+for their free parameters is:
+
+1. minimise the stiffness, subject to every wall norm weight >= MIN_WEIGHT
+   and the smallest eigenvalue of `A` >= MIN_EIG_A (which bounds the
+   condition number of the inverse star's Krylov solve);
+2. among blocks with the same floors and a stiffness within RHO_SLACK of
+   that minimum, minimise the residual of the degree-(p + 1) conditions.
+
+Both stages use a seeded Nelder-Mead search (NumPy only, deterministic), so
+the tables are reproducible. The chosen free values are then made exact
+binary fractions and the rest of the block is solved in rational
+arithmetic, so every SBP condition holds to round-off. The measurements
+behind the choice are in `tools/studies/sbp-norm-star/FINDINGS.md`
+(`python3 tools/generate_sbp_star.py --search` prints the stage-1 minimum of
+each candidate block).
+
+Tables (wall units; the kernel scales the vertex factor by h and the edge
+factor by 1/h): the wall rows of `A` at offsets -R..R, from the wall up to
+the last row that differs from the interior stencil, and the wall entries of
+`Hn` up to the last one that differs from 1; the other wall mirrors them.
+The interior stencil of `A` has radius 2 (order 4) and 4 (order 6), but
+its wall rows reach further: R is 3 at order 4, 5 (`UniformPrimal`) and 7
+(`UniformDual`) at order 6, and the interior row is padded with zeros. `min_cells` is the smallest N for which the tables
+reproduce the operator built from the blocks, with both wall blocks and at
+least one interior row.
+
+Usage:
+    python3 tools/generate_sbp_star.py            # report and checks
+    python3 tools/generate_sbp_star.py --cpp > src/stag/hodge_sbp_tables.hpp
+    python3 tools/generate_sbp_star.py --search     # stiffness of the candidate block sizes
+
+Requires NumPy only.
+"""
+import argparse
+from fractions import Fraction
+
+import numpy as np
+
+ORDERS = (4, 6)
+LAYOUTS = ("uniform_primal", "uniform_dual")
+ENUM = {"uniform_primal": "UniformPrimal", "uniform_dual": "UniformDual"}
+# Pam derivative stencils (vertex values to the derivative at the midpoint), wall units.
+STENCIL = {4: np.array([1, -27, 27, -1]) / 24, 6: np.array([-9, 125, -2250, 2250, -125, 9]) / 1920}
+# Wall block sizes (points x vertices): the smallest blocks whose stiffness reaches the interior value
+# (`--search` prints the candidates).
+BLOCKS = {("uniform_primal", 4): (4, 5), ("uniform_dual", 4): (4, 5),
+          ("uniform_primal", 6): (5, 7), ("uniform_dual", 6): (6, 9)}
+MIN_WEIGHT = 0.05  # floor of every wall norm weight (wall units)
+MIN_EIG_A = 0.1  # floor of the smallest eigenvalue of the edge factor (interior stencil: 1)
+RHO_SLACK = 0.01  # stage 2 keeps the stiffness within 1% of the stage-1 minimum
+RHO_N = 48  # cells of the axis on which the stiffness is measured
+
+
+def positions(N, layout):
+    """Vertices x (N + 1) and points c (N + 2) in wall units; the axis is [0, x[-1]]."""
+    if layout == "uniform_primal":
+        return np.arange(N + 1.0), np.concatenate([[0.0], np.arange(N) + 0.5, [float(N)]])
+    x = np.arange(N + 1.0) + 0.5
+    x[0], x[N] = 0.0, N + 1.0
+    return x, np.arange(N + 2.0)
+
+
+def interior_Q(N, order):
+    st = STENCIL[order]
+    r = len(st) // 2
+    Q = np.zeros((N + 2, N + 1))
+    for k in range(1, N + 1):  # point c_k sits between vertices k - 1 and k
+        for a, w in enumerate(st):
+            j = k - r + a
+            if 0 <= j <= N:
+                Q[k, j] = w
+    return Q
+
+
+def conditions(order, m, n, layout, degrees, N=40):
+    """Linear conditions on z = (Q block row-major, Hc[:m], Hn[:n]) for the given degrees."""
+    Q0 = interior_Q(N, order)
+    x, c = positions(N, layout)
+    nq = m * n
+    nu = nq + m + n
+    rows, rhs = [], []
+    for d in degrees:
+        for k in range(m):  # (Q x^d)_k = d Hc_k c_k^(d-1)
+            a = np.zeros(nu)
+            a[k * n:(k + 1) * n] = x[:n] ** d
+            if d > 0:
+                a[nq + k] = -d * c[k] ** (d - 1)
+            rows.append(a)
+            rhs.append(0.0)
+        for j in range(n):  # ((B - Q)^T c^d)_j = d Hn_j x_j^(d-1)
+            a = np.zeros(nu)
+            a[[k * n + j for k in range(m)]] = -(c[:m] ** d)
+            b = float(Q0[m:, j] @ c[m:] ** d)
+            if j == 0 and d == 0:
+                b += 1.0  # B[0, 0] = -1 times c_0^0
+            if d > 0:
+                a[nq + m + j] = -d * x[j] ** (d - 1)
+            rows.append(a)
+            rhs.append(b)
+    return np.array(rows), np.array(rhs)
+
+
+def to_fraction(v, den=10 ** 7):
+    f = Fraction(float(v)).limit_denominator(den)
+    if abs(float(f) - v) > 1e-12 * max(1.0, abs(v)):
+        raise ValueError(f"{v} is not a small rational")
+    return f
+
+
+def exact_affine(A, b):
+    """Solutions of a rational system A z = b in fractions: a particular solution
+    (free unknowns zero) and a basis of the null space, or None if it is inconsistent."""
+    M = [[to_fraction(v) for v in row] + [to_fraction(r)] for row, r in zip(A, b)]
+    nu = len(M[0]) - 1
+    piv, r = [], 0
+    for col in range(nu):
+        k = next((i for i in range(r, len(M)) if M[i][col] != 0), None)
+        if k is None:
+            continue
+        M[r], M[k] = M[k], M[r]
+        p = M[r][col]
+        M[r] = [v / p for v in M[r]]
+        for i in range(len(M)):
+            if i != r and M[i][col] != 0:
+                f = M[i][col]
+                M[i] = [a - f * c for a, c in zip(M[i], M[r])]
+        piv.append(col)
+        r += 1
+    if any(row[-1] != 0 for row in M[r:]):
+        return None
+    free = [c for c in range(nu) if c not in piv]
+    zp = np.array([Fraction(0)] * nu, dtype=object)
+    for i, c in enumerate(piv):
+        zp[c] = M[i][-1]
+    Nb = np.array([[Fraction(0)] * len(free) for _ in range(nu)], dtype=object).reshape(nu, len(free))
+    for j, c in enumerate(free):
+        Nb[c, j] = Fraction(1)
+        for i, pc in enumerate(piv):
+            Nb[pc, j] = -M[i][c]
+    return zp, Nb
+
+
+def minimise(f, x0, step, restarts=12):
+    """Nelder-Mead restarted from its own result with a shrinking simplex until it stops improving."""
+    x, fx = nelder_mead(f, x0, step)
+    for i in range(restarts):
+        x2, f2 = nelder_mead(f, x, step / (i + 2))
+        if f2 > fx - 1e-9 * max(1.0, abs(fx)):
+            break
+        x, fx = x2, f2
+    return x, fx
+
+
+def nelder_mead(f, x0, step, iters=6000, tol=1e-11):
+    """Minimise f from x0 with the Nelder-Mead simplex (deterministic)."""
+    k = len(x0)
+    X = [x0] + [x0 + step * np.eye(k)[i] for i in range(k)]
+    F = [f(x) for x in X]
+    for it in range(iters):
+        o = np.argsort(F)
+        X, F = [X[i] for i in o], [F[i] for i in o]
+        if it > 50 and abs(F[-1] - F[0]) < tol * max(1.0, abs(F[0])):
+            break
+        c = np.mean(X[:-1], axis=0)
+        xr = c + (c - X[-1])
+        fr = f(xr)
+        if fr < F[0]:
+            xe = c + 2 * (c - X[-1])
+            fe = f(xe)
+            X[-1], F[-1] = (xe, fe) if fe < fr else (xr, fr)
+        elif fr < F[-2]:
+            X[-1], F[-1] = xr, fr
+        else:
+            xc = c + 0.5 * (X[-1] - c)
+            fc = f(xc)
+            if fc < F[-1]:
+                X[-1], F[-1] = xc, fc
+            else:
+                X = [X[0]] + [X[0] + 0.5 * (x - X[0]) for x in X[1:]]
+                F = [F[0]] + [f(x) for x in X[1:]]
+    i = int(np.argmin(F))
+    return X[i], F[i]
+
+
+def _unpack(z, m, n):
+    nq = m * n
+    return z[:nq].reshape(m, n), z[nq:nq + m], z[nq + m:], {"m": m, "n": n}
+
+
+def _spectrum(z, m, n, order):
+    """(stiffness, smallest eigenvalue of A) of a float block, on RHO_N cells."""
+    Hn, A, _ = factors(RHO_N, order, _unpack(z, m, n))
+    d = np.diff(np.eye(RHO_N + 1), axis=0)
+    s = 1 / np.sqrt(Hn)
+    K = s[:, None] * (d.T @ A @ d) * s[None, :]
+    return np.linalg.eigvalsh(K).max(), np.linalg.eigvalsh(A).min()
+
+
+def select(order, m, n, layout, zp, Nb, seed=0, starts=8):
+    """The free parameters of the rule (module docstring): stage 1 minimises the stiffness, stage 2 the
+    degree-(p + 1) residual among blocks within RHO_SLACK of that minimum. Returns (t, stiffness)."""
+    p = order // 2
+    nq = m * n
+    k = Nb.shape[1]
+    A2, b2 = conditions(order, m, n, layout, [p + 1])
+
+    def constrained(t):
+        """(z, penalty, stiffness) with the penalty of the weight and eigenvalue floors."""
+        z = zp + Nb @ t
+        w = z[nq:].min()
+        if w < MIN_WEIGHT:
+            return z, 1e6 * (1 + MIN_WEIGHT - w), np.inf
+        rho, lam = _spectrum(z, m, n, order)
+        if lam < MIN_EIG_A:
+            return z, 1e3 * (1 + MIN_EIG_A - lam), rho
+        return z, 0.0, rho
+
+    def stage1(t):
+        _, pen, rho = constrained(t)
+        return pen if pen else rho
+
+    rng = np.random.default_rng(seed)
+    t0 = np.linalg.lstsq(Nb, -zp, rcond=None)[0]  # smallest block entries
+    best = None
+    for s in range(starts):
+        x0 = t0 + (rng.normal(size=k) * 0.5 if s else 0.0)
+        x, fx = minimise(stage1, x0, 0.2)
+        if best is None or fx < best[1]:
+            best = (x, fx)
+    t1, rho1 = best
+    if rho1 >= 1e3:
+        raise RuntimeError(f"{layout} order {order}, block {m}x{n}: no block meets the weight and eigenvalue floors")
+    cap = (1 + RHO_SLACK) * rho1
+
+    def stage2(t):
+        z, pen, rho = constrained(t)
+        if pen:
+            return pen
+        return float(np.sum((A2 @ z - b2) ** 2)) + (1e3 * (rho / cap - 1) if rho > cap else 0.0)
+
+    best = None
+    for s in range(starts):
+        x0 = t1 + (rng.normal(size=k) * 0.05 if s else 0.0)
+        x, fx = minimise(stage2, x0, 0.05)
+        if best is None or fx < best[1]:
+            best = (x, fx)
+    return best[0], constrained(best[0])[2]
+
+
+def solve_block(order, m, n, layout):
+    """The wall block (Q, Hc, Hn, info) of size m points x n vertices, or None if the conditions have no solution."""
+    p = order // 2
+    A, b = conditions(order, m, n, layout, range(p + 1))
+    sol = exact_affine(A, b)
+    if sol is None:
+        return None
+    zp, Nb = sol
+    nq = m * n
+    info = {"m": m, "n": n, "free": Nb.shape[1]}
+    z = zp
+    if Nb.shape[1]:
+        t, _ = select(order, m, n, layout, zp.astype(float), Nb.astype(float))
+        # the chosen free values, as exact binary fractions; the rest follows exactly
+        z = zp + Nb @ np.array([Fraction(float(v)) for v in t], dtype=object)
+    info["exact"] = (z[:nq].reshape(m, n), z[nq:nq + m], z[nq + m:])
+    zf = z.astype(float)
+    Qb, hc, hn = zf[:nq].reshape(m, n), zf[nq:nq + m], zf[nq + m:]
+    if min(hc.min(), hn.min()) <= 0:
+        return None
+    return Qb, hc, hn, info
+
+
+_BLOCKS = {}
+
+
+def find_block(order, layout):
+    """The block of BLOCKS for this layout and order (computed once per run)."""
+    key = (layout, order)
+    if key not in _BLOCKS:
+        blk = solve_block(order, *BLOCKS[key], layout)
+        if blk is None:
+            raise RuntimeError(f"no SBP block for {layout} order {order}")
+        _BLOCKS[key] = blk
+    return _BLOCKS[key]
+
+
+def search(order, layout):
+    """Stage 1 of the rule on the candidate blocks: the smallest stiffness each one allows."""
+    r = order // 2
+    for m in range(r + 1, r + 5):
+        for n in range(m, m + r + 2):
+            A, b = conditions(order, m, n, layout, range(order // 2 + 1))
+            sol = exact_affine(A, b)
+            if sol is None:
+                continue
+            zp, Nb = sol
+            if Nb.shape[1] == 0:
+                rho, lam = _spectrum(zp.astype(float), m, n, order)
+                print(f"  {m}x{n}: unique, stiffness {rho:.3f}, smallest eigenvalue of A {lam:.3f}")
+                continue
+            try:
+                _, rho = select(order, m, n, layout, zp.astype(float), Nb.astype(float), starts=2)
+                print(f"  {m}x{n}: {Nb.shape[1]} free, smallest stiffness {rho:.3f}", flush=True)
+            except RuntimeError:
+                print(f"  {m}x{n}: {Nb.shape[1]} free, floors not met", flush=True)
+
+
+def operators(N, order, blk, exact=False):
+    """Q, Hc, Hn on N cells in wall units (Dc = Hc^-1 Q, mirrored at the high wall).
+
+    With exact=True the unique (order-4) block is used in fractions."""
+    Qb, hc, hn = blk[3]["exact"] if exact else blk[:3]
+    m, n = Qb.shape
+    Q = interior_Q(N, order)
+    one = 1.0
+    if exact:
+        st = [Fraction(int(round(v * (24 if order == 4 else 1920))), 24 if order == 4 else 1920)
+              for v in STENCIL[order]]
+        Q = np.full(Q.shape, Fraction(0), dtype=object)
+        r = len(st) // 2
+        for k in range(1, N + 1):
+            for a, w in enumerate(st):
+                if 0 <= k - r + a <= N:
+                    Q[k, k - r + a] = w
+        one = Fraction(1)
+    Q[:m, :] = 0 * one
+    Q[:m, :n] = Qb
+    Q[N + 2 - m:, :] = 0 * one
+    Q[N + 2 - m:, N + 1 - n:] = -Qb[::-1, ::-1]
+    Hc = np.array([one] * (N + 2), dtype=object if exact else float)
+    Hc[:m] = hc
+    Hc[N + 2 - m:] = hc[::-1]
+    Hn = np.array([one] * (N + 1), dtype=object if exact else float)
+    Hn[:n] = hn
+    Hn[N + 1 - n:] = hn[::-1]
+    return Q, Hc, Hn
+
+
+def factors(N, order, blk, exact=False):
+    """Vertex factor Hn (N + 1), edge factor A (N x N), and S (N + 2 x N), wall units.
+
+    Dc annihilates constants, so Dc = S d with S[:, i] = sum_{j > i} Dc[:, j]
+    = -sum_{j <= i} Dc[:, j]. Rows in the low half use the first sum and rows
+    in the high half the second, which keeps exact zeros outside the bands."""
+    Q, Hc, Hn = operators(N, order, blk, exact)
+    Dc = Q / Hc[:, None]
+    tail = np.cumsum(Dc[:, ::-1], axis=1)[:, ::-1][:, 1:]  # sum over j > i
+    head = -np.cumsum(Dc, axis=1)[:, :N]                   # minus the sum over j <= i
+    S = np.where((np.arange(N + 2) < (N + 2) / 2)[:, None], tail, head)
+    A = S.T @ (Hc[:, None] * S)
+    if not exact:
+        A = (A + A.T) / 2
+    return Hn, A, S
+
+
+def tables(order, layout):
+    """Wall tables {edge: rows x (2R + 1), vertex: entries, interior: 2R + 1, min_cells, radius, block}."""
+    blk = find_block(order, layout)
+    exact = True
+    N = 40
+    Hn, A, S = factors(N, order, blk, exact)
+    _, Hc, _ = operators(N, order, blk, exact)
+    tol = 0 if exact else 1e-13
+    nonzero = lambda row: np.nonzero(np.abs(row) > tol)[0]
+    mid = N // 2
+    nz = nonzero(A[mid])
+    Ri = max(mid - nz.min(), nz.max() - mid)  # interior radius: 2 (order 4), 4 (order 6)
+    rows, R = 0, Ri
+    for i in range(N // 2):
+        ref = np.zeros(N, dtype=A.dtype)
+        lo, hi = max(i - Ri, 0), min(i + Ri + 1, N)
+        ref[lo:hi] = A[mid, mid - (i - lo):mid + (hi - i)]
+        if np.abs(A[i] - ref).max() > tol:
+            rows = i + 1
+            nzr = nonzero(A[i])
+            R = max(R, i - nzr.min(), nzr.max() - i)  # wall rows may reach further
+    zero = A[0, 0] * 0
+    interior = np.array([zero] * (2 * R + 1), dtype=A.dtype)
+    interior[R - Ri:R + Ri + 1] = A[mid, mid - Ri:mid + Ri + 1]
+    edge = np.array([[zero] * (2 * R + 1) for _ in range(rows)], dtype=A.dtype)
+    for i in range(rows):
+        for o in range(-R, R + 1):
+            if 0 <= i + o < N:
+                edge[i, o + R] = A[i, i + o]
+    vrows = int(np.nonzero(np.abs(Hn[:N // 2] - 1) > tol)[0].max()) + 1
+    # The map S from edge integrals to point values (points: low wall, the N
+    # cell centres, high wall): wall rows over the first edges, and the
+    # interior row S[j, j - 1 + o], o = -Rs..Rs. The high wall mirrors it,
+    # S[N + 1 - j, N - 1 - i] = S[j, i]. Hc: the point norm, wall entries.
+    nzs = nonzero(S[mid])
+    Rs = max((mid - 1) - nzs.min(), nzs.max() - (mid - 1))
+    s_interior = np.array([S[mid, mid - 1 + o] for o in range(-Rs, Rs + 1)], dtype=S.dtype)
+    s_rows = 0
+    for j in range(N // 2):
+        ref = np.zeros(N, dtype=S.dtype)
+        if j >= 1:
+            for o in range(-Rs, Rs + 1):
+                if 0 <= j - 1 + o < N:
+                    ref[j - 1 + o] = s_interior[o + Rs]
+        if np.abs((S[j] - ref).astype(float)).max() > 1e-15 or (exact and any(v != 0 for v in S[j] - ref)):
+            s_rows = j + 1
+    s_cols = max(int(nonzero(S[j]).max()) + 1 for j in range(s_rows))
+    s_edge = np.array([[S[j, i] for i in range(s_cols)] for j in range(s_rows)], dtype=S.dtype)
+    hrows = int(np.nonzero(np.abs((Hc[:N // 2] - 1).astype(float)) > 1e-15)[0].max()) + 1
+    out = {"edge": edge.astype(float), "vertex": Hn[:vrows].astype(float), "interior": interior.astype(float),
+           "radius": R, "interior_radius": Ri, "block": blk, "exact": None,
+           "smap": s_edge.astype(float), "smap_interior": s_interior.astype(float), "smap_radius": Rs,
+           "hc": Hc[:hrows].astype(float)}
+    if exact:
+        out["exact"] = {"edge": edge, "vertex": Hn[:vrows].copy(), "interior": interior, "smap": s_edge,
+                        "smap_interior": s_interior, "hc": Hc[:hrows].copy()}
+    out["min_cells"] = min_cells(order, blk, out)
+    return out
+
+
+def from_tables(N, t):
+    """Hn and A assembled the way the kernel does it: wall tables, mirror, interior stencil."""
+    R = t["radius"]
+    E, V = t["edge"], t["vertex"]
+    A = np.zeros((N, N))
+    for i in range(N):
+        if i < len(E):
+            row = E[i]
+        elif N - 1 - i < len(E):
+            row = E[N - 1 - i][::-1]  # mirror image of the low-wall row
+        else:
+            row = t["interior"]
+        for o in range(-R, R + 1):
+            if 0 <= i + o < N:
+                A[i, i + o] = row[o + R]
+    Hn = np.ones(N + 1)
+    for i in range(len(V)):
+        Hn[i] = V[i]
+        Hn[N - i] = V[i]
+    return Hn, A
+
+
+def min_cells(order, blk, t):
+    """Smallest N with both wall blocks, one interior row, and tables that reproduce the operator."""
+    m, n = blk[0].shape
+    for N in range(2 * len(t["edge"]) + 1, 200):
+        if N + 2 < 2 * m + 1 or N + 1 < 2 * n + 1:
+            continue
+        Hn, A, _ = factors(N, order, blk)
+        Hn_t, A_t = from_tables(N, t)
+        if np.abs(A - A_t).max() < 1e-12 and np.abs(Hn - Hn_t).max() < 1e-13:
+            return N
+    raise RuntimeError("no minimum axis length found")
+
+
+def accuracy(N, order, layout, blk):
+    """Largest residual of Dc and Dn on monomials, (wall rows for degree <= p, all rows for degree <= 2p)."""
+    Q, Hc, Hn = operators(N, order, blk)
+    x, c = positions(N, layout)
+    x, c = x / x[-1], c / x[-1]  # unit interval keeps the monomials O(1)
+    L = positions(N, layout)[0][-1]
+    Hc, Hn = Hc / L, Hn / L
+    B = np.zeros((N + 2, N + 1))
+    B[0, 0], B[-1, -1] = -1, 1
+    Dc = Q / Hc[:, None]
+    Dn = (B - Q).T / Hn[:, None]
+    p = order // 2
+    m, n = blk[0].shape
+    wall = interior = 0.0
+    for d in range(order + 1):
+        rc = np.abs(Dc @ x ** d - d * c ** max(d - 1, 0) * (d > 0))
+        rn = np.abs(Dn @ c ** d - d * x ** max(d - 1, 0) * (d > 0))
+        if d <= p:
+            wall = max(wall, rc.max(), rn.max())
+        if d <= order:
+            interior = max(interior, rc[m + p:N + 2 - m - p].max(), rn[n + p:N + 1 - n - p].max())
+    return wall, interior
+
+
+def stiffness(N, order, blk):
+    """Spectral radius of the 0-form Laplacian Hn^-1 d^T A d in wall units (N = None: periodic interior)."""
+    if N is None:  # symbol of the staggered second difference at the highest wave number
+        st = STENCIL[order]
+        return float(np.sum(np.abs(st))) ** 2
+    Hn, A, _ = factors(N, order, blk)
+    d = np.diff(np.eye(N + 1), axis=0)
+    K = d.T @ A @ d
+    s = 1 / np.sqrt(Hn)
+    return float(np.linalg.eigvalsh(s[:, None] * K * s[None, :]).max())
+
+
+def poisson_1d(N, order, layout, blk, bc):
+    """Relative max error of -u'' = f on [0, 1], u = sin(pi x + 0.5)."""
+    Q, Hc, Hn = operators(N, order, blk)
+    x = positions(N, layout)[0]
+    L = x[-1]
+    x, Hc, Hn = x / L, Hc / L, Hn / L
+    u = np.sin(np.pi * x + 0.5)
+    K = Q.T @ (Q / Hc[:, None])
+    f = np.pi ** 2 * u
+    if bc == "dirichlet":
+        Ii = np.arange(1, N)
+        sol = np.linalg.solve(K[np.ix_(Ii, Ii)], Hn[Ii] * f[Ii] - K[np.ix_(Ii, [0, N])] @ u[[0, N]])
+        return np.abs(sol - u[Ii]).max() / np.abs(u).max()
+    g = np.zeros(N + 1)
+    g[0], g[N] = -np.pi * np.cos(0.5), np.pi * np.cos(np.pi + 0.5)
+    M = np.block([[K, np.ones((N + 1, 1))], [np.ones((1, N + 1)), np.zeros((1, 1))]])
+    sol = np.linalg.solve(M, np.concatenate([Hn * f + g, [u.sum()]]))[:-1]
+    return np.abs(sol - u).max() / np.abs(u).max()
+
+
+def report():
+    np.set_printoptions(precision=6, suppress=True, linewidth=150)
+    for layout in LAYOUTS:
+        for order in ORDERS:
+            t = tables(order, layout)
+            Qb, hc, hn, info = t["block"]
+            print(f"{layout}, order {order}/{order // 2}: block {info['m']} points x {info['n']} vertices, "
+                  f"{info['free']} free parameters")
+            print("  Hc (wall point first): ", hc)
+            print("  Hn (wall vertex first):", hn)
+            if info["free"] == 0:
+                _, hce, hne = info["exact"]
+                print("  exact: Hc", " ".join(map(str, hce)), "| Hn", " ".join(map(str, hne)))
+            print(f"  edge factor: radius {t['interior_radius']} (interior), {t['radius']} (wall rows), "
+                  f"{len(t['edge'])} wall rows; vertex factor: "
+                  f"{len(t['vertex'])} wall entries; min_cells {t['min_cells']}")
+            N = t["min_cells"]
+            Hn, A, _ = factors(N, order, t["block"])
+            ev = np.linalg.eigvalsh(A)
+            print(f"  at min_cells: A asymmetry {np.abs(A - A.T).max():.0e}, eigenvalues of A in "
+                  f"[{ev.min():.3f}, {ev.max():.3f}], smallest weight {min(hc.min(), hn.min()):.4f}")
+            print(f"  stiffness: spectral radius of Hn^-1 d^T A d times h^2 = {stiffness(64, order, t['block']):.2f} "
+                  f"(periodic interior stencil: {stiffness(None, order, None):.2f})")
+            w, i = accuracy(64, order, layout, t["block"])
+            print(f"  accuracy residuals (N = 64): wall rows, degree <= {order // 2}: {w:.0e}; "
+                  f"interior rows, degree <= {order}: {i:.0e}")
+            for bc in ("dirichlet", "neumann"):
+                E = np.array([poisson_1d(N, order, layout, t["block"], bc) for N in (32, 64, 128, 256)])
+                print(f"  1D Poisson {bc:9s}: N=256 {E[-1]:.1e}, rates {np.round(np.log2(E[:-1] / E[1:]), 2)}")
+            print()
+
+
+def cpp_number(v):
+    if isinstance(v, Fraction) and v.denominator < 10 ** 9:
+        return f"{v.numerator}.0 / {v.denominator}.0" if v.denominator > 1 else f"{v.numerator}.0"
+    return f"{float(v):.17g}"
+
+
+def cpp():
+    """The C++ header with the tables (wall units)."""
+    print("// Generated by tools/generate_sbp_star.py --cpp; do not edit by hand.")
+    print("// Internal: the one-dimensional factors of the SBP variant of the high-order")
+    print("// Hodge star, in wall units (h = 1). Edge factor A = S^T Hc S: low-wall rows at")
+    print("// offsets -R..R and the interior row; vertex factor Hn: low-wall entries, 1 in")
+    print("// the interior. The high wall mirrors them. Scale A by 1/h and Hn by h.")
+    print("#pragma once")
+    print()
+    print('#include "declib/core/types.hpp"')
+    print('#include "declib/stag/axis_grid.hpp"')
+    print()
+    print("namespace declib::detail {")
+    print()
+    print("struct SbpTable {")
+    print("    const Scalar* edge = nullptr;     ///< edge_rows x (2 radius + 1), row-major")
+    print("    const Scalar* interior = nullptr; ///< 2 radius + 1")
+    print("    const Scalar* vertex = nullptr;   ///< vertex_rows")
+    print("    int edge_rows = 0;")
+    print("    int vertex_rows = 0;")
+    print("    int radius = 0;")
+    print("    int min_cells = 0; ///< smallest number of cells of a bounded axis")
+    print("    // The map S from edge integrals to point values (points: low wall, cell")
+    print("    // centres, high wall) and the point norm Hc, for the point reduction S^T Hc.")
+    print("    const Scalar* smap = nullptr;          ///< smap_rows x smap_cols, row-major: S[j][i] for the wall points")
+    print("    const Scalar* smap_interior = nullptr; ///< 2 smap_radius + 1: S[j][j - 1 + o]")
+    print("    const Scalar* hc = nullptr;            ///< hc_rows wall entries of Hc (1 in the interior)")
+    print("    int smap_rows = 0;")
+    print("    int smap_cols = 0;")
+    print("    int smap_radius = 0;")
+    print("    int hc_rows = 0;")
+    print("};")
+    print()
+    print("namespace sbp_tables {")
+    meta = {}
+    for layout in LAYOUTS:
+        for order in ORDERS:
+            t = tables(order, layout)
+            name = f"{layout}_{order}"
+            src = t["exact"]  # fractions; exact rationals where the block is unique
+            E = src["edge"]
+            print(f"inline constexpr Scalar {name}_edge[{E.shape[0]}][{E.shape[1]}] = {{")
+            for row in E:
+                print("    {" + ", ".join(cpp_number(v) for v in row) + "},")
+            print("};")
+            print(f"inline constexpr Scalar {name}_interior[{len(src['interior'])}] = {{"
+                  + ", ".join(cpp_number(v) for v in src["interior"]) + "};")
+            print(f"inline constexpr Scalar {name}_vertex[{len(src['vertex'])}] = {{"
+                  + ", ".join(cpp_number(v) for v in src["vertex"]) + "};")
+            Sm = src["smap"]
+            print(f"inline constexpr Scalar {name}_smap[{Sm.shape[0]}][{Sm.shape[1]}] = {{")
+            for row in Sm:
+                print("    {" + ", ".join(cpp_number(v) for v in row) + "},")
+            print("};")
+            print(f"inline constexpr Scalar {name}_smap_interior[{len(src['smap_interior'])}] = {{"
+                  + ", ".join(cpp_number(v) for v in src["smap_interior"]) + "};")
+            print(f"inline constexpr Scalar {name}_hc[{len(src['hc'])}] = {{"
+                  + ", ".join(cpp_number(v) for v in src["hc"]) + "};")
+            meta[(layout, order)] = (name, E.shape[0], len(t["vertex"]), t["radius"], t["min_cells"], Sm.shape[0],
+                                     Sm.shape[1], t["smap_radius"], len(t["hc"]))
+    print("} // namespace sbp_tables")
+    print()
+    print("// The tables of a bounded UniformPrimal or UniformDual axis at order 4 or 6;")
+    print("// empty for any other layout or order.")
+    print("inline SbpTable sbp_table(stag::AxisLayout layout, int order)")
+    print("{")
+    print("    using namespace sbp_tables;")
+    for layout in LAYOUTS:
+        for order in ORDERS:
+            name, er, vr, R, nmin, sr, sc, rs, hr = meta[(layout, order)]
+            print(f"    if (layout == stag::AxisLayout::{ENUM[layout]} && order == {order})")
+            print(f"        return {{&{name}_edge[0][0], {name}_interior, {name}_vertex, {er}, {vr}, {R}, {nmin},")
+            print(f"                &{name}_smap[0][0], {name}_smap_interior, {name}_hc, {sr}, {sc}, {rs}, {hr}}};")
+    print("    return {};")
+    print("}")
+    print()
+    print("} // namespace declib::detail")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--cpp", action="store_true", help="print the C++ tables")
+    ap.add_argument("--search", action="store_true", help="smallest stiffness of each candidate block size")
+    args = ap.parse_args()
+    if args.cpp:
+        cpp()
+    elif args.search:
+        for layout in LAYOUTS:
+            for order in ORDERS:
+                print(f"{layout}, order {order}/{order // 2} (interior stiffness {stiffness(None, order, None):.3f})")
+                search(order, layout)
+    else:
+        report()

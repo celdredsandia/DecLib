@@ -7,15 +7,18 @@
 #include <vector>
 
 #include "declib/forms/form.hpp"
+#include "declib/geometry/material.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
+#include "stag/diamond_average.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/small_matrix.hpp"
 
 namespace declib::stag {
 
+using detail::grid_frame;
 using detail::minor_det;
 using detail::solve_small;
 using detail::volume_element;
@@ -277,14 +280,9 @@ GridMappedGeometry<Dim>::GridMappedGeometry(std::shared_ptr<const Topology<Dim>>
         if (ref_.lengths[a] == 0) ref_.lengths[a] = 1;
         if (ref_.lengths[a] < 0) throw Error(std::string(who) + ": lengths must be positive");
         const bool periodic = topology_->periodic(a);
-        if (periodic) ref_.uniform[a] = Complex::Primal;
-        AxisGrid& g = axes_[a];
-        g.N = static_cast<int>(topology_->options().cells[a]);
-        g.periodic = periodic;
-        g.uniform = ref_.uniform[a];
-        g.origin = ref_.origin[a];
-        g.length = ref_.lengths[a];
-        g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+        if (periodic) ref_.layout[a] = AxisLayout::UniformPrimal;
+        axes_[a] = AxisGrid::make(static_cast<int>(topology_->options().cells[a]), periodic, ref_.layout[a],
+                                  ref_.origin[a], ref_.lengths[a]);
     }
 }
 
@@ -379,6 +377,22 @@ const AxisGrid& GridMappedGeometry<Dim>::reference_axis(int axis) const
 }
 
 template <int Dim>
+const RectilinearGeometry<Dim>& GridMappedGeometry<Dim>::reference_geometry() const
+{
+    std::lock_guard lock(ref_mutex_);
+    if (!reference_geometry_) {
+        typename RectilinearGeometry<Dim>::Options o;
+        for (int a = 0; a < Dim; ++a) {
+            o.lengths[a] = axes_[a].length;
+            o.origin[a] = axes_[a].origin;
+            o.layout[a] = axes_[a].layout;
+        }
+        reference_geometry_ = RectilinearGeometry<Dim>::create(topology_, o);
+    }
+    return *reference_geometry_;
+}
+
+template <int Dim>
 Real GridMappedGeometry<Dim>::length(int axis) const
 {
     return ref_.lengths.at(axis);
@@ -391,9 +405,9 @@ Real GridMappedGeometry<Dim>::origin(int axis) const
 }
 
 template <int Dim>
-Complex GridMappedGeometry<Dim>::uniform_complex(int axis) const
+AxisLayout GridMappedGeometry<Dim>::layout(int axis) const
 {
-    return ref_.uniform.at(axis);
+    return axes_.at(axis).layout;
 }
 
 template <int Dim>
@@ -493,6 +507,10 @@ const CellField& GridMappedGeometry<Dim>::measure(CellSet cells) const
                 }
                 batch.clear();
                 first.clear();
+                // Barycentric dual cells are patches through the barycentres, not images of reference cells.
+                const bool exact = static_cast<bool>(separable_axes_[0]) &&
+                                   (cells.complex == Complex::Primal ||
+                                    ref_.dual_placement == DualPlacement::ReferenceCentre);
                 for (int i = g.g0[0]; i < g.g0[0] + g.gn[0]; ++i) {
                     const int idx[3] = {i, j, k};
                     double lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
@@ -502,10 +520,24 @@ const CellField& GridMappedGeometry<Dim>::measure(CellSet cells) const
                         // Dual cells cut by a boundary: their part inside the domain.
                         if (extends && cells.complex == Complex::Dual && axes_[ax].on_boundary(idx[ax]))
                             detail::clip_to_domain(axes_[ax], lo[ax], hi[ax]);
+                        // Extended dual boundary cells (dual vertex index outside a
+                        // bounded axis) lie in the boundary, as in de_rham_boundary().
+                        if (!extends && cells.complex == Complex::Dual && !axes_[ax].periodic &&
+                            (idx[ax] < 0 || idx[ax] >= axes_[ax].N))
+                            lo[ax] = hi[ax] = idx[ax] < 0 ? axes_[ax].low() : axes_[ax].high();
+                    }
+                    if (exact) {
+                        // A separable map: the product of the 1D lengths.
+                        Real m = 1;
+                        for (int ax = 0; ax < Dim; ++ax)
+                            if ((span >> ax) & 1u) m *= std::abs(separable_axes_[ax](hi[ax]) - separable_axes_[ax](lo[ax]));
+                        a[layout.index(i, j, k, slot)] = m;
+                        continue;
                     }
                     first.push_back(batch.size());
                     acc.append_cell(span, cells.complex, lo, hi, qx, qw, batch);
                 }
+                if (exact) continue;
                 first.push_back(batch.size());
                 acc.finish(batch);
                 for (int ii = 0; ii < g.gn[0]; ++ii) {
@@ -729,11 +761,91 @@ std::function<void(std::span<const Real>, std::span<Real>)> GridMappedGeometry<D
     };
 }
 
+template <int Dim>
+void GridMappedGeometry<Dim>::grid_jacobian(std::span<const Real> xi, std::span<Real> J) const
+{
+    if (!piecewise_) {
+        jacobian(xi, J);
+        return;
+    }
+    const std::size_t P = xi.size() / Dim;
+    if (xi.size() % Dim != 0 || J.size() != P * Dim * Dim)
+        throw Error(std::string(who_) + "::grid_jacobian: need n coordinates per point and n x n entries per point");
+    constexpr int pts = 7;
+    std::vector<Real> y(P * pts * Dim), x(P * pts * Dim);
+    std::vector<Real> w(P * pts);
+    for (int b = 0; b < Dim; ++b) {
+        const AxisGrid& g = axes_[b];
+        const Real h = g.h, lo = g.origin, hi = g.origin + g.length, tol = Real(1e-10) * h;
+        for (std::size_t p = 0; p < P; ++p) {
+            const Real s = xi[p * Dim + b];
+            // Offsets m0 .. m0 + 6 of h from s, inside [lo, hi] on a non-periodic axis.
+            Real m0 = -3;
+            if (!g.periodic) {
+                if (s + m0 * h < lo - tol) m0 = std::ceil((lo - tol - s) / h);
+                if (s + (m0 + pts - 1) * h > hi + tol) m0 = std::floor((hi + tol - s) / h) - (pts - 1);
+                if (s + m0 * h < lo - tol) m0 = (lo - s) / h; // fewer than 7 cells: from the wall
+            }
+            Real t[pts];
+            for (int m = 0; m < pts; ++m) {
+                t[m] = m0 + m;
+                for (int a = 0; a < Dim; ++a) y[(p * pts + m) * Dim + a] = xi[p * Dim + a];
+                y[(p * pts + m) * Dim + b] = s + t[m] * h;
+            }
+            // d/ds of the Lagrange polynomial through the offsets, at offset 0.
+            for (int m = 0; m < pts; ++m) {
+                Real sum = 0;
+                for (int q = 0; q < pts; ++q) {
+                    if (q == m) continue;
+                    Real prod = 1 / (t[m] - t[q]);
+                    for (int r = 0; r < pts; ++r)
+                        if (r != m && r != q) prod *= (0 - t[r]) / (t[m] - t[r]);
+                    sum += prod;
+                }
+                w[p * pts + m] = sum / h;
+            }
+        }
+        map(y, x);
+        for (std::size_t p = 0; p < P; ++p)
+            for (int a = 0; a < Dim; ++a) {
+                Real d = 0;
+                for (int m = 0; m < pts; ++m) d += w[p * pts + m] * x[(p * pts + m) * Dim + a];
+                J[p * Dim * Dim + a * Dim + b] = d;
+            }
+    }
+}
+
+template <int Dim>
+std::unique_ptr<CellField> GridMappedGeometry<Dim>::pair_average(const Material& material, int ks,
+                                                             Complex straight_host) const
+{
+    if (&material.geometry() != this) throw TypeError("Material: the material lives on another geometry");
+    if (!orthogonal_)
+        throw TypeError(std::string(who_) + ": the diagonal Hodge star takes materials only on orthogonal maps "
+                        "(Options::orthogonal); use the Galerkin, discrete geometric or metric-averaged Hodge star");
+    auto hook = [this](const Real* xi, Real* x, Real& jac, Real* frame) {
+        Real J[Dim * Dim];
+        map(std::span<const Real>(xi, Dim), std::span<Real>(x, Dim));
+        jacobian(std::span<const Real>(xi, Dim), std::span<Real>(J, Dim * Dim));
+        const unsigned all = (1u << Dim) - 1u;
+        jac = std::abs(minor_det(J, Dim, all, all));
+        grid_frame(J, Dim, frame);
+    };
+    return detail::diamond_average<Dim>(*topology_, axes_, material, ks, straight_host, hook);
+}
+
 template class GridMappedGeometry<1>;
 template class GridMappedGeometry<2>;
 template class GridMappedGeometry<3>;
 
 namespace {
+
+template <int Dim>
+const declib::Geometry* reference_of(const declib::Geometry& geometry)
+{
+    const auto* g = dynamic_cast<const GridMappedGeometry<Dim>*>(&geometry);
+    return g ? &g->reference_geometry() : nullptr;
+}
 
 template <int Dim>
 bool copy_reference_axes(const declib::Geometry& geometry, std::array<AxisGrid, 3>& out)
@@ -753,6 +865,21 @@ std::optional<std::array<AxisGrid, 3>> reference_axis_grids(const declib::Geomet
         copy_reference_axes<3>(geometry, out))
         return out;
     return std::nullopt;
+}
+
+void grid_jacobian(const declib::MappedGeometry& geometry, std::span<const Real> xi, std::span<Real> J)
+{
+    if (const auto* g = dynamic_cast<const GridMappedGeometry<1>*>(&geometry)) return g->grid_jacobian(xi, J);
+    if (const auto* g = dynamic_cast<const GridMappedGeometry<2>*>(&geometry)) return g->grid_jacobian(xi, J);
+    if (const auto* g = dynamic_cast<const GridMappedGeometry<3>*>(&geometry)) return g->grid_jacobian(xi, J);
+    geometry.jacobian(xi, J);
+}
+
+const declib::Geometry* reference_geometry(const declib::Geometry& geometry)
+{
+    if (const auto* g = reference_of<1>(geometry)) return g;
+    if (const auto* g = reference_of<2>(geometry)) return g;
+    return reference_of<3>(geometry);
 }
 
 } // namespace declib::stag

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -80,9 +81,11 @@ inline MapFunction polar(int n)
 }
 
 template <int Dim>
-inline std::shared_ptr<const stag::Topology<Dim>> topology(std::array<bool, 3> per, std::array<PetscInt, 3> N = cells)
+inline std::shared_ptr<const stag::Topology<Dim>> topology(std::array<bool, 3> per, std::array<PetscInt, 3> N = cells,
+                                                         int stencil_width = 1)
 {
     typename stag::Topology<Dim>::Options o;
+    o.stencil_width = stencil_width;
     for (int a = 0; a < Dim; ++a) {
         o.cells[a] = N[a];
         o.boundary[a] = per[a] ? stag::Boundary::Periodic : stag::Boundary::Ghosted;
@@ -94,10 +97,11 @@ inline std::shared_ptr<const stag::Topology<Dim>> topology(std::array<bool, 3> p
 template <class Make>
 std::shared_ptr<const DiscreteManifold> analytic_manifold(int n, std::array<bool, 3> per, Make&& make,
                                                           std::array<PetscInt, 3> N = cells,
-                                                          const GridMapping& mapping = GridMapping::straight_on_primal())
+                                                          const GridMapping& mapping = GridMapping::straight_on_primal(),
+                                                          int stencil_width = 1)
 {
     auto build = [&]<int Dim>() -> std::shared_ptr<const DiscreteManifold> {
-        auto topo = topology<Dim>(per, N);
+        auto topo = topology<Dim>(per, N, stencil_width);
         typename stag::AnalyticGeometry<Dim>::Options o;
         make(o);
         return DiscreteManifold::create(topo, stag::AnalyticGeometry<Dim>::create(topo, o),
@@ -114,10 +118,11 @@ std::shared_ptr<const DiscreteManifold> analytic_manifold(int n, std::array<bool
 template <class Make>
 std::shared_ptr<const DiscreteManifold> polynomial_manifold(int n, std::array<bool, 3> per, const MapFunction& map,
                                                             Make&& make, std::array<PetscInt, 3> N = cells,
-                                                            const GridMapping& mapping = GridMapping::straight_on_primal())
+                                                            const GridMapping& mapping = GridMapping::straight_on_primal(),
+                                                            int stencil_width = 1)
 {
     auto build = [&]<int Dim>() -> std::shared_ptr<const DiscreteManifold> {
-        auto topo = topology<Dim>(per, N);
+        auto topo = topology<Dim>(per, N, stencil_width);
         typename stag::PolynomialGeometry<Dim>::Options o;
         make(o);
         return DiscreteManifold::create(topo, stag::PolynomialGeometry<Dim>::interpolate(topo, map, o),
@@ -128,6 +133,75 @@ std::shared_ptr<const DiscreteManifold> polynomial_manifold(int n, std::array<bo
     case 2: return build.template operator()<2>();
     default: return build.template operator()<3>();
     }
+}
+
+// x = (r cos theta, r sin theta[, z]) on [1, 2] x [0, pi/2] [x [0, 1]].
+inline void annulus(int n, auto& o)
+{
+    o.lengths[0] = 1;
+    o.origin[0] = 1;
+    o.lengths[1] = test::pi / 2;
+    if (n == 3) o.lengths[2] = 1;
+}
+
+// The options with every pair's sparse direction reversed.
+inline HodgeOptions flipped(HodgeOptions o, int n)
+{
+    for (int ks = 0; ks <= n; ++ks) o.sparse_from[static_cast<std::size_t>(ks)] = opposite(o.sparse_source(ks, n));
+    return o;
+}
+
+// The continuum star of the dx-coefficients of a k-form in n dimensions:
+// star dx^I = sign(I, I^c) dx^{I^c}.
+inline FormFunction star_of(const FormFunction& f, int n, int k)
+{
+    return [f, n, k](std::span<const Real> x, std::span<Scalar> out) {
+        const auto src = test::basis(n, k);
+        const auto dst = test::basis(n, n - k);
+        std::vector<Scalar> in(src.size());
+        f(x, in);
+        for (std::size_t I = 0; I < src.size(); ++I) {
+            const unsigned c = stag::complement(src[I], n);
+            const int sign = stag::complement_sign(src[I], n);
+            for (std::size_t J = 0; J < dst.size(); ++J)
+                if (dst[J] == c) out[J] = sign * in[I];
+        }
+    };
+}
+
+// A smooth k-form on the physical domains of the convergence tests.
+inline FormFunction smooth_form(int n, int k)
+{
+    return [n, k](std::span<const Real> x, std::span<Scalar> out) {
+        for (int I = 0; I < test::binomial(n, k); ++I) {
+            Real v = 1;
+            for (int a = 0; a < n; ++a) v *= std::cos(1.3 * x[a] + 0.4 * I + 0.2 * a);
+            out[I] = v;
+        }
+    };
+}
+
+// Its exterior derivative: d(f_I dx^I) = sum_a d_a f_I dx^a ^ dx^I.
+inline FormFunction smooth_form_derivative(int n, int k)
+{
+    return [n, k](std::span<const Real> x, std::span<Scalar> out) {
+        const auto src = test::basis(n, k);
+        const auto dst = test::basis(n, k + 1);
+        for (std::size_t J = 0; J < dst.size(); ++J) out[J] = 0;
+        for (std::size_t I = 0; I < src.size(); ++I)
+            for (int a = 0; a < n; ++a) {
+                if ((src[I] >> a) & 1u) continue;
+                Real v = 1;
+                for (int b = 0; b < n; ++b) {
+                    const Real t = 1.3 * x[b] + 0.4 * static_cast<Real>(I) + 0.2 * b;
+                    v *= b == a ? -1.3 * std::sin(t) : std::cos(t);
+                }
+                // dx^a ^ dx^I = (-1)^{#{i in I : i < a}} dx^{I + a}
+                const int sign = (std::popcount(src[I] & ((1u << a) - 1u)) % 2) ? -1 : 1;
+                for (std::size_t J = 0; J < dst.size(); ++J)
+                    if (dst[J] == (src[I] | (1u << a))) out[J] += sign * v;
+            }
+    };
 }
 
 } // namespace declib::test::mapped

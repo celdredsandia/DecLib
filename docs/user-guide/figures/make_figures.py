@@ -869,18 +869,36 @@ def multi_form_layout():
 
 
 def rectilinear_layouts():
-    """One bounded axis with N = 4 elements in both layouts of RectilinearGeometry."""
-    W, H = 760, 330
+    """One bounded axis with N = 6 elements in the four layouts of RectilinearGeometry."""
+    W, H, dy = 820, 600, 128
     svg = Svg(W, H)
-    svg.text((20, 26), "The two layouts of a bounded axis (N = 4 elements on [0, L])", 14, INK, "start", "bold")
-    L, N, scale, x0 = 1.0, 4, 560, 150
-    layouts = {
-        "primal": (95, "uniform primal cells: h = L/N", [i / N for i in range(N + 1)],
-                   [(i + 0.5) / N for i in range(N)]),
-        "dual": (225, "uniform dual cells: h = L/(N+1)", [0.0] + [(i + 0.5) / (N + 1) for i in range(1, N)] + [L],
-                 [(i + 1) / (N + 1) for i in range(N)]),
-    }
-    for name, (y, title, xs, cs) in layouts.items():
+    svg.text((20, 26), "The four layouts of a bounded axis (N = 6 elements on [0, L])", 14, INK, "start", "bold")
+    L, N, scale, x0 = 1.0, 6, 620, 170
+    c0, c1, x1 = math.sqrt(3) / 6, 47 / 24 - math.sqrt(3) / 6, 25 * (9 + math.sqrt(3)) / 312
+    h = L / N
+    up_x, up_c = [i * h for i in range(N + 1)], [(i + 0.5) * h for i in range(N)]
+    sd_c = list(up_c)
+    sd_c[0], sd_c[1], sd_c[-2], sd_c[-1] = c0 * h, c1 * h, L - c1 * h, L - c0 * h
+    sb_x, sb_c = list(up_x), list(up_c)
+    sb_x[1], sb_x[-2] = x1 * h, L - x1 * h
+    sb_c[0], sb_c[-1] = c0 * h, L - c0 * h
+    hd = L / (N + 1)
+    layouts = [
+        ("uniform primal (default): h = L/N", h, up_x, up_c),
+        ("uniform dual: h = L/(N+1)", hd, [0.0] + [(i + 0.5) * hd for i in range(1, N)] + [L],
+         [(i + 1) * hd for i in range(N)]),
+        ("shifted dual: h = L/N, c_{0} and c_{1} moved", h, up_x, sd_c),
+        ("shifted both: h = L/N, c_{0} and x_{1} moved", h, sb_x, sb_c),
+    ]
+
+    def width_label(r):
+        for v, t in ((1, "h"), (1.5, "3h/2"), (0.5, "h/2")):
+            if abs(r - v) < 1e-9:
+                return t
+        return f"{r:.2f}h"
+
+    for row, (title, hh, xs, cs) in enumerate(layouts):
+        y = 92 + row * dy
         Q = proj1((x0, y), scale)
         svg.text((20, y - 38), title, 13, INK, "start", "bold")
         svg.text((20, y + 5), "primal", 12, PRIMAL, "start", "bold")
@@ -904,21 +922,93 @@ def rectilinear_layouts():
             svg.line(Q(c), D(c), FAINT, 1, dash="2 3")
         for x in (0.0, L):
             svg.line(add(Q(x), (0, -26)), add(D(x), (0, 26)), INK, 1.4)
-        # Width labels: first and second cell of each family.
-        h = L / N if name == "primal" else L / (N + 1)
-        pw = [xs[i + 1] - xs[i] for i in range(N)]
-        dw = [bounds[j + 1] - bounds[j] for j in range(len(bounds) - 1)]
-        for i in (0, 1, N - 1):
-            r = pw[i] / h
-            t = "h" if abs(r - 1) < 1e-12 else "3h/2"
-            svg.text(add(Q(0.5 * (xs[i] + xs[i + 1])), (0, -10)), t, 11, PRIMAL)
-        for j in (0, 1, len(dw) - 1):
-            r = dw[j] / h
-            t = "h" if abs(r - 1) < 1e-12 else "h/2"
-            svg.text(add(D(0.5 * (bounds[j] + bounds[j + 1])), (0, -8)), t, 11, DUAL)
-    svg.text((20, H - 18), "The walls (black) cut dual cells in the first layout and leave irregular primal cells in the second;"
-             " ghost layers mirror the interior.", 11, MUTED, "start")
+        # Width labels of the first three cells of each family (the other wall mirrors them).
+        for i in range(3):
+            svg.text(add(Q(0.5 * (xs[i] + xs[i + 1])), (0, 16)), width_label((xs[i + 1] - xs[i]) / hh), 10, PRIMAL)
+            svg.text(add(D(0.5 * (bounds[i] + bounds[i + 1])), (0, -8)),
+                     width_label((bounds[i + 1] - bounds[i]) / hh), 10, DUAL)
+    svg.text((20, H - 18), "Walls in black. Uniform primal cells cut the dual cells at the walls; the other layouts move"
+             " vertices next to them. Ghost layers mirror the interior.", 11, MUTED, "start")
     svg.write("rectilinear-layouts.svg")
+
+
+def mgd_nodes(N, dual):
+    """Nodes of the MGD basis on [0, 1] with N uniform primal cells (bounded axis)."""
+    h = 1.0 / N
+    if not dual:
+        return [i * h for i in range(N + 1)]
+    return [0.0] + [(i + 0.5) * h for i in range(N)] + [1.0]
+
+
+def mgd_eval(y, p, s, x):
+    """Values at x in interval s of the p + 1 nodal and p edge functions of the stencil of s
+    (as src/stag/mgd_basis.hpp: Lagrange interpolant on p + 1 nodes, shifted inward at walls)."""
+    m, M = (p + 1) // 2, len(y) - 1
+    st = min(max(s - m + 1, 0), M - p)
+    nodes = y[st:st + p + 1]
+    phi, dphi = [], []
+    for l in range(p + 1):
+        v, dv = 1.0, 0.0
+        for r in range(p + 1):
+            if r == l:
+                continue
+            v *= (x - nodes[r]) / (nodes[l] - nodes[r])
+            t = 1.0 / (nodes[l] - nodes[r])
+            for q in range(p + 1):
+                if q not in (l, r):
+                    t *= (x - nodes[q]) / (nodes[l] - nodes[q])
+            dv += t
+        phi.append(v)
+        dphi.append(dv)
+    e, acc = [], 0.0
+    for l in range(p):
+        acc += dphi[l]
+        e.append(-acc)
+    return st, phi, e
+
+
+def mgd_basis():
+    """Nodal and edge functions of the MGD basis of degree p = 1, 3, 5 next to a wall."""
+    W, H = 860, 600
+    svg = Svg(W, H)
+    svg.text((20, 26), "Mimetic Galerkin difference basis on a bounded axis (N = 8 primal cells)", 14, INK, "start",
+             "bold")
+    N = 8
+    y = mgd_nodes(N, False)
+    pw, ph, top = 360, 120, 70
+    cols = [(60, "nodal functions φ_{0}, φ_{1}, φ_{4}"), (470, "edge functions e_{0}, e_{1}, e_{4} (×h)")]
+    colors = [DUAL, PRIMAL, INK]
+    for row, p in enumerate((1, 3, 5)):
+        y0 = top + row * (ph + 60)
+        for c, (x0, title) in enumerate(cols):
+            if row == 0:
+                svg.text((x0, top - 22), title, 12, INK, "start", "bold")
+            svg.text((x0 - 40, y0 + ph / 2), f"p = {p}", 12, MUTED, "start", "bold")
+            lo, hi = (-0.6, 1.6) if c == 0 else (-4.0, 3.5)
+
+            def P(xx, vv):
+                return (x0 + pw * xx, y0 + ph * (hi - vv) / (hi - lo))
+
+            svg.line(P(0, 0), P(1, 0), GRID, 1)
+            for i, xi in enumerate(y):
+                svg.line(P(xi, lo * 0.15), P(xi, -lo * 0.15), GRID, 1)
+            svg.line(P(0, lo), P(0, hi), INK, 1.6)
+            svg.line(P(1, lo), P(1, hi), INK, 1.6)
+            for idx, t in enumerate((0, 1, 4)):
+                pts = []
+                for s in range(N):
+                    for q in range(21):
+                        xx = y[s] + (y[s + 1] - y[s]) * q / 20
+                        st, phi, e = mgd_eval(y, p, s, xx)
+                        if c == 0:
+                            v = phi[t - st] if 0 <= t - st <= p else 0.0
+                        else:
+                            v = e[t - st] / N if 0 <= t - st < p else 0.0
+                        pts.append(P(xx, max(lo, min(hi, v))))
+                svg.polyline(pts, colors[idx], 1.8)
+    svg.text((20, H - 18), "Walls in black. Next to a wall the stencils of the p + 1 nodes shift inward (no ghost dofs);"
+             " p = 1 is the Whitney basis.", 11, MUTED, "start")
+    svg.write("mgd-basis.svg")
 
 
 def mapped_grid():
@@ -1062,6 +1152,7 @@ def main():
     layout_3d()
     primal_dual_grids()
     rectilinear_layouts()
+    mgd_basis()
     mapped_grid()
     barycentric_dual()
     dual_boundary()

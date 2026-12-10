@@ -5,6 +5,8 @@ from __future__ import annotations
 import builtins
 import dataclasses
 import enum
+import math
+from collections.abc import Callable
 
 from declib import _core
 from declib.core import Complex, Orientation
@@ -211,11 +213,23 @@ class HodgeScheme(enum.Enum):
     DIAGONAL = "diagonal"
     """Ratio of dual to primal measures; needs an orthogonal geometry."""
     GALERKIN = "galerkin"
-    """Mass matrix of tensor-product Whitney forms on any rectilinear or structured mapped geometry,
+    """Mass matrix of tensor-product Whitney forms (order 2) or mimetic Galerkin difference forms
+    (orders 4 and 6, :meth:`HodgeOptions.mgd`) on any rectilinear or structured mapped geometry,
     orthogonal or not; one direction of each pair is the sparse matrix and the other its inverse, a
     Krylov solve (see :class:`HodgeOptions`)."""
+    DISCRETE_GEOMETRIC = "discrete_geometric"
+    """Discrete geometric star of Codecasa, Specogna and Trevisan, with piecewise-uniform basis functions
+    built from edge, face and dual vectors on any rectilinear or structured mapped geometry; symmetric
+    positive definite up to the pairing signs and exact for uniform fields (see :class:`HodgeOptions`)."""
+    METRIC_AVERAGED = "metric_averaged"
+    """Metric-averaged star after Toy and Nair, a point stencil from the compound inverse metric with
+    four-point averaged cross terms on any rectilinear or structured mapped geometry; the diagonal star
+    on orthogonal grids, symmetric up to the pairing signs, and positive definite while the grid is not
+    too skewed (checked when the star is built; see :class:`HodgeOptions`)."""
     HIGH_ORDER = "high_order"
-    """Order 4 or 6 stars on rectilinear geometries, symmetrically truncated at walls; see :class:`HodgeOptions`."""
+    """Order 4 or 6 stars on rectilinear geometries (the SBP variant also on orthogonal maps), symmetrically
+    truncated at the walls of uniform layouts and closed by symmetric blocks on the shifted layouts; see
+    :class:`HodgeOptions`."""
 
 
 class HighOrderVariant(enum.Enum):
@@ -225,6 +239,26 @@ class HighOrderVariant(enum.Enum):
     """Deconvolve along the source cell's axes only, giving the point value at the target cell's centre times its measure."""
     FULL = "full"
     """Also convolve along the target cell's axes, giving the integral over the target cell to the order."""
+    SBP = "sbp"
+    """The norm weights of staggered summation-by-parts operators (interior order 4 or 6, wall order 2
+    or 3): an edge factor on the axes the primal source cell spans and a diagonal vertex factor on the
+    others, as a tensor product. Sparse from the primal complex only; non-periodic axes need the
+    ``uniform_primal`` or ``uniform_dual`` layout, at least 10 cells (order 4), 14 or 18 (order 6,
+    ``uniform_primal`` or ``uniform_dual``), and a topology stencil width of 3, 5 or 7. Its dual cochains
+    are norm-weighted values, not dual cell integrals. On orthogonal maps the Lame coefficients go into the
+    norms (symmetric positive definite on any such map); PAM and FULL need a rectilinear geometry. See
+    :cpp:enumerator:`declib::HighOrderVariant::Sbp`."""
+
+
+class GalerkinVariant(enum.Enum):
+    """Which Galerkin star of a basis. Mirror of :cpp:enum:`declib::GalerkinVariant`."""
+
+    MASS = "mass"
+    """The mass matrix of the basis of the source complex."""
+    CROSS_PAIRED = "cross_paired"
+    """The cross-paired star (one MGD basis per complex, joined by the metric-free cross pairing
+    :meth:`HodgeStar.cross_pairing`): a solve in each direction, symmetric in :class:`CrossPairing`,
+    cell integrals on both complexes."""
 
 
 @dataclasses.dataclass
@@ -237,22 +271,33 @@ class HodgeOptions:
 
     scheme: HodgeScheme = HodgeScheme.DIAGONAL
     """The discretization."""
-    order: int = 4
-    """2, 4 or 6 for :attr:`HodgeScheme.HIGH_ORDER` (2 is the diagonal star)."""
+    order: int = 0
+    """2, 4 or 6 for :attr:`HodgeScheme.HIGH_ORDER` (2 is the diagonal star) and
+    :attr:`HodgeScheme.GALERKIN` (2 is the Whitney basis, 4 and 6 the mimetic Galerkin difference
+    bases of degree 3 and 5); 0 picks the scheme's default: 4 for the high-order star, 2 for the
+    Galerkin star."""
     variant: HighOrderVariant = HighOrderVariant.PAM
     """The target of the high-order star."""
+    galerkin_variant: GalerkinVariant = GalerkinVariant.MASS
+    """The Galerkin star of the basis."""
     sparse_from: tuple = (None, None, None, None)
     """Per primal cell dimension :math:`k_s = 0, \\dots, 3`: the :class:`~declib.core.Complex` whose
     cells are the source of the sparse stencil star of that primal-dual pair (the other direction is
     its inverse, a Krylov solve), or ``None`` for the default: for :attr:`HodgeScheme.HIGH_ORDER` the
     direction whose source cells span more axes, primal to dual on a tie; for
-    :attr:`HodgeScheme.GALERKIN` primal to dual for every pair."""
+    :attr:`HodgeScheme.GALERKIN`, :attr:`HodgeScheme.DISCRETE_GEOMETRIC`,
+    :attr:`HodgeScheme.METRIC_AVERAGED` and :attr:`HighOrderVariant.SBP` primal to dual for every
+    pair (the SBP variant accepts no other choice)."""
     quadrature_points: int = 0
-    """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`; 0 picks
-    the default (2 on rectilinear geometries, :math:`p + 2` for coordinates of degree :math:`p`, 5 for
-    analytic maps)."""
+    """Gauss points per axis on each piece of a source cell for :attr:`HodgeScheme.GALERKIN`, and on
+    each curved segment and face for :attr:`HodgeScheme.DISCRETE_GEOMETRIC`; 0 picks
+    the default (for the Galerkin star of degree :math:`p`, order :math:`p + 1`: :math:`p + 1` on
+    rectilinear geometries, :math:`p + 1 + r` for coordinates of degree :math:`r`, :math:`p + 4` for
+    analytic maps; for the discrete geometric star 2, :math:`r + 2` and 5). Ignored by
+    :attr:`HodgeScheme.METRIC_AVERAGED`."""
     inverse_rtol: float = 1e-12
-    """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair."""
+    """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair (and of
+    the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`)."""
     inverse_prefix: str = ""
     """PETSc options prefix of that solve."""
 
@@ -262,9 +307,27 @@ class HodgeOptions:
         return cls(HodgeScheme.HIGH_ORDER, order, variant)
 
     @classmethod
-    def galerkin(cls, quadrature_points: int = 0) -> HodgeOptions:
-        """The Galerkin star with ``quadrature_points`` Gauss points per axis (0: the default)."""
-        return cls(HodgeScheme.GALERKIN, quadrature_points=quadrature_points)
+    def galerkin(cls, quadrature_points: int = 0, order: int = 2,
+                 variant: GalerkinVariant = GalerkinVariant.MASS) -> HodgeOptions:
+        """The Galerkin star of ``order`` (2: Whitney, 4 and 6: MGD) and ``variant``, with
+        ``quadrature_points`` Gauss points per axis (0: the default)."""
+        return cls(HodgeScheme.GALERKIN, order=order, galerkin_variant=variant,
+                   quadrature_points=quadrature_points)
+
+    @classmethod
+    def mgd(cls, order: int = 4, variant: GalerkinVariant = GalerkinVariant.MASS) -> HodgeOptions:
+        """The Galerkin star of the mimetic Galerkin difference basis of ``order`` (4 or 6)."""
+        return cls.galerkin(0, order, variant)
+
+    @classmethod
+    def discrete_geometric(cls, quadrature_points: int = 0) -> HodgeOptions:
+        """The discrete geometric star with ``quadrature_points`` Gauss points (0: the default)."""
+        return cls(HodgeScheme.DISCRETE_GEOMETRIC, quadrature_points=quadrature_points)
+
+    @classmethod
+    def metric_averaged(cls) -> HodgeOptions:
+        """The metric-averaged star."""
+        return cls(HodgeScheme.METRIC_AVERAGED)
 
     def _to_core(self) -> dict:
         def complex_name(c):
@@ -274,6 +337,7 @@ class HodgeOptions:
 
         sparse = [complex_name(c) for c in self.sparse_from]
         return {"scheme": self.scheme.value, "order": int(self.order), "variant": self.variant.value,
+                "galerkin_variant": self.galerkin_variant.value,
                 "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
                 "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
@@ -295,16 +359,17 @@ class HodgeStar(LinearOperator):
     domain : FormSpace
         Space of :math:`k`-forms of either orientation.
     scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
-        Discretization. With :meth:`HodgeOptions.high_order` or
-        :meth:`HodgeOptions.galerkin`, the direction of each primal-dual pair
-        that is not the sparse stencil or matrix is its exact inverse (a
+        Discretization. With :meth:`HodgeOptions.high_order`,
+        :meth:`HodgeOptions.galerkin`, :meth:`HodgeOptions.discrete_geometric` or
+        :meth:`HodgeOptions.metric_averaged`, the direction of each primal-dual pair that is not the sparse stencil or matrix is its exact inverse (a
         Krylov solve, not assemblable).
     material : declib.material.Material, optional
         Material coefficient :math:`w`: the star becomes
         :math:`\\star_w = w \\star`, with one diamond average of :math:`w`
         per primal–dual pair for the diagonal star (see
         :class:`~declib.material.Material`), and :math:`w` inside the mass
-        matrix for the Galerkin star.
+        matrix for the Galerkin and discrete geometric stars (inside the metric coefficients for the
+        metric-averaged star).
     """
 
     def __init__(self, domain: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL,
@@ -316,6 +381,72 @@ class HodgeStar(LinearOperator):
         self.scheme = scheme
         self.material = material
         self._impl = _core.HodgeStar(domain._impl, _hodge(scheme), material._impl if material else None)
+
+    @property
+    def is_sparse(self) -> bool:
+        """Whether this star is applied directly (a stencil or sparse matrix), not by a solve.
+
+        Mirror of :cpp:func:`declib::HodgeStar::is_sparse`.
+        """
+        return _core.hodge_star_is_sparse(self._impl)
+
+    def mass(self) -> LinearOperator:
+        """The sparse star :math:`D M` of this pair. Mirror of :cpp:func:`declib::HodgeStar::mass`.
+
+        For the Galerkin, discrete geometric and metric-averaged schemes: the sparse direction of
+        the pair (this star, or the star of the range with the reciprocal material when this one is
+        the inverse, a solve), assemblable, for block formulations and energies. Raises
+        ``TypeError`` for the other schemes.
+        """
+        impl, forward = _core.hodge_star_mass(self._impl)
+        if forward:
+            return _Wrapped(self.domain, self.range, impl)
+        return _Wrapped(self.range, self.domain, impl)
+
+    def cross_pairing(self) -> LinearOperator:
+        """The cross pairing :math:`P_{ij} = \\int \\tilde W_i \\wedge W_j` of a cross-paired star.
+
+        Mirror of :cpp:func:`declib::HodgeStar::cross_pairing`: from the primal-hosted space of the
+        pair to the dual-hosted one, metric free and assemblable. Raises ``TypeError`` unless the
+        star is :attr:`GalerkinVariant.CROSS_PAIRED`.
+        """
+        impl = _core.hodge_star_cross_pairing(self._impl)
+        primal = self.domain.complex is Complex.PRIMAL
+        p, d = (self.domain, self.range) if primal else (self.range, self.domain)
+        return _Wrapped(p, d, impl)
+
+
+def star_reduction(space: FormSpace, omega: Callable, scheme: HodgeScheme | HodgeOptions,
+                   kind: FieldKind = FieldKind.COMPONENTS, order: int = 4) -> Form:
+    """The values of a field on ``space`` as the Hodge stars of ``scheme`` read them.
+
+    The star of the de Rham map of the Hodge dual of ``omega`` on the partner
+    space (degree :math:`n-k`, opposite orientation, the other complex),
+    with the Hodge dual taken in the Cartesian metric (rectilinear
+    geometries only). For the SBP variant of the high-order star and a space
+    hosted on the dual complex: point values weighted by :math:`S^T H_c`
+    along the axes the partner cells span and by the vertex factor
+    :math:`H_n h` along the others, the norm-weighted values its dual
+    cochains are; this case also runs on orthogonal maps, with the reference
+    weights applied to the pull-back of ``omega``. Mirror of
+    :cpp:func:`declib::star_reduction`.
+
+    Parameters
+    ----------
+    space : FormSpace
+        Domain space of :math:`k`-forms on either complex.
+    omega : callable
+        ``omega(*x)`` returns values at the point ``x``, as for
+        :meth:`~declib.forms.FormSpace.from_function`.
+    scheme : HodgeScheme or HodgeOptions
+        The stars of the partner pair.
+    kind : FieldKind, optional
+        How ``omega`` is read, ``FieldKind.COMPONENTS`` by default.
+    order : int, default 4
+        Quadrature degree of the de Rham map.
+    """
+    impl = _core.star_reduction(space._impl, omega, kind.value, _hodge(scheme), order)
+    return Form._from_impl(space, impl)
 
 
 class TopologicalPairing:
@@ -331,6 +462,28 @@ class TopologicalPairing:
         self.left = space
         self.right = space.dual_space()
         self._impl = _core.TopologicalPairing(space._impl)
+
+    def __call__(self, a: Form, b: Form) -> float:
+        return self._impl.pair(a._impl, b._impl)
+
+
+class CrossPairing:
+    """The cross pairing of the MGD bases, :math:`\\langle a, \\tilde b \\rangle_P = \\int_M R a \\wedge \\tilde R \\tilde b`.
+
+    Mirror of :cpp:class:`declib::CrossPairing`. Pairs ``a`` in ``space`` with ``b`` in
+    ``space.dual_space()`` through the MGD reconstructions of the given order (2, 4 or 6):
+    :math:`\\sum_i s_i (P a)_i \\tilde b_i` with the cross pairing matrix :attr:`matrix` and the
+    signs of :class:`TopologicalPairing`. The cross-paired star is symmetric in it.
+    """
+
+    def __init__(self, space: FormSpace, order: int = 4):
+        self.left = space
+        self.right = space.dual_space()
+        self._impl = _core.CrossPairing(space._impl, order)
+        primal = space.complex is Complex.PRIMAL
+        p, d = (self.left, self.right) if primal else (self.right, self.left)
+        self.matrix = _Wrapped(p, d, self._impl.matrix())
+        """The cross pairing matrix :math:`P`, from the primal-hosted space to the dual-hosted one."""
 
     def __call__(self, a: Form, b: Form) -> float:
         return self._impl.pair(a._impl, b._impl)
@@ -455,8 +608,13 @@ class VelocityGradient(LinearOperator):
     and values in ``Bundle.trivial(n * n)`` (scalar in 1D), with
     :math:`\partial_b X^a` at component ``a * n + b``. The values are point
     values at the cell centers. Second order on uniform grids and exact for
-    affine :math:`X`; periodic grids only. :class:`LieDerivative` uses it
-    for forms valued in the tangent and cotangent bundles.
+    affine :math:`X`, up to the boundary. On a
+    :class:`~declib.geometry.MappedGeometry` the differences are taken on the
+    reference grid and the chain rule with the inverse Jacobian of the map
+    gives the physical gradient: second order on smooth maps, exact for
+    affine :math:`X` on affine maps.
+    :class:`LieDerivative` uses it for forms valued in the tangent and
+    cotangent bundles.
 
     Parameters
     ----------
@@ -506,20 +664,36 @@ class BoundaryTopologicalPairing:
 class BoundaryHodgeStar(LinearOperator):
     """The Hodge star of the boundary, :math:`\\Lambda^k(\\partial M) \\to \\tilde\\Lambda^{n-1-k}(\\partial M)`.
 
-    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. A diagonal linear
-    operator between boundary spaces, the ratio of codimension-1 measures of
-    the boundary dual cells and the primal boundary cells; it can be
-    assembled and inverted exactly. A domain space may be passed for its
-    boundary space.
+    Mirror of :cpp:class:`declib::BoundaryHodgeStar`. With the diagonal
+    scheme a diagonal linear operator between boundary spaces, the ratio of
+    codimension-1 measures of the boundary dual cells and the primal boundary
+    cells; it can be assembled and inverted exactly. The Galerkin, discrete
+    geometric and metric-averaged schemes give the codimension-1 star of the
+    same scheme on curved or non-orthogonal boundaries: a sparse symmetric
+    positive definite matrix from primal-hosted forms, its inverse (a CG
+    solve) from dual-hosted ones. The SBP variant of the high-order star
+    (``HodgeOptions.high_order(order, HighOrderVariant.SBP)``) gives, on
+    each face, the tensor product of its edge and vertex factors along the
+    tangential axes: sparse and symmetric positive definite from
+    primal-hosted forms of every degree, a CG solve the other way
+    (rectilinear geometries, uniform layouts). A domain space may be passed
+    for its boundary space.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        A boundary space, or a domain space whose boundary space is used.
+    scheme : HodgeScheme or HodgeOptions, default HodgeScheme.DIAGONAL
+        The discretization.
     """
 
-    def __init__(self, domain: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+    def __init__(self, domain: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL):
         self.domain = _on_boundary(domain)
         t = self.domain.type
         n = domain.manifold.dimension
         self.range = domain.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)
         self.scheme = scheme
-        self._impl = _core.BoundaryHodgeStar(domain._impl, scheme.value)
+        self._impl = _core.BoundaryHodgeStar(domain._impl, _hodge(scheme))
 
 
 class BoundaryExteriorDerivative(LinearOperator):
@@ -549,13 +723,14 @@ class BoundaryInnerProduct:
     """The :math:`L^2` inner product on the boundary, :math:`\\langle a, \\star_\\partial b \\rangle_\\partial`.
 
     Mirror of :cpp:class:`declib::BoundaryInnerProduct`. Symmetric positive
-    definite on a boundary space; :attr:`mass` is the boundary star. Domain
-    spaces and forms are accepted as for :class:`BoundaryTopologicalPairing`.
+    definite on a boundary space; :attr:`mass` is the boundary star
+    (:class:`BoundaryHodgeStar` of ``scheme``). Domain spaces and forms are
+    accepted as for :class:`BoundaryTopologicalPairing`.
     """
 
-    def __init__(self, space: FormSpace, scheme: HodgeScheme = HodgeScheme.DIAGONAL):
+    def __init__(self, space: FormSpace, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL):
         self.space = _on_boundary(space)
-        self._impl = _core.BoundaryInnerProduct(space._impl, scheme.value)
+        self._impl = _core.BoundaryInnerProduct(space._impl, _hodge(scheme))
         t = self.space.type
         n = space.manifold.dimension
         rng = space.manifold.boundary_space(n - 1 - t.degree, t.orientation.opposite(), t.bundle)
@@ -707,6 +882,20 @@ class Reconstruction(enum.Enum):
     """Fifth-order WENO from the upwind side."""
 
 
+class ExtrusionStencil(enum.Enum):
+    """The cells an extrusion reconstruction reads. Mirror of :cpp:enum:`declib::ExtrusionStencil`."""
+
+    PENCIL = "pencil"
+    """One-dimensional rows of cells along each swept direction (dimension splitting)."""
+    BLOCK = "block"
+    """Multi-dimensional blocks of cells, with least-squares polynomials of degree 2 and 4 on :math:`3^n`
+    and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). No face bounds, mixing
+    ratios, smooth switches, dual-hosted forms on grids with walls or irregular layouts."""
+    DIRECTIONAL = "directional"
+    """Blocks with the directional WENO candidates of Dumbser and Käser (central and one-sided blocks,
+    weights :math:`\\lambda_s / (\\sigma_s + \\epsilon)^4`) for WENO3 and WENO5."""
+
+
 class UpwindSwitch(enum.Enum):
     """How upwind-biased reconstructions blend the two sides. Mirror of :cpp:enum:`declib::UpwindSwitch`."""
 
@@ -716,6 +905,29 @@ class UpwindSwitch(enum.Enum):
     """:math:`\\theta(u) = (1 + \\tanh(u / \\delta)) / 2`. Smooth."""
     ALGEBRAIC = "algebraic"
     """:math:`\\theta(u) = (1 + u / \\sqrt{u^2 + \\delta^2}) / 2`. Smooth, with algebraic tails."""
+
+
+class FaceBound(enum.Enum):
+    """A bound the limited face values keep. Mirror of :cpp:enum:`declib::FaceBound`."""
+
+    NONE = "none"
+    """No limiter."""
+    POSITIVE = "positive"
+    """:math:`0 \\le \\hat a_f \\le \\kappa\\, a_u`: the face value blended with the upwind density
+    :math:`a_u`, so that forward Euler keeps densities nonnegative under
+    :math:`\\kappa\\, \\Delta t \\sum_{\\text{out}} u_f^+ |f| \\le |c|`. WENO reconstructions only."""
+
+
+class RatioBounds(enum.Enum):
+    """Bounds of the ratio of a mixing-ratio reconstruction. Mirror of :cpp:enum:`declib::RatioBounds`."""
+
+    LOCAL = "local"
+    """Smallest and largest ratio of the cell and its neighbours along the reconstruction axis."""
+    GLOBAL = "global"
+    """The bounds given with the carrier (``lower``, ``upper``)."""
+    RELAXED = "relaxed"
+    """The local bounds widened by ``ratio_relaxation`` times the largest second difference of the
+    ratio nearby, within the global bounds."""
 
 
 class ExtrusionScheme:
@@ -743,38 +955,88 @@ class ExtrusionScheme:
         :cpp:member:`declib::ExtrusionOptions::upwind_switch`.
     switch_width : float
         Velocity scale :math:`\\delta` of a smooth switch (positive).
+    bound : FaceBound
+        Limiter of the face values (WENO reconstructions only). See
+        :cpp:enum:`declib::FaceBound`.
+    bound_kappa : float
+        :math:`\\kappa \\ge 1` of :attr:`FaceBound.POSITIVE`.
+    ratio_bounds : RatioBounds
+        Bounds of a mixing-ratio reconstruction (with a carrier only). See
+        :cpp:enum:`declib::RatioBounds`.
+    ratio_band : float
+        :math:`c > 0`: how far an exported ratio may lie from its upwind cell's.
+    ratio_relaxation : float
+        Factor of the second differences in :attr:`RatioBounds.RELAXED`.
+    stencil : ExtrusionStencil
+        The cells the reconstruction reads. See
+        :cpp:member:`declib::ExtrusionOptions::stencil`.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
                  weno_epsilon: float = 1.0, velocity_order: int = 2,
-                 upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0):
+                 upwind_switch: UpwindSwitch = UpwindSwitch.SIGN, switch_width: float = 0.0,
+                 bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
+                 ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
+                 ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
             raise ValueError("a smooth upwind switch needs a positive switch_width")
+        if bound != FaceBound.NONE and reconstruction == Reconstruction.CENTERED:
+            raise TypeError("a face bound needs an upwind-biased reconstruction")
+        if not bound_kappa >= 1:
+            raise ValueError("bound_kappa must be at least 1")
+        if not ratio_band > 0:
+            raise ValueError("ratio_band must be positive")
+        if not ratio_relaxation >= 0:
+            raise ValueError("ratio_relaxation must not be negative")
+        if stencil != ExtrusionStencil.PENCIL:
+            if bound != FaceBound.NONE:
+                raise TypeError("block stencils do not support face bounds")
+            if upwind_switch != UpwindSwitch.SIGN and reconstruction != Reconstruction.CENTERED:
+                raise TypeError("block stencils need the sign upwind switch")
+        self.stencil = stencil
         self.reconstruction = reconstruction
         self.weno_epsilon = weno_epsilon
         self.velocity_order = velocity_order
         self.upwind_switch = upwind_switch
         self.switch_width = switch_width
+        self.bound = bound
+        self.bound_kappa = bound_kappa
+        self.ratio_bounds = ratio_bounds
+        self.ratio_band = ratio_band
+        self.ratio_relaxation = ratio_relaxation
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order and
-        ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered)."""
+        """``extrusion-<reconstruction>``, with ``-u4`` or ``-u6`` for a higher velocity order,
+        ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
+        for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
+        and ``-block`` or ``-directional`` for block stencils."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
+        if self.bound == FaceBound.POSITIVE:
+            suffix += "-positive"
+        if self.ratio_bounds != RatioBounds.LOCAL:
+            suffix += "-ratio-" + self.ratio_bounds.value
+        if self.stencil != ExtrusionStencil.PENCIL:
+            suffix += "-" + self.stencil.value
         return "extrusion-" + self.reconstruction.value + suffix
 
     def _args(self) -> tuple:
         return (self.reconstruction.value, self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
-                self.switch_width)
+                self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
+                self.ratio_relaxation, self.stencil.value)
 
     @property
     def stencil_width(self) -> int:
         """Halo width the scheme reads."""
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
+        if self.stencil == ExtrusionStencil.BLOCK:
+            recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
+        if self.stencil == ExtrusionStencil.DIRECTIONAL:
+            recon = {"weno3": 3, "weno5": 5}.get(self.reconstruction.value, 2)
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 
@@ -803,6 +1065,9 @@ class InteriorProduct(BilinearOperator):
 
     Mirror of :cpp:class:`declib::InteriorProduct`. ``X`` is a twisted
     scalar :math:`(n-1)`-form (a flux) or a straight vector-valued 0-form.
+    On a structured mapped geometry the extrusion runs on the reference grid,
+    with the reference velocity :math:`J^{-1} X` (vector) or
+    :math:`\\pm F / (|\\hat f| \\det J)` (flux).
 
     Parameters
     ----------
@@ -812,11 +1077,22 @@ class InteriorProduct(BilinearOperator):
         Space of :math:`k`-forms, :math:`k \\ge 1`.
     scheme : ExtrusionScheme
         Discretization.
+    carrier : Form, optional
+        A density :math:`\\rho` in ``form_space`` for a mixing-ratio reconstruction
+        (:cpp:struct:`declib::MixingRatio`): the face values are
+        :math:`\\hat\\rho_f \\hat\\sigma_f` with :math:`\\hat\\sigma_f` the limited reconstruction of
+        :math:`\\alpha / \\rho`. Twisted scalar :math:`n`-forms and upwind or WENO schemes only. Held by
+        reference.
+    lower, upper : float
+        Global bounds of the ratio.
     """
 
-    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme):
+    def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
+                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
-        self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args())
+        self._carrier = carrier
+        self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args(),
+                                           carrier._impl if carrier is not None else None, lower, upper)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -1121,17 +1397,26 @@ class LieDerivative(NonlinearOperator):
         be ``None``).
     density_order : int
         Order of the face density :math:`\\bar\\rho`, 2 or 4.
+    carrier : Form, optional
+        A density :math:`\\rho` in ``space`` that carries the form: mixing-ratio transport
+        :math:`L_X \\alpha = d(\\hat\\sigma\\, i_X \\rho)` with the limited ratio :math:`\\hat\\sigma` of
+        :math:`\\alpha / \\rho` (:cpp:member:`declib::LieOptions::mixing_ratio`). Not with a ``density``.
+    lower, upper : float
+        Global bounds of the ratio.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
-                 density: Form | None = None, advected_density: bool = False, density_order: int = 2):
+                 density: Form | None = None, advected_density: bool = False, density_order: int = 2,
+                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
+        self._carrier = carrier
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
                                          density._impl if density is not None else None, advected_density,
-                                         density_order)
+                                         density_order, carrier._impl if carrier is not None else None, lower,
+                                         upper)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""
@@ -1189,9 +1474,12 @@ class DensityWeightedVelocity:
     either side, so that :math:`i_X \\rho = F` for the centered scheme.
 
     With ``order=4`` the face density is a fourth-order average over the
-    face and :math:`X` the fourth-order average of :math:`u \\cdot n` (uniform
-    geometries, a stencil width of at least 2, and on open grids a density on
-    the primal complex).
+    face and :math:`X` the fourth-order average of :math:`u \\cdot n`
+    (rectilinear geometries with a stencil width of at least 2, structured
+    mapped geometries with at least 3, and on open grids a density on the
+    primal complex). On a mapped geometry the face density is interpolated on
+    the reference grid, from the reference averages of the physical density,
+    corrected for the variation of :math:`\\det J`.
 
     Parameters
     ----------

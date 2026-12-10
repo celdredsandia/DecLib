@@ -39,8 +39,16 @@ namespace declib {
  * cells need no data from outside the box. The result is second order
  * accurate on uniform grids and exact for affine \f$X\f$, up to the boundary.
  *
- * Its matrix is assembled once at creation. Only rectilinear geometries are
- * supported; a non-periodic axis needs at least 3 cells, and 2 on each rank.
+ * On a structured mapped geometry the differences are taken on the
+ * reference grid, of the Cartesian components of \f$X\f$ (ProxyReconstruction
+ * applies the Piola map), and the chain rule gives the physical gradient,
+ * \f$\partial_c X^a = \sum_b \partial_{\xi_b} X^a\, (J^{-1})_{bc}\f$ with
+ * \f$J\f$ at the reference centre of the target cell: second order on smooth
+ * maps, exact for affine \f$X\f$ on affine maps.
+ *
+ * Its matrix is assembled once at creation. Rectilinear and structured
+ * mapped geometries are supported; a non-periodic axis needs at least 3
+ * cells, and 2 on each rank.
  */
 class VelocityGradient final : public LinearOperator {
 public:

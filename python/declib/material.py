@@ -59,11 +59,17 @@ class Material:
     a ``{degree: Material}`` dict to :func:`~declib.operators.hodge_laplacian`,
     :func:`~declib.operators.codifferential` and :func:`~declib.operators.mass`.
 
-    A coefficient is a scalar, or the :math:`n` diagonal entries of a
-    diagonal tensor. A tensor applies to the stars of 1-forms (``reading``
+    A coefficient is a scalar, the :math:`n` diagonal entries of a
+    diagonal tensor, or the :math:`n(n+1)/2` entries of the upper triangle of
+    a full symmetric positive definite tensor, row by row
+    (:math:`K_{11}, K_{12}, K_{22}` in 2D;
+    :math:`K_{11}, K_{12}, K_{13}, K_{22}, K_{23}, K_{33}` in 3D). A tensor
+    applies to the stars of 1-forms (``reading``
     :attr:`FieldKind.ONE_FORM <declib.forms.FieldKind.ONE_FORM>`) or of
     :math:`(n-1)`-forms (:attr:`FieldKind.N_MINUS_ONE_FORM
-    <declib.forms.FieldKind.N_MINUS_ONE_FORM>`).
+    <declib.forms.FieldKind.N_MINUS_ONE_FORM>`). A full tensor couples the
+    axes, so only the Galerkin, discrete geometric and metric-averaged stars
+    accept it (:class:`~declib.operators.HodgeScheme`).
     """
 
     _impl: _core.Material
@@ -101,9 +107,10 @@ class Material:
         geometry : Geometry
             The geometry the coefficient lives on.
         f : callable
-            Returns one value, or ``components`` values for a diagonal tensor.
+            Returns one value, or ``components`` values for a tensor.
         components : int
-            1 (scalar) or :math:`n` (diagonal tensor).
+            1 (scalar), :math:`n` (diagonal tensor) or :math:`n(n+1)/2`
+            (full symmetric tensor, upper triangle row by row).
         average : CoefficientAverage
             Diamond average.
         reading : FieldKind
@@ -165,19 +172,18 @@ class Material:
                                                         *cls._args(average, reading, order, series)))
 
     def reciprocal(self) -> Material:
-        r"""The material of :math:`1/w`: pair weights exactly :math:`1/\bar w`."""
+        r"""The material of :math:`1/w`: pair weights exactly :math:`1/\bar w` (the matrix inverse for a full tensor)."""
         return Material._wrap(self._impl.reciprocal())
 
     def cell_values(self, manifold: DiscreteManifold) -> Form:
         """The coefficient at every cell centre of ``manifold``, as a dual-hosted 0-form."""
         impl = self._impl.cell_values(manifold._impl)
-        n = manifold.dimension
         from declib.core import Complex, Orientation
         from declib.forms import Bundle
 
         on_dual = manifold.mapping.host(Orientation.STRAIGHT) is Complex.DUAL
         orientation = Orientation.STRAIGHT if on_dual else Orientation.TWISTED
-        bundle = Bundle.scalar() if self.components == 1 else Bundle.trivial(n)
+        bundle = Bundle.scalar() if self.components == 1 else Bundle.trivial(self.components)
         return Form._from_impl(manifold.space(0, orientation, bundle), impl)
 
     def __call__(self, *x: float) -> list[float]:
@@ -186,8 +192,23 @@ class Material:
 
     @property
     def components(self) -> int:
-        """1 for a scalar, :math:`n` for a diagonal tensor."""
+        """1 for a scalar, :math:`n` for a diagonal tensor, :math:`n(n+1)/2` for a full tensor."""
         return self._impl.components()
+
+    @property
+    def is_full_tensor(self) -> bool:
+        """True for a full symmetric tensor."""
+        return self._impl.is_full_tensor()
+
+    def matrix(self, *x: float) -> list[list[float]]:
+        """The :math:`n \\times n` coefficient matrix at the point ``x``, inverted for a reciprocal.
+
+        Scalars give :math:`w I`, diagonal tensors their diagonal matrix.
+        Mirror of :cpp:func:`declib::Material::matrix_at`.
+        """
+        n = len(x)
+        K = self._impl.matrix(list(x))
+        return [K[i * n:(i + 1) * n] for i in range(n)]
 
     @property
     def is_piecewise_constant(self) -> bool:

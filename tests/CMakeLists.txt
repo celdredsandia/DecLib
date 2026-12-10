@@ -21,11 +21,22 @@ add_executable(declib_tests
   test_exterior_derivative.cpp
   test_hodge_star.cpp
   test_galerkin_star.cpp
+  test_mgd_star.cpp
+  test_mgd_cross.cpp
+  test_discrete_geometric_star.cpp
+  test_metric_averaged_star.cpp
+  test_tensor_material.cpp
+  test_orthogonal_maps.cpp
+  test_orthogonal_high_order.cpp
+  test_curved_boundary_star.cpp
+  test_curvilinear_extrusion.cpp
+  test_block_stencils.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp
   test_convergence.cpp
   test_interior.cpp
+  test_limiter.cpp
   test_lie_bundles.cpp
   test_inflow.cpp
   test_wedge.cpp
@@ -43,6 +54,7 @@ add_executable(declib_tests
   test_multi.cpp
   test_solvers.cpp
   test_natural_conditions.cpp
+  test_sbp_star.cpp
 )
 target_link_libraries(declib_tests PRIVATE DecLib::declib GTest::gtest)
 # test_checkpoint.cpp checks the internal DMStag-to-DMDA copies.

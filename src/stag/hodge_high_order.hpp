@@ -3,6 +3,9 @@
 #pragma once
 
 #include <array>
+#include <functional>
+#include <memory>
+#include <span>
 #include <vector>
 
 #include <Kokkos_Core.hpp>
@@ -11,6 +14,7 @@
 
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
+#include "declib/operators/hodge_star.hpp"
 #include "declib/stag/axis_grid.hpp"
 
 namespace declib::detail {
@@ -28,6 +32,64 @@ namespace declib::detail {
 // diagonal. W_a then stays symmetric, strictly diagonally dominant with a
 // positive diagonal, and reproduces constants; irregular cells keep only the
 // diagonal (second-order) entry.
+//
+// On a shifted axis (stag::AxisLayout::ShiftedDual or ShiftedBoth) the rows
+// next to each wall come from precomputed closure tables
+// (hodge_closure_tables.hpp): symmetric, positive definite and exact for
+// linear functions there, the wall vertex cell decoupled.
+//
+// HighOrderVariant::Sbp: the tables hold the full one-dimensional factors
+// of the summation-by-parts star (hodge_sbp_tables.hpp), the edge factor
+// A / h on the axes the source cells span and the vertex factor Hn h on the
+// others, and the measures are not used (scaled = false). A dual-sourced
+// Sbp star is built only on primal vertices (the inverse of the diagonal
+// star of primal 0-forms): reciprocal vertex factors.
+// One-dimensional factor of the Sbp star along an axis: the edge factor
+// A / h (`edge`, rows over the N cells of the axis) or the vertex factor
+// Hn h (radius 0, rows over its N + 1 vertices, N on a periodic axis), with
+// the wall blocks of hodge_sbp_tables.hpp on a bounded axis and the interior
+// stencil on a periodic one. Row i holds the weights of offsets -radius to
+// radius at w[i * (2 radius + 1) + offset + radius].
+struct SbpFactor {
+    int radius = 0;
+    int count = 0;
+    std::vector<Scalar> w;
+};
+[[nodiscard]] SbpFactor sbp_factor(const stag::AxisGrid& g, int order, bool edge);
+
+// The point reduction S^T Hc of the Sbp star along an axis: S maps edge
+// integrals to point values at the points of the axis (on a bounded axis the
+// low wall, the N dual vertices and the high wall; on a periodic one the N
+// dual vertices) and Hc is their norm, so A = S^T Hc S. For each edge i,
+// points[i] lists the (coordinate, S[j][i] Hc[j]) of the points j it reads;
+// the weights of each edge sum to 1 (wall units, independent of h).
+struct SbpPointFactor {
+    std::vector<std::vector<std::pair<Real, Scalar>>> points;
+};
+[[nodiscard]] SbpPointFactor sbp_point_factor(const stag::AxisGrid& g, int order);
+
+// The map S of the Sbp star along an axis, by point: on a bounded axis the
+// low wall, the N cell centres and the high wall (N + 2 points), on a
+// periodic one the N cell centres. Each point has its reference coordinate,
+// its norm Hc (wall units, 1 in the interior) and the edges it reads with
+// their weights S[point][edge]; `reads[i]` lists the (point, S[point][i]) of
+// edge i. On a periodic axis point j is the centre of edge j and the edge
+// indices of `edges` are unwrapped (j + offset, possibly outside [0, N)).
+struct SbpPointMap {
+    struct Point {
+        Real x = 0;
+        Scalar hc = 1;
+        std::vector<std::pair<int, Scalar>> edges;
+    };
+    std::vector<Point> points;
+    std::vector<std::vector<std::pair<int, Scalar>>> reads;
+};
+[[nodiscard]] SbpPointMap sbp_point_map(const stag::AxisGrid& g, int order);
+
+// The Lame coefficients |J e_a| of an orthogonal map at P reference points
+// (xi row-major P x n, lame row-major P x n).
+using LameFunction = std::function<void(std::span<const Real> xi, std::span<Real> lame)>;
+
 struct HighOrderStar {
     int dim = 0;
     int ncomp = 1;
@@ -40,13 +102,31 @@ struct HighOrderStar {
         Kokkos::View<Scalar**, Kokkos::LayoutRight, MemSpace>::host_mirror_type host[3]; // the same on the host
     };
     std::vector<Row> rows;
+    bool scaled = true; // multiply by |target| / |source| (false for Sbp, whose factors carry the lengths)
     // Ghosted local measure vectors of the target and source cells (not owned).
     Vec num = nullptr;
     Vec den = nullptr;
 
-    // The star of `order` 4 or 6 on k-forms hosted on `host` over `axes`.
-    static HighOrderStar build(int n, Complex host, int k, int ncomp, int order, bool full,
+    // The star of `order` 4 or 6 and `variant` on k-forms hosted on `host` over `axes`.
+    static HighOrderStar build(int n, Complex host, int k, int ncomp, int order, HighOrderVariant variant,
                                const std::array<stag::AxisGrid, 3>& axes);
+
+    // The Sbp star on an orthogonal mapped geometry, assembled: on each
+    // stratum the edge factors become S^T diag(Hc w) S with the metric weight
+    // w = prod_{a not in E} L_a / prod_{a in E} L_a (E the axes the source
+    // cells span, L the Lame coefficients) at every point of the tensor grid
+    // of S points along E and vertices along the other axes, and the vertex
+    // factors Hn h carry w too. Symmetric and positive (it is S^T D S with D
+    // a positive diagonal); on rectilinear maps (L = 1) it is the Sbp star of
+    // build(). `axes` are the reference axes; a dual-sourced star is built on
+    // primal vertices only (the reciprocal diagonal).
+    static HighOrderStar build_sbp_metric(int n, Complex host, int k, int ncomp, int order,
+                                          const std::array<stag::AxisGrid, 3>& axes, const LameFunction& lame,
+                                          DM xdm, DM ydm);
+
+    // The assembled star of build_sbp_metric() (MATAIJKOKKOS), used by
+    // apply() and assemble() when set.
+    std::shared_ptr<_p_Mat> matrix;
 
     // y = S x on global forms.
     void apply(const Form& x, Form& y) const;

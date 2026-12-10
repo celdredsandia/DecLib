@@ -1,0 +1,536 @@
+// petscvec_kokkos.hpp must precede every other PETSc header.
+#include <petscvec_kokkos.hpp>
+
+#include "stag/boundary_star.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "declib/core/error.hpp"
+#include "declib/geometry/mapped_geometry.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/stag/axis_grid.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
+#include "declib/stag/rectilinear_geometry.hpp"
+#include "detail/petsc.hpp"
+#include "forms/boundary_space_data.hpp"
+#include "stag/boundary.hpp"
+#include "stag/galerkin.hpp"
+#include "stag/hodge_high_order.hpp"
+#include "stag/reference_grid.hpp"
+#include "stag/small_matrix.hpp"
+
+namespace declib::detail {
+
+namespace {
+
+using stag::AxisGrid;
+using Key = std::array<int, 4>; // axes, element index
+
+using V3 = std::array<Real, 3>;
+V3 sub(const V3& a, const V3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+Real dot(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+V3 cross(const V3& a, const V3& b)
+{
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+// Map and Jacobian at batches of reference points (identity on rectilinear grids).
+struct Evaluator {
+    int n;
+    const MappedGeometry* mapped;
+    void map(const std::vector<Real>& xi, std::vector<Real>& x) const
+    {
+        x.assign(xi.size(), 0);
+        if (xi.empty()) return;
+        if (mapped)
+            mapped->map(xi, x);
+        else
+            x = xi;
+    }
+    void jacobian(const std::vector<Real>& xi, std::vector<Real>& J) const
+    {
+        const std::size_t P = xi.size() / static_cast<std::size_t>(n);
+        J.assign(P * static_cast<std::size_t>(n * n), 0);
+        if (!P) return;
+        if (mapped) {
+            mapped->jacobian(xi, J);
+        } else {
+            for (std::size_t p = 0; p < P; ++p)
+                for (int a = 0; a < n; ++a) J[p * n * n + a * n + a] = 1;
+        }
+    }
+};
+
+// The m x m surface metric of the tangential axes t at the n x n Jacobian J.
+void surface_metric(const Real* J, int n, const int* t, int m, Real* g)
+{
+    for (int s = 0; s < m; ++s)
+        for (int u = 0; u < m; ++u) {
+            Real v = 0;
+            for (int i = 0; i < n; ++i) v += J[i * n + t[s]] * J[i * n + t[u]];
+            g[s * m + u] = v;
+        }
+}
+
+Real det_small(const Real* g, int m)
+{
+    if (m == 1) return g[0];
+    return g[0] * g[3] - g[1] * g[2];
+}
+
+} // namespace
+
+bool boundary_star_is_diagonal(const HodgeOptions& options, int n, int kc)
+{
+    if (options.is_diagonal()) return true;
+    if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) return false;
+    if (kc == n - 1) return true;
+    return kc == 0 && options.scheme != HodgeScheme::Galerkin;
+}
+
+Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type)
+{
+    const auto& d = boundary_data(space);
+    const int n = d.n, kc = d.kc, r = d.r, m = n - 1;
+    const Geometry& geometry = space.manifold().geometry();
+    std::optional<std::array<AxisGrid, 3>> grids = stag::axis_grids(geometry);
+    const MappedGeometry* mapped = nullptr;
+    if (!grids) {
+        grids = stag::reference_axis_grids(geometry);
+        mapped = dynamic_cast<const MappedGeometry*>(&geometry);
+        if (!grids || !mapped)
+            throw TypeError("BoundaryHodgeStar: the scheme needs a rectilinear or structured mapped geometry");
+    }
+    const auto& G = *grids;
+    const Evaluator ev{n, mapped};
+    const MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(d.domain->dm()));
+
+    // Global value index of every boundary kc-cell (keys gathered from all ranks).
+    auto key_of = [&](unsigned axes, const int* p) {
+        Key k{static_cast<int>(axes), p[0], p[1], p[2]};
+        for (int a = 0; a < n; ++a)
+            if (G[a].periodic) k[1 + a] = ((k[1 + a] % G[a].N) + G[a].N) % G[a].N;
+        return k;
+    };
+    std::map<Key, PetscInt> global;
+    {
+        std::vector<PetscInt> mine;
+        for (std::size_t c = 0; c < d.cells(); ++c) {
+            const auto& b = d.pairs[static_cast<std::size_t>(d.cell_pair[c])];
+            const Key k = key_of(b.axes, b.p);
+            for (int v : k) mine.push_back(v);
+            mine.push_back(d.offset + static_cast<PetscInt>(c) * r);
+        }
+        PetscMPIInt size = 1;
+        MPI_Comm_size(comm, &size);
+        const PetscMPIInt count = static_cast<PetscMPIInt>(mine.size());
+        std::vector<PetscMPIInt> counts(static_cast<std::size_t>(size)), displs(static_cast<std::size_t>(size), 0);
+        if (MPI_Allgather(&count, 1, MPI_INT, counts.data(), 1, MPI_INT, comm) != MPI_SUCCESS)
+            throw Error("BoundaryHodgeStar: MPI_Allgather failed");
+        for (int i = 1; i < size; ++i) displs[i] = displs[i - 1] + counts[i - 1];
+        std::vector<PetscInt> all(static_cast<std::size_t>(displs[size - 1] + counts[size - 1]));
+        if (MPI_Allgatherv(mine.data(), count, MPIU_INT, all.data(), counts.data(), displs.data(), MPIU_INT, comm) !=
+            MPI_SUCCESS)
+            throw Error("BoundaryHodgeStar: MPI_Allgatherv failed");
+        for (std::size_t i = 0; i + 4 < all.size(); i += 5)
+            global[{static_cast<int>(all[i]), static_cast<int>(all[i + 1]), static_cast<int>(all[i + 2]),
+                    static_cast<int>(all[i + 3])}] = all[i + 4];
+    }
+    auto index_of = [&](unsigned axes, const int* p) {
+        const auto it = global.find(key_of(axes, p));
+        if (it == global.end()) throw Error("BoundaryHodgeStar: a boundary cell has no value");
+        return it->second;
+    };
+
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> vals;
+    auto add = [&](PetscInt row, PetscInt col, Real v) {
+        if (v == 0) return;
+        for (int c = 0; c < r; ++c) {
+            ri.push_back(row + c);
+            ci.push_back(col + c);
+            vals.push_back(v);
+        }
+    };
+
+    // The owned face cells (primal boundary (n-1)-cells), with their tangential axes.
+    const auto faces = stag::detail::boundary_pairs(d.domain->dm(), n, m);
+    auto tangential = [&](int nb, int* t) {
+        int j = 0;
+        for (int a = 0; a < n; ++a)
+            if (a != nb) t[j++] = a;
+    };
+    // Reference point of the face cell at local coordinates s in [0, 1]^m.
+    auto face_point = [&](const stag::detail::BoundaryPair& f, const int* t, const Real* s, Real* xi) {
+        xi[f.nb] = G[f.nb].vertex(f.p[f.nb]);
+        for (int j = 0; j < m; ++j) {
+            const Real lo = G[t[j]].vertex(f.p[t[j]]), hi = G[t[j]].vertex(f.p[t[j]] + 1);
+            xi[t[j]] = lo + s[j] * (hi - lo);
+        }
+    };
+    auto widths = [&](const stag::detail::BoundaryPair& f, const int* t, Real* h) {
+        for (int j = 0; j < m; ++j) h[j] = G[t[j]].vertex(f.p[t[j]] + 1) - G[t[j]].vertex(f.p[t[j]]);
+    };
+    // The kc-cells of a face cell: (axes, index) and the local numbering of the scheme below.
+    struct Sub {
+        unsigned axes;
+        int p[3];
+    };
+    auto subcells = [&](const stag::detail::BoundaryPair& f, const int* t) {
+        std::vector<Sub> out;
+        if (kc == 0) {
+            for (int o = 0; o < (1 << m); ++o) {
+                Sub s{0, {f.p[0], f.p[1], f.p[2]}};
+                for (int j = 0; j < m; ++j) s.p[t[j]] += (o >> j) & 1;
+                out.push_back(s);
+            }
+        } else { // kc = 1, m = 2: along t0 at offset 0, 1 along t1; along t1 at offset 0, 1 along t0
+            for (int j = 0; j < 2; ++j)
+                for (int o = 0; o < 2; ++o) {
+                    Sub s{1u << t[j], {f.p[0], f.p[1], f.p[2]}};
+                    s.p[t[1 - j]] += o;
+                    out.push_back(s);
+                }
+        }
+        return out;
+    };
+
+    if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) {
+        // Per face: the tensor product over its tangential axes of the edge
+        // factor A / h (axes the boundary cell spans) and the vertex factor
+        // Hn h (the others), as the domain star of an (n-1)-dimensional grid.
+        const int order = options.effective_order();
+        std::array<SbpFactor, 3> fe, fv;
+        for (int a = 0; a < n; ++a) {
+            fe[static_cast<std::size_t>(a)] = sbp_factor(G[a], order, true);
+            fv[static_cast<std::size_t>(a)] = sbp_factor(G[a], order, false);
+        }
+        if (mapped) {
+            // Orthogonal maps: as the domain star (HighOrderStar::build_sbp_metric),
+            // S^T diag(Hc w) S along the spanned tangential axes and Hn h w
+            // along the others, w = prod L_a (other tangential axes) / prod
+            // L_a (spanned axes) at each point of the wall.
+            if (!geometry.is_orthogonal())
+                throw TypeError("BoundaryHodgeStar: the SBP high-order star needs a rectilinear geometry or an "
+                                "orthogonal map");
+            std::array<SbpPointMap, 3> pm;
+            for (int a = 0; a < n; ++a) pm[static_cast<std::size_t>(a)] = sbp_point_map(G[a], order);
+            auto wrap = [&](int a, int q) {
+                const int c = static_cast<int>(pm[static_cast<std::size_t>(a)].points.size());
+                return ((q % c) + c) % c;
+            };
+            for (const auto& b : d.pairs) {
+                int t[2] = {0, 0};
+                tangential(b.nb, t);
+                const PetscInt row = index_of(b.axes, b.p);
+                // The joint points (S point along spanned tangential axes, the
+                // cell's vertex along the others) with their S weights.
+                std::array<std::vector<std::pair<int, Scalar>>, 2> lists;
+                for (int j = 0; j < m; ++j) {
+                    const int a = t[j];
+                    if ((b.axes >> a) & 1u) {
+                        const int N = G[a].N;
+                        for (const auto& [q, w] : pm[static_cast<std::size_t>(a)].reads[static_cast<std::size_t>(
+                                 ((b.p[a] % N) + N) % N)]) {
+                            int qq = q;
+                            if (G[a].periodic) qq = b.p[a] + ((q - b.p[a]) % N + N + N / 2) % N - N / 2;
+                            lists[static_cast<std::size_t>(j)].emplace_back(qq, w);
+                        }
+                    } else
+                        lists[static_cast<std::size_t>(j)] = {{b.p[a], Scalar(1)}};
+                }
+                if (m == 1) lists[1] = {{0, Scalar(1)}};
+                std::vector<Real> xi;
+                std::vector<std::array<int, 2>> qs;
+                std::vector<Scalar> sw;
+                for (const auto& e1 : lists[1])
+                    for (const auto& e0 : lists[0]) {
+                        const int q[2] = {e0.first, e1.first};
+                        std::array<Real, 3> x{};
+                        x[static_cast<std::size_t>(b.nb)] = G[b.nb].vertex(b.p[b.nb]);
+                        for (int j = 0; j < m; ++j) {
+                            const int a = t[j];
+                            x[static_cast<std::size_t>(a)] =
+                                (b.axes >> a) & 1u
+                                    ? pm[static_cast<std::size_t>(a)].points[static_cast<std::size_t>(wrap(a, q[j]))].x
+                                    : G[a].vertex(q[j]);
+                        }
+                        for (int a = 0; a < n; ++a) xi.push_back(x[static_cast<std::size_t>(a)]);
+                        qs.push_back({q[0], q[1]});
+                        sw.push_back(e0.second * e1.second);
+                    }
+                std::vector<Real> J;
+                ev.jacobian(xi, J);
+                for (std::size_t iq = 0; iq < qs.size(); ++iq) {
+                    Scalar w = sw[iq];
+                    for (int j = 0; j < m; ++j) {
+                        const int a = t[j];
+                        Real l = 0;
+                        for (int i = 0; i < n; ++i) {
+                            const Real v = J[iq * static_cast<std::size_t>(n * n) + static_cast<std::size_t>(i * n + a)];
+                            l += v * v;
+                        }
+                        l = std::sqrt(l);
+                        if ((b.axes >> a) & 1u)
+                            w *= pm[static_cast<std::size_t>(a)].points[static_cast<std::size_t>(wrap(a, qs[iq][j]))].hc /
+                                 (G[a].h * l);
+                        else
+                            w *= fv[static_cast<std::size_t>(a)].w[static_cast<std::size_t>(qs[iq][j])] * l;
+                    }
+                    // The cells the point reads along the spanned axes.
+                    std::array<std::vector<std::pair<int, Scalar>>, 2> cols;
+                    for (int j = 0; j < 2; ++j) {
+                        if (j >= m) {
+                            cols[static_cast<std::size_t>(j)] = {{0, Scalar(1)}};
+                            continue;
+                        }
+                        const int a = t[j];
+                        if ((b.axes >> a) & 1u) {
+                            const int pw = wrap(a, qs[iq][j]), shift = qs[iq][j] - pw;
+                            for (const auto& [e, sv] : pm[static_cast<std::size_t>(a)].points[static_cast<std::size_t>(pw)].edges)
+                                cols[static_cast<std::size_t>(j)].emplace_back(e + shift, sv);
+                        } else
+                            cols[static_cast<std::size_t>(j)] = {{b.p[a], Scalar(1)}};
+                    }
+                    for (const auto& c1 : cols[1])
+                        for (const auto& c0 : cols[0]) {
+                            int p[3] = {b.p[0], b.p[1], b.p[2]};
+                            p[t[0]] = c0.first;
+                            if (m == 2) p[t[1]] = c1.first;
+                            add(row, index_of(b.axes, p), w * c0.second * c1.second);
+                        }
+                }
+            }
+        } else
+        for (const auto& b : d.pairs) {
+            int t[2] = {0, 0};
+            tangential(b.nb, t);
+            const PetscInt row = index_of(b.axes, b.p);
+            const SbpFactor* f[2] = {nullptr, nullptr};
+            int R[2] = {0, 0};
+            for (int j = 0; j < m; ++j) {
+                const auto a = static_cast<std::size_t>(t[j]);
+                f[j] = ((b.axes >> t[j]) & 1u) ? &fe[a] : &fv[a];
+                R[j] = f[j]->radius;
+            }
+            const int span0 = 2 * R[0] + 1, span1 = m == 2 ? 2 * R[1] + 1 : 1;
+            for (int o1 = 0; o1 < span1; ++o1)
+                for (int o0 = 0; o0 < span0; ++o0) {
+                    const int off[2] = {o0, o1};
+                    Real w = 1;
+                    int p[3] = {b.p[0], b.p[1], b.p[2]};
+                    bool inside = true;
+                    for (int j = 0; j < m; ++j) {
+                        const int a = t[j];
+                        const SbpFactor& fj = *f[j];
+                        w *= fj.w[static_cast<std::size_t>(b.p[a] * (2 * R[j] + 1) + off[j])];
+                        p[a] = b.p[a] + off[j] - R[j];
+                        if (!G[a].periodic && (p[a] < 0 || p[a] >= fj.count)) inside = false;
+                    }
+                    if (w == 0) continue;
+                    if (!inside) throw Error("BoundaryHodgeStar: an SBP wall row reaches beyond the wall");
+                    add(row, index_of(b.axes, p), w);
+                }
+        }
+    } else if (options.scheme == HodgeScheme::Galerkin) {
+        const int q = options.quadrature_points > 0 ? options.quadrature_points : galerkin_default_points(geometry);
+        std::vector<double> gx, gw;
+        stag::detail::gauss_legendre(q, gx, gw);
+        const int nq = m == 1 ? q : q * q;
+        std::vector<Real> xi, J;
+        for (const auto& f : faces) {
+            int t[2] = {0, 0};
+            tangential(f.nb, t);
+            xi.assign(static_cast<std::size_t>(nq * n), 0);
+            std::vector<Real> s(static_cast<std::size_t>(nq * m)), w(static_cast<std::size_t>(nq));
+            for (int i = 0; i < nq; ++i) {
+                const int i0 = i % q, i1 = i / q;
+                s[i * m] = gx[i0];
+                w[i] = gw[i0];
+                if (m == 2) {
+                    s[i * m + 1] = gx[i1];
+                    w[i] *= gw[i1];
+                }
+                face_point(f, t, &s[i * m], &xi[i * n]);
+            }
+            ev.jacobian(xi, J);
+            Real h[2] = {1, 1};
+            widths(f, t, h);
+            const auto subs = subcells(f, t);
+            const int ns = static_cast<int>(subs.size());
+            std::vector<Real> M(static_cast<std::size_t>(ns * ns), 0);
+            for (int i = 0; i < nq; ++i) {
+                Real g[4] = {0, 0, 0, 0};
+                surface_metric(&J[i * n * n], n, t, m, g);
+                const Real det = det_small(g, m);
+                if (!(det > 0)) throw Error("BoundaryHodgeStar: the map is singular on a boundary face");
+                const Real area = std::sqrt(det) * h[0] * (m == 2 ? h[1] : 1) * w[i];
+                const Real* si = &s[i * m];
+                if (kc == 0) {
+                    std::vector<Real> phi(static_cast<std::size_t>(ns));
+                    for (int a = 0; a < ns; ++a) {
+                        Real v = 1;
+                        for (int j = 0; j < m; ++j) v *= ((a >> j) & 1) ? si[j] : 1 - si[j];
+                        phi[a] = v;
+                    }
+                    for (int a = 0; a < ns; ++a)
+                        for (int b = 0; b < ns; ++b) M[a * ns + b] += area * phi[a] * phi[b];
+                } else {
+                    // Edge basis: component j = (0 or 1) over 1 / h_j, weight (1 - s) or s across.
+                    const Real gi[4] = {g[3] / det, -g[1] / det, -g[2] / det, g[0] / det};
+                    Real W[4][2] = {};
+                    for (int e = 0; e < 4; ++e) {
+                        const int j = e / 2, o = e % 2;
+                        const Real across = o ? si[1 - j] : 1 - si[1 - j];
+                        W[e][j] = across / h[j];
+                    }
+                    for (int a = 0; a < 4; ++a)
+                        for (int b = 0; b < 4; ++b) {
+                            Real v = 0;
+                            for (int u = 0; u < 2; ++u)
+                                for (int z = 0; z < 2; ++z) v += W[a][u] * gi[u * 2 + z] * W[b][z];
+                            M[a * ns + b] += area * v;
+                        }
+                }
+            }
+            for (int a = 0; a < ns; ++a) {
+                const PetscInt ra = index_of(subs[a].axes, subs[a].p);
+                for (int b = 0; b < ns; ++b) add(ra, index_of(subs[b].axes, subs[b].p), M[a * ns + b]);
+            }
+        }
+    } else if (options.scheme == HodgeScheme::DiscreteGeometric) {
+        if (kc != 1 || n != 3) throw Error("boundary_mass: the discrete geometric boundary star is diagonal here");
+        // Corners and centre of every face cell, mapped in one batch.
+        std::vector<Real> xi(faces.size() * 5 * 3), x;
+        for (std::size_t c = 0; c < faces.size(); ++c) {
+            int t[2] = {0, 0};
+            tangential(faces[c].nb, t);
+            const Real s[5][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}, {0.5, 0.5}};
+            for (int v = 0; v < 5; ++v) face_point(faces[c], t, s[v], &xi[(c * 5 + v) * 3]);
+        }
+        ev.map(xi, x);
+        for (std::size_t c = 0; c < faces.size(); ++c) {
+            int t[2] = {0, 0};
+            tangential(faces[c].nb, t);
+            V3 X[5];
+            for (int v = 0; v < 5; ++v) X[v] = {x[(c * 5 + v) * 3], x[(c * 5 + v) * 3 + 1], x[(c * 5 + v) * 3 + 2]};
+            V3 nu = cross(sub(X[3], X[0]), sub(X[2], X[1]));
+            const Real len = std::sqrt(dot(nu, nu));
+            if (!(len > 0)) throw Error("BoundaryHodgeStar: a degenerate boundary face cell");
+            for (auto& v : nu) v /= len;
+            // Edges in the order of subcells(): along t0 at o = 0, 1; along t1 at o = 0, 1 (corner o0 + 2 o1).
+            const int ends[4][2] = {{0, 1}, {2, 3}, {0, 2}, {1, 3}};
+            V3 a[4], b[4];
+            Real tr[4], V = 0;
+            for (int e = 0; e < 4; ++e) {
+                a[e] = sub(X[ends[e][1]], X[ends[e][0]]);
+                const V3 mid{0.5 * (X[ends[e][0]][0] + X[ends[e][1]][0]), 0.5 * (X[ends[e][0]][1] + X[ends[e][1]][1]),
+                             0.5 * (X[ends[e][0]][2] + X[ends[e][1]][2])};
+                b[e] = cross(nu, sub(X[4], mid));
+                if (dot(a[e], b[e]) < 0)
+                    for (auto& v : b[e]) v = -v;
+                tr[e] = dot(a[e], b[e]);
+                if (!(tr[e] > 0))
+                    throw Error("BoundaryHodgeStar: a boundary face cell is too distorted for the discrete geometric "
+                                "star (a . b <= 0)");
+                V += tr[e] / 2;
+            }
+            Real M[16] = {};
+            for (int rr = 0; rr < 4; ++rr) {
+                V3 w[4];
+                for (int i = 0; i < 4; ++i) {
+                    const Real f = dot(a[rr], b[i]) / tr[rr];
+                    for (int u = 0; u < 3; ++u) w[i][u] = (b[i][u] - f * b[rr][u]) / V + (i == rr ? b[rr][u] / tr[rr] : 0);
+                }
+                for (int i = 0; i < 4; ++i)
+                    for (int j = 0; j < 4; ++j) M[i * 4 + j] += tr[rr] / 2 * dot(w[i], w[j]);
+            }
+            const auto subs = subcells(faces[c], t);
+            for (int i = 0; i < 4; ++i) {
+                const PetscInt ra = index_of(subs[i].axes, subs[i].p);
+                for (int j = 0; j < 4; ++j) add(ra, index_of(subs[j].axes, subs[j].p), M[i * 4 + j]);
+            }
+        }
+    } else if (options.scheme == HodgeScheme::MetricAveraged) {
+        if (kc != 1 || n != 3) throw Error("boundary_mass: the metric-averaged boundary star is diagonal here");
+        // Diagonal: one entry per (edge, face piece), at the centre of the
+        // reference box of the edge and its piece; cross terms at the face cell centres.
+        std::vector<Real> xi;
+        for (const auto& b : d.pairs) {
+            const int p = std::countr_zero(b.axes);
+            int t[2] = {0, 0};
+            tangential(b.nb, t);
+            const int qa = t[0] == p ? t[1] : t[0];
+            Real pt[3] = {0, 0, 0};
+            pt[b.nb] = G[b.nb].vertex(b.p[b.nb]);
+            pt[p] = 0.5 * (G[p].vertex(b.p[p]) + G[p].vertex(b.p[p] + 1));
+            const int i = b.p[qa];
+            const AxisGrid& g = G[qa];
+            const Real lo = (!g.periodic && i == 0) ? g.vertex(0) : g.centre(i - 1);
+            const Real hi = (!g.periodic && i == g.N) ? g.vertex(g.N) : g.centre(i);
+            pt[qa] = 0.5 * (lo + hi);
+            for (int a = 0; a < 3; ++a) xi.push_back(pt[a]);
+        }
+        const std::size_t np = d.pairs.size();
+        for (const auto& f : faces) {
+            int t[2] = {0, 0};
+            tangential(f.nb, t);
+            const Real s[2] = {0.5, 0.5};
+            Real pt[3] = {0, 0, 0};
+            face_point(f, t, s, pt);
+            for (int a = 0; a < 3; ++a) xi.push_back(pt[a]);
+        }
+        std::vector<Real> J;
+        ev.jacobian(xi, J);
+        for (std::size_t i = 0; i < np; ++i) {
+            const auto& b = d.pairs[i];
+            const int p = std::countr_zero(b.axes);
+            int t[2] = {0, 0};
+            tangential(b.nb, t);
+            const int tt[2] = {p, t[0] == p ? t[1] : t[0]};
+            Real g[4];
+            surface_metric(&J[i * 9], 3, tt, 2, g);
+            const Real det = det_small(g, 2);
+            if (!(det > 0)) throw Error("BoundaryHodgeStar: the map is singular on a boundary face");
+            const auto c = static_cast<std::size_t>(d.pair_cell[i]);
+            const Real v = d.piece_measure[i] / d.primal_measure[c] * std::sqrt(g[0] * g[3] / det);
+            const PetscInt row = d.offset + static_cast<PetscInt>(c) * r;
+            add(row, row, v);
+        }
+        for (std::size_t c = 0; c < faces.size(); ++c) {
+            int t[2] = {0, 0};
+            tangential(faces[c].nb, t);
+            Real g[4];
+            surface_metric(&J[(np + c) * 9], 3, t, 2, g);
+            const Real det = det_small(g, 2);
+            if (!(det > 0)) throw Error("BoundaryHodgeStar: the map is singular on a boundary face");
+            const Real kappa = -g[1] / std::sqrt(det);
+            const auto subs = subcells(faces[c], t);
+            for (int i = 0; i < 2; ++i)
+                for (int j = 2; j < 4; ++j) {
+                    const PetscInt a = index_of(subs[i].axes, subs[i].p), bb = index_of(subs[j].axes, subs[j].p);
+                    add(a, bb, kappa / 4);
+                    add(bb, a, kappa / 4);
+                }
+        }
+    } else {
+        throw Error("boundary_mass: not a cell scheme");
+    }
+
+    Mat A;
+    DECLIB_PETSC(MatCreate(comm, &A));
+    DECLIB_PETSC(MatSetSizes(A, d.local_size(), d.local_size(), PETSC_DETERMINE, PETSC_DETERMINE));
+    DECLIB_PETSC(MatSetType(A, type));
+    DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(ri.size()), ri.data(), ci.data()));
+    DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), ADD_VALUES));
+    return A;
+}
+
+} // namespace declib::detail

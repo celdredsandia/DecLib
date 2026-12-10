@@ -44,6 +44,8 @@ extensions = [
 ]
 
 source_suffix = {".rst": "restructuredtext", ".md": "markdown"}
+# Markdown pages write maths as $...$ and $$...$$ (also rendered by GitHub).
+myst_enable_extensions = ["dollarmath", "amsmath"]
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 templates_path = ["_templates"]
 

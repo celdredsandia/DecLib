@@ -27,9 +27,12 @@ namespace declib {
  * @brief A material coefficient evaluated at a point.
  *
  * Called with the physical coordinates @p x (length \f$n\f$); writes the
- * coefficient into @p values: one value for a scalar coefficient, or the
- * \f$n\f$ diagonal entries \f$K_1, \dots, K_n\f$ of a diagonal tensor.
- * Evaluated on the host. On periodic axes it is called with coordinates
+ * coefficient into @p values: one value for a scalar coefficient, the
+ * \f$n\f$ diagonal entries \f$K_1, \dots, K_n\f$ of a diagonal tensor, or
+ * the \f$n(n+1)/2\f$ entries of the upper triangle of a full symmetric
+ * tensor, row by row (\f$K_{11}, K_{12}, K_{22}\f$ in 2D;
+ * \f$K_{11}, K_{12}, K_{13}, K_{22}, K_{23}, K_{33}\f$ in 3D), in the
+ * physical frame. Evaluated on the host. On periodic axes it is called with coordinates
  * wrapped into the domain.
  */
 using CoefficientFunction = std::function<void(std::span<const Real> x, std::span<Real> values)>;
@@ -94,7 +97,7 @@ struct MaterialOptions {
     CoefficientAverage average = CoefficientAverage::Layered; ///< Diamond average.
     /// Member of each pair the coefficient acts in series along (Layered averages only).
     MaterialSeries series = MaterialSeries::Straight;
-    /// Reading of a diagonal tensor: FieldKind::OneForm or FieldKind::NMinusOneForm.
+    /// Reading of a tensor: FieldKind::OneForm or FieldKind::NMinusOneForm.
     FieldKind reading = FieldKind::OneForm;
     Quadrature quadrature{}; ///< Rule on each sub-box of a diamond (smooth coefficients).
 };
@@ -102,8 +105,9 @@ struct MaterialOptions {
 /**
  * @brief A positive coefficient field for the material Hodge star \f$\star_w = w \star\f$.
  *
- * A Material holds a scalar coefficient \f$w(x) > 0\f$, or a diagonal
- * tensor \f$\mathrm{diag}(K_1, \dots, K_n)\f$, on one Geometry, and gives
+ * A Material holds a scalar coefficient \f$w(x) > 0\f$, a diagonal
+ * tensor \f$\mathrm{diag}(K_1, \dots, K_n)\f$ or a full symmetric
+ * positive definite tensor \f$K(x)\f$, on one Geometry, and gives
  * the averaged value \f$\bar w_\sigma\f$ for every primal–dual pair
  * (pair_weights()). HodgeStar::create() multiplies its diagonal by those
  * values:
@@ -123,6 +127,27 @@ struct MaterialOptions {
  * In 2D both readings apply to degree-1 forms and give different stars, so
  * the reading is part of the material. A tensor material on a star with no
  * such axis (degrees 0 and \f$n\f$, or the wrong reading) throws.
+ *
+ * The components \f$K_i\f$ act along the grid lines (the grid frame):
+ * along the coordinate axes on a rectilinear grid, and along the unit
+ * tangents of the coordinate lines \f$R = J\,\mathrm{diag}(|J e_i|)^{-1}\f$
+ * on an orthogonal mapped geometry (Geometry::is_orthogonal()), where every
+ * Hodge star reads the tensor as \f$R\,\mathrm{diag}(K)\,R^T\f$. On a
+ * non-orthogonal mapped geometry they are Cartesian components.
+ *
+ * **Full tensors.** A full symmetric tensor (\f$n(n+1)/2\f$ components,
+ * \f$n \ge 2\f$, Cartesian components) couples the axes. The diagonal
+ * star takes it only where it is diagonal in the grid frame
+ * (\f$R^T K R\f$ diagonal at every quadrature point, up to a relative
+ * \f$10^{-8}\f$), as the diagonal tensor of its diagonal entries;
+ * elsewhere pair_weights() throws TypeError. The Galerkin, discrete geometric and
+ * metric-averaged stars (HodgeScheme) apply it to the physical vector
+ * proxy of the form of its reading: \f$D = K E\f$ for the OneForm
+ * reading (\f$E\f$ a straight 1-form), \f$H = K B\f$ for the
+ * NMinusOneForm reading (\f$B\f$ a straight \f$(n-1)\f$-form). Its
+ * reciprocal() is the matrix inverse \f$K^{-1}\f$. matrix() turns
+ * evaluated values into the \f$n \times n\f$ matrix of any kind of
+ * coefficient.
  *
  * Coefficients are given per point (from_function()) or per primal
  * \f$n\f$-cell (from_cells(), piecewise constant; the usual way to give
@@ -145,7 +170,9 @@ public:
      * @brief A coefficient given at every point.
      * @param geometry The geometry it lives on.
      * @param f The coefficient, @p components values per point.
-     * @param components 1 (scalar) or \f$n\f$ (diagonal tensor).
+     * @param components 1 (scalar), \f$n\f$ (diagonal tensor) or
+     *        \f$n(n+1)/2\f$ (full symmetric tensor, upper triangle row by
+     *        row; \f$n \ge 2\f$).
      * @param options Average, tensor reading and quadrature.
      * @throws TypeError for another number of components or a reading other
      *         than OneForm and NMinusOneForm.
@@ -169,7 +196,8 @@ public:
      * @brief A coefficient given by the values of a 0-form.
      *
      * @p values is a scalar 0-form (or one valued in a trivial bundle of
-     * rank \f$n\f$, for a diagonal tensor), on any structured mesh that
+     * rank \f$n\f$ for a diagonal tensor, or of rank \f$n(n+1)/2\f$ for a
+     * full symmetric tensor), on any structured mesh that
      * covers the domain of @p geometry. Hosted on the dual complex its
      * values sit at the centres of the primal \f$n\f$-cells and the material
      * is piecewise constant per cell of that mesh (as from_cells()); hosted
@@ -178,7 +206,8 @@ public:
      * mesh of @p geometry or a coarser one whose cells are unions of its
      * cells, so that one coefficient serves every level of a refinement
      * study. Collective over the communicator of @p values.
-     * @throws TypeError if @p values is not a 0-form with 1 or \f$n\f$ components.
+     * @throws TypeError if @p values is not a 0-form with 1, \f$n\f$ or
+     *         \f$n(n+1)/2\f$ components.
      */
     [[nodiscard]] static std::shared_ptr<const Material> from_form(std::shared_ptr<const Geometry> geometry,
                                                                    const Form& values, const Options& options = {});
@@ -199,21 +228,26 @@ public:
      * @brief The coefficient at the centre of every primal \f$n\f$-cell of @p M, as a 0-form.
      *
      * A 0-form hosted on the dual complex (scalar, or valued in a trivial
-     * bundle of rank \f$n\f$ for a tensor), not inverted for reciprocal().
+     * bundle of rank components() for a tensor), not inverted for reciprocal().
      * Save it with CheckpointFile::save() to plot it or to read it back with
      * from_checkpoint().
      */
     [[nodiscard]] Form cell_values(const DiscreteManifold& M) const;
 
-    /// @brief The material of \f$1/w\f$: pair weights exactly \f$1/\bar w\f$ (componentwise for tensors).
+    /// @brief The material of \f$1/w\f$: pair weights exactly \f$1/\bar w\f$ (componentwise for
+    /// diagonal tensors, the matrix inverse for full tensors).
     [[nodiscard]] std::shared_ptr<const Material> reciprocal() const;
 
     /// @brief The geometry the material lives on.
     [[nodiscard]] const Geometry& geometry() const noexcept { return *geometry_; }
-    /// @brief 1 for a scalar, \f$n\f$ for a diagonal tensor.
+    /// @brief Number of components of a full symmetric tensor in dimension @p n: \f$n(n+1)/2\f$.
+    [[nodiscard]] static constexpr int full_tensor_components(int n) noexcept { return n * (n + 1) / 2; }
+    /// @brief 1 for a scalar, \f$n\f$ for a diagonal tensor, \f$n(n+1)/2\f$ for a full tensor.
     [[nodiscard]] int components() const noexcept { return components_; }
-    /// @brief True for a diagonal tensor (components() > 1).
+    /// @brief True for a diagonal or full tensor (components() > 1).
     [[nodiscard]] bool is_tensor() const noexcept { return components_ > 1; }
+    /// @brief True for a full symmetric tensor (\f$n(n+1)/2\f$ components, \f$n \ge 2\f$).
+    [[nodiscard]] bool is_full_tensor() const noexcept { return full_; }
     /// @brief True if given per primal \f$n\f$-cell (from_cells()).
     [[nodiscard]] bool is_piecewise_constant() const noexcept { return piecewise_constant_; }
     /// @brief True if this is a reciprocal().
@@ -232,6 +266,22 @@ public:
     [[nodiscard]] const CoefficientFunction& function() const noexcept { return f_; }
 
     /**
+     * @brief The \f$n \times n\f$ coefficient matrix of values written by evaluate().
+     *
+     * Writes \f$w I\f$ for a scalar, \f$\mathrm{diag}(K_1, \dots, K_n)\f$
+     * for a diagonal tensor and the symmetric matrix of the upper triangle
+     * for a full tensor, row-major into @p K (\f$n^2\f$ values), inverted
+     * for a reciprocal() (the matrix inverse). The stars that accept full
+     * tensors read every coefficient through it.
+     * @throws Error unless @p values has components() finite entries forming
+     *         a symmetric positive definite matrix.
+     */
+    void matrix(std::span<const Real> values, std::span<Real> K) const;
+
+    /// @brief evaluate() at @p x followed by matrix().
+    void matrix_at(std::span<const Real> x, std::span<Real> K) const;
+
+    /**
      * @brief Averaged values \f$\bar w_\sigma\f$ on every pair of one family of strata.
      *
      * @param ks Dimension of the primal cells of the pairs (the primal
@@ -241,7 +291,9 @@ public:
      *        average and the axis of a tensor component).
      * @return A CellField on the primal \f$ks\f$-cells, ghosted like Geometry::measure().
      * @throws TypeError for a tensor material on pairs with no proxy axis
-     *         for its reading.
+     *         for its reading, for a full tensor that is not diagonal in the
+     *         grid frame, and on geometries without materials for the
+     *         diagonal star (non-orthogonal mapped geometries).
      */
     [[nodiscard]] const CellField& pair_weights(int ks, Complex straight_host) const;
 
@@ -255,6 +307,7 @@ private:
     std::shared_ptr<const Geometry> geometry_;
     CoefficientFunction f_;
     int components_;
+    bool full_ = false;
     bool piecewise_constant_;
     Options options_;
     bool reciprocal_;

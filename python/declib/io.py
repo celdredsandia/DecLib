@@ -137,8 +137,10 @@ class CheckpointFile:
         :class:`~declib.geometry.AnalyticGeometry` comes back as that geometry
         when its ``map`` (and optionally ``jacobian``) is passed again, with
         the signatures of :class:`~declib.geometry.AnalyticGeometry` (the map
-        is checked against the saved mesh), and otherwise as the degree-2
-        :class:`~declib.geometry.PolynomialGeometry` of its saved coordinates.
+        is checked against the saved mesh), and otherwise as the
+        :class:`~declib.geometry.PolynomialGeometry` of its checkpoint degree
+        (``AnalyticGeometry(checkpoint_degree=...)``, 2 by default: the
+        interpolant of its saved coordinates).
         Mirror of :cpp:func:`declib::CheckpointFile::load_manifold`.
 
         Raises

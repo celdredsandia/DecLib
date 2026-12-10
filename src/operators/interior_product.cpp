@@ -59,7 +59,8 @@ public:
 protected:
     PetscObjectState cache_key() const override
     {
-        return X_->state() + (ref_ ? ref_->state() : 0) + (layout_ ? layout_->state() : 0);
+        const Form* car = kernel_->carrier();
+        return X_->state() + (ref_ ? ref_->state() : 0) + (layout_ ? layout_->state() : 0) + (car ? car->state() : 0);
     }
 
 private:
@@ -129,7 +130,8 @@ public:
 private:
     Mat matrix() const
     {
-        const PetscObjectState s = Xdir_->state() + alpha_->state();
+        const Form* car = kernel_->carrier();
+        const PetscObjectState s = Xdir_->state() + alpha_->state() + (car ? car->state() : 0);
         if (!A_ || s != seen_) {
             MatDestroy(&A_);
             A_ = kernel_->assemble_in_vector(*alpha_, MATAIJKOKKOS, Xdir_);
@@ -191,6 +193,18 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         throw Error("ExtrusionScheme: velocity_order must be 2, 4 or 6");
     if (options.upwind_switch != UpwindSwitch::Sign && !(options.switch_width > 0))
         throw Error("ExtrusionScheme: a smooth upwind switch needs a positive switch_width");
+    if (options.bound != FaceBound::None && options.reconstruction == Reconstruction::Centered)
+        throw TypeError("ExtrusionScheme: a face bound needs an upwind-biased reconstruction (upwind, WENO3 or WENO5); "
+                        "the centered one cannot keep it");
+    if (!(options.bound_kappa >= 1)) throw Error("ExtrusionScheme: bound_kappa must be at least 1");
+    if (!(options.ratio_band > 0)) throw Error("ExtrusionScheme: ratio_band must be positive");
+    if (!(options.ratio_relaxation >= 0)) throw Error("ExtrusionScheme: ratio_relaxation must not be negative");
+    if (options.stencil != ExtrusionStencil::Pencil) {
+        if (options.bound != FaceBound::None)
+            throw TypeError("ExtrusionScheme: block stencils do not support face bounds");
+        if (options.upwind_switch != UpwindSwitch::Sign && options.reconstruction != Reconstruction::Centered)
+            throw TypeError("ExtrusionScheme: block stencils need the sign upwind switch");
+    }
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
 
@@ -224,6 +238,11 @@ std::string ExtrusionScheme::name() const
         if (options_.upwind_switch == UpwindSwitch::Tanh) s += "-tanh";
         if (options_.upwind_switch == UpwindSwitch::Algebraic) s += "-algebraic";
     }
+    if (options_.bound == FaceBound::Positive) s += "-positive";
+    if (options_.ratio_bounds == RatioBounds::Global) s += "-ratio-global";
+    if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
+    if (options_.stencil == ExtrusionStencil::Block) s += "-block";
+    if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
     return s;
 }
 
@@ -244,6 +263,14 @@ int ExtrusionScheme::stencil_width() const noexcept
     int recon = 1;
     if (options_.reconstruction == Reconstruction::WENO3) recon = 2;
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
+    // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
+    // blocks of the directional candidates twice as far.
+    if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
+    if (options_.stencil == ExtrusionStencil::Directional) {
+        recon = 2;
+        if (options_.reconstruction == Reconstruction::WENO3) recon = 3;
+        if (options_.reconstruction == Reconstruction::WENO5) recon = 5;
+    }
     // The velocity stencils reach order / 2 cells; above order 2 the product
     // correction also reads them at the neighbouring targets.
     const int velocity = options_.velocity_order / 2 + (options_.velocity_order > 2 ? 1 : 0);
@@ -252,8 +279,10 @@ int ExtrusionScheme::stencil_width() const noexcept
 
 // ---------------------------------------------------------------- interior product
 
-InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme)
-    : vector_space_(std::move(vector_space)), form_space_(std::move(form_space)), scheme_(std::move(scheme))
+InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+                                 MixingRatio mixing_ratio)
+    : vector_space_(std::move(vector_space)), form_space_(std::move(form_space)), scheme_(std::move(scheme)),
+      mixing_ratio_(mixing_ratio)
 {
     const DiscreteManifold& M = form_space_->manifold();
     if (&vector_space_->manifold() != &M) throw TypeError("InteriorProduct: spaces on different manifolds");
@@ -272,10 +301,31 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     range_ = M.space(FormType{t.degree - 1, t.orientation, t.bundle});
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
     const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
-    kernel_ = std::make_shared<const detail::InteriorKernel>(detail::make_interior_kernel(
+    auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_), e ? e->options().weno_epsilon : Real(1),
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
-        e ? e->options().switch_width : Real(0)));
+        e ? e->options().switch_width : Real(0),
+        !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
+        : e->options().stencil == ExtrusionStencil::Block ? 1
+                                                            : 2));
+    if (e) {
+        const ExtrusionOptions& o = e->options();
+        detail::IxLimiter lim;
+        lim.bound = o.bound == FaceBound::Positive ? detail::BoundPositive : detail::BoundNone;
+        lim.kappa = o.bound_kappa;
+        switch (o.ratio_bounds) {
+        case RatioBounds::Local: lim.ratio = detail::RatioLocal; break;
+        case RatioBounds::Global: lim.ratio = detail::RatioGlobal; break;
+        case RatioBounds::Relaxed: lim.ratio = detail::RatioRelaxed; break;
+        }
+        lim.lo = mixing_ratio_.lower;
+        lim.hi = mixing_ratio_.upper;
+        lim.c = o.ratio_band;
+        lim.relax = o.ratio_relaxation;
+        lim.carrier = mixing_ratio_.carrier;
+        kernel->set_limiter(lim);
+    }
+    kernel_ = std::move(kernel);
 }
 
 std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
@@ -283,8 +333,44 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
 {
     if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
     return std::shared_ptr<const InteriorProduct>(
-        new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme)));
+        new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}));
 }
+
+std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
+                                                               std::shared_ptr<const InteriorScheme> scheme,
+                                                               MixingRatio mixing_ratio)
+{
+    if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
+    if (mixing_ratio.carrier) {
+        const FormType& t = form_space->type();
+        const int n = form_space->manifold().dimension();
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
+        bool open = false;
+        {
+            DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+            DECLIB_PETSC(DMStagGetBoundaryTypes(form_space->dm(), &bt[0], &bt[1], &bt[2]));
+            for (int a = 0; a < n; ++a)
+                if (bt[a] != DM_BOUNDARY_PERIODIC) open = true;
+        }
+        if (form_space->cells().complex != Complex::Primal && open)
+            throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) is not supported");
+        if (!mixing_ratio.carrier->space().same_type_as(*form_space) ||
+            &mixing_ratio.carrier->space().manifold() != &form_space->manifold())
+            throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
+                            to_string(t));
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
+        if (!e || e->options().reconstruction == Reconstruction::Centered)
+            throw TypeError("InteriorProduct: a mixing ratio needs an upwind or WENO ExtrusionScheme");
+        if (!(mixing_ratio.lower <= mixing_ratio.upper))
+            throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
+    }
+    return std::shared_ptr<const InteriorProduct>(
+        new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio));
+}
+
+const MixingRatio& InteriorProduct::mixing_ratio() const noexcept { return mixing_ratio_; }
 
 VectorRepresentation InteriorProduct::representation() const noexcept { return representation_; }
 

@@ -412,7 +412,7 @@ class Form:
         return out
 
     def set_boundary_values(self, region: BoundaryRegion | Form, omega: Callable | None = None,
-                            order: int = 4, kind: FieldKind = FieldKind.COMPONENTS) -> None:
+                            order: int = 4, kind: FieldKind = FieldKind.COMPONENTS, scheme=None) -> None:
         """Prescribe natural boundary data on the extended dual boundary cells.
 
         Only forms hosted on the dual complex take boundary data. Operators
@@ -426,6 +426,12 @@ class Form:
           ``self.space.boundary_space()``; :meth:`boundary_values` gives it
           back.
 
+        With ``scheme`` (a :class:`~declib.operators.HodgeScheme` or
+        :class:`~declib.operators.HodgeOptions`) the data are reduced as the
+        Hodge stars of that scheme read them: the de Rham map for every scheme
+        but the SBP variant of the high-order star, whose data are
+        norm-weighted values (see :func:`~declib.operators.star_reduction`).
+
         Mirror of :cpp:func:`declib::Form::set_boundary_values`.
         """
         if isinstance(region, Form):
@@ -433,6 +439,10 @@ class Form:
             return
         if omega is None:
             raise TypeError("set_boundary_values needs a region and a function, or a boundary form")
+        if scheme is not None:
+            from .operators import _hodge
+            self._impl.set_boundary_values_scheme(region._impl, omega, order, kind.value, _hodge(scheme))
+            return
         self._impl.set_boundary_values(region._impl, omega, order, kind.value)
 
     def boundary_values(self) -> Form:

@@ -14,6 +14,7 @@
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "stag/cell_field.hpp"
+#include "stag/diamond_average.hpp"
 #include "stag/reference_grid.hpp"
 
 namespace declib::stag {
@@ -36,14 +37,9 @@ RectilinearGeometry<Dim>::RectilinearGeometry(std::shared_ptr<const Topology<Dim
         if (options_.lengths[a] == 0) options_.lengths[a] = 1;
         if (options_.lengths[a] < 0) throw Error("RectilinearGeometry: lengths must be positive");
         const bool periodic = topology_->periodic(a);
-        if (periodic) options_.uniform[a] = Complex::Primal;
-        AxisGrid& g = axes_[a];
-        g.N = static_cast<int>(topology_->options().cells[a]);
-        g.periodic = periodic;
-        g.uniform = options_.uniform[a];
-        g.origin = options_.origin[a];
-        g.length = options_.lengths[a];
-        g.h = g.length / static_cast<Real>(g.dual_uniform() ? g.N + 1 : g.N);
+        if (periodic) options_.layout[a] = AxisLayout::UniformPrimal;
+        axes_[a] = AxisGrid::make(static_cast<int>(topology_->options().cells[a]), periodic, options_.layout[a],
+                                  options_.origin[a], options_.lengths[a]);
     }
 }
 
@@ -77,9 +73,9 @@ Real RectilinearGeometry<Dim>::origin(int axis) const
 }
 
 template <int Dim>
-Complex RectilinearGeometry<Dim>::uniform_complex(int axis) const
+AxisLayout RectilinearGeometry<Dim>::layout(int axis) const
 {
-    return options_.uniform.at(axis);
+    return axes_.at(axis).layout;
 }
 
 template <int Dim>
@@ -182,162 +178,13 @@ void RectilinearGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const
 
 // One point of the 1D rule along an axis of a diamond: coordinate, weight
 // and the primal element (cell) index whose interior holds it.
-struct AxisPoint {
-    double x;
-    double w;
-    int cell;
-};
-
 template <int Dim>
 std::unique_ptr<CellField> RectilinearGeometry<Dim>::pair_average(const Material& material, int ks,
                                                               Complex straight_host) const
 {
     if (&material.geometry() != this) throw TypeError("Material: the material lives on another geometry");
-    if (ks < 0 || ks > Dim) throw Error("Material::pair_weights: cell dimension out of range");
-    const bool pwc = material.is_piecewise_constant();
-    const int ncomp = material.components();
-    const CoefficientAverage avg = material.average();
-
-    const int npts = pwc ? 1 : std::max(1, (material.quadrature().order + 2) / 2);
-    std::vector<double> qx, qw;
-    gauss_legendre(npts, qx, qw);
-
-    auto field = std::make_unique<detail::StagCellField>(topology_->create_compatible_dm(ks, 1),
-                                                         CellSet{Complex::Primal, ks}, 1);
-    const auto layout = detail::local_layout(field->dm());
-    const auto slots = detail::slots_of(field->dm(), Dim);
-    const auto& cells = topology_->options().cells;
-
-    auto wrap = [&](int ax, double x) {
-        if (!topology_->periodic(ax)) return x;
-        const double L = length(ax);
-        double t = std::fmod(x - origin(ax), L);
-        if (t < 0) t += L;
-        return origin(ax) + t;
-    };
-
-    PetscScalar* a;
-    DECLIB_PETSC(VecGetArray(field->local_vec(), &a));
-    std::vector<Real> xv(Dim), vals(static_cast<std::size_t>(ncomp));
-    for (const auto& s : topology_->strata(CellSet{Complex::Primal, ks})) {
-        const int slot = slots.s[detail::stratum_index(s.axes, Dim)][0];
-        // Axes of the cell holding the straight form (tensor reading), and the
-        // axes the coefficient acts in series along (harmonic for Layered).
-        const unsigned straight_axes = straight_host == Complex::Primal ? s.axes : complement(s.axes, Dim);
-        const unsigned along =
-            material.series() == MaterialSeries::Straight ? straight_axes : complement(straight_axes, Dim);
-        int comp = 0;
-        if (ncomp > 1) {
-            const unsigned m = material.reading() == FieldKind::OneForm ? straight_axes : complement(straight_axes, Dim);
-            if (std::popcount(m) != 1)
-                throw TypeError("Material: a diagonal tensor read as " +
-                                std::string(material.reading() == FieldKind::OneForm ? "a 1-form" : "an (n-1)-form") +
-                                " does not apply to the star on these cells (degree " + std::to_string(ks) +
-                                "); use a scalar coefficient");
-            comp = std::countr_zero(m);
-        }
-        auto value_at = [&](const double* x, const int* cell) {
-            for (int ax = 0; ax < Dim; ++ax) {
-                if (pwc) {
-                    int c = cell[ax];
-                    const int N = static_cast<int>(cells[ax]);
-                    if (topology_->periodic(ax)) c = ((c % N) + N) % N;
-                    xv[ax] = axes_[ax].centre(c);
-                } else {
-                    xv[ax] = wrap(ax, x[ax]);
-                }
-            }
-            std::fill(vals.begin(), vals.end(), 0);
-            material.evaluate(std::span<const Real>(xv), std::span<Real>(vals));
-            const Real v = vals[comp];
-            if (!(v > 0) || !std::isfinite(v))
-                throw Error("Material: the coefficient must be positive and finite, got " + std::to_string(v));
-            return v;
-        };
-
-        const auto& g = layout;
-        std::array<std::vector<AxisPoint>, 3> pts;
-        for (int k = g.g0[2]; k < g.g0[2] + g.gn[2]; ++k)
-            for (int j = g.g0[1]; j < g.g0[1] + g.gn[1]; ++j)
-                for (int i = g.g0[0]; i < g.g0[0] + g.gn[0]; ++i) {
-                    const int idx[3] = {i, j, k};
-                    bool empty = false;
-                    double centre[3] = {0, 0, 0};
-                    for (int ax = 0; ax < Dim; ++ax) {
-                        const AxisGrid& ag = axes_[ax];
-                        const double xi = ag.vertex(idx[ax]);
-                        const int N = static_cast<int>(cells[ax]);
-                        auto& p = pts[ax];
-                        p.clear();
-                        auto add = [&](double lo, double hi, int cell) {
-                            for (int q = 0; q < npts; ++q) p.push_back({lo + qx[q] * (hi - lo), qw[q] * (hi - lo), cell});
-                        };
-                        if ((s.axes >> ax) & 1u) {
-                            // The primal cell spans [x_i, x_{i+1}].
-                            const double xn = ag.vertex(idx[ax] + 1);
-                            centre[ax] = 0.5 * (xi + xn);
-                            if (!topology_->periodic(ax) && (idx[ax] < 0 || idx[ax] >= N)) empty = true;
-                            else add(xi, xn, idx[ax]);
-                        } else {
-                            // The dual cell spans [c_{i-1}, c_i], cut at the boundary.
-                            centre[ax] = xi;
-                            const bool per = topology_->periodic(ax);
-                            if (per || (idx[ax] >= 1 && idx[ax] <= N)) add(ag.centre(idx[ax] - 1), xi, idx[ax] - 1);
-                            if (per || (idx[ax] >= 0 && idx[ax] <= N - 1)) add(xi, ag.centre(idx[ax]), idx[ax]);
-                            if (p.empty()) empty = true;
-                        }
-                    }
-                    Real result = 1;
-                    if (!empty) {
-                        if (avg == CoefficientAverage::Point && !pwc) {
-                            const int dummy[3] = {0, 0, 0};
-                            result = value_at(centre, dummy);
-                        } else {
-                            // Enumerate the tensor rule, "along" axes in the outer loop.
-                            int no = 1, ni = 1;
-                            for (int ax = 0; ax < Dim; ++ax) ((along >> ax) & 1u ? no : ni) *= static_cast<int>(pts[ax].size());
-                            double sum_w = 0, sum_wv = 0, sum_wiv = 0; // arithmetic and harmonic over all
-                            double out_w = 0, out_wiv = 0;            // Layered: harmonic of inner means
-                            for (int o = 0; o < no; ++o) {
-                                double in_w = 0, in_wv = 0;
-                                for (int in = 0; in < ni; ++in) {
-                                    double x[3], w = 1;
-                                    int cell[3] = {0, 0, 0};
-                                    int ro = o, ri = in;
-                                    for (int ax = 0; ax < Dim; ++ax) {
-                                        const int m = static_cast<int>(pts[ax].size());
-                                        int& r = (along >> ax) & 1u ? ro : ri;
-                                        const AxisPoint& ap = pts[ax][r % m];
-                                        r /= m;
-                                        x[ax] = ap.x;
-                                        w *= ap.w;
-                                        cell[ax] = ap.cell;
-                                    }
-                                    const double v = value_at(x, cell);
-                                    sum_w += w;
-                                    sum_wv += w * v;
-                                    sum_wiv += w / v;
-                                    in_w += w;
-                                    in_wv += w * v;
-                                }
-                                const double inner = in_wv / in_w;
-                                out_w += in_w;
-                                out_wiv += in_w / inner;
-                            }
-                            switch (avg) {
-                            case CoefficientAverage::Point: // piecewise constant: mean of the cells at the centre
-                            case CoefficientAverage::Arithmetic: result = sum_wv / sum_w; break;
-                            case CoefficientAverage::Harmonic: result = sum_w / sum_wiv; break;
-                            case CoefficientAverage::Layered: result = out_w / out_wiv; break;
-                            }
-                        }
-                        if (material.is_reciprocal()) result = 1 / result;
-                    }
-                    a[layout.index(i, j, k, slot)] = result;
-                }
-    }
-    DECLIB_PETSC(VecRestoreArray(field->local_vec(), &a));
-    return field;
+    return detail::diamond_average<Dim>(*topology_, axes_, material, ks, straight_host,
+                                        detail::IdentityDiamondMap<Dim>{});
 }
 
 template <int Dim>

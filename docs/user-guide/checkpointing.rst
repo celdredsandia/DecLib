@@ -76,7 +76,11 @@ map itself, which is code. Pass the map (and its Jacobian, if any) to
 map does not reproduce the saved mesh. Without the map, the mesh comes back
 as the degree-2 :cpp:class:`~declib::stag::PolynomialGeometry` interpolating
 the saved coordinates (the images of the reference midpoints of every primal
-cell), with the same reference grid and dual placement, so a file can be
+cell), with the same reference grid and dual placement. An analytic geometry
+built with a ``checkpoint_degree`` of 3 to 5 also saves the nodes of its
+interpolant of that degree, and comes back as that polynomial geometry
+instead, so that a reloaded mesh keeps the accuracy of the order-6 Galerkin
+star (:ref:`mgd-hodge-star`). Either way a file can be
 read without the code that wrote it (forms load into it unchanged; the
 geometry differs from the map by the interpolation error). Passing a map for
 a non-analytic mesh, or a Jacobian without a map, throws ``TypeError``.
@@ -196,8 +200,9 @@ the datasets of the HDF5 file without copying them:
 
 - every 2D or 3D mesh becomes a co-rectilinear grid (``2DCoRectMesh`` or
   ``3DCoRectMesh``), or a rectilinear grid listing its vertex planes
-  (``2DRectMesh`` or ``3DRectMesh``) when an axis has uniform dual cells,
-  or, for a mapped geometry, a curvilinear grid (``2DSMesh`` or
+  (``2DRectMesh`` or ``3DRectMesh``) when an axis has uniform dual cells
+  or the map is separable (:cpp:func:`declib::stag::AnalyticGeometry::separable`),
+  or, for any other mapped geometry, a curvilinear grid (``2DSMesh`` or
   ``3DSMesh``) whose points are the saved vertex coordinates (curved cells
   are drawn with straight edges between their vertices), with a temporal
   collection when any of its forms is a time series;
@@ -250,8 +255,9 @@ the library knows is refused; files of version 1, which predate the
 ``uniform`` attribute, load with uniform primal cells. In short:
 
 - ``/meshes/<mesh>`` is a group whose attributes describe the mesh: cells,
-  boundaries, lengths, origin, the complex with uniform cells per axis
-  (``uniform``), mapping, and the decomposition that wrote it; a mapped
+  boundaries, lengths, origin, the layout of each axis (``uniform``:
+  ``primal``, ``dual``, ``shifted_dual`` or ``shifted_both``; a reader that
+  meets a value it does not know reports it), mapping, and the decomposition that wrote it; a mapped
   mesh adds ``orthogonal``, ``map_checksum``, ``dual_placement``
   (``"reference_centre"`` or ``"barycentric"``) and a subgroup
   ``coordinates`` with the physical coordinates of every primal cell's
@@ -259,7 +265,10 @@ the library knows is refused; files of version 1, which predate the
   last plane is the image of plane :math:`N`, not a copy of plane 0); a
   polynomial mesh also has ``degree`` and a dataset ``nodes`` of shape
   (:math:`pN_z+1`, :math:`pN_y+1`, :math:`pN_x+1`, n) with all its
-  coordinate nodes;
+  coordinate nodes; a separable analytic map adds ``separable`` (1) and
+  ``vertex_planes_x``, ``vertex_planes_y``, ``vertex_planes_z``, the
+  physical coordinates of its vertex planes (it reloads as any analytic
+  mesh: the map passed to ``load_manifold()`` is not known to be separable);
 - ``/forms/<form>`` is a group whose attributes give the form's mesh and
   type, with one dataset per stratum named after the primal cells that
   store the values (``vertex``, ``edge_x``, ..., ``face_xy``, ...,

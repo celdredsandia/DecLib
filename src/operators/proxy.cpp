@@ -66,10 +66,23 @@ bool invert_small(const std::vector<Real>& A, int m, std::vector<Real>& out)
 // or the reference vector) to the physical proxy at a point with Jacobian J:
 // the inverse transpose of the k-th compound matrix of J for components
 // (J^{-T} for OneForm), and J / det J for NMinusOneForm.
-std::vector<Real> piola(const Real* J, int n, int k, FieldKind kind)
+// On an orthogonal map (`orthogonal`), J^{-T} = J diag(h)^{-2} is explicit
+// and the inverse transpose of the compound matrix is the compound matrix of
+// J^{-T}, so no system is solved and det J = prod h.
+std::vector<Real> piola(const Real* J, int n, int k, FieldKind kind, bool orthogonal)
 {
     const unsigned all = (1u << n) - 1u;
-    const Real det = stag::detail::minor_det(J, n, all, all);
+    Real h2[3] = {1, 1, 1};
+    if (orthogonal)
+        for (int a = 0; a < n; ++a) {
+            h2[a] = 0;
+            for (int i = 0; i < n; ++i) h2[a] += J[i * n + a] * J[i * n + a];
+        }
+    Real det = 1;
+    if (orthogonal)
+        for (int a = 0; a < n; ++a) det *= std::sqrt(h2[a]);
+    else
+        det = stag::detail::minor_det(J, n, all, all);
     if (kind == FieldKind::NMinusOneForm) {
         std::vector<Real> M(static_cast<std::size_t>(n * n));
         for (int i = 0; i < n * n; ++i) M[static_cast<std::size_t>(i)] = J[i] / det;
@@ -79,6 +92,18 @@ std::vector<Real> piola(const Real* J, int n, int k, FieldKind kind)
     for (unsigned m = 0; m <= all; ++m)
         if (std::popcount(m) == k) sets.push_back(m);
     const int m = static_cast<int>(sets.size());
+    if (orthogonal) {
+        if (!(det > 0) || !std::isfinite(det)) throw Error("ProxyReconstruction: singular Jacobian of the map");
+        Real JiT[9];
+        for (int i = 0; i < n; ++i)
+            for (int a = 0; a < n; ++a) JiT[i * n + a] = J[i * n + a] / h2[a];
+        std::vector<Real> M(static_cast<std::size_t>(m * m));
+        for (int r = 0; r < m; ++r)
+            for (int c = 0; c < m; ++c)
+                M[static_cast<std::size_t>(r * m + c)] =
+                    k == 0 ? Real(1) : stag::detail::minor_det(JiT, n, sets[r], sets[c]);
+        return M;
+    }
     std::vector<Real> C(static_cast<std::size_t>(m * m)), Ci;
     for (int r = 0; r < m; ++r)
         for (int c = 0; c < m; ++c)
@@ -189,7 +214,7 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
         }
         for (std::size_t t = 0; t < piolas.size(); ++t) {
             for (auto& v : Jsum[t]) v /= cnt[t];
-            piolas[t] = piola(Jsum[t].data(), n, k, kind);
+            piolas[t] = piola(Jsum[t].data(), n, k, kind, mapped->is_orthogonal());
         }
     }
 
@@ -235,8 +260,20 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
                         int p0 = e, p1 = e;
                         if (at == ProxyLocation::Cells) {
                             if (!spans) p1 = e + 1;
-                            else if (open && G[a].dual_uniform() && (e == 0 || e == N[a] - 1) && N[a] > 1)
-                                p1 = e == 0 ? 1 : e - 1; // the dual vertex lies h from the boundary, off the centre
+                            else if (open && G[a].irregular() && N[a] > 1) {
+                                // Next to the walls of an irregular axis the dual vertex can
+                                // lie off the centre of its cell: interpolate towards it.
+                                Real lo, hi;
+                                sd::cell_extent(G[a], e, extends, !primal, false, lo, hi);
+                                const Real x = G[a].centre(e), mid = Real(0.5) * (lo + hi);
+                                if (std::abs(x - mid) > Real(1e-12) * G[a].h) {
+                                    // The neighbour towards it, or the other one at a wall
+                                    // (linear extrapolation).
+                                    p1 = x > mid ? e + 1 : e - 1;
+                                    if (p1 < 0) p1 = e + 1;
+                                    if (p1 > static_cast<int>(N[a]) - 1) p1 = e - 1;
+                                }
+                            }
                         } else if (spans) {
                             p0 = e - 1;
                             if (open && e == 0) p0 = 0;

@@ -1,0 +1,40 @@
+
+uniform_primal, order 4/2: block 3 points x 4 nodes, 0 free parameters
+  Hc (points; wall point first): [0.111111 0.875    1.013889]
+  Hn (nodes; wall node first):   [0.354167 1.229167 0.895833 1.020833]
+  Poisson dirichlet: N=256 error 1.6e-07, rates [3.06 3.03 3.02]
+  Poisson neumann  : N=256 error 1.5e-07, rates [3.04 3.03 3.01]
+  K symmetric: 3e-14, smallest eigenvalue 7.3e-15 (constants); star_1 interior rows vs true dual 0-cochain: order 2.00
+
+uniform_primal, order 6/3: block 5 points x 7 nodes, 4 free parameters
+  Hc (points; wall point first): [0.130794 0.835938 1.044965 0.986146 1.002158]
+  Hn (nodes; wall node first):   [0.310093 1.426245 0.536126 1.364793 0.816685 1.052631 0.993427]
+  Poisson dirichlet: N=256 error 2.1e-09, rates [4.07 4.03 4.01]
+  Poisson neumann  : N=256 error 2.1e-09, rates [4.07 4.03 4.01]
+  K symmetric: 1e-13, smallest eigenvalue -2.2e-14 (constants); star_1 interior rows vs true dual 0-cochain: order 2.00
+
+uniform_dual, order 4/2: block 3 points x 4 nodes, 0 free parameters
+  Hc (points; wall point first): [0.375    1.166667 0.958333]
+  Hn (nodes; wall node first):   [0.501587 1.930556 0.425    1.142857]
+  Poisson dirichlet: N=256 error 5.3e-07, rates [3. 3. 3.]
+  Poisson neumann  : N=256 error 5.3e-07, rates [2.96 2.99 3.  ]
+  K symmetric: 3e-14, smallest eigenvalue 1.7e-14 (constants)
+
+uniform_dual, order 6/3: block 5 points x 7 nodes, 4 free parameters
+  Hc (points; wall point first): [0.329861 1.320833 0.766667 1.101389 0.98125 ]
+  Hn (nodes; wall node first):   [0.459598 2.190361 0.084161 1.05881  1.449669 0.690057 1.067342]
+  Poisson dirichlet: N=256 error 8.0e-09, rates [4.18 4.13 4.08]
+  Poisson neumann  : N=256 error 8.0e-09, rates [4.18 4.14 4.08]
+  K symmetric: 9e-13, smallest eigenvalue 4.3e-13 (constants)
+order 4: de Rham data, vs same reading          N=256 1.6e-03 rates [1.03 1.02 1.01]
+order 4: norm-weighted data, vs same reading    N=256 9.0e-08 rates [3.05 3.03 3.01]
+order 4: norm-weighted data, vs point values    N=256 1.6e-03 rates [1.03 1.02 1.01]
+order 4: const preserved by S^T Hc              N=256 1.9e-14 rates 
+order 6: de Rham data, vs same reading          N=256 2.6e-03 rates [1.04 1.02 1.01]
+order 6: norm-weighted data, vs same reading    N=256 9.5e-10 rates [4.27 4.17 4.1 ]
+order 6: norm-weighted data, vs point values    N=256 2.6e-03 rates [1.05 1.02 1.01]
+order 6: const preserved by S^T Hc              N=256 6.4e-14 rates 
+order 4/2 2D dirichlet: N=64 1.1e-05, rates [3.03 3.02]
+order 4/2 2D neumann  : N=64 1.1e-05, rates [3.02 3.01]
+order 6/3 2D dirichlet: N=64 5.5e-07, rates [4.26 4.06]
+order 6/3 2D neumann  : N=64 5.5e-07, rates [4.49 4.06]

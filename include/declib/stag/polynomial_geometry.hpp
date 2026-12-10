@@ -16,14 +16,20 @@ namespace declib::stag {
 
 /**
  * @brief Geometry whose map is a continuous Lagrange polynomial of degree
- *        1, 2 or 3 on each primal \f$n\f$-cell (CG coordinates).
+ *        1 to 5 on each primal \f$n\f$-cell (CG coordinates).
  *
  * On the reference cell \f$[x_e, x_{e+1}]\f$ of each axis, with local
  * coordinate \f$t \in [0, 1]\f$, the map is the tensor-product Lagrange
  * interpolant of its nodes at \f$t_j\f$: \f$\{0, 1\}\f$ for degree 1,
- * \f$\{0, \tfrac12, 1\}\f$ for degree 2 and the Gauss–Lobatto points
- * \f$\{0, \tfrac12 - \tfrac{1}{2\sqrt5}, \tfrac12 + \tfrac{1}{2\sqrt5}, 1\}\f$
- * for degree 3. Neighbouring cells share the nodes of their common face, so
+ * \f$\{0, \tfrac12, 1\}\f$ for degree 2 and the \f$p + 1\f$ Gauss–Lobatto
+ * points for degrees 3 to 5:
+ * \f$\{0, \tfrac12 \mp \tfrac{1}{2\sqrt5}, 1\}\f$ for degree 3,
+ * \f$\{0, \tfrac12 \mp \tfrac12\sqrt{3/7}, \tfrac12, 1\}\f$ for degree 4 and
+ * \f$\{0, \tfrac12 \mp \tfrac12\sqrt{1/3 + 2\sqrt7/21},
+ * \tfrac12 \mp \tfrac12\sqrt{1/3 - 2\sqrt7/21}, 1\}\f$ for degree 5
+ * (sorted). Coordinates of degree \f$p\f$ represent a smooth domain to
+ * \f$O(h^{p+1})\f$, so degrees 4 and 5 match the order-6 Galerkin star
+ * (HodgeOptions::mgd()). Neighbouring cells share the nodes of their common face, so
  * the map is continuous and the grid is watertight; its Jacobian jumps
  * across primal faces, and integrals over dual cells are split there.
  * Degree 1 gives straight edges and multilinear (in 3D bilinear, possibly
@@ -46,6 +52,13 @@ namespace declib::stag {
  * the mirror image of the interior for affine maps (as on a
  * RectilinearGeometry).
  *
+ * **Not orthogonal.** The cells of a CG interpolant are orthogonal only up
+ * to the interpolation error, even for the interpolant of an orthogonal map,
+ * so a PolynomialGeometry is never declared orthogonal (is_orthogonal() is
+ * false in 2D and 3D) and takes the Galerkin, discrete geometric or
+ * metric-averaged Hodge star. Declare an orthogonal map as an
+ * AnalyticGeometry.
+ *
  * @tparam Dim Grid dimension (1, 2 or 3).
  */
 template <int Dim>
@@ -53,18 +66,16 @@ class PolynomialGeometry final : public GridMappedGeometry<Dim> {
 public:
     /// @brief Creation options.
     struct Options {
-        int degree = 2;                  ///< Polynomial degree \f$p\f$ of the coordinates: 1, 2 or 3.
+        int degree = 2;                  ///< Polynomial degree \f$p\f$ of the coordinates: 1 to 5.
         std::array<Real, Dim> lengths{}; ///< Reference extent \f$L_a\f$ per axis; zero entries mean 1.
         std::array<Real, Dim> origin{};  ///< Low corner of the reference box.
-        /// Complex with uniform reference cells along each axis; ignored on periodic axes.
-        std::array<Complex, Dim> uniform = default_uniform();
-        /// Declare that the columns of the Jacobian are orthogonal (checked by create()).
-        bool orthogonal = false;
+        /// Layout of the reference cells along each axis (AxisLayout); ignored on periodic axes.
+        std::array<AxisLayout, Dim> layout = default_layout();
         /// DualPlacement::ReferenceCentre (default) or DualPlacement::Barycentric (see GridMappedGeometry).
         DualPlacement dual_placement = DualPlacement::ReferenceCentre;
 
-        /// @brief Complex::Primal on every axis.
-        static constexpr std::array<Complex, Dim> default_uniform() { return ReferenceGrid<Dim>::default_uniform(); }
+        /// @brief AxisLayout::UniformPrimal on every axis.
+        static constexpr std::array<AxisLayout, Dim> default_layout() { return ReferenceGrid<Dim>::default_layout(); }
     };
 
     /**
@@ -72,10 +83,10 @@ public:
      * @param topology The structured complex.
      * @param nodes All node coordinates (see the class description), the same on every rank.
      * @param options Degree and reference grid.
-     * @throws Error for a degree other than 1, 2 or 3, a node array of the
+     * @throws Error for a degree outside 1 to 5, a node array of the
      *         wrong size, a periodic axis whose last node plane is not the
      *         first one shifted by a constant vector, \f$\det J \le 0\f$ at a
-     *         reference cell centre, or a declared orthogonality that does not hold.
+     *         reference cell centre.
      */
     [[nodiscard]] static std::shared_ptr<const PolynomialGeometry>
     create(std::shared_ptr<const Topology<Dim>> topology, std::span<const Real> nodes, const Options& options = {});
@@ -134,6 +145,8 @@ struct VertexGeometry {
      *        periodic axis), \f$i\f$ varying fastest; the same on every rank.
      * @param reference The reference grid and options.
      * @throws Error as PolynomialGeometry::create().
+     * @throws TypeError if @p reference declares the map orthogonal (in 2D
+     *         and 3D): only an AnalyticGeometry can be orthogonal.
      */
     [[nodiscard]] static std::shared_ptr<const PolynomialGeometry<Dim>>
     create(std::shared_ptr<const Topology<Dim>> topology, std::span<const Real> vertices,
