@@ -385,6 +385,39 @@ q_e^APVM = q_e − τ (u · ∇q)_e
 2-forms, the existing pointwise algebra), and Q is a `BilinearOperator`
 (q̃, x̃) ↦ straight 1-form with exact Jacobians in both arguments.
 
+**WENO edge reconstruction** (added at Chris's request, 2026-12-09):
+`QEdgeReconstruction::Weno` computes q_e by an upwind-biased WENO
+reconstruction instead of the centred average, reusing the extrusion
+reconstruction kernels of `src/stag/interior.*` (WENO3 and WENO5 now; the
+TENO and other variants of `TODO-extrusion-reconstructions.md` as they
+land), in index space on rectilinear and mapped grids, like the extrusion.
+
+- Where the values come from: q lives on the S 2-cells (T vertices). Along
+  the axis of the T edge partner of e the pencil reads q directly (q's
+  natural data at the wall-edge midpoints close it at walls, the way
+  dual-hosted forms are read by the extrusion); across that axis it reads
+  the centred edge values of the same edge family.
+- Upwinding: each axis is reconstructed from the side given by the sign
+  of the matching component of the edge velocity (u_e along the edge
+  partner, the TRiSK tangential velocity across it, as for APVM), and the
+  two one-sided corrections are added to the centred value,
+  `q_e = q_e^c + Σ_axes (q_e^{WENO,axis} − q_e^{c,axis})` (K.15).
+- Properties: the factor `(q_e + q_e')/2` stays symmetric, so energy stays
+  exact; WENO reproduces constants, so `Q(1) = W` and PV compatibility
+  hold; the wall rules keep total circulation exact (wall–interior pairs
+  use the interior edge's WENO value, wall–wall pairs the boundary q);
+  potential enstrophy is dissipated near steep PV gradients only.
+- Like APVM it makes `TriskQ` depend on u (through the upwind side and
+  the tangential velocity), so it is a `NonlinearOperator`; Jacobian:
+  frozen-weight Picard by default, exact where the weights are
+  differentiable (the decision made for the extrusion reconstructions).
+- `weno_epsilon` and the WENO order follow the extrusion options
+  (`InteriorScheme`), so one option type serves both.
+- Tests: energy exact, `q = 1` kept, circulation exact with each wall
+  rule; a PV front advected without the overshoots of `Centered`; order
+  3 (WENO3) / 5 (WENO5, capped by the TRiSK operators at 2 overall) on a
+  smooth test of the edge values alone.
+
 ### F.4 Phi: the kinetic energy wedge and the mass flux
 
 Phi is a straight × twisted product of complementary degrees,
@@ -677,8 +710,8 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 1. Scheme interface, trace boundary values for `CupProduct` on the dual
    complex, `AdjointCup` with tests and docs.
 2. `WhitneyCup` with tests and docs (including the `Ĩ ∧` cochain map).
-3. TRiSK R, W, Q (`EnergyConserving`, `Accurate`, centred and APVM edge
-   q), PV helper, `Combinatorial`
+3. TRiSK R, W, Q (`EnergyConserving`, `Accurate`, centred, APVM and
+   WENO edge q), PV helper, `Combinatorial`
    and `Metric` Phi with `KineticEnergy` and `MassFlux`, both wall
    closures, the shallow water example.
 4. Hollingsworth kinetic energies (`Blended`, `Hollingsworth`, `Custom`)
@@ -739,3 +772,7 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 14. **APVM time scale.** *Decided by Chris (2026-12-09): the
     scale-invariant τ = c |e| / |u_e| only; `Centered` stays the default
     edge reconstruction.*
+15. **WENO edge q: combining the two axes.** Add the two one-sided axis
+    corrections to the centred value (as written), or reconstruct only
+    along the axis of the larger velocity component (simpler, but the
+    switch is not smooth)? *Default: add both corrections.*
