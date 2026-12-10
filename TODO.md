@@ -82,7 +82,10 @@ points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
 metric-free pairing built from the deconvolution stencils turns it into a
 star between cell integrals that is symmetric in that pairing. Chris's
 decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`.
+`tools/studies/cross-paired-collocation/`. Its first step (the study in
+three dimensions, at order 6 and with walls, and the wall tables printed by
+`tools/generate_sbp_star.py --collocation`) is done; no library code
+exists yet.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
@@ -151,7 +154,11 @@ decisions are in its section J; the study is in
   data on the walls converges at order 2 (1.9-2.4) at order 4 and 3 at
   order 6 (`SbpAccuracy.OneFormHodgeLaplacian`); the 0-form problems reach
   3 and 4. Fields whose wall terms vanish give 3 at both orders, which is
-  what the step-1 study measured. Not understood yet.
+  what the step-1 study measured. Not understood yet. The cross-paired
+  collocation study sees the same on maps with cross terms (max norm 2 and
+  3, root mean square 2.4 and 3.5): the error is a layer of a few cells at
+  the walls with the amplitude of the wall rows
+  (`tools/studies/cross-paired-collocation/FINDINGS.md`, section 6.6).
 - `Sbp` data on dual-hosted spaces are norm-weighted values. The Hodge
   Laplacian of an expression reduces its `star_value`,
   `star_derivative_value` and `codifferential_value` data that way, but

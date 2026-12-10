@@ -68,10 +68,27 @@ its wall rows reach further: R is 3 at order 4, 5 (`UniformPrimal`) and 7
 reproduce the operator built from the blocks, with both wall blocks and at
 least one interior row.
 
+The collocation star (`TODO-cross-paired-collocation-star.md`, study in
+`tools/studies/cross-paired-collocation/`) uses the same blocks and two more
+tables per layout and order, which this script also builds:
+
+- the dual factor `S~`, with `Dn = S~ d~` (`d~` the differences along the
+  dual edges, the intervals between consecutive points): dual edge
+  integrals to vertex values, square and banded. Its cross pairing solves
+  with `S~` along the axes a dual cell spans;
+- an interpolation pair `Ixc` (vertex values to the points) and `Icx`
+  (point values to the vertices) with `Hc Ixc = (Hn Icx)^T`, of interior
+  order `order` and wall degree p - 1 (error of order p), for the
+  off-diagonal metric terms. The wall block is the least-norm solution of
+  the accuracy conditions, on the smallest block for which the
+  interpolation has norm 1 from the vertex norm to the point norm
+  (interpolation_block()).
+
 Usage:
     python3 tools/generate_sbp_star.py            # report and checks
     python3 tools/generate_sbp_star.py --cpp > src/stag/hodge_sbp_tables.hpp
     python3 tools/generate_sbp_star.py --search     # stiffness of the candidate block sizes
+    python3 tools/generate_sbp_star.py --collocation  # additional tables of the collocation star
 
 Requires NumPy only.
 """
@@ -85,6 +102,8 @@ LAYOUTS = ("uniform_primal", "uniform_dual")
 ENUM = {"uniform_primal": "UniformPrimal", "uniform_dual": "UniformDual"}
 # Pam derivative stencils (vertex values to the derivative at the midpoint), wall units.
 STENCIL = {4: np.array([1, -27, 27, -1]) / 24, 6: np.array([-9, 125, -2250, 2250, -125, 9]) / 1920}
+# Midpoint interpolation stencils (vertex values to the value at the midpoint).
+INTERP = {4: np.array([-1, 9, 9, -1]) / 16, 6: np.array([3, -25, 150, 150, -25, 3]) / 256}
 # Wall block sizes (points x vertices): the smallest blocks whose stiffness reaches the interior value
 # (`--search` prints the candidates).
 BLOCKS = {("uniform_primal", 4): (4, 5), ("uniform_dual", 4): (4, 5),
@@ -397,6 +416,203 @@ def factors(N, order, blk, exact=False):
     return Hn, A, S
 
 
+def boundary_operator(N):
+    """B = diag(-1, 0, ..., 0, 1) on the points x vertices."""
+    B = np.zeros((N + 2, N + 1))
+    B[0, 0], B[-1, -1] = -1, 1
+    return B
+
+
+def dual_factor(N, order, blk):
+    """S~ (N + 1 x N + 1, wall units): dual edge integrals to vertex values.
+
+    The dual edges are the N + 1 intervals between consecutive points. `Dn`
+    annihilates constants, so `Dn = S~ d~` with `d~` the exact differences
+    along the dual edges, as `Dc = S d` in factors(). `S~` is square: the
+    cross pairing of the collocation star (`HodgeScheme::Collocation`)
+    solves with it along the axes a dual cell spans."""
+    Q, Hc, Hn = operators(N, order, blk)
+    Dn = (boundary_operator(N) - Q).T / Hn[:, None]
+    tail = np.cumsum(Dn[:, ::-1], axis=1)[:, ::-1][:, 1:]  # sum over k > i
+    head = -np.cumsum(Dn, axis=1)[:, :N + 1]               # minus the sum over k <= i
+    return np.where((np.arange(N + 1) < (N + 1) / 2)[:, None], tail, head)
+
+
+def interior_E(N, order):
+    """The midpoint interpolation on the points x vertices, interior rows only."""
+    st = INTERP[order]
+    r = len(st) // 2
+    E = np.zeros((N + 2, N + 1))
+    for k in range(1, N + 1):  # point c_k sits between vertices k - 1 and k
+        for a, w in enumerate(st):
+            j = k - r + a
+            if 0 <= j <= N:
+                E[k, j] = w
+    return E
+
+
+def interpolation_conditions(order, layout, blk, m, n, degrees, N=40):
+    """Linear conditions on the m x n wall block of E = Hc Ixc (row-major) for the given degrees.
+
+    `Ixc` takes vertex values to the points and `Icx = Hn^-1 E^T` point
+    values to the vertices, so Hc Ixc = (Hn Icx)^T: the pair is adjoint in
+    the two norms (an SBP-preserving interpolation, as in O'Reilly and
+    Petersson, arXiv:1907.01105), which keeps the metric stencil of the
+    collocation star symmetric. Both must reproduce the monomials of the
+    given degrees in the wall rows."""
+    _, Hc, Hn = operators(N, order, blk)
+    E0 = interior_E(N, order)
+    x, c = positions(N, layout)
+    top = N // 2  # interior rows beyond this do not reach the block's columns
+    rows, rhs = [], []
+    for d in degrees:
+        for k in range(m):  # (E x^d)_k = Hc_k c_k^d
+            a = np.zeros(m * n)
+            a[k * n:(k + 1) * n] = x[:n] ** d
+            rows.append(a)
+            rhs.append(Hc[k] * c[k] ** d)
+        for j in range(n):  # (E^T c^d)_j = Hn_j x_j^d
+            a = np.zeros(m * n)
+            a[[k * n + j for k in range(m)]] = c[:m] ** d
+            rows.append(a)
+            rhs.append(Hn[j] * x[j] ** d - float(E0[m:top, j] @ c[m:top] ** d))
+    return np.array(rows), np.array(rhs)
+
+
+def interpolation_norm(N, order, blk, Eb):
+    """The norm of Ixc from the vertex norm to the point norm, |Hc^1/2 Ixc Hn^-1/2|_2 (1 for the interior stencil)."""
+    _, Hc, Hn = operators(N, order, blk)
+    E = embed_E(N, order, Eb)
+    return float(np.linalg.norm(E / np.sqrt(Hc)[:, None] / np.sqrt(Hn)[None, :], 2))
+
+
+def embed_E(N, order, Eb):
+    """E = Hc Ixc on N cells from its wall block (mirrored at the high wall)."""
+    m, n = Eb.shape
+    E = interior_E(N, order)
+    E[:m, :] = 0
+    E[:m, :n] = Eb
+    E[N + 2 - m:, :] = 0
+    E[N + 2 - m:, N + 1 - n:] = Eb[::-1, ::-1]
+    return E
+
+
+_INTERP_BLOCKS = {}
+
+
+def interpolation_block(order, layout):
+    """The wall block of E = Hc Ixc and its wall degree: (block, degree, rows and columns added to the SBP block).
+
+    The wall rows of both interpolations reproduce polynomials of degree
+    p - 1 (p = order / 2), so their error is of order p, as that of the wall
+    rows of S and S~. Degree p has no solution with the norms of the SBP
+    blocks: the two norms agree as quadratures only up to degree 2p - 1.
+
+    Among the blocks that meet the conditions, the one with the smallest
+    weighted norm sum_kj E_kj^2 / (Hc_k Hn_j) is taken (a linear least-norm
+    problem, no search). The block is the SBP block, grown by one row and
+    column at a time until the interpolation has norm 1 from the vertex
+    norm to the point norm (interpolation_norm(); 1 is the smallest
+    possible value, and the value of the interior stencil). With norm 1 the
+    cross terms of the metric stencil are bounded next to the walls as they
+    are in the interior, which is what keeps the `Averaged` stencil of the
+    collocation star positive there."""
+    key = (layout, order)
+    if key in _INTERP_BLOCKS:
+        return _INTERP_BLOCKS[key]
+    blk = find_block(order, layout)
+    m0, n0 = blk[0].shape
+    p = order // 2
+    N = 48
+    _, Hc, Hn = operators(N, order, blk)
+    for grow in range(0, 6):
+        m, n = m0 + grow, n0 + grow
+        A, b = interpolation_conditions(order, layout, blk, m, n, range(p), N)
+        w = np.sqrt(np.outer(Hc[:m], Hn[:n])).ravel()  # z = w y, least |y|
+        z = np.linalg.lstsq(A * w[None, :], b, rcond=1e-11)[0] * w
+        if np.abs(A @ z - b).max() > 1e-11:
+            continue
+        Eb = z.reshape(m, n)
+        if interpolation_norm(N, order, blk, Eb) < 1 + 1e-9:
+            _INTERP_BLOCKS[key] = (Eb, p - 1, grow)
+            return _INTERP_BLOCKS[key]
+    raise RuntimeError(f"no interpolation block of norm 1 for {layout} order {order}")
+
+
+def interpolations(N, order, layout):
+    """Ixc (N + 2 x N + 1, vertex values to the points) and Icx (N + 1 x N + 2), with Hc Ixc = (Hn Icx)^T."""
+    blk = find_block(order, layout)
+    _, Hc, Hn = operators(N, order, blk)
+    E = embed_E(N, order, interpolation_block(order, layout)[0])
+    return E / Hc[:, None], E.T / Hn[:, None]
+
+
+def wall_rows(M, shift, N):
+    """Wall rows of a banded matrix whose interior row is M[j, j + shift + o]: (rows, interior row, radius).
+
+    The rows from the wall up to the last one that differs from the
+    interior stencil, cut after their last nonzero column."""
+    mid = M.shape[0] // 2
+    nz = np.nonzero(np.abs(M[mid]) > 1e-15)[0]
+    R = max((mid + shift) - nz.min(), nz.max() - (mid + shift))
+    interior = np.array([M[mid, mid + shift + o] for o in range(-R, R + 1)])
+    rows = 0
+    for j in range(M.shape[0] // 2 - R - 1):
+        ref = np.zeros(M.shape[1])
+        for o in range(-R, R + 1):
+            if 0 <= j + shift + o < M.shape[1]:
+                ref[j + shift + o] = interior[o + R]
+        if np.abs(M[j] - ref).max() > 1e-14:
+            rows = j + 1
+    cols = max(int(np.nonzero(np.abs(M[j]) > 1e-15)[0].max()) + 1 for j in range(rows))
+    return M[:rows, :cols].copy(), interior, R
+
+
+def collocation_tables(order, layout):
+    """Wall tables of the collocation star beyond those of tables(): S~ and the two interpolations.
+
+    {dual: wall rows of S~ (row j, columns from the wall), dual_interior: S~[j, j + o], o = -R..R;
+     to_points: wall rows of Ixc, to_points_interior: Ixc[k, k + o]; to_vertices: wall rows of Icx,
+     to_vertices_interior: Icx[j, j + o] (both interior rows padded to o = -R..R);
+     degree: wall degree of the interpolations; norm: interpolation_norm(); grow: rows and columns added
+     to the SBP block; min_cells: smallest N on which the two wall blocks do not meet}."""
+    blk = find_block(order, layout)
+    N = 48
+    St = dual_factor(N, order, blk)
+    Ixc, Icx = interpolations(N, order, layout)
+    Eb, degree, grow = interpolation_block(order, layout)
+    out = {"degree": degree, "grow": grow, "norm": interpolation_norm(N, order, blk, Eb)}
+    out["dual"], out["dual_interior"], out["dual_radius"] = wall_rows(St, 0, N)
+    out["to_points"], out["to_points_interior"], out["to_points_radius"] = wall_rows(Ixc, 0, N)
+    out["to_vertices"], out["to_vertices_interior"], out["to_vertices_radius"] = wall_rows(Icx, 0, N)
+    out["min_cells"] = collocation_min_cells(order, layout)
+    return out
+
+
+def collocation_min_cells(order, layout):
+    """Smallest N from which the collocation operators keep their accuracy (the wall blocks do not meet)."""
+    blk = find_block(order, layout)
+    p = order // 2
+    start = tables(order, layout)["min_cells"]
+
+    def good(N):
+        Ixc, Icx = interpolations(N, order, layout)
+        x, c = positions(N, layout)
+        x, c = x / x[-1], c / x[-1]
+        if any(np.abs(Ixc @ x ** d - c ** d).max() > 1e-11 or np.abs(Icx @ c ** d - x ** d).max() > 1e-11
+               for d in range(p)):
+            return False
+        Q, Hc, Hn = operators(N, order, blk)
+        Dn = (boundary_operator(N) - Q).T / Hn[:, None]
+        dt = np.diff(np.eye(N + 2), axis=0)
+        return np.abs(dual_factor(N, order, blk) @ dt - Dn).max() < 1e-12
+
+    for N in range(start, 200):
+        if all(good(M) for M in range(N, N + 4)):
+            return N
+    raise RuntimeError("no minimum axis length found")
+
+
 def tables(order, layout):
     """Wall tables {edge: rows x (2R + 1), vertex: entries, interior: 2R + 1, min_cells, radius, block}."""
     blk = find_block(order, layout)
@@ -577,6 +793,13 @@ def report():
             for bc in ("dirichlet", "neumann"):
                 E = np.array([poisson_1d(N, order, layout, t["block"], bc) for N in (32, 64, 128, 256)])
                 print(f"  1D Poisson {bc:9s}: N=256 {E[-1]:.1e}, rates {np.round(np.log2(E[:-1] / E[1:]), 2)}")
+            ct = collocation_tables(order, layout)
+            St = dual_factor(48, order, t["block"])
+            print(f"  collocation star: dual factor S~ {ct['dual'].shape[0]} wall rows x {ct['dual'].shape[1]} columns, "
+                  f"condition number {np.linalg.cond(St):.2f}")
+            print(f"    interpolations: wall degree {ct['degree']}, norm {ct['norm']:.6f}, block grown by {ct['grow']}; "
+                  f"to points {ct['to_points'].shape[0]} x {ct['to_points'].shape[1]}, "
+                  f"to vertices {ct['to_vertices'].shape[0]} x {ct['to_vertices'].shape[1]}; min_cells {ct['min_cells']}")
             print()
 
 
@@ -665,13 +888,41 @@ def cpp():
     print("} // namespace declib::detail")
 
 
+def cpp_collocation():
+    """The additional tables of the collocation star as C++ definitions (wall units), for
+    `src/stag/hodge_sbp_tables.hpp`: the dual factor S~ and the interpolation pair."""
+    print("// Generated by tools/generate_sbp_star.py --collocation; do not edit by hand.")
+    print("// Wall rows (low wall; the high wall mirrors them) and interior rows at offsets -R..R of")
+    print("// the dual factor S~ (dual edge integrals to vertex values, row = vertex) and of the")
+    print("// interpolations between vertices and points (to_points: row = point; to_vertices: row =")
+    print("// vertex), with Hc to_points = (Hn to_vertices)^T.")
+    for layout in LAYOUTS:
+        for order in ORDERS:
+            t = collocation_tables(order, layout)
+            name = f"{layout}_{order}"
+            for key in ("dual", "to_points", "to_vertices"):
+                M = t[key]
+                print(f"inline constexpr Scalar {name}_{key}[{M.shape[0]}][{M.shape[1]}] = {{")
+                for r in M:
+                    print("    {" + ", ".join(f"{float(v):.17g}" for v in r) + "},")
+                print("};")
+                I = t[key + "_interior"]
+                print(f"inline constexpr Scalar {name}_{key}_interior[{len(I)}] = {{"
+                      + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in I) + "};")
+            print(f"inline constexpr int {name}_collocation_min_cells = {t['min_cells']};")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--cpp", action="store_true", help="print the C++ tables")
     ap.add_argument("--search", action="store_true", help="smallest stiffness of each candidate block size")
+    ap.add_argument("--collocation", action="store_true",
+                    help="print the additional C++ tables of the collocation star")
     args = ap.parse_args()
     if args.cpp:
         cpp()
+    elif args.collocation:
+        cpp_collocation()
     elif args.search:
         for layout in LAYOUTS:
             for order in ORDERS:
