@@ -936,10 +936,14 @@ side, with its row signs :math:`D`):
      - :math:`y = \pm (\tilde D \tilde M)^{-1} P x` (reads :math:`g(y)`)
      - :math:`y = P^{-1} \tilde D \tilde M x` (reads :math:`g(x)`)
 
-:math:`P_\partial` holds the columns of the dual wall functions (orders 4
-and 6), which multiply the natural boundary data :math:`g` of the dual
-form, the argument's or the result's, as for the dual-sourced ``Mass``
-star; without data they read zero. Each direction takes a solve: the
+:math:`P_\partial` holds the columns of the dual wall functions, which
+multiply the natural boundary data :math:`g` of the dual form, the
+argument's or the result's, as for the dual-sourced ``Mass`` star; without
+data they read zero. They read natural data at every order: at order 2
+too, where the ``Mass`` star merges the dual wall functions into the inner
+ones, both :math:`P` and :math:`\tilde D \tilde M` of the cross-paired
+star keep them (so ``mass()`` with the metric on the dual side of a bounded
+grid is not the order-2 ``Mass`` star there). Each direction takes a solve: the
 inverse ``Mass`` direction by CG, and :math:`P` by GMRES with Jacobi on the
 assembled :math:`P` (``HodgeOptions::inverse_solver``; exact tensor-product
 solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
@@ -953,8 +957,8 @@ complex, to the order of the bases away from walls, so data on either side
 are plain de Rham maps and every operator that reads cochains as cell
 integrals (interior products, plotting) sees the right values on both.
 Next to walls the rows of the star converge at order 4 at orders 4 and 6
-(order 1 at order 2, where the merged dual wall functions of the Whitney
-basis enter).
+(order 1 at order 2: the Whitney cross pairing's wall rows are first
+order).
 
 **Symmetry.** The star is not symmetric in the cell-by-cell topological
 pairing (no star between cell integrals can be, beyond second order; see
@@ -966,9 +970,9 @@ Galerkin mass matrix, symmetric positive definite. The inner product and
 ``TypeError`` on the other. The cross pairing commutes with :math:`d`
 (:math:`P_{k+1}^T \tilde d = \pm d^T P_k^T`), so the codifferential of the
 cross-paired star is the finite element adjoint of :math:`d`
-(:math:`M_k^{-1} d^T M_{k+1}`), exactly at orders 4 and 6 and on periodic
-grids at order 2; on bounded grids at order 2 the merged dual wall
-functions break the commuting identity in the rows next to the walls.
+(:math:`M_k^{-1} d^T M_{k+1}`), exactly at every order, on periodic and
+bounded grids (the dual wall functions read natural data, so the identity
+holds up to the walls).
 
 **Solving with it.** A problem posed on the side without the metric (for
 example a dual-hosted Poisson problem with the default ``sparse_from``)
@@ -1000,11 +1004,11 @@ grids):
      - 5.3 to 7.4
      - 9.5 to 11.5
    * - Same, bounded (the rows next to the walls)
-     - 1.0 to 1.3 (1.8 to 2.0 for some pairs)
+     - 1.0 to 1.1 (1.8 to 2.0 for some pairs)
      - 3.8 to 4.2
      - 4.0 to 6.6
    * - Poisson for dual-hosted 0-forms with homogeneous natural data, metric on either side, every bounded layout, 1D (16 to 32 cells) and 2D (8 to 16; 12 to 24 at order 6)
-     - 1.2 to 2.0
+     - 1.8 to 2.1
      - 4.4 to 5.0
      - 6.5 to 6.9
    * - Same, 2D non-orthogonal analytic map and its CG3 interpolant (16 to 32 cells; 24 to 48 at order 6, not in CTest)

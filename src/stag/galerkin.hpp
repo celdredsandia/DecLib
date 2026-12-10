@@ -68,9 +68,15 @@ void apply_galerkin_boundary(const GalerkinBoundary& b, Vec xlocal, Vec y);
 // With `row_signs` false the rows are not multiplied by s_i: the result is
 // the symmetric positive definite mass matrix M itself, and the star is
 // D M with D = galerkin_row_signs().
+//
+// The Whitney basis (p = 1) merges the function of each dual wall node into
+// that of the next node in (constant extension to the wall), unless
+// `natural_walls` is true: then its wall nodes read natural data as those
+// of the MGD bases do (the cross-paired star of order 2, whose cross
+// pairing must commute with the dual d).
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
                   const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true,
-                  GalerkinBoundary* boundary = nullptr);
+                  GalerkinBoundary* boundary = nullptr, bool natural_walls = false);
 
 // The row signs s_i of galerkin_star() from `source` k-forms, as the global
 // vector `y` of `ydm` (the layout of the range): complement_sign of the axes

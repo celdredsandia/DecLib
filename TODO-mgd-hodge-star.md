@@ -794,7 +794,16 @@ step 2):
   star 1.0).
 - Order 2 on bounded grids: the merged dual wall functions break the
   commuting identity next to walls, so the codifferential is not the FE
-  adjoint there (tests skip that check for order 2 bounded; TODO.md).
+  adjoint there. Fixed after step 3 on Chris's ask (2026-12-09): the
+  cross-paired star of order 2 reads natural data at the dual wall nodes,
+  in its cross pairing and in the dual mass matrix of the metric side
+  (both must use the same dual basis: with natural data in `P` alone the
+  dual-metric star rows are `O(1)` off), while the order-2 `Mass` star
+  keeps the merge (decision 3). Its `mass()`, `InnerProduct` and
+  `mass(space, scheme)` use that natural-data mass. The adjointness and
+  block-form checks run at order 2 on bounded grids; dual-hosted Poisson
+  at order 2 went from 1.2-2.0 to 1.8-2.1; the star's wall rows stay
+  first order (the Whitney cross pairing).
 - Found while writing the example: the mixed Poisson examples
   (`mixed_poisson`, `curvilinear_mixed_poisson`) solved for `-u`
   (`d^dagger s1 u = s0 delta u`, so the right-hand side is `-s1 f`); their
@@ -825,7 +834,9 @@ on 2026-12-08:
    first interior dual node's function covers only 3/4 of its primal cell
    in 1D, so the wall rows of a dual-sourced star are `O(1)` off cell
    integrals, not `O(h^2)` as E.4 and D.1 said, and order 2 gains nothing
-   measurable from it).
+   measurable from it). Exception, decided by Chris on 2026-12-09 ("fix
+   the commuting identity at order 2"): the cross-paired star of order 2
+   reads natural data, so that its cross pairing commutes with `d`.
 4. **Pairing and inner product with the cross-paired star:** the inner
    product goes through `mass()` (`a^T D M a`), and a `CrossPairing`
    operator is added next to the cell-by-cell `TopologicalPairing`, which

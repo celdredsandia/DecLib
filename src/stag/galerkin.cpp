@@ -128,7 +128,7 @@ void galerkin_row_signs(DM ydm, Complex source, int k, int ncomp, Vec y)
 
 Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp, int q, int p,
                   const Material* material, GalerkinProxy proxy, MatType type, bool row_signs,
-                  GalerkinBoundary* boundary)
+                  GalerkinBoundary* boundary, bool natural_walls)
 {
     const int n = geometry.topology().dimension();
     std::optional<std::array<AxisGrid, 3>> grids = stag::axis_grids(geometry);
@@ -150,8 +150,9 @@ Mat galerkin_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int 
     std::array<AxisBasis, 3> B;
     for (int a = 0; a < n; ++a) B[a] = AxisBasis::make(G[a], !primal, p);
     // The wall nodes of the dual basis read natural data at orders 4 and 6;
-    // the Whitney basis (p = 1) merges them into the next node in.
-    const bool natural = p > 1;
+    // the Whitney basis (p = 1) merges them into the next node in, unless
+    // natural_walls asks for natural data there too.
+    const bool natural = p > 1 || natural_walls;
 
     // Source strata of degree k and the basis functions active on a cell.
     std::vector<unsigned> strata;
