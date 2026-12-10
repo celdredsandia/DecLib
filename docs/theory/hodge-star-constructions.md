@@ -432,6 +432,21 @@ problem set up with the de Rham map of the dual grid is first order; with
 $A$ applied to edge integrals it is of order 2 and 3; with the point
 reduction (`star_reduction`) it is of order 3 and 4.
 
+On an orthogonal map, $J = R\,\mathrm{diag}(L)$, the construction carries
+over on the reference grid: the Lamé coefficients enter as diagonal weights
+between the two $S$ factors,
+$\prod_{a \in T} H_{c,a}/(h_a L_a) \prod_{a \notin T} H_{v,a}\, h_a L_a$ at
+the points of the stencil, so the star stays symmetric positive definite
+with no check on the map, and its dual cochains are norm-weighted values of
+the pull-back. It stays in the corner of the mass star in the table above,
+and the Poisson problem on an annulus keeps orders 3 and 4. A deconvolution
+star with a varying metric weight is a reduction star: its symmetric part,
+or the split $w^{1/2} D D w^{1/2}$, falls to second order already on a
+stretched one-dimensional grid, which is why `Pam` and `Full` stay
+rectilinear. On a map that is not orthogonal the off-diagonal metric terms
+would couple the $S$ factors of different axes, and the star would need a
+positivity check like the metric-averaged star.
+
 ### The mimetic Galerkin difference stars
 
 Not implemented yet. The Galerkin star at orders 4 and 6 replaces the

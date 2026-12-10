@@ -111,7 +111,8 @@ enum class HodgeScheme {
     MetricAveraged,
     /**
      * Wider-stencil stars of order 4 or 6 (HodgeOptions::order) on
-     * rectilinear geometries: the diagonal ratio of measures composed with
+     * rectilinear geometries (HighOrderVariant::Sbp also on orthogonal
+     * maps): the diagonal ratio of measures composed with
      * one-dimensional cell-average-to-point deconvolutions along the axes
      * of the source cells (and point-to-cell-average convolutions along the
      * axes of the target cells with HighOrderVariant::Full), combined as a
@@ -181,6 +182,22 @@ enum class HighOrderVariant {
      * the topology stencil width must reach the wall rows: 3 at order 4, 5
      * at order 6, 7 at order 6 with a UniformDual axis (on periodic grids
      * 2 and 4).
+     *
+     * On an orthogonal map (Geometry::is_orthogonal(), \f$J = R\,
+     * \mathrm{diag}(L)\f$ with Lame coefficients \f$L_a\f$) the Lame
+     * coefficients go into the norms: per stratum the star is
+     * \f$s_T\, S^T D S\f$ with the tensor-product \f$S\f$ of the axes in
+     * \f$T\f$ and the diagonal \f$D = \prod_{a \in T} H_{c,a}/(h_a L_a)
+     * \prod_{a \notin T} H_{n,a} h_a L_a\f$ at the points of the stencil
+     * (the S points along \f$T\f$, the vertices along the other axes),
+     * assembled once. It is the rectilinear star on the identity map and
+     * stays symmetric positive definite with no condition on the map; the
+     * Poisson problem on the annulus converges at order 3 (order 4) and 4
+     * (order 6). Pam and Full throw on mapped geometries: with a varying
+     * metric factor no symmetric version of them is better than second
+     * order. Maps that are not orthogonal throw too (the off-diagonal
+     * metric terms would need the positivity check of the
+     * MetricAveraged star).
      */
     Sbp
 };
@@ -408,8 +425,9 @@ public:
      *         geometry with DualPlacement::Barycentric; for
      *         HodgeScheme::HighOrder also with an order other than 2, 4 or
      *         6 and, at orders 4 and 6, with a material, a
-     *         non-rectilinear geometry or a topology stencil width below
-     *         `order / 2 - 1`.
+     *         non-rectilinear geometry (HighOrderVariant::Sbp: neither
+     *         rectilinear nor an orthogonal map) or a topology stencil
+     *         width below `order / 2 - 1`.
      */
     [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain, HodgeOptions options = {},
                                                                  MaterialPtr material = nullptr);
@@ -536,12 +554,14 @@ private:
  *
  * **Summation-by-parts stars.** HodgeScheme::HighOrder with
  * HighOrderVariant::Sbp gives the codimension-1 version of the domain Sbp
- * star on rectilinear grids: on each face \f$F\f$ the tensor product over
+ * star on rectilinear grids and orthogonal maps: on each face \f$F\f$ the tensor product over
  * its tangential axes of the edge factor \f$A/h\f$ (axes the boundary cell
  * spans) and the vertex factor \f$H_n h\f$ (the other tangential axes),
  * summed over the faces a cell lies in. Every degree, the top one
  * included, is a sparse symmetric positive definite matrix \f$M_\partial\f$
- * from primal-hosted forms. It is the star whose dual cochains are the
+ * from primal-hosted forms. On an orthogonal map the Lame coefficients of
+ * the tangential axes enter the norms as in the domain star (each wall is a
+ * coordinate surface). It is the star whose dual cochains are the
  * natural data of the variant (Form::set_boundary_values with HodgeOptions).
  *
  * The opposite direction is \f$(-1)^{k(n-1-k)} M_\partial^{-1}\f$, applied
@@ -641,6 +661,13 @@ private:
  *   applied to edge integrals) gives only 2 and 3, and the dual-grid de
  *   Rham map 1.
  *
+ * On an orthogonal map (Geometry::is_orthogonal()) only this Sbp case
+ * applies, with the weights of the reference grid applied to the reference
+ * components of the pull-back \f$\Phi^*\omega\f$ (the dual cell integral
+ * of \f$\omega\f$ is the reference cell integral of its pull-back, so no
+ * metric factor enters); dual-hosted Poisson problems on the annulus keep
+ * orders 3 and 4.
+ *
  * The natural boundary data of the same reduction are set with
  * Form::set_boundary_values(region, omega, kind, options).
  *
@@ -651,8 +678,9 @@ private:
  *        may be the inverse of a sparse one (a solve).
  * @param quad Quadrature of the de Rham map on \f$P\f$.
  * @throws TypeError for a boundary space, a geometry that is not
- *         rectilinear, a @p kind that does not fit @p space, or anything
- *         HodgeStar::create throws for the partner star.
+ *         rectilinear (except the Sbp case on an orthogonal map), a @p kind
+ *         that does not fit @p space, or anything HodgeStar::create throws
+ *         for the partner star.
  */
 [[nodiscard]] Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind kind,
                                   const HodgeOptions& options, Quadrature quad = {});

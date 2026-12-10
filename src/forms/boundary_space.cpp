@@ -18,7 +18,10 @@
 #include "forms/boundary_space_data.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/hodge_sbp_tables.hpp"
+#include "stag/pull_back.hpp"
 #include "stag/reference_grid.hpp"
+#include "declib/geometry/mapped_geometry.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 
 namespace declib {
 
@@ -375,8 +378,11 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
                         "conditions (FormSpace::with_essential), not natural boundary data");
     const DiscreteManifold& M = space_->manifold();
     const int n = M.dimension();
-    const auto axes = stag::axis_grids(M.geometry());
-    if (!axes) throw TypeError("Form::set_boundary_values: the SBP high-order star needs a rectilinear geometry");
+    const bool mapped = !stag::axis_grids(M.geometry());
+    const auto axes = mapped ? stag::reference_axis_grids(M.geometry()) : stag::axis_grids(M.geometry());
+    if (!axes || (mapped && !M.geometry().is_orthogonal()))
+        throw TypeError("Form::set_boundary_values: the SBP high-order star needs a rectilinear geometry or an "
+                        "orthogonal map");
     const auto& G = *axes;
     const int order = options.effective_order();
     for (int a = 0; a < n; ++a) {
@@ -390,11 +396,20 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
                             "high-order star of order " + std::to_string(order));
     }
     const int deg = space_->type().degree;
-    const FormFunction components = components_of(omega, kind, space_->type(), n);
+    // On a map: the reference components of the pull-back (the dual cell
+    // integral is the reference cell integral of the pull-back, so the Sbp
+    // weights of the reference grid apply with no metric factor).
+    const FormFunction physical = components_of(omega, kind, space_->type(), n);
+    const FormFunction components =
+        mapped ? sd::pull_back(physical, dynamic_cast<const MappedGeometry&>(M.geometry()), n, deg,
+                               space_->type().bundle.rank())
+               : physical;
 
     // The pieces in the region and their orientations: the de Rham map of the
     // form whose every component is 1 is +-|sigma'_F| there and zero elsewhere.
-    Form unit = space_->zeros();
+    // On a map: on the reference grid (the pull-back keeps the orientations,
+    // a constant physical field does not keep the signs).
+    Form unit = mapped ? sd::reference_space(*space_)->zeros() : space_->zeros();
     unit.set_boundary_values(
         region, [](std::span<const Real>, std::span<Scalar> v) { std::fill(v.begin(), v.end(), Scalar(1)); },
         deg == 1 && n == 2 ? FieldKind::OneForm : FieldKind::Components);
@@ -417,6 +432,8 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
     DM dm = space_->dm();
     const auto lay = sd::local_layout(dm);
     const auto s = sd::slots_of(dm, n);
+    const auto ulay = sd::local_layout(unit.space().dm());
+    const auto us = sd::slots_of(unit.space().dm(), n);
     PetscScalar* a;
     const PetscScalar* u;
     DECLIB_PETSC(VecGetArray(l, &a));
@@ -424,7 +441,7 @@ void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction&
     std::vector<Scalar> acc(static_cast<std::size_t>(r)), vals(static_cast<std::size_t>(nbasis * r));
     std::vector<Real> x(static_cast<std::size_t>(n));
     for (const auto& b : d.pairs) {
-        const Real unit_value = u[local_index(lay, s, b.q, dual_axes(b), 0, n)];
+        const Real unit_value = u[local_index(ulay, us, b.q, dual_axes(b), 0, n)];
         if (unit_value == 0) continue; // not in the region
         const Real eps = unit_value > 0 ? 1 : -1;
         const unsigned all = (1u << n) - 1u;

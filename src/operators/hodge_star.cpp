@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <span>
 #include <vector>
 
@@ -9,8 +10,11 @@
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/detail/layout.hpp"
 #include "declib/stag/orientation.hpp"
+#include "declib/geometry/mapped_geometry.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
+#include "stag/pull_back.hpp"
 #include "detail/spaces.hpp"
 #include "stag/discrete_geometric.hpp"
 #include "stag/galerkin.hpp"
@@ -30,8 +34,20 @@ void check_high_order(const FormSpace& domain, const HodgeOptions& o, const Mate
     const int order = o.effective_order();
     if (material) throw TypeError("HodgeStar: the high-order scheme does not support a material yet");
     const DiscreteManifold& M = domain.manifold();
-    const auto axes = stag::axis_grids(M.geometry());
-    if (!axes) throw TypeError("HodgeStar: the high-order scheme needs a rectilinear geometry");
+    auto axes = stag::axis_grids(M.geometry());
+    if (!axes) {
+        // Mapped geometries: the Sbp star on orthogonal maps only. A symmetric
+        // Pam or Full star with the varying metric factor is at most second
+        // order on any non-uniform map (see the docs), and Sbp needs the
+        // diagonal metric of an orthogonal map to stay positive.
+        axes = stag::reference_axis_grids(M.geometry());
+        if (!axes) throw TypeError("HodgeStar: the high-order scheme needs a rectilinear or structured mapped geometry");
+        if (o.variant != HighOrderVariant::Sbp)
+            throw TypeError("HodgeStar: on a mapped geometry the high-order scheme needs HighOrderVariant::Sbp (the Pam "
+                            "and Full stars need a rectilinear geometry)");
+        if (!M.geometry().is_orthogonal())
+            throw TypeError("HodgeStar: the SBP high-order star needs a rectilinear geometry or an orthogonal map");
+    }
     PetscInt sw = 0;
     DECLIB_PETSC(DMStagGetStencilWidth(domain.dm(), &sw));
     if (o.variant == HighOrderVariant::Sbp) {
@@ -71,6 +87,44 @@ void check_high_order(const FormSpace& domain, const HodgeOptions& o, const Mate
             throw TypeError("HodgeStar: the high-order scheme of order " + std::to_string(order) +
                             " needs at least " + std::to_string(min_cells) +
                             " cells along an axis with a shifted layout, not " + std::to_string((*axes)[a].N));
+}
+
+// The sparse high-order star from `domain` to `range`: the tensor-product
+// stencil on rectilinear geometries, the assembled Sbp star with the Lame
+// coefficients of the map on orthogonal mapped ones (check_high_order() has
+// accepted the options).
+std::shared_ptr<const detail::HighOrderStar> high_order_star(const FormSpace& domain, const FormSpace& range,
+                                                             const HodgeOptions& o)
+{
+    const Geometry& G = domain.manifold().geometry();
+    const FormType& t = domain.type();
+    const int n = domain.manifold().dimension();
+    const CellSet from = domain.cells(), to = range.cells();
+    if (const auto axes = stag::axis_grids(G)) {
+        auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), o.effective_order(),
+                                               o.variant, *axes);
+        op.num = G.measure(to).local_vec();
+        op.den = G.measure(from).local_vec();
+        return std::make_shared<const detail::HighOrderStar>(std::move(op));
+    }
+    const auto& mg = dynamic_cast<const MappedGeometry&>(G);
+    const detail::LameFunction lame = [&mg, n](std::span<const Real> xi, std::span<Real> L) {
+        std::vector<Real> J(xi.size() * static_cast<std::size_t>(n));
+        stag::grid_jacobian(mg, xi, J);
+        const std::size_t P = xi.size() / static_cast<std::size_t>(n);
+        for (std::size_t p = 0; p < P; ++p)
+            for (int a = 0; a < n; ++a) {
+                Real s = 0;
+                for (int i = 0; i < n; ++i) {
+                    const Real v = J[p * static_cast<std::size_t>(n * n) + static_cast<std::size_t>(i * n + a)];
+                    s += v * v;
+                }
+                L[p * static_cast<std::size_t>(n) + static_cast<std::size_t>(a)] = std::sqrt(s);
+            }
+    };
+    auto op = detail::HighOrderStar::build_sbp_metric(n, from.complex, t.degree, t.bundle.rank(), o.effective_order(),
+                                                      *stag::reference_axis_grids(G), lame, domain.dm(), range.dm());
+    return std::make_shared<const detail::HighOrderStar>(std::move(op));
 }
 
 // The proxy a tensor material acts on in the Galerkin star of
@@ -250,11 +304,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
             // (from dual n-forms) is the reciprocal diagonal, applied directly.
             if (options_.scheme == HodgeScheme::HighOrder && options_.variant == HighOrderVariant::Sbp &&
                 n - t.degree == 0) {
-                auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), order,
-                                                       options_.variant, *stag::axis_grids(G));
-                op.num = G.measure(to).local_vec();
-                op.den = G.measure(from).local_vec();
-                high_ = std::make_shared<const detail::HighOrderStar>(std::move(op));
+                high_ = high_order_star(*domain_, *range_, options_);
                 return;
             }
             // The high-order stencil is a small perturbation of the diagonal
@@ -286,11 +336,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     // range cell measure to the domain cell measure, times the high-order
     // stencil for HighOrder.
     if (high) {
-        auto op = detail::HighOrderStar::build(n, from.complex, t.degree, t.bundle.rank(), order, options_.variant,
-                                               *stag::axis_grids(G));
-        op.num = G.measure(to).local_vec();
-        op.den = G.measure(from).local_vec();
-        high_ = std::make_shared<const detail::HighOrderStar>(std::move(op));
+        high_ = high_order_star(*domain_, *range_, options_);
         return;
     }
     auto op = detail::hodge_stencil(n, from.complex, t.degree, t.bundle.rank());
@@ -425,18 +471,24 @@ Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind 
     if (!space) throw Error("star_reduction: null space");
     if (space->is_boundary()) throw TypeError("star_reduction: needs a space of forms on the domain");
     const DiscreteManifold& M = space->manifold();
-    if (!stag::axis_grids(M.geometry()))
-        throw TypeError("star_reduction: the Hodge dual of a field is taken in the Cartesian metric, so the geometry "
-                        "must be rectilinear");
+    const bool sbp = options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp &&
+                     !options.is_diagonal() && space->cells().complex == Complex::Dual;
+    // On an orthogonal map the Sbp reduction integrates the pull-back of the
+    // Hodge dual over reference cells (the HodgeStar below checks the map).
+    const bool mapped_sbp = sbp && !stag::axis_grids(M.geometry()) && stag::reference_axis_grids(M.geometry());
+    if (!stag::axis_grids(M.geometry()) && !mapped_sbp)
+        throw TypeError("star_reduction: needs a rectilinear geometry, or the SBP high-order star of a space of dual "
+                        "forms on an orthogonal map");
     const FormType& t = space->type();
     const int n = M.dimension(), k = t.degree, r = t.bundle.rank();
     const FormFunction w = components_of(omega, kind, t, n);
     // eta = star^{-1} omega = (-1)^{k(n-k)} star omega, star dx^I = s(I) dx^{I^c}.
     const int src = stag::detail::num_basis(n, k), dst = stag::detail::num_basis(n, n - k);
     const Scalar sign = (k * (n - k)) % 2 ? -1 : 1;
-    const FormFunction eta = [w, n, k, r, src, dst, sign](std::span<const Real> x, std::span<Scalar> out) {
+    const auto dual_of = [n, k, r, src, dst, sign](const FormFunction& f) -> FormFunction {
+        return [f, n, k, r, src, dst, sign](std::span<const Real> x, std::span<Scalar> out) {
         std::vector<Scalar> in(static_cast<std::size_t>(src * r));
-        w(x, in);
+        f(x, in);
         std::fill(out.begin(), out.end(), Scalar(0));
         for (unsigned I = 0; I < (1u << n); ++I) {
             if (std::popcount(I) != k) continue;
@@ -447,13 +499,13 @@ Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind 
                 out[static_cast<std::size_t>(j * r + c)] = s * in[static_cast<std::size_t>(i * r + c)];
         }
         (void)dst;
+        };
     };
+    const FormFunction eta = dual_of(w);
     const auto forward = HodgeStar::create(M.space(t), options);
     const SpacePtr& P = forward->range();
     const FieldKind pk = n == 2 && n - k == 1 ? FieldKind::OneForm : FieldKind::Components;
     const auto back = HodgeStar::create(P, options);
-    const bool sbp = options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp &&
-                     !options.is_diagonal() && space->cells().complex == Complex::Dual;
     Form out = space->zeros();
     if (!sbp) {
         const Form y = (*back)(P->from_function(eta, pk, quad));
@@ -469,9 +521,26 @@ Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind 
     const FormFunction ones = [](std::span<const Real>, std::span<Scalar> v) {
         std::fill(v.begin(), v.end(), Scalar(1));
     };
-    const Form unit = (*back)(P->from_function(ones, pk, quad));
-    const auto grids = stag::axis_grids(M.geometry());
+    // The signs on the reference grid when mapped (the pull-back keeps the
+    // orientations, a constant physical field does not keep the signs).
+    Form unit = space->zeros();
+    if (mapped_sbp) {
+        const SpacePtr RP = stag::detail::reference_space(*P);
+        const Form ru = (*HodgeStar::create(RP, options))(RP->from_function(ones, pk, quad));
+        DECLIB_PETSC(VecCopy(ru.global_vec(), unit.global_vec()));
+    } else {
+        const Form y = (*back)(P->from_function(ones, pk, quad));
+        DECLIB_PETSC(VecCopy(y.global_vec(), unit.global_vec()));
+    }
+    const auto grids = mapped_sbp ? stag::reference_axis_grids(M.geometry()) : stag::axis_grids(M.geometry());
     const auto& G = *grids;
+    // The coefficients the weights below read: those of eta on rectilinear
+    // grids; on a map those of the dual of the pull-back of omega, as the dual
+    // k-cell integral of omega is the reference cell integral of its pull-back
+    // (the metric cancels).
+    const FormFunction values =
+        mapped_sbp ? dual_of(stag::detail::pull_back(w, dynamic_cast<const MappedGeometry&>(M.geometry()), n, k, r))
+                   : eta;
     const int order = options.effective_order();
     std::array<stag::detail::LocalLayout, 1> lay{stag::detail::local_layout(space->dm())};
     const auto slots = stag::detail::slots_of(space->dm(), n);
@@ -524,7 +593,7 @@ Form star_reduction(const SpacePtr& space, const FormFunction& omega, FieldKind 
                                     x[static_cast<std::size_t>(ax)] = e.first;
                                     w *= e.second;
                                 }
-                                eta(std::span<const Real>(x), std::span<Scalar>(vals));
+                                values(std::span<const Real>(x), std::span<Scalar>(vals));
                                 for (int c = 0; c < r; ++c)
                                     acc[static_cast<std::size_t>(c)] += w * vals[static_cast<std::size_t>(comp * r + c)];
                             }

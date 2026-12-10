@@ -3,6 +3,9 @@
 #pragma once
 
 #include <array>
+#include <functional>
+#include <memory>
+#include <span>
 #include <vector>
 
 #include <Kokkos_Core.hpp>
@@ -65,6 +68,28 @@ struct SbpPointFactor {
 };
 [[nodiscard]] SbpPointFactor sbp_point_factor(const stag::AxisGrid& g, int order);
 
+// The map S of the Sbp star along an axis, by point: on a bounded axis the
+// low wall, the N cell centres and the high wall (N + 2 points), on a
+// periodic one the N cell centres. Each point has its reference coordinate,
+// its norm Hc (wall units, 1 in the interior) and the edges it reads with
+// their weights S[point][edge]; `reads[i]` lists the (point, S[point][i]) of
+// edge i. On a periodic axis point j is the centre of edge j and the edge
+// indices of `edges` are unwrapped (j + offset, possibly outside [0, N)).
+struct SbpPointMap {
+    struct Point {
+        Real x = 0;
+        Scalar hc = 1;
+        std::vector<std::pair<int, Scalar>> edges;
+    };
+    std::vector<Point> points;
+    std::vector<std::vector<std::pair<int, Scalar>>> reads;
+};
+[[nodiscard]] SbpPointMap sbp_point_map(const stag::AxisGrid& g, int order);
+
+// The Lame coefficients |J e_a| of an orthogonal map at P reference points
+// (xi row-major P x n, lame row-major P x n).
+using LameFunction = std::function<void(std::span<const Real> xi, std::span<Real> lame)>;
+
 struct HighOrderStar {
     int dim = 0;
     int ncomp = 1;
@@ -85,6 +110,23 @@ struct HighOrderStar {
     // The star of `order` 4 or 6 and `variant` on k-forms hosted on `host` over `axes`.
     static HighOrderStar build(int n, Complex host, int k, int ncomp, int order, HighOrderVariant variant,
                                const std::array<stag::AxisGrid, 3>& axes);
+
+    // The Sbp star on an orthogonal mapped geometry, assembled: on each
+    // stratum the edge factors become S^T diag(Hc w) S with the metric weight
+    // w = prod_{a not in E} L_a / prod_{a in E} L_a (E the axes the source
+    // cells span, L the Lame coefficients) at every point of the tensor grid
+    // of S points along E and vertices along the other axes, and the vertex
+    // factors Hn h carry w too. Symmetric and positive (it is S^T D S with D
+    // a positive diagonal); on rectilinear maps (L = 1) it is the Sbp star of
+    // build(). `axes` are the reference axes; a dual-sourced star is built on
+    // primal vertices only (the reciprocal diagonal).
+    static HighOrderStar build_sbp_metric(int n, Complex host, int k, int ncomp, int order,
+                                          const std::array<stag::AxisGrid, 3>& axes, const LameFunction& lame,
+                                          DM xdm, DM ydm);
+
+    // The assembled star of build_sbp_metric() (MATAIJKOKKOS), used by
+    // apply() and assemble() when set.
+    std::shared_ptr<_p_Mat> matrix;
 
     // y = S x on global forms.
     void apply(const Form& x, Form& y) const;
