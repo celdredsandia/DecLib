@@ -91,7 +91,7 @@ private:
  * primal side, \f$\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta\f$,
  * the Galerkin mass matrix. A dual-hosted argument on a bounded grid
  * contributes its natural boundary data through the dual wall functions
- * (orders 4 and 6) when the form carries them.
+ * (at every order) when the form carries them.
  *
  * **Collocation star.** With the options of a cross-paired collocation
  * star (CollocationVariant::CrossPaired) the matrix is the pairing of the

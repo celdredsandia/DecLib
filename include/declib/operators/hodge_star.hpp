@@ -15,10 +15,17 @@
 
 namespace declib {
 
+class HodgeStar;
+struct HodgeOptions;
+
 namespace detail {
 struct StencilOp;
 struct HighOrderStar;
 struct GalerkinBoundary;
+// The star whose matrix is the mass matrix of the inner product on `space`
+// with `scheme` (src/operators/hodge_star.cpp).
+std::shared_ptr<const HodgeStar> mass_star(SpacePtr space, const HodgeOptions& scheme, MaterialPtr material,
+                                           const char* who);
 } // namespace detail
 
 /// @brief Discretization of the Hodge star.
@@ -264,7 +271,9 @@ enum class GalerkinVariant {
      * its inverse \f$M^{-1} D P^T\f$; with the metric on the dual side,
      * \f$P^{-1} \tilde D \tilde M\f$ and \f$(\tilde D \tilde M)^{-1} P\f$.
      * Both sides hold cell integrals; no direction is sparse (a solve each
-     * way).
+     * way). The dual wall functions of both bases read natural data at
+     * every order, also at order 2 (where the Mass star merges them), so
+     * that \f$P\f$ commutes with \f$d\f$ up to the walls.
      */
     CrossPaired
 };
@@ -594,7 +603,9 @@ public:
      * For GalerkinVariant::CrossPaired it is the mass-matrix star
      * (GalerkinVariant::Mass) of the side that carries the metric, so that
      * \f$P^T \star = D M\f$ (metric on the primal side) or
-     * \f$P \star = \tilde D \tilde M\f$ (dual side). For
+     * \f$P \star = \tilde D \tilde M\f$ (dual side); at order 2 with the
+     * metric on the dual side of a bounded grid its dual wall functions read
+     * natural data, where those of the Mass star are merged. For
      * CollocationVariant::CrossPaired it is the CollocationVariant::Mass
      * star of the primal side, \f$P^T \star = D M\f$.
      *
@@ -644,7 +655,12 @@ public:
     [[nodiscard]] std::string name() const override;
 
 private:
-    HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material);
+    // natural_walls: the Galerkin basis of order 2 reads natural data at
+    // walls instead of merging its dual wall functions (the Mass stars of a
+    // cross-paired star of order 2).
+    HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material, bool natural_walls = false);
+    friend std::shared_ptr<const HodgeStar> detail::mass_star(SpacePtr, const HodgeOptions&, MaterialPtr,
+                                                              const char*);
     [[nodiscard]] Mat assemble_galerkin(MatType type) const;
     void build_cross_paired();
     void apply_cross(const Form& x, Form& y) const;
@@ -654,6 +670,7 @@ private:
     SpacePtr range_;
     HodgeOptions options_;
     MaterialPtr material_;
+    bool natural_walls_ = false; // order 2: natural data at walls (cross-paired Mass stars)
     OpPtr inverse_;              // the inverse direction: (-1)^{k(n-k)} (star of the range)^{-1}
     Vec weighted_num_ = nullptr; // measure(range) * pair weights, when weighted
     std::shared_ptr<const detail::StencilOp> stencil_;

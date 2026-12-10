@@ -13,6 +13,7 @@
 #include "declib/geometry/mapped_geometry.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "detail/mass_options.hpp"
 #include "detail/petsc.hpp"
 #include "stag/pull_back.hpp"
 #include "detail/spaces.hpp"
@@ -150,9 +151,11 @@ detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* m
 
 // The matrix of a Galerkin, discrete geometric or metric-averaged star from
 // the forms of `from` to the rows of `to` (with the row signs of the star,
-// or the plain symmetric positive definite matrix).
+// or the plain symmetric positive definite matrix). `natural_walls`: the
+// order-2 Galerkin basis reads natural data at walls (detail::galerkin_star()).
 Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOptions& o, const Material* material,
-                       MatType type, bool row_signs, detail::GalerkinBoundary* boundary = nullptr)
+                       MatType type, bool row_signs, detail::GalerkinBoundary* boundary = nullptr,
+                       bool natural_walls = false)
 {
     const FormType& t = from.type();
     const Geometry& G = from.manifold().geometry();
@@ -176,7 +179,7 @@ Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOp
                         "the reference dual boxes); use DualPlacement::ReferenceCentre or sparse_from Primal");
     const int q = o.quadrature_points > 0 ? o.quadrature_points : detail::galerkin_default_points(G, p);
     return detail::galerkin_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(), q, p,
-                                 material, galerkin_proxy(t, n, material), type, row_signs, boundary);
+                                 material, galerkin_proxy(t, n, material), type, row_signs, boundary, natural_walls);
 }
 
 // "4" or "6" for an MGD Galerkin star or a collocation star, "" otherwise (names of operators).
@@ -193,10 +196,12 @@ std::string galerkin_order_tag(const HodgeOptions& o)
 class CellMass final : public LinearOperator {
 public:
     CellMass(SpacePtr domain, SpacePtr range, const HodgeOptions& o, MaterialPtr material,
-             detail::GalerkinBoundary* boundary = nullptr)
-        : domain_(std::move(domain)), range_(std::move(range)), options_(o), material_(std::move(material))
+             detail::GalerkinBoundary* boundary = nullptr, bool natural_walls = false)
+        : domain_(std::move(domain)), range_(std::move(range)), options_(o), material_(std::move(material)),
+          natural_walls_(natural_walls)
     {
-        mat_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, false, boundary);
+        mat_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, false, boundary,
+                                  natural_walls_);
     }
     ~CellMass() override { MatDestroy(&mat_); }
     const SpacePtr& domain() const noexcept override { return domain_; }
@@ -212,7 +217,8 @@ public:
     }
     Mat assemble(MatType type) const override
     {
-        return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, false);
+        return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, false, nullptr,
+                                  natural_walls_);
     }
     std::string name() const override
     {
@@ -229,6 +235,7 @@ private:
     SpacePtr domain_, range_;
     HodgeOptions options_;
     MaterialPtr material_;
+    bool natural_walls_ = false;
     Mat mat_ = nullptr;
 };
 
@@ -241,8 +248,8 @@ HodgeOptions mass_variant(HodgeOptions o)
 
 } // namespace
 
-HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material)
-    : domain_(std::move(domain)), options_(options), material_(std::move(material))
+HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material, bool natural_walls)
+    : domain_(std::move(domain)), options_(options), material_(std::move(material)), natural_walls_(natural_walls)
 {
     detail::require_domain_space(*domain_, "HodgeStar", "BoundaryHodgeStar");
     const FormType& t = domain_->type();
@@ -317,7 +324,8 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 // keep its boundary columns (without the row signs) so that
                 // apply() can use the natural data of the result.
                 auto b = std::make_shared<detail::GalerkinBoundary>();
-                const OpPtr mass = std::make_shared<const CellMass>(range_, domain_, options_, back, b.get());
+                const OpPtr mass =
+                    std::make_shared<const CellMass>(range_, domain_, options_, back, b.get(), natural_walls_);
                 OpPtr d = diagonal(std::move(signs));
                 if (b->any) {
                     boundary_ = std::move(b);
@@ -354,7 +362,8 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
     }
     if (galerkin) {
         auto b = std::make_shared<detail::GalerkinBoundary>();
-        galerkin_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, true, b.get());
+        galerkin_ = cell_scheme_matrix(*domain_, *range_, options_, material_.get(), MATAIJKOKKOS, true, b.get(),
+                                       natural_walls_);
         if (b->any) boundary_ = std::move(b);
         return;
     }
@@ -405,8 +414,11 @@ void HodgeStar::build_cross_paired()
     const bool forward = S == from;
     const SpacePtr& primal = from == Complex::Primal ? domain_ : range_;
     const SpacePtr& dual = from == Complex::Primal ? range_ : domain_;
-    // The Mass star of this direction (sparse forward, its inverse otherwise).
-    cross_mass_ = HodgeStar::create(domain_, mass_variant(options_), material_);
+    // The Mass star of this direction (sparse forward, its inverse otherwise),
+    // with the natural-data wall functions of the cross pairing also at order
+    // 2 (the Galerkin star of order 2 merges them), so that both use the same
+    // dual basis. The flag only concerns the Galerkin basis.
+    cross_mass_ = std::shared_ptr<const HodgeStar>(new HodgeStar(domain_, mass_variant(options_), material_, true));
     if (collocation) {
         // Metric on the primal side: forward y = P^{-T} (D M x) with the
         // polynomial inverse of the pairing, inverse y = (D M)^{-1} (P^T x).
@@ -485,7 +497,18 @@ OpPtr HodgeStar::cross_pairing() const
 
 Mat HodgeStar::assemble_galerkin(MatType type) const
 {
-    return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, true);
+    return cell_scheme_matrix(*domain_, *range_, options_, material_.get(), type, true, nullptr, natural_walls_);
+}
+
+std::shared_ptr<const HodgeStar> detail::mass_star(SpacePtr space, const HodgeOptions& scheme, MaterialPtr material,
+                                                   const char* who)
+{
+    // The Mass star of the side with the metric of a cross-paired star
+    // (mass_options()) uses the dual basis of its cross pairing, which reads
+    // natural data at walls also at order 2.
+    const bool cross = scheme.scheme == HodgeScheme::Galerkin && scheme.galerkin_variant == GalerkinVariant::CrossPaired;
+    const HodgeOptions o = mass_options(*space, scheme, who);
+    return std::shared_ptr<const HodgeStar>(new HodgeStar(std::move(space), o, std::move(material), cross));
 }
 
 std::shared_ptr<const HodgeStar> HodgeStar::create(SpacePtr domain, HodgeOptions options, MaterialPtr material)
@@ -584,13 +607,15 @@ OpPtr HodgeStar::mass() const
         if (cross_mode_ == 1 || cross_mode_ == 3)
             mass_ = cross_mass_; // the forward Mass star, already built
         else
-            mass_ = HodgeStar::create(range_, m, material_ ? material_->reciprocal() : nullptr);
+            mass_ = std::shared_ptr<const HodgeStar>(
+                new HodgeStar(range_, m, material_ ? material_->reciprocal() : nullptr, true));
     }
     if (!mass_) {
         if (inverse_)
-            mass_ = HodgeStar::create(range_, options_, material_ ? material_->reciprocal() : nullptr);
+            mass_ = std::shared_ptr<const HodgeStar>(
+                new HodgeStar(range_, options_, material_ ? material_->reciprocal() : nullptr, natural_walls_));
         else
-            mass_ = HodgeStar::create(domain_, options_, material_);
+            mass_ = std::shared_ptr<const HodgeStar>(new HodgeStar(domain_, options_, material_, natural_walls_));
     }
     return mass_;
 }

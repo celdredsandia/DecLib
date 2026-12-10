@@ -10,7 +10,6 @@
 #include "declib/topology/topology.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "detail/petsc.hpp"
-#include "detail/mass_options.hpp"
 #include "detail/spaces.hpp"
 #include "operators/collocation_pairing.hpp"
 #include "operators/cross_matrix.hpp"
@@ -198,7 +197,7 @@ Scalar CrossPairing::operator()(const Form& alpha, const Form& beta) const
 InnerProduct::InnerProduct(SpacePtr space, const HodgeOptions& scheme) : space_(std::move(space))
 {
     detail::require_domain_space(*space_, "InnerProduct", "BoundaryInnerProduct");
-    mass_ = HodgeStar::create(space_, detail::mass_options(*space_, scheme, "InnerProduct"));
+    mass_ = detail::mass_star(space_, scheme, nullptr, "InnerProduct");
     signs_ = TopologicalPairing::signs(*space_);
 }
 

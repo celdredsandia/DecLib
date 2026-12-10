@@ -138,10 +138,11 @@ Mat cross_pairing(DM rdm, DM cdm, const Geometry& geometry, int k, int ncomp, in
     std::vector<PetscScalar> vals;
     GalerkinBoundary bnd;
     std::vector<Real> wex(static_cast<std::size_t>(p + 1));
-    // The Whitney bases (p = 1) merge the dual wall functions into the next
-    // one in, as galerkin_star() does; the MGD bases read natural data.
-    const bool merge = p == 1;
-    std::vector<std::pair<int, Real>> merged[3];
+    // The wall nodes of the dual basis read natural data at every order,
+    // also for the Whitney basis (p = 1), whose Mass star merges them into
+    // the next node in: merged wall functions do not commute with the dual d
+    // (the half dual cells at the walls), and the cross pairing must. Without
+    // transpose the wall nodes are rows this rank does not own (dropped).
 
     for (unsigned A = 0; A <= all; ++A) {
         if (std::popcount(A) != k) continue;
@@ -175,14 +176,6 @@ Mat cross_pairing(DM rdm, DM cdm, const Geometry& geometry, int k, int ncomp, in
                     std::size_t len[3] = {1, 1, 1};
                     for (int a = 0; a < n; ++a) {
                         L[a] = &T[a]->row(r[a]);
-                        // Merged wall rows (dual nodes -1 and N) join the rows next to them.
-                        if (merge && !transpose && ((A >> a) & 1u) && !G[a].periodic &&
-                            (r[a] == 0 || r[a] == G[a].N - 1)) {
-                            merged[a] = *L[a];
-                            const auto& w = T[a]->row(r[a] == 0 ? -1 : G[a].N);
-                            merged[a].insert(merged[a].end(), w.begin(), w.end());
-                            L[a] = &merged[a];
-                        }
                         len[a] = L[a]->size();
                     }
                     for (std::size_t i2 = 0; i2 < len[2]; ++i2)
@@ -202,11 +195,6 @@ Mat cross_pairing(DM rdm, DM cdm, const Geometry& geometry, int k, int ncomp, in
                                         ext |= 1u << a;
                                 }
                                 if (v == 0) continue;
-                                if (ext != 0 && merge) {
-                                    for (int a = 0; a < n; ++a)
-                                        if ((ext >> a) & 1u) col[a] = std::clamp(col[a], 0, G[a].N - 1);
-                                    ext = 0;
-                                }
                                 if (ext == 0) {
                                     if (!owned) continue;
                                     for (int c = 0; c < ncomp; ++c) {

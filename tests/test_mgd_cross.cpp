@@ -71,10 +71,11 @@ TEST(MgdCrossStar, CellIntegrals1D)
                         std::printf("cross cell integrals %s: %.3e %.3e rate %.2f\n", what.c_str(), e1, e2, rate);
                         // Periodic: at least the order (half the cases
                         // superconverge by 2). Bounded: the wall rows give
-                        // 1 at order 2 (the merged wall functions; 1.8-2.0
-                        // for primal 0-forms and dual 1-forms with the
-                        // metric on the dual side), 3.8-4.2 at order 4 and
-                        // 4.0-6.6 at order 6.
+                        // 1.0-1.1 at order 2 (1.8-2.0 where the result has no
+                        // wall rows of the cross pairing; 3.8 for dual
+                        // 0-forms and primal 1-forms on uniform primal grids
+                        // with the metric on the dual side), 3.8-4.2 at order
+                        // 4 and 4.0-6.6 at order 6.
                         const Real want = kind.periodic ? order - 0.3 : order == 2 ? 0.9 : order == 4 ? 3.6 : 3.8;
                         EXPECT_GT(rate, want) << what;
                     }
@@ -140,10 +141,21 @@ TEST(MgdCrossStar, Identities)
                             EXPECT_NEAR(ab, am, 1e-9 * (std::abs(ab) + 1)) << what;
                             EXPECT_NEAR(ab, ba, 1e-9 * (std::abs(ab) + 1)) << what;
                             EXPECT_GT((*P)(a, (*sm)(a)), 0) << what;
+                            // mass() is the free function mass() of the
+                            // cross-paired options, and the Mass star except
+                            // at order 2 with the metric on the dual side of a
+                            // bounded grid: there the cross-paired star's dual
+                            // basis reads natural data at walls, where the
+                            // Galerkin star of order 2 merges its wall functions.
+                            const OpPtr mf = declib::mass(sm->domain(), h);
+                            EXPECT_LT(test::diff_max((*mf)(b), (*mass)(b)), 1e-13 * (*mf)(b).norm_max()) << what;
                             HodgeOptions hm = h;
                             hm.galerkin_variant = GalerkinVariant::Mass;
                             const auto ms = HodgeStar::create(sm->domain(), hm);
-                            EXPECT_LT(test::diff_max((*ms)(b), (*mass)(b)), 1e-13 * (*ms)(b).norm_max()) << what;
+                            const bool periodic = ci == 0 || ci == 4;
+                            const Real dm = test::diff_max((*ms)(b), (*mass)(b));
+                            if (order > 2 || metric == Complex::Primal || periodic)
+                                EXPECT_LT(dm, 1e-13 * (*ms)(b).norm_max()) << what;
 
                             // Transpose, assembly.
                             const Form w = test::random_form(s1->range());
@@ -161,13 +173,11 @@ TEST(MgdCrossStar, Identities)
                             MatDestroy(&A);
                             EXPECT_LT(test::diff_max(Au, (*C)(u)), 1e-12 * (Au.norm_max() + 1)) << what;
 
-                            // At order 2 on a bounded grid the merged dual wall
-                            // functions do not commute with d~ (the half dual
-                            // cells at the walls), so the codifferential is
-                            // the adjoint of d only up to the wall rows. 3D skips
-                            // it (cost: nested solves in the codifferential).
-                            const bool commutes = order > 2 || ci == 0 || ci == 4;
-                            if (k < n && v_metric && commutes && n <= 2) {
+                            // The codifferential is the adjoint of d at every
+                            // order, also next to walls (the dual wall functions
+                            // read natural data, so the cross pairing commutes
+                            // with d~). 3D skips it (cost: nested solves).
+                            if (k < n && v_metric && n <= 2) {
                                 const auto W = M->space(k + 1, o);
                                 const Form aa = test::random_form(V);
                                 const Form bb = test::random_form(W);
@@ -183,8 +193,10 @@ TEST(MgdCrossStar, Identities)
 
 // The cross pairing commutes with d: <d a, b~>_P = (-1)^{k+1} <a, d b~>_P on
 // periodic grids (P_{k+1}^T d~ = +-d^T P_k^T, the 1D cross matrices
-// intertwine the derivatives of the two bases), and at order 2 it is not
-// the cell-by-cell pairing.
+// intertwine the derivatives of the two bases; bounded grids add the wall
+// terms of the natural data, checked through the codifferential in
+// Identities and BlockFormIsTheMassSystem), and at order 2 it is not the
+// cell-by-cell pairing.
 TEST(MgdCrossStar, CrossPairingCommutesWithD)
 {
     const auto list = cases();
@@ -274,7 +286,7 @@ Real poisson_cross_error(int which, int n, PetscInt N, int order, Complex host, 
 // primal-hosted problem of the other side): order 4 4.4-5.0 on the bounded
 // layouts, 3.8-3.9 on the perturbed map and its CG3 interpolant; order 6
 // 6.5-6.9 (5.45-5.53 on the analytic perturbed map over 24-48 cells, not
-// run here: 3 minutes); order 2 1.2-2.0 (the merged wall functions). The
+// run here: 3 minutes); order 2 1.8-2.1. The
 // primal-hosted problem with Dirichlet data is first order in this nested
 // form at orders 4 and 6 (0.9-1.2): the essential rows drop the wall rows
 // of a system that holds only after multiplying by P^T, and the star of the
@@ -299,7 +311,7 @@ TEST(MgdCrossStar, PoissonConvergence)
                                              " n=" + std::to_string(n) +
                                              (metric == Complex::Primal ? " metric primal" : " metric dual");
                     std::printf("cross poisson dual-hosted %s: %.3e %.3e rate %.2f\n", what.c_str(), e1, e2, rate);
-                    const Real want = order == 2 ? 1.0 : which >= 3 ? order - 0.5 : order + 0.2;
+                    const Real want = order == 2 ? 1.7 : which >= 3 ? order - 0.5 : order + 0.2;
                     EXPECT_GT(rate, want) << what;
                 }
 }
@@ -308,8 +320,9 @@ TEST(MgdCrossStar, PoissonConvergence)
 // with A = -d~ star_1 d and the cross pairing of the n-forms,
 // <v, A u>_P = <v, A_M u> for the operator A_M of the Mass stars (the
 // finite element system d^T M_1 d), since P_{n-1}^T d~ = +-d^T P_n^T and
-// P^T star = D M. Orders 2 (periodic) and 4, 6 (also bounded), 1D and 2D,
-// both complexes as the metric side.
+// P^T star = D M (D M = mass(), which at order 2 with the metric on the
+// dual side reads natural data at walls). Orders 2, 4 and 6, periodic and
+// bounded, 1D and 2D, both complexes as the metric side.
 TEST(MgdCrossStar, BlockFormIsTheMassSystem)
 {
     const auto list = cases();
@@ -317,8 +330,7 @@ TEST(MgdCrossStar, BlockFormIsTheMassSystem)
         for (std::size_t ci : {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{5}})
             for (int n = 1; n <= 2; ++n)
                 for (Complex metric : {Complex::Primal, Complex::Dual}) {
-                    if (order == 2 && ci != 0) continue; // the merged dual wall functions do not commute with d~
-                    if (n == 2 && order == 6 && ci != 1) continue;
+                                        if (n == 2 && order == 6 && ci != 1) continue;
                     const GridMapping m = metric == Complex::Primal ? GridMapping::straight_on_primal()
                                                                     : GridMapping::twisted_on_primal();
                     const auto M = list[ci].make(n, m, std::max(order, 4));
@@ -326,12 +338,13 @@ TEST(MgdCrossStar, BlockFormIsTheMassSystem)
                     const std::string what = std::string(list[ci].name) + " order " + std::to_string(order) +
                                              " n=" + std::to_string(n) +
                                              (metric == Complex::Primal ? " metric primal" : " metric dual");
-                    HodgeOptions hm = HodgeOptions::mgd(order);
-                    for (auto& s : hm.sparse_from) s = metric;
                     const auto d0 = ExteriorDerivative::create(V);
                     const auto d1 = ExteriorDerivative::create(d0->range()->dual_space());
-                    const OpPtr A = -1.0 * (d1 * (HodgeStar::create(d0->range(), cross(order, metric, n)) * d0));
-                    const OpPtr Am = -1.0 * (d1 * (HodgeStar::create(d0->range(), hm) * d0));
+                    const auto S1 = HodgeStar::create(d0->range(), cross(order, metric, n));
+                    const OpPtr A = -1.0 * (d1 * (S1 * d0));
+                    // u lives on the metric side, so S1 is the forward
+                    // star and mass() its Mass star.
+                    const OpPtr Am = -1.0 * (d1 * (S1->mass() * d0));
                     const Form u = test::random_form(V);
                     const Form v = test::random_form(V);
                     const Scalar lhs = (*CrossPairing::create(V, order))(v, (*A)(u));
