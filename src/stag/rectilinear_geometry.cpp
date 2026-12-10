@@ -176,6 +176,14 @@ void RectilinearGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const
                                           detail::IdentityIntegrator<Dim>{}, "RectilinearGeometry");
 }
 
+template <int Dim>
+void RectilinearGeometry<Dim>::de_rham_boundary_corners(const FormFunction& omega, const BoundaryRegion& region,
+                                                    Form& out, Quadrature quad) const
+{
+    detail::de_rham_boundary_on_grid<Dim>(*topology_, axes_, omega, region, out, quad,
+                                          detail::IdentityIntegrator<Dim>{}, "RectilinearGeometry", true);
+}
+
 // One point of the 1D rule along an axis of a diamond: coordinate, weight
 // and the primal element (cell) index whose interior holds it.
 template <int Dim>

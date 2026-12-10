@@ -617,6 +617,14 @@ void GridMappedGeometry<Dim>::de_rham_boundary(const FormFunction& omega, const 
 }
 
 template <int Dim>
+void GridMappedGeometry<Dim>::de_rham_boundary_corners(const FormFunction& omega, const BoundaryRegion& region,
+                                                       Form& out, Quadrature quad) const
+{
+    const GridMappedAccess<Dim> acc{*this};
+    detail::de_rham_boundary_on_grid<Dim>(*topology_, axes_, omega, region, out, quad, acc.integrator(), who_, true);
+}
+
+template <int Dim>
 void GridMappedGeometry<Dim>::de_rham_exterior(const FormFunction& omega, const Form& form, Vec ext,
                                                Quadrature quad) const
 {

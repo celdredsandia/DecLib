@@ -367,6 +367,16 @@ void Form::set_boundary_values(const Form& g)
 void Form::set_boundary_values(const BoundaryRegion& region, const FormFunction& omega, FieldKind kind,
                                const HodgeOptions& options, Quadrature quad)
 {
+    if (options.scheme == HodgeScheme::Collocation) {
+        // De Rham data, also on the cells beyond two or more walls, which
+        // the collocation star reads.
+        set_boundary_values(region, omega, kind, quad);
+        const FormFunction components =
+            components_of(omega, kind, space_->type(), space_->manifold().dimension());
+        space_->manifold().geometry().de_rham_boundary_corners(components, region, *this, quad);
+        mark_boundary_values_set();
+        return;
+    }
     const bool sbp = options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp &&
                      !options.is_diagonal();
     if (!sbp) {

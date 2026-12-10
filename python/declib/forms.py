@@ -429,8 +429,11 @@ class Form:
         With ``scheme`` (a :class:`~declib.operators.HodgeScheme` or
         :class:`~declib.operators.HodgeOptions`) the data are reduced as the
         Hodge stars of that scheme read them: the de Rham map for every scheme
-        but the SBP variant of the high-order star, whose data are
-        norm-weighted values (see :func:`~declib.operators.star_reduction`).
+        but two. The collocation star also reads the cells beyond two or more
+        walls (the edges and corners of the box), which this fills and the
+        plain form leaves at zero; the SBP variant of the high-order star
+        reads norm-weighted values (see
+        :func:`~declib.operators.star_reduction`).
 
         Mirror of :cpp:func:`declib::Form::set_boundary_values`.
         """

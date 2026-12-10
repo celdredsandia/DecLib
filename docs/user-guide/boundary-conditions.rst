@@ -383,6 +383,23 @@ and give the right-hand side with :cpp:func:`declib::star_reduction`. With
 de Rham data an ``Sbp`` 1-form problem is wrong by :math:`O(1)` and a
 dual-hosted 0-form problem first order.
 
+The collocation star (:ref:`collocation-hodge-star`) collocates the
+continuum star at points that include the walls. Its forward direction, from
+primal-hosted forms, **writes the natural data of its result**: the values
+at the wall points, which are the de Rham map of :math:`\star\alpha` on the
+boundary dual cells to the order, and the values on the cells beyond two or
+more walls, the edges and corners of the box (dual 0-forms in 2D, for
+example, have a point at each corner). Those edge and corner cells lie in the
+same ghost layer; ``boundary_values()`` does not gather them, but copies,
+``copy_boundary_values_from`` and ``boundary_lift`` carry them, and
+``clear_boundary_values`` zeroes them. The dual-sourced direction and the
+cross pairing read all of these values, which keeps
+:math:`\star\star = \pm 1` from the primal side and the star symmetric in
+its pairing. For data of an argument, ``set_boundary_values(region, omega,
+kind, options)`` with the collocation options writes the de Rham map and the
+edge and corner values (:cpp:func:`declib::Geometry::de_rham_boundary_corners`);
+the plain overload leaves the corners at zero, which costs the order there.
+
 Boundary data can also be given as a form on the boundary. The boundary
 form space of a dual-hosted space (:cpp:func:`declib::FormSpace::boundary_space`)
 has one value per boundary dual cell, and

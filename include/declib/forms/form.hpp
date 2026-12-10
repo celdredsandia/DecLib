@@ -21,6 +21,7 @@ struct HodgeOptions;
 /// @cond INTERNAL
 namespace detail {
 struct ViewGroup;
+struct FormAccess;
 }
 /// @endcond
 
@@ -139,9 +140,16 @@ public:
      * @brief Prescribe the natural boundary data that the Hodge star built
      *        with @p options expects, given as a field read as @p kind.
      *
-     * For every scheme but one this is set_boundary_values(region, omega,
+     * For every scheme but two this is set_boundary_values(region, omega,
      * kind, quad), the de Rham map on the boundary dual cells: those stars
-     * read dual cochains as cell integrals. The summation-by-parts variant
+     * read dual cochains as cell integrals. The collocation star
+     * (HodgeScheme::Collocation) takes the same de Rham data and also
+     * reads the cells outside the domain beyond two or more walls (the
+     * edges and corners of the box, where its point grid has points):
+     * there the data are @p omega integrated along the axes the cell
+     * spans, at the walls along the others (Geometry::de_rham_boundary_corners).
+     * The plain overloads leave those cells at zero; boundary_values()
+     * does not see them. The summation-by-parts variant
      * (HodgeScheme::HighOrder with HighOrderVariant::Sbp, order 4 or 6)
      * reads them as norm-weighted values, so its data on the boundary dual
      * cell \f$\sigma'_F\f$ in the face \f$F\f$ are the point reduction of
@@ -304,6 +312,7 @@ public:
 
 private:
     friend class MultiForm;
+    friend struct detail::FormAccess;
     Form(SpacePtr space, Vec vec, bool owned);
     Form(SpacePtr space, Vec vec, std::shared_ptr<detail::ViewGroup> group);
     void sync() const noexcept;

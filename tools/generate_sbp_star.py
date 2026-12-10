@@ -82,14 +82,20 @@ tables per layout and order, which this script also builds:
   off-diagonal metric terms. The wall block is the least-norm solution of
   the accuracy conditions, on the smallest block for which the
   interpolation has norm 1 from the vertex norm to the point norm
-  (interpolation_block()).
+  (interpolation_block());
+- the interval and number of terms of a fixed Chebyshev iteration for
+  `S~ z = b` (dual_chebyshev()), which converges independently of N.
+
+`--collocation` prints these with the periodic stencils; it checks that
+the wall rows rebuild the operators on every axis length from the minimum
+(`UniformDual` order 6 needs 19 cells: at 18 the interpolation wall rows of
+the two walls overlap).
 
 Usage:
     python3 tools/generate_sbp_star.py            # report and checks
     python3 tools/generate_sbp_star.py --cpp > src/stag/hodge_sbp_tables.hpp
     python3 tools/generate_sbp_star.py --search     # stiffness of the candidate block sizes
     python3 tools/generate_sbp_star.py --collocation > src/stag/collocation_tables.hpp
-    python3 tools/generate_sbp_star.py --collocation-walls  # wall tables of the collocation star
 
 Requires NumPy only.
 """
@@ -586,12 +592,16 @@ def collocation_tables(order, layout):
     out["dual"], out["dual_interior"], out["dual_radius"] = wall_rows(St, 0, N)
     out["to_points"], out["to_points_interior"], out["to_points_radius"] = wall_rows(Ixc, 0, N)
     out["to_vertices"], out["to_vertices_interior"], out["to_vertices_radius"] = wall_rows(Icx, 0, N)
-    out["min_cells"] = collocation_min_cells(order, layout)
+    # The wall rows of the two walls must not overlap: S~ and to_vertices have N + 1 rows,
+    # to_points N + 2.
+    fit = max(2 * out["dual"].shape[0] - 1, 2 * out["to_vertices"].shape[0] - 1, 2 * out["to_points"].shape[0] - 2)
+    out["min_cells"] = max(collocation_min_cells(order, layout), fit)
     return out
 
 
 def collocation_min_cells(order, layout):
-    """Smallest N from which the collocation operators keep their accuracy (the wall blocks do not meet)."""
+    """Smallest N from which the collocation operators keep their accuracy (collocation_tables() also
+    requires that the wall rows of the two walls do not overlap)."""
     blk = find_block(order, layout)
     p = order // 2
     start = tables(order, layout)["min_cells"]
@@ -910,82 +920,207 @@ def chebyshev(order, tol=1e-16):
     return lo, hi, m
 
 
+def chebyshev_inverse(M, lo, hi, m):
+    """The fixed Chebyshev iteration of m terms for M z = b on [lo, hi], from z = 0, as a matrix."""
+    th, de = (hi + lo) / 2, (hi - lo) / 2
+    n = M.shape[0]
+    X, R = np.zeros((n, n)), np.eye(n)
+    sig = th / de
+    rho = 1 / sig
+    D = R / th
+    for i in range(m):
+        X = X + D
+        if i + 1 == m:
+            break
+        R = R - M @ D
+        rn = 1 / (2 * sig - rho)
+        D = rn * rho * D + 2 * rn / de * R
+        rho = rn
+    return X
+
+
+_DUAL_CHEBYSHEV = {}
+
+
+def dual_chebyshev(order, layout, tol=1e-14, widen=0.01, margin=2):
+    """Interval and number of terms of the fixed Chebyshev iteration for S~ z = b on a bounded axis.
+
+    The interval holds the real parts of the eigenvalues of S~ on every
+    axis length from collocation_min_cells() to 30 cells more and on 64,
+    100, 160 and 240 cells, widened by 1% on each side; the number of terms
+    is the smallest for which |I - S~ q(S~)|_inf < tol on all of them, plus
+    two. The eigenvalues are real or nearly so (largest imaginary part 0.13,
+    `UniformDual` order 6), and the iteration converges independently of N."""
+    key = (layout, order)
+    if key in _DUAL_CHEBYSHEV:
+        return _DUAL_CHEBYSHEV[key]
+    blk = find_block(order, layout)
+    mc = collocation_min_cells(order, layout)
+    Ns = list(range(mc, mc + 30)) + [64, 100, 160, 240]
+    mats = [dual_factor(N, order, blk) for N in Ns]
+    lo = min(np.linalg.eigvals(M).real.min() for M in mats)
+    hi = max(np.linalg.eigvals(M).real.max() for M in mats)
+    lo, hi = lo - widen * (hi - lo), hi + widen * (hi - lo)
+    lo, hi = (float(Fraction(v).limit_denominator(10 ** 4)) for v in (lo, hi))
+    for m in range(4, 200):
+        if all(np.abs(np.eye(M.shape[0]) - M @ chebyshev_inverse(M, lo, hi, m)).sum(1).max() < tol for M in mats):
+            _DUAL_CHEBYSHEV[key] = (lo, hi, m + margin)
+            return _DUAL_CHEBYSHEV[key]
+    raise RuntimeError(f"no Chebyshev iteration for S~ on {layout} order {order}")
+
+
+def from_wall_rows(rows, interior, R, nr, nc, shift=0):
+    """The nr x nc banded matrix from its low-wall rows (mirrored at the high wall) and interior row M[j, j + shift + o]."""
+    M = np.zeros((nr, nc))
+    for j in range(nr):
+        for o in range(-R, R + 1):
+            if 0 <= j + shift + o < nc:
+                M[j, j + shift + o] = interior[o + R]
+    m, w = rows.shape
+    M[:m, :] = 0
+    M[:m, :w] = rows
+    M[nr - m:, :] = 0
+    M[nr - m:, nc - w:] = rows[::-1, ::-1]
+    return M
+
+
+def check_collocation_walls(order, layout):
+    """The wall tables rebuild S~, Ixc and Icx on every axis length from the minimum to 40 cells more."""
+    t = collocation_tables(order, layout)
+    blk = find_block(order, layout)
+    for N in range(t["min_cells"], t["min_cells"] + 40):
+        Ixc, Icx = interpolations(N, order, layout)
+        for key, full in (("dual", dual_factor(N, order, blk)), ("to_points", Ixc), ("to_vertices", Icx)):
+            M = from_wall_rows(t[key], t[key + "_interior"], t[key + "_radius"], *full.shape)
+            err = np.abs(M - full).max()
+            if err > 1e-13:
+                raise RuntimeError(f"{layout} order {order}: the {key} tables miss the operator on {N} cells ({err:.1e})")
+
+
 def cpp_collocation():
     """The C++ header `src/stag/collocation_tables.hpp`: the one-dimensional stencils of the
-    cross-paired collocation star on a periodic axis."""
-    print("// Generated by tools/generate_sbp_star.py --collocation; do not edit by hand.")
-    print("// Internal: the one-dimensional stencils of the collocation Hodge star on a")
-    print("// periodic axis, in wall units (h = 1): the deconvolution D (edge integrals to")
-    print("// the value at the cell centre, times h; cell integrals of the dual grid to the")
-    print("// value at the vertex), the midpoint interpolation between vertices and cell")
-    print("// centres, and the Chebyshev iteration that applies D^-1 (the interval of the")
-    print("// symbol of D and the number of terms that reach round-off).")
-    print("#pragma once")
-    print()
-    print('#include "declib/core/types.hpp"')
-    print()
-    print("namespace declib::detail {")
-    print()
-    print("struct CollocationStencils {")
-    print("    const Scalar* deconvolution = nullptr; ///< 2 radius + 1 weights at offsets -radius..radius")
-    print("    int radius = 0;")
-    print("    const Scalar* interpolation = nullptr; ///< 2 reach weights at half offsets -(reach - 1/2)..(reach - 1/2)")
-    print("    int reach = 0;")
-    print("    Real symbol_min = 1; ///< smallest value of the symbol of the deconvolution")
-    print("    Real symbol_max = 1; ///< largest value")
-    print("    int chebyshev_terms = 0; ///< terms of the Chebyshev iteration for the inverse")
-    print("};")
-    print()
-    print("namespace collocation_tables {")
+    cross-paired collocation star on a periodic axis and its wall tables on a bounded one."""
+    P = print
+    P("// Generated by tools/generate_sbp_star.py --collocation; do not edit by hand.")
+    P("// Internal: the one-dimensional operators of the collocation Hodge star, in wall")
+    P("// units (h = 1).")
+    P("//")
+    P("// Periodic axis: the deconvolution D (edge integrals to the value at the cell")
+    P("// centre, times h; cell integrals of the dual grid to the value at the vertex),")
+    P("// the midpoint interpolation between vertices and cell centres, and the")
+    P("// Chebyshev iteration that applies D^-1 (the interval of the symbol of D and")
+    P("// the number of terms that reach round-off).")
+    P("//")
+    P("// Bounded axis (UniformPrimal or UniformDual): the map S from edge integrals to")
+    P("// point values and the norms Hc and Hn are those of the Sbp tables")
+    P("// (hodge_sbp_tables.hpp); these tables add the dual factor S~ (dual edge")
+    P("// integrals to vertex values, row = vertex), the interpolations between")
+    P("// vertices and points (to_points: row = point, the low wall, the cell centres,")
+    P("// the high wall; to_vertices: row = vertex), with Hc to_points = (Hn")
+    P("// to_vertices)^T, and the Chebyshev iteration for S~. Wall rows hold the low")
+    P("// wall (columns from the wall); the high wall mirrors them, M[R - 1 - j][C - 1 - i]")
+    P("// = M[j][i] on an R x C matrix. Interior rows hold M[j][j + o] at o = -radius..radius.")
+    P("#pragma once")
+    P()
+    P('#include "declib/core/types.hpp"')
+    P('#include "declib/stag/axis_grid.hpp"')
+    P()
+    P("namespace declib::detail {")
+    P()
+    P("struct CollocationStencils {")
+    P("    const Scalar* deconvolution = nullptr; ///< 2 radius + 1 weights at offsets -radius..radius")
+    P("    int radius = 0;")
+    P("    const Scalar* interpolation = nullptr; ///< 2 reach weights at half offsets -(reach - 1/2)..(reach - 1/2)")
+    P("    int reach = 0;")
+    P("    Real symbol_min = 1; ///< smallest value of the symbol of the deconvolution")
+    P("    Real symbol_max = 1; ///< largest value")
+    P("    int chebyshev_terms = 0; ///< terms of the Chebyshev iteration for the inverse")
+    P("};")
+    P()
+    P("// One banded wall operator: its low-wall rows and its interior row.")
+    P("struct CollocationBand {")
+    P("    const Scalar* wall = nullptr; ///< rows x cols, row-major")
+    P("    int rows = 0;")
+    P("    int cols = 0;")
+    P("    const Scalar* interior = nullptr; ///< 2 radius + 1")
+    P("    int radius = 0;")
+    P("};")
+    P()
+    P("struct CollocationWalls {")
+    P("    CollocationBand dual;        ///< S~, (N + 1) x (N + 1)")
+    P("    CollocationBand to_points;   ///< vertex values to the points, (N + 2) x (N + 1)")
+    P("    CollocationBand to_vertices; ///< point values to the vertices, (N + 1) x (N + 2)")
+    P("    Real dual_min = 1;           ///< interval of the Chebyshev iteration for S~")
+    P("    Real dual_max = 1;")
+    P("    int dual_terms = 0;          ///< its number of terms")
+    P("    int min_cells = 0;           ///< smallest number of cells of a bounded axis")
+    P("};")
+    P()
+    P("namespace collocation_tables {")
     meta = {}
     for order in ORDERS:
         D = deconvolution(order)
         I = INTERP[order]
         lo, hi, m = chebyshev(order)
-        print(f"inline constexpr Scalar deconvolution_{order}[{len(D)}] = {{"
-              + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in D) + "};")
-        print(f"inline constexpr Scalar interpolation_{order}[{len(I)}] = {{"
-              + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in I) + "};")
+        P(f"inline constexpr Scalar deconvolution_{order}[{len(D)}] = {{"
+          + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in D) + "};")
+        P(f"inline constexpr Scalar interpolation_{order}[{len(I)}] = {{"
+          + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in I) + "};")
         meta[order] = (len(D) // 2, len(I) // 2, lo, hi, m)
-    print("} // namespace collocation_tables")
-    print()
-    print("// The stencils of order 4 or 6; empty for any other order.")
-    print("inline CollocationStencils collocation_stencils(int order)")
-    print("{")
-    print("    using namespace collocation_tables;")
-    for order in ORDERS:
-        R, r, lo, hi, m = meta[order]
-        lo_s, hi_s = cpp_number(to_fraction(lo, 10 ** 5)), cpp_number(to_fraction(hi, 10 ** 5))
-        print(f"    if (order == {order})")
-        print(f"        return {{deconvolution_{order}, {R}, interpolation_{order}, {r}, {lo_s}, {hi_s}, {m}}};")
-    print("    return {};")
-    print("}")
-    print()
-    print("} // namespace declib::detail")
-
-
-def cpp_collocation_walls():
-    """The wall tables of the collocation star as C++ definitions (wall units): the dual factor
-    S~ and the interpolation pair, for bounded axes."""
-    print("// Generated by tools/generate_sbp_star.py --collocation-walls; do not edit by hand.")
-    print("// Wall rows (low wall; the high wall mirrors them) and interior rows at offsets -R..R of")
-    print("// the dual factor S~ (dual edge integrals to vertex values, row = vertex) and of the")
-    print("// interpolations between vertices and points (to_points: row = point; to_vertices: row =")
-    print("// vertex), with Hc to_points = (Hn to_vertices)^T.")
+    walls = {}
     for layout in LAYOUTS:
         for order in ORDERS:
+            check_collocation_walls(order, layout)
             t = collocation_tables(order, layout)
             name = f"{layout}_{order}"
             for key in ("dual", "to_points", "to_vertices"):
                 M = t[key]
-                print(f"inline constexpr Scalar {name}_{key}[{M.shape[0]}][{M.shape[1]}] = {{")
+                P(f"inline constexpr Scalar {name}_{key}[{M.shape[0]}][{M.shape[1]}] = {{")
                 for r in M:
-                    print("    {" + ", ".join(f"{float(v):.17g}" for v in r) + "},")
-                print("};")
+                    P("    {" + ", ".join(f"{float(v):.17g}" for v in r) + "},")
+                P("};")
                 I = t[key + "_interior"]
-                print(f"inline constexpr Scalar {name}_{key}_interior[{len(I)}] = {{"
-                      + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in I) + "};")
-            print(f"inline constexpr int {name}_collocation_min_cells = {t['min_cells']};")
+                P(f"inline constexpr Scalar {name}_{key}_interior[{len(I)}] = {{"
+                  + ", ".join(cpp_number(to_fraction(v, 10 ** 5)) for v in I) + "};")
+            walls[(layout, order)] = (t, dual_chebyshev(order, layout))
+    P("} // namespace collocation_tables")
+    P()
+    P("// The stencils of order 4 or 6 on a periodic axis; empty for any other order.")
+    P("inline CollocationStencils collocation_stencils(int order)")
+    P("{")
+    P("    using namespace collocation_tables;")
+    for order in ORDERS:
+        R, r, lo, hi, m = meta[order]
+        lo_s, hi_s = cpp_number(to_fraction(lo, 10 ** 5)), cpp_number(to_fraction(hi, 10 ** 5))
+        P(f"    if (order == {order})")
+        P(f"        return {{deconvolution_{order}, {R}, interpolation_{order}, {r}, {lo_s}, {hi_s}, {m}}};")
+    P("    return {};")
+    P("}")
+    P()
+    P("// The wall tables of a bounded UniformPrimal or UniformDual axis at order 4 or 6;")
+    P("// empty for any other layout or order.")
+    P("inline CollocationWalls collocation_walls(stag::AxisLayout layout, int order)")
+    P("{")
+    P("    using namespace collocation_tables;")
+    for layout in LAYOUTS:
+        for order in ORDERS:
+            t, (lo, hi, m) = walls[(layout, order)]
+            name = f"{layout}_{order}"
+            bands = []
+            for key in ("dual", "to_points", "to_vertices"):
+                M = t[key]
+                bands.append(f"{{&{name}_{key}[0][0], {M.shape[0]}, {M.shape[1]}, {name}_{key}_interior, "
+                             f"{t[key + '_radius']}}}")
+            P(f"    if (layout == stag::AxisLayout::{ENUM[layout]} && order == {order})")
+            P(f"        return {{{bands[0]},")
+            P(f"                {bands[1]},")
+            P(f"                {bands[2]},")
+            P(f"                {cpp_number(Fraction(lo).limit_denominator(10 ** 4))}, {cpp_number(Fraction(hi).limit_denominator(10 ** 4))}, {m}, "
+              f"{t['min_cells']}}};")
+    P("    return {};")
+    P("}")
+    P()
+    P("} // namespace declib::detail")
 
 
 if __name__ == "__main__":
@@ -993,16 +1128,12 @@ if __name__ == "__main__":
     ap.add_argument("--cpp", action="store_true", help="print the C++ tables")
     ap.add_argument("--search", action="store_true", help="smallest stiffness of each candidate block size")
     ap.add_argument("--collocation", action="store_true",
-                    help="print src/stag/collocation_tables.hpp (the collocation star on periodic axes)")
-    ap.add_argument("--collocation-walls", action="store_true",
-                    help="print the wall tables of the collocation star (bounded axes)")
+                    help="print src/stag/collocation_tables.hpp (the collocation star)")
     args = ap.parse_args()
     if args.cpp:
         cpp()
     elif args.collocation:
         cpp_collocation()
-    elif args.collocation_walls:
-        cpp_collocation_walls()
     elif args.search:
         for layout in LAYOUTS:
             for order in ORDERS:

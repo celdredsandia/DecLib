@@ -494,7 +494,8 @@ sizes, norm and condition numbers. `--cpp` still reproduces the committed
 the midpoint interpolation of each order, the interval of the symbol of `D`
 and the number of Chebyshev terms, 12 and 13). Step 3 adds the wall rows
 there, with the Chebyshev interval and degree per wall table (measured in
-`walls.py`). The interior rows are the stencils of B.1 and B.3.
+`walls.py`), and `--collocation-walls` is gone (`--collocation` prints
+everything). The interior rows are the stencils of B.1 and B.3.
 
 ### F.2 Assembly
 
@@ -655,10 +656,45 @@ Each step is its own pull request on a new branch, started on Chris's go:
    - Entries per row of `M` are those of F.4 (measured), with 109 for 2D
      1-forms and 1881 for 3D 2-forms at order 6.
    - Not run in CTest: 3D at order 6.
-3. **Walls.** Both uniform layouts: wall rows of `S`, `S~`, `I`, the
+3. **Walls. Done.** Both uniform layouts: wall rows of `S`, `S~`, `I`, the
    norms, natural data of results and arguments (E.4), pairing solves on
    bounded axes; H.1 and the bounded cases of H.2 to H.6;
-   `boundary-conditions.rst`.
+   `boundary-conditions.rst`. As built:
+   - One path for periodic and bounded axes (the step-2 periodic code is
+     replaced): every piece is assembled in global COO indices on an
+     extended point space `E` (the points of `S` with the walls along the
+     axes of a component, vertices along the others; a wall point belongs
+     to the rank of the clamped cell): `G`, `T`, `H T`, `M = MatPtAP`, the
+     forward `R = T G`, `S~` per dual axis and stratum. The forward star
+     applies `R` and then the Chebyshev polynomial of `S~` (J.4) per dual
+     axis on stratum sub-vectors; interior points go to the dual cochain,
+     wall points to the natural data of the result. `P^T = G^T H S~`; its
+     columns at wall points read the natural data (`GalerkinBoundary`).
+   - Corners: the point grid of a component spanning two or more bounded
+     axes has points on the edges and corners of the box, which have no
+     boundary dual cell. The forward star writes them into the cells of
+     the local vector beyond those walls (the box stencil holds them) and
+     the pairing reads them, so `star star = +-1` from the primal side and
+     the symmetry in the pairing are exact for every degree (an
+     extrapolation in `P^T` instead left 2D 2-forms off by 1e-2 to 5).
+     `Form::set_boundary_values(region, omega, kind, options)` fills them
+     for the collocation options (`Geometry::de_rham_boundary_corners`);
+     with zero corners the star of 2D dual 0-forms stops converging there.
+   - From the dual side the star is a left inverse only (the dual cochain
+     with its data has one value per wall point more than the range of the
+     forward star); the pairing sees `star star b~ = +- b~`.
+   - Tables: the wall blocks of the two ends must not overlap, so
+     `UniformDual` order 6 needs 19 cells (10, 14, 10 for the others);
+     Chebyshev terms for `S~`: 26, 27 (`UniformPrimal` 4, 6), 25, 34
+     (`UniformDual`).
+   - Measured (perturbed unit square, max norm): star in both directions
+     1.87 to 2.40 (order 4) and 2.38 to 3.18 (order 6), its natural data
+     2.15 to 3.14; Neumann `(L + 1) u = f` in 2D 2.93, 3.02 / 3.74, 4.05 for
+     0-forms and 1.95, 1.96 / 2.79, 3.04 for 1-forms; in 1D order 4 gives 4
+     and 3, as order 6.
+   - The nested codifferential differs from `M^{-1} d^T M` by a boundary
+     term in the natural data the star writes; `codifferential()` keeps the
+     weak form (J.12).
 4. **`Collocated` stencil and tensor materials** (H.5, H.7), with the
    `'split'` form of B.3 measured next to it at walls and in 3D.
 5. **Boundary star, fast paths, wrap-up.** G.1, F.5, the theory page and

@@ -81,23 +81,39 @@ points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
 metric-free pairing built from the deconvolution stencils turns it into a
 star between cell integrals that is symmetric in that pairing. Chris's
 decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`. Steps 1 and 2 are done: the
-study in three dimensions, at order 6 and with walls, and the star on
-periodic axes (`HodgeOptions::collocation()`, `CollocationVariant`,
+`tools/studies/cross-paired-collocation/`. Steps 1 to 3 are done: the
+study in three dimensions, at order 6 and with walls; the star on periodic
+axes (`HodgeOptions::collocation()`, `CollocationVariant`,
 `MetricStencil::Averaged`, scalar materials, `HodgeStar::mass()` and
 `cross_pairing()`, `CrossPairing::create(space, options)`, the
-codifferential as `M^{-1} d^T M`). Its remaining steps: walls (both uniform
-layouts, natural data, the wall tables printed by
-`tools/generate_sbp_star.py --collocation-walls`); `MetricStencil::Collocated`
-and tensor materials; the boundary star and the fast paths.
-- The collocation mass matrix is assembled as a sparse triple product
-  (`MatPtAP` of the point stencil with the deconvolution) on the host and
-  applied as an assembled matrix; the forward cross-paired star applies it
-  and then the pairing polynomial (12 or 13 sweeps per axis, one ghost
-  exchange each). The factored matrix-free kernels (the point stencil
-  between two deconvolution sweeps, several polynomial sweeps per exchange)
+codifferential as `M^{-1} d^T M`); and walls on both uniform layouts (wall
+tables from `tools/generate_sbp_star.py --collocation`, natural data written
+by the forward star on faces, edges and corners, Chebyshev solves with
+`S~`). Its remaining steps: `MetricStencil::Collocated` and tensor
+materials; the boundary star and the fast paths.
+- The collocation operators are assembled on the host in global COO
+  indices on an extended point space (`G`, `T`, `M = MatPtAP`, `R = T G`,
+  `S~` per axis and stratum) and applied as PETSc matrices; the forward
+  cross-paired star applies `R` and then 12 to 34 Chebyshev terms per dual
+  axis on sub-vectors. The factored matrix-free kernels (the point stencil
+  between two deconvolution sweeps, several polynomial terms per exchange)
   belong to the fast paths. In 3D at order 6 the 2-form matrix has 1881
   entries per row on a map that is not orthogonal.
+- Collocation star with walls: the edge and corner values of the natural
+  data (written by the forward star, read by the pairing) are not seen by
+  `Form::boundary_values()` or the boundary form space, and only
+  `set_boundary_values(region, omega, kind, options)` fills them for an
+  argument; the plain overloads, `NaturalCondition::value` and
+  `set_natural_values` leave them zero (order lost at the corners). The
+  nested codifferential `star^{-1} d~ star` of primal-hosted forms differs
+  from `M^{-1} d^T M` by a boundary term in the natural data the star
+  writes; `codifferential()` uses the latter (no-flux conditions).
+  `codifferential()` and `hodge_laplacian()` drop the data the forward star
+  writes into their intermediate forms (zero data, consistent transposes);
+  user compositions such as `d~ star` read them, which `apply_transpose()`
+  and `assemble()` do not track.
+  `UniformDual` at order 6 needs 19 cells per bounded axis and is
+  pre-asymptotic below about 50 in 1D.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
@@ -189,9 +205,8 @@ and tensor materials; the boundary star and the fast paths.
   1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
   and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
   The collocation star (`HodgeScheme::Collocation`) covers scalar
-  materials and the non-orthogonal maps on periodic axes, with a cross
-  pairing that gives the dual side cell integrals;
-  `TODO-cross-paired-collocation-star.md` plans its walls.
+  materials and the non-orthogonal maps, periodic or with walls, with a
+  cross pairing that gives the dual side cell integrals.
 - `star_reduction` on mapped geometries runs only for the `Sbp` case on an
   orthogonal map; the other schemes (the star of the de Rham map of the
   Hodge dual) would work on any map but are not enabled there yet.
@@ -292,10 +307,10 @@ stars target general orthogonal maps (Lamé coefficients varying across
 axes).
 Still to do on mapped geometries:
 
-- high-order stars on maps that are not orthogonal with walls (`Sbp` runs
-  on orthogonal maps, the collocation star on any map with periodic axes;
-  see Non-diagonal Hodge stars and
-  `TODO-cross-paired-collocation-star.md`);
+- high-order stars on maps that are not orthogonal with walls: the
+  collocation star covers them (orders 4 and 6, wall rows 2 and 3); its
+  tensor materials and boundary star are planned in
+  `TODO-cross-paired-collocation-star.md`;
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
   average over the boundary diamonds like the domain star;

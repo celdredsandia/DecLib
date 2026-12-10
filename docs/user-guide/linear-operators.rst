@@ -1376,8 +1376,8 @@ mapped geometries, orthogonal or not, at order 4 or 6, and comes in two
 variants: a star between cell integrals on both complexes (``CrossPaired``,
 the default) and its mass matrix (``Mass``), which on rectilinear grids and
 orthogonal maps is the summation-by-parts star (:ref:`sbp-hodge-star`).
-**Non-periodic axes are not implemented yet** and throw ``TypeError``;
-everything below is for periodic axes.
+The definition below is written for periodic axes; walls follow in
+:ref:`the walls paragraph <collocation-walls>`.
 
 **Definition.** A primal :math:`k`-cell spanning the axes :math:`A` has a
 point: its centre along the axes of :math:`A` and its vertex along the
@@ -1453,12 +1453,14 @@ signs of the diagonal star:
      - :math:`s\,M`, sparse (assemblable)
      - :math:`(-1)^{k(n-k)} M^{-1} s`, CG with :math:`M`
 
-The **pairing solve** is not a Krylov iteration: the symbol of :math:`D`
-lies in :math:`[1, 7/6]` (order 4) or :math:`[1, 149/120]` (order 6), so
-:math:`D^{-1}` along each axis is a fixed Chebyshev polynomial in :math:`D`
-that reaches round-off in 12 (order 4) or 13 (order 6) terms, applied
-matrix free. The star is exactly linear and its transpose is the same
-sweep. The CG solves use ``HodgeOptions::inverse_solver``, as for the
+The **pairing solve** is not a Krylov iteration. The forward star applies
+:math:`T G` (the values of :math:`\star\alpha` at the points) and then
+:math:`h_b D_b^{-1}` along each axis :math:`b` the dual cells span, which is
+:math:`s P^{-T} M`; the symbol of :math:`D` lies in :math:`[1, 7/6]` (order
+4) or :math:`[1, 149/120]` (order 6), so :math:`D^{-1}` is a fixed Chebyshev
+polynomial in :math:`D` that reaches round-off in 12 (order 4) or 13
+(order 6) terms. The star is exactly linear and its transpose is the same
+polynomial. The CG solves use ``HodgeOptions::inverse_solver``, as for the
 Galerkin star. ``assemble()`` of the ``CrossPaired`` star throws
 ``TypeError``; its sparse pieces are ``mass()`` (the ``Mass`` star) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space to the
@@ -1516,9 +1518,8 @@ geometry with reference-centre dual vertices (barycentric dual vertices
 throw: the dual cells must be the images of the reference dual boxes).
 Polynomial geometries of degree 2 and above keep the order; degree 1 gives
 order 2, since its cells are second-order approximations. Every axis needs
-at least ``order`` cells and the topology a stencil width of
-``order / 2 - 1`` (1 or 2) for the pairing sweeps; the assembled matrices
-use global indices and need no wider ghost layers. Entries per row of
+at least ``order`` cells (walls: see below); all pieces are assembled with
+global indices, so a stencil width of 1 is enough at both orders. Entries per row of
 :math:`M` on a map that is not orthogonal, order 4 (order 6): 41 (109) for
 2D 1-forms, 77 (209) for 3D 1-forms, 385 (1881) for 3D 2-forms; without
 cross terms 5 (9) per spanned axis as a tensor product.
@@ -1529,7 +1530,100 @@ mean of the primal cells that meet at the point); the inverse direction
 inverts the star of the reciprocal material. A smooth coefficient keeps the
 order. Tensor materials are not implemented yet and throw.
 
-**Accuracy** (``tests/test_collocation_star.cpp`` and the Python tests, max
+.. _collocation-walls:
+
+**Walls.** A non-periodic axis needs the ``UniformPrimal`` or
+``UniformDual`` layout (the shifted layouts have no wall tables and throw)
+and at least 10 cells at order 4, 14 (``UniformPrimal``) or 19
+(``UniformDual``) at order 6, where the wall blocks of the two ends stop
+overlapping. Along it the points of a component that spans the axis are the
+cell centres and the two walls, and every piece takes the wall rows of the
+summation-by-parts tables of :ref:`sbp-hodge-star` (interior order 4 or 6,
+walls 2 or 3):
+
+- :math:`D/h` becomes :math:`S/h`, cell integrals to the values at the
+  centres and the walls, with its norm :math:`H_c` in :math:`H`; along the
+  axes a component does not span, :math:`H` holds the vertex norm
+  :math:`H_n`. Without cross terms :math:`M = G^T H T G` is then the ``Sbp``
+  star, so ``Mass`` equals ``HighOrderVariant::Sbp`` with walls too.
+- The midpoint interpolations get wall rows of degree 1 (order 4) or 2
+  (order 6) that are adjoint in the norms, :math:`H_c I_{xc} = (H_n
+  I_{cx})^T`, which keeps :math:`H T` symmetric, and whose norm-weighted
+  block has norm 1 (other choices made ``Averaged`` indefinite at walls).
+- The pairing solve along a dual axis uses the dual map :math:`\tilde S`
+  (dual cell integrals over :math:`h` to the vertex values, its own wall
+  rows), inverted by a fixed Chebyshev polynomial on an interval that holds
+  its spectrum at every length: 26 or 27 terms on ``UniformPrimal`` and 25 or
+  34 on ``UniformDual`` (orders 4, 6), fixed by the tables, so the star is
+  still exactly linear. The cross pairing becomes
+  :math:`P^T = \prod_{a \in A} S_a^T H_{c,a} \prod_{b \notin A} H_{n,b} \tilde S_b`
+  (:doc:`pairings`).
+
+**Natural data.** The values of :math:`\star\alpha` at the wall points
+are not dual cochain values: the forward star writes them as the natural
+boundary data of its result (:doc:`boundary-conditions`), on the extended
+boundary dual cells, and on the cells beyond two or more walls (the edges
+and corners of the box) where its point grid has points too; these do not
+appear in ``boundary_values()``, but copies and boundary lifts carry them.
+The dual-sourced direction :math:`\pm M^{-1} P^T s` reads them, so
+:math:`\star\star = \pm 1` from the primal side and
+:math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta` exactly.
+From the dual side the star is a left inverse only: the forward star has one
+dimension per wall point less than the dual cochains with their data, and
+:math:`\star\star\tilde\beta` differs from :math:`\pm\tilde\beta` by a
+form the pairing does not see. Data for an argument (a Neumann flux, say)
+come from ``Form::set_boundary_values(region, omega, kind, options)``, which
+for this scheme is the de Rham map on the boundary dual cells plus the
+values on the edge and corner cells; the plain overload leaves those zero,
+which costs the order at the corners. The pairing commutes with :math:`d` up
+to a boundary term that holds the wall values of the dual form, so the
+codifferential ``M^{-1} d^T M`` of primal-hosted forms (natural conditions:
+no flux) is the nested :math:`\star^{-1}\tilde d\star` only for zero
+natural data of :math:`\star\beta`; ``codifferential()`` builds the
+former, as on periodic axes. Inside ``codifferential()`` and
+``hodge_laplacian()`` (the nested form on dual-hosted spaces) the data the
+forward star writes into an intermediate form are dropped, so the next
+:math:`\tilde d` reads zero there, as with every other star, and the
+compositions keep consistent transposes; a composition you build yourself,
+such as :math:`\tilde d \star`, reads them, which ``apply_transpose()``
+does not see.
+
+Measured with walls on the perturbed unit square
+:math:`x = \xi + 0.04 \prod_b \sin 2\pi\xi_b\,(1, \dots, 1)` (which
+keeps the walls and has cross terms up to them; max norm, relative
+errors, both layouts):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 24 24
+
+   * - Problem
+     - order 4
+     - order 6
+   * - Star of the de Rham map, every degree, both directions (from the dual complex with the data of the scheme), 1D and 2D (32 to 64 and 48 to 96 cells)
+     - 1.87-2.40
+     - 2.38-3.18
+   * - Natural data written by the star against the de Rham map on the boundary dual cells
+     - 2.15-2.91
+     - 2.58-3.14
+   * - Same star from dual 0-forms in 2D with the corner data left at zero
+     - 0.22-0.82
+     - 0.05-0.08
+   * - :math:`(\Delta + 1) u = f`, 0-forms with zero normal derivative, 2D (32 to 64 and 48 to 96 cells)
+     - 2.93, 3.02
+     - 3.74, 4.05
+   * - Same for the 1-forms :math:`u = d\phi` (zero normal component), 2D
+     - 1.95, 1.96
+     - 2.79, 3.04
+   * - The same two problems in 1D (48 to 96 and 96 to 192 cells): 0-forms, 1-forms
+     - 3.97-4.04, 2.90-2.93
+     - 3.83-3.95, 2.85-2.95
+
+The wall rows bound the max-norm rates by 2 and 3 for the star, one more
+for 0-form problems; in 1D order 4 reaches 4 and 3, as order 6 does.
+``UniformDual`` at order 6 is pre-asymptotic below about 50 cells in 1D.
+
+**Accuracy** on periodic axes (``tests/test_collocation_star.cpp`` and the Python tests, max
 norm, relative errors, on the periodic map
 :math:`x = \xi + 0.04 \prod_b \sin 2\pi\xi_b\,(1, \dots, 1)`, which is not
 orthogonal; 16 to 32 cells per axis at order 4 and 24 to 48 at order 6

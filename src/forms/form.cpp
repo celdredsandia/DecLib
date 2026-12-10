@@ -380,4 +380,9 @@ void Geometry::de_rham_exterior(const FormFunction&, const Form&, Vec, Quadratur
     throw TypeError("this geometry cannot integrate outside the domain, so it takes no exterior values");
 }
 
+void Geometry::de_rham_boundary_corners(const FormFunction&, const BoundaryRegion&, Form&, Quadrature) const
+{
+    throw TypeError("this geometry has no corner cells of the extended dual complex");
+}
+
 } // namespace declib

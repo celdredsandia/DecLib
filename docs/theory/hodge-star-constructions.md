@@ -331,13 +331,13 @@ dual cochains hold.
   - yes
   - cell pairing
   - pairing-weighted values
-  - periodic axes only so far: 4 and 6 for primal-hosted problems
+  - 4 and 6 for primal-hosted problems (walls: 2 and 3 in the max norm, Neumann 0-forms 3 and 4)
 * - Collocation, `CrossPaired`
   - projection, by quadrature
   - no
   - cross pairing
   - cell integrals
-  - periodic axes only so far: 4 and 6 on both complexes
+  - 4 and 6 on both complexes (walls: 2 and 3 in the max norm)
 * - Galerkin, `CrossPaired`
   - projection
   - no
@@ -510,8 +510,24 @@ every map with no check) for point evaluations of the metric, with no
 quadrature over cells and a pairing whose inverse is a fixed polynomial.
 Measured on a skewed periodic map: orders 4 and 6 for the star in both
 directions, the Hodge Laplacian of every degree on both complexes and the
-Maxwell eigenvalues in two dimensions. Non-periodic axes are not
-implemented yet.
+Maxwell eigenvalues in two dimensions.
+
+**Walls.** With walls $D$ becomes the map $S$ of the summation-by-parts
+tables along the axes the cell spans (its points include the two walls,
+weighted by the norm $H_c$), the vertex norm $H_n$ enters $H$ along the
+others, and the dual cells along those axes use the dual map $\tilde S$:
+$P^T = \prod_{a \in Q} S_a^T H_{c,a} \prod_{b \notin Q} H_{n,b}\tilde S_b$.
+The midpoint interpolations get wall rows adjoint in the norms,
+$H_c I_{xc} = (H_n I_{cx})^T$, which keeps $H\,T$ symmetric. The values of
+the star at the wall points have no dual cell: they are the natural
+boundary data of the result, on the extended boundary cells and on the
+cells beyond two or more walls, and the pairing reads them. With them the
+star stays symmetric in its pairing and $\star\star = \pm 1$ from the
+primal side, and the summation-by-parts identity of the tables,
+$H_n \tilde S \Delta + d^T S^T H_c = e_N e_{N+1}^T - e_0 e_0^T$, makes the
+pairing commute with $d$ up to the wall values of the dual form. The wall
+rows are those of the closures, order 2 and 3, and the polynomial inverse of
+$\tilde S$ still exists, with 25 to 34 terms.
 
 ### The mimetic Galerkin difference stars
 

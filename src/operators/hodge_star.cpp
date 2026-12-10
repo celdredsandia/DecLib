@@ -420,11 +420,25 @@ void HodgeStar::build_cross_paired()
     // dual basis. The flag only concerns the Galerkin basis.
     cross_mass_ = std::shared_ptr<const HodgeStar>(new HodgeStar(domain_, mass_variant(options_), material_, true));
     if (collocation) {
-        // Metric on the primal side: forward y = P^{-T} (D M x) with the
-        // polynomial inverse of the pairing, inverse y = (D M)^{-1} (P^T x).
-        cross_x_ = std::make_shared<const detail::CollocationPairing>(dual, dual, ks, p + 1, false);
-        if (forward) cross_x_inv_ = std::make_shared<const detail::CollocationPairing>(dual, dual, ks, p + 1, true);
-        cross_mode_ = forward ? 1 : 2;
+        // Metric on the primal side. Forward: y = s prod_b h_b S~_b^{-1} T G x,
+        // which writes the natural data of y at the walls. Inverse:
+        // y = (D M)^{-1} (P^T x + P_wall^T g(x)), reading the natural data of x.
+        const std::string tag = std::to_string(options_.effective_order());
+        if (forward) {
+            auto ops = detail::collocation_operators(primal, dual, options_, material_.get(),
+                                                     detail::CollocationOperators::Forward);
+            cross_x_inv_ = std::make_shared<const detail::CollocationForward>(domain_, range_, std::move(ops),
+                                                                               "colloc" + tag + "_forward");
+            cross_mode_ = 1;
+            return;
+        }
+        auto ops =
+            detail::collocation_operators(primal, dual, options_, nullptr, detail::CollocationOperators::Pairing);
+        if (ops->pairing_boundary().any)
+            cross_boundary_ = std::make_shared<const detail::GalerkinBoundary>(ops->pairing_boundary());
+        cross_x_ = std::make_shared<const detail::CollocationMatrix>(dual, dual, std::move(ops), true,
+                                                                      "colloc" + tag + "_crossT");
+        cross_mode_ = 2;
         return;
     }
     KSPOptions ko = options_.inverse_solver;
@@ -446,6 +460,10 @@ void HodgeStar::apply_cross(const Form& x, Form& y) const
 {
     switch (cross_mode_) {
     case 1: {
+        if (options_.scheme == HodgeScheme::Collocation) {
+            cross_x_inv_->apply(x, y);
+            return;
+        }
         Form z = (*cross_mass_)(x);
         if (cross_boundary_ && y.has_boundary_values()) {
             Form bg = z.space_ptr()->zeros();
@@ -470,6 +488,10 @@ void HodgeStar::apply_cross(const Form& x, Form& y) const
 void HodgeStar::apply_transpose_cross(const Form& y, Form& x) const
 {
     const bool forward = cross_mode_ == 1 || cross_mode_ == 3;
+    if (cross_mode_ == 1 && options_.scheme == HodgeScheme::Collocation) {
+        cross_x_inv_->apply_transpose(y, x);
+        return;
+    }
     const OpPtr& first = forward ? cross_x_inv_ : cross_mass_;
     const OpPtr& second = forward ? cross_mass_ : cross_x_;
     Form z = first->domain()->zeros();
@@ -486,8 +508,10 @@ OpPtr HodgeStar::cross_pairing() const
         const SpacePtr& dual = primal_domain ? range_ : domain_;
         const int ks = primal->type().degree;
         if (options_.scheme == HodgeScheme::Collocation)
-            cross_pairing_ = std::make_shared<const detail::CollocationPairing>(primal, dual, ks,
-                                                                                options_.effective_order(), false);
+            cross_pairing_ = std::make_shared<const detail::CollocationMatrix>(
+                primal, dual,
+                detail::collocation_operators(primal, dual, options_, nullptr, detail::CollocationOperators::Pairing),
+                false, "colloc" + std::to_string(options_.effective_order()) + "_cross");
         else
             cross_pairing_ =
                 std::make_shared<const detail::CrossMatrix>(primal, dual, ks, options_.effective_order() - 1, false);

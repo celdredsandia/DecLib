@@ -236,9 +236,10 @@ class HodgeScheme(enum.Enum):
     staggered points of the cells (cross terms through midpoint interpolations), and a metric-free
     pairing of deconvolutions that turns its mass matrix into a star between cell integrals on both
     complexes. The high-order form of :attr:`METRIC_AVERAGED`; on rectilinear grids and orthogonal maps
-    its mass matrix is the star of :attr:`HighOrderVariant.SBP`. Periodic axes only: non-periodic axes
-    are not implemented yet and raise ``TypeError``. See :class:`CollocationVariant` and
-    :class:`MetricStencil`."""
+    its mass matrix is the star of :attr:`HighOrderVariant.SBP`. Non-periodic axes need the
+    ``uniform_primal`` or ``uniform_dual`` layout and at least 10 cells (order 4), 14 or 19 (order 6);
+    the forward star writes the natural data of its result there, also on the edges and corners of the
+    box (wall rows of order 2 and 3). See :class:`CollocationVariant` and :class:`MetricStencil`."""
 
 
 class HighOrderVariant(enum.Enum):
@@ -274,8 +275,8 @@ class CollocationVariant(enum.Enum):
     """Which collocation star. Mirror of :cpp:enum:`declib::CollocationVariant`."""
 
     CROSS_PAIRED = "cross_paired"
-    """The star between cell integrals, :math:`P^{-T} D M` from primal-hosted forms (the sparse mass
-    star, then one fixed-polynomial pairing solve per axis) and :math:`\\pm M^{-1} D P^T` from
+    """The star between cell integrals, :math:`P^{-T} D M` from primal-hosted forms (the point
+    values, then one fixed-polynomial pairing solve per axis the dual cells span) and :math:`\\pm M^{-1} D P^T` from
     dual-hosted ones (the pairing, then a Krylov solve). Symmetric in :class:`CrossPairing`; not
     assemblable (use :meth:`HodgeStar.mass` and :meth:`HodgeStar.cross_pairing`)."""
     MASS = "mass"
