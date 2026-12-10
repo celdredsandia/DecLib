@@ -107,10 +107,11 @@ free (``CrossPairing::matrix()``, the same as
 order 2 (the Whitney bases of the two grids are not biorthogonal), and it
 commutes with :math:`d` like the topological pairing does:
 :math:`\langle d\alpha, \tilde\beta \rangle_P = (-1)^{k+1} \langle \alpha, \tilde d \tilde\beta \rangle_P`
-on periodic grids. With the dual-hosted form first it is
+on periodic grids (on bounded grids with the wall terms of the natural
+data, at every order). With the dual-hosted form first it is
 :math:`(-1)^{k(n-k)}` times the pairing with the primal-hosted form first.
 A dual-hosted argument with natural boundary data contributes it through
-the dual wall functions (orders 4 and 6).
+the dual wall functions (at every order, also at order 2).
 
 It is the pairing in which the cross-paired star is symmetric: with the
 metric on the primal side,

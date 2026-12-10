@@ -68,12 +68,11 @@ the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
 the cross pairing, which is applied as an assembled matrix with GMRES and
 Jacobi for now) and the MGD boundary star and reconstruction are its
 remaining steps.
-- Cross-paired star at order 2 on bounded grids: the merged dual wall
-  functions of the Whitney basis do not commute with the dual `d` next to
-  walls, so its codifferential is the finite element adjoint only away from
-  the walls and its star rows are first order there. Natural-data wall
-  functions for the order-2 cross pairing alone would restore the commuting
-  identity; not decided.
+- Cross-paired star at order 2 on bounded grids: its codifferential is
+  the finite element adjoint up to the walls (natural-data dual wall
+  functions in the cross pairing and in the dual mass matrix), but the
+  rows of the star next to the walls stay first order (the wall rows of
+  the Whitney cross pairing).
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
