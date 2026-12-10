@@ -161,7 +161,76 @@ enum class Reconstruction {
      * reach beyond a wall on the downwind side, the face falls back to the
      * WENO family with Jiang and Shu weights (order 5, then lower).
      */
-    AdaptiveOrder
+    AdaptiveOrder,
+    /**
+     * @brief TVD (MUSCL) limited linear reconstruction with the slope limiter ReconstructionOptions::limiter.
+     *
+     * \f$\hat a_f = a_0 + (x_f - x_0)\, s\f$ with \f$x_j\f$ the centres of
+     * the upwind cell (offset 0) and its neighbours (offsets -1 and 1,
+     * counted downwind), \f$x_f\f$ the face, and \f$s\f$ the limited slope
+     * from \f$s_- = (a_0 - a_{-1}) / (x_0 - x_{-1})\f$ and
+     * \f$s_+ = (a_1 - a_0) / (x_1 - x_0)\f$ (SlopeLimiter). Second order and
+     * exact for linear data, also on irregular cells (stag::AxisLayout),
+     * where the centres come from the cell extents. Where one neighbour lies
+     * beyond a wall the slope is the one-sided slope towards the other (the
+     * linear extrapolation, as the WENO3 candidate that remains there).
+     * Pencil stencils only.
+     */
+    Limited,
+    /**
+     * @brief MP5 of Suresh and Huynh (J. Comput. Phys. 136, 1997): the fifth-order linear face value
+     *        clipped into the monotonicity-preserving interval.
+     *
+     * With offsets counted downwind from the upwind cell, the linear value
+     * \f$f = (2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60\f$ is kept when it
+     * lies between \f$a_0\f$ and
+     * \f$a_0 + \operatorname{minmod}(a_1 - a_0, \alpha (a_0 - a_{-1}))\f$
+     * (\f$\alpha\f$ = ReconstructionOptions::mp_alpha), else clipped into
+     * \f$[f^{min}, f^{max}]\f$, built from the curvatures
+     * \f$d_j = a_{j-1} - 2a_j + a_{j+1}\f$ so that smooth extrema keep their
+     * accuracy. Where -2..2 is not available (walls) and on irregular cells
+     * the face falls back to Reconstruction::WENO5 over the usable
+     * substencils. Pencil stencils only.
+     */
+    MP5,
+    /**
+     * @brief The edge value of the piecewise parabolic method (Colella and Woodward, J. Comput. Phys. 54, 1984)
+     *        with the extremum-preserving limiter of Colella and Sekora (J. Comput. Phys. 227, 2008).
+     *
+     * The interface values
+     * \f$a_{j+1/2} = \tfrac{7}{12}(a_j + a_{j+1}) - \tfrac{1}{12}(a_{j-1} + a_{j+2})\f$
+     * are limited where they leave the range of their neighbours, then the
+     * parabola of the upwind cell is limited: at a local extremum its
+     * deviation from \f$a_0\f$ is scaled by \f$D^2_{lim} / D^2\f$ (the smallest
+     * of its own and 1.25 times the neighbouring second differences, if all
+     * share a sign, else zero), elsewhere it is kept monotone in the cell. The
+     * face value is the parabola's edge at the face (the form of McCorquodale
+     * and Colella, Commun. Appl. Math. Comput. Sci. 6, 2011). Fourth order at
+     * the faces on smooth data, extrema included. Where -2..2 is not available
+     * (walls) and on irregular cells the face falls back to
+     * Reconstruction::WENO5 over the usable substencils. Pencil stencils only.
+     */
+    PPM
+};
+
+/**
+ * @brief The slope limiter of Reconstruction::Limited.
+ *
+ * In terms of the one-sided slopes \f$s_-\f$ and \f$s_+\f$ (see
+ * Reconstruction::Limited), with \f$\operatorname{minmod}\f$ the argument of
+ * smallest magnitude if all share a sign and 0 otherwise. Every limiter
+ * gives \f$s = s_- = s_+\f$ on linear data.
+ */
+enum class SlopeLimiter {
+    Minmod,             ///< \f$\operatorname{minmod}(s_-, s_+)\f$: the most dissipative.
+    VanLeer,            ///< \f$2 s_- s_+ / (s_- + s_+)\f$ where \f$s_- s_+ > 0\f$, else 0.
+    MonotonizedCentral, ///< \f$\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)\f$ (van Leer's MC).
+    /// \f$\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)\f$ (Koren): the third-order
+    /// \f$\kappa = 1/3\f$ scheme where it is not limited, on uniform cells.
+    Koren,
+    /// The larger in magnitude of \f$\operatorname{minmod}(2 s_-, s_+)\f$ and \f$\operatorname{minmod}(s_-, 2 s_+)\f$
+    /// (Roe): the most compressive.
+    Superbee
 };
 
 /**
@@ -260,7 +329,8 @@ enum class EpsilonScale {
 };
 
 /// @brief Options of the reconstruction families (Reconstruction::WENO, Reconstruction::TENO and
-///        Reconstruction::AdaptiveOrder).
+///        Reconstruction::AdaptiveOrder) and of the limited reconstructions (Reconstruction::Limited,
+///        Reconstruction::MP5, Reconstruction::PPM).
 struct ReconstructionOptions {
     /// Design order: 3, 5, 7 or 6 (WenoWeights::CentralUpwind) for Reconstruction::WENO; 5, 6, 7 or 8 for
     /// Reconstruction::TENO; 5 for Reconstruction::AdaptiveOrder.
@@ -302,6 +372,14 @@ struct ReconstructionOptions {
     /// The share \f$\gamma_{Lo}\f$ of the central parabola in the weight of the parabolas (WenoAO and
     /// CentralWenoZ), in \f$(0, 1)\f$; 0 (default) gives 0.85 (WenoAO) and 0.5 (CentralWenoZ).
     Real linear_weight_low = 0;
+    SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;  ///< The slope limiter of Reconstruction::Limited.
+    /// MP-WENO (Balsara and Shu, J. Comput. Phys. 160, 2000): after the rule of Reconstruction::WENO, TENO or
+    /// AdaptiveOrder, clip the face value into the monotonicity-preserving interval of Reconstruction::MP5 (on
+    /// uniform cells where -2..2 is available; elsewhere the rule's value stands).
+    bool monotonicity_preserving = false;
+    /// \f$\alpha > 0\f$ of the monotonicity-preserving interval (Reconstruction::MP5 and
+    /// ReconstructionOptions::monotonicity_preserving); 4 is Suresh and Huynh's value.
+    Real mp_alpha = 4;
 };
 
 /**
@@ -593,6 +671,13 @@ public:
     /// @brief Shorthand for Reconstruction::AdaptiveOrder with the scheme @p scheme (published parameters).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> adaptive_order(
         AdaptiveOrderScheme scheme = AdaptiveOrderScheme::WenoAO, Real epsilon = 1, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::Limited with the slope limiter @p limiter.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> limited(
+        SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::MP5 with \f$\alpha\f$ = @p alpha.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> mp5(Real alpha = 4, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::PPM.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> ppm(int velocity_order = 2);
 
     /// @brief The options in use.
     [[nodiscard]] const Options& options() const noexcept { return options_; }
@@ -606,8 +691,10 @@ public:
      *        adaptive-order family `extrusion-weno-ao5`, `extrusion-cweno-z5`, `extrusion-weno-zq5` or
      *        `extrusion-mr-weno5` (then `-p<p>` for \f$p \ne 2\f$, `-hi<gamma_Hi>` and `-lo<gamma_Lo>` for set
      *        linear weights), `-c<C>` and
-     *        `-q<q>` for set smoothness-measure parameters, and `-eps<epsilon>` for
-     *        EpsilonScale::Fixed, with `-u4` or `-u6` appended for a velocity order above 2,
+     *        `-q<q>` for set smoothness-measure parameters, `-mp` for the MP clip (then `-alpha<alpha>` for
+     *        \f$\alpha \ne 4\f$), and `-eps<epsilon>` for EpsilonScale::Fixed; `extrusion-limited-<limiter>`
+     *        (`minmod`, `van-leer`, `mc`, `koren`, `superbee`), `extrusion-mp5` (then `-alpha<alpha>`) or
+     *        `extrusion-ppm`; with `-u4` or `-u6` appended for a velocity order above 2,
      *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
      *        block stencils.
      */

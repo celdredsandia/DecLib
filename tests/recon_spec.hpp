@@ -5,8 +5,10 @@
 // "teno:<order>[:<option>...]" (TENO) or "ao:<scheme>[:<option>...]" (the
 // adaptive-order family: weno_ao, cweno_z, weno_zq, multi_resolution), with
 // the options p=<p>, lambda=<lambda>, c=<C>, q=<q>, ct=<C_T>, s=<steepness>,
-// smooth, adaptive, hi=<gamma_Hi>, lo=<gamma_Lo> and eps=<epsilon>
-// (EpsilonScale::Fixed), as in the Python binding,
+// smooth, adaptive, hi=<gamma_Hi>, lo=<gamma_Lo>, mp (the MP clip),
+// alpha=<alpha> and eps=<epsilon> (EpsilonScale::Fixed), or the limited
+// reconstructions "limited:<limiter>" (minmod, van_leer, mc, koren,
+// superbee), "mp5[:alpha=<alpha>]" and "ppm", as in the Python binding,
 // optionally followed by "@<eps>" for the WENO epsilon
 // coefficient (ExtrusionOptions::weno_epsilon, e.g. "weno5@0.1"). A
 // comma-separated list gives several.
@@ -76,11 +78,40 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
             else if (key == "adaptive") o.recon.adaptive_cutoff = true;
             else if (key == "hi") o.recon.linear_weight_high = value;
             else if (key == "lo") o.recon.linear_weight_low = value;
+            else if (key == "mp") o.recon.monotonicity_preserving = true;
+            else if (key == "alpha") o.recon.mp_alpha = value;
             else if (key == "eps") {
                 o.recon.epsilon_scale = declib::EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
             }
             else throw std::invalid_argument("unknown reconstruction option " + parts[i]);
+        }
+    }
+    else if (spec.rfind("limited:", 0) == 0 || spec == "mp5" || spec.rfind("mp5:", 0) == 0 || spec == "ppm") {
+        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee), "mp5[:alpha=<alpha>]" or "ppm".
+        std::vector<std::string> parts;
+        for (std::size_t at = 0, next; at <= spec.size(); at = next + 1) {
+            next = spec.find(':', at);
+            if (next == std::string::npos) next = spec.size();
+            parts.push_back(spec.substr(at, next - at));
+        }
+        std::size_t first = 1;
+        if (parts[0] == "limited") {
+            first = 2;
+            if (parts.size() < 2) throw std::invalid_argument("bad limited reconstruction spec " + spec);
+            const std::string& l = parts[1];
+            o.reconstruction = Reconstruction::Limited;
+            if (l == "minmod") o.recon.limiter = declib::SlopeLimiter::Minmod;
+            else if (l == "van_leer") o.recon.limiter = declib::SlopeLimiter::VanLeer;
+            else if (l == "mc") o.recon.limiter = declib::SlopeLimiter::MonotonizedCentral;
+            else if (l == "koren") o.recon.limiter = declib::SlopeLimiter::Koren;
+            else if (l == "superbee") o.recon.limiter = declib::SlopeLimiter::Superbee;
+            else throw std::invalid_argument("unknown slope limiter " + l);
+        }
+        else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
+        for (std::size_t i = first; i < parts.size(); ++i) {
+            if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
+            else throw std::invalid_argument("unknown limited reconstruction option " + parts[i]);
         }
     }
     else throw std::invalid_argument("unknown reconstruction " + spec);

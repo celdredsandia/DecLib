@@ -25,6 +25,9 @@ int recon_kind(const InteriorScheme& s)
     case Reconstruction::WENO: return detail::ReconWeno;
     case Reconstruction::TENO: return detail::ReconTeno;
     case Reconstruction::AdaptiveOrder: return detail::ReconAdaptive;
+    case Reconstruction::Limited: return detail::ReconLimited;
+    case Reconstruction::MP5: return detail::ReconMP5;
+    case Reconstruction::PPM: return detail::ReconPPM;
     }
     return detail::ReconCentered;
 }
@@ -33,6 +36,24 @@ int recon_kind(const InteriorScheme& s)
 bool is_family(Reconstruction r)
 {
     return r == Reconstruction::WENO || r == Reconstruction::TENO || r == Reconstruction::AdaptiveOrder;
+}
+
+// True for the limited reconstructions (TVD, MP5, PPM).
+bool is_limited(Reconstruction r)
+{
+    return r == Reconstruction::Limited || r == Reconstruction::MP5 || r == Reconstruction::PPM;
+}
+
+int slope_limiter(SlopeLimiter l)
+{
+    switch (l) {
+    case SlopeLimiter::Minmod: return detail::SlopeMinmod;
+    case SlopeLimiter::VanLeer: return detail::SlopeVanLeer;
+    case SlopeLimiter::MonotonizedCentral: return detail::SlopeMC;
+    case SlopeLimiter::Koren: return detail::SlopeKoren;
+    case SlopeLimiter::Superbee: return detail::SlopeSuperbee;
+    }
+    return detail::SlopeMC;
 }
 
 // The published C_T of TENO by order (order 7: that of order 6).
@@ -85,6 +106,9 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         w.ao_hi = r.linear_weight_high > 0 ? r.linear_weight_high : ao_default_high(r.adaptive);
         w.ao_lo = r.linear_weight_low > 0 ? r.linear_weight_low : ao_default_low(r.adaptive);
     }
+    w.limiter = slope_limiter(r.limiter);
+    w.mp = is_family(kind) && r.monotonicity_preserving ? 1 : 0;
+    w.mp_alpha = r.mp_alpha;
     return w;
 }
 
@@ -265,7 +289,7 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (options.upwind_switch != UpwindSwitch::Sign && !(options.switch_width > 0))
         throw Error("ExtrusionScheme: a smooth upwind switch needs a positive switch_width");
     if (options.bound != FaceBound::None && options.reconstruction == Reconstruction::Centered)
-        throw TypeError("ExtrusionScheme: a face bound needs an upwind-biased reconstruction (upwind, WENO3 or WENO5); "
+        throw TypeError("ExtrusionScheme: a face bound needs an upwind-biased reconstruction (any but the centered one); "
                         "the centered one cannot keep it");
     if (!(options.bound_kappa >= 1)) throw Error("ExtrusionScheme: bound_kappa must be at least 1");
     if (!(options.ratio_band > 0)) throw Error("ExtrusionScheme: ratio_band must be positive");
@@ -321,6 +345,20 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
                         "weights (WenoAO, CentralWenoZ, WenoZQ)");
         if (r.linear_weight_low != 0 && !(ao && (r.adaptive == AdaptiveOrderScheme::WenoAO || cwenoz)))
             throw Error("ExtrusionScheme: linear_weight_low applies to AdaptiveOrderScheme::WenoAO and CentralWenoZ only");
+    }
+    {
+        const ReconstructionOptions& r = options.recon;
+        const Reconstruction k = options.reconstruction;
+        if (r.limiter != SlopeLimiter::MonotonizedCentral && k != Reconstruction::Limited)
+            throw Error("ExtrusionScheme: ReconstructionOptions::limiter applies to Reconstruction::Limited only");
+        if (r.monotonicity_preserving && !is_family(k))
+            throw Error("ExtrusionScheme: monotonicity_preserving applies to the WENO, TENO and adaptive-order "
+                        "families (Reconstruction::MP5 has it built in)");
+        if (!(r.mp_alpha > 0)) throw Error("ExtrusionScheme: mp_alpha must be positive");
+        if (r.mp_alpha != 4 && !(k == Reconstruction::MP5 || (is_family(k) && r.monotonicity_preserving)))
+            throw Error("ExtrusionScheme: mp_alpha applies to Reconstruction::MP5 and the MP clip only");
+        if (is_limited(k) && options.stencil != ExtrusionStencil::Pencil)
+            throw TypeError("ExtrusionScheme: the limited reconstructions run on pencil stencils only");
     }
     if (options.stencil != ExtrusionStencil::Pencil) {
         if (options.bound != FaceBound::None)
@@ -382,6 +420,32 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::adaptive_order(AdaptiveO
     return create(o);
 }
 
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::limited(SlopeLimiter limiter, int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::Limited;
+    o.velocity_order = velocity_order;
+    o.recon.limiter = limiter;
+    return create(o);
+}
+
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::mp5(Real alpha, int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::MP5;
+    o.velocity_order = velocity_order;
+    o.recon.mp_alpha = alpha;
+    return create(o);
+}
+
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::ppm(int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::PPM;
+    o.velocity_order = velocity_order;
+    return create(o);
+}
+
 std::string ExtrusionScheme::name() const
 {
     std::string s = "extrusion";
@@ -420,7 +484,20 @@ std::string ExtrusionScheme::name() const
         if (options_.recon.linear_weight_high != 0) s += "-hi" + name_number(options_.recon.linear_weight_high);
         if (options_.recon.linear_weight_low != 0) s += "-lo" + name_number(options_.recon.linear_weight_low);
         break;
+    case Reconstruction::Limited:
+        switch (options_.recon.limiter) {
+        case SlopeLimiter::Minmod: s += "-limited-minmod"; break;
+        case SlopeLimiter::VanLeer: s += "-limited-van-leer"; break;
+        case SlopeLimiter::MonotonizedCentral: s += "-limited-mc"; break;
+        case SlopeLimiter::Koren: s += "-limited-koren"; break;
+        case SlopeLimiter::Superbee: s += "-limited-superbee"; break;
+        }
+        break;
+    case Reconstruction::MP5: s += "-mp5"; break;
+    case Reconstruction::PPM: s += "-ppm"; break;
     }
+    if (is_family(options_.reconstruction) && options_.recon.monotonicity_preserving) s += "-mp";
+    if (options_.recon.mp_alpha != 4) s += "-alpha" + name_number(options_.recon.mp_alpha);
     if (is_family(options_.reconstruction)) {
         if (options_.recon.gamma_constant != 0) s += "-c" + name_number(options_.recon.gamma_constant);
         if (options_.recon.gamma_power != 0) s += "-q" + name_number(options_.recon.gamma_power);
@@ -461,6 +538,9 @@ int ExtrusionScheme::stencil_width() const noexcept
     if (options_.reconstruction == Reconstruction::WENO && options_.recon.order == 6) recon = 3; // -2..3
     if (options_.reconstruction == Reconstruction::TENO) recon = options_.recon.order >= 7 ? 4 : 3;
     if (options_.reconstruction == Reconstruction::AdaptiveOrder) recon = 3;
+    if (options_.reconstruction == Reconstruction::Limited) recon = 2;
+    if (options_.reconstruction == Reconstruction::MP5 || options_.reconstruction == Reconstruction::PPM) recon = 3;
+    if (is_family(options_.reconstruction) && options_.recon.monotonicity_preserving) recon = std::max(recon, 3);
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
     if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
@@ -566,7 +646,7 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
                             to_string(t));
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
         if (!e || e->options().reconstruction == Reconstruction::Centered)
-            throw TypeError("InteriorProduct: a mixing ratio needs an upwind or WENO ExtrusionScheme");
+            throw TypeError("InteriorProduct: a mixing ratio needs an upwind-biased ExtrusionScheme (any but the centered one)");
         if (!(mixing_ratio.lower <= mixing_ratio.upper))
             throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
     }

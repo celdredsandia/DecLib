@@ -139,7 +139,10 @@ Implemented and tested on CPU (OpenMP backend):
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
   domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
   WENO-CU6, TENO5 to TENO8 with sharp, smooth or adaptive cutoffs, the
-  adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO, its
+  adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO,
+  limiters (TVD limited linear with minmod, van Leer, MC, Koren and superbee
+  slopes, MP5, extremum-preserving PPM, and the monotonicity-preserving clip
+  after any WENO, TENO or adaptive-order rule), its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;

@@ -36,6 +36,7 @@ add_executable(declib_tests
   test_reconstructions.cpp
   test_teno.cpp
   test_adaptive_order.cpp
+  test_slope_limiters.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp

@@ -334,6 +334,20 @@ machines with fewer cores.
    0-forms on pencils and blocks; the linear and nonlinear operator
    contracts of their linearizations and Lie derivatives; names, stencil
    widths, and the errors for unsupported orders and options.
+``test_slope_limiters.cpp``
+   The limited reconstructions on pencils (the TVD limited linear
+   reconstruction with the minmod, van Leer, monotonized central, Koren and
+   superbee limiters, MP5, PPM, and the MP clip after the WENO, TENO and
+   adaptive-order families): they reproduce lines with inflow data on every
+   bounded layout in 1D–3D (one-sided slopes at walls, the WENO5 fallback
+   of MP5 and PPM), converge at 2 (TVD, 2-norm), 5 (MP5, MP clip), 6 (TENO6
+   with the clip) and 4 (PPM) on periodic data, keep the cell averages of an
+   advected step in range to round-off (TVD) or within a bound per scheme
+   (MP5, PPM, MP clip), keep positivity and mixing-ratio bounds under
+   SSP-RK3 with ``FaceBound::Positive`` and ``MixingRatio``; the frozen
+   linearization applied to the form gives the operator; the linear and
+   nonlinear operator contracts on every grid kind; names, stencil widths
+   and the errors for unsupported options and stencils.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
