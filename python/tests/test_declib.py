@@ -1256,7 +1256,9 @@ def test_collocation_maxwell_eigenvalues():
         d = dl.ExteriorDerivative(V1)
 
         def dense(op):
-            return op.assemble().convert("dense").getDenseArray().copy()
+            A = op.assemble()  # kept alive while its entries are copied out
+            rows, cols = A.getSize()
+            return np.array(A.getValues(range(rows), range(cols)))
 
         def spd(op):  # the mass matrix of a star: its rows without the pairing signs
             A = dense(op)
