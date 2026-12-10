@@ -65,6 +65,10 @@ target_include_directories(declib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 add_executable(declib_interior_convergence interior_convergence.cpp)
 target_link_libraries(declib_interior_convergence PRIVATE DecLib::declib GTest::gtest)
 
+# Comparison study of the extrusion reconstructions on 1D grids (not a test).
+add_executable(declib_extrusion_study extrusion_study.cpp)
+target_link_libraries(declib_extrusion_study PRIVATE DecLib::declib GTest::gtest)
+
 # Extra flags for mpiexec, e.g. --oversubscribe on small machines.
 set(DECLIB_MPIEXEC_PREFLAGS "" CACHE STRING "Flags passed to mpiexec before the test executable")
 separate_arguments(_declib_preflags UNIX_COMMAND "${DECLIB_MPIEXEC_PREFLAGS}")

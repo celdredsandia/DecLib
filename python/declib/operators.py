@@ -881,16 +881,16 @@ class Reconstruction(enum.Enum):
     WENO5 = "weno5"
     """Fifth-order WENO from the upwind side."""
     WENO = "weno"
-    """The WENO family: order and nonlinear weight rule from :class:`ReconstructionOptions`. With
-    :attr:`WenoWeights.JIANG_SHU` it equals :attr:`WENO3` and :attr:`WENO5` to round-off. Pencil
-    stencils only."""
+    """The WENO family, with the order and nonlinear weight rule from :class:`ReconstructionOptions`.
+    With :attr:`WenoWeights.JIANG_SHU` it equals :attr:`WENO3` and :attr:`WENO5` to round-off.
+    Pencil stencils only."""
 
 
 class WenoWeights(enum.Enum):
     """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`."""
 
     JIANG_SHU = "jiang_shu"
-    """Jiang and Shu: :math:`\\omega_k \\propto d_k / (\\epsilon + \\beta_k)^2`."""
+    """The weights of Jiang and Shu, :math:`\\omega_k \\propto d_k / (\\epsilon + \\beta_k)^2`."""
 
 
 class ReconstructionOptions:

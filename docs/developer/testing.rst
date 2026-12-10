@@ -249,6 +249,17 @@ machines with fewer cores.
    grids; second-order convergence of boundary inner products on curved
    faces (rates printed), and of the diagonal boundary star on the polar
    annulus with the extended dual cells measured in the boundary.
+``test_reconstructions.cpp``
+   The reconstruction framework of the extrusion interior product
+   (:cpp:struct:`declib::ReconstructionOptions`): the WENO family with
+   Jiang–Shu weights gives the WENO3 and WENO5 numbers to round-off (apply,
+   frozen linearization and its transpose, Lie derivative) in 1D–3D, on
+   both mappings and orientations, every degree and every grid kind
+   (periodic and the four bounded layouts, with inflow data), with a smooth
+   switch and velocity order 4, a face bound, and mixing ratios; the linear
+   and nonlinear operator contracts of its linearization and Lie
+   derivative; names, stencil widths, and the errors for unsupported
+   orders, block stencils and narrow halos.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
@@ -597,13 +608,26 @@ machines with fewer cores.
    Not a test: ``build/tests/declib_interior_convergence`` prints the error
    and rate of :math:`i_X \alpha` and :math:`L_X \alpha` for every
    dimension, degree, vector representation, reconstruction and velocity
-   order. Arguments select the dimensions, mapping, grids, reconstruction,
-   WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
+   order. Arguments select the dimensions, mapping, grids, the
+   reconstructions (a comma-separated list of specs from
+   ``tests/recon_spec.hpp``: ``centered``, ``upwind``, ``weno3``,
+   ``weno5`` or ``weno:<order>:<weights>``, each optionally with
+   ``@<eps>``), the WENO :math:`\epsilon` coefficient, the grid kind (periodic, or an open box
    with inflow data and one of the four axis layouts),
    anisotropic box lengths, the geometry (rectilinear, the perturbed
    periodic map as an analytic or a degree-1, 2 or 3 polynomial geometry,
    or the polar annulus with inflow data) and the stencil (pencil or
    block).
+
+``extrusion_study.cpp``
+   Not a test: ``build/tests/declib_extrusion_study`` compares
+   reconstructions on 1D periodic grids, with its own SSP-RK3 loop:
+   face-value errors and rates at critical points (Henrick, Aslam and
+   Powers), the approximate dispersion relation (Pirozzoli), and the
+   Jiang–Shu combination (L1 and max errors, over- and undershoot, total
+   variation increase, profiles). ``tools/studies/extrusion-reconstructions/``
+   holds the script that runs it with ``declib_interior_convergence`` on an
+   optimized build, the results, the figures and ``FINDINGS.md``.
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and

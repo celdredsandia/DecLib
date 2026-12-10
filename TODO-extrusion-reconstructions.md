@@ -493,6 +493,25 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    pencils and blocks, precomputed irregular-cell tables, eight slots,
    presets bit-identical, Python, the study driver with benchmarks J.1–J.3
    for the existing schemes (the baseline).
+   *Done (this step's pull request).* As built: `Reconstruction::WENO` with
+   `ReconstructionOptions {order, weights}` (orders 3 and 5,
+   `WenoWeights::JiangShu`; `weno(order, weights, ...)`; Python
+   `ReconstructionOptions`, `WenoWeights`, spec `"weno:<order>:<weights>"`
+   in the binding); the generic engine builds candidates, linear weights
+   and Jiang–Shu indicator matrices for any odd order up to 7 (enabled
+   orders are validated in `ExtrusionScheme::create`, so later steps only
+   widen that check); irregular-cell tables per axis and global index,
+   built on the host once per operator (`RtEntry`, also used by the presets
+   on irregular cells, with the presets' arithmetic); `ix_slots = 8` with an
+   active window per scheme; block weight rules behind `mr_block_weights`
+   and `dk_block_weight` (keyed by `IxGrid::weights`). Presets stay
+   bit-identical (a scratch dump of apply, linearization, transposes and
+   Lie Jacobians over every grid kind and stencil compared byte for byte);
+   the family equals the presets to round-off (`tests/test_reconstructions.cpp`).
+   Study: `tests/extrusion_study.cpp` (critical, spectral, jiangshu),
+   `interior_convergence` takes spec lists (`tests/recon_spec.hpp`, with
+   `@<eps>`), `tools/studies/extrusion-reconstructions/run_baseline.sh`,
+   `plot_baseline.py`, `results/`, `FINDINGS.md`.
 2. **WENO weights:** WENO-M, WENO-Z, WENO-Z+, WENO3-Z; epsilon options
    (G); spectral plots.
 3. **TENO and the sixth-order product correction:** TENO5, TENO6, TENO8,
