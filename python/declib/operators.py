@@ -750,8 +750,12 @@ class BoundaryHodgeStar(LinearOperator):
     each face, the tensor product of its edge and vertex factors along the
     tangential axes: sparse and symmetric positive definite from
     primal-hosted forms of every degree, a CG solve the other way
-    (rectilinear geometries, uniform layouts). A domain space may be passed
-    for its boundary space.
+    (rectilinear geometries, uniform layouts). The collocation scheme
+    (``HodgeOptions.collocation(order)``) gives, on each face, the mass form
+    of its domain star with the surface metric and the metric stencil of the
+    options: sparse and symmetric positive definite from primal-hosted forms
+    on every map, equal to the SBP boundary star without cross terms. A
+    domain space may be passed for its boundary space.
 
     Parameters
     ----------

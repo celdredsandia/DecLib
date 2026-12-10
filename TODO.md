@@ -127,8 +127,16 @@ codifferential as `M^{-1} d^T M`); and walls on both uniform layouts (wall
 tables from `tools/generate_sbp_star.py --collocation`, natural data written
 by the forward star on faces, edges and corners, Chebyshev solves with
 `S~`); and the `Collocated` and `Split` metric stencils (positive definite
-on every valid map) with tensor materials. Its remaining step: the boundary
-star, the fast paths and the comparison tables.
+on every valid map) with tensor materials; and the boundary star (face mass
+matrices with the surface metric, equal to the `Sbp` boundary star without
+cross terms) with the comparison tables on the theory page. Its remaining
+step: the fast paths.
+- The collocation boundary star is the mass form for both variants. The
+  cross-paired face star (`S~^{-1} T G` along the face's tangential axes,
+  cell integrals on the boundary dual cells) has values at the ends of a
+  bounded face (the box edges and corners), and boundary form spaces have
+  no slot for them; on faces whose tangential axes are periodic it would
+  be square.
 - The collocation operators are assembled on the host in global COO
   indices on an extended point space (`G`, `T`, `M = MatPtAP`, `R = T G`,
   `S~` per axis and stratum) and applied as PETSc matrices; the forward
@@ -347,9 +355,8 @@ axes).
 Still to do on mapped geometries:
 
 - high-order stars on maps that are not orthogonal with walls: the
-  collocation star covers them (orders 4 and 6, wall rows 2 and 3); its
-  tensor materials and boundary star are planned in
-  `TODO-cross-paired-collocation-star.md`;
+  collocation star covers them (orders 4 and 6, wall rows 2 and 3), with
+  tensor materials and a boundary star;
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
   average over the boundary diamonds like the domain star;
