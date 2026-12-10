@@ -32,6 +32,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/stag/reference_grid.hpp` | Quadrature loops over a rectilinear reference grid, shared by the rectilinear and mapped geometries (de Rham maps, interpolant) |
 | `src/stag/grid_mapped_geometry.cpp` | Shared code of the mapped geometries: batched quadrature on curved cells, barycentric dual patches, inverse map |
 | `src/stag/galerkin.*` | Galerkin Hodge star: host COO assembly (global indices) of Whitney and MGD mass matrices on primal or dual cells, natural-data columns at walls |
+| `src/stag/cross_pairing.*` | Cross pairing of the primal and dual MGD bases (tensor product of 1D cross matrices, host COO assembly, natural-data columns); `src/operators/cross_matrix.hpp` wraps it as an operator |
 | `src/stag/mgd_basis.hpp` | Per-axis tables of the mimetic Galerkin difference basis (nodal and edge functions, shifted wall stencils) |
 | `src/stag/global_index.hpp` | Global indices of any DMStag point from the ownership ranges, for assembly beyond the ghost layers |
 | `src/stag/discrete_geometric.*` | Discrete geometric Hodge star: piecewise-uniform cell matrices with zero-sum corrections, host COO assembly |

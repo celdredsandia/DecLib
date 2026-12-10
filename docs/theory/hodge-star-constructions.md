@@ -5,7 +5,7 @@ This page sets out the ways to build one from a basis on each grid, when
 those ways give the same matrix, and why a star of order higher than two
 cannot be sparse, symmetric and a map between cell integrals all at once on
 a curvilinear or bounded grid. It ends with where each star of DecLib++
-sits, including the ones that are not implemented yet. The stars themselves are described in
+sits. The stars themselves are described in
 {doc}`../user-guide/linear-operators`.
 
 ## Setting
@@ -320,22 +320,21 @@ dual cochains hold.
   - cell pairing
   - norm-weighted values
   - 3 at order 4, 4 at order 6 (0-forms)
-* - Galerkin, orders 4 and 6, `Mass` (not implemented yet)
+* - Galerkin, orders 4 and 6, `Mass`
   - mass
   - yes
   - cell pairing
   - basis-weighted integrals
   - 4 and 6
-* - Galerkin, `CrossPaired` (not implemented yet)
+* - Galerkin, `CrossPaired`
   - projection
   - no
   - cross pairing
   - cell integrals
-  - 4 and 6
+  - 4 and 6 (dual-hosted; metric side through the mass system)
 ```
 
-The orders of the stars that are not implemented yet come from one- and
-two-dimensional studies. For every scheme with a sparse star, only one star of each primal-dual pair is the sparse matrix.
+For every scheme with a sparse star, only one star of each primal-dual pair is the sparse matrix.
 The other is its exact inverse up to sign, applied by a solve, so that
 $\star\star = (-1)^{k(n-k)}$ holds as it does under exact commuting.
 
@@ -449,7 +448,7 @@ positivity check like the metric-averaged star.
 
 ### The mimetic Galerkin difference stars
 
-Not implemented yet. The Galerkin star at orders 4 and 6 replaces the
+The Galerkin star at orders 4 and 6 replaces the
 Whitney forms by the mimetic Galerkin difference (MGD) basis of Eldred and
 Le Roux (2018, 2019), on rectilinear and mapped grids.
 
@@ -481,8 +480,8 @@ of the de Rham map on the other side.
 an MGD basis on each grid. With the primal grid carrying the metric it is
 $P^{-T} M$, and with the dual grid carrying it $\tilde M^{-1} P$, up to the
 pairing signs. Both grids hold cell integrals, to order $p + 1$ or better
-away from walls (about 3 in the rows next to a wall at order 4, in a
-one-dimensional study), so de Rham data and every operator that reads
+away from walls (order 4 in the rows next to a wall at orders 4 and 6, as
+measured in the library's tests), so de Rham data and every operator that reads
 cochains as integrals work on both sides. It is symmetric positive definite in the cross pairing on every
 grid. In the cell-by-cell pairing it is symmetric only on uniform periodic
 grids and at $p = 1$: next to a wall its relative asymmetry in a

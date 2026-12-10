@@ -827,8 +827,8 @@ fine at order 4 and slow at order 6 in 3D.
 **Restrictions.** With ``DualPlacement::Barycentric`` the dual basis
 (dual-sourced directions) throws ``TypeError`` at orders 4 and 6: it lives
 on the images of the reference dual boxes, an :math:`O(h^2)` change of the
-dual cells. ``GalerkinVariant::CrossPaired`` (a solve in both directions,
-cell integrals on both sides) and the MGD boundary star are not
+dual cells; the same holds for the cross-paired variant below, which uses
+the dual basis in both directions. The MGD boundary star is not
 implemented yet.
 
 **Geometry.** The stars integrate on the mapped geometry as it is, so a
@@ -895,6 +895,185 @@ and at every wall, with condition numbers independent of the grid size.
    h = dl.HodgeOptions.mgd(4)
    s0 = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), h)
    DM = dl.HodgeStar(s0.range, h).mass()
+
+.. _mgd-cross-paired-star:
+
+Cross-paired MGD star
+^^^^^^^^^^^^^^^^^^^^^
+
+``HodgeOptions::mgd(order, GalerkinVariant::CrossPaired)`` uses one MGD
+basis per complex, :math:`W_j` on the primal cells and :math:`\tilde W_i`
+on the dual cells, joined by the **cross pairing**
+
+.. math::
+
+   P_{ij} = \int \tilde W_i \wedge W_j ,
+
+with :math:`i` the dual cell crossing primal cell :math:`i`, oriented like
+the topological pairing so that :math:`P` would be the identity for
+biorthogonal bases. :math:`P` is metric free: on the reference grid it is
+block diagonal over the strata of primal :math:`k`-cells, each block the
+tensor product over the axes of the 1D cross matrices
+:math:`\int \tilde\phi_t\, e_j` (axes the cell spans) and
+:math:`\int \tilde e_s\, \phi_j` (the others), integrated exactly. It is
+the same matrix on every map, non-symmetric, banded (half-bandwidth about
+:math:`p` per axis) and well conditioned (about 2 per axis). The side named
+by ``HodgeOptions::sparse_from`` (primal by default) carries the metric
+through its Galerkin mass matrix :math:`D M` (the ``Mass`` star of that
+side, with its row signs :math:`D`):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Metric on
+     - Star from the primal complex
+     - Star from the dual complex
+   * - primal (default)
+     - :math:`y = P^{-T} D M x`: solve :math:`P^T y + P_\partial^T g(y) = D M x`
+     - :math:`y = \pm (D M)^{-1} (P^T x + P_\partial^T g(x))`
+   * - dual
+     - :math:`y = \pm (\tilde D \tilde M)^{-1} P x` (reads :math:`g(y)`)
+     - :math:`y = P^{-1} \tilde D \tilde M x` (reads :math:`g(x)`)
+
+:math:`P_\partial` holds the columns of the dual wall functions (orders 4
+and 6), which multiply the natural boundary data :math:`g` of the dual
+form, the argument's or the result's, as for the dual-sourced ``Mass``
+star; without data they read zero. Each direction takes a solve: the
+inverse ``Mass`` direction by CG, and :math:`P` by GMRES with Jacobi on the
+assembled :math:`P` (``HodgeOptions::inverse_solver``; exact tensor-product
+solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
+``mass()`` (the ``Mass`` star of the metric side, sparse from it) and
+``cross_pairing()`` (:math:`P`, from the primal-hosted space of the pair to
+the dual-hosted one, assemblable).
+
+**What both sides hold.** Cell integrals: the star of the de Rham map of
+:math:`\alpha` is the de Rham map of :math:`\star\alpha` on the other
+complex, to the order of the bases away from walls, so data on either side
+are plain de Rham maps and every operator that reads cochains as cell
+integrals (interior products, plotting) sees the right values on both.
+Next to walls the rows of the star converge at order 4 at orders 4 and 6
+(order 1 at order 2, where the merged dual wall functions of the Whitney
+basis enter).
+
+**Symmetry.** The star is not symmetric in the cell-by-cell topological
+pairing (no star between cell integrals can be, beyond second order; see
+:doc:`../theory/hodge-star-constructions`), but it is in the cross pairing
+(:cpp:class:`declib::CrossPairing`, :doc:`pairings`):
+:math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta`, the
+Galerkin mass matrix, symmetric positive definite. The inner product and
+``mass(space, scheme)`` use :math:`M` on the side with the metric and throw
+``TypeError`` on the other. The cross pairing commutes with :math:`d`
+(:math:`P_{k+1}^T \tilde d = \pm d^T P_k^T`), so the codifferential of the
+cross-paired star is the finite element adjoint of :math:`d`
+(:math:`M_k^{-1} d^T M_{k+1}`), exactly at orders 4 and 6 and on periodic
+grids at order 2; on bounded grids at order 2 the merged dual wall
+functions break the commuting identity in the rows next to the walls.
+
+**Solving with it.** A problem posed on the side without the metric (for
+example a dual-hosted Poisson problem with the default ``sparse_from``)
+uses the star's solves directly and converges at the order of the bases,
+or better. On the metric side, the nested form
+:math:`-\tilde d \star d u = \star f` with essential conditions is first
+order at orders 4 and 6: the essential rows drop wall rows of a system that
+only holds after multiplying by :math:`P^T`, and the star does not know the
+natural data of its result there. Multiplied by :math:`P^T` row by row it
+is the finite element system of the mass matrices,
+:math:`d^T M_1 d\, u = M_0 f` (``BlockFormIsTheMassSystem`` in the tests),
+sparse and symmetric: solve that with the ``mass()`` blocks and use the
+cross-paired star to move the result to the other complex
+(``examples/mgd_cross_paired_poisson``, :doc:`solvers`).
+
+**Accuracy** (``test_mgd_cross.cpp``, max norm, rates between the two
+grids):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 18 18 18
+
+   * - Check
+     - Order 2
+     - Order 4
+     - Order 6
+   * - 1D star of the de Rham map against the de Rham map of the star, every layout, both complexes, 0- and 1-forms, metric on either side, periodic (16 to 32 cells; 32 to 64 at order 6)
+     - 1.9 to 4.0
+     - 5.3 to 7.4
+     - 9.5 to 11.5
+   * - Same, bounded (the rows next to the walls)
+     - 1.0 to 1.3 (1.8 to 2.0 for some pairs)
+     - 3.8 to 4.2
+     - 4.0 to 6.6
+   * - Poisson for dual-hosted 0-forms with homogeneous natural data, metric on either side, every bounded layout, 1D (16 to 32 cells) and 2D (8 to 16; 12 to 24 at order 6)
+     - 1.2 to 2.0
+     - 4.4 to 5.0
+     - 6.5 to 6.9
+   * - Same, 2D non-orthogonal analytic map and its CG3 interpolant (16 to 32 cells; 24 to 48 at order 6, not in CTest)
+     - 1.9 to 2.0
+     - 3.8 to 3.9
+     - 5.45 to 5.5
+   * - Mixed Poisson in block form on a curved map, the potential moved to the cell centres by the star (``examples/mgd_cross_paired_poisson``, 16 to 32 cells)
+     -
+     - 4.1 (``Mass``: 1.0)
+     -
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::mgd(4, GalerkinVariant::CrossPaired);
+   auto s = std::dynamic_pointer_cast<const HodgeStar>(HodgeStar::create(M->space(0, Orientation::Straight), h));
+   Form y = (*s)(x);                          // a solve with P^T
+   OpPtr DM = s->mass(), P = s->cross_pairing();  // sparse, assemblable
+   Scalar e = (*CrossPairing::create(s->domain(), 4))(x, y);  // x^T M x > 0
+
+.. code-block:: python
+
+   h = dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED)
+   s = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), h)
+   y = s(x)
+   DM, P = s.mass(), s.cross_pairing()
+   e = dl.CrossPairing(s.domain, 4)(x, y)
+
+The three high-order families side by side:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 25 25 25
+
+   * -
+     - ``HodgeScheme::HighOrder``
+     - MGD ``Mass``
+     - MGD ``CrossPaired``
+   * - Geometries
+     - rectilinear
+     - all structured
+     - all structured
+   * - Symmetric
+     - yes
+     - yes
+     - in the cross pairing
+   * - Star rows at walls
+     - 1, or 2 on shifted layouts
+     - full order (basis-weighted integrals)
+     - 4 at orders 4 and 6
+   * - Poisson
+     - 2, or 3 on shifted layouts
+     - full order
+     - full order (dual-hosted; metric side through the mass system)
+   * - Range side holds
+     - point values (``Pam``) or cell integrals (``Full``)
+     - basis-weighted integrals
+     - cell integrals
+   * - Materials
+     - no
+     - yes
+     - yes
+   * - Sparse direction
+     - yes
+     - yes
+     - no (``mass()`` and ``cross_pairing()`` are)
+   * - Row width per axis (order 4)
+     - 3
+     - 5 to 7
+     - 5 to 7 (:math:`M`), 7 (:math:`P`)
 
 .. _discrete-geometric-hodge-star:
 

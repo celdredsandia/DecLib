@@ -1309,7 +1309,15 @@ PYBIND11_MODULE(_core, m)
     m.def("hodge_star_mass", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
         if (!h) throw py::type_error("hodge_star_mass: not a HodgeStar");
-        return py::make_tuple(PyOp{h->mass()}, h->is_sparse());
+        // True when mass() maps the domain of the star (the sparse direction,
+        // or the metric side of a cross-paired star).
+        const OpPtr ms = h->mass();
+        return py::make_tuple(PyOp{ms}, ms->domain()->cells().complex == h->domain()->cells().complex);
+    });
+    m.def("hodge_star_cross_pairing", [](const PyOp& s) {
+        const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
+        if (!h) throw py::type_error("hodge_star_cross_pairing: not a HodgeStar");
+        return PyOp{h->cross_pairing()};
     });
     m.def("hodge_star_is_sparse", [](const PyOp& s) {
         const auto h = std::dynamic_pointer_cast<const HodgeStar>(s.p);
@@ -1909,6 +1917,12 @@ PYBIND11_MODULE(_core, m)
     py::class_<TopologicalPairing, std::shared_ptr<TopologicalPairing>>(m, "TopologicalPairing")
         .def(py::init([](const PySpace& s) { return std::const_pointer_cast<TopologicalPairing>(TopologicalPairing::create(s.p)); }))
         .def("pair", [](const TopologicalPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); });
+    py::class_<CrossPairing, std::shared_ptr<CrossPairing>>(m, "CrossPairing")
+        .def(py::init([](const PySpace& s, int order) {
+            return std::const_pointer_cast<CrossPairing>(CrossPairing::create(s.p, order));
+        }))
+        .def("pair", [](const CrossPairing& P, const PyForm& a, const PyForm& b) { return P(*a.p, *b.p); })
+        .def("matrix", [](const CrossPairing& P) { return PyOp{P.matrix()}; });
     py::class_<InnerProduct, std::shared_ptr<InnerProduct>>(m, "InnerProduct")
         .def(py::init([](const PySpace& s, const py::dict& sch) {
             return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, hodge_options(sch)));

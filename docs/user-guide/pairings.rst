@@ -85,6 +85,49 @@ it appears wherever a form must be moved to the dual space without a metric:
 - Stokes' theorem and summation by parts are statements about the pairings,
   and they hold exactly.
 
+.. _cross-pairing:
+
+Cross pairing of the MGD bases
+------------------------------
+
+:cpp:class:`declib::CrossPairing` pairs the same two spaces through the
+mimetic Galerkin difference reconstructions of both arguments, the primal
+basis :math:`W_j` for the primal-hosted form and the dual basis
+:math:`\tilde W_i` for the dual-hosted one (:ref:`mgd-cross-paired-star`):
+
+.. math::
+
+   \langle \alpha, \tilde\beta \rangle_P = \int_M R\alpha \wedge \tilde R \tilde\beta
+   = \sum_i s_i\, (P \alpha)_i\, \tilde\beta_i ,
+   \qquad P_{ij} = \int \tilde W_i \wedge W_j ,
+
+with the signs :math:`s_i` of the topological pairing. :math:`P` is metric
+free (``CrossPairing::matrix()``, the same as
+``HodgeStar::cross_pairing()``). It is not the cell-by-cell pairing, even at
+order 2 (the Whitney bases of the two grids are not biorthogonal), and it
+commutes with :math:`d` like the topological pairing does:
+:math:`\langle d\alpha, \tilde\beta \rangle_P = (-1)^{k+1} \langle \alpha, \tilde d \tilde\beta \rangle_P`
+on periodic grids. With the dual-hosted form first it is
+:math:`(-1)^{k(n-k)}` times the pairing with the primal-hosted form first.
+A dual-hosted argument with natural boundary data contributes it through
+the dual wall functions (orders 4 and 6).
+
+It is the pairing in which the cross-paired star is symmetric: with the
+metric on the primal side,
+:math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta = \langle \alpha, D M \beta \rangle`,
+the Galerkin mass matrix of the ``mass()`` of the star.
+
+.. code-block:: cpp
+
+   const HodgeOptions h = HodgeOptions::mgd(4, GalerkinVariant::CrossPaired);
+   auto P = CrossPairing::create(V, 4);             // V x V*, MGD bases of order 4
+   Scalar e = (*P)(a, (*HodgeStar::create(V, h))(a));   // a^T M a > 0
+
+.. code-block:: python
+
+   P = dl.CrossPairing(V, 4)
+   e = P(a, dl.HodgeStar(V, h)(a))
+
 Inner product
 -------------
 
@@ -116,6 +159,12 @@ structure, with the piecewise-uniform basis functions in place of the
 Whitney forms, and an inner product that is exact for uniform fields; so
 does the metric-averaged star (:ref:`metric-averaged-hodge-star`), with a
 point stencil from the metric.
+With the MGD ``Mass`` star (:ref:`mgd-hodge-star`) :math:`M` is the mass
+matrix of the MGD basis. With the cross-paired MGD star the inner product
+uses that mass matrix of the side that carries the metric
+(``HodgeOptions::sparse_from``), symmetric positive definite, and throws
+``TypeError`` on the other side, where
+:math:`\langle \alpha, \star\beta \rangle` is not symmetric.
 
 .. code-block:: cpp
 

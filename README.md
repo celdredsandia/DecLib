@@ -62,7 +62,12 @@ Implemented and tested on CPU (OpenMP backend):
   `HodgeOptions::mgd()`, high order up to the walls) on primal or dual
   cells, one sparse matrix per primal-dual pair and its exact Krylov
   inverse, scalar, diagonal and full tensor materials inside the integrals;
-  Poisson solves of order 2, 4 and 6 on curvilinear grids.
+  Poisson solves of order 2, 4 and 6 on curvilinear grids. The cross-paired
+  MGD variant (`GalerkinVariant::CrossPaired`) keeps cell integrals on both
+  complexes: one basis per grid joined by the metric-free cross pairing
+  (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
+  direction, symmetric in the cross pairing, sparse blocks for mixed
+  systems (`examples/mgd_cross_paired_poisson`).
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive

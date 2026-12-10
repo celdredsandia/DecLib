@@ -212,7 +212,10 @@ struct HodgeLaplacianTerms {
  * @brief Mass matrix \f$M : V \to V^*\f$ of the \f$L^2\f$ inner product.
  *
  * \f$(\alpha, \beta) = \langle \alpha, M \beta \rangle\f$; \f$M\f$ is
- * \f$\star\f$ up to sign.
+ * \f$\star\f$ up to sign. With the cross-paired Galerkin star
+ * (GalerkinVariant::CrossPaired) it is the Galerkin mass matrix of the side
+ * that carries the metric (HodgeStar::mass()), as for InnerProduct.
+ * @throws TypeError for the cross-paired star on the other side.
  */
 [[nodiscard]] OpPtr mass(SpacePtr space, const HodgeOptions& scheme = {});
 

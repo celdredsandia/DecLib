@@ -13,6 +13,7 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
 #include "stag/moments.hpp"
+#include "detail/mass_options.hpp"
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "stag/stencil.hpp"
@@ -306,13 +307,19 @@ Expr hodge_laplacian(const Expr& u, const MaterialSet& materials, const HodgeOpt
     return t.derivative_of_codifferential ? t.derivative_of_codifferential : t.codifferential_of_derivative;
 }
 
-OpPtr mass(SpacePtr space, const HodgeOptions& scheme) { return HodgeStar::create(std::move(space), scheme); }
+OpPtr mass(SpacePtr space, const HodgeOptions& scheme)
+{
+    if (!space) throw Error("mass: null space");
+    const HodgeOptions o = detail::mass_options(*space, scheme, "mass");
+    return HodgeStar::create(std::move(space), o);
+}
 
 OpPtr mass(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("mass: null space");
     const int k = space->type().degree;
-    return HodgeStar::create(std::move(space), scheme, materials[k]);
+    const HodgeOptions o = detail::mass_options(*space, scheme, "mass");
+    return HodgeStar::create(std::move(space), o, materials[k]);
 }
 
 OpPtr lie_derivative(const Form& X, SpacePtr space, std::shared_ptr<const InteriorScheme> scheme)

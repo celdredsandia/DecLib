@@ -1084,8 +1084,6 @@ def test_mgd_hodge_star():
             d -= sparse(u)
             assert d.norm("max") < 1e-12
     with pytest.raises(TypeError):
-        dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED))
-    with pytest.raises(TypeError):
         dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(order=3))
 
     # The Hodge Laplacian of 0-forms converges at order 4 (1D, periodic).
@@ -1097,6 +1095,58 @@ def test_mgd_hodge_star():
         return y.norm("max") / exact.norm("max")
 
     assert math.log2(error(16) / error(32)) > 3.5
+
+
+def test_mgd_cross_paired_star():
+    h = dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED)
+    h.inverse_rtol = 1e-14
+    m, jac = _perturbed()
+    topo = dl.StagTopology((6, 6), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)  # primal-hosted: the metric side by default
+        s = dl.HodgeStar(V, h)
+        s2 = dl.HodgeStar(s.range, h)
+        x = random_form(V)
+        y = s2(s(x))
+        y.axpy(-(-1) ** (k * (2 - k)), x)
+        assert y.norm("max") < 1e-8
+        with pytest.raises(TypeError):
+            s.assemble()
+        # The cross pairing turns the star into the Galerkin mass matrix: symmetric, positive.
+        P = dl.CrossPairing(V, 4)
+        T = dl.TopologicalPairing(V)
+        b = random_form(V, 3)
+        mass = s.mass()
+        assert mass.domain.type == V.type
+        ab, ba = P(x, s(b)), P(b, s(x))
+        assert ab == pytest.approx(ba, rel=1e-9, abs=1e-12)
+        assert ab == pytest.approx(T(x, mass(b)), rel=1e-9, abs=1e-12)
+        assert P(x, s(x)) > 0
+        assert dl.InnerProduct(V, h)(x, b) == pytest.approx(ab, rel=1e-9, abs=1e-12)
+        with pytest.raises(TypeError):
+            dl.InnerProduct(s.range, h)
+        C = s.cross_pairing()
+        assert C.domain.type == V.type and C.range.type == s.range.type
+        assert P.matrix.domain.type == V.type
+        u = random_form(V, 5)
+        d = C(u)
+        d -= P.matrix(u)
+        assert d.norm("max") < 1e-14
+
+    # Cell integrals on both complexes: the star of the de Rham map of u is
+    # the de Rham map of star u at order 4 (1D, periodic, from either side).
+    def error(N, o):
+        V = manifold(1, N).space(0, o)
+        s = dl.HodgeStar(V, h)
+        f = lambda x: math.exp(math.sin(2 * math.pi * x))
+        y = s(V.from_function(f, order=12))
+        want = s.range.from_function(f, order=12)
+        y -= want
+        return y.norm("max") / want.norm("max")
+
+    for o in dl.Orientation:
+        assert math.log2(error(16, o) / error(32, o)) > 3.7
 
 
 def test_curvilinear_interior_product():
