@@ -34,6 +34,7 @@ add_executable(declib_tests
   test_curvilinear_extrusion.cpp
   test_block_stencils.cpp
   test_reconstructions.cpp
+  test_teno.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp

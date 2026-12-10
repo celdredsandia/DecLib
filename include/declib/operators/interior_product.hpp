@@ -106,9 +106,37 @@ enum class Reconstruction {
      * linear weights renormalized), and without the fully upwind candidate
      * the family of the next lower order is used, down to the upwind cell.
      * With WenoWeights::JiangShu, orders 3 and 5 give the numbers of WENO3
-     * and WENO5 to round-off. Pencil stencils only.
+     * and WENO5 to round-off. Order 6 is WENO-CU6
+     * (WenoWeights::CentralUpwind), whose candidates include a downwind
+     * one. Pencil stencils only.
      */
-    WENO
+    WENO,
+    /**
+     * @brief Targeted ENO (Fu, Hu and Adams, J. Comput. Phys. 305, 2016), configured by ExtrusionOptions::recon.
+     *
+     * Orders 5, 6 and 8 on pencil stencils. With offsets counted downwind
+     * from the upwind cell, the candidates are the three-cell polynomials on
+     * -2..0, -1..1 and 0..2 (TENO5); TENO6 adds 0..3, TENO8 also -3..0 and
+     * 0..4, so TENO6 and TENO8 read downwind cells (central-biased). The
+     * smoothness measures \f$\gamma_k = (C + \tau / (\beta_k + \epsilon))^q\f$,
+     * normalized to \f$\chi_k = \gamma_k / \sum_j \gamma_j\f$, decide which
+     * candidates survive: \f$\delta_k = 0\f$ if \f$\chi_k < C_T\f$ and 1
+     * otherwise (TenoCutoff::Sharp), and the weights are the linear weights
+     * of the survivors, renormalized: in smooth regions the scheme is the
+     * linear scheme of the big stencil (order 5, 6 or 8), at a
+     * discontinuity whole candidates are dropped. \f$\tau_5 = |\beta_{-2..0} -
+     * \beta_{0..2}|\f$; \f$\tau_6\f$ and \f$\tau_8\f$ =
+     * \f$|\beta_{\text{big}} - (\beta_{-2..0} + \beta_{0..2} + 4\beta_{-1..1}) / 6|\f$
+     * with \f$\beta_{\text{big}}\f$ the indicator of the whole stencil.
+     * \f$C\f$, \f$q\f$ and \f$C_T\f$ come from ReconstructionOptions
+     * (published values by default); ReconstructionOptions::teno_cutoff_kind
+     * and ReconstructionOptions::adaptive_cutoff choose a smooth or an
+     * adaptive cutoff. Where the big stencil would read cells beyond a wall on
+     * the downwind side, or its linear weights are not all positive
+     * (irregular cells), the face falls back to the WENO family with Jiang
+     * and Shu weights (order 5, order 7 for TENO8, then lower).
+     */
+    TENO
 };
 
 /**
@@ -138,7 +166,23 @@ enum class WenoWeights {
     /// \lambda (\beta_k + \epsilon) / (\tau + \epsilon))\f$ with \f$\lambda\f$ =
     /// ReconstructionOptions::zplus_lambda (Acker, Borges and Costa, J. Comput. Phys. 313, 2016): raises the
     /// weights of the less smooth candidates in smooth regions.
-    ZPlus
+    ZPlus,
+    /// WENO-CU6 (Hu, Wang and Adams, J. Comput. Phys. 229, 2010), order 6 only: the candidates on -2..0, -1..1,
+    /// 0..2 and the downwind 1..3 (linear weights 1/20, 9/20, 9/20, 1/20, the sixth-order central scheme),
+    /// \f$\alpha_k = d_k (C + \tau_6 / (\beta_k + \epsilon))^q\f$ with the downwind candidate's indicator replaced
+    /// by that of the whole six-cell stencil, \f$\tau_6\f$ as for Reconstruction::TENO, and \f$C\f$, \f$q\f$ =
+    /// ReconstructionOptions::gamma_constant, ReconstructionOptions::gamma_power (20 and 1 by default). Near a wall
+    /// it falls back to the order-5 family with Jiang and Shu weights.
+    CentralUpwind
+};
+
+/// @brief The cutoff of Reconstruction::TENO.
+enum class TenoCutoff {
+    /// \f$\delta_k = 0\f$ if \f$\chi_k < C_T\f$, else 1 (the papers' choice): piecewise constant weights.
+    Sharp,
+    /// \f$\delta_k = \chi_k^s / (\chi_k^s + C_T^s)\f$, a sigmoid of \f$\log(\chi_k / C_T)\f$ with steepness
+    /// \f$s\f$ = ReconstructionOptions::teno_steepness: differentiable weights (an exact Jacobian exists).
+    Smooth
 };
 
 /// @brief How the WENO family scales its \f$\epsilon\f$ (Reconstruction::WENO).
@@ -150,9 +194,11 @@ enum class EpsilonScale {
     Fixed
 };
 
-/// @brief Options of the reconstruction families (Reconstruction::WENO).
+/// @brief Options of the reconstruction families (Reconstruction::WENO and Reconstruction::TENO).
 struct ReconstructionOptions {
-    int order = 5;                                ///< Design order of the family: 3 or 5.
+    /// Design order: 3, 5 or 6 (WenoWeights::CentralUpwind) for Reconstruction::WENO; 5, 6 or 8 for
+    /// Reconstruction::TENO.
+    int order = 5;
     WenoWeights weights = WenoWeights::JiangShu;  ///< The nonlinear weight rule.
     Real z_power = 2;                             ///< Exponent \f$p > 0\f$ of WenoWeights::Z.
     /// \f$\lambda \ge 0\f$ of WenoWeights::ZPlus; 0 (default) gives \f$N_b^{-2/3}\f$ with \f$N_b\f$ the
@@ -160,6 +206,25 @@ struct ReconstructionOptions {
     Real zplus_lambda = 0;
     EpsilonScale epsilon_scale = EpsilonScale::DomainMean;  ///< How \f$\epsilon\f$ is scaled.
     Real fixed_epsilon = 1e-40;  ///< \f$\epsilon > 0\f$ of EpsilonScale::Fixed.
+    /// \f$C \ge 0\f$ of the smoothness measure \f$(C + \tau / (\beta_k + \epsilon))^q\f$ of Reconstruction::TENO
+    /// and WenoWeights::CentralUpwind; 0 (default) gives the published value (1 for TENO, 20 for WENO-CU6).
+    Real gamma_constant = 0;
+    /// Its exponent \f$q \ge 0\f$; 0 (default) gives the published value (6 for TENO, 1 for WENO-CU6).
+    Real gamma_power = 0;
+    /// The cutoff \f$C_T\f$ of Reconstruction::TENO, in \f$[0, 1)\f$; 0 (default) gives \f$10^{-5}\f$, \f$10^{-7}\f$
+    /// and \f$10^{-8}\f$ for orders 5, 6 and 8.
+    Real teno_cutoff = 0;
+    TenoCutoff teno_cutoff_kind = TenoCutoff::Sharp;  ///< Sharp or smooth cutoff (Reconstruction::TENO).
+    Real teno_steepness = 4;  ///< Steepness \f$s > 0\f$ of TenoCutoff::Smooth.
+    /// TENO-A (Fu, Hu and Adams): \f$C_T = 10^{-\lfloor 10.5 - 3.5 (1 - g(m)) \rfloor}\f$ from a local scale-separation
+    /// sensor (\f$g(m) = (1 - m)^4 (1 + 4m)\f$, \f$m = 1 - \min(1, \eta / C_r)\f$, \f$C_r\f$ = 0.25 for order 5
+    /// and 0.23 above, \f$\eta\f$ the smallest of the sensors
+    /// \f$(|2 \Delta_+ \Delta_-| + e) / (\Delta_+^2 + \Delta_-^2 + e)\f$ over the cells -1 .. 1, or -1 .. 2 above order 5,
+    /// with \f$e = 0.9 C_r / (1 - 0.9 C_r)\, 10^{-6}\f$ times the scale of EpsilonScale::DomainMean, so that it
+    /// stays scale invariant). \f$C_T\f$ then ranges from \f$10^{-7}\f$ near discontinuities to \f$10^{-10}\f$ in
+    /// smooth regions; excludes ReconstructionOptions::teno_cutoff. Piecewise constant in the data, so not
+    /// differentiable even with TenoCutoff::Smooth.
+    bool adaptive_cutoff = false;
 };
 
 /**
@@ -312,8 +377,12 @@ struct ExtrusionOptions {
      * @brief Order of the centered interpolation of the velocity to the swept cells: 2, 4 or 6.
      *
      * Above 2, the average over each swept cell of the product of velocity
-     * and density is also computed to fourth order. Near a non-periodic
-     * boundary the interpolation falls back to lower orders.
+     * and density is also computed to fourth order, and with order 6 on
+     * pencil stencils to sixth order (from the targets two away along the
+     * cell's axes and, for cells spanning two axes, the diagonal ones;
+     * fourth order near walls and next to irregular cells, on block
+     * stencils, and with a face bound). Near a non-periodic boundary the interpolation falls back
+     * to lower orders.
      */
     int velocity_order = 2;
     /**
@@ -342,7 +411,7 @@ struct ExtrusionOptions {
     Real ratio_relaxation = 0.5;
     /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
-    /// @brief Order and weight rule of the reconstruction family (Reconstruction::WENO only).
+    /// @brief Order and parameters of the reconstruction families (Reconstruction::WENO and Reconstruction::TENO).
     ReconstructionOptions recon = {};
 };
 
@@ -433,9 +502,15 @@ public:
                                                                      int velocity_order = 2);
 
     /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3 or 5 with the weight rule @p weights
-    ///        (default parameters).
+    ///        (default parameters), or order 6 with WenoWeights::CentralUpwind.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order, WenoWeights weights, Real epsilon = 1,
                                                                      int velocity_order = 2);
+
+    /// @brief Shorthand for Reconstruction::TENO of order 5, 6 or 8 with the cutoff @p cutoff (published
+    ///        parameters).
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> teno(int order = 5,
+                                                                     TenoCutoff cutoff = TenoCutoff::Sharp,
+                                                                     Real epsilon = 1, int velocity_order = 2);
 
     /// @brief The options in use.
     [[nodiscard]] const Options& options() const noexcept { return options_; }
@@ -443,9 +518,11 @@ public:
     /**
      * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3`,
      *        `extrusion-weno5`, or for the WENO family `extrusion-weno<order>-<weights>`
-     *        (`jiang-shu`, `mapped`, `z`, `z-plus`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
-     *        `-lambda<lambda>` for a set \f$\lambda\f$, and `-eps<epsilon>` follows for
-     *        EpsilonScale::Fixed), with `-u4` or `-u6` appended for a velocity order above 2,
+     *        (`jiang-shu`, `mapped`, `z`, `z-plus`, `central-upwind`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
+     *        `-lambda<lambda>` for a set \f$\lambda\f$), for TENO `extrusion-teno<order>` (then `-smooth`,
+     *        `-s<s>` for a steepness other than 4, `-adaptive`, `-ct<C_T>` for a set cutoff), `-c<C>` and
+     *        `-q<q>` for set smoothness-measure parameters, and `-eps<epsilon>` for
+     *        EpsilonScale::Fixed, with `-u4` or `-u6` appended for a velocity order above 2,
      *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
      *        block stencils.
      */

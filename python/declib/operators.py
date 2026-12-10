@@ -1013,8 +1013,12 @@ class Reconstruction(enum.Enum):
     """Fifth-order WENO from the upwind side."""
     WENO = "weno"
     """The WENO family, with the order and nonlinear weight rule from :class:`ReconstructionOptions`.
-    With :attr:`WenoWeights.JIANG_SHU` it equals :attr:`WENO3` and :attr:`WENO5` to round-off.
-    Pencil stencils only."""
+    With :attr:`WenoWeights.JIANG_SHU` it equals :attr:`WENO3` and :attr:`WENO5` to round-off; order 6
+    is WENO-CU6 (:attr:`WenoWeights.CENTRAL_UPWIND`). Pencil stencils only."""
+    TENO = "teno"
+    """Targeted ENO of order 5, 6 or 8 (Fu, Hu and Adams 2016), with the cutoff and parameters from
+    :class:`ReconstructionOptions`. TENO6 and TENO8 read downwind cells. See
+    :cpp:enumerator:`declib::Reconstruction::TENO`. Pencil stencils only."""
 
 
 class WenoWeights(enum.Enum):
@@ -1035,6 +1039,18 @@ class WenoWeights(enum.Enum):
     """The weights of Acker, Borges and Costa,
     :math:`\\alpha_k = d_k (1 + ((\\tau + \\epsilon) / (\\beta_k + \\epsilon))^2
     + \\lambda (\\beta_k + \\epsilon) / (\\tau + \\epsilon))`."""
+    CENTRAL_UPWIND = "central_upwind"
+    """WENO-CU6 of Hu, Wang and Adams (order 6 only), with a downwind candidate and
+    :math:`\\alpha_k = d_k (C + \\tau_6 / (\\beta_k + \\epsilon))^q`."""
+
+
+class TenoCutoff(enum.Enum):
+    """The cutoff of :attr:`Reconstruction.TENO`. Mirror of :cpp:enum:`declib::TenoCutoff`."""
+
+    SHARP = "sharp"
+    """Candidates with :math:`\\chi_k < C_T` are dropped (the papers' choice)."""
+    SMOOTH = "smooth"
+    """:math:`\\delta_k = \\chi_k^s / (\\chi_k^s + C_T^s)`: differentiable weights."""
 
 
 class EpsilonScale(enum.Enum):
@@ -1047,14 +1063,16 @@ class EpsilonScale(enum.Enum):
 
 
 class ReconstructionOptions:
-    """Order and weight rule of the WENO family. Mirror of :cpp:struct:`declib::ReconstructionOptions`.
+    """Order and parameters of the reconstruction families (:attr:`Reconstruction.WENO`,
+    :attr:`Reconstruction.TENO`). Mirror of :cpp:struct:`declib::ReconstructionOptions`.
 
     Parameters
     ----------
     order : int
-        Formal order on uniform cells: 3 or 5.
+        Formal order on uniform cells: 3, 5 or 6 (:attr:`WenoWeights.CENTRAL_UPWIND`) for the WENO
+        family, 5, 6 or 8 for TENO.
     weights : WenoWeights
-        The nonlinear weight rule.
+        The nonlinear weight rule of the WENO family (TENO leaves it at Jiang-Shu).
     z_power : float
         Exponent :math:`p > 0` of :attr:`WenoWeights.Z`.
     zplus_lambda : float
@@ -1063,13 +1081,29 @@ class ReconstructionOptions:
         How epsilon is scaled.
     fixed_epsilon : float
         Epsilon of :attr:`EpsilonScale.FIXED`.
+    gamma_constant : float
+        :math:`C \\ge 0` of the smoothness measure :math:`(C + \\tau / (\\beta_k + \\epsilon))^q` of TENO
+        and WENO-CU6; 0 gives the published value (1 for TENO, 20 for WENO-CU6).
+    gamma_power : float
+        Its exponent :math:`q \\ge 0`; 0 gives the published value (6 for TENO, 1 for WENO-CU6).
+    teno_cutoff : float
+        :math:`C_T` of TENO in :math:`[0, 1)`; 0 gives 1e-5, 1e-7 and 1e-8 for orders 5, 6 and 8.
+    teno_cutoff_kind : TenoCutoff
+        Sharp or smooth cutoff.
+    teno_steepness : float
+        Steepness :math:`s > 0` of :attr:`TenoCutoff.SMOOTH`.
+    adaptive_cutoff : bool
+        TENO-A: :math:`C_T` from a local scale-separation sensor (excludes ``teno_cutoff``). See
+        :cpp:member:`declib::ReconstructionOptions::adaptive_cutoff`.
     """
 
     def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
                  zplus_lambda: float = 0.0, epsilon_scale: EpsilonScale = EpsilonScale.DOMAIN_MEAN,
-                 fixed_epsilon: float = 1e-40):
-        if order not in (3, 5):
-            raise ValueError("the WENO family has orders 3 and 5")
+                 fixed_epsilon: float = 1e-40, gamma_constant: float = 0.0, gamma_power: float = 0.0,
+                 teno_cutoff: float = 0.0, teno_cutoff_kind: TenoCutoff = TenoCutoff.SHARP,
+                 teno_steepness: float = 4.0, adaptive_cutoff: bool = False):
+        if order not in (3, 5, 6, 8):
+            raise ValueError("the reconstruction families have orders 3, 5, 6 (WENO) and 5, 6, 8 (TENO)")
         if not z_power > 0:
             raise ValueError("z_power must be positive")
         if z_power != 2 and weights != WenoWeights.Z:
@@ -1080,29 +1114,95 @@ class ReconstructionOptions:
             raise ValueError("zplus_lambda applies to WenoWeights.Z_PLUS only")
         if not fixed_epsilon > 0:
             raise ValueError("fixed_epsilon must be positive")
+        if not gamma_constant >= 0:
+            raise ValueError("gamma_constant must not be negative")
+        if not gamma_power >= 0:
+            raise ValueError("gamma_power must not be negative")
+        if not 0 <= teno_cutoff < 1:
+            raise ValueError("teno_cutoff must be in [0, 1)")
+        if not teno_steepness > 0:
+            raise ValueError("teno_steepness must be positive")
+        if teno_steepness != 4 and teno_cutoff_kind != TenoCutoff.SMOOTH:
+            raise ValueError("teno_steepness applies to TenoCutoff.SMOOTH only")
+        if adaptive_cutoff and teno_cutoff != 0:
+            raise ValueError("an adaptive cutoff sets C_T itself; leave teno_cutoff at 0")
         self.order = order
         self.weights = weights
         self.z_power = z_power
         self.zplus_lambda = zplus_lambda
         self.epsilon_scale = epsilon_scale
         self.fixed_epsilon = fixed_epsilon
+        self.gamma_constant = gamma_constant
+        self.gamma_power = gamma_power
+        self.teno_cutoff = teno_cutoff
+        self.teno_cutoff_kind = teno_cutoff_kind
+        self.teno_steepness = teno_steepness
+        self.adaptive_cutoff = adaptive_cutoff
 
-    def _suffix(self) -> str:
+    def _teno_options(self) -> bool:
+        return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
+                or self.adaptive_cutoff)
+
+    def _check(self, teno: bool) -> None:
+        """Checks the options against the family (``teno``), as :cpp:func:`declib::ExtrusionScheme::create`."""
+        cu6 = not teno and self.weights == WenoWeights.CENTRAL_UPWIND
+        if teno:
+            if self.order not in (5, 6, 8):
+                raise ValueError("TENO has orders 5, 6 and 8")
+            if self.weights != WenoWeights.JIANG_SHU:
+                raise ValueError("TENO has its own weights; leave weights at JIANG_SHU")
+        else:
+            if self.order not in (3, 5, 6):
+                raise ValueError("the WENO family has orders 3, 5 and 6")
+            if (self.order == 6) != cu6:
+                raise ValueError("order 6 of the WENO family is WENO-CU6 (WenoWeights.CENTRAL_UPWIND), "
+                                 "which has order 6 only")
+            if (self.gamma_constant != 0 or self.gamma_power != 0) and not cu6:
+                raise ValueError("gamma_constant and gamma_power apply to TENO and WENO-CU6 only")
+            if self._teno_options():
+                raise ValueError("the TENO cutoff options apply to Reconstruction.TENO only")
+
+    def _suffix(self, teno: bool = False) -> str:
         s = ""
         if self.z_power != 2:
             s += f"-p{self.z_power:g}"
         if self.zplus_lambda != 0:
             s += f"-lambda{self.zplus_lambda:g}"
+        if teno:
+            if self.teno_cutoff_kind == TenoCutoff.SMOOTH:
+                s += "-smooth"
+            if self.teno_steepness != 4:
+                s += f"-s{self.teno_steepness:g}"
+            if self.adaptive_cutoff:
+                s += "-adaptive"
+            if self.teno_cutoff != 0:
+                s += f"-ct{self.teno_cutoff:g}"
+        if self.gamma_constant != 0:
+            s += f"-c{self.gamma_constant:g}"
+        if self.gamma_power != 0:
+            s += f"-q{self.gamma_power:g}"
         if self.epsilon_scale == EpsilonScale.FIXED:
             s += f"-eps{self.fixed_epsilon:g}"
         return s
 
-    def _spec(self) -> str:
-        s = f"weno:{self.order}:{self.weights.value}"
+    def _spec(self, teno: bool = False) -> str:
+        s = f"teno:{self.order}" if teno else f"weno:{self.order}:{self.weights.value}"
         if self.z_power != 2:
             s += f":p={self.z_power!r}"
         if self.zplus_lambda != 0:
             s += f":lambda={self.zplus_lambda!r}"
+        if self.gamma_constant != 0:
+            s += f":c={self.gamma_constant!r}"
+        if self.gamma_power != 0:
+            s += f":q={self.gamma_power!r}"
+        if self.teno_cutoff != 0:
+            s += f":ct={self.teno_cutoff!r}"
+        if self.teno_cutoff_kind == TenoCutoff.SMOOTH:
+            s += ":smooth"
+        if self.teno_steepness != 4:
+            s += f":s={self.teno_steepness!r}"
+        if self.adaptive_cutoff:
+            s += ":adaptive"
         if self.epsilon_scale == EpsilonScale.FIXED:
             s += f":eps={self.fixed_epsilon!r}"
         return s
@@ -1110,7 +1210,10 @@ class ReconstructionOptions:
     def __repr__(self) -> str:
         return (f"ReconstructionOptions(order={self.order}, weights={self.weights}, z_power={self.z_power}, "
                 f"zplus_lambda={self.zplus_lambda}, epsilon_scale={self.epsilon_scale}, "
-                f"fixed_epsilon={self.fixed_epsilon})")
+                f"fixed_epsilon={self.fixed_epsilon}, gamma_constant={self.gamma_constant}, "
+                f"gamma_power={self.gamma_power}, teno_cutoff={self.teno_cutoff}, "
+                f"teno_cutoff_kind={self.teno_cutoff_kind}, teno_steepness={self.teno_steepness}, "
+                f"adaptive_cutoff={self.adaptive_cutoff})")
 
 
 class ExtrusionStencil(enum.Enum):
@@ -1177,7 +1280,10 @@ class ExtrusionScheme:
         difference of neighbouring densities. See
         :cpp:member:`declib::ExtrusionOptions::weno_epsilon`.
     velocity_order : int
-        Order of the centered velocity interpolation: 2, 4 or 6.
+        Order of the centered velocity interpolation: 2, 4 or 6. Above 2 the
+        product of velocity and density is averaged to fourth order, and with
+        6 on pencil stencils without a face bound to sixth order
+        (:cpp:member:`declib::ExtrusionOptions::velocity_order`).
     upwind_switch : UpwindSwitch
         How the upwind and WENO reconstructions blend the reconstructions
         from either side of a face with the velocity :math:`u` there:
@@ -1202,8 +1308,8 @@ class ExtrusionScheme:
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
     recon : ReconstructionOptions, optional
-        Order and weight rule of :attr:`Reconstruction.WENO` (ignored by the other reconstructions).
-        Defaults to order 5 with Jiang-Shu weights.
+        Order and parameters of :attr:`Reconstruction.WENO` and :attr:`Reconstruction.TENO` (ignored by
+        the other reconstructions). Defaults to order 5 with Jiang-Shu weights.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -1227,8 +1333,10 @@ class ExtrusionScheme:
             raise ValueError("ratio_relaxation must not be negative")
         if recon is None:
             recon = ReconstructionOptions()
-        if reconstruction == Reconstruction.WENO and stencil != ExtrusionStencil.PENCIL:
-            raise TypeError("the WENO family runs on pencil stencils only")
+        if reconstruction in (Reconstruction.WENO, Reconstruction.TENO):
+            recon._check(reconstruction == Reconstruction.TENO)
+            if stencil != ExtrusionStencil.PENCIL:
+                raise TypeError("the reconstruction families run on pencil stencils only")
         if stencil != ExtrusionStencil.PENCIL:
             if bound != FaceBound.NONE:
                 raise TypeError("block stencils do not support face bounds")
@@ -1249,7 +1357,8 @@ class ExtrusionScheme:
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>`` (``extrusion-weno<order>-jiang-shu`` for the WENO family),
+        """``extrusion-<reconstruction>`` (``extrusion-weno<order>-<weights>`` for the WENO family,
+        ``extrusion-teno<order>`` for TENO, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
         and ``-block`` or ``-directional`` for block stencils."""
@@ -1267,11 +1376,15 @@ class ExtrusionScheme:
     def _recon_name(self) -> str:
         if self.reconstruction == Reconstruction.WENO:
             return f"weno{self.recon.order}-" + self.recon.weights.value.replace("_", "-") + self.recon._suffix()
+        if self.reconstruction == Reconstruction.TENO:
+            return f"teno{self.recon.order}" + self.recon._suffix(True)
         return self.reconstruction.value
 
     def _recon_spec(self) -> str:
         if self.reconstruction == Reconstruction.WENO:
             return self.recon._spec()
+        if self.reconstruction == Reconstruction.TENO:
+            return self.recon._spec(True)
         return self.reconstruction.value
 
     def _args(self) -> tuple:
@@ -1284,7 +1397,9 @@ class ExtrusionScheme:
         """Halo width the scheme reads."""
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
         if self.reconstruction == Reconstruction.WENO:
-            recon = (self.recon.order + 1) // 2
+            recon = 3 if self.recon.order == 6 else (self.recon.order + 1) // 2
+        if self.reconstruction == Reconstruction.TENO:
+            recon = 4 if self.recon.order == 8 else 3
         if self.stencil == ExtrusionStencil.BLOCK:
             recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
         if self.stencil == ExtrusionStencil.DIRECTIONAL:

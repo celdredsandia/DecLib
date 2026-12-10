@@ -256,10 +256,16 @@ reconstruction is the only free choice, made with
    * - ``WENO``
      - The WENO family: the order and the nonlinear weight rule come from
        ``ExtrusionOptions::recon`` (:cpp:struct:`declib::ReconstructionOptions`):
-       Jiang–Shu, mapped, Z or Z+ weights, with the domain-mean or a fixed
+       Jiang–Shu, mapped, Z or Z+ weights at orders 3 and 5, and the
+       central-upwind WENO-CU6 at order 6, with the domain-mean or a fixed
        :math:`\epsilon`. With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
        ``WENO5`` to round-off. Pencil stencils only. See
        `Reconstruction families`_.
+   * - ``TENO``
+     - Targeted ENO of orders 5, 6 and 8 (Fu, Hu and Adams): candidates that
+       the smoothness sensor marks as crossing a discontinuity get weight
+       zero, the others keep their linear weights. Sharp, smooth or adaptive
+       cutoff. Pencil stencils only. See `TENO and WENO-CU6`_.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -423,6 +429,149 @@ relation on 64 cells.)
                                                          epsilon_scale=dl.EpsilonScale.FIXED))
    assert z.name == "extrusion-weno5-z-eps1e-40"
 
+TENO and WENO-CU6
+~~~~~~~~~~~~~~~~~
+
+Both reconstruct from candidate stencils of three to five cells around
+the upwind cell, offsets counted downwind from it (0 is the upwind cell):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 46 36
+
+   * - Scheme
+     - Candidates
+     - Linear weights :math:`d_k`
+   * - TENO5
+     - [-2, 0], [-1, 1], [0, 2]
+     - 1/10, 3/5, 3/10
+   * - TENO6
+     - TENO5's and [0, 3]
+     - 1/20, 9/20, 3/10, 1/5
+   * - TENO8
+     - TENO6's, [-3, 0] and [0, 4]
+     - 2/35, 3/7, 9/35, 6/35, 1/70, 1/14
+   * - WENO-CU6
+     - [-2, 0], [-1, 1], [0, 2], [1, 3]
+     - 1/20, 9/20, 9/20, 1/20
+
+The :math:`d_k` combine the candidates' face values into the face value of
+the polynomial on the whole stencil (orders 5, 6 and 8; the order-6 and
+order-8 stencils are central or central-biased). The smoothness indicators
+are those of the family. TENO measures each candidate with
+
+.. math::
+
+   \gamma_k = \Bigl(C + \frac{\tau}{\beta_k + \epsilon_b}\Bigr)^q, \qquad
+   \chi_k = \gamma_k / \textstyle\sum_j \gamma_j,
+
+:math:`C = 1`, :math:`q = 6` (``gamma_constant``, ``gamma_power``),
+:math:`\tau = |\beta_0 - \beta_2|` at order 5 and
+:math:`\tau = |\beta_{\rm big} - (\beta_0 + \beta_2 + 4 \beta_1)/6|` above,
+with :math:`\beta_{\rm big}` the indicator of the whole stencil, and
+switches each candidate with a cutoff :math:`C_T` (``teno_cutoff``; default
+:math:`10^{-5}`, :math:`10^{-7}`, :math:`10^{-8}` at orders 5, 6, 8):
+
+- ``TenoCutoff::Sharp``: :math:`\delta_k = 0` if :math:`\chi_k < C_T`,
+  else 1 (Fu, Hu and Adams 2016);
+- ``TenoCutoff::Smooth``: :math:`\delta_k = 1 / (1 + (C_T / \chi_k)^s)`,
+  :math:`s` = ``teno_steepness`` (default 4), differentiable in the form;
+- ``adaptive_cutoff``: :math:`C_T = 10^{-\lfloor 10.5 - 3.5 (1 - g(m)) \rfloor}`
+  from the local smoothness :math:`m` of the Ren et al. sensor over the
+  neighbouring cells, :math:`g(m) = (1 - m)^4 (1 + 4m)` (TENO-A, Fu et al.
+  2018);
+
+and :math:`\omega_k = d_k \delta_k / \sum_j d_j \delta_j`. WENO-CU6
+(``WenoWeights::CentralUpwind``, order 6; Hu, Wang and Adams 2010) uses
+:math:`\alpha_k = d_k (C + \tau / (\beta_k + \epsilon_b))^q` with
+:math:`C = 20`, :math:`q = 1` and the downwind candidate's indicator
+replaced by :math:`\beta_{\rm big}`. ``ExtrusionScheme::teno(order,
+cutoff)`` builds the TENO schemes.
+
+Where the whole stencil is not available (next to a wall, or on the
+irregular cells of the dual-uniform and shifted layouts) they fall back to
+the family with Jiang–Shu weights of order 5 (order 7 for TENO8). The
+topology needs a ``stencil_width`` of 3 (4 for TENO8). Face bounds, mixing
+ratios, upwind switches, velocity orders and inflow data apply as to the
+family, and the frozen linearization holds the weights :math:`\omega_k`
+fixed.
+
+The domain-mean :math:`\epsilon_b` is too large for these schemes: next
+to a discontinuity it lets the sensor take the central candidates, and a
+step overshoots by 6 to 12 %. Use ``EpsilonScale::Fixed`` or a tiny
+``weno_epsilon`` (:math:`10^{-30}` times the domain mean gives the same
+numbers as :math:`10^{-40}` and stays scale invariant). Measured in 1D
+(``FINDINGS.md`` section 3; columns as in the table above, Jiang–Shu
+combination with :math:`\epsilon = 10^{-40}`, after 1 and 10 periods):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 16 16 17 17 16
+
+   * - Scheme
+     - Critical-point error, 320 cells
+     - Dissipation-free up to :math:`kh`
+     - L1, 1 period
+     - L1, 10 periods
+     - Overshoot, 10 periods
+   * - TENO5
+     - 4.8e-10
+     - 0.88
+     - 2.3e-2
+     - 4.0e-2
+     - 4.0 %
+   * - TENO6
+     - 8.6e-12
+     - 1.77
+     - 1.9e-2
+     - 3.0e-2
+     - 0.08 %
+   * - TENO8
+     - 1.5e-12 (160 cells)
+     - 1.67
+     - 1.5e-2
+     - 2.8e-2
+     - 0.6 %
+   * - WENO-CU6
+     - 8.6e-12
+     - 1.37
+     - 1.9e-2
+     - 3.1e-2
+     - 0.7 %
+   * - WENO5-Z
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 4.4e-2
+     - 1.6 %
+
+Every cutoff variant keeps the full order at critical points; sharp and
+smooth cutoffs, the steepness and the adaptive cutoff change the errors
+by less than 1 %. With velocity order 6 the periodic rates are 5 (TENO5),
+6 (TENO6, WENO-CU6) and 6 to 7.7 (TENO8) in 1D to 3D for every degree.
+
+.. code-block:: cpp
+
+   // TENO6 with the sharp cutoff and a fixed epsilon.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::TENO;
+   o.recon.order = 6;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;
+   auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-teno6-eps1e-40"
+   // WENO-CU6 through the family.
+   auto c = ExtrusionScheme::weno(6, WenoWeights::CentralUpwind); // "extrusion-weno6-central-upwind"
+   // TENO5 with the smooth cutoff.
+   auto s = ExtrusionScheme::teno(5, TenoCutoff::Smooth);          // "extrusion-teno5-smooth"
+
+.. code-block:: python
+
+   t = dl.ExtrusionScheme(dl.Reconstruction.TENO,
+                          recon=dl.ReconstructionOptions(6, epsilon_scale=dl.EpsilonScale.FIXED))
+   assert t.name == "extrusion-teno6-eps1e-40" and t.stencil_width == 3
+   c = dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                          recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
+   assert c.name == "extrusion-weno6-central-upwind"
+
 Vector fields
 ~~~~~~~~~~~~~
 
@@ -474,7 +623,7 @@ values or cell averages, as the representation stores them, to the point
 value along :math:`b` and along the axes :math:`\sigma` does not span, and
 to the average along the axes it does. Above order 2 the average over
 :math:`\sigma` of the product :math:`u^b \hat\alpha_b` is also taken to
-fourth order:
+fourth order (order 4, and order 6 on block stencils):
 
 .. math::
 
@@ -483,7 +632,27 @@ fourth order:
        \partial_c \langle \hat\alpha \rangle + O(h^4),
 
 with the derivatives taken as central differences over the neighbouring
-targets. Near a non-periodic boundary, stencils that would leave the full
+targets. With order 6 on pencil stencils the product is sixth order: in
+index units (:math:`h_c = 1`)
+
+.. math::
+
+   \langle u \hat\alpha \rangle_\sigma = \langle u \rangle \langle \hat\alpha \rangle
+       + \sum_{c \in \sigma} \Bigl[ \frac{u_c \hat\alpha_c}{12}
+       + \frac{u_{cc} \hat\alpha_{cc} - u_c \hat\alpha_{ccc} - u_{ccc} \hat\alpha_c}{720} \Bigr]
+       + \frac{u_{xy} \hat\alpha_{xy}}{144} + O(h^6),
+
+with the subscripts derivatives of the averages and the last term summed
+over the pairs of axes of :math:`\sigma`. The derivatives are central
+differences over up to 13 targets (the face and two neighbours on each
+side along each axis of :math:`\sigma`, plus the four diagonal ones), and
+the velocity at the extra targets is interpolated to fourth order, which
+keeps the stencil width. Where those targets are not all full uniform
+cells (next to walls and on irregular cells) the product falls back to
+fourth order. Schemes with a face bound (``FaceBound::Positive``) keep the
+fourth-order product: near vacuum, clipping the sixth-order terms' part of
+a mixing ratio's correction pushed the ratios leaving nearly empty cells
+to the ends of the ratio interval and broke the cell bounds. Near a non-periodic boundary, stencils that would leave the full
 cells fall back to lower orders. Every velocity order keeps the centered
 scheme bilinear, so its adjoint stays exact and energy-conserving advection
 still conserves energy. The scheme's ``stencil_width`` grows to 3
@@ -701,8 +870,10 @@ representations, both grid mappings and every degree
 
 With velocity order 2, every reconstruction converges at second order once
 the velocity varies; velocity order 4 caps WENO5 at fourth order. For
-:math:`k \ge 2` the fourth-order product average bounds WENO5 at fourth order
-asymptotically, but the fifth-order term dominates on these grids. The Lie
+:math:`k \ge 2` the fourth-order product of velocity order 4 bounds WENO5 at
+fourth order asymptotically, but the fifth-order term dominates on these
+grids; velocity order 6 takes the product to sixth order on pencil
+stencils, so TENO6 and WENO-CU6 converge at 6 for every degree. The Lie
 derivative of a top-degree form, :math:`d\, i_X \alpha`, differences the WENO
 error, so on coarse grids it converges more slowly than :math:`i_X \alpha`
 itself; for WENO3 it is 2.1 in 2D and 1.7 in 3D between 32 and 64 cells.

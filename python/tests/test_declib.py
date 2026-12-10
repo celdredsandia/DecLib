@@ -400,6 +400,60 @@ def test_weno_weight_rules(weights):
             5, w, z_power=0.0)
 
 
+@pytest.mark.parametrize("variant", ["teno5", "teno6_smooth", "teno8_adaptive", "cu6"])
+def test_teno_and_cu6(variant):
+    # TENO and WENO-CU6 reproduce quadratics with inflow values from the same function (falling
+    # back to the WENO family near the walls), keep the scale invariance of the domain-mean
+    # epsilon, carry their options into the name and the stencil width, and check them.
+    if variant == "cu6":
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                               recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
+        name, width = "extrusion-weno6-central-upwind", 3
+    else:
+        order = int(variant[4])
+        r = dl.ReconstructionOptions(order, teno_cutoff_kind=dl.TenoCutoff.SMOOTH if "smooth" in variant
+                                     else dl.TenoCutoff.SHARP, adaptive_cutoff="adaptive" in variant)
+        s = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r)
+        name = f"extrusion-teno{order}" + ("-smooth" if "smooth" in variant else "") + (
+            "-adaptive" if "adaptive" in variant else "")
+        width = 4 if order == 8 else 3
+    assert s.name == name
+    assert s.stencil_width == width
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    a.set_exterior_values(lambda x: 0.3 + 2.0 * x - x * x, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * (0.3 + 2.0 * x - x * x))
+    got -= want
+    assert got.norm("max") < 1e-10
+    b = V.from_function(lambda x: 1.0 if x < 0.5 else 0.2, order=6)
+    y = ip(X, b)
+    b *= 1e-6
+    y2 = ip(X, b)
+    y2 *= 1e6
+    y2 -= y
+    assert y2.norm("max") < 1e-9 * y.norm("max")
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(3))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(6))
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, teno_cutoff=1e-6, adaptive_cutoff=True)
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, teno_steepness=2.0)
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                           recon=dl.ReconstructionOptions(5, teno_cutoff_kind=dl.TenoCutoff.SMOOTH))
+    r = dl.ReconstructionOptions(8, teno_cutoff=1e-6, gamma_power=4.0, epsilon_scale=dl.EpsilonScale.FIXED)
+    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4-eps1e-40"
+
+
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of

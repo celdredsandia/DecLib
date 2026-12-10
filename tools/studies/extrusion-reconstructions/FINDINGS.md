@@ -250,6 +250,129 @@ the walls, so all rules give the same wall-limited rates there.
 - The epsilon question in `TODO.md` now has the evidence for every rule;
   defaults stay as they are until step 9 (decision N.4).
 
+## 3. TENO, WENO-CU6 and the sixth-order product (step 3)
+
+Schemes: TENO5, TENO6, TENO8 (Fu, Hu and Adams) with the sharp cutoff,
+the smooth cutoff (steepness 2, 4, 8) and the adaptive cutoff (TENO-A,
+Fu et al. 2018), and WENO-CU6 (Hu, Wang and Adams), each with the
+domain-mean epsilon (coefficient 1), the fixed epsilon 1e-40 and a tiny
+domain-mean coefficient 1e-30 (`run_teno.sh`, `results/teno/`, figures
+`spectral-*.png`, `jiangshu-p*-teno.png`, `-tiny.png`, `-adaptive.png`,
+`-cutoff.png`). Cutoffs CT = 1e-5 (TENO5), 1e-7 (TENO6), 1e-8 (TENO8).
+
+### 3.1 Critical points (`results/teno/critical.txt`)
+
+Error at 320 cells and rate on the finest pair, the same for every cutoff
+and epsilon variant:
+
+| scheme | error | rate |
+|---|---|---|
+| TENO5 | 4.8e-10 | 5.00 |
+| TENO6 | 8.6e-12 | 6.00 |
+| TENO8 | 1.5e-12 (160 cells) | 7.98 (then round-off) |
+| WENO-CU6 | 8.6e-12 | 6.00 |
+| WENO5 (JS) | 1.6e-9 | 5.00 |
+| WENO5-Z, fixed eps | 4.8e-10 | 5.00 |
+
+The TENO sensors switch no candidate off at the critical points: every
+scheme keeps its full order there, the fixed epsilon included.
+
+### 3.2 Approximate dispersion relation (`results/teno/spectral.txt`)
+
+| scheme | Re within 0.01 up to | -Im below 0.01 up to | -Im at pi/2 | -Im at pi |
+|---|---|---|---|---|
+| TENO5 | 1.08 | 0.88 | 0.13 | 1.07 |
+| TENO6 | 1.08 | 1.77 | 0.00 | 0.00 |
+| TENO8 | 1.28 | 1.67 | 0.00 | 0.33 |
+| WENO-CU6 | 0.98 | 1.37 | 0.04 | 0.43 |
+| TENO5-A | 1.08 | 0.88 | 0.13 | 1.07 |
+| TENO6-A | 1.08 | 1.87 | 0.00 | 0.00 |
+| TENO8-A | 1.28 | 1.77 | 0.00 | 0.33 |
+| WENO5-Z, fixed eps | 0.98 | 0.88 | 0.23 | 1.07 |
+
+TENO6 keeps the linear sixth-order central scheme (no dissipation) up to
+kh = 1.77 and switches to the upwind candidates above; TENO8 has a slightly
+negative dissipation (-Im down to -0.003) between kh = 1.4 and 1.6, where
+its linear weights are a central-biased eighth-order scheme. WENO-CU6
+adds a little dissipation everywhere. The adaptive cutoff widens the
+non-dissipative band by one wavenumber.
+
+### 3.3 Jiang–Shu combination (`results/teno/jiangshu-p*.txt`)
+
+200 cells, SSP-RK3 at CFL 0.4; L1 error / overshoot:
+
+| scheme | eps | 1 period | 10 periods |
+|---|---|---|---|
+| TENO5 | domain mean | 2.67e-2 / 6.8 % | 4.76e-2 / 5.2 % |
+| TENO6 | domain mean | 2.68e-2 / 11 % | 3.82e-2 / 7.6 % |
+| TENO8 | domain mean | 1.83e-2 / 6.1 % | 3.35e-2 / 5.6 % |
+| WENO-CU6 | domain mean | 2.57e-2 / 12 % | 3.82e-2 / 8.1 % |
+| TENO5 | 1e-40 | 2.28e-2 / 0.008 % | 3.98e-2 / 4.0 % |
+| TENO6 | 1e-40 | 1.87e-2 / 1.5 % | 3.03e-2 / 0.08 % |
+| TENO8 | 1e-40 | 1.55e-2 / 1.1 % | 2.77e-2 / 0.6 % |
+| WENO-CU6 | 1e-40 | 1.86e-2 / 0.8 % | 3.14e-2 / 0.7 % |
+| TENO6 | 1e-30 x mean | 1.87e-2 / 1.6 % | 3.03e-2 / 0.03 % |
+| TENO8 | 1e-30 x mean | 1.55e-2 / 0.9 % | 2.77e-2 / 0.7 % |
+| WENO5 (JS) | domain mean | 2.92e-2 / 2.7 % | 5.44e-2 / 3.5 % |
+| WENO5-Z | 1e-40 | 2.56e-2 / 0.02 % | 4.40e-2 / 1.6 % |
+
+The domain-mean epsilon is wrong for TENO and WENO-CU6: it makes the
+smoothness sensor see the step as smooth and keeps the central
+candidates, so they overshoot by 6–12 %. With a tiny epsilon they are the
+most accurate schemes so far: TENO6 is 31 % and TENO8 37 % below WENO5-Z
+(fixed epsilon) in L1 after 10 periods, with overshoots below 1 %. A
+coefficient of 1e-30 times the domain mean gives the same numbers as the
+fixed 1e-40 and stays scale invariant. Sharp against smooth cutoff, the
+steepness (2, 4, 8) and the adaptive cutoff change L1 by less than 1 %.
+
+### 3.4 Order on smooth data, and the sixth-order product (`results/teno/convergence-*.txt`, `results/teno/convergence-summary.txt`)
+
+Periodic grids, flux velocity, velocity order 6, finest rates
+`i_X` / `L_X` (coarsest grids 32, 16, 8 cells in 1D, 2D, 3D), straight
+forms (twisted forms give the same rates):
+
+| n | k | TENO5 | TENO6 | TENO8 | WENO-CU6 | WENO5 |
+|---|---|---|---|---|---|---|
+| 1 | 1 | 5.29/5.43 | 6.00/5.99 | 6.00/5.99 | 6.00/5.99 | 5.04/4.98 |
+| 2 | 1 | 4.98/4.96 | 5.99/5.97 | 7.55/6.01 | 5.99/5.96 | 5.02/5.07 |
+| 2 | 2 | 5.00/4.99 | 5.97/5.96 | 5.97/6.05 | 5.97/5.96 | 5.04/5.09 |
+| 3 | 1 | 4.78/4.92 | 5.81/5.83 | 7.60/6.67 | 5.95/6.17 | 4.55/4.54 |
+| 3 | 2 | 4.89/4.93 | 5.84/5.88 | 6.70/6.28 | 6.02/6.02 | 4.68/4.77 |
+| 3 | 3 | 4.90/4.90 | 5.87/5.92 | 6.65/6.86 | 5.87/6.21 | 4.62/4.78 |
+
+Velocity order 6 now also means a sixth-order product of the velocity and
+the reconstructed form on pencil stencils. With velocity order 4 (and the
+fourth-order product) TENO6 gives 4.0/4.0 in 1D and 4.2/4.1 for 2D k = 2
+(3D is still pre-asymptotic at about 5 on these grids); with velocity
+order 6 every row reaches 6, k >= 2 included, which the fourth-order
+product would cap at 4. TENO8 is capped
+at 6 by the product in 1D and for k >= 2 (and by the velocity, order 6)
+and shows 7.5 only where the reconstruction error still dominates.
+
+On the open box the walls set the rates for every scheme, as in sections
+1.4 and 2.4: TENO5, TENO6 and WENO-CU6 fall back to WENO5 (Jiang–Shu) near
+the walls and give its rates. TENO8 falls back to WENO7 (Jiang–Shu, r = 4)
+there; its errors are 3–100x smaller than the others' on the finest grids,
+but its rates on these coarse grids are erratic (3D k = 3: 6.9 then 1.0
+for `i_X`), so its wall behaviour needs a look before step 9 keeps it.
+
+### 3.5 Summary for the later steps
+
+- TENO6 (or TENO8) with a tiny epsilon is the best scheme measured so
+  far: full order at critical points, no dissipation up to kh ~ 1.8, and
+  the lowest L1 errors with overshoots below 1 %. WENO-CU6 comes close at
+  a lower cost than TENO8; TENO5 has the lowest one-period overshoot but
+  loses after many periods.
+- The cutoff variants (sharp, smooth, steepness, adaptive) do not matter
+  on these tests; the smooth one is there for the exact Jacobian (step 8).
+- TENO and WENO-CU6 must not use the domain-mean epsilon. Their defaults
+  stay as the WENO ones until step 9 (decision N.4); the study specs pass
+  `eps=1e-40` or `@1e-30`.
+- The sixth-order product makes velocity order 6 sixth order on pencils
+  for every degree; blocks keep the fourth-order product until step 7,
+  and so do schemes with a face bound (clipping the sixth-order terms near
+  vacuum broke the mixing-ratio cell bounds in 3D).
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

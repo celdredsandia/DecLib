@@ -443,18 +443,33 @@ framework is in (`ReconstructionOptions`, `Reconstruction::WENO`, eight
 pencil slots, precomputed irregular-cell tables, weight-rule hooks on
 blocks, the study driver `tests/extrusion_study.cpp` and the baseline in
 `tools/studies/extrusion-reconstructions/`), and so are the mapped, Z and
-Z+ weights with a fixed-epsilon option (step 2); the remaining steps add
-TENO, adaptive-order and multi-resolution WENO, limiters, BVD and the block
-and Jacobian work. The local scale-invariant weights of Don, Li, Van Dao
+Z+ weights with a fixed-epsilon option (step 2), and TENO5, TENO6, TENO8
+(sharp, smooth and adaptive cutoffs), WENO-CU6 and the sixth-order product
+correction on pencils (step 3); the remaining steps add adaptive-order and
+multi-resolution WENO, limiters, BVD and the block and Jacobian work. Two
+choices of step 3 to confirm against the papers: tau_8 of TENO8 is taken
+as tau_6 (|beta_big - (beta_up + beta_down + 4 beta_cen)/6|) with the big
+stencil's indicator, and the default cutoffs of TENO6 and TENO8 are 1e-7
+and 1e-8 (only TENO5's 1e-5 and the TENO-A constants were checked).
+TENO and WENO-CU6 overshoot by 6-12 % with the domain-mean epsilon and
+need a fixed or tiny one (FINDINGS.md section 3); their defaults stay
+with the family's until step 9. TENO8 falls back to WENO7 next to walls,
+where its errors are small but its rates on coarse open boxes are erratic
+(3D k = 3: 6.9 then 1.0); look at it before keeping TENO8. The local scale-invariant weights of Don, Li, Van Dao
 and Wang (2022) listed in the plan's D.1 are not in: their local scale
 needs the paper, and the obvious local analogue of the domain-mean epsilon
 (stencil-local squared differences) would grow with the jump at a
 discontinuity and switch the weights off there.
 
-- With velocity order 4 or 6, the product u^b α̂_b is averaged to fourth
-  order, which caps WENO5 at fourth order asymptotically for k ≥ 2. The
-  fifth-order term still dominates on practical grids. A sixth-order product
-  correction would remove the cap.
+- With velocity order 4 the product u^b α̂_b is averaged to fourth order,
+  which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order
+  6 averages it to sixth order on pencils (done). Left: the sixth-order
+  product on block stencils (from the degree-4 polynomial of level 2; plan
+  step 7), near walls and irregular cells, where it falls back to the
+  fourth-order one, and with face bounds, where it is off because clipping
+  its terms near vacuum broke the mixing-ratio cell bounds (3D
+  Limiter.HighVelocityOrdersKeepTheBounds; a bound-preserving way to limit
+  terms that reach two cells away is open).
 - The Lie derivative of a top-degree form, d i_X α, converges more slowly
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
