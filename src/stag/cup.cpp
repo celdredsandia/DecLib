@@ -60,8 +60,11 @@ void CupKernel::run(const std::vector<CupRow>& rows, Vec aloc, Vec bloc, Vec clo
     for (const auto& r : rows) {
         const auto& box = r.box;
         if (box.size() == 0) continue;
-        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
-                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        // Rows on extended boundary cells start at index -1; some Kokkos
+        // versions reject negative bounds, so iterate from zero and shift.
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy(
+            {0, 0, 0}, {box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], box.hi[2] - box.lo[2]});
+        const int s0 = box.lo[0], s1 = box.lo[1], s2 = box.lo[2];
         const auto terms = r.dterms;
         const int nt = static_cast<int>(r.terms.size());
         struct Slots {
@@ -69,7 +72,8 @@ void CupKernel::run(const std::vector<CupRow>& rows, Vec aloc, Vec bloc, Vec clo
         } os;
         for (int q = 0; q < stag::detail::max_components; ++q) os.s[q] = r.out_slot[q];
         Kokkos::parallel_for(
-            "declib::cup", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+            "declib::cup", policy, KOKKOS_LAMBDA(int i0, int j0, int k0) {
+                const int i = i0 + s0, j = j0 + s1, k = k0 + s2;
                 Scalar acc[stag::detail::max_components] = {};
                 for (int t = 0; t < nt; ++t) {
                     const CupTerm& T = terms(t);
@@ -159,8 +163,11 @@ void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& 
     for (const auto& r : rows_) {
         const auto& box = r.box;
         if (box.size() == 0) continue;
-        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
-                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        // Rows on extended boundary cells start at index -1; some Kokkos
+        // versions reject negative bounds, so iterate from zero and shift.
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy(
+            {0, 0, 0}, {box.hi[0] - box.lo[0], box.hi[1] - box.lo[1], box.hi[2] - box.lo[2]});
+        const int s0 = box.lo[0], s1 = box.lo[1], s2 = box.lo[2];
         const auto terms = r.dterms;
         const int nt = static_cast<int>(r.terms.size());
         struct Slots {
@@ -168,7 +175,8 @@ void CupKernel::apply_transpose(const Form& fixed, bool fixed_is_a, const Form& 
         } os;
         for (int q = 0; q < stag::detail::max_components; ++q) os.s[q] = r.out_slot[q];
         Kokkos::parallel_for(
-            "declib::cup_transpose", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+            "declib::cup_transpose", policy, KOKKOS_LAMBDA(int i0, int j0, int k0) {
+                const int i = i0 + s0, j = j0 + s1, k = k0 + s2;
                 for (int t = 0; t < nt; ++t) {
                     const CupTerm& T = terms(t);
                     if (!T.active(i, j, k)) continue;
