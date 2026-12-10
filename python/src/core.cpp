@@ -1526,6 +1526,46 @@ PYBIND11_MODULE(_core, m)
             throw TypeError("unknown wedge scheme '" + scheme + "'");
         return PyBilinear{Wedge::create(a.p, b.p, s, fiber_product(fiber))};
     });
+    // TRiSK operators (2D); weights and Phi schemes "combinatorial" or "metric".
+    auto trisk_weights = [](const std::string& w) {
+        if (w == "combinatorial") return TriskWeights::Combinatorial;
+        if (w == "metric") return TriskWeights::Metric;
+        throw TypeError("unknown TRiSK weights '" + w + "'");
+    };
+    auto phi_scheme = [](const std::string& p) {
+        if (p == "combinatorial") return PhiScheme::Combinatorial;
+        if (p == "metric") return PhiScheme::Metric;
+        throw TypeError("unknown Phi scheme '" + p + "'");
+    };
+    m.def("TriskR", [trisk_weights](const PySpace& s, const std::string& w) {
+        return PyOp{TriskR::create(s.p, trisk_weights(w))};
+    });
+    m.def("TriskW", [trisk_weights](const PySpace& s, const std::string& w) {
+        return PyOp{TriskW::create(s.p, trisk_weights(w))};
+    });
+    m.def("TriskPhi", [phi_scheme](const PySpace& s, const std::string& p) {
+        return PyBilinear{TriskPhi::create(s.p, phi_scheme(p))};
+    });
+    m.def(
+        "KineticEnergy",
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star) {
+            return PyNonlinear{KineticEnergy::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+    m.def(
+        "MassFlux",
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star) {
+            return PyBilinear{MassFlux::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+    m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
+        dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
+    });
+    m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
+        const auto* r = dynamic_cast<const TriskR*>(R.p.get());
+        if (!r) throw TypeError("trisk_potential_vorticity: R must be a TriskR");
+        trisk_potential_vorticity(*eta.p, *h.p, *r, *q.p);
+    });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                                const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
                                const std::string& stencil) {

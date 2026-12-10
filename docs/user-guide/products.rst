@@ -290,6 +290,135 @@ prints every rate.
    R = dl.Wedge(T0, T2, dl.WhitneyCup())
    eta = R(one, zeta)
 
+.. _trisk-operators:
+
+TRiSK operators
+---------------
+
+The operators of the TRiSK scheme for the rotating shallow water equations
+(Thuburn et al., J. Comput. Phys. 228, 2009; Ringler et al., J. Comput. Phys.
+229, 2010), on two-dimensional structured grids, in the notation of Eldred
+and Bauer (arXiv:2210.07476): the mass :math:`\tilde h` is a twisted 2-form,
+the velocity :math:`u` a straight 1-form (circulations along the edges), the
+mass flux :math:`\tilde F` a twisted 1-form and the absolute vorticity
+:math:`\eta = du + f` a straight 2-form. Both grid mappings work, on periodic
+and bounded axes, rectilinear and mapped geometries; write :math:`S` for the
+complex that hosts straight forms and :math:`T` for the other one.
+
+**Kites.** The metric weights all come from the kites
+:math:`|c \cap \tilde c|`, the parts of a primal 2-cell inside the dual
+2-cells of its four vertices: products of the 1D distances between vertices
+and dual vertices on rectilinear grids, :math:`\int \det J` over the
+reference sub-box on mapped ones. Walls cut the dual cells of boundary
+vertices to half and quarter cells, which keep their own kites.
+
+**R** (:cpp:class:`declib::TriskR`) maps twisted 2-forms to straight
+2-forms: each twisted 2-cell spreads its value over the straight 2-cells it
+overlaps, with weights :math:`R_{c,\tilde c} = |c \cap \tilde c| / |\tilde c|`
+(``TriskWeights::Metric``, the default) or one over the number of those
+cells (``TriskWeights::Combinatorial``, 1/4 inside, the operator
+:math:`\tilde 1 \wedge` of :cpp:class:`declib::WhitneyCup`). Its columns sum
+to 1, so :math:`\sum_c (R\tilde h)_c = \sum \tilde h`. With
+``twisted_on_primal`` and dual vertices at the cell centres the two weights
+agree.
+
+**W** (:cpp:class:`declib::TriskW`) maps twisted 1-forms (fluxes) to
+straight 1-forms. It is the unique operator on the TRiSK stencil (the edges
+of the two twisted cells next to an edge) with
+
+- potential vorticity compatibility,
+  :math:`d_S W \tilde F = R\, d_T \tilde F` on every straight 2-cell, so that
+  a constant potential vorticity stays constant;
+- antisymmetry in the topological pairing,
+  :math:`\langle W\tilde F, \tilde G\rangle = -\langle W\tilde G, \tilde F\rangle`,
+  so that the Coriolis term does no work.
+
+It is built cell by cell from R: for two edges :math:`e, e'` of a twisted
+cell, :math:`|W_{e,e'}| = |1/2 - \sum R_{v,\tilde c}|` over the straight
+2-cells :math:`v` passed going counter-clockwise from :math:`e` to
+:math:`e'`, with the signs of the incidences and the pairing. At walls the
+straight cells outside the domain count as corners of zero weight, which
+keeps both identities on the half and quarter cells. With combinatorial
+weights W is :math:`\tilde 1 \wedge` on twisted 1-forms; with metric weights
+on stretched or mapped grids the edge opposite to :math:`e` gets a nonzero
+weight too.
+
+**Walls.** With ``straight_on_primal`` the zero flux through the walls is
+natural (the extended dual boundary edges, not read) and every edge is
+dynamic: W is antisymmetric on all edges and PV compatibility holds on every
+primal cell. Its rows on the wall edges are nonzero, so total circulation
+needs the Kelvin rule of the Q operator at walls. With ``twisted_on_primal``
+the primal wall edges carry no flux (an essential condition): W ignores
+those columns, its rows on the half dual edges that cross the walls (where
+:math:`u = 0`) are what PV compatibility needs on the half dual cells, and
+antisymmetry holds on the interior edges. W writes nothing on the extended
+boundary dual edges, which hold the wall tangential circulation.
+
+**Phi and the kinetic energy.** :cpp:class:`declib::TriskPhi` multiplies a
+straight and a twisted 1-form into a twisted 2-form,
+
+.. math::
+
+   \mathrm{Phi}(u, \tilde y)_{\tilde c} = \sum_e \phi_{\tilde c,e}\, s_e\, u_e \tilde y_e,
+
+with :math:`s_e` the signs of the topological pairing and weights that sum to
+1 over the twisted cells of each edge, so
+:math:`\sum_{\tilde c} \mathrm{Phi}(u, \tilde y)_{\tilde c} = \langle u, \tilde y\rangle`.
+``PhiScheme::Combinatorial`` (the default) gives each of the two cells 1/2
+(the whole edge to the one cell next to a primal wall edge with
+``twisted_on_primal``) and equals the :cpp:class:`declib::AdjointCup`
+product; ``PhiScheme::Metric`` gives each cell its share of the diamond of
+the edge (half kites). :cpp:class:`declib::KineticEnergy` is
+:math:`\tilde K = \tfrac12 \mathrm{Phi}(u, \star u)`, non-negative cell by
+cell with the diagonal star, with :math:`\sum \tilde K = \tfrac12\langle u, \star u\rangle`
+and an exact Jacobian.
+
+**Mass flux.** :cpp:class:`declib::MassFlux` is the derivative of the
+kinetic energy :math:`\sum_{\tilde c} (\tilde h_{\tilde c}/|\tilde c|)\, \tilde K_{\tilde c}`
+in :math:`u`,
+
+.. math::
+
+   \tilde F = \tfrac12 \left(h_e \odot \star u + S \star^T S\, (h_e \odot u)\right),
+   \qquad h_e = \sum_{\tilde c} \phi_{\tilde c,e}\, \tilde h_{\tilde c} / |\tilde c|,
+
+with :math:`S` the pairing signs. For the diagonal star this is
+:math:`h_e \star u`. Because the flux comes from the same Phi as the kinetic
+energy, :math:`\tfrac{d}{d\epsilon} E(u + \epsilon v) = \langle v, \tilde F\rangle`
+holds to round-off for every Phi and every Hodge star (diagonal, Galerkin on
+mapped grids), which is what makes the shallow water energy conserved.
+``MassFlux::edge_depth`` returns :math:`h_e`.
+
+**Potential vorticity.** :cpp:func:`declib::trisk_potential_vorticity` gives
+:math:`\tilde q = \eta / (R\tilde h)`, a twisted 0-form on the cells paired
+with the straight 2-cells, so that
+:math:`\sum_c \tilde q_c (R\tilde h)_c = \sum_c \eta_c`.
+
+The tests check all of these identities on periodic, box and channel grids
+with every wall layout, a stretched box, a perturbed periodic map and an
+annulus sector, for both mappings and both weights (``tests/test_trisk.cpp``).
+The Q operator, the wall closures and a shallow water example are not
+implemented yet.
+
+.. code-block:: cpp
+
+   auto S1 = M->space(1, Orientation::Straight);
+   auto T1 = M->space(1, Orientation::Twisted);
+   auto T2 = M->space(2, Orientation::Twisted);
+   auto R  = TriskR::create(T2);                    // metric weights
+   auto W  = TriskW::create(T1);
+   auto F  = MassFlux::create(S1);                  // combinatorial Phi, diagonal star
+   auto K  = KineticEnergy::create(S1);
+   Form flux = (*F)(h, u);                           // twisted 1-form
+   Form q    = trisk_potential_vorticity(eta, h, *R);
+
+.. code-block:: python
+
+   R, W = dl.TriskR(T2), dl.TriskW(T1)
+   F, K = dl.MassFlux(S1), dl.KineticEnergy(S1)
+   flux = F(h, u)
+   q = dl.trisk_potential_vorticity(eta, h, R)
+
 Interior product
 ----------------
 

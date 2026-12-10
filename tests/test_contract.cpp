@@ -185,6 +185,41 @@ TEST(Contract, WhitneyCupProducts)
             }
 }
 
+TEST(Contract, TriskOperators)
+{
+    for (const auto& m : mappings)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(2, 8, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+            const auto S1 = M->space(1, Orientation::Straight);
+            const auto T1 = M->space(1, Orientation::Twisted);
+            const auto T2 = M->space(2, Orientation::Twisted);
+            for (TriskWeights w : {TriskWeights::Combinatorial, TriskWeights::Metric}) {
+                const std::string ws = w == TriskWeights::Metric ? " metric" : " combinatorial";
+                check_linear_contract(TriskR::create(T2, w), label(2, m, periodic, "trisk R" + ws));
+                check_linear_contract(TriskW::create(T1, w), label(2, m, periodic, "trisk W" + ws));
+            }
+            const Form u = test::random_form(S1);
+            const Form y = test::random_form(T1);
+            const Form h = test::random_form(T2);
+            for (PhiScheme p : {PhiScheme::Combinatorial, PhiScheme::Metric}) {
+                const std::string ps = p == PhiScheme::Metric ? " metric" : " combinatorial";
+                const auto Phi = TriskPhi::create(S1, p);
+                check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
+                check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+                for (bool galerkin : {false, true}) {
+                    const OpPtr star = galerkin ? OpPtr(HodgeStar::create(S1, HodgeOptions::galerkin())) : nullptr;
+                    const std::string what = ps + (galerkin ? " galerkin star" : "");
+                    test::check_nonlinear_contract(*KineticEnergy::create(S1, p, star), u,
+                                                   label(2, m, periodic, "kinetic energy" + what));
+                    const auto F = MassFlux::create(S1, p, star);
+                    check_linear_contract(F->fix_left(h), label(2, m, periodic, "mass flux fix_left" + what));
+                    check_linear_contract(F->fix_right(u), label(2, m, periodic, "mass flux fix_right" + what));
+                    test::check_multi_contract(F->jacobian(h, u), label(2, m, periodic, "mass flux Jacobian" + what));
+                }
+            }
+        }
+}
+
 TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)
