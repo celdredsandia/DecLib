@@ -865,6 +865,16 @@ when boundary data are set); `AdjointCup` wall rows are first order with
 2026-12-10), and the plain variant throws on grids with walls; boundary data now reach periodic and parallel ghost
 copies (they did not before).*
 
+*Step 2 findings: `WhitneyCup` has exact Leibniz (both mappings, every
+layout, box edges included), graded commutativity and Frobenius (with
+`straight_on_primal`: when only the middle argument has boundary data), and
+`1~ ∧` is a cochain map with the R and C-grid weights; second order on
+periodic grids and with `twisted_on_primal` walls. With
+`straight_on_primal` its wall rows are not consistent (half dual cells
+count as whole cubes: `1~ ∧ x~` gives 3/4 of a constant 2-form next to a
+wall); see `TODO.md`. The trace values of `twisted_on_primal` results take
+the face analogue of the pairing sign times (-1)^((k+l)(m-1)).*
+
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
    boundary); the two wall closures are compared, since TRiSK with

@@ -304,6 +304,37 @@ def test_adjoint_cup_frobenius_and_leibniz(mapping, boundary):
             dl.Wedge(S1, T1, none)
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_whitney_cup_identities(mapping, boundary):
+    M = manifold(2, 5, boundary=boundary, mapping=mapping)
+    T0, T1 = M.space(0, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    s = dl.WhitneyCup()
+    assert s.name == "whitney-cup" and s.exact_frobenius and s.exact_leibniz
+    w = dl.Wedge(T1, T1, s)
+    assert w.range.type.orientation == dl.Orientation.STRAIGHT and w.range.type.degree == 2
+    a, b, c = random_form(T0, 1), random_form(T1, 2), random_form(T1, 3)
+    # <a ^ b, c> = <a, b ^ c>
+    wab = dl.Wedge(T0, T1, s)
+    lhs = dl.TopologicalPairing(wab.range)(wab(a, b), c)
+    rhs = dl.TopologicalPairing(T0)(a, w(b, c))
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(rhs))
+    # d(a ^ b) = da ^ b + a ^ db
+    left = dl.ExteriorDerivative(wab.range)(wab(a, b))
+    da, db = dl.ExteriorDerivative(T0)(a), dl.ExteriorDerivative(T1)(b)
+    right = dl.Wedge(T1, T1, s)(da, b)
+    right.axpy(1.0, dl.Wedge(T0, db.space, s)(a, db))
+    left -= right
+    assert left.norm("max") < 1e-12
+    # graded commutativity: c ^ b = -b ^ c for two 1-forms
+    cb = w(c, b)
+    cb.axpy(1.0, w(b, c))
+    assert cb.norm("max") < 1e-12
+    dl.Wedge(T1, T1, dl.WhitneyCup(boundary_values=dl.BoundaryValues.NONE))(b, c)
+    with pytest.raises(TypeError):
+        dl.Wedge(M.space(1, dl.Orientation.STRAIGHT), T1, s)
+
+
 def test_interior_product_adjoint_and_fixed_arguments():
     M = manifold(2, 6)
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)

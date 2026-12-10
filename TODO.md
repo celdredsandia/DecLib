@@ -12,7 +12,7 @@ Interfaces that are declared but not implemented throw when they are built:
 are diagonal along the grid lines, materials on boundary Hodge stars, the
 diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products of two twisted forms, and `Backend::Plex` spaces.
+identity, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -30,10 +30,10 @@ tested backends with timings.
 
 ## Wedge products involving twisted forms
 
-The straight ∧ straight cup product (with trace values on the dual complex)
-and the straight ∧ twisted product `AdjointCup` exist. The plan in
-`TODO-trisk-cup-products.md` continues with twisted ∧ twisted products
-(Whitney triple forms), the TRiSK operators (R, W derived from R, Q, Phi)
+The straight ∧ straight cup product (with trace values on the dual complex),
+the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
+product `WhitneyCup` exist. The plan in `TODO-trisk-cup-products.md`
+continues with the TRiSK operators (R, W derived from R, Q, Phi)
 with wall closures that keep energy, total circulation and PV compatibility,
 and kinetic energies that avoid the Hollingsworth instability.
 
@@ -51,6 +51,18 @@ Found while adding `AdjointCup`:
   argument in the wall rows could recover second order, at the price of a
   boundary term in Frobenius. The plain variant throws on grids with walls
   (inconsistent wall rows).
+
+Found while adding `WhitneyCup`:
+
+- With `straight_on_primal` the rows next to walls are not consistent: the
+  Whitney complex counts the half dual cells at walls as whole cubes, so the
+  hat of the first dual vertex covers three quarters of its primal cell
+  (`1 ∧ x` gives 3/4 of a constant 2-form there, 9/16 in box corners).
+  Merging the hats of extended vertices into their interior neighbours (as
+  the MGD dual basis does at order 2) would make the rows consistent, but
+  the test forms would then no longer commute with d, so the Leibniz rule
+  would likely go; the TRiSK `Metric` R of the plan weighs half cells by
+  their measure instead.
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,

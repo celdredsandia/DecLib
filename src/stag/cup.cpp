@@ -3,6 +3,7 @@
 
 #include "stag/cup.hpp"
 
+#include <algorithm>
 #include <bit>
 
 #include "declib/core/error.hpp"
@@ -30,10 +31,10 @@ unsigned storage_of(unsigned F, Complex complex, int n) { return complex == Comp
 } // namespace
 
 CupKernel::CupKernel(int ncomp_out, std::vector<CupRow> rows, DM adm, DM bdm, DM cdm, std::vector<CupRow> boundary_rows,
-                     bool boundary_reads_a, bool boundary_reads_b)
+                     bool boundary_reads_a, bool boundary_reads_b, bool boundary_always)
     : ncomp_(ncomp_out), rows_(std::move(rows)), brows_(std::move(boundary_rows)), adm_(adm), bdm_(bdm), cdm_(cdm),
       al_(stag::detail::local_layout(adm)), bl_(stag::detail::local_layout(bdm)), cl_(stag::detail::local_layout(cdm)),
-      breads_a_(boundary_reads_a), breads_b_(boundary_reads_b)
+      breads_a_(boundary_reads_a), breads_b_(boundary_reads_b), balways_(boundary_always)
 {
     // Kokkos starts with the first PETSc Kokkos object; make sure it is up.
     DECLIB_PETSC(PetscKokkosInitializeCheck());
@@ -100,7 +101,7 @@ void CupKernel::apply(const Form& a, const Form& b, Form& c) const
     DECLIB_PETSC(DMGetLocalVector(cdm_, &cloc));
     DECLIB_PETSC(VecSet(cloc, 0));
     run(rows_, aloc, bloc, cloc);
-    const bool boundary = !brows_.empty() && ((breads_a_ && a.has_boundary_values()) ||
+    const bool boundary = !brows_.empty() && (balways_ || (breads_a_ && a.has_boundary_values()) ||
                                               (breads_b_ && b.has_boundary_values()));
     if (boundary) {
         DECLIB_PETSC(DMGetLocalVector(cdm_, &bnd));
@@ -288,6 +289,87 @@ Scalar boundary_pair_sign(unsigned P, int nb, int n)
                   stag::boundary_sign(stag::complement(P, n), nb));
 }
 
+// Integral over [0, 1] of the 1D hats at the ends p and q.
+Scalar hat_product(int p, int q) { return p == q ? Scalar(1) / 3 : Scalar(1) / 6; }
+
+// One term of a Whitney product row: a~ on the cell spanning A and b~ on the
+// cell spanning B, at offsets from the output cell, with weight w, active
+// for output indices in [lo, hi].
+struct WhitneyTerm {
+    unsigned A, B;
+    int a_off[3], b_off[3];
+    Scalar w;
+    int lo[3], hi[3];
+};
+
+// The terms of int W(a~) ^ W(b~) ^ W(delta_t) summed over the top cells Q
+// of the T complex (cells of `thost`) that contain the T cell t spanning C
+// (degree of a~: k). Only the axes in `axes` take part (all of them, or
+// those of a face). Every axis is spanned by exactly one of the three
+// forms: that form gives its cochain value, the other two their 1D hats.
+std::vector<WhitneyTerm> whitney_terms(unsigned C, int k, unsigned axes, int n, Complex thost, const GridInfo& g)
+{
+    const int tlo = thost == Complex::Primal ? 0 : -1, thi = tlo + 1;
+    const unsigned U = axes & ~C; // axes spanned by a~ or b~
+    std::vector<WhitneyTerm> out;
+    auto bit = [](unsigned m, int j) { return int((m >> j) & 1u); };
+    for (unsigned pc = 0; pc < (1u << n); ++pc) {
+        if (pc & ~U) continue; // t at the low (0) or high (1) end of Q along the axes of U
+        int qoff[3] = {0, 0, 0}, lo[3], hi[3];
+        for (int j = 0; j < 3; ++j) {
+            lo[j] = -cup_unbounded;
+            hi[j] = cup_unbounded;
+            if (j >= n || !bit(U, j)) continue;
+            qoff[j] = -(bit(pc, j) ? thi : tlo);
+            if (!g.periodic[j]) { // Q inside the domain
+                const int elo = 0, ehi = g.N[j] - (thost == Complex::Primal ? 1 : 0);
+                lo[j] = elo - qoff[j];
+                hi[j] = ehi - qoff[j];
+            }
+        }
+        for (unsigned A = 0; A < (1u << n); ++A) {
+            if ((A & ~U) || std::popcount(A) != k) continue;
+            const unsigned B = U & ~A;
+            const Scalar sgn = Scalar(shuffle_sign(A, B) * shuffle_sign(A | B, C));
+            const unsigned fa = B | C, fb = A | C; // axes where a~ (b~) is a hat
+            for (unsigned pa = 0; pa < (1u << n); ++pa) {
+                if (pa & ~fa) continue;
+                for (unsigned pb = 0; pb < (1u << n); ++pb) {
+                    if (pb & ~fb) continue;
+                    WhitneyTerm t{A, B, {0, 0, 0}, {0, 0, 0}, sgn, {}, {}};
+                    for (int j = 0; j < n; ++j) {
+                        if (!bit(axes, j)) continue;
+                        if (bit(C, j))
+                            t.w *= hat_product(bit(pa, j), bit(pb, j));
+                        else if (bit(A, j))
+                            t.w *= hat_product(bit(pb, j), bit(pc, j));
+                        else
+                            t.w *= hat_product(bit(pa, j), bit(pc, j));
+                        t.a_off[j] = qoff[j] + (bit(A, j) ? 0 : (bit(pa, j) ? thi : tlo));
+                        t.b_off[j] = qoff[j] + (bit(B, j) ? 0 : (bit(pb, j) ? thi : tlo));
+                    }
+                    for (int j = 0; j < 3; ++j) {
+                        t.lo[j] = lo[j];
+                        t.hi[j] = hi[j];
+                    }
+                    // Merge with an earlier term on the same cells and masks.
+                    bool merged = false;
+                    for (auto& u : out)
+                        if (u.A == t.A && u.B == t.B && std::equal(u.a_off, u.a_off + 3, t.a_off) &&
+                            std::equal(u.b_off, u.b_off + 3, t.b_off) && std::equal(u.lo, u.lo + 3, t.lo) &&
+                            std::equal(u.hi, u.hi + 3, t.hi)) {
+                            u.w += t.w;
+                            merged = true;
+                            break;
+                        }
+                    if (!merged) out.push_back(t);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 CupKernel make_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpace& c, bool symmetrized,
@@ -468,6 +550,87 @@ CupKernel make_adjoint_cup_kernel(const FormSpace& left, const FormSpace& right,
         }
     return CupKernel(c.type().bundle.rank(), std::move(rows), left.dm(), right.dm(), c.dm(), std::move(brows), swap,
                      !swap);
+}
+
+CupKernel make_whitney_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpace& c,
+                                  const std::vector<FiberTerm>& fiber, bool trace)
+{
+    const int n = a.manifold().dimension();
+    if (a.type().orientation != Orientation::Twisted || b.type().orientation != Orientation::Twisted)
+        throw TypeError("Whitney cup product: both forms must be twisted");
+    const Complex thost = a.cells().complex; // hosts twisted forms
+    if (b.cells().complex != thost) throw TypeError("Whitney cup product: both forms must live on the same complex");
+    const Complex shost = thost == Complex::Primal ? Complex::Dual : Complex::Primal;
+    const int k = a.type().degree, l = b.type().degree, m = n - k - l;
+    const auto as = stag::detail::slots_of(a.dm(), n);
+    const auto bs = stag::detail::slots_of(b.dm(), n);
+    const auto cs = stag::detail::slots_of(c.dm(), n);
+    const GridInfo g = grid_info(c.dm(), n);
+    const unsigned all = (1u << n) - 1u;
+
+    auto make_row = [&](unsigned storage, stag::detail::Box box, const std::vector<WhitneyTerm>& wt, Scalar sign,
+                        int nb, int nboff) {
+        CupRow row;
+        row.dst_axes = storage;
+        row.box = box;
+        const int sc = stag::detail::stratum_index(storage, n);
+        for (int q = 0; q < c.type().bundle.rank(); ++q) row.out_slot[q] = cs.s[sc][q];
+        for (const auto& w : wt) {
+            const int sa = stag::detail::stratum_index(storage_of(w.A, thost, n), n);
+            const int sb = stag::detail::stratum_index(storage_of(w.B, thost, n), n);
+            for (const auto& ft : fiber) {
+                CupTerm t;
+                t.out = ft.out;
+                t.a_slot = as.s[sa][ft.ca];
+                t.b_slot = bs.s[sb][ft.cb];
+                for (int j = 0; j < 3; ++j) {
+                    t.a_off[j] = w.a_off[j];
+                    t.b_off[j] = w.b_off[j];
+                    t.lo[j] = w.lo[j];
+                    t.hi[j] = w.hi[j];
+                }
+                if (nb >= 0) t.a_off[nb] = t.b_off[nb] = nboff;
+                t.coef = sign * w.w * ft.f;
+                row.terms.push_back(t);
+            }
+        }
+        return row;
+    };
+
+    // The result on the S cell spanning F = C^c is paired with the T cell t
+    // spanning C at the same storage and index: (a~ ^ b~)(s) = s_F tau(a~, b~, delta_t).
+    std::vector<CupRow> rows;
+    for (unsigned C = 0; C <= all; ++C) {
+        if (std::popcount(C) != m) continue;
+        const unsigned F = stag::complement(C, n);
+        const unsigned dst = storage_of(F, shost, n);
+        rows.push_back(make_row(dst, stag::detail::owned_cells(c.dm(), dst), whitney_terms(C, k, all, n, thost, g),
+                                Scalar(stag::complement_sign(F, n)), -1, 0));
+    }
+
+    // Extended dual boundary cells of a result on the dual complex: the same
+    // construction in each face, from the traces of the arguments (their
+    // values on the primal cells of the face).
+    std::vector<CupRow> brows;
+    if (trace && shost == Complex::Dual && m >= 1) {
+        // Sign: the face analogue of the pairing sign, times the graded
+        // sign of pairing the result (degree k + l) with the face cell P.
+        const Scalar grade = ((k + l) * (m - 1)) % 2 ? -1 : 1;
+        for (int nb = 0; nb < n; ++nb) {
+            if (g.periodic[nb]) continue;
+            const unsigned bitnb = 1u << nb, face = all & ~bitnb;
+            for (bool high : {false, true})
+                for (unsigned P = 0; P <= face; ++P) {
+                    if ((P & ~face) || std::popcount(P) != m - 1) continue;
+                    const Scalar sign = grade * Scalar(shuffle_sign(P, face & ~P));
+                    brows.push_back(make_row(P | bitnb, face_sites(c.dm(), g, P, nb, high),
+                                             whitney_terms(P, k, face, n, thost, g), sign, nb, high ? 0 : 1));
+                }
+        }
+    }
+    const bool boundary = !brows.empty();
+    return CupKernel(c.type().bundle.rank(), std::move(rows), a.dm(), b.dm(), c.dm(), std::move(brows), false, false,
+                     boundary);
 }
 
 } // namespace declib::detail

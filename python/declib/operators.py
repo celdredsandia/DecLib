@@ -966,6 +966,48 @@ class AdjointCup:
     """``<a, b ^ c> = <a cup b, c>`` holds to round-off."""
 
 
+class WhitneyCup:
+    """Product of two twisted forms from Whitney triple forms.
+
+    Mirror of :cpp:class:`declib::WhitneyCup`. For twisted ``a`` and ``b``,
+    ``a ^ b`` is the straight form with
+    ``<a ^ b, c> = sum_Q int_Q W(a) ^ W(b) ^ W(c)`` for every twisted ``c``
+    (topological pairing), where ``W`` is the cubical Whitney interpolation
+    on the complex that hosts twisted forms and ``Q`` runs over its top
+    cells. The result lives on the complex that hosts straight forms.
+    Metric-free and second order, with exact Leibniz, graded commutativity
+    and Frobenius identities; not associative. ``1 ^ x`` is a cochain map
+    from twisted to straight forms (the TRiSK ``R`` and C-grid average in
+    2D).
+
+    Parameters
+    ----------
+    boundary_values : BoundaryValues, default BoundaryValues.TRACE
+        Natural boundary data of a dual-hosted result
+        (``GridMapping.twisted_on_primal``).
+    """
+
+    _scheme = "whitney-cup"
+    symmetrized = False
+
+    def __init__(self, boundary_values: BoundaryValues = BoundaryValues.TRACE):
+        self.boundary_values = boundary_values
+
+    @property
+    def name(self) -> str:
+        """``whitney-cup``."""
+        return "whitney-cup"
+
+    exact_leibniz = True
+    """The Leibniz rule holds to round-off."""
+
+    exact_graded_commutativity = True
+    """``a ^ b = (-1)^(kl) b ^ a`` holds to round-off."""
+
+    exact_frobenius = True
+    """``<a ^ b, c> = <a, b ^ c>`` holds to round-off."""
+
+
 def _fiber_result(fiber: FiberProduct, a: Bundle, b: Bundle) -> Bundle:
     if fiber == FiberProduct.SCALAR or fiber == FiberProduct.DOT:
         return Bundle.scalar()
@@ -983,14 +1025,15 @@ class Wedge(BilinearOperator):
     ----------
     left, right : FormSpace
         Argument spaces: two straight forms for :class:`CupProduct`, one
-        straight and one twisted form for :class:`AdjointCup`.
-    scheme : CupProduct or AdjointCup
+        straight and one twisted form for :class:`AdjointCup`, two twisted
+        forms for :class:`WhitneyCup`.
+    scheme : CupProduct, AdjointCup or WhitneyCup
         Discretization.
     fiber : FiberProduct, default FiberProduct.SCALAR
         Product of the fibers for bundle-valued forms.
     """
 
-    def __init__(self, left: FormSpace, right: FormSpace, scheme: "CupProduct | AdjointCup",
+    def __init__(self, left: FormSpace, right: FormSpace, scheme: "CupProduct | AdjointCup | WhitneyCup",
                  fiber: FiberProduct = FiberProduct.SCALAR):
         self.left, self.right, self.scheme = left, right, scheme
         self._impl = _core.Wedge(left._impl, right._impl, scheme._scheme, scheme.symmetrized,

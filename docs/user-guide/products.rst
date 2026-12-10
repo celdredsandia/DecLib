@@ -80,9 +80,9 @@ It is not graded commutative and converges at first order.
 ``CupProduct::Variant::Symmetrized`` averages it with the opposite-corner
 product, :math:`\tfrac12 (a \cup b + (-1)^{kl} b \cup a)`. That keeps the
 Leibniz rule, makes the product graded commutative and second-order accurate,
-and gives up associativity. Products of twisted with twisted forms are not
-designed yet; products of straight with twisted forms are described in
-:ref:`straight-twisted-products`.
+and gives up associativity. Products of straight with twisted forms are
+described in :ref:`straight-twisted-products`, products of two twisted forms
+in :ref:`twisted-twisted-products`.
 
 Bundle-valued forms combine their fibers with a
 :cpp:class:`declib::FiberProduct`: ``scalar``, ``scale`` (scalar times
@@ -201,6 +201,94 @@ prints every rate.
 
    ke = dl.Wedge(S1, T1, dl.AdjointCup())
    k = ke(u, F)
+
+.. _twisted-twisted-products:
+
+Products of twisted forms
+-------------------------
+
+:cpp:class:`declib::WhitneyCup` multiplies two twisted forms. Twisted forms
+live on one complex (the dual one with ``straight_on_primal``, the primal one
+with ``twisted_on_primal``), and their product is a straight form on the
+other complex, defined by the Whitney triple integral
+
+.. math::
+
+   \langle \tilde a \wedge \tilde b, \tilde c\rangle
+     = \sum_Q \int_Q W(\tilde a) \wedge W(\tilde b) \wedge W(\tilde c)
+
+for every twisted :math:`(n-k-l)`-form :math:`\tilde c` (topological pairing,
+straight form first). :math:`W` is the cubical Whitney (tensor-product)
+interpolation on the complex that hosts twisted forms and :math:`Q` runs over
+its top cells, each mapped to the unit cube. On a top cell every axis is
+spanned by exactly one of the three forms: that form contributes its cochain
+value, the other two contribute 1D hats, and
+
+.. math::
+
+   \int_0^1 \phi_p \phi_q = \tfrac13 \ (p = q), \qquad \tfrac16 \ (p \ne q),
+
+so every coefficient is a product of :math:`1/3` and :math:`1/6` over the
+axes, times the sign of :math:`dx^A \wedge dx^B \wedge dx^C`. In 2D the
+product of two twisted 0-forms weighs the vertices of each cell like the
+bilinear mass matrix, and :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x`
+gives each vertex a quarter of each of its cells for a twisted 2-form (the
+TRiSK :math:`R` with weights 1/4) and :math:`\pm 1/4` of each edge of a cell
+perpendicular to a given one for a twisted 1-form (the four-point C-grid
+average). The product reads no geometry at all, not even the positions of
+dual vertices, so it is the same on rectilinear and mapped geometries, and it
+satisfies exactly
+
+- the Leibniz rule
+  :math:`d(\tilde a \wedge \tilde b) = d\tilde a \wedge \tilde b + (-1)^k\, \tilde a \wedge d\tilde b`,
+- graded commutativity,
+  :math:`\tilde a \wedge \tilde b = (-1)^{kl}\, \tilde b \wedge \tilde a`,
+- the Frobenius identity
+  :math:`\langle \tilde a \wedge \tilde b, \tilde c\rangle = \langle \tilde a, \tilde b \wedge \tilde c\rangle`,
+
+and :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x` is a cochain map from
+twisted to straight forms. It is not associative.
+
+**Walls.**
+
+- With :cpp:func:`declib::GridMapping::straight_on_primal` the twisted forms
+  live on the dual complex, whose extended boundary cells are cells of the
+  Whitney complex like any other (the half cells at walls count as whole
+  cubes): the arguments' natural boundary data enter the product there. The
+  result lives on the primal complex, so the Leibniz rule holds with no extra
+  values when the boundary data of :math:`d\tilde a` and :math:`d\tilde b`
+  are the boundary derivatives of those of :math:`\tilde a` and
+  :math:`\tilde b`. Frobenius holds when only :math:`\tilde b` has boundary
+  data (the pairings leave the extended cells out). The rows next to walls
+  are not consistent: the hat of the first dual vertex covers three quarters
+  of its primal cell (half cells weighed as whole ones), so
+  :math:`\tilde 1 \wedge \tilde x` gives 3/4 of a constant 2-form there.
+- With :cpp:func:`declib::GridMapping::twisted_on_primal` the result lives
+  on the dual complex. With ``BoundaryValues::Trace`` (the default) it gets
+  natural boundary data: the same construction in each face, from the
+  arguments' values on the primal cells of the face. The Leibniz rule then
+  holds on every dual cell, box edges included, and Frobenius with the
+  domain pairing.
+
+**Accuracy.** Measured in 2D for every degree pair (max norm relative to the
+largest value, 16 → 32 cells): second order on periodic grids (rates
+1.84–1.92) and with ``twisted_on_primal`` on box and channel grids (1.84–1.92).
+With ``straight_on_primal`` the wall rows above keep the error from
+converging at walls. The test ``WhitneyCup.ConvergesToContinuousWedge``
+prints every rate.
+
+.. code-block:: cpp
+
+   auto M  = /* ... */;
+   auto T0 = M->space(0, Orientation::Twisted);
+   auto T2 = M->space(2, Orientation::Twisted);
+   auto R  = Wedge::create(T0, T2, WhitneyCup::create());
+   Form eta = (*R)(one, zeta);               // straight 2-form: 1~ ^ zeta~
+
+.. code-block:: python
+
+   R = dl.Wedge(T0, T2, dl.WhitneyCup())
+   eta = R(one, zeta)
 
 Interior product
 ----------------

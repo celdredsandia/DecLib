@@ -472,9 +472,11 @@ matrices.
 
 Products give their dual-hosted results boundary data of their own
 (``BoundaryValues::Trace``, the default of the wedge schemes): the cup
-product on the dual complex evaluates its formula on the extended cells, and
-the straight × twisted product uses the boundary pairing of traces. This
-keeps the Leibniz rule exact next to walls; see :ref:`straight-twisted-products`
+product on the dual complex evaluates its formula on the extended cells, the
+straight × twisted product uses the boundary pairing of traces, and the
+product of two twisted forms evaluates its Whitney construction in each face
+from the arguments' values there. This keeps the Leibniz rule exact next to
+walls; see :ref:`straight-twisted-products`, :ref:`twisted-twisted-products`
 and the wedge product section of :doc:`products`.
 
 Degrees of freedom on the dual complex

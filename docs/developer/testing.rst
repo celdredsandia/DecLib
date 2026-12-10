@@ -24,8 +24,9 @@ machines with fewer cores.
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products and the straight × twisted products
-   (either order) frozen on either side, every interior
+   and d, proxies, both cup products, the straight × twisted products
+   (either order) and the Whitney product of twisted forms frozen on either
+   side, every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), and the Lie
@@ -648,6 +649,15 @@ machines with fewer cores.
    product on the dual complex with its trace boundary values, on every
    bounded layout in 2D and 3D with random boundary data (box edges and
    vertices included).
+``test_whitney_cup.cpp``
+   Products of two twisted forms (``WhitneyCup``) on periodic, box and
+   channel grids in 1D–3D with both mappings: the exact Leibniz rule with
+   random boundary data on the arguments (also on every bounded layout in 2D
+   and 3D), graded commutativity (boundary data included), the Frobenius
+   identity, the cochain map :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x`
+   (commutes with d; the TRiSK R and C-grid average weights in 2D),
+   convergence rates for every degree pair in 2D, fixed-argument assembly,
+   the ``BoundaryValues`` policy and validation.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
