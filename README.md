@@ -76,8 +76,10 @@ Implemented and tested on CPU (OpenMP backend):
   rectilinear grids and orthogonal maps (`CollocationVariant::Mass`), and a
   metric-free pairing of deconvolutions, inverted by a fixed polynomial,
   turns it into a star between cell integrals on both complexes that is
-  symmetric in that pairing (`CollocationVariant::CrossPaired`); scalar
-  materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
+  symmetric in that pairing (`CollocationVariant::CrossPaired`); three
+  metric stencils (`MetricStencil::Averaged` with a positivity check,
+  `Collocated` and `Split`, positive definite on every valid map); scalar,
+  diagonal and full tensor materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
   eigenvalues on skewed periodic maps. Walls on both uniform layouts: the
   summation-by-parts closures (wall rows of order 2 and 3, Neumann problems
   3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the

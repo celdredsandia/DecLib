@@ -118,7 +118,7 @@ points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
 metric-free pairing built from the deconvolution stencils turns it into a
 star between cell integrals that is symmetric in that pairing. Chris's
 decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`. Steps 1 to 3 are done: the
+`tools/studies/cross-paired-collocation/`. Steps 1 to 4 are done: the
 study in three dimensions, at order 6 and with walls; the star on periodic
 axes (`HodgeOptions::collocation()`, `CollocationVariant`,
 `MetricStencil::Averaged`, scalar materials, `HodgeStar::mass()` and
@@ -126,8 +126,9 @@ axes (`HodgeOptions::collocation()`, `CollocationVariant`,
 codifferential as `M^{-1} d^T M`); and walls on both uniform layouts (wall
 tables from `tools/generate_sbp_star.py --collocation`, natural data written
 by the forward star on faces, edges and corners, Chebyshev solves with
-`S~`). Its remaining steps: `MetricStencil::Collocated` and tensor
-materials; the boundary star and the fast paths.
+`S~`); and the `Collocated` and `Split` metric stencils (positive definite
+on every valid map) with tensor materials. Its remaining step: the boundary
+star, the fast paths and the comparison tables.
 - The collocation operators are assembled on the host in global COO
   indices on an extended point space (`G`, `T`, `M = MatPtAP`, `R = T G`,
   `S~` per axis and stratum) and applied as PETSc matrices; the forward
@@ -242,8 +243,8 @@ materials; the boundary star and the fast paths.
   versions are second order (study of 2026-12-09: on a stretched periodic
   1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
   and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
-  The collocation star (`HodgeScheme::Collocation`) covers scalar
-  materials and the non-orthogonal maps, periodic or with walls, with a
+  The collocation star (`HodgeScheme::Collocation`) covers scalar and
+  tensor materials and the non-orthogonal maps, periodic or with walls, with a
   cross pairing that gives the dual side cell integrals.
 - `star_reduction` on mapped geometries runs only for the `Sbp` case on an
   orthogonal map; the other schemes (the star of the de Rham map of the
