@@ -11,9 +11,9 @@ library does and `docs/developer/architecture.rst` for how it is put together.
   Unstructured grids (`DMPlex`) are not implemented yet; keep
   backend-specific code out of the generic layers (`core`, `topology`,
   `mapping`, `geometry`, `manifold`, `forms`, `operators`).
-- Covariant derivatives, non-diagonal Hodge stars and wedge products of
-  two twisted forms throw on purpose until they are designed. Do not
-  remove those errors without implementing the feature.
+- Covariant derivatives and non-diagonal Hodge stars throw on purpose
+  until they are designed. Do not remove those errors without implementing
+  the feature.
 - `TODO.md` lists the remaining work. Read it before starting a feature,
   and update it in the same pull request when you finish, start or discover
   an item.
@@ -28,7 +28,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/stag/stencil.*` | Stencil engine for d and the diagonal star (Kokkos apply, COO assembly) |
 | `src/stag/interior.*` | Extrusion interior product kernel (reconstructions, linearization, assembly) |
 | `src/stag/block_tables.*` | Least-squares maps and smoothness matrices of the block-stencil reconstructions |
-| `src/stag/cup.*` | Cubical cup product and its pairing adjoint (straight × twisted): one row kernel with domain masks and rows on extended boundary cells, and fiber products |
+| `src/stag/cup.*` | Cubical cup product, its pairing adjoint (straight × twisted) and the Whitney product of twisted forms: one row kernel with domain masks and rows on extended boundary cells, and fiber products |
 | `src/stag/reference_grid.hpp` | Quadrature loops over a rectilinear reference grid, shared by the rectilinear and mapped geometries (de Rham maps, interpolant) |
 | `src/stag/grid_mapped_geometry.cpp` | Shared code of the mapped geometries: batched quadrature on curved cells, barycentric dual patches, inverse map |
 | `src/stag/galerkin.*` | Galerkin Hodge star: host COO assembly (global indices) of Whitney and MGD mass matrices on primal or dual cells, natural-data columns at walls |

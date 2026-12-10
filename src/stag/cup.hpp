@@ -50,12 +50,14 @@ struct FiberTerm {
 // rows on extended dual boundary cells (written to the output's natural
 // boundary data). The boundary rows read only boundary data of the
 // arguments flagged in `boundary_reads_a` / `boundary_reads_b`; when none of
-// those has boundary data, the output's boundary data are cleared.
+// those has boundary data, the output's boundary data are cleared. With
+// `boundary_always` the boundary rows read owned values of the arguments
+// and always run.
 class CupKernel {
 public:
     CupKernel(int ncomp_out, std::vector<CupRow> rows, DM adm, DM bdm, DM cdm,
               std::vector<CupRow> boundary_rows = {}, bool boundary_reads_a = false,
-              bool boundary_reads_b = false);
+              bool boundary_reads_b = false, bool boundary_always = false);
 
     void apply(const Form& a, const Form& b, Form& c) const;
 
@@ -75,7 +77,7 @@ private:
     std::vector<CupRow> rows_, brows_;
     DM adm_, bdm_, cdm_;
     stag::detail::LocalLayout al_, bl_, cl_;
-    bool breads_a_ = false, breads_b_ = false;
+    bool breads_a_ = false, breads_b_ = false, balways_ = false;
 };
 
 // Cup product of straight k- and l-forms; `symmetrized` averages with the
@@ -90,5 +92,12 @@ CupKernel make_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpac
 // boundary pairing of traces.
 CupKernel make_adjoint_cup_kernel(const FormSpace& left, const FormSpace& right, const FormSpace& c,
                                   bool symmetrized, const std::vector<FiberTerm>& fiber, bool trace);
+
+// Product of two twisted forms from Whitney triple forms:
+// <a~ ^ b~, c~> = sum over top cells Q of int_Q W(a~) ^ W(b~) ^ W(c~), the
+// result a straight form. With `trace` and a result on the dual complex,
+// the result gets boundary data from the same construction in each face.
+CupKernel make_whitney_cup_kernel(const FormSpace& a, const FormSpace& b, const FormSpace& c,
+                                  const std::vector<FiberTerm>& fiber, bool trace);
 
 } // namespace declib::detail

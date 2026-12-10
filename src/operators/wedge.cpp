@@ -99,6 +99,18 @@ bool AdjointCup::supports(const FormType& left, const FormType& right, const Gri
     return left.orientation != right.orientation;
 }
 
+std::shared_ptr<const WhitneyCup> WhitneyCup::create(BoundaryValues boundary)
+{
+    return std::shared_ptr<const WhitneyCup>(new WhitneyCup(boundary));
+}
+
+std::string WhitneyCup::name() const { return "whitney-cup"; }
+
+bool WhitneyCup::supports(const FormType& left, const FormType& right, const GridMapping&) const
+{
+    return left.orientation == Orientation::Twisted && right.orientation == Orientation::Twisted;
+}
+
 // ---------------------------------------------------------------- fibers
 
 FiberProduct::FiberProduct(Kind kind) noexcept : kind_(kind) {}
@@ -152,6 +164,9 @@ Wedge::Wedge(SpacePtr left, SpacePtr right, std::shared_ptr<const WedgeScheme> s
     else if (const auto* adj = dynamic_cast<const AdjointCup*>(scheme_.get()))
         kernel_ = std::make_shared<const detail::CupKernel>(detail::make_adjoint_cup_kernel(
             *left_, *right_, *range_, adj->variant() == CupProduct::Variant::Symmetrized, terms, trace));
+    else if (dynamic_cast<const WhitneyCup*>(scheme_.get()))
+        kernel_ = std::make_shared<const detail::CupKernel>(
+            detail::make_whitney_cup_kernel(*left_, *right_, *range_, terms, trace));
     else
         throw TypeError("Wedge: unknown scheme " + scheme_->name());
 }

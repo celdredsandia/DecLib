@@ -162,6 +162,28 @@ TEST(Contract, AdjointCupProducts)
             }
 }
 
+TEST(Contract, WhitneyCupProducts)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (const auto& [periodic, layout] : test::grid_kinds) {
+                const auto M = test::make_manifold(n, 4, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+                for (int k = 0; k <= n; ++k)
+                    for (int l = 0; k + l <= n; ++l) {
+                        const auto Vk = M->space(k, Orientation::Twisted);
+                        const auto Vl = M->space(l, Orientation::Twisted);
+                        const auto w = Wedge::create(Vk, Vl, WhitneyCup::create());
+                        const Form a = test::random_form(Vk);
+                        const Form b = test::random_form(Vl);
+                        const std::string what =
+                            label(n, m, periodic, "whitney cup " + std::to_string(k) + "," + std::to_string(l));
+                        check_linear_contract(w->fix_left(a), what + " fix_left");
+                        check_linear_contract(w->fix_right(b), what + " fix_right");
+                        test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
+                    }
+            }
+}
+
 TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)

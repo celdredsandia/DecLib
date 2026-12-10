@@ -126,8 +126,11 @@ Implemented and tested on CPU (OpenMP backend):
   Leibniz rule; plain or symmetrized), with scalar, dot and cross fiber
   products for bundle-valued forms, and the product of straight and twisted
   forms as its pairing adjoint (`AdjointCup`: exact Frobenius identity,
-  Leibniz rule and graded commutativity, the TRiSK kinetic energy product);
-  dual-hosted results carry trace values on the extended boundary cells.
+  Leibniz rule and graded commutativity, the TRiSK kinetic energy product),
+  and the product of two twisted forms from Whitney triple forms
+  (`WhitneyCup`: exact Leibniz, Frobenius and graded commutativity; the
+  TRiSK R and C-grid average as `1 ∧ x`); dual-hosted results carry trace
+  values on the extended boundary cells.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, its exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
@@ -243,9 +246,8 @@ on both grid mappings, periodic or with essential conditions, and the test suite
 Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
-Not yet implemented: GPU verification, wedge products of two twisted
-forms, connections with non-identity transport, and unstructured grids on
-`DMPlex`.
+Not yet implemented: GPU verification, connections with non-identity
+transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
 ## Example

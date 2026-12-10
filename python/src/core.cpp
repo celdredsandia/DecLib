@@ -1449,7 +1449,7 @@ PYBIND11_MODULE(_core, m)
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
-    // scheme: "cup" or "adjoint-cup"; boundary: "trace" or "none".
+    // scheme: "cup", "adjoint-cup" or "whitney-cup"; boundary: "trace" or "none".
     m.def("Wedge", [](const PySpace& a, const PySpace& b, const std::string& scheme, bool symmetrized,
                       const std::string& boundary, const std::string& fiber) {
         const auto v = symmetrized ? CupProduct::Variant::Symmetrized : CupProduct::Variant::Plain;
@@ -1465,6 +1465,8 @@ PYBIND11_MODULE(_core, m)
             s = CupProduct::create(v, bv);
         else if (scheme == "adjoint-cup")
             s = AdjointCup::create(v, bv);
+        else if (scheme == "whitney-cup")
+            s = WhitneyCup::create(bv);
         else
             throw TypeError("unknown wedge scheme '" + scheme + "'");
         return PyBilinear{Wedge::create(a.p, b.p, s, fiber_product(fiber))};
