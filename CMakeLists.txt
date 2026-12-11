@@ -100,6 +100,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/velocity_gradient.cpp
     src/operators/trace.cpp
     src/operators/trisk.cpp
+    src/operators/trisk_q.cpp
     src/operators/wedge.cpp
     src/solvers/common.cpp
     src/solvers/linear_solver.cpp

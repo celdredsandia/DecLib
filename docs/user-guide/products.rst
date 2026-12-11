@@ -394,11 +394,77 @@ mapped grids), which is what makes the shallow water energy conserved.
 with the straight 2-cells, so that
 :math:`\sum_c \tilde q_c (R\tilde h)_c = \sum_c \eta_c`.
 
+**Q, the PV flux.** :cpp:class:`declib::TriskQ` gives the vorticity term
+:math:`Q(\tilde q)\tilde F` of :math:`u_t = -Q(\tilde q)\tilde F - d(\dots)`,
+a straight 1-form, from the potential vorticity :math:`\tilde q` (twisted
+0-form) and a flux. It lives on the stencil of W,
+
+.. math::
+
+   (Q(\tilde q)\tilde F)_e = \sum_{e'} W_{e,e'}\, c_{e,e'}\, \tilde F_{e'},
+
+with :math:`c_{e,e'} = (\hat q_e + \hat q_{e'})/2`
+(``QScheme::EnergyConserving``, the default: antisymmetric in the pairing
+for every :math:`\tilde q`, so the term does no work) or
+:math:`c_{e,e'} = \hat q_e` (``QScheme::Accurate``). The edge values
+:math:`\hat q_e` come from the two values of :math:`\tilde q` at the ends of
+the twisted edge across :math:`e`:
+
+- ``QEdgeReconstruction::Centered`` (the default): their mean; with
+  ``straight_on_primal`` a wall edge takes the value of its interior cell.
+- ``QEdgeReconstruction::Apvm``: the anticipated potential vorticity method,
+  :math:`\hat q_e = \bar q_e - \tau (v_e \partial_b \tilde q + w_e \partial_e \tilde q)`
+  with the scale-invariant :math:`\tau = c\,|e| / \sqrt{v_e^2 + w_e^2}`
+  (``apvm_c``, default 1/2). :math:`w_e = u_e/|e|` is the velocity along
+  :math:`e`, :math:`v_e = \pm (W\star u)_e / |e|` the TRiSK velocity across
+  it (the sign comes from the orientation of the edges and of the star);
+  :math:`\partial_b` differences :math:`\tilde q` across the edge (with the
+  boundary data at a wall-edge midpoint closing a half edge), :math:`\partial_e`
+  differences :math:`\tilde q` averaged to the two ends of :math:`e` (from
+  the cells around an interior vertex, from the boundary data of the wall
+  edges at a wall vertex). Linear in :math:`\tilde q`; exact for linear
+  data and a uniform flow; ``TriskQ::velocity_derivative`` is its exact
+  derivative in :math:`u`.
+- ``QEdgeReconstruction::Weno``: Jiang-Shu WENO of order 3 or 5
+  (``weno_order``, ``weno_epsilon``) along the line of values through the two
+  ends, upwinded by the sign of :math:`v_e`; with ``straight_on_primal`` the
+  boundary data at a wall-edge midpoint are the last point of a line. A line
+  that is too short drops to order 3, then to the centred value. It needs a
+  topology stencil width of 2 (order 3) or 3 (order 5). Not linear in
+  :math:`\tilde q`: ``TriskQ::linearization`` freezes the weights and the
+  upwind side (Picard). Measured on cell means of a smooth profile (max
+  norm, 32 to 128 cells): WENO5 4.7 to 5.3, WENO3 2.0 (the Jiang-Shu
+  weights lose an order at extrema).
+
+All three keep constants, so :math:`\tilde q = 1` (with boundary data 1)
+gives :math:`Q = W` and PV compatibility carries over.
+
+*Walls with* ``straight_on_primal``. The primal wall edges carry dynamic
+velocities and W has rows there, so the total circulation
+:math:`\sum_c (d_S Q\tilde F)_c` needs a rule. Pairs of a wall edge and an
+interior edge use the edge value of the interior edge, and pairs of two wall
+edges use ``QWallRule::BoundaryData`` (the default: the mean of the boundary
+data of :math:`\tilde q` at the two wall-edge midpoints, its natural data;
+exact total circulation when they are one constant per wall loop, the box
+or each wall of a channel), ``QWallRule::LoopMean`` (the mean of
+:math:`\hat q` over the wall loop: exact for any data, one reduction per
+evaluation) or ``QWallRule::Plain`` (no rule). All three keep antisymmetry
+and :math:`Q(1) = W`. With ``twisted_on_primal`` and on periodic grids the
+rule plays no part.
+
+``TriskQ::fix_left`` (:math:`\tilde F \mapsto Q(\tilde q)\tilde F`) is an
+assembled matrix, rebuilt when :math:`\tilde q` or the velocity change;
+``fix_right`` (Centered and APVM) and ``linearization`` are matrix-free
+with matrix-free transposes. The velocity that APVM and WENO read is held
+by reference; its derivative is not part of the bilinear structure, so
+composed operators leave it out of their Jacobians (``velocity_derivative``
+gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).
+
 The tests check all of these identities on periodic, box and channel grids
 with every wall layout, a stretched box, a perturbed periodic map and an
-annulus sector, for both mappings and both weights (``tests/test_trisk.cpp``).
-The Q operator, the wall closures and a shallow water example are not
-implemented yet.
+annulus sector, for both mappings and both weights (``tests/test_trisk.cpp``,
+``tests/test_trisk_q.cpp``). The wall closure of ``twisted_on_primal`` and a
+shallow water example are not implemented yet.
 
 .. code-block:: cpp
 
@@ -411,6 +477,11 @@ implemented yet.
    auto K  = KineticEnergy::create(S1);
    Form flux = (*F)(h, u);                           // twisted 1-form
    Form q    = trisk_potential_vorticity(eta, h, *R);
+   TriskQOptions qo;
+   qo.edge = QEdgeReconstruction::Apvm;
+   qo.velocity = &u;                                 // held by reference
+   auto Q    = TriskQ::create(T1, qo);
+   Form vort = (*Q)(q, flux);                        // straight 1-form
 
 .. code-block:: python
 
@@ -418,6 +489,8 @@ implemented yet.
    F, K = dl.MassFlux(S1), dl.KineticEnergy(S1)
    flux = F(h, u)
    q = dl.trisk_potential_vorticity(eta, h, R)
+   Q = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM, velocity=u)
+   vort = Q(q, flux)
 
 Interior product
 ----------------

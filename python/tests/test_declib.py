@@ -377,6 +377,43 @@ def test_trisk_identities(mapping, boundary):
         dl.TriskW(M.space(1, dl.Orientation.STRAIGHT))
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_q(mapping, boundary):
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S1, T1, T0 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(0, dl.Orientation.TWISTED))
+    F, G, u = random_form(T1, 1), random_form(T1, 2), random_form(S1, 3)
+    if mapping == dl.GridMapping.twisted_on_primal() and boundary == dl.Boundary.GHOSTED:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        for f in (F, G):
+            f.vec.setValues(idx, np.zeros(len(idx)))
+            f.vec.assemble()
+    one = T0.zeros()
+    one.vec.set(1.0)
+    if mapping == dl.GridMapping.straight_on_primal() and boundary == dl.Boundary.GHOSTED:
+        one.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    W = dl.TriskW(T1)
+    pairing = dl.TopologicalPairing(S1)
+    q = random_form(T0, 4)
+    for edge in dl.QEdgeReconstruction:
+        Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, edge=edge, velocity=u)
+        # Q(1) = W and antisymmetry.
+        diff = Q(one, F)
+        diff -= W(F)
+        assert diff.norm("max") < 1e-12
+        assert abs(pairing(Q(q, F), G) + pairing(Q(q, G), F)) < 1e-12
+        assert Q.edge_values(one).space.type == S1.type
+        assert (Q.linearization(q, F)(q) - Q(q, F)).norm("max") < 1e-13
+        d = Q.velocity_derivative(q, F)
+        assert (d is None) == (edge != dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(S1)
+
+
 def _measures(V):
     """The measures of the n-cells of an n-form space (diagonal star of the constant 0-form 1)."""
     P = dl.HodgeStar(V).range

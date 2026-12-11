@@ -144,7 +144,9 @@ Implemented and tested on CPU (OpenMP backend):
   weights, mass preserving), `TriskW` derived from R (exact PV compatibility
   and antisymmetry, half and quarter cells at walls), the kinetic energy
   product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
-  for every Hodge star, and the potential vorticity helper.
+  for every Hodge star, the potential vorticity helper, and the PV flux
+  `TriskQ` (energy-conserving or accurate coefficients; centred, APVM or
+  WENO edge values; Kelvin wall rules that keep total circulation).
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,

@@ -1990,6 +1990,114 @@ class MassFlux(BilinearOperator):
         return he
 
 
+class QScheme(enum.Enum):
+    """Coefficients of the TRiSK PV flux :class:`TriskQ`. Mirror of :cpp:enum:`declib::QScheme`."""
+
+    ENERGY_CONSERVING = "energy-conserving"
+    """``Q_ee' = W_ee' (q_e + q_e') / 2``, antisymmetric for every ``q`` (the default)."""
+    ACCURATE = "accurate"
+    """``Q_ee' = q_e W_ee'``, not antisymmetric."""
+
+
+class QWallRule(enum.Enum):
+    """The pairs of wall edges of :class:`TriskQ` with ``GridMapping.straight_on_primal``.
+
+    Mirror of :cpp:enum:`declib::QWallRule`. Pairs of a wall edge and an
+    interior edge use the interior edge value under every rule but
+    :attr:`PLAIN`.
+    """
+
+    BOUNDARY_DATA = "boundary-data"
+    """The mean of the boundary data of ``q`` on the two edges (the default); total circulation exact when they are constant on each wall loop."""
+    LOOP_MEAN = "loop-mean"
+    """The mean of the edge values over the wall loop; total circulation exact for any data."""
+    PLAIN = "plain"
+    """No wall rule; total circulation not conserved."""
+
+
+class QEdgeReconstruction(enum.Enum):
+    """How :class:`TriskQ` gets the edge values of ``q``. Mirror of :cpp:enum:`declib::QEdgeReconstruction`."""
+
+    CENTERED = "centered"
+    """The mean at the two ends of the twisted edge across ``e`` (the default)."""
+    APVM = "apvm"
+    """Anticipated potential vorticity, ``q_e - tau (u . grad q)_e`` with ``tau = c |e| / |u|``."""
+    WENO = "weno"
+    """Jiang-Shu WENO (order 3 or 5) across the edge, upwinded by the TRiSK velocity."""
+
+
+class TriskQ(BilinearOperator):
+    """The TRiSK PV flux ``Q(q) F``, a straight 1-form, of the potential vorticity and a flux.
+
+    Mirror of :cpp:class:`declib::TriskQ`.
+    ``(Q(q) F)_e = sum_e' W_ee' c_ee' F_e'`` on the stencil of :class:`TriskW`,
+    with the coefficients of :class:`QScheme` from the edge values of
+    :class:`QEdgeReconstruction` and the wall rule of :class:`QWallRule`.
+    ``q = 1`` (with boundary data 1) gives ``Q = W``.
+    :attr:`QScheme.ENERGY_CONSERVING` is antisymmetric in the pairing for
+    every ``q``; with walls and ``GridMapping.straight_on_primal`` the total
+    circulation is exact under :attr:`QWallRule.BOUNDARY_DATA` (constant
+    boundary data on each wall loop) and :attr:`QWallRule.LOOP_MEAN`.
+
+    Parameters
+    ----------
+    fluxes : FormSpace
+        Scalar twisted 1-forms on a 2D structured grid.
+    scheme : QScheme, default QScheme.ENERGY_CONSERVING
+        The coefficients.
+    wall_rule : QWallRule, default QWallRule.BOUNDARY_DATA
+        The rule for pairs of wall edges.
+    edge : QEdgeReconstruction, default QEdgeReconstruction.CENTERED
+        The edge values of ``q``.
+    weights : TriskWeights, default TriskWeights.METRIC
+        The weights of the ``W`` that ``Q`` is built on.
+    velocity : Form, optional
+        The velocity (straight 1-form) read by APVM and WENO, held by
+        reference: updating it updates ``Q``.
+    star : LinearOperator, optional
+        The Hodge star in the TRiSK velocity; the diagonal :class:`HodgeStar` by default.
+    apvm_c : float, default 0.5
+        The constant of the APVM time scale.
+    weno_order : int, default 5
+        3 or 5.
+    weno_epsilon : float, default 1e-6
+        The epsilon of the WENO smoothness weights.
+    """
+
+    def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
+                 wall_rule: QWallRule = QWallRule.BOUNDARY_DATA,
+                 edge: QEdgeReconstruction = QEdgeReconstruction.CENTERED,
+                 weights: TriskWeights = TriskWeights.METRIC, velocity: Form | None = None,
+                 star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
+                 weno_epsilon: float = 1e-6):
+        self.left = fluxes.manifold.space(0, Orientation.TWISTED)
+        self.right = fluxes
+        self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
+        self.scheme = scheme
+        self.wall_rule = wall_rule
+        self.edge = edge
+        self._velocity = velocity
+        self._star = star
+        self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
+                                  velocity._impl if velocity is not None else None,
+                                  star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon)
+
+    def edge_values(self, q: Form) -> Form:
+        """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
+        qe = self.range.zeros()
+        _core.trisk_q_edge_values(self._impl, q._impl, qe._impl)
+        return qe
+
+    def linearization(self, q: Form, F: Form) -> LinearOperator:
+        """``p -> Q(p) F`` with the WENO weights frozen at ``q`` (``fix_right(F)`` otherwise)."""
+        return _Wrapped(self.left, self.range, _core.trisk_q_linearization(self._impl, q._impl, F._impl))
+
+    def velocity_derivative(self, q: Form, F: Form) -> LinearOperator | None:
+        """The derivative of ``Q(q) F`` in the velocity (APVM), or ``None`` where it is zero."""
+        impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
+        return None if impl is None else _Wrapped(self.range, self.range, impl)
+
+
 def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
     """The potential vorticity ``q = eta / (R h)``, a twisted 0-form.
 

@@ -895,6 +895,21 @@ reference sub-box). The mass flux for a non-diagonal star is
 with the diagonal and Galerkin stars (to the Krylov tolerance of the
 dual-hosted Galerkin star).*
 
+*Step 3b findings: Q is built on the entries of W (one COO pattern, values
+reset per q). The Kelvin rule keeps total circulation for both QScheme
+values, since only the wall rows enter it and each interior column's wall
+rows sum to zero. APVM: `v_e = ±(W⋆u)_e/|e|`, the sign the product of
+`complement_sign` (the star) and the side of the rotation (opposite for the
+two mappings), checked on uniform flows; at a wall vertex
+(`straight_on_primal`) q is the mean of the boundary data of the wall edges
+there, which makes the along-edge difference exact for linear q (the mean
+of the cells around it would be off by half a cell). TriskQ stays a
+`BilinearOperator` in (q, F) with the velocity held by reference (as the
+carrier of `MixingRatio`); `velocity_derivative()` is the exact APVM
+derivative in u, not wired into composed Jacobians (TODO.md). WENO edge
+values use a standalone Jiang-Shu WENO3/5 (TODO.md); measured edge-value
+rates 2.0 (WENO3, max norm, extrema) and 4.7-5.3 (WENO5).*
+
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
    boundary); the two wall closures are compared, since TRiSK with

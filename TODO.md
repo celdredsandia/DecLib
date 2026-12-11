@@ -33,11 +33,29 @@ tested backends with timings.
 The straight ∧ straight cup product (with trace values on the dual complex),
 the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
 product `WhitneyCup` exist, and so do the TRiSK operators R, W (derived from
-R), Phi, `KineticEnergy`, `MassFlux` and the PV helper. The plan in
-`plans/TODO-trisk-cup-products.md` continues with Q (centred, APVM and WENO edge
-PV, Kelvin wall rules), the upwinded mass flux, the wall closure of
-`twisted_on_primal`, a shallow water example, and kinetic energies that
-avoid the Hollingsworth instability.
+R), Phi, `KineticEnergy`, `MassFlux`, the PV helper and the PV flux
+`TriskQ`. The plan in
+`plans/TODO-trisk-cup-products.md` continues with the
+upwinded mass flux, the wall closure of `twisted_on_primal`, a shallow water
+example, and kinetic energies that avoid the Hollingsworth instability.
+
+Found while adding `TriskQ`:
+
+- The potential-enstrophy (Q^PE) and doubly conserving (Q^DBL) coefficients
+  are not implemented.
+- `TriskQ` is a `BilinearOperator` of (q, F); the velocity that APVM and
+  WENO read is held by reference, so composed operators leave its
+  derivative out of their Jacobians. `TriskQ::velocity_derivative` gives it
+  for APVM (for WENO it is zero away from `v_e = 0`); a three-argument
+  operator, or an Expr node with a velocity argument, would make Jacobians of
+  shallow water tendencies exact with APVM.
+- The WENO edge values use their own Jiang-Shu WENO3/WENO5 in index space,
+  not the reconstruction framework of `src/stag/interior.*` (whose kernels
+  are tied to the extrusion geometry), so the WENO variants, epsilon scaling
+  and TENO of `ReconstructionOptions` are not available for Q yet; exact
+  Jacobians in the WENO weights neither.
+- APVM on non-orthogonal maps adds the two along-direction terms only (the
+  twisted edge and the edge are not perpendicular there).
 
 Found while adding `AdjointCup`:
 

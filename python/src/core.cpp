@@ -1514,8 +1514,8 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyBilinear>(m, "BilinearOperator")
         .def("apply", [](const PyBilinear& B, const PyForm& a, const PyForm& b, PyForm& c) { B.p->apply(*a.p, *b.p, *c.p); })
-        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p}); })
-        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p}); })
+        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p, B.carrier}); })
+        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p, B.carrier}); })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
         })
@@ -1601,6 +1601,63 @@ PYBIND11_MODULE(_core, m)
             return PyBilinear{MassFlux::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
         },
         py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+    // TriskQ; keeps the velocity alive (the carrier slot of PyBilinear).
+    m.def(
+        "TriskQ",
+        [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
+                        const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
+                        Real weno_epsilon) {
+            TriskQOptions o;
+            if (scheme == "energy-conserving")
+                o.scheme = QScheme::EnergyConserving;
+            else if (scheme == "accurate")
+                o.scheme = QScheme::Accurate;
+            else
+                throw TypeError("unknown Q scheme '" + scheme + "'");
+            if (rule == "boundary-data")
+                o.wall_rule = QWallRule::BoundaryData;
+            else if (rule == "loop-mean")
+                o.wall_rule = QWallRule::LoopMean;
+            else if (rule == "plain")
+                o.wall_rule = QWallRule::Plain;
+            else
+                throw TypeError("unknown Q wall rule '" + rule + "'");
+            if (edge == "centered")
+                o.edge = QEdgeReconstruction::Centered;
+            else if (edge == "apvm")
+                o.edge = QEdgeReconstruction::Apvm;
+            else if (edge == "weno")
+                o.edge = QEdgeReconstruction::Weno;
+            else
+                throw TypeError("unknown Q edge reconstruction '" + edge + "'");
+            o.weights = trisk_weights(w);
+            o.velocity = velocity ? velocity->p.get() : nullptr;
+            o.star = star ? star->p : nullptr;
+            o.apvm_c = apvm_c;
+            o.weno_order = weno_order;
+            o.weno_epsilon = weno_epsilon;
+            return PyBilinear{TriskQ::create(s.p, o), velocity ? velocity->p : nullptr};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
+        py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
+        py::arg("weno_epsilon") = 1e-6);
+    auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
+        const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
+        if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
+        return *q;
+    };
+    m.def("trisk_q_edge_values", [as_trisk_q](const PyBilinear& B, const PyForm& q, PyForm& qe) {
+        as_trisk_q(B).edge_values(*q.p, *qe.p);
+    });
+    m.def("trisk_q_linearization", [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) {
+        return keep(as_trisk_q(B).linearization(*q.p, *F.p), {q.p, F.p, B.carrier});
+    });
+    m.def("trisk_q_velocity_derivative",
+          [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) -> std::optional<PyOp> {
+              OpPtr d = as_trisk_q(B).velocity_derivative(*q.p, *F.p);
+              if (!d) return std::nullopt;
+              return keep(std::move(d), {q.p, F.p, B.carrier});
+          });
     m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
         dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
     });
@@ -1904,7 +1961,7 @@ PYBIND11_MODULE(_core, m)
         apply_essential(*W.p, as_mat(A), *x.p, *b.p);
     });
     m.def("bilinear_jacobian", [](const PyBilinear& B, const PyForm& a, const PyForm& b, bool approximate) {
-        return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p});
+        return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p, B.carrier});
     });
     m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name) {
         std::vector<Expr> o, a;
