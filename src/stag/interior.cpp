@@ -1987,7 +1987,10 @@ KOKKOS_INLINE_FUNCTION Scalar block_quad(const Scalar* H, const Scalar* p, int m
 
 // Zhu and Shu's beta_1: the linear polynomials on the corner stencils
 // {C, C +- e_a} (one neighbour per axis, inside the domain), combined with
-// their own nonlinear weights; then the squared gradient of the combination.
+// their own nonlinear weights 1 + tau / (beta + eps); then the squared
+// gradient of the combination. tau is the squared mean difference of the
+// corner indicators in their rule, the unsquared one with the Z and TENO
+// block rules (scale invariant).
 // at(o) gives the plan index of the cell at offset o from C.
 template <class At, class Val>
 KOKKOS_INLINE_FUNCTION Scalar block_beta1(const IxGrid& g, const BlockRange& range, const int* jC, int mc, Scalar eps,
@@ -2024,7 +2027,9 @@ KOKKOS_INLINE_FUNCTION Scalar block_beta1(const IxGrid& g, const BlockRange& ran
         for (int i = 0; i < K; ++i)
             for (int j = i + 1; j < K; ++j) tau += Kokkos::abs(beta[i] - beta[j]);
         tau /= Scalar(K * (K - 1) / 2);
-        tau *= tau;
+        // Squared in Zhu and Shu's rule; unsquared (scale invariant) with
+        // the Z and TENO block rules.
+        if (g.weights != WeightsZ && g.weights != WeightsTeno) tau *= tau;
     }
     Scalar w[8], ws = 0;
     for (int i = 0; i < K; ++i) {
@@ -2043,17 +2048,74 @@ KOKKOS_INLINE_FUNCTION Scalar block_beta1(const IxGrid& g, const BlockRange& ran
 
 enum BlockMode : int { BlockUpwind = 0, BlockLinear = 1, BlockWeno3 = 2, BlockWeno5 = 3 };
 
+// The TENO selection of the block stencils (WeightsTeno) over K candidates
+// with linear weights d, indicators beta and global indicator tau: gamma_k
+// = (C + tau / (beta_k + eps))^q, chi_k = gamma_k / sum gamma, delta_k = 0
+// if chi_k < C_T else 1 (or the smooth cutoff), w_k = d_k delta_k / sum d
+// delta. Candidate `keep` is never cut (the lowest level of the nested
+// multi-resolution candidates; -1: the smoothest candidate), so something
+// is left whatever C_T. Normalized weights in o.
+KOKKOS_INLINE_FUNCTION void block_teno(const IxGrid& g, int K, const Scalar* d, const Scalar* beta, Scalar tau,
+                                       Scalar eps, int keep, Scalar* o)
+{
+    Scalar x[15], xmax = 0;
+    for (int k = 0; k < K; ++k) {
+        x[k] = Scalar(g.gam_c) + tau / (beta[k] + eps);
+        xmax = Kokkos::max(xmax, x[k]);
+    }
+    Scalar chi[15], gs = 0;
+    for (int k = 0; k < K; ++k) {
+        chi[k] = cs_pow(x[k] / xmax, g.gam_q);
+        gs += chi[k];
+    }
+    if (keep < 0) {
+        keep = 0;
+        for (int k = 1; k < K; ++k)
+            if (x[k] > x[keep]) keep = k;
+    }
+    const Scalar ct = Scalar(g.teno_ct);
+    Scalar sum = 0;
+    for (int k = 0; k < K; ++k) {
+        const Scalar c = chi[k] / gs;
+        Scalar delta;
+        if (k == keep) delta = 1;
+        else if (!g.teno_smooth) delta = c < ct ? Scalar(0) : Scalar(1);
+        else delta = c > Scalar(0) ? Scalar(1) / (Scalar(1) + cs_pow(ct / c, g.teno_s)) : Scalar(0);
+        o[k] = d[k] * delta;
+        sum += o[k];
+    }
+    for (int k = 0; k < K; ++k) o[k] /= sum;
+}
+
 // The weight-rule hook of the multi-resolution blocks (Zhu and Shu 2018):
 // the normalized nonlinear weights o of K = 2 or 3 nested candidates with
-// linear weights gam and smoothness indicators beta. WeightsJiangShu is
-// their published rule, gam_k (1 + tau / (beta_k + eps)) with tau the
-// squared difference of the indicators (K = 2) or the squared mean of
-// |beta_K - beta_k| (K = 3).
-KOKKOS_INLINE_FUNCTION void mr_block_weights(int rule, int K, const Scalar* gam, const Scalar* beta, Scalar eps,
+// linear weights gam and smoothness indicators beta.
+// - WeightsJiangShu, their published rule: gam_k (1 + tau / (beta_k + eps))
+//   with tau the squared difference of the indicators (K = 2) or the
+//   squared mean of |beta_K - beta_k| (K = 3). tau is quartic in the data
+//   and beta quadratic: not scale invariant.
+// - WeightsZ: gam_k (1 + (tau / (beta_k + eps))^p) with tau = |beta_2 -
+//   beta_1| (K = 2) or the mean of |beta_3 - beta_k| (K = 3), unsquared:
+//   scale invariant (for eps small against beta), as the Z weights of the
+//   pencils.
+// - WeightsTeno: block_teno() with the tau of WeightsZ, the constant
+//   candidate q_1 always kept.
+KOKKOS_INLINE_FUNCTION void mr_block_weights(const IxGrid& g, int K, const Scalar* gam, const Scalar* beta, Scalar eps,
                                              Scalar* o)
 {
     Scalar w[3], ws = 0;
-    switch (rule) {
+    switch (g.weights) {
+    case WeightsZ:
+    case WeightsTeno: {
+        const Scalar tau = K == 2 ? Kokkos::abs(beta[1] - beta[0])
+                                  : Scalar(0.5) * (Kokkos::abs(beta[2] - beta[0]) + Kokkos::abs(beta[2] - beta[1]));
+        if (g.weights == WeightsTeno) {
+            block_teno(g, K, gam, beta, tau, eps, 0, o);
+            return;
+        }
+        for (int k = 0; k < K; ++k) w[k] = gam[k] * (Scalar(1) + cs_pow(tau / (beta[k] + eps), g.z_power));
+        break;
+    }
     default: {
         Scalar tau;
         if (K == 2) tau = (beta[1] - beta[0]) * (beta[1] - beta[0]);
@@ -2183,7 +2245,7 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
         if (mode == BlockWeno3) {
             const Scalar gam[2] = {g12, g22}, beta[2] = {b1, b2};
             Scalar o[2];
-            mr_block_weights(g.weights, 2, gam, beta, eps, o);
+            mr_block_weights(g, 2, gam, beta, eps, o);
             const Scalar o1 = o[0], o2 = o[1];
             W[0] = o1 - o2 * g12 / g22;
             W[1] = o2 / g22;
@@ -2195,7 +2257,7 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
             const Scalar b3 = block_quad(g.blk + g.blk_h2, c3, nc2);
             const Scalar gam[3] = {g13, g23, g33}, beta[3] = {b1, b2, b3};
             Scalar o[3];
-            mr_block_weights(g.weights, 3, gam, beta, eps, o);
+            mr_block_weights(g, 3, gam, beta, eps, o);
             const Scalar o1 = o[0], o2 = o[1], o3 = o[2];
             W[2] = o3 / g33;
             W[1] = o2 / g22 - o3 * g23 / (g33 * g22);
@@ -2243,21 +2305,55 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
 // lambda_s / (sigma_s + eps)^4 with lambda = 1e5 for the central block and 1
 // for the others, sigma_s = beta(p_s) (Dumbser and Kaeser, J. Comput. Phys.
 // 221, 2007). The cells of all candidates form one list (a cross of blocks).
+// With sector candidates (ExtrusionStencil::Sector, IxGrid::blk_dir 2) the
+// one-sided blocks are the 2^n corner blocks shifted by +-L along every axis
+// (the finite-volume TENO of Ji, Fu et al. uses such sectors), and the list
+// is the (4L + 1)^n cube. Weight rules: dk_block_weights().
 inline constexpr Scalar dk_central_weight = 1e5;
 inline constexpr int dk_power = 4;
 
-// The weight-rule hook of the directional blocks: the unnormalized weight
-// of candidate s (0 the central block) with indicator plus epsilon sg.
-// WeightsJiangShu is Dumbser and Kaeser's lambda_s / sg^4.
-KOKKOS_INLINE_FUNCTION Scalar dk_block_weight(int rule, int s, Scalar sg)
+// The weight-rule hook of the directional blocks: the normalized weights o
+// of the ns candidates (0 the central block) with indicators sigma_s and
+// epsilon eps; linear weights lambda_s = 1e5 for the central block and 1 for
+// the others.
+// - WeightsJiangShu, Dumbser and Kaeser's lambda_s / (sigma_s + eps)^4.
+// - WeightsZ: lambda_s (1 + (tau / (sigma_s + eps))^p), tau the mean of
+//   |sigma_s - sigma_0| over the one-sided candidates.
+// - WeightsTeno: block_teno() with that tau over lambda_s (the smoothest
+//   candidate always kept).
+KOKKOS_INLINE_FUNCTION void dk_block_weights(const IxGrid& g, int ns, const Scalar* sigma, Scalar eps, Scalar* o)
 {
-    switch (rule) {
-    default: {
-        Scalar den = 1;
-        for (int r = 0; r < dk_power; ++r) den *= sg;
-        return (s == 0 ? dk_central_weight : Scalar(1)) / den;
+    Scalar lam[15];
+    for (int s = 0; s < ns; ++s) lam[s] = s == 0 ? dk_central_weight : Scalar(1);
+    Scalar tau = 0;
+    for (int s = 1; s < ns; ++s) tau += Kokkos::abs(sigma[s] - sigma[0]);
+    tau /= Scalar(ns > 1 ? ns - 1 : 1);
+    Scalar sum = 0;
+    switch (g.weights) {
+    case WeightsTeno: {
+        Scalar ls = 0;
+        for (int s = 0; s < ns; ++s) ls += lam[s];
+        for (int s = 0; s < ns; ++s) lam[s] /= ls;
+        block_teno(g, ns, lam, sigma, tau, eps, -1, o);
+        return;
     }
+    case WeightsZ:
+        for (int s = 0; s < ns; ++s) {
+            o[s] = lam[s] * (Scalar(1) + cs_pow(tau / (sigma[s] + eps), g.z_power));
+            sum += o[s];
+        }
+        break;
+    default:
+        for (int s = 0; s < ns; ++s) {
+            const Scalar sg = sigma[s] + eps;
+            Scalar den = 1;
+            for (int r = 0; r < dk_power; ++r) den *= sg;
+            o[s] = lam[s] / den;
+            sum += o[s];
+        }
+        break;
     }
+    for (int s = 0; s < ns; ++s) o[s] /= sum;
 }
 
 KOKKOS_INLINE_FUNCTION int block_side_directional(const IxGrid& g, const IxDir& d, int c, const int* jC, int sigma,
@@ -2312,16 +2408,22 @@ KOKKOS_INLINE_FUNCTION int block_side_directional(const IxGrid& g, const IxDir& 
         ef[i] = block_functional(g, i, d.b, sigma, d.t_span, -1);
         for (int t = 0; t < P.nax; ++t) ed[t][i] = Scalar(2) * block_functional(g, i, d.b, sigma, d.t_span, P.pax[t]);
     }
-    // Candidate s: shift, coefficients, indicator and weight; then spread.
-    const int ns = 1 + 2 * g.n;
-    Scalar omega[7], wsum = 0;
-    int shifts[7][3];
+    // Candidate s: shift, coefficients and indicator; then the weights and
+    // the spread. The one-sided candidates are the 2n blocks shifted by +-L
+    // along one axis (Directional) or the 2^n sector blocks shifted by +-L
+    // along every axis (Sector), clamped to the shifts that stay in range.
+    const bool sectors = g.blk_dir == 2;
+    const int ns = 1 + (sectors ? (1 << g.n) : 2 * g.n);
+    Scalar ind[15], omega[15];
+    int shifts[15][3];
     for (int s = 0; s < ns; ++s) {
         int* sh = shifts[s];
         for (int a = 0; a < 3; ++a) sh[a] = a < g.n ? block_shift(range, a, jC[a], L) : 0;
-        if (s > 0) {
-            const int a = (s - 1) / 2, dir = (s - 1) % 2 == 0 ? -1 : 1;
-            // The one-sided block along a, clamped to the shifts that stay in range.
+        for (int a = 0; a < g.n && s > 0; ++a) {
+            int dir = 0;
+            if (sectors) dir = ((s - 1) >> a) & 1 ? 1 : -1;
+            else if ((s - 1) / 2 == a) dir = (s - 1) % 2 == 0 ? -1 : 1;
+            if (dir == 0) continue;
             const int lo = Kokkos::max(-L, range.lo[a] - jC[a] + L), hi = Kokkos::min(L, range.hi[a] - jC[a] - L);
             sh[a] = Kokkos::min(Kokkos::max(dir * L, lo), hi);
         }
@@ -2339,12 +2441,12 @@ KOKKOS_INLINE_FUNCTION int block_side_directional(const IxGrid& g, const IxDir& 
             if (g.ind) x *= P.aidx[m] >= 0 ? indicator_ratio(g, P.aidx[m]) : rcd;
             for (int i = 0; i < nc; ++i) cs[i] += M[i * ncell + q] * x;
         }
-        const Scalar sg = block_quad(H, cs, nc) + eps;
-        omega[s] = dk_block_weight(g.weights, s, sg);
-        wsum += omega[s];
+        ind[s] = block_quad(H, cs, nc);
     }
+    dk_block_weights(g, ns, ind, eps, omega);
     for (int s = 0; s < ns; ++s) {
-        const Scalar ws = omega[s] / wsum;
+        const Scalar ws = omega[s];
+        if (ws == Scalar(0)) continue;
         const int* sh = shifts[s];
         const Scalar* M = g.blk + g.blk_off[(emask * 3 + L) * ix_block_codes + block_code_dev(sh, g.n)];
         for (int q = 0; q < ncell; ++q) {
@@ -4777,9 +4879,9 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
             }
         // Directional candidates shift along periodic axes too.
         const int bounded[3] = {0, 0, 0};
-        tables = std::make_unique<BlockTables>(make_block_tables(n, L, masks, stencil == 2 ? bounded : g.periodic));
+        tables = std::make_unique<BlockTables>(make_block_tables(n, L, masks, stencil >= 2 ? bounded : g.periodic));
         g.block = 1;
-        g.blk_dir = stencil == 2 ? 1 : 0;
+        g.blk_dir = stencil == 2 ? 1 : stencil == 3 ? 2 : 0;
         g.blk_L = L;
         for (int l = 0; l < 3; ++l) {
             g.blk_ncoef[l] = tables->ncoef[l];

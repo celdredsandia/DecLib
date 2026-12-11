@@ -442,8 +442,10 @@ def test_weno_family(order):
         assert c.norm("max") < 1e-12
     with pytest.raises(ValueError):
         dl.ReconstructionOptions(9)
+    # On blocks the family has the Jiang-Shu and Z rules (orders 3 and 5) only.
     with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.MAPPED),
+                           stencil=dl.ExtrusionStencil.BLOCK)
 
 
 @pytest.mark.parametrize("weights", ["MAPPED", "Z", "Z_PLUS"])
@@ -634,10 +636,10 @@ def test_limited_reconstructions(variant):
         "extrusion-mp5-alpha2"
 
 
-@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
+@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL", "SECTOR"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of
-    # Dumbser and Kaeser: same order as the pencils on smooth data, the frozen linearization
+    # Dumbser and Kaeser, or with the sector candidates: same order as the pencils on smooth data, the frozen linearization
     # reproduces apply, and the limiters build.
     st = getattr(dl.ExtrusionStencil, stencil)
     s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=st)
@@ -681,6 +683,39 @@ def test_block_stencils(stencil):
     ls.axpy(-3.0, lr)
     assert ls.norm("max") < 1e-12 * lr.norm("max")
 
+
+
+@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL", "SECTOR"])
+def test_block_weight_rules(stencil):
+    # Z weights and the TENO cutoff on block stencils: with the fixed epsilon of the papers the
+    # product is homogeneous of degree 1 in the form, and the frozen linearization reproduces apply.
+    st = getattr(dl.ExtrusionStencil, stencil)
+    z = dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=st,
+                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED))
+    t = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=st,
+                           recon=dl.ReconstructionOptions(5, epsilon_scale=dl.EpsilonScale.FIXED))
+    assert z.name == "extrusion-weno5-z-eps1e-40-" + stencil.lower()
+    assert t.name == "extrusion-teno5-eps1e-40-" + stencil.lower()
+    topo = dl.StagTopology((16, 16), boundary=dl.Boundary.PERIODIC, stencil_width=5)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0 - y, 0.5 + x],
+                                                             dl.FieldKind.N_MINUS_ONE_FORM)
+    V = M.space(2, dl.Orientation.TWISTED)
+    a = V.from_function(lambda x, y: 1.0 if (x - 0.4) ** 2 + (y - 0.5) ** 2 < 0.06 else 0.0, order=4)
+    for s in (z, t):
+        ip = dl.InteriorProduct(X.space, V, s)
+        c = ip(X, a)
+        b = a.copy()
+        b *= 1e4
+        d = ip(X, b)
+        d.axpy(-1e4, c)
+        assert d.norm("max") < 1e-12 * 1e4 * c.norm("max")
+        e = ip.linearization(X, a)(a)
+        e -= c
+        assert e.norm("max") < 1e-11
+    for order in (6, 7):
+        with pytest.raises(TypeError):
+            dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(order), stencil=st)
 
 def test_vector_field_representations():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)

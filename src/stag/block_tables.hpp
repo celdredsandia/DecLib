@@ -21,9 +21,10 @@
 
 namespace declib::detail {
 
-// Cells of the widest plan: the central 5^3 block and six one-sided ones
-// (425), from both sides of a face for a smooth upwind switch (490).
-inline constexpr int ix_block_cells = 490;
+// Cells of the widest plan: the central 5^3 block with the eight sector
+// blocks shifted by +-2 along every axis (the 9^3 cube), from both sides of
+// a face for a smooth upwind switch (9 x 9 x 10 = 810).
+inline constexpr int ix_block_cells = 810;
 inline constexpr int ix_block_coef = 35;   // coefficients of degree 4 in three dimensions
 inline constexpr int ix_block_codes = 125; // shift codes: sum_a (s_a + 2) 5^a
 

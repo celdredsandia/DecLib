@@ -410,6 +410,18 @@ enum class ExtrusionStencil {
      * on the upwind cell (Zhu and Shu, J. Comput. Phys. 375, 2018), whose
      * smoothness indicators take every mixed derivative of \f$q_2\f$ and
      * \f$q_3\f$.
+     * Reconstruction::WENO of order 3 or 5 with WenoWeights::Z replaces
+     * their rule by the scale-invariant
+     * \f$\gamma_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with
+     * \f$\tau\f$ the mean of \f$|\beta_K - \beta_k|\f$, unsquared (also in
+     * \f$\beta_1\f$), and Reconstruction::TENO of order 5 applies the TENO
+     * cutoff (ReconstructionOptions::teno_cutoff, sharp or smooth) to the
+     * three nested candidates, keeping \f$q_1\f$; WenoWeights::JiangShu
+     * with order 3 or 5 is WENO3 or WENO5. On Directional and Sector the
+     * same options turn the weights into
+     * \f$\lambda_s (1 + (\tau / (\sigma_s + \epsilon))^p)\f$ (Z) or the
+     * TENO cutoff over the candidates (the smoothest kept), \f$\tau\f$ the
+     * mean of \f$|\sigma_s - \sigma_0|\f$ over the one-sided blocks.
      * Blocks that would cross a wall are shifted inward. Above velocity
      * order 2 the fourth-order product correction takes the derivatives of
      * the density along \f$\sigma\f$ from the same polynomial.
@@ -438,7 +450,19 @@ enum class ExtrusionStencil {
      * blocks reach \f$2L\f$ cells past the upwind cell, so the stencil width
      * is 3 for WENO3 and 5 for WENO5. Same restrictions as Block.
      */
-    Directional
+    Directional,
+    /**
+     * @brief Directional blocks with sector (corner-block) candidates.
+     *
+     * As Directional, with the \f$2^n\f$ sector blocks shifted by
+     * \f$\pm L\f$ along every axis (clamped at walls) in place of the
+     * \f$2n\f$ axis-shifted ones, as in the finite-volume TENO of Ji, Fu
+     * et al. (arXiv:2105.02127, J. Comput. Phys. 2021): near a corner of a discontinuity one
+     * sector lies inside the smooth region. The cells read form the
+     * \f$(4L + 1)^n\f$ cube around the upwind cell; same stencil widths and
+     * restrictions as Directional.
+     */
+    Sector
 };
 
 /**

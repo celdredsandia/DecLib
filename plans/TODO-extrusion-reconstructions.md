@@ -612,6 +612,18 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    driver gained the `curvilinear` mode (annulus, wavy degree-2 map,
    jittered vertex grid, Cartesian; density and uniform state) and
    `run_curvilinear.sh`. Results: `FINDINGS.md` section 7.
+   *Done (7b).* As built: `WenoWeights::Z` (WENO order 3 or 5) and
+   `Reconstruction::TENO` (order 5) on `Block` (the nested candidates, tau
+   unsquared, TENO keeps `q_1`), `Directional` and the new
+   `ExtrusionStencil::Sector` (the 2^n corner blocks shifted by +-L along
+   every axis; TENO keeps the smoothest candidate); other rules, TENO above
+   order 5, the MP clip and the adaptive cutoff throw `TypeError` on
+   blocks. With the fixed epsilon the rules are scale invariant, so a
+   uniform ratio under global bounds is exact on `Block` too. Study:
+   `run_block_weights.sh`, `FINDINGS.md` section 7b: the corner overshoot
+   (15-17%) is not a matter of candidates or rules; TENO on sectors halves
+   the undershoot; fixed-epsilon Z/TENO multi-resolution blocks are
+   bounded but clip extrema (L1 11-34% worse).
 8. **Exact Jacobians** for the differentiable rules and their transposes
    (H); implicit benchmarks J.6.
 9. **Conclusions:** the comparison table and recommendations in the docs,
