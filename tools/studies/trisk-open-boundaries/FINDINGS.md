@@ -9,10 +9,11 @@ inflowing q is 1.
 ```
 python tools/studies/trisk-open-boundaries/open2d.py          # identities
 python tools/studies/trisk-open-boundaries/open2d.py kelvin   # radiation runs
+python tools/studies/trisk-open-boundaries/consistency.py      # steady channel flow
 ```
 
 Needs numpy and scipy. Outputs are in `results/identities.txt` and
-`results/kelvin.txt`. `complex2d.py` is the 2D primal and extended dual
+`results/kelvin.txt` and `results/consistency.txt`. `complex2d.py` is the 2D primal and extended dual
 complex of the earlier TRiSK study. It is copied here unchanged so the
 scripts run from the repository.
 
@@ -49,7 +50,8 @@ then **unique** (nullity 0) and explicit:
 This is the Thuburn rule with the slot as one more edge of the boundary
 cell. Every interior weight is unchanged from the closed box (to 3e-15).
 If the slot may couple to every edge at v (the "wide" rule), W is not
-unique: the nullity is 6 to 26.
+unique: the nullity is 6 to 26, one `d(δ_v)` per slot, and only the local
+member is consistent (see "Consistency" below).
 
 **Budgets.** All hold exactly (relative residuals ≤ 3e-15, every case):
 
@@ -143,13 +145,45 @@ energy (open minus reference), as a fraction of the initial energy:
 | 10 | 1.6e-2 | 4.3e-3 |
 | 20 | 2.1e-3 | 6.0e-4 |
 
+## Consistency: a steady geostrophic channel flow
+
+`consistency.py` tests a uniform zonal flow U with geostrophic depth
+`h = H − (f U / g)(y − 1/2)`. This is a steady nonlinear solution in a
+channel with walls at y = 0 and 1. The channel is open at x = 0 (exact
+inflow flux and PV as data) and at x = 2 (exact outflow flux; mapping I:
+exact `B_w`). The numbers are max |u_t| per unit length, with f U = 0.2:
+
+| cells | II, away from walls | II, local slots shifted by ±1/2 d(δ_v) | I, away from walls | I, next to walls |
+|---|---|---|---|---|
+| 8 | 1.7e-4 | 1.0e-1 | 1.7e-5 | 3.3e-4 |
+| 16 | 7.8e-5 | 1.0e-1 | 4.6e-6 | 1.7e-4 |
+| 32 | 4.1e-5 | 1.0e-1 | 1.2e-6 | 8.6e-5 |
+
+- **The exact weights form a family.** The slot columns of mapping II can
+  be shifted by `t d(δ_v)` (`P2 P1 = 0`) without breaking any budget. The
+  wide sparsity pattern holds exactly this family, and a Thuburn-rule
+  extension (the slot as an ordinary spoke) is a member of it with
+  |t| = 1/2. Only the local weights (t = 0) are consistent: they are first
+  order at open boundaries. Any shift adds an O(1) error, because it moves
+  `q_b t F_b` into the Bernoulli value of the boundary vertex.
+- **Mapping I is second order away from the walls**, the same as in a
+  periodic channel, so the open boundaries add no error there.
+- **Next to walls, mapping II is O(1) inconsistent (0.05 = fU/4), in a
+  closed periodic channel just the same.** This is a wall property, not an
+  open-boundary one. The depth of a half dual cell at a wall vertex is the
+  mean over the half cell, which sits a quarter cell inside the wall. The
+  gradient `dB` along the edge leaving the wall therefore sees 3/4 of the
+  depth difference. Mapping I has no such error next to walls (first order
+  there). Recorded in `TODO.md`.
+
 ## Recommendation
 
 The balance laws are exact in both mappings, so plan K.17's default
 applies: implement. The pieces:
 
 - **Mapping II.** Open-boundary fluxes become natural data of F on an
-  open `BoundaryRegion`. The dual d already handles this, giving the mass
+  open `BoundaryRegion`, with the local slot weights (not the Thuburn
+  rule's spokes, which are O(1) inconsistent). The dual d already handles this, giving the mass
   budget. W gets the explicit slot weights `P2 · R` as its boundary lift.
   TriskQ multiplies those entries by a boundary PV form (inflow data or the
   mean of the cells around the vertex), and a helper returns `B*`.

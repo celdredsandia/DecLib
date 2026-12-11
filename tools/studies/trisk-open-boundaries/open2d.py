@@ -233,7 +233,9 @@ def _setup_II(tr):
 
 def tendencies_II(tr, h, u, Fb, q_in, gconst, f, q_one=False, wall_rule="loop-mean", radiation=None):
     """Mapping II tendencies. Fb: outward boundary fluxes of the slots, or None
-    with radiation = (lam, Bext): F_b = lam (B* - Bext) (Flather type)."""
+    with radiation = (lam, Bext): F_b = lam (B* - Bext) (Flather type).
+    wall_rule: "loop-mean" (Kelvin rule: one value for all boundary-boundary
+    pairs) or anything else for the mean of the pair's two edge values."""
     g = tr.g
     c = _setup_II(tr)
     A = tr.T_area
@@ -260,8 +262,9 @@ def tendencies_II(tr, h, u, Fb, q_in, gconst, f, q_one=False, wall_rule="loop-me
         Fb = lam * (Bstar - Bext)
     isb = c["isb"]
     e, ep = tr.pe, tr.pep
-    qloop = qe[g.wall_edges].mean() if wall_rule == "loop-mean" else 0.0
-    cp = np.where(isb[e] & isb[ep], qloop,
+    qloop = qe[g.wall_edges].mean() if wall_rule == "loop-mean" else np.nan
+    pair_mean = 0.5 * (qe[e] + qe[ep])
+    cp = np.where(isb[e] & isb[ep], qloop if wall_rule == "loop-mean" else pair_mean,
                   np.where(isb[e], qe[ep], np.where(isb[ep], qe[e], 0.5 * (qe[e] + qe[ep]))))
     cf = qb[tr.fc - g.nE]
     Fx = np.concatenate([F, Fb])

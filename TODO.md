@@ -51,6 +51,14 @@ Found in the open-boundary study:
   combinatorial and should carry over), the upwinded mass flux ratio on
   open edges (ĥ from inflow data), the Hollingsworth cross average next to
   open edges.
+- With `straight_on_primal`, the momentum equation next to a wall is
+  O(1) inconsistent for a depth gradient normal to the wall: a steady
+  geostrophic channel flow has |u_t| = f U / 4 on the edges leaving the
+  wall, at every resolution, in closed and open channels alike. The half
+  dual cell's mean depth sits a quarter cell inside the wall, so `d B`
+  along those edges sees 3/4 of the depth difference. `twisted_on_primal`
+  is first order there. A fix has to keep the energy identity (B is the
+  derivative of the energy in h); not designed.
 - Flather-type conditions reflect obliquely incident waves (2e-3 to 6e-4
   of the energy of a hump at 20 cells per unit length); higher-order
   absorbing conditions are not studied.

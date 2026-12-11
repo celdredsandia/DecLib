@@ -55,10 +55,10 @@ def quadrant_integrals(g, depth):
     for (i, j), c in g.C.items():
         xa, xm, xb = g.xs[i], g.xc[i], g.xs[i + 1]
         ya, ym, yb = g.ys[j], g.yc[j], g.ys[j + 1]
-        D[g.V[(i, j)], c] = rect(xa, xm, ya, ym, depth)
-        D[g.V[(i + 1, j)], c] = rect(xm, xb, ya, ym, depth)
-        D[g.V[(i, j + 1)], c] = rect(xa, xm, ym, yb, depth)
-        D[g.V[(i + 1, j + 1)], c] = rect(xm, xb, ym, yb, depth)
+        D[g.wv(i, j), c] = rect(xa, xm, ya, ym, depth)
+        D[g.wv(i + 1, j), c] = rect(xm, xb, ya, ym, depth)
+        D[g.wv(i, j + 1), c] = rect(xa, xm, ym, yb, depth)
+        D[g.wv(i + 1, j + 1), c] = rect(xm, xb, ym, yb, depth)
     return D
 
 

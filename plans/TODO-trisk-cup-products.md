@@ -983,7 +983,12 @@ Flather-type conditions `F̃_b = λ (B* − B_ext)` (II) and
 `B_w = B_ext + F_out / λ` (I), `λ = L c / g`, give
 `d/dt (E − B_ext M) ≤ 0` exactly; a Kelvin wave leaves a channel with
 3e-5 to 8e-5 of its energy left at 32 cells per unit length, and an
-oblique hump reflects 6e-4 (I) / 2e-3 (II) of its energy at 20.*
+oblique hump reflects 6e-4 (I) / 2e-3 (II) of its energy at 20. The exact
+mapping II weights are a family `W + t d(δ_v)` per slot; only the local
+member (t = 0) is consistent (first order on a steady geostrophic channel
+flow; a Thuburn-rule spoke extension, |t| = 1/2, is O(1) off). Found on
+the way: next to walls, mapping II is O(1) inconsistent for a depth gradient
+normal to the wall (half dual cells; closed channels too), in TODO.md.*
 
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
