@@ -220,12 +220,23 @@ TEST(Contract, TriskOperators)
             const Form u = test::random_form(S1);
             const Form y = test::random_form(T1);
             const Form h = test::random_form(T2);
-            for (PhiScheme p : {PhiScheme::Combinatorial, PhiScheme::Metric}) {
-                const std::string ps = p == PhiScheme::Metric ? " metric" : " combinatorial";
-                const auto Phi = TriskPhi::create(S1, p);
-                check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
-                check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+            // Custom: a non-symmetric map W star next to the identity.
+            PhiOptions custom(PhiScheme::Custom);
+            custom.terms = {{0.5, nullptr}, {0.25, TriskW::create(T1) * HodgeStar::create(S1)}};
+            const std::pair<PhiOptions, std::string> schemes[] = {{PhiScheme::Combinatorial, " combinatorial"},
+                                                                  {PhiScheme::Metric, " metric"},
+                                                                  {PhiScheme::Blended, " blended"},
+                                                                  {PhiScheme::Hollingsworth, " hollingsworth"},
+                                                                  {custom, " custom"}};
+            for (const auto& [p, ps] : schemes) {
+                const bool product = p.scheme != PhiScheme::Hollingsworth && p.scheme != PhiScheme::Custom;
+                if (product) {
+                    const auto Phi = TriskPhi::create(S1, p);
+                    check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
+                    check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+                }
                 for (bool galerkin : {false, true}) {
+                    if (galerkin && p.scheme == PhiScheme::Hollingsworth) continue; // needs the diagonal star
                     const OpPtr star = galerkin ? OpPtr(HodgeStar::create(S1, HodgeOptions::galerkin())) : nullptr;
                     const std::string what = ps + (galerkin ? " galerkin star" : "");
                     test::check_nonlinear_contract(*KineticEnergy::create(S1, p, star), u,
@@ -554,6 +565,39 @@ TEST(Contract, ReferenceStates)
                             XS, T, scheme, ReferenceState{&ref, ReferenceFace::Supplied, nullptr, &faces});
                         check_linear_contract(io->approximate_jacobian_left(X, a), base + " supplied offset derivative in X");
                     }
+                // Limiters with a reference: FaceBound with an offset reference (centered and supplied faces), bounds of a
+                // ratio reference, the upwind reconstruction too.
+                for (auto r : {Reconstruction::Upwind, Reconstruction::WENO5}) {
+                    ExtrusionScheme::Options o;
+                    o.reconstruction = r;
+                    o.bound = FaceBound::Positive;
+                    o.ratio_bounds = RatioBounds::Relaxed;
+                    o.velocity_order = n == 1 ? 2 : 4;
+                    const auto scheme = ExtrusionScheme::create(o);
+                    for (bool supplied : {false, true}) {
+                        const std::string base =
+                            label(n, m, periodic, scheme->name() + (supplied ? " supplied" : "") + " limited");
+                        const ReferenceState off{&ref, supplied ? ReferenceFace::Supplied : ReferenceFace::Centered,
+                                                 nullptr, supplied ? &faces : nullptr};
+                        const auto ip = InteriorProduct::create(XS, T, scheme, off);
+                        check_linear_contract(ip->linearization(X, a), base + " offset linearization");
+                        check_linear_contract(ip->approximate_jacobian_left(X, a), base + " offset derivative in X");
+                        LieOptions lo;
+                        lo.reference = off;
+                        test::check_nonlinear_contract(*LieDerivative::create(X, T, scheme, lo), a,
+                                                       base + " offset Lie derivative");
+                        const ReferenceState rs{&ref, off.face, &ref_rho, off.face_values};
+                        const MixingRatio mr{&rho, -1.0, 3.0};
+                        const auto iq = InteriorProduct::create(XS, T, scheme, mr, rs);
+                        check_linear_contract(iq->linearization(X, a), base + " ratio linearization");
+                        check_linear_contract(iq->approximate_jacobian_left(X, a), base + " ratio derivative in X");
+                        LieOptions lr;
+                        lr.mixing_ratio = mr;
+                        lr.reference = rs;
+                        test::check_nonlinear_contract(*LieDerivative::create(X, T, scheme, lr), a,
+                                                       base + " ratio Lie derivative");
+                    }
+                }
             }
 }
 

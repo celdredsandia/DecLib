@@ -578,7 +578,8 @@ public:
     /// @brief The Picard linearization at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
     /// @brief True for the centered and upwind reconstructions, false for WENO (jacobian() is then Picard); with an
-    ///        advected density true for the centered reconstruction only. A reference state does not change it.
+    ///        advected density true for the centered reconstruction only. A reference state does not change it,
+    ///        unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio reference): false.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
 
     /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().

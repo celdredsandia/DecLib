@@ -108,14 +108,17 @@ def test_trisk_operators(mapping, boundary):
         check_linear(dl.TriskR(T2, w))
         check_linear(dl.TriskW(T1, w))
     u, y, h = random_form(S1, 4), random_form(T1, 5), random_form(T2, 6)
+    terms = [(0.5, None), (0.25, dl.TriskW(T1) @ dl.HodgeStar(S1))]
     for p in dl.PhiScheme:
-        Phi = dl.TriskPhi(S1, p)
-        check_linear(Phi.fix_left(u))
-        check_linear(Phi.fix_right(y))
-        F = dl.MassFlux(S1, p)
+        if p not in (dl.PhiScheme.HOLLINGSWORTH, dl.PhiScheme.CUSTOM):
+            Phi = dl.TriskPhi(S1, p)
+            check_linear(Phi.fix_left(u))
+            check_linear(Phi.fix_right(y))
+        t = terms if p == dl.PhiScheme.CUSTOM else None
+        F = dl.MassFlux(S1, p, terms=t)
         check_linear(F.fix_left(h))
         check_linear(F.fix_right(u))
-        K = dl.KineticEnergy(S1, p)
+        K = dl.KineticEnergy(S1, p, terms=t)
         check_linear(K.jacobian(u))
     topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
     M3 = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)

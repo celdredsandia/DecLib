@@ -425,7 +425,9 @@ TEST(WellBalanced, Validation)
     bounded.reconstruction = Reconstruction::WENO5;
     bounded.bound = FaceBound::Positive;
     EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::weno(5), ReferenceState{&wrong}), TypeError);
-    EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded), ReferenceState{&ref}),
+    // A FaceBound with a reference: n-forms only (see test_reference_limiters.cpp).
+    EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded), ReferenceState{&ref}));
+    EXPECT_THROW((void)InteriorProduct::create(XS, W, ExtrusionScheme::create(bounded), ReferenceState{&wrong}),
                  TypeError);
     // Natural boundary data (on the extended dual cells of a dual-hosted form).
     const auto TD = M->space(2, Orientation::Twisted);
@@ -436,8 +438,11 @@ TEST(WellBalanced, Validation)
     LieOptions lo;
     lo.reference.form = &wrong;
     EXPECT_THROW((void)LieDerivative::create(X, V, ExtrusionScheme::weno(5), lo), TypeError);
+    LieOptions lw;
+    lw.reference.form = &wrong;
+    EXPECT_THROW((void)LieDerivative::create(X, W, ExtrusionScheme::create(bounded), lw), TypeError);
     lo.reference.form = &ref;
-    EXPECT_THROW((void)LieDerivative::create(X, V, ExtrusionScheme::create(bounded), lo), TypeError);
+    EXPECT_NO_THROW((void)LieDerivative::create(X, V, ExtrusionScheme::create(bounded), lo));
     Form rho = test::random_form(V);
     LieOptions mr = lo;
     mr.mixing_ratio = MixingRatio{&rho};
@@ -645,8 +650,21 @@ TEST(WellBalanced, RatioValidation)
     EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, ratio), TypeError);
     EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, MixingRatio{}, ratio), TypeError);
     EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, MixingRatio{&rho}, ReferenceState{&ref}), TypeError);
-    // Bounds, a carrier in the wrong space, degrees other than n.
-    EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, MixingRatio{&rho, 0.0, 1.0}, ratio), TypeError);
+    // Bounds: with an upwind-biased scheme on pencils (see test_reference_limiters.cpp); a FaceBound needs them.
+    EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, weno, MixingRatio{&rho, 0.0, 1.0}, ratio));
+    EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::centered(), MixingRatio{&rho, 0.0, 1.0}, ratio),
+                 TypeError);
+    EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, MixingRatio{&rho, 1.0, 0.0}, ratio), Error);
+    {
+        ExtrusionScheme::Options bounded;
+        bounded.reconstruction = Reconstruction::WENO5;
+        bounded.bound = FaceBound::Positive;
+        EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded), MixingRatio{&rho}, ratio),
+                     TypeError);
+        EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(bounded),
+                                                      MixingRatio{&rho, 0.0}, ratio));
+    }
+    // A carrier in the wrong space, degrees other than n.
     EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, MixingRatio{&rho},
                                                ReferenceState{&ref, ReferenceFace::Centered, &wrong}),
                  TypeError);
