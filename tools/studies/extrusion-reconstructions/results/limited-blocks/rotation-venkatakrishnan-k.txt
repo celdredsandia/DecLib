@@ -1,0 +1,4 @@
+# 2D rotation, density, N = 100, CFL 0.400 (1111 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max       
+limited:venkatakrishnan:k=5/block 3.523e-01  3.574e-01  8.095e-01  -7.862e-02 1.090e+00 
+limited:venkatakrishnan:k=20/block 3.480e-01  3.531e-01  8.308e-01  -9.109e-02 1.120e+00 

@@ -442,6 +442,19 @@ machines with fewer cores.
    bounded, with the contracts of the linearizations and of the Lie
    derivative; face values near the upwind range for a square; and the
    sector candidates converging in 3D.
+``test_limited_blocks.cpp``
+   The limited linear reconstruction on blocks
+   (:cpp:enum:`declib::BlockLimiter`: Barth-Jespersen, Venkatakrishnan,
+   MLP): names and validation (no directional or sector candidates, no MP5
+   or PPM on blocks, the pencil and block limiter options each on their own
+   stencil); linear data reproduced on open boxes with inflow data in 1D
+   to 3D; second order on smooth data (above 1.8 in the 2-norm, 1D and 2D);
+   face values of a square inside the upwind range (Barth-Jespersen, MLP)
+   or within 5% (Venkatakrishnan) in 2D and 3D; homogeneity of degree 1
+   and a uniform ratio under global ratio bounds near vacuum; the frozen
+   linearizations against the action in 1D to 3D, periodic and bounded,
+   velocity orders 2 and 4, with the contracts of the linearizations and of
+   the Lie derivative.
 ``test_indicator_space.cpp``
    :cpp:enum:`declib::IndicatorSpace` on mapped geometries: names and the
    default (physical indicators on degree-1 vertex grids only, the

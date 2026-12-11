@@ -7,6 +7,7 @@
 //     ./build/tests/declib_extrusion_study jiangshu <specs> [N] [periods] [cfl] [profile]
 //     ./build/tests/declib_extrusion_study transport2d <case> <form> <specs> [N] [cfl] [profile]
 //     ./build/tests/declib_extrusion_study curvilinear <geometry> <form> <specs> [N] [cfl]
+//     ./build/tests/declib_extrusion_study transport3d <specs> [N] [cfl]
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp: centered, upwind, weno3, weno5, weno:<order>:<weights>).
@@ -75,9 +76,15 @@
 //   the period, and |L_X rho|_max relative to the largest outflow per area
 //   at t = 0 in place of L2). N is the number of cells per unit length along
 //   theta / 2 pi or along x (default 64).
+// - transport3d (benchmark J.5): LeVeque's 3D swirling deformation of a
+//   twisted 3-form (a sphere of ones and a cosine bell) on the periodic unit
+//   cube, N^3 cells (default 32), SSP-RK3 at the given CFL number (default
+//   0.4), one period; spec tokens as for transport2d. Reports L1, L2, Linf,
+//   min, max and the wall time.
 //
 // Time stepping lives in this driver: the library has none.
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <complex>
@@ -553,6 +560,81 @@ void transport2d(const std::string& kase, const std::string& form, const std::ve
     }
 }
 
+// ---- 3D deformational flow (J.5) ----
+
+// LeVeque's 3D swirl (SIAM J. Numer. Anal. 33, 1996): u = 2 sin^2(pi x)
+// sin(2 pi y) sin(2 pi z) g, v = -sin(2 pi x) sin^2(pi y) sin(2 pi z) g,
+// w = -sin(2 pi x) sin(2 pi y) sin^2(pi z) g, g = cos(pi t / T), T = 1.5,
+// divergence free; a sphere of ones (radius 0.15 at (0.35, 0.35, 0.35)) and
+// a cosine bell (radius 0.15 at (0.65, 0.65, 0.35), peak 1) on zero.
+void transport3d(const std::vector<std::string>& specs, PetscInt N, Real cfl)
+{
+    const Real h = Real(1) / Real(N), T = 1.5, umax = 2;
+    const int steps = int(std::ceil(T * umax / (cfl * h) - 1e-9));
+    const Real dt = T / steps;
+    PetscPrintf(PETSC_COMM_WORLD, "# 3D deform, density, N = %d, CFL %.3f (%d SSP-RK3 steps)\n%-28s %-10s %-10s %-10s %-10s %-10s %-8s\n",
+                int(N), dt * umax / h, steps, "recon", "L1", "L2", "Linf", "min", "max", "seconds");
+    const FormFunction init = [](std::span<const Real> x, std::span<Scalar> v) {
+        const Real rs = std::hypot(std::hypot(x[0] - 0.35, x[1] - 0.35), x[2] - 0.35) / 0.15;
+        const Real rb = std::hypot(std::hypot(x[0] - 0.65, x[1] - 0.65), x[2] - 0.35) / 0.15;
+        v[0] = rs <= 1 ? 1 : rb < 1 ? 0.5 * (1 + std::cos(test::pi * rb)) : 0;
+    };
+    for (const auto& spec : specs) {
+        const Spec2 sp = parse2(spec);
+        const auto s = ExtrusionScheme::create(sp.o);
+        const auto M = test::make_box_manifold(3, {N, N, N}, {1, 1, 1}, {true, true, true},
+                                               GridMapping::twisted_on_primal(), s->stencil_width() + 1);
+        const SpacePtr XS = M->space(2, Orientation::Twisted), V = M->space(3, Orientation::Twisted);
+        auto vfield = [&](Real t) {
+            const Real g = std::cos(test::pi * t / T);
+            return XS->from_vector_field(
+                [g](std::span<const Real> x, std::span<Scalar> v) {
+                    const Real sx = std::sin(test::pi * x[0]), sy = std::sin(test::pi * x[1]),
+                               sz = std::sin(test::pi * x[2]);
+                    const Real s2x = std::sin(2 * test::pi * x[0]), s2y = std::sin(2 * test::pi * x[1]),
+                               s2z = std::sin(2 * test::pi * x[2]);
+                    v[0] = 2 * sx * sx * s2y * s2z * g;
+                    v[1] = -s2x * sy * sy * s2z * g;
+                    v[2] = -s2x * s2y * sz * sz * g;
+                },
+                FieldKind::NMinusOneForm, {4});
+        };
+        Form q = V->from_function(init, {6});
+        const Form q0 = q.copy();
+        Form a1 = q.copy(), a2 = q.copy();
+        const auto t0 = std::chrono::steady_clock::now();
+        auto euler = [&](Real t, const Form& x, Form& y) {
+            const Form X = vfield(t);
+            const Form r = (*LieDerivative::create(X, V, s))(x);
+            VecCopy(x.global_vec(), y.global_vec());
+            y.axpy(-dt, r);
+        };
+        for (int n = 0; n < steps; ++n) {
+            const Real t = n * dt;
+            euler(t, q, a1);
+            euler(t + dt, a1, a2);
+            a2.scale(0.25).axpy(0.75, q);
+            euler(t + 0.5 * dt, a2, a1);
+            q.scale(Real(1) / 3).axpy(Real(2) / 3, a1);
+        }
+        const Real secs = std::chrono::duration<Real>(std::chrono::steady_clock::now() - t0).count();
+        std::vector<Real> v = values(q), v0 = values(q0);
+        const Real w = 1 / (h * h * h);
+        for (std::size_t j = 0; j < v.size(); ++j) {
+            v[j] *= w;
+            v0[j] *= w;
+        }
+        const Norms e = norms(v, v0);
+        Real mn = 1e300, mx = -1e300;
+        for (Real x : v) {
+            mn = std::min(mn, x);
+            mx = std::max(mx, x);
+        }
+        PetscPrintf(PETSC_COMM_WORLD, "%-28s %-10.3e %-10.3e %-10.3e %-10.3e %-10.3e %-8.1f\n", spec.c_str(), e.l1, e.l2,
+                    e.linf, mn, mx, secs);
+    }
+}
+
 // ---- curvilinear transport (J.7) ----
 
 Real jitter_unit(std::uint64_t a, std::uint64_t b, std::uint64_t c)
@@ -730,10 +812,12 @@ int main(int argc, char** argv)
         else if (mode == "transport2d" && argc > 4)
             transport2d(argv[2], argv[3], test::split_specs(argv[4]), argc > 5 ? std::atoi(argv[5]) : 100,
                         argc > 6 ? std::atof(argv[6]) : 0.4, argc > 7 ? argv[7] : "");
+        else if (mode == "transport3d" && argc > 2)
+            transport3d(specs, argc > 3 ? std::atoi(argv[3]) : 32, argc > 4 ? std::atof(argv[4]) : 0.4);
         else if (mode == "curvilinear" && argc > 4)
             curvilinear(argv[2], argv[3], test::split_specs(argv[4]), argc > 5 ? std::atoi(argv[5]) : 64,
                         argc > 6 ? std::atof(argv[6]) : 0.4);
-        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...] | curvilinear <geometry> <form> <specs> [N] [cfl]\n", argv[0]);
+        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...] | curvilinear <geometry> <form> <specs> [N] [cfl] | transport3d <specs> [N] [cfl]\n", argv[0]);
     }
     PetscFinalize();
     return 0;

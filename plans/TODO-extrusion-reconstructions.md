@@ -624,6 +624,21 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    (15-17%) is not a matter of candidates or rules; TENO on sectors halves
    the undershoot; fixed-epsilon Z/TENO multi-resolution blocks are
    bounded but clip extrema (L1 11-34% worse).
+   *Done (7c).* As built: `Reconstruction::Limited` on `Block` is the
+   linear least-squares polynomial of the 3^n block (exact on the cell)
+   limited by `BlockLimiter` {`BarthJespersen` (default), `Venkatakrishnan`
+   (`venkatakrishnan_k`, epsilon^2 = K^3 times the domain mean of the
+   squared neighbour differences), `MultiDimensional` (MLP-u1,
+   vertex-local bounds)}, phi the minimum over the 2^n vertices;
+   wall vertices of shifted blocks are not limited; frozen weights and the
+   product correction 2 phi G_t as for the pencils. MP5 and PPM and
+   Limited on `Directional` or `Sector` throw `TypeError`. The study driver
+   gained `transport3d` (LeVeque's 3D swirl, J.5). Study:
+   `run_limited_blocks.sh`, `FINDINGS.md` section 7c: Barth-Jespersen and
+   MLP blocks bounded in 2D and 3D without face bounds; more diffusive than
+   MC pencils on Cartesian grids (L1 +10% 2D, +27% 3D), better on the
+   jittered vertex grid (0.564 against 0.655); Venkatakrishnan and MLP are
+   removal candidates; WENO5 blocks in 3D cost 9 times the pencils.
 8. **Exact Jacobians** for the differentiable rules and their transposes
    (H); implicit benchmarks J.6.
 9. **Conclusions:** the comparison table and recommendations in the docs,

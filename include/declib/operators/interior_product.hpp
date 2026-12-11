@@ -174,7 +174,13 @@ enum class Reconstruction {
      * where the centres come from the cell extents. Where one neighbour lies
      * beyond a wall the slope is the one-sided slope towards the other (the
      * linear extrapolation, as the WENO3 candidate that remains there).
-     * Pencil stencils only.
+     *
+     * On ExtrusionStencil::Block the reconstruction is multi-dimensional:
+     * the linear polynomial \f$a_C + \nabla a \cdot x\f$ in the index
+     * coordinates of the upwind cell \f$C\f$, exact on \f$C\f$ and fitted in
+     * the least-squares sense to the other cells of the \f$3^n\f$ block,
+     * with its gradient limited by the factor of ReconstructionOptions::block_limiter
+     * (BlockLimiter). Not on Directional or Sector (TypeError).
      */
     Limited,
     /**
@@ -231,6 +237,36 @@ enum class SlopeLimiter {
     /// The larger in magnitude of \f$\operatorname{minmod}(2 s_-, s_+)\f$ and \f$\operatorname{minmod}(s_-, 2 s_+)\f$
     /// (Roe): the most compressive.
     Superbee
+};
+
+/**
+ * @brief The gradient limiter of Reconstruction::Limited on ExtrusionStencil::Block.
+ *
+ * The gradient \f$\nabla a\f$ of the linear least-squares polynomial of the
+ * \f$3^n\f$ block around the upwind cell \f$C\f$ is scaled by
+ * \f$\phi = \min_v \phi_v \in [0, 1]\f$ over the \f$2^n\f$ vertices
+ * \f$x_v\f$ of \f$C\f$, with the increments
+ * \f$\Delta_v = \nabla a \cdot (x_v - x_C)\f$ and the bound
+ * \f$\Delta^+_v = M_v - a_C\f$ for \f$\Delta_v > 0\f$, \f$m_v - a_C\f$
+ * for \f$\Delta_v < 0\f$. The densities read are the reference ones.
+ * Every limiter keeps \f$\phi = 1\f$ on linear data away from extrema.
+ */
+enum class BlockLimiter {
+    /// Barth and Jespersen (AIAA paper 89-0366, 1989): \f$\phi_v = \min(1, \Delta^+_v / \Delta_v)\f$ with
+    /// \f$M_v, m_v\f$ the largest and smallest densities of the \f$3^n\f$ block. Face values stay in the
+    /// range of the block.
+    BarthJespersen,
+    /// Venkatakrishnan (J. Comput. Phys. 118, 1995): the smooth
+    /// \f$\phi_v = ((\Delta^{+2} + \varepsilon^2) \Delta + 2 \Delta^2 \Delta^+) /
+    /// (\Delta (\Delta^{+2} + 2 \Delta^2 + \Delta^+ \Delta + \varepsilon^2))\f$ with the bounds of BarthJespersen
+    /// and \f$\varepsilon^2 = K^3 s\f$, \f$K\f$ = ReconstructionOptions::venkatakrishnan_k and \f$s\f$ the
+    /// domain mean of the squared differences of neighbouring densities (scale invariant); less clipping at smooth
+    /// extrema, small overshoots.
+    Venkatakrishnan,
+    /// The multi-dimensional limiting process of Park, Yoon and Kim (J. Comput. Phys. 229, 2010), MLP-u1:
+    /// BarthJespersen with \f$M_v, m_v\f$ over the \f$2^n\f$ cells sharing the vertex \f$v\f$, so every vertex
+    /// value stays in the range of its own cells.
+    MultiDimensional
 };
 
 /**
@@ -372,7 +408,12 @@ struct ReconstructionOptions {
     /// The share \f$\gamma_{Lo}\f$ of the central parabola in the weight of the parabolas (WenoAO and
     /// CentralWenoZ), in \f$(0, 1)\f$; 0 (default) gives 0.85 (WenoAO) and 0.5 (CentralWenoZ).
     Real linear_weight_low = 0;
-    SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;  ///< The slope limiter of Reconstruction::Limited.
+    /// The slope limiter of Reconstruction::Limited on pencil stencils.
+    SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;
+    /// The gradient limiter of Reconstruction::Limited on ExtrusionStencil::Block.
+    BlockLimiter block_limiter = BlockLimiter::BarthJespersen;
+    /// \f$K > 0\f$ of BlockLimiter::Venkatakrishnan (\f$\varepsilon^2 = K^3 s\f$); larger values clip less.
+    Real venkatakrishnan_k = 1;
     /// MP-WENO (Balsara and Shu, J. Comput. Phys. 160, 2000): after the rule of Reconstruction::WENO, TENO or
     /// AdaptiveOrder, clip the face value into the monotonicity-preserving interval of Reconstruction::MP5 (on
     /// uniform cells where -2..2 is available; elsewhere the rule's value stands).

@@ -1106,6 +1106,21 @@ class SlopeLimiter(enum.Enum):
     """Roe's superbee, the most compressive."""
 
 
+class BlockLimiter(enum.Enum):
+    """The gradient limiter of :attr:`Reconstruction.LIMITED` on :attr:`ExtrusionStencil.BLOCK`: the gradient of
+    the linear least-squares polynomial of the :math:`3^n` block is scaled by the smallest factor over the
+    vertices of the upwind cell. Mirror of :cpp:enum:`declib::BlockLimiter`."""
+
+    BARTH_JESPERSEN = "barth_jespersen"
+    """The limiter of Barth and Jespersen (1989) with the bounds of the whole block, so face values stay in
+    its range."""
+    VENKATAKRISHNAN = "venkatakrishnan"
+    """Venkatakrishnan (1995), the smooth form with :math:`\\varepsilon^2 = K^3 s` (``venkatakrishnan_k``)."""
+    MULTI_DIMENSIONAL = "mlp"
+    """The multi-dimensional limiting process MLP-u1 of Park, Yoon and Kim (2010), with the bounds of the
+    cells sharing each vertex."""
+
+
 class WenoWeights(enum.Enum):
     """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`.
 
@@ -1209,7 +1224,11 @@ class ReconstructionOptions:
         :math:`\\gamma_{Lo}`, the central parabola's share (WENO-AO, CWENO-Z) in :math:`[0, 1)`; 0 gives 0.85
         (WENO-AO) and 0.5 (CWENO-Z).
     limiter : SlopeLimiter
-        The slope limiter of :attr:`Reconstruction.LIMITED`.
+        The slope limiter of :attr:`Reconstruction.LIMITED` on pencil stencils.
+    block_limiter : BlockLimiter
+        The gradient limiter of :attr:`Reconstruction.LIMITED` on :attr:`ExtrusionStencil.BLOCK`.
+    venkatakrishnan_k : float
+        :math:`K > 0` of :attr:`BlockLimiter.VENKATAKRISHNAN`; larger values clip less.
     monotonicity_preserving : bool
         MP-WENO (Balsara and Shu 2000): clip the face value of a family into the monotonicity-preserving
         interval of MP5. See :cpp:member:`declib::ReconstructionOptions::monotonicity_preserving`.
@@ -1224,7 +1243,8 @@ class ReconstructionOptions:
                  teno_steepness: float = 4.0, adaptive_cutoff: bool = False,
                  adaptive: AdaptiveOrderScheme = AdaptiveOrderScheme.WENO_AO, linear_weight_high: float = 0.0,
                  linear_weight_low: float = 0.0, limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL,
-                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0):
+                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0,
+                 block_limiter: BlockLimiter = BlockLimiter.BARTH_JESPERSEN, venkatakrishnan_k: float = 1.0):
         if order not in (3, 5, 6, 7, 8):
             raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 7, 8 (TENO) "
                              "and 5 (adaptive order)")
@@ -1256,6 +1276,10 @@ class ReconstructionOptions:
             raise ValueError("linear_weight_low must be in [0, 1)")
         if not mp_alpha > 0:
             raise ValueError("mp_alpha must be positive")
+        if not venkatakrishnan_k > 0:
+            raise ValueError("venkatakrishnan_k must be positive")
+        if venkatakrishnan_k != 1 and block_limiter != BlockLimiter.VENKATAKRISHNAN:
+            raise ValueError("venkatakrishnan_k applies to BlockLimiter.VENKATAKRISHNAN only")
         self.order = order
         self.weights = weights
         self.z_power = z_power
@@ -1274,6 +1298,8 @@ class ReconstructionOptions:
         self.limiter = limiter
         self.monotonicity_preserving = monotonicity_preserving
         self.mp_alpha = mp_alpha
+        self.block_limiter = block_limiter
+        self.venkatakrishnan_k = venkatakrishnan_k
 
     def _teno_options(self) -> bool:
         return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
@@ -1568,8 +1594,15 @@ class ExtrusionScheme:
         if recon.mp_alpha != 4 and not (reconstruction == Reconstruction.MP5 or (
                 reconstruction in _FAMILIES and recon.monotonicity_preserving)):
             raise ValueError("mp_alpha applies to Reconstruction.MP5 and the MP clip only")
-        if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL:
-            raise TypeError("the limited reconstructions run on pencil stencils only")
+        block_limited = reconstruction == Reconstruction.LIMITED and stencil == ExtrusionStencil.BLOCK
+        if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL and not block_limited:
+            raise TypeError("MP5 and PPM run on pencil stencils, Reconstruction.LIMITED on pencils and blocks")
+        if block_limited and recon.limiter != SlopeLimiter.MONOTONIZED_CENTRAL:
+            raise ValueError("limiter applies to pencils; on blocks block_limiter chooses the limiter")
+        if recon.block_limiter != BlockLimiter.BARTH_JESPERSEN and not block_limited:
+            raise ValueError("block_limiter applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
+        if recon.venkatakrishnan_k != 1 and not block_limited:
+            raise ValueError("venkatakrishnan_k applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
         self.stencil = stencil
         self.indicators = indicators
         self.reconstruction = reconstruction
@@ -1588,7 +1621,8 @@ class ExtrusionScheme:
     def name(self) -> str:
         """``extrusion-<reconstruction>`` (``extrusion-weno<order>-<weights>`` for the WENO family,
         ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5``, ``-cweno-z5``, ``-weno-zq5`` or
-        ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>``, ``extrusion-mp5`` and
+        ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>`` (on blocks
+        ``limited-barth-jespersen``, ``limited-venkatakrishnan[-k<K>]`` or ``limited-mlp``), ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
@@ -1610,6 +1644,9 @@ class ExtrusionScheme:
     def _recon_name(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._name(_FAMILIES[self.reconstruction])
+        if self.reconstruction == Reconstruction.LIMITED and self.stencil != ExtrusionStencil.PENCIL:
+            s = "limited-" + self.recon.block_limiter.value.replace("_", "-")
+            return s + (f"-k{self.recon.venkatakrishnan_k:g}" if self.recon.venkatakrishnan_k != 1 else "")
         if self.reconstruction == Reconstruction.LIMITED:
             return "limited-" + self.recon.limiter.value.replace("_", "-")
         if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
@@ -1619,6 +1656,9 @@ class ExtrusionScheme:
     def _recon_spec(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._spec(_FAMILIES[self.reconstruction])
+        if self.reconstruction == Reconstruction.LIMITED and self.stencil != ExtrusionStencil.PENCIL:
+            s = "limited:" + self.recon.block_limiter.value
+            return s + (f":k={self.recon.venkatakrishnan_k!r}" if self.recon.venkatakrishnan_k != 1 else "")
         if self.reconstruction == Reconstruction.LIMITED:
             return "limited:" + self.recon.limiter.value
         if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
