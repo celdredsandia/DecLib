@@ -297,7 +297,9 @@ every scheme that takes a material, positive definite by construction), an
 energy density of a functional, or a source term, with tangent, adjoint and
 second-order products in the parameters and the inputs. libtorch is an
 optional dependency in a target of its own. Training stays in the codes
-built on the library. Its open questions are in its section N.
+built on the library. The plan also adds `Restriction`, the exact
+restriction of cochains between nested grids, which training on
+coarsened reference data needs. Its open questions are in its section N.
 
 ## Natural conditions on forms hosted on the dual complex
 

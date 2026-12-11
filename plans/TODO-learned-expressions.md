@@ -208,8 +208,20 @@ plan's G.3), so one PETSc vector:
 - the covector `thetabar` of an adjoint product is the sum over ranks of
   the per-rank contributions, one `MPI_Allreduce` of `P` numbers.
 
+**Layout.** `theta` is the concatenation of the model's parameter
+tensors, and the model description lists them: for each tensor its name,
+its shape and its offset in `theta`, in order, contiguous, without gaps,
+each stored row-major. The layout is fixed for the life of a model, is
+saved with it (G.7), and holds for `thetabar` and for every direction in
+`theta` as well. A downstream optimizer that preconditions by tensor
+shape (Shampoo, SOAP) or sets options per tensor (weight decay on
+weights and not on biases) wraps each block as a shaped view of the
+vector without copying it. `Model::parameter_layout()` returns the list
+(section I). GEMINA-DEC's plan asks for this (N.23).
+
 A model whose parameters are one value per site (C.6, `FieldModel`) keeps
-them in an ordinary form space instead.
+them in an ordinary form space instead. Its layout has one entry that
+says so; it is distributed and has no tensor view.
 
 ### C.5 The node
 
@@ -672,9 +684,17 @@ as deprecated.
 The PETSc vector of the `GlobalSpace` leaf is the truth. `TorchModel`
 copies it into the module's parameters when the leaf's state changes
 (`torch::nn::utils::vector_to_parameters`) and writes `thetabar` back
-after the reduction over ranks. The order of the flat vector is that of
-`named_parameters()`, recorded in the model description and saved with
-it. Initial values come from a seed (the same on every rank) or a file.
+after the reduction over ranks. The layout of C.4 is that of
+`named_parameters()`: the names are libtorch's keys (`layers.0.weight`),
+the shapes those of the tensors, the offsets their running sum, and
+each block is the tensor flattened row-major, which is what
+`parameters_to_vector` produces. A head with parameters of its own (the
+raw weights `V` behind `W = softplus(V)` of the convex network) lists
+the raw tensors, since those are what is trained. An `AnalyticModel`
+names its parameters when it is built. Initial values come from a seed
+(the same on every rank) or a file; loading parameters whose saved
+layout differs from the model's throws, naming the first tensor that
+differs.
 
 ### G.4 Data: Kokkos and PETSc to libtorch and back
 
@@ -735,8 +755,9 @@ counts with a relative tolerance of `1e-12` and not bit for bit.
 `theta` is a form of a `GlobalSpace` and goes through `CheckpointFile`
 like any form. The model description (backend, architecture options or
 the hash of the exported file, head, normalization, precision, libtorch
-version) is stored as attributes next to it, and is part of the node's
-name and cache key.
+version, and the parameter layout of C.4: name, shape and offset of
+every tensor) is stored as attributes next to it, and is part of the
+node's name and cache key.
 
 ## H. Fit with the kernel plan
 
@@ -777,7 +798,9 @@ public:
     Head head() const;                          // with its bounds
     Differentiability differentiability() const;
     Precision precision() const;
-    void get_parameters(Vec theta) const;       // flat order documented and saved
+    struct ParameterTensor { std::string name; std::vector<PetscInt> shape; PetscInt offset; };
+    std::vector<ParameterTensor> parameter_layout() const;   // contiguous blocks of theta, row-major, saved
+    void get_parameters(Vec theta) const;
     void set_parameters(Vec theta);
     // batched products on N sites, in the memory space of the forms
     void evaluate(Batch f, Batch y) const;
@@ -850,14 +873,21 @@ Without libtorch (every CI job):
 - gradient checks of small complete problems: a coefficient in a Poisson
   problem (diagonal and Galerkin stars), a learned energy against finite
   differences, a flux-form source that conserves its total for random
-  parameters.
+  parameters;
+- the parameter layout: blocks contiguous and covering `theta`, the
+  round trip through a file, a load with a different layout refused;
+- `Restriction` (L.2): `R d = d R` to round-off for every degree, totals
+  of `n`-forms preserved, the restricted de Rham map of a field equal to
+  its de Rham map on the coarse grid, walls and natural data, the
+  refusals, fine and coarse grids on different partitions.
 
 With libtorch (one CI job, CPU):
 
 - `TorchModel` against an `AnalyticModel` of the same perceptron with the
   same weights, value and all products, to round-off;
-- derivative checks to order 3, the round trip of `theta`, invariance
-  under the rank count, save and load, the export routes, single
+- derivative checks to order 3, the round trip of `theta`, shaped views
+  built from the layout equal to the module's `named_parameters()`,
+  invariance under the rank count, save and load, the export routes, single
   precision at its own tolerance;
 - pytest with `torch`: `PythonModel`, `export`, `as_torch_function`
   (its backward against `torch.autograd.gradcheck`).
@@ -875,6 +905,9 @@ runs a few optimizer steps and checks that its loss falls.
 - The differentiation page of the differentiation plan: the rules of F.1.
 - `products.rst` or the page that holds `ProxyReconstruction`:
   `ProxyDiscretization`.
+- `structured-grids.rst`: nested grids and `Restriction`, with a diagram
+  of the cells that are summed for each degree and of the odd-ratio rule
+  on the dual complex.
 - Installation: `DECLIB_ENABLE_TORCH`, versions, devices, threads.
 - `AGENTS.md`: rows for `include/declib/learn/`, `src/learn/`, the rule
   that libtorch headers stay in the bridge.
@@ -882,6 +915,8 @@ runs a few optimizer steps and checks that its loss falls.
   status list, examples in `examples/` (C++ and Python).
 
 ## L. What downstream codes rely on, and what stays with them
+
+### L.1 Interfaces
 
 Provided here, and written against by GEMINA-DEC's plan:
 
@@ -895,12 +930,70 @@ Provided here, and written against by GEMINA-DEC's plan:
 - static nodes as cut points of `adjoint` and `tangent`;
 - `differentiability()` and `derivative_quality()` through learned nodes,
   to refuse or flag a sensitivity run;
-- saving and loading of parameters and model descriptions.
+- saving and loading of parameters and model descriptions;
+- the parameter layout of C.4 (name, shape and offset of every tensor),
+  for optimizers that work on shaped tensors;
+- `Restriction` between nested grids (L.2), for reference data from a
+  finer run.
 
-Staying downstream: data sets and observation operators, losses and
-regularization, the adjoint of the time integration and its trajectory,
-the optimizer and its schedule, batches of runs, and the configuration
-language for all of it.
+### L.2 Restriction of cochains between nested grids
+
+Training against a finer simulation needs its fields on the grid of the
+model being trained. The library has no grid transfer operator. This
+plan adds the one that is exact for cochains:
+
+```cpp
+auto R = Restriction::create(fine_space, coarse_space);   // LinearOperator between two manifolds
+```
+
+- **Nested grids.** Same domain, periodicity, grid mapping and
+  orientation; every coarse vertex is a fine vertex, with an integer
+  ratio per axis (the ratios may differ between axes). The test is the
+  one `Material::from_form` already uses for a coefficient given on a
+  coarser mesh.
+- **Definition.** The value on a coarse `k`-cell is the sum of the fine
+  values over the fine `k`-cells that make it up; for 0-forms it is the
+  value at the coincident point. It uses orientations and no measures,
+  so it is the same on rectilinear and mapped geometries.
+- **Exact properties.** `R d = d R`, since a coarse cell is a chain of
+  fine cells and the boundary of that chain is the chain of its
+  boundary; totals of `n`-forms are preserved, so every conserved
+  integral of the fine data is that of the restricted data; and where
+  the coarse cells are unions of the fine ones as point sets, `R` maps
+  the de Rham map of a field on the fine grid to its de Rham map on the
+  coarse grid. That last property holds for rectilinear and analytic
+  geometries; with polynomial geometries the two grids interpolate the
+  map separately and it holds to the order of the geometry.
+- **Forms hosted on the dual complex.** A coarse dual cell is a union of
+  fine dual cells only when the ratio is odd, because only then are the
+  coarse cell centres fine cell centres. For odd ratios the rule above
+  applies, with the half cells at walls included in the unions. For an
+  even ratio there is no exact restriction, and building the operator
+  throws `TypeError` (N.24). A downstream code whose variables live on
+  the dual complex (the fields on dual faces of a Yee layout) therefore
+  coarsens by 3 or 5, not by 2 or 4.
+- **Boundary data.** Natural data on the extended dual boundary cells is
+  restricted by the same rule on the boundary, so a restricted form is
+  complete.
+- **Bundles and multi-forms.** Componentwise for forms valued in trivial
+  bundles, and block by block for a `MultiFormSpace`.
+- **MPI.** The two grids are partitioned independently. The operator is
+  a rectangular matrix assembled once on the host with global indices,
+  as the assembled stars are, and `apply` is a matrix-vector product.
+- **Contract.** Action, transpose, assembly, as every linear operator.
+  The transpose spreads a coarse covector over the fine cells; it is not
+  an interpolation of fields. A prolongation (coarse to fine, of some
+  order) is not planned and goes to `TODO.md`.
+
+It serves training data here; it is also the restriction a geometric
+multigrid for the Hodge Laplacian would use.
+
+### L.3 What stays downstream
+
+Data sets and observation operators, losses and regularization, the
+adjoint of the time integration and its trajectory, the optimizer and
+its schedule, batches of runs, and the configuration language for all of
+it.
 
 ## M. Order of work
 
@@ -926,7 +1019,8 @@ Each step is its own pull request on a new branch, run on Chris's go.
    leaves, `learn::Model`, `learned()` with its rules to order 3,
    `AnalyticModel`, `FieldModel`, the coefficient heads, the local
    Jacobian, static nodes and cut points, `theta` in a `GlobalSpace`
-   (from the differentiation plan's step 6, or brought forward).
+   (from the differentiation plan's step 6, or brought forward), the
+   parameter layout in the model description.
 4. **The libtorch backend.** The CMake option and `declib_learn`,
    `TorchModel` with the built-in perceptron, batches, precision, MPI,
    saving, the CI job, the installation page.
@@ -943,12 +1037,17 @@ Each step is its own pull request on a new branch, run on Chris's go.
    stars for state-dependent coefficients; lowering of the new nodes in
    the kernel plan's compiler; networks as kernels if step 1 says so;
    star-point sites for static fields with high-order stars.
-9. **Wrap-up.** The documentation page completed, examples, the
-   `README.md` status, remaining items in `TODO.md`, this file deleted.
+9. **Restriction between nested grids.** `Restriction` (L.2) with its
+   contract tests, its Python mirror and its section in the user guide.
+10. **Wrap-up.** The documentation page completed, examples, the
+    `README.md` status, remaining items in `TODO.md`, this file deleted.
 
 Steps 2 and 3 are independent of each other. Step 4 needs 3; steps 5 and
 6 need 3 (and 4 for their libtorch tests); step 7 needs 4; step 8 needs
-the kernel plan's steps 1 to 3 and the MGD plan's step 4b.
+the kernel plan's steps 1 to 3 and the MGD plan's step 4b. Step 9
+depends on nothing else in this plan or in the two open plans and can
+run at any time; GEMINA-DEC needs it for training on coarsened reference
+data.
 
 What each downstream use can start on: a static material in an elliptic
 or Maxwell problem after steps 2 to 4; data-driven Hamiltonians after
@@ -1079,5 +1178,21 @@ step 5; pointwise forcings after step 4 and flux-form ones after step 6.
 22. **Names.** Namespace `declib::learn`, `learn::Model`, `learned()`,
     `MaterialHodgeStar`, `ProxyDiscretization`, `Sites`, `Head`,
     `DECLIB_ENABLE_TORCH`, target `DecLib::learn`, page
-    `learned-components.rst`.
+    `learned-components.rst`, `Restriction`.
     *Recommended: as written.*
+23. **Parameter layout.** The model description lists every parameter
+    tensor with its name, shape and offset in `theta` (C.4), fixed for
+    the life of the model and saved with it, so that downstream
+    optimizers can take shaped views of the control vector?
+    *Recommended: yes. GEMINA-DEC's plan needs it for Shampoo and SOAP,
+    it costs a list of a few entries, and it makes parameter files
+    self-describing.*
+24. **Restriction between nested grids.** Add the exact cochain
+    restriction of L.2 as step 9, for any integer ratio on the primal
+    complex and odd ratios on the dual complex, and refuse even ratios
+    there; or also offer an approximate restriction (half weights for
+    the fine dual cells a coarse dual face cuts) for even ratios?
+    *Recommended: exact only. An approximate restriction no longer
+    commutes with d or preserves totals cell by cell, which is the
+    reason to restrict cochains at all, and an odd ratio is always
+    available. No prolongation for now.*
