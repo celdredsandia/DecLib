@@ -617,6 +617,31 @@ struct ExtrusionOptions {
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
     /// @brief Order and parameters of the reconstruction families (Reconstruction::WENO and Reconstruction::TENO).
     ReconstructionOptions recon = {};
+    /**
+     * @brief The geometric carrier: on a mapped geometry, reconstruct physical densities and move them with the
+     *        physical flux (scalar \f$n\f$-forms).
+     *
+     * By default the extrusion runs on the reference grid: it reconstructs the reference densities
+     * \f$\alpha_c / |\hat c|\f$ and moves them with the reference velocity \f$J^{-1} X\f$ (a flux \f$F\f$ divided
+     * by \f$\det J\f$ at the face centre). A uniform physical density \f$c\f$ then has reference densities
+     * \f$c\,|c| / |\hat c|\f$ that vary with \f$\det J\f$, and its face values differ from \f$c \det J_f\f$ by
+     * the reconstruction error of \f$\det J\f$: on a jittered grid every upwind-biased rule loses the uniform
+     * state by \f$O(1)\f$. With the geometric carrier the scheme reconstructs the ratio of \f$\alpha\f$ to the
+     * volume form, the physical density \f$\sigma_c = \alpha_c / |c|\f$ (\f$|c|\f$ the cell integral of 1, the
+     * de Rham map of the unit density, exterior cells beyond walls too), and the carrier's face value is the
+     * \f$\det J\f$ the flux conversion divides by: the face value is \f$\hat\sigma_f\f$ times the physical flux
+     * through the face, the flux itself for a flux velocity and \f$\operatorname{adj} J\, X = \det J\,
+     * J^{-1} X\f$ integrated over the face for a vector velocity. Every reconstruction keeps a uniform
+     * \f$\sigma\f$ exactly, so \f$\alpha = c\, |c|\f$ under a discretely divergence-free flux
+     * (\f$d F = 0\f$) is steady to round-off for every rule, and limiters and bounds act on the physical
+     * density. The formal order is that of the rule on a smooth map, as without it.
+     *
+     * Changes nothing on rectilinear geometries or for forms of degree below \f$n\f$ (they keep the reference
+     * path). On forms hosted on the dual complex of a grid with a non-periodic axis (cut cells) it is not
+     * implemented yet (InteriorProduct::create throws TypeError). Supplied face values of an offset reference
+     * and limiters with an offset reference on a mapped geometry need it (they are physical face densities).
+     */
+    bool geometric_carrier = false;
 };
 
 /**
@@ -858,8 +883,8 @@ public:
      *        \f$\alpha \ne 4\f$), and `-eps<epsilon>` for EpsilonScale::Fixed; `extrusion-limited-<limiter>`
      *        (`minmod`, `van-leer`, `mc`, `koren`, `superbee`), `extrusion-mp5` (then `-alpha<alpha>`) or
      *        `extrusion-ppm`; with `-u4` or `-u6` appended for a velocity order above 2,
-     *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
-     *        block stencils.
+     *        `-tanh` or `-algebraic` for a smooth upwind switch, `-block` or `-directional` for
+     *        block stencils, and `-geometric` for the geometric carrier.
      */
     [[nodiscard]] std::string name() const override;
     [[nodiscard]] bool supports(VectorRepresentation x, const FormType& form,

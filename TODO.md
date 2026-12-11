@@ -601,7 +601,7 @@ respect the balance, and a documented way to set discrete equilibria (the
 de Rham map of a continuous rest state is not one, which is why
 GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
 reconstruction). Its section N defaults are the working decisions. Steps 1
-to 4 are in: offset references (`ReferenceState` with centered faces of
+to 4 and the mapped-grid part of step 5 are in: offset references (`ReferenceState` with centered faces of
 order 2, 4 or 6, `ReferenceState::face_order`, with the centered
 reconstructions of order 4 and 6, `ExtrusionOptions::centered_order`) on
 `InteriorProduct` and `LieDerivative`, ratio references
@@ -612,7 +612,11 @@ and hydrostatic columns, the results in `tools/studies/well-balanced-weno/`
 and `examples/hydrostatic_balance`, and limiters with a reference
 (`FaceBound::Positive` with an offset reference, the hydrostatic
 reconstruction; finite bounds of a ratio reference; `n`-forms on pencils
-without cut cells; the shore and bounded-ratio cases of the study). Not
+without cut cells; the shore and bounded-ratio cases of the study), and on
+mapped grids the geometric carrier (`ExtrusionOptions::geometric_carrier`:
+physical densities moved by the physical flux, uniform states exact for
+every rule; supplied faces and limiters of offset references there) with
+the uniform-state and mountain cases of the study. Not
 yet: limiters with a reference on other degrees, on forms with cut cells
 and on blocks; partially dry cells (a shore inside a cell: the face rule
 keeps positivity and the lake at rest, not the sub-cell shoreline; the
@@ -620,8 +624,10 @@ study's wet/dry momentum switch lives in the driver); a ratio reference
 with infinite bounds is not limited (unlike a plain mixing ratio, so the
 default keeps the rule's order); local ratio bounds see one neighbour at a
 wall, so a monotone reference ratio counts as an extremum next to it;
-mapped grids (step 5; supplied faces of an offset reference throw
-on mapped geometries), Lie derivatives with a reference on forms with cut
+the ratio form on block stencils (the rest of step 5: it needs the block
+mixing ratios of step 7a of the reconstruction plan), the geometric carrier
+on forms with cut cells (dual-hosted n-forms with walls) and with block
+stencils measured, Lie derivatives with a reference on forms with cut
 cells or with the adjoint fiber term, supplied faces on forms with cut
 cells, a moving (time-dependent) Euler test in the study, and a fused
 kernel if the cost of the second interior product matters (it doubles the

@@ -330,3 +330,121 @@ domain only): balance where the reference is monotone or global, bounds
 everywhere, and the unbounded reference's accuracy. On shallow water with
 dry land use `FaceBound::Positive`; the reference -b then gives the
 hydrostatic face depths, and the bound keeps them nonnegative.
+
+## 5. Mapped grids (`run_mapped.sh`, `results/mapped/`)
+
+On a mapped geometry the kernel reconstructs in reference space: the cell
+density is `a / |c_hat|` (reference measures) and the face value is
+multiplied by the reference flux `F / (|f_hat| det J_f)`. A physically
+uniform state `a = s |c|` then has reference densities `s det J` that vary
+from cell to cell, and the divergence of its flux under a divergence-free
+`F` is not zero: every upwind-biased rule loses it (the free-stream problem
+of section 7 of the extrusion study). The geometric carrier
+(`ExtrusionOptions::geometric_carrier`, scalar n-forms) divides by the
+physical cell integrals of 1 instead and multiplies by the physical flux
+(`F` itself for flux velocities, `adj J X` for vector velocities), so the
+face value is `sigma_f F` with `sigma` the physical density: a uniform
+`sigma` gives `sigma F` on every face and `d(sigma F) = sigma dF = 0` for
+every rule, stencil and bound. On rectilinear grids it changes nothing
+(bitwise, `GeometricCarrier.RectilinearUnchanged`).
+
+### 5.1 Uniform states and transport (`uniform`)
+
+2D, N x N cells, three grids: `perturbed` (the analytic periodic map
+`x_a = xi_a + 0.1 sin(2 pi xi_1) sin(2 pi xi_2)`), `polynomial1` (its degree-1 interpolant: det J jumps across
+cells) and `terrain` (the terrain-following map
+`z = eta + b(x) (1 - eta / H)` over the mountain `b = 0.25 exp(-(sin(pi (x
+- 1/2)) / 0.15)^2)`, walls at the ground and the lid). Residual
+`max |d i_F a| / max |i_F a|` of `a = 1.3 x` the cell integrals of 1 under
+`F = d psi`; on the periodic grids transport of a smooth bump of physical
+density by the velocity (1, 1/2) for one period (SSP-RK3, CFL 0.2): L1
+error of the physical density, and the drift `max |sigma - 1.3|` of the
+uniform state under the same flux.
+
+| grid / rule | res ref, N = 32 / 64 | res geo | L1 ref, N = 64 | L1 geo | drift ref | drift geo |
+|---|---|---|---|---|---|---|
+| perturbed upwind | 2.2e-2 / 5.4e-3 | 4e-16 | 1.83e-2 | 6.01e-3 | 5.1e-2 | 9e-16 |
+| perturbed WENO3 | 1.5e-3 / 1.1e-4 | 6e-16 | 3.10e-3 | 3.78e-3 | 7.4e-4 | 4e-15 |
+| perturbed WENO5 | 3.3e-4 / 4.0e-5 | 4e-16 | 1.44e-3 | 1.52e-3 | 2.4e-4 | 7e-15 |
+| perturbed WENO5-Z (eps 1e-40) | 3.2e-4 / 4.0e-5 | 6e-16 | 9.56e-4 | 9.98e-4 | 2.3e-4 | 6e-15 |
+| perturbed TENO6 | 3.2e-4 / 4.0e-5 | 6e-16 | 8.58e-3 | 1.36e-3 | 3.2e-4 | 3e-14 |
+| perturbed MC | 3.9e-4 / 4.4e-5 | 4e-16 | 3.52e-3 | 2.62e-3 | 1.2e-2 | 1e-15 |
+| perturbed MP5 | 3.2e-4 / 4.0e-5 | 7e-16 | 9.90e-4 | 6.47e-4 | 2.3e-4 | 2e-15 |
+| perturbed PPM | 3.3e-4 / 4.0e-5 | 4e-16 | 6.20e-3 | 1.09e-3 | 4.8e-3 | 9e-16 |
+| polynomial1 WENO5 | 4.3e-6 / 6.7e-8 | 7e-16 | 1.43e-3 | 1.52e-3 | 1.4e-7 | 7e-15 |
+| polynomial1 TENO6 | 1e-14 / 2e-14 | 5e-16 | 8.50e-3 | 1.36e-3 | 4e-9 | 3e-14 |
+| polynomial1 MC | 6.7e-4 / 8.2e-5 | 4e-16 | 3.55e-3 | 2.62e-3 | 1.2e-2 | 1e-15 |
+| terrain upwind / MC / PPM | 3.7e-2 / 1.1e-2 (PPM 6.1e-3) | 3e-16 | | | | |
+| terrain WENO5 | 6.8e-3 / 8.8e-4 | 5e-16 | | | | |
+| terrain WENO5-Z / MP5 | 5.9e-3 / 2.3e-4 | 4e-16 | | | | |
+| terrain TENO6 | 3.8e-3 / 8.5e-5 | 5e-16 | | | | |
+
+(All rows in `results/mapped/uniform-{32,64}.txt`.)
+
+- With the geometric carrier the uniform state is kept to round-off by
+  every rule on every grid, also during transport (drift 1e-15 to 3e-14).
+  Without it the residual is a truncation error: second order for upwind,
+  MC and PPM, third to fifth for the WENO family; on the terrain grid it
+  is 1e-2 (upwind) to 1e-4 (TENO6) at 64 cells.
+- On the degree-1 grid the WENO weights come from physical densities
+  (`IndicatorSpace::Auto`, section 7a of the extrusion study), so a uniform
+  state gets nearly linear weights and the residual is the linear
+  reconstruction's truncation error of `s det J` (TENO6 even 1e-14,
+  not explained); the limiters (MC, PPM) read reference
+  densities and see the det J jumps.
+- Transport: the carrier is 3x better for upwind, 6x for TENO6 and PPM,
+  25-35% better for MC and MP5, and 5-20% worse for WENO3/5/5-Z. TENO6 and
+  PPM without the carrier treat the det J variation as structure (cutoff
+  and extremum clipping); with it they are among the best rules (TENO6
+  1.36e-3, PPM 1.09e-3, MP5 6.5e-4, the best).
+- At CFL 0.4 MP5 and TENO6 with the carrier amplify round-off on exactly
+  uniform data (MP5 blew up at N = 64, TENO6 drifted 2.5e-8): MP5 with
+  `mp_alpha = 4` needs CFL <= 0.2 (its stability bound), and the anti-
+  dissipative TENO6 seeds grow from 1e-16. At CFL 0.2 both are clean; the
+  driver's default CFL is 0.2.
+
+### 5.2 Atmosphere at rest over a mountain (`mountain`)
+
+Compressible Euler in the collocated Lie-Poisson form of `column`
+(section 2), on the terrain-following grid of [0, 20 km] x [0, 10 km]
+(2N x N cells, periodic in x, walls at the ground and the lid) over a
+mountain of 1 km. Isothermal and stable (constant Brunt-Vaisala
+frequency) states, cells from the centre values (the value at the image
+of the reference centre times the cell integral of 1) or from the de Rham
+map; `|R| / |gravity term|` over the domain for the four transports of
+the entropy density (none, mr, ratio, secant).
+
+| state, cells | transport | 32 x 16 | 64 x 32 | 128 x 64 |
+|---|---|---|---|---|
+| isothermal, centre | every rule, every transport | 1e-15 to 5e-15 | 2e-15 to 7e-15 | 2e-15 to 6e-15 |
+| isothermal, de Rham | none (WENO5) | 1.25e-2 | 2.98e-3 | 4.28e-4 |
+| isothermal, de Rham | secant (WENO5) | 5.75e-5 | 7.00e-6 | 9.22e-7 |
+| stable, centre | none (WENO5) | 1.04e-2 | 4.91e-3 | 2.40e-3 |
+| stable, centre | ratio (WENO5) | 5.13e-3 | 2.46e-3 | 1.21e-3 |
+| stable, centre | secant (every rule) | 2.5e-15 to 4.3e-15 | 2.4e-15 to 4.1e-15 | 3.6e-15 to 6.1e-15 |
+| stable, de Rham | none / ratio (WENO5) | 9.3e-3 | 2.2e-3 | 3.2e-4 |
+| stable, de Rham | secant (every rule) | 9e-14 to 2e-13 | 9e-15 to 2e-14 | 6e-15 to 1.3e-14 |
+
+- The supplied secant face ratios balance the stable atmosphere over the
+  mountain to round-off for every rule (centered, upwind, WENO5, WENO5-Z),
+  with cells from centre values or the de Rham map, with or without the
+  geometric carrier: both densities share each face's velocity
+  conversion, so the face ratio is the same on mapped grids as on
+  rectilinear ones. Without it the residual converges at first order
+  from centre values (second to third from the de Rham map), and the
+  centered ratio reference halves it for upwind-biased rules.
+- The isothermal state is balanced by every transport from centre values
+  (one density, uniform ratio); from the de Rham map it is not a discrete
+  rest state (the same finding as in 1D, section 2: `dB_S` is not zero),
+  and the secant only takes the residual from 1e-2 to 1e-5 to 1e-6
+  (third order).
+- The geometric carrier changes the residuals by at most 2% here: the
+  balance comes from the face ratios, which are unit-free.
+
+Recommendation: on mapped grids turn on the geometric carrier for every
+density transported by a divergence-free (or nearly so) flux; it costs
+nothing (a different table) and keeps uniform states for every rule. For
+stratified rest states use the supplied secant ratio reference as in 1D;
+it works unchanged on terrain-following grids. Supplied offset faces and
+`FaceBound` with an offset reference need the carrier on mapped grids
+(their face values are physical densities).

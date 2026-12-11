@@ -2801,9 +2801,10 @@ struct InteriorKernel::ReconStore {
 
 InteriorKernel::InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma,
                                Vec mt, std::shared_ptr<_p_Vec> jinv, std::shared_ptr<_p_Vec> owned_mx,
-                               const BlockTables* blocks, std::vector<RtEntry> recon_tables)
+                               const BlockTables* blocks, std::vector<RtEntry> recon_tables,
+                               std::shared_ptr<_p_Vec> owned_ma)
     : grid_(grid), groups_(std::move(groups)), xdm_(xdm), adm_(adm), tdm_(tdm), mx_(mx), ma_(ma), mt_(mt),
-      jinv_(std::move(jinv)), owned_mx_(std::move(owned_mx))
+      jinv_(std::move(jinv)), owned_mx_(std::move(owned_mx)), owned_ma_(std::move(owned_ma))
 {
     if (!recon_tables.empty()) {
         DECLIB_PETSC(PetscKokkosInitializeCheck());
@@ -4497,7 +4498,7 @@ Real cell_centre(const stag::AxisGrid& G, int i, bool extends, Complex complex, 
 // its components), J read from the map at the reference position of the
 // point (of the values, then of the exterior values).
 std::shared_ptr<_p_Vec> inverse_jacobian_table(const MappedGeometry& geom, const IxGrid& g, const int* slots,
-                                               Complex complex)
+                                               Complex complex, bool adjugate = false)
 {
     const int n = g.n;
     const stag::detail::LocalLayout& l = g.xl;
@@ -4530,9 +4531,13 @@ std::shared_ptr<_p_Vec> inverse_jacobian_table(const MappedGeometry& geom, const
             VecDestroy(&v);
             throw Error("interior product: singular Jacobian of the map");
         }
+        // adj J = det J J^{-1} with the geometric carrier: the physical flux density.
+        const Real det = adjugate ? stag::detail::minor_det(J.data() + q * static_cast<std::size_t>(n * n), n,
+                                                            (1u << n) - 1u, (1u << n) - 1u)
+                                  : Real(1);
         const PetscInt base = where[q];
         for (int c = 0; c < n; ++c)
-            for (int b = 0; b < n; ++b) t[3 * (base + slots[c]) + b] = inv[b * n + c];
+            for (int b = 0; b < n; ++b) t[3 * (base + slots[c]) + b] = det * inv[b * n + c];
     }
     DECLIB_PETSC(VecRestoreArray(v, &t));
     return std::shared_ptr<_p_Vec>(v, [](Vec x) { VecDestroy(&x); });
@@ -4577,11 +4582,54 @@ std::shared_ptr<_p_Vec> flux_measure_table(const MappedGeometry& geom, const IxG
     return std::shared_ptr<_p_Vec>(v, [](Vec x) { VecDestroy(&x); });
 }
 
+// The measures of the geometric carrier: a copy of the reference measures
+// `mref` with the cells of the scalar n-form alpha (slot `a_slot` of its
+// layout, `m_slot` of the measures') replaced by their cell integrals of 1 in
+// physical space, read from the de Rham map of the unit density (and its
+// exterior values beyond the walls), so that alpha / measure is the physical
+// density and alpha = c times that map is uniform exactly.
+std::shared_ptr<_p_Vec> physical_measure_table(const FormSpace& aspace, const IxGrid& g, Vec mref, int a_slot,
+                                               int m_slot)
+{
+    const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) {
+        for (auto& x : v) x = 1;
+    };
+    Form unit = aspace.from_function(one, FieldKind::Components);
+    bool open = false;
+    for (int a = 0; a < g.n; ++a)
+        if (!g.periodic[a]) open = true;
+    if (open) unit.set_exterior_values(one, FieldKind::Components);
+    Vec v;
+    DECLIB_PETSC(VecDuplicate(mref, &v));
+    DECLIB_PETSC(VecCopy(mref, v));
+    const PetscScalar *u, *ue = nullptr;
+    PetscScalar* t;
+    DECLIB_PETSC(VecGetArrayRead(unit.local_vec(), &u));
+    if (unit.exterior_vec()) DECLIB_PETSC(VecGetArrayRead(unit.exterior_vec(), &ue));
+    DECLIB_PETSC(VecGetArray(v, &t));
+    const stag::detail::LocalLayout& al = g.al;
+    for (int k = al.g0[2]; k < al.g0[2] + al.gn[2]; ++k)
+        for (int j = al.g0[1]; j < al.g0[1] + al.gn[1]; ++j)
+            for (int i = al.g0[0]; i < al.g0[0] + al.gn[0]; ++i) {
+                const int p[3] = {i, j, k};
+                if (!in_box(g.mal, p)) continue;
+                const int ia = al.index(i, j, k, a_slot);
+                const Real m = Real(u[ia]) + (ue ? Real(ue[ia]) : Real(0));
+                // Cells with neither a value nor an exterior value keep the reference measure (never read as
+                // a density).
+                if (m > 0) t[g.mal.index(i, j, k, m_slot)] = m;
+            }
+    DECLIB_PETSC(VecRestoreArray(v, &t));
+    if (ue) DECLIB_PETSC(VecRestoreArrayRead(unit.exterior_vec(), &ue));
+    DECLIB_PETSC(VecRestoreArrayRead(unit.local_vec(), &u));
+    return std::shared_ptr<_p_Vec>(v, [](Vec x) { VecDestroy(&x); });
+}
+
 } // namespace
 
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order, int upwind_switch,
-                                    Real switch_width, int stencil, int order, WeightParams weights)
+                                    Real switch_width, int stencil, int order, WeightParams weights, bool geometric)
 {
     const bool block = stencil != 0;
     const DiscreteManifold& M = aspace.manifold();
@@ -4770,13 +4818,20 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         }
         groups.push_back(grp);
     }
-    std::shared_ptr<_p_Vec> jinv, flux_measures;
+    std::shared_ptr<_p_Vec> jinv, flux_measures, physical_ma;
+    // The geometric carrier: physical densities of scalar n-forms moved by the physical flux.
+    const bool geom_on = geometric && reference && k == n && ncomp == 1;
     if (reference && velocity == VelocityVector) {
         g.convert = 1;
         jinv = inverse_jacobian_table(dynamic_cast<const MappedGeometry&>(physical), g,
-                                      xs.s[stag::detail::stratum_index(storage_of(0u, xc, n), n)], xc);
+                                      xs.s[stag::detail::stratum_index(storage_of(0u, xc, n), n)], xc, geom_on);
     }
-    if (reference && velocity == VelocityFlux) {
+    if (geom_on) {
+        const unsigned MS = storage_of((1u << n) - 1u, ac, n);
+        const int ss = stag::detail::stratum_index(MS, n);
+        physical_ma = physical_measure_table(aspace, g, fa.local_vec(), as.s[ss][0], mas.s[ss][0]);
+    }
+    if (reference && velocity == VelocityFlux && !geom_on) {
         std::vector<std::pair<unsigned, int>> strata;
         for (const auto& grp : groups)
             for (int dd = 0; dd < grp.ndir; ++dd) {
@@ -4829,9 +4884,10 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     if (family || g.irregular)
         recon_tables = make_recon_tables(g, ac == Complex::Dual ? 1 : 0, ac == Complex::Dual ? 0 : -1);
     Vec mx = flux_measures ? flux_measures.get() : fx.local_vec();
-    return InteriorKernel(g, std::move(groups), xspace.dm(), aspace.dm(), tspace.dm(), mx, fa.local_vec(),
-                          ft.local_vec(), std::move(jinv), std::move(flux_measures), tables.get(),
-                          std::move(recon_tables));
+    Vec ma = physical_ma ? physical_ma.get() : fa.local_vec();
+    return InteriorKernel(g, std::move(groups), xspace.dm(), aspace.dm(), tspace.dm(), mx, ma, ft.local_vec(),
+                          std::move(jinv), std::move(flux_measures), tables.get(), std::move(recon_tables),
+                          std::move(physical_ma));
 }
 
 } // namespace declib::detail

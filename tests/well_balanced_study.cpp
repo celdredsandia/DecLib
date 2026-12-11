@@ -13,6 +13,8 @@
 //     ./build/tests/declib_well_balanced_study transport     1 <N> <specs> [delta] [T]
 //     ./build/tests/declib_well_balanced_study shore         1 <N> <specs> [T]
 //     ./build/tests/declib_well_balanced_study bounded-ratio 1 <N> <specs>
+//     ./build/tests/declib_well_balanced_study uniform       2 <N> <specs> [CFL]
+//     ./build/tests/declib_well_balanced_study mountain      2 <N> <specs>
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp). Every spec runs without and with a reference state.
@@ -68,6 +70,7 @@
 //   and 6 (ReferenceState::face_order), errors relative to delta.
 //
 // Limiters with a reference (shore, bounded-ratio): see shore() and bounded_ratio().
+// Mapped grids (uniform, mountain): see uniform() and mountain().
 //
 // Bathymetries: bump (LeVeque's cosine bump on 1.4 < x < 1.6; a Gaussian
 // ridge in 2D), step (0.25 on 1.4 < x < 1.6), rough (0.1 plus a square
@@ -87,6 +90,7 @@
 #include <vector>
 
 #include "common.hpp"
+#include "mapped_common.hpp"
 #include "recon_spec.hpp"
 
 using namespace declib;
@@ -1280,6 +1284,264 @@ void bounded_ratio(PetscInt N, const std::vector<std::string>& specs)
         }
 }
 
+// ---------------------------------------------------------------- mapped grids: the geometric carrier
+
+namespace mapped_case {
+
+namespace mp = test::mapped;
+
+std::shared_ptr<const ExtrusionScheme> geometric(const std::string& spec, bool on)
+{
+    ExtrusionScheme::Options o;
+    test::apply_recon_spec(spec, o);
+    o.geometric_carrier = on;
+    return ExtrusionScheme::create(o);
+}
+
+// The cell integrals of 1 (with exterior values beyond walls).
+Form unit_density(const SpacePtr& V, bool walls)
+{
+    const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; };
+    Form u = V->from_function(one, FieldKind::Components);
+    if (walls) u.set_exterior_values(one, FieldKind::Components);
+    return u;
+}
+
+// The grids of the uniform-state table: the periodic perturbation of the identity (eps 0.1), its degree-1
+// interpolant (det J jumps across cells: a "jittered" grid), and the terrain-following box with walls.
+std::shared_ptr<const DiscreteManifold> grid(const std::string& name, PetscInt N, int width)
+{
+    const int n = 2;
+    const mp::Perturbed P{n, Real(0.1)};
+    if (name == "perturbed")
+        return mp::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+            o.map = P.map();
+            o.jacobian = P.jacobian();
+        }, {N, N, 1}, GridMapping::twisted_on_primal(), width);
+    if (name == "polynomial1")
+        return mp::polynomial_manifold(n, {true, true, true}, P.map(), [](auto& o) { o.degree = 1; }, {N, N, 1},
+                                       GridMapping::twisted_on_primal(), width);
+    const mp::Terrain T{n};
+    return mp::analytic_manifold(n, {true, false, true}, [&](auto& o) {
+        o.map = T.map();
+        o.jacobian = T.jacobian();
+    }, {N, N, 1}, GridMapping::twisted_on_primal(), width);
+}
+
+} // namespace mapped_case
+
+// Uniform states and transport on mapped grids, 2D, N x N cells, without and with the geometric carrier
+// (ExtrusionOptions::geometric_carrier):
+// - the residual max |d i_F alpha| / max |i_F alpha| of alpha = 1.3 times the cell integrals of 1 under the
+//   divergence-free flux F = d psi (psi vanishing at the walls), on the three grids of grid();
+// - transport of a smooth periodic bump of physical density sigma = 1 + 0.5 exp(-(sin^2(pi (x - 1/2)) +
+//   sin^2(pi (y - 1/2))) / 0.15^2) by the constant velocity (1, 1/2) on the perturbed and degree-1 grids for
+//   t = 2 (back to the start; SSP-RK3, CFL 0.2 by default): L1 error of the physical density and its drift max |sigma - 1.3|
+//   of the uniform state 1.3 under the same flux (its de Rham map, divergence free to quadrature).
+void uniform(PetscInt N, const std::vector<std::string>& specs, Real cfl)
+{
+    using namespace mapped_case;
+    PetscPrintf(PETSC_COMM_WORLD, "# uniform states on mapped grids, 2D, N = %d (ref: reference densities; geo: geometric carrier)\n"
+                "%-12s %-22s %-10s %-10s %-10s %-10s %-10s %-10s\n",
+                int(N), "grid", "recon", "res ref", "res geo", "L1 ref", "L1 geo", "drift ref", "drift geo");
+    const int width = width_of(specs);
+    for (const std::string gname : {"perturbed", "polynomial1", "terrain"}) {
+        const auto M = grid(gname, N, width);
+        const bool walls = gname == "terrain";
+        const auto V = M->space(2, Orientation::Twisted);
+        const auto XS = M->space(1, Orientation::Twisted);
+        const auto Psi = M->space(0, Orientation::Twisted);
+        const mp::Terrain T{2};
+        const Form psi = Psi->from_function([&](std::span<const Real> x, std::span<Scalar> v) {
+            if (walls) {
+                Real xi[3] = {x[0], 0, 0}, b, db[2];
+                T.bottom(xi, b, db);
+                const Real eta = (x[1] - b) / (1 - b / T.height());
+                v[0] = std::sin(test::pi * eta) * (1 + 0.5 * std::cos(2 * test::pi * x[0]));
+            } else {
+                v[0] = std::sin(2 * test::pi * x[0]) * std::cos(2 * test::pi * x[1]) + 0.3 * std::cos(2 * test::pi * x[1]);
+            }
+        });
+        const Form F = (*ExteriorDerivative::create(Psi))(psi);
+        const Form unit = unit_density(V, walls);
+        Form alpha = unit.copy();
+        alpha.scale(1.3);
+        const OpPtr dV = ExteriorDerivative::create(XS);
+        // Transport (periodic grids only): flux of the constant velocity, the bump, and the uniform state.
+        const Form U = walls ? XS->zeros() : XS->from_function([](std::span<const Real>, std::span<Scalar> v) {
+            v[0] = 1;
+            v[1] = 0.5;
+        }, FieldKind::NMinusOneForm, {12});
+        const auto bump = [](std::span<const Real> x, std::span<Scalar> v) {
+            const Real a = std::sin(test::pi * (x[0] - 0.5)), b = std::sin(test::pi * (x[1] - 0.5));
+            v[0] = 1 + 0.5 * std::exp(-(a * a + b * b) / (0.15 * 0.15));
+        };
+        const Form a0 = walls ? V->zeros() : V->from_function(bump, FieldKind::Components, {8});
+        for (const auto& spec : specs) {
+            Real res[2], l1[2] = {0, 0}, drift[2] = {0, 0};
+            for (int geo = 0; geo < 2; ++geo) {
+                const auto s = geometric(spec, geo == 1);
+                const auto ip = InteriorProduct::create(XS, V, s);
+                const Form f = (*ip)(F, alpha);
+                res[geo] = (*dV)(f).norm_max() / f.norm_max();
+                if (walls) continue;
+                const Real t_end = 2, dt0 = cfl / (Real(N) * 1.12);
+                const int steps = int(std::ceil(t_end / dt0));
+                const Real dt = t_end / steps;
+                auto rhs = [&](const Form& a) {
+                    Form r = (*dV)((*ip)(U, a));
+                    r.scale(-1);
+                    return r;
+                };
+                auto run = [&](Form a) {
+                    for (int k = 0; k < steps; ++k) {
+                        Form a1 = a.copy();
+                        a1.axpy(dt, rhs(a));
+                        Form a2 = a.copy();
+                        a2.scale(0.75);
+                        a2.axpy(0.25, a1);
+                        a2.axpy(0.25 * dt, rhs(a1));
+                        Form a3 = a.copy();
+                        a3.scale(1.0 / 3);
+                        a3.axpy(2.0 / 3, a2);
+                        a3.axpy(2.0 / 3 * dt, rhs(a2));
+                        a = std::move(a3);
+                    }
+                    return a;
+                };
+                const std::vector<Real> u = values(unit), e0 = values(a0), e1 = values(run(a0.copy())),
+                                        w1 = values(run(alpha.copy()));
+                Real area = 0;
+                for (std::size_t i = 0; i < u.size(); ++i) {
+                    l1[geo] += std::abs(e1[i] - e0[i]);
+                    area += u[i];
+                    drift[geo] = std::max(drift[geo], std::abs(w1[i] / u[i] - 1.3));
+                }
+                l1[geo] /= area;
+            }
+            PetscPrintf(PETSC_COMM_WORLD, "%-12s %-22s %-10.2e %-10.2e %-10.3e %-10.3e %-10.2e %-10.2e\n", gname.c_str(),
+                        spec.c_str(), double(res[0]), double(res[1]), double(l1[0]), double(l1[1]), double(drift[0]),
+                        double(drift[1]));
+        }
+    }
+}
+
+// The atmosphere at rest over a mountain: compressible Euler in the collocated Lie-Poisson form of column()
+// on a terrain-following grid of [0, 20 km] x [0, 10 km] (2N x N cells, periodic in x, walls at the ground
+// and the lid) over the mountain b = 1 km exp(-(sin(pi (x - 10 km) / 20 km) / 0.15)^2). States isothermal
+// and stable (constant Brunt-Vaisala frequency), cells from the centre values (the value at the image of the
+// reference centre times the cell integral of 1) and from the de Rham map, B from the physical cell
+// densities. Prints |R| / |gravity term| over the whole domain for the four transports of the second
+// density, without and with the geometric carrier.
+void mountain(PetscInt N, const std::vector<std::string>& specs)
+{
+    using namespace mapped_case;
+    PetscPrintf(PETSC_COMM_WORLD, "# atmosphere at rest over a mountain, 2D terrain-following, %d x %d: |R| / |gravity term|\n"
+                "%-12s %-22s %-8s %-10s %-10s %-10s %-10s\n",
+                int(2 * N), int(N), "state", "recon", "flux", "centre", "deRham", "centre geo", "deRham geo");
+    const Real g = 9.80616, Rd = 287.0, cp = 1004.5, kappa = Rd / cp, gamma = cp / (cp - Rd), p0 = 1e5;
+    mp::Terrain T{2};
+    T.h0 = 1000;
+    T.L = {20e3, 10e3, 1};
+    const auto M = mp::analytic_manifold(2, {true, false, true}, [&](auto& o) {
+        o.map = T.map();
+        o.jacobian = T.jacobian();
+        for (std::size_t a = 0; a < o.lengths.size(); ++a) o.lengths[a] = T.L[a];
+    }, {2 * N, N, 1}, GridMapping::twisted_on_primal(), width_of(specs));
+    const auto H = M->space(2, Orientation::Twisted);
+    const auto C = H->dual_space();
+    const auto U = M->space(FormType{2, Orientation::Twisted, Bundle::cotangent(2, Orientation::Straight)})->dual_space();
+    const Form unit = unit_density(H, true);
+    const Form z = C->from_function([](auto x, auto v) { v[0] = x[1]; });
+    for (const std::string state : {"isothermal", "stable"}) {
+        const auto TP = [&](Real x, Real& Tz, Real& p) {
+            if (state == "isothermal") {
+                Tz = 250;
+                p = p0 * std::exp(-g * x / (Rd * Tz));
+            } else {
+                const Real Nb = 0.01, th0 = 300, th = th0 * std::exp(Nb * Nb * x / g);
+                const Real pi = 1 + g * g / (cp * th0 * Nb * Nb) * (std::exp(-Nb * Nb * x / g) - 1);
+                Tz = th * pi;
+                p = p0 * std::pow(pi, 1 / kappa);
+            }
+        };
+        const auto rho_of = [&](Real x) {
+            Real Tz, p;
+            TP(x, Tz, p);
+            return p / (Rd * Tz);
+        };
+        const auto s_of = [&](Real x) {
+            Real Tz, p;
+            TP(x, Tz, p);
+            return cp * std::log(Tz * std::pow(p0 / p, kappa) / 250);
+        };
+        // Centre values (z_c the height of the image of the reference centre) and de Rham cells.
+        std::vector<Form> D1s, D2s, B1s, B2s;
+        {
+            Form r = unit.copy(), sv = unit.copy();
+            const std::vector<Real> zc = values(z);
+            PetscScalar *pr, *ps;
+            VecGetArray(r.global_vec(), &pr);
+            VecGetArray(sv.global_vec(), &ps);
+            for (std::size_t i = 0; i < zc.size(); ++i) {
+                ps[i] *= rho_of(zc[i]) * s_of(zc[i]);
+                pr[i] *= rho_of(zc[i]);
+            }
+            VecRestoreArray(sv.global_vec(), &ps);
+            VecRestoreArray(r.global_vec(), &pr);
+            D1s.push_back(std::move(r));
+            D2s.push_back(std::move(sv));
+        }
+        D1s.push_back(H->from_function([&](auto x, auto v) { v[0] = rho_of(x[1]); }, FieldKind::Components, {6}));
+        D2s.push_back(
+            H->from_function([&](auto x, auto v) { v[0] = rho_of(x[1]) * s_of(x[1]); }, FieldKind::Components, {6}));
+        for (int c = 0; c < 2; ++c) {
+        const Form& D1 = D1s[std::size_t(c)];
+        const Form& D2 = D2s[std::size_t(c)];
+        Form B1 = C->zeros(), B2 = C->zeros();
+        {
+            const std::vector<Real> r = values(D1), sv = values(D2), u = values(unit), zc = values(z);
+            PetscScalar *b1, *b2;
+            VecGetArray(B1.global_vec(), &b1);
+            VecGetArray(B2.global_vec(), &b2);
+            for (std::size_t i = 0; i < r.size(); ++i) {
+                const Real rc = r[i] / u[i], sp = sv[i] / r[i], theta = 250 * std::exp(sp / cp);
+                const Real Tc = p0 * std::pow(rc * Rd * theta / p0, gamma) / (rc * Rd);
+                b1[i] = cp * Tc - Tc * sp + g * zc[i];
+                b2[i] = Tc;
+            }
+            VecRestoreArray(B2.global_vec(), &b2);
+            VecRestoreArray(B1.global_vec(), &b1);
+        }
+        B1.set_boundary_values(BoundaryRegion::all(), [&](auto x, auto v) {
+            Real Tz, p;
+            TP(x[1], Tz, p);
+            v[0] = cp * Tz - Tz * s_of(x[1]) + g * x[1];
+        });
+        B2.set_boundary_values(BoundaryRegion::all(), [&](auto x, auto v) {
+            Real Tz, p;
+            TP(x[1], Tz, p);
+            v[0] = Tz;
+        });
+        B1s.push_back(std::move(B1));
+        B2s.push_back(std::move(B2));
+        }
+        Form phi = z.copy();
+        phi.scale(g);
+        for (const auto& spec : specs)
+            for (const std::string option : ratio_options) {
+                if (option == "mr" && spec == "centered") continue;
+                Real r[4];
+                for (int geo = 0; geo < 2; ++geo)
+                    for (std::size_t c = 0; c < 2; ++c)
+                        r[2 * geo + int(c)] = lp_residual(U, H, geometric(spec, geo == 1), option, D1s[c], D2s[c],
+                                                          B1s[c], B2s[c], {}, &phi);
+                PetscPrintf(PETSC_COMM_WORLD, "%-12s %-22s %-8s %-10.2e %-10.2e %-10.2e %-10.2e\n", state.c_str(),
+                            spec.c_str(), option.c_str(), double(r[0]), double(r[1]), double(r[2]), double(r[3]));
+            }
+    }
+}
+
 int main(int argc, char** argv)
 {
     PetscInitialize(&argc, &argv, nullptr, nullptr);
@@ -1316,6 +1578,10 @@ int main(int argc, char** argv)
             shore(N, specs, argc > 5 ? std::stod(argv[5]) : 0.4);
         else if (mode == "bounded-ratio")
             bounded_ratio(N, specs);
+        else if (mode == "uniform")
+            uniform(N, specs, argc > 5 ? std::stod(argv[5]) : 0.2);
+        else if (mode == "mountain")
+            mountain(N, specs);
         else if (mode == "transport")
             transport(N, specs, argc > 5 ? std::stod(argv[5]) : 0.1, argc > 6 ? std::stod(argv[6]) : 0.25);
         else

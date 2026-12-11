@@ -258,3 +258,35 @@ def test_positive_bound_with_reference(reconstruction):
     W = M2.space(1, dl.Orientation.STRAIGHT)
     with pytest.raises(TypeError):
         dl.InteriorProduct(M2.space(1, dl.Orientation.TWISTED), W, scheme, reference=random_form(W, seed=9))
+
+
+@pytest.mark.parametrize("reconstruction", [dl.Reconstruction.UPWIND, dl.Reconstruction.WENO5,
+                                            dl.Reconstruction.PPM])
+def test_geometric_carrier_keeps_uniform_states(reconstruction):
+    # On a mapped grid the geometric carrier moves a uniform density with a divergence-free flux exactly; the
+    # reference path loses it by the reconstruction error of det J.
+    from test_declib import _perturbed
+
+    m, jac = _perturbed(eps=0.1)
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    V = M.space(2, dl.Orientation.TWISTED)
+    psi = M.space(0, dl.Orientation.TWISTED).from_function(
+        lambda x, y: np.sin(2 * np.pi * x) * np.cos(2 * np.pi * y) + 0.3 * np.cos(2 * np.pi * y))
+    X = dl.ExteriorDerivative(psi.space)(psi)
+    alpha = V.from_function(lambda x, y: 1.3)
+    d = dl.ExteriorDerivative(M.space(1, dl.Orientation.TWISTED))
+
+    def divergence(scheme):
+        f = dl.InteriorProduct(X.space, V, scheme)(X, alpha)
+        return d(f).norm("max") / f.norm("max")
+
+    geo = dl.ExtrusionScheme(reconstruction, geometric_carrier=True)
+    assert geo.name.endswith("-geometric")
+    assert divergence(geo) < 1e-12
+    if reconstruction != dl.Reconstruction.UPWIND:
+        assert divergence(dl.ExtrusionScheme(reconstruction)) > 1e-6
+    ip = dl.InteriorProduct(X.space, V, geo)
+    check_linear(ip.linearization(X, random_form(V, seed=3)))
+    if reconstruction != dl.Reconstruction.UPWIND:  # linear: the Taylor remainder is round-off already
+        check_nonlinear(dl.LieDerivative(X, V, geo), random_form(V, seed=4))

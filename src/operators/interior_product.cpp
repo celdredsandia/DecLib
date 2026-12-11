@@ -240,14 +240,14 @@ namespace detail {
 class ReferenceFaces {
 public:
     ReferenceFaces(const ReferenceState& ref, const SpacePtr& form_space, const SpacePtr& range,
-                   bool offset_faces = false)
+                   bool offset_faces = false, bool geometric = false)
         : ref_(ref)
     {
         if (ref.face == ReferenceFace::Centered && (ref.carrier || offset_faces)) {
             // u^b = 1 / |f| on every face: the face densities, scaled by one number per face.
             kernel_ = std::make_shared<InteriorKernel>(make_interior_kernel(
                 *range, *form_space, *range, VelocityFlux, ReconCentered, Real(1), 2, UpwindSign, Real(0), 0,
-                ref.face_order, WeightParams{}));
+                ref.face_order, WeightParams{}, geometric));
             unit_flux_ = std::make_unique<Form>(range->zeros());
             unit_flux_->fill(1);
             num_ = std::make_unique<Form>(range->zeros());
@@ -782,6 +782,7 @@ std::string ExtrusionScheme::name() const
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
     if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
+    if (options_.geometric_carrier) s += "-geometric";
     return s;
 }
 
@@ -848,6 +849,15 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
                         std::to_string(scheme_->stencil_width()) + "; create the topology with a wider stencil_width");
     range_ = M.space(FormType{t.degree - 1, t.orientation, t.bundle});
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (e && e->options().geometric_carrier && t.degree == n && stag::reference_geometry(M.geometry()) &&
+        form_space_->cells().complex != Complex::Primal) {
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(form_space_->dm(), &bt[0], &bt[1], &bt[2]));
+        for (int a = 0; a < n; ++a)
+            if (bt[a] != DM_BOUNDARY_PERIODIC)
+                throw TypeError("InteriorProduct: the geometric carrier on forms hosted on the dual complex of a grid "
+                                "with a non-periodic axis (cut cells) is not implemented yet");
+    }
     const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
     auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_),
@@ -863,7 +873,9 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         !e                                                       ? 0
         : e->options().reconstruction == Reconstruction::Centered ? e->options().centered_order
                                                                    : e->options().recon.order,
-        e ? weight_params(e->options().reconstruction, e->options().recon) : detail::WeightParams{}));
+        e ? weight_params(e->options().reconstruction, e->options().recon) : detail::WeightParams{},
+        e && e->options().geometric_carrier));
+    const bool geometric = e && e->options().geometric_carrier;
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;
@@ -886,7 +898,8 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         kernel->set_limiter(lim);
     }
     if (limited_reference_) {
-        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, !reference_.carrier);
+        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, !reference_.carrier,
+                                                                geometric);
         detail::IxReference r;
         r.kind = reference_.carrier ? detail::RefRatio : detail::RefOffset;
         r.form = reference_.form;
@@ -904,10 +917,10 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         reference_kernel_ = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
             *vector_space_, *form_space_, *range_, velocity, detail::ReconCentered, Real(1),
             e ? e->options().velocity_order : 2, detail::UpwindSign, Real(0), 0, reference_.face_order,
-            detail::WeightParams{}));
+            detail::WeightParams{}, geometric));
     }
     if (reference_.form && (reference_.carrier || reference_.face == ReferenceFace::Supplied))
-        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_);
+        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, false, geometric);
 }
 
 std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
@@ -1028,6 +1041,10 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
             throw TypeError("InteriorProduct: a FaceBound with a reference state is for n-forms only, not " +
                             to_string(t));
     }
+    if (!reference.carrier && e->options().bound != FaceBound::None && !e->options().geometric_carrier &&
+        stag::reference_geometry(form_space->manifold().geometry()))
+        throw TypeError("InteriorProduct: a FaceBound with an offset reference on a mapped geometry bounds physical "
+                        "densities; it needs ExtrusionOptions::geometric_carrier");
     if ((reference.carrier ? bounded(mixing_ratio) : e->options().bound != FaceBound::None) && cut)
         throw TypeError("InteriorProduct: limiters with a reference state on forms hosted on the dual complex of a "
                         "grid with a non-periodic axis (cut cells) are not implemented yet");
@@ -1045,9 +1062,10 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         if (cut)
             throw TypeError("InteriorProduct: supplied reference face values on forms hosted on the dual complex of "
                             "a grid with a non-periodic axis (cut cells) are not implemented yet");
-        if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()))
+        if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()) &&
+            !e->options().geometric_carrier)
             throw TypeError("InteriorProduct: supplied face values of an offset reference on a mapped geometry are "
-                            "not implemented yet");
+                            "physical face densities; they need ExtrusionOptions::geometric_carrier");
     } else if (reference.face_values) {
         throw TypeError("InteriorProduct: face values are read with ReferenceFace::Supplied only");
     }
