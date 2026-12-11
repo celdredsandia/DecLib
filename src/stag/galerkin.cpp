@@ -1797,4 +1797,19 @@ std::vector<Real> galerkin_axis_matrix(const stag::AxisGrid& g, bool dual, int p
     return a;
 }
 
+GalerkinProxy material_proxy(int degree, bool straight, int n, const Material* material)
+{
+    if (!material || !material->is_tensor()) return GalerkinProxy::None;
+    // The pair's straight form has degree k (straight source) or n - k; the
+    // reading names the degree whose proxy the tensor acts on.
+    const int ds = straight ? degree : n - degree;
+    const bool one = material->reading() == FieldKind::OneForm;
+    if (ds != (one ? 1 : n - 1))
+        throw TypeError("HodgeStar: a tensor read as " + std::string(one ? "a 1-form" : "an (n-1)-form") +
+                        " does not apply to the star of " + std::to_string(degree) +
+                        "-forms of this orientation; use a scalar coefficient");
+    // A straight source is the form of the reading; a twisted source is its star.
+    return straight == one ? GalerkinProxy::OneForm : GalerkinProxy::Flux;
+}
+
 } // namespace declib::detail

@@ -236,7 +236,7 @@ class HodgeScheme(enum.Enum):
     staggered points of the cells (cross terms through midpoint interpolations), and a metric-free
     pairing of deconvolutions that turns its mass matrix into a star between cell integrals on both
     complexes. The high-order form of :attr:`METRIC_AVERAGED`; on rectilinear grids and orthogonal maps
-    its mass matrix is the star of :attr:`HighOrderVariant.SBP`. Non-periodic axes need the
+    its mass matrix with the averaged metric stencil is the star of :attr:`HighOrderVariant.SBP`. Non-periodic axes need the
     ``uniform_primal`` or ``uniform_dual`` layout and at least 10 cells (order 4), 14 or 19 (order 6);
     the forward star writes the natural data of its result there, also on the edges and corners of the
     box (wall rows of order 2 and 3). See :class:`CollocationVariant` and :class:`MetricStencil`."""
@@ -282,8 +282,8 @@ class CollocationVariant(enum.Enum):
     MASS = "mass"
     """The mass star :math:`D M` (sparse, symmetric positive definite up to the pairing signs) and its
     inverse, a Krylov solve. Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
-    cell integrals, to the order. On rectilinear grids and orthogonal maps it is the star of
-    :attr:`HighOrderVariant.SBP`."""
+    cell integrals, to the order. On rectilinear grids and orthogonal maps, with
+    :attr:`MetricStencil.AVERAGED`, it is the star of :attr:`HighOrderVariant.SBP`."""
 
 
 class MetricStencil(enum.Enum):
@@ -297,7 +297,12 @@ class MetricStencil(enum.Enum):
     is built (``TypeError`` otherwise)."""
     COLLOCATED = "collocated"
     """All components are interpolated to the points of each component and the full metric applied
-    there: positive definite on every valid map. Not implemented yet (raises ``TypeError``)."""
+    there, averaged over the components: positive definite on every valid map, with no check. It also
+    interpolates the diagonal blocks and damps the highest grid modes."""
+    SPLIT = "split"
+    """The metric split into a diagonal part, applied at each component's own points, and a positive
+    semidefinite rest, applied as in :attr:`COLLOCATED`: positive definite on every valid map, with less
+    damping than :attr:`COLLOCATED`."""
 
 
 @dataclasses.dataclass
@@ -756,8 +761,12 @@ class BoundaryHodgeStar(LinearOperator):
     each face, the tensor product of its edge and vertex factors along the
     tangential axes: sparse and symmetric positive definite from
     primal-hosted forms of every degree, a CG solve the other way
-    (rectilinear geometries, uniform layouts). A domain space may be passed
-    for its boundary space.
+    (rectilinear geometries, uniform layouts). The collocation scheme
+    (``HodgeOptions.collocation(order)``) gives, on each face, the mass form
+    of its domain star with the surface metric and the metric stencil of the
+    options: sparse and symmetric positive definite from primal-hosted forms
+    on every map, equal to the SBP boundary star without cross terms. A
+    domain space may be passed for its boundary space.
 
     Parameters
     ----------
@@ -1707,6 +1716,193 @@ class NonlinearOperator:
         y = self.range.zeros()
         self.apply(x, y)
         return y
+
+
+class TriskWeights(enum.Enum):
+    """Weights of :class:`TriskR` and :class:`TriskW`. Mirror of :cpp:enum:`declib::TriskWeights`.
+
+    Both read the kites, the intersections of a primal 2-cell and a dual
+    2-cell.
+    """
+
+    COMBINATORIAL = "combinatorial"
+    """Every kite counts as 1 (``R = 1/4`` on interior cells); the products with ``1`` of :class:`WhitneyCup`."""
+    METRIC = "metric"
+    """Kite areas, ``R = |c ∩ c~| / |c~|`` (the default)."""
+
+
+class PhiScheme(enum.Enum):
+    """Weights of the kinetic energy product :class:`TriskPhi`. Mirror of :cpp:enum:`declib::PhiScheme`."""
+
+    COMBINATORIAL = "combinatorial"
+    """Weight 1/2 per twisted cell next to an edge (the :class:`AdjointCup` product), the default."""
+    METRIC = "metric"
+    """The share of the diamond of each edge inside each twisted cell, from the kite areas."""
+
+
+class TriskR(LinearOperator):
+    """TRiSK ``R``: twisted 2-forms to straight 2-forms.
+
+    Mirror of :cpp:class:`declib::TriskR`. Each twisted 2-cell spreads its
+    value over the straight 2-cells it overlaps, with weights
+    ``|c ∩ c~| / |c~|`` (:attr:`TriskWeights.METRIC`) or one over their
+    number (:attr:`TriskWeights.COMBINATORIAL`). Columns sum to 1, so mass
+    is kept. Two-dimensional structured grids, either grid mapping,
+    periodic or bounded, rectilinear or mapped.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Scalar twisted 2-forms.
+    weights : TriskWeights, default TriskWeights.METRIC
+        The weights.
+    """
+
+    def __init__(self, domain: FormSpace, weights: TriskWeights = TriskWeights.METRIC):
+        self.domain = domain
+        self.range = domain.manifold.space(2, Orientation.STRAIGHT)
+        self.weights = weights
+        self._impl = _core.TriskR(domain._impl, weights.value)
+
+
+class TriskW(LinearOperator):
+    """TRiSK ``W``: twisted 1-forms (fluxes) to straight 1-forms, derived from ``R``.
+
+    Mirror of :cpp:class:`declib::TriskW`. The unique operator on the TRiSK
+    stencil with potential vorticity compatibility, ``d_S W F = R d_T F`` on
+    every straight 2-cell (half and quarter cells at walls included), and
+    antisymmetry in the topological pairing, ``<W F, G> = -<W G, F>``. With
+    ``GridMapping.twisted_on_primal`` the wall edges carry no flux and W
+    ignores those columns.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Scalar twisted 1-forms.
+    weights : TriskWeights, default TriskWeights.METRIC
+        The weights of the ``R`` it is derived from.
+    """
+
+    def __init__(self, domain: FormSpace, weights: TriskWeights = TriskWeights.METRIC):
+        self.domain = domain
+        self.range = domain.manifold.space(1, Orientation.STRAIGHT)
+        self.weights = weights
+        self._impl = _core.TriskW(domain._impl, weights.value)
+
+
+class TriskPhi(BilinearOperator):
+    """The TRiSK kinetic energy product of a straight and a twisted 1-form, a twisted 2-form.
+
+    Mirror of :cpp:class:`declib::TriskPhi`:
+    ``Phi(u, y)_c = sum_e phi_{c,e} s_e u_e y_e`` with ``s_e`` the signs of
+    the topological pairing. The weights of each edge sum to 1, so
+    ``sum_c Phi(u, y)_c = <u, y>``.
+
+    Parameters
+    ----------
+    left : FormSpace
+        Scalar straight 1-forms.
+    scheme : PhiScheme, default PhiScheme.COMBINATORIAL
+        The weights.
+    """
+
+    def __init__(self, left: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL):
+        self.left = left
+        self.right = left.manifold.space(1, Orientation.TWISTED)
+        self.range = left.manifold.space(2, Orientation.TWISTED)
+        self.scheme = scheme
+        self._impl = _core.TriskPhi(left._impl, scheme.value)
+
+
+class KineticEnergy(NonlinearOperator):
+    """The TRiSK kinetic energy ``K = Phi(u, star u) / 2``, a twisted 2-form, of a straight 1-form ``u``.
+
+    Mirror of :cpp:class:`declib::KineticEnergy`. With the diagonal star
+    ``K >= 0`` cell by cell and ``sum K = <u, star u> / 2``; the Jacobian
+    is exact.
+
+    Parameters
+    ----------
+    domain : FormSpace
+        Scalar straight 1-forms.
+    scheme : PhiScheme, default PhiScheme.COMBINATORIAL
+        The weights of Phi.
+    star : LinearOperator, optional
+        A Hodge star from ``domain`` to the twisted 1-forms; the diagonal
+        :class:`HodgeStar` by default.
+    """
+
+    def __init__(self, domain: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL,
+                 star: LinearOperator | None = None):
+        self.domain = domain
+        self.range = domain.manifold.space(2, Orientation.TWISTED)
+        self.scheme = scheme
+        self._star = star
+        self._impl = _core.KineticEnergy(domain._impl, scheme.value, star._impl if star is not None else None)
+
+    def apply(self, x: Form, y: Form) -> None:
+        """Compute ``y = K(x)``."""
+        self._impl.apply(x._impl, y._impl)
+
+    def jacobian(self, x: Form) -> LinearOperator:
+        """The exact Jacobian at ``x``; follows later changes of ``x``."""
+        return _Wrapped(self.domain, self.range, self._impl.jacobian(x._impl))
+
+    def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
+        """``y = DK(x) v``."""
+        self._impl.apply_jacobian(x._impl, v._impl, y._impl)
+
+    def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
+        """``z = DK(x)^T w``, matrix-free."""
+        self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
+
+
+class MassFlux(BilinearOperator):
+    """The TRiSK mass flux ``F = (h_e star u + S star^T S (h_e u)) / 2``, a twisted 1-form.
+
+    Mirror of :cpp:class:`declib::MassFlux`. Bilinear in the mass ``h``
+    (twisted 2-form, the first argument) and the velocity ``u`` (straight
+    1-form). ``h_e`` is the edge depth of Phi (:meth:`edge_depth`) and
+    ``S`` the pairing signs, so that ``F`` is the derivative in ``u`` of
+    ``sum_c (h_c / |c|) K(u)_c``: the shallow water energy is conserved
+    exactly for every Hodge star.
+
+    Parameters
+    ----------
+    velocity : FormSpace
+        Scalar straight 1-forms.
+    scheme : PhiScheme, default PhiScheme.COMBINATORIAL
+        The weights of Phi.
+    star : LinearOperator, optional
+        As for :class:`KineticEnergy`.
+    """
+
+    def __init__(self, velocity: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL,
+                 star: LinearOperator | None = None):
+        self.left = velocity.manifold.space(2, Orientation.TWISTED)
+        self.right = velocity
+        self.range = velocity.manifold.space(1, Orientation.TWISTED)
+        self.scheme = scheme
+        self._star = star
+        self._impl = _core.MassFlux(velocity._impl, scheme.value, star._impl if star is not None else None)
+
+    def edge_depth(self, h: Form) -> Form:
+        """The edge depth ``h_e = sum_c phi_{c,e} h_c / |c|``, in the layout of the twisted 1-forms."""
+        he = self.range.zeros()
+        _core.mass_flux_edge_depth(self._impl, h._impl, he._impl)
+        return he
+
+
+def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
+    """The potential vorticity ``q = eta / (R h)``, a twisted 0-form.
+
+    Mirror of :cpp:func:`declib::trisk_potential_vorticity`. ``eta`` is the
+    absolute vorticity (straight 2-form) and ``h`` the mass (twisted
+    2-form, the domain of ``R``).
+    """
+    q = h.space.manifold.space(0, Orientation.TWISTED).zeros()
+    _core.trisk_potential_vorticity(eta._impl, h._impl, R._impl, q._impl)
+    return q
 
 
 class Functional:

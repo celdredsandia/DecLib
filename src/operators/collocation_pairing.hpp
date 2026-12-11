@@ -22,9 +22,12 @@ inline std::shared_ptr<const CollocationOperators> collocation_operators(const S
                                                                          const HodgeOptions& o,
                                                                          const Material* material, unsigned parts)
 {
+    const FormType& t = primal->type();
+    const GalerkinProxy proxy =
+        material_proxy(t.degree, t.orientation == Orientation::Straight, primal->manifold().dimension(), material);
     return std::make_shared<const CollocationOperators>(primal->dm(), dual->dm(), primal->manifold().geometry(),
-                                                        primal->type().degree, primal->type().bundle.rank(),
-                                                        o.effective_order(), o.metric_stencil, material, parts);
+                                                        t.degree, t.bundle.rank(), o.effective_order(),
+                                                        o.metric_stencil, material, proxy, parts);
 }
 
 // The cross-paired collocation star from primal k-forms to dual (n-k)-forms,
