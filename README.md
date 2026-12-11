@@ -149,7 +149,10 @@ Implemented and tested on CPU (OpenMP backend):
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
   domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
   WENO-CU6, TENO5 to TENO8 with sharp, smooth or adaptive cutoffs, the
-  adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO, its
+  adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO,
+  limiters (TVD limited linear with minmod, van Leer, MC, Koren and superbee
+  slopes, MP5, extremum-preserving PPM, and the monotonicity-preserving clip
+  after any WENO, TENO or adaptive-order rule), its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
@@ -180,6 +183,14 @@ Implemented and tested on CPU (OpenMP backend):
   invariant domain of compressible Euler in mass and entropy density) under
   a CFL condition; time-step free, frozen with the WENO weights, exact
   adjoints.
+- Reference states for the extrusion reconstructions (`ReferenceState`,
+  `LieOptions::reference`): every rule reconstructs the deviation from a
+  stored equilibrium and the reference adds its centered face values, so the
+  states `alpha_ref + c mu` get single-valued centered face values from
+  either upwind side and a smooth perturbation of a rough background keeps
+  the rule's order; affine linearizations with their lift. Lakes at rest set
+  from centre values are steady to round-off with or without one
+  (`docs/theory/well-balanced-reconstruction.md`).
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos

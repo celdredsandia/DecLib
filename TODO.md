@@ -485,8 +485,17 @@ Z+ weights with a fixed-epsilon option (step 2), and TENO5, TENO6, TENO8
 (sharp, smooth and adaptive cutoffs), WENO-CU6 and the sixth-order product
 correction on pencils (step 3), and the adaptive-order family (WENO-AO(5,3),
 CWENO-Z, WENO-ZQ, 1D multi-resolution WENO), WENO7 with every weight rule
-and TENO7 on pencils (step 4); the remaining steps add limiters, BVD and the
-block and Jacobian work. Choices of step 4 to confirm against the papers:
+and TENO7 on pencils (step 4), and the limiters (TVD limited linear with five
+slope limiters, MP5, extremum-preserving PPM, the MP clip after the
+families) with the 2D transport benchmarks in the study driver (step 5);
+the remaining steps add BVD and the block and Jacobian work. Limiter
+choices to confirm: next to a wall that leaves one neighbour the TVD
+slope is the one-sided slope (linear extrapolation, as the remaining
+WENO3 candidate); MP5 and PPM fall back to WENO5 (Jiang–Shu, usable
+substencils) wherever their five cells are not all uniform and usable
+(walls, irregular cells), and the MP clip after the families is skipped
+there; PPM uses C = 1.25 of
+McCorquodale and Colella. Choices of step 4 to confirm against the papers:
 TENO7 uses tau_7 = |beta_0 + 3 beta_1 - 3 beta_2 - beta_3| (that of WENO7-Z)
 and the cutoff 1e-7 of TENO6 (no published TENO7 found); CWENO-Z takes
 gamma_Hi = 0.75 with parabolas 1:2:1 and beta_0 of the big stencil's
@@ -521,8 +530,16 @@ uniform states on mapped grids are kept to round-off, with limiters that
 respect the balance, and a documented way to set discrete equilibria (the
 de Rham map of a continuous rest state is not one, which is why
 GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
-reconstruction). Its open questions are in its section N; no library code
-exists yet.
+reconstruction). Its section N defaults are the working decisions. Step 1
+is in: offset references (`ReferenceState` with centered faces of order 2)
+on `InteriorProduct` and `LieDerivative`, the study driver
+`tests/well_balanced_study.cpp` and the shallow water results in
+`tools/studies/well-balanced-weno/`. Not yet: the ratio form and supplied
+face values (step 2), centered faces of order 4 and 6 (step 3), face
+bounds and ratio bounds with a reference (step 4), mapped grids (step 5),
+Lie derivatives with a reference on forms with cut cells or with the
+adjoint fiber term, and a fused kernel if the cost of the second
+interior product matters (it doubles the cost of a light rule in 1D).
 
 - With velocity order 4 the product u^b α̂_b is averaged to fourth order,
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order
