@@ -16,6 +16,8 @@
 //   -periodic 0     periodic axes
 //   -mf 0           matrix-free Galerkin mass matrix (HodgeOptions::matrix_free;
 //                   sets the topology's stencil width to order + 1)
+//   -krylov 0       Krylov solves (CG or GMRES with Jacobi) instead of the
+//                   exact tensor-product solves of the Galerkin star
 //   -reps 5         applications per timing
 //
 // PETSc option names ignore case, so the dimension is -dim, not -n.
@@ -98,6 +100,8 @@ int main(int argc, char** argv)
                                                    : HodgeOptions::mgd(order, variant == "cross" ? GalerkinVariant::CrossPaired
                                                                                                  : GalerkinVariant::Mass);
         h.matrix_free = mf;
+        const bool krylov = get_int("-krylov", 0) != 0;
+        if (krylov) h.inverse_solver.pc_type = PCJACOBI; // any option selects the Krylov solve
         const auto V = M->space(k, Orientation::Straight);
         Form x = V->zeros();
         VecSet(x.global_vec(), 1.0);
@@ -124,9 +128,9 @@ int main(int argc, char** argv)
         int size = 1;
         MPI_Comm_size(PETSC_COMM_WORLD, &size);
         PetscPrintf(PETSC_COMM_WORLD,
-                    "%s dim=%d N=%d k=%d order=%d %s%s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
+                    "%s dim=%d N=%d k=%d order=%d %s%s%s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
                     "inverse apply %.4f s\n",
-                    S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", mf ? " mf" : "", size,
+                    S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", mf ? " mf" : "", krylov ? " krylov" : "", size,
                     static_cast<long long>(V->global_size()), t_build, t_apply, t_build_inv, t_inv);
     }
     PetscFinalize();

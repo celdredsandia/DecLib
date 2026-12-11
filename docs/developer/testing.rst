@@ -203,8 +203,10 @@ machines with fewer cores.
    The fast paths of the Galerkin stars: the Kronecker-product rows on
    rectilinear grids against the cell loop (orders 2, 4, 6, 1D to 3D,
    periodic and bounded); the exact tensor-product solves against the
-   Krylov solves and the 1D band factor solves; when the exact solves
-   apply; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   Krylov solves (1D to 3D) and the 1D band factor solves; the solves on
+   grids split between ranks against the Kronecker matrix assembled with
+   global indices (random banded factors, periodic and bounded, unequal
+   cell counts); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
    the assembled one (forward, transpose, ``assemble()`` and the inverse,
    orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
    periodic map and the annulus with a material), with its ``TypeError``
