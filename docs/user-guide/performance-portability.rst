@@ -23,8 +23,10 @@ apply that. It prints one line per run::
 
 Options: ``-dim`` (1, 2 or 3; PETSc option names ignore case, so the
 dimension is not ``-n``), ``-N`` cells per axis, ``-k`` form degree,
-``-order``, ``-scheme`` (``galerkin``, ``highorder`` or ``diagonal``),
-``-variant`` (``mass`` or ``cross`` for the Galerkin star), ``-geom``
+``-order``, ``-scheme`` (``galerkin``, ``highorder``, ``diagonal`` or
+``collocation``), ``-variant`` (``mass`` or ``cross`` for the Galerkin and
+collocation stars), ``-stencil`` (``averaged``, ``collocated`` or ``split``
+for the collocation star), ``-geom``
 (``rect`` for a rectilinear box, ``wavy`` for the smooth non-orthogonal map
 :math:`x = \xi + 0.05 \prod_a \sin(2\pi\xi_a)`), ``-periodic``,
 ``-mf 1`` (``HodgeOptions::matrix_free``, with ghost layers ``order + 1``
@@ -223,5 +225,89 @@ back. Times on 4 ranks (one core each, Release build, straight primal
 For the cross-paired star on the map, the forward direction solves with
 the cross pairing :math:`P` (exact), the inverse direction with the mass
 matrix of the map (CG with Jacobi either way).
+
+Collocation stars
+~~~~~~~~~~~~~~~~~
+
+The collocation star (:ref:`collocation-hodge-star`) is assembled from
+sparse pieces with global indices: :math:`G` (cochains to point values),
+the point stencil :math:`T` and the norms :math:`H`. It takes these paths:
+
+* :math:`M = G^T (H T) G` and the forward operator :math:`R = T G` are
+  applied as sparse products, never assembled (``assemble()`` builds
+  :math:`M` on request). In 3D the products hold 3 to 25 entries per row in
+  :math:`G` and 33 to 73 in :math:`H T`, against 77 to 1881 in :math:`M`.
+* The pieces are Kokkos matrices (``MATAIJKOKKOS``), so the products run
+  on the device of the build.
+* The positivity check of ``MetricStencil::Averaged`` bounds the scaled
+  row sums by those of :math:`|G|^T |H T| |G|` and, where that bound
+  exceeds 1, estimates the smallest eigenvalue by Lanczos on the products
+  (the same estimate as on the assembled matrix).
+* The solve with :math:`M` (the dual-sourced stars) is CG with Jacobi from
+  the diagonal of :math:`M`, computed from the factors.
+* A star and the Mass star it holds read the metric once, and stars built
+  for the same spaces, options and material share their pieces while one
+  of them is alive (the inverse of a star built next to it costs nothing to
+  build).
+
+Times on one core, the ``wavy`` map with periodic axes, before these paths
+and after (the forward star kept alive while its inverse is built, so the
+``Mass`` inverse shares its pieces; built alone it costs about the forward
+build):
+
+.. list-table:: Collocation stars, straight primal forms
+   :header-rows: 1
+
+   * - Star
+     - Build
+     - Apply
+     - Inverse build
+     - Inverse apply
+   * - 2D 128 x 128, 1-forms, ``CrossPaired``, order 4
+     - 0.35 s / 0.14 s
+     - 2.5 ms / 2.5 ms
+     - 0.33 s / 0.05 s
+     - 18.8 ms / 15.4 ms
+   * - 2D 128 x 128, 1-forms, ``CrossPaired``, order 6
+     - 1.18 s / 0.32 s
+     - 4.6 ms / 3.7 ms
+     - 1.24 s / 0.11 s
+     - 42.8 ms / 23.5 ms
+   * - 3D 24 x 24 x 24, 1-forms, ``CrossPaired``, order 4
+     - 1.19 s / 0.46 s
+     - 6.3 ms / 7.4 ms
+     - 1.22 s / 0.18 s
+     - 59.9 ms / 31.1 ms
+   * - 3D, 1-forms, ``CrossPaired``, order 6
+     - 4.98 s / 0.87 s
+     - 14.0 ms / 10.0 ms
+     - 6.07 s / 0.80 s
+     - 256 ms / 69 ms
+   * - 3D, 2-forms, ``CrossPaired``, order 4
+     - 9.89 s / 0.57 s
+     - 10.2 ms / 4.0 ms
+     - 10.4 s / 0.16 s
+     - 513 ms / 43 ms
+   * - 3D, 2-forms, ``CrossPaired``, order 6
+     - 146 s / 1.79 s
+     - 42.3 ms / 9.3 ms
+     - 147 s / 0.84 s
+     - 2.98 s / 0.10 s
+   * - 3D, 1-forms, ``Mass``, order 6
+     - 2.58 s / 0.91 s
+     - 11.9 ms / 2.2 ms
+     - 2.50 s / 0.002 s
+     - 195 ms / 53 ms
+   * - 3D, 2-forms, ``Mass``, order 6
+     - 75.4 s / 1.70 s
+     - 116 ms / 3.1 ms
+     - 74.6 s / 0.002 s
+     - 2.89 s / 0.09 s
+
+The forward ``CrossPaired`` star spends most of its time in the Chebyshev
+terms of the pairing solve (one product with :math:`\tilde S` per term
+along each dual axis, 12 to 34 terms); running them along grid lines, and
+on distributed axes with the pencil exchanges of the distributed tensor
+solves, is listed in ``TODO.md``.
 
 .. todo:: Add a table of tested backends and device timings.
