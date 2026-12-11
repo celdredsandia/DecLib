@@ -1,10 +1,11 @@
 # Plan: cross-paired collocation Hodge stars of order 4 and 6
 
-This file is a plan, not documentation. It describes what to change, how
+**Finished** (2026-12-11). This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that exists, how they are tested and
-documented, and what Chris decided (section J). When the
-work is done this file is deleted and the matching items of `TODO.md` are
-removed or narrowed.
+documented, and what Chris decided (section J). The work is done (steps 1
+to 5, pull requests #87, #89, #94, #102, #106 and #110); the plan is kept
+here as the record of the design and its decisions, and the open items are
+in `TODO.md`.
 
 Scope, as requested by Chris on 2026-12-09: a Hodge star of order 4 and 6
 for rectilinear and mapped (curvilinear, non-orthogonal) structured grids
@@ -736,12 +737,24 @@ Each step is its own pull request on a new branch, started on Chris's go:
    `grid_jacobian`, and `M_F = G_F^T H_F T_F G_F` with the three stencils;
    `boundary_mass` sums the faces. Mass form for both variants: the
    cross-paired face star has values at the ends of a bounded face (box
-   edges and corners) that boundary form spaces cannot hold (open with
-   Chris). Measured: equal to the `Sbp` boundary star without cross terms
+   edges and corners) that boundary form spaces cannot hold; Chris
+   decided on 2026-12-11 to ship the mass form only. Measured: equal to the `Sbp` boundary star without cross terms
    to 1e-12; perimeter and boundary energy on curved sides 4.4 to 6.8.
    Next to the MGD cross-paired star (2D 1-forms, 32 cells): errors 25 to
    40 percent larger, build 2 to 3 times faster with `Averaged`.
-   **5b, fast paths (F.5): to do**, then this file goes.
+   **5b, fast paths (F.5): done.** As built: `M = G^T (H T) G` and
+   `R = T G` are applied as sparse products of Kokkos matrices and never
+   assembled (`mass()` builds `M` on request); the diagonal of `M` comes
+   from the factors (Jacobi for the CG solves of the dual-sourced stars);
+   the positivity check of `Averaged` bounds the scaled row sums by
+   `|G|^T |H T| |G|` and otherwise runs Lanczos on the product; a cache
+   of live operators lets a star, its Mass star and its inverse share the
+   pieces. 3D 2-forms at order 6 on a wavy map: build 146 s to 1.8 s,
+   inverse apply 3.0 s to 0.10 s. Not done, in `TODO.md`: the Chebyshev
+   terms as sweeps along grid lines with several terms per exchange and
+   the distributed pencil exchanges (after the MGD distributed tensor
+   solves), and a tensor-product preconditioner for the solves with `M`.
+   Kept in `plans/` at Chris's request instead of deleted.
 
 Steps 3 and 4 are independent of each other once step 2 is in.
 

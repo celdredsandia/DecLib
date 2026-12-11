@@ -1,0 +1,12 @@
+# perturbed lake (hat), 1D, N = 100, step bathymetry, eps = 2.0e-01, t = 0.20, fine grid x8
+recon                  L1/eps       Linf/eps     TV/TVfine 
+upwind                 1.827e-02    1.833e-01    1.662     
+upwind+ref             1.792e-02    1.833e-01    1.668     
+weno3                  2.148e-02    1.793e-01    2.044     
+weno3+ref              2.008e-02    1.821e-01    1.942     
+weno5                  2.428e-02    2.279e-01    2.277     
+weno5+ref              2.320e-02    2.195e-01    2.209     
+weno:5:z:eps=1e-40     2.431e-02    2.290e-01    2.273     
+weno:5:z:eps=1e-40+ref 2.393e-02    2.292e-01    2.265     
+teno:6                 2.787e-02    2.632e-01    2.683     
+teno:6+ref             2.751e-02    2.723e-01    2.648     

@@ -587,6 +587,53 @@ def test_adaptive_order(variant):
             5, adaptive=dl.AdaptiveOrderScheme.MULTI_RESOLUTION, linear_weight_high=0.9))
 
 
+@pytest.mark.parametrize("variant", ["minmod", "van_leer", "mc", "koren", "superbee", "mp5", "ppm", "weno5_mp"])
+def test_limited_reconstructions(variant):
+    # The TVD limiters, MP5, PPM and the MP clip after a family reproduce lines with inflow values
+    # from the same line (one-sided slopes and the WENO5 fallback next to the walls), carry their
+    # options into the name and the stencil width, and check them.
+    if variant == "mp5":
+        s, name, width = dl.ExtrusionScheme(dl.Reconstruction.MP5), "extrusion-mp5", 3
+    elif variant == "ppm":
+        s, name, width = dl.ExtrusionScheme(dl.Reconstruction.PPM), "extrusion-ppm", 3
+    elif variant == "weno5_mp":
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+            5, dl.WenoWeights.Z, monotonicity_preserving=True))
+        name, width = "extrusion-weno5-z-mp", 3
+    else:
+        s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
+                               recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter(variant)))
+        name, width = "extrusion-limited-" + variant.replace("_", "-"), 2
+    assert s.name == name
+    assert s.stencil_width == width
+    f = lambda x: 0.3 + 2.0 * x
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(monotonicity_preserving=True))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.PPM, recon=dl.ReconstructionOptions(mp_alpha=2.0))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.MINMOD))
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(mp_alpha=0.0)
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.MP5, stencil=dl.ExtrusionStencil.BLOCK)
+    assert dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(mp_alpha=2.0)).name == \
+        "extrusion-mp5-alpha2"
+
+
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of

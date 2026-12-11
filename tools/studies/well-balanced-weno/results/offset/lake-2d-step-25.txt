@@ -1,0 +1,24 @@
+# lake at rest, 2D, N = 25, step bathymetry, T = 0.25
+recon                  cells    |u_t|      |u|(T)     |eta|(T)  
+centered               centre   0.00e+00   0.00e+00   0.00e+00  
+centered               deRham   5.86e-14   8.31e-15   7.11e-15  
+upwind                 centre   0.00e+00   0.00e+00   0.00e+00  
+upwind                 deRham   5.86e-14   9.33e-15   7.11e-15  
+upwind+ref             centre   0.00e+00   0.00e+00   0.00e+00  
+upwind+ref             deRham   5.86e-14   8.31e-15   7.11e-15  
+weno3                  centre   0.00e+00   0.00e+00   0.00e+00  
+weno3                  deRham   5.86e-14   8.04e-15   7.11e-15  
+weno3+ref              centre   0.00e+00   0.00e+00   0.00e+00  
+weno3+ref              deRham   5.86e-14   8.31e-15   7.11e-15  
+weno5                  centre   0.00e+00   0.00e+00   0.00e+00  
+weno5                  deRham   5.86e-14   7.97e-15   7.11e-15  
+weno5+ref              centre   0.00e+00   0.00e+00   0.00e+00  
+weno5+ref              deRham   5.86e-14   8.31e-15   7.11e-15  
+weno:5:z:eps=1e-40     centre   0.00e+00   0.00e+00   0.00e+00  
+weno:5:z:eps=1e-40     deRham   5.86e-14   9.33e-15   7.11e-15  
+weno:5:z:eps=1e-40+ref centre   0.00e+00   0.00e+00   0.00e+00  
+weno:5:z:eps=1e-40+ref deRham   5.86e-14   8.31e-15   7.11e-15  
+teno:6                 centre   0.00e+00   0.00e+00   0.00e+00  
+teno:6                 deRham   5.86e-14   9.33e-15   7.11e-15  
+teno:6+ref             centre   0.00e+00   0.00e+00   0.00e+00  
+teno:6+ref             deRham   5.86e-14   8.31e-15   7.11e-15  

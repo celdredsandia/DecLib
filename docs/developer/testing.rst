@@ -30,7 +30,8 @@ machines with fewer cores.
    either side and the kinetic energy (diagonal and Galerkin stars), every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
-   (periodic, with walls and on a curved map), and the Lie
+   (periodic, with walls and on a curved map), the interior products and
+   Lie derivatives with a reference state, and the Lie
    derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
@@ -241,7 +242,10 @@ machines with fewer cores.
    (periodic at the order, walls at 2 and 3) and of :math:`(\Delta + 1)u = f`;
    every stencil and both variants with the pulled-back tensor of an affine
    map equal to the star of its image (periodic and walls, both orientations
-   and readings); smooth full and diagonal tensors at the order. A disabled
+   and readings); smooth full and diagonal tensors at the order; the factored
+   mass matrix (``mass_apply``, its transpose, with and without the row signs,
+   and its diagonal) equal to the assembled one for every stencil and degree,
+   periodic and with walls. A disabled
    test (``CollocationMetric.DISABLED_Rates3D``, run with
    ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs, and
    another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
@@ -372,6 +376,21 @@ machines with fewer cores.
    nonlinear operator contracts of their linearizations and Lie
    derivatives, and of the centered scheme at velocity order 6; names,
    stencil widths, and the errors for unsupported orders and options.
+``test_well_balanced.cpp``
+   Reference states of the extrusion reconstructions
+   (:cpp:struct:`declib::ReferenceState`): a null reference changes nothing;
+   at :math:`\alpha_{\mathrm{ref}} + c\mu` every rule (upwind, WENO3, WENO5,
+   WENO5-Z, TENO6, block WENO5) gives the centered interior product, with
+   inflow data of the same family, in 1D–3D on both mappings and
+   orientations and every grid kind; the response to a perturbation
+   :math:`\delta p` is :math:`\delta` times that to :math:`p`; a smooth
+   deviation over a random reference converges at orders 3 and 5;
+   linearization plus lift equals the action, the derivative in the vector
+   field applied to it gives the action, and both keep the linear contract;
+   the Lie derivative at the reference is the centered one, with
+   :math:`d L = L d`, :math:`L f = i\, df` and conservation; its Jacobian is
+   the linear part (exact for centered and upwind), follows a changed
+   reference and keeps the nonlinear contract; and the construction errors.
 ``test_adaptive_order.cpp``
    The adaptive-order family (WENO-AO(5,3), CWENO-Z, WENO-ZQ and the 1D
    multi-resolution WENO), WENO7 with every weight rule and TENO7: they
@@ -384,6 +403,20 @@ machines with fewer cores.
    0-forms on pencils and blocks; the linear and nonlinear operator
    contracts of their linearizations and Lie derivatives; names, stencil
    widths, and the errors for unsupported orders and options.
+``test_slope_limiters.cpp``
+   The limited reconstructions on pencils (the TVD limited linear
+   reconstruction with the minmod, van Leer, monotonized central, Koren and
+   superbee limiters, MP5, PPM, and the MP clip after the WENO, TENO and
+   adaptive-order families): they reproduce lines with inflow data on every
+   bounded layout in 1D–3D (one-sided slopes at walls, the WENO5 fallback
+   of MP5 and PPM), converge at 2 (TVD, 2-norm), 5 (MP5, MP clip), 6 (TENO6
+   with the clip) and 4 (PPM) on periodic data, keep the cell averages of an
+   advected step in range to round-off (TVD) or within a bound per scheme
+   (MP5, PPM, MP clip), keep positivity and mixing-ratio bounds under
+   SSP-RK3 with ``FaceBound::Positive`` and ``MixingRatio``; the frozen
+   linearization applied to the form gives the operator; the linear and
+   nonlinear operator contracts on every grid kind; names, stencil widths
+   and the errors for unsupported options and stencils.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
@@ -793,6 +826,15 @@ machines with fewer cores.
    holds the script that runs it with ``declib_interior_convergence`` on an
    optimized build, the results, the figures and ``FINDINGS.md``.
 
+``well_balanced_study.cpp``
+   Not a test: ``build/tests/declib_well_balanced_study`` runs shallow water
+   in the velocity form over a bump, a step and a rough bottom (1D and 2D,
+   its own SSP-RK3 loop) with every reconstruction, without and with a
+   reference state: lakes at rest from centre values and from the de Rham
+   map, smooth and top-hat pulses against a fine grid, and the cost of the
+   reference. ``tools/studies/well-balanced-weno/`` holds the script, the
+   results and ``FINDINGS.md``.
+
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and
    ``declib_package_build`` run ``package/run_consumer.cmake``, which
@@ -846,6 +888,12 @@ through the Python interface: scheme names and option errors, forward Euler
 steps that keep positivity and the ratio bounds for every ``RatioBounds``,
 exact transport of a uniform ratio, and the contract of the frozen
 linearization and of the mixing-ratio Lie derivative.
+
+``python/tests/test_well_balanced.py`` checks reference states through the
+Python interface: the offset family is exact for upwind, WENO3 and WENO5,
+linearization plus ``linearization_lift`` equals the action, the Lie
+derivative at the reference is the centered one, its Jacobian is affine or
+keeps the nonlinear contract, and the construction errors.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and

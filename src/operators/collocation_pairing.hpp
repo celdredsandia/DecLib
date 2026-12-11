@@ -4,12 +4,14 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/linear_operator.hpp"
+#include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
 #include "forms/boundary_writer.hpp"
 #include "stag/collocation.hpp"
@@ -17,18 +19,110 @@
 namespace declib::detail {
 
 // The pieces of the collocation star between the primal k-forms of
-// `primal` and the dual forms of `dual`.
+// `primal` and the dual forms of `dual`. Operators built for the same
+// layouts, geometry, degree, order, stencil and material are shared while
+// alive (a star and the Mass star it holds, a star and its inverse), when
+// they hold every part asked for. The caller keeps `material` alive as long
+// as the operators.
 inline std::shared_ptr<const CollocationOperators> collocation_operators(const SpacePtr& primal, const SpacePtr& dual,
                                                                          const HodgeOptions& o,
                                                                          const Material* material, unsigned parts)
 {
+    struct Key {
+        DM x, y;
+        const Geometry* g;
+        int k, ncomp, order;
+        MetricStencil stencil;
+        const Material* material;
+        bool operator==(const Key&) const = default;
+    };
+    struct Entry {
+        Key key;
+        std::weak_ptr<const CollocationOperators> ops;
+    };
+    static std::vector<Entry> cache;
     const FormType& t = primal->type();
+    const Geometry& geometry = primal->manifold().geometry();
+    const Key key{primal->dm(), dual->dm(), &geometry, t.degree, t.bundle.rank(), o.effective_order(),
+                  o.metric_stencil, material};
+    std::erase_if(cache, [](const Entry& e) { return e.ops.expired(); });
+    for (const auto& e : cache)
+        if (e.key == key)
+            if (auto ops = e.ops.lock(); ops && ops->has(parts)) return ops;
     const GalerkinProxy proxy =
         material_proxy(t.degree, t.orientation == Orientation::Straight, primal->manifold().dimension(), material);
-    return std::make_shared<const CollocationOperators>(primal->dm(), dual->dm(), primal->manifold().geometry(),
-                                                        t.degree, t.bundle.rank(), o.effective_order(),
-                                                        o.metric_stencil, material, proxy, parts);
+    auto ops = std::make_shared<const CollocationOperators>(primal->dm(), dual->dm(), geometry, t.degree,
+                                                            t.bundle.rank(), o.effective_order(), o.metric_stencil,
+                                                            material, proxy, parts);
+    cache.push_back({key, ops});
+    return ops;
 }
+
+// The mass-form collocation star s M (with `row_signs`, from the primal
+// forms of `domain` to the dual forms of `range`) or the plain M, applied
+// factored (CollocationOperators::mass_apply) and assembled on request.
+class CollocationMass final : public LinearOperator {
+public:
+    // `material`: kept alive with the operators (the cache of
+    // collocation_operators() keys on its address).
+    CollocationMass(SpacePtr domain, SpacePtr range, std::shared_ptr<const CollocationOperators> ops, bool row_signs,
+                    std::string name, MaterialPtr material = nullptr)
+        : domain_(std::move(domain)), range_(std::move(range)), ops_(std::move(ops)), row_signs_(row_signs),
+          name_(std::move(name)), material_(std::move(material))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        ops_->mass_apply(x.global_vec(), y.global_vec(), row_signs_, false);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        ops_->mass_apply(y.global_vec(), x.global_vec(), row_signs_, true);
+    }
+    Mat assemble(MatType type) const override { return ops_->mass(type, row_signs_); }
+    std::string name() const override { return name_; }
+    // Its diagonal, as a diagonal operator between the same spaces (the
+    // Jacobi preconditioner of a solve with it).
+    [[nodiscard]] OpPtr diagonal_part() const
+    {
+        Form d = range_->zeros();
+        ops_->mass_diagonal(d.global_vec(), row_signs_);
+        return std::make_shared<const Diag>(domain_, range_, std::move(d));
+    }
+
+private:
+    class Diag final : public LinearOperator {
+    public:
+        Diag(SpacePtr domain, SpacePtr range, Form d) : domain_(std::move(domain)), range_(std::move(range)), d_(std::move(d))
+        {
+        }
+        const SpacePtr& domain() const noexcept override { return domain_; }
+        const SpacePtr& range() const noexcept override { return range_; }
+        void apply(const Form& x, Form& y) const override
+        {
+            DECLIB_PETSC(VecPointwiseMult(y.global_vec(), d_.global_vec(), x.global_vec()));
+        }
+        void apply_transpose(const Form& y, Form& x) const override
+        {
+            DECLIB_PETSC(VecPointwiseMult(x.global_vec(), d_.global_vec(), y.global_vec()));
+        }
+        Mat assemble(MatType type) const override { return assemble_diagonal(d_.global_vec(), type); }
+        bool is_diagonal() const noexcept override { return true; }
+        std::string name() const override { return "diag"; }
+
+    private:
+        SpacePtr domain_, range_;
+        Form d_;
+    };
+    SpacePtr domain_, range_;
+    std::shared_ptr<const CollocationOperators> ops_;
+    bool row_signs_;
+    std::string name_;
+    MaterialPtr material_;
+};
 
 // The cross-paired collocation star from primal k-forms to dual (n-k)-forms,
 // y = s prod_{b not in A} h_b S~_b^{-1} T G x (CollocationOperators): one

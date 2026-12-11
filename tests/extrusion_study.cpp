@@ -5,6 +5,7 @@
 //     ./build/tests/declib_extrusion_study critical <specs> [N]
 //     ./build/tests/declib_extrusion_study spectral <specs> [N]
 //     ./build/tests/declib_extrusion_study jiangshu <specs> [N] [periods] [cfl] [profile]
+//     ./build/tests/declib_extrusion_study transport2d <case> <form> <specs> [N] [cfl] [profile]
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp: centered, upwind, weno3, weno5, weno:<order>:<weights>).
@@ -28,7 +29,33 @@
 //   -min(a), total variation increase. With a profile prefix, writes
 //   "<profile>-<spec>.txt" (cell centre, final average, initial average).
 //
+// - transport2d (benchmark J.4): 2D transport on the periodic unit square,
+//   N x N cells (default 100), SSP-RK3 at the given CFL number (default
+//   0.4, relative to the largest speed), for one period after which the
+//   exact solution is the initial one. <case> is "rotation" (solid-body
+//   rotation of LeVeque's slotted cylinder, cone and hump, Zalesak 1979 and
+//   LeVeque 1996, one revolution) or "deform" (LeVeque's reversible swirling
+//   deformation u = sin^2(pi x) sin(2 pi y) cos(pi t / T), v = -sin^2(pi y)
+//   sin(2 pi x) cos(pi t / T), T = 1.5, the planar counterpart of the
+//   deformational flows of Nair and Lauritzen, JCP 2010, with the same
+//   initial data). <form> is "density" (a twisted 2-form, L_X rho =
+//   d i_X rho; in the deformational flow also the two correlated cosine-bell
+//   tracers of Lauritzen and Thuburn, QJRMS 2012, and their mixing
+//   diagnostics l_r, l_u, l_o), "ratio" (s carried by a non-uniform density
+//   rho, both twisted 2-forms; reports the ratio q = s / rho), "scalar" (a
+//   straight 0-form, L_X f = i_X d f) or "oneform" (a straight 1-form, the
+//   Lie advection i_X d a + d i_X a of the smooth hump times dx + 0.5 dy).
+//   A spec may end in "/<token>..." with the tokens block, directional (the
+//   extrusion stencil), pos (FaceBound::Positive), mr (the mixing ratio,
+//   form ratio, bounds [0, 1]) and u4, u6 (the velocity order). Reports L1,
+//   L2, Linf errors relative to the norms of the initial data, the minimum
+//   and the maximum (of q for the ratio form) and, for "density" in the
+//   deformational flow, l_r, l_u, l_o. With a profile prefix, writes
+//   "<profile>-<spec>.txt" (x, y, final value) for the density, ratio and
+//   scalar forms.
+//
 // Time stepping lives in this driver: the library has none.
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -219,6 +246,287 @@ void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Re
     }
 }
 
+
+// ---- 2D transport (J.4) ----
+
+// LeVeque's slotted cylinder, cone and hump (radius 0.15) on the unit square.
+Real leveque(Real x, Real y)
+{
+    const Real r0 = 0.15;
+    auto r = [&](Real cx, Real cy) { return std::hypot(x - cx, y - cy) / r0; };
+    if (r(0.5, 0.75) <= 1 && (std::abs(x - 0.5) >= 0.025 || y >= 0.85)) return 1;
+    if (r(0.5, 0.25) <= 1) return 1 - r(0.5, 0.25);
+    if (r(0.25, 0.5) <= 1) return 0.25 * (1 + std::cos(test::pi * r(0.25, 0.5)));
+    return 0;
+}
+
+// Two cosine bells (Nair and Lauritzen's q1 with background 0.1, peak 1),
+// centred on the axis of the swirl's deformation.
+Real bells(Real x, Real y)
+{
+    const Real r0 = 0.15;
+    Real v = 0;
+    for (Real cx : {0.35, 0.65}) {
+        const Real r = std::hypot(x - cx, y - 0.5) / r0;
+        if (r < 1) v += 0.5 * (1 + std::cos(test::pi * r));
+    }
+    return 0.1 + 0.9 * v;
+}
+
+Real correlated(Real q1) { return -0.8 * q1 * q1 + 0.9; }
+
+struct Flow {
+    bool rotation;
+    Real period() const { return rotation ? 1 : 1.5; }
+    Real umax() const { return rotation ? 2 * test::pi * std::sqrt(0.5) : 1; }
+    void operator()(Real t, Real x, Real y, Real* v) const
+    {
+        if (rotation) {
+            v[0] = 2 * test::pi * (0.5 - y);
+            v[1] = 2 * test::pi * (x - 0.5);
+        } else {
+            const Real g = std::cos(test::pi * t / 1.5);
+            v[0] = std::pow(std::sin(test::pi * x), 2) * std::sin(2 * test::pi * y) * g;
+            v[1] = -std::pow(std::sin(test::pi * y), 2) * std::sin(2 * test::pi * x) * g;
+        }
+    }
+};
+
+struct Spec2 {
+    std::string name;
+    ExtrusionScheme::Options o;
+    bool mr = false;
+};
+
+Spec2 parse2(const std::string& spec)
+{
+    Spec2 r{spec, {}, false};
+    std::vector<std::string> parts;
+    for (std::size_t at = 0, next; at <= spec.size(); at = next + 1) {
+        next = spec.find('/', at);
+        if (next == std::string::npos) next = spec.size();
+        parts.push_back(spec.substr(at, next - at));
+    }
+    test::apply_recon_spec(parts[0], r.o);
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        const std::string& t = parts[i];
+        if (t == "block") r.o.stencil = ExtrusionStencil::Block;
+        else if (t == "directional") r.o.stencil = ExtrusionStencil::Directional;
+        else if (t == "pos") r.o.bound = FaceBound::Positive;
+        else if (t == "mr") r.mr = true;
+        else if (t == "u4") r.o.velocity_order = 4;
+        else if (t == "u6") r.o.velocity_order = 6;
+        else throw std::invalid_argument("unknown spec token " + t);
+    }
+    return r;
+}
+
+// Error norms of the values v against v0 (relative to the norms of v0), with
+// cell weights equal (uniform grid).
+struct Norms {
+    Real l1, l2, linf;
+};
+
+Norms norms(const std::vector<Real>& v, const std::vector<Real>& v0)
+{
+    Real e1 = 0, e2 = 0, ei = 0, n1 = 0, n2 = 0, ni = 0;
+    for (std::size_t j = 0; j < v.size(); ++j) {
+        const Real e = std::abs(v[j] - v0[j]);
+        e1 += e;
+        e2 += e * e;
+        ei = std::max(ei, e);
+        n1 += std::abs(v0[j]);
+        n2 += v0[j] * v0[j];
+        ni = std::max(ni, std::abs(v0[j]));
+    }
+    return {e1 / n1, std::sqrt(e2 / n2), ei / ni};
+}
+
+// The mixing diagnostics of Lauritzen and Thuburn (QJRMS 138, 2012) of the
+// tracer pair (q1, q2) initially on the curve q2 = correlated(q1), q1 in
+// [0.1, 1]: the area-weighted normalized distance to the curve of the points
+// between the curve and its chord (real mixing l_r), of the points outside
+// that region but inside the range of the initial data (range-preserving
+// unmixing l_u), and of the points outside the range (overshooting l_o).
+std::array<Real, 3> mixing(const std::vector<Real>& q1, const std::vector<Real>& q2)
+{
+    const Real lo1 = 0.1, hi1 = 1, lo2 = correlated(hi1), hi2 = correlated(lo1);
+    const Real s1 = hi1 - lo1, s2 = hi2 - lo2;
+    std::array<Real, 3> l{0, 0, 0};
+    for (std::size_t j = 0; j < q1.size(); ++j) {
+        const Real a = q1[j], b = q2[j];
+        // The distance to the curve in the normalized plane, by sampling.
+        Real d = 1e300;
+        for (int m = 0; m <= 2000; ++m) {
+            const Real c = lo1 + s1 * m / 2000;
+            d = std::min(d, std::hypot((a - c) / s1, (b - correlated(c)) / s2));
+        }
+        const bool in_range = a >= lo1 && a <= hi1 && b >= lo2 && b <= hi2;
+        // The curve is concave: the region between it and its chord.
+        const Real chord = hi2 + (lo2 - hi2) * (a - lo1) / s1;
+        const bool hull = in_range && b <= correlated(a) && b >= chord;
+        l[hull ? 0 : in_range ? 1 : 2] += d;
+    }
+    for (Real& x : l) x /= Real(q1.size());
+    return l;
+}
+
+void transport2d(const std::string& kase, const std::string& form, const std::vector<std::string>& specs, PetscInt N,
+                 Real cfl, const std::string& profile)
+{
+    const Flow flow{kase == "rotation"};
+    if (!flow.rotation && kase != "deform") throw std::invalid_argument("unknown case " + kase);
+    const bool density = form == "density", ratio = form == "ratio", scalar = form == "scalar",
+               oneform = form == "oneform";
+    if (!(density || ratio || scalar || oneform)) throw std::invalid_argument("unknown form " + form);
+    const bool mix = density && !flow.rotation;
+    const Real h = Real(1) / Real(N);
+    const Real T = flow.period();
+    const int steps = int(std::ceil(T * flow.umax() / (cfl * h) - 1e-9));
+    const Real dt = T / steps;
+    PetscPrintf(PETSC_COMM_WORLD, "# 2D %s, %s, N = %d, CFL %.3f (%d SSP-RK3 steps)\n%-28s %-10s %-10s %-10s %-10s %-10s",
+                kase.c_str(), form.c_str(), int(N), dt * flow.umax() / h, steps, "recon", "L1", "L2", "Linf", "min",
+                "max");
+    if (mix) PetscPrintf(PETSC_COMM_WORLD, " %-10s %-10s %-10s", "l_r", "l_u", "l_o");
+    PetscPrintf(PETSC_COMM_WORLD, "\n");
+    const GridMapping mapping = density || ratio ? GridMapping::twisted_on_primal() : GridMapping::straight_on_primal();
+    const int k = density || ratio ? 2 : scalar ? 0 : 1;
+    const Orientation O = density || ratio ? Orientation::Twisted : Orientation::Straight;
+    for (const auto& spec : specs) {
+        const Spec2 sp = parse2(spec);
+        const auto s = ExtrusionScheme::create(sp.o);
+        const auto M = test::make_box_manifold(2, {N, N, 1}, {1, 1, 1}, {true, true, true}, mapping,
+                                               s->stencil_width() + 1);
+        const SpacePtr XS = M->space(1, Orientation::Twisted), V = M->space(k, O);
+        const auto vfield = [&](Real t) {
+            return XS->from_vector_field(
+                [&flow, t](std::span<const Real> x, std::span<Scalar> v) {
+                    Real u[2];
+                    flow(t, x[0], x[1], u);
+                    v[0] = u[0];
+                    v[1] = u[1];
+                },
+                FieldKind::NMinusOneForm, {6});
+        };
+        auto fn = [](Real (*f)(Real, Real)) {
+            return [f](std::span<const Real> x, std::span<Scalar> v) { v[0] = f(x[0], x[1]); };
+        };
+        const FormFunction rho_f = [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = 1 + 0.5 * std::sin(2 * test::pi * x[0]) * std::sin(2 * test::pi * x[1]);
+        };
+        const FormFunction ratio_s = [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = (1 + 0.5 * std::sin(2 * test::pi * x[0]) * std::sin(2 * test::pi * x[1])) * leveque(x[0], x[1]);
+        };
+        const FormFunction hump_1form = [](std::span<const Real> x, std::span<Scalar> v) {
+            const Real r = std::min(std::hypot(x[0] - 0.25, x[1] - 0.5) / 0.15, Real(1));
+            const Real f = 0.25 * (1 + std::cos(test::pi * r));
+            v[0] = f;
+            v[1] = 0.5 * f;
+        };
+        const FormFunction q2_f = [](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = correlated(bells(x[0], x[1]));
+        };
+        // The transported forms: [0] the main one, [1] the carrier (ratio) or
+        // the cosine bells (mixing), [2] the correlated tracer (mixing).
+        std::vector<Form> q;
+        if (density) q.push_back(V->from_function(fn(leveque), {8}));
+        else if (ratio) {
+            q.push_back(V->from_function(ratio_s, {8}));
+            q.push_back(V->from_function(rho_f, {8}));
+        }
+        else if (scalar) q.push_back(V->from_function(fn(leveque)));
+        else q.push_back(test::from_components(V, hump_1form, {8}));
+        if (mix) {
+            q.push_back(V->from_function(fn(bells), {8}));
+            q.push_back(V->from_function(q2_f, {8}));
+        }
+        const std::vector<Form> q0 = [&] {
+            std::vector<Form> c;
+            for (const Form& f : q) c.push_back(f.copy());
+            return c;
+        }();
+        Form carrier = ratio ? q[1].copy() : V->zeros();
+        // The rates of every form at time t from the stage x.
+        Form X = vfield(0);
+        std::shared_ptr<const LieDerivative> L, Lmr;
+        auto build = [&](Real t) {
+            if (!flow.rotation || !L) {
+                X = vfield(t);
+                L = LieDerivative::create(X, V, s);
+                if (ratio && sp.mr) {
+                    LieOptions lo;
+                    lo.mixing_ratio = MixingRatio{&carrier, 0.0, 1.0};
+                    Lmr = LieDerivative::create(X, V, s, lo);
+                }
+            }
+        };
+        auto euler = [&](Real t, const std::vector<Form>& x, std::vector<Form>& y) {
+            build(t);
+            if (ratio) VecCopy(x[1].global_vec(), carrier.global_vec());
+            for (std::size_t i = 0; i < x.size(); ++i) {
+                const Form r = (i == 0 && Lmr) ? (*Lmr)(x[i]) : (*L)(x[i]);
+                VecCopy(x[i].global_vec(), y[i].global_vec());
+                y[i].axpy(-dt, r);
+            }
+        };
+        std::vector<Form> a1, a2;
+        for (const Form& f : q) {
+            a1.push_back(f.copy());
+            a2.push_back(f.copy());
+        }
+        for (int n = 0; n < steps; ++n) {
+            const Real t = n * dt;
+            euler(t, q, a1);
+            euler(t + dt, a1, a2);
+            for (std::size_t i = 0; i < q.size(); ++i) a2[i].scale(0.25).axpy(0.75, q[i]);
+            euler(t + 0.5 * dt, a2, a1);
+            for (std::size_t i = 0; i < q.size(); ++i) q[i].scale(Real(1) / 3).axpy(Real(2) / 3, a1[i]);
+        }
+        // Values: densities as cell averages, the ratio q = s / rho.
+        const Real w = density || ratio ? 1 / (h * h) : 1;
+        std::vector<Real> v = values(q[0]), v0 = values(q0[0]);
+        if (ratio) {
+            const std::vector<Real> r = values(q[1]), r0 = values(q0[1]);
+            for (std::size_t j = 0; j < v.size(); ++j) {
+                v[j] /= r[j];
+                v0[j] /= r0[j];
+            }
+        } else
+            for (std::size_t j = 0; j < v.size(); ++j) {
+                v[j] *= w;
+                v0[j] *= w;
+            }
+        const Norms e = norms(v, v0);
+        Real mn = 1e300, mx = -1e300;
+        for (Real x : v) {
+            mn = std::min(mn, x);
+            mx = std::max(mx, x);
+        }
+        PetscPrintf(PETSC_COMM_WORLD, "%-28s %-10.3e %-10.3e %-10.3e %-10.3e %-10.3e", spec.c_str(), e.l1, e.l2, e.linf,
+                    mn, mx);
+        if (mix) {
+            std::vector<Real> b1 = values(q[1]), b2 = values(q[2]);
+            for (std::size_t j = 0; j < b1.size(); ++j) {
+                b1[j] *= w;
+                b2[j] *= w;
+            }
+            const auto l = mixing(b1, b2);
+            PetscPrintf(PETSC_COMM_WORLD, " %-10.3e %-10.3e %-10.3e", l[0], l[1], l[2]);
+        }
+        PetscPrintf(PETSC_COMM_WORLD, "\n");
+        if (!profile.empty() && !oneform) {
+            std::string tag = spec;
+            for (char& c : tag)
+                if (c == ':' || c == '/') c = '-';
+            std::ofstream f(profile + "-" + tag + ".txt");
+            f << "# x y final\n";
+            const Real off = scalar ? 0 : 0.5;
+            for (std::size_t j = 0; j < v.size(); ++j)
+                f << (Real(j % N) + off) * h << " " << (Real(j / N) + off) * h << " " << v[j] << "\n";
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -235,7 +543,10 @@ int main(int argc, char** argv)
         else if (mode == "jiangshu")
             jiangshu(specs, argc > 3 ? std::atoi(argv[3]) : 200, argc > 4 ? std::atoi(argv[4]) : 1,
                      argc > 5 ? std::atof(argv[5]) : 0.4, argc > 6 ? argv[6] : "");
-        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...]\n", argv[0]);
+        else if (mode == "transport2d" && argc > 4)
+            transport2d(argv[2], argv[3], test::split_specs(argv[4]), argc > 5 ? std::atoi(argv[5]) : 100,
+                        argc > 6 ? std::atof(argv[6]) : 0.4, argc > 7 ? argv[7] : "");
+        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...]\n", argv[0]);
     }
     PetscFinalize();
     return 0;

@@ -1,6 +1,6 @@
 # Extrusion reconstructions: findings
 
-The comparison study of `TODO-extrusion-reconstructions.md` (section J).
+The comparison study of `plans/TODO-extrusion-reconstructions.md` (section J).
 Each step of the plan adds its schemes here. Raw outputs are in `results/`,
 produced by `run_baseline.sh` on an optimized build
 (`-DCMAKE_BUILD_TYPE=Release`, one rank per run, `OMP_NUM_THREADS=1`);
@@ -516,6 +516,227 @@ section 3.4 are pre-asymptotic too.
   TENO7 adds nothing over TENO6.
 - The multi-resolution weights must measure the stencil polynomials q_l,
   not the hierarchical p_l (fixed on blocks too).
+
+## 5. Limiters (step 5)
+
+Schemes: the TVD (MUSCL) limited linear reconstruction
+(`Reconstruction::Limited`) with the minmod, van Leer, monotonized central
+(MC), Koren and superbee limiters; MP5 (Suresh and Huynh 1997, alpha = 4);
+PPM with the extremum-preserving limiter of Colella and Sekora (2008), in
+the form of McCorquodale and Colella (2011), C = 1.25; and the MP clip of
+Balsara and Shu (2000) after WENO5-Z (domain-mean and fixed epsilon),
+TENO6 and WENO-AO (`monotonicity_preserving`). Reference schemes: upwind,
+WENO5, WENO5-Z and TENO6 with the fixed epsilon, WENO7-Z with the tiny
+coefficient. `run_limiters.sh`, `results/limiters/`, figures
+`spectral-tvd.png`, `spectral-mp.png`, `jiangshu-p*-tvd.png`,
+`jiangshu-p*-mp.png`, `transport2d-rotation.png`, `transport2d-deform.png`;
+the 2D final fields go to `results/limiters/profiles2d/`, which is not
+committed (7 MB).
+
+The limited face values are built from linear forms in the cells -2..2 by
+selections (minmod, median, min, max) and products with frozen ratios, so
+their weights are exact: the frozen linearization applied to the form
+gives the operator (`SlopeLimiters.PicardJacobianReproducesTheOperator`).
+
+**Walls.** With one neighbour beyond a wall the TVD slope is the
+one-sided slope towards the other (linear extrapolation, the WENO3
+candidate that remains), so lines stay exact. MP5 and PPM first fell back
+to TVD-MC where -2..2 is not usable, which cost an order at walls (1D
+`i_X` 1.8, `L_X` 1.0 against WENO5's 3.0 and 2.0); they now fall back to
+WENO5 over the usable substencils and give WENO5's numbers there (and on
+irregular cells, through its tables).
+
+### 5.1 Critical points (`results/limiters/critical.txt`)
+
+| scheme | error at 320 | rate |
+|---|---|---|
+| minmod, superbee | 1.8e-4 | 2.00 |
+| van Leer | 9.7e-5 | 2.26 |
+| MC, Koren | 4.6e-5 | 3.04 (still rising) |
+| MP5, WENO5-Z-MP, WENO-AO-MP | 4.8e-10 | 5.00 |
+| PPM | 2.0e-8 | 4.00 |
+| TENO6-MP | 8.6e-12 | 6.00 |
+| WENO5-Z, fixed eps | 4.8e-10 | 5.00 |
+
+The MP clip never acts on these smooth data (the errors equal the
+unclipped schemes'), and MP5's equal WENO5-Z's: both give the upwind
+quintic. PPM is fourth order at critical points (its interface values).
+The TVD limiters clip the slope in the cells next to the critical points;
+MC and Koren pick the central slope elsewhere, so their errors fall faster
+than h^2 while the clipped cells shrink.
+
+### 5.2 Approximate dispersion relation (`results/limiters/spectral.txt`)
+
+| scheme | Re within 0.01 up to | -Im below 0.01 up to | -Im at pi/2 | -Im at pi |
+|---|---|---|---|---|
+| minmod | 0.88 | 0.29 | 1.00 | 2.00 |
+| van Leer | 0.59 | 0.39 | 1.00 | 2.00 |
+| MC | 0.49 | 0.49 | 1.00 | 2.00 |
+| Koren | 1.08 | 0.49 | 1.00 | 2.00 |
+| superbee | 0.39 | 0.69 | 1.00 | 2.00 |
+| MP5 | 1.08 | 0.88 | 0.13 | 2.00 |
+| PPM | 0.69 | 0.69 | 1.00 | 2.00 |
+| WENO5-Z-MP | 1.08 | 0.88 | 0.20 | 2.00 |
+| WENO5-Z, fixed eps | 0.98 | 0.88 | 0.23 | 1.07 |
+| upwind | 0.29 | 0.10 | 1.00 | 2.00 |
+
+Every limiter treats the four-cell wave (kh = pi/2) as a row of extrema
+and falls back to upwind there (-Im = 1), MP5 and the MP clip only at the
+grid scale (kh = pi, -Im = 2). Superbee is anti-dissipative at long waves
+(-Im down to -0.004 at kh 0.1-0.5): it steepens smooth profiles.
+
+### 5.3 Jiang–Shu combination (`results/limiters/jiangshu-p*.txt`)
+
+200 cells, SSP-RK3 at CFL 0.4; L1 error / overshoot (undershoot where it
+is larger):
+
+| scheme | 1 period | 10 periods |
+|---|---|---|
+| minmod | 1.15e-1 / none | 2.69e-1 / none |
+| van Leer | 6.73e-2 / none | 1.77e-1 / none |
+| MC | 5.52e-2 / none | 1.48e-1 / none |
+| Koren | 4.50e-2 / none | 1.04e-1 / none |
+| superbee | 2.70e-2 / none | 3.99e-2 / none |
+| MP5 | 2.18e-2 / 0.02 % | 3.67e-2 / 0.02 % |
+| PPM | 2.65e-2 / none | 5.48e-2 / none (2e-7 under) |
+| WENO5-Z-MP, domain mean | 2.22e-2 / 0.01 % | 3.70e-2 / 0.02 % |
+| WENO5-Z-MP, 1e-40 | 2.56e-2 / 0.02 % | 4.40e-2 / 1.6 % |
+| TENO6-MP, 1e-40 | 1.83e-2 / 0.16 % | 2.98e-2 / 0.1 % |
+| WENO-AO-MP | 2.19e-2 / 0.02 % | 3.67e-2 / 0.02 % |
+| WENO5 (JS) | 2.92e-2 / 2.7 % | 5.44e-2 / 3.7 % |
+| TENO6, 1e-40 | 1.87e-2 / 1.5 % | 3.03e-2 / 0.08 % |
+| WENO7-Z, tiny | 1.89e-2 / none | 3.09e-2 / none |
+
+The TVD limiters keep the range to round-off (also `SlopeLimiters.
+StepOvershoot`); superbee is the sharpest by far and the only TVD scheme
+in the range of the high-order ones after ten periods. The MP clip turns
+WENO5-Z with the domain-mean epsilon (4.4 % overshoot, L1 2.62e-2) into a
+nearly bounded scheme with a lower error (0.01 %, 2.22e-2), and does the
+same for WENO-AO; MP5 gives the same numbers. With the fixed tiny epsilon
+WENO5-Z's values already lie in the MP interval, so the clip changes
+nothing (its 1.6 % after ten periods stays, also at CFL 0.2). MP5 keeps a
+2e-4 overshoot at the Gaussians even at CFL 0.2 = 1/(1 + alpha): the
+curvature terms of the interval let the face values pass the cell range
+at smooth extrema, by design. TENO6-MP has the lowest ten-period error.
+
+### 5.4 Order on smooth data (`results/limiters/convergence-*.txt`, `results/limiters/convergence-summary.txt`)
+
+Finest rates `i_X` / `L_X`, velocity order 6:
+
+- Periodic: MP5, WENO5-Z-MP 4.8-5.3 / 4.9-5.4, TENO6-MP 5.8-6.0, PPM 4.0-4.2
+  in 1D and 2D (5.3-7.0 on the coarse 3D grids, pre-asymptotic). TVD
+  `i_X` 0.8-3.0 in the max norm, `L_X` from -1.6 to 3.1: the clipped
+  cells near the extrema move with N, and `L_X` differences face values
+  whose O(h^2) errors jump there. In the 2-norm from 64 to 128 cells the
+  TVD `i_X` gives 1.9-3.0 (`SlopeLimiters.Converge`).
+- Open boxes (primal and dual hosted): MP5, PPM and the MP clip give
+  WENO5's numbers (1D 3.0 / 2.0) through the WENO5 fallback; TVD `i_X`
+  1.1-2.3 with `L_X` from -0.3 to 2.7.
+
+### 5.5 2D transport (J.4)
+
+100 x 100 cells, SSP-RK3 at CFL 0.4 of the largest speed, one period;
+errors relative to the norms of the initial data.
+
+**Solid-body rotation of the slotted cylinder, cone and hump (density,
+`results/limiters/rotation-density.txt`):**
+
+| scheme | L1 | L2 | min | max |
+|---|---|---|---|---|
+| minmod | 0.49 | 0.44 | 4e-8 | 0.77 |
+| van Leer | 0.33 | 0.36 | 0 | 0.93 |
+| MC | 0.28 | 0.33 | 0 | 0.99 |
+| Koren | 0.25 | 0.31 | 0 | 0.99 |
+| superbee | 0.145 | 0.21 | 0 | 1.000 |
+| MP5 | 0.116 | 0.18 | -5.6e-3 | 1.069 |
+| PPM | 0.154 | 0.21 | -5.7e-3 | 0.995 |
+| WENO5-Z-MP | 0.132 | 0.19 | -7.5e-3 | 1.039 |
+| WENO5-Z-MP, 1e-40 | 0.151 | 0.20 | -1.3e-3 | 1.008 |
+| TENO6-MP | 0.097 | 0.16 | -0.114 | 1.083 |
+| WENO-AO-MP | 0.120 | 0.18 | -1.1e-3 | 1.063 |
+| WENO5 (JS) | 0.177 | 0.23 | -1.1e-2 | 1.028 |
+| WENO5-Z, 1e-40 | 0.152 | 0.20 | -1.3e-3 | 1.008 |
+| TENO6, 1e-40 | 0.104 | 0.16 | -0.138 | 1.138 |
+| WENO7-Z, tiny | 0.116 | 0.17 | -2.3e-2 | 1.042 |
+| upwind | 1.08 | 0.68 | 8e-4 | 0.55 |
+
+In 2D the pencils are split by direction, so a face value inside its 1D
+MP interval no longer bounds the update: MP5 and the MP-clipped schemes
+undershoot by 0.1-0.8 % and TENO6-MP still by 11 % (TENO6 14 %). The TVD
+limiters stay in range (the update is a convex combination at CFL 0.4).
+`FaceBound::Positive` removes every negative value at a small cost in
+L1 (MP5 0.116 -> 0.127, TENO6-MP 0.097 -> 0.114,
+`rotation-density-pos.txt`).
+
+**Swirling deformation (LeVeque 1996, T = 1.5, `deform-density.txt`):**
+L1 0.20 (superbee), 0.29 (MC), 0.150 (MP5), 0.181 (PPM), 0.177
+(WENO5-Z-MP), 0.119 (TENO6-MP, undershoot 8 %), 0.208 (WENO5). Mixing
+diagnostics of the correlated cosine bells (Lauritzen and Thuburn 2012),
+l_r / l_u / l_o:
+
+| scheme | l_r | l_u | l_o |
+|---|---|---|---|
+| minmod | 2.6e-3 | 8e-7 | 0 |
+| MC | 7.0e-4 | 1.9e-4 | 0 |
+| superbee | 5.2e-4 | 1.1e-3 | 4e-11 |
+| MP5 | 8.4e-5 | 2.8e-5 | 1.3e-6 |
+| PPM | 7.2e-5 | 1.4e-5 | 0 |
+| WENO5-Z-MP, 1e-40 | 1.1e-4 | 9e-6 | 0 |
+| TENO6-MP | 5.3e-5 | 5.7e-6 | 1.9e-8 |
+| WENO5 (JS) | 1.5e-4 | 4.1e-5 | 5.5e-5 |
+| upwind | 1.0e-2 | 0 | 0 |
+
+Superbee's compression shows as unmixing (l_u 1.1e-3, 40 times MP5's).
+PPM has the cleanest mixing with no overshooting. The MP schemes have
+little overshooting mixing next to WENO5 (JS, l_o 5.5e-5); WENO5-Z with
+the fixed epsilon is as clean without the clip (3.6e-10), and WENO7-Z
+with the tiny coefficient is nearly bounded here (L1 0.163, min -1.4e-9,
+max 1.036, l_r 6.8e-5).
+
+**Mixing ratio** (`rotation-ratio.txt`, `deform-ratio.txt`: s carried by
+the non-uniform density rho = 1 + 0.5 sin(2 pi x) sin(2 pi y), q = s / rho
+in [0, 1]): with `FaceBound::Positive` alone q leaves [0, 1] for every
+scheme (the TVD ones included: rho and s are limited separately; superbee
+max 1.14); with `MixingRatio{rho, 0, 1}` every scheme keeps q in [0, 1]
+to round-off, at 25-70 % more L1 for the high-order schemes (MP5 0.133
+-> 0.191) and almost none for superbee and MC.
+
+**0-forms** (`rotation-scalar.txt`, L_X f = i_X d f): the limiters act on
+the reconstructed 1-form d f, so they do not bound f: superbee overshoots
+by 26 %, MC by 4 %, MP5 by 6 %, PPM by 3 %; WENO5-Z with the fixed
+epsilon stays closest (min -2e-8, max 0.99). Bounded 0-form transport
+needs the density form with a mixing ratio (plan B).
+
+**1-form** (`rotation-oneform.txt`, the hump times dx + 0.5 dy, smooth):
+L1 0.022 (MP5, WENO5-Z-MP, TENO6-MP), 0.026 (PPM, WENO5), 0.062
+(superbee), 0.087 (MC): on smooth data the TVD clipping at extrema costs
+three to four times the high-order schemes' error.
+
+**Pencils against blocks** (`deform-blocks.txt`): WENO5 on blocks and
+directional stencils gives L1 0.224 / 0.223 against 0.208 on pencils, but
+undershoots by 7.6 % (pencils 0.9 %) and overshoots by 16 % (pencils
+4.6 %), with six times the overshooting mixing (l_o 3.0e-4 against
+5.5e-5); WENO3 likewise (5.6 % against 0.7 %). The limited
+reconstructions run on pencils only (F.3 adds the block TVD scheme).
+
+### 5.6 Summary for the later steps
+
+- Discontinuous tracers: MP5 (or WENO5-Z-MP with the domain-mean
+  epsilon, which gives the same numbers) is the best nearly bounded
+  order-5 scheme, PPM the cleanest mixing with the least overshoot in
+  2D; with `FaceBound::Positive` or `MixingRatio` both become bounded at
+  a small cost. TENO6-MP is the most accurate but keeps large 2D
+  undershoots, so it needs `FaceBound`.
+- The MP clip is worth it after the domain-mean epsilon (WENO5-Z, WENO-AO)
+  and changes nothing after the fixed tiny epsilon.
+- TVD: superbee is the sharpest and the only one competitive on
+  discontinuities, but compresses smooth data (anti-dissipation,
+  unmixing); Koren is the best compromise on smooth data among the
+  rest; minmod and van Leer are dominated: removal candidates in step 9,
+  with MC kept as the default limiter and the robust baseline.
+- 0-form transport is not bounded by any limiter (the 1-form d f is
+  reconstructed); bounded tracers go through densities and the mixing
+  ratio.
 
 ## Notes on the tools
 

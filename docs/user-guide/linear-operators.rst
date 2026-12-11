@@ -1626,7 +1626,12 @@ at least ``order`` cells (walls: see below); all pieces are assembled with
 global indices, so a stencil width of 1 is enough at both orders. Entries per row of
 :math:`M` on a map that is not orthogonal, order 4 (order 6): 41 (109) for
 2D 1-forms, 77 (209) for 3D 1-forms, 385 (1881) for 3D 2-forms; without
-cross terms 5 (9) per spanned axis as a tensor product.
+cross terms 5 (9) per spanned axis as a tensor product. The stars never
+store :math:`M`: they apply it as the three sparse products
+:math:`G^T (H T) G` (3 to 25 entries per row in :math:`G`, 33 to 73 in
+:math:`H T` in 3D), which is 2 to 25 times faster than the assembled
+matrix; ``assemble()`` and ``mass()->assemble()`` build it on request
+(:doc:`performance-portability`).
 
 **Materials.** A scalar coefficient multiplies :math:`\kappa` at the points
 (a piecewise-constant one, :cpp:func:`declib::Material::from_cells`, as the
