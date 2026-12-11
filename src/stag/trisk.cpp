@@ -158,6 +158,104 @@ TriskCoo trisk_phi_coo(const FormSpace& t2, const FormSpace& edges, bool metric)
     return out;
 }
 
+TriskCoo trisk_blended_phi_coo(const FormSpace& t2, const FormSpace& edges, Real alpha)
+{
+    require_scalar(t2, "Phi");
+    TriskCoo out = trisk_phi_coo(t2, edges, false);
+    for (auto& v : out.v) v *= alpha;
+    const TriskGrid g(t2, true, "Phi");
+    const stag::detail::GlobalIndex rg(t2.dm()), cg(edges.dm());
+    const unsigned rows = g.mapping2() ? 0u : 3u;
+    const auto box = stag::detail::owned_cells(t2.dm(), rows);
+    // The straight 2-cells overlapping twisted cell c with their kites
+    // |v ∩ c|, the measure |v| (sum of its kites) and their edges with the
+    // combinatorial weights 1 / (number of straight 2-cells of the edge).
+    for (int j = box.lo[1]; j < box.hi[1]; ++j)
+        for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+            const Cell c{rows, i, j};
+            const PetscInt ri = global(rg, g, c);
+            auto add_cell = [&](Real share, const std::array<Cell, 4>& es, bool primal_cell) {
+                for (const Cell& e : es) {
+                    if (!g.present(e)) continue;
+                    int count = 0;
+                    if (primal_cell) {
+                        for (const Cell& x : edge_cells(e)) count += g.present(x) ? 1 : 0;
+                    } else {
+                        for (const Cell& x : edge_vertices(e)) count += g.present(x) ? 1 : 0;
+                    }
+                    out.ri.push_back(ri);
+                    out.ci.push_back(global(cg, g, e));
+                    out.v.push_back((1 - alpha) * share / count);
+                }
+            };
+            if (g.mapping2()) {
+                // c is the dual cell of vertex c; the straight cells are the primal cells around it.
+                for (const Cell& v : vertex_cells(c)) {
+                    if (!g.present(v)) continue;
+                    Real area = 0;
+                    for (const Cell& w : cell_vertices(v)) area += g.kite(v, w);
+                    const std::array<Cell, 4> es = {Cell{1u, v.i, v.j}, Cell{1u, v.i, v.j + 1}, Cell{2u, v.i, v.j},
+                                                    Cell{2u, v.i + 1, v.j}};
+                    add_cell(g.kite(v, c) / area, es, true);
+                }
+            } else {
+                // c is a primal cell; the straight cells are the dual cells of its vertices.
+                for (const Cell& w : cell_vertices(c)) {
+                    Real area = 0;
+                    for (const Cell& x : vertex_cells(w))
+                        if (g.present(x)) area += g.kite(x, w);
+                    const std::array<Cell, 4> es = {Cell{1u, w.i, w.j}, Cell{1u, w.i - 1, w.j}, Cell{2u, w.i, w.j},
+                                                    Cell{2u, w.i, w.j - 1}};
+                    add_cell(g.kite(c, w) / area, es, false);
+                }
+            }
+        }
+    return out;
+}
+
+TriskCoo trisk_scheme_phi_coo(const FormSpace& t2, const FormSpace& edges, const PhiOptions& o, const char* who)
+{
+    switch (o.scheme) {
+    case PhiScheme::Metric:
+        return trisk_phi_coo(t2, edges, true);
+    case PhiScheme::Blended:
+        if (!(o.blend >= 0 && o.blend <= 1))
+            throw TypeError(std::string(who) + ": the blend of PhiScheme::Blended must lie in [0, 1], got " +
+                            std::to_string(o.blend));
+        return trisk_blended_phi_coo(t2, edges, o.blend);
+    default:
+        return trisk_phi_coo(t2, edges, false);
+    }
+}
+
+TriskCoo trisk_cross_average_coo(const FormSpace& s1)
+{
+    require_scalar(s1, "Hollingsworth");
+    const TriskGrid g(s1, false, "Hollingsworth");
+    const stag::detail::GlobalIndex gi(s1.dm());
+    TriskCoo out;
+    for (unsigned A = 1; A <= 2; ++A) {
+        // The edge's velocity runs along axis a; its neighbours sit one row
+        // away along the other axis.
+        const int a = g.mapping2() ? (A == 1u ? 0 : 1) : (A == 1u ? 1 : 0);
+        const int b = 1 - a;
+        const auto box = stag::detail::owned_cells(s1.dm(), A);
+        for (int j = box.lo[1]; j < box.hi[1]; ++j)
+            for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                const Cell e{A, i, j};
+                const PetscInt ri = global(gi, g, e);
+                for (int d : {-1, 1}) {
+                    Cell n = e;
+                    (b == 0 ? n.i : n.j) += d;
+                    out.ri.push_back(ri);
+                    out.ci.push_back(g.present(n) ? global(gi, g, n) : ri);
+                    out.v.push_back(0.5);
+                }
+            }
+    }
+    return out;
+}
+
 Vec trisk_cell_measures(const FormSpace& v2)
 {
     const int n = v2.manifold().dimension();
