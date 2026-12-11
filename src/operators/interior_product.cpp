@@ -144,6 +144,12 @@ std::string name_number(Real x)
     return buf;
 }
 
+// True if a mixing ratio has a finite bound.
+bool bounded(const MixingRatio& m)
+{
+    return std::isfinite(double(m.lower)) || std::isfinite(double(m.upper));
+}
+
 // The offset sigma_ref rho of a ratio reference, sigma_ref = ref / ref_carrier cell by cell, into o (owned
 // values; values of one cell, so their quotient is the quotient of the densities).
 void ratio_offset(const Form& ref, const Form& ref_carrier, const Form& carrier, Vec o)
@@ -249,12 +255,15 @@ namespace detail {
 // interior product used as an array), brought up to date on use: the supplied form itself, or for a centered
 // ratio reference the quotient of the centered face densities of the reference and its carrier, computed
 // with a unit flux. Also the unit density (with exterior values) whose transport a supplied offset scales.
+// With `offset_faces` (a limiter that reads a centered offset reference) the face densities r_f of the
+// reference: the quotient of its centered transport by that of the unit density, both with a unit flux.
 class ReferenceFaces {
 public:
-    ReferenceFaces(const ReferenceState& ref, const SpacePtr& form_space, const SpacePtr& range)
+    ReferenceFaces(const ReferenceState& ref, const SpacePtr& form_space, const SpacePtr& range,
+                   bool offset_faces = false)
         : ref_(ref)
     {
-        if (ref.face == ReferenceFace::Centered && ref.carrier) {
+        if (ref.face == ReferenceFace::Centered && (ref.carrier || offset_faces)) {
             // u^b = 1 / |f| on every face: the face densities, scaled by one number per face.
             kernel_ = std::make_shared<InteriorKernel>(make_interior_kernel(
                 *range, *form_space, *range, VelocityFlux, ReconCentered, Real(1), 2, UpwindSign, Real(0), 0,
@@ -264,7 +273,7 @@ public:
             num_ = std::make_unique<Form>(range->zeros());
             ratio_ = std::make_unique<Form>(range->zeros());
         }
-        if (ref.face == ReferenceFace::Supplied && !ref.carrier) {
+        if ((ref.face == ReferenceFace::Supplied || offset_faces) && !ref.carrier) {
             const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) {
                 for (auto& x : v) x = 1;
             };
@@ -283,10 +292,10 @@ public:
     const Form& get() const
     {
         if (!kernel_) return *ref_.face_values;
-        const PetscObjectState s = ref_.form->state() + ref_.carrier->state();
+        const PetscObjectState s = ref_.form->state() + (ref_.carrier ? ref_.carrier->state() : 0);
         if (s != seen_) {
             kernel_->apply(*unit_flux_, *ref_.form, *num_);
-            kernel_->apply(*unit_flux_, *ref_.carrier, *ratio_);
+            kernel_->apply(*unit_flux_, ref_.carrier ? *ref_.carrier : *unit_, *ratio_);
             DECLIB_PETSC(VecPointwiseDivide(ratio_->global_vec(), num_->global_vec(), ratio_->global_vec()));
             seen_ = s;
         }
@@ -927,9 +936,23 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         lim.hi = mixing_ratio_.upper;
         lim.c = o.ratio_band;
         lim.relax = o.ratio_relaxation;
-        // A ratio reference reads the carrier itself (two passes of the plain scheme), not through the limiter.
-        lim.carrier = reference_.carrier ? nullptr : mixing_ratio_.carrier;
+        // Limiters with a reference read it in the kernel: FaceBound with an offset reference, finite bounds of
+        // a ratio reference. Otherwise a ratio reference reads the carrier itself (two passes of the plain
+        // scheme), not through the limiter.
+        limited_reference_ = reference_.form && (reference_.carrier ? bounded(mixing_ratio_) : o.bound != FaceBound::None);
+        lim.carrier = reference_.carrier && !limited_reference_ ? nullptr : mixing_ratio_.carrier;
         kernel->set_limiter(lim);
+    }
+    if (limited_reference_) {
+        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, !reference_.carrier);
+        detail::IxReference r;
+        r.kind = reference_.carrier ? detail::RefRatio : detail::RefOffset;
+        r.form = reference_.form;
+        r.carrier = reference_.carrier;
+        r.faces = [f = faces_]() -> const Form& { return f->get(); };
+        kernel->set_reference(std::move(r));
+        kernel_ = std::move(kernel);
+        return;
     }
     kernel_ = std::move(kernel);
     if (reference_.form && !reference_.carrier) {
@@ -1006,8 +1029,6 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         return create(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
     if (!e) throw TypeError("InteriorProduct: a reference state needs an ExtrusionScheme, not " + scheme->name());
-    if (e->options().bound != FaceBound::None)
-        throw TypeError("InteriorProduct: face bounds with a reference state are not implemented yet");
     const auto in_space = [&](const Form& f) {
         return f.space().same_type_as(*form_space) && &f.space().manifold() == &form_space->manifold();
     };
@@ -1034,9 +1055,19 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
                             to_string(t));
         if (reference.carrier->has_boundary_values())
             throw TypeError("InteriorProduct: a reference carrier with natural boundary data is not supported");
-        if (std::isfinite(double(mixing_ratio.lower)) || std::isfinite(double(mixing_ratio.upper)))
-            throw TypeError("InteriorProduct: bounds of a mixing ratio with a ratio reference are not implemented "
-                            "yet; leave MixingRatio::lower and upper infinite");
+        if (bounded(mixing_ratio)) {
+            if (e->options().reconstruction == Reconstruction::Centered)
+                throw TypeError("InteriorProduct: bounds of a ratio reference need an upwind-biased reconstruction "
+                                "(any but the centered one)");
+            if (e->options().stencil != ExtrusionStencil::Pencil)
+                throw TypeError("InteriorProduct: bounds of a ratio reference run on pencil stencils only");
+            if (!(mixing_ratio.lower <= mixing_ratio.upper))
+                throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
+        } else if (e->options().bound != FaceBound::None) {
+            throw TypeError("InteriorProduct: with a ratio reference a FaceBound bounds the carrier's face values, "
+                            "which only matters with bounds of the ratio; set MixingRatio::lower or upper (lower = 0 "
+                            "keeps the form nonnegative) or leave the FaceBound out");
+        }
         // The checks of a mixing ratio other than its scheme (any ExtrusionScheme here, the centered one too).
         if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
             throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
@@ -1049,7 +1080,15 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
     } else if (mixing_ratio.carrier) {
         throw TypeError("InteriorProduct: a mixing ratio with an offset reference is not supported; set "
                         "ReferenceState::carrier for a ratio reference");
+    } else if (e->options().bound != FaceBound::None) {
+        // FaceBound with an offset reference: the limiter reads the reference's face values, one per face.
+        if (t.degree != n)
+            throw TypeError("InteriorProduct: a FaceBound with a reference state is for n-forms only, not " +
+                            to_string(t));
     }
+    if ((reference.carrier ? bounded(mixing_ratio) : e->options().bound != FaceBound::None) && cut)
+        throw TypeError("InteriorProduct: limiters with a reference state on forms hosted on the dual complex of a "
+                        "grid with a non-periodic axis (cut cells) are not implemented yet");
     if (reference.face == ReferenceFace::Supplied) {
         if (t.degree != n)
             throw TypeError("InteriorProduct: supplied reference face values are for n-forms only, not " +
@@ -1106,9 +1145,10 @@ OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alph
     if (!reference_.form) return std::make_shared<const FrozenInVectorOp>(self, kernel_, X, alpha);
     // The frozen reconstruction of the deviation plus the reference's part: the centered transport of the
     // reference, the supplied face values times that of the unit density, or the face ratio times the
-    // carrier's frozen transport.
+    // carrier's frozen transport. With a limiter that reads the reference the frozen face values hold both.
     auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
     const OpPtr frozen = std::make_shared<const FrozenInVectorOp>(self, kernel_, X, dev->form(), dev);
+    if (limited_reference_) return frozen;
     OpPtr ref;
     if (reference_.carrier)
         ref = std::make_shared<const FaceScaledOp>(
@@ -1141,6 +1181,7 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     }
     deviation_into(alpha, *reference_.form, *deviation_, reference_.carrier, mixing_ratio_.carrier);
     kernel_->apply(X, *deviation_, out);
+    if (limited_reference_) return;
     if (reference_.carrier)
         kernel_->apply(X, *mixing_ratio_.carrier, *shift_);
     else
@@ -1195,7 +1236,9 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
     if (reference_.form) {
         auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
         const Form* w = &dev->form();
-        return std::make_shared<const InFormOp>(self, kernel_, X, scheme_->is_linear_in_form() ? nullptr : w, w, dev);
+        // A limiter that reads the reference makes even the upwind reconstruction nonlinear.
+        const bool linear = scheme_->is_linear_in_form() && !limited_reference_;
+        return std::make_shared<const InFormOp>(self, kernel_, X, linear ? nullptr : w, w, dev);
     }
     if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr, &alpha);
     return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha);

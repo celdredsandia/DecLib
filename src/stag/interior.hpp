@@ -23,6 +23,7 @@
 // make_plan()).
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -125,6 +126,23 @@ struct IxLimiter {
     int ratio = RatioNone;
     Real lo = 0, hi = 0, c = 1, relax = 0.5;
     const Form* carrier = nullptr;
+};
+
+// A reference state that the limiters of an InteriorKernel read (see
+// ReferenceState and the comment at limit_face()): the kernel's form is
+// then the deviation w from the reference, and the limited face values
+// are those of the total, w plus the reference, written as weights over
+// w plus a constant per face (frozen with the weights). RefOffset:
+// w = alpha - ref, face values r_f of the reference; RefRatio: w = alpha -
+// sigma_ref rho with sigma_ref = ref / carrier cell by cell, face ratios
+// sigma_ref,f. `faces` brings the face values (a form in the range of the
+// kernel) up to date and returns them.
+enum ReferenceKind : int { RefNone = 0, RefOffset = 1, RefRatio = 2 };
+struct IxReference {
+    int kind = RefNone;
+    const Form* form = nullptr;
+    const Form* carrier = nullptr;
+    std::function<const Form&()> faces;
 };
 
 inline constexpr int ix_orders = 3;   // velocity interpolation of order 2, 4 and 6
@@ -372,6 +390,16 @@ struct IxGrid {
     // null: the indicators read the reference densities.
     const Scalar* ind = nullptr;
     int ind_phys = 0; // 1 if the kernel has that table
+    // A reference state read by the limiters (IxReference): its kind, the
+    // reference's values (ghosted local layout of alpha) and exterior
+    // values, those of its carrier (RefRatio), and the face values (ghosted
+    // local layout of the result). Bound per call.
+    int refkind = RefNone;
+    const Scalar* rref = nullptr;
+    const Scalar* rrefe = nullptr;
+    const Scalar* rcar = nullptr;
+    const Scalar* rcare = nullptr;
+    const Scalar* rface = nullptr;
     int vel_order = 0;     // highest velocity order index: 0, 1, 2 for orders 2, 4, 6
     // Average over the target of u^b times the density: 0 the product of the
     // averages, 1 fourth order, 2 sixth order (velocity order 6 on pencils).
@@ -529,6 +557,7 @@ private:
     std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
     std::shared_ptr<_p_Vec> ind_;      // the table of IxGrid::ind (local layout of alpha), or null
     const Form* carrier_ = nullptr;
+    IxReference reference_;
     struct BlockStore;
     std::shared_ptr<const BlockStore> blocks_; // block tables, host and device copies, or null
     struct ReconStore;
@@ -546,6 +575,8 @@ public:
     void set_indicator_table(std::shared_ptr<_p_Vec> table);
     // True if the indicators read physical densities.
     [[nodiscard]] bool physical_indicators() const noexcept { return grid_.ind_phys != 0; }
+    // Sets the reference state the limiter reads (before first use; pencils only).
+    void set_reference(IxReference ref);
 };
 
 // Build the kernel for X in `xspace` (a VelocityKind), alpha in `aspace` and

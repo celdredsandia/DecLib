@@ -8,6 +8,7 @@
 
 #include "declib/core/types.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/operators/trisk.hpp"
 #include "stag/trisk_grid.hpp"
 
 namespace declib::detail {
@@ -44,6 +45,21 @@ TriskCoo trisk_w_coo(const FormSpace& t1, const FormSpace& s1, bool metric);
 // the edges e in the layout of `edges` (straight or twisted 1-forms; the
 // paired spaces share their layout). Columns sum to 1.
 TriskCoo trisk_phi_coo(const FormSpace& t2, const FormSpace& edges, bool metric);
+
+// Gassmann's blended Phi: alpha times the combinatorial Phi plus (1 - alpha)
+// times the combinatorial Phi of the straight 2-cells spread over the
+// twisted 2-cells by area (|v ∩ c| / |v|, metric kites). Columns sum to 1.
+TriskCoo trisk_blended_phi_coo(const FormSpace& t2, const FormSpace& edges, Real alpha);
+
+// The diagonal Phi of a scheme: Metric and Blended as above, every other
+// scheme the combinatorial one (Hollingsworth and Custom sum energies of the
+// combinatorial Phi). Throws TypeError for a blend outside [0, 1].
+TriskCoo trisk_scheme_phi_coo(const FormSpace& t2, const FormSpace& edges, const PhiOptions& o, const char* who);
+
+// The Hollingsworth cross average on straight 1-forms (`s1`): each row
+// averages the two parallel edges one row away across the edge's velocity
+// (weights 1/2; a neighbour outside the domain is replaced by the edge).
+TriskCoo trisk_cross_average_coo(const FormSpace& s1);
 
 // The measures of the 2-cells of a 2-form space as a new global vector
 // (read from the geometry; any geometry, also non-orthogonal maps).
