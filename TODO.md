@@ -34,7 +34,7 @@ The straight ∧ straight cup product (with trace values on the dual complex),
 the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
 product `WhitneyCup` exist, and so do the TRiSK operators R, W (derived from
 R), Phi, `KineticEnergy`, `MassFlux` and the PV helper. The plan in
-`TODO-trisk-cup-products.md` continues with Q (centred, APVM and WENO edge
+`plans/TODO-trisk-cup-products.md` continues with Q (centred, APVM and WENO edge
 PV, Kelvin wall rules), the upwinded mass flux, the wall closure of
 `twisted_on_primal`, a shallow water example, and kinetic energies that
 avoid the Hollingsworth instability.
@@ -85,7 +85,7 @@ piecewise-uniform cell matrices, with zero-sum face corrections) works on
 the same geometries, and so does `HodgeScheme::MetricAveraged` (the
 Toy–Nair metric conversion generalized to every degree: a point stencil
 with four-point averaged cross terms).
-`TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
+`plans/TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
 mimetic Galerkin difference basis (the Whitney star is its order-2 member),
 on rectilinear and mapped geometries, high order up to walls: the mass
 matrix by default, and a cross-paired variant that keeps cell integrals on
@@ -341,7 +341,7 @@ closed form, `AnalyticGeometry::separable` builds stretched rectilinear
 grids with exact measures, saved vertex planes and rectilinear XDMF meshes,
 and the `Sbp` high-order star runs on orthogonal maps with the Lamé
 coefficients in its norms. High-order Galerkin stars on curvilinear grids
-are `TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
+are `plans/TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
 
 Decisions recorded from the curvilinear plan (Chris, 2026-12-07 to
 2026-12-09): the Galerkin, discrete geometric and metric-averaged stars
@@ -479,7 +479,7 @@ simplicial meshes.
 
 ## Interior product refinements
 
-`TODO-extrusion-reconstructions.md` plans a broad comparison of
+`plans/TODO-extrusion-reconstructions.md` plans a broad comparison of
 non-oscillatory, high-resolution reconstructions for the extrusion (other
 WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
 BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
@@ -530,7 +530,7 @@ needs the paper, and the obvious local analogue of the domain-mean epsilon
 (stencil-local squared differences) would grow with the jump at a
 discontinuity and switch the weights off there.
 
-`TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
+`plans/TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
 reference (equilibrium) state whose deviation the nonlinear rules
 reconstruct, so that rest states of models with gravity or bathymetry
 (hydrostatic atmospheres of any stratification, thermal shallow water) and
