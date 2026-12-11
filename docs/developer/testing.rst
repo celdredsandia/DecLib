@@ -455,6 +455,20 @@ machines with fewer cores.
    linearizations against the action in 1D to 3D, periodic and bounded,
    velocity orders 2 and 4, with the contracts of the linearizations and of
    the Lie derivative.
+``test_exact_jacobians.cpp``
+   Exact Jacobians of the extrusion reconstructions in the form
+   (:cpp:func:`declib::InteriorProduct::derivative_in_form`): which schemes
+   are differentiable
+   (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`); the
+   derivative of every differentiable pencil rule against
+   Richardson-extrapolated central differences (to :math:`10^{-7}`) in 1D to
+   3D, periodic and bounded with irregular wall cells, straight and twisted
+   forms of every degree, velocity orders 2 to 6, smooth upwind switches and
+   a reference state; Euler's identity :math:`J(\alpha)\alpha = i_X\alpha`
+   for the scale-invariant rules, also the piecewise-smooth ones (derivative
+   of the active branch); the contract of the composed Lie derivative with
+   its Taylor test (Jiang-Shu and mapped weights, whose derivative has no
+   kinks), periodic and bounded; and the errors (blocks, face bounds).
 ``test_indicator_space.cpp``
    :cpp:enum:`declib::IndicatorSpace` on mapped geometries: names and the
    default (physical indicators on degree-1 vertex grids only, the
@@ -927,6 +941,13 @@ Python interface: the offset family is exact for upwind, WENO3 and WENO5,
 linearization plus ``linearization_lift`` equals the action, the Lie
 derivative at the reference is the centered one, its Jacobian is affine or
 keeps the nonlinear contract, and the construction errors.
+
+``python/tests/test_exact_jacobians.py`` checks the exact Jacobians through
+the Python interface: ``is_differentiable_in_form`` of the schemes,
+``derivative_in_form`` against extrapolated central differences in 1D and
+2D, periodic and bounded, its difference from the Picard linearization, the
+errors, and the contract (with the Taylor test) of Lie derivatives with
+fixed-epsilon WENO5, whose ``approximate_jacobian`` stays Picard.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and

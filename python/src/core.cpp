@@ -1532,6 +1532,9 @@ PYBIND11_MODULE(_core, m)
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
         })
+        .def("derivative_in_form", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
+            return keep(as_interior(B).derivative_in_form(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
+        })
         .def("linearization_lift", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return new_form(as_interior(B).linearization_lift(*X.p, *a.p));
         })

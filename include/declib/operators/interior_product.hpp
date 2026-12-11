@@ -78,6 +78,15 @@ public:
      */
     [[nodiscard]] virtual bool is_linear_in_form() const noexcept { return is_bilinear(); }
 
+    /**
+     * @brief True if \f$\alpha \mapsto i_X \alpha\f$ is continuously differentiable (almost everywhere) for
+     *        every fixed \f$X\f$, with its derivative available: InteriorProduct::derivative_in_form() is then
+     *        the exact Jacobian in the form.
+     *
+     * Schemes linear in the form are. The default is is_linear_in_form().
+     */
+    [[nodiscard]] virtual bool is_differentiable_in_form() const noexcept { return is_linear_in_form(); }
+
     /// @brief Halo width in cells that the scheme reads, see stag::Topology::Options::stencil_width.
     [[nodiscard]] virtual int stencil_width() const noexcept { return 1; }
 };
@@ -852,6 +861,22 @@ public:
                                 const GridMapping& mapping) const override;
     [[nodiscard]] bool is_bilinear() const noexcept override;
     [[nodiscard]] bool is_linear_in_form() const noexcept override;
+    /**
+     * @brief True for the reconstructions whose face densities are differentiable functions of the cell
+     *        densities, on pencil stencils without a face bound: centered, upwind, and the families
+     *        Reconstruction::WENO (every weight rule), Reconstruction::TENO with TenoCutoff::Smooth (without
+     *        ReconstructionOptions::adaptive_cutoff) and Reconstruction::AdaptiveOrder, all with
+     *        EpsilonScale::Fixed and without the MP clip.
+     *
+     * The absolute values in the global indicators \f$\tau\f$ of the Z-type rules are differentiable away from
+     * a set of measure zero, like the upwind side in \f$X\f$. Not differentiable: the WENO3 and WENO5
+     * presets and EpsilonScale::DomainMean (the epsilon depends on the densities of the whole axis; its
+     * derivative, a dense rank-one term, is left out), the sharp and adaptive TENO cutoffs, the limiters
+     * (Reconstruction::Limited, MP5, PPM, the MP clip), face bounds, and block stencils (not implemented
+     * yet). InteriorProduct::derivative_in_form() still gives the derivative of the branch the data select
+     * for the pencil rules among them.
+     */
+    [[nodiscard]] bool is_differentiable_in_form() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
 
 private:
@@ -985,6 +1010,32 @@ public:
      * one, the contribution of the exterior values of \f$\alpha\f$ (zero without them). A form in range().
      */
     [[nodiscard]] Form linearization_lift(const Form& X, const Form& alpha) const;
+
+    /**
+     * @brief The derivative \f$\beta \mapsto \partial_\alpha (i_X \alpha)\, \beta\f$ at \f$(X, \alpha)\f$
+     *        in the form, with \f$X\f$ fixed.
+     *
+     * Each face density \f$\hat\alpha_f = \sum_m \lambda_m(a)\, a_m\f$ (cell densities \f$a\f$)
+     * contributes \f$\sum_m (\lambda_m + \sum_j a_j\, \partial \lambda_j / \partial a_m)\, \beta_m\f$:
+     * the weights of linearization() plus the derivative of the weights, computed by forward-mode
+     * differentiation of the reconstruction. The epsilon of the nonlinear weights is held fixed. For a
+     * scheme with InteriorScheme::is_differentiable_in_form() this is the exact Jacobian (it is
+     * exact_jacobian_right()); for the piecewise-smooth rules on pencils (sharp or adaptive TENO cutoff,
+     * limiters, MP clip, EpsilonScale::DomainMean) it is the derivative of the branch the data select (a
+     * generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
+     * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
+     * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$. Holds
+     * both forms by reference and follows their changes.
+     * @throws TypeError for block stencils, face bounds and mixing ratios (not implemented yet).
+     */
+    [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
+
+    /// @brief True if the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form())
+    ///        and no mixing ratio is set: exact_jacobian_right() is then derivative_in_form().
+    [[nodiscard]] bool has_exact_jacobian_right() const noexcept override;
+    /// @brief derivative_in_form(X, alpha) (fix_left(X) for schemes linear in the form without a reference).
+    ///        @throws TypeError if has_exact_jacobian_right() is false.
+    [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
 
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;

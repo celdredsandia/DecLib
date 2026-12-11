@@ -195,10 +195,13 @@ public:
     // exterior values, cut dual cells are read as whole cells (as with the
     // data, which only shift the result). With `dev` (a reference state),
     // alpha_ref and layout are its deviation form, refreshed before use.
+    // With `derivative`, the derivative in the form at alpha_ref instead of
+    // the frozen reconstruction (InteriorProduct::derivative_in_form()).
     InFormOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
              const Form& X, const Form* alpha_ref, const Form* layout = nullptr,
-             std::shared_ptr<const Deviation> dev = nullptr)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout), dev_(std::move(dev))
+             std::shared_ptr<const Deviation> dev = nullptr, bool derivative = false)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout),
+          dev_(std::move(dev)), derivative_(derivative)
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->right(); }
@@ -209,19 +212,22 @@ public:
         if (!ref_)
             kernel_->apply(*X_, x, y, true, false, exterior_layout());
         else
-            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout());
+            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout(), derivative_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         sync();
-        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout());
+        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout(), nullptr, derivative_);
     }
     Mat assemble(MatType type) const override
     {
         sync();
-        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout());
+        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), derivative_);
     }
-    std::string name() const override { return ref_ ? "linearized i_X" : "i_X"; }
+    std::string name() const override
+    {
+        return derivative_ ? "derivative of i_X in the form" : ref_ ? "linearized i_X" : "i_X";
+    }
 
 protected:
     PetscObjectState cache_key() const override
@@ -244,6 +250,7 @@ private:
     const Form* ref_;
     const Form* layout_;
     std::shared_ptr<const Deviation> dev_;
+    bool derivative_;
 };
 
 // X -> i_X alpha with alpha fixed (bilinear schemes).
@@ -643,6 +650,19 @@ bool ExtrusionScheme::is_linear_in_form() const noexcept
     return options_.reconstruction == Reconstruction::Centered || options_.reconstruction == Reconstruction::Upwind;
 }
 
+bool ExtrusionScheme::is_differentiable_in_form() const noexcept
+{
+    const auto& o = options_;
+    if (is_linear_in_form()) return true;
+    if (o.stencil != ExtrusionStencil::Pencil || o.bound != FaceBound::None) return false;
+    if (!is_family(o.reconstruction)) return false; // presets (domain-mean scale) and limiters
+    const auto& r = o.recon;
+    if (r.epsilon_scale != EpsilonScale::Fixed || r.monotonicity_preserving) return false;
+    if (o.reconstruction == Reconstruction::TENO)
+        return r.teno_cutoff_kind == TenoCutoff::Smooth && !r.adaptive_cutoff;
+    return true;
+}
+
 int ExtrusionScheme::stencil_width() const noexcept
 {
     int recon = 1;
@@ -818,6 +838,40 @@ bool InteriorProduct::is_linear_in_right() const noexcept
 }
 
 OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
+
+bool InteriorProduct::has_exact_jacobian_right() const noexcept
+{
+    return scheme_->is_linear_in_form() || (scheme_->is_differentiable_in_form() && !mixing_ratio_.carrier);
+}
+
+OpPtr InteriorProduct::exact_jacobian_right(const Form& X, const Form& alpha) const
+{
+    if (!has_exact_jacobian_right())
+        throw TypeError(name() + "::exact_jacobian_right: the scheme is not differentiable in the form; use "
+                                 "derivative_in_form() for the derivative of the active branch, or linearization()");
+    if (is_linear_in_right()) return fix_left(X);
+    return derivative_in_form(X, alpha);
+}
+
+OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) const
+{
+    require(X, vector_space_, name(), "vector field");
+    require(alpha, form_space_, name(), "form");
+    if (scheme_->is_linear_in_form()) return linearization(X, alpha);
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e || e->options().stencil != ExtrusionStencil::Pencil)
+        throw TypeError(name() + "::derivative_in_form: block stencils are not supported yet");
+    if (e->options().bound != FaceBound::None)
+        throw TypeError(name() + "::derivative_in_form: face bounds are not supported");
+    if (mixing_ratio_.carrier) throw TypeError(name() + "::derivative_in_form: mixing ratios are not supported");
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (reference_.form) {
+        auto dev = std::make_shared<const Deviation>(alpha, *reference_.form);
+        const Form* w = &dev->form();
+        return std::make_shared<const InFormOp>(self, kernel_, X, w, w, dev, true);
+    }
+    return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
+}
 
 OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alpha) const
 {

@@ -641,6 +641,28 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    removal candidates; WENO5 blocks in 3D cost 9 times the pencils.
 8. **Exact Jacobians** for the differentiable rules and their transposes
    (H); implicit benchmarks J.6.
+   *Done (8a, pencils).* As built: the pencil reconstruction kernels are
+   templated on the number type; `recon_derivative` runs them on
+   forward-mode dual numbers (one derivative per pencil slot) and gives
+   `lam + (d lam / d v) . v`, which replaces the frozen weights in the
+   face plan (`IxGrid::derivative`), so assembly, apply and the matrix-free
+   transpose are those of the Picard path.
+   `InteriorScheme::is_differentiable_in_form()` (WENO family, AO, smooth
+   fixed-cutoff TENO with `EpsilonScale::Fixed`, no MP clip, pencils, no
+   face bound), `InteriorProduct::derivative_in_form()` (also the
+   active-branch derivative of MP5, PPM, TVD and sharp TENO),
+   `has_exact_jacobian_right()` / `exact_jacobian_right()` (new virtuals
+   of `BilinearOperator`, used by `jacobian()` and the composed
+   operators), so `LieDerivative::jacobian()` is exact for those schemes
+   and `approximate_jacobian()` stays Picard. Deviations from H: face
+   bounds and the mixing ratio throw in `derivative_in_form` (no
+   active-branch derivative of the limiter yet), and the domain-mean
+   epsilon is held fixed (its rank-one term is left out), both in
+   `TODO.md`. Study: `run_implicit.sh`, `FINDINGS.md` section 8: Newton 3-4
+   iterations per step at CFL <= 1 against 11-28 for Picard; at CFL 4-16
+   10-16 and almost every step converged, where Picard stalls; smooth TENO
+   gains little (steep cutoff); Picard with the domain-mean epsilon
+   converges at every CFL number. 8b (blocks, directional, sector) next.
 9. **Conclusions:** the comparison table and recommendations in the docs,
    proposed defaults for Chris (N.4), dominated schemes removed (N.2);
    delete this file and update `TODO.md`.

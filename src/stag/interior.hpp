@@ -389,6 +389,9 @@ struct IxGrid {
     // least-squares reconstructions with multi-resolution WENO weights (see
     // BlockTables). blk_L is the widest level; the tables are bound per call
     // (device or host).
+    // 1: the plans hold the derivatives of the face densities in alpha
+    // instead of the frozen weights (recon_derivative(); pencils only).
+    int derivative = 0;
     int block = 0;
     int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
@@ -419,8 +422,12 @@ public:
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
     // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
     // centered reconstruction. Exterior values enter no entry; exterior_layout
-    // as for apply().
-    Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false) const;
+    // as for apply(). With derivative (pencil stencils, no face bound or
+    // mixing ratio), the derivative in alpha at alpha_ref instead: the weights
+    // of each face density replaced by its derivative (IxGrid::derivative).
+    // The same for apply_frozen() and apply_transpose_in_form().
+    Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,
+                         bool derivative = false) const;
 
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
     // exterior values of alpha and without those of X. With Xdir, any
@@ -467,7 +474,7 @@ public:
     // Matrix-free apply of the first matrix: y = A x, with the reconstruction
     // weights frozen at (X, alpha_ref); exterior_layout as for apply().
     void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y,
-                      bool exterior_layout = false) const;
+                      bool exterior_layout = false, bool derivative = false) const;
 
     // Matrix-free transposes of the two matrices above: x = A^T y, computed
     // by scattering the same entries with atomics and summing the ghost
@@ -476,7 +483,8 @@ public:
     // instead of X: the transpose in alpha of the mixed operator below, with
     // X the input z.
     void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
-                                 bool exterior_layout = false, const Form* Xdir = nullptr) const;
+                                 bool exterior_layout = false, const Form* Xdir = nullptr,
+                                 bool derivative = false) const;
     void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
 
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator

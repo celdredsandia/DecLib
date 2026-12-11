@@ -1093,6 +1093,89 @@ Findings:
   these resolutions; their case rests on irregular vertex grids and on
   strong deformation with mixed derivatives (section 7.1).
 
+## 8. Exact Jacobians and implicit time stepping (step 8a)
+
+Step 8a differentiates the pencil reconstructions in the form
+(`InteriorProduct::derivative_in_form`): the reconstruction kernels are
+templated on the number type and run once more on forward-mode dual
+numbers with one derivative per pencil slot, which gives the gradient
+`lam_m + sum_j v_j d lam_j / d v_m` of each face density. It replaces the
+frozen weights in the plan of the face, so assembly, `apply` and the
+matrix-free transpose need no new kernel. Exact (`is_differentiable_in_form`):
+the WENO family with every weight rule, the adaptive-order rules and TENO
+with the smooth cutoff, with `EpsilonScale::Fixed` and no MP clip, on
+pencils without a face bound. The rest keep the Picard Jacobian (the
+dual-number pass gives the derivative of the active branch for MP5, PPM,
+the TVD limiters and sharp TENO; the domain-mean epsilon would add a dense
+rank-one term). Blocks, directional and sector stencils are step 8b.
+
+Checks (`tests/test_exact_jacobians.cpp`): central differences
+(Richardson-extrapolated, 1e-7) for every differentiable rule in 1D to 3D,
+periodic and bounded (irregular wall cells), velocity orders 2 to 6,
+smooth upwind switches, reference states; Euler's identity
+`J(a) a = i_X a` for the scale-invariant rules; Taylor tests of the Lie
+derivative through `check_nonlinear_contract`. The Taylor test needs
+smooth weights: the absolute values in the tau of Z, Z+, TENO and the
+adaptive-order rules (|beta_0 - beta_2|) are kinks that random steps of
+1e-2 straddle, and the fixed tiny epsilon makes the weights stiff, so the
+contract runs Jiang-Shu and mapped weights with epsilon 1e-2; the kinked
+rules are checked against differences at small steps.
+
+### 8.1 Implicit midpoint (`run_implicit.sh`, `results/implicit/`)
+
+Benchmark J.6: the Jiang-Shu combination on 200 cells, one period with
+the implicit midpoint rule, each step solved to a relative residual of
+1e-10 from the previous solution by defect correction with LU on the
+assembled Jacobian, at most 30 iterations per step (a step that does not
+converge keeps its last iterate). "Newton+LS" halves the step until the
+residual falls. Mean nonlinear iterations per step / steps not converged:
+
+| scheme | CFL 0.5 Picard | Newton | CFL 1 Picard | Newton | CFL 4 Picard | Newton | Newton+LS | CFL 16 Picard | Newton |
+|---|---|---|---|---|---|---|---|---|---|
+| WENO5 preset (domain-mean eps) | 7.1 / 0 | - | 8.3 / 0 | - | 11.7 / 0 | - | - | 21.2 / 0 | - |
+| MP5 | 10.5 / 110 | - | 25.4 / 164 | - | 24.5 / 39 | - | - | 30 / 13 | - |
+| WENO5-JS eps 1e-6 | 11.4 / 0 | 3.0 / 0 | 13.7 / 0 | 4.0 / 0 | 28.1 / 23 | 9.9 / 0 | 9.3 / 1 | 29.1 / 9 | 10.6 / 0 |
+| WENO5-M eps 1e-6 | 15.4 / 0 | 3.0 / 0 | 18.6 / 2 | 4.0 / 0 | 29.9 / 47 | 9.8 / 0 | 8.8 / 0 | 27.9 / 10 | 11.4 / 0 |
+| WENO5-Z eps 1e-6 | 12.7 / 0 | 3.1 / 0 | 15.9 / 1 | 4.1 / 0 | 29.7 / 47 | 12.6 / 0 | 11.7 / 3 | 27.7 / 10 | 12.9 / 0 |
+| WENO5-Z eps 1e-40 | 12.8 / 0 | 3.1 / 0 | 17.0 / 3 | 4.6 / 1 | 29.7 / 47 | 12.1 / 2 | 10.5 / 1 | 28.1 / 10 | 13.7 / 1 |
+| TENO6 smooth eps 1e-6 | 28.5 / 360 | 16.5 / 171 | 28.7 / 182 | 18.5 / 93 | 30 / 50 | 28.1 / 44 | 22.9 / 28 | 30 / 13 | 28.6 / 12 |
+| WENO-AO eps 1e-6 | 24.1 / 124 | 3.8 / 0 | 27.7 / 142 | 4.6 / 0 | 29.2 / 44 | 12.0 / 2 | 11.4 / 3 | 28.5 / 11 | 11.9 / 1 |
+| WENO7-Z eps 1e-40 | 15.0 / 1 | 3.6 / 0 | 23.4 / 58 | 6.7 / 4 | 28.8 / 40 | 16.2 / 7 | 16.0 / 12 | 29.8 / 10 | 14.9 / 1 |
+
+(CFL 16 is 15.4: 13 steps.) A Newton iteration costs about what a Picard
+iteration costs (one assembly and one LU), so the wall time follows the
+iteration counts: Newton is 2.5-4.5 times faster than Picard at CFL 0.5-1
+and 2-3 times at CFL 4-16.
+
+Findings:
+- Newton with the exact Jacobian converges quadratically: 3-4 iterations
+  per step at CFL up to 1 for every smooth WENO rule (the last
+  iterations square the residual), against 11-28 for Picard with the same fixed epsilon.
+  The solutions agree (L1 the same to 3 digits where both converge).
+- At CFL 4-16 the first iterates are far from the solution (the
+  discontinuities move 4-16 cells); Newton needs 10-16 iterations and
+  converges almost every step; Picard stalls in most steps (23-47 of 50
+  not converged at CFL 4). Backtracking on the residual helps a little at
+  CFL 2-8 (WENO-Z 15.8 -> 12.1 at CFL 8) and not at all at small CFL.
+- Picard converges much better with the domain-mean epsilon (WENO5 preset:
+  7-21 iterations, every step converged at every CFL) than with a fixed
+  tiny one: the large epsilon flattens the weights. Newton is not
+  available there (dense rank-one term); the fixed-epsilon schemes with
+  Newton beat the preset with Picard at CFL <= 1 (3-4 against 7-8
+  iterations) and lose at CFL >= 4 (10-14 against 12-21, both fine).
+- WENO-AO is the worst Picard case (124 of 400 steps not converged at
+  CFL 0.5, 142 of 200 at CFL 1: the switch between the high and the low polynomial is stiff)
+  and one of the best Newton cases (3.8-4.6).
+- TENO6 with the smooth cutoff gains little from Newton (16-28 iterations,
+  many steps not converged): the cutoff is a steep sigmoid in the smoothness
+  measure, so the Jacobian changes over steps much smaller than the Newton
+  corrections; backtracking halves the failures. A wider cutoff
+  (`teno_steepness`) would be the thing to try for implicit TENO.
+- MP5 (Picard only) fails most steps and diverges at CFL 2: the clip
+  switches between branches from one iterate to the next.
+- Smooth data (`sine-*`): every rule converges in 1-2 iterations with
+  either Jacobian; the nonlinearity of the weights is small there.
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

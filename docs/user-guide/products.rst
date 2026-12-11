@@ -2113,6 +2113,129 @@ assembled matrix :math:`A` of :math:`\alpha \mapsto i_X \alpha`. Exact
 adjointness is what makes discrete Lie derivatives and Hamiltonian brackets
 conserve energy.
 
+Exact Jacobians
+~~~~~~~~~~~~~~~
+
+A nonlinear reconstruction gives each face density as
+:math:`F = \sum_m \lambda_m(v)\, v_m`, with :math:`v` the cell values of the
+pencil and :math:`\lambda` weights that depend on them. The Picard
+linearization (``InteriorProduct::linearization``) freezes
+:math:`\lambda`; the derivative in the form,
+:cpp:func:`declib::InteriorProduct::derivative_in_form`, also differentiates
+the weights:
+
+.. math::
+
+   \frac{\partial F}{\partial v_m} = \lambda_m + \sum_j v_j\, \frac{\partial \lambda_j}{\partial v_m}.
+
+The reconstruction kernels are templated on the number type and run once
+more on forward-mode dual numbers with one derivative per pencil slot, so the
+derivative is that of the code that computes :math:`F`, to round-off. It
+enters the same frozen-coefficient machinery as the Picard weights, so the
+derivative is matrix-free in both directions (its ``apply_transpose`` is a
+transposed kernel) and assembles in the same sparsity pattern.
+
+It is the exact Jacobian when the rule is differentiable in the form
+(:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
+
+- centered and upwind (linear);
+- on pencils without a face bound: every WENO weight rule (Jiang–Shu,
+  mapped, Z, Z+, central-upwind) and the adaptive-order and multi-resolution
+  rules with ``EpsilonScale::Fixed``, and TENO with
+  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip.
+
+The other rules get the derivative of their active branch and keep the
+Picard Jacobian: the domain-mean epsilon of the presets (its derivative
+adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
+limiters, MP5, PPM and the MP clip (branch selections); a face bound or a
+mixing ratio throws ``TypeError`` in ``derivative_in_form``, as do block,
+directional and sector stencils (not implemented yet). The epsilon is a
+constant, and the absolute values in the Z rules' :math:`\tau` have kinks
+where two indicators cross, where the derivative is that of one side.
+
+:cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
+differentiable schemes without a mixing ratio, and
+``exact_jacobian_right(X, alpha)`` (used by ``BilinearOperator::jacobian()``
+and the composed operators) is then the derivative. So
+:cpp:class:`declib::LieDerivative` and every composed operator that contains
+such an interior product have exact Jacobians and adjoints, and Newton's
+method converges quadratically (see the implicit benchmark below). With a
+reference state the derivative is that of the deviation's reconstruction.
+The tests compare the derivative with Richardson-extrapolated central
+differences in 1D to 3D (:math:`10^{-7}`), check :math:`J(\alpha)\alpha =
+i_X\alpha` for the scale-invariant rules, and run the Taylor test of the
+operator contract.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;      // differentiable
+   auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+   OpPtr D = ip->derivative_in_form(X, a);           // exact in the form
+   auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
+   bool exact = L->has_exact_jacobian();             // true
+   OpPtr J = L->jacobian(a), P = L->approximate_jacobian(a); // exact, Picard
+
+.. code-block:: python
+
+   r = dl.ReconstructionOptions(5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=r)
+   assert s.is_differentiable_in_form
+   D = dl.InteriorProduct(XS, V, s).derivative_in_form(X, a)
+   L = dl.LieDerivative(X, V, s)
+   J, P = L.jacobian(a), L.approximate_jacobian(a)   # exact, Picard
+
+**Implicit time stepping** (benchmark J.6 of the study, mode ``implicit``
+of ``tests/extrusion_study.cpp``). The 1D Jiang–Shu combination on 200
+cells, one period with the implicit midpoint rule, each step solved to a
+relative residual of :math:`10^{-10}` by defect correction with LU on the
+assembled Jacobian:
+
+.. list-table:: Mean nonlinear iterations per step (steps not converged in 30)
+   :header-rows: 1
+
+   * - scheme
+     - CFL 1, Picard
+     - CFL 1, Newton
+     - CFL 4, Picard
+     - CFL 4, Newton
+   * - WENO5 (domain-mean epsilon)
+     - 8.3 (0)
+     - n/a
+     - 11.7 (0)
+     - n/a
+   * - WENO5-JS, fixed :math:`\varepsilon = 10^{-6}`
+     - 13.7 (0)
+     - 4.0 (0)
+     - 28.1 (23)
+     - 9.9 (0)
+   * - WENO5-Z, fixed :math:`\varepsilon = 10^{-6}`
+     - 15.9 (1)
+     - 4.1 (0)
+     - 29.7 (47)
+     - 12.6 (0)
+   * - WENO-AO(5,3), fixed :math:`\varepsilon = 10^{-6}`
+     - 27.7 (142)
+     - 4.6 (0)
+     - 29.2 (44)
+     - 12.0 (2)
+   * - TENO6, smooth cutoff
+     - 28.7 (182)
+     - 18.5 (93)
+     - 30 (50)
+     - 28.1 (44)
+
+Newton with the exact Jacobian converges quadratically for the smooth WENO
+rules (3 to 4 iterations per step up to CFL 1, 2.5 to 4.5 times faster than
+Picard with the same epsilon), and converges almost every step at CFL 4 to
+16, where Picard stalls. The steep sigmoid of the smooth TENO cutoff makes
+its Jacobian change faster than Newton's steps, so it gains little. The
+domain-mean epsilon flattens the weights, so Picard converges with it in 7
+to 21 iterations at every CFL number. The study's ``FINDINGS.md``
+(section 8) has the whole table.
+
 Lie derivative
 --------------
 
@@ -2126,12 +2249,15 @@ exactly for every scheme: closed forms stay closed.
   centered, upwind, WENO3 and WENO5. With WENO the weights depend on the
   form, so :math:`\alpha \mapsto L_X \alpha` is a
   :cpp:class:`declib::NonlinearOperator` for a fixed :math:`X`. Its
-  ``jacobian(alpha)`` is the Picard linearization, the reconstruction frozen
-  at :math:`\alpha` (and at :math:`d\alpha` in the second term), built from
-  ``InteriorProduct::linearization``. Applied to :math:`\alpha` it gives
-  :math:`L_X \alpha` exactly. It is the exact Jacobian for centered and
-  upwind; for WENO it leaves out the derivative of the weights, so Newton's
-  method with it (:cpp:enumerator:`declib::JacobianMode::Approximate` in a
+  ``jacobian(alpha)`` is exact when the scheme is differentiable in the form
+  (`Exact Jacobians`_): centered, upwind, and the smooth rules with a fixed
+  epsilon. Otherwise it is the Picard linearization, the reconstruction
+  frozen at :math:`\alpha` (and at :math:`d\alpha` in the second term),
+  built from ``InteriorProduct::linearization``; applied to :math:`\alpha`
+  it gives :math:`L_X \alpha` exactly. ``approximate_jacobian(alpha)`` is
+  always the Picard linearization. The Picard linearization leaves out the
+  derivative of the weights, so Newton's method with it
+  (:cpp:enumerator:`declib::JacobianMode::Approximate` in a
   :cpp:class:`declib::NonlinearSolver`) converges like a Picard iteration;
   the default, Jacobian-free Newton–Krylov preconditioned with it, converges
   faster (:doc:`solvers`).
@@ -2834,8 +2960,8 @@ Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
 - the Jacobian and its adjoint assembled, through ``jacobian(x)->assemble()``
   and ``jacobian(x)->assemble_transpose()``;
 - :cpp:func:`declib::NonlinearOperator::has_exact_jacobian`, false when
-  ``jacobian`` is an approximation (the Picard linearization of a WENO
-  :cpp:class:`declib::LieDerivative`), and
+  ``jacobian`` is an approximation (the Picard linearization of a
+  :cpp:class:`declib::LieDerivative` with the WENO presets), and
   :cpp:func:`declib::NonlinearOperator::approximate_jacobian`, a cheaper
   linearization for preconditioning (by default ``jacobian`` itself). The
   adjoint of an approximate Jacobian is the adjoint of the approximation.

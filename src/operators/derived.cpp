@@ -526,13 +526,20 @@ public:
         d_->apply(t_, y);
         if (needs_boundary_fluxes(alpha)) ik_->kernel()->add_boundary_fluxes(*X_, alpha, t_, y);
     }
-    // (d + closure) i_X^(alpha): the reconstruction frozen at alpha.
+    // (d + closure) times the derivative of i_X in alpha (exact where the
+    // scheme has one, else the reconstruction frozen at alpha).
     OpPtr jacobian(const Form& alpha) const override
     {
-        const OpPtr lin = ik_->linearization(*X_, alpha);
+        const OpPtr lin = ik_->has_exact_jacobian_right() ? ik_->exact_jacobian_right(*X_, alpha)
+                                                          : ik_->linearization(*X_, alpha);
         return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * lin;
     }
-    bool has_exact_jacobian() const noexcept override { return ik_->scheme().is_linear_in_form(); }
+    // The reconstruction frozen at alpha (Picard).
+    OpPtr approximate_jacobian(const Form& alpha) const override
+    {
+        return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->linearization(*X_, alpha);
+    }
+    bool has_exact_jacobian() const noexcept override { return ik_->has_exact_jacobian_right(); }
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
@@ -588,10 +595,14 @@ private:
 class DualInteriorJacobian final : public LinearOperator {
 public:
     DualInteriorJacobian(const Form& X, const Form& alpha, NonlinearPtr dnode,
-                         const std::shared_ptr<const InteriorProduct>& ik1)
+                         const std::shared_ptr<const InteriorProduct>& ik1, bool picard)
         : X_(&X), alpha_(&alpha), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
     {
-        op_ = ik1->linearization(X, da_) * dnode_->jacobian(alpha);
+        // The exact derivative in the form where the scheme has one (unless
+        // picard), else the frozen reconstruction.
+        op_ = (!picard && ik1->has_exact_jacobian_right() ? ik1->exact_jacobian_right(X, da_)
+                                                          : ik1->linearization(X, da_)) *
+              dnode_->jacobian(alpha);
     }
     const SpacePtr& domain() const noexcept override { return op_->domain(); }
     const SpacePtr& range() const noexcept override { return op_->range(); }
@@ -653,9 +664,14 @@ public:
     }
     OpPtr jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_);
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, false);
     }
-    bool has_exact_jacobian() const noexcept override { return ik1_->scheme().is_linear_in_form(); }
+    // The reconstruction frozen at d alpha (Picard).
+    OpPtr approximate_jacobian(const Form& alpha) const override
+    {
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
+    }
+    bool has_exact_jacobian() const noexcept override { return ik1_->has_exact_jacobian_right(); }
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:
@@ -1946,6 +1962,11 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // Dual-hosted forms on a grid with a non-periodic axis close their cut
     // cells with nodes of their own (DualFluxDivergence, DualDerivative).
     const bool cut = has_cut_cells(*space_);
+    // approximate_jacobian() is the Picard linearization also where the
+    // interior products have an exact derivative: their nodes carry the
+    // approximate rule (Linearization::Exact ignores it).
+    const bool picard = !scheme_->is_linear_in_form();
+    auto rule = [picard](const Expr& e) { return picard ? e.linearized(Linearization::Approximate) : e; };
     Expr L;
     std::shared_ptr<const AdjointFiberData> adjoint;
     if (k >= 1) {
@@ -1954,9 +1975,9 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                             : InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio);
         const OpPtr d = derivative(ik->range());
         if (cut)
-            L = (*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha);
+            L = rule((*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha));
         else
-            L = (*d)((*ik)(x, alpha));
+            L = (*d)(rule((*ik)(x, alpha)));
         if (options_.fiber == LieFiber::Adjoint) adjoint = std::make_shared<const AdjointFiberData>(U, space_, ik, d);
     }
     if (k < n) {
@@ -1965,10 +1986,10 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
                                                  ReferenceState{dref_.get(), options_.reference.face});
         Expr t;
         if (cut)
-            t = (*std::make_shared<const DualInteriorDerivative>(
-                U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha);
+            t = rule((*std::make_shared<const DualInteriorDerivative>(
+                U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha));
         else
-            t = (*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha));
+            t = rule((*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha)));
         L = L ? L + t : t;
         needs_derivative_ = true;
     }
@@ -2095,22 +2116,28 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
 
 bool LieDerivative::has_exact_jacobian() const noexcept
 {
-    // With an advected density the velocity depends on alpha, and i_X alpha
-    // is linear in X for the centered reconstruction only.
-    return options_.advected_density ? scheme_->is_bilinear() : scheme_->is_linear_in_form();
+    // The graph's: with an advected density the velocity depends on alpha,
+    // and i_X alpha is linear in X for the centered reconstruction only; the
+    // interior products need their exact derivative in the form
+    // (InteriorProduct::has_exact_jacobian_right()).
+    return G_->has_exact_jacobian();
 }
 
 Linearization LieDerivative::kind() const noexcept
 {
-    // With a reference the interior products are affine in the form: their linearization is the exact derivative of
-    // the centered and upwind reconstructions, but the graph only takes it as an approximation.
-    return has_exact_jacobian() && !options_.reference.form ? Linearization::Exact : Linearization::Approximate;
+    return has_exact_jacobian() ? Linearization::Exact : Linearization::Approximate;
 }
 
 OpPtr LieDerivative::jacobian(const Form& alpha) const
 {
     check(alpha);
     return G_->jacobian(alpha, kind());
+}
+
+OpPtr LieDerivative::approximate_jacobian(const Form& alpha) const
+{
+    check(alpha);
+    return G_->jacobian(alpha, Linearization::Approximate);
 }
 
 void LieDerivative::apply_jacobian(const Form& alpha, const Form& v, Form& y) const
