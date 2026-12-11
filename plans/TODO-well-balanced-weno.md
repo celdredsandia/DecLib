@@ -633,7 +633,7 @@ adds its results to `FINDINGS.md`:
    stays 2.
 4. **Limiters with a reference** (section F): `FaceBound::Positive` and
    `RatioBounds` in the kernel; the near-dry and bounded-ratio cases.
-   **Done** (pull request #PRNUM): with a reference, `FaceBound::Positive`
+   **Done** (pull request #121): with a reference, `FaceBound::Positive`
    (n-forms, offset references) and finite `MixingRatio` bounds on a ratio
    reference read the reference in the kernel: the limited face value is
    frozen weights over the deviation plus a constant per face, in one
