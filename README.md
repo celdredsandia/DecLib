@@ -134,6 +134,12 @@ Implemented and tested on CPU (OpenMP backend):
   (`WhitneyCup`: exact Leibniz, Frobenius and graded commutativity; the
   TRiSK R and C-grid average as `1 ∧ x`); dual-hosted results carry trace
   values on the extended boundary cells.
+- TRiSK operators on 2D structured grids (either grid mapping, walls,
+  rectilinear and mapped geometries): `TriskR` (combinatorial or metric
+  weights, mass preserving), `TriskW` derived from R (exact PV compatibility
+  and antisymmetry, half and quarter cells at walls), the kinetic energy
+  product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
+  for every Hodge star, and the potential vorticity helper.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,

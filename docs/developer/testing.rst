@@ -26,7 +26,8 @@ machines with fewer cores.
    algebra, covariant d, Krylov inverses, trace, projections, boundary stars
    and d, proxies, both cup products, the straight × twisted products
    (either order) and the Whitney product of twisted forms frozen on either
-   side, every interior
+   side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
+   either side and the kinetic energy (diagonal and Galerkin stars), every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), and the Lie
@@ -658,6 +659,19 @@ machines with fewer cores.
    (commutes with d; the TRiSK R and C-grid average weights in 2D),
    convergence rates for every degree pair in 2D, fixed-argument assembly,
    the ``BoundaryValues`` policy and validation.
+``test_trisk.cpp``
+   TRiSK operators in 2D with both mappings, on periodic grids, box and
+   channel grids with every wall layout, a stretched box, a perturbed
+   periodic map and an annulus sector: R keeps mass and (metric weights)
+   spreads cell areas to cell areas, metric and combinatorial R agree with
+   dual vertices at the cell centres, PV compatibility
+   :math:`d_S W \tilde F = R\, d_T \tilde F` and antisymmetry of W,
+   combinatorial R and W against :math:`\tilde 1 \wedge` of
+   ``WhitneyCup``, combinatorial Phi against ``AdjointCup``, Phi integrating
+   to the pairing, the kinetic energy (non-negative, its sum, exact
+   Jacobian), the mass flux as the derivative of the kinetic energy for the
+   diagonal and Galerkin stars, constant depths, the PV helper and
+   validation.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,

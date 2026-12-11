@@ -32,10 +32,12 @@ tested backends with timings.
 
 The straight ∧ straight cup product (with trace values on the dual complex),
 the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
-product `WhitneyCup` exist. The plan in `TODO-trisk-cup-products.md`
-continues with the TRiSK operators (R, W derived from R, Q, Phi)
-with wall closures that keep energy, total circulation and PV compatibility,
-and kinetic energies that avoid the Hollingsworth instability.
+product `WhitneyCup` exist, and so do the TRiSK operators R, W (derived from
+R), Phi, `KineticEnergy`, `MassFlux` and the PV helper. The plan in
+`TODO-trisk-cup-products.md` continues with Q (centred, APVM and WENO edge
+PV, Kelvin wall rules), the upwinded mass flux, the wall closure of
+`twisted_on_primal`, a shallow water example, and kinetic energies that
+avoid the Hollingsworth instability.
 
 Found while adding `AdjointCup`:
 

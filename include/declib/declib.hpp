@@ -41,6 +41,7 @@
 #include "declib/operators/skew.hpp"
 #include "declib/operators/velocity_gradient.hpp"
 #include "declib/operators/trace.hpp"
+#include "declib/operators/trisk.hpp"
 #include "declib/operators/wedge.hpp"
 #include "declib/solvers/linear_solver.hpp"
 #include "declib/solvers/nonlinear_solver.hpp"

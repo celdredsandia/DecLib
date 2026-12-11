@@ -335,6 +335,56 @@ def test_whitney_cup_identities(mapping, boundary):
         dl.Wedge(M.space(1, dl.Orientation.STRAIGHT), T1, s)
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_identities(mapping, boundary):
+    M = manifold(2, 6, boundary=boundary, mapping=mapping)
+    S1, T1, T2 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(2, dl.Orientation.TWISTED))
+    R, W = dl.TriskR(T2), dl.TriskW(T1)
+    assert R.range.type.orientation == dl.Orientation.STRAIGHT and W.range.type.degree == 1
+    # PV compatibility d W F = R d F; with twisted_on_primal the walls carry no flux.
+    F = random_form(T1, 1)
+    if mapping == dl.GridMapping.twisted_on_primal() and boundary == dl.Boundary.GHOSTED:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        F.vec.setValues(idx, np.zeros(len(idx)))
+        F.vec.assemble()
+    left = dl.ExteriorDerivative(S1)(W(F))
+    left -= R(dl.ExteriorDerivative(T1)(F))
+    assert left.norm("max") < 1e-12
+    # W is antisymmetric in the pairing.
+    assert abs(dl.TopologicalPairing(S1)(W(F), F)) < 1e-12
+    # The mass flux is the derivative of the kinetic energy.
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    h, u, v = random_form(T2, 2), random_form(S1, 3), random_form(S1, 4)
+    he = MF.edge_depth(h)
+    assert he.space.type == T1.type
+    depth = T2.zeros()
+    depth.vec.pointwiseDivide(h.vec, _measures(T2).vec)
+    lhs = depth.vec.dot(K.jacobian(u)(v).vec)
+    rhs = dl.TopologicalPairing(S1)(v, MF(h, u))
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
+    # Phi integrates to the pairing, and q = 1 when eta = R h.
+    phi = dl.TriskPhi(S1)
+    assert abs(phi(u, F).vec.sum() - dl.TopologicalPairing(S1)(u, F)) < 1e-12
+    hp = _measures(T2)
+    q = dl.trisk_potential_vorticity(R(hp), hp, R)
+    q.vec.shift(-1.0)
+    assert q.norm("max") < 1e-13
+    with pytest.raises(TypeError):
+        dl.TriskR(S1)
+    with pytest.raises(TypeError):
+        dl.TriskW(M.space(1, dl.Orientation.STRAIGHT))
+
+
+def _measures(V):
+    """The measures of the n-cells of an n-form space (diagonal star of the constant 0-form 1)."""
+    P = dl.HodgeStar(V).range
+    one = P.zeros()
+    one.vec.set(1.0)
+    return dl.HodgeStar(P)(one)
+
+
 def test_interior_product_adjoint_and_fixed_arguments():
     M = manifold(2, 6)
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)

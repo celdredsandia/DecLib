@@ -875,6 +875,26 @@ count as whole cubes: `1~ ∧ x~` gives 3/4 of a constant 2-form next to a
 wall); see `TODO.md`. The trace values of `twisted_on_primal` results take
 the face analogue of the pairing sign times (-1)^((k+l)(m-1)).*
 
+*Step 3 is split into three pull requests (Chris, 2026-12-10): 3a R, W,
+Phi, `KineticEnergy`, `MassFlux` and the PV helper; 3b Q (wall rules,
+centred, APVM and WENO edge q); 3c the upwinded mass flux, the
+`twisted_on_primal` wall closure and the shallow water example.*
+
+*Step 3a findings: W is built cell by cell with the Thuburn rule (the
+`1/2` is the share of the flux through an edge that the neighbouring
+twisted cell takes back); treating the straight cells outside the domain
+as corners of zero R weight keeps PV compatibility and antisymmetry exact
+on the half and quarter cells of `straight_on_primal` and on the half dual
+cells of `twisted_on_primal` (rows on the wall-crossing dual edges kept,
+wall flux columns dropped), on every wall layout and on mapped grids, so
+no global solve is needed. Combinatorial R and W equal `1~ ∧` of
+`WhitneyCup` with `twisted_on_primal` on bounded grids too. All metric
+weights come from the kites (mapped: 6×6 Gauss points of det J on the
+reference sub-box). The mass flux for a non-diagonal star is
+`½(h_e ⊙ ⋆u + S ⋆ᵀ S (h_e ⊙ u))`; the energy identity holds to round-off
+with the diagonal and Galerkin stars (to the Krylov tolerance of the
+dual-hosted Galerkin star).*
+
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
    boundary); the two wall closures are compared, since TRiSK with
