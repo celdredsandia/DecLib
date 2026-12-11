@@ -11,6 +11,8 @@
 //     ./build/tests/declib_well_balanced_study column        1 <N> <specs>
 //     ./build/tests/declib_well_balanced_study ratio-cost    2 <N> <specs>
 //     ./build/tests/declib_well_balanced_study transport     1 <N> <specs> [delta] [T]
+//     ./build/tests/declib_well_balanced_study shore         1 <N> <specs> [T]
+//     ./build/tests/declib_well_balanced_study bounded-ratio 1 <N> <specs>
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp). Every spec runs without and with a reference state.
@@ -65,6 +67,8 @@
 //   velocity, against the exact cell integrals: no reference and centered reference faces of order 2, 4
 //   and 6 (ReferenceState::face_order), errors relative to delta.
 //
+// Limiters with a reference (shore, bounded-ratio): see shore() and bounded_ratio().
+//
 // Bathymetries: bump (LeVeque's cosine bump on 1.4 < x < 1.6; a Gaussian
 // ridge in 2D), step (0.25 on 1.4 < x < 1.6), rough (0.1 plus a square
 // wave of amplitude 0.05 and period 0.04 on 1.3 < x < 1.7). The edges of
@@ -72,10 +76,13 @@
 // multiple of 50.
 //
 // Time stepping lives in this driver: the library has none.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -958,6 +965,321 @@ void transport(PetscInt N, const std::vector<std::string>& specs, Real delta, Re
 
 } // namespace
 
+// ---------------------------------------------------------------- limiters with a reference
+
+namespace shore_case {
+
+// The island: b = 1.25 exp(-((x - 1.5) / 0.15)^2) on [0, 2], dry where b > H0.
+Real island(Real x) { return 1.25 * std::exp(-(x - 1.5) * (x - 1.5) / (0.15 * 0.15)); }
+
+// Shallow water in the velocity form of Model (1D, periodic [0, 2], N cells per unit) with wet and dry cells:
+// a cell is dry for the momentum where its depth density is below h_dry = 1e-4 (thinner layers only accelerate
+// without bound in this frictionless form). A velocity edge between two dry cells, or between a dry
+// cell and a wet one whose surface lies below the dry cell's bottom, carries no flow (u = u_t = 0 there); every
+// other edge has u_t = -d B with B = g (h + b) + K (h = 0 on dry cells). So a lake at rest around the island
+// stays at rest, and water flows up onto a dry cell only where the surface beside it is higher than its bottom.
+struct Shore {
+    static constexpr Real h_dry = 1e-4;
+    PetscInt N;
+    std::shared_ptr<const DiscreteManifold> M;
+    SpacePtr H, U, V, B;
+    OpPtr star_u, star_h, star_b, d_v, d_b;
+    std::shared_ptr<const Wedge> wedge;
+    std::shared_ptr<const InteriorProduct> ip;
+    Form b, ref; // the bathymetry (cell centres) and the offset reference -b (cells)
+
+    Shore(PetscInt N_, int width)
+        : N(N_), M(test::make_box_manifold(1, {2 * N_, 1, 1}, {2, 1, 1}, {true, true, true},
+                                           GridMapping::twisted_on_primal(), width)),
+          H(M->space(1, Orientation::Twisted)), U(M->space(1, Orientation::Straight)),
+          V(M->space(0, Orientation::Twisted)), B(M->space(0, Orientation::Straight)),
+          star_u(HodgeStar::create(U)), star_h(HodgeStar::create(H)), star_b(HodgeStar::create(B)),
+          d_v(ExteriorDerivative::create(V)), d_b(ExteriorDerivative::create(B)),
+          wedge(Wedge::create(U, V, AdjointCup::create())), b(B->zeros()), ref(H->zeros())
+    {
+        b = B->from_function([](std::span<const Real> x, std::span<Scalar> v) { v[0] = island(x[0]); });
+        Form mb = b.copy();
+        mb.scale(-1);
+        ref = (*star_b)(mb);
+    }
+
+    // The interior product of a spec, with the reference -b (centered faces of order face_order, 0 for none).
+    void use(const std::string& spec, int face_order, bool bound)
+    {
+        ExtrusionScheme::Options o;
+        test::apply_recon_spec(spec, o);
+        if (bound) o.bound = FaceBound::Positive;
+        const auto s = ExtrusionScheme::create(o);
+        ReferenceState r{&ref};
+        r.face_order = face_order;
+        ip = face_order ? InteriorProduct::create(V, H, s, r) : InteriorProduct::create(V, H, s);
+    }
+
+    // Zeroes u and u_t on the edges that carry no flow (edge i lies between cells i - 1 and i).
+    void mask(const Form& h, Form& u, Form* ut) const
+    {
+        const std::vector<Real> hv = values((*star_h)(h)), bv = values(b);
+        const PetscInt n = PetscInt(hv.size());
+        PetscScalar *pu, *pt = nullptr;
+        VecGetArray(u.global_vec(), &pu);
+        if (ut) VecGetArray(ut->global_vec(), &pt);
+        for (PetscInt i = 0; i < n; ++i) {
+            const PetscInt l = (i + n - 1) % n, r = i;
+            const bool wl = hv[l] > h_dry, wr = hv[r] > h_dry;
+            bool stop = !wl && !wr;
+            if (wl && !wr) stop = hv[l] + bv[l] <= bv[r];
+            if (wr && !wl) stop = hv[r] + bv[r] <= bv[l];
+            if (stop) {
+                pu[i] = 0;
+                if (pt) pt[i] = 0;
+            }
+        }
+        if (ut) VecRestoreArray(ut->global_vec(), &pt);
+        VecRestoreArray(u.global_vec(), &pu);
+    }
+
+    void rhs(const Form& h, Form& u, Form& ht, Form& ut) const
+    {
+        mask(h, u, nullptr);
+        const Form flux = (*star_u)(u);
+        d_v->apply((*ip)(flux, h), ht);
+        ht.scale(-1);
+        Form Bf = (*star_h)(h);
+        Bf.axpy(1, b);
+        Bf.scale(gravity);
+        Bf.axpy(0.5, (*star_h)((*wedge)(u, flux)));
+        d_b->apply(Bf, ut);
+        ut.scale(-1);
+        mask(h, u, &ut);
+    }
+
+    // One SSP-RK3 step; returns the smallest depth density of its stages.
+    Real step(Form& h, Form& u, Real dt) const
+    {
+        Form ht = H->zeros(), ut = U->zeros();
+        Real lo = std::numeric_limits<Real>::infinity();
+        auto euler = [&](const Form& h0, const Form& u0, Form& h1, Form& u1) {
+            Form uu = u0.copy();
+            rhs(h0, uu, ht, ut);
+            h1 = h0.copy();
+            h1.axpy(dt, ht);
+            u1 = uu.copy();
+            u1.axpy(dt, ut);
+            Real m;
+            VecMin(h1.global_vec(), nullptr, &m);
+            lo = std::min(lo, m * Real(N));
+        };
+        Form h1 = H->zeros(), u1 = U->zeros(), h2 = H->zeros(), u2 = U->zeros(), h3 = H->zeros(), u3 = U->zeros();
+        euler(h, u, h1, u1);
+        euler(h1, u1, h2, u2);
+        h2.scale(0.25).axpy(0.75, h);
+        u2.scale(0.25).axpy(0.75, u);
+        euler(h2, u2, h3, u3);
+        h.scale(Real(1) / 3).axpy(Real(2) / 3, h3);
+        u.scale(Real(1) / 3).axpy(Real(2) / 3, u3);
+        Real m;
+        VecMin(h.global_vec(), nullptr, &m);
+        return std::min(lo, m * Real(N));
+    }
+
+    // A time step of CFL 0.2 for the fastest of |u| + sqrt(g h) (velocities as values over edges of length dx).
+    Real dt(const Form& h, const Form& u) const
+    {
+        Real hm, um;
+        VecMax(h.global_vec(), nullptr, &hm);
+        VecNorm(u.global_vec(), NORM_INFINITY, &um);
+        const Real dx = Real(1) / Real(N);
+        return 0.2 * dx / (um / dx + std::sqrt(gravity * std::max<Real>(hm * Real(N), 1e-12)));
+    }
+
+    // The depth of a surface eta(x) over the island (zero where the bottom is above it).
+    Form depth(const std::function<Real(Real)>& eta) const
+    {
+        Form d = B->from_function(
+            [eta](std::span<const Real> x, std::span<Scalar> v) { v[0] = std::max<Real>(0, eta(x[0]) - island(x[0])); });
+        return (*star_b)(d);
+    }
+};
+
+struct Run {
+    Real min_h = std::numeric_limits<Real>::infinity();
+    Real mass = 0, umax = 0, eta = 0; // relative mass change, max |u| and max |eta - H0| over wet cells at T
+    std::vector<Real> h;
+    bool finite = true;
+};
+
+Run run(Shore& m, Form h, Real T)
+{
+    Run r;
+    Form u = m.U->zeros();
+    Real m0;
+    VecSum(h.global_vec(), &m0);
+    Real t = 0;
+    while (t < T - 1e-12) {
+        const Real dt = std::min(m.dt(h, u), T - t);
+        r.min_h = std::min(r.min_h, m.step(h, u, dt));
+        t += dt;
+        Real n2;
+        VecNorm(h.global_vec(), NORM_2, &n2);
+        if (!std::isfinite(n2)) {
+            r.finite = false;
+            break;
+        }
+    }
+    Real m1;
+    VecSum(h.global_vec(), &m1);
+    r.mass = std::abs(m1 - m0) / m0;
+    VecNorm(u.global_vec(), NORM_INFINITY, &r.umax);
+    r.umax *= Real(m.N);
+    r.h = values((*m.star_h)(h));
+    const std::vector<Real> bv = values(m.b);
+    for (std::size_t i = 0; i < r.h.size(); ++i)
+        if (r.h[i] > Shore::h_dry) r.eta = std::max(r.eta, std::abs(r.h[i] + bv[i] - H0));
+    return r;
+}
+
+// Variants: plain, positive bound, reference -b with faces of order 2, and of order 6, each without and with
+// the bound.
+const char* const shore_variants[] = {"", "+pos", "+ref", "+ref+pos", "+ref6", "+ref6+pos"};
+const int shore_face_order[] = {0, 0, 2, 2, 6, 6};
+
+} // namespace shore_case
+
+// Near-dry shore: a lake at rest around a dry island, and a hump of the surface (0.2 on 0.9 < x < 1.1) running
+// up the island, with six variants of each spec (plain, positive bound, reference -b with centered faces of
+// order 2 or 6, each without and with the bound). Prints the smallest depth density over every stage, the
+// mass change, and at T the largest |u| and |eta - H0| over wet cells (rest) or the largest |u| and the L1
+// error of the depth against the fine run (WENO5-Z with the bound and no reference, 4 times finer).
+void shore(PetscInt N, const std::vector<std::string>& specs, Real T)
+{
+    using namespace shore_case;
+    PetscPrintf(PETSC_COMM_WORLD, "# near-dry shore, 1D, N = %d, T = %.2f\n%-26s %-6s %-11s %-10s %-10s %-10s\n",
+                int(N), double(T), "recon", "case", "min h", "mass", "|u|/|eta|", "L1 h");
+    const int width = std::max({width_of(specs), width_of({"weno:5:z:eps=1e-40"}), 3}) + 1;
+    auto hump = [](Real x) { return H0 + (x > 0.9 && x < 1.1 ? 0.2 : 0.0); };
+    const int factor = 4;
+    Shore fine(N * factor, width);
+    fine.use("weno:5:z:eps=1e-40", 0, true);
+    const Run rf = run(fine, fine.depth(hump), T);
+    PetscPrintf(PETSC_COMM_WORLD, "# fine run (WENO5-Z+pos, N = %d): min h %.2e, mass %.2e, |u| %.2e%s\n",
+                int(N * factor), double(rf.min_h), double(rf.mass), double(rf.umax), rf.finite ? "" : ", NOT FINITE");
+    std::vector<Real> ef(std::size_t(2 * N), 0);
+    for (std::size_t i = 0; i < rf.h.size(); ++i) ef[i / factor] += rf.h[i] / factor;
+    for (const auto& spec : specs)
+        for (int v = 0; v < 6; ++v) {
+            Shore m(N, width);
+            m.use(spec, shore_face_order[v], v % 2 == 1);
+            const std::string label = spec + shore_variants[v];
+            const Run rest = run(m, m.depth([](Real) { return H0; }), T);
+            PetscPrintf(PETSC_COMM_WORLD, "%-26s %-6s %-11.2e %-10.2e %-10.2e %-10s\n", label.c_str(), "rest",
+                        double(rest.min_h), double(rest.mass), double(rest.finite ? std::max(rest.umax, rest.eta) : NAN),
+                        "-");
+            const Run wave = run(m, m.depth(hump), T);
+            Real l1 = 0;
+            for (std::size_t i = 0; i < ef.size(); ++i) l1 += std::abs(wave.h[i] - ef[i]);
+            l1 /= Real(N); // integral over [0, 2] of |h - h_fine|
+            PetscPrintf(PETSC_COMM_WORLD, "%-26s %-6s %-11.2e %-10.2e %-10.2e %-10.3e\n", label.c_str(), "wave",
+                        double(wave.min_h), double(wave.mass), double(wave.umax), double(wave.finite ? l1 : NAN));
+        }
+}
+
+namespace bounded_ratio_case {
+
+// Transport of a carrier rho (1 on 0.6 < x < 1.4, 1e-8 elsewhere, smoothed over 0.05) and s = sigma rho
+// with the velocity 1 on the periodic [0, 2] for one period (the exact solution is the initial state), with
+// sigma = sigma_ref + a jump of 0.5 on 0.9 < x < 1.0 and the smooth reference ratio sigma_ref = 1.5 +
+// 0.5 sin(pi x).
+Real carrier(Real x)
+{
+    auto edge = [](Real t) { return 0.5 * (1 + std::tanh(t / 0.05)); };
+    return 1e-8 + edge(x - 0.6) * edge(1.4 - x);
+}
+Real sigma_ref(Real x) { return 1.5 + 0.5 * std::sin(test::pi * x); }
+Real sigma(Real x) { return sigma_ref(x) + (x > 0.9 && x < 1.0 ? 0.5 : 0.0); }
+
+} // namespace bounded_ratio_case
+
+// Bounded ratio: the transport above with five ways to reconstruct s: "mr" (MixingRatio with bounds [1, 2.5],
+// no reference), "ref" (centered ratio reference, unbounded), and "ref-local", "ref-relaxed", "ref-global" (the
+// reference with bounds [1, 2.5] and those RatioBounds). Prints the largest excursion of sigma outside the
+// bounds on cells where rho > 1e-4 over every stage, and the L1 errors of s and of sigma (rho > 1e-4) at T = 2.
+void bounded_ratio(PetscInt N, const std::vector<std::string>& specs)
+{
+    using namespace bounded_ratio_case;
+    PetscPrintf(PETSC_COMM_WORLD, "# bounded ratio, 1D, N = %d, one period\n%-22s %-12s %-11s %-11s %-11s\n",
+                int(N), "recon", "option", "excursion", "L1 s", "L1 sigma");
+    const auto M = test::make_box_manifold(1, {2 * N, 1, 1}, {2, 1, 1}, {true, true, true},
+                                           GridMapping::twisted_on_primal(), width_of(specs) + 1);
+    const SpacePtr H = M->space(1, Orientation::Twisted), V = M->space(0, Orientation::Twisted);
+    auto cells = [&](const std::function<Real(Real)>& f) {
+        return H->from_function([f](std::span<const Real> x, std::span<Scalar> v) { v[0] = f(x[0]); }, {8});
+    };
+    const Form rho0 = cells(carrier), s0 = cells([](Real x) { return sigma(x) * carrier(x); });
+    const Form ref = cells([](Real x) { return sigma_ref(x) * carrier(x); }), ref_rho = rho0.copy();
+    Form X = V->zeros();
+    X.fill(1);
+    const Real lo = 1, hi = 2.5;
+    const char* const options[] = {"mr", "ref", "ref-local", "ref-relaxed", "ref-global"};
+    for (const auto& spec : specs)
+        for (const char* opt : options) {
+            ExtrusionScheme::Options o;
+            test::apply_recon_spec(spec, o);
+            const std::string os = opt;
+            const bool bounded = os != "ref";
+            if (bounded) o.bound = FaceBound::Positive;
+            if (os == "ref-relaxed") o.ratio_bounds = RatioBounds::Relaxed;
+            if (os == "ref-global") o.ratio_bounds = RatioBounds::Global;
+            const auto sc = ExtrusionScheme::create(o);
+            Form rho = rho0.copy(), s = s0.copy(), cr = rho0.copy();
+            const auto ir = InteriorProduct::create(V, H, sc);
+            const MixingRatio mr = bounded ? MixingRatio{&cr, lo, hi} : MixingRatio{&cr};
+            const auto is = os == "mr" ? InteriorProduct::create(V, H, sc, mr)
+                                       : InteriorProduct::create(V, H, sc, mr,
+                                                                 ReferenceState{&ref, ReferenceFace::Centered, &ref_rho});
+            const auto d = ExteriorDerivative::create(V);
+            Real excursion = 0;
+            auto record = [&](const Form& r, const Form& q) {
+                const std::vector<Real> rv = values(r), qv = values(q);
+                for (std::size_t i = 0; i < rv.size(); ++i)
+                    if (rv[i] * Real(N) > 1e-4) {
+                        const Real sg = qv[i] / rv[i];
+                        excursion = std::max({excursion, lo - sg, sg - hi});
+                    }
+            };
+            const Real dx = Real(1) / Real(N), dt = 0.2 * dx;
+            const int steps = int(std::lround(2 / dt));
+            auto euler = [&](const Form& r0, const Form& q0, Form& r1, Form& q1) {
+                VecCopy(r0.global_vec(), cr.global_vec());
+                const Form kr = (*d)((*ir)(X, cr)), ks = (*d)((*is)(X, q0));
+                r1 = r0.copy();
+                r1.axpy(-dt, kr);
+                q1 = q0.copy();
+                q1.axpy(-dt, ks);
+            };
+            Form r1 = H->zeros(), q1 = H->zeros(), r2 = H->zeros(), q2 = H->zeros();
+            for (int k = 0; k < steps; ++k) {
+                euler(rho, s, r1, q1);
+                record(r1, q1);
+                euler(r1, q1, r2, q2);
+                r2.scale(0.25).axpy(0.75, rho);
+                q2.scale(0.25).axpy(0.75, s);
+                record(r2, q2);
+                euler(r2, q2, r1, q1);
+                rho.scale(Real(1) / 3).axpy(Real(2) / 3, r1);
+                s.scale(Real(1) / 3).axpy(Real(2) / 3, q1);
+                record(rho, s);
+            }
+            const std::vector<Real> sv = values(s), se = values(s0), rv = values(rho), re = values(rho0);
+            Real l1s = 0, l1g = 0;
+            for (std::size_t i = 0; i < sv.size(); ++i) {
+                l1s += std::abs(sv[i] - se[i]);
+                if (re[i] * Real(N) > 1e-4) l1g += std::abs(sv[i] / rv[i] - se[i] / re[i]) * dx;
+            }
+            PetscPrintf(PETSC_COMM_WORLD, "%-22s %-12s %-11.2e %-11.3e %-11.3e\n", spec.c_str(), opt,
+                        double(excursion), double(l1s), double(l1g));
+        }
+}
+
 int main(int argc, char** argv)
 {
     PetscInitialize(&argc, &argv, nullptr, nullptr);
@@ -990,6 +1312,10 @@ int main(int argc, char** argv)
             column(N, specs);
         else if (mode == "ratio-cost")
             ratio_cost(N, specs);
+        else if (mode == "shore")
+            shore(N, specs, argc > 5 ? std::stod(argv[5]) : 0.4);
+        else if (mode == "bounded-ratio")
+            bounded_ratio(N, specs);
         else if (mode == "transport")
             transport(N, specs, argc > 5 ? std::stod(argv[5]) : 0.1, argc > 6 ? std::stod(argv[6]) : 0.25);
         else

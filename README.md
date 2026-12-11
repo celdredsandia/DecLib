@@ -146,7 +146,10 @@ Implemented and tested on CPU (OpenMP backend):
   weights, mass preserving), `TriskW` derived from R (exact PV compatibility
   and antisymmetry, half and quarter cells at walls), the kinetic energy
   product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
-  for every Hodge star, the potential vorticity helper, and the PV flux
+  for every Hodge star (also Gassmann's blended energy, the Hollingsworth
+  energy with its cross weight matched to `TriskQ`, which is neutrally
+  stable about uniform flows, and user sums of mapped energies), the
+  potential vorticity helper, and the PV flux
   `TriskQ` (energy-conserving or accurate coefficients; centred, APVM or
   WENO edge values; Kelvin wall rules that keep total circulation), the
   energy-conserving upwinded mass flux `MassFluxRatio` (upwind or WENO
@@ -219,6 +222,11 @@ Implemented and tested on CPU (OpenMP backend):
   (`examples/hydrostatic_balance`). Centered reference faces of order 4 and
   6 (`ReferenceState::face_order`) carry the reference in motion at the
   rule's order (order 2 caps a moving perturbation at second order).
+  Limiters with a reference bound the total and blend toward a balanced
+  low-order value: `FaceBound::Positive` with the reference `-b` is the
+  hydrostatic reconstruction (nonnegative depths at a dry shore, a lake at
+  rest kept), and finite bounds of a ratio reference keep the ratio in its
+  bounds with the clip starting from the reference's face ratio.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos

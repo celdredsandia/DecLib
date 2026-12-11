@@ -585,7 +585,8 @@ public:
     /// @brief True when the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form()) and
     ///        no mixing ratio is set, without the adjoint fiber term for nonlinear schemes (jacobian() is otherwise
     ///        Picard); with an advected density true for the centered reconstruction only. A reference state does
-    ///        not change it.
+    ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
+    ///        reference): false.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
     /// @brief The Picard linearization at @p alpha (reconstruction frozen at @p alpha), also when jacobian() is
     ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
