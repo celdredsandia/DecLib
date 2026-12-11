@@ -276,9 +276,10 @@ TEST(AdaptiveOrder, Contract)
                 test::check_linear_contract(InteriorProduct::create(XS, V, scheme_of(v, false, 6))->linearization(X, a),
                                             what + " linearization " + scheme_of(v)->name());
                 // The order-7 rules have a fixed epsilon, so their Jacobians are exact; the tau
-                // of Z+ has kinks that steps of 1e-2 on random data straddle.
+                // of Z and Z+ has kinks that steps of 1e-2 on random data straddle.
                 test::ContractOptions o;
-                if (v.order == 7 && v.weights == WenoWeights::ZPlus) o.taylor_step = 1e-4;
+                if (v.order == 7 && (v.weights == WenoWeights::Z || v.weights == WenoWeights::ZPlus))
+                    o.taylor_step = 1e-4;
                 test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme_of(v, v.order == 7)), a,
                                                what + " Lie derivative " + scheme_of(v)->name(), o);
             }
