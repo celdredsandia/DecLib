@@ -17,6 +17,7 @@ namespace declib {
 
 namespace detail {
 class InteriorKernel;
+class ReferenceFaces;
 } // namespace detail
 
 /// @brief How the advecting vector field \f$X\f$ of an interior product is held.
@@ -84,7 +85,22 @@ public:
 
 /// @brief How the extrusion interior product reconstructs a form at the faces it sweeps.
 enum class Reconstruction {
-    Centered, ///< Average of the two neighbouring cells: bilinear, second order, non-dissipative.
+    /**
+     * @brief Centered interpolation of the cell densities: bilinear and non-dissipative, of order
+     *        ExtrusionOptions::centered_order.
+     *
+     * Order 2 is the average of the two neighbouring cells. Orders 4 and 6
+     * are the point value at the face of the polynomial matching the
+     * averages of the 4 or 6 cells around it, \f$(-a_{-1} + 7a_0 + 7a_1 -
+     * a_2)/12\f$ and \f$(a_{-2} - 8a_{-1} + 37a_0 + 37a_1 - 8a_2 +
+     * a_3)/60\f$ on uniform cells (offsets from the left neighbour of the
+     * face), from the cell extents next to irregular cells
+     * (stag::AxisLayout). Where those cells are not all inside the domain
+     * (faces within 1 or 2 cells of a wall) the order drops to 4, then to the
+     * average of the two cells, which reads exterior data at a boundary face.
+     * Pencil stencils only above order 2.
+     */
+    Centered,
     Upwind,   ///< The upwind cell: first order, the basic scheme of Mullen et al.
     WENO3,    ///< Third-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
     WENO5,    ///< Fifth-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
@@ -567,6 +583,13 @@ struct ExtrusionOptions {
      */
     int velocity_order = 2;
     /**
+     * @brief Order of Reconstruction::Centered: 2, 4 or 6 (2 for every other reconstruction).
+     *
+     * For a centered scheme of one order throughout, set velocity_order to
+     * the same value.
+     */
+    int centered_order = 2;
+    /**
      * @brief The upwind switch of the upwind and WENO reconstructions.
      *
      * A smooth switch makes \f$i_X \alpha\f$ a smooth function of \f$X\f$
@@ -629,16 +652,24 @@ struct MixingRatio {
 
 /// @brief How the face values of a reference state are obtained (see ReferenceState). Never upwind-biased.
 enum class ReferenceFace {
-    /// The centered reconstruction of the reference's cell densities (Reconstruction::Centered on pencils): the
-    /// average of the two cells beside the face, with the same velocity interpolation and product correction as
-    /// the scheme. Single valued whatever the upwind side.
-    Centered
+    /// The centered reconstruction of the reference's cell densities (Reconstruction::Centered on pencils) of
+    /// order ReferenceState::face_order (the average of the two cells beside the face for order 2), with the
+    /// same velocity interpolation and product correction as the scheme. Single valued whatever the upwind side. For a ratio reference the face ratio is the quotient
+    /// of the centered face densities of ReferenceState::form and ReferenceState::carrier.
+    Centered,
+    /// Read from ReferenceState::face_values, one number per face: the face density \f$r_f\f$ of an offset
+    /// reference, or the face ratio \f$\sigma_{\mathrm{ref},f}\f$ of a ratio reference. For \f$n\f$-forms
+    /// only (other degrees have several swept axes per target). Use it for face values a discrete
+    /// equilibrium asks for, such as the secant ratio \f$-\delta B_\rho / \delta B_S\f$ of a stratified rest
+    /// state, which no reconstruction of the cell values gives.
+    Supplied
 };
 
 /**
  * @brief A reference (equilibrium) state whose deviation an extrusion reconstruction reads.
  *
- * With a reference \f$\alpha_{\mathrm{ref}}\f$ the face density of \f$\alpha\f$ is
+ * **Offset reference** (ReferenceState::carrier null). With a reference \f$\alpha_{\mathrm{ref}}\f$ the face
+ * density of \f$\alpha\f$ is
  * \f[
  *   \hat a_f = r_f + \sum_m \lambda_m(w)\, w_m, \qquad w = \alpha - \alpha_{\mathrm{ref}},
  * \f]
@@ -659,6 +690,58 @@ enum class ReferenceFace {
  * - the nonlinear weights see the deviation only, so a smooth perturbation of a rough reference keeps the
  *   scheme's order.
  *
+ * With ReferenceFace::Supplied the reference's part is \f$r_f\f$ times the transport of the unit density
+ * (\f$i_X^{\mathrm{centered}} \mu\f$): the face value times the velocity interpolated to the face.
+ *
+ * **Ratio reference** (ReferenceState::carrier set, with a MixingRatio of carrier \f$\rho\f$; twisted scalar
+ * \f$n\f$-forms). The reference is the ratio \f$\sigma_{\mathrm{ref}} = \alpha_{\mathrm{ref}} /
+ * \rho_{\mathrm{ref}}\f$ (cell by cell) with the face ratio \f$\sigma_{\mathrm{ref},f}\f$ (ReferenceFace),
+ * and
+ * \f[
+ *   w_m = \alpha_m - \sigma_{\mathrm{ref},m}\, \rho_m, \qquad
+ *   i_X \alpha = \sigma_{\mathrm{ref},f}\, i_X^{\mathrm{scheme}} \rho + i_X^{\mathrm{scheme}} w
+ * \f]
+ * face by face: the face ratio is \f$s_f = \sigma_{\mathrm{ref},f} + \hat w_f / \hat\rho_f\f$, with
+ * \f$\hat\rho_f\f$ the carrier's face density from the same scheme. The offset \f$\sigma_{\mathrm{ref}}\rho\f$
+ * follows the live carrier. Every \f$\alpha = (\sigma_{\mathrm{ref}} + c)\rho\f$ is transported as
+ * \f$(\sigma_{\mathrm{ref},f} + c)\f$ times the carrier's flux, for any carrier and any \f$c\f$ (exactly for the
+ * linear reconstructions and the scale-invariant WENO weights; the deviation is zero at \f$c = 0\f$ for every
+ * rule). A rest state of a model whose balance asks for a face ratio (a stratified atmosphere, the buoyancy of
+ * thermal shallow water) is balanced when that ratio is \f$\sigma_{\mathrm{ref},f}\f$, whatever face densities
+ * the scheme gives the carrier. With both bounds of the MixingRatio infinite the ratio is not limited
+ * (ExtrusionOptions::ratio_bounds is not read; unlike a mixing ratio without a reference, so that the default
+ * keeps the scheme's order). The exterior values of \f$w\f$ are those of \f$\alpha\f$
+ * minus \f$\sigma_{\mathrm{ref}}\rho\f$ from the exterior values of the three other forms, which must then
+ * have them.
+ *
+ * **Limiters with a reference** (\f$n\f$-forms on pencils, without cut cells). The limiters bound the face
+ * values of the total, not of the deviation, and their low-order values are balanced:
+ *
+ * - FaceBound::Positive with an offset reference: the low-order value is the upwind deviation carried to the
+ *   face, \f$a_L = r_f + w_u\f$, clamped into \f$[0, \kappa\, a_u]\f$ (\f$a_u = \alpha_u\f$ the upwind
+ *   total density), and the face value \f$r_f + \hat w_f\f$ is blended toward it by the largest
+ *   \f$\theta \in [0, 1]\f$ that keeps it in that interval. With \f$\alpha_{\mathrm{ref}} = -b\f$ (a lake
+ *   over the bottom \f$b\f$) this is the hydrostatic reconstruction of Audusse et al. (SIAM J. Sci. Comput.,
+ *   2004), \f$h_L = \max(0, \eta_u - b_f)\f$. The positivity proof of FaceBound only uses
+ *   \f$0 \le \hat a_f \le \kappa\, a_u\f$, so it stands; at an equilibrium nothing is blended unless the clamp
+ *   acts (a face above the water). The upwind reconstruction is limited too, since \f$r_f + w_u\f$ need not
+ *   lie in the bounds.
+ * - Bounds of a ratio reference (a finite MixingRatio::lower or MixingRatio::upper turns them on, with the
+ *   RatioBounds of the scheme): the bounds stay bounds of the ratio \f$\sigma = \alpha / \rho\f$ itself (the
+ *   deviation obeys no maximum principle). The clip toward the admissible interval starts from the balanced
+ *   ratio \f$\sigma_{\mathrm{ref},f} + (\sigma_u - \sigma_{\mathrm{ref},u})\f$ where that lies in it, from the
+ *   upwind ratio \f$\sigma_u\f$ otherwise; the interval always holds \f$\sigma_u\f$, so the proof of the
+ *   mixing ratio stands. Local bounds keep a rest state where the reference ratio is monotone along the axis
+ *   and its face value lies between its neighbours (true for centered faces of order 2 and for the secant);
+ *   at an extremum of the reference use RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
+ *   bounds the carrier's face values, as without a reference.
+ *
+ * A limited face value is written as weights over the deviation plus a constant per face, both frozen
+ * together: the linearization is the frozen weights (the linear part), the constant goes into the lift, and
+ * the derivative in the vector field (InteriorProduct::approximate_jacobian_left) carries both. The two
+ * parts are then computed in one pass, and with velocity order 6 the product correction stays fourth order
+ * (as with every limiter).
+ *
  * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
  * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
  * its face values; see the user guide (well-balanced reconstruction) for which states need one.
@@ -667,7 +750,18 @@ struct ReferenceState {
     /// \f$\alpha_{\mathrm{ref}}\f$, a form in the space of \f$\alpha\f$ without natural boundary data, held
     /// by reference and read at its current value; null for no reference.
     const Form* form = nullptr;
-    ReferenceFace face = ReferenceFace::Centered; ///< How the face densities \f$r_f\f$ of the reference are obtained.
+    ReferenceFace face = ReferenceFace::Centered; ///< How the face values of the reference are obtained.
+    /// \f$\rho_{\mathrm{ref}}\f$ of a ratio reference, in the space of \f$\alpha\f$ and positive in every cell
+    /// (and on the faces with ReferenceFace::Centered), held by reference; null for an offset reference.
+    const Form* carrier = nullptr;
+    /// The face values with ReferenceFace::Supplied: a form in the range space of the interior product
+    /// (twisted scalar \f$(n-1)\f$-forms) used as an array, its value on each face being the number \f$r_f\f$
+    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Held by reference.
+    const Form* face_values = nullptr;
+    /// Order of the centered face values with ReferenceFace::Centered: 2, 4 or 6 (see Reconstruction::Centered).
+    /// At rest the order does not matter; in motion the reference is carried with these face values, so they
+    /// cap the order of a smooth perturbation. The topology's stencil width must hold face_order / 2 cells.
+    int face_order = 2;
 };
 
 /**
@@ -715,8 +809,8 @@ public:
     /// @brief A scheme with @p options.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> create(Options options);
 
-    /// @brief Shorthand for the centered reconstruction.
-    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> centered(int velocity_order = 2);
+    /// @brief Shorthand for the centered reconstruction of order @p order (2, 4 or 6, see Reconstruction::Centered).
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> centered(int velocity_order = 2, int order = 2);
 
     /// @brief Shorthand for the first-order upwind reconstruction.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> upwind(int velocity_order = 2);
@@ -751,7 +845,8 @@ public:
     [[nodiscard]] const Options& options() const noexcept { return options_; }
 
     /**
-     * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3`,
+     * @brief `extrusion-centered` (`extrusion-centered4` and `extrusion-centered6` for orders 4 and 6),
+     *        `extrusion-upwind`, `extrusion-weno3`,
      *        `extrusion-weno5`, or for the WENO family `extrusion-weno<order>-<weights>`
      *        (`jiang-shu`, `mapped`, `z`, `z-plus`, `central-upwind`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
      *        `-lambda<lambda>` for a set \f$\lambda\f$), for TENO `extrusion-teno<order>` (then `-smooth`,
@@ -831,13 +926,36 @@ public:
      * fix_left() throws, linearization() is its linear part (the weights frozen at the deviation) and
      * linearization_lift() the rest.
      *
-     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound (not implemented yet with
-     *         a reference), or if the reference is not in @p form_space or has natural boundary data. A null
-     *         ReferenceState::form gives the operator without a reference.
+     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound on forms other than
+     *         \f$n\f$-forms or on forms with cut cells (limiters with a reference, see ReferenceState), if the
+     *         reference is not in @p form_space or has natural boundary data, or if
+     *         ReferenceState::carrier is set (a ratio reference needs the overload with a MixingRatio); and for
+     *         the face values as the overload with a MixingRatio. A null ReferenceState::form gives the operator
+     *         without a reference.
      */
     [[nodiscard]] static std::shared_ptr<const InteriorProduct>
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
            ReferenceState reference);
+
+    /**
+     * @brief Build $i_X$ with a mixing ratio and a reference state: a ratio reference when
+     *        ReferenceState::carrier is set (see ReferenceState).
+     *
+     * A null carrier of @p mixing_ratio gives the overload with a reference only, a null ReferenceState::form
+     * the overload with a mixing ratio only. With both, any ExtrusionScheme (the centered one too) on pencils or
+     * blocks; with a finite bound of the ratio (limited, see ReferenceState) an upwind-biased one on pencils.
+     *
+     * @throws TypeError as the two overloads, and if ReferenceState::carrier is set without a mixing ratio or
+     *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the
+     *         mixing ratio are finite with the centered reconstruction, on block stencils or with cut cells, if
+     *         the scheme has a FaceBound while both bounds are infinite (it bounds the carrier's face values,
+     *         which only matters with bounds of the ratio), or for
+     *         ReferenceFace::Supplied on degrees other than $n$, without face values, with face values not
+     *         in range(), or on forms with cut cells; and for face values given with ReferenceFace::Centered.
+     */
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+           MixingRatio mixing_ratio, ReferenceState reference);
 
     /// @brief The mixing-ratio reconstruction (a null carrier without one).
     [[nodiscard]] const MixingRatio& mixing_ratio() const noexcept;
@@ -873,7 +991,8 @@ public:
      */
     [[nodiscard]] OpPtr fix_left(const Form& X) const override;
 
-    /// @brief The operator \f$X \mapsto i_X \alpha\f$. @throws TypeError if the scheme is not bilinear.
+    /// @brief The operator \f$X \mapsto i_X \alpha\f$, including the reference's part with a reference state.
+    ///        @throws TypeError if the scheme is not bilinear.
     [[nodiscard]] OpPtr fix_right(const Form& alpha) const override;
 
     /**
@@ -955,6 +1074,11 @@ private:
     // With a reference: the centered pencil kernel of its face values, and scratch forms for apply().
     std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
     mutable std::unique_ptr<Form> deviation_, shift_;
+    // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
+    // number per face), and the unit density whose transport the supplied offset multiplies.
+    std::shared_ptr<const detail::ReferenceFaces> faces_;
+    // True if the limiter reads the reference (one pass of kernel_ gives the whole result).
+    bool limited_reference_ = false;
 
 public:
     /// @cond INTERNAL

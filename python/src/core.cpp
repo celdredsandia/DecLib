@@ -211,6 +211,8 @@ struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
     std::shared_ptr<Form> carrier;   // the carrier of a mixing-ratio interior product, or null
     std::shared_ptr<Form> reference; // the reference state of an interior product, or null
+    std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
+    std::shared_ptr<Form> face_values;       // supplied reference face values, or null
 };
 
 struct PyCheckpoint {
@@ -227,6 +229,8 @@ struct PyLie {
     std::shared_ptr<Form> density; // or null
     std::shared_ptr<Form> carrier; // the carrier of a mixing ratio, or null
     std::shared_ptr<Form> reference; // the reference state, or null
+    std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
+    std::shared_ptr<Form> face_values;       // supplied reference face values, or null
 };
 
 struct PyDensityWeight {
@@ -638,7 +642,10 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
     o.velocity_order = velocity_order;
-    if (s == "centered") o.reconstruction = Reconstruction::Centered;
+    if (s == "centered" || s == "centered4" || s == "centered6") {
+        o.reconstruction = Reconstruction::Centered;
+        if (s != "centered") o.centered_order = s.back() - '0';
+    }
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
@@ -1518,10 +1525,15 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyBilinear>(m, "BilinearOperator")
         .def("apply", [](const PyBilinear& B, const PyForm& a, const PyForm& b, PyForm& c) { B.p->apply(*a.p, *b.p, *c.p); })
-        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p, B.carrier}); })
-        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p, B.carrier}); })
+        .def("fix_left", [](const PyBilinear& B, const PyForm& a) {
+            return keep(B.p->fix_left(*a.p), {a.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
+        .def("fix_right", [](const PyBilinear& B, const PyForm& b) {
+            return keep(B.p->fix_right(*b.p), {b.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
-            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
+            return keep(as_interior(B).linearization(*X.p, *a.p),
+                        {X.p, a.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
         })
         .def("linearization_lift", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return new_form(as_interior(B).linearization_lift(*X.p, *a.p));
@@ -1532,22 +1544,27 @@ PYBIND11_MODULE(_core, m)
     m.def(
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-           const std::string& stencil, const PyForm* carrier, Real lower, Real upper, const PyForm* reference) {
+           const std::string& stencil, const PyForm* carrier, Real lower, Real upper, const PyForm* reference,
+           const PyForm* reference_carrier, const PyForm* face_values, int face_order) {
             const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
-            if (reference) {
-                if (carrier)
-                    throw TypeError("InteriorProduct: a mixing ratio with a reference state is not implemented yet");
-                return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, ReferenceState{reference->p.get()}),
-                                  nullptr, reference->p};
-            }
-            if (!carrier) return PyBilinear{InteriorProduct::create(X.p, V.p, scheme)};
-            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, MixingRatio{carrier->p.get(), lower, upper}),
-                              carrier->p};
+            const auto ptr = [](const PyForm* f) { return f ? f->p : std::shared_ptr<Form>(); };
+            ReferenceState rs;
+            rs.form = reference ? reference->p.get() : nullptr;
+            rs.carrier = reference_carrier ? reference_carrier->p.get() : nullptr;
+            rs.face_values = face_values ? face_values->p.get() : nullptr;
+            rs.face = face_values ? ReferenceFace::Supplied : ReferenceFace::Centered;
+            rs.face_order = face_order;
+            if (!reference && (reference_carrier || face_values || face_order != 2))
+                throw TypeError("InteriorProduct: reference_carrier, reference_face_values and reference_face_order need a reference");
+            const MixingRatio mr{carrier ? carrier->p.get() : nullptr, lower, upper};
+            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, mr, rs), ptr(carrier), ptr(reference),
+                              ptr(reference_carrier), ptr(face_values)};
         },
         py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
         py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
         py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-        py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr);
+        py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
+        py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2);
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
@@ -1757,7 +1774,8 @@ PYBIND11_MODULE(_core, m)
                          const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& stencil,
                          const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
-                         Real upper, const PyForm* reference) {
+                         Real upper, const PyForm* reference, const PyForm* reference_carrier,
+                         const PyForm* face_values, int face_order) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
@@ -1768,22 +1786,31 @@ PYBIND11_MODULE(_core, m)
             o.mixing_ratio = MixingRatio{car.get(), lower, upper};
             std::shared_ptr<Form> ref = reference ? reference->p : nullptr;
             o.reference.form = ref.get();
+            std::shared_ptr<Form> rcar = reference_carrier ? reference_carrier->p : nullptr;
+            std::shared_ptr<Form> faces = face_values ? face_values->p : nullptr;
+            if (!ref && (rcar || faces || face_order != 2))
+                throw TypeError("LieDerivative: reference_carrier, reference_face_values and reference_face_order need a reference");
+            o.reference.carrier = rcar.get();
+            o.reference.face_values = faces.get();
+            o.reference.face = faces ? ReferenceFace::Supplied : ReferenceFace::Centered;
+            o.reference.face_order = face_order;
             return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
-                         rho, car, ref};
+                         rho, car, ref, rcar, faces};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
              py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
              py::arg("relax"), py::arg("stencil"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
              py::arg("order") = 2, py::arg("carrier") = nullptr,
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-             py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr)
+             py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
+             py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
-        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("approximate_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);

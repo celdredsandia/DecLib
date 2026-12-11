@@ -156,8 +156,8 @@ Implemented and tested on CPU (OpenMP backend):
   depth), the wall closure `TriskWallClosure` of `twisted_on_primal` (wall
   Bernoulli values and wall circulation: energy, total circulation and PV
   compatibility exact), and a shallow water example.
-- The extrusion interior product of Mullen et al. (2011) with centered,
-  upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
+- The extrusion interior product of Mullen et al. (2011) with centered
+  (order 2, 4 or 6, bilinear), upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
   domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
   WENO-CU6, TENO5 to TENO8 with sharp, smooth or adaptive cutoffs, the
@@ -204,7 +204,20 @@ Implemented and tested on CPU (OpenMP backend):
   either upwind side and a smooth perturbation of a rough background keeps
   the rule's order; affine linearizations with their lift. Lakes at rest set
   from centre values are steady to round-off with or without one
-  (`docs/theory/well-balanced-reconstruction.md`).
+  (`docs/theory/well-balanced-reconstruction.md`). Ratio references
+  (`ReferenceState::carrier` with a `MixingRatio`) transport a carried
+  density with the reference's face ratio times the carrier's flux, and
+  supplied face values (`ReferenceFace::Supplied`) give the secant ratio a
+  stratified rest state asks for: thermal shallow water lakes and
+  hydrostatic columns of any stratification are balanced to round-off
+  (`examples/hydrostatic_balance`). Centered reference faces of order 4 and
+  6 (`ReferenceState::face_order`) carry the reference in motion at the
+  rule's order (order 2 caps a moving perturbation at second order).
+  Limiters with a reference bound the total and blend toward a balanced
+  low-order value: `FaceBound::Positive` with the reference `-b` is the
+  hydrostatic reconstruction (nonnegative depths at a dry shore, a lake at
+  rest kept), and finite bounds of a ratio reference keep the ratio in its
+  bounds with the clip starting from the reference's face ratio.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
