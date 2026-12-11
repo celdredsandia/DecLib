@@ -73,7 +73,7 @@ def jiangshu(results, schemes, tag, suffix=""):
     ax.set(xlabel="x", ylabel="cell average",
            title=f"Jiang-Shu combination after {periods} period(s), N = 200, SSP-RK3 at CFL 0.4")
     style(ax)
-    ax.legend(frameon=False, fontsize=8, ncol=len(schemes) + 1, loc="upper center")
+    ax.legend(frameon=False, fontsize=8, ncol=min(len(schemes) + 1, 4), loc="upper center")
     ax.set_ylim(-0.45, 1.25)
     fig.savefig(results / f"jiangshu-{tag}{suffix}.png", dpi=150)
 

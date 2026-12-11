@@ -377,6 +377,115 @@ def test_trisk_identities(mapping, boundary):
         dl.TriskW(M.space(1, dl.Orientation.STRAIGHT))
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_q(mapping, boundary):
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S1, T1, T0 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(0, dl.Orientation.TWISTED))
+    F, G, u = random_form(T1, 1), random_form(T1, 2), random_form(S1, 3)
+    if mapping == dl.GridMapping.twisted_on_primal() and boundary == dl.Boundary.GHOSTED:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        for f in (F, G):
+            f.vec.setValues(idx, np.zeros(len(idx)))
+            f.vec.assemble()
+    one = T0.zeros()
+    one.vec.set(1.0)
+    if mapping == dl.GridMapping.straight_on_primal() and boundary == dl.Boundary.GHOSTED:
+        one.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    W = dl.TriskW(T1)
+    pairing = dl.TopologicalPairing(S1)
+    q = random_form(T0, 4)
+    for edge in dl.QEdgeReconstruction:
+        Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, edge=edge, velocity=u)
+        # Q(1) = W and antisymmetry.
+        diff = Q(one, F)
+        diff -= W(F)
+        assert diff.norm("max") < 1e-12
+        assert abs(pairing(Q(q, F), G) + pairing(Q(q, G), F)) < 1e-12
+        assert Q.edge_values(one).space.type == S1.type
+        assert (Q.linearization(q, F)(q) - Q(q, F)).norm("max") < 1e-13
+        d = Q.velocity_derivative(q, F)
+        assert (d is None) == (edge != dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(S1)
+
+
+def _swe_tendency(M, h, u, f, rec, closure=None):
+    """The TRiSK shallow water tendencies (h_t, u_t, du_b/dt) with a depth reconstruction."""
+    S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    R, Q = dl.TriskR(T2), dl.TriskQ(T1)
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    meas = dl.trisk_cell_measures(T2)
+    eta = dl.ExteriorDerivative(S1)(u)
+    eta += f
+    q = dl.trisk_potential_vorticity(eta, h, R)
+    if M.mapping == dl.GridMapping.straight_on_primal() and closure is not None:
+        q.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    F = MF(h, u)
+    kg = K(u)
+    kg.axpy(1.0, h)
+    B = S0.zeros()
+    B.vec.pointwiseDivide(kg.vec, meas.vec)
+    QF = Q(q, F)
+    r = dl.MassFluxRatio(h, F, rec)
+    ht = -dl.ExteriorDerivative(T1)(r(F))
+    ubt = None
+    if isinstance(closure, dl.TriskWallClosure):
+        closure.set_wall_bernoulli(QF, B)
+        ubt = closure.wall_circulation_tendency(B)
+    ut = -(QF + r.pairing_adjoint()(dl.ExteriorDerivative(S0)(B)))
+    return ht, ut, ubt, B, F
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_shallow_water_energy_and_ratio(mapping, boundary):
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S1, S2 = M.space(1, dl.Orientation.STRAIGHT), M.space(2, dl.Orientation.STRAIGHT)
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    walls = boundary == dl.Boundary.GHOSTED
+    m1 = mapping == dl.GridMapping.twisted_on_primal()
+    meas = dl.trisk_cell_measures(T2)
+    h = random_form(T2, 1)
+    h.vec.scale(0.2)
+    h.vec.shift(1.0)
+    h.vec.pointwiseMult(h.vec, meas.vec)
+    u = random_form(S1, 2)
+    closure = None
+    if walls and m1:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        u.vec.setValues(idx, np.zeros(len(idx)))
+        u.vec.assemble()
+        closure = dl.TriskWallClosure(S1)
+        u.set_boundary_values(random_form(S1.boundary_space(), 3))
+        with pytest.raises(TypeError):
+            dl.TriskWallClosure(T1)
+        with pytest.raises(TypeError):
+            dl.TriskWallClosure(S1, dl.HodgeStar(S1, dl.HodgeOptions.galerkin()))
+    elif walls:
+        closure = True  # boundary q
+    f = random_form(S2, 4)
+    pairing = dl.TopologicalPairing(S1)
+    for rec in dl.DepthReconstruction:
+        ht, ut, ubt, B, F = _swe_tendency(M, h, u, f, rec, closure)
+        dE = B.vec.dot(ht.vec) + pairing(ut, F)
+        assert abs(dE) < 1e-11
+        assert abs(ht.vec.sum()) < 1e-12
+        r = dl.MassFluxRatio(h, F, rec)
+        if rec == dl.DepthReconstruction.CENTERED:
+            assert (r.ratio() - T1.zeros().fill(1.0)).norm("max") < 1e-14
+        D = r.mass_derivative(F)
+        assert D.domain.type == T2.type
+        if ubt is not None:
+            assert ubt.space.type == S1.boundary_space().type
+
+
 def _measures(V):
     """The measures of the n-cells of an n-form space (diagonal star of the constant 0-form 1)."""
     P = dl.HodgeStar(V).range
@@ -634,6 +743,68 @@ def test_limited_reconstructions(variant):
         dl.ExtrusionScheme(dl.Reconstruction.MP5, stencil=dl.ExtrusionStencil.BLOCK)
     assert dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(mp_alpha=2.0)).name == \
         "extrusion-mp5-alpha2"
+
+
+@pytest.mark.parametrize("variant", ["weno5_z", "teno6", "mc", "mp5", "ppm"])
+def test_bvd(variant):
+    # THINC-BVD after a family or a limited reconstruction: the name and the stencil width (4), lines
+    # with inflow values from the same line stay exact (the rule stands next to walls and THINC is
+    # never picked where the rule is exact), the frozen linearization reproduces apply on a step
+    # (where THINC is picked), and the options are checked.
+    opts = dict(bvd=True, thinc_beta=2.0)
+    if variant == "weno5_z":
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, **opts))
+        name = "extrusion-weno5-z-bvd-beta2"
+    elif variant == "teno6":
+        s = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(6, **opts))
+        name = "extrusion-teno6-bvd-beta2"
+    elif variant == "mc":
+        s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, recon=dl.ReconstructionOptions(**opts))
+        name = "extrusion-limited-mc-bvd-beta2"
+    elif variant == "mp5":
+        s = dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(mp_alpha=2.0, **opts))
+        name = "extrusion-mp5-alpha2-bvd-beta2"
+    else:
+        s = dl.ExtrusionScheme(dl.Reconstruction.PPM, recon=dl.ReconstructionOptions(**opts))
+        name = "extrusion-ppm-bvd-beta2"
+    assert s.name == name
+    assert s.stencil_width == 4
+    f = lambda x: 0.3 + 2.0 * x
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    topo = dl.StagTopology((32,), boundary=dl.Boundary.PERIODIC, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.TWISTED)
+    a = V.from_function(lambda x: 1.0 if 0.3 < x < 0.62 else 0.1, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    c = ip(X, a)
+    d = ip.linearization(X, a)(a)
+    d -= c
+    assert d.norm("max") < 1e-12
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(thinc_beta=0.0, bvd=True)
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(thinc_beta=2.0)
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(bvd=True))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z, bvd=True))
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.MP5, stencil=dl.ExtrusionStencil.BLOCK,
+                           recon=dl.ReconstructionOptions(bvd=True))
 
 
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL", "SECTOR"])
@@ -1034,6 +1205,28 @@ def test_proxy_reconstruction():
     assert np.allclose(q.to_numpy().reshape(-1, 2), [1.5, -0.5], atol=1e-13)
     with pytest.raises(TypeError):
         dl.ProxyReconstruction(V1, dl.FieldKind.COMPONENTS)
+
+
+def test_mgd_proxy_reconstruction():
+    # Orders 4 and 6 reconstruct in the MGD basis: exact for polynomials of degree order - 2.
+    topo = dl.StagTopology((10, 10), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    for order, f in ((4, lambda x, y: x * x - 2 * x * y + 0.5), (6, lambda x, y: x**4 - x * y**3 + y)):
+        R = dl.ProxyReconstruction(V0, dl.FieldKind.COMPONENTS, dl.ProxyLocation.CELLS, order)
+        assert R.order == order
+        p = R(V0.from_function(f, order=10))
+        exact = R.range.from_function(f, order=10)
+        p -= exact
+        assert p.norm("max") < 1e-11
+        u = V1.from_vector_field(lambda x, y: (x * y, x - y * y), kind=dl.FieldKind.ONE_FORM, order=10)
+        q = dl.reconstruct_proxy(u, dl.FieldKind.ONE_FORM, dl.ProxyLocation.VERTICES, order=order)
+        values = q.to_numpy().reshape(-1, 2)
+        for a, c in enumerate((lambda x, y: x * y, lambda x, y: x - y * y)):
+            assert np.allclose(values[:, a], V0.from_function(c, order=10).to_numpy(), atol=1e-11)
+    with pytest.raises(TypeError):
+        dl.ProxyReconstruction(V0, dl.FieldKind.COMPONENTS, dl.ProxyLocation.CELLS, 3)
 
 
 @needs_hdf5
@@ -1513,6 +1706,26 @@ def test_mgd_hodge_star():
         return y.norm("max") / exact.norm("max")
 
     assert math.log2(error(16) / error(32)) > 3.5
+
+
+def test_mgd_matrix_free():
+    # The matrix-free mass star applies the same matrix as the assembled one.
+    m, jac = _perturbed()
+    topo = dl.StagTopology((10, 10), boundary=dl.Boundary.PERIODIC, stencil_width=5)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.mgd(4)
+    hf = dl.HodgeOptions.mgd(4)
+    hf.matrix_free = True
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        a, f = dl.HodgeStar(V, h), dl.HodgeStar(V, hf)
+        x = random_form(V)
+        d = f(x)
+        d -= a(x)
+        assert d.norm("max") < 1e-12 * a(x).norm("max")
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT),
+                     dl.HodgeOptions(dl.HodgeScheme.HIGH_ORDER, matrix_free=True))
 
 
 def test_mgd_cross_paired_star():
@@ -2315,6 +2528,30 @@ def test_full_tensor_material():
             ar.vec.setArray(a.vec.getArray())
             yx, yr = sx(a), sr(ar)
             assert np.max(np.abs(yx.vec.getArray() - yr.vec.getArray())) < 1e-10 * yx.norm("max")
+
+
+def test_mgd_boundary_hodge_star():
+    # The MGD boundary star (orders 4 and 6) is symmetric positive definite and inverts with its dual star.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, lambda xi: xi @ A.T,
+                                                      jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    for order in (4, 6):
+        h = dl.HodgeOptions.mgd(order)
+        for k in range(2):
+            B = M.boundary_space(k, dl.Orientation.STRAIGHT)
+            S = dl.BoundaryHodgeStar(B, h)
+            T = dl.BoundaryHodgeStar(S.range, h)
+            a = random_form(B)
+            y = T(S(a))
+            y.axpy(-1.0, a)
+            assert y.norm("max") < 1e-7 * a.norm("max")
+            I = dl.BoundaryInnerProduct(B, h)
+            b = random_form(B, 3)
+            assert I(a, b) == pytest.approx(I(b, a), rel=1e-10)
+            assert I(a, a) > 0
+    with pytest.raises(TypeError):
+        dl.BoundaryHodgeStar(M.boundary_space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(order=8))
 
 
 def test_curved_boundary_hodge_star():

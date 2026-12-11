@@ -132,6 +132,7 @@ HodgeOptions hodge_options(const py::dict& d)
             throw py::value_error("unknown metric stencil " + c);
     }
     if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
+    if (d.contains("matrix_free")) o.matrix_free = d["matrix_free"].cast<bool>();
     if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
     if (d.contains("inverse_prefix")) o.inverse_solver.prefix = d["inverse_prefix"].cast<std::string>();
     return o;
@@ -691,6 +692,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else if (key == "lo") o.recon.linear_weight_low = value;
             else if (key == "mp") o.recon.monotonicity_preserving = true;
             else if (key == "alpha") o.recon.mp_alpha = value;
+            else if (key == "bvd") o.recon.bvd = true;
+            else if (key == "beta") o.recon.thinc_beta = value;
             else if (key == "eps") {
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
@@ -698,9 +701,9 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else throw py::value_error("unknown reconstruction family option " + parts[i]);
         }
     }
-    else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm") {
+    else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm" || s.rfind("ppm:", 0) == 0) {
         // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee; on blocks barth_jespersen,
-        // venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" or "ppm".
+        // venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
@@ -727,6 +730,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
         for (std::size_t i = first; i < parts.size(); ++i) {
             if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
             else if (parts[i].rfind("k=", 0) == 0) o.recon.venkatakrishnan_k = std::stod(parts[i].substr(2));
+            else if (parts[i] == "bvd") o.recon.bvd = true;
+            else if (parts[i].rfind("beta=", 0) == 0) o.recon.thinc_beta = std::stod(parts[i].substr(5));
             else throw py::value_error("unknown limited reconstruction option " + parts[i]);
         }
     }
@@ -1527,8 +1532,8 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyBilinear>(m, "BilinearOperator")
         .def("apply", [](const PyBilinear& B, const PyForm& a, const PyForm& b, PyForm& c) { B.p->apply(*a.p, *b.p, *c.p); })
-        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p}); })
-        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p}); })
+        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p, B.carrier}); })
+        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p, B.carrier}); })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
         })
@@ -1614,9 +1619,111 @@ PYBIND11_MODULE(_core, m)
             return PyBilinear{MassFlux::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
         },
         py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+    // TriskQ; keeps the velocity alive (the carrier slot of PyBilinear).
+    m.def(
+        "TriskQ",
+        [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
+                        const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
+                        Real weno_epsilon) {
+            TriskQOptions o;
+            if (scheme == "energy-conserving")
+                o.scheme = QScheme::EnergyConserving;
+            else if (scheme == "accurate")
+                o.scheme = QScheme::Accurate;
+            else
+                throw TypeError("unknown Q scheme '" + scheme + "'");
+            if (rule == "boundary-data")
+                o.wall_rule = QWallRule::BoundaryData;
+            else if (rule == "loop-mean")
+                o.wall_rule = QWallRule::LoopMean;
+            else if (rule == "plain")
+                o.wall_rule = QWallRule::Plain;
+            else
+                throw TypeError("unknown Q wall rule '" + rule + "'");
+            if (edge == "centered")
+                o.edge = QEdgeReconstruction::Centered;
+            else if (edge == "apvm")
+                o.edge = QEdgeReconstruction::Apvm;
+            else if (edge == "weno")
+                o.edge = QEdgeReconstruction::Weno;
+            else
+                throw TypeError("unknown Q edge reconstruction '" + edge + "'");
+            o.weights = trisk_weights(w);
+            o.velocity = velocity ? velocity->p.get() : nullptr;
+            o.star = star ? star->p : nullptr;
+            o.apvm_c = apvm_c;
+            o.weno_order = weno_order;
+            o.weno_epsilon = weno_epsilon;
+            return PyBilinear{TriskQ::create(s.p, o), velocity ? velocity->p : nullptr};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
+        py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
+        py::arg("weno_epsilon") = 1e-6);
+    auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
+        const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
+        if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
+        return *q;
+    };
+    m.def("trisk_q_edge_values", [as_trisk_q](const PyBilinear& B, const PyForm& q, PyForm& qe) {
+        as_trisk_q(B).edge_values(*q.p, *qe.p);
+    });
+    m.def("trisk_q_linearization", [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) {
+        return keep(as_trisk_q(B).linearization(*q.p, *F.p), {q.p, F.p, B.carrier});
+    });
+    m.def("trisk_q_velocity_derivative",
+          [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) -> std::optional<PyOp> {
+              OpPtr d = as_trisk_q(B).velocity_derivative(*q.p, *F.p);
+              if (!d) return std::nullopt;
+              return keep(std::move(d), {q.p, F.p, B.carrier});
+          });
     m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
         dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
     });
+    m.def("trisk_cell_measures", [](const PySpace& s, PyForm& out) {
+        const Form mm = trisk_cell_measures(s.p);
+        VecCopy(mm.global_vec(), out.p->global_vec());
+    });
+    // The mass flux ratio; the handle keeps h and F alive (held by reference).
+    struct PyRatio {
+        std::shared_ptr<const MassFluxRatio> p;
+        std::shared_ptr<Form> h, F;
+    };
+    py::class_<PyRatio>(m, "MassFluxRatioHandle")
+        .def("op", [](const PyRatio& r) { return keep(r.p, {r.h, r.F}); })
+        .def("pairing_adjoint", [](const PyRatio& r) { return keep(r.p->pairing_adjoint(), {r.h, r.F}); })
+        .def("ratio", [](const PyRatio& r, PyForm& out) { r.p->ratio(*out.p); })
+        .def("mass_derivative",
+             [](const PyRatio& r, const PyForm& G) { return keep(r.p->mass_derivative(*G.p), {r.h, r.F, G.p}); });
+    m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
+                                        int weno_order, Real weno_epsilon) {
+        MassFluxRatioOptions o;
+        if (rec == "centered")
+            o.reconstruction = DepthReconstruction::Centered;
+        else if (rec == "upwind")
+            o.reconstruction = DepthReconstruction::Upwind;
+        else if (rec == "weno")
+            o.reconstruction = DepthReconstruction::Weno;
+        else
+            throw TypeError("unknown depth reconstruction '" + rec + "'");
+        o.phi = phi_scheme(phi);
+        o.weno_order = weno_order;
+        o.weno_epsilon = weno_epsilon;
+        return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
+    });
+    struct PyWallClosure {
+        std::shared_ptr<const TriskWallClosure> p;
+    };
+    py::class_<PyWallClosure>(m, "TriskWallClosure")
+        .def(py::init([](const PySpace& s, const PyOp* star) {
+                 return PyWallClosure{TriskWallClosure::create(s.p, star ? star->p : nullptr)};
+             }),
+             py::arg("velocity"), py::arg("star") = nullptr)
+        .def("set_wall_bernoulli", [](const PyWallClosure& c, const PyForm& QF, PyForm& B) {
+            c.p->set_wall_bernoulli(*QF.p, *B.p);
+        })
+        .def("wall_circulation_tendency", [](const PyWallClosure& c, const PyForm& B, PyForm& out) {
+            c.p->wall_circulation_tendency(*B.p, *out.p);
+        });
     m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
         const auto* r = dynamic_cast<const TriskR*>(R.p.get());
         if (!r) throw TypeError("trisk_potential_vorticity: R must be a TriskR");
@@ -1917,7 +2024,7 @@ PYBIND11_MODULE(_core, m)
         apply_essential(*W.p, as_mat(A), *x.p, *b.p);
     });
     m.def("bilinear_jacobian", [](const PyBilinear& B, const PyForm& a, const PyForm& b, bool approximate) {
-        return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p});
+        return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p, B.carrier});
     });
     m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name) {
         std::vector<Expr> o, a;
@@ -2137,11 +2244,15 @@ PYBIND11_MODULE(_core, m)
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
     m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });
 
-    m.def("ProxyReconstruction", [](const PySpace& s, const std::string& kind, const std::string& at) {
-        if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
-        return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
-                                                at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices)};
-    });
+    m.def(
+        "ProxyReconstruction",
+        [](const PySpace& s, const std::string& kind, const std::string& at, int order) {
+            if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
+            return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
+                                                    at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices,
+                                                    order)};
+        },
+        py::arg("domain"), py::arg("kind"), py::arg("at"), py::arg("order") = 2);
 
     m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target) {
         return PyOp{VelocityGradient::create(xs.p, target.p)};

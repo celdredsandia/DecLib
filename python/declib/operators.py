@@ -344,6 +344,16 @@ class HodgeOptions:
     rectilinear geometries, :math:`p + 1 + r` for coordinates of degree :math:`r`, :math:`p + 4` for
     analytic maps; for the discrete geometric star 2, :math:`r + 2` and 5). Ignored by
     :attr:`HodgeScheme.METRIC_AVERAGED`."""
+    matrix_free: bool = False
+    """:attr:`HodgeScheme.GALERKIN` only: apply the mass matrix without assembling it, by a Kokkos
+    kernel that integrates each cell by sum factorization from metric and material factors stored at
+    the quadrature points. The sparse direction applies it, the inverse direction runs CG on it with
+    Jacobi from its diagonal (unless the exact tensor-product solve applies); ``assemble`` still
+    assembles. Off by default: it skips the assembly, which dominates the build at orders 4 and 6,
+    but costs several times the arithmetic of a sparse product per application on CPUs. The
+    topology's ghost layers must cover the basis functions of each rank's cells (a stencil width of
+    the order plus one is enough; ``TypeError`` otherwise). Mirror of
+    :cpp:member:`declib::HodgeOptions::matrix_free`."""
     inverse_rtol: float = 1e-12
     """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair (and of
     the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`; the pairing solves of
@@ -397,6 +407,7 @@ class HodgeOptions:
                 "collocation_variant": self.collocation_variant.value,
                 "metric_stencil": self.metric_stencil.value,
                 "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
+                "matrix_free": bool(self.matrix_free),
                 "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
 
@@ -634,7 +645,13 @@ class ProxyReconstruction(LinearOperator):
     :math:`m r = 1`.
 
     Second order accurate on uniform grids away from non-periodic
-    boundaries, first order in the boundary layer. On a mapped geometry the
+    boundaries, first order in the boundary layer. With ``order`` 4 or 6
+    the cochain is reconstructed in the mimetic Galerkin difference (MGD)
+    basis of degree ``order - 1`` that the Galerkin Hodge star of that
+    order uses (:meth:`~declib.operators.HodgeOptions.mgd`): accurate to
+    that order on periodic axes; next to walls :math:`p + 1` for 0-forms
+    and :math:`p` for the other degrees (:math:`p = \text{order} - 1`).
+    It needs at least ``order`` cells per bounded axis. On a mapped geometry the
     reference proxy is mapped with the Piola map of the reading
     (:math:`J^{-T}` for a 1-form, :math:`J / \det J` for a flux).
 
@@ -649,6 +666,8 @@ class ProxyReconstruction(LinearOperator):
         the flux vector :math:`F` of an :math:`(n-1)`-form :math:`i_F \mathrm{vol}`.
     at : ProxyLocation, default ProxyLocation.CELLS
         Cell centers or vertices.
+    order : int, default 2
+        2 (cubical Whitney forms), 4 or 6 (MGD basis).
 
     Examples
     --------
@@ -656,8 +675,10 @@ class ProxyReconstruction(LinearOperator):
     >>> u_cells = R(u)                                     # doctest: +SKIP
     """
 
-    def __init__(self, domain: FormSpace, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS):
-        self._impl = _core.ProxyReconstruction(domain._impl, kind.value, at.value)
+    def __init__(
+        self, domain: FormSpace, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS, order: int = 2
+    ):
+        self._impl = _core.ProxyReconstruction(domain._impl, kind.value, at.value, order)
         M = domain.manifold
         n, k, r = M.dimension, domain.type.degree, domain.type.bundle.rank
         m = _binomial(n, k) if kind is FieldKind.COMPONENTS else n
@@ -671,6 +692,8 @@ class ProxyReconstruction(LinearOperator):
         """Where the values are reconstructed."""
         self.components = m
         """Number of components per fiber value."""
+        self.order = order
+        """Order of the reconstruction (2, 4 or 6)."""
 
 
 class VelocityGradient(LinearOperator):
@@ -706,13 +729,15 @@ class VelocityGradient(LinearOperator):
         self.range = M.space(t.degree, t.orientation, Bundle.scalar() if n == 1 else Bundle.trivial(n * n))
 
 
-def reconstruct_proxy(form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS) -> Form:
+def reconstruct_proxy(
+    form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS, order: int = 2
+) -> Form:
     """The proxy of ``form`` read as ``kind`` at ``at``, as a new form.
 
-    Shorthand for ``ProxyReconstruction(form.space, kind, at)(form)``; see
-    :class:`ProxyReconstruction` and :cpp:func:`declib::reconstruct_proxy`.
+    Shorthand for ``ProxyReconstruction(form.space, kind, at, order)(form)``;
+    see :class:`ProxyReconstruction` and :cpp:func:`declib::reconstruct_proxy`.
     """
-    return ProxyReconstruction(form.space, kind, at)(form)
+    return ProxyReconstruction(form.space, kind, at, order)(form)
 
 
 class BoundaryTopologicalPairing:
@@ -754,8 +779,12 @@ class BoundaryHodgeStar(LinearOperator):
     (``HodgeOptions.collocation(order)``) gives, on each face, the mass form
     of its domain star with the surface metric and the metric stencil of the
     options: sparse and symmetric positive definite from primal-hosted forms
-    on every map, equal to the SBP boundary star without cross terms. A
-    domain space may be passed for its boundary space.
+    on every map, equal to the SBP boundary star without cross terms. The
+    Galerkin scheme of order 4 or 6 (``HodgeOptions.mgd(order)``) gives, on
+    each face, the MGD mass matrix of the face with its surface metric:
+    sparse and symmetric positive definite in every degree from
+    primal-hosted forms, the same for both variants. A domain space may be
+    passed for its boundary space.
 
     Parameters
     ----------
@@ -1234,6 +1263,16 @@ class ReconstructionOptions:
         interval of MP5. See :cpp:member:`declib::ReconstructionOptions::monotonicity_preserving`.
     mp_alpha : float
         :math:`\\alpha > 0` of the monotonicity-preserving interval (MP5 and the MP clip).
+    bvd : bool
+        THINC-BVD (Sun, Inaba and Xiao 2016): at each cell, take the THINC face values instead of the
+        rule's when they give the smaller total boundary variation at the cell's two faces. Families up to
+        order 6 and the limited reconstructions; reads three cells on each side (``stencil_width`` 4); only
+        on uniform cells away from walls, elsewhere the rule's value stands. Use it with
+        :attr:`EpsilonScale.FIXED`, the MP clip or a limited reconstruction: after the domain-mean epsilon
+        it amplifies the rule's small oscillations next to discontinuities. See
+        :cpp:member:`declib::ReconstructionOptions::bvd`.
+    thinc_beta : float
+        Steepness :math:`\\beta > 0` of the THINC function (``bvd`` only).
     """
 
     def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
@@ -1243,8 +1282,9 @@ class ReconstructionOptions:
                  teno_steepness: float = 4.0, adaptive_cutoff: bool = False,
                  adaptive: AdaptiveOrderScheme = AdaptiveOrderScheme.WENO_AO, linear_weight_high: float = 0.0,
                  linear_weight_low: float = 0.0, limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL,
-                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0,
-                 block_limiter: BlockLimiter = BlockLimiter.BARTH_JESPERSEN, venkatakrishnan_k: float = 1.0):
+                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0, bvd: bool = False,
+                 thinc_beta: float = 1.6, block_limiter: BlockLimiter = BlockLimiter.BARTH_JESPERSEN,
+                 venkatakrishnan_k: float = 1.0):
         if order not in (3, 5, 6, 7, 8):
             raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 7, 8 (TENO) "
                              "and 5 (adaptive order)")
@@ -1280,6 +1320,10 @@ class ReconstructionOptions:
             raise ValueError("venkatakrishnan_k must be positive")
         if venkatakrishnan_k != 1 and block_limiter != BlockLimiter.VENKATAKRISHNAN:
             raise ValueError("venkatakrishnan_k applies to BlockLimiter.VENKATAKRISHNAN only")
+        if not thinc_beta > 0:
+            raise ValueError("thinc_beta must be positive")
+        if thinc_beta != 1.6 and not bvd:
+            raise ValueError("thinc_beta applies to bvd only")
         self.order = order
         self.weights = weights
         self.z_power = z_power
@@ -1300,6 +1344,8 @@ class ReconstructionOptions:
         self.mp_alpha = mp_alpha
         self.block_limiter = block_limiter
         self.venkatakrishnan_k = venkatakrishnan_k
+        self.bvd = bvd
+        self.thinc_beta = thinc_beta
 
     def _teno_options(self) -> bool:
         return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
@@ -1370,6 +1416,7 @@ class ReconstructionOptions:
             s += "-mp"
         if self.mp_alpha != 4:
             s += f"-alpha{self.mp_alpha:g}"
+        s += self._bvd_name()
         if self.gamma_constant != 0:
             s += f"-c{self.gamma_constant:g}"
         if self.gamma_power != 0:
@@ -1410,9 +1457,16 @@ class ReconstructionOptions:
             s += ":mp"
         if self.mp_alpha != 4:
             s += f":alpha={self.mp_alpha!r}"
+        s += self._bvd_spec()
         if self.epsilon_scale == EpsilonScale.FIXED:
             s += f":eps={self.fixed_epsilon!r}"
         return s
+
+    def _bvd_name(self) -> str:
+        return ("-bvd" if self.bvd else "") + (f"-beta{self.thinc_beta:g}" if self.thinc_beta != 1.6 else "")
+
+    def _bvd_spec(self) -> str:
+        return (":bvd" if self.bvd else "") + (f":beta={self.thinc_beta!r}" if self.thinc_beta != 1.6 else "")
 
     def __repr__(self) -> str:
         return (f"ReconstructionOptions(order={self.order}, weights={self.weights}, z_power={self.z_power}, "
@@ -1420,7 +1474,7 @@ class ReconstructionOptions:
                 f"fixed_epsilon={self.fixed_epsilon}, gamma_constant={self.gamma_constant}, "
                 f"gamma_power={self.gamma_power}, teno_cutoff={self.teno_cutoff}, "
                 f"teno_cutoff_kind={self.teno_cutoff_kind}, teno_steepness={self.teno_steepness}, "
-                f"adaptive_cutoff={self.adaptive_cutoff})")
+                f"adaptive_cutoff={self.adaptive_cutoff}, bvd={self.bvd}, thinc_beta={self.thinc_beta})")
 
 
 class ExtrusionStencil(enum.Enum):
@@ -1594,6 +1648,14 @@ class ExtrusionScheme:
         if recon.mp_alpha != 4 and not (reconstruction == Reconstruction.MP5 or (
                 reconstruction in _FAMILIES and recon.monotonicity_preserving)):
             raise ValueError("mp_alpha applies to Reconstruction.MP5 and the MP clip only")
+        if recon.bvd and reconstruction not in _FAMILIES and reconstruction not in _LIMITED:
+            raise ValueError("bvd applies to the WENO, TENO and adaptive-order families and the limited "
+                             "reconstructions")
+        if recon.bvd and reconstruction in (Reconstruction.WENO, Reconstruction.TENO) and recon.order > 6:
+            raise ValueError("bvd needs a rule that reads at most two cells upwind (WENO up to order 6, TENO "
+                             "up to order 6)")
+        if recon.bvd and stencil != ExtrusionStencil.PENCIL:
+            raise TypeError("bvd runs on pencil stencils only")
         block_limited = reconstruction == Reconstruction.LIMITED and stencil == ExtrusionStencil.BLOCK
         if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL and not block_limited:
             raise TypeError("MP5 and PPM run on pencil stencils, Reconstruction.LIMITED on pencils and blocks")
@@ -1648,10 +1710,12 @@ class ExtrusionScheme:
             s = "limited-" + self.recon.block_limiter.value.replace("_", "-")
             return s + (f"-k{self.recon.venkatakrishnan_k:g}" if self.recon.venkatakrishnan_k != 1 else "")
         if self.reconstruction == Reconstruction.LIMITED:
-            return "limited-" + self.recon.limiter.value.replace("_", "-")
-        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
-            return f"mp5-alpha{self.recon.mp_alpha:g}"
-        return self.reconstruction.value
+            s = "limited-" + self.recon.limiter.value.replace("_", "-")
+        elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            s = f"mp5-alpha{self.recon.mp_alpha:g}"
+        else:
+            s = self.reconstruction.value
+        return s + self.recon._bvd_name() if self.reconstruction in _LIMITED else s
 
     def _recon_spec(self) -> str:
         if self.reconstruction in _FAMILIES:
@@ -1660,10 +1724,12 @@ class ExtrusionScheme:
             s = "limited:" + self.recon.block_limiter.value
             return s + (f":k={self.recon.venkatakrishnan_k!r}" if self.recon.venkatakrishnan_k != 1 else "")
         if self.reconstruction == Reconstruction.LIMITED:
-            return "limited:" + self.recon.limiter.value
-        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
-            return f"mp5:alpha={self.recon.mp_alpha!r}"
-        return self.reconstruction.value
+            s = "limited:" + self.recon.limiter.value
+        elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            s = f"mp5:alpha={self.recon.mp_alpha!r}"
+        else:
+            s = self.reconstruction.value
+        return s + self.recon._bvd_spec() if self.reconstruction in _LIMITED else s
 
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
@@ -1686,6 +1752,8 @@ class ExtrusionScheme:
             recon = 3
         if self.reconstruction in _FAMILIES and self.recon.monotonicity_preserving:
             recon = max(recon, 3)
+        if self.recon.bvd:
+            recon = max(recon, 4)
         if self.stencil != ExtrusionStencil.PENCIL:
             # The block level: 2 for WENO5 and the order-5 families, 1 for WENO3 and order 3.
             order = self.recon.order if self.reconstruction in _FAMILIES else 0
@@ -2059,6 +2127,114 @@ class MassFlux(BilinearOperator):
         return he
 
 
+class QScheme(enum.Enum):
+    """Coefficients of the TRiSK PV flux :class:`TriskQ`. Mirror of :cpp:enum:`declib::QScheme`."""
+
+    ENERGY_CONSERVING = "energy-conserving"
+    """``Q_ee' = W_ee' (q_e + q_e') / 2``, antisymmetric for every ``q`` (the default)."""
+    ACCURATE = "accurate"
+    """``Q_ee' = q_e W_ee'``, not antisymmetric."""
+
+
+class QWallRule(enum.Enum):
+    """The pairs of wall edges of :class:`TriskQ` with ``GridMapping.straight_on_primal``.
+
+    Mirror of :cpp:enum:`declib::QWallRule`. Pairs of a wall edge and an
+    interior edge use the interior edge value under every rule but
+    :attr:`PLAIN`.
+    """
+
+    BOUNDARY_DATA = "boundary-data"
+    """The mean of the boundary data of ``q`` on the two edges (the default); total circulation exact when they are constant on each wall loop."""
+    LOOP_MEAN = "loop-mean"
+    """The mean of the edge values over the wall loop; total circulation exact for any data."""
+    PLAIN = "plain"
+    """No wall rule; total circulation not conserved."""
+
+
+class QEdgeReconstruction(enum.Enum):
+    """How :class:`TriskQ` gets the edge values of ``q``. Mirror of :cpp:enum:`declib::QEdgeReconstruction`."""
+
+    CENTERED = "centered"
+    """The mean at the two ends of the twisted edge across ``e`` (the default)."""
+    APVM = "apvm"
+    """Anticipated potential vorticity, ``q_e - tau (u . grad q)_e`` with ``tau = c |e| / |u|``."""
+    WENO = "weno"
+    """Jiang-Shu WENO (order 3 or 5) across the edge, upwinded by the TRiSK velocity."""
+
+
+class TriskQ(BilinearOperator):
+    """The TRiSK PV flux ``Q(q) F``, a straight 1-form, of the potential vorticity and a flux.
+
+    Mirror of :cpp:class:`declib::TriskQ`.
+    ``(Q(q) F)_e = sum_e' W_ee' c_ee' F_e'`` on the stencil of :class:`TriskW`,
+    with the coefficients of :class:`QScheme` from the edge values of
+    :class:`QEdgeReconstruction` and the wall rule of :class:`QWallRule`.
+    ``q = 1`` (with boundary data 1) gives ``Q = W``.
+    :attr:`QScheme.ENERGY_CONSERVING` is antisymmetric in the pairing for
+    every ``q``; with walls and ``GridMapping.straight_on_primal`` the total
+    circulation is exact under :attr:`QWallRule.BOUNDARY_DATA` (constant
+    boundary data on each wall loop) and :attr:`QWallRule.LOOP_MEAN`.
+
+    Parameters
+    ----------
+    fluxes : FormSpace
+        Scalar twisted 1-forms on a 2D structured grid.
+    scheme : QScheme, default QScheme.ENERGY_CONSERVING
+        The coefficients.
+    wall_rule : QWallRule, default QWallRule.BOUNDARY_DATA
+        The rule for pairs of wall edges.
+    edge : QEdgeReconstruction, default QEdgeReconstruction.CENTERED
+        The edge values of ``q``.
+    weights : TriskWeights, default TriskWeights.METRIC
+        The weights of the ``W`` that ``Q`` is built on.
+    velocity : Form, optional
+        The velocity (straight 1-form) read by APVM and WENO, held by
+        reference: updating it updates ``Q``.
+    star : LinearOperator, optional
+        The Hodge star in the TRiSK velocity; the diagonal :class:`HodgeStar` by default.
+    apvm_c : float, default 0.5
+        The constant of the APVM time scale.
+    weno_order : int, default 5
+        3 or 5.
+    weno_epsilon : float, default 1e-6
+        The epsilon of the WENO smoothness weights.
+    """
+
+    def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
+                 wall_rule: QWallRule = QWallRule.BOUNDARY_DATA,
+                 edge: QEdgeReconstruction = QEdgeReconstruction.CENTERED,
+                 weights: TriskWeights = TriskWeights.METRIC, velocity: Form | None = None,
+                 star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
+                 weno_epsilon: float = 1e-6):
+        self.left = fluxes.manifold.space(0, Orientation.TWISTED)
+        self.right = fluxes
+        self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
+        self.scheme = scheme
+        self.wall_rule = wall_rule
+        self.edge = edge
+        self._velocity = velocity
+        self._star = star
+        self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
+                                  velocity._impl if velocity is not None else None,
+                                  star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon)
+
+    def edge_values(self, q: Form) -> Form:
+        """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
+        qe = self.range.zeros()
+        _core.trisk_q_edge_values(self._impl, q._impl, qe._impl)
+        return qe
+
+    def linearization(self, q: Form, F: Form) -> LinearOperator:
+        """``p -> Q(p) F`` with the WENO weights frozen at ``q`` (``fix_right(F)`` otherwise)."""
+        return _Wrapped(self.left, self.range, _core.trisk_q_linearization(self._impl, q._impl, F._impl))
+
+    def velocity_derivative(self, q: Form, F: Form) -> LinearOperator | None:
+        """The derivative of ``Q(q) F`` in the velocity (APVM), or ``None`` where it is zero."""
+        impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
+        return None if impl is None else _Wrapped(self.range, self.range, impl)
+
+
 def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
     """The potential vorticity ``q = eta / (R h)``, a twisted 0-form.
 
@@ -2069,6 +2245,128 @@ def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
     q = h.space.manifold.space(0, Orientation.TWISTED).zeros()
     _core.trisk_potential_vorticity(eta._impl, h._impl, R._impl, q._impl)
     return q
+
+
+def trisk_cell_measures(space: FormSpace) -> Form:
+    """The measures ``|c|`` of the twisted 2-cells, a twisted 2-form.
+
+    Mirror of :cpp:func:`declib::trisk_cell_measures`. The measures that
+    :class:`MassFlux`, :class:`MassFluxRatio` and :class:`KineticEnergy`
+    divide by; use them for the depth ``h / |c|`` in the shallow water
+    energy and Bernoulli function.
+    """
+    m = space.zeros()
+    _core.trisk_cell_measures(space._impl, m._impl)
+    return m
+
+
+class DepthReconstruction(enum.Enum):
+    """The face density of :class:`MassFluxRatio`. Mirror of :cpp:enum:`declib::DepthReconstruction`."""
+
+    CENTERED = "centered"
+    """``r = 1``, the unmodified mass flux (the default)."""
+    UPWIND = "upwind"
+    """The density of the twisted 2-cell upwind of the edge (first order)."""
+    WENO = "weno"
+    """Jiang-Shu WENO of order 3 or 5 along the line of twisted 2-cells across the edge, upwind-biased."""
+
+
+class MassFluxRatio(LinearOperator):
+    """The energy-conserving upwinded mass flux ratio ``F -> r F``, frozen at ``(h, F)``.
+
+    Mirror of :cpp:class:`declib::MassFluxRatio`. ``r_e = h^_e / h_e`` with
+    ``h^_e`` the density of ``h`` reconstructed at the twisted edge ``e`` by
+    :class:`DepthReconstruction`, upwinded by the sign of ``F_e``, and
+    ``h_e`` the edge depth of Phi. The shallow water equations
+    ``h_t = -d~(r F)``, ``u_t = -Q(q) F - r dB`` (with
+    :meth:`pairing_adjoint` for ``r dB``) conserve energy exactly for every
+    reconstruction. Diagonal on the twisted 1-forms; ``h`` and ``F`` are
+    held by reference: updating them updates ``r``.
+
+    Parameters
+    ----------
+    h : Form
+        The mass, a scalar twisted 2-form on a 2D structured grid.
+    F : Form
+        The flux, a scalar twisted 1-form (its sign picks the upwind side).
+    reconstruction : DepthReconstruction, default DepthReconstruction.CENTERED
+        The face density.
+    phi : PhiScheme, default PhiScheme.COMBINATORIAL
+        The Phi of the edge depth (that of the :class:`MassFlux` in use).
+    weno_order : int, default 5
+        3 or 5.
+    weno_epsilon : float, default 1e-6
+        The epsilon of the WENO smoothness weights.
+    """
+
+    def __init__(self, h: Form, F: Form, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
+                 phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6):
+        self.domain = F.space
+        self.range = F.space
+        self.reconstruction = reconstruction
+        self._forms = (h, F)
+        self._handle = _core.MassFluxRatio(h._impl, F._impl, reconstruction.value, phi.value, weno_order,
+                                           weno_epsilon)
+        self._impl = self._handle.op()
+
+    def pairing_adjoint(self) -> LinearOperator:
+        """``r`` on the straight 1-forms, for the gradient term ``r dB``."""
+        S1 = self.domain.manifold.space(1, Orientation.STRAIGHT)
+        return _Wrapped(S1, S1, self._handle.pairing_adjoint())
+
+    def ratio(self) -> Form:
+        """The ratio ``r``, one value per edge, in the layout of the twisted 1-forms."""
+        r = self.range.zeros()
+        self._handle.ratio(r._impl)
+        return r
+
+    def mass_derivative(self, G: Form) -> LinearOperator:
+        """``dh -> G * (dr/dh dh)``, twisted 2-forms to twisted 1-forms.
+
+        Exact for :attr:`DepthReconstruction.UPWIND` (and zero for
+        :attr:`DepthReconstruction.CENTERED`); with frozen weights for
+        :attr:`DepthReconstruction.WENO`. ``G`` is held by reference.
+        """
+        T2 = self.domain.manifold.space(2, Orientation.TWISTED)
+        return _Wrapped(T2, self.range, self._handle.mass_derivative(G._impl))
+
+
+class TriskWallClosure:
+    """The wall closure of the TRiSK shallow water equations with ``GridMapping.twisted_on_primal``.
+
+    Mirror of :cpp:class:`declib::TriskWallClosure`. The velocity's
+    wall-crossing values are held at zero; :meth:`set_wall_bernoulli`
+    writes the wall Bernoulli values ``B_w`` (the multipliers of that
+    constraint) into the natural data of ``B``, and
+    :meth:`wall_circulation_tendency` gives ``du_b/dt = -d_b B_w`` for the
+    wall circulation ``u_b``, the velocity's natural data. Energy, mass,
+    total circulation and potential vorticity compatibility are then exact.
+
+    Parameters
+    ----------
+    velocity : FormSpace
+        Scalar straight 1-forms on a 2D structured grid with walls and
+        ``GridMapping.twisted_on_primal``.
+    star : LinearOperator, optional
+        The Hodge star of the mass flux, checked when given: it must be
+        diagonal (zero wall-crossing velocities then give zero wall flux).
+    """
+
+    def __init__(self, velocity: FormSpace, star: LinearOperator | None = None):
+        self.velocity_space = velocity
+        self.bernoulli_space = velocity.manifold.space(0, Orientation.STRAIGHT)
+        self.wall_circulation_space = velocity.boundary_space()
+        self._impl = _core.TriskWallClosure(velocity._impl, star._impl if star is not None else None)
+
+    def set_wall_bernoulli(self, QF: Form, B: Form) -> None:
+        """Write ``B_w`` into the natural data of ``B`` so that ``Q F + dB`` vanishes on the wall-crossing edges."""
+        self._impl.set_wall_bernoulli(QF._impl, B._impl)
+
+    def wall_circulation_tendency(self, B: Form) -> Form:
+        """``du_b/dt = -d_b B_w``, a form of the velocity's boundary space."""
+        out = self.wall_circulation_space.zeros()
+        self._impl.wall_circulation_tendency(B._impl, out._impl)
+        return out
 
 
 class Functional:
