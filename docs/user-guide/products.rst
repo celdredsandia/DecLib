@@ -394,11 +394,76 @@ mapped grids), which is what makes the shallow water energy conserved.
 with the straight 2-cells, so that
 :math:`\sum_c \tilde q_c (R\tilde h)_c = \sum_c \eta_c`.
 
+**Q, the PV flux.** :cpp:class:`declib::TriskQ` gives the vorticity term
+:math:`Q(\tilde q)\tilde F` of :math:`u_t = -Q(\tilde q)\tilde F - d(\dots)`,
+a straight 1-form, from the potential vorticity :math:`\tilde q` (twisted
+0-form) and a flux. It lives on the stencil of W,
+
+.. math::
+
+   (Q(\tilde q)\tilde F)_e = \sum_{e'} W_{e,e'}\, c_{e,e'}\, \tilde F_{e'},
+
+with :math:`c_{e,e'} = (\hat q_e + \hat q_{e'})/2`
+(``QScheme::EnergyConserving``, the default: antisymmetric in the pairing
+for every :math:`\tilde q`, so the term does no work) or
+:math:`c_{e,e'} = \hat q_e` (``QScheme::Accurate``). The edge values
+:math:`\hat q_e` come from the two values of :math:`\tilde q` at the ends of
+the twisted edge across :math:`e`:
+
+- ``QEdgeReconstruction::Centered`` (the default): their mean; with
+  ``straight_on_primal`` a wall edge takes the value of its interior cell.
+- ``QEdgeReconstruction::Apvm``: the anticipated potential vorticity method,
+  :math:`\hat q_e = \bar q_e - \tau (v_e \partial_b \tilde q + w_e \partial_e \tilde q)`
+  with the scale-invariant :math:`\tau = c\,|e| / \sqrt{v_e^2 + w_e^2}`
+  (``apvm_c``, default 1/2). :math:`w_e = u_e/|e|` is the velocity along
+  :math:`e`, :math:`v_e = \pm (W\star u)_e / |e|` the TRiSK velocity across
+  it (the sign comes from the orientation of the edges and of the star);
+  :math:`\partial_b` differences :math:`\tilde q` across the edge (with the
+  boundary data at a wall-edge midpoint closing a half edge), :math:`\partial_e`
+  differences :math:`\tilde q` averaged to the two ends of :math:`e` (from
+  the cells around an interior vertex, from the boundary data of the wall
+  edges at a wall vertex). Linear in :math:`\tilde q`; exact for linear
+  data and a uniform flow; ``TriskQ::velocity_derivative`` is its exact
+  derivative in :math:`u`.
+- ``QEdgeReconstruction::Weno``: Jiang-Shu WENO of order 3 or 5
+  (``weno_order``, ``weno_epsilon``) along the line of values through the two
+  ends, upwinded by the sign of :math:`v_e`; with ``straight_on_primal`` the
+  boundary data at a wall-edge midpoint are the last point of a line. A line
+  that is too short drops to order 3, then to the centred value. It needs a
+  topology stencil width of 2 (order 3) or 3 (order 5). Not linear in
+  :math:`\tilde q`: ``TriskQ::linearization`` freezes the weights and the
+  upwind side (Picard). Measured on cell means of a smooth profile (max
+  norm, 32 to 128 cells): WENO5 4.7 to 5.3, WENO3 2.0 (the Jiang-Shu
+  weights lose an order at extrema).
+
+All three keep constants, so :math:`\tilde q = 1` (with boundary data 1)
+gives :math:`Q = W` and PV compatibility carries over.
+
+*Walls with* ``straight_on_primal``. The primal wall edges carry dynamic
+velocities and W has rows there, so the total circulation
+:math:`\sum_c (d_S Q\tilde F)_c` needs a rule. Pairs of a wall edge and an
+interior edge use the edge value of the interior edge, and pairs of two wall
+edges use ``QWallRule::BoundaryData`` (the default: the mean of the boundary
+data of :math:`\tilde q` at the two wall-edge midpoints, its natural data;
+exact total circulation when they are one constant per wall loop, the box
+or each wall of a channel), ``QWallRule::LoopMean`` (the mean of
+:math:`\hat q` over the wall loop: exact for any data, one reduction per
+evaluation) or ``QWallRule::Plain`` (no rule). All three keep antisymmetry
+and :math:`Q(1) = W`. With ``twisted_on_primal`` and on periodic grids the
+rule plays no part.
+
+``TriskQ::fix_left`` (:math:`\tilde F \mapsto Q(\tilde q)\tilde F`) is an
+assembled matrix, rebuilt when :math:`\tilde q` or the velocity change;
+``fix_right`` (Centered and APVM) and ``linearization`` are matrix-free
+with matrix-free transposes. The velocity that APVM and WENO read is held
+by reference; its derivative is not part of the bilinear structure, so
+composed operators leave it out of their Jacobians (``velocity_derivative``
+gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).
+
 The tests check all of these identities on periodic, box and channel grids
 with every wall layout, a stretched box, a perturbed periodic map and an
-annulus sector, for both mappings and both weights (``tests/test_trisk.cpp``).
-The Q operator, the wall closures and a shallow water example are not
-implemented yet.
+annulus sector, for both mappings and both weights (``tests/test_trisk.cpp``,
+``tests/test_trisk_q.cpp``).
 
 .. code-block:: cpp
 
@@ -411,6 +476,11 @@ implemented yet.
    auto K  = KineticEnergy::create(S1);
    Form flux = (*F)(h, u);                           // twisted 1-form
    Form q    = trisk_potential_vorticity(eta, h, *R);
+   TriskQOptions qo;
+   qo.edge = QEdgeReconstruction::Apvm;
+   qo.velocity = &u;                                 // held by reference
+   auto Q    = TriskQ::create(T1, qo);
+   Form vort = (*Q)(q, flux);                        // straight 1-form
 
 .. code-block:: python
 
@@ -418,6 +488,123 @@ implemented yet.
    F, K = dl.MassFlux(S1), dl.KineticEnergy(S1)
    flux = F(h, u)
    q = dl.trisk_potential_vorticity(eta, h, R)
+   Q = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM, velocity=u)
+   vort = Q(q, flux)
+
+**Upwinded mass flux.** :cpp:class:`declib::MassFluxRatio` is the depth
+part of the energy-conserving upwinding of Wimmer, Cotter and Bauer
+(J. Comput. Phys. 401, 2020, eqs. 2.3.8-2.3.9) in DEC form. Frozen at the
+mass and the flux, it is the diagonal map :math:`\tilde F \mapsto r \odot \tilde F`
+on twisted 1-forms with
+
+.. math::
+
+   r_e = \hat h_e / h_e,
+
+:math:`h_e` the edge depth of Phi (as in MassFlux) and :math:`\hat h_e` the
+density :math:`\tilde h / |\tilde c|` reconstructed at the twisted edge
+:math:`e` from the line of twisted 2-cells across it, upwinded by the sign
+of :math:`\tilde F_e` (the cell whose incidence with :math:`e` is :math:`+1`
+is upwind of a positive flux). ``DepthReconstruction::Centered`` (the
+default) gives :math:`r = 1`; ``Upwind`` takes the upwind cell (first
+order); ``Weno`` is Jiang-Shu WENO of order 3 or 5 (``weno_order``,
+``weno_epsilon``, topology stencil width 2 or 3). The shallow water
+equations with it are
+
+.. math::
+
+   \partial_t \tilde h = -\tilde d(r \odot \tilde F), \qquad
+   \partial_t u = -Q(\tilde q)\tilde F - r \odot dB,
+
+where ``pairing_adjoint()`` gives :math:`r` on the straight 1-forms. The
+same :math:`r` multiplies both terms, so
+:math:`\langle B, \tilde d(r\odot\tilde F)\rangle + \langle r \odot dB, \tilde F\rangle`
+vanishes by summation by parts and the energy is conserved for every
+reconstruction; mass stays exact. :math:`r = 1` on edges whose line reaches
+a cell cut by a wall (``straight_on_primal``), lies partly outside the
+domain or is too short (WENO5 drops to WENO3 first), so total circulation
+stays exact too. Potential vorticity compatibility is lost when
+:math:`r \ne 1` (:math:`d(r \odot dB) \ne 0`). ``ratio()`` returns
+:math:`r`; ``mass_derivative(G)`` is
+:math:`\delta\tilde h \mapsto G \odot \partial r/\partial\tilde h\,\delta\tilde h`
+(exact for Upwind, frozen weights for WENO), with a matrix-free transpose.
+Measured on a smooth density and flux (max norm, 64 to 128 cells, both
+mappings): :math:`r - 1` converges at 1.00 for Upwind and 1.98 to 1.99 for
+WENO3 and WENO5, where the centred :math:`h_e` limits it. Measures:
+:cpp:func:`declib::trisk_cell_measures` returns the :math:`|\tilde c|` that
+MassFlux and MassFluxRatio divide by.
+
+**Wall closure with** ``twisted_on_primal``. The half dual edges that cross
+the walls carry :math:`u = 0` (held, not evolved), and the extended boundary
+dual edges carry the wall circulation :math:`u_b` as the velocity's natural
+data, which the vorticity :math:`du` on the half and quarter dual cells
+reads. :cpp:class:`declib::TriskWallClosure` closes the equations:
+
+- ``set_wall_bernoulli(QF, B)`` writes the wall Bernoulli values
+  :math:`B_w` at the wall-edge midpoints into the natural data of
+  :math:`B` (a straight 0-form), chosen so that
+  :math:`(Q\tilde F + dB)_e = 0` on every wall-crossing edge: they are the
+  multipliers of the no-flux constraint;
+- ``wall_circulation_tendency(B)`` gives
+  :math:`\partial_t u_b = -d_\partial B_w`
+  (:cpp:class:`declib::BoundaryExteriorDerivative` of B's boundary values),
+  a form of the velocity's boundary space.
+
+Then :math:`d(\partial_t u) = R\,\partial_t\tilde h` on the half and quarter
+cells (with :math:`\partial_t u_b` as the natural data of :math:`\partial_t u`),
+so :math:`\tilde q = 1` stays 1; :math:`\sum u_b` around each wall loop and
+the total circulation are constant (the discrete Kelvin theorem), and the
+energy is exact because the flux through the walls vanishes. That last step
+needs the diagonal star (a Galerkin star couples the wall flux to interior
+velocities): ``TriskWallClosure::create(velocity, star)`` throws a
+``TypeError`` for a star that is not diagonal. Holding :math:`u_b = 0`
+instead (skipping ``wall_circulation_tendency``, the MPAS-style masking)
+keeps energy but loses PV compatibility next to the walls. With
+``straight_on_primal`` the walls take a QWallRule instead and need no
+closure.
+
+The tests check energy, mass, total circulation and :math:`\tilde q = 1` at
+round-off for both mappings, every wall rule and every depth reconstruction,
+the upwind side, the convergence of :math:`r`, and the mass derivative
+against finite differences (``tests/test_trisk_closure.cpp``).
+
+.. code-block:: cpp
+
+   MassFluxRatioOptions ro;
+   ro.reconstruction = DepthReconstruction::Weno;
+   auto r = MassFluxRatio::create(h, flux, ro);      // holds h and flux
+   Form ht = (*dT1)((*r)(flux));                     // then scale by -1
+   auto closure = TriskWallClosure::create(S1);      // twisted_on_primal, walls
+   closure->set_wall_bernoulli(QF, B);               // B_w into B's natural data
+   Form ubt = closure->wall_circulation_tendency(B);
+   Form ut  = (*r->pairing_adjoint())((*d0)(B));     // r dB; then add QF, scale by -1
+
+.. code-block:: python
+
+   r = dl.MassFluxRatio(h, flux, dl.DepthReconstruction.WENO)
+   ht = -dT1(r(flux))
+   closure = dl.TriskWallClosure(S1)
+   closure.set_wall_bernoulli(QF, B)
+   ubt = closure.wall_circulation_tendency(B)
+   ut = -(QF + r.pairing_adjoint()(d0(B)))
+
+**The shallow water equations.**
+:download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`
+(and :download:`trisk_shallow_water.py <../../examples/trisk_shallow_water.py>`)
+put the pieces together, with :math:`B = (\tilde K + g\tilde h)/|\tilde c|`
+the derivative of :math:`E = \sum (\tilde h/|\tilde c|)\tilde K + \tfrac g2 \sum \tilde h^2/|\tilde c|`
+and classical RK4 in user code, on periodic grids and boxes with both
+mappings, every wall rule and the upwinded depth. Over 100 steps of a
+geostrophic adjustment on 16 by 16 cells the energy changes by
+:math:`1.6 \cdot 10^{-9}` (time-stepping error), mass and total
+circulation by round-off (:math:`8 \cdot 10^{-7}` circulation drift with
+``QWallRule::Plain``), and :math:`\tilde q = 1` stays 1 to
+:math:`4 \cdot 10^{-15}`.
+
+.. literalinclude:: ../../examples/trisk_shallow_water.cpp
+   :language: cpp
+   :start-at: // Tendencies; u carries
+   :end-before: Real sum(const Form& f)
 
 Interior product
 ----------------
@@ -1148,6 +1335,133 @@ the mixing ratio, the TVD limiters included. For 0-forms
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, bound=dl.FaceBound.POSITIVE,
                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, monotonicity_preserving=True))
    assert s.name == "extrusion-weno5-z-mp-positive"
+
+Boundary variation diminishing (THINC-BVD)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``ReconstructionOptions::bvd`` (Sun, Inaba and Xiao 2016; Deng, Shimizu
+and Xiao 2018) adds a second candidate after the rule of ``WENO`` (orders
+3, 5 and 6), ``TENO`` (orders 5 and 6), ``AdaptiveOrder``, ``Limited``,
+``MP5`` or ``PPM``: the THINC (hyperbolic tangent) reconstruction. Where
+the cells :math:`a_{-1}, a_0, a_1` around the upwind cell are strictly
+monotone, THINC fits
+
+.. math::
+
+   q(x) = q_{\min} + \frac{\Delta q}{2}\left(1 + \theta \tanh\big(\beta (x - x_d)\big)\right),
+   \qquad x \in [0, 1] \text{ across the cell},
+
+with :math:`q_{\min} = \min(a_{-1}, a_1)`, :math:`\Delta q = |a_1 - a_{-1}|`,
+:math:`\theta = \operatorname{sign}(a_1 - a_{-1})`, :math:`\beta` =
+``ReconstructionOptions::thinc_beta`` (1.6) and the jump position
+:math:`x_d` set by the cell average :math:`a_0`; elsewhere it gives
+:math:`a_0`. Its face value is a convex combination :math:`(1 - r)\,
+q_{\min} + r\, q_{\max}` of the two neighbours. Each cell then takes the
+candidate with the smaller total boundary variation
+
+.. math::
+
+   \mathrm{TBV}_i = |q^L_{i-1/2} - q^R_{i-1/2}| + |q^L_{i+1/2} - q^R_{i+1/2}|,
+
+with the face values of the cell and of both neighbours from the same
+candidate. The selection and :math:`r` are frozen in the linearization,
+so the linearization applied to the form gives the operator. The
+neighbours' face values read three cells either side of the upwind cell:
+the stencil width is at least 4, the rules that read three cells upwind
+(WENO7, TENO7, TENO8) throw ``Error``, and BVD runs where the cells -3..3
+are uniform and inside the domain; next to walls and on irregular cells
+the rule's value stands. Pencil stencils only (``TypeError`` otherwise).
+``FaceBound``, ``MixingRatio`` and the MP clip of the family apply as
+before (the clip before the selection, the bounds after it).
+
+Where the rule is exact its boundary variation is zero, so THINC is never
+picked on lines, and on resolved smooth data the rule wins: BVD keeps the
+order of its base on every layout (``FINDINGS.md`` section 6). Measured
+(1D Jiang–Shu combination at 200 cells and CFL 0.4; 2D solid-body rotation
+of LeVeque's slotted cylinder, cone and hump at 100 x 100 cells):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 16 16 18 20
+
+   * - Base (L1 without -> with BVD)
+     - 1 period
+     - 10 periods
+     - 2D rotation
+     - 2D range with BVD
+   * - WENO3-Z
+     - 5.4e-2 -> 2.8e-2
+     - 1.1e-1 -> 4.9e-2
+     - 0.31 -> 0.101
+     - [-0.001, 1.000]
+   * - WENO5-Z, :math:`\epsilon = 10^{-40}`
+     - 2.6e-2 -> 1.6e-2
+     - 4.4e-2 -> 2.7e-2
+     - 0.152 -> 0.097
+     - [-0.0007, 1.06]
+   * - TENO6, :math:`\epsilon = 10^{-40}`
+     - 1.9e-2 -> 1.8e-2
+     - 3.0e-2 -> 3.0e-2
+     - 0.104 -> 0.100
+     - [-0.14, 1.16]
+   * - Limited, MC
+     - 5.5e-2 -> 3.8e-2
+     - 1.5e-1 -> 7.3e-2
+     - 0.28 -> 0.122
+     - [0, 1.000]
+   * - Limited, superbee
+     - 2.7e-2 -> 2.9e-2
+     - 4.0e-2 -> 4.1e-2
+     - 0.145 -> 0.105
+     - [0, 1.000]
+   * - MP5
+     - 2.2e-2 -> 1.5e-2
+     - 3.7e-2 -> 2.3e-2
+     - 0.116 -> 0.114
+     - [-0.0002, 1.04]
+   * - PPM
+     - 2.7e-2 -> 2.6e-2
+     - 5.5e-2 -> 4.9e-2
+     - 0.154 -> 0.146
+     - [-0.005, 1.006]
+
+BVD helps most where the base smears a discontinuity over several cells
+(WENO3-Z, WENO5-Z, MC, MP5); TENO6, WENO-CU6 and PPM already keep it
+within about two cells and change little at :math:`\beta = 1.6`. The
+gains depend on :math:`\beta` in a sharply non-monotone way (on the
+Jiang–Shu square wave, TENO6 gains 40 % at :math:`\beta = 2` and nothing
+at 1.8 or 2.2; MP5 gains at 1.4–1.6 only), and :math:`\beta = 2` gives
+18 % undershoots in 2D, so the default stays at 1.6. BVD does not cure a
+base that oscillates: after the domain-mean epsilon (the default of the
+families) the THINC face values amplify the small wiggles the rule leaves
+next to discontinuities (WENO5 with Jiang–Shu weights overshoots by 52 %
+after ten periods, against 3.5 % without BVD); use it with a fixed
+epsilon (``EpsilonScale::Fixed``), the MP clip, or a limited
+reconstruction. On under-resolved smooth data (3D grids of 8–16 cells per
+wavelength) THINC can win the selection and raise the error of WENO3-Z
+2.5 times. With the TVD limiters the selection keeps the range to
+round-off.
+
+.. code-block:: cpp
+
+   // WENO5-Z with a fixed epsilon and THINC-BVD.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.order = 5;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;
+   o.recon.bvd = true;
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-bvd-eps1e-40", width 4
+   auto m = ExtrusionScheme::mp5()->options();
+   m.recon.bvd = true;                  // "extrusion-mp5-bvd"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+       5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED, bvd=True))
+   assert s.name == "extrusion-weno5-z-bvd-eps1e-40" and s.stencil_width == 4
+   m = dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(bvd=True))
+   assert m.name == "extrusion-mp5-bvd"
 
 Vector fields
 ~~~~~~~~~~~~~
@@ -2147,7 +2461,7 @@ It is the exact Jacobian when the rule is differentiable in the form
 The other rules get the derivative of their active branch and keep the
 Picard Jacobian: the domain-mean epsilon of the presets (its derivative
 adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
-limiters, MP5, PPM and the MP clip (branch selections); a face bound or a
+limiters, MP5, PPM, the MP clip and THINC-BVD (branch selections); a face bound or a
 mixing ratio throws ``TypeError`` in ``derivative_in_form``, as do block,
 directional and sector stencils (not implemented yet). The epsilon is a
 constant, and the absolute values in the Z rules' :math:`\tau` have kinks

@@ -100,9 +100,11 @@ BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeOptions options)
         const SpacePtr D = dynamic_cast<const BoundaryFormSpace&>(*domain_).domain_space();
         detail::check_collocation(D->dm(), domain_->manifold().geometry(), options_.effective_order());
     }
-    if (scheme == HodgeScheme::Galerkin && options_.effective_order() != 2)
-        throw TypeError("BoundaryHodgeStar: the Galerkin scheme of order " + std::to_string(options_.effective_order()) +
-                        " (the MGD basis) is not implemented yet on the boundary; use order 2");
+    if (scheme == HodgeScheme::Galerkin) {
+        const int order = options_.effective_order();
+        if (order != 2 && order != 4 && order != 6)
+            throw TypeError("BoundaryHodgeStar: the Galerkin scheme has order 2, 4 or 6, not " + std::to_string(order));
+    }
     const DiscreteManifold& M = domain_->manifold();
     if (options_.is_diagonal() && !M.geometry().is_orthogonal())
         throw TypeError("BoundaryHodgeStar: the Diagonal scheme needs an orthogonal geometry");
@@ -194,7 +196,10 @@ std::string BoundaryHodgeStar::name() const
 {
     std::string s = "star_boundary" + std::to_string(domain_->type().degree);
     switch (options_.scheme) {
-    case HodgeScheme::Galerkin: s += "_galerkin"; break;
+    case HodgeScheme::Galerkin:
+        s += "_galerkin";
+        if (options_.effective_order() > 2) s += std::to_string(options_.effective_order());
+        break;
     case HodgeScheme::DiscreteGeometric: s += "_dg"; break;
     case HodgeScheme::MetricAveraged: s += "_ma"; break;
     case HodgeScheme::Collocation: s += "_colloc" + std::to_string(options_.effective_order()); break;

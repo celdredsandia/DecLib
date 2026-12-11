@@ -130,6 +130,8 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
                                                                           : detail::BlockLimBarthJespersen;
     w.mp = is_family(kind) && r.monotonicity_preserving ? 1 : 0;
     w.mp_alpha = r.mp_alpha;
+    w.bvd = r.bvd ? 1 : 0;
+    w.thinc_beta = r.thinc_beta;
     return w;
 }
 
@@ -474,6 +476,16 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (!(r.venkatakrishnan_k > 0)) throw Error("ExtrusionScheme: venkatakrishnan_k must be positive");
         if (r.venkatakrishnan_k != 1 && !(block_limited && r.block_limiter == BlockLimiter::Venkatakrishnan))
             throw Error("ExtrusionScheme: venkatakrishnan_k applies to BlockLimiter::Venkatakrishnan only");
+        if (r.bvd && !(is_family(k) || is_limited(k)))
+            throw Error("ExtrusionScheme: bvd applies to the WENO, TENO and adaptive-order families and the limited "
+                        "reconstructions");
+        if (r.bvd && ((k == Reconstruction::WENO && r.order > 6) || (k == Reconstruction::TENO && r.order > 6)))
+            throw Error("ExtrusionScheme: bvd needs a rule that reads at most two cells upwind (WENO up to order 6, "
+                        "TENO5, TENO6)");
+        if (!(r.thinc_beta > 0)) throw Error("ExtrusionScheme: thinc_beta must be positive");
+        if (r.thinc_beta != Real(1.6) && !r.bvd) throw Error("ExtrusionScheme: thinc_beta applies to bvd only");
+        if (r.bvd && options.stencil != ExtrusionStencil::Pencil)
+            throw TypeError("ExtrusionScheme: bvd runs on pencil stencils only");
     }
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
@@ -616,6 +628,8 @@ std::string ExtrusionScheme::name() const
     }
     if (is_family(options_.reconstruction) && options_.recon.monotonicity_preserving) s += "-mp";
     if (options_.recon.mp_alpha != 4) s += "-alpha" + name_number(options_.recon.mp_alpha);
+    if (options_.recon.bvd) s += "-bvd";
+    if (options_.recon.thinc_beta != Real(1.6)) s += "-beta" + name_number(options_.recon.thinc_beta);
     if (is_family(options_.reconstruction)) {
         if (options_.recon.gamma_constant != 0) s += "-c" + name_number(options_.recon.gamma_constant);
         if (options_.recon.gamma_power != 0) s += "-q" + name_number(options_.recon.gamma_power);
@@ -657,7 +671,8 @@ bool ExtrusionScheme::is_differentiable_in_form() const noexcept
     if (o.stencil != ExtrusionStencil::Pencil || o.bound != FaceBound::None) return false;
     if (!is_family(o.reconstruction)) return false; // presets (domain-mean scale) and limiters
     const auto& r = o.recon;
-    if (r.epsilon_scale != EpsilonScale::Fixed || r.monotonicity_preserving) return false;
+    // The MP clip and the THINC-BVD selection pick branches.
+    if (r.epsilon_scale != EpsilonScale::Fixed || r.monotonicity_preserving || r.bvd) return false;
     if (o.reconstruction == Reconstruction::TENO)
         return r.teno_cutoff_kind == TenoCutoff::Smooth && !r.adaptive_cutoff;
     return true;
@@ -675,6 +690,7 @@ int ExtrusionScheme::stencil_width() const noexcept
     if (options_.reconstruction == Reconstruction::Limited) recon = 2;
     if (options_.reconstruction == Reconstruction::MP5 || options_.reconstruction == Reconstruction::PPM) recon = 3;
     if (is_family(options_.reconstruction) && options_.recon.monotonicity_preserving) recon = std::max(recon, 3);
+    if (options_.recon.bvd) recon = std::max(recon, 4); // the neighbours' face values read -3..3
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
     if (options_.stencil != ExtrusionStencil::Pencil) {

@@ -35,7 +35,8 @@ const char* const smooth_specs[] = {
     "teno:8:smooth:eps=1e-6",    "ao:weno_ao:eps=1e-6",       "ao:cweno_z:eps=1e-6",
     "ao:weno_zq:eps=1e-6",       "ao:multi_resolution:eps=1e-6"};
 const char* const branch_specs[] = {"teno:5:eps=1e-6", "teno:6:adaptive:smooth:eps=1e-6", "limited:mc",
-                                    "limited:superbee", "mp5", "ppm", "weno:5:z:mp:eps=1e-6", "weno5"};
+                                    "limited:superbee", "mp5", "ppm", "weno:5:z:mp:eps=1e-6", "weno5",
+                                    "weno:5:z:bvd:eps=1e-6"};
 
 // A smooth positive form with some structure (so that the weights are away
 // from the linear ones in places) plus small noise.
@@ -161,6 +162,7 @@ TEST(ExactJacobians, EulerIdentityForActiveBranches)
     // epsilon, or none), so i_X is homogeneous of degree 1 in alpha and its
     // derivative satisfies J(a) a = i_X a, also for the piecewise-smooth
     // rules, whose derivative is that of the active branch.
+    // THINC-BVD differentiates THINC's ratio on its selected branch.
     // (Bounded grids: MP5 and PPM fall back to the WENO5 preset next to
     // walls, whose domain-mean epsilon the derivative holds fixed; the
     // multi-resolution and ZQ rules are not scale invariant.)
@@ -173,7 +175,7 @@ TEST(ExactJacobians, EulerIdentityForActiveBranches)
         const Form a = test::random_form(V);
         for (const char* spec : {"teno:5:eps=1e-40", "teno:6:smooth:eps=1e-40", "teno:8:adaptive:eps=1e-40",
                                  "limited:mc", "limited:superbee", "weno:5:z:mp:eps=1e-40", "ao:weno_ao:eps=1e-40",
-                                 "mp5", "ppm"}) {
+                                 "mp5", "ppm", "weno:5:z:bvd:eps=1e-40", "limited:mc:bvd"}) {
             const std::string sp = spec;
             if (!periodic && (sp == "mp5" || sp == "ppm")) continue;
             const auto ip = InteriorProduct::create(XS, V, spec_scheme(spec));

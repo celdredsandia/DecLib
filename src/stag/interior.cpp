@@ -125,6 +125,22 @@ KOKKOS_INLINE_FUNCTION Dual<N> pow(const Dual<N>& x, Real e)
     for (int k = 0; k < N; ++k) r.d[k] = s * x.d[k];
     return r;
 }
+KOKKOS_INLINE_FUNCTION Scalar exp(Scalar x) { return Kokkos::exp(x); }
+template <int N>
+KOKKOS_INLINE_FUNCTION Dual<N> exp(const Dual<N>& x)
+{
+    Dual<N> r(Kokkos::exp(x.v));
+    for (int k = 0; k < N; ++k) r.d[k] = r.v * x.d[k];
+    return r;
+}
+KOKKOS_INLINE_FUNCTION Scalar tanh(Scalar x) { return Kokkos::tanh(x); }
+template <int N>
+KOKKOS_INLINE_FUNCTION Dual<N> tanh(const Dual<N>& x)
+{
+    Dual<N> r(Kokkos::tanh(x.v));
+    for (int k = 0; k < N; ++k) r.d[k] = (Scalar(1) - r.v * r.v) * x.d[k];
+    return r;
+}
 } // namespace ad
 
 // Densities gathered for one target cell, component and direction (Num:
@@ -1400,7 +1416,7 @@ KOKKOS_INLINE_FUNCTION Num indicator_floor(Num eps, Num scale)
 // to the reference densities of `cell`; limiter decisions (TVD slopes,
 // MP5, PPM and the MP clip) always read the reference densities.
 template <class Num>
-KOKKOS_INLINE_FUNCTION void recon_side(const IxGrid& g, Num eps, const IxCellT<Num>& cell, bool right, Num* lam)
+KOKKOS_INLINE_FUNCTION void recon_side_base(const IxGrid& g, Num eps, const IxCellT<Num>& cell, bool right, Num* lam)
 {
     if (!g.ind || g.kind == ReconUpwind || g.kind == ReconLimited || g.kind == ReconMP5 || g.kind == ReconPPM) {
         recon_side_values(g, eps, cell, right, lam);
@@ -1418,6 +1434,117 @@ KOKKOS_INLINE_FUNCTION void recon_side(const IxGrid& g, Num eps, const IxCellT<N
     const Num c = ic.v[right ? ix_right : ix_left];
     for (int m = 0; m < ix_slots; ++m) ic.v[m] -= c;
     recon_side_values(g, indicator_floor(eps, scale), ic, right, lam, &cell);
+}
+
+// The THINC face value (Xiao, Honma and Kono, Int. J. Numer. Methods Fluids
+// 48, 2005; in the form of Sun, Inaba and Xiao, J. Comput. Phys. 322, 2016)
+// of the upwind cell: where v_{-1}, v_0, v_1 are strictly monotone, the
+// hyperbolic tangent q_min + dq/2 (1 + theta tanh(beta (x - x_d))) over the
+// cell (unit width) whose average is v_0, evaluated at the downwind face,
+//
+//   q_min + dq/2 (1 + theta (tanh beta + A) / (1 + A tanh beta)),
+//   A = (B / cosh beta - 1) / tanh beta, B = exp(theta beta (2C - 1)),
+//   C = (v_0 - q_min) / dq,
+//
+// with q_min, dq the minimum and the range of v_{-1}, v_1 and theta the sign
+// of v_1 - v_{-1}; else the upwind value. The value is the convex
+// combination (1 - r) q_min + r q_max, so the weights are r frozen.
+template <class Num>
+KOKKOS_INLINE_FUNCTION void thinc_side(Real beta, const IxCellT<Num>& cell, bool right, Num* lam)
+{
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
+    for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+    const Num vm = cell.v[S(-1)], v0 = cell.v[S(0)], vp = cell.v[S(1)];
+    if (!(ad::value(vp - v0) * ad::value(v0 - vm) > 0)) {
+        lam[S(0)] = 1;
+        return;
+    }
+    const bool up = ad::value(vp) > ad::value(vm);
+    const Num qmin = up ? vm : vp, dq = up ? vp - vm : vm - vp;
+    const Scalar th = up ? Scalar(1) : Scalar(-1);
+    const Num C = (v0 - qmin) / dq;
+    const Scalar tb = Kokkos::tanh(Scalar(beta));
+    const Num B = ad::exp(th * Scalar(beta) * (Scalar(2) * C - Scalar(1)));
+    const Num A = (B / Kokkos::cosh(Scalar(beta)) - Scalar(1)) / tb;
+    const Num r = Scalar(0.5) * (Scalar(1) + th * (tb + A) / (Scalar(1) + A * tb));
+    lam[S(up ? -1 : 1)] = Scalar(1) - r;
+    lam[S(up ? 1 : -1)] = r;
+}
+
+template <class Num>
+KOKKOS_INLINE_FUNCTION Num lam_value(const Num* lam, const IxCellT<Num>& cell)
+{
+    Num s = 0;
+    for (int m = 0; m < ix_slots; ++m) s += lam[m] * cell.v[m];
+    return s;
+}
+
+// The pencil of the face one cell upwind of the face of `cell` (towards
+// lower slots for the reconstruction from the left, higher from the right):
+// densities, local indices and the valid and exterior bits move by one slot (uniform cells
+// only, which is where the BVD selection runs).
+template <class Num>
+KOKKOS_INLINE_FUNCTION IxCellT<Num> shifted_upwind(const IxCellT<Num>& cell, bool right)
+{
+    IxCellT<Num> s = cell;
+    const unsigned mask = (1u << ix_slots) - 1u;
+    if (!right) {
+        for (int m = ix_slots - 1; m > 0; --m) s.v[m] = cell.v[m - 1];
+        s.v[0] = 0;
+        s.aidx[0] = -1;
+        for (int m = ix_slots - 1; m > 0; --m) s.aidx[m] = cell.aidx[m - 1];
+        s.valid = (cell.valid << 1) & mask;
+        s.ext = (cell.ext << 1) & mask;
+    } else {
+        for (int m = 0; m < ix_slots - 1; ++m) s.v[m] = cell.v[m + 1];
+        s.v[ix_slots - 1] = 0;
+        s.aidx[ix_slots - 1] = -1;
+        for (int m = 0; m < ix_slots - 1; ++m) s.aidx[m] = cell.aidx[m + 1];
+        s.valid = cell.valid >> 1;
+        s.ext = cell.ext >> 1;
+    }
+    return s;
+}
+
+// THINC-BVD (Sun, Inaba and Xiao 2016; Deng, Shimizu and Xiao, J. Comput.
+// Phys. 371, 2018): the upwind cell takes its face value from the rule
+// (lam) or from THINC, whichever gives the smaller total boundary variation
+// of the cell, |q^L - q^R| summed over its two faces with the face values
+// of the cell and its neighbours all from that scheme. Runs on uniform cells
+// with -3..3 inside the domain (the face values of the neighbours read
+// three cells either side); the rule's value stands elsewhere.
+template <class Num>
+KOKKOS_INLINE_FUNCTION void bvd_select(const IxGrid& g, Num eps, const IxCellT<Num>& cell, bool right, Num* lam)
+{
+    if (cell.irregular) return;
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
+    for (int j = -3; j <= 3; ++j)
+        if (!((cell.valid >> S(j)) & 1u)) return;
+    Num w_r[ix_slots], t_l[ix_slots], t_r[ix_slots], u_l[ix_slots], u_r[ix_slots], s_l[ix_slots], s_r[ix_slots];
+    // The face of the cell downwind: q^L from the cell, q^R from its downwind neighbour.
+    recon_side_base(g, eps, cell, !right, w_r);
+    thinc_side(g.thinc_beta, cell, right, t_l);
+    thinc_side(g.thinc_beta, cell, !right, t_r);
+    // The face upwind: q^L from the upwind neighbour, q^R from the cell.
+    const IxCellT<Num> sh = shifted_upwind(cell, right);
+    recon_side_base(g, eps, sh, right, u_l);
+    recon_side_base(g, eps, sh, !right, u_r);
+    thinc_side(g.thinc_beta, sh, right, s_l);
+    thinc_side(g.thinc_beta, sh, !right, s_r);
+    // The selection compares values: with dual numbers the derivative of the selected branch.
+    const Scalar tbv_w = Kokkos::abs(ad::value(lam_value(lam, cell) - lam_value(w_r, cell))) +
+                         Kokkos::abs(ad::value(lam_value(u_l, sh) - lam_value(u_r, sh)));
+    const Scalar tbv_t = Kokkos::abs(ad::value(lam_value(t_l, cell) - lam_value(t_r, cell))) +
+                         Kokkos::abs(ad::value(lam_value(s_l, sh) - lam_value(s_r, sh)));
+    if (tbv_t < tbv_w)
+        for (int m = 0; m < ix_slots; ++m) lam[m] = t_l[m];
+}
+
+template <class Num>
+KOKKOS_INLINE_FUNCTION void recon_side(const IxGrid& g, Num eps, const IxCellT<Num>& cell, bool right, Num* lam)
+{
+    recon_side_base(g, eps, cell, right, lam);
+    if (g.bvd) bvd_select(g, eps, cell, right, lam);
 }
 
 // Weight theta(u) of the reconstruction from the left (u > 0) in the upwind
@@ -5073,6 +5200,12 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     g.limiter = weights.limiter;
     g.mp = family ? weights.mp : 0;
     g.mp_alpha = weights.mp_alpha;
+    g.bvd = weights.bvd;
+    g.thinc_beta = weights.thinc_beta;
+    if (g.bvd && !(family || kind == ReconLimited || kind == ReconMP5 || kind == ReconPPM))
+        throw Error("interior product: BVD applies to the reconstruction families and the limited reconstructions");
+    if (g.bvd && !(g.thinc_beta > 0)) throw Error("interior product: the THINC beta must be positive");
+    if (g.bvd && block) throw TypeError("interior product: BVD runs on pencil stencils only");
     if (weights.mp && !family) throw Error("interior product: the MP clip applies to the reconstruction families");
     if ((g.mp || kind == ReconMP5) && !(g.mp_alpha > 0)) throw Error("interior product: the MP alpha must be positive");
     if (kind == ReconLimited && (g.limiter < SlopeMinmod || g.limiter > SlopeSuperbee))
@@ -5114,6 +5247,10 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         if (g.mp) reach = std::max(reach, 2); // the MP interval reads -2..2
         g.slot_lo = ix_left - reach;
         g.slot_hi = ix_right + reach;
+    }
+    if (g.bvd) { // the face values of the neighbours read -3..3
+        g.slot_lo = std::min(g.slot_lo, ix_left - 3);
+        g.slot_hi = std::max(g.slot_hi, ix_right + 3);
     }
     g.eps = eps;
     g.vel_order = velocity_order / 2 - 1;

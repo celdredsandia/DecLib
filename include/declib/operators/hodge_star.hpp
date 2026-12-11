@@ -410,6 +410,23 @@ struct HodgeOptions {
      */
     int quadrature_points = 0;
     /**
+     * HodgeScheme::Galerkin only: apply the mass matrix without assembling
+     * it. A Kokkos kernel integrates each cell by sum factorization from
+     * the metric and material factors stored at its quadrature points
+     * (built once). The sparse direction applies it (and its transpose);
+     * the inverse direction runs CG on it, preconditioned by Jacobi with
+     * its diagonal, unless the exact tensor-product solve applies (see
+     * inverse_solver) or KSPOptions::preconditioner is set. assemble()
+     * still assembles the matrix. Off by default: the kernel skips the
+     * assembly, which dominates the build at orders 4 and 6, but costs
+     * several times the arithmetic of a sparse matrix-vector product per
+     * application on CPUs, and on curved grids its stored point data can
+     * exceed the matrix. The topology's ghost layers must cover the basis
+     * functions of the cells each rank owns: a stencil width of the order
+     * plus one is enough (TypeError otherwise).
+     */
+    bool matrix_free = false;
+    /**
      * Krylov solver of the inverse direction of a non-diagonal pair
      * (HodgeScheme::HighOrder, HodgeScheme::Galerkin,
      * HodgeScheme::DiscreteGeometric, HodgeScheme::MetricAveraged or
@@ -420,10 +437,11 @@ struct HodgeOptions {
      * pairing signs and solve with their symmetric positive definite matrix
      * by CG with Jacobi, unless KSPOptions::ksp_type or KSPOptions::pc_type
      * say otherwise. Left at its default, the Galerkin scheme solves
-     * exactly where its matrices are tensor products and every axis lies
-     * on one rank: the mass matrix on a rectilinear geometry without a
-     * material, and the cross pairing of GalerkinVariant::CrossPaired on
-     * every geometry (one LU solve of a 1D matrix per grid line and axis);
+     * exactly where its matrices are tensor products: the mass matrix on a
+     * rectilinear geometry without a material, and the cross pairing of
+     * GalerkinVariant::CrossPaired on every geometry (one LU solve of a 1D
+     * matrix per grid line and axis; along an axis split between ranks the
+     * ranks of a grid line exchange their pieces of the lines first);
      * setting any field (also KSPOptions::prefix) selects the Krylov solve.
      */
     KSPOptions inverse_solver = default_inverse_solver();
@@ -724,7 +742,8 @@ private:
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
     Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)
-    OpPtr collocation_; // the mass-form collocation star, applied factored
+    OpPtr galerkin_mf_;                                 // the same, matrix free (HodgeOptions::matrix_free)
+    OpPtr collocation_;                                 // the mass-form collocation star, applied factored
     // Columns of the sparse Galerkin star that read natural data: of this
     // star (sparse direction), or of the sparse star of the range without
     // its row signs (inverse direction, applied to the data of the result).
@@ -809,6 +828,19 @@ private:
  * coordinate surface). It is the star whose dual cochains are the
  * natural data of the variant (Form::set_boundary_values with HodgeOptions).
  *
+ * **MGD stars.** HodgeScheme::Galerkin of order 4 or 6 (HodgeOptions::mgd)
+ * gives, on each face \f$F\f$, the mimetic Galerkin difference mass matrix
+ * of degree \f$p = \text{order} - 1\f$ of \f$F\f$ as an
+ * \f$(n-1)\f$-dimensional grid: tensor products of the 1D edge functions
+ * along the tangential axes the boundary cell spans and of the nodal
+ * functions along the others, integrated against the surface metric
+ * \f$g_F\f$ with HodgeOptions::quadrature_points Gauss points per axis.
+ * It is sparse, symmetric and positive definite from primal-hosted forms in
+ * every degree, the top one included (except in 1D, where it is the
+ * diagonal ratio), and needs \f$p + 1\f$ cells along every tangential
+ * axis. Both variants (GalerkinVariant) give this mass form. On a smooth
+ * curved face the energy of the de Rham map converges at order 4 or 6.
+ *
  * **Collocation stars.** HodgeScheme::Collocation gives, on each face
  * \f$F\f$, the mass form \f$G_F^T H_F T_F G_F\f$ of the domain collocation
  * star with \f$F\f$ as an \f$(n-1)\f$-dimensional grid of its own: the
@@ -844,7 +876,7 @@ public:
      * @param domain A boundary space of \f$k\f$-forms hosted on either complex,
      *        or a domain space, in which case its boundary_space() is used.
      * @param options Discretization: HodgeScheme::Diagonal, Galerkin,
-     *        DiscreteGeometric, MetricAveraged, HighOrder with
+     *        (order 2, 4 or 6), DiscreteGeometric, MetricAveraged, HighOrder with
      *        HighOrderVariant::Sbp, or Collocation (a HodgeScheme converts). The Sbp
      *        boundary star is, on each face, the domain Sbp star of the face
      *        as an \f$(n-1)\f$-dimensional grid (the edge factor along the
@@ -858,8 +890,8 @@ public:
      * @throws TypeError for \f$n\f$-forms, the Pam and Full high-order
      *         variants, the Sbp variant or the Collocation scheme on a shifted
      *         layout or a short axis, the
-     *         Galerkin scheme of order 4 or 6 (the MGD basis on the
-     *         boundary is not implemented yet), the
+     *         Galerkin scheme of an order other than 2, 4 and 6 or with
+     *         fewer than order cells along a tangential axis, the
      *         Diagonal scheme on a non-orthogonal geometry, another scheme
      *         on a geometry without a structured reference grid, or a
      *         topology without extended dual boundary cells.

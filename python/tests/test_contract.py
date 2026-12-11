@@ -117,6 +117,25 @@ def test_trisk_operators(mapping, boundary):
         check_linear(F.fix_right(u))
         K = dl.KineticEnergy(S1, p)
         check_linear(K.jacobian(u))
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M3 = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    T1q, T0q, S1q = (M3.space(1, dl.Orientation.TWISTED), M3.space(0, dl.Orientation.TWISTED),
+                     M3.space(1, dl.Orientation.STRAIGHT))
+    vel, q, Fq = random_form(S1q, 7), random_form(T0q, 8), random_form(T1q, 9)
+    for edge in dl.QEdgeReconstruction:
+        Q = dl.TriskQ(T1q, edge=edge, velocity=vel)
+        check_linear(Q.fix_left(q))
+        check_linear(Q.linearization(q, Fq))
+        if edge == dl.QEdgeReconstruction.APVM:
+            check_linear(Q.velocity_derivative(q, Fq))
+    T2q = M3.space(2, dl.Orientation.TWISTED)
+    hq = dl.trisk_cell_measures(T2q)
+    hq.vec.scale(1.5)
+    for rec in dl.DepthReconstruction:
+        r = dl.MassFluxRatio(hq, Fq, rec)
+        check_linear(r)
+        check_linear(r.pairing_adjoint())
+        check_linear(r.mass_derivative(Fq))
 
 
 def test_is_identity():

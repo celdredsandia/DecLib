@@ -430,6 +430,31 @@ struct ReconstructionOptions {
     /// \f$\alpha > 0\f$ of the monotonicity-preserving interval (Reconstruction::MP5 and
     /// ReconstructionOptions::monotonicity_preserving); 4 is Suresh and Huynh's value.
     Real mp_alpha = 4;
+    /**
+     * @brief THINC-BVD (Sun, Inaba and Xiao, J. Comput. Phys. 322, 2016; Deng, Shimizu and Xiao,
+     *        J. Comput. Phys. 371, 2018) after the rule of Reconstruction::WENO (orders 3, 5 and 6),
+     *        TENO (orders 5 and 6), AdaptiveOrder, Limited, MP5 or PPM.
+     *
+     * At each face the upwind cell takes its face value either from the rule
+     * or from the THINC (hyperbolic tangent) reconstruction of steepness
+     * ReconstructionOptions::thinc_beta, whichever gives the cell the smaller
+     * total boundary variation \f$|q^L - q^R|\f$ summed over its two faces
+     * (the values of the neighbours from the same scheme). THINC reproduces a
+     * jump within a cell of a monotone region and is the upwind value
+     * elsewhere. The selection reads the cells -3..3 of the upwind side
+     * (stencil width 4) and runs on uniform cells away from walls; next to
+     * walls and on irregular cells the rule's value stands. Pencil stencils
+     * only. The weights of the selected value are frozen in the
+     * linearizations. Use it with EpsilonScale::Fixed, the MP clip or a
+     * limited reconstruction: after the domain-mean epsilon the THINC values
+     * amplify the small oscillations the rule leaves next to discontinuities
+     * (WENO5 overshoots by 52 % after ten periods of the Jiang-Shu test).
+     * Throws Error with other reconstructions or rules that read three cells
+     * upwind (WENO7, TENO7, TENO8), TypeError on block stencils.
+     */
+    bool bvd = false;
+    /// The THINC steepness \f$\beta > 0\f$ of ReconstructionOptions::bvd (1.6, Sun, Inaba and Xiao's value).
+    Real thinc_beta = Real(1.6);
 };
 
 /**
@@ -866,13 +891,13 @@ public:
      *        densities, on pencil stencils without a face bound: centered, upwind, and the families
      *        Reconstruction::WENO (every weight rule), Reconstruction::TENO with TenoCutoff::Smooth (without
      *        ReconstructionOptions::adaptive_cutoff) and Reconstruction::AdaptiveOrder, all with
-     *        EpsilonScale::Fixed and without the MP clip.
+     *        EpsilonScale::Fixed and without the MP clip or THINC-BVD.
      *
      * The absolute values in the global indicators \f$\tau\f$ of the Z-type rules are differentiable away from
      * a set of measure zero, like the upwind side in \f$X\f$. Not differentiable: the WENO3 and WENO5
      * presets and EpsilonScale::DomainMean (the epsilon depends on the densities of the whole axis; its
      * derivative, a dense rank-one term, is left out), the sharp and adaptive TENO cutoffs, the limiters
-     * (Reconstruction::Limited, MP5, PPM, the MP clip), face bounds, and block stencils (not implemented
+     * (Reconstruction::Limited, MP5, PPM, the MP clip), THINC-BVD (a selection), face bounds, and block stencils (not implemented
      * yet). InteriorProduct::derivative_in_form() still gives the derivative of the branch the data select
      * for the pencil rules among them.
      */
@@ -1021,7 +1046,7 @@ public:
      * differentiation of the reconstruction. The epsilon of the nonlinear weights is held fixed. For a
      * scheme with InteriorScheme::is_differentiable_in_form() this is the exact Jacobian (it is
      * exact_jacobian_right()); for the piecewise-smooth rules on pencils (sharp or adaptive TENO cutoff,
-     * limiters, MP clip, EpsilonScale::DomainMean) it is the derivative of the branch the data select (a
+     * limiters, MP clip, THINC-BVD, EpsilonScale::DomainMean) it is the derivative of the branch the data select (a
      * generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
      * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
      * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$. Holds
