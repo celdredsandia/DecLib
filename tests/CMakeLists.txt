@@ -23,6 +23,7 @@ add_executable(declib_tests
   test_galerkin_star.cpp
   test_mgd_star.cpp
   test_mgd_cross.cpp
+  test_mgd_boundary.cpp
   test_mgd_fast_paths.cpp
   test_collocation_star.cpp
   test_collocation_metric.cpp

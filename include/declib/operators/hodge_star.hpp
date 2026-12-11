@@ -827,6 +827,19 @@ private:
  * coordinate surface). It is the star whose dual cochains are the
  * natural data of the variant (Form::set_boundary_values with HodgeOptions).
  *
+ * **MGD stars.** HodgeScheme::Galerkin of order 4 or 6 (HodgeOptions::mgd)
+ * gives, on each face \f$F\f$, the mimetic Galerkin difference mass matrix
+ * of degree \f$p = \text{order} - 1\f$ of \f$F\f$ as an
+ * \f$(n-1)\f$-dimensional grid: tensor products of the 1D edge functions
+ * along the tangential axes the boundary cell spans and of the nodal
+ * functions along the others, integrated against the surface metric
+ * \f$g_F\f$ with HodgeOptions::quadrature_points Gauss points per axis.
+ * It is sparse, symmetric and positive definite from primal-hosted forms in
+ * every degree, the top one included (except in 1D, where it is the
+ * diagonal ratio), and needs \f$p + 1\f$ cells along every tangential
+ * axis. Both variants (GalerkinVariant) give this mass form. On a smooth
+ * curved face the energy of the de Rham map converges at order 4 or 6.
+ *
  * **Collocation stars.** HodgeScheme::Collocation gives, on each face
  * \f$F\f$, the mass form \f$G_F^T H_F T_F G_F\f$ of the domain collocation
  * star with \f$F\f$ as an \f$(n-1)\f$-dimensional grid of its own: the
@@ -862,7 +875,7 @@ public:
      * @param domain A boundary space of \f$k\f$-forms hosted on either complex,
      *        or a domain space, in which case its boundary_space() is used.
      * @param options Discretization: HodgeScheme::Diagonal, Galerkin,
-     *        DiscreteGeometric, MetricAveraged, HighOrder with
+     *        (order 2, 4 or 6), DiscreteGeometric, MetricAveraged, HighOrder with
      *        HighOrderVariant::Sbp, or Collocation (a HodgeScheme converts). The Sbp
      *        boundary star is, on each face, the domain Sbp star of the face
      *        as an \f$(n-1)\f$-dimensional grid (the edge factor along the
@@ -876,8 +889,8 @@ public:
      * @throws TypeError for \f$n\f$-forms, the Pam and Full high-order
      *         variants, the Sbp variant or the Collocation scheme on a shifted
      *         layout or a short axis, the
-     *         Galerkin scheme of order 4 or 6 (the MGD basis on the
-     *         boundary is not implemented yet), the
+     *         Galerkin scheme of an order other than 2, 4 and 6 or with
+     *         fewer than order cells along a tangential axis, the
      *         Diagonal scheme on a non-orthogonal geometry, another scheme
      *         on a geometry without a structured reference grid, or a
      *         topology without extended dual boundary cells.

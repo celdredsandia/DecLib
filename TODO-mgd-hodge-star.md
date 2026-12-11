@@ -3,8 +3,12 @@
 This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that will exist when the work starts, how
 they are tested and documented, and the decisions Chris made (section J,
-his review of 2026-12-08). When the work is done this file is deleted and
-the matching items of `TODO.md` are removed or narrowed.
+his review of 2026-12-08).
+
+**Status: complete.** All five steps are in (the last is "As built, step
+5" at the end of section I). Chris asked (2026-12-11) to keep finished
+plans in the `plans/` folder rather than delete them; open items are in
+`TODO.md`.
 
 Scope, as requested: a Galerkin Hodge star that uses the **mimetic
 Galerkin difference (MGD) basis** in place of the lowest-order Whitney
@@ -894,6 +898,34 @@ stacked on 4b):
   wrapped on periodic axes, against the Kronecker matrix assembled with
   global indices, 1D-3D, unequal cell counts, both directions) and the
   Krylov comparison extended to 3D.
+
+**As built, step 5** (branch `claude/mgd-boundary-star-proxy`, stacked
+on 4c):
+
+- `BoundaryHodgeStar` with `HodgeOptions::mgd(order)`: on each boundary
+  face the MGD mass matrix of the face as an (n-1)-D grid (edge functions
+  along the tangential axes the boundary cell spans, nodal functions
+  along the others) with the surface metric, summed over the faces a cell
+  lies in (`src/stag/boundary_star.cpp`, host COO with global indices).
+  Sparse SPD from primal-hosted boundary forms in every degree, the top one
+  included (diagonal only in 1D); degree 1 equals the Whitney boundary
+  star entry by entry. Deviation from G.1: both variants give the mass
+  form. A cross-paired face star needs natural data at the face ends (box
+  edges and corners), which boundary spaces cannot hold (the same
+  obstacle as the collocation boundary star); open in `TODO.md`.
+- `ProxyReconstruction::create(space, kind, at, order)` and
+  `reconstruct_proxy(..., order)` (C++ and Python), order 2 (default), 4
+  or 6. Deviation from G.2: an `order` argument in place of
+  `ProxyOptions::basis`, matching `HodgeOptions`. The MGD reconstruction is
+  evaluated at the target point (two pieces averaged on breakpoints);
+  extended dual wall nodes extrapolate at degree p, so no natural data are
+  needed.
+- Measured: boundary energies on curved sides 3.5-3.9 (order 4, 48-192
+  cells) and 6.1 (order 6), perimeter exact; unit-cube face energies
+  3.4-3.7 (order 4, 16-32 cells) and 6.1 (order 6). Proxy: exact for
+  degree order - 2; periodic full order; next to walls p + 1 for 0-forms
+  and p for the other degrees (G.2 expected p + 1 everywhere; the edge
+  functions reproduce degree p - 1 only).
 
 ## J. Decisions
 

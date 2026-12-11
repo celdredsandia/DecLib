@@ -68,7 +68,9 @@ Implemented and tested on CPU (OpenMP backend):
   (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
   direction, symmetric in the cross pairing, sparse blocks for mixed
   systems (`examples/mgd_cross_paired_poisson`). The cell integrals run in a Kokkos kernel; `HodgeOptions::matrix_free`
-  applies the mass matrix without storing it.
+  applies the mass matrix without storing it. The boundary star and the
+  proxy reconstruction (`ProxyReconstruction`, `order` 4 or 6) use the
+  same MGD basis.
 - Collocation Hodge star (`HodgeScheme::Collocation`,
   `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
   geometries, orthogonal or not: the high-order form of

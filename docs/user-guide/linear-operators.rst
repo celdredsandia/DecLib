@@ -870,8 +870,7 @@ times.
 (dual-sourced directions) throws ``TypeError`` at orders 4 and 6: it lives
 on the images of the reference dual boxes, an :math:`O(h^2)` change of the
 dual cells; the same holds for the cross-paired variant below, which uses
-the dual basis in both directions. The MGD boundary star is not
-implemented yet.
+the dual basis in both directions.
 
 **Geometry.** The stars integrate on the mapped geometry as it is, so a
 problem posed on that geometry (data from fields evaluated at its points)
@@ -937,6 +936,43 @@ and at every wall, with condition numbers independent of the grid size.
    h = dl.HodgeOptions.mgd(4)
    s0 = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), h)
    DM = dl.HodgeStar(s0.range, h).mass()
+
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with MGD options
+is, on each boundary face :math:`F`, the MGD mass matrix of :math:`F` as an
+:math:`(n-1)`-dimensional grid of its own: tensor products of the 1D edge
+functions along the tangential axes the boundary cell spans and of the
+nodal functions along the others, integrated against the surface metric
+:math:`g_F = J_F^T J_F` (:math:`\sqrt{\det g_F}` for 0-forms,
+:math:`g_F^{-1}\sqrt{\det g_F}` for 1-forms on 2D faces,
+:math:`1/\sqrt{\det g_F}` for the top degree) with
+``HodgeOptions::quadrature_points`` Gauss points per axis (default
+:math:`p + 1`). It is summed over the faces a cell lies in, sparse,
+symmetric and positive definite from primal-hosted boundary forms in every
+degree, the top one included (in 1D the diagonal ratio of the measures),
+and the dual-hosted direction is its inverse (CG with Jacobi). The wall
+closure of the domain basis applies along the tangential axes (no ghost
+dofs, shifted stencils), so every tangential axis needs :math:`p + 1`
+cells. Both variants give this mass form. At degree 1 it is the Galerkin
+(Whitney) boundary star entry by entry. Measured in
+``tests/test_mgd_boundary.cpp``: on a 2D map with curved sides the perimeter
+:math:`\langle 1, \star_\partial 1\rangle_\partial` is exact to
+round-off and the boundary energy of the de Rham map of a smooth function
+converges to the surface integral at 3.5 to 3.9 (order 4, 48 to 192 cells)
+and 6.1 (order 6, 32 to 64); on the faces of the unit cube the energies of
+0-, 1- and 2-forms converge at 3.4 to 3.7 (order 4, 16 to 32 cells; 3.8 to
+4 from 64) and 6.1 (order 6, 12 to 24).
+
+.. code-block:: cpp
+
+   auto B = BoundaryHodgeStar::create(M->boundary_space(1, Orientation::Straight), HodgeOptions::mgd(4));
+
+.. code-block:: python
+
+   B = dl.BoundaryHodgeStar(M.boundary_space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.mgd(4))
+
+**Proxies.** ``ProxyReconstruction::create(space, kind, at, order)`` with
+order 4 or 6 evaluates the cochain in the same MGD basis (see
+:doc:`checkpointing`).
 
 .. _mgd-cross-paired-star:
 
