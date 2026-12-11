@@ -608,7 +608,7 @@ adds its results to `FINDINGS.md`:
 2. **Ratio references and supplied faces.** `ReferenceState::carrier` with
    `MixingRatio`, `ReferenceFace::Supplied`; the thermal shallow water and
    Euler cases of the study; `examples/hydrostatic_balance` with both ways
-   of building a discrete equilibrium. **Done** (pull request #PRNUM):
+   of building a discrete equilibrium. **Done** (pull request #112):
    ratio references are for scalar `n`-forms with an unbounded
    `MixingRatio`, supplied faces for `n`-forms; on blocks the ratio family
    is exact only for a zero ratio (block weights are not scale
