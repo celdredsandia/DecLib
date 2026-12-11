@@ -475,20 +475,22 @@ Mat TriskR::assemble(MatType type) const
     return detail::assemble_trisk(range_->dm(), domain_->dm(), coo, type);
 }
 
-TriskW::TriskW(SpacePtr domain, TriskWeights weights) : domain_(std::move(domain)), weights_(weights)
+TriskW::TriskW(SpacePtr domain, TriskWeights weights, std::vector<BoundaryRegion> open)
+    : domain_(std::move(domain)), weights_(weights), open_(std::move(open))
 {
     detail::require_type(*domain_, 1, Orientation::Twisted, "TriskW");
+    detail::require_open_supported(*domain_, open_, "TriskW");
     range_ = domain_->manifold().space(1, Orientation::Straight);
-    const auto coo = detail::trisk_w_coo(*domain_, *range_, weights == TriskWeights::Metric);
+    const auto coo = detail::trisk_w_coo(*domain_, *range_, weights == TriskWeights::Metric, open_);
     mat_ = detail::assemble_trisk(range_->dm(), domain_->dm(), coo, MATAIJKOKKOS);
 }
 
 TriskW::~TriskW() { MatDestroy(&mat_); }
 
-std::shared_ptr<const TriskW> TriskW::create(SpacePtr domain, TriskWeights weights)
+std::shared_ptr<const TriskW> TriskW::create(SpacePtr domain, TriskWeights weights, std::vector<BoundaryRegion> open)
 {
     if (!domain) throw Error("TriskW: null space");
-    return std::shared_ptr<const TriskW>(new TriskW(std::move(domain), weights));
+    return std::shared_ptr<const TriskW>(new TriskW(std::move(domain), weights, std::move(open)));
 }
 
 void TriskW::apply(const Form& x, Form& y) const
@@ -505,7 +507,7 @@ void TriskW::apply_transpose(const Form& y, Form& x) const
 
 Mat TriskW::assemble(MatType type) const
 {
-    const auto coo = detail::trisk_w_coo(*domain_, *range_, weights_ == TriskWeights::Metric);
+    const auto coo = detail::trisk_w_coo(*domain_, *range_, weights_ == TriskWeights::Metric, open_);
     return detail::assemble_trisk(range_->dm(), domain_->dm(), coo, type);
 }
 

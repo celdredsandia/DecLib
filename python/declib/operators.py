@@ -2004,7 +2004,9 @@ class TriskW(LinearOperator):
     every straight 2-cell (half and quarter cells at walls included), and
     antisymmetry in the topological pairing, ``<W F, G> = -<W G, F>``. With
     ``GridMapping.twisted_on_primal`` the wall edges carry no flux and W
-    ignores those columns.
+    ignores those columns, except on open faces: their wall edges carry flux
+    and W reads them like interior edges (see :class:`TriskWallClosure` for
+    the rest of the open-boundary closure).
 
     Parameters
     ----------
@@ -2012,13 +2014,18 @@ class TriskW(LinearOperator):
         Scalar twisted 1-forms.
     weights : TriskWeights, default TriskWeights.METRIC
         The weights of the ``R`` it is derived from.
+    open : list of declib.forms.BoundaryRegion, optional
+        The open faces (``GridMapping.twisted_on_primal`` only;
+        ``GridMapping.straight_on_primal`` is not implemented yet).
     """
 
-    def __init__(self, domain: FormSpace, weights: TriskWeights = TriskWeights.METRIC):
+    def __init__(self, domain: FormSpace, weights: TriskWeights = TriskWeights.METRIC,
+                 open: list[BoundaryRegion] | None = None):
         self.domain = domain
         self.range = domain.manifold.space(1, Orientation.STRAIGHT)
         self.weights = weights
-        self._impl = _core.TriskW(domain._impl, weights.value)
+        self.open = list(open or [])
+        self._impl = _core.TriskW(domain._impl, weights.value, [r._impl for r in self.open])
 
 
 class TriskPhi(BilinearOperator):
@@ -2223,6 +2230,9 @@ class TriskQ(BilinearOperator):
         3 or 5.
     weno_epsilon : float, default 1e-6
         The epsilon of the WENO smoothness weights.
+    open : list of declib.forms.BoundaryRegion, optional
+        The open faces (``GridMapping.twisted_on_primal``): ``Q`` is built on
+        the :class:`TriskW` with these faces.
     """
 
     def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
@@ -2230,7 +2240,7 @@ class TriskQ(BilinearOperator):
                  edge: QEdgeReconstruction = QEdgeReconstruction.CENTERED,
                  weights: TriskWeights = TriskWeights.METRIC, velocity: Form | None = None,
                  star: LinearOperator | None = None, apvm_c: float = 0.5, weno_order: int = 5,
-                 weno_epsilon: float = 1e-6):
+                 weno_epsilon: float = 1e-6, open: list[BoundaryRegion] | None = None):
         self.left = fluxes.manifold.space(0, Orientation.TWISTED)
         self.right = fluxes
         self.range = fluxes.manifold.space(1, Orientation.STRAIGHT)
@@ -2241,7 +2251,8 @@ class TriskQ(BilinearOperator):
         self._star = star
         self._impl = _core.TriskQ(fluxes._impl, scheme.value, wall_rule.value, edge.value, weights.value,
                                   velocity._impl if velocity is not None else None,
-                                  star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon)
+                                  star._impl if star is not None else None, apvm_c, weno_order, weno_epsilon,
+                                  [r._impl for r in (open or [])])
 
     def edge_values(self, q: Form) -> Form:
         """The edge values of ``q``, one per edge, in the layout of the straight 1-forms."""
@@ -2364,12 +2375,20 @@ class TriskWallClosure:
     """The wall closure of the TRiSK shallow water equations with ``GridMapping.twisted_on_primal``.
 
     Mirror of :cpp:class:`declib::TriskWallClosure`. The velocity's
-    wall-crossing values are held at zero; :meth:`set_wall_bernoulli`
-    writes the wall Bernoulli values ``B_w`` (the multipliers of that
-    constraint) into the natural data of ``B``, and
+    wall-crossing values are held at zero on the closed walls;
+    :meth:`set_wall_bernoulli` writes the wall Bernoulli values ``B_w`` (the
+    multipliers of that constraint) into the natural data of ``B``, and
     :meth:`wall_circulation_tendency` gives ``du_b/dt = -d_b B_w`` for the
     wall circulation ``u_b``, the velocity's natural data. Energy, mass,
     total circulation and potential vorticity compatibility are then exact.
+
+    On open faces the wall-crossing velocities are free, ``B_w`` is boundary
+    data (set it before :meth:`set_wall_bernoulli`, which keeps it, for
+    example with :meth:`set_radiation_bernoulli`), and the circulation
+    tendency gains the PV flux of the open edges (pass ``q``, ``F`` and
+    ``q_in`` to :meth:`wall_circulation_tendency`). Mass, energy and total
+    circulation then change only by boundary fluxes:
+    ``-sum F_out``, ``-sum B_w F_out`` and ``-sum q_w F_out``.
 
     Parameters
     ----------
@@ -2379,22 +2398,47 @@ class TriskWallClosure:
     star : LinearOperator, optional
         The Hodge star of the mass flux, checked when given: it must be
         diagonal (zero wall-crossing velocities then give zero wall flux).
+    open : list of declib.forms.BoundaryRegion, optional
+        The open faces.
     """
 
-    def __init__(self, velocity: FormSpace, star: LinearOperator | None = None):
+    def __init__(self, velocity: FormSpace, star: LinearOperator | None = None,
+                 open: list[BoundaryRegion] | None = None):
         self.velocity_space = velocity
         self.bernoulli_space = velocity.manifold.space(0, Orientation.STRAIGHT)
         self.wall_circulation_space = velocity.boundary_space()
-        self._impl = _core.TriskWallClosure(velocity._impl, star._impl if star is not None else None)
+        self.open = list(open or [])
+        self._impl = _core.TriskWallClosure(velocity._impl, star._impl if star is not None else None,
+                                            [r._impl for r in self.open])
 
     def set_wall_bernoulli(self, QF: Form, B: Form) -> None:
-        """Write ``B_w`` into the natural data of ``B`` so that ``Q F + dB`` vanishes on the wall-crossing edges."""
+        """Write ``B_w`` into the natural data of ``B`` on the closed walls, so that ``Q F + dB``
+        vanishes on their wall-crossing edges; the data on open edges are kept."""
         self._impl.set_wall_bernoulli(QF._impl, B._impl)
 
-    def wall_circulation_tendency(self, B: Form) -> Form:
-        """``du_b/dt = -d_b B_w``, a form of the velocity's boundary space."""
+    def set_radiation_bernoulli(self, F: Form, gravity: float, depth: float, B: Form) -> None:
+        """Write the radiation (Flather-type) values ``B_w = g H + F_out / lam`` on the open edges.
+
+        ``lam = |w| sqrt(g H) / g``, with ``H`` the external depth at rest.
+        The available energy ``E - g H M`` then cannot grow.
+        """
+        self._impl.set_radiation_bernoulli(F._impl, gravity, depth, B._impl)
+
+    def wall_circulation_tendency(self, B: Form, q: Form | None = None, F: Form | None = None,
+                                  q_in: Form | None = None) -> Form:
+        """``du_b/dt``, a form of the velocity's boundary space.
+
+        ``-d_b B_w``, plus with open faces the PV flux of the open edges:
+        each sends ``-q_w F_out / 2`` into the vorticity of the dual cells of
+        its two ends. ``q`` is the potential vorticity, ``F`` the flux and
+        ``q_in`` a twisted 0-form whose values at the boundary vertices are
+        the inflow potential vorticity; ``q_w`` is the mean of ``q_in`` at
+        the edge's ends where the flux enters, of ``q`` where it leaves.
+        """
         out = self.wall_circulation_space.zeros()
-        self._impl.wall_circulation_tendency(B._impl, out._impl)
+        self._impl.wall_circulation_tendency(B._impl, out._impl, q._impl if q is not None else None,
+                                             F._impl if F is not None else None,
+                                             q_in._impl if q_in is not None else None)
         return out
 
 

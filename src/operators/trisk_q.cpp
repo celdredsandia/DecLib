@@ -124,6 +124,7 @@ public:
             throw TypeError(std::string(who) + ": expected a space of " + to_string(want) + "s, got " +
                             to_string(t1_->type()) + "s");
         const TriskGrid g(*t1_, opt_.weights == TriskWeights::Metric, who);
+        require_open_supported(*t1_, opt_.open, who);
         const DiscreteManifold& M = t1_->manifold();
         s1_ = M.space(1, Orientation::Straight);
         t0_ = M.space(0, Orientation::Twisted);
@@ -594,7 +595,7 @@ private:
 
     void build_entries(const TriskGrid& g)
     {
-        const auto w = trisk_w_entries(*t1_, *s1_, opt_.weights == TriskWeights::Metric);
+        const auto w = trisk_w_entries(*t1_, *s1_, opt_.weights == TriskWeights::Metric, opt_.open);
         // Row cell -> index in edges_ (rows come in the same order as edges_).
         std::size_t n = 0;
         for (const TriskWEntry& we : w) {

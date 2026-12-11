@@ -686,6 +686,69 @@ against finite differences (``tests/test_trisk_closure.cpp``).
    ubt = closure.wall_circulation_tendency(B)
    ut = -(QF + r.pairing_adjoint()(d0(B)))
 
+**Open boundaries with** ``twisted_on_primal``. Faces listed as open (each
+a ``BoundaryRegion::face`` or ``BoundaryRegion::all``; periodic axes and
+labels throw a ``TypeError``) carry flux: the half dual edges that cross
+them hold a prognostic velocity and the primal wall edges a flux
+:math:`\tilde F_w`. Pass the same faces to ``TriskW::create(T1, weights,
+open)``, ``TriskQOptions::open`` and ``TriskWallClosure::create(S1, star,
+open)``. W reads the open wall edges like interior edges (Thuburn's cell
+rule over interior and open edges together); its rows on the closed wall
+edges of a corner cell read the open edges of that cell, and its rows on
+the extended boundary dual edges hold :math:`\pm 1/2` for each open edge at
+the boundary vertex. These weights are the unique local ones with
+:math:`W = -W^T` and exact budgets, and the interior weights do not change.
+
+On the open edges :math:`B_w` is boundary data, the port variable: set it
+in the natural data of :math:`B` (``Form::set_boundary_values``) or with
+``set_radiation_bernoulli(F, g, H, B)`` before ``set_wall_bernoulli``,
+which keeps it. The open form of ``wall_circulation_tendency(B, q, F,
+q_in)`` adds the PV flux of the open edges: each sends
+:math:`-q_w F^{out}_w / 2` into the vorticity of the dual cells of its two
+ends, where :math:`F^{out}_w` is the outward flux and :math:`q_w` the mean
+of the inflow data ``q_in`` at the two ends where the flux enters and of
+:math:`\tilde q` where it leaves. Then, exactly,
+
+.. math::
+
+   \partial_t \sum \tilde h = -\sum_w F^{out}_w, \qquad
+   \partial_t E = -\sum_w B_w F^{out}_w, \qquad
+   \partial_t \sum du = -\sum_w q_w F^{out}_w,
+
+and :math:`\tilde q = 1` stays 1 on every dual cell with inflow data 1.
+The radiation (Flather-type) condition
+:math:`B_w = gH + F^{out}_w / \lambda_w`, :math:`\lambda_w = |w|\sqrt{gH}/g`,
+lets an outgoing long wave leave without reflection at normal incidence and
+gives :math:`\partial_t (E - gH \sum \tilde h) = -\sum_w (F^{out}_w)^2 / \lambda_w \le 0`.
+In the study behind it (``tools/studies/trisk-open-boundaries``) a Kelvin
+wave leaving a channel leaves :math:`3 \cdot 10^{-5}` of its energy behind
+at 32 cells per unit length, and an obliquely incident hump reflects
+:math:`6 \cdot 10^{-4}`. ``straight_on_primal`` with open faces is not
+implemented yet (``TypeError``). ``tests/test_trisk_open.cpp`` checks the
+antisymmetry, the three budgets, PV compatibility and the radiation
+inequality on channels, boxes, corners, all-open boxes and stretched grids.
+
+.. code-block:: cpp
+
+   std::vector<BoundaryRegion> open{BoundaryRegion::face(0, Side::High)};
+   auto W = TriskW::create(T1, TriskWeights::Metric, open);
+   TriskQOptions qo;
+   qo.open = open;
+   auto Q = TriskQ::create(T1, qo);
+   auto closure = TriskWallClosure::create(S1, MF->star(), open);
+   closure->set_radiation_bernoulli(F, g, H, B);      // B_w on the open edges
+   closure->set_wall_bernoulli(QF, B);                // closed walls, keeps the open data
+   Form ubt = closure->wall_circulation_tendency(B, q, F, q_in);
+
+.. code-block:: python
+
+   open_ = [dl.BoundaryRegion.face(0, dl.Side.HIGH)]
+   W, Q = dl.TriskW(T1, open=open_), dl.TriskQ(T1, open=open_)
+   closure = dl.TriskWallClosure(S1, MF.star(), open=open_)
+   closure.set_radiation_bernoulli(F, g, H, B)
+   closure.set_wall_bernoulli(QF, B)
+   ubt = closure.wall_circulation_tendency(B, q, F, q_in)
+
 **The shallow water equations.**
 :download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`
 (and :download:`trisk_shallow_water.py <../../examples/trisk_shallow_water.py>`)

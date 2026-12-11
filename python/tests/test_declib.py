@@ -605,6 +605,67 @@ def test_trisk_shallow_water_energy_and_ratio(mapping, boundary):
             assert ubt.space.type == S1.boundary_space().type
 
 
+def test_trisk_open_boundaries():
+    """twisted_on_primal with an open face: mass, energy and PV compatibility with radiation data."""
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), dl.GridMapping.twisted_on_primal())
+    S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
+    T0, T1, T2 = (M.space(k, dl.Orientation.TWISTED) for k in range(3))
+    right = dl.BoundaryRegion.face(0, dl.Side.HIGH)
+    closure = dl.TriskWallClosure(S1, open=[right])
+    assert len(closure.open) == 1
+    R, Q, W = dl.TriskR(T2), dl.TriskQ(T1, open=[right]), dl.TriskW(T1, open=[right])
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    meas = dl.trisk_cell_measures(T2)
+    h = random_form(T2, 1)
+    h.vec.scale(0.2)
+    h.vec.shift(1.0)
+    h.vec.pointwiseMult(h.vec, meas.vec)
+    u = random_form(S1, 2)
+    for face in (dl.BoundaryRegion.face(0, dl.Side.LOW), dl.BoundaryRegion.face(1, dl.Side.LOW),
+                 dl.BoundaryRegion.face(1, dl.Side.HIGH)):
+        idx = T1.boundary_indices(face).getIndices()
+        u.vec.setValues(idx, np.zeros(len(idx)))
+    u.vec.assemble()
+    u.set_boundary_values(random_form(S1.boundary_space(), 3))
+    # f with q = 1 everywhere.
+    d1 = dl.ExteriorDerivative(S1)
+    f = R(h)
+    f -= d1(u)
+    eta = d1(u)
+    eta += f
+    q = dl.trisk_potential_vorticity(eta, h, R)
+    one = T0.zeros().fill(1.0)
+    assert (q - one).norm("max") < 1e-12
+    F = MF(h, u)
+    kg = K(u)
+    kg.axpy(1.3, h)
+    B = S0.zeros()
+    B.vec.pointwiseDivide(kg.vec, meas.vec)
+    QF = Q(q, F)
+    assert (QF - W(F)).norm("max") < 1e-13
+    closure.set_radiation_bernoulli(F, 1.3, 0.9, B)
+    closure.set_wall_bernoulli(QF, B)
+    ht = -dl.ExteriorDerivative(T1)(F)
+    ut = -(QF + dl.ExteriorDerivative(S0)(B))
+    ubt = closure.wall_circulation_tendency(B, q, F, one)
+    # Radiation: d/dt (E - g H M) <= 0.
+    dEa = B.vec.dot(ht.vec) + dl.TopologicalPairing(S1)(ut, F) - 1.3 * 0.9 * ht.vec.sum()
+    assert dEa < -1e-6
+    # PV compatibility on every dual cell (closed wall-crossing velocities held at zero).
+    for face in (dl.BoundaryRegion.face(0, dl.Side.LOW), dl.BoundaryRegion.face(1, dl.Side.LOW),
+                 dl.BoundaryRegion.face(1, dl.Side.HIGH)):
+        idx = T1.boundary_indices(face).getIndices()
+        ut.vec.setValues(idx, np.zeros(len(idx)))
+    ut.vec.assemble()
+    ut.set_boundary_values(ubt)
+    assert (d1(ut) - R(ht)).norm("max") < 1e-11
+    with pytest.raises(TypeError):
+        closure.wall_circulation_tendency(B, q)
+    with pytest.raises(TypeError):
+        dl.TriskW(M.space(1, dl.Orientation.TWISTED), open=[dl.BoundaryRegion.face(2, dl.Side.LOW)])
+
+
 def _measures(V):
     """The measures of the n-cells of an n-form space (diagonal star of the constant 0-form 1)."""
     P = dl.HodgeStar(V).range

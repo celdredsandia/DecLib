@@ -683,7 +683,12 @@ a recommendation: the boundary data of F̃, q̃ and B on an open
 Results (step 5): `tools/studies/trisk-open-boundaries/FINDINGS.md`; all
 four balance laws hold exactly in both mappings, with explicit boundary
 weights of W, and the Flather-type radiation conditions are energy
-stable (summary in J.3 under step 5).
+stable (summary in J.3 under step 5). In the library: open faces with
+`twisted_on_primal` (`TriskW::create(T1, w, open)`, `TriskQOptions::open`,
+`TriskWallClosure::create(S1, star, open)` with
+`set_radiation_bernoulli` and the open `wall_circulation_tendency`;
+`tests/test_trisk_open.cpp`); `straight_on_primal` with open faces
+(flux slots as natural data of F̃, B*) follows.
 
 ## H. Kinetic energy and the Hollingsworth instability
 
