@@ -1,6 +1,6 @@
 # Extrusion reconstructions: findings
 
-The comparison study of `TODO-extrusion-reconstructions.md` (section J).
+The comparison study of `plans/TODO-extrusion-reconstructions.md` (section J).
 Each step of the plan adds its schemes here. Raw outputs are in `results/`,
 produced by `run_baseline.sh` on an optimized build
 (`-DCMAKE_BUILD_TYPE=Release`, one rank per run, `OMP_NUM_THREADS=1`);

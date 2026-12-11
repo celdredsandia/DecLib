@@ -17,6 +17,11 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 - `TODO.md` lists the remaining work. Read it before starting a feature,
   and update it in the same pull request when you finish, start or discover
   an item.
+- Implementation plans live in `plans/` as `plans/TODO-<topic>.md`, one
+  file per plan. Put every new plan there, never at the repository root or
+  under `docs/`; the docs build does not read `plans/`, so a plan never
+  needs to pass the strict docs build. A plan's last step deletes its file
+  and moves what is left into `TODO.md`.
 
 ## Layout
 
@@ -47,6 +52,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `tests/`, `python/tests/` | GoogleTest and pytest suites |
 | `examples/` | Quickstarts, run as tests and included in the docs |
 | `cmake/` | `DecLibConfig.cmake.in`; `tests/package/` builds a separate project against it |
+| `plans/` | Implementation plans (`TODO-<topic>.md`); not part of the docs build |
 | `docs/` | Sphinx sources; `docs/theory/` holds background theory pages (Markdown), `docs/design/` the original design document |
 
 ## Build and test
