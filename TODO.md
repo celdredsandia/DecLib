@@ -530,16 +530,24 @@ uniform states on mapped grids are kept to round-off, with limiters that
 respect the balance, and a documented way to set discrete equilibria (the
 de Rham map of a continuous rest state is not one, which is why
 GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
-reconstruction). Its section N defaults are the working decisions. Step 1
-is in: offset references (`ReferenceState` with centered faces of order 2)
-on `InteriorProduct` and `LieDerivative`, the study driver
-`tests/well_balanced_study.cpp` and the shallow water results in
-`tools/studies/well-balanced-weno/`. Not yet: the ratio form and supplied
-face values (step 2), centered faces of order 4 and 6 (step 3), face
-bounds and ratio bounds with a reference (step 4), mapped grids (step 5),
-Lie derivatives with a reference on forms with cut cells or with the
-adjoint fiber term, and a fused kernel if the cost of the second
-interior product matters (it doubles the cost of a light rule in 1D).
+reconstruction). Its section N defaults are the working decisions. Steps 1
+and 2 are in: offset references (`ReferenceState` with centered faces of
+order 2) on `InteriorProduct` and `LieDerivative`, ratio references
+(`ReferenceState::carrier` with a `MixingRatio`) and supplied face values
+(`ReferenceFace::Supplied`, `n`-forms), the study driver
+`tests/well_balanced_study.cpp` with shallow water, thermal shallow water
+and hydrostatic columns, the results in `tools/studies/well-balanced-weno/`
+and `examples/hydrostatic_balance`. Not yet: centered faces of order 4 and
+6 (step 3), face bounds and ratio bounds with a reference (step 4; a ratio
+reference ignores `ExtrusionOptions::ratio_bounds` and refuses finite
+bounds), mapped grids (step 5; supplied faces of an offset reference throw
+on mapped geometries), Lie derivatives with a reference on forms with cut
+cells or with the adjoint fiber term, supplied faces on forms with cut
+cells, a moving (time-dependent) Euler test in the study, and a fused
+kernel if the cost of the second interior product matters (it doubles the
+cost of a light rule in 1D). The multi-resolution weights of the block
+stencils are not scale invariant (`tau / (beta + eps)` has degree 2), so
+on blocks only the reference itself, not its ratio family, is exact.
 
 - With velocity order 4 the product u^b α̂_b is averaged to fourth order,
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order

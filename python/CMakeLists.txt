@@ -28,6 +28,8 @@ if(DECLIB_BUILD_TESTS)
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/nonlinear_poisson.py)
   add_test(NAME example_explicit_advection_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/explicit_advection.py)
+  add_test(NAME example_hydrostatic_balance_py
+           COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/hydrostatic_balance.py)
   add_test(NAME example_checkpoint_py
            COMMAND ${Python_EXECUTABLE} ${PROJECT_SOURCE_DIR}/examples/checkpoint.py
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -39,7 +41,7 @@ if(DECLIB_BUILD_TESTS)
   set_tests_properties(example_plot_checkpoint_py PROPERTIES FIXTURES_REQUIRED heat_h5)
   set_tests_properties(python_tests example_quickstart_py example_mixed_poisson_py example_nonlinear_poisson_py
                        example_curvilinear_mixed_poisson_py example_mgd_cross_paired_poisson_py
-                       example_explicit_advection_py
+                       example_explicit_advection_py example_hydrostatic_balance_py
                        example_checkpoint_py example_plot_checkpoint_py PROPERTIES
                        ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}:$ENV{PYTHONPATH};OMP_NUM_THREADS=1")
 endif()
