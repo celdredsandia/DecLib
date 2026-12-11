@@ -198,11 +198,27 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_collocation_metric.cpp``
+   The metric stencils and tensor materials of the collocation star:
+   ``MetricStencil::Collocated`` and ``MetricStencil::Split`` with
+   :math:`\star\star = \pm 1`, the transpose, the cross pairing turning the
+   star into the mass matrix (symmetric, positive), ``mass()`` against the
+   ``Mass`` star and a matrix different from ``Averaged`` with two or more
+   components, on the perturbed map with periodic axes and with walls (1D–3D,
+   both mappings and orientations); positive mass matrices (Lanczos estimate)
+   and :math:`\star\star = \pm 1` on the strong shear where ``Averaged`` is
+   refused; the rates of all three stencils for 2D 1-forms in both directions
+   (periodic at the order, walls at 2 and 3) and of :math:`(\Delta + 1)u = f`;
+   every stencil and both variants with the pulled-back tensor of an affine
+   map equal to the star of its image (periodic and walls, both orientations
+   and readings); smooth full and diagonal tensors at the order. A disabled
+   test (``CollocationMetric.DISABLED_Rates3D``, run with
+   ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs.
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
    periodic grids and with walls: the option defaults and names; the type
-   errors (orders, ``sparse_from`` dual, ``MetricStencil::Collocated``,
-   tensor materials, the shifted layouts, too few cells on periodic and
+   errors (orders, ``sparse_from`` dual, a tensor material on 0-forms,
+   the shifted layouts, too few cells on periodic and
    bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
    other options, the boundary star); the ``Mass`` variant equal to
    ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an

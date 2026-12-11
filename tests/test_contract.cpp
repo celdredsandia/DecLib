@@ -684,6 +684,7 @@ TEST(Contract, CollocationHodgeStars)
     // neither assemblable), with and without a scalar material, the
     // codifferential and Hodge Laplacian built from them, a bundle-valued
     // star and the cross pairing (assembled). 3D at order 4, the stars only.
+    // Then the other metric stencils with tensor materials.
     const auto coef = [](std::span<const Real> x, std::span<Real> v) {
         Real s = 2;
         for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
@@ -787,6 +788,60 @@ TEST(Contract, CollocationHodgeStars)
                             }
                     }
                 }
+    // The Collocated and Split metric stencils on the perturbed periodic map
+    // (2D at orders 4 and 6, 3D at order 4), both variants: the stars, with a
+    // smooth full tensor on 1-forms (or 2-forms in 3D, the flux reading), and
+    // the Hodge Laplacian (2D).
+    for (int n = 2; n <= 3; ++n)
+        for (int order : {4, 6}) {
+            if (n == 3 && order == 6) continue;
+            const auto& m = GridMapping::straight_on_primal();
+            const int sw = order / 2 - 1;
+            const PetscInt N = std::max<PetscInt>(order, std::min(size, 2) * sw);
+            const test::mapped::Perturbed pm{n, 0.06};
+            const auto M = test::mapped::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                o.map = pm.map();
+                o.jacobian = pm.jacobian();
+            }, {N, N, N}, m, sw);
+            const int nt = n * (n + 1) / 2;
+            const auto tensor = [n](std::span<const Real> x, std::span<Real> v) {
+                const Real s = 0.3 * std::sin(2 * test::pi * x[0]);
+                std::size_t c = 0;
+                for (int a = 0; a < n; ++a)
+                    for (int b = a; b < n; ++b) v[c++] = a == b ? 2 + s + 0.2 * a : 0.1 * (a + b) * std::cos(2 * test::pi * x[1]);
+            };
+            for (auto st : {MetricStencil::Collocated, MetricStencil::Split})
+                for (auto v : {CollocationVariant::Mass, CollocationVariant::CrossPaired}) {
+                    const HodgeOptions h = HodgeOptions::collocation(order, v, st);
+                    const std::string name = std::string("collocation") + std::to_string(order) +
+                                             (st == MetricStencil::Collocated ? " collocated" : " split") +
+                                             (v == CollocationVariant::Mass ? " mass" : " cross");
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto V = M->space(k, o);
+                            const auto L = [&](const char* op) { return label(n, m, true, kname(op, k, o) + " " + name); };
+                            const auto S = HodgeStar::create(V, h);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(S, L("star"), c);
+                            const int ds = o == Orientation::Straight ? k : n - k;
+                            if (ds == n - 1 && n - 1 >= 1) {
+                                MaterialOptions mo;
+                                mo.reading = FieldKind::NMinusOneForm;
+                                const auto K = Material::from_function(M->geometry_ptr(), tensor, nt, mo);
+                                const auto SK = HodgeStar::create(V, h, K);
+                                c.assembled = SK->is_sparse();
+                                check_linear_contract(SK, L("tensor star"), c);
+                            }
+                            if (n == 3) continue;
+                            test::ContractOptions solve;
+                            solve.assembled = false;
+                            solve.tol = 1e-8;
+                            check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
+                        }
+                }
+        }
 }
 
 TEST(Contract, DiscreteGeometricHodgeStars)

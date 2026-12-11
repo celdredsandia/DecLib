@@ -83,10 +83,12 @@ struct Entry {
     bool diag = false;
 };
 
+} // namespace
+
 // kappa_AB: sqrt(g) det(g^{-1}[A, B]) with the material inside (a scalar
 // multiplies it; a diagonal tensor acts on the physical proxy of the
 // source forms, as in galerkin_star()).
-Real kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy, unsigned A, unsigned B)
+Real metric_kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy, unsigned A, unsigned B)
 {
     const unsigned all = (1u << n) - 1u;
     const Real adet = std::abs(stag::detail::minor_det(J, n, all, all));
@@ -120,8 +122,6 @@ Real kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy
     const Real k = stag::detail::minor_det(gi, n, A, B) * adet;
     return w ? k * w[0] : k;
 }
-
-} // namespace
 
 Positivity check_positivity(Mat M)
 {
@@ -424,7 +424,7 @@ Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex sourc
         const std::size_t b = static_cast<std::size_t>(e.box);
         const Real* Jb = &J[b * n * n];
         const Real* wb = material ? &mat[b * static_cast<std::size_t>(nmat)] : nullptr;
-        Real v = e.coef * kappa(Jb, n, wb, tensor, proxy, e.A, e.B);
+        Real v = e.coef * metric_kappa(Jb, n, wb, tensor, proxy, e.A, e.B);
         if (e.diag)
             v *= stag::detail::volume_element(Jb, n, e.A) / stag::detail::volume_element(Jb, n, all & ~e.A);
         if (v == 0) continue;

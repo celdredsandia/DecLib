@@ -175,17 +175,20 @@ enum class HodgeScheme {
      * 13 at order 6), so it is exactly linear.
      * CollocationVariant::Mass is the star \f$s M\f$ itself, whose range
      * side holds norm-weighted values; on rectilinear geometries and
-     * orthogonal maps it is HighOrderVariant::Sbp.
+     * orthogonal maps it is HighOrderVariant::Sbp (with MetricStencil::Averaged).
      *
      * The metric is on the primal side: the primal-sourced direction is
      * the one above and the dual-sourced one its inverse times
      * \f$(-1)^{k(n-k)}\f$, a CG solve with \f$M\f$
      * (HodgeOptions::sparse_from set to Complex::Dual throws TypeError).
      * Stars of 0-forms have a diagonal \f$M\f$. Scalar materials
-     * multiply \f$\kappa\f$ at the points (a piecewise-constant one as
-     * the mean of the primal \f$n\f$-cells that meet at the point);
-     * tensor materials are not implemented yet. The dual vertices must be
-     * the reference centres.
+     * multiply \f$\kappa\f$ at the points; diagonal and full tensors act
+     * on the proxy of their reading as in HodgeScheme::MetricAveraged
+     * (\f$J^{-1} K J^{-T} \det J\f$ on 1-form proxies,
+     * \f$J^T K J / \det J\f$ on fluxes; a diagonal tensor along the grid
+     * lines on an orthogonal map). A piecewise-constant material is read as
+     * the mean of the primal \f$n\f$-cells that meet at the point. The
+     * dual vertices must be the reference centres.
      *
      * Walls: non-periodic axes need the UniformPrimal or UniformDual
      * layout and at least 10 cells at order 4, 14 (UniformPrimal) or 19
@@ -312,7 +315,7 @@ enum class CollocationVariant {
      * sparse from the primal complex, its inverse a CG solve. Its dual
      * cochains are norm-weighted values (\f$P^T\f$ applied to dual cell
      * integrals), not cell integrals. On rectilinear geometries and
-     * orthogonal maps it is HighOrderVariant::Sbp.
+     * orthogonal maps it is HighOrderVariant::Sbp (with MetricStencil::Averaged).
      */
     Mass
 };
@@ -334,8 +337,26 @@ enum class MetricStencil {
      * eigenvalue) and throws TypeError when it fails.
      */
     Averaged,
-    /// Every component interpolated to common points; positive definite on every valid map. Not implemented yet.
-    Collocated
+    /**
+     * \f$T = \frac1m \sum_A E_A^T \kappa(x_A) E_A\f$ (in the adjoint of
+     * the quadrature norms), where \f$E_A\f$ brings all \f$m\f$
+     * components to the points of component \f$A\f$ (its own untouched,
+     * the others by the midpoint interpolation). Each term is positive
+     * semidefinite and they have no common null vector, so the star is
+     * positive definite on every valid map, with no check. Its diagonal
+     * blocks are interpolated too (also on rectilinear geometries), and it
+     * damps the highest grid modes: on a Cartesian grid the smallest
+     * eigenvalue of \f$T\f$ is \f$1/m\f$.
+     */
+    Collocated,
+    /**
+     * \f$\kappa = \mathrm{diag}(s)/m + \kappa_r\f$ with
+     * \f$s_A = 1/(\kappa^{-1})_{AA}\f$: the diagonal part at each
+     * component's own points as in Averaged, the rest
+     * \f$\kappa_r\f$ (positive semidefinite) as in Collocated. Positive
+     * definite on every valid map, with less damping than Collocated.
+     */
+    Split
 };
 
 /**
@@ -582,14 +603,15 @@ public:
      *         width below `order / 2 - 1`; for HodgeScheme::Collocation
      *         with an order other than 4 or 6, a geometry other than a
      *         rectilinear or structured mapped one, DualPlacement::Barycentric,
-     *         MetricStencil::Collocated (not implemented yet), a tensor
-     *         material (not implemented yet), a periodic axis of fewer than
+     *         a tensor material whose reading does not apply to the
+     *         degree (as for the other schemes), a periodic axis of fewer than
      *         `order` cells, a non-periodic axis with a shifted layout or
      *         fewer cells than its wall tables need (10; 14 or 19), a
      *         topology stencil width of 0 with walls, HodgeOptions::sparse_from set to
      *         Complex::Dual, and when the mass matrix of
      *         MetricStencil::Averaged fails the positivity check (a too
-     *         skewed grid).
+     *         skewed grid; MetricStencil::Collocated and
+     *         MetricStencil::Split need no check).
      */
     [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain, HodgeOptions options = {},
                                                                  MaterialPtr material = nullptr);

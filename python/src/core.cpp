@@ -126,6 +126,8 @@ HodgeOptions hodge_options(const py::dict& d)
             o.metric_stencil = MetricStencil::Averaged;
         else if (c == "collocated")
             o.metric_stencil = MetricStencil::Collocated;
+        else if (c == "split")
+            o.metric_stencil = MetricStencil::Split;
         else
             throw py::value_error("unknown metric stencil " + c);
     }

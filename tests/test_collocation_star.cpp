@@ -173,17 +173,15 @@ TEST(CollocationStar, TypeErrors)
         h.collocation_variant = CollocationVariant::Mass;
         EXPECT_THROW((void)HodgeStar::create(V, h), TypeError);
     }
-    // The collocated metric stencil and tensor materials are not implemented yet.
-    EXPECT_THROW((void)HodgeStar::create(
-                     V, HodgeOptions::collocation(4, CollocationVariant::CrossPaired, MetricStencil::Collocated)),
-                 TypeError);
+    // A tensor material applies to the stars of 1-forms only (here 0-forms).
     {
         const auto geo = M->geometry().shared_from_this();
         const auto tensor = Material::from_function(geo, [](std::span<const Real>, std::span<Real> v) {
             v[0] = 1;
             v[1] = 2;
         }, 2);
-        EXPECT_THROW((void)HodgeStar::create(V, HodgeOptions::collocation(), tensor), TypeError);
+        EXPECT_THROW((void)HodgeStar::create(M->space(0, Orientation::Straight), HodgeOptions::collocation(), tensor),
+                     TypeError);
     }
     // Bounded axes: the uniform layouts from the cell counts of the wall
     // tables (10 at order 4; 14 and 19 at order 6), not the shifted layouts.

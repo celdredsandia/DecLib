@@ -178,9 +178,8 @@ one interpolation along each of two axes, the midpoint stencils
 Step 1 found a third form with the positivity of `Collocated` and less of
 its damping (`'split'` in the study: `kappa = diag(s)/m + kappa_r` with
 `s_A = 1/(kappa^{-1})_AA`, the first part at each component's own points
-and only `kappa_r` collocated). It is not part of the decided options; step
-4 measures it at walls and asks Chris whether it replaces `Collocated` or
-joins it (J, open after step 1).
+and only `kappa_r` collocated). Chris decided in step 4 that it joins
+the other two as `MetricStencil::Split`.
 
 ### B.4 What each side holds
 
@@ -700,7 +699,34 @@ Each step is its own pull request on a new branch, started on Chris's go:
      term in the natural data the star writes; `codifferential()` keeps the
      weak form (J.12).
 4. **`Collocated` stencil and tensor materials** (H.5, H.7), with the
-   `'split'` form of B.3 measured next to it at walls and in 3D.
+   `'split'` form of B.3 measured next to it at walls and in 3D. **Done.**
+   As built:
+   - `MetricStencil::Collocated` and `MetricStencil::Split` (Chris: Split
+     joins as a third stencil). Each row of `T` is assembled from the rows
+     of the interpolations, using that they are adjoint in the norms
+     (`H_A I_AB = (H_B I_BA)^T`), so `H T` equals
+     `(1/m) sum_A E_A^T H_A kappa E_A` exactly; Split puts `s_A / m` at the
+     own points and collocates `kappa_r = kappa - diag(s)/m`. Both run on
+     every geometry with two or more components (their diagonal blocks are
+     interpolated too, so they are not the `Sbp` star on rectilinear grids).
+     No positivity check; the `Averaged` error message points to them.
+   - Tensor materials on the proxies of the metric-averaged star (the
+     `kappa` of `metric_averaged.cpp` is shared as `metric_kappa()`; the
+     proxy rule as `material_proxy()`); a full tensor turns on the cross
+     terms on every geometry, a diagonal one on an orthogonal map acts along
+     the grid lines. Piecewise-constant tensors average the matrices of the
+     cells meeting at a point.
+   - Measured (`tests/test_collocation_metric.cpp`, 2D 1-forms, both
+     directions; errors at the finer grid): periodic order 4 Averaged
+     1.4-1.7e-4, Collocated 2.7-2.8e-4, Split 1.6-1.8e-4, rates 3.85-3.93;
+     order 6 7.9-8.1e-7, 1.1-1.2e-6, 6.8-7.1e-7, rates 5.76-5.88; walls
+     order 4 rates 1.71-2.18 and order 6 2.83-3.11, the three close. 3D
+     (12 to 24 cells, `DISABLED_Rates3D`): order 4 1-forms 4.9e-4, 1.0e-3,
+     7.6e-4 (rates 3.77-3.83), 2-forms 3.56-3.74; order 6 1-forms 5.30,
+     5.50, 5.49 (5.1e-5, 8.3e-5, 6.7e-5); walls order 4 1.73-2.17. On the strong shear where `Averaged` is refused,
+     the scaled mass matrices of the other two have smallest eigenvalues
+     9e-3 (2D) and 8e-4 (3D). A smooth full tensor keeps the order (3.61 to
+     3.85 at 16 to 32 cells, 5.72 to 5.93 at 32 to 64).
 5. **Boundary star, fast paths, wrap-up.** G.1, F.5, the theory page and
    comparison tables, the `Sbp` docs (G.4), `TODO.md`; delete this file.
 
@@ -751,13 +777,10 @@ recommended option; the sections above describe them.
 
 Open after steps 1 and 2, to be put to Chris in the step that needs them:
 
-- **Bounded pairing solves (step 3):** E.2 now uses the fixed polynomial
-  on bounded axes too, the choice of J.4 carried over, since step 1 found
-  it converges with the wall rows. The alternative is a banded LU along
-  pencils from the start.
-- **A third metric stencil (step 4):** whether the `'split'` form of B.3
-  replaces `Collocated`, joins it as a third `MetricStencil`, or is left
-  out. It has the same positivity and stencil, and less damping.
+- **Bounded pairing solves (step 3):** decided by Chris: the fixed
+  Chebyshev polynomial on bounded axes too (E.2).
+- **A third metric stencil (step 4):** decided by Chris on 2026-12-10:
+  the `'split'` form joins as `MetricStencil::Split`.
 - **1-form problems at walls:** they converge at the order of the wall
   rows (2 / 3), as for `Sbp`. Accepted as the scheme's documented rate
   unless a fix is found for the `Sbp` item of `TODO.md`.

@@ -236,7 +236,7 @@ class HodgeScheme(enum.Enum):
     staggered points of the cells (cross terms through midpoint interpolations), and a metric-free
     pairing of deconvolutions that turns its mass matrix into a star between cell integrals on both
     complexes. The high-order form of :attr:`METRIC_AVERAGED`; on rectilinear grids and orthogonal maps
-    its mass matrix is the star of :attr:`HighOrderVariant.SBP`. Non-periodic axes need the
+    its mass matrix with the averaged metric stencil is the star of :attr:`HighOrderVariant.SBP`. Non-periodic axes need the
     ``uniform_primal`` or ``uniform_dual`` layout and at least 10 cells (order 4), 14 or 19 (order 6);
     the forward star writes the natural data of its result there, also on the edges and corners of the
     box (wall rows of order 2 and 3). See :class:`CollocationVariant` and :class:`MetricStencil`."""
@@ -282,8 +282,8 @@ class CollocationVariant(enum.Enum):
     MASS = "mass"
     """The mass star :math:`D M` (sparse, symmetric positive definite up to the pairing signs) and its
     inverse, a Krylov solve. Its dual-hosted values are pairing-weighted, :math:`P^T` times the dual
-    cell integrals, to the order. On rectilinear grids and orthogonal maps it is the star of
-    :attr:`HighOrderVariant.SBP`."""
+    cell integrals, to the order. On rectilinear grids and orthogonal maps, with
+    :attr:`MetricStencil.AVERAGED`, it is the star of :attr:`HighOrderVariant.SBP`."""
 
 
 class MetricStencil(enum.Enum):
@@ -297,7 +297,12 @@ class MetricStencil(enum.Enum):
     is built (``TypeError`` otherwise)."""
     COLLOCATED = "collocated"
     """All components are interpolated to the points of each component and the full metric applied
-    there: positive definite on every valid map. Not implemented yet (raises ``TypeError``)."""
+    there, averaged over the components: positive definite on every valid map, with no check. It also
+    interpolates the diagonal blocks and damps the highest grid modes."""
+    SPLIT = "split"
+    """The metric split into a diagonal part, applied at each component's own points, and a positive
+    semidefinite rest, applied as in :attr:`COLLOCATED`: positive definite on every valid map, with less
+    damping than :attr:`COLLOCATED`."""
 
 
 @dataclasses.dataclass

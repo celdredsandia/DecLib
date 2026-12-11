@@ -1483,7 +1483,7 @@ def test_collocation_star():
         with pytest.raises(TypeError):
             dl.HodgeStar(V, hm).cross_pairing()
     V = M.space(1, dl.Orientation.STRAIGHT)
-    # Orders 4 and 6 only, the metric on the primal complex, no collocated stencil yet.
+    # Orders 4 and 6 only, the metric on the primal complex.
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions.collocation(2))
     dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 is enough
@@ -1493,8 +1493,23 @@ def test_collocation_star():
                      dl.HodgeOptions.collocation(6))
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions(dl.HodgeScheme.COLLOCATION, sparse_from=(None, dl.Complex.DUAL, None, None)))
-    with pytest.raises(TypeError):
-        dl.HodgeStar(V, dl.HodgeOptions.collocation(4, stencil=dl.MetricStencil.COLLOCATED))
+    # The other metric stencils: star star = -1 on 1-forms, symmetric and
+    # positive in the cross pairing, and another matrix than Averaged.
+    x, b = random_form(V), random_form(V, 3)
+    for st in (dl.MetricStencil.COLLOCATED, dl.MetricStencil.SPLIT):
+        hs = dl.HodgeOptions.collocation(4, stencil=st)
+        hs.inverse_rtol = 1e-14
+        assert hs.metric_stencil == st
+        s = dl.HodgeStar(V, hs)
+        y = dl.HodgeStar(s.range, hs)(s(x))
+        y.axpy(1.0, x)
+        assert y.norm("max") < 1e-9
+        P = dl.CrossPairing(V, hs)
+        assert P(x, s(b)) == pytest.approx(P(b, s(x)), rel=1e-9, abs=1e-12)
+        assert P(x, s(x)) > 0
+        d = s(x)
+        d -= dl.HodgeStar(V, h)(x)
+        assert d.norm("max") > 1e-6
     # Walls: at least 10 cells at order 4 (UniformPrimal); the star writes
     # the natural data of its result (also on the corners), so star star = 1
     # and the pairing stays symmetric.
@@ -2085,6 +2100,22 @@ def test_full_tensor_material():
         dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL, w)
     with pytest.raises(TypeError):
         dl.Material.from_function(R.geometry, lambda x, y: (1.0, 0.0, 1.0, 2.0), components=4)
+    # The collocation star, every metric stencil and both variants, on a periodic grid.
+    tp = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC)
+    R = dl.DiscreteManifold(tp, dl.AnalyticGeometry(tp, lambda xi: xi, orthogonal=True))
+    X = dl.DiscreteManifold(tp, dl.AnalyticGeometry(tp, lambda xi: xi @ A.T,
+                                                   jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    w = dl.Material.from_function(R.geometry, lambda x, y: (K[0, 0], K[0, 1], K[1, 1]), components=3)
+    for st in dl.MetricStencil:
+        for v in dl.CollocationVariant:
+            h = dl.HodgeOptions.collocation(4, v, st)
+            sx = dl.HodgeStar(X.space(1, dl.Orientation.STRAIGHT), h)
+            sr = dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), h, w)
+            a = random_form(sx.domain)
+            ar = sr.domain.zeros()
+            ar.vec.setArray(a.vec.getArray())
+            yx, yr = sx(a), sr(ar)
+            assert np.max(np.abs(yx.vec.getArray() - yr.vec.getArray())) < 1e-10 * yx.norm("max")
 
 
 def test_curved_boundary_hodge_star():
