@@ -749,10 +749,39 @@ enum class ReferenceFace {
  * linear reconstructions and the scale-invariant WENO weights; the deviation is zero at \f$c = 0\f$ for every
  * rule). A rest state of a model whose balance asks for a face ratio (a stratified atmosphere, the buoyancy of
  * thermal shallow water) is balanced when that ratio is \f$\sigma_{\mathrm{ref},f}\f$, whatever face densities
- * the scheme gives the carrier. The ratio is not limited yet: ExtrusionOptions::ratio_bounds is not read, and
- * finite bounds of the MixingRatio are refused. The exterior values of \f$w\f$ are those of \f$\alpha\f$
+ * the scheme gives the carrier. With both bounds of the MixingRatio infinite the ratio is not limited
+ * (ExtrusionOptions::ratio_bounds is not read; unlike a mixing ratio without a reference, so that the default
+ * keeps the scheme's order). The exterior values of \f$w\f$ are those of \f$\alpha\f$
  * minus \f$\sigma_{\mathrm{ref}}\rho\f$ from the exterior values of the three other forms, which must then
  * have them.
+ *
+ * **Limiters with a reference** (\f$n\f$-forms on pencils, without cut cells). The limiters bound the face
+ * values of the total, not of the deviation, and their low-order values are balanced:
+ *
+ * - FaceBound::Positive with an offset reference: the low-order value is the upwind deviation carried to the
+ *   face, \f$a_L = r_f + w_u\f$, clamped into \f$[0, \kappa\, a_u]\f$ (\f$a_u = \alpha_u\f$ the upwind
+ *   total density), and the face value \f$r_f + \hat w_f\f$ is blended toward it by the largest
+ *   \f$\theta \in [0, 1]\f$ that keeps it in that interval. With \f$\alpha_{\mathrm{ref}} = -b\f$ (a lake
+ *   over the bottom \f$b\f$) this is the hydrostatic reconstruction of Audusse et al. (SIAM J. Sci. Comput.,
+ *   2004), \f$h_L = \max(0, \eta_u - b_f)\f$. The positivity proof of FaceBound only uses
+ *   \f$0 \le \hat a_f \le \kappa\, a_u\f$, so it stands; at an equilibrium nothing is blended unless the clamp
+ *   acts (a face above the water). The upwind reconstruction is limited too, since \f$r_f + w_u\f$ need not
+ *   lie in the bounds.
+ * - Bounds of a ratio reference (a finite MixingRatio::lower or MixingRatio::upper turns them on, with the
+ *   RatioBounds of the scheme): the bounds stay bounds of the ratio \f$\sigma = \alpha / \rho\f$ itself (the
+ *   deviation obeys no maximum principle). The clip toward the admissible interval starts from the balanced
+ *   ratio \f$\sigma_{\mathrm{ref},f} + (\sigma_u - \sigma_{\mathrm{ref},u})\f$ where that lies in it, from the
+ *   upwind ratio \f$\sigma_u\f$ otherwise; the interval always holds \f$\sigma_u\f$, so the proof of the
+ *   mixing ratio stands. Local bounds keep a rest state where the reference ratio is monotone along the axis
+ *   and its face value lies between its neighbours (true for centered faces of order 2 and for the secant);
+ *   at an extremum of the reference use RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
+ *   bounds the carrier's face values, as without a reference.
+ *
+ * A limited face value is written as weights over the deviation plus a constant per face, both frozen
+ * together: the linearization is the frozen weights (the linear part), the constant goes into the lift, and
+ * the derivative in the vector field (InteriorProduct::approximate_jacobian_left) carries both. The two
+ * parts are then computed in one pass, and with velocity order 6 the product correction stays fourth order
+ * (as with every limiter).
  *
  * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
  * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
@@ -938,8 +967,9 @@ public:
      * fix_left() throws, linearization() is its linear part (the weights frozen at the deviation) and
      * linearization_lift() the rest.
      *
-     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound (not implemented yet with
-     *         a reference), if the reference is not in @p form_space or has natural boundary data, or if
+     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound on forms other than
+     *         \f$n\f$-forms or on forms with cut cells (limiters with a reference, see ReferenceState), if the
+     *         reference is not in @p form_space or has natural boundary data, or if
      *         ReferenceState::carrier is set (a ratio reference needs the overload with a MixingRatio); and for
      *         the face values as the overload with a MixingRatio. A null ReferenceState::form gives the operator
      *         without a reference.
@@ -953,12 +983,14 @@ public:
      *        ReferenceState::carrier is set (see ReferenceState).
      *
      * A null carrier of @p mixing_ratio gives the overload with a reference only, a null ReferenceState::form
-     * the overload with a mixing ratio only. With both, any ExtrusionScheme without a FaceBound (the
-     * centered one too) on pencils or blocks.
+     * the overload with a mixing ratio only. With both, any ExtrusionScheme (the centered one too) on pencils or
+     * blocks; with a finite bound of the ratio (limited, see ReferenceState) an upwind-biased one on pencils.
      *
      * @throws TypeError as the two overloads, and if ReferenceState::carrier is set without a mixing ratio or
      *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the
-     *         mixing ratio are finite (bounds with a reference are not implemented yet), or for
+     *         mixing ratio are finite with the centered reconstruction, on block stencils or with cut cells, if
+     *         the scheme has a FaceBound while both bounds are infinite (it bounds the carrier's face values,
+     *         which only matters with bounds of the ratio), or for
      *         ReferenceFace::Supplied on degrees other than $n$, without face values, with face values not
      *         in range(), or on forms with cut cells; and for face values given with ReferenceFace::Centered.
      */
@@ -1083,9 +1115,11 @@ private:
     // With a reference: the centered pencil kernel of its face values, and scratch forms for apply().
     std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
     mutable std::unique_ptr<Form> deviation_, shift_;
-    // With a ratio reference or supplied faces: the reference's face values (one number per face), and the
-    // unit density whose transport the supplied offset multiplies.
+    // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
+    // number per face), and the unit density whose transport the supplied offset multiplies.
     std::shared_ptr<const detail::ReferenceFaces> faces_;
+    // True if the limiter reads the reference (one pass of kernel_ gives the whole result).
+    bool limited_reference_ = false;
 
 public:
     /// @cond INTERNAL

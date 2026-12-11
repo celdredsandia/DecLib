@@ -409,6 +409,26 @@ machines with fewer cores.
    offset or ratio reference converges at 2, 4.5 and 5 (rates printed), and
    the construction errors (unsupported orders, narrow halos, an order with
    supplied faces).
+``test_reference_limiters.cpp``
+   Limiters with a reference state: where the limiter does not act (a deep
+   lake, wide global ratio bounds) the limited operator equals the
+   composition of the unlimited reference to round-off, at velocity orders
+   2 and 4 (product correction included); a wave running toward a dry
+   island keeps a nonnegative depth over SSP-RK3 runs in 1D and 2D with
+   ``FaceBound::Positive`` and the reference :math:`-b` (upwind, WENO3,
+   WENO5), and goes negative without the bound; the face depths of a lake at
+   rest are :math:`\eta - b_f` where the stencil is wet and zero behind dry
+   cells (hydrostatic reconstruction); a bounded ratio reference keeps the
+   carrier nonnegative and the ratio in its bounds on a near-vacuum carrier
+   under every ``RatioBounds`` (the unbounded one does not); a ratio
+   reference at rest stays exact under every ``RatioBounds`` for a monotone
+   reference ratio away from walls, under global bounds only at extrema
+   (local and relaxed differences printed); the frozen linearizations
+   (derivative in the vector field reproducing the action, its exact
+   transpose, linearization plus lift, assembly and transposes); and the
+   construction errors (degrees other than :math:`n`, cut cells, blocks).
+   ``test_contract.cpp`` (``Contract.ReferenceStates``) holds the operator
+   contracts of these limiters, with centered and supplied faces.
 ``test_centered_orders.cpp``
    Centered reconstructions of order 4 and 6
    (``ExtrusionOptions::centered_order``): the face weights
@@ -824,7 +844,7 @@ machines with fewer cores.
    to the pairing, the kinetic energy (non-negative, its sum, exact
    Jacobian), the mass flux as the derivative of the kinetic energy for the
    diagonal and Galerkin stars, constant depths, the PV helper and
-   validation.
+   validation, for the combinatorial, metric and blended Phi.
 ``test_trisk_q.cpp``
    The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
    wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
@@ -852,6 +872,25 @@ machines with fewer cores.
    :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
    closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
    wall-crossing edges only, and validation.
+``test_trisk_kinetic.cpp``
+   The TRiSK kinetic energies against the Hollingsworth instability, on
+   periodic, box, channel and stretched grids and a perturbed periodic map
+   (Galerkin star there), both mappings: the blended energy is linear in
+   its blend (1 gives the combinatorial one), a uniform flow on a uniform
+   grid has :math:`K = \tfrac12 |U|^2 |c|` for every scheme, the
+   Hollingsworth cross average runs across the flow (a mode
+   :math:`\cos(2\pi y / 4\Delta)\,dx` keeps :math:`1-\beta` of its energy)
+   and its energy norm has the symbol :math:`1-\beta+\beta\cos^2 k\Delta`,
+   Custom is the weighted sum of mapped energies; every scheme is
+   non-negative and quadratic with an exact Jacobian and transpose, its
+   mass flux is the derivative of the kinetic energy (diagonal and Galerkin
+   stars) with consistent fixed-argument transposes, a constant depth
+   gives :math:`h_0 \star u` for a uniform flow, and validation. The linear
+   stability check is in ``python/tests/test_declib.py``
+   (``test_trisk_hollingsworth_stability``: dense Jacobian of the
+   linearized height-coordinate equations; the combinatorial energy grows,
+   cross weight 1/4 is neutral to round-off, HKRB's 1/3 and the blended
+   energy only slow the growth).
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,

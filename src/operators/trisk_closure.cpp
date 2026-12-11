@@ -105,7 +105,7 @@ public:
         t2_ = M.space(2, Orientation::Twisted);
         t1_ = M.space(1, Orientation::Twisted);
         s1_ = M.space(1, Orientation::Straight);
-        const TriskGrid g(*t1_, opt_.phi == PhiScheme::Metric, who);
+        const TriskGrid g(*t1_, opt_.phi.scheme == PhiScheme::Metric || opt_.phi.scheme == PhiScheme::Blended, who);
         mapping2_ = g.mapping2();
         if (opt_.weno_order != 3 && opt_.weno_order != 5)
             throw TypeError(std::string(who) + ": the WENO order must be 3 or 5");
@@ -118,7 +118,7 @@ public:
                                 " need a topology stencil width of at least " + std::to_string(need) + ", got " +
                                 std::to_string(sw));
         }
-        const auto phi = trisk_phi_coo(*t2_, *t1_, opt_.phi == PhiScheme::Metric);
+        const auto phi = trisk_scheme_phi_coo(*t2_, *t1_, opt_.phi, who);
         phi_ = assemble_trisk(t2_->dm(), t1_->dm(), phi, MATAIJKOKKOS);
         measures_ = trisk_cell_measures(*t2_);
 
