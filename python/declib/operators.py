@@ -2149,6 +2149,128 @@ def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
     return q
 
 
+def trisk_cell_measures(space: FormSpace) -> Form:
+    """The measures ``|c|`` of the twisted 2-cells, a twisted 2-form.
+
+    Mirror of :cpp:func:`declib::trisk_cell_measures`. The measures that
+    :class:`MassFlux`, :class:`MassFluxRatio` and :class:`KineticEnergy`
+    divide by; use them for the depth ``h / |c|`` in the shallow water
+    energy and Bernoulli function.
+    """
+    m = space.zeros()
+    _core.trisk_cell_measures(space._impl, m._impl)
+    return m
+
+
+class DepthReconstruction(enum.Enum):
+    """The face density of :class:`MassFluxRatio`. Mirror of :cpp:enum:`declib::DepthReconstruction`."""
+
+    CENTERED = "centered"
+    """``r = 1``, the unmodified mass flux (the default)."""
+    UPWIND = "upwind"
+    """The density of the twisted 2-cell upwind of the edge (first order)."""
+    WENO = "weno"
+    """Jiang-Shu WENO of order 3 or 5 along the line of twisted 2-cells across the edge, upwind-biased."""
+
+
+class MassFluxRatio(LinearOperator):
+    """The energy-conserving upwinded mass flux ratio ``F -> r F``, frozen at ``(h, F)``.
+
+    Mirror of :cpp:class:`declib::MassFluxRatio`. ``r_e = h^_e / h_e`` with
+    ``h^_e`` the density of ``h`` reconstructed at the twisted edge ``e`` by
+    :class:`DepthReconstruction`, upwinded by the sign of ``F_e``, and
+    ``h_e`` the edge depth of Phi. The shallow water equations
+    ``h_t = -d~(r F)``, ``u_t = -Q(q) F - r dB`` (with
+    :meth:`pairing_adjoint` for ``r dB``) conserve energy exactly for every
+    reconstruction. Diagonal on the twisted 1-forms; ``h`` and ``F`` are
+    held by reference: updating them updates ``r``.
+
+    Parameters
+    ----------
+    h : Form
+        The mass, a scalar twisted 2-form on a 2D structured grid.
+    F : Form
+        The flux, a scalar twisted 1-form (its sign picks the upwind side).
+    reconstruction : DepthReconstruction, default DepthReconstruction.CENTERED
+        The face density.
+    phi : PhiScheme, default PhiScheme.COMBINATORIAL
+        The Phi of the edge depth (that of the :class:`MassFlux` in use).
+    weno_order : int, default 5
+        3 or 5.
+    weno_epsilon : float, default 1e-6
+        The epsilon of the WENO smoothness weights.
+    """
+
+    def __init__(self, h: Form, F: Form, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
+                 phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6):
+        self.domain = F.space
+        self.range = F.space
+        self.reconstruction = reconstruction
+        self._forms = (h, F)
+        self._handle = _core.MassFluxRatio(h._impl, F._impl, reconstruction.value, phi.value, weno_order,
+                                           weno_epsilon)
+        self._impl = self._handle.op()
+
+    def pairing_adjoint(self) -> LinearOperator:
+        """``r`` on the straight 1-forms, for the gradient term ``r dB``."""
+        S1 = self.domain.manifold.space(1, Orientation.STRAIGHT)
+        return _Wrapped(S1, S1, self._handle.pairing_adjoint())
+
+    def ratio(self) -> Form:
+        """The ratio ``r``, one value per edge, in the layout of the twisted 1-forms."""
+        r = self.range.zeros()
+        self._handle.ratio(r._impl)
+        return r
+
+    def mass_derivative(self, G: Form) -> LinearOperator:
+        """``dh -> G * (dr/dh dh)``, twisted 2-forms to twisted 1-forms.
+
+        Exact for :attr:`DepthReconstruction.UPWIND` (and zero for
+        :attr:`DepthReconstruction.CENTERED`); with frozen weights for
+        :attr:`DepthReconstruction.WENO`. ``G`` is held by reference.
+        """
+        T2 = self.domain.manifold.space(2, Orientation.TWISTED)
+        return _Wrapped(T2, self.range, self._handle.mass_derivative(G._impl))
+
+
+class TriskWallClosure:
+    """The wall closure of the TRiSK shallow water equations with ``GridMapping.twisted_on_primal``.
+
+    Mirror of :cpp:class:`declib::TriskWallClosure`. The velocity's
+    wall-crossing values are held at zero; :meth:`set_wall_bernoulli`
+    writes the wall Bernoulli values ``B_w`` (the multipliers of that
+    constraint) into the natural data of ``B``, and
+    :meth:`wall_circulation_tendency` gives ``du_b/dt = -d_b B_w`` for the
+    wall circulation ``u_b``, the velocity's natural data. Energy, mass,
+    total circulation and potential vorticity compatibility are then exact.
+
+    Parameters
+    ----------
+    velocity : FormSpace
+        Scalar straight 1-forms on a 2D structured grid with walls and
+        ``GridMapping.twisted_on_primal``.
+    star : LinearOperator, optional
+        The Hodge star of the mass flux, checked when given: it must be
+        diagonal (zero wall-crossing velocities then give zero wall flux).
+    """
+
+    def __init__(self, velocity: FormSpace, star: LinearOperator | None = None):
+        self.velocity_space = velocity
+        self.bernoulli_space = velocity.manifold.space(0, Orientation.STRAIGHT)
+        self.wall_circulation_space = velocity.boundary_space()
+        self._impl = _core.TriskWallClosure(velocity._impl, star._impl if star is not None else None)
+
+    def set_wall_bernoulli(self, QF: Form, B: Form) -> None:
+        """Write ``B_w`` into the natural data of ``B`` so that ``Q F + dB`` vanishes on the wall-crossing edges."""
+        self._impl.set_wall_bernoulli(QF._impl, B._impl)
+
+    def wall_circulation_tendency(self, B: Form) -> Form:
+        """``du_b/dt = -d_b B_w``, a form of the velocity's boundary space."""
+        out = self.wall_circulation_space.zeros()
+        self._impl.wall_circulation_tendency(B._impl, out._impl)
+        return out
+
+
 class Functional:
     """A differentiable scalar functional, such as an energy.
 

@@ -252,6 +252,27 @@ TEST(Contract, TriskOperators)
                         test::check_multi_contract(Q->approximate_jacobian(q, Fq),
                                                    label(2, m, periodic, "trisk Q approximate Jacobian" + what));
                 }
+            // The mass flux ratio (depth upwinding) and its mass derivative.
+            const auto T2q = M3->space(2, Orientation::Twisted);
+            Form hq = trisk_cell_measures(T2q);
+            {
+                Form noise = test::random_form(T2q);
+                VecPointwiseMult(noise.global_vec(), noise.global_vec(), hq.global_vec());
+                hq.axpy(0.2, noise);
+            }
+            const Form Gq = test::random_form(T1q);
+            for (DepthReconstruction rec :
+                 {DepthReconstruction::Centered, DepthReconstruction::Upwind, DepthReconstruction::Weno}) {
+                const std::string what = rec == DepthReconstruction::Centered ? " centered"
+                                         : rec == DepthReconstruction::Upwind ? " upwind"
+                                                                              : " weno";
+                MassFluxRatioOptions o;
+                o.reconstruction = rec;
+                const auto r = MassFluxRatio::create(hq, Fq, o);
+                check_linear_contract(r, label(2, m, periodic, "mass flux ratio" + what));
+                check_linear_contract(r->pairing_adjoint(), label(2, m, periodic, "mass flux ratio (straight)" + what));
+                check_linear_contract(r->mass_derivative(Gq), label(2, m, periodic, "mass flux ratio mass derivative" + what));
+            }
         }
 }
 

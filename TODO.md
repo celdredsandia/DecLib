@@ -33,11 +33,35 @@ tested backends with timings.
 The straight ∧ straight cup product (with trace values on the dual complex),
 the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
 product `WhitneyCup` exist, and so do the TRiSK operators R, W (derived from
-R), Phi, `KineticEnergy`, `MassFlux`, the PV helper and the PV flux
-`TriskQ`. The plan in
-`plans/TODO-trisk-cup-products.md` continues with the
-upwinded mass flux, the wall closure of `twisted_on_primal`, a shallow water
-example, and kinetic energies that avoid the Hollingsworth instability.
+R), Phi, `KineticEnergy`, `MassFlux`, the PV helper, the PV flux `TriskQ`,
+the upwinded mass flux `MassFluxRatio`, the wall closure `TriskWallClosure`
+of `twisted_on_primal` and the shallow water example
+`examples/trisk_shallow_water`. The plan in `plans/TODO-trisk-cup-products.md`
+continues with kinetic energies that avoid the Hollingsworth instability.
+
+Found while adding `MassFluxRatio`, `TriskWallClosure` and the example:
+
+- The example checks the conserved quantities only. The comparisons of the
+  plan (F.5) against reference solutions with walls (a coastal Kelvin wave
+  in a channel, a steady geostrophic basin state) and a steepening-wave run
+  comparing centred and upwinded depths are not written yet.
+- `MassFluxRatio` reconstructs the depth with its own upwind and Jiang-Shu
+  WENO3/WENO5 along the line of twisted 2-cells (as TriskQ does), not with
+  the reconstructions of `src/stag/interior.*`: no TENO, limiters,
+  `FaceBound::Positive` or exact WENO derivative (`mass_derivative` freezes
+  the weights). It reconstructs in index space, so on stretched or mapped
+  grids the WENO depth is not the higher-order face value.
+- The ratio is 1 on edges whose stencil reaches a wall-cut cell
+  (`straight_on_primal`), which keeps Kelvin exact but leaves the depth
+  centred next to walls; an extended cut-cell face density would upwind
+  there too.
+- `TriskWallClosure` needs a Hodge star that keeps the wall flux zero when
+  the wall-crossing velocities are zero (the diagonal star); with a Galerkin
+  star on a non-orthogonal map the wall flux would need its own constraint.
+- Shallow water tendencies are user code (example and tests); there is no
+  composed operator or Jacobian for the whole system yet (MassFluxRatio is
+  frozen at the state, its derivative in h is `mass_derivative`, in F zero
+  away from sign changes).
 
 Found while adding `TriskQ`:
 

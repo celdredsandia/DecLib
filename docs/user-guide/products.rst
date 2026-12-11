@@ -463,8 +463,7 @@ gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).
 The tests check all of these identities on periodic, box and channel grids
 with every wall layout, a stretched box, a perturbed periodic map and an
 annulus sector, for both mappings and both weights (``tests/test_trisk.cpp``,
-``tests/test_trisk_q.cpp``). The wall closure of ``twisted_on_primal`` and a
-shallow water example are not implemented yet.
+``tests/test_trisk_q.cpp``).
 
 .. code-block:: cpp
 
@@ -491,6 +490,121 @@ shallow water example are not implemented yet.
    q = dl.trisk_potential_vorticity(eta, h, R)
    Q = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM, velocity=u)
    vort = Q(q, flux)
+
+**Upwinded mass flux.** :cpp:class:`declib::MassFluxRatio` is the depth
+part of the energy-conserving upwinding of Wimmer, Cotter and Bauer
+(J. Comput. Phys. 401, 2020, eqs. 2.3.8-2.3.9) in DEC form. Frozen at the
+mass and the flux, it is the diagonal map :math:`\tilde F \mapsto r \odot \tilde F`
+on twisted 1-forms with
+
+.. math::
+
+   r_e = \hat h_e / h_e,
+
+:math:`h_e` the edge depth of Phi (as in MassFlux) and :math:`\hat h_e` the
+density :math:`\tilde h / |\tilde c|` reconstructed at the twisted edge
+:math:`e` from the line of twisted 2-cells across it, upwinded by the sign
+of :math:`\tilde F_e` (the cell whose incidence with :math:`e` is :math:`+1`
+is upwind of a positive flux). ``DepthReconstruction::Centered`` (the
+default) gives :math:`r = 1`; ``Upwind`` takes the upwind cell (first
+order); ``Weno`` is Jiang-Shu WENO of order 3 or 5 (``weno_order``,
+``weno_epsilon``, topology stencil width 2 or 3). The shallow water
+equations with it are
+
+.. math::
+
+   \partial_t \tilde h = -\tilde d(r \odot \tilde F), \qquad
+   \partial_t u = -Q(\tilde q)\tilde F - r \odot dB,
+
+where ``pairing_adjoint()`` gives :math:`r` on the straight 1-forms. The
+same :math:`r` multiplies both terms, so
+:math:`\langle B, \tilde d(r\odot\tilde F)\rangle + \langle r \odot dB, \tilde F\rangle`
+vanishes by summation by parts and the energy is conserved for every
+reconstruction; mass stays exact. :math:`r = 1` on edges whose line reaches
+a cell cut by a wall (``straight_on_primal``), lies partly outside the
+domain or is too short (WENO5 drops to WENO3 first), so total circulation
+stays exact too. Potential vorticity compatibility is lost when
+:math:`r \ne 1` (:math:`d(r \odot dB) \ne 0`). ``ratio()`` returns
+:math:`r`; ``mass_derivative(G)`` is
+:math:`\delta\tilde h \mapsto G \odot \partial r/\partial\tilde h\,\delta\tilde h`
+(exact for Upwind, frozen weights for WENO), with a matrix-free transpose.
+Measured on a smooth density and flux (max norm, 64 to 128 cells, both
+mappings): :math:`r - 1` converges at 1.00 for Upwind and 1.98 to 1.99 for
+WENO3 and WENO5, where the centred :math:`h_e` limits it. Measures:
+:cpp:func:`declib::trisk_cell_measures` returns the :math:`|\tilde c|` that
+MassFlux and MassFluxRatio divide by.
+
+**Wall closure with** ``twisted_on_primal``. The half dual edges that cross
+the walls carry :math:`u = 0` (held, not evolved), and the extended boundary
+dual edges carry the wall circulation :math:`u_b` as the velocity's natural
+data, which the vorticity :math:`du` on the half and quarter dual cells
+reads. :cpp:class:`declib::TriskWallClosure` closes the equations:
+
+- ``set_wall_bernoulli(QF, B)`` writes the wall Bernoulli values
+  :math:`B_w` at the wall-edge midpoints into the natural data of
+  :math:`B` (a straight 0-form), chosen so that
+  :math:`(Q\tilde F + dB)_e = 0` on every wall-crossing edge: they are the
+  multipliers of the no-flux constraint;
+- ``wall_circulation_tendency(B)`` gives
+  :math:`\partial_t u_b = -d_\partial B_w`
+  (:cpp:class:`declib::BoundaryExteriorDerivative` of B's boundary values),
+  a form of the velocity's boundary space.
+
+Then :math:`d(\partial_t u) = R\,\partial_t\tilde h` on the half and quarter
+cells (with :math:`\partial_t u_b` as the natural data of :math:`\partial_t u`),
+so :math:`\tilde q = 1` stays 1; :math:`\sum u_b` around each wall loop and
+the total circulation are constant (the discrete Kelvin theorem), and the
+energy is exact because the flux through the walls vanishes. That last step
+needs the diagonal star (a Galerkin star couples the wall flux to interior
+velocities): ``TriskWallClosure::create(velocity, star)`` throws a
+``TypeError`` for a star that is not diagonal. Holding :math:`u_b = 0`
+instead (skipping ``wall_circulation_tendency``, the MPAS-style masking)
+keeps energy but loses PV compatibility next to the walls. With
+``straight_on_primal`` the walls take a QWallRule instead and need no
+closure.
+
+The tests check energy, mass, total circulation and :math:`\tilde q = 1` at
+round-off for both mappings, every wall rule and every depth reconstruction,
+the upwind side, the convergence of :math:`r`, and the mass derivative
+against finite differences (``tests/test_trisk_closure.cpp``).
+
+.. code-block:: cpp
+
+   MassFluxRatioOptions ro;
+   ro.reconstruction = DepthReconstruction::Weno;
+   auto r = MassFluxRatio::create(h, flux, ro);      // holds h and flux
+   Form ht = (*dT1)((*r)(flux));                     // then scale by -1
+   auto closure = TriskWallClosure::create(S1);      // twisted_on_primal, walls
+   closure->set_wall_bernoulli(QF, B);               // B_w into B's natural data
+   Form ubt = closure->wall_circulation_tendency(B);
+   Form ut  = (*r->pairing_adjoint())((*d0)(B));     // r dB; then add QF, scale by -1
+
+.. code-block:: python
+
+   r = dl.MassFluxRatio(h, flux, dl.DepthReconstruction.WENO)
+   ht = -dT1(r(flux))
+   closure = dl.TriskWallClosure(S1)
+   closure.set_wall_bernoulli(QF, B)
+   ubt = closure.wall_circulation_tendency(B)
+   ut = -(QF + r.pairing_adjoint()(d0(B)))
+
+**The shallow water equations.**
+:download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`
+(and :download:`trisk_shallow_water.py <../../examples/trisk_shallow_water.py>`)
+put the pieces together, with :math:`B = (\tilde K + g\tilde h)/|\tilde c|`
+the derivative of :math:`E = \sum (\tilde h/|\tilde c|)\tilde K + \tfrac g2 \sum \tilde h^2/|\tilde c|`
+and classical RK4 in user code, on periodic grids and boxes with both
+mappings, every wall rule and the upwinded depth. Over 100 steps of a
+geostrophic adjustment on 16 by 16 cells the energy changes by
+:math:`1.6 \cdot 10^{-9}` (time-stepping error), mass and total
+circulation by round-off (:math:`8 \cdot 10^{-7}` circulation drift with
+``QWallRule::Plain``), and :math:`\tilde q = 1` stays 1 to
+:math:`4 \cdot 10^{-15}`.
+
+.. literalinclude:: ../../examples/trisk_shallow_water.cpp
+   :language: cpp
+   :start-at: // Tendencies; u carries
+   :end-before: Real sum(const Form& f)
 
 Interior product
 ----------------
