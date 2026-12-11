@@ -682,14 +682,32 @@ indefinite in general); the inverse direction is
 :math:`(-1)^{k(n-k)} M^{-1} D`: it flips the signs and solves with
 :math:`M` by CG with Jacobi (``HodgeOptions::inverse_solver``, relative
 tolerance :math:`10^{-12}`; ``KSPOptions::ksp_type`` and ``pc_type``
-choose others). On a rectilinear geometry without a material, with every
-axis on one rank and the default ``inverse_solver``, :math:`M` is the
-tensor product of 1D matrices on each stratum, and the solve is exact
-instead: one LU solve of a 1D matrix per grid line and axis (any
-``inverse_solver`` option selects the Krylov solve). ``assemble()`` on it
+choose others). On a rectilinear geometry without a material, with the
+default ``inverse_solver``, :math:`M` is the tensor product of 1D
+matrices on each stratum, and the solve is exact instead: one LU solve of
+a 1D matrix per grid line and axis (any ``inverse_solver`` option selects
+the Krylov solve). Along an axis split between ranks, the ranks of each
+grid line first exchange their pieces, so that each holds whole lines for
+a share of the transverse points, and send the solutions back. ``assemble()`` on it
 throws ``TypeError``. With the barycentric dual placement the dual-sourced
 direction still integrates over the images of the reference dual boxes, an
 :math:`O(h^2)` change of the dual cells.
+
+**Matrix-free mass matrix.** With ``HodgeOptions::matrix_free`` (default
+``false``) the star does not store :math:`DM`: each application integrates
+the cells again with a Kokkos kernel (interpolate the source to the
+quadrature points axis by axis, apply the metric and material factors kept
+per point, integrate back against the test functions). It builds several
+times faster and holds far less memory, but each application costs about
+5 to 7 times the flops of the assembled product, and the inverse direction
+is always a CG solve with Jacobi preconditioning (the diagonal of
+:math:`M` is computed by the same kernel), unless the exact tensor-product
+solve of rectilinear grids applies. ``assemble()`` still assembles. The
+ghost layers of the topology must hold the basis functions of the cells a
+rank owns: a stencil width of ``order + 1`` is enough, a narrower one
+throws ``TypeError`` when a function would reach past it. Other schemes
+throw ``TypeError`` with ``matrix_free``. Timings are in
+:doc:`performance-portability`.
 
 **Quadrature.** ``HodgeOptions::quadrature_points`` Gauss points per axis on
 each piece of a cell (0: the default; for the basis of degree :math:`p`,
@@ -852,8 +870,7 @@ times.
 (dual-sourced directions) throws ``TypeError`` at orders 4 and 6: it lives
 on the images of the reference dual boxes, an :math:`O(h^2)` change of the
 dual cells; the same holds for the cross-paired variant below, which uses
-the dual basis in both directions. The MGD boundary star is not
-implemented yet.
+the dual basis in both directions.
 
 **Geometry.** The stars integrate on the mapped geometry as it is, so a
 problem posed on that geometry (data from fields evaluated at its points)
@@ -920,6 +937,43 @@ and at every wall, with condition numbers independent of the grid size.
    s0 = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), h)
    DM = dl.HodgeStar(s0.range, h).mass()
 
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with MGD options
+is, on each boundary face :math:`F`, the MGD mass matrix of :math:`F` as an
+:math:`(n-1)`-dimensional grid of its own: tensor products of the 1D edge
+functions along the tangential axes the boundary cell spans and of the
+nodal functions along the others, integrated against the surface metric
+:math:`g_F = J_F^T J_F` (:math:`\sqrt{\det g_F}` for 0-forms,
+:math:`g_F^{-1}\sqrt{\det g_F}` for 1-forms on 2D faces,
+:math:`1/\sqrt{\det g_F}` for the top degree) with
+``HodgeOptions::quadrature_points`` Gauss points per axis (default
+:math:`p + 1`). It is summed over the faces a cell lies in, sparse,
+symmetric and positive definite from primal-hosted boundary forms in every
+degree, the top one included (in 1D the diagonal ratio of the measures),
+and the dual-hosted direction is its inverse (CG with Jacobi). The wall
+closure of the domain basis applies along the tangential axes (no ghost
+dofs, shifted stencils), so every tangential axis needs :math:`p + 1`
+cells. Both variants give this mass form. At degree 1 it is the Galerkin
+(Whitney) boundary star entry by entry. Measured in
+``tests/test_mgd_boundary.cpp``: on a 2D map with curved sides the perimeter
+:math:`\langle 1, \star_\partial 1\rangle_\partial` is exact to
+round-off and the boundary energy of the de Rham map of a smooth function
+converges to the surface integral at 3.5 to 3.9 (order 4, 48 to 192 cells)
+and 6.1 (order 6, 32 to 64); on the faces of the unit cube the energies of
+0-, 1- and 2-forms converge at 3.4 to 3.7 (order 4, 16 to 32 cells; 3.8 to
+4 from 64) and 6.1 (order 6, 12 to 24).
+
+.. code-block:: cpp
+
+   auto B = BoundaryHodgeStar::create(M->boundary_space(1, Orientation::Straight), HodgeOptions::mgd(4));
+
+.. code-block:: python
+
+   B = dl.BoundaryHodgeStar(M.boundary_space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.mgd(4))
+
+**Proxies.** ``ProxyReconstruction::create(space, kind, at, order)`` with
+order 4 or 6 evaluates the cochain in the same MGD basis (see
+:doc:`checkpointing`).
+
 .. _mgd-cross-paired-star:
 
 Cross-paired MGD star
@@ -971,9 +1025,8 @@ grid is not the order-2 ``Mass`` star there). Each direction takes a
 solve: the inverse ``Mass`` direction as above (exact on rectilinear grids,
 CG otherwise), and :math:`P`, the tensor product of the 1D cross matrices
 on each stratum on every grid, by exact 1D LU solves along the grid lines
-when every axis is on one rank and ``HodgeOptions::inverse_solver`` is the
-default, else by GMRES with Jacobi on the assembled :math:`P`
-(distributed tensor-product solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
+(also on several ranks per axis) when ``HodgeOptions::inverse_solver`` is
+the default, else by GMRES with Jacobi on the assembled :math:`P`. ``assemble()`` throws ``TypeError``; the sparse pieces are
 ``mass()`` (the ``Mass`` star of the metric side, sparse from it) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space of the pair to
 the dual-hosted one, assemblable).

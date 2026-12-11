@@ -23,8 +23,8 @@ machines with fewer cores.
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
-   algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products, the straight × twisted products
+   algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
+   trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
    (either order) and the Whitney product of twisted forms frozen on either
    side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
    either side and the kinetic energy (diagonal and Galerkin stars), the
@@ -202,6 +202,27 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_mgd_fast_paths.cpp``
+   The fast paths of the Galerkin stars: the Kronecker-product rows on
+   rectilinear grids against the cell loop (orders 2, 4, 6, 1D to 3D,
+   periodic and bounded); the exact tensor-product solves against the
+   Krylov solves (1D to 3D) and the 1D band factor solves; the solves on
+   grids split between ranks against the Kronecker matrix assembled with
+   global indices (random banded factors, periodic and bounded, unequal
+   cell counts); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   the assembled one (forward, transpose, ``assemble()`` and the inverse,
+   orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
+   periodic map and the annulus with a material), with its ``TypeError``
+   cases (ghost layers too narrow, other schemes).
+``test_mgd_boundary.cpp``
+   The boundary star of the Galerkin scheme in the MGD basis: the degree-1
+   basis against the Whitney boundary star entry by entry (2D and 3D, every
+   degree); symmetric, positive, ``apply`` equal to ``assemble``, the
+   transpose and :math:`\star_\partial\star_\partial = \pm 1` at orders 4
+   and 6 on a bent map with walls and a box periodic along one axis; the
+   perimeter (exact) and the boundary energy of a smooth function on
+   curved sides and the face energies of the unit cube in every degree
+   converging at order 4 and 6; and the ``TypeError`` cases.
 ``test_collocation_boundary.cpp``
    The boundary star of the collocation scheme: equal to the ``Sbp``
    boundary star entry by entry without cross terms (rectilinear grids and
@@ -399,6 +420,18 @@ machines with fewer cores.
    linearization applied to the form gives the operator; the linear and
    nonlinear operator contracts on every grid kind; names, stencil widths
    and the errors for unsupported options and stencils.
+``test_bvd.cpp``
+   THINC-BVD after the WENO, TENO, adaptive-order and limited
+   reconstructions: lines stay exact with inflow data on every bounded
+   layout in 1D–3D (THINC is never picked where the rule is exact, the
+   rule stands next to walls and on irregular cells), the base orders hold
+   on smooth periodic data (3, 5, 6, 2 in the 2-norm, 4), an advected step
+   is sharper than with the base alone with the overshoot bound of each
+   base, positivity and mixing-ratio bounds hold under SSP-RK3, the frozen
+   linearization reproduces the operator (also on steps, where THINC is
+   picked), the linear and nonlinear contracts on every grid kind, names,
+   stencil widths and the errors for unsupported rules, stencils and
+   halos.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
@@ -807,7 +840,12 @@ machines with fewer cores.
    convergence on periodic grids and at least first order with boundaries
    (every layout), exact cell values for multilinear fields with boundaries
    (every layout), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
-   agreeing.
+   agreeing. The ``MgdProxy`` tests cover orders 4 and 6 (MGD basis):
+   polynomials of degree ``order - 2`` reproduced exactly on every bounded
+   layout (1D to 3D, every degree, cells and vertices), the convergence
+   rates (the full order on periodic grids, :math:`p + 1` for 0-forms and
+   :math:`p` otherwise next to walls), assembly and transpose, and the
+   ``TypeError`` cases.
 ``test_checkpoint.cpp``
    ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
    stratum DMDAs against ``DMStagVecSplitToDMDA`` (same layout and values,

@@ -145,28 +145,46 @@ piecewise-uniform cell matrices, with zero-sum face corrections) works on
 the same geometries, and so does `HodgeScheme::MetricAveraged` (the
 Toy–Nair metric conversion generalized to every degree: a point stencil
 with four-point averaged cross terms).
-`plans/TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
-mimetic Galerkin difference basis (the Whitney star is its order-2 member),
-on rectilinear and mapped geometries, high order up to walls: the mass
-matrix by default, and a cross-paired variant that keeps cell integrals on
+Galerkin stars of order 4 and 6 from the mimetic Galerkin difference
+(MGD) basis (the Whitney star is its order-2 member) work on rectilinear
+and mapped geometries, high order up to walls: the mass matrix
+(`HodgeOptions::mgd()`, `HodgeStar::mass()`) by default, and the
+cross-paired variant (`GalerkinVariant::CrossPaired`,
+`HodgeStar::cross_pairing()`, `CrossPairing`) that keeps cell integrals on
 both grids and is symmetric in its own pairing, with a solve in each
-direction. Chris's decisions are in its section J. Steps 1 to 3 are done:
-the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
-`HodgeStar::mass()`; CG coordinates of degree 4 and 5 (with
-`AnalyticGeometry` `checkpoint_degree`); and the cross-paired variant
-(`GalerkinVariant::CrossPaired`, `HodgeStar::cross_pairing()`,
-`CrossPairing`). Step 4 is split in three: 4a (done) assembles each
-nonzero once (per-row sums, tensor-product rows on rectilinear grids
-without a material, sum-factorized cell integrals elsewhere) and solves
-exactly with tensor-product matrices where every axis is on one rank (the
-Mass inverse on rectilinear grids, the cross pairing everywhere); 4b is
-the Kokkos kernel of the sum-factorized cell integrals and the
-matrix-free application of `M` where the stencil width allows; 4c the
-distributed tensor-product solves (several ranks per axis, now GMRES or
-CG with Jacobi). Still open with them: the 1D factors of the reference
-grid as preconditioner of the Mass inverse on mapped grids (CG with
-Jacobi now, 0.3 s per application for 1-forms at order 4 on a curved
-16^3 grid), and the MGD boundary star and reconstruction (step 5).
+direction; CG coordinates of degree 4 and 5 (with `AnalyticGeometry`
+`checkpoint_degree`); each nonzero assembled once (per-row sums,
+tensor-product rows on rectilinear grids without a material,
+sum-factorized cell integrals in a coloured Kokkos kernel elsewhere); the
+opt-in matrix-free `M` (`HodgeOptions::matrix_free`; assembled by
+default); exact tensor-product solves (the Mass inverse on rectilinear
+grids, the cross pairing everywhere), also on grids split between ranks;
+the MGD boundary star (`BoundaryHodgeStar` with MGD options, the mass form
+for both variants); and the MGD `ProxyReconstruction` (`order` 4 or 6).
+The plan `plans/TODO-mgd-hodge-star.md` (complete) records Chris's decisions
+(its section J) and what each step built and measured.
+Open:
+- Order 8 (MGD degree 7): likely too expensive for actual use; can be
+  added if needed (the tables and kernels take `p` up to 5 now).
+- A cross-paired boundary star (`P_F^{-T} M_F` on each face): the dual
+  basis of a face reads natural data at its ends (box edges and corners),
+  which boundary spaces do not hold; the boundary star gives the mass form
+  for both variants, so the dual-hosted boundary cochains are
+  basis-weighted integrals, not cell integrals.
+- The MGD proxy next to walls is order `p` for forms of degree 1 and up
+  (the edge functions reproduce degree `p - 1`), `p + 1` for 0-forms.
+- Primal-hosted problems with essential data in the nested cross-paired
+  form are first order; the documented route is the block form multiplied
+  by `P^T` (the Mass finite element system).
+- The Kokkos kernels have run only on the OpenMP and Serial backends (no
+  GPU in CI); the metric factors are host callbacks evaluated serially
+  (they dominate the matrix-free build); the matrix-free apply costs 5 to
+  7 times the assembled product on CPUs (order 6, 3D); the assembled
+  order-6 3D build is bound by the memory traffic of its dense rows (about
+  3 300 nonzeros per row for 1-forms).
+- The 1D factors of the reference grid as preconditioner of the Mass
+  inverse on mapped grids (CG with Jacobi now, 0.3 s per application for
+  1-forms at order 4 on a curved 16^3 grid).
 - Cross-paired star at order 2 on bounded grids: its codifferential is
   the finite element adjoint up to the walls (natural-data dual wall
   functions in the cross pairing and in the dual mass matrix), but the
@@ -395,7 +413,7 @@ closed form, `AnalyticGeometry::separable` builds stretched rectilinear
 grids with exact measures, saved vertex planes and rectilinear XDMF meshes,
 and the `Sbp` high-order star runs on orthogonal maps with the Lamé
 coefficients in its norms. High-order Galerkin stars on curvilinear grids
-are `plans/TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
+are the MGD stars above (orders 4 and 6 of the Galerkin star).
 
 Decisions recorded from the curvilinear plan (Chris, 2026-12-07 to
 2026-12-09): the Galerkin, discrete geometric and metric-averaged stars
@@ -549,8 +567,16 @@ correction on pencils (step 3), and the adaptive-order family (WENO-AO(5,3),
 CWENO-Z, WENO-ZQ, 1D multi-resolution WENO), WENO7 with every weight rule
 and TENO7 on pencils (step 4), and the limiters (TVD limited linear with five
 slope limiters, MP5, extremum-preserving PPM, the MP clip after the
-families) with the 2D transport benchmarks in the study driver (step 5);
-the remaining steps add BVD and the block and Jacobian work. Limiter
+families) with the 2D transport benchmarks in the study driver (step 5),
+and THINC-BVD after the families up to order 6 and the limited
+reconstructions (step 6); the remaining steps add the block and Jacobian
+work. BVD choices to confirm: the cell-wise boundary variation of Sun,
+Inaba and Xiao (2016) with one THINC steepness (no P_n T_m multi-stage
+selection of Deng et al. 2018); BVD runs only where the cells -3..3 are
+uniform and inside the domain, the rule's value stands elsewhere (walls,
+irregular cells), and rules that read three cells upwind (WENO7, TENO7,
+TENO8) throw, as the neighbours' face values would need a fifth halo
+layer and a ninth pencil slot. Limiter
 choices to confirm: next to a wall that leaves one neighbour the TVD
 slope is the one-sided slope (linear extrapolation, as the remaining
 WENO3 candidate); MP5 and PPM fall back to WENO5 (Jiang–Shu, usable

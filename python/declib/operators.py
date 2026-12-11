@@ -344,6 +344,16 @@ class HodgeOptions:
     rectilinear geometries, :math:`p + 1 + r` for coordinates of degree :math:`r`, :math:`p + 4` for
     analytic maps; for the discrete geometric star 2, :math:`r + 2` and 5). Ignored by
     :attr:`HodgeScheme.METRIC_AVERAGED`."""
+    matrix_free: bool = False
+    """:attr:`HodgeScheme.GALERKIN` only: apply the mass matrix without assembling it, by a Kokkos
+    kernel that integrates each cell by sum factorization from metric and material factors stored at
+    the quadrature points. The sparse direction applies it, the inverse direction runs CG on it with
+    Jacobi from its diagonal (unless the exact tensor-product solve applies); ``assemble`` still
+    assembles. Off by default: it skips the assembly, which dominates the build at orders 4 and 6,
+    but costs several times the arithmetic of a sparse product per application on CPUs. The
+    topology's ghost layers must cover the basis functions of each rank's cells (a stencil width of
+    the order plus one is enough; ``TypeError`` otherwise). Mirror of
+    :cpp:member:`declib::HodgeOptions::matrix_free`."""
     inverse_rtol: float = 1e-12
     """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair (and of
     the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`; the pairing solves of
@@ -397,6 +407,7 @@ class HodgeOptions:
                 "collocation_variant": self.collocation_variant.value,
                 "metric_stencil": self.metric_stencil.value,
                 "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
+                "matrix_free": bool(self.matrix_free),
                 "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
 
@@ -634,7 +645,13 @@ class ProxyReconstruction(LinearOperator):
     :math:`m r = 1`.
 
     Second order accurate on uniform grids away from non-periodic
-    boundaries, first order in the boundary layer. On a mapped geometry the
+    boundaries, first order in the boundary layer. With ``order`` 4 or 6
+    the cochain is reconstructed in the mimetic Galerkin difference (MGD)
+    basis of degree ``order - 1`` that the Galerkin Hodge star of that
+    order uses (:meth:`~declib.operators.HodgeOptions.mgd`): accurate to
+    that order on periodic axes; next to walls :math:`p + 1` for 0-forms
+    and :math:`p` for the other degrees (:math:`p = \text{order} - 1`).
+    It needs at least ``order`` cells per bounded axis. On a mapped geometry the
     reference proxy is mapped with the Piola map of the reading
     (:math:`J^{-T}` for a 1-form, :math:`J / \det J` for a flux).
 
@@ -649,6 +666,8 @@ class ProxyReconstruction(LinearOperator):
         the flux vector :math:`F` of an :math:`(n-1)`-form :math:`i_F \mathrm{vol}`.
     at : ProxyLocation, default ProxyLocation.CELLS
         Cell centers or vertices.
+    order : int, default 2
+        2 (cubical Whitney forms), 4 or 6 (MGD basis).
 
     Examples
     --------
@@ -656,8 +675,10 @@ class ProxyReconstruction(LinearOperator):
     >>> u_cells = R(u)                                     # doctest: +SKIP
     """
 
-    def __init__(self, domain: FormSpace, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS):
-        self._impl = _core.ProxyReconstruction(domain._impl, kind.value, at.value)
+    def __init__(
+        self, domain: FormSpace, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS, order: int = 2
+    ):
+        self._impl = _core.ProxyReconstruction(domain._impl, kind.value, at.value, order)
         M = domain.manifold
         n, k, r = M.dimension, domain.type.degree, domain.type.bundle.rank
         m = _binomial(n, k) if kind is FieldKind.COMPONENTS else n
@@ -671,6 +692,8 @@ class ProxyReconstruction(LinearOperator):
         """Where the values are reconstructed."""
         self.components = m
         """Number of components per fiber value."""
+        self.order = order
+        """Order of the reconstruction (2, 4 or 6)."""
 
 
 class VelocityGradient(LinearOperator):
@@ -706,13 +729,15 @@ class VelocityGradient(LinearOperator):
         self.range = M.space(t.degree, t.orientation, Bundle.scalar() if n == 1 else Bundle.trivial(n * n))
 
 
-def reconstruct_proxy(form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS) -> Form:
+def reconstruct_proxy(
+    form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS, order: int = 2
+) -> Form:
     """The proxy of ``form`` read as ``kind`` at ``at``, as a new form.
 
-    Shorthand for ``ProxyReconstruction(form.space, kind, at)(form)``; see
-    :class:`ProxyReconstruction` and :cpp:func:`declib::reconstruct_proxy`.
+    Shorthand for ``ProxyReconstruction(form.space, kind, at, order)(form)``;
+    see :class:`ProxyReconstruction` and :cpp:func:`declib::reconstruct_proxy`.
     """
-    return ProxyReconstruction(form.space, kind, at)(form)
+    return ProxyReconstruction(form.space, kind, at, order)(form)
 
 
 class BoundaryTopologicalPairing:
@@ -754,8 +779,12 @@ class BoundaryHodgeStar(LinearOperator):
     (``HodgeOptions.collocation(order)``) gives, on each face, the mass form
     of its domain star with the surface metric and the metric stencil of the
     options: sparse and symmetric positive definite from primal-hosted forms
-    on every map, equal to the SBP boundary star without cross terms. A
-    domain space may be passed for its boundary space.
+    on every map, equal to the SBP boundary star without cross terms. The
+    Galerkin scheme of order 4 or 6 (``HodgeOptions.mgd(order)``) gives, on
+    each face, the MGD mass matrix of the face with its surface metric:
+    sparse and symmetric positive definite in every degree from
+    primal-hosted forms, the same for both variants. A domain space may be
+    passed for its boundary space.
 
     Parameters
     ----------
@@ -1215,6 +1244,16 @@ class ReconstructionOptions:
         interval of MP5. See :cpp:member:`declib::ReconstructionOptions::monotonicity_preserving`.
     mp_alpha : float
         :math:`\\alpha > 0` of the monotonicity-preserving interval (MP5 and the MP clip).
+    bvd : bool
+        THINC-BVD (Sun, Inaba and Xiao 2016): at each cell, take the THINC face values instead of the
+        rule's when they give the smaller total boundary variation at the cell's two faces. Families up to
+        order 6 and the limited reconstructions; reads three cells on each side (``stencil_width`` 4); only
+        on uniform cells away from walls, elsewhere the rule's value stands. Use it with
+        :attr:`EpsilonScale.FIXED`, the MP clip or a limited reconstruction: after the domain-mean epsilon
+        it amplifies the rule's small oscillations next to discontinuities. See
+        :cpp:member:`declib::ReconstructionOptions::bvd`.
+    thinc_beta : float
+        Steepness :math:`\\beta > 0` of the THINC function (``bvd`` only).
     """
 
     def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
@@ -1224,7 +1263,8 @@ class ReconstructionOptions:
                  teno_steepness: float = 4.0, adaptive_cutoff: bool = False,
                  adaptive: AdaptiveOrderScheme = AdaptiveOrderScheme.WENO_AO, linear_weight_high: float = 0.0,
                  linear_weight_low: float = 0.0, limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL,
-                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0):
+                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0, bvd: bool = False,
+                 thinc_beta: float = 1.6):
         if order not in (3, 5, 6, 7, 8):
             raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 7, 8 (TENO) "
                              "and 5 (adaptive order)")
@@ -1256,6 +1296,10 @@ class ReconstructionOptions:
             raise ValueError("linear_weight_low must be in [0, 1)")
         if not mp_alpha > 0:
             raise ValueError("mp_alpha must be positive")
+        if not thinc_beta > 0:
+            raise ValueError("thinc_beta must be positive")
+        if thinc_beta != 1.6 and not bvd:
+            raise ValueError("thinc_beta applies to bvd only")
         self.order = order
         self.weights = weights
         self.z_power = z_power
@@ -1274,6 +1318,8 @@ class ReconstructionOptions:
         self.limiter = limiter
         self.monotonicity_preserving = monotonicity_preserving
         self.mp_alpha = mp_alpha
+        self.bvd = bvd
+        self.thinc_beta = thinc_beta
 
     def _teno_options(self) -> bool:
         return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
@@ -1344,6 +1390,7 @@ class ReconstructionOptions:
             s += "-mp"
         if self.mp_alpha != 4:
             s += f"-alpha{self.mp_alpha:g}"
+        s += self._bvd_name()
         if self.gamma_constant != 0:
             s += f"-c{self.gamma_constant:g}"
         if self.gamma_power != 0:
@@ -1384,9 +1431,16 @@ class ReconstructionOptions:
             s += ":mp"
         if self.mp_alpha != 4:
             s += f":alpha={self.mp_alpha!r}"
+        s += self._bvd_spec()
         if self.epsilon_scale == EpsilonScale.FIXED:
             s += f":eps={self.fixed_epsilon!r}"
         return s
+
+    def _bvd_name(self) -> str:
+        return ("-bvd" if self.bvd else "") + (f"-beta{self.thinc_beta:g}" if self.thinc_beta != 1.6 else "")
+
+    def _bvd_spec(self) -> str:
+        return (":bvd" if self.bvd else "") + (f":beta={self.thinc_beta!r}" if self.thinc_beta != 1.6 else "")
 
     def __repr__(self) -> str:
         return (f"ReconstructionOptions(order={self.order}, weights={self.weights}, z_power={self.z_power}, "
@@ -1394,7 +1448,7 @@ class ReconstructionOptions:
                 f"fixed_epsilon={self.fixed_epsilon}, gamma_constant={self.gamma_constant}, "
                 f"gamma_power={self.gamma_power}, teno_cutoff={self.teno_cutoff}, "
                 f"teno_cutoff_kind={self.teno_cutoff_kind}, teno_steepness={self.teno_steepness}, "
-                f"adaptive_cutoff={self.adaptive_cutoff})")
+                f"adaptive_cutoff={self.adaptive_cutoff}, bvd={self.bvd}, thinc_beta={self.thinc_beta})")
 
 
 class ExtrusionStencil(enum.Enum):
@@ -1532,6 +1586,14 @@ class ExtrusionScheme:
         if recon.mp_alpha != 4 and not (reconstruction == Reconstruction.MP5 or (
                 reconstruction in _FAMILIES and recon.monotonicity_preserving)):
             raise ValueError("mp_alpha applies to Reconstruction.MP5 and the MP clip only")
+        if recon.bvd and reconstruction not in _FAMILIES and reconstruction not in _LIMITED:
+            raise ValueError("bvd applies to the WENO, TENO and adaptive-order families and the limited "
+                             "reconstructions")
+        if recon.bvd and reconstruction in (Reconstruction.WENO, Reconstruction.TENO) and recon.order > 6:
+            raise ValueError("bvd needs a rule that reads at most two cells upwind (WENO up to order 6, TENO "
+                             "up to order 6)")
+        if recon.bvd and stencil != ExtrusionStencil.PENCIL:
+            raise TypeError("bvd runs on pencil stencils only")
         if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL:
             raise TypeError("the limited reconstructions run on pencil stencils only")
         if stencil != ExtrusionStencil.PENCIL:
@@ -1576,19 +1638,23 @@ class ExtrusionScheme:
         if self.reconstruction in _FAMILIES:
             return self.recon._name(_FAMILIES[self.reconstruction])
         if self.reconstruction == Reconstruction.LIMITED:
-            return "limited-" + self.recon.limiter.value.replace("_", "-")
-        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
-            return f"mp5-alpha{self.recon.mp_alpha:g}"
-        return self.reconstruction.value
+            s = "limited-" + self.recon.limiter.value.replace("_", "-")
+        elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            s = f"mp5-alpha{self.recon.mp_alpha:g}"
+        else:
+            s = self.reconstruction.value
+        return s + self.recon._bvd_name() if self.reconstruction in _LIMITED else s
 
     def _recon_spec(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._spec(_FAMILIES[self.reconstruction])
         if self.reconstruction == Reconstruction.LIMITED:
-            return "limited:" + self.recon.limiter.value
-        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
-            return f"mp5:alpha={self.recon.mp_alpha!r}"
-        return self.reconstruction.value
+            s = "limited:" + self.recon.limiter.value
+        elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            s = f"mp5:alpha={self.recon.mp_alpha!r}"
+        else:
+            s = self.reconstruction.value
+        return s + self.recon._bvd_spec() if self.reconstruction in _LIMITED else s
 
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
@@ -1611,6 +1677,8 @@ class ExtrusionScheme:
             recon = 3
         if self.reconstruction in _FAMILIES and self.recon.monotonicity_preserving:
             recon = max(recon, 3)
+        if self.recon.bvd:
+            recon = max(recon, 4)
         if self.stencil == ExtrusionStencil.BLOCK:
             recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
         if self.stencil == ExtrusionStencil.DIRECTIONAL:

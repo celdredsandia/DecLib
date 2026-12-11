@@ -3,8 +3,12 @@
 This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that will exist when the work starts, how
 they are tested and documented, and the decisions Chris made (section J,
-his review of 2026-12-08). When the work is done this file is deleted and
-the matching items of `TODO.md` are removed or narrowed.
+his review of 2026-12-08).
+
+**Status: complete.** All five steps are in (the last is "As built, step
+5" at the end of section I). Chris asked (2026-12-11) to keep finished
+plans in the `plans/` folder rather than delete them; open items are in
+`TODO.md`.
 
 Scope, as requested: a Galerkin Hodge star that uses the **mimetic
 Galerkin difference (MGD) basis** in place of the lowest-order Whitney
@@ -841,6 +845,87 @@ into 4a host speed-ups, 4b Kokkos sum-factorized kernel and matrix-free
 - Found: `DMStagGetNumRanks` leaves the counts of missing axes unset, so
   the "one rank per axis" check must read only existing axes (the exact
   solves were off in 1D and 2D before that).
+
+**As built, step 4b** (branch `claude/mgd-kokkos-kernel`):
+
+- Assembly kernel (`sf_accumulate` in `src/stag/galerkin.cpp`): one Kokkos
+  team per cell, level-1 scratch for the per-axis tables, the partial
+  contractions and the local matrix of the cell. Cells are coloured per
+  axis (greedy 1D colouring on the owned dof rows; the colour of a cell is
+  the tuple of its axis colours), one launch per colour, so the kernel
+  needs no atomics. The local matrix is written row by row into the
+  per-row accumulators (one View with a host mirror). Per-entry atomics
+  and scattered writes had made the first kernel slower than the host
+  loop.
+- Metric and material factors (`K`) per point and stratum pair are
+  computed on the host in chunks of about 65 000 points (the Jacobian in
+  batches of 2 048 points: the finite-difference Jacobian of
+  `AnalyticGeometry` is cache sensitive), the per-point formula in a host
+  `parallel_reduce`, the user callbacks serially. The COO count and fill
+  run in host parallel loops. Only cells with natural-data functions stay
+  on the host, for their boundary columns only. Degree up to 5 (6 local
+  functions per axis).
+- Matrix-free (`HodgeOptions::matrix_free`, opt-in: Chris chose
+  "assembled by default" on a card, 2026-12-10): `GalerkinMassKernel`
+  keeps `K`, the tables and the coloured owned source cells. Apply:
+  gather from the local vector, interpolate per stratum by three
+  contractions, apply `K`, integrate back, scatter, `DMLocalToGlobal`
+  with `ADD_VALUES`; the transpose swaps where the signs go (`M`
+  symmetric). Diagonal by the same kernel (Jacobi for the CG inverse,
+  `SidesDiagonal` maps between the two side spaces). The ghost layers
+  must cover the functions of the owned cells (stencil width order + 1),
+  else `TypeError`. `assemble()` assembles through the kernel above.
+- Timings (wavy map, Release, 1 thread): 3D 16^3 1-forms build order 4
+  4.6 -> 3.7 s (2.9 s on 4 threads), order 6 39 -> 24-27 s (13 s on 4
+  threads); matrix-free builds 1.5 s / 3.0 s, applies 79 ms / 0.19-0.26 s
+  against 13 ms / 50 ms assembled. Moving the apply's tables into scratch
+  made it slower (tried, reverted).
+
+**As built, step 4c** (branch `claude/mgd-distributed-tensor-solve`,
+stacked on 4b):
+
+- `TensorSolve` no longer needs every axis on one rank. Along a split
+  axis, the ranks of a grid line (`MPI_Comm_split` by the rank grid
+  coordinates of the other axes) swap pencils with one `MPI_Alltoallv`,
+  so that each holds whole lines for a contiguous share of the transverse
+  points, solve them with the 1D factor of the whole axis, and swap back.
+  Two all-to-alls per split axis, component and stratum. The extents of
+  the ranks on each line are gathered once at construction, and the 1D
+  factor sizes are checked against their sum.
+- 4 ranks, 3D 24^3 order 4 1-forms: inverse build 422 -> 2 ms, inverse
+  apply 96 -> 1.5 ms (CG with Jacobi -> exact); 2D order 6: 36 -> 1.3 ms.
+- Tests: `MgdFastPaths.DistributedTensorSolve` (random banded factors,
+  wrapped on periodic axes, against the Kronecker matrix assembled with
+  global indices, 1D-3D, unequal cell counts, both directions) and the
+  Krylov comparison extended to 3D.
+
+**As built, step 5** (branch `claude/mgd-boundary-star-proxy`, stacked
+on 4c):
+
+- `BoundaryHodgeStar` with `HodgeOptions::mgd(order)`: on each boundary
+  face the MGD mass matrix of the face as an (n-1)-D grid (edge functions
+  along the tangential axes the boundary cell spans, nodal functions
+  along the others) with the surface metric, summed over the faces a cell
+  lies in (`src/stag/boundary_star.cpp`, host COO with global indices).
+  Sparse SPD from primal-hosted boundary forms in every degree, the top one
+  included (diagonal only in 1D); degree 1 equals the Whitney boundary
+  star entry by entry. Deviation from G.1: both variants give the mass
+  form. A cross-paired face star needs natural data at the face ends (box
+  edges and corners), which boundary spaces cannot hold (the same
+  obstacle as the collocation boundary star); open in `TODO.md`.
+- `ProxyReconstruction::create(space, kind, at, order)` and
+  `reconstruct_proxy(..., order)` (C++ and Python), order 2 (default), 4
+  or 6. Deviation from G.2: an `order` argument in place of
+  `ProxyOptions::basis`, matching `HodgeOptions`. The MGD reconstruction is
+  evaluated at the target point (two pieces averaged on breakpoints);
+  extended dual wall nodes extrapolate at degree p, so no natural data are
+  needed.
+- Measured: boundary energies on curved sides 3.5-3.9 (order 4, 48-192
+  cells) and 6.1 (order 6), perimeter exact; unit-cube face energies
+  3.4-3.7 (order 4, 16-32 cells) and 6.1 (order 6). Proxy: exact for
+  degree order - 2; periodic full order; next to walls p + 1 for 0-forms
+  and p for the other degrees (G.2 expected p + 1 everywhere; the edge
+  functions reproduce degree p - 1 only).
 
 ## J. Decisions
 
