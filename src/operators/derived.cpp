@@ -1,6 +1,7 @@
 #include "declib/operators/derived.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -2042,8 +2043,9 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
     if (const Form* ref = options.reference.form) {
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
         if (!e) throw TypeError("LieDerivative: a reference state needs an ExtrusionScheme, not " + scheme->name());
-        if (e->options().bound != FaceBound::None)
-            throw TypeError("LieDerivative: face bounds with a reference state are not implemented yet");
+        if (e->options().bound != FaceBound::None && space->type().degree != n)
+            throw TypeError("LieDerivative: a FaceBound with a reference state is for n-forms only, not " +
+                            to_string(space->type()));
         if (!ref->space().same_type_as(*space) || &ref->space().manifold() != &space->manifold())
             throw TypeError("LieDerivative: the reference state must be in the space of the form, " +
                             to_string(space->type()));
@@ -2127,6 +2129,16 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
 
 bool LieDerivative::has_exact_jacobian() const noexcept
 {
+    // A limiter that reads a reference state limits the upwind
+    // reconstruction too, and has no exact derivative.
+    if (options_.reference.form) {
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+        const MixingRatio& mr = options_.mixing_ratio;
+        const bool limited = options_.reference.carrier
+                                 ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
+                                 : e && e->options().bound != FaceBound::None;
+        if (limited) return false;
+    }
     // The graph's: with an advected density the velocity depends on alpha,
     // and i_X alpha is linear in X for the centered reconstruction only; the
     // interior products need their exact derivative in the form

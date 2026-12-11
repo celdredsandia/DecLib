@@ -1865,8 +1865,12 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes without a face bound. With a ``carrier``
-        it must be a ratio reference (``reference_carrier`` set). Held by reference.
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms
+        without cut cells) the limiter bounds the total face value and blends toward the balanced
+        low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
+        reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
+        :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
+        (``reference_carrier`` set). Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``; twisted scalar
         :math:`n`-forms): the reference is the ratio
@@ -1874,8 +1878,11 @@ class InteriorProduct(BilinearOperator):
         :math:`i_X \\alpha = \\sigma_{\\mathrm{ref},f}\\, i_X \\rho + i_X(\\alpha - \\sigma_{\\mathrm{ref}} \\rho)`
         face by face, so every :math:`(\\sigma_{\\mathrm{ref}} + c)\\rho` is transported as
         :math:`\\sigma_{\\mathrm{ref},f} + c` times the carrier's flux. The face ratio is the quotient of
-        the centered face densities, or ``reference_face_values``. Finite ``lower`` and ``upper`` are not
-        implemented yet with it. Held by reference.
+        the centered face densities, or ``reference_face_values``. A finite ``lower`` or ``upper`` limits
+        the ratio itself with the scheme's :class:`RatioBounds` (upwind-biased schemes on pencils), the
+        clip starting from the balanced ratio :math:`\\sigma_{\\mathrm{ref},f} + \\sigma_u -
+        \\sigma_{\\mathrm{ref},u}` where admissible; with both infinite the ratio is not limited, and a
+        face bound is refused. Held by reference.
     reference_face_values : Form, optional
         Supplied face values (:cpp:enumerator:`declib::ReferenceFace::Supplied`), :math:`n`-forms
         only: a form in the range space whose value on each face is the reference face density
@@ -2057,12 +2064,36 @@ class TriskWeights(enum.Enum):
 
 
 class PhiScheme(enum.Enum):
-    """Weights of the kinetic energy product :class:`TriskPhi`. Mirror of :cpp:enum:`declib::PhiScheme`."""
+    """The TRiSK kinetic energy: weights of :class:`TriskPhi` and the Hollingsworth-stable variants.
+
+    Mirror of :cpp:enum:`declib::PhiScheme`. ``COMBINATORIAL``, ``METRIC``
+    and ``BLENDED`` are weights of Phi; ``HOLLINGSWORTH`` and ``CUSTOM`` sum
+    energies of mapped velocities, ``sum_k w_k K(A_k u)``, with the
+    combinatorial Phi (only :class:`KineticEnergy`, :class:`MassFlux` and
+    :class:`MassFluxRatio` accept them).
+    """
 
     COMBINATORIAL = "combinatorial"
     """Weight 1/2 per twisted cell next to an edge (the :class:`AdjointCup` product), the default."""
     METRIC = "metric"
     """The share of the diamond of each edge inside each twisted cell, from the kite areas."""
+    BLENDED = "blended"
+    """Gassmann's blend ``alpha K_cell + (1 - alpha) R^ K_vertex`` (``blend`` = alpha, 3/4 by default)."""
+    HOLLINGSWORTH = "hollingsworth"
+    """``(1 - beta) K(u) + beta K(u_bar)``, ``u_bar`` the average of the parallel edges one row away across the flow.
+
+    ``beta`` is ``cross_weight``: 1/4 by default (stable with the
+    energy-conserving :class:`TriskQ`), 1/3 for the weights of HKRB.
+    """
+    CUSTOM = "custom"
+    """``sum_k w_k K(A_k u)`` for user ``terms``, with the combinatorial Phi."""
+
+
+def _phi_terms(terms):
+    """The ``(weight, operator handle or None)`` list of the C++ extension."""
+    if terms is None:
+        return None
+    return [(float(w), A._impl if A is not None else None) for w, A in terms]
 
 
 class TriskR(LinearOperator):
@@ -2128,42 +2159,58 @@ class TriskPhi(BilinearOperator):
     left : FormSpace
         Scalar straight 1-forms.
     scheme : PhiScheme, default PhiScheme.COMBINATORIAL
-        The weights.
+        The weights: ``COMBINATORIAL``, ``METRIC`` or ``BLENDED``
+        (``HOLLINGSWORTH`` and ``CUSTOM`` raise ``TypeError``).
+    blend : float, default 0.75
+        ``alpha`` of ``PhiScheme.BLENDED``, in [0, 1].
     """
 
-    def __init__(self, left: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL):
+    def __init__(self, left: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL, blend: float = 0.75):
         self.left = left
         self.right = left.manifold.space(1, Orientation.TWISTED)
         self.range = left.manifold.space(2, Orientation.TWISTED)
         self.scheme = scheme
-        self._impl = _core.TriskPhi(left._impl, scheme.value)
+        self._impl = _core.TriskPhi(left._impl, scheme.value, blend)
 
 
 class KineticEnergy(NonlinearOperator):
     """The TRiSK kinetic energy ``K = Phi(u, star u) / 2``, a twisted 2-form, of a straight 1-form ``u``.
 
     Mirror of :cpp:class:`declib::KineticEnergy`. With the diagonal star
-    ``K >= 0`` cell by cell and ``sum K = <u, star u> / 2``; the Jacobian
-    is exact.
+    ``K >= 0`` cell by cell and ``sum K = <u, star u> / 2`` (not for
+    ``PhiScheme.HOLLINGSWORTH``, whose energy norm smooths across the flow);
+    the Jacobian is exact. ``HOLLINGSWORTH`` and ``CUSTOM`` give
+    ``K = sum_k w_k K_0(A_k u)``.
 
     Parameters
     ----------
     domain : FormSpace
         Scalar straight 1-forms.
     scheme : PhiScheme, default PhiScheme.COMBINATORIAL
-        The weights of Phi.
+        The kinetic energy.
     star : LinearOperator, optional
         A Hodge star from ``domain`` to the twisted 1-forms; the diagonal
-        :class:`HodgeStar` by default.
+        :class:`HodgeStar` by default (``HOLLINGSWORTH`` needs a diagonal one).
+    blend : float, default 0.75
+        ``alpha`` of ``PhiScheme.BLENDED``, in [0, 1].
+    terms : list of tuple, optional
+        The terms ``(w_k, A_k)`` of ``PhiScheme.CUSTOM``: a float weight
+        ``>= 0`` and a :class:`LinearOperator` from ``domain`` to ``domain``
+        (None is the identity).
+    cross_weight : float, default 0.25
+        ``beta`` of ``PhiScheme.HOLLINGSWORTH``, in [0, 1].
     """
 
     def __init__(self, domain: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL,
-                 star: LinearOperator | None = None):
+                 star: LinearOperator | None = None, blend: float = 0.75,
+                 terms: list[tuple[float, LinearOperator | None]] | None = None, cross_weight: float = 0.25):
         self.domain = domain
         self.range = domain.manifold.space(2, Orientation.TWISTED)
         self.scheme = scheme
         self._star = star
-        self._impl = _core.KineticEnergy(domain._impl, scheme.value, star._impl if star is not None else None)
+        self._terms = terms
+        self._impl = _core.KineticEnergy(domain._impl, scheme.value, star._impl if star is not None else None,
+                                         blend, _phi_terms(terms), cross_weight)
 
     def apply(self, x: Form, y: Form) -> None:
         """Compute ``y = K(x)``."""
@@ -2190,26 +2237,37 @@ class MassFlux(BilinearOperator):
     1-form). ``h_e`` is the edge depth of Phi (:meth:`edge_depth`) and
     ``S`` the pairing signs, so that ``F`` is the derivative in ``u`` of
     ``sum_c (h_c / |c|) K(u)_c``: the shallow water energy is conserved
-    exactly for every Hodge star.
+    exactly for every Hodge star. For ``PhiScheme.HOLLINGSWORTH`` and
+    ``PhiScheme.CUSTOM``, ``F = sum_k w_k A_k^dagger F_0(h, A_k u)``, still
+    the derivative of the kinetic energy.
 
     Parameters
     ----------
     velocity : FormSpace
         Scalar straight 1-forms.
     scheme : PhiScheme, default PhiScheme.COMBINATORIAL
-        The weights of Phi.
+        The kinetic energy.
     star : LinearOperator, optional
+        As for :class:`KineticEnergy`.
+    blend : float, default 0.75
+        As for :class:`KineticEnergy`.
+    terms : list of tuple, optional
+        As for :class:`KineticEnergy`.
+    cross_weight : float, default 0.25
         As for :class:`KineticEnergy`.
     """
 
     def __init__(self, velocity: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL,
-                 star: LinearOperator | None = None):
+                 star: LinearOperator | None = None, blend: float = 0.75,
+                 terms: list[tuple[float, LinearOperator | None]] | None = None, cross_weight: float = 0.25):
         self.left = velocity.manifold.space(2, Orientation.TWISTED)
         self.right = velocity
         self.range = velocity.manifold.space(1, Orientation.TWISTED)
         self.scheme = scheme
         self._star = star
-        self._impl = _core.MassFlux(velocity._impl, scheme.value, star._impl if star is not None else None)
+        self._terms = terms
+        self._impl = _core.MassFlux(velocity._impl, scheme.value, star._impl if star is not None else None, blend,
+                                    _phi_terms(terms), cross_weight)
 
     def edge_depth(self, h: Form) -> Form:
         """The edge depth ``h_e = sum_c phi_{c,e} h_c / |c|``, in the layout of the twisted 1-forms."""
@@ -2383,21 +2441,26 @@ class MassFluxRatio(LinearOperator):
     reconstruction : DepthReconstruction, default DepthReconstruction.CENTERED
         The face density.
     phi : PhiScheme, default PhiScheme.COMBINATORIAL
-        The Phi of the edge depth (that of the :class:`MassFlux` in use).
+        The kinetic energy of the :class:`MassFlux` in use, whose edge depth
+        is the denominator (the combinatorial one for ``HOLLINGSWORTH`` and
+        ``CUSTOM``).
     weno_order : int, default 5
         3 or 5.
     weno_epsilon : float, default 1e-6
         The epsilon of the WENO smoothness weights.
+    blend : float, default 0.75
+        ``alpha`` of ``PhiScheme.BLENDED``.
     """
 
     def __init__(self, h: Form, F: Form, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
-                 phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6):
+                 phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
+                 blend: float = 0.75):
         self.domain = F.space
         self.range = F.space
         self.reconstruction = reconstruction
         self._forms = (h, F)
         self._handle = _core.MassFluxRatio(h._impl, F._impl, reconstruction.value, phi.value, weno_order,
-                                           weno_epsilon)
+                                           weno_epsilon, blend)
         self._impl = self._handle.op()
 
     def pairing_adjoint(self) -> LinearOperator:
@@ -2667,9 +2730,10 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"``, a face bound, or
-        forms with cut cells (not implemented yet); with a ``carrier`` only as a ratio reference. Held by
-        reference.
+        derivative of the reference for every scheme. Not with ``fiber="adjoint"`` or forms with cut
+        cells (not implemented yet); a face bound on :math:`n`-forms only; with a ``carrier`` only as a
+        ratio reference (finite ``lower`` or ``upper`` limit the ratio). A limiter that reads the
+        reference makes the Jacobian approximate, the upwind scheme's too. Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for
         :class:`InteriorProduct`. Held by reference.

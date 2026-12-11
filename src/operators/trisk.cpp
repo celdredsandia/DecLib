@@ -1,6 +1,9 @@
 #include "declib/operators/trisk.hpp"
 
+#include <cmath>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -42,13 +45,14 @@ struct TmpVec {
 // s_e of the straight 1-forms and the measures of the twisted 2-cells.
 class TriskPhiCore {
 public:
-    TriskPhiCore(SpacePtr s1, PhiScheme scheme, const char* who) : s1_(std::move(s1)), scheme_(scheme)
+    TriskPhiCore(SpacePtr s1, const PhiOptions& options, const char* who)
+        : s1_(std::move(s1)), scheme_(options.scheme)
     {
         require_type(*s1_, 1, Orientation::Straight, who);
         const DiscreteManifold& M = s1_->manifold();
         t1_ = M.space(1, Orientation::Twisted);
         t2_ = M.space(2, Orientation::Twisted);
-        coo_ = trisk_phi_coo(*t2_, *t1_, scheme == PhiScheme::Metric);
+        coo_ = trisk_scheme_phi_coo(*t2_, *t1_, options, who);
         mat_ = assemble_trisk(t2_->dm(), t1_->dm(), coo_, MATAIJKOKKOS);
         signs_ = TopologicalPairing::signs(*s1_);
         measures_ = trisk_cell_measures(*t2_);
@@ -106,9 +110,131 @@ private:
     Vec measures_ = nullptr;
 };
 
+// The terms w_k K_0(A_k u) of a kinetic energy that sums energies of mapped
+// velocities (PhiScheme::Hollingsworth, PhiScheme::Custom). A null map is
+// the identity; adjoint is the pairing adjoint of the map.
+struct KineticTerms {
+    struct Term {
+        Real weight;
+        OpPtr map;
+        OpPtr adjoint;
+    };
+    std::vector<Term> terms;
+};
+
 namespace {
 
 using CorePtr = std::shared_ptr<const TriskPhiCore>;
+
+// The Hollingsworth cross average sigma^-1/2 A_0 sigma^1/2 on straight
+// 1-forms (A_0 from trisk_cross_average_coo, sigma the diagonal star).
+class CrossAverage final : public LinearOperator {
+public:
+    CrossAverage(SpacePtr s1, const LinearOperator& star) : s1_(std::move(s1)), coo_(trisk_cross_average_coo(*s1_))
+    {
+        Mat S = star.assemble(MATAIJKOKKOS);
+        DECLIB_PETSC(MatCreateVecs(S, nullptr, &root_));
+        DECLIB_PETSC(MatGetDiagonal(S, root_));
+        DECLIB_PETSC(MatDestroy(&S));
+        DECLIB_PETSC(VecSqrtAbs(root_));
+        mat_ = assemble(MATAIJKOKKOS);
+    }
+    ~CrossAverage() override
+    {
+        MatDestroy(&mat_);
+        VecDestroy(&root_);
+    }
+    CrossAverage(const CrossAverage&) = delete;
+    CrossAverage& operator=(const CrossAverage&) = delete;
+    const SpacePtr& domain() const noexcept override { return s1_; }
+    const SpacePtr& range() const noexcept override { return s1_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(mat_, x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMultTranspose(mat_, y.global_vec(), x.global_vec()));
+    }
+    Mat assemble(MatType type) const override
+    {
+        // Built in the target type, then scaled with vectors of that type.
+        Mat A = assemble_trisk(s1_->dm(), s1_->dm(), coo_, type);
+        Vec l = nullptr, r = nullptr;
+        DECLIB_PETSC(MatCreateVecs(A, &r, &l));
+        const PetscScalar* root;
+        PetscScalar *lv, *rv;
+        PetscInt n = 0;
+        DECLIB_PETSC(VecGetLocalSize(root_, &n));
+        DECLIB_PETSC(VecGetArrayRead(root_, &root));
+        DECLIB_PETSC(VecGetArray(l, &lv));
+        DECLIB_PETSC(VecGetArray(r, &rv));
+        for (PetscInt i = 0; i < n; ++i) {
+            rv[i] = root[i];
+            lv[i] = 1 / root[i];
+        }
+        DECLIB_PETSC(VecRestoreArray(r, &rv));
+        DECLIB_PETSC(VecRestoreArray(l, &lv));
+        DECLIB_PETSC(VecRestoreArrayRead(root_, &root));
+        DECLIB_PETSC(MatDiagonalScale(A, l, r));
+        VecDestroy(&l);
+        VecDestroy(&r);
+        return A;
+    }
+    std::string name() const override { return "hollingsworth-average"; }
+
+private:
+    SpacePtr s1_;
+    TriskCoo coo_;
+    Vec root_ = nullptr; // sqrt |sigma|
+    Mat mat_ = nullptr;
+};
+
+// The terms of `options`, null for the schemes that are one Phi.
+std::shared_ptr<const KineticTerms> kinetic_terms(const PhiOptions& options, const SpacePtr& s1, const OpPtr& star,
+                                                  const char* who)
+{
+    auto out = std::make_shared<KineticTerms>();
+    if (options.scheme == PhiScheme::Hollingsworth) {
+        if (!star->is_diagonal())
+            throw TypeError(std::string(who) + ": PhiScheme::Hollingsworth needs a diagonal Hodge star (its "
+                                               "cross average is scaled by the star weights)");
+        const Real beta = options.cross_weight;
+        if (!(beta >= 0 && beta <= 1))
+            throw TypeError(std::string(who) + ": the cross weight of PhiScheme::Hollingsworth must lie in [0, 1], "
+                                               "got " +
+                            std::to_string(beta));
+        OpPtr A = std::make_shared<const CrossAverage>(s1, *star);
+        out->terms.push_back({1 - beta, nullptr, nullptr});
+        out->terms.push_back({beta, A, A->pairing_adjoint()});
+        return out;
+    }
+    if (options.scheme != PhiScheme::Custom) return nullptr;
+    if (options.terms.empty())
+        throw TypeError(std::string(who) + ": PhiScheme::Custom needs at least one term");
+    for (const auto& t : options.terms) {
+        if (!(t.weight >= 0) || !std::isfinite(t.weight))
+            throw TypeError(std::string(who) + ": the weights of PhiScheme::Custom must be finite and "
+                                               "non-negative, got " +
+                            std::to_string(t.weight));
+        if (t.map && (!t.map->domain()->same_type_as(*s1) || !t.map->range()->same_type_as(*s1)))
+            throw TypeError(std::string(who) + ": the maps of PhiScheme::Custom must map " + to_string(s1->type()) +
+                            "s to " + to_string(s1->type()) + "s, got " + to_string(t.map->domain()->type()) +
+                            "s to " + to_string(t.map->range()->type()) + "s");
+        out->terms.push_back({t.weight, t.map, t.map ? t.map->pairing_adjoint() : nullptr});
+    }
+    return out;
+}
+
+// The velocity of a term: A u, or u itself for the identity.
+const Form& mapped(const KineticTerms::Term& t, const Form& u, std::optional<Form>& store)
+{
+    if (!t.map) return u;
+    store.emplace((*t.map)(u));
+    return *store;
+}
 
 void require_form(const Form& f, const SpacePtr& V, const std::string& who, const char* what)
 {
@@ -249,6 +375,66 @@ private:
     bool left_;
 };
 
+// The mass flux sum_k w_k A_k^dagger F_0(h, A_k u) of a sum of kinetic
+// energies with one argument fixed; `base` is F_0.
+class TermsFixedMassFlux final : public LinearOperator {
+public:
+    TermsFixedMassFlux(std::shared_ptr<const MassFlux> F, std::shared_ptr<const MassFlux> base,
+                       std::shared_ptr<const KineticTerms> terms, const Form& fixed, bool left)
+        : F_(std::move(F)), base_(std::move(base)), terms_(std::move(terms)), fixed_(&fixed), left_(left)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return left_ ? F_->right() : F_->left(); }
+    const SpacePtr& range() const noexcept override { return F_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        if (left_)
+            F_->apply(*fixed_, x, y);
+        else
+            F_->apply(x, *fixed_, y);
+    }
+    void apply_transpose(const Form& w, Form& x) const override
+    {
+        // Term k is A^dagger F_0(h, A .) (h fixed) or A^dagger F_0(., A u)
+        // (u fixed); its transpose starts with (A^dagger)^T w.
+        DECLIB_PETSC(VecZeroEntries(x.global_vec()));
+        Form t = domain()->zeros();
+        for (const auto& term : terms_->terms) {
+            std::optional<Form> wa;
+            const Form* wk = &w;
+            if (term.adjoint) {
+                wa.emplace(range()->zeros());
+                term.adjoint->apply_transpose(w, *wa);
+                wk = &*wa;
+            }
+            if (left_) {
+                Form r = base_->right()->zeros();
+                base_->fix_left(*fixed_)->apply_transpose(*wk, r);
+                if (term.map)
+                    term.map->apply_transpose(r, t);
+                else
+                    DECLIB_PETSC(VecCopy(r.global_vec(), t.global_vec()));
+            } else {
+                std::optional<Form> store;
+                const Form& ua = mapped(term, *fixed_, store);
+                base_->fix_right(ua)->apply_transpose(*wk, t);
+            }
+            DECLIB_PETSC(VecAXPY(x.global_vec(), term.weight, t.global_vec()));
+        }
+    }
+    std::string name() const override { return left_ ? "mass-flux(fixed, .)" : "mass-flux(., fixed)"; }
+
+protected:
+    PetscObjectState cache_key() const override { return fixed_->state(); }
+
+private:
+    std::shared_ptr<const MassFlux> F_, base_;
+    std::shared_ptr<const KineticTerms> terms_;
+    const Form* fixed_;
+    bool left_;
+};
+
 } // namespace
 
 } // namespace detail
@@ -328,9 +514,12 @@ Mat TriskW::assemble(MatType type) const
 TriskPhi::TriskPhi(std::shared_ptr<const detail::TriskPhiCore> core) : core_(std::move(core)) {}
 TriskPhi::~TriskPhi() = default;
 
-std::shared_ptr<const TriskPhi> TriskPhi::create(SpacePtr left, PhiScheme scheme)
+std::shared_ptr<const TriskPhi> TriskPhi::create(SpacePtr left, const PhiOptions& scheme)
 {
     if (!left) throw Error("TriskPhi: null space");
+    if (scheme.scheme == PhiScheme::Hollingsworth || scheme.scheme == PhiScheme::Custom)
+        throw TypeError("TriskPhi: PhiScheme::Hollingsworth and PhiScheme::Custom sum kinetic energies of mapped "
+                        "velocities and are not one product; use KineticEnergy and MassFlux");
     auto core = std::make_shared<const detail::TriskPhiCore>(std::move(left), scheme, "TriskPhi");
     return std::shared_ptr<const TriskPhi>(new TriskPhi(std::move(core)));
 }
@@ -362,29 +551,83 @@ OpPtr TriskPhi::fix_right(const Form& b) const
 
 // ---------------------------------------------------------------- kinetic energy
 
-KineticEnergy::KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star)
-    : core_(std::move(core)), star_(std::move(star))
+namespace detail {
+namespace {
+
+// y (+)= a K_0(x) = a/2 Phi(x, star x).
+void kinetic0(const TriskPhiCore& core, const LinearOperator& star, const Form& x, Form& y, Scalar a, bool add)
+{
+    Form sx = core.t1()->zeros();
+    star.apply(x, sx);
+    core.wedge(x.global_vec(), sx.global_vec(), y.global_vec(), 0.5 * a, add);
+}
+
+// y (+)= a J_0(x) v.
+void kinetic0_jacobian(const TriskPhiCore& core, const LinearOperator& star, const Form& x, const Form& v, Form& y,
+                       Scalar a, bool add)
+{
+    Form sx = core.t1()->zeros(), sv = core.t1()->zeros();
+    star.apply(x, sx);
+    star.apply(v, sv);
+    core.wedge(v.global_vec(), sx.global_vec(), y.global_vec(), 0.5 * a, add);
+    core.wedge(x.global_vec(), sv.global_vec(), y.global_vec(), 0.5 * a, true);
+}
+
+// z = J_0(x)^T w = 1/2 (s (star x) Phi^T w + star^T (s x Phi^T w)).
+void kinetic0_jacobian_transpose(const TriskPhiCore& core, const LinearOperator& star, const Form& x, const Form& w,
+                                 Form& z)
+{
+    Form p = core.t1()->zeros();
+    core.to_edges(w.global_vec(), p.global_vec());
+    DECLIB_PETSC(VecPointwiseMult(p.global_vec(), p.global_vec(), core.signs()));
+    Form sx = core.t1()->zeros();
+    star.apply(x, sx);
+    Form q = core.t1()->zeros();
+    DECLIB_PETSC(VecPointwiseMult(q.global_vec(), p.global_vec(), x.global_vec()));
+    star.apply_transpose(q, z);
+    Vec zv = z.global_vec();
+    TmpVec t(zv);
+    DECLIB_PETSC(VecPointwiseMult(t.v, p.global_vec(), sx.global_vec()));
+    DECLIB_PETSC(VecAXPY(zv, 1, t.v));
+    DECLIB_PETSC(VecScale(zv, 0.5));
+}
+
+} // namespace
+} // namespace detail
+
+KineticEnergy::KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
+                             std::shared_ptr<const detail::KineticTerms> terms)
+    : core_(std::move(core)), star_(std::move(star)), terms_(std::move(terms))
 {
 }
 
-std::shared_ptr<const KineticEnergy> KineticEnergy::create(SpacePtr domain, PhiScheme scheme, OpPtr star)
+std::shared_ptr<const KineticEnergy> KineticEnergy::create(SpacePtr domain, const PhiOptions& scheme, OpPtr star)
 {
     if (!domain) throw Error("KineticEnergy: null space");
     auto core = std::make_shared<const detail::TriskPhiCore>(std::move(domain), scheme, "KineticEnergy");
     star = detail::default_star(core->s1(), std::move(star), core->t1(), "KineticEnergy");
-    return std::shared_ptr<const KineticEnergy>(new KineticEnergy(std::move(core), std::move(star)));
+    auto terms = detail::kinetic_terms(scheme, core->s1(), star, "KineticEnergy");
+    return std::shared_ptr<const KineticEnergy>(new KineticEnergy(std::move(core), std::move(star), std::move(terms)));
 }
 
 const SpacePtr& KineticEnergy::domain() const noexcept { return core_->s1(); }
 const SpacePtr& KineticEnergy::range() const noexcept { return core_->t2(); }
+PhiScheme KineticEnergy::scheme() const noexcept { return core_->scheme(); }
 
 void KineticEnergy::apply(const Form& x, Form& y) const
 {
     detail::require_form(x, domain(), name(), "input");
     detail::require_form(y, range(), name(), "output");
-    Form su = core_->t1()->zeros();
-    star_->apply(x, su);
-    core_->wedge(x.global_vec(), su.global_vec(), y.global_vec(), 0.5);
+    if (!terms_) {
+        detail::kinetic0(*core_, *star_, x, y, 1, false);
+        return;
+    }
+    bool add = false;
+    for (const auto& t : terms_->terms) {
+        std::optional<Form> store;
+        detail::kinetic0(*core_, *star_, detail::mapped(t, x, store), y, t.weight, add);
+        add = true;
+    }
 }
 
 void KineticEnergy::apply_jacobian(const Form& x, const Form& v, Form& y) const
@@ -392,11 +635,17 @@ void KineticEnergy::apply_jacobian(const Form& x, const Form& v, Form& y) const
     detail::require_form(x, domain(), name(), "point");
     detail::require_form(v, domain(), name(), "direction");
     detail::require_form(y, range(), name(), "output");
-    Form sx = core_->t1()->zeros(), sv = core_->t1()->zeros();
-    star_->apply(x, sx);
-    star_->apply(v, sv);
-    core_->wedge(v.global_vec(), sx.global_vec(), y.global_vec(), 0.5);
-    core_->wedge(x.global_vec(), sv.global_vec(), y.global_vec(), 0.5, true);
+    if (!terms_) {
+        detail::kinetic0_jacobian(*core_, *star_, x, v, y, 1, false);
+        return;
+    }
+    bool add = false;
+    for (const auto& t : terms_->terms) {
+        std::optional<Form> xs, vs;
+        detail::kinetic0_jacobian(*core_, *star_, detail::mapped(t, x, xs), detail::mapped(t, v, vs), y, t.weight,
+                                  add);
+        add = true;
+    }
 }
 
 void KineticEnergy::apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const
@@ -404,20 +653,22 @@ void KineticEnergy::apply_jacobian_transpose(const Form& x, const Form& w, Form&
     detail::require_form(x, domain(), name(), "point");
     detail::require_form(w, range(), name(), "direction");
     detail::require_form(z, domain(), name(), "output");
-    // J^T w = 1/2 (s (star x) Phi^T w + star^T (s x Phi^T w)).
-    Form p = core_->t1()->zeros();
-    core_->to_edges(w.global_vec(), p.global_vec());
-    DECLIB_PETSC(VecPointwiseMult(p.global_vec(), p.global_vec(), core_->signs()));
-    Form sx = core_->t1()->zeros();
-    star_->apply(x, sx);
-    Form q = core_->t1()->zeros();
-    DECLIB_PETSC(VecPointwiseMult(q.global_vec(), p.global_vec(), x.global_vec()));
-    star_->apply_transpose(q, z);
-    Vec zv = z.global_vec();
-    detail::TmpVec t(zv);
-    DECLIB_PETSC(VecPointwiseMult(t.v, p.global_vec(), sx.global_vec()));
-    DECLIB_PETSC(VecAXPY(zv, 1, t.v));
-    DECLIB_PETSC(VecScale(zv, 0.5));
+    if (!terms_) {
+        detail::kinetic0_jacobian_transpose(*core_, *star_, x, w, z);
+        return;
+    }
+    // J^T w = sum_k w_k A_k^T J_0(A_k x)^T w.
+    DECLIB_PETSC(VecZeroEntries(z.global_vec()));
+    Form r = domain()->zeros(), t = domain()->zeros();
+    for (const auto& term : terms_->terms) {
+        std::optional<Form> xs;
+        detail::kinetic0_jacobian_transpose(*core_, *star_, detail::mapped(term, x, xs), w, r);
+        if (term.map)
+            term.map->apply_transpose(r, t);
+        else
+            DECLIB_PETSC(VecCopy(r.global_vec(), t.global_vec()));
+        DECLIB_PETSC(VecAXPY(z.global_vec(), term.weight, t.global_vec()));
+    }
 }
 
 OpPtr KineticEnergy::jacobian(const Form& x) const
@@ -429,22 +680,26 @@ OpPtr KineticEnergy::jacobian(const Form& x) const
 
 // ---------------------------------------------------------------- mass flux
 
-MassFlux::MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star)
-    : core_(std::move(core)), star_(std::move(star))
+MassFlux::MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
+                   std::shared_ptr<const detail::KineticTerms> terms)
+    : core_(std::move(core)), star_(std::move(star)), terms_(std::move(terms))
 {
+    if (terms_) base_ = std::shared_ptr<const MassFlux>(new MassFlux(core_, star_, nullptr));
 }
 
-std::shared_ptr<const MassFlux> MassFlux::create(SpacePtr velocity, PhiScheme scheme, OpPtr star)
+std::shared_ptr<const MassFlux> MassFlux::create(SpacePtr velocity, const PhiOptions& scheme, OpPtr star)
 {
     if (!velocity) throw Error("MassFlux: null space");
     auto core = std::make_shared<const detail::TriskPhiCore>(std::move(velocity), scheme, "MassFlux");
     star = detail::default_star(core->s1(), std::move(star), core->t1(), "MassFlux");
-    return std::shared_ptr<const MassFlux>(new MassFlux(std::move(core), std::move(star)));
+    auto terms = detail::kinetic_terms(scheme, core->s1(), star, "MassFlux");
+    return std::shared_ptr<const MassFlux>(new MassFlux(std::move(core), std::move(star), std::move(terms)));
 }
 
 const SpacePtr& MassFlux::left() const noexcept { return core_->t2(); }
 const SpacePtr& MassFlux::right() const noexcept { return core_->s1(); }
 const SpacePtr& MassFlux::range() const noexcept { return core_->t1(); }
+PhiScheme MassFlux::scheme() const noexcept { return core_->scheme(); }
 
 void MassFlux::edge_depth(const Form& h, Form& he) const
 {
@@ -458,6 +713,22 @@ void MassFlux::apply(const Form& a, const Form& b, Form& c) const
     detail::require_form(a, left(), name(), "first argument");
     detail::require_form(b, right(), name(), "second argument");
     detail::require_form(c, range(), name(), "output");
+    if (terms_) {
+        // F = sum_k w_k A_k^dagger F_0(h, A_k u).
+        DECLIB_PETSC(VecZeroEntries(c.global_vec()));
+        Form f = range()->zeros(), g = range()->zeros();
+        for (const auto& t : terms_->terms) {
+            std::optional<Form> store;
+            base_->apply(a, detail::mapped(t, b, store), f);
+            const Form* r = &f;
+            if (t.adjoint) {
+                t.adjoint->apply(f, g);
+                r = &g;
+            }
+            DECLIB_PETSC(VecAXPY(c.global_vec(), t.weight, r->global_vec()));
+        }
+        return;
+    }
     // F = 1/2 (he star u + S star^T S (he u)).
     Form he = core_->t1()->zeros();
     core_->edge_depth(a.global_vec(), he.global_vec());
@@ -478,15 +749,17 @@ void MassFlux::apply(const Form& a, const Form& b, Form& c) const
 OpPtr MassFlux::fix_left(const Form& a) const
 {
     detail::require_form(a, left(), name(), "fixed argument");
-    return std::make_shared<const detail::FixedMassFlux>(
-        std::static_pointer_cast<const MassFlux>(shared_from_this()), core_, star_, a, true);
+    auto self = std::static_pointer_cast<const MassFlux>(shared_from_this());
+    if (terms_) return std::make_shared<const detail::TermsFixedMassFlux>(self, base_, terms_, a, true);
+    return std::make_shared<const detail::FixedMassFlux>(self, core_, star_, a, true);
 }
 
 OpPtr MassFlux::fix_right(const Form& b) const
 {
     detail::require_form(b, right(), name(), "fixed argument");
-    return std::make_shared<const detail::FixedMassFlux>(
-        std::static_pointer_cast<const MassFlux>(shared_from_this()), core_, star_, b, false);
+    auto self = std::static_pointer_cast<const MassFlux>(shared_from_this());
+    if (terms_) return std::make_shared<const detail::TermsFixedMassFlux>(self, base_, terms_, b, false);
+    return std::make_shared<const detail::FixedMassFlux>(self, core_, star_, b, false);
 }
 
 // ---------------------------------------------------------------- PV
