@@ -389,6 +389,104 @@ holds to round-off for every Phi and every Hodge star (diagonal, Galerkin on
 mapped grids), which is what makes the shallow water energy conserved.
 ``MassFlux::edge_depth`` returns :math:`h_e`.
 
+**Kinetic energies against the Hollingsworth instability.** In the
+vector-invariant form the derivatives of :math:`u` in :math:`dK` and in the
+vorticity flux cancel analytically but not discretely, which makes
+height-coordinate (non depth-weighted) models grow near the grid scale at
+small equivalent depths (Hollingsworth, Kållberg, Renner and Burridge, Q. J.
+R. Meteorol. Soc. 109, 1983; Bell, Peixoto and Thuburn, Q. J. R. Meteorol.
+Soc. 143, 2017). Three more ``PhiScheme`` values change the kinetic energy;
+:cpp:struct:`declib::PhiOptions` carries their parameters and converts from
+a ``PhiScheme``:
+
+- ``PhiScheme::Blended`` (Gassmann, Mon. Wea. Rev. 141, 2013; MPAS):
+  :math:`\tilde K = \alpha \tilde K_{\mathrm{cell}} + (1-\alpha) \hat R K_{\mathrm{vertex}}`
+  with ``blend`` :math:`\alpha` (3/4 by default, MPAS uses 0.625).
+  :math:`K_{\mathrm{vertex}}` is the kinetic energy of the straight 2-cells
+  (weights 1/2 over the straight 2-cells of each edge) and
+  :math:`\hat R_{\tilde c, v} = |v \cap \tilde c| / |v|` spreads it over
+  the twisted 2-cells by the kites. It is still a Phi (columns sum to 1), so
+  :cpp:class:`declib::TriskPhi` accepts it and
+  :math:`\sum \tilde K = \tfrac12\langle u, \star u\rangle`.
+- ``PhiScheme::Hollingsworth``:
+  :math:`\tilde K = (1-\beta)\, \tilde K(u) + \beta\, \tilde K(\bar u)` with the
+  combinatorial Phi, where :math:`\bar u_e` averages the two edges parallel
+  to :math:`e` one row away on either side across the flow,
+  :math:`\bar u_e = (\sqrt{\sigma_+}\, u_+ + \sqrt{\sigma_-}\, u_-) / (2\sqrt{\sigma_e})`
+  with :math:`\sigma` the diagonal star (a neighbour outside a wall is
+  replaced by :math:`e`). HKRB and NEMO use :math:`\beta = 1/3`, matched to
+  the vorticity averaging of the energy-enstrophy (EEN) scheme. The default
+  ``cross_weight`` :math:`\beta = 1/4` matches the energy-conserving
+  :cpp:class:`declib::TriskQ`, whose averaging of :math:`\hat q` across the
+  flow has the symbol :math:`\tfrac34 + \tfrac14\cos k\Delta`. Its energy
+  norm is not :math:`\tfrac12\langle u, \star u\rangle`: on a uniform grid
+  a transverse mode :math:`\cos(ky)\,dx` has
+  :math:`\sum \tilde K = (1 - \beta + \beta\cos^2 k\Delta)\, \tfrac12\langle u, \star u\rangle`.
+  It needs the diagonal star.
+- ``PhiScheme::Custom``: user ``terms`` :math:`(w_k, A_k)`,
+  :math:`\tilde K = \sum_k w_k \tilde K(A_k u)` with the combinatorial Phi,
+  :math:`w_k \ge 0` and :math:`A_k` maps of the straight 1-forms (null is
+  the identity).
+
+For the last two the mass flux is
+:math:`\tilde F = \sum_k w_k A_k^\dagger \tilde F_0(\tilde h, A_k u)`
+(:math:`A^\dagger` the pairing adjoint), still exactly the derivative of the
+kinetic energy, so the shallow water energy stays conserved;
+:cpp:class:`declib::TriskPhi` rejects them, and the edge depth (also that of
+:cpp:class:`declib::MassFluxRatio`) is the combinatorial one.
+
+Linear stability, measured (``tools/studies/trisk-hollingsworth/``): the
+height-coordinate equations :math:`\tilde h_t = -\tilde d \tilde F(\tilde h, u)`,
+:math:`u_t = -Q(q)\tilde F(H, u) - dB` with :math:`q = (du + f)/(RH)`,
+linearized about a uniform flow :math:`U` and depth :math:`H` on a periodic
+grid (both mappings, same numbers), largest growth rate in units of
+:math:`U/\Delta x`, energy-conserving Q:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`c/U`, :math:`f\Delta x/U`
+     - Combinatorial
+     - Blended 0.75
+     - Blended 0.625
+     - HKRB (1/3)
+     - Hollingsworth (1/4)
+   * - 0.1, 0.5
+     - 0.22
+     - 0.13
+     - 0.069
+     - 0.093
+     - :math:`< 10^{-13}`
+   * - 1, 0.5
+     - 0.043
+     - 0.021
+     - 0.011
+     - 0.014
+     - :math:`< 10^{-13}`
+
+The default Hollingsworth energy is neutrally stable for every gravity wave
+speed, Coriolis parameter and flow angle tried; without rotation every
+energy is. With ``QScheme::Accurate`` the cell kinetic energy is already
+stable and every modified energy makes it unstable. The depth-weighted
+shallow water equations conserve energy and are stable with every energy.
+``tests/test_trisk_kinetic.cpp`` and ``python/tests/test_declib.py``
+(``test_trisk_hollingsworth_stability``) check these.
+
+.. code-block:: cpp
+
+   PhiOptions ke(PhiScheme::Hollingsworth);         // cross_weight 1/4
+   auto K = KineticEnergy::create(S1, ke);
+   auto F = MassFlux::create(S1, ke);              // the same energy
+   PhiOptions blend(PhiScheme::Blended);
+   blend.blend = 0.625;
+   auto Kb = KineticEnergy::create(S1, blend);
+
+.. code-block:: python
+
+   K = dl.KineticEnergy(S1, dl.PhiScheme.HOLLINGSWORTH)
+   F = dl.MassFlux(S1, dl.PhiScheme.HOLLINGSWORTH)
+   Kb = dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=0.625)
+
 **Potential vorticity.** :cpp:func:`declib::trisk_potential_vorticity` gives
 :math:`\tilde q = \eta / (R\tilde h)`, a twisted 0-form on the cells paired
 with the straight 2-cells, so that

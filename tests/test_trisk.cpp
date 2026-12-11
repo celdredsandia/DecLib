@@ -10,7 +10,7 @@ namespace {
 
 const GridMapping mappings[] = {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()};
 const TriskWeights all_weights[] = {TriskWeights::Combinatorial, TriskWeights::Metric};
-const PhiScheme all_phi[] = {PhiScheme::Combinatorial, PhiScheme::Metric};
+const PhiScheme all_phi[] = {PhiScheme::Combinatorial, PhiScheme::Metric, PhiScheme::Blended};
 
 struct Case {
     std::string label;
@@ -20,7 +20,10 @@ struct Case {
 };
 
 const char* weights_name(TriskWeights w) { return w == TriskWeights::Metric ? "metric" : "combinatorial"; }
-const char* phi_name(PhiScheme p) { return p == PhiScheme::Metric ? "metric" : "combinatorial"; }
+const char* phi_name(PhiScheme p)
+{
+    return p == PhiScheme::Metric ? "metric" : (p == PhiScheme::Blended ? "blended" : "combinatorial");
+}
 
 // Rectilinear grids (periodic; box and channel with every wall layout; a
 // stretched box with different cell counts and lengths) and mapped ones
@@ -272,8 +275,11 @@ TEST(MassFlux, IsTheDerivativeOfTheKineticEnergy)
                     const Form v = test::random_form(S1);
                     Form depth = T2->zeros();
                     VecPointwiseDivide(depth.global_vec(), h.global_vec(), measures(T2).global_vec());
-                    const Real lhs = test::dot(depth, (*K->jacobian(u))(v));
-                    EXPECT_NEAR(lhs, pair(v, (*F)(h, u)), 1e-12 * (1 + std::abs(lhs))) << what;
+                    // Round-off relative to the terms of the sum (Cauchy-Schwarz bound).
+                    const Form jv = (*K->jacobian(u))(v);
+                    const Real lhs = test::dot(depth, jv);
+                    const Real scale = std::sqrt(test::dot(depth, depth) * test::dot(jv, jv));
+                    EXPECT_NEAR(lhs, pair(v, (*F)(h, u)), 1e-12 * (1 + scale)) << what;
                 }
 }
 

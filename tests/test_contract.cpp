@@ -220,12 +220,23 @@ TEST(Contract, TriskOperators)
             const Form u = test::random_form(S1);
             const Form y = test::random_form(T1);
             const Form h = test::random_form(T2);
-            for (PhiScheme p : {PhiScheme::Combinatorial, PhiScheme::Metric}) {
-                const std::string ps = p == PhiScheme::Metric ? " metric" : " combinatorial";
-                const auto Phi = TriskPhi::create(S1, p);
-                check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
-                check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+            // Custom: a non-symmetric map W star next to the identity.
+            PhiOptions custom(PhiScheme::Custom);
+            custom.terms = {{0.5, nullptr}, {0.25, TriskW::create(T1) * HodgeStar::create(S1)}};
+            const std::pair<PhiOptions, std::string> schemes[] = {{PhiScheme::Combinatorial, " combinatorial"},
+                                                                  {PhiScheme::Metric, " metric"},
+                                                                  {PhiScheme::Blended, " blended"},
+                                                                  {PhiScheme::Hollingsworth, " hollingsworth"},
+                                                                  {custom, " custom"}};
+            for (const auto& [p, ps] : schemes) {
+                const bool product = p.scheme != PhiScheme::Hollingsworth && p.scheme != PhiScheme::Custom;
+                if (product) {
+                    const auto Phi = TriskPhi::create(S1, p);
+                    check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
+                    check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+                }
                 for (bool galerkin : {false, true}) {
+                    if (galerkin && p.scheme == PhiScheme::Hollingsworth) continue; // needs the diagonal star
                     const OpPtr star = galerkin ? OpPtr(HodgeStar::create(S1, HodgeOptions::galerkin())) : nullptr;
                     const std::string what = ps + (galerkin ? " galerkin star" : "");
                     test::check_nonlinear_contract(*KineticEnergy::create(S1, p, star), u,

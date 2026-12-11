@@ -146,7 +146,10 @@ Implemented and tested on CPU (OpenMP backend):
   weights, mass preserving), `TriskW` derived from R (exact PV compatibility
   and antisymmetry, half and quarter cells at walls), the kinetic energy
   product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
-  for every Hodge star, the potential vorticity helper, and the PV flux
+  for every Hodge star (also Gassmann's blended energy, the Hollingsworth
+  energy with its cross weight matched to `TriskQ`, which is neutrally
+  stable about uniform flows, and user sums of mapped energies), the
+  potential vorticity helper, and the PV flux
   `TriskQ` (energy-conserving or accurate coefficients; centred, APVM or
   WENO edge values; Kelvin wall rules that keep total circulation), the
   energy-conserving upwinded mass flux `MassFluxRatio` (upwind or WENO
