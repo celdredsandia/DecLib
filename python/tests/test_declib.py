@@ -638,7 +638,7 @@ def test_limited_reconstructions(variant):
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of
     # Dumbser and Kaeser: same order as the pencils on smooth data, the frozen linearization
-    # reproduces apply, and the unsupported options raise TypeError.
+    # reproduces apply, and the limiters build.
     st = getattr(dl.ExtrusionStencil, stencil)
     s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=st)
     width = 3 if stencil == "BLOCK" else 5
@@ -664,8 +664,22 @@ def test_block_stencils(stencil):
         c -= want
         errors.append(c.norm("max") / want.norm("max"))
     assert math.log2(errors[0] / errors[1]) > 4.5
-    with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=st)
+    # Face bounds, mixing ratios and smooth switches act on blocks as on pencils.
+    b = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=st)
+    assert b.name == "extrusion-weno5-positive-" + stencil.lower()
+    t = dl.ExtrusionScheme(dl.Reconstruction.WENO5, upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.1, stencil=st)
+    assert t.name == "extrusion-weno5-tanh-" + stencil.lower()
+    V2 = M.space(2, dl.Orientation.TWISTED)
+    rho = V2.from_function(lambda x, y: 1.0 + 0.5 * math.sin(2 * math.pi * x), order=4)
+    s2 = rho.copy()
+    s2 *= 3.0
+    Xf = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
+                                                             kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    lr, ls = V2.zeros(), V2.zeros()
+    dl.LieDerivative(Xf, V2, b).apply(rho, lr)
+    dl.LieDerivative(Xf, V2, b, carrier=rho, lower=0.0, upper=10.0).apply(s2, ls)
+    ls.axpy(-3.0, lr)
+    assert ls.norm("max") < 1e-12 * lr.norm("max")
 
 
 def test_vector_field_representations():
@@ -1721,6 +1735,38 @@ def test_grid_jacobian():
         v = np.stack(np.meshgrid(np.arange(N) / N, np.arange(N) / N), axis=-1).reshape(-1, 2)
         errors.append(np.abs(g1.grid_jacobian(v) - jac(v)).max())
     assert np.log2(errors[0] / errors[1]) > 4.5
+
+
+def test_indicator_space():
+    # On a vertex grid the default reads the physical densities, on an analytic map the reference ones.
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO5).indicators == dl.IndicatorSpace.AUTO
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=dl.IndicatorSpace.PHYSICAL,
+                              stencil=dl.ExtrusionStencil.BLOCK).name == \
+        "extrusion-weno5-block-physical-indicators"
+    m, jac = _perturbed(0.1)
+    topo = dl.StagTopology((12, 12), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+
+    def run(M, ind):
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(
+            lambda x, y: [1.0 + 0.3 * math.sin(2 * math.pi * y), 0.5], kind=dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.TWISTED)
+        a = V.from_function(lambda x, y: math.exp(math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)), order=4)
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=ind)
+        return dl.InteriorProduct(X.space, V, s)(X, a)
+
+    def diff(a, b):
+        d = a.copy()
+        d -= b
+        return d.norm("max") / b.norm("max")
+
+    for geom, same, other in ((dl.PolynomialGeometry(topo, map=m, degree=1), dl.IndicatorSpace.PHYSICAL,
+                               dl.IndicatorSpace.REFERENCE),
+                              (dl.AnalyticGeometry(topo, m, jacobian=jac), dl.IndicatorSpace.REFERENCE,
+                               dl.IndicatorSpace.PHYSICAL)):
+        M = dl.DiscreteManifold(topo, geom)
+        auto = run(M, dl.IndicatorSpace.AUTO)
+        assert diff(auto, run(M, same)) < 1e-14
+        assert diff(auto, run(M, other)) > 1e-12
 
 
 def test_curvilinear_velocity_gradient():

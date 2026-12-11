@@ -731,10 +731,18 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (sw == "algebraic") o.upwind_switch = UpwindSwitch::Algebraic;
     else throw py::value_error("unknown upwind switch " + sw);
     o.switch_width = width;
-    if (stencil == "pencil") o.stencil = ExtrusionStencil::Pencil;
-    else if (stencil == "block") o.stencil = ExtrusionStencil::Block;
-    else if (stencil == "directional") o.stencil = ExtrusionStencil::Directional;
-    else throw py::value_error("unknown extrusion stencil " + stencil);
+    // "<stencil>[/<indicator space>]"
+    const auto slash = stencil.find('/');
+    const std::string st = stencil.substr(0, slash);
+    const std::string ind = slash == std::string::npos ? "auto" : stencil.substr(slash + 1);
+    if (st == "pencil") o.stencil = ExtrusionStencil::Pencil;
+    else if (st == "block") o.stencil = ExtrusionStencil::Block;
+    else if (st == "directional") o.stencil = ExtrusionStencil::Directional;
+    else throw py::value_error("unknown extrusion stencil " + st);
+    if (ind == "auto") o.indicators = IndicatorSpace::Auto;
+    else if (ind == "reference") o.indicators = IndicatorSpace::Reference;
+    else if (ind == "physical") o.indicators = IndicatorSpace::Physical;
+    else throw py::value_error("unknown indicator space " + ind);
     return ExtrusionScheme::create(o);
 }
 

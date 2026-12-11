@@ -368,12 +368,13 @@ TEST(BlockStencils, Validation)
     EXPECT_EQ(ExtrusionScheme::create(o)->stencil_width(), 5);
     o.reconstruction = Reconstruction::WENO3;
     o.stencil = ExtrusionStencil::Block;
+    // Face bounds and smooth switches build on blocks.
     o.bound = FaceBound::Positive;
-    EXPECT_THROW((void)ExtrusionScheme::create(o), TypeError);
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno3-positive-block");
     o.bound = FaceBound::None;
     o.upwind_switch = UpwindSwitch::Tanh;
     o.switch_width = 1;
-    EXPECT_THROW((void)ExtrusionScheme::create(o), TypeError);
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno3-tanh-block");
     o.upwind_switch = UpwindSwitch::Sign;
     const auto s = ExtrusionScheme::create(o);
     for (const auto& m : mappings) {
@@ -402,5 +403,5 @@ TEST(BlockStencils, Validation)
     const auto M = test::make_manifold(2, 6, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto V = M->space(2, Orientation::Twisted);
     const Form rho = V->zeros();
-    EXPECT_THROW((void)InteriorProduct::create(M->space(1, Orientation::Twisted), V, s, MixingRatio{&rho}), TypeError);
+    EXPECT_NO_THROW((void)InteriorProduct::create(M->space(1, Orientation::Twisted), V, s, MixingRatio{&rho}));
 }

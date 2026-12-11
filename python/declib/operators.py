@@ -1404,11 +1404,29 @@ class ExtrusionStencil(enum.Enum):
     """One-dimensional rows of cells along each swept direction (dimension splitting)."""
     BLOCK = "block"
     """Multi-dimensional blocks of cells, with least-squares polynomials of degree 2 and 4 on :math:`3^n`
-    and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). No face bounds, mixing
-    ratios, smooth switches, dual-hosted forms on grids with walls or irregular layouts."""
+    and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). Face bounds, mixing ratios
+    and smooth switches act as on pencils; no dual-hosted forms on grids with walls or irregular layouts."""
     DIRECTIONAL = "directional"
     """Blocks with the directional WENO candidates of Dumbser and Käser (central and one-sided blocks,
     weights :math:`\\lambda_s / (\\sigma_s + \\epsilon)^4`) for WENO3 and WENO5."""
+
+
+class IndicatorSpace(enum.Enum):
+    """The densities the nonlinear parts of a reconstruction read on a mapped geometry.
+
+    Mirror of :cpp:enum:`declib::IndicatorSpace`. The face values are always reconstructed from the
+    reference densities; with :attr:`PHYSICAL` the smoothness indicators, the epsilon scale, the TENO
+    cutoff and the adaptive-order and block indicators read the physical densities (reference density
+    times :math:`|C|_{ref} / |C|_{phys}`), with an epsilon floor of :math:`(10^{-10}\\max|\\rho|)^2` over
+    the stencil, so a uniform state (rounding-noise indicators) gets the linear weights. Limiter decisions (limited, MP5, PPM, the MP clip) always
+    read the reference densities. No effect on rectilinear geometries."""
+
+    AUTO = "auto"
+    """Physical on vertex grids (polynomial coordinates of degree 1), reference on every other geometry."""
+    REFERENCE = "reference"
+    """The reference densities the reconstruction reads."""
+    PHYSICAL = "physical"
+    """The physical densities."""
 
 
 class UpwindSwitch(enum.Enum):
@@ -1493,6 +1511,9 @@ class ExtrusionScheme:
     stencil : ExtrusionStencil
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
+    indicators : IndicatorSpace
+        The densities the indicators read on mapped geometries. See
+        :cpp:member:`declib::ExtrusionOptions::indicators`.
     recon : ReconstructionOptions, optional
         Order and parameters of :attr:`Reconstruction.WENO`, :attr:`Reconstruction.TENO` and
         :attr:`Reconstruction.ADAPTIVE_ORDER`, and the limiter of :attr:`Reconstruction.LIMITED` and
@@ -1506,7 +1527,7 @@ class ExtrusionScheme:
                  bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
                  ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
-                 recon: ReconstructionOptions | None = None):
+                 recon: ReconstructionOptions | None = None, indicators: IndicatorSpace = IndicatorSpace.AUTO):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
@@ -1534,12 +1555,8 @@ class ExtrusionScheme:
             raise ValueError("mp_alpha applies to Reconstruction.MP5 and the MP clip only")
         if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL:
             raise TypeError("the limited reconstructions run on pencil stencils only")
-        if stencil != ExtrusionStencil.PENCIL:
-            if bound != FaceBound.NONE:
-                raise TypeError("block stencils do not support face bounds")
-            if upwind_switch != UpwindSwitch.SIGN and reconstruction != Reconstruction.CENTERED:
-                raise TypeError("block stencils need the sign upwind switch")
         self.stencil = stencil
+        self.indicators = indicators
         self.reconstruction = reconstruction
         self.recon = recon
         self.weno_epsilon = weno_epsilon
@@ -1560,7 +1577,8 @@ class ExtrusionScheme:
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
-        and ``-block`` or ``-directional`` for block stencils."""
+        , ``-block`` or ``-directional`` for block stencils and ``-reference-indicators`` or
+        ``-physical-indicators`` for an explicit :class:`IndicatorSpace`."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
@@ -1570,6 +1588,8 @@ class ExtrusionScheme:
             suffix += "-ratio-" + self.ratio_bounds.value
         if self.stencil != ExtrusionStencil.PENCIL:
             suffix += "-" + self.stencil.value
+        if self.indicators != IndicatorSpace.AUTO:
+            suffix += "-" + self.indicators.value + "-indicators"
         return "extrusion-" + self._recon_name() + suffix
 
     def _recon_name(self) -> str:
@@ -1593,7 +1613,7 @@ class ExtrusionScheme:
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
                 self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
-                self.ratio_relaxation, self.stencil.value)
+                self.ratio_relaxation, self.stencil.value + "/" + self.indicators.value)
 
     @property
     def stencil_width(self) -> int:
