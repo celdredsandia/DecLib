@@ -1,5 +1,6 @@
 // Reconstruction specs of the study drivers (interior_convergence,
-// extrusion_study): "centered", "upwind", "weno3", "weno5" (the presets),
+// extrusion_study): "centered" ("centered4", "centered6" for orders 4 and
+// 6), "upwind", "weno3", "weno5" (the presets),
 // "weno:<order>:<weights>[:<option>...]" (the WENO family; weights
 // jiang_shu, mapped, z, z_plus, central_upwind) or
 // "teno:<order>[:<option>...]" (TENO) or "ao:<scheme>[:<option>...]" (the
@@ -33,7 +34,10 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
         o.weno_epsilon = std::stod(spec.substr(at + 1));
         spec = spec.substr(0, at);
     }
-    if (spec == "centered") o.reconstruction = Reconstruction::Centered;
+    if (spec == "centered" || spec == "centered4" || spec == "centered6") {
+        o.reconstruction = Reconstruction::Centered;
+        if (spec != "centered") o.centered_order = spec.back() - '0';
+    }
     else if (spec == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (spec == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (spec == "weno5") o.reconstruction = Reconstruction::WENO5;
