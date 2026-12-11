@@ -39,7 +39,7 @@ library does and `docs/developer/architecture.rst` for how it is put together.
 | `src/stag/trisk.*` | TRiSK weights on 2D grids: kite areas (rectilinear and mapped), host COO assembly (global indices) of R, W (Thuburn rule cell by cell, walls as zero-weight corners) and the Phi weights; `src/operators/trisk.cpp` wraps them as operators |
 | `src/stag/reference_grid.hpp` | Quadrature loops over a rectilinear reference grid, shared by the rectilinear and mapped geometries (de Rham maps, interpolant) |
 | `src/stag/grid_mapped_geometry.cpp` | Shared code of the mapped geometries: batched quadrature on curved cells, barycentric dual patches, inverse map |
-| `src/stag/galerkin.*` | Galerkin Hodge star: host COO assembly (global indices) of Whitney and MGD mass matrices on primal or dual cells, natural-data columns at walls |
+| `src/stag/galerkin.*` | Galerkin Hodge star: Whitney and MGD mass matrices on primal or dual cells (sum-factorized cell integrals in a coloured Kokkos kernel, COO assembly with global indices, natural-data columns at walls on the host) and the matrix-free `GalerkinMassKernel` |
 | `src/stag/cross_pairing.*` | Cross pairing of the primal and dual MGD bases (tensor product of 1D cross matrices, host COO assembly, natural-data columns); `src/operators/cross_matrix.hpp` wraps it as an operator |
 | `src/stag/mgd_basis.hpp` | Per-axis tables of the mimetic Galerkin difference basis (nodal and edge functions, shifted wall stencils) |
 | `src/stag/global_index.hpp` | Global indices of any DMStag point from the ownership ranges, for assembly beyond the ghost layers |

@@ -842,6 +842,41 @@ into 4a host speed-ups, 4b Kokkos sum-factorized kernel and matrix-free
   the "one rank per axis" check must read only existing axes (the exact
   solves were off in 1D and 2D before that).
 
+**As built, step 4b** (branch `claude/mgd-kokkos-kernel`):
+
+- Assembly kernel (`sf_accumulate` in `src/stag/galerkin.cpp`): one Kokkos
+  team per cell, level-1 scratch for the per-axis tables, the partial
+  contractions and the local matrix of the cell. Cells are coloured per
+  axis (greedy 1D colouring on the owned dof rows; the colour of a cell is
+  the tuple of its axis colours), one launch per colour, so the kernel
+  needs no atomics. The local matrix is written row by row into the
+  per-row accumulators (one View with a host mirror). Per-entry atomics
+  and scattered writes had made the first kernel slower than the host
+  loop.
+- Metric and material factors (`K`) per point and stratum pair are
+  computed on the host in chunks of about 65 000 points (the Jacobian in
+  batches of 2 048 points: the finite-difference Jacobian of
+  `AnalyticGeometry` is cache sensitive), the per-point formula in a host
+  `parallel_reduce`, the user callbacks serially. The COO count and fill
+  run in host parallel loops. Only cells with natural-data functions stay
+  on the host, for their boundary columns only. Degree up to 5 (6 local
+  functions per axis).
+- Matrix-free (`HodgeOptions::matrix_free`, opt-in: Chris chose
+  "assembled by default" on a card, 2026-12-10): `GalerkinMassKernel`
+  keeps `K`, the tables and the coloured owned source cells. Apply:
+  gather from the local vector, interpolate per stratum by three
+  contractions, apply `K`, integrate back, scatter, `DMLocalToGlobal`
+  with `ADD_VALUES`; the transpose swaps where the signs go (`M`
+  symmetric). Diagonal by the same kernel (Jacobi for the CG inverse,
+  `SidesDiagonal` maps between the two side spaces). The ghost layers
+  must cover the functions of the owned cells (stencil width order + 1),
+  else `TypeError`. `assemble()` assembles through the kernel above.
+- Timings (wavy map, Release, 1 thread): 3D 16^3 1-forms build order 4
+  4.6 -> 3.7 s (2.9 s on 4 threads), order 6 39 -> 24-27 s (13 s on 4
+  threads); matrix-free builds 1.5 s / 3.0 s, applies 79 ms / 0.19-0.26 s
+  against 13 ms / 50 ms assembled. Moving the apply's tables into scratch
+  made it slower (tried, reverted).
+
 ## J. Decisions
 
 Chris decided these in the project thread and in his review of this plan

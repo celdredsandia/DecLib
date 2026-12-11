@@ -14,6 +14,8 @@
 //   -stencil averaged  averaged | collocated | split (collocation)
 //   -geom rect      rect (rectilinear) | wavy (smooth non-orthogonal map)
 //   -periodic 0     periodic axes
+//   -mf 0           matrix-free Galerkin mass matrix (HodgeOptions::matrix_free;
+//                   sets the topology's stencil width to order + 1)
 //   -reps 5         applications per timing
 //
 // PETSc option names ignore case, so the dimension is -dim, not -n.
@@ -45,10 +47,11 @@ std::string get_string(const char* name, const char* def)
 }
 
 template <int Dim>
-std::shared_ptr<const DiscreteManifold> box(PetscInt N, bool periodic, bool wavy)
+std::shared_ptr<const DiscreteManifold> box(PetscInt N, bool periodic, bool wavy, int sw)
 {
     typename stag::Topology<Dim>::Options o;
     o.cells.fill(N);
+    o.stencil_width = sw;
     o.boundary.fill(periodic ? stag::Boundary::Periodic : stag::Boundary::Ghosted);
     auto topo = stag::Topology<Dim>::create(PETSC_COMM_WORLD, o);
     if (!wavy) return DiscreteManifold::create(topo, stag::RectilinearGeometry<Dim>::create(topo, {}));
@@ -76,7 +79,11 @@ int main(int argc, char** argv)
         const bool periodic = get_int("-periodic", 0) != 0;
         const std::string scheme = get_string("-scheme", "galerkin"), variant = get_string("-variant", "mass");
         const bool wavy = get_string("-geom", "rect") == "wavy";
-        const auto M = n == 1 ? box<1>(N, periodic, wavy) : n == 2 ? box<2>(N, periodic, wavy) : box<3>(N, periodic, wavy);
+        const bool mf = get_int("-mf", 0) != 0;
+        const int sw = mf ? order + 1 : 1;
+        const auto M = n == 1   ? box<1>(N, periodic, wavy, sw)
+                       : n == 2 ? box<2>(N, periodic, wavy, sw)
+                                : box<3>(N, periodic, wavy, sw);
         const std::string stencil = get_string("-stencil", "averaged");
         const MetricStencil ms = stencil == "split"        ? MetricStencil::Split
                                  : stencil == "collocated" ? MetricStencil::Collocated
@@ -90,6 +97,7 @@ int main(int argc, char** argv)
                                                                                ms)
                                                    : HodgeOptions::mgd(order, variant == "cross" ? GalerkinVariant::CrossPaired
                                                                                                  : GalerkinVariant::Mass);
+        h.matrix_free = mf;
         const auto V = M->space(k, Orientation::Straight);
         Form x = V->zeros();
         VecSet(x.global_vec(), 1.0);
@@ -116,9 +124,9 @@ int main(int argc, char** argv)
         int size = 1;
         MPI_Comm_size(PETSC_COMM_WORLD, &size);
         PetscPrintf(PETSC_COMM_WORLD,
-                    "%s dim=%d N=%d k=%d order=%d %s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
+                    "%s dim=%d N=%d k=%d order=%d %s%s ranks=%d dofs=%lld: build %.3f s, apply %.4f s, inverse build %.3f s, "
                     "inverse apply %.4f s\n",
-                    S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", size,
+                    S->name().c_str(), n, N, k, order, wavy ? "wavy" : "rect", mf ? " mf" : "", size,
                     static_cast<long long>(V->global_size()), t_build, t_apply, t_build_inv, t_inv);
     }
     PetscFinalize();

@@ -99,11 +99,17 @@ the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
 nonzero once (per-row sums, tensor-product rows on rectilinear grids
 without a material, sum-factorized cell integrals elsewhere) and solves
 exactly with tensor-product matrices where every axis is on one rank (the
-Mass inverse on rectilinear grids, the cross pairing everywhere); 4b is
-the Kokkos kernel of the sum-factorized cell integrals and the
-matrix-free application of `M` where the stencil width allows; 4c the
-distributed tensor-product solves (several ranks per axis, now GMRES or
-CG with Jacobi). Still open with them: the 1D factors of the reference
+Mass inverse on rectilinear grids, the cross pairing everywhere); 4b (done)
+runs the sum-factorized cell integrals in a coloured Kokkos kernel and
+offers the matrix-free application of `M` (`HodgeOptions::matrix_free`,
+opt-in; assembled by default); 4c the distributed tensor-product solves
+(several ranks per axis, now GMRES or CG with Jacobi). Open after 4b: the
+kernels have run only on the OpenMP and Serial backends (no GPU in CI);
+the metric factors are host callbacks evaluated serially (they dominate
+the matrix-free build); the matrix-free apply costs 5 to 7 times the
+assembled product on CPUs (order 6, 3D); the assembled order-6 3D build
+is bound by the memory traffic of its dense rows (about 3 300 nonzeros
+per row for 1-forms). Still open with them: the 1D factors of the reference
 grid as preconditioner of the Mass inverse on mapped grids (CG with
 Jacobi now, 0.3 s per application for 1-forms at order 4 on a curved
 16^3 grid), and the MGD boundary star and reconstruction (step 5).

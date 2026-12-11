@@ -344,6 +344,16 @@ class HodgeOptions:
     rectilinear geometries, :math:`p + 1 + r` for coordinates of degree :math:`r`, :math:`p + 4` for
     analytic maps; for the discrete geometric star 2, :math:`r + 2` and 5). Ignored by
     :attr:`HodgeScheme.METRIC_AVERAGED`."""
+    matrix_free: bool = False
+    """:attr:`HodgeScheme.GALERKIN` only: apply the mass matrix without assembling it, by a Kokkos
+    kernel that integrates each cell by sum factorization from metric and material factors stored at
+    the quadrature points. The sparse direction applies it, the inverse direction runs CG on it with
+    Jacobi from its diagonal (unless the exact tensor-product solve applies); ``assemble`` still
+    assembles. Off by default: it skips the assembly, which dominates the build at orders 4 and 6,
+    but costs several times the arithmetic of a sparse product per application on CPUs. The
+    topology's ghost layers must cover the basis functions of each rank's cells (a stencil width of
+    the order plus one is enough; ``TypeError`` otherwise). Mirror of
+    :cpp:member:`declib::HodgeOptions::matrix_free`."""
     inverse_rtol: float = 1e-12
     """Relative tolerance of the Krylov solve of the inverse direction of a non-diagonal pair (and of
     the solves with the cross pairing of :attr:`GalerkinVariant.CROSS_PAIRED`; the pairing solves of
@@ -397,6 +407,7 @@ class HodgeOptions:
                 "collocation_variant": self.collocation_variant.value,
                 "metric_stencil": self.metric_stencil.value,
                 "sparse_from": sparse, "quadrature_points": int(self.quadrature_points),
+                "matrix_free": bool(self.matrix_free),
                 "inverse_rtol": float(self.inverse_rtol), "inverse_prefix": str(self.inverse_prefix)}
 
 

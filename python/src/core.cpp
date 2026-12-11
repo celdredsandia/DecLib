@@ -132,6 +132,7 @@ HodgeOptions hodge_options(const py::dict& d)
             throw py::value_error("unknown metric stencil " + c);
     }
     if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
+    if (d.contains("matrix_free")) o.matrix_free = d["matrix_free"].cast<bool>();
     if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
     if (d.contains("inverse_prefix")) o.inverse_solver.prefix = d["inverse_prefix"].cast<std::string>();
     return o;
