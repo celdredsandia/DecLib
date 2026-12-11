@@ -222,3 +222,111 @@ Recommendation: with a reference installed for balance, use `face_order`
 (`stencil_width` 3) and nothing per face beyond the second interior
 product. Order 2 stays the default (N.3) so that the step-1 numbers do
 not change.
+
+## 4. Limiters with a reference (`run_limiters.sh`, `results/limiters/`)
+
+The limiters bound the face value of the total and blend toward a balanced
+low-order value (plan section F): `FaceBound::Positive` with an offset
+reference blends toward `clamp(r_f + w_u, 0, kappa a_u)` (with
+`alpha_ref = -b` the hydrostatic reconstruction of Audusse et al.), and
+finite bounds of a ratio reference clip the ratio toward
+`sigma_ref,f + sigma_u - sigma_ref,u` where that is admissible. Both run in
+the kernel: the limited face value is frozen weights over the deviation
+plus a constant per face, one pass instead of two interior products.
+
+### 4.1 Near-dry shore (`shore`)
+
+Shallow water in the velocity form of section 1, 1D, periodic [0, 2],
+around the island `b = 1.25 exp(-((x - 1.5) / 0.15)^2)` (dry where
+`b > 1`). Cells are dry for the momentum below a depth of 1e-4: an edge
+between two dry cells, or between a dry cell and a wet one whose surface is
+below the dry cell's bottom, carries no flow; every other edge has
+`u_t = -d B` (a wet/dry switch in the driver; the library has none). SSP-RK3
+with CFL 0.2 on `|u| + sqrt(g h)`, to t = 0.4. Variants of each rule: plain,
+`+pos` (the bound), `+ref` and `+ref6` (the reference -b with centered faces
+of order 2 and 6), and both. Errors are L1 depth errors against WENO5-Z
+with the bound on a grid 4 times finer.
+
+- **Lake at rest around the island** (surface 1, dry island): every rule and
+  variant stays at rest, `max(|u|, |eta - 1|) <= 1.1e-13` at t = 0.4, depth
+  never negative. The face rule keeps the lake at rest up to the dry faces;
+  in this velocity form the wet/dry switch does that part.
+- **A hump of 0.2 on 0.9 < x < 1.1 running up the island:**
+
+| rule | plain | +pos | +ref | +ref+pos | +ref6 | +ref6+pos |
+|---|---|---|---|---|---|---|
+| min h, N = 100 | | | | | | |
+| upwind | 0 | 0 | -1.8e-2 | 0 | -1.3e-2 | 0 |
+| WENO3 | -3.6 | -1e-20 | -3.6e-2 | -4e-19 | -4.2e-1 | -5e-18 |
+| WENO5 | -3.1e-1 | -2e-20 | blows up | -7e-21 | blows up | -4e-18 |
+| WENO5-Z | -4.2e-1 | -4e-21 | blows up | -2e-21 | blows up | -1e-17 |
+| L1, N = 50 / 100 | | | | | | |
+| upwind | 7.0e-2 / 5.2e-2 | same | 5.7e-2 / 5.8e-2 | 5.2e-2 / 3.4e-2 | 5.7e-2 / 5.8e-2 | 5.1e-2 / 4.2e-2 |
+| WENO3 | 7.8e-2 / 8.6e-1 | 3.6e-2 / 3.7e-2 | 5.6e-2 / 5.9e-2 | 5.2e-2 / 3.5e-2 | 5.6e-2 / 7.7e-2 | 5.3e-2 / 3.8e-2 |
+| WENO5 | blows up / 5.3e-2 | 4.0e-2 / 3.8e-2 | blows up | 5.1e-2 / 4.6e-2 | blows up | 5.0e-2 / 4.4e-2 |
+| WENO5-Z | 1.4e-1 / 9.0e-2 | 3.4e-2 / 4.2e-2 | blows up | 4.9e-2 / 4.8e-2 | blows up | 5.6e-2 / 4.5e-2 |
+
+- With the bound the depth stays nonnegative (to round-off, 1e-17 of a
+  unit depth) for every rule, with and without the reference; mass is
+  conserved to 5e-14.
+- Without the bound every upwind-biased rule makes negative depths at the
+  shore; WENO5 with a reference and no bound blows up (negative depths of
+  order 10 within the run). The reference makes the unbounded case worse:
+  `r_f + w_u` is not bounded by the upwind cell even for the upwind rule
+  (-1.8e-2), which is why the upwind rule is limited too with a reference.
+- The errors do not converge between 50 and 100 cells: the shoreline (a
+  sub-cell front handled by the switch) dominates. With the bound, the
+  reference changes the error by -35% (upwind) to +44% (the fine solution
+  has no reference); face order 6 is not better than 2 here. In the velocity form
+  the lake at rest does not need the reference (section 1), so on this
+  case the bound is what matters, with or without the reference; the
+  reference earns its place where a rest state is balanced by its face
+  values (sections 2 and 3) and now keeps its bound there.
+
+### 4.2 Bounded ratio (`bounded-ratio`)
+
+Linear transport with velocity 1 on the periodic [0, 2] for one period
+(exact solution: the initial state) of a carrier `rho` (1 on 0.6 < x < 1.4
+with tanh edges of width 0.05, 1e-8 elsewhere) and `s = sigma rho` with
+`sigma = sigma_ref + 0.5` on 0.9 < x < 1.0 and the smooth reference ratio
+`sigma_ref = 1.5 + 0.5 sin(pi x)`; SSP-RK3, dt = 0.2 h. Bounds [1, 2.5].
+Options: `mr` (MixingRatio with the bounds, no reference, Local), `ref`
+(centered ratio reference, unbounded), `ref-local`, `ref-relaxed`,
+`ref-global` (the reference with the bounds). Largest excursion of sigma
+outside the bounds (cells with rho > 1e-4, every stage) and L1 errors of
+`s` and of `sigma`.
+
+| rule | option | excursion N = 100 / 200 / 400 | L1 sigma 100 | 200 | 400 |
+|---|---|---|---|---|---|
+| WENO3 | mr | 0 / 0 / 0 | 3.6e-2 | 1.8e-2 | 1.13e-2 |
+| WENO3 | ref | 0.60 / 4.3e-3 / 9.2e-4 | 1.4e-1 | 2.1e-2 | 1.16e-2 |
+| WENO3 | ref-local | 0 | 3.9e-2 | 2.0e-2 | 1.19e-2 |
+| WENO3 | ref-relaxed | 0 | 6.9e-2 | 2.0e-2 | 1.16e-2 |
+| WENO5 | mr | 0 | 1.9e-2 | 1.02e-2 | 5.58e-3 |
+| WENO5 | ref | 1.8e-2 / 4.6e-3 / 1.2e-3 | 1.7e-2 | 9.26e-3 | 5.26e-3 |
+| WENO5 | ref-local | 0 | 2.3e-2 | 1.12e-2 | 5.84e-3 |
+| WENO5 | ref-relaxed | 0 | 1.8e-2 | 9.50e-3 | 5.31e-3 |
+| WENO5 | ref-global | 0 (3e-16) | 1.9e-2 | 9.58e-3 | 5.31e-3 |
+| WENO5-Z | mr | 0 | 1.9e-2 | 9.86e-3 | 5.26e-3 |
+| WENO5-Z | ref | 1.8e-2 / 4.6e-3 / 1.2e-3 | 1.5e-2 | 8.52e-3 | 4.81e-3 |
+| WENO5-Z | ref-relaxed | 0 | 1.7e-2 | 8.77e-3 | 4.86e-3 |
+
+- The unbounded ratio reference leaves the bounds at the jump (by 0.6 for
+  WENO3 at 100 cells, 1.2e-3 for WENO5 at 400 cells); with bounds every
+  `RatioBounds` keeps them to round-off.
+- Relaxed and global bounds keep the accuracy of the unbounded reference
+  (within 1-3% at 400 cells), better than the mixing ratio without a
+  reference (5-8% smaller sigma errors for WENO5 and WENO5-Z at 400
+  cells). Local bounds clip at the jump's plateau and the extrema of
+  `sigma`: 2-11% larger errors than the unbounded reference at 400 cells.
+- The upwind rule keeps the bounds without a limiter, with or without the
+  reference (the upwind ratio is a convex combination); limited, its
+  error drops 11% (local clipping of the reference's face ratio toward
+  the upwind one).
+
+Recommendation: with a ratio reference that must stay in bounds use
+`RatioBounds::Relaxed` (or `Global` when the bounds are the invariant
+domain only): balance where the reference is monotone or global, bounds
+everywhere, and the unbounded reference's accuracy. On shallow water with
+dry land use `FaceBound::Positive`; the reference -b then gives the
+hydrostatic face depths, and the bound keeps them nonnegative.

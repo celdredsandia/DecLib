@@ -1388,6 +1388,13 @@ KOKKOS_INLINE_FUNCTION bool recon_centered_high(const IxGrid& g, const IxCell& c
     return false;
 }
 
+// The WENO epsilon along b (eps here) is IxGrid::eps times the mean over the
+// domain of the squared difference of neighbouring densities along b, for
+// each fiber component on its own (so the components of a trivial bundle
+// are reconstructed independently). It is of order h^2 for smooth data,
+// which keeps WENO3 at third order near critical points, much smaller than
+// the jump squared at a discontinuity, and unchanged when alpha is scaled
+// or shifted.
 KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Scalar eps, const IxCell& cell, Scalar u, Scalar* lam)
 {
     if (g.kind == ReconCentered) {
@@ -1436,14 +1443,14 @@ KOKKOS_INLINE_FUNCTION Scalar dot6(const Scalar* a, const Scalar* b)
     return s;
 }
 
-// Gathers the densities at the target p for direction d, the velocity u^b
-// there (zero if X is null) and the reconstruction weights lam. Returns u^b.
-// The WENO epsilon along b is eps times the mean over the domain of the squared
-// difference of neighbouring densities along b, for each fiber component on its
-// own (so the components of a trivial bundle are reconstructed independently). It is of order h^2 for smooth
-// data, which keeps WENO3 at third order near critical points, much smaller
-// than the jump squared at a discontinuity, and unchanged when alpha is
-// scaled or shifted.
+// True if the limiter (FaceBound, MixingRatio) runs for the reconstruction
+// of g: the upwind-biased ones; with a reference state the upwind one too
+// (its face value r_f + w_u of the total need not lie in the bounds).
+KOKKOS_INLINE_FUNCTION bool limit_kind(const IxGrid& g)
+{
+    return g.kind >= ReconWeno3 || (g.refkind != RefNone && g.kind == ReconUpwind);
+}
+
 // Blends the weights lam of a face value with the upwind slot `up` so that
 // 0 <= face value <= kappa v[up] (FaceBound::Positive): the largest theta in
 // [0, 1] of up + theta (lam - up). A nonpositive upwind density gives the
@@ -1515,6 +1522,53 @@ KOKKOS_INLINE_FUNCTION Scalar clip_theta(Scalar base, Scalar target, Real lo, Re
     return 1;
 }
 
+// FaceBound::Positive with an offset reference: the densities v are those of
+// the deviation w, ru the reference's density in the upwind cell and rf its
+// face value, so that the total face value is lam . w + rf and the upwind
+// total a_u = w_u + ru. The low-order value is the upwind deviation carried
+// to the face, a_L = rf + w_u, clamped into [0, kappa a_u] (with rf = -b the
+// hydrostatic reconstruction of Audusse et al.), and the face value is
+// blended toward it by the largest theta that keeps it in that interval:
+//
+//   a_f = a_L + theta (lam . w + rf - a_L).
+//
+// The result is written back as weights lam over w and a constant k: the
+// constant is rf where a_L is not clamped, so that unlimited (theta = 1) the
+// face value is the composition lam . w + rf, and at an equilibrium (w
+// uniform) nothing is blended unless the clamp acts. A nonpositive a_u gives
+// the upwind total itself.
+KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Scalar* v, int up, Scalar ru, Scalar rf, Scalar* lam,
+                                               Scalar& k)
+{
+    const Scalar wu = v[up], au = wu + ru;
+    if (!(au > Scalar(0))) {
+        for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+        lam[up] = 1;
+        k = ru;
+        return;
+    }
+    const Scalar top = Scalar(kappa) * au;
+    Scalar aL = rf + wu;
+    int clamp = 0;
+    if (aL < Scalar(0)) {
+        aL = 0;
+        clamp = 1;
+    } else if (aL > top) {
+        aL = top;
+        clamp = 2;
+    }
+    const Scalar th = clip_theta(aL, dot6(lam, v) + rf, 0, Real(top));
+    for (int m = 0; m < ix_slots; ++m) lam[m] *= th;
+    k = th * rf;
+    if (clamp == 0) {
+        lam[up] += Scalar(1) - th;
+        k = rf;
+    } else if (clamp == 2) {
+        lam[up] += (Scalar(1) - th) * Scalar(kappa);
+        k += (Scalar(1) - th) * Scalar(kappa) * ru;
+    }
+}
+
 // The face value of alpha transported as a mixing ratio sigma = alpha / rho
 // of the carrier rho (MixingRatio), by sequential limiting: rho_f is the
 // carrier's face value (bounded like alpha's would be, by theta_rho toward
@@ -1531,18 +1585,31 @@ KOKKOS_INLINE_FUNCTION Scalar clip_theta(Scalar base, Scalar target, Real lo, Re
 // carrier and [lo, hi]. `up` is the sign-upwind slot. A nonpositive
 // upwind carrier gives mu = 0: nothing leaves that cell; rho_f = 0 the
 // upwind ratio, which the product correction may still carry.
+//
+// With a ratio reference (RefRatio) the densities cell.v are those of the
+// deviation w = alpha - sigma_ref rho, sf is the reference's face ratio
+// sigma_ref,f, and the ratio of a cell is sigma = w / rho + sigma_ref (the
+// bounds stay bounds of sigma itself). The target ratio is sigma_ref,f +
+// a_H(w) / rho_f, and the clip starts from the balanced base beta =
+// sigma_ref,f + (sigma_up - sigma_ref,up) where that lies in [lo, hi], from
+// sigma_up otherwise. The face ratio is then mu . w + R.ks, with the
+// constant ks = sigma_ref,f where the base is beta (so that unclipped the
+// ratio is that of the composition) and (1 - theta_s) sigma_ref,up +
+// theta_s sigma_ref,f otherwise.
 struct IxRatio {
     Scalar mu[ix_slots] = {};
+    Scalar ks = 0;
     Scalar rho_f = 0, rho_up = 0;
     Real lo = 0, hi = 0;
 };
 
 KOKKOS_INLINE_FUNCTION void mixing_ratio(const IxGrid& g, const IxDir& d, const int* p, const Scalar* ma, Scalar u,
-                                         int up, const IxCell& cell, const Scalar* lam, IxRatio& R)
+                                         int up, const IxCell& cell, const Scalar* lam, Scalar sf, IxRatio& R)
 {
     IxCell rc;
     density(g, d, 0, p, g.car, g.care, ma, rc);
     for (int m = 0; m < ix_slots; ++m) R.mu[m] = 0;
+    R.ks = 0;
     R.rho_up = rc.v[up];
     R.rho_f = 0;
     R.lo = R.hi = 0;
@@ -1552,11 +1619,22 @@ KOKKOS_INLINE_FUNCTION void mixing_ratio(const IxGrid& g, const IxDir& d, const 
     const Scalar thr = g.bound == BoundPositive ? positive_theta(g.kappa, rc.v, up, lr) : Scalar(1);
     blend_upwind(thr, up, lr);
     R.rho_f = dot6(lr, rc.v);
+    // The reference's ratios (zero without a ratio reference).
+    Scalar sref[ix_slots] = {};
+    const bool ref = g.refkind == RefRatio;
+    if (ref) {
+        IxCell qa, qc;
+        density(g, d, 0, p, g.rref, g.rrefe, ma, qa);
+        density(g, d, 0, p, g.rcar, g.rcare, ma, qc);
+        for (int m = 0; m < ix_slots; ++m) sref[m] = qc.v[m] > Scalar(0) ? qa.v[m] / qc.v[m] : Scalar(0);
+    } else {
+        sf = 0;
+    }
     // The ratio cell, for the bounds: slots where the carrier is not positive are left out.
     IxCell sc = rc;
     for (int m = 0; m < ix_slots; ++m) {
         if (rc.v[m] > Scalar(0)) {
-            sc.v[m] = cell.v[m] / rc.v[m];
+            sc.v[m] = cell.v[m] / rc.v[m] + sref[m];
         } else {
             sc.v[m] = 0;
             sc.valid &= ~(1u << m);
@@ -1579,35 +1657,53 @@ KOKKOS_INLINE_FUNCTION void mixing_ratio(const IxGrid& g, const IxDir& d, const 
         // No carrier at the face: the upwind ratio, for the product correction.
         R.rho_f = 0;
         R.mu[up] = Scalar(1) / rc.v[up];
+        R.ks = sref[up];
         return;
     }
     Scalar ls[ix_slots];
     for (int m = 0; m < ix_slots; ++m) ls[m] = lam[m];
     blend_upwind(thr, up, ls);
-    const Scalar th = clip_theta(su, dot6(ls, cell.v) / R.rho_f, lo, hi);
-    // a_f = th a_H + (1 - th) rho_f alpha_up / rho_up.
+    const Scalar beta = sf + cell.v[up] / rc.v[up];
+    const bool balanced = ref && beta >= Scalar(lo) && beta <= Scalar(hi);
+    const Scalar th = clip_theta(balanced ? beta : Scalar(su), sf + dot6(ls, cell.v) / R.rho_f, lo, hi);
+    // a_f = th a_H + (1 - th) rho_f (base): the base's part on w is w_up / rho_up either way.
     for (int m = 0; m < ix_slots; ++m) R.mu[m] = th * ls[m] / R.rho_f;
     R.mu[up] += (Scalar(1) - th) / rc.v[up];
+    R.ks = balanced ? sf : (Scalar(1) - th) * sref[up] + th * sf;
 }
 
 // True if g transports alpha as a mixing ratio.
-KOKKOS_INLINE_FUNCTION bool mixing(const IxGrid& g) { return g.kind >= ReconWeno3 && g.ratio != RatioNone && g.car; }
+KOKKOS_INLINE_FUNCTION bool mixing(const IxGrid& g) { return limit_kind(g) && g.ratio != RatioNone && g.car; }
 
 // The limiter of upwind-biased reconstructions (FaceBound, MixingRatio),
 // applied to the weights lam of the face value: nothing for the centered and
-// upwind reconstructions, which need none. With a mixing ratio lam becomes
-// rho_f mu.
-KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, const int* p, const Scalar* ma, Scalar u,
-                                       const IxCell& cell, Scalar* lam)
+// upwind reconstructions, which need none (with a reference state the
+// upwind one is limited too). With a mixing ratio lam becomes rho_f mu.
+// The face value is lam . cell.v + k; k is zero without a reference state.
+// With one, rf is the reference's face value (r_f, or sigma_ref,f of a
+// ratio reference) at the face; aup returns the upwind total density
+// (FaceBound::Positive without a mixing ratio).
+KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* ma,
+                                       Scalar u, const IxCell& cell, Scalar* lam, Scalar rf, Scalar& k, Scalar& aup)
 {
-    if (g.kind < ReconWeno3) return;
     const int up = u < Scalar(0) ? ix_right : ix_left;
+    k = 0;
+    aup = cell.v[up];
+    if (!limit_kind(g)) return;
     if (mixing(g)) {
         IxRatio R;
-        mixing_ratio(g, d, p, ma, u, up, cell, lam, R);
+        mixing_ratio(g, d, p, ma, u, up, cell, lam, rf, R);
         for (int m = 0; m < ix_slots; ++m) lam[m] = R.rho_f * R.mu[m];
+        k = R.rho_f * R.ks;
     } else if (g.bound == BoundPositive) {
-        bound_positive(g.kappa, cell.v, up, lam);
+        if (g.refkind == RefOffset) {
+            IxCell rc;
+            density(g, d, c, p, g.rref, g.rrefe, ma, rc);
+            aup = cell.v[up] + rc.v[up];
+            bound_positive_ref(g.kappa, cell.v, up, rc.v[up], rf, lam, k);
+        } else {
+            bound_positive(g.kappa, cell.v, up, lam);
+        }
     }
 }
 
@@ -1615,20 +1711,10 @@ KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, const in
 // (a limiter is set): the derivative of a smooth upwind switch is then left out.
 KOKKOS_INLINE_FUNCTION bool limited(const IxGrid& g)
 {
-    return g.kind >= ReconWeno3 && (g.bound != BoundNone || (g.ratio != RatioNone && g.car));
+    return limit_kind(g) && (g.bound != BoundNone || (g.ratio != RatioNone && g.car));
 }
 
 
-KOKKOS_INLINE_FUNCTION Scalar face(const IxGrid& g, const IxDir& d, int c, const int* p, const Scalar* X,
-                                   const Scalar* XE, const Scalar* A, const Scalar* AE, const Scalar* mx,
-                                   const Scalar* ma, IxCell& cell, Scalar* lam)
-{
-    const Scalar u = X ? velocity(g, d, p, X, XE, mx) : Scalar(0);
-    density(g, d, c, p, A, AE, ma, cell);
-    recon(g, g.eps * g.scale[d.b][c] + eps_floor, cell, u, lam);
-    limit_face(g, d, p, ma, u, cell, lam);
-    return u;
-}
 
 // True if the product correction along axis a applies at p: the target and
 // both its neighbours along a are full cells.
@@ -1737,7 +1823,14 @@ struct IxPlan {
     int q[ix_plan_max][3] = {};  // their indices
     IxCell cell[ix_plan_max];
     Scalar lam[ix_plan_max][ix_slots] = {};
+    // Constant part of the reconstructed value (face value, or face ratio
+    // with a mixing ratio) at each target: nonzero with a reference state
+    // only, frozen with the weights. The value is lam . cell.v + k.
+    Scalar k[ix_plan_max] = {};
     int nu = 1;                  // velocity samples in use
+    // Constant coefficient of each velocity sample: the flux holds sum_q K[q] u_q besides the targets'
+    // values (nonzero with a ratio reference only, see make_plan).
+    Scalar K[ix_plan_max] = {};
     int uq[ix_plan_max][3] = {}; // their targets
     int uo[ix_plan_max] = {};    // and order indices (see velocity_points)
     Scalar u[ix_plan_max] = {}, ud[ix_plan_max] = {}; // velocity of X and reference velocity
@@ -1824,6 +1917,8 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
     }
     const bool mix = mixing(g);
     IxRatio R[ix_plan_max];
+    Scalar aup0 = 0; // the upwind total density at the target (FaceBound::Positive)
+    Scalar rfs[ix_plan_max] = {}; // the reference's face values at the targets
     for (int qv = 0; qv < P.nu; ++qv) {
         const int* t = P.uq[qv];
         const int o = P.uo[qv];
@@ -1837,11 +1932,16 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
         const Scalar ur = r == 0 ? P.ud[0] : P.ud[ucor(r)];
         density(g, d, c, t, A, AE, ma, P.cell[r]);
         recon(g, g.eps * g.scale[d.b][c] + eps_floor, P.cell[r], ur, P.lam[r]);
+        const Scalar rf = g.rface ? g.rface[g.tl.index(t[0], t[1], t[2], gr.out_slot[c])] : Scalar(0);
+        rfs[r] = rf;
         if (mix) {
-            mixing_ratio(g, d, t, ma, ur, ur < Scalar(0) ? ix_right : ix_left, P.cell[r], P.lam[r], R[r]);
+            mixing_ratio(g, d, t, ma, ur, ur < Scalar(0) ? ix_right : ix_left, P.cell[r], P.lam[r], rf, R[r]);
             for (int m = 0; m < ix_slots; ++m) P.lam[r][m] = R[r].mu[m];
+            P.k[r] = R[r].ks;
         } else {
-            limit_face(g, d, t, ma, ur, P.cell[r], P.lam[r]);
+            Scalar au;
+            limit_face(g, d, c, t, ma, ur, P.cell[r], P.lam[r], rf, P.k[r], au);
+            if (r == 0) aup0 = au;
         }
     }
     for (int a = 0; a < P.nu; ++a)
@@ -1859,20 +1959,19 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
             if (T.La[t][r] != Scalar(0)) s += T.La[t][r] * x[r];
         return s;
     };
-    const bool bounded = g.kind >= ReconWeno3 && g.bound == BoundPositive;
+    const bool bounded = limit_kind(g) && g.bound == BoundPositive;
     const Scalar u0 = P.ud[0];
-    const int up = u0 < Scalar(0) ? ix_right : ix_left;
     if (!mix) {
         P.C[0][0] = 1;
         if (T.nt == 0) return;
         Scalar th = 1;
         if (bounded) {
             Scalar a[ix_plan_max];
-            for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v);
+            for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
             Scalar corr = 0;
             for (int t = 0; t < T.nt; ++t) corr += T.c[t] * lu(t) * la(t, a);
             if (u0 == Scalar(0)) th = corr == Scalar(0) ? Scalar(1) : Scalar(0);
-            else th = clip_theta(a[0], a[0] + corr / u0, 0, g.kappa * Real(Kokkos::max(P.cell[0].v[up], Scalar(0))));
+            else th = clip_theta(a[0], a[0] + corr / u0, 0, g.kappa * Real(Kokkos::max(aup0, Scalar(0))));
         }
         for (int t = 0; t < T.nt; ++t) {
             const Scalar k = th * T.c[t];
@@ -1887,12 +1986,20 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
     // Mixing ratio: the carrier's flux and the ratio's product correction.
     P.C[0][0] = R[0].rho_f;
     if (T.nt == 0) return;
-    Scalar sig[ix_plan_max], rho[ix_plan_max], rs[ix_plan_max];
+    // With a ratio reference the ratio's part is that of the deviation d = sigma - sigma_ref,f of the face
+    // ratios, P(rho_f d) - d_0 P(rho_f): unclipped the flux is then sigma_ref,f times the carrier's flux plus
+    // the deviation's (the composition), and every sigma = sigma_ref + c is carried as sigma_f times the
+    // carrier's flux, as a uniform ratio is without a reference.
+    const bool rref = g.refkind == RefRatio;
+    Scalar sig[ix_plan_max], rho[ix_plan_max], rs[ix_plan_max], rr[ix_plan_max];
     for (int r = 0; r < P.n; ++r) {
-        sig[r] = dot6(P.lam[r], P.cell[r].v);
+        sig[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
         rho[r] = R[r].rho_f;
-        rs[r] = R[r].rho_f * sig[r];
+        const Scalar sf = rref ? rfs[r] : Scalar(0);
+        rs[r] = R[r].rho_f * (sig[r] - sf);
+        rr[r] = R[r].rho_f * sf;
     }
+    const Scalar sf0 = rref ? rfs[0] : Scalar(0);
     Scalar pr = 0;
     for (int t = 0; t < T.nt; ++t) pr += T.c[t] * lu(t) * la(t, rho);
     Scalar thr = 1;
@@ -1904,7 +2011,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
     // The ratio's part: P(rho_f sigma) - sigma_0 P(rho_f), so that unclipped
     // the flux is u_0 a_0 + P(a_f).
     Scalar ps = 0;
-    for (int t = 0; t < T.nt; ++t) ps += T.c[t] * lu(t) * (la(t, rs) - sig[0] * la(t, rho));
+    for (int t = 0; t < T.nt; ++t) ps += T.c[t] * lu(t) * (la(t, rs) - (sig[0] - sf0) * la(t, rho));
     Scalar ths = 0;
     if (F != Scalar(0) && R[0].rho_up > Scalar(0)) ths = clip_theta(sig[0], sig[0] + ps / F, R[0].lo, R[0].hi);
     else if (ps == Scalar(0)) ths = 1;
@@ -1917,6 +2024,7 @@ KOKKOS_INLINE_FUNCTION void make_plan(const IxGrid& g, const IxGroup& gr, const 
             P.C[ucor(q)][0] += k0 * T.Lu[t][q] * lr;
             for (int r = 0; r < P.n; ++r)
                 if (T.La[t][r] != Scalar(0)) P.C[ucor(q)][r] += ks * T.Lu[t][q] * T.La[t][r] * rho[r];
+            if (rref) P.K[ucor(q)] += ks * T.Lu[t][q] * (sf0 * lr - la(t, rr));
         }
     }
 }
@@ -2548,7 +2656,7 @@ struct CarrierAccess {
     {
         bind_jinv(g, jinv);
         g.car = g.care = nullptr;
-        if (!carrier || g.ratio == RatioNone || g.kind < ReconWeno3) return;
+        if (!carrier || g.ratio == RatioNone || !limit_kind(g)) return;
         v = carrier->local_vec();
         ve = carrier->exterior_vec();
         if (host) {
@@ -2605,6 +2713,66 @@ struct CarrierAccess {
     CarrierAccess(const CarrierAccess&) = delete;
     CarrierAccess& operator=(const CarrierAccess&) = delete;
 };
+
+// Binds the reference state of the limiters (IxGrid::refkind) to g for one
+// call: the reference's and its carrier's ghosted local and exterior
+// values, and the face values brought up to date, as device views or host
+// arrays.
+struct ReferenceAccess {
+    bool host = false;
+    struct One {
+        Vec v = nullptr;
+        Kokkos::View<const PetscScalar*, MemSpace> dv;
+        const PetscScalar* hv = nullptr;
+    };
+    One parts[5];
+    int n = 0;
+    ReferenceAccess(const IxReference& ref, IxGrid& g, bool host_) : host(host_)
+    {
+        g.rref = g.rrefe = g.rcar = g.rcare = g.rface = nullptr;
+        if (g.refkind == RefNone) return;
+        g.rref = bind(ref.form->local_vec());
+        g.rrefe = bind(ref.form->exterior_vec());
+        if (ref.carrier) {
+            g.rcar = bind(ref.carrier->local_vec());
+            g.rcare = bind(ref.carrier->exterior_vec());
+        }
+        g.rface = bind(ref.faces().local_vec());
+    }
+    const Scalar* bind(Vec v)
+    {
+        if (!v) return nullptr;
+        One& o = parts[n++];
+        o.v = v;
+        if (host) {
+            DECLIB_PETSC(VecGetArrayRead(v, &o.hv));
+            return o.hv;
+        }
+        DECLIB_PETSC(VecGetKokkosView(v, &o.dv));
+        return o.dv.data();
+    }
+    ~ReferenceAccess()
+    {
+        for (int i = 0; i < n; ++i) {
+            if (host)
+                VecRestoreArrayRead(parts[i].v, &parts[i].hv);
+            else
+                VecRestoreKokkosView(parts[i].v, &parts[i].dv);
+        }
+    }
+    ReferenceAccess(const ReferenceAccess&) = delete;
+    ReferenceAccess& operator=(const ReferenceAccess&) = delete;
+};
+
+void InteriorKernel::set_reference(IxReference ref)
+{
+    if (ref.kind == RefNone) return;
+    if (grid_.block) throw TypeError("interior product: block stencils do not support limiters with a reference state");
+    if (!ref.form || !ref.faces || (ref.kind == RefRatio && !ref.carrier))
+        throw Error("interior product: incomplete reference state for the limiter");
+    grid_.refkind = ref.kind;
+    reference_ = std::move(ref);
+}
 
 void InteriorKernel::set_limiter(const IxLimiter& lim)
 {
@@ -2792,6 +2960,7 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
     DECLIB_PETSC(VecGetKokkosView(yloc, &y));
     IxGrid gm = grid_for(&alpha);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
     for (const auto& grp : groups_) {
@@ -2835,7 +3004,9 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
                         make_plan(g, gr, d, c, p, x.data(), xep, nullptr, nullptr, a.data(), aep, mx.data(), ma.data(),
                                   P);
                         Scalar val = 0;
-                        for (int r = 0; r < P.n; ++r) val += plan_form_coef(P, r) * dot6(P.lam[r], P.cell[r].v);
+                        for (int r = 0; r < P.n; ++r)
+                            val += plan_form_coef(P, r) * (dot6(P.lam[r], P.cell[r].v) + P.k[r]);
+                        for (int q = 0; q < P.nu; ++q) val += P.K[q] * P.u[q];
                         acc += d.sign * tm * val;
                     }
                     y(g.tl.index(i, j, k, gr.out_slot[c])) = acc;
@@ -3299,6 +3470,7 @@ Mat InteriorKernel::assemble_in_form(const Form& X, const Form* alpha_ref, MatTy
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
+    ReferenceAccess reference_access(reference_, gm, true);
     bind_tables(gm, true);
     const IxGrid g = gm;
     // The weights are frozen at alpha_ref with its exterior values; the
@@ -3372,6 +3544,7 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
     IxGrid gm = grid_for(&alpha);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
+    ReferenceAccess reference_access(reference_, gm, true);
     bind_tables(gm, true);
     const IxGrid g = gm;
     HostArrays h(nullptr, alpha.local_vec(), mx_, ma_, mt_, nullptr, alpha.exterior_vec());
@@ -3433,9 +3606,9 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
                             IxPlan P;
                             make_plan(g, grp, d, c, p, nullptr, nullptr, xd, xdx, h.a, h.ae, h.mx, h.ma, P);
                             Scalar a[ix_plan_max];
-                            for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v);
+                            for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
                             for (int q = 0; q < P.nu; ++q) {
-                                Scalar cq = q == 0 ? slope(d, c, p, P.ud[0]) : Scalar(0);
+                                Scalar cq = (q == 0 ? slope(d, c, p, P.ud[0]) : Scalar(0)) + P.K[q];
                                 for (int r = 0; r < P.n; ++r) cq += P.C[q][r] * a[r];
                                 if (cq != Scalar(0)) add(row, d, P.uq[q], w * cq, P.uo[q]);
                             }
@@ -3525,6 +3698,7 @@ void InteriorKernel::apply_frozen(const Form& X, const Form* alpha_ref, const Fo
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), inv(x.local_vec());
@@ -3608,6 +3782,7 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
         throw Error("interior product: a nonlinear reconstruction needs a reference form to linearize at");
     IxGrid gm = grid_for(alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
     ReadView xv(X.local_vec()), av(alpha_ref ? alpha_ref->local_vec() : nullptr), yv(y.local_vec());
@@ -3737,9 +3912,9 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
                         IxPlan P;
                         make_plan(g, gr, d, c, p, nullptr, nullptr, nullptr, nullptr, ad, ae, mx, ma, P);
                         Scalar a[ix_plan_max];
-                        for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v);
+                        for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
                         for (int q = 0; q < P.nu; ++q) {
-                            Scalar cq = 0;
+                            Scalar cq = P.K[q];
                             for (int r = 0; r < P.n; ++r) cq += P.C[q][r] * a[r];
                             if (cq == Scalar(0)) continue;
                             const Scalar coef = w * cq;
@@ -3759,6 +3934,7 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
 {
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, false, jinv_.get());
+    ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
     ReadView xdv(Xdir.local_vec()), xdev(Xdir.exterior_vec()), rv(alpha_ref.local_vec()),
@@ -3841,7 +4017,7 @@ void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const 
                         Scalar a[ix_plan_max];
                         for (int r = 0; r < P.n; ++r) a[r] = gather(P.cell[r], P.lam[r]);
                         for (int q = 0; q < P.nu; ++q) {
-                            Scalar cq = 0;
+                            Scalar cq = P.K[q];
                             for (int r = 0; r < P.n; ++r) cq += P.C[q][r] * a[r];
                             if (cq != Scalar(0)) scatter(P.uq[q], w * cq, P.uo[q]);
                         }
@@ -3856,6 +4032,7 @@ Mat InteriorKernel::assemble_mixed(const Form& Xdir, const Form& alpha_ref, cons
 {
     IxGrid gm = grid_for(&alpha_ref);
     CarrierAccess carrier_access(carrier_, gm, true, jinv_.get());
+    ReferenceAccess reference_access(reference_, gm, true);
     bind_tables(gm, true);
     const IxGrid g = gm;
     HostArrays h(Xdir.local_vec(), alpha_ref.local_vec(), mx_, ma_, mt_, Xdir.exterior_vec(), alpha_ref.exterior_vec());

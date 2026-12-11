@@ -409,6 +409,26 @@ machines with fewer cores.
    offset or ratio reference converges at 2, 4.5 and 5 (rates printed), and
    the construction errors (unsupported orders, narrow halos, an order with
    supplied faces).
+``test_reference_limiters.cpp``
+   Limiters with a reference state: where the limiter does not act (a deep
+   lake, wide global ratio bounds) the limited operator equals the
+   composition of the unlimited reference to round-off, at velocity orders
+   2 and 4 (product correction included); a wave running toward a dry
+   island keeps a nonnegative depth over SSP-RK3 runs in 1D and 2D with
+   ``FaceBound::Positive`` and the reference :math:`-b` (upwind, WENO3,
+   WENO5), and goes negative without the bound; the face depths of a lake at
+   rest are :math:`\eta - b_f` where the stencil is wet and zero behind dry
+   cells (hydrostatic reconstruction); a bounded ratio reference keeps the
+   carrier nonnegative and the ratio in its bounds on a near-vacuum carrier
+   under every ``RatioBounds`` (the unbounded one does not); a ratio
+   reference at rest stays exact under every ``RatioBounds`` for a monotone
+   reference ratio away from walls, under global bounds only at extrema
+   (local and relaxed differences printed); the frozen linearizations
+   (derivative in the vector field reproducing the action, its exact
+   transpose, linearization plus lift, assembly and transposes); and the
+   construction errors (degrees other than :math:`n`, cut cells, blocks).
+   ``test_contract.cpp`` (``Contract.ReferenceStates``) holds the operator
+   contracts of these limiters, with centered and supplied faces.
 ``test_centered_orders.cpp``
    Centered reconstructions of order 4 and 6
    (``ExtrusionOptions::centered_order``): the face weights
