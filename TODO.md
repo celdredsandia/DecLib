@@ -39,7 +39,21 @@ of `twisted_on_primal` and the shallow water example
 `examples/trisk_shallow_water`, and the kinetic energies against the
 Hollingsworth instability (`PhiScheme::Blended`, `Hollingsworth`,
 `Custom`). The plan in `plans/TODO-trisk-cup-products.md` continues with
-open boundaries.
+open boundaries: the study (`tools/studies/trisk-open-boundaries/`) shows
+exact balance laws in both mappings with explicit boundary weights of W and
+energy-stable radiation conditions; the library support (open
+`BoundaryRegion` data for F̃, q and B, W's boundary columns, the boundary
+Bernoulli value B*, the radiation conditions) is next.
+
+Found in the open-boundary study:
+
+- Not measured: open boundaries on mapped grids (the boundary weights are
+  combinatorial and should carry over), the upwinded mass flux ratio on
+  open edges (ĥ from inflow data), the Hollingsworth cross average next to
+  open edges.
+- Flather-type conditions reflect obliquely incident waves (2e-3 to 6e-4
+  of the energy of a hump at 20 cells per unit length); higher-order
+  absorbing conditions are not studied.
 
 Found while adding the Hollingsworth kinetic energies:
 
