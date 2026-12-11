@@ -1,6 +1,7 @@
 #include "declib/operators/interior_product.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include "declib/core/error.hpp"
@@ -8,6 +9,7 @@
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "detail/spaces.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 
 namespace declib {
 
@@ -139,38 +141,87 @@ std::string name_number(Real x)
     return buf;
 }
 
-// w = alpha - alpha_ref (the deviation from a reference state): owned
-// values, exterior values (those of alpha minus those of the reference) and
-// the natural boundary data of alpha.
-void deviation_into(const Form& alpha, const Form& ref, Form& w)
+// The offset sigma_ref rho of a ratio reference, sigma_ref = ref / ref_carrier cell by cell, into o (owned
+// values; values of one cell, so their quotient is the quotient of the densities).
+void ratio_offset(const Form& ref, const Form& ref_carrier, const Form& carrier, Vec o)
+{
+    DECLIB_PETSC(VecPointwiseDivide(o, ref.global_vec(), ref_carrier.global_vec()));
+    DECLIB_PETSC(VecPointwiseMult(o, o, carrier.global_vec()));
+}
+
+// w = alpha - alpha_ref (the deviation from a reference state), or with a ratio reference (ref_carrier and
+// carrier set) w = alpha - (alpha_ref / rho_ref) rho: owned values, exterior values (those of alpha minus
+// those of the offset) and the natural boundary data of alpha.
+void deviation_into(const Form& alpha, const Form& ref, Form& w, const Form* ref_carrier = nullptr,
+                    const Form* carrier = nullptr)
 {
     if (ref.has_boundary_values())
         throw Error("InteriorProduct: a reference state with natural boundary data is not supported");
-    DECLIB_PETSC(VecWAXPY(w.global_vec(), -1, ref.global_vec(), alpha.global_vec()));
-    if (alpha.has_exterior_values() || ref.has_exterior_values()) {
-        Vec e = w.exterior_vec_mut();
-        if (alpha.has_exterior_values())
-            DECLIB_PETSC(VecCopy(alpha.exterior_vec(), e));
-        else
-            DECLIB_PETSC(VecSet(e, 0));
-        if (ref.has_exterior_values()) DECLIB_PETSC(VecAXPY(e, -1, ref.exterior_vec()));
+    if (!ref_carrier) {
+        DECLIB_PETSC(VecWAXPY(w.global_vec(), -1, ref.global_vec(), alpha.global_vec()));
+        if (alpha.has_exterior_values() || ref.has_exterior_values()) {
+            Vec e = w.exterior_vec_mut();
+            if (alpha.has_exterior_values())
+                DECLIB_PETSC(VecCopy(alpha.exterior_vec(), e));
+            else
+                DECLIB_PETSC(VecSet(e, 0));
+            if (ref.has_exterior_values()) DECLIB_PETSC(VecAXPY(e, -1, ref.exterior_vec()));
+        } else {
+            w.clear_exterior_values();
+        }
     } else {
-        w.clear_exterior_values();
+        ratio_offset(ref, *ref_carrier, *carrier, w.global_vec());
+        DECLIB_PETSC(VecAYPX(w.global_vec(), -1, alpha.global_vec()));
+        const int set = int(alpha.has_exterior_values()) + int(ref.has_exterior_values()) +
+                        int(ref_carrier->has_exterior_values()) + int(carrier->has_exterior_values());
+        if (set == 0) {
+            w.clear_exterior_values();
+        } else if (set < 4) {
+            throw Error("InteriorProduct: with a ratio reference, exterior values (inflow data) are read when the "
+                        "form, its carrier, the reference and the reference's carrier all have them");
+        } else {
+            // Exterior values are laid out like the ghosted local vector; cells inside the domain hold zeros
+            // there, so guard the quotient.
+            Vec e = w.exterior_vec_mut();
+            const PetscInt m = [&] {
+                PetscInt sz = 0;
+                DECLIB_PETSC(VecGetLocalSize(e, &sz));
+                return sz;
+            }();
+            const PetscScalar *a = nullptr, *r = nullptr, *rc = nullptr, *c = nullptr;
+            PetscScalar* out = nullptr;
+            DECLIB_PETSC(VecGetArrayRead(alpha.exterior_vec(), &a));
+            DECLIB_PETSC(VecGetArrayRead(ref.exterior_vec(), &r));
+            DECLIB_PETSC(VecGetArrayRead(ref_carrier->exterior_vec(), &rc));
+            DECLIB_PETSC(VecGetArrayRead(carrier->exterior_vec(), &c));
+            DECLIB_PETSC(VecGetArray(e, &out));
+            for (PetscInt i = 0; i < m; ++i) out[i] = a[i] - (rc[i] != PetscScalar(0) ? r[i] / rc[i] * c[i] : 0);
+            DECLIB_PETSC(VecRestoreArray(e, &out));
+            DECLIB_PETSC(VecRestoreArrayRead(carrier->exterior_vec(), &c));
+            DECLIB_PETSC(VecRestoreArrayRead(ref_carrier->exterior_vec(), &rc));
+            DECLIB_PETSC(VecRestoreArrayRead(ref.exterior_vec(), &r));
+            DECLIB_PETSC(VecRestoreArrayRead(alpha.exterior_vec(), &a));
+        }
     }
     w.copy_boundary_values_from(alpha);
 }
 
 // The deviation of a form held by reference from a reference state, as a
-// form of its own (stable address), recomputed when either changes.
+// form of its own (stable address), recomputed when any input changes.
 class Deviation {
 public:
-    Deviation(const Form& alpha, const Form& ref) : alpha_(&alpha), ref_(&ref), w_(alpha.space_ptr()->zeros()) {}
+    Deviation(const Form& alpha, const ReferenceState& ref, const Form* carrier = nullptr)
+        : alpha_(&alpha), ref_(ref.form), ref_carrier_(ref.carrier), carrier_(ref.carrier ? carrier : nullptr),
+          w_(alpha.space_ptr()->zeros())
+    {
+    }
     // The deviation, brought up to date.
     const Form& get() const
     {
-        const PetscObjectState s = alpha_->state() + ref_->state();
+        PetscObjectState s = alpha_->state() + ref_->state();
+        if (ref_carrier_) s += ref_carrier_->state() + carrier_->state();
         if (s != seen_) {
-            deviation_into(*alpha_, *ref_, w_);
+            deviation_into(*alpha_, *ref_, w_, ref_carrier_, carrier_);
             seen_ = s;
         }
         return w_;
@@ -181,8 +232,109 @@ public:
 private:
     const Form* alpha_;
     const Form* ref_;
+    const Form* ref_carrier_;
+    const Form* carrier_;
     mutable Form w_;
     mutable PetscObjectState seen_ = -1;
+};
+
+} // namespace
+
+namespace detail {
+
+// The face values of a ratio reference or of supplied faces, one number per face (a form in the range of the
+// interior product used as an array), brought up to date on use: the supplied form itself, or for a centered
+// ratio reference the quotient of the centered face densities of the reference and its carrier, computed
+// with a unit flux. Also the unit density (with exterior values) whose transport a supplied offset scales.
+class ReferenceFaces {
+public:
+    ReferenceFaces(const ReferenceState& ref, const SpacePtr& form_space, const SpacePtr& range)
+        : ref_(ref)
+    {
+        if (ref.face == ReferenceFace::Centered && ref.carrier) {
+            // u^b = 1 / |f| on every face: the face densities, scaled by one number per face.
+            kernel_ = std::make_shared<InteriorKernel>(make_interior_kernel(
+                *range, *form_space, *range, VelocityFlux, ReconCentered, Real(1), 2, UpwindSign, Real(0), 0,
+                ref.face_order, WeightParams{}));
+            unit_flux_ = std::make_unique<Form>(range->zeros());
+            unit_flux_->fill(1);
+            num_ = std::make_unique<Form>(range->zeros());
+            ratio_ = std::make_unique<Form>(range->zeros());
+        }
+        if (ref.face == ReferenceFace::Supplied && !ref.carrier) {
+            const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) {
+                for (auto& x : v) x = 1;
+            };
+            unit_ = std::make_unique<Form>(form_space->from_function(one, FieldKind::Components));
+            bool open = false;
+            {
+                DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+                DECLIB_PETSC(DMStagGetBoundaryTypes(form_space->dm(), &bt[0], &bt[1], &bt[2]));
+                for (int a = 0; a < form_space->manifold().dimension(); ++a)
+                    if (bt[a] != DM_BOUNDARY_PERIODIC) open = true;
+            }
+            if (open) unit_->set_exterior_values(one, FieldKind::Components);
+        }
+    }
+    // The face values.
+    const Form& get() const
+    {
+        if (!kernel_) return *ref_.face_values;
+        const PetscObjectState s = ref_.form->state() + ref_.carrier->state();
+        if (s != seen_) {
+            kernel_->apply(*unit_flux_, *ref_.form, *num_);
+            kernel_->apply(*unit_flux_, *ref_.carrier, *ratio_);
+            DECLIB_PETSC(VecPointwiseDivide(ratio_->global_vec(), num_->global_vec(), ratio_->global_vec()));
+            seen_ = s;
+        }
+        return *ratio_;
+    }
+    // The unit density of a supplied offset (null otherwise).
+    const Form* unit() const noexcept { return unit_.get(); }
+
+private:
+    ReferenceState ref_;
+    std::shared_ptr<const InteriorKernel> kernel_;
+    std::unique_ptr<Form> unit_flux_, num_, ratio_, unit_;
+    mutable PetscObjectState seen_ = -1;
+};
+
+} // namespace detail
+
+namespace {
+
+// y = f (.) A x: an operator scaled face by face by the face values of a reference.
+class FaceScaledOp final : public LinearOperator {
+public:
+    FaceScaledOp(OpPtr inner, std::shared_ptr<const detail::ReferenceFaces> faces)
+        : inner_(std::move(inner)), faces_(std::move(faces))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return inner_->domain(); }
+    const SpacePtr& range() const noexcept override { return inner_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        inner_->apply(x, y);
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), y.global_vec(), faces_->get().global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        Form t = y.copy();
+        DECLIB_PETSC(VecPointwiseMult(t.global_vec(), t.global_vec(), faces_->get().global_vec()));
+        inner_->apply_transpose(t, x);
+    }
+    Mat assemble(MatType type) const override
+    {
+        Mat A = inner_->assemble(type);
+        DECLIB_PETSC(MatDiagonalScale(A, faces_->get().global_vec(), nullptr));
+        return A;
+    }
+    PetscObjectState cache_key() const override { return inner_->cache_key() + faces_->get().state(); }
+    std::string name() const override { return "face-scaled " + inner_->name(); }
+
+private:
+    OpPtr inner_;
+    std::shared_ptr<const detail::ReferenceFaces> faces_;
 };
 
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
@@ -247,28 +399,47 @@ private:
 // X -> i_X alpha with alpha fixed (bilinear schemes).
 class InVectorOp final : public LinearOperator {
 public:
+    // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
     InVectorOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-               const Form& alpha)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), alpha_(&alpha)
+               const Form& alpha, std::shared_ptr<const Deviation> dev = nullptr)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), alpha_(&alpha), dev_(std::move(dev))
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->left(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
-    void apply(const Form& x, Form& y) const override { kernel_->apply(x, *alpha_, y, false, true); }
+    void apply(const Form& x, Form& y) const override
+    {
+        sync();
+        kernel_->apply(x, *alpha_, y, false, true);
+    }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        sync();
         kernel_->apply_transpose_in_vector(*alpha_, y, x);
     }
-    Mat assemble(MatType type) const override { return kernel_->assemble_in_vector(*alpha_, type); }
+    Mat assemble(MatType type) const override
+    {
+        sync();
+        return kernel_->assemble_in_vector(*alpha_, type);
+    }
     std::string name() const override { return "i_(.) alpha"; }
 
 protected:
-    PetscObjectState cache_key() const override { return alpha_->state(); }
+    PetscObjectState cache_key() const override
+    {
+        sync();
+        return alpha_->state();
+    }
 
 private:
+    void sync() const
+    {
+        if (dev_) (void)dev_->get();
+    }
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form* alpha_;
+    std::shared_ptr<const Deviation> dev_;
 };
 
 // X -> i_X alpha with the upwind side and the WENO weights frozen at
@@ -369,6 +540,12 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (options.weno_epsilon <= 0) throw Error("ExtrusionScheme: weno_epsilon must be positive");
     if (options.velocity_order != 2 && options.velocity_order != 4 && options.velocity_order != 6)
         throw Error("ExtrusionScheme: velocity_order must be 2, 4 or 6");
+    if (options.centered_order != 2 && options.centered_order != 4 && options.centered_order != 6)
+        throw Error("ExtrusionScheme: centered_order must be 2, 4 or 6");
+    if (options.centered_order != 2 && options.reconstruction != Reconstruction::Centered)
+        throw Error("ExtrusionScheme: centered_order applies to the centered reconstruction only");
+    if (options.centered_order != 2 && options.stencil != ExtrusionStencil::Pencil)
+        throw TypeError("ExtrusionScheme: centered reconstructions of order 4 and 6 run on pencil stencils only");
     if (options.upwind_switch != UpwindSwitch::Sign && !(options.switch_width > 0))
         throw Error("ExtrusionScheme: a smooth upwind switch needs a positive switch_width");
     if (options.bound != FaceBound::None && options.reconstruction == Reconstruction::Centered)
@@ -468,9 +645,10 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
 
-std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::centered(int velocity_order)
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::centered(int velocity_order, int order)
 {
-    return create({.reconstruction = Reconstruction::Centered, .velocity_order = velocity_order});
+    return create(
+        {.reconstruction = Reconstruction::Centered, .velocity_order = velocity_order, .centered_order = order});
 }
 
 std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::upwind(int velocity_order)
@@ -549,7 +727,10 @@ std::string ExtrusionScheme::name() const
 {
     std::string s = "extrusion";
     switch (options_.reconstruction) {
-    case Reconstruction::Centered: s += "-centered"; break;
+    case Reconstruction::Centered:
+        s += "-centered";
+        if (options_.centered_order != 2) s += std::to_string(options_.centered_order);
+        break;
     case Reconstruction::Upwind: s += "-upwind"; break;
     case Reconstruction::WENO3: s += "-weno3"; break;
     case Reconstruction::WENO5: s += "-weno5"; break;
@@ -636,6 +817,7 @@ bool ExtrusionScheme::is_linear_in_form() const noexcept
 int ExtrusionScheme::stencil_width() const noexcept
 {
     int recon = 1;
+    if (options_.reconstruction == Reconstruction::Centered) recon = options_.centered_order / 2;
     if (options_.reconstruction == Reconstruction::WENO3) recon = 2;
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
     if (options_.reconstruction == Reconstruction::WENO) recon = (options_.recon.order + 1) / 2;
@@ -699,7 +881,9 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         : e->options().stencil == ExtrusionStencil::Block       ? 1
         : e->options().stencil == ExtrusionStencil::Directional ? 2
                                                                   : 3,
-        e ? e->options().recon.order : 0,
+        !e                                                       ? 0
+        : e->options().reconstruction == Reconstruction::Centered ? e->options().centered_order
+                                                                   : e->options().recon.order,
         e ? weight_params(e->options().reconstruction, e->options().recon, e->options().indicators,
                           e->options().stencil)
           : detail::WeightParams{}));
@@ -717,17 +901,22 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         lim.hi = mixing_ratio_.upper;
         lim.c = o.ratio_band;
         lim.relax = o.ratio_relaxation;
-        lim.carrier = mixing_ratio_.carrier;
+        // A ratio reference reads the carrier itself (two passes of the plain scheme), not through the limiter.
+        lim.carrier = reference_.carrier ? nullptr : mixing_ratio_.carrier;
         kernel->set_limiter(lim);
     }
     kernel_ = std::move(kernel);
-    if (reference_.form) {
+    if (reference_.form && !reference_.carrier) {
         // The reference's face values: the centered reconstruction on pencils, with the scheme's velocity
-        // interpolation, so that both parts sum to one set of face values.
+        // interpolation, so that both parts sum to one set of face values (with supplied faces, the transport
+        // of the unit density, scaled by them).
         reference_kernel_ = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
             *vector_space_, *form_space_, *range_, velocity, detail::ReconCentered, Real(1),
-            e ? e->options().velocity_order : 2, detail::UpwindSign, Real(0), 0, 0, detail::WeightParams{}));
+            e ? e->options().velocity_order : 2, detail::UpwindSign, Real(0), 0, reference_.face_order,
+            detail::WeightParams{}));
     }
+    if (reference_.form && (reference_.carrier || reference_.face == ReferenceFace::Supplied))
+        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_);
 }
 
 std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
@@ -776,20 +965,95 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
                                                                std::shared_ptr<const InteriorScheme> scheme,
                                                                ReferenceState reference)
 {
+    if (reference.form && reference.carrier)
+        throw TypeError("InteriorProduct: a ratio reference (ReferenceState::carrier) needs a MixingRatio; use the "
+                        "overload with both");
+    return create(std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}, reference);
+}
+
+std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
+                                                               std::shared_ptr<const InteriorScheme> scheme,
+                                                               MixingRatio mixing_ratio, ReferenceState reference)
+{
     if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
-    if (!reference.form) return create(std::move(vector_space), std::move(form_space), std::move(scheme));
+    if (!reference.form)
+        return create(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
     if (!e) throw TypeError("InteriorProduct: a reference state needs an ExtrusionScheme, not " + scheme->name());
     if (e->options().bound != FaceBound::None)
         throw TypeError("InteriorProduct: face bounds with a reference state are not implemented yet");
-    if (!reference.form->space().same_type_as(*form_space) ||
-        &reference.form->space().manifold() != &form_space->manifold())
+    const auto in_space = [&](const Form& f) {
+        return f.space().same_type_as(*form_space) && &f.space().manifold() == &form_space->manifold();
+    };
+    if (!in_space(*reference.form))
         throw TypeError("InteriorProduct: the reference state must be in the space of the form, " +
                         to_string(form_space->type()));
     if (reference.form->has_boundary_values())
         throw TypeError("InteriorProduct: a reference state with natural boundary data is not supported");
+    const FormType& t = form_space->type();
+    const int n = form_space->manifold().dimension();
+    bool open = false;
+    {
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(form_space->dm(), &bt[0], &bt[1], &bt[2]));
+        for (int a = 0; a < n; ++a)
+            if (bt[a] != DM_BOUNDARY_PERIODIC) open = true;
+    }
+    const bool cut = form_space->cells().complex != Complex::Primal && open;
+    if (reference.carrier) {
+        if (!mixing_ratio.carrier)
+            throw TypeError("InteriorProduct: a ratio reference (ReferenceState::carrier) needs a MixingRatio");
+        if (!in_space(*reference.carrier))
+            throw TypeError("InteriorProduct: the carrier of a ratio reference must be in the space of the form, " +
+                            to_string(t));
+        if (reference.carrier->has_boundary_values())
+            throw TypeError("InteriorProduct: a reference carrier with natural boundary data is not supported");
+        if (std::isfinite(double(mixing_ratio.lower)) || std::isfinite(double(mixing_ratio.upper)))
+            throw TypeError("InteriorProduct: bounds of a mixing ratio with a ratio reference are not implemented "
+                            "yet; leave MixingRatio::lower and upper infinite");
+        // The checks of a mixing ratio other than its scheme (any ExtrusionScheme here, the centered one too).
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
+        if (cut)
+            throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) is not supported");
+        if (!in_space(*mixing_ratio.carrier))
+            throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
+                            to_string(t));
+    } else if (mixing_ratio.carrier) {
+        throw TypeError("InteriorProduct: a mixing ratio with an offset reference is not supported; set "
+                        "ReferenceState::carrier for a ratio reference");
+    }
+    if (reference.face == ReferenceFace::Supplied) {
+        if (t.degree != n)
+            throw TypeError("InteriorProduct: supplied reference face values are for n-forms only, not " +
+                            to_string(t) + "; use ReferenceFace::Centered");
+        if (!reference.face_values)
+            throw TypeError("InteriorProduct: ReferenceFace::Supplied needs ReferenceState::face_values");
+        const SpacePtr range = form_space->manifold().space(FormType{t.degree - 1, t.orientation, t.bundle});
+        if (!reference.face_values->space().same_type_as(*range) ||
+            &reference.face_values->space().manifold() != &form_space->manifold())
+            throw TypeError("InteriorProduct: the supplied face values must be in the range space, " +
+                            to_string(range->type()));
+        if (cut)
+            throw TypeError("InteriorProduct: supplied reference face values on forms hosted on the dual complex of "
+                            "a grid with a non-periodic axis (cut cells) are not implemented yet");
+        if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()))
+            throw TypeError("InteriorProduct: supplied face values of an offset reference on a mapped geometry are "
+                            "not implemented yet");
+    } else if (reference.face_values) {
+        throw TypeError("InteriorProduct: face values are read with ReferenceFace::Supplied only");
+    }
+    if (reference.face_order != 2 && reference.face_order != 4 && reference.face_order != 6)
+        throw TypeError("InteriorProduct: the reference face order must be 2, 4 or 6");
+    if (reference.face_order != 2 && reference.face == ReferenceFace::Supplied)
+        throw TypeError("InteriorProduct: ReferenceState::face_order applies to ReferenceFace::Centered only");
+    if (form_space->manifold().topology().stencil_width() < reference.face_order / 2)
+        throw TypeError("InteriorProduct: centered reference faces of order " + std::to_string(reference.face_order) +
+                        " need a stencil width of at least " + std::to_string(reference.face_order / 2) +
+                        "; create the topology with a wider stencil_width");
     return std::shared_ptr<const InteriorProduct>(new InteriorProduct(
-        std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}, reference));
+        std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio, reference));
 }
 
 const MixingRatio& InteriorProduct::mixing_ratio() const noexcept { return mixing_ratio_; }
@@ -814,10 +1078,20 @@ OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alph
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
     if (!reference_.form) return std::make_shared<const FrozenInVectorOp>(self, kernel_, X, alpha);
-    // The frozen reconstruction of the deviation plus the reference's face values.
-    auto dev = std::make_shared<const Deviation>(alpha, *reference_.form);
+    // The frozen reconstruction of the deviation plus the reference's part: the centered transport of the
+    // reference, the supplied face values times that of the unit density, or the face ratio times the
+    // carrier's frozen transport.
+    auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
     const OpPtr frozen = std::make_shared<const FrozenInVectorOp>(self, kernel_, X, dev->form(), dev);
-    const OpPtr ref = std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
+    OpPtr ref;
+    if (reference_.carrier)
+        ref = std::make_shared<const FaceScaledOp>(
+            std::make_shared<const FrozenInVectorOp>(self, kernel_, X, *mixing_ratio_.carrier), faces_);
+    else if (faces_)
+        ref = std::make_shared<const FaceScaledOp>(
+            std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit()), faces_);
+    else
+        ref = std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
     return frozen + ref;
 }
 
@@ -839,15 +1113,24 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
         deviation_ = std::make_unique<Form>(form_space_->zeros());
         shift_ = std::make_unique<Form>(range_->zeros());
     }
-    deviation_into(alpha, *reference_.form, *deviation_);
+    deviation_into(alpha, *reference_.form, *deviation_, reference_.carrier, mixing_ratio_.carrier);
     kernel_->apply(X, *deviation_, out);
-    reference_kernel_->apply(X, *reference_.form, *shift_);
+    if (reference_.carrier)
+        kernel_->apply(X, *mixing_ratio_.carrier, *shift_);
+    else
+        reference_kernel_->apply(X, faces_ ? *faces_->unit() : *reference_.form, *shift_);
+    if (faces_) DECLIB_PETSC(VecPointwiseMult(shift_->global_vec(), shift_->global_vec(), faces_->get().global_vec()));
     out.axpy(1, *shift_);
 }
 
 std::string InteriorProduct::name() const
 {
-    return "InteriorProduct(" + scheme_->name() + (reference_.form ? ", reference" : "") + ")";
+    std::string s = "InteriorProduct(" + scheme_->name();
+    if (mixing_ratio_.carrier) s += ", mixing ratio";
+    if (reference_.form) s += reference_.carrier ? ", ratio reference" : ", reference";
+    if (reference_.form && reference_.face == ReferenceFace::Supplied) s += " (supplied faces)";
+    if (reference_.form && reference_.face_order != 2) s += " (faces of order " + std::to_string(reference_.face_order) + ")";
+    return s + ")";
 }
 
 OpPtr InteriorProduct::fix_left(const Form& X) const
@@ -865,8 +1148,17 @@ OpPtr InteriorProduct::fix_right(const Form& alpha) const
 {
     if (!scheme_->is_bilinear()) throw TypeError(name() + ": the scheme is not linear in the vector field");
     require(alpha, form_space_, name(), "form");
-    return std::make_shared<const InVectorOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
-                                              kernel_, alpha);
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (!faces_) return std::make_shared<const InVectorOp>(self, kernel_, alpha);
+    // The centered scheme with a ratio reference or supplied faces: the deviation's part plus the face values
+    // times the transport of the carrier (ratio) or of the unit density (supplied offset).
+    auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+    const OpPtr w = std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev);
+    const OpPtr ref = std::make_shared<const FaceScaledOp>(
+        reference_.carrier ? std::make_shared<const InVectorOp>(self, kernel_, *mixing_ratio_.carrier)
+                           : std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit()),
+        faces_);
+    return w + ref;
 }
 
 OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
@@ -875,7 +1167,7 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
     if (reference_.form) {
-        auto dev = std::make_shared<const Deviation>(alpha, *reference_.form);
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
         const Form* w = &dev->form();
         return std::make_shared<const InFormOp>(self, kernel_, X, scheme_->is_linear_in_form() ? nullptr : w, w, dev);
     }
