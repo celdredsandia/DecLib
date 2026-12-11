@@ -85,7 +85,22 @@ public:
 
 /// @brief How the extrusion interior product reconstructs a form at the faces it sweeps.
 enum class Reconstruction {
-    Centered, ///< Average of the two neighbouring cells: bilinear, second order, non-dissipative.
+    /**
+     * @brief Centered interpolation of the cell densities: bilinear and non-dissipative, of order
+     *        ExtrusionOptions::centered_order.
+     *
+     * Order 2 is the average of the two neighbouring cells. Orders 4 and 6
+     * are the point value at the face of the polynomial matching the
+     * averages of the 4 or 6 cells around it, \f$(-a_{-1} + 7a_0 + 7a_1 -
+     * a_2)/12\f$ and \f$(a_{-2} - 8a_{-1} + 37a_0 + 37a_1 - 8a_2 +
+     * a_3)/60\f$ on uniform cells (offsets from the left neighbour of the
+     * face), from the cell extents next to irregular cells
+     * (stag::AxisLayout). Where those cells are not all inside the domain
+     * (faces within 1 or 2 cells of a wall) the order drops to 4, then to the
+     * average of the two cells, which reads exterior data at a boundary face.
+     * Pencil stencils only above order 2.
+     */
+    Centered,
     Upwind,   ///< The upwind cell: first order, the basic scheme of Mullen et al.
     WENO3,    ///< Third-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
     WENO5,    ///< Fifth-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
@@ -568,6 +583,13 @@ struct ExtrusionOptions {
      */
     int velocity_order = 2;
     /**
+     * @brief Order of Reconstruction::Centered: 2, 4 or 6 (2 for every other reconstruction).
+     *
+     * For a centered scheme of one order throughout, set velocity_order to
+     * the same value.
+     */
+    int centered_order = 2;
+    /**
      * @brief The upwind switch of the upwind and WENO reconstructions.
      *
      * A smooth switch makes \f$i_X \alpha\f$ a smooth function of \f$X\f$
@@ -630,9 +652,9 @@ struct MixingRatio {
 
 /// @brief How the face values of a reference state are obtained (see ReferenceState). Never upwind-biased.
 enum class ReferenceFace {
-    /// The centered reconstruction of the reference's cell densities (Reconstruction::Centered on pencils): the
-    /// average of the two cells beside the face, with the same velocity interpolation and product correction as
-    /// the scheme. Single valued whatever the upwind side. For a ratio reference the face ratio is the quotient
+    /// The centered reconstruction of the reference's cell densities (Reconstruction::Centered on pencils) of
+    /// order ReferenceState::face_order (the average of the two cells beside the face for order 2), with the
+    /// same velocity interpolation and product correction as the scheme. Single valued whatever the upwind side. For a ratio reference the face ratio is the quotient
     /// of the centered face densities of ReferenceState::form and ReferenceState::carrier.
     Centered,
     /// Read from ReferenceState::face_values, one number per face: the face density \f$r_f\f$ of an offset
@@ -707,6 +729,10 @@ struct ReferenceState {
     /// (twisted scalar \f$(n-1)\f$-forms) used as an array, its value on each face being the number \f$r_f\f$
     /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Held by reference.
     const Form* face_values = nullptr;
+    /// Order of the centered face values with ReferenceFace::Centered: 2, 4 or 6 (see Reconstruction::Centered).
+    /// At rest the order does not matter; in motion the reference is carried with these face values, so they
+    /// cap the order of a smooth perturbation. The topology's stencil width must hold face_order / 2 cells.
+    int face_order = 2;
 };
 
 /**
@@ -754,8 +780,8 @@ public:
     /// @brief A scheme with @p options.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> create(Options options);
 
-    /// @brief Shorthand for the centered reconstruction.
-    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> centered(int velocity_order = 2);
+    /// @brief Shorthand for the centered reconstruction of order @p order (2, 4 or 6, see Reconstruction::Centered).
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> centered(int velocity_order = 2, int order = 2);
 
     /// @brief Shorthand for the first-order upwind reconstruction.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> upwind(int velocity_order = 2);
@@ -790,7 +816,8 @@ public:
     [[nodiscard]] const Options& options() const noexcept { return options_; }
 
     /**
-     * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3`,
+     * @brief `extrusion-centered` (`extrusion-centered4` and `extrusion-centered6` for orders 4 and 6),
+     *        `extrusion-upwind`, `extrusion-weno3`,
      *        `extrusion-weno5`, or for the WENO family `extrusion-weno<order>-<weights>`
      *        (`jiang-shu`, `mapped`, `z`, `z-plus`, `central-upwind`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
      *        `-lambda<lambda>` for a set \f$\lambda\f$), for TENO `extrusion-teno<order>` (then `-smooth`,

@@ -10,6 +10,7 @@
 //     ./build/tests/declib_well_balanced_study thermal-lp    2 <N> <specs>
 //     ./build/tests/declib_well_balanced_study column        1 <N> <specs>
 //     ./build/tests/declib_well_balanced_study ratio-cost    2 <N> <specs>
+//     ./build/tests/declib_well_balanced_study transport     1 <N> <specs> [delta] [T]
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp). Every spec runs without and with a reference state.
@@ -59,6 +60,10 @@
 // - column: hydrostatic columns of an ideal gas (isothermal, isentropic, constant Brunt-Vaisala
 //   frequency, two lapse rates) in the same form: the rest residual away from the walls.
 // - ratio-cost: seconds per apply of the four transports.
+//
+// - transport: linear transport of a smooth density over a stored smooth reference with a steady variable
+//   velocity, against the exact cell integrals: no reference and centered reference faces of order 2, 4
+//   and 6 (ReferenceState::face_order), errors relative to delta.
 //
 // Bathymetries: bump (LeVeque's cosine bump on 1.4 < x < 1.6; a Gaussian
 // ridge in 2D), step (0.25 on 1.4 < x < 1.6), rough (0.1 plus a square
@@ -835,6 +840,122 @@ void ratio_cost(PetscInt N, const std::vector<std::string>& specs)
     }
 }
 
+// ---------------------------------------------------------------- transport: order of the reference faces
+
+// Linear transport alpha_t = -d i_X alpha on [0, 1] (periodic) with the steady velocity u = 1 + 0.5 sin(2 pi x),
+// alpha = alpha_ref + delta p: a smooth density that moves away from a stored smooth reference. With a
+// reference the moving part of alpha_ref is carried with its centered face values, whose order
+// (ReferenceState::face_order) caps the accuracy. Exact cell integrals from the characteristics: the integral
+// over [a, b] at time t is that of alpha_0 over [A, B], A and B the feet of a and b.
+namespace transport_case {
+
+Real velocity(Real x) { return 1 + 0.5 * std::sin(2 * test::pi * x); }
+
+// tau(x) = int_0^x ds / u(s), by composite 10-point Gauss-Legendre (16 panels per unit length).
+Real tau(Real x)
+{
+    static const Real gx[5] = {0.1488743389816312, 0.4333953941292472, 0.6794095682990244, 0.8650633666889845,
+                               0.9739065285171717};
+    static const Real gw[5] = {0.2955242247147529, 0.2692667193099963, 0.2190863625159820, 0.1494513491505806,
+                               0.0666713443086881};
+    const int panels = std::max(1, int(std::ceil(std::abs(x) * 16)));
+    const Real hp = x / panels;
+    Real s = 0;
+    for (int p = 0; p < panels; ++p) {
+        const Real c = (p + 0.5) * hp;
+        for (int q = 0; q < 5; ++q)
+            s += gw[q] * (1 / velocity(c + 0.5 * hp * gx[q]) + 1 / velocity(c - 0.5 * hp * gx[q]));
+    }
+    return 0.5 * hp * s;
+}
+
+// The foot A of the characteristic through x at time t: tau(A) = tau(x) - t (Newton).
+Real foot(Real x, Real t)
+{
+    const Real target = tau(x) - t;
+    Real A = x - t;
+    for (int it = 0; it < 50; ++it) {
+        const Real r = tau(A) - target;
+        A -= r * velocity(A);
+        if (std::abs(r) < 1e-15) break;
+    }
+    return A;
+}
+
+// alpha_ref = 2 + sin(2 pi x) + 0.3 cos(4 pi x), p = sin(6 pi x + 0.4), and their antiderivatives.
+Real ref(Real x) { return 2 + std::sin(2 * test::pi * x) + 0.3 * std::cos(4 * test::pi * x); }
+Real pert(Real x) { return std::sin(6 * test::pi * x + 0.4); }
+Real ref_int(Real x)
+{
+    return 2 * x - std::cos(2 * test::pi * x) / (2 * test::pi) + 0.3 * std::sin(4 * test::pi * x) / (4 * test::pi);
+}
+Real pert_int(Real x) { return -std::cos(6 * test::pi * x + 0.4) / (6 * test::pi); }
+
+} // namespace transport_case
+
+void transport(PetscInt N, const std::vector<std::string>& specs, Real delta, Real T)
+{
+    using namespace transport_case;
+    const auto M = test::make_box_manifold(1, {N, 1, 1}, {1, 1, 1}, {true, true, true},
+                                           GridMapping::twisted_on_primal(), 4);
+    const auto V = M->space(1, Orientation::Twisted);
+    const auto XS = M->space(0, Orientation::Twisted);
+    const test::VectorField U = [](std::span<const Real> x, Real* v) { v[0] = velocity(x[0]); };
+    const Form X = XS->from_vector_field(test::vector_of(U, 1), FieldKind::NMinusOneForm);
+    const auto d = ExteriorDerivative::create(XS);
+    const Form aref = V->from_function([](std::span<const Real> x, std::span<Scalar> v) { v[0] = ref(x[0]); }, {10});
+    const Form a0 = V->from_function(
+        [delta](std::span<const Real> x, std::span<Scalar> v) { v[0] = ref(x[0]) + delta * pert(x[0]); }, {10});
+    // Exact cell integrals at T.
+    const Real h = Real(1) / N;
+    std::vector<Real> exact(N);
+    for (PetscInt i = 0; i < N; ++i) {
+        const Real A = foot(i * h, T), B = foot((i + 1) * h, T);
+        exact[i] = ref_int(B) - ref_int(A) + delta * (pert_int(B) - pert_int(A));
+    }
+    // RK4 with dt = 0.05 h (the time error stays below the spatial one at every order here).
+    const int steps = int(std::ceil(T / (0.05 * h)));
+    const Real dt = T / steps;
+    PetscPrintf(PETSC_COMM_WORLD, "# transport over a stored reference, 1D, N = %d, T = %.2f, delta = %.1e: density errors over delta\n",
+                int(N), double(T), double(delta));
+    PetscPrintf(PETSC_COMM_WORLD, "%-22s %-8s %-12s %-12s\n", "recon", "faces", "L1", "Linf");
+    for (const auto& spec : specs)
+        for (int fo : {0, 2, 4, 6}) {
+            ReferenceState rs;
+            if (fo) {
+                rs.form = &aref;
+                rs.face_order = fo;
+            }
+            const auto ip = InteriorProduct::create(XS, V, scheme(spec), rs);
+            Form a = a0.copy(), k = V->zeros(), stage = V->zeros(), acc = V->zeros(), flux = XS->zeros();
+            auto rhs = [&](const Form& in, Form& out) {
+                ip->apply(X, in, flux);
+                d->apply(flux, out);
+                out.scale(-1);
+            };
+            for (int st = 0; st < steps; ++st) {
+                VecSet(acc.global_vec(), 0);
+                const Real c[4] = {0, 0.5, 0.5, 1}, w[4] = {1.0 / 6, 1.0 / 3, 1.0 / 3, 1.0 / 6};
+                for (int q = 0; q < 4; ++q) {
+                    VecCopy(a.global_vec(), stage.global_vec());
+                    if (q > 0) stage.axpy(c[q] * dt, k);
+                    rhs(stage, k);
+                    acc.axpy(w[q] * dt, k);
+                }
+                a.axpy(1, acc);
+            }
+            const std::vector<Real> got = values(a);
+            Real l1 = 0, linf = 0;
+            for (PetscInt i = 0; i < N; ++i) {
+                const Real e = std::abs(got[i] - exact[i]);
+                l1 += e;
+                linf = std::max(linf, e);
+            }
+            PetscPrintf(PETSC_COMM_WORLD, "%-22s %-8s %-12.3e %-12.3e\n", spec.c_str(),
+                        fo ? std::to_string(fo).c_str() : "none", double(l1 / (delta * N * h)), double(linf / (delta * h)));
+        }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -869,6 +990,8 @@ int main(int argc, char** argv)
             column(N, specs);
         else if (mode == "ratio-cost")
             ratio_cost(N, specs);
+        else if (mode == "transport")
+            transport(N, specs, argc > 5 ? std::stod(argv[5]) : 0.1, argc > 6 ? std::stod(argv[6]) : 0.25);
         else
             throw std::invalid_argument("unknown mode " + mode);
     } catch (const std::exception& e) {

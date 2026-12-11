@@ -681,6 +681,84 @@ TEST(WellBalanced, RatioValidation)
     EXPECT_THROW((void)LieDerivative::create(X, W, weno, lw), TypeError);
 }
 
+TEST(WellBalanced, ReferenceFaceOrder)
+{
+    // A smooth perturbation moving over a smooth reference: the reference is carried with its centered face
+    // values, so their order (ReferenceState::face_order) caps the error, here with a WENO5 deviation: 2, 4
+    // and 6 give about 2, 4 and 5. 1D periodic, unit velocity, against the exact interior product. The same for a
+    // ratio reference with centered face ratios.
+    const test::VectorField u = [](std::span<const Real>, Real* v) { v[0] = 1; };
+    const FormFunction rf = [](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = 2 + std::sin(2 * test::pi * x[0]) + 0.3 * std::cos(4 * test::pi * x[0]);
+    };
+    const FormFunction pf = [](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = 0.1 * std::sin(6 * test::pi * x[0] + 0.4);
+    };
+    const FormFunction af = [&](std::span<const Real> x, std::span<Scalar> v) {
+        Scalar r[1], p[1];
+        rf(x, r);
+        pf(x, p);
+        v[0] = r[0] + p[0];
+    };
+    const FormFunction cf = [](std::span<const Real> x, std::span<Scalar> v) {
+        v[0] = 1.5 + 0.5 * std::cos(2 * test::pi * x[0] + 1.0);
+    };
+    for (bool ratio : {false, true})
+        for (int order : {2, 4, 6}) {
+            std::vector<Real> err;
+            for (PetscInt N : {32, 64, 128}) {
+                const auto M =
+                    test::make_manifold(1, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 3);
+                const auto XS = M->space(0, Orientation::Twisted);
+                const auto V = M->space(1, ratio ? Orientation::Twisted : Orientation::Straight);
+                const Form X = XS->from_vector_field(test::vector_of(u, 1), FieldKind::NMinusOneForm);
+                const Form ref = test::from_components(V, rf, {6}), a = test::from_components(V, af, {6});
+                const Form rho = test::from_components(V, cf, {6});
+                ReferenceState rs{&ref};
+                rs.face_order = order;
+                if (ratio) rs.carrier = &rho;
+                const auto ip = ratio ? InteriorProduct::create(XS, V, ExtrusionScheme::weno(5), MixingRatio{&rho}, rs)
+                                      : InteriorProduct::create(XS, V, ExtrusionScheme::weno(5), rs);
+                const Form want = test::from_components(ip->range(), test::interior_of(u, af, 1, 1), {6});
+                err.push_back(test::diff_max((*ip)(X, a), want) / want.norm_max());
+            }
+            const Real rate = std::log2(err[1] / err[2]);
+            PetscPrintf(PETSC_COMM_WORLD, "%s reference faces of order %d: %.3e %.3e %.3e rate %.2f\n",
+                        ratio ? "ratio" : "offset", order, double(err[0]), double(err[1]), double(err[2]),
+                        double(rate));
+            EXPECT_GT(rate, std::min(order, 5) - 0.5) << (ratio ? "ratio" : "offset") << " order " << order;
+        }
+}
+
+TEST(WellBalanced, ReferenceFaceOrderValidation)
+{
+    const auto M = test::make_manifold(1, 16, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 2);
+    const auto XS = M->space(0, Orientation::Twisted);
+    const auto V = M->space(1, Orientation::Straight);
+    const Form ref = test::random_form(V), faces = test::random_form(XS);
+    const auto weno = ExtrusionScheme::weno(3);
+    ReferenceState rs{&ref};
+    rs.face_order = 3;
+    EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, rs), TypeError);
+    rs.face_order = 4;
+    EXPECT_NO_THROW((void)InteriorProduct::create(XS, V, weno, rs));
+    EXPECT_NE(InteriorProduct::create(XS, V, weno, rs)->name().find("order 4"), std::string::npos);
+    // The halo must hold the stencil.
+    rs.face_order = 6;
+    EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, rs), TypeError);
+    // Supplied faces have no order.
+    ReferenceState sup{&ref, ReferenceFace::Supplied, nullptr, &faces};
+    sup.face_order = 4;
+    EXPECT_THROW((void)InteriorProduct::create(XS, V, weno, sup), TypeError);
+    // The Lie derivative passes it on.
+    const Form X = test::random_form(XS);
+    LieOptions lo;
+    lo.reference = rs;
+    EXPECT_THROW((void)LieDerivative::create(X, V, weno, lo), TypeError);
+    lo.reference.face_order = 4;
+    EXPECT_NO_THROW((void)LieDerivative::create(X, V, weno, lo));
+}
+
 namespace {
 
 // GEMINA-DEC's thermal shallow water lakes at rest in the collocated Lie-Poisson form,

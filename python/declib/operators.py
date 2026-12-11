@@ -1086,7 +1086,11 @@ class Reconstruction(enum.Enum):
     """Face reconstruction of the extrusion interior product. Mirror of :cpp:enum:`declib::Reconstruction`."""
 
     CENTERED = "centered"
-    """Average of the two neighbouring cells. Bilinear and second order."""
+    """Centered interpolation of the cell densities, bilinear and non-dissipative.
+
+    The average of the two neighbouring cells (order 2), or with ``centered_order`` 4 or 6
+    (:class:`ExtrusionScheme`) the point value at the face of the polynomial of the 4 or 6 cells around it
+    (lower orders within 2 cells of a wall). See :cpp:enumerator:`declib::Reconstruction::Centered`."""
     UPWIND = "upwind"
     """The upwind cell. First order."""
     WENO3 = "weno3"
@@ -1552,6 +1556,9 @@ class ExtrusionScheme:
         :attr:`Reconstruction.ADAPTIVE_ORDER`, and the limiter of :attr:`Reconstruction.LIMITED` and
         :attr:`Reconstruction.MP5` (ignored by the other reconstructions). Defaults to order 5 with
         Jiang-Shu weights.
+    centered_order : int
+        Order of :attr:`Reconstruction.CENTERED`: 2, 4 or 6 (above 2 pencil stencils only). See
+        :cpp:member:`declib::ExtrusionOptions::centered_order`.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -1560,9 +1567,15 @@ class ExtrusionScheme:
                  bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
                  ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
-                 recon: ReconstructionOptions | None = None):
+                 recon: ReconstructionOptions | None = None, centered_order: int = 2):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
+        if centered_order not in (2, 4, 6):
+            raise ValueError("centered_order must be 2, 4 or 6")
+        if centered_order != 2 and reconstruction != Reconstruction.CENTERED:
+            raise ValueError("centered_order applies to Reconstruction.CENTERED only")
+        if centered_order != 2 and stencil != ExtrusionStencil.PENCIL:
+            raise TypeError("centered reconstructions of order 4 and 6 run on pencil stencils only")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
             raise ValueError("a smooth upwind switch needs a positive switch_width")
         if bound != FaceBound.NONE and reconstruction == Reconstruction.CENTERED:
@@ -1602,6 +1615,7 @@ class ExtrusionScheme:
             if upwind_switch != UpwindSwitch.SIGN and reconstruction != Reconstruction.CENTERED:
                 raise TypeError("block stencils need the sign upwind switch")
         self.stencil = stencil
+        self.centered_order = centered_order
         self.reconstruction = reconstruction
         self.recon = recon
         self.weno_epsilon = weno_epsilon
@@ -1616,7 +1630,8 @@ class ExtrusionScheme:
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>`` (``extrusion-weno<order>-<weights>`` for the WENO family,
+        """``extrusion-<reconstruction>`` (``extrusion-centered4`` and ``-centered6`` for those orders,
+        ``extrusion-weno<order>-<weights>`` for the WENO family,
         ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5``, ``-cweno-z5``, ``-weno-zq5`` or
         ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>``, ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
@@ -1641,6 +1656,8 @@ class ExtrusionScheme:
             s = "limited-" + self.recon.limiter.value.replace("_", "-")
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
             s = f"mp5-alpha{self.recon.mp_alpha:g}"
+        elif self.reconstruction == Reconstruction.CENTERED and self.centered_order != 2:
+            s = f"centered{self.centered_order}"
         else:
             s = self.reconstruction.value
         return s + self.recon._bvd_name() if self.reconstruction in _LIMITED else s
@@ -1652,6 +1669,8 @@ class ExtrusionScheme:
             s = "limited:" + self.recon.limiter.value
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
             s = f"mp5:alpha={self.recon.mp_alpha!r}"
+        elif self.reconstruction == Reconstruction.CENTERED and self.centered_order != 2:
+            s = f"centered{self.centered_order}"
         else:
             s = self.reconstruction.value
         return s + self.recon._bvd_spec() if self.reconstruction in _LIMITED else s
@@ -1665,6 +1684,8 @@ class ExtrusionScheme:
     def stencil_width(self) -> int:
         """Halo width the scheme reads."""
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
+        if self.reconstruction == Reconstruction.CENTERED:
+            recon = self.centered_order // 2
         if self.reconstruction == Reconstruction.WENO:
             recon = 3 if self.recon.order == 6 else (self.recon.order + 1) // 2
         if self.reconstruction == Reconstruction.TENO:
@@ -1755,23 +1776,28 @@ class InteriorProduct(BilinearOperator):
         only: a form in the range space whose value on each face is the reference face density
         :math:`r_f` (offset reference) or face ratio :math:`\\sigma_{\\mathrm{ref},f}` (ratio reference)
         itself, for example the secant ratio a discrete equilibrium asks for. Held by reference.
+    reference_face_order : int
+        Order of the centered reference face values (without ``reference_face_values``): 2, 4 or 6, see
+        :cpp:member:`declib::ReferenceState::face_order`. The topology needs a ``stencil_width`` of at
+        least half of it.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
-                 reference_face_values: Form | None = None):
+                 reference_face_values: Form | None = None, reference_face_order: int = 2):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._carrier = carrier
         self.reference = reference
         self.reference_carrier = reference_carrier
         self.reference_face_values = reference_face_values
+        self.reference_face_order = reference_face_order
         self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args(),
                                            carrier._impl if carrier is not None else None, lower, upper,
                                            reference._impl if reference is not None else None,
                                            reference_carrier._impl if reference_carrier is not None else None,
                                            reference_face_values._impl if reference_face_values is not None
-                                           else None)
+                                           else None, reference_face_order)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -2522,13 +2548,15 @@ class LieDerivative(NonlinearOperator):
     reference_face_values : Form, optional
         Supplied reference face values (:math:`n`-forms only), as for :class:`InteriorProduct`. Held by
         reference.
+    reference_face_order : int
+        Order of the centered reference face values, 2, 4 or 6, as for :class:`InteriorProduct`.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
                  density: Form | None = None, advected_density: bool = False, density_order: int = 2,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
-                 reference_face_values: Form | None = None):
+                 reference_face_values: Form | None = None, reference_face_order: int = 2):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
@@ -2537,13 +2565,14 @@ class LieDerivative(NonlinearOperator):
         self.reference = reference
         self.reference_carrier = reference_carrier
         self.reference_face_values = reference_face_values
+        self.reference_face_order = reference_face_order
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
                                          density._impl if density is not None else None, advected_density,
                                          density_order, carrier._impl if carrier is not None else None, lower,
                                          upper, reference._impl if reference is not None else None,
                                          reference_carrier._impl if reference_carrier is not None else None,
                                          reference_face_values._impl if reference_face_values is not None
-                                         else None)
+                                         else None, reference_face_order)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

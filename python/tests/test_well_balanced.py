@@ -164,3 +164,52 @@ def test_supplied_offset_faces():
         dl.InteriorProduct(X.space, M.space(1, dl.Orientation.STRAIGHT),
                            dl.ExtrusionScheme(dl.Reconstruction.WENO5),
                            reference=random_form(M.space(1, dl.Orientation.STRAIGHT)), reference_face_values=faces)
+
+
+@pytest.mark.parametrize("order", [4, 6])
+def test_centered_orders(order):
+    # Centered reconstructions of order 4 and 6: bilinear (the frozen operators pass the contract), named and
+    # sized like the C++ scheme, and of their order on a smooth periodic density with unit velocity.
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.CENTERED, centered_order=order)
+    assert scheme.name == f"extrusion-centered{order}"
+    assert scheme.stencil_width == order // 2
+    M, V, X = setup()
+    ip = dl.InteriorProduct(X.space, V, scheme)
+    assert ip._impl.name().startswith(f"InteriorProduct(extrusion-centered{order}")
+    check_linear(ip.fix_left(X))
+    check_linear(ip.fix_right(random_form(V, seed=11)))
+    errs = []
+    for N in (32, 64):
+        M1 = manifold(1, N, stencil_width=3)
+        V1 = M1.space(1, dl.Orientation.STRAIGHT)
+        X1 = M1.space(0, dl.Orientation.TWISTED).from_function(lambda x: 1.0)
+        a = V1.from_function(lambda x: np.sin(2 * np.pi * np.ravel(x)[0]), order=8)
+        got = dl.InteriorProduct(X1.space, V1, scheme)(X1, a)
+        want = M1.space(0, dl.Orientation.STRAIGHT).from_function(lambda x: np.sin(2 * np.pi * np.ravel(x)[0]))
+        got.axpy(-1.0, want)
+        errs.append(got.norm("max"))
+    assert np.log2(errs[0] / errs[1]) > order - 0.4
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.CENTERED, centered_order=3)
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, centered_order=4)
+
+
+def test_reference_face_order():
+    M, V, X = setup()
+    ref, a = random_form(V, seed=12), random_form(V, seed=13)
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO5)
+    ip = dl.InteriorProduct(X.space, V, scheme, reference=ref, reference_face_order=4)
+    assert ip.reference_face_order == 4
+    # At the reference itself the face values are the centered ones of order 4.
+    c4 = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED, centered_order=4))
+    t, tc = ip(X, ref), c4(X, ref)
+    t.axpy(-1.0, tc)
+    assert t.norm("max") < 1e-12 * max(1.0, tc.norm("max"))
+    check_linear(ip.linearization(X, a))
+    L = dl.LieDerivative(X, V, scheme, reference=ref, reference_face_order=6)
+    check_nonlinear(L, a)
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(X.space, V, scheme, reference=ref, reference_face_order=3)
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(X.space, V, scheme, reference_face_order=4)

@@ -1858,7 +1858,9 @@ public:
         if (k < n) {
             d_ = derivative(range_);
             da_ = std::make_unique<Form>(d_->range()->zeros());
-            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, ReferenceState{dref});
+            ReferenceState dref_state{dref};
+            dref_state.face_order = ref.face_order;
+            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, dref_state);
             const OpPtr t = ik1->approximate_jacobian_left(X, *da_);
             transport = transport ? transport + t : t;
         }
@@ -1959,8 +1961,9 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     }
     if (k < n) {
         const OpPtr d = derivative(space_);
-        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_,
-                                                 ReferenceState{dref_.get(), options_.reference.face});
+        ReferenceState dref_state{dref_.get(), options_.reference.face};
+        dref_state.face_order = options_.reference.face_order;
+        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_, dref_state);
         Expr t;
         if (cut)
             t = (*std::make_shared<const DualInteriorDerivative>(

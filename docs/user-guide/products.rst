@@ -644,7 +644,18 @@ reconstruction is the only free choice, made with
    * - ``Centered``
      - Average of the two neighbours. Bilinear, second order, no numerical
        dissipation; has an exact adjoint and gives energy-conserving
-       advection.
+       advection. ``ExtrusionOptions::centered_order`` 4 or 6
+       (``ExtrusionScheme::centered(velocity_order, order)``) uses the point
+       value at the face of the polynomial of the 4 or 6 cells around it,
+       :math:`(-a_{-1} + 7a_0 + 7a_1 - a_2)/12` and
+       :math:`(a_{-2} - 8a_{-1} + 37a_0 + 37a_1 - 8a_2 + a_3)/60` on uniform
+       cells (from the cell extents next to irregular ones); still bilinear.
+       Measured rates on smooth periodic data with the velocity order equal
+       to the order: 3.97 and 5.94 in 1D (32 → 64), 3.86 to 3.92 and 5.82 to
+       5.87 in 2D (16 → 32). Within one or two cells of a wall the order
+       drops to 4, then to the average of two cells, so with walls the
+       max-norm rate is that of order 2 (2.4 on every bounded layout).
+       Pencil stencils only; ``stencil_width`` ``order / 2``.
    * - ``Upwind``
      - The upwind cell, the basic scheme of the paper. First order. Linear
        in the form for a fixed velocity (the upwind side follows the sign of
@@ -2069,9 +2080,10 @@ or as ``LieOptions::reference``). The face value of :math:`\alpha` becomes
 
 with the weights :math:`\lambda(w)` of the scheme's rule computed from the
 deviation (its WENO epsilon included) and :math:`r_f` the centered face
-value of the reference (``ReferenceFace::Centered``: the average of the
-two cells beside the face, with the scheme's velocity interpolation and
-product correction). That is
+value of the reference (``ReferenceFace::Centered``: the centered
+reconstruction of order ``ReferenceState::face_order``, 2 by default, the
+average of the two cells beside the face, with the scheme's velocity
+interpolation and product correction). That is
 
 .. math::
 
@@ -2117,8 +2129,24 @@ linear part). ``approximate_jacobian_left`` holds the total face values,
 reference included, so a momentum equation built from its pairing adjoint
 sees the same face values as the transport.
 
-Not implemented yet: centered reference faces of order 4 and 6, face
-bounds and ratio bounds with a reference, and the Lie derivative with a
+**Order of the reference faces.** At rest the order of :math:`r_f` does
+not matter; in motion the reference is carried with these face values, so
+they cap the accuracy of a moving perturbation. ``face_order`` 4 or 6
+uses the centered reconstructions of those orders (the topology needs a
+``stencil_width`` of ``face_order / 2``; with ``ReferenceFace::Supplied``
+the order is not used). Measured on linear transport of a smooth density
+over a stored smooth reference with a variable velocity, against the exact
+solution (L1 rates 128 → 256 cells, ``FINDINGS.md`` section 3): face
+order 2 caps every rule at 2.0 (WENO5 error 300 times that without a
+reference at 256 cells); order 4 gives 4.9 for WENO5, 4.4 for TENO6 and
+4.1 for WENO7-Z; order 6 gives the errors without a reference to 3
+digits (5.0, 6.0 and 6.9). In ``tests/test_well_balanced.cpp`` the
+interior product of a WENO5 deviation converges at 2.0, 4.5 and 5.0 with
+offset and ratio references of face order 2, 4 and 6. Use ``face_order``
+6 (or at least the order of the rule) when a reference is installed for
+balance and the motion matters.
+
+Not implemented yet: face bounds and ratio bounds with a reference, and the Lie derivative with a
 reference on forms with cut cells or with the adjoint fiber term (all
 throw ``TypeError``). The reference is held by reference, without natural
 boundary data.
@@ -2151,14 +2179,17 @@ SSP-RK3; ``tests/well_balanced_study.cpp``, results in
    auto ip = InteriorProduct::create(V, H, ExtrusionScheme::weno(5), ReferenceState{&href});
    LieOptions lo;
    lo.reference.form = &href;
+   lo.reference.face_order = 6;   // sixth-order centered reference faces (stencil_width 3)
    auto L = LieDerivative::create(flux, H, ExtrusionScheme::weno(5), lo);
 
 .. code-block:: python
 
    href = dl.HodgeStar(B)(depth)
    ip = dl.InteriorProduct(V, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
-   L = dl.LieDerivative(flux, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
+   L = dl.LieDerivative(flux, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href,
+                        reference_face_order=6)
    lift = ip.linearization_lift(flux, h)   # apply - linearization(flux, h)(h)
+   c6 = dl.ExtrusionScheme(dl.Reconstruction.CENTERED, velocity_order=6, centered_order=6)
 
 Ratio references and supplied faces
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

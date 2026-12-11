@@ -601,14 +601,16 @@ respect the balance, and a documented way to set discrete equilibria (the
 de Rham map of a continuous rest state is not one, which is why
 GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
 reconstruction). Its section N defaults are the working decisions. Steps 1
-and 2 are in: offset references (`ReferenceState` with centered faces of
-order 2) on `InteriorProduct` and `LieDerivative`, ratio references
+to 3 are in: offset references (`ReferenceState` with centered faces of
+order 2, 4 or 6, `ReferenceState::face_order`, with the centered
+reconstructions of order 4 and 6, `ExtrusionOptions::centered_order`) on
+`InteriorProduct` and `LieDerivative`, ratio references
 (`ReferenceState::carrier` with a `MixingRatio`) and supplied face values
 (`ReferenceFace::Supplied`, `n`-forms), the study driver
 `tests/well_balanced_study.cpp` with shallow water, thermal shallow water
 and hydrostatic columns, the results in `tools/studies/well-balanced-weno/`
-and `examples/hydrostatic_balance`. Not yet: centered faces of order 4 and
-6 (step 3), face bounds and ratio bounds with a reference (step 4; a ratio
+and `examples/hydrostatic_balance`. Not yet: face bounds and ratio bounds
+with a reference (step 4; a ratio
 reference ignores `ExtrusionOptions::ratio_bounds` and refuses finite
 bounds), mapped grids (step 5; supplied faces of an offset reference throw
 on mapped geometries), Lie derivatives with a reference on forms with cut
@@ -618,6 +620,9 @@ kernel if the cost of the second interior product matters (it doubles the
 cost of a light rule in 1D). The multi-resolution weights of the block
 stencils are not scale invariant (`tau / (beta + eps)` has degree 2), so
 on blocks only the reference itself, not its ratio family, is exact.
+The centered reconstructions of order 4 and 6 run on pencils only (block
+stencils throw) and drop to the average of two cells within one or two
+cells of a wall (symmetric stencils only; no one-sided closure).
 
 - With velocity order 4 the product u^b α̂_b is averaged to fourth order,
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order

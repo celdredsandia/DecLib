@@ -642,7 +642,10 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
     o.velocity_order = velocity_order;
-    if (s == "centered") o.reconstruction = Reconstruction::Centered;
+    if (s == "centered" || s == "centered4" || s == "centered6") {
+        o.reconstruction = Reconstruction::Centered;
+        if (s != "centered") o.centered_order = s.back() - '0';
+    }
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
@@ -1542,7 +1545,7 @@ PYBIND11_MODULE(_core, m)
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
            const std::string& stencil, const PyForm* carrier, Real lower, Real upper, const PyForm* reference,
-           const PyForm* reference_carrier, const PyForm* face_values) {
+           const PyForm* reference_carrier, const PyForm* face_values, int face_order) {
             const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
             const auto ptr = [](const PyForm* f) { return f ? f->p : std::shared_ptr<Form>(); };
             ReferenceState rs;
@@ -1550,8 +1553,9 @@ PYBIND11_MODULE(_core, m)
             rs.carrier = reference_carrier ? reference_carrier->p.get() : nullptr;
             rs.face_values = face_values ? face_values->p.get() : nullptr;
             rs.face = face_values ? ReferenceFace::Supplied : ReferenceFace::Centered;
-            if (!reference && (reference_carrier || face_values))
-                throw TypeError("InteriorProduct: reference_carrier and reference_face_values need a reference");
+            rs.face_order = face_order;
+            if (!reference && (reference_carrier || face_values || face_order != 2))
+                throw TypeError("InteriorProduct: reference_carrier, reference_face_values and reference_face_order need a reference");
             const MixingRatio mr{carrier ? carrier->p.get() : nullptr, lower, upper};
             return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, mr, rs), ptr(carrier), ptr(reference),
                               ptr(reference_carrier), ptr(face_values)};
@@ -1560,7 +1564,7 @@ PYBIND11_MODULE(_core, m)
         py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
         py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
         py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
-        py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr);
+        py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2);
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
@@ -1740,7 +1744,7 @@ PYBIND11_MODULE(_core, m)
                          const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper, const PyForm* reference, const PyForm* reference_carrier,
-                         const PyForm* face_values) {
+                         const PyForm* face_values, int face_order) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
@@ -1753,11 +1757,12 @@ PYBIND11_MODULE(_core, m)
             o.reference.form = ref.get();
             std::shared_ptr<Form> rcar = reference_carrier ? reference_carrier->p : nullptr;
             std::shared_ptr<Form> faces = face_values ? face_values->p : nullptr;
-            if (!ref && (rcar || faces))
-                throw TypeError("LieDerivative: reference_carrier and reference_face_values need a reference");
+            if (!ref && (rcar || faces || face_order != 2))
+                throw TypeError("LieDerivative: reference_carrier, reference_face_values and reference_face_order need a reference");
             o.reference.carrier = rcar.get();
             o.reference.face_values = faces.get();
             o.reference.face = faces ? ReferenceFace::Supplied : ReferenceFace::Centered;
+            o.reference.face_order = face_order;
             return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
                          rho, car, ref, rcar, faces};
         }),
@@ -1767,7 +1772,7 @@ PYBIND11_MODULE(_core, m)
              py::arg("order") = 2, py::arg("carrier") = nullptr,
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
              py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
-             py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr)
+             py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
         .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })

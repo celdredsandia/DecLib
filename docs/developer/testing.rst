@@ -404,7 +404,20 @@ machines with fewer cores.
    Lie derivative as :math:`d\, i_X` with conservation; the construction
    errors; and GEMINA-DEC's three thermal lakes at rest in the collocated
    Lie–Poisson form, balanced to round-off with the documented reference
-   (and not without it).
+   (and not without it). Centered reference faces of order 2, 4 and 6
+   (``ReferenceState::face_order``): a WENO5 deviation moving over a smooth
+   offset or ratio reference converges at 2, 4.5 and 5 (rates printed), and
+   the construction errors (unsupported orders, narrow halos, an order with
+   supplied faces).
+``test_centered_orders.cpp``
+   Centered reconstructions of order 4 and 6
+   (``ExtrusionOptions::centered_order``): the face weights
+   :math:`(-1, 7, 7, -1)/12` and :math:`(1, -8, 37, 37, -8, 1)/60` on a
+   periodic grid, rates of 4 and 6 on smooth periodic data in 1D and 2D for
+   every degree (printed), at least second order with walls on every
+   bounded layout (printed), names, stencil widths and the construction
+   errors (other orders, other reconstructions, block stencils, narrow
+   halos). Their frozen operators are in ``Contract.InteriorProducts``.
 ``test_adaptive_order.cpp``
    The adaptive-order family (WENO-AO(5,3), CWENO-Z, WENO-ZQ and the 1D
    multi-resolution WENO), WENO7 with every weight rule and TENO7: they
@@ -888,7 +901,9 @@ machines with fewer cores.
    reference; thermal shallow water (GEMINA-DEC's lakes in a 1D velocity form
    and in the 2D collocated Lie–Poisson form, a surface pulse) and
    hydrostatic columns of an ideal gas, with the plain scheme, a mixing
-   ratio, and ratio references with centered and secant faces.
+   ratio, and ratio references with centered and secant faces; and linear
+   transport of a smooth density over a stored reference with centered
+   reference faces of order 2, 4 and 6 against the exact solution.
    ``tools/studies/well-balanced-weno/`` holds the scripts, the results and
    ``FINDINGS.md``.
 
@@ -952,7 +967,9 @@ linearization plus ``linearization_lift`` equals the action, the Lie
 derivative at the reference is the centered one, its Jacobian is affine or
 keeps the nonlinear contract, and the construction errors; ratio references
 (the ratio family, supplied faces equal to centered ones, the Lie
-derivative) and supplied offset faces.
+derivative) and supplied offset faces; centered reconstructions of order
+4 and 6 (names, stencil widths, contract, rates) and reference faces of
+order 4 and 6.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and
