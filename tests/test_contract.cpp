@@ -217,6 +217,41 @@ TEST(Contract, TriskOperators)
                     test::check_multi_contract(F->jacobian(h, u), label(2, m, periodic, "mass flux Jacobian" + what));
                 }
             }
+            // Q: stencil width 3 for WENO5.
+            const auto M3 = test::make_manifold(2, 12, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
+            const auto S1q = M3->space(1, Orientation::Straight);
+            const auto T1q = M3->space(1, Orientation::Twisted);
+            const auto T0q = M3->space(0, Orientation::Twisted);
+            const Form vel = test::random_form(S1q);
+            const Form q = test::random_form(T0q);
+            const Form Fq = test::random_form(T1q);
+            for (QWallRule r : {QWallRule::BoundaryData, QWallRule::LoopMean, QWallRule::Plain})
+                for (QEdgeReconstruction e :
+                     {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+                    // Every edge reconstruction with the default rule, every rule with Centered.
+                    if (r != QWallRule::BoundaryData && e != QEdgeReconstruction::Centered) continue;
+                    TriskQOptions o;
+                    o.wall_rule = r;
+                    o.edge = e;
+                    o.velocity = &vel;
+                    const std::string what = std::string(r == QWallRule::BoundaryData ? " boundary-data"
+                                                         : r == QWallRule::LoopMean   ? " loop-mean"
+                                                                                       : " plain") +
+                                             (e == QEdgeReconstruction::Centered ? " centered"
+                                              : e == QEdgeReconstruction::Apvm   ? " apvm"
+                                                                                 : " weno");
+                    const auto Q = TriskQ::create(T1q, o);
+                    check_linear_contract(Q->fix_left(q), label(2, m, periodic, "trisk Q fix_left" + what));
+                    check_linear_contract(Q->linearization(q, Fq), label(2, m, periodic, "trisk Q linearization" + what));
+                    if (e == QEdgeReconstruction::Apvm)
+                        check_linear_contract(Q->velocity_derivative(q, Fq),
+                                              label(2, m, periodic, "trisk Q velocity derivative" + what));
+                    if (e == QEdgeReconstruction::Centered)
+                        test::check_multi_contract(Q->jacobian(q, Fq), label(2, m, periodic, "trisk Q Jacobian" + what));
+                    else
+                        test::check_multi_contract(Q->approximate_jacobian(q, Fq),
+                                                   label(2, m, periodic, "trisk Q approximate Jacobian" + what));
+                }
         }
 }
 

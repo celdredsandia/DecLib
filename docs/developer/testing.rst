@@ -27,7 +27,10 @@ machines with fewer cores.
    and d, proxies, both cup products, the straight × twisted products
    (either order) and the Whitney product of twisted forms frozen on either
    side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
-   either side and the kinetic energy (diagonal and Galerkin stars), every interior
+   either side and the kinetic energy (diagonal and Galerkin stars), the
+   TRiSK Q frozen on the flux, linearized in the potential vorticity, its
+   APVM velocity derivative and its (approximate) Jacobian for every edge
+   reconstruction and wall rule, every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), and the Lie
@@ -672,6 +675,18 @@ machines with fewer cores.
    Jacobian), the mass flux as the derivative of the kinetic energy for the
    diagonal and Galerkin stars, constant depths, the PV helper and
    validation.
+``test_trisk_q.cpp``
+   The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
+   wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
+   constant edge values, the energy-conserving coefficients are
+   antisymmetric in the pairing (the accurate ones are not), the total
+   circulation with ``straight_on_primal`` walls is exact under the
+   boundary-data rule (constant data per wall loop) and the loop mean, and
+   not under the plain coefficients; centred and APVM edge values are exact
+   for linear data and a uniform flow, WENO3 / WENO5 edge values converge
+   at order 2 / 5 (max norm), fix_left, fix_right and linearization agree
+   with the action (also after the fixed form changes), the APVM velocity
+   derivative against finite differences, and validation.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
