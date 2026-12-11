@@ -650,7 +650,7 @@ adds its results to `FINDINGS.md`:
    reference), local bounds cost 2-11%.
 5. **Mapped grids and blocks:** the terrain-following tests, the ratio
    form on block stencils, the geometric carrier for uniform states.
-   **Mapped grids done** (pull request #N):
+   **Mapped grids done** (pull request #124):
    `ExtrusionOptions::geometric_carrier` (scalar `n`-forms on mapped
    geometries: physical cell integrals of 1 as the densities' measures and
    the physical flux, so the face value is the physical density times
