@@ -287,6 +287,18 @@ Done when: `BoundaryHodgeStar::create` takes a `Material`, with the boundary
 analogues of the identities in `test_material.cpp`. Materials on DMPlex
 need `Geometry::pair_average` on simplicial diamonds.
 
+## Learned forms and expressions
+
+`plans/TODO-learned-expressions.md` plans learned (data-driven) components:
+a pointwise map with trainable parameters, evaluated through libtorch or a
+parametric C++ family, as a node of `Expr` graphs. Its output is a
+coefficient of a Hodge star (the two-argument star `(c, x) -> star_c x` for
+every scheme that takes a material, positive definite by construction), an
+energy density of a functional, or a source term, with tangent, adjoint and
+second-order products in the parameters and the inputs. libtorch is an
+optional dependency in a target of its own. Training stays in the codes
+built on the library. Its open questions are in its section N.
+
 ## Natural conditions on forms hosted on the dual complex
 
 `NaturalCondition` gives tr ⋆u and tr ⋆du for forms hosted on the primal
