@@ -621,7 +621,16 @@ adds its results to `FINDINGS.md`:
    pulse over lake c 18 times at 200 cells; a ratio reference costs 2.0
    times a plain apply.
 3. **Centered faces of order 4 and 6**, with the centered reconstructions
-   of those orders (N.4); perturbation convergence in the study.
+   of those orders (N.4); perturbation convergence in the study. **Done**
+   (pull request #PRNUM): `ExtrusionOptions::centered_order` (2, 4, 6;
+   `ExtrusionScheme::centered(velocity_order, order)`, pencils only, the
+   order drops to 2 within one or two cells of a wall) and
+   `ReferenceState::face_order`. Findings (`FINDINGS.md` section 3): on
+   transport over a stored smooth reference, face order 2 caps every rule
+   at 2, order 4 restores WENO5 and gives 4 to the higher rules, order 6
+   gives the errors without a reference for every rule up to WENO7; TENO6
+   in smooth regions is the centered reconstruction of order 6. Default
+   stays 2.
 4. **Limiters with a reference** (section F): `FaceBound::Positive` and
    `RatioBounds` in the kernel; the near-dry and bounded-ratio cases.
 5. **Mapped grids and blocks:** the terrain-following tests, the ratio

@@ -144,8 +144,8 @@ Implemented and tested on CPU (OpenMP backend):
   and antisymmetry, half and quarter cells at walls), the kinetic energy
   product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
   for every Hodge star, and the potential vorticity helper.
-- The extrusion interior product of Mullen et al. (2011) with centered,
-  upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
+- The extrusion interior product of Mullen et al. (2011) with centered
+  (order 2, 4 or 6, bilinear), upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
   domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
   WENO-CU6, TENO5 to TENO8 with sharp, smooth or adaptive cutoffs, the
@@ -196,7 +196,9 @@ Implemented and tested on CPU (OpenMP backend):
   supplied face values (`ReferenceFace::Supplied`) give the secant ratio a
   stratified rest state asks for: thermal shallow water lakes and
   hydrostatic columns of any stratification are balanced to round-off
-  (`examples/hydrostatic_balance`).
+  (`examples/hydrostatic_balance`). Centered reference faces of order 4 and
+  6 (`ReferenceState::face_order`) carry the reference in motion at the
+  rule's order (order 2 caps a moving perturbation at second order).
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos

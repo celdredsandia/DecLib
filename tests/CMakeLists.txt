@@ -36,6 +36,7 @@ add_executable(declib_tests
   test_curvilinear_extrusion.cpp
   test_block_stencils.cpp
   test_reconstructions.cpp
+  test_centered_orders.cpp
   test_teno.cpp
   test_adaptive_order.cpp
   test_slope_limiters.cpp

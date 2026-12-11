@@ -244,6 +244,13 @@ TEST(Contract, InteriorProducts)
                                 const auto up = InteriorProduct::create(XS, V, ExtrusionScheme::upwind(vo));
                                 check_linear_contract(up->fix_left(X), base + " upwind fix_left");
                             }
+                            // Centered reconstructions of order 4 and 6 (velocity order 4: a stencil width of 3).
+                            for (int co : {4, 6}) {
+                                const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::centered(4, co));
+                                const std::string c = " centered" + std::to_string(co);
+                                check_linear_contract(ip->fix_left(X), base + c + " fix_left");
+                                check_linear_contract(ip->fix_right(a), base + c + " fix_right");
+                            }
                             for (int order : {3, 5}) {
                                 const auto weno = InteriorProduct::create(XS, V, ExtrusionScheme::weno(order));
                                 check_linear_contract(weno->linearization(X, a),
@@ -431,6 +438,13 @@ TEST(Contract, ReferenceStates)
                         test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
                                                        base + " reference Lie derivative");
                     }
+                    // Centered reference faces of order 4 (offset reference).
+                    LieOptions lo;
+                    lo.reference.form = &ref;
+                    lo.reference.face_order = 4;
+                    test::check_nonlinear_contract(*LieDerivative::create(X, V, ExtrusionScheme::weno(5, 1, 4), lo), a,
+                                                   label(n, m, periodic, "k=" + std::to_string(k)) +
+                                                       " reference faces of order 4 Lie derivative");
                 }
                 // Ratio references and supplied faces on twisted scalar n-forms without cut cells.
                 const auto T = M->space(n, Orientation::Twisted);
@@ -453,7 +467,14 @@ TEST(Contract, ReferenceStates)
                         lo.reference = rs;
                         test::check_nonlinear_contract(*LieDerivative::create(X, T, scheme, lo), a,
                                                        base + " ratio reference Lie derivative");
-                        if (!supplied) continue;
+                        if (!supplied) {
+                            ReferenceState r6 = rs;
+                            r6.face_order = 6;
+                            check_linear_contract(InteriorProduct::create(XS, T, scheme, MixingRatio{&rho}, r6)
+                                                      ->linearization(X, a),
+                                                  base + " ratio reference faces of order 6 linearization");
+                            continue;
+                        }
                         const auto io = InteriorProduct::create(
                             XS, T, scheme, ReferenceState{&ref, ReferenceFace::Supplied, nullptr, &faces});
                         check_linear_contract(io->approximate_jacobian_left(X, a), base + " supplied offset derivative in X");

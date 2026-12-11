@@ -171,3 +171,54 @@ rules reproduce it for every c (`WellBalanced.RatioFamilyIsExact`).
 **Cost** (`ratio-cost-2d.txt`, 2D N = 64, apply of `i_V S`): a ratio
 reference costs 2.0 times the plain apply (centered or supplied faces
 alike) and about 1.2 times a limited mixing ratio (1.7 times plain).
+
+## 3. Order of the reference faces (`run_faces.sh`, `results/faces/`)
+
+Linear transport `alpha_t = -d i_X alpha` on [0, 1] (periodic) with the
+steady velocity `u = 1 + 0.5 sin(2 pi x)`, `alpha = alpha_ref + 0.1 p`
+(`alpha_ref = 2 + sin(2 pi x) + 0.3 cos(4 pi x)`, `p = sin(6 pi x +
+0.4)`), up to t = 0.25 with RK4 (dt = h / 20), against the exact cell
+integrals from the characteristics. The solution moves away from the
+stored reference, so the reference's own transport, carried with its
+centered face values of order `face_order`, is part of every step: the
+setting of a balanced state in motion. Density errors over delta.
+
+L1 errors at N = 32, 64, 128, 256 and the rate 128 -> 256:
+
+| rule | faces | 32 | 64 | 128 | 256 | rate |
+|---|---|---|---|---|---|---|
+| WENO5 | none | 5.6e-2 | 3.2e-3 | 1.2e-4 | 3.8e-6 | 4.97 |
+| WENO5 | 2 | 1.0e-1 | 2.0e-2 | 4.8e-3 | 1.2e-3 | 2.01 |
+| WENO5 | 4 | 5.4e-2 | 3.0e-3 | 1.2e-4 | 4.0e-6 | 4.90 |
+| WENO5 | 6 | 5.4e-2 | 3.0e-3 | 1.2e-4 | 3.8e-6 | 4.95 |
+| TENO6 | none | 2.0e-2 | 4.3e-4 | 7.6e-6 | 1.2e-7 | 5.97 |
+| TENO6 | 4 | 2.1e-2 | 5.1e-4 | 1.4e-5 | 6.5e-7 | 4.40 |
+| TENO6 | 6 | 2.0e-2 | 4.3e-4 | 7.6e-6 | 1.2e-7 | 5.97 |
+| WENO7-Z | none | 1.2e-2 | 1.7e-4 | 1.5e-6 | 1.3e-8 | 6.94 |
+| WENO7-Z | 4 | 1.3e-2 | 2.6e-4 | 1.0e-5 | 6.2e-7 | 4.07 |
+| WENO7-Z | 6 | 1.1e-2 | 1.7e-4 | 1.6e-6 | 1.3e-8 | 6.93 |
+| centered4 | none | 6.9e-2 | 4.6e-3 | 3.1e-4 | 1.9e-5 | 3.99 |
+| centered6 | none | 2.0e-2 | 4.3e-4 | 7.6e-6 | 1.2e-7 | 5.97 |
+
+- Face order 2 caps every rule at second order: the same error
+  (1.18e-3 at 256 cells) for every rule but upwind and WENO3, 300 times
+  the WENO5 error without a reference.
+- Face order 4 restores WENO5 (and WENO5-Z) to within 6% of the error
+  without a reference; the sixth- and seventh-order rules get fourth order.
+- Face order 6 gives the errors without a reference to two or three digits
+  for every rule (WENO7-Z too: the sixth-order face error has a small
+  constant here).
+- TENO6 in smooth regions is the linear scheme of its big stencil, the
+  six cells around the face, which is the centered reconstruction of order
+  6: TENO6 and centered6 give the same numbers, and TENO6 with face order 6
+  equals TENO6 without a reference.
+- Upwind and WENO3 do not care (their own error dominates); with a
+  reference upwind is 8% better.
+- The centered rules are linear, so a reference of their own order changes
+  nothing (centered4 with face order 4 equals centered4 alone).
+
+Recommendation: with a reference installed for balance, use `face_order`
+6, or at least the order of the rule; it costs a wider halo
+(`stencil_width` 3) and nothing per face beyond the second interior
+product. Order 2 stays the default (N.3) so that the step-1 numbers do
+not change.

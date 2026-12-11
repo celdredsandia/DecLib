@@ -235,8 +235,8 @@ public:
         if (ref.face == ReferenceFace::Centered && ref.carrier) {
             // u^b = 1 / |f| on every face: the face densities, scaled by one number per face.
             kernel_ = std::make_shared<InteriorKernel>(make_interior_kernel(
-                *range, *form_space, *range, VelocityFlux, ReconCentered, Real(1), 2, UpwindSign, Real(0), 0, 0,
-                WeightParams{}));
+                *range, *form_space, *range, VelocityFlux, ReconCentered, Real(1), 2, UpwindSign, Real(0), 0,
+                ref.face_order, WeightParams{}));
             unit_flux_ = std::make_unique<Form>(range->zeros());
             unit_flux_->fill(1);
             num_ = std::make_unique<Form>(range->zeros());
@@ -521,6 +521,12 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (options.weno_epsilon <= 0) throw Error("ExtrusionScheme: weno_epsilon must be positive");
     if (options.velocity_order != 2 && options.velocity_order != 4 && options.velocity_order != 6)
         throw Error("ExtrusionScheme: velocity_order must be 2, 4 or 6");
+    if (options.centered_order != 2 && options.centered_order != 4 && options.centered_order != 6)
+        throw Error("ExtrusionScheme: centered_order must be 2, 4 or 6");
+    if (options.centered_order != 2 && options.reconstruction != Reconstruction::Centered)
+        throw Error("ExtrusionScheme: centered_order applies to the centered reconstruction only");
+    if (options.centered_order != 2 && options.stencil != ExtrusionStencil::Pencil)
+        throw TypeError("ExtrusionScheme: centered reconstructions of order 4 and 6 run on pencil stencils only");
     if (options.upwind_switch != UpwindSwitch::Sign && !(options.switch_width > 0))
         throw Error("ExtrusionScheme: a smooth upwind switch needs a positive switch_width");
     if (options.bound != FaceBound::None && options.reconstruction == Reconstruction::Centered)
@@ -604,9 +610,10 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
 
-std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::centered(int velocity_order)
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::centered(int velocity_order, int order)
 {
-    return create({.reconstruction = Reconstruction::Centered, .velocity_order = velocity_order});
+    return create(
+        {.reconstruction = Reconstruction::Centered, .velocity_order = velocity_order, .centered_order = order});
 }
 
 std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::upwind(int velocity_order)
@@ -685,7 +692,10 @@ std::string ExtrusionScheme::name() const
 {
     std::string s = "extrusion";
     switch (options_.reconstruction) {
-    case Reconstruction::Centered: s += "-centered"; break;
+    case Reconstruction::Centered:
+        s += "-centered";
+        if (options_.centered_order != 2) s += std::to_string(options_.centered_order);
+        break;
     case Reconstruction::Upwind: s += "-upwind"; break;
     case Reconstruction::WENO3: s += "-weno3"; break;
     case Reconstruction::WENO5: s += "-weno5"; break;
@@ -767,6 +777,7 @@ bool ExtrusionScheme::is_linear_in_form() const noexcept
 int ExtrusionScheme::stencil_width() const noexcept
 {
     int recon = 1;
+    if (options_.reconstruction == Reconstruction::Centered) recon = options_.centered_order / 2;
     if (options_.reconstruction == Reconstruction::WENO3) recon = 2;
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
     if (options_.reconstruction == Reconstruction::WENO) recon = (options_.recon.order + 1) / 2;
@@ -825,7 +836,9 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
         : e->options().stencil == ExtrusionStencil::Block ? 1
                                                             : 2,
-        e ? e->options().recon.order : 0,
+        !e                                                       ? 0
+        : e->options().reconstruction == Reconstruction::Centered ? e->options().centered_order
+                                                                   : e->options().recon.order,
         e ? weight_params(e->options().reconstruction, e->options().recon) : detail::WeightParams{}));
     if (e) {
         const ExtrusionOptions& o = e->options();
@@ -852,7 +865,8 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         // of the unit density, scaled by them).
         reference_kernel_ = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
             *vector_space_, *form_space_, *range_, velocity, detail::ReconCentered, Real(1),
-            e ? e->options().velocity_order : 2, detail::UpwindSign, Real(0), 0, 0, detail::WeightParams{}));
+            e ? e->options().velocity_order : 2, detail::UpwindSign, Real(0), 0, reference_.face_order,
+            detail::WeightParams{}));
     }
     if (reference_.form && (reference_.carrier || reference_.face == ReferenceFace::Supplied))
         faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_);
@@ -983,6 +997,14 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
     } else if (reference.face_values) {
         throw TypeError("InteriorProduct: face values are read with ReferenceFace::Supplied only");
     }
+    if (reference.face_order != 2 && reference.face_order != 4 && reference.face_order != 6)
+        throw TypeError("InteriorProduct: the reference face order must be 2, 4 or 6");
+    if (reference.face_order != 2 && reference.face == ReferenceFace::Supplied)
+        throw TypeError("InteriorProduct: ReferenceState::face_order applies to ReferenceFace::Centered only");
+    if (form_space->manifold().topology().stencil_width() < reference.face_order / 2)
+        throw TypeError("InteriorProduct: centered reference faces of order " + std::to_string(reference.face_order) +
+                        " need a stencil width of at least " + std::to_string(reference.face_order / 2) +
+                        "; create the topology with a wider stencil_width");
     return std::shared_ptr<const InteriorProduct>(new InteriorProduct(
         std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio, reference));
 }
@@ -1060,6 +1082,7 @@ std::string InteriorProduct::name() const
     if (mixing_ratio_.carrier) s += ", mixing ratio";
     if (reference_.form) s += reference_.carrier ? ", ratio reference" : ", reference";
     if (reference_.form && reference_.face == ReferenceFace::Supplied) s += " (supplied faces)";
+    if (reference_.form && reference_.face_order != 2) s += " (faces of order " + std::to_string(reference_.face_order) + ")";
     return s + ")";
 }
 
