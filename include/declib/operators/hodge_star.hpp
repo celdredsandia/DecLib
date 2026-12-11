@@ -724,6 +724,7 @@ private:
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
     Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)
+    OpPtr collocation_; // the mass-form collocation star, applied factored
     // Columns of the sparse Galerkin star that read natural data: of this
     // star (sparse direction), or of the sparse star of the range without
     // its row signs (inverse direction, applied to the data of the result).
