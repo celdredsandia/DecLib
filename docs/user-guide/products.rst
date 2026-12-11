@@ -2449,6 +2449,21 @@ enters the same frozen-coefficient machinery as the Picard weights, so the
 derivative is matrix-free in both directions (its ``apply_transpose`` is a
 transposed kernel) and assembles in the same sparsity pattern.
 
+On block stencils (``Block``, ``Directional``, ``Sector``) a face density
+reads up to hundreds of cells, so the dual numbers carry instead the few
+inputs the nonlinear weights depend on: the smoothness indicators of the
+candidates (quadratic forms :math:`c^T H c` of the least-squares
+coefficients :math:`c = M v`), the corner slopes of Zhu and Shu's
+:math:`\beta_1`, and with physical indicators the density of the upwind
+cell in the epsilon floor. The derivative of the weights in those inputs is
+chained to the cells through their gradients
+(:math:`M^T (H + H^T) c` for an indicator), and
+:math:`\sum_l q_l\, \nabla W_l` is added to the frozen weights, for the
+face density and for its derivatives in the product terms. The limited
+blocks differentiate :math:`\phi` of the vertex that sets it (the bound
+minus :math:`v_C` over the increment for Barth–Jespersen and MLP,
+Venkatakrishnan's function), the derivative of the active branch.
+
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
@@ -2456,16 +2471,21 @@ It is the exact Jacobian when the rule is differentiable in the form
 - on pencils without a face bound: every WENO weight rule (Jiang–Shu,
   mapped, Z, Z+, central-upwind) and the adaptive-order and multi-resolution
   rules with ``EpsilonScale::Fixed``, and TENO with
-  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip.
+  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip;
+- on block, directional and sector stencils without a face bound: WENO3 and
+  WENO5 with Jiang–Shu or Z weights and TENO5 with ``TenoCutoff::Smooth``,
+  all with ``EpsilonScale::Fixed``.
 
 The other rules get the derivative of their active branch and keep the
 Picard Jacobian: the domain-mean epsilon of the presets (its derivative
 adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
-limiters, MP5, PPM, the MP clip and THINC-BVD (branch selections); a face bound or a
-mixing ratio throws ``TypeError`` in ``derivative_in_form``, as do block,
-directional and sector stencils (not implemented yet). The epsilon is a
-constant, and the absolute values in the Z rules' :math:`\tau` have kinks
-where two indicators cross, where the derivative is that of one side.
+limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiters (branch
+selections; Venkatakrishnan's epsilon scales with the domain-mean density
+differences and is held fixed); a face bound or a mixing ratio throws
+``TypeError`` in ``derivative_in_form``. The epsilon is a constant, and the
+absolute values in the Z rules' :math:`\tau` (and in the global indicator
+of every block rule, including :math:`\beta_1`) have kinks where two
+indicators cross, where the derivative is that of one side.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
 differentiable schemes without a mixing ratio, and
@@ -2476,7 +2496,8 @@ such an interior product have exact Jacobians and adjoints, and Newton's
 method converges quadratically (see the implicit benchmark below). With a
 reference state the derivative is that of the deviation's reconstruction.
 The tests compare the derivative with Richardson-extrapolated central
-differences in 1D to 3D (:math:`10^{-7}`), check :math:`J(\alpha)\alpha =
+differences in 1D to 3D on pencils and blocks (:math:`10^{-7}`; the frozen
+weights miss by :math:`10^{-3}` to 1), check :math:`J(\alpha)\alpha =
 i_X\alpha` for the scale-invariant rules, and run the Taylor test of the
 operator contract.
 

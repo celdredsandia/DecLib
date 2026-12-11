@@ -640,14 +640,12 @@ interior product matters (it doubles the cost of a light rule in 1D).
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
 - Exact Jacobians (`InteriorProduct::derivative_in_form`) cover the pencil
-  rules only. Still Picard: block, directional and sector stencils (the
-  least-squares and multi-resolution block weights are differentiable;
-  step 8b of `plans/TODO-extrusion-reconstructions.md`), face bounds and
-  the mixing ratio (the
+  and block rules. Still Picard: face bounds and the mixing ratio (the
   active-branch derivative of the limiter), the adjoint fiber term of
   `LieDerivative` (`fiber = Adjoint` with a nonlinear scheme), and the
-  domain-mean epsilon (its derivative is a dense rank-one term, which a
-  matrix-free Jacobian could add).
+  domain-mean epsilon, also the scale of Venkatakrishnan's block limiter
+  (its derivative is a dense rank-one term, which a matrix-free Jacobian
+  could add).
 
 - `LieDerivative::vector_field_jacobian()` (the frozen derivative in the
   vector field, for Lie–Poisson brackets) is not defined with a density or

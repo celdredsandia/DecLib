@@ -396,7 +396,8 @@ struct IxGrid {
     // BlockTables). blk_L is the widest level; the tables are bound per call
     // (device or host).
     // 1: the plans hold the derivatives of the face densities in alpha
-    // instead of the frozen weights (recon_derivative(); pencils only).
+    // instead of the frozen weights (recon_derivative() on pencils; on
+    // blocks the derivative terms of block_side() and its variants).
     int derivative = 0;
     int block = 0;
     int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
@@ -428,8 +429,8 @@ public:
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
     // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
     // centered reconstruction. Exterior values enter no entry; exterior_layout
-    // as for apply(). With derivative (pencil stencils, no face bound or
-    // mixing ratio), the derivative in alpha at alpha_ref instead: the weights
+    // as for apply(). With derivative (no face bound or mixing ratio), the
+    // derivative in alpha at alpha_ref instead: the weights
     // of each face density replaced by its derivative (IxGrid::derivative).
     // The same for apply_frozen() and apply_transpose_in_form().
     Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,

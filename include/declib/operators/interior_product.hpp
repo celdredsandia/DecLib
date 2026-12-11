@@ -888,18 +888,19 @@ public:
     [[nodiscard]] bool is_linear_in_form() const noexcept override;
     /**
      * @brief True for the reconstructions whose face densities are differentiable functions of the cell
-     *        densities, on pencil stencils without a face bound: centered, upwind, and the families
-     *        Reconstruction::WENO (every weight rule), Reconstruction::TENO with TenoCutoff::Smooth (without
+     *        densities, without a face bound: centered, upwind, and the families Reconstruction::WENO (every
+     *        weight rule), Reconstruction::TENO with TenoCutoff::Smooth (without
      *        ReconstructionOptions::adaptive_cutoff) and Reconstruction::AdaptiveOrder, all with
-     *        EpsilonScale::Fixed and without the MP clip or THINC-BVD.
+     *        EpsilonScale::Fixed and without the MP clip or THINC-BVD; on pencils and on the block stencils
+     *        (ExtrusionStencil::Block, Directional, Sector) alike.
      *
      * The absolute values in the global indicators \f$\tau\f$ of the Z-type rules are differentiable away from
      * a set of measure zero, like the upwind side in \f$X\f$. Not differentiable: the WENO3 and WENO5
      * presets and EpsilonScale::DomainMean (the epsilon depends on the densities of the whole axis; its
      * derivative, a dense rank-one term, is left out), the sharp and adaptive TENO cutoffs, the limiters
-     * (Reconstruction::Limited, MP5, PPM, the MP clip), THINC-BVD (a selection), face bounds, and block stencils (not implemented
-     * yet). InteriorProduct::derivative_in_form() still gives the derivative of the branch the data select
-     * for the pencil rules among them.
+     * (Reconstruction::Limited on pencils and blocks with every BlockLimiter, MP5, PPM, the MP clip), THINC-BVD
+     * (a selection) and face bounds. InteriorProduct::derivative_in_form() still gives the derivative of the
+     * branch the data select for all of them but the face bounds.
      */
     [[nodiscard]] bool is_differentiable_in_form() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
@@ -1043,15 +1044,17 @@ public:
      * Each face density \f$\hat\alpha_f = \sum_m \lambda_m(a)\, a_m\f$ (cell densities \f$a\f$)
      * contributes \f$\sum_m (\lambda_m + \sum_j a_j\, \partial \lambda_j / \partial a_m)\, \beta_m\f$:
      * the weights of linearization() plus the derivative of the weights, computed by forward-mode
-     * differentiation of the reconstruction. The epsilon of the nonlinear weights is held fixed. For a
+     * differentiation of the reconstruction (on block stencils, of the nonlinear weights in their few inputs,
+     * the indicators of the candidates and the slopes of Zhu and Shu's \f$\beta_1\f$, chained to the cell
+     * densities through the gradients of the indicators). The epsilon of the nonlinear weights is held fixed. For a
      * scheme with InteriorScheme::is_differentiable_in_form() this is the exact Jacobian (it is
-     * exact_jacobian_right()); for the piecewise-smooth rules on pencils (sharp or adaptive TENO cutoff,
-     * limiters, MP clip, THINC-BVD, EpsilonScale::DomainMean) it is the derivative of the branch the data select (a
-     * generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
+     * exact_jacobian_right()); for the piecewise-smooth rules (sharp or adaptive TENO cutoff, limiters
+     * including the block limiters, MP clip, THINC-BVD, EpsilonScale::DomainMean) it is the derivative of the
+     * branch the data select (a generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
      * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
      * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$. Holds
      * both forms by reference and follows their changes.
-     * @throws TypeError for block stencils, face bounds and mixing ratios (not implemented yet).
+     * @throws TypeError for face bounds and mixing ratios (not implemented yet).
      */
     [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
 
