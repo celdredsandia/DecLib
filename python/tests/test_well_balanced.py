@@ -78,3 +78,89 @@ def test_lie_derivative(reconstruction):
         dl.LieDerivative(X, W, scheme, reference=random_form(V))
     with pytest.raises(TypeError):
         dl.InteriorProduct(X.space, V, scheme, carrier=random_form(V), reference=random_form(V))
+
+
+def positive_form(V, seed):
+    f = random_form(V, seed=seed)
+    f.vec.shift(2.0)
+    return f
+
+
+def centered_faces(XS, beta):
+    # The centered face densities of beta, scaled by one number per face: along the unit flux.
+    one = XS.zeros()
+    one.vec.set(1.0)
+    return dl.InteriorProduct(XS, beta.space, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))(one, beta)
+
+
+@pytest.mark.parametrize("reconstruction", [dl.Reconstruction.UPWIND, dl.Reconstruction.WENO5,
+                                            dl.Reconstruction.CENTERED])
+def test_ratio_reference(reconstruction):
+    # (alpha_ref / rho_ref + c) rho is transported as (sigma_f + c) times the carrier's flux, sigma_f the
+    # centered face ratio; supplied face ratios equal to it give the same operator; the Lie derivative is
+    # d of the interior product and passes the contract.
+    M = manifold(2, 8, stencil_width=4)
+    T = M.space(2, dl.Orientation.TWISTED)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    X = random_form(XS, seed=1)
+    ref, ref_rho, rho = random_form(T, seed=2), positive_form(T, 3), positive_form(T, 4)
+    scheme = dl.ExtrusionScheme(reconstruction)
+    ip = dl.InteriorProduct(XS, T, scheme, carrier=rho, reference=ref, reference_carrier=ref_rho)
+    assert ip.reference_carrier is ref_rho
+    sigma_f = centered_faces(XS, ref)
+    sigma_f.vec.pointwiseDivide(sigma_f.vec, centered_faces(XS, ref_rho).vec)
+    t_rho = dl.InteriorProduct(XS, T, scheme)(X, rho)
+    for c in (0.0, 0.7, -2.5):
+        a = ref.copy()
+        a.vec.pointwiseDivide(ref.vec, ref_rho.vec)
+        a.vec.shift(c)
+        a.vec.pointwiseMult(a.vec, rho.vec)
+        expect = sigma_f.copy()
+        expect.vec.shift(c)
+        expect.vec.pointwiseMult(expect.vec, t_rho.vec)
+        t = ip(X, a)
+        t.axpy(-1.0, expect)
+        assert t.norm("max") < 1e-12 * max(1.0, expect.norm("max"))
+    supplied = dl.InteriorProduct(XS, T, scheme, carrier=rho, reference=ref, reference_carrier=ref_rho,
+                                  reference_face_values=sigma_f)
+    a = random_form(T, seed=5)
+    t, ts = ip(X, a), supplied(X, a)
+    ts.axpy(-1.0, t)
+    assert ts.norm("max") < 1e-12 * max(1.0, t.norm("max"))
+    check_linear(ip.linearization(X, a))
+    L = dl.LieDerivative(X, T, scheme, carrier=rho, reference=ref, reference_carrier=ref_rho)
+    y = T.zeros()
+    L.apply(a, y)
+    dt = dl.ExteriorDerivative(XS)(t)
+    y.axpy(-1.0, dt)
+    assert y.norm("max") < 1e-12 * max(1.0, dt.norm("max"))
+    if reconstruction == dl.Reconstruction.WENO5:
+        check_nonlinear(L, a)
+    else:
+        check_linear(L.jacobian(a))
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(XS, T, scheme, reference=ref, reference_carrier=ref_rho)
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(XS, T, scheme, carrier=rho, upper=1.0, reference=ref, reference_carrier=ref_rho)
+
+
+def test_supplied_offset_faces():
+    # An offset reference with supplied face values: at the reference the transport is the face value times
+    # the centered transport of the unit density.
+    M, V, X = setup()
+    ref = random_form(V, seed=6)
+    faces = random_form(M.space(1, dl.Orientation.STRAIGHT), seed=7)
+    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=ref,
+                            reference_face_values=faces)
+    mu = V.zeros()
+    mu.vec.set(1.0)
+    mu.vec.pointwiseMult(mu.vec, dl.pointwise.cell_measures(V).vec)
+    expect = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.CENTERED))(X, mu)
+    expect.vec.pointwiseMult(expect.vec, faces.vec)
+    t = ip(X, ref)
+    t.axpy(-1.0, expect)
+    assert t.norm("max") < 1e-12 * max(1.0, expect.norm("max"))
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(X.space, M.space(1, dl.Orientation.STRAIGHT),
+                           dl.ExtrusionScheme(dl.Reconstruction.WENO5),
+                           reference=random_form(M.space(1, dl.Orientation.STRAIGHT)), reference_face_values=faces)
