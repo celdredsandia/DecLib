@@ -748,6 +748,21 @@ machines with fewer cores.
    at order 2 / 5 (max norm), fix_left, fix_right and linearization agree
    with the action (also after the fixed form changes), the APVM velocity
    derivative against finite differences, and validation.
+``test_trisk_closure.cpp``
+   The upwinded mass flux, the ``twisted_on_primal`` wall closure and the
+   shallow water equations built from the TRiSK operators, on the grids of
+   ``test_trisk_q.cpp``: the centred ratio is 1 and every rule keeps a
+   uniform density, upwind takes the density the flux comes from (three
+   density levels, both flow directions), the ratio converges to 1 at order
+   1 (upwind) / 2 (WENO), the straight ratio is its pairing adjoint, the
+   assembled diagonal matches, the mass derivative agrees with its
+   transpose and with finite differences (upwind); the shallow water
+   tendencies conserve energy and mass for every wall rule and depth
+   reconstruction, keep the total circulation (not under the plain wall
+   rule) and the wall-crossing velocities at zero, and keep
+   :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
+   closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
+   wall-crossing edges only, and validation.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,

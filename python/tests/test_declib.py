@@ -414,6 +414,78 @@ def test_trisk_q(mapping, boundary):
         dl.TriskQ(S1)
 
 
+def _swe_tendency(M, h, u, f, rec, closure=None):
+    """The TRiSK shallow water tendencies (h_t, u_t, du_b/dt) with a depth reconstruction."""
+    S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    R, Q = dl.TriskR(T2), dl.TriskQ(T1)
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    meas = dl.trisk_cell_measures(T2)
+    eta = dl.ExteriorDerivative(S1)(u)
+    eta += f
+    q = dl.trisk_potential_vorticity(eta, h, R)
+    if M.mapping == dl.GridMapping.straight_on_primal() and closure is not None:
+        q.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    F = MF(h, u)
+    kg = K(u)
+    kg.axpy(1.0, h)
+    B = S0.zeros()
+    B.vec.pointwiseDivide(kg.vec, meas.vec)
+    QF = Q(q, F)
+    r = dl.MassFluxRatio(h, F, rec)
+    ht = -dl.ExteriorDerivative(T1)(r(F))
+    ubt = None
+    if isinstance(closure, dl.TriskWallClosure):
+        closure.set_wall_bernoulli(QF, B)
+        ubt = closure.wall_circulation_tendency(B)
+    ut = -(QF + r.pairing_adjoint()(dl.ExteriorDerivative(S0)(B)))
+    return ht, ut, ubt, B, F
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_shallow_water_energy_and_ratio(mapping, boundary):
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S1, S2 = M.space(1, dl.Orientation.STRAIGHT), M.space(2, dl.Orientation.STRAIGHT)
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    walls = boundary == dl.Boundary.GHOSTED
+    m1 = mapping == dl.GridMapping.twisted_on_primal()
+    meas = dl.trisk_cell_measures(T2)
+    h = random_form(T2, 1)
+    h.vec.scale(0.2)
+    h.vec.shift(1.0)
+    h.vec.pointwiseMult(h.vec, meas.vec)
+    u = random_form(S1, 2)
+    closure = None
+    if walls and m1:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        u.vec.setValues(idx, np.zeros(len(idx)))
+        u.vec.assemble()
+        closure = dl.TriskWallClosure(S1)
+        u.set_boundary_values(random_form(S1.boundary_space(), 3))
+        with pytest.raises(TypeError):
+            dl.TriskWallClosure(T1)
+        with pytest.raises(TypeError):
+            dl.TriskWallClosure(S1, dl.HodgeStar(S1, dl.HodgeOptions.galerkin()))
+    elif walls:
+        closure = True  # boundary q
+    f = random_form(S2, 4)
+    pairing = dl.TopologicalPairing(S1)
+    for rec in dl.DepthReconstruction:
+        ht, ut, ubt, B, F = _swe_tendency(M, h, u, f, rec, closure)
+        dE = B.vec.dot(ht.vec) + pairing(ut, F)
+        assert abs(dE) < 1e-11
+        assert abs(ht.vec.sum()) < 1e-12
+        r = dl.MassFluxRatio(h, F, rec)
+        if rec == dl.DepthReconstruction.CENTERED:
+            assert (r.ratio() - T1.zeros().fill(1.0)).norm("max") < 1e-14
+        D = r.mass_derivative(F)
+        assert D.domain.type == T2.type
+        if ubt is not None:
+            assert ubt.space.type == S1.boundary_space().type
+
+
 def _measures(V):
     """The measures of the n-cells of an n-form space (diagonal star of the constant 0-form 1)."""
     P = dl.HodgeStar(V).range

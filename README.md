@@ -145,7 +145,11 @@ Implemented and tested on CPU (OpenMP backend):
   product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
   for every Hodge star, the potential vorticity helper, and the PV flux
   `TriskQ` (energy-conserving or accurate coefficients; centred, APVM or
-  WENO edge values; Kelvin wall rules that keep total circulation).
+  WENO edge values; Kelvin wall rules that keep total circulation), the
+  energy-conserving upwinded mass flux `MassFluxRatio` (upwind or WENO
+  depth), the wall closure `TriskWallClosure` of `twisted_on_primal` (wall
+  Bernoulli values and wall circulation: energy, total circulation and PV
+  compatibility exact), and a shallow water example.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,

@@ -101,6 +101,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/trace.cpp
     src/operators/trisk.cpp
     src/operators/trisk_q.cpp
+    src/operators/trisk_closure.cpp
     src/operators/wedge.cpp
     src/solvers/common.cpp
     src/solvers/linear_solver.cpp

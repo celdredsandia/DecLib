@@ -1660,6 +1660,51 @@ PYBIND11_MODULE(_core, m)
     m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
         dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
     });
+    m.def("trisk_cell_measures", [](const PySpace& s, PyForm& out) {
+        const Form mm = trisk_cell_measures(s.p);
+        VecCopy(mm.global_vec(), out.p->global_vec());
+    });
+    // The mass flux ratio; the handle keeps h and F alive (held by reference).
+    struct PyRatio {
+        std::shared_ptr<const MassFluxRatio> p;
+        std::shared_ptr<Form> h, F;
+    };
+    py::class_<PyRatio>(m, "MassFluxRatioHandle")
+        .def("op", [](const PyRatio& r) { return keep(r.p, {r.h, r.F}); })
+        .def("pairing_adjoint", [](const PyRatio& r) { return keep(r.p->pairing_adjoint(), {r.h, r.F}); })
+        .def("ratio", [](const PyRatio& r, PyForm& out) { r.p->ratio(*out.p); })
+        .def("mass_derivative",
+             [](const PyRatio& r, const PyForm& G) { return keep(r.p->mass_derivative(*G.p), {r.h, r.F, G.p}); });
+    m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
+                                        int weno_order, Real weno_epsilon) {
+        MassFluxRatioOptions o;
+        if (rec == "centered")
+            o.reconstruction = DepthReconstruction::Centered;
+        else if (rec == "upwind")
+            o.reconstruction = DepthReconstruction::Upwind;
+        else if (rec == "weno")
+            o.reconstruction = DepthReconstruction::Weno;
+        else
+            throw TypeError("unknown depth reconstruction '" + rec + "'");
+        o.phi = phi_scheme(phi);
+        o.weno_order = weno_order;
+        o.weno_epsilon = weno_epsilon;
+        return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
+    });
+    struct PyWallClosure {
+        std::shared_ptr<const TriskWallClosure> p;
+    };
+    py::class_<PyWallClosure>(m, "TriskWallClosure")
+        .def(py::init([](const PySpace& s, const PyOp* star) {
+                 return PyWallClosure{TriskWallClosure::create(s.p, star ? star->p : nullptr)};
+             }),
+             py::arg("velocity"), py::arg("star") = nullptr)
+        .def("set_wall_bernoulli", [](const PyWallClosure& c, const PyForm& QF, PyForm& B) {
+            c.p->set_wall_bernoulli(*QF.p, *B.p);
+        })
+        .def("wall_circulation_tendency", [](const PyWallClosure& c, const PyForm& B, PyForm& out) {
+            c.p->wall_circulation_tendency(*B.p, *out.p);
+        });
     m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
         const auto* r = dynamic_cast<const TriskR*>(R.p.get());
         if (!r) throw TypeError("trisk_potential_vorticity: R must be a TriskR");

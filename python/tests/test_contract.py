@@ -128,6 +128,14 @@ def test_trisk_operators(mapping, boundary):
         check_linear(Q.linearization(q, Fq))
         if edge == dl.QEdgeReconstruction.APVM:
             check_linear(Q.velocity_derivative(q, Fq))
+    T2q = M3.space(2, dl.Orientation.TWISTED)
+    hq = dl.trisk_cell_measures(T2q)
+    hq.vec.scale(1.5)
+    for rec in dl.DepthReconstruction:
+        r = dl.MassFluxRatio(hq, Fq, rec)
+        check_linear(r)
+        check_linear(r.pairing_adjoint())
+        check_linear(r.mass_derivative(Fq))
 
 
 def test_is_identity():

@@ -910,6 +910,27 @@ derivative in u, not wired into composed Jacobians (TODO.md). WENO edge
 values use a standalone Jiang-Shu WENO3/5 (TODO.md); measured edge-value
 rates 2.0 (WENO3, max norm, extrema) and 4.7-5.3 (WENO5).*
 
+*Step 3c findings: `MassFluxRatio(h, F)` is one diagonal operator frozen at
+the state; `pairing_adjoint()` gives the same r on straight 1-forms, so the
+energy is exact for every reconstruction (checked at round-off with every
+wall rule and both mappings). r = 1 on edges whose stencil reaches a
+wall-cut cell or leaves the domain, which includes every edge next to a
+wall, so total circulation stays exact for every reconstruction too (the
+F.4 note that the wall Kelvin rules break with r ≠ 1 does not apply);
+only PV compatibility is lost. r − 1 converges at 1.00 (upwind) and 1.98-1.99
+(WENO3/5), limited by the centred h_e. The G.1 closure works as planned:
+`B_w = −(QF + dB|_{B_w=0})_e / σ_e` on each wall-crossing edge (σ_e the
+coefficient of the wall value in dB, read once by applying d to unit wall
+values), `∂u_b/∂t = −d_∂ B_w`; energy, total circulation and
+`d u_t = R h_t` on half and quarter cells hold at round-off, and dropping
+B_w breaks the last two. K.5: `TriskWallClosure::create(velocity, star)`
+throws for a non-diagonal star. Example: RK4 over 100 steps (16², geostrophic
+adjustment) keeps energy to 1.6e-9, mass and circulation to round-off
+(8e-7 circulation drift with `QWallRule::Plain`), q = 1 to 4e-15. Not
+done (TODO.md): the Kelvin-wave and geostrophic-basin reference runs and
+the steepening-wave comparison of F.5; the depth reconstruction is
+standalone (no TENO, limiters, FaceBound).*
+
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
    boundary); the two wall closures are compared, since TRiSK with

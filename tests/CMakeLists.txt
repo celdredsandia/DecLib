@@ -51,6 +51,7 @@ add_executable(declib_tests
   test_adjoint_cup.cpp
     test_trisk.cpp
     test_trisk_q.cpp
+    test_trisk_closure.cpp
     test_whitney_cup.cpp
   test_boundary.cpp
   test_nonlinear.cpp
