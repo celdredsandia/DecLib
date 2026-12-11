@@ -1864,7 +1864,7 @@ class LieVectorFieldJacobian final : public LinearOperator {
 public:
     // With a reference state @p ref, @p dref is d of it (kept up to date by the caller).
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
-                           LieFiber fiber, const MixingRatio& mixing_ratio = {}, const Form* ref = nullptr,
+                           LieFiber fiber, const MixingRatio& mixing_ratio = {}, ReferenceState ref = {},
                            const Form* dref = nullptr)
         : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
     {
@@ -1872,14 +1872,15 @@ public:
         const int k = range_->type().degree;
         OpPtr transport;
         if (k >= 1) {
-            const auto ik = ref ? InteriorProduct::create(domain_, range_, scheme, ReferenceState{ref})
-                                : InteriorProduct::create(domain_, range_, scheme, mixing_ratio);
+            const auto ik = InteriorProduct::create(domain_, range_, scheme, mixing_ratio, ref);
             transport = derivative(ik->range()) * ik->approximate_jacobian_left(X, alpha);
         }
         if (k < n) {
             d_ = derivative(range_);
             da_ = std::make_unique<Form>(d_->range()->zeros());
-            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, ReferenceState{dref});
+            ReferenceState dref_state{dref};
+            dref_state.face_order = ref.face_order;
+            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, dref_state);
             const OpPtr t = ik1->approximate_jacobian_left(X, *da_);
             transport = transport ? transport + t : t;
         }
@@ -1974,9 +1975,8 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     Expr L;
     std::shared_ptr<const AdjointFiberData> adjoint;
     if (k >= 1) {
-        const auto ik = options_.reference.form
-                            ? InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.reference)
-                            : InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio);
+        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio,
+                                                options_.reference);
         const OpPtr d = derivative(ik->range());
         if (cut)
             L = rule((*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha));
@@ -1986,8 +1986,9 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     }
     if (k < n) {
         const OpPtr d = derivative(space_);
-        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_,
-                                                 ReferenceState{dref_.get(), options_.reference.face});
+        ReferenceState dref_state{dref_.get(), options_.reference.face};
+        dref_state.face_order = options_.reference.face_order;
+        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_, dref_state);
         Expr t;
         if (cut)
             t = rule((*std::make_shared<const DualInteriorDerivative>(
@@ -2050,8 +2051,14 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
             throw TypeError("LieDerivative: a reference state with natural boundary data is not supported");
         if (options.fiber == LieFiber::Adjoint)
             throw TypeError("LieDerivative: the adjoint fiber term with a reference state is not implemented yet");
-        if (options.mixing_ratio.carrier)
-            throw TypeError("LieDerivative: a mixing ratio with a reference state is not implemented yet");
+        if (options.mixing_ratio.carrier && !options.reference.carrier)
+            throw TypeError("LieDerivative: a mixing ratio with an offset reference is not supported; set "
+                            "ReferenceState::carrier for a ratio reference");
+        if (options.reference.carrier && !options.mixing_ratio.carrier)
+            throw TypeError("LieDerivative: a ratio reference (ReferenceState::carrier) needs LieOptions::mixing_ratio");
+        if (options.reference.face == ReferenceFace::Supplied && space->type().degree != n)
+            throw TypeError("LieDerivative: supplied reference face values are for n-forms only, not " +
+                            to_string(space->type()));
         if (has_cut_cells(*space))
             throw TypeError("LieDerivative: a reference state on forms hosted on the dual complex of a grid with a "
                             "non-periodic axis (cut cells) is not implemented yet");
@@ -2166,7 +2173,7 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
         throw TypeError("LieDerivative::vector_field_jacobian: forms hosted on the dual complex of a grid with a "
                         "non-periodic axis (cut cells) are not supported");
     return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio,
-                                                          options_.reference.form, dref_.get());
+                                                          options_.reference, dref_.get());
 }
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }
@@ -2180,7 +2187,7 @@ std::string LieDerivative::name() const
     if ((options_.density || options_.advected_density) && options_.density_order != 2)
         s += ", rho_bar order " + std::to_string(options_.density_order);
     if (options_.mixing_ratio.carrier) s += ", mixing ratio";
-    if (options_.reference.form) s += ", reference";
+    if (options_.reference.form) s += options_.reference.carrier ? ", ratio reference" : ", reference";
     return s + ")";
 }
 

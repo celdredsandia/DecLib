@@ -644,7 +644,18 @@ reconstruction is the only free choice, made with
    * - ``Centered``
      - Average of the two neighbours. Bilinear, second order, no numerical
        dissipation; has an exact adjoint and gives energy-conserving
-       advection.
+       advection. ``ExtrusionOptions::centered_order`` 4 or 6
+       (``ExtrusionScheme::centered(velocity_order, order)``) uses the point
+       value at the face of the polynomial of the 4 or 6 cells around it,
+       :math:`(-a_{-1} + 7a_0 + 7a_1 - a_2)/12` and
+       :math:`(a_{-2} - 8a_{-1} + 37a_0 + 37a_1 - 8a_2 + a_3)/60` on uniform
+       cells (from the cell extents next to irregular ones); still bilinear.
+       Measured rates on smooth periodic data with the velocity order equal
+       to the order: 3.97 and 5.94 in 1D (32 → 64), 3.86 to 3.92 and 5.82 to
+       5.87 in 2D (16 → 32). Within one or two cells of a wall the order
+       drops to 4, then to the average of two cells, so with walls the
+       max-norm rate is that of order 2 (2.4 on every bounded layout).
+       Pencil stencils only; ``stencil_width`` ``order / 2``.
    * - ``Upwind``
      - The upwind cell, the basic scheme of the paper. First order. Linear
        in the form for a fixed velocity (the upwind side follows the sign of
@@ -2306,8 +2317,8 @@ reconstruction, and the literature are on the theory page
   is steady to round-off for every reconstruction and any bathymetry
   (measured below). So are isothermal rest states and uniform ratios (the
   weights are scale invariant). Stratified states, where a ratio and its
-  conjugate both vary, need a reference in ratio form, which is not
-  implemented yet.
+  conjugate both vary, need a reference in ratio form with the face ratio
+  the balance asks for (`Ratio references and supplied faces`_).
 
 A reference makes a reconstruction read the deviation from a stored state
 (:cpp:struct:`declib::ReferenceState`, passed to ``InteriorProduct::create``
@@ -2320,9 +2331,10 @@ or as ``LieOptions::reference``). The face value of :math:`\alpha` becomes
 
 with the weights :math:`\lambda(w)` of the scheme's rule computed from the
 deviation (its WENO epsilon included) and :math:`r_f` the centered face
-value of the reference (``ReferenceFace::Centered``: the average of the
-two cells beside the face, with the scheme's velocity interpolation and
-product correction). That is
+value of the reference (``ReferenceFace::Centered``: the centered
+reconstruction of order ``ReferenceState::face_order``, 2 by default, the
+average of the two cells beside the face, with the scheme's velocity
+interpolation and product correction). That is
 
 .. math::
 
@@ -2368,10 +2380,25 @@ linear part). ``approximate_jacobian_left`` holds the total face values,
 reference included, so a momentum equation built from its pairing adjoint
 sees the same face values as the transport.
 
-Not implemented yet: references with a mixing ratio (the ratio form for
-stratified states), supplied face values, centered reference faces of
-order 4 and 6, face bounds with a reference, and the Lie derivative with
-a reference on forms with cut cells or with the adjoint fiber term (all
+**Order of the reference faces.** At rest the order of :math:`r_f` does
+not matter; in motion the reference is carried with these face values, so
+they cap the accuracy of a moving perturbation. ``face_order`` 4 or 6
+uses the centered reconstructions of those orders (the topology needs a
+``stencil_width`` of ``face_order / 2``; with ``ReferenceFace::Supplied``
+the order is not used). Measured on linear transport of a smooth density
+over a stored smooth reference with a variable velocity, against the exact
+solution (L1 rates 128 → 256 cells, ``FINDINGS.md`` section 3): face
+order 2 caps every rule at 2.0 (WENO5 error 300 times that without a
+reference at 256 cells); order 4 gives 4.9 for WENO5, 4.4 for TENO6 and
+4.1 for WENO7-Z; order 6 gives the errors without a reference to 3
+digits (5.0, 6.0 and 6.9). In ``tests/test_well_balanced.cpp`` the
+interior product of a WENO5 deviation converges at 2.0, 4.5 and 5.0 with
+offset and ratio references of face order 2, 4 and 6. Use ``face_order``
+6 (or at least the order of the rule) when a reference is installed for
+balance and the motion matters.
+
+Not implemented yet: face bounds and ratio bounds with a reference, and the Lie derivative with a
+reference on forms with cut cells or with the adjoint fiber term (all
 throw ``TypeError``). The reference is held by reference, without natural
 boundary data.
 
@@ -2403,14 +2430,112 @@ SSP-RK3; ``tests/well_balanced_study.cpp``, results in
    auto ip = InteriorProduct::create(V, H, ExtrusionScheme::weno(5), ReferenceState{&href});
    LieOptions lo;
    lo.reference.form = &href;
+   lo.reference.face_order = 6;   // sixth-order centered reference faces (stencil_width 3)
    auto L = LieDerivative::create(flux, H, ExtrusionScheme::weno(5), lo);
 
 .. code-block:: python
 
    href = dl.HodgeStar(B)(depth)
    ip = dl.InteriorProduct(V, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
-   L = dl.LieDerivative(flux, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
+   L = dl.LieDerivative(flux, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href,
+                        reference_face_order=6)
    lift = ip.linearization_lift(flux, h)   # apply - linearization(flux, h)(h)
+   c6 = dl.ExtrusionScheme(dl.Reconstruction.CENTERED, velocity_order=6, centered_order=6)
+
+Ratio references and supplied faces
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A second density carried by the first (the buoyancy :math:`S = s h` of
+thermal shallow water, the entropy density :math:`S = \rho s` of a
+compressible atmosphere) is balanced at rest when, on every face,
+:math:`h_f\, dB_h + S_f\, dB_S = 0`: the face ratio :math:`S_f / h_f` must
+be the secant :math:`-dB_h / dB_S` of the state, whatever face density
+the scheme gives :math:`h`. A uniform ratio gets it from any rule; a
+stratified one gets it from no reconstruction of its cells (the residual
+is of second order whatever the rule, see the theory page). A *ratio
+reference* reconstructs the deviation of the density from the reference
+ratio times the live carrier and adds the reference's face ratio times
+the carrier's flux:
+
+.. math::
+
+   w_m = \alpha_m - \sigma_{\mathrm{ref},m}\, \rho_m, \qquad
+   i_X \alpha = \sigma_{\mathrm{ref},f}\; i_X^{\mathrm{scheme}} \rho
+     + i_X^{\mathrm{scheme}} w \quad \text{(face by face)},
+
+with :math:`\sigma_{\mathrm{ref}} = \alpha_{\mathrm{ref}} / \rho_{\mathrm{ref}}`
+cell by cell and :math:`\rho` the carrier of a
+:cpp:struct:`declib::MixingRatio`. It is set by
+``ReferenceState::carrier`` (:math:`\rho_{\mathrm{ref}}`) together with a
+``MixingRatio``, on twisted scalar :math:`n`-forms, with any extrusion rule
+(the centered one too) on pencils and blocks. The face ratio
+:math:`\sigma_{\mathrm{ref},f}` is the quotient of the centered face densities
+of :math:`\alpha_{\mathrm{ref}}` and :math:`\rho_{\mathrm{ref}}`
+(``ReferenceFace::Centered``) or read from a form
+(``ReferenceFace::Supplied``, ``ReferenceState::face_values``: a form in the
+range space whose value on each face is the number itself). Supplied faces
+work for offset references of :math:`n`-forms too: the reference's part is
+then :math:`r_f` times the centered transport of the unit density. Measured
+in ``tests/test_well_balanced.cpp``:
+
+- every :math:`\alpha = (\sigma_{\mathrm{ref}} + c)\rho`, for any positive
+  carrier and any :math:`c`, is transported as
+  :math:`\sigma_{\mathrm{ref},f} + c` times the scheme's flux of
+  :math:`\rho`, to round-off, with and without inflow data, 1D to 3D (on
+  blocks at :math:`c = 0` only: their multi-resolution weights are not
+  scale invariant);
+- supplied face values equal to the centered ones give the operator with
+  centered faces;
+- GEMINA-DEC's three thermal lakes at rest (uniform buoyancy over a
+  mountain; flat bottom with :math:`h^2 s` constant; uniform depth with the
+  buoyancy following the mountain) are balanced to round-off in the
+  collocated Lie–Poisson form: the first with every rule and no reference,
+  the second with a centered ratio reference (its centered face ratio
+  :math:`C/(h_L h_R)` is the secant) or the centered rule, the third with
+  supplied secant face ratios and any rule. Without them WENO loses the
+  second and every rule the third.
+
+Ratio bounds are not applied with a ratio reference yet
+(``ExtrusionOptions::ratio_bounds`` is not read; finite bounds of the
+``MixingRatio`` throw ``TypeError``). The derivative of the offset in the
+carrier is left out of the linearizations, as the carrier's is with a
+mixing ratio. ``approximate_jacobian_left`` holds the face ratio times
+the carrier's frozen transport plus the frozen transport of the
+deviation, so the momentum term of a Lie–Poisson model sees the balanced
+face values. The cost is two passes of the rule: 2.0 times the plain
+apply and 1.2 times a limited mixing ratio, for every rule (2D, 64 by 64
+cells).
+
+Measured in the study (``tools/studies/well-balanced-weno/FINDINGS.md``,
+section 2): in a 1D velocity form of thermal shallow water over a bump,
+the lake with the buoyancy following the bottom moves at
+:math:`|u| \approx 2 \times 10^{-4}` after :math:`t = 0.5` for every
+rule without secant faces and stays at rest to round-off with them, from
+centre values or the de Rham map; a surface pulse of :math:`10^{-3}` on
+it has a 15 to 20 times smaller error with secant faces. Hydrostatic
+columns of an ideal gas with constant Brunt–Väisälä frequency or two
+lapse rates are balanced to round-off with secant faces (residuals
+:math:`10^{-7}` to :math:`10^{-4}` of the gravity term without, second
+order for the constant frequency and first order at the kink of the two
+lapse rates). The
+example ``examples/hydrostatic_balance.cpp`` (and ``.py``) shows both
+constructions of a discrete equilibrium: centre values with the inverse
+star, and a ratio reference with secant faces.
+
+.. code-block:: cpp
+
+   // The secant face ratio -dB_h / dB_S of the rest state, in the range space of i_X on H.
+   auto iS = InteriorProduct::create(F, H, ExtrusionScheme::weno(5), MixingRatio{&h},
+                                     ReferenceState{&S_ref, ReferenceFace::Supplied, &h_ref, &secant});
+   LieOptions lo;
+   lo.mixing_ratio = MixingRatio{&h};
+   lo.reference = ReferenceState{&S_ref, ReferenceFace::Centered, &h_ref};
+   auto L = LieDerivative::create(flux, H, ExtrusionScheme::weno(5), lo);
+
+.. code-block:: python
+
+   iS = dl.InteriorProduct(F, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), carrier=h,
+                           reference=S_ref, reference_carrier=h_ref, reference_face_values=secant)
 
 Exact adjoint
 ~~~~~~~~~~~~~

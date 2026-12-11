@@ -272,6 +272,11 @@ struct RtEntry {
     // third on the inner side) with the h^2/6 shift, or the two beside the face.
     Real cw3[3] = {}, cw2[2] = {};
     int c3ok = 0, c2ok = 0;
+    // The centered reconstructions of order 4 and 6 (IxGrid::order): the
+    // point value at the face of the polynomial matching the averages of the
+    // slots ix_left - 1 .. ix_right + 1 and ix_left - 2 .. ix_right + 2.
+    Real cw4[4] = {}, cw6[6] = {};
+    int c4ok = 0, c6ok = 0;
 };
 
 // One-dimensional velocity interpolation along one axis, for each order.
@@ -321,7 +326,7 @@ struct IxGrid {
     int ncomp = 1;
     int kind = ReconCentered;
     int slot_lo = ix_left - 2, slot_hi = ix_right + 2; // the slots the reconstruction reads
-    int order = 0;                 // design order of the WENO family (ReconWeno)
+    int order = 0;                 // design order of the WENO family (ReconWeno), or of ReconCentered (2, 4, 6)
     int weights = WeightsJiangShu; // its nonlinear weight rule, a WeightRuleKind
     Real z_power = 2;              // exponent p of WeightsZ
     Real zplus_lambda[3] = {};     // lambda of WeightsZPlus per axis
