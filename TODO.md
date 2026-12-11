@@ -133,7 +133,9 @@ codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
   cell integrals on the boundary dual cells) has values at the ends of a
   bounded face (the box edges and corners), and boundary form spaces have
   no slot for them; on faces whose tangential axes are periodic it would
-  be square. Put to Chris (2026-12-11).
+  be square. Chris decided (2026-12-11): the mass form only; the
+  cross-paired face star would first need natural data on the box edges
+  of boundary spaces.
 - The collocation operators are assembled on the host in global COO
   indices on an extended point space (`G`, `T`, `S~` per axis and
   stratum) and held as Kokkos matrices; `M = G^T (H T) G` and `R = T G`

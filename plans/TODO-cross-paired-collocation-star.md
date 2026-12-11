@@ -737,8 +737,8 @@ Each step is its own pull request on a new branch, started on Chris's go:
    `grid_jacobian`, and `M_F = G_F^T H_F T_F G_F` with the three stencils;
    `boundary_mass` sums the faces. Mass form for both variants: the
    cross-paired face star has values at the ends of a bounded face (box
-   edges and corners) that boundary form spaces cannot hold (open with
-   Chris). Measured: equal to the `Sbp` boundary star without cross terms
+   edges and corners) that boundary form spaces cannot hold; Chris
+   decided on 2026-12-11 to ship the mass form only. Measured: equal to the `Sbp` boundary star without cross terms
    to 1e-12; perimeter and boundary energy on curved sides 4.4 to 6.8.
    Next to the MGD cross-paired star (2D 1-forms, 32 cells): errors 25 to
    40 percent larger, build 2 to 3 times faster with `Averaged`.
