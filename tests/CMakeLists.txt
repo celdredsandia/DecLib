@@ -23,6 +23,7 @@ add_executable(declib_tests
   test_galerkin_star.cpp
   test_mgd_star.cpp
   test_mgd_cross.cpp
+  test_mgd_boundary.cpp
   test_mgd_fast_paths.cpp
   test_collocation_star.cpp
   test_collocation_metric.cpp
@@ -40,6 +41,7 @@ add_executable(declib_tests
   test_teno.cpp
   test_adaptive_order.cpp
   test_slope_limiters.cpp
+  test_bvd.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp
@@ -51,6 +53,8 @@ add_executable(declib_tests
   test_wedge.cpp
   test_adjoint_cup.cpp
     test_trisk.cpp
+    test_trisk_q.cpp
+    test_trisk_closure.cpp
     test_whitney_cup.cpp
   test_boundary.cpp
   test_nonlinear.cpp

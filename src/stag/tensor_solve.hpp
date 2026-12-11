@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include <mpi.h>
+
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
@@ -66,11 +68,17 @@ struct TensorBlock {
 // The inverse of a tensor-product matrix A, block diagonal over strata:
 // apply() maps a form of `rows` (the range of A) to one of `cols` (its
 // domain), apply_transpose() the reverse with A^{-T}. Exact: one LU solve
-// per pencil and axis. Every axis of the grid must lie on one rank
-// (tensor_solvable()).
+// per pencil and axis. The 1D factors are those of the whole grid. Along
+// an axis split between ranks, the ranks of each grid line exchange their
+// pieces (an all-to-all in the line's communicator) so that each holds
+// whole pencils for a share of the transverse points, solve them and send
+// them back.
 class TensorSolve final : public LinearOperator {
 public:
     TensorSolve(SpacePtr rows, SpacePtr cols, std::vector<TensorBlock> blocks, std::string name);
+    ~TensorSolve() override;
+    TensorSolve(const TensorSolve&) = delete;
+    TensorSolve& operator=(const TensorSolve&) = delete;
     const SpacePtr& domain() const noexcept override { return rows_; }
     const SpacePtr& range() const noexcept override { return cols_; }
     void apply(const Form& x, Form& y) const override;
@@ -80,14 +88,24 @@ public:
 
 private:
     void solve(const Form& x, Form& y, bool transpose) const;
+    // Solves the pencils along split axis a of the block buffer `buf`
+    // (extents e, axis 0 fastest); ext the extents of the line's ranks.
+    void solve_split(std::vector<Real>& buf, const int e[3], int a, const AxisFactor& f,
+                     const std::vector<int>& ext, bool transpose) const;
 
     SpacePtr rows_, cols_;
     std::vector<TensorBlock> blocks_;
     std::string name_;
+    int dim_ = 0;
+    // Per axis: the communicator of the ranks on this rank's grid line
+    // (MPI_COMM_NULL when the axis lies on one rank), and per block the
+    // extents of the block's stratum on those ranks, in line order.
+    std::array<MPI_Comm, 3> line_{MPI_COMM_NULL, MPI_COMM_NULL, MPI_COMM_NULL};
+    std::vector<std::array<std::vector<int>, 3>> extents_;
 };
 
-// True when no axis of the space's grid is split between ranks, so that
-// TensorSolve can run (each rank then holds the whole grid: one rank).
+// True when no axis of the space's grid is split between ranks (each rank
+// then holds the whole grid: one rank), so TensorSolve needs no messages.
 [[nodiscard]] bool tensor_solvable(const FormSpace& space);
 
 // True when `o` asks for nothing but the defaults (no type, preconditioner

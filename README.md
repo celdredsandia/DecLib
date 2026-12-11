@@ -67,7 +67,10 @@ Implemented and tested on CPU (OpenMP backend):
   complexes: one basis per grid joined by the metric-free cross pairing
   (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
   direction, symmetric in the cross pairing, sparse blocks for mixed
-  systems (`examples/mgd_cross_paired_poisson`).
+  systems (`examples/mgd_cross_paired_poisson`). The cell integrals run in a Kokkos kernel; `HodgeOptions::matrix_free`
+  applies the mass matrix without storing it. The boundary star and the
+  proxy reconstruction (`ProxyReconstruction`, `order` 4 or 6) use the
+  same MGD basis.
 - Collocation Hodge star (`HodgeScheme::Collocation`,
   `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
   geometries, orthogonal or not: the high-order form of
@@ -143,7 +146,13 @@ Implemented and tested on CPU (OpenMP backend):
   weights, mass preserving), `TriskW` derived from R (exact PV compatibility
   and antisymmetry, half and quarter cells at walls), the kinetic energy
   product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
-  for every Hodge star, and the potential vorticity helper.
+  for every Hodge star, the potential vorticity helper, and the PV flux
+  `TriskQ` (energy-conserving or accurate coefficients; centred, APVM or
+  WENO edge values; Kelvin wall rules that keep total circulation), the
+  energy-conserving upwinded mass flux `MassFluxRatio` (upwind or WENO
+  depth), the wall closure `TriskWallClosure` of `twisted_on_primal` (wall
+  Bernoulli values and wall circulation: energy, total circulation and PV
+  compatibility exact), and a shallow water example.
 - The extrusion interior product of Mullen et al. (2011) with centered
   (order 2, 4 or 6, bilinear), upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
@@ -152,7 +161,9 @@ Implemented and tested on CPU (OpenMP backend):
   adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO,
   limiters (TVD limited linear with minmod, van Leer, MC, Koren and superbee
   slopes, MP5, extremum-preserving PPM, and the monotonicity-preserving clip
-  after any WENO, TENO or adaptive-order rule), its
+  after any WENO, TENO or adaptive-order rule), THINC-BVD (the face values
+  of the THINC function where they give the smaller boundary variation)
+  after any of those rules up to order 6, its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
