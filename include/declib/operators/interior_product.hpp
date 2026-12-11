@@ -602,6 +602,49 @@ struct MixingRatio {
     Real upper = std::numeric_limits<Real>::infinity();          ///< Global upper bound of \f$\sigma\f$.
 };
 
+/// @brief How the face values of a reference state are obtained (see ReferenceState). Never upwind-biased.
+enum class ReferenceFace {
+    /// The centered reconstruction of the reference's cell densities (Reconstruction::Centered on pencils): the
+    /// average of the two cells beside the face, with the same velocity interpolation and product correction as
+    /// the scheme. Single valued whatever the upwind side.
+    Centered
+};
+
+/**
+ * @brief A reference (equilibrium) state whose deviation an extrusion reconstruction reads.
+ *
+ * With a reference \f$\alpha_{\mathrm{ref}}\f$ the face density of \f$\alpha\f$ is
+ * \f[
+ *   \hat a_f = r_f + \sum_m \lambda_m(w)\, w_m, \qquad w = \alpha - \alpha_{\mathrm{ref}},
+ * \f]
+ * with \f$\lambda(w)\f$ the weights of the scheme's reconstruction computed from the deviation (its WENO
+ * scale included) and \f$r_f\f$ the face density of the reference (ReferenceFace). Without limiters this is
+ * \f$i_X \alpha = i_X^{\mathrm{scheme}}(\alpha - \alpha_{\mathrm{ref}}) + i_X^{\mathrm{centered}}\,
+ * \alpha_{\mathrm{ref}}\f$, and the exterior values of the deviation (inflow data) are those of
+ * \f$\alpha\f$ minus those of the reference (zero where the reference has none). So:
+ *
+ * - every \f$\alpha = \alpha_{\mathrm{ref}} + c\,\mu\f$, with \f$\mu\f$ a form of constant density along the
+ *   reconstruction axes (density 1 in every cell for \f$n\f$-forms) and \f$c\f$ any number, has the face
+ *   densities \f$r_f + c\f$ exactly, from either upwind side: one stored state balances every member of
+ *   that family (every level of a lake at rest with \f$\alpha_{\mathrm{ref}}\f$ the depth below a flat
+ *   surface);
+ * - at \f$\alpha = \alpha_{\mathrm{ref}} + \delta p\f$ the face densities differ from \f$r_f\f$ by exactly
+ *   \f$\delta\f$ times those of \f$p\f$ (the weights are scale invariant), so a rest state perturbed by
+ *   \f$\delta\f$ moves by \f$O(\delta)\f$ whatever the scheme;
+ * - the nonlinear weights see the deviation only, so a smooth perturbation of a rough reference keeps the
+ *   scheme's order.
+ *
+ * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
+ * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
+ * its face values; see the user guide (well-balanced reconstruction) for which states need one.
+ */
+struct ReferenceState {
+    /// \f$\alpha_{\mathrm{ref}}\f$, a form in the space of \f$\alpha\f$ without natural boundary data, held
+    /// by reference and read at its current value; null for no reference.
+    const Form* form = nullptr;
+    ReferenceFace face = ReferenceFace::Centered; ///< How the face densities \f$r_f\f$ of the reference are obtained.
+};
+
 /**
  * @brief The extrusion interior product of Mullen, Memari, de Goes and Desbrun.
  *
@@ -756,8 +799,26 @@ public:
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
            MixingRatio mixing_ratio);
 
+    /**
+     * @brief Build \f$i_X\f$ whose reconstruction reads the deviation from a reference state (see ReferenceState).
+     *
+     * With a reference the map \f$\alpha \mapsto i_X \alpha\f$ is affine: is_linear_in_right() is false,
+     * fix_left() throws, linearization() is its linear part (the weights frozen at the deviation) and
+     * linearization_lift() the rest.
+     *
+     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound (not implemented yet with
+     *         a reference), or if the reference is not in @p form_space or has natural boundary data. A null
+     *         ReferenceState::form gives the operator without a reference.
+     */
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+           ReferenceState reference);
+
     /// @brief The mixing-ratio reconstruction (a null carrier without one).
     [[nodiscard]] const MixingRatio& mixing_ratio() const noexcept;
+
+    /// @brief The reference state (a null form without one).
+    [[nodiscard]] const ReferenceState& reference() const noexcept;
 
     /// @brief How the vector field is represented.
     [[nodiscard]] VectorRepresentation representation() const noexcept;
@@ -782,7 +843,8 @@ public:
      * changes. With the upwind reconstruction the upwind side follows the
      * sign of @p X.
      * @throws TypeError if the scheme is not linear in the form
-     *         (InteriorScheme::is_linear_in_form()), that is for WENO.
+     *         (InteriorScheme::is_linear_in_form()), that is for WENO, or with a
+     *         reference state (the map is then affine; use linearization()).
      */
     [[nodiscard]] OpPtr fix_left(const Form& X) const override;
 
@@ -799,15 +861,31 @@ public:
      * linearization used in implicit solvers, and its pairing_adjoint() is
      * the exact adjoint of that linearization. Holds both forms by
      * reference.
+     *
+     * With a reference state it is the linear part of the affine map: the
+     * scheme's reconstruction with its weights frozen at
+     * \f$(X, \alpha - \alpha_{\mathrm{ref}})\f$, and applied to \f$\alpha\f$ it gives
+     * `apply(X, alpha)` minus linearization_lift(). It follows later changes of
+     * \f$\alpha\f$ and of the reference.
      */
     [[nodiscard]] OpPtr linearization(const Form& X, const Form& alpha) const;
+
+    /**
+     * @brief `apply(X, alpha)` minus `linearization(X, alpha)` applied to \f$\alpha\f$: the constant part of
+     *        the frozen affine map \f$\beta \mapsto i_X \beta\f$, for Picard iterations.
+     *
+     * With a reference state it is \f$i_X^{\mathrm{centered}} \alpha_{\mathrm{ref}}\f$ minus the frozen
+     * reconstruction of \f$\alpha_{\mathrm{ref}}\f$, plus the contribution of the exterior values; without
+     * one, the contribution of the exterior values of \f$\alpha\f$ (zero without them). A form in range().
+     */
+    [[nodiscard]] Form linearization_lift(const Form& X, const Form& alpha) const;
 
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;
 
     /// @brief True for bilinear schemes (centered): linear in \f$X\f$.
     [[nodiscard]] bool is_linear_in_left() const noexcept override;
-    /// @brief True for schemes linear in the form (centered, upwind).
+    /// @brief True for schemes linear in the form (centered, upwind) without a reference state.
     [[nodiscard]] bool is_linear_in_right() const noexcept override;
     /// @brief The Picard linearization(a, b) (fix_left(a) for schemes linear in the form).
     [[nodiscard]] OpPtr approximate_jacobian_right(const Form& a, const Form& b) const override;
@@ -821,7 +899,9 @@ public:
      * product term of velocity interpolation of order 4 or 6), so that for
      * the upwind reconstruction it is exact away from \f$X = 0\f$; for WENO it
      * leaves out the derivative of the weights. Holds both forms by
-     * reference; an assembled matrix, rebuilt when either changes.
+     * reference; an assembled matrix, rebuilt when either changes. With a
+     * reference state the face densities held are those of the reference
+     * plus the frozen reconstruction of the deviation, as in apply().
      */
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& X, const Form& alpha) const override;
     /// @brief True: every scheme has a Picard linearization in the form.
@@ -837,7 +917,7 @@ public:
 
 private:
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-                    MixingRatio mixing_ratio);
+                    MixingRatio mixing_ratio, ReferenceState reference = {});
 
     SpacePtr vector_space_;
     SpacePtr form_space_;
@@ -846,6 +926,10 @@ private:
     VectorRepresentation representation_ = VectorRepresentation::Flux;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     MixingRatio mixing_ratio_;
+    ReferenceState reference_;
+    // With a reference: the centered pencil kernel of its face values, and scratch forms for apply().
+    std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
+    mutable std::unique_ptr<Form> deviation_, shift_;
 
 public:
     /// @cond INTERNAL

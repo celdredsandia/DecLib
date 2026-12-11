@@ -1718,6 +1718,135 @@ degree-3 interpolants give the rates of the analytic map.
    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
    iXa = ip(X, alpha)
 
+Reference states
+~~~~~~~~~~~~~~~~
+
+A rest state of a model with gravity or bathymetry (a lake with a flat
+surface, a hydrostatic atmosphere) is steady exactly when, on every face,
+:math:`\sum_i D_{i,f}\, (dB_i)_f = 0`, with :math:`D_{i,f}` the face values
+of the densities that the interior product reconstructs and :math:`B_i` the
+derivatives of the Hamiltonian. That is the only place a reconstruction
+enters a rest state; the derivation, which states are balanced with any
+reconstruction, and the literature are on the theory page
+:doc:`../theory/well-balanced-reconstruction`. Two things follow:
+
+- **The cells must be a discrete equilibrium.** The de Rham map of a
+  continuous lake at rest, next to a bathymetry sampled at the cell
+  centres, misses :math:`\star h + b = H_0` by :math:`O(h^2)` for every
+  reconstruction, the centered one included. Set the centre values and
+  apply the star from 0-forms instead: ``h = (*HodgeStar::create(B))(H0 - b)``
+  with ``B`` the space of straight 0-forms.
+- **One density needs no reference.** For shallow water the condition is
+  :math:`dB = 0`, with no face value in it, so a lake at rest set that way
+  is steady to round-off for every reconstruction and any bathymetry
+  (measured below). So are isothermal rest states and uniform ratios (the
+  weights are scale invariant). Stratified states, where a ratio and its
+  conjugate both vary, need a reference in ratio form, which is not
+  implemented yet.
+
+A reference makes a reconstruction read the deviation from a stored state
+(:cpp:struct:`declib::ReferenceState`, passed to ``InteriorProduct::create``
+or as ``LieOptions::reference``). The face value of :math:`\alpha` becomes
+
+.. math::
+
+   \hat a_f = r_f + \sum_m \lambda_m(w)\, w_m, \qquad
+   w = \alpha - \alpha_{\mathrm{ref}},
+
+with the weights :math:`\lambda(w)` of the scheme's rule computed from the
+deviation (its WENO epsilon included) and :math:`r_f` the centered face
+value of the reference (``ReferenceFace::Centered``: the average of the
+two cells beside the face, with the scheme's velocity interpolation and
+product correction). That is
+
+.. math::
+
+   i_X \alpha = i_X^{\mathrm{scheme}}(\alpha - \alpha_{\mathrm{ref}})
+     + i_X^{\mathrm{centered}}\, \alpha_{\mathrm{ref}},
+
+two interior products, with the exterior values (inflow data) of the
+deviation those of :math:`\alpha` minus those of the reference. Measured
+in ``tests/test_well_balanced.cpp``:
+
+1. **Exact on the offset family:** every :math:`\alpha = \alpha_{\mathrm{ref}}
+   + c\,\mu`, :math:`\mu` of constant density along the reconstruction axes,
+   gets the centered face values from either upwind side (to round-off,
+   every rule, degree, grid mapping, orientation and grid kind, pencils
+   and blocks). One stored state, :math:`h_{\mathrm{ref}} = \star(H_0 - b)`,
+   balances every level of the lake.
+2. **Single valued:** at :math:`\alpha_{\mathrm{ref}} + \delta p` the face
+   values move from :math:`r_f` by exactly :math:`\delta` times their
+   response to :math:`p` (to :math:`10^{-7}` relative at
+   :math:`\delta = 10^{-6}`), so a perturbed rest state responds at
+   :math:`O(\delta)` whatever the rule.
+3. **Perturbation accurate:** a smooth deviation over a random reference
+   converges at the design order of WENO3 and WENO5 (rates 2.8 and 3.0,
+   4.9 and 5.0 between 32, 64 and 128 cells); without the reference the
+   error does not converge (the reference is rough at every resolution).
+
+The Lie derivative with a reference uses it in both terms, with
+:math:`d\alpha_{\mathrm{ref}}` (recomputed when the reference changes) as
+the reference of :math:`i_X\, d\alpha`, so :math:`L_X \alpha_{\mathrm{ref}}`
+is the centered Lie derivative of the reference for every scheme, and
+:math:`d L_X = L_X d`, :math:`L_X f = i_X df` and conservation of
+:math:`n`-forms hold as without a reference.
+
+With a reference the map :math:`\alpha \mapsto i_X \alpha` is affine.
+``is_linear_in_right()`` is false and ``fix_left`` throws;
+``linearization(X, alpha)`` is the linear part (the rule's weights frozen
+at the deviation), and ``linearization_lift(X, alpha)`` the rest, so that
+the two add up to ``apply``. For the centered and upwind rules the
+linear part is the operator without a reference, so the Lie derivative's
+``jacobian()`` stays exact (``has_exact_jacobian()`` does not change; its
+composed operator uses ``Linearization::Approximate``, which is that
+linear part). ``approximate_jacobian_left`` holds the total face values,
+reference included, so a momentum equation built from its pairing adjoint
+sees the same face values as the transport.
+
+Not implemented yet: references with a mixing ratio (the ratio form for
+stratified states), supplied face values, centered reference faces of
+order 4 and 6, face bounds with a reference, and the Lie derivative with
+a reference on forms with cut cells or with the adjoint fiber term (all
+throw ``TypeError``). The reference is held by reference, without natural
+boundary data.
+
+Measured on shallow water in the velocity form
+(:math:`h_t = -d\, i_{\star u} h`, :math:`u_t = -d(g(\star h + b) + K)`,
+SSP-RK3; ``tests/well_balanced_study.cpp``, results in
+``tools/studies/well-balanced-weno/FINDINGS.md``):
+
+- lakes at rest set from the centre values stay at rest to round-off for
+  every rule, with and without a reference, 1D and 2D, over a smooth bump,
+  a step and a rough bottom; set by the de Rham map they have a residual of
+  :math:`O(h^2)` (3.8e-2, 9.9e-3, 2.5e-3 at 50, 100, 200 cells per unit
+  length) whatever the rule;
+- a smooth pulse of amplitude :math:`10^{-3}` over a step: L1 errors of
+  1.74e-2, 4.96e-3, 1.43e-3 (rate 1.8) at 50, 100, 200 cells without a
+  reference, 1.60e-2, 4.28e-3, 1.08e-3 (rate 2.0) with one; with a
+  reference every rule gives the same error, the second-order error of
+  the model;
+- the reference costs one extra centered interior product per apply
+  (1.7 to 2.1 times the plain cost in 1D).
+
+.. code-block:: cpp
+
+   // h_ref = *(H0 - b): the depth of the lake at rest at the cell centres.
+   Form depth = B->zeros();
+   VecSet(depth.global_vec(), H0);
+   depth.axpy(-1, b);
+   const Form href = (*HodgeStar::create(B))(depth);
+   auto ip = InteriorProduct::create(V, H, ExtrusionScheme::weno(5), ReferenceState{&href});
+   LieOptions lo;
+   lo.reference.form = &href;
+   auto L = LieDerivative::create(flux, H, ExtrusionScheme::weno(5), lo);
+
+.. code-block:: python
+
+   href = dl.HodgeStar(B)(depth)
+   ip = dl.InteriorProduct(V, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
+   L = dl.LieDerivative(flux, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
+   lift = ip.linearization_lift(flux, h)   # apply - linearization(flux, h)(h)
+
 Exact adjoint
 ~~~~~~~~~~~~~
 

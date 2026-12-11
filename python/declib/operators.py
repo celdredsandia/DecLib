@@ -1663,14 +1663,27 @@ class InteriorProduct(BilinearOperator):
         reference.
     lower, upper : float
         Global bounds of the ratio.
+    reference : Form, optional
+        A reference (equilibrium) state :math:`\\alpha_{\\mathrm{ref}}` in ``form_space``
+        (:cpp:struct:`declib::ReferenceState`): the reconstruction reads the deviation
+        :math:`\\alpha - \\alpha_{\\mathrm{ref}}` and the reference adds its centered face values,
+        :math:`i_X \\alpha = i_X^{\\mathrm{scheme}}(\\alpha - \\alpha_{\\mathrm{ref}}) + i_X^{\\mathrm{centered}}
+        \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
+        density) then gets the centered face values from either upwind side. The map is affine in
+        :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
+        :meth:`linearization_lift` the rest. Extrusion schemes without a face bound, and not with a
+        ``carrier`` (not implemented yet). Held by reference.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
-                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf):
+                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
+                 reference: Form | None = None):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._carrier = carrier
+        self.reference = reference
         self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args(),
-                                           carrier._impl if carrier is not None else None, lower, upper)
+                                           carrier._impl if carrier is not None else None, lower, upper,
+                                           reference._impl if reference is not None else None)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -1685,10 +1698,19 @@ class InteriorProduct(BilinearOperator):
     def linearization(self, X: Form, alpha: Form) -> LinearOperator:
         """:math:`\\beta \\mapsto i_X \\beta` with the reconstruction frozen at ``(X, alpha)``.
 
-        Equals ``fix_left(X)`` for the centered scheme. See
+        Equals ``fix_left(X)`` for the centered scheme. With a ``reference`` it is the linear part of
+        the affine map (the weights frozen at the deviation). See
         :cpp:func:`declib::InteriorProduct::linearization`.
         """
         return _Wrapped(self.right, self.range, self._impl.linearization(X._impl, alpha._impl))
+
+    def linearization_lift(self, X: Form, alpha: Form) -> Form:
+        """``apply(X, alpha)`` minus ``linearization(X, alpha)`` applied to ``alpha``: the constant part.
+
+        With a ``reference`` it holds the reference's face values minus their frozen reconstruction, plus
+        the contribution of exterior values. See :cpp:func:`declib::InteriorProduct::linearization_lift`.
+        """
+        return Form._from_impl(self.range, self._impl.linearization_lift(X._impl, alpha._impl))
 
     def adjoint(self) -> BilinearOperator:
         """The pairing adjoint :math:`i_X^\\dagger` (bilinear schemes only).
@@ -2168,20 +2190,29 @@ class LieDerivative(NonlinearOperator):
         :math:`\\alpha / \\rho` (:cpp:member:`declib::LieOptions::mixing_ratio`). Not with a ``density``.
     lower, upper : float
         Global bounds of the ratio.
+    reference : Form, optional
+        A reference state :math:`\\alpha_{\\mathrm{ref}}` in ``space``
+        (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
+        deviation and add the reference's centered face values (the second one with
+        :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
+        derivative of the reference for every scheme. Not with ``fiber="adjoint"``, a ``carrier``, a
+        face bound, or forms with cut cells (not implemented yet). Held by reference.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
                  density: Form | None = None, advected_density: bool = False, density_order: int = 2,
-                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf):
+                 carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
+                 reference: Form | None = None):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self._carrier = carrier
+        self.reference = reference
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
                                          density._impl if density is not None else None, advected_density,
                                          density_order, carrier._impl if carrier is not None else None, lower,
-                                         upper)
+                                         upper, reference._impl if reference is not None else None)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

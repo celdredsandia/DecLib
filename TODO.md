@@ -530,8 +530,16 @@ uniform states on mapped grids are kept to round-off, with limiters that
 respect the balance, and a documented way to set discrete equilibria (the
 de Rham map of a continuous rest state is not one, which is why
 GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
-reconstruction). Its open questions are in its section N; no library code
-exists yet.
+reconstruction). Its section N defaults are the working decisions. Step 1
+is in: offset references (`ReferenceState` with centered faces of order 2)
+on `InteriorProduct` and `LieDerivative`, the study driver
+`tests/well_balanced_study.cpp` and the shallow water results in
+`tools/studies/well-balanced-weno/`. Not yet: the ratio form and supplied
+face values (step 2), centered faces of order 4 and 6 (step 3), face
+bounds and ratio bounds with a reference (step 4), mapped grids (step 5),
+Lie derivatives with a reference on forms with cut cells or with the
+adjoint fiber term, and a fused kernel if the cost of the second
+interior product matters (it doubles the cost of a light rule in 1D).
 
 - With velocity order 4 the product u^b α̂_b is averaged to fourth order,
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order

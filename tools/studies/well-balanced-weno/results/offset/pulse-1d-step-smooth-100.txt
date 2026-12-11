@@ -1,0 +1,12 @@
+# perturbed lake (smooth), 1D, N = 100, step bathymetry, eps = 1.0e-03, t = 0.20, fine grid x8
+recon                  L1/eps       Linf/eps     TV/TVfine 
+upwind                 4.964e-03    4.544e-02    0.994     
+upwind+ref             4.280e-03    4.377e-02    0.990     
+weno3                  4.963e-03    4.551e-02    0.995     
+weno3+ref              4.278e-03    4.385e-02    0.990     
+weno5                  4.963e-03    4.552e-02    0.995     
+weno5+ref              4.278e-03    4.385e-02    0.991     
+weno:5:z:eps=1e-40     4.963e-03    4.552e-02    0.995     
+weno:5:z:eps=1e-40+ref 4.278e-03    4.385e-02    0.991     
+teno:6                 4.963e-03    4.552e-02    0.995     
+teno:6+ref             4.278e-03    4.385e-02    0.991     
