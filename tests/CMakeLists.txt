@@ -42,6 +42,7 @@ add_executable(declib_tests
   test_exact_jacobians.cpp
   test_indicator_space.cpp
   test_reconstructions.cpp
+  test_centered_orders.cpp
   test_teno.cpp
   test_adaptive_order.cpp
   test_slope_limiters.cpp

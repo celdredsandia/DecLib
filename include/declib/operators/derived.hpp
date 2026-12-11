@@ -387,8 +387,12 @@ struct LieOptions {
      *        \f$L_X \alpha = d\, i_X^{\mathrm{ref}} \alpha + i_X^{\mathrm{ref}}\, d\alpha\f$,
      *        with \f$d\alpha_{\mathrm{ref}}\f$ the reference of the second term.
      *        The operator is then affine in \f$\alpha\f$ for the centered and
-     *        upwind reconstructions. Not with LieFiber::Adjoint, a mixing
-     *        ratio, or forms with cut cells (not implemented yet).
+     *        upwind reconstructions. With ReferenceState::carrier it is a ratio
+     *        reference, which needs mixing_ratio (twisted scalar \f$n\f$-forms):
+     *        \f$L_X \alpha = d(\sigma_{\mathrm{ref},f}\, i_X \rho + i_X w)\f$.
+     *        ReferenceFace::Supplied on \f$n\f$-forms only. Not with
+     *        LieFiber::Adjoint, a mixing ratio without a ratio reference, or
+     *        forms with cut cells (not implemented yet).
      */
     ReferenceState reference;
 };
@@ -518,7 +522,10 @@ struct LieOptions {
  * with \f$s\f$ the scheme and \f$c\f$ the centered reconstruction. For
  * \f$\alpha = \alpha_{\mathrm{ref}}\f$ this is the centered Lie derivative of
  * the reference, whatever the scheme; the scheme's oscillation control
- * acts on the deviation. \f$d\alpha_{\mathrm{ref}}\f$ is recomputed by apply()
+ * acts on the deviation. With a ratio reference (ReferenceState::carrier and
+ * LieOptions::mixing_ratio, \f$n\f$-forms) it is
+ * \f$L_X \alpha = d\bigl(\sigma_{\mathrm{ref},f}\, i_X^s \rho + i_X^s(\alpha - \sigma_{\mathrm{ref}}\rho)\bigr)\f$,
+ * and with supplied faces the reference's part uses ReferenceState::face_values. \f$d\alpha_{\mathrm{ref}}\f$ is recomputed by apply()
  * and the Jacobian methods when the reference changes. jacobian() is the
  * derivative at the deviation for differentiable schemes (exact), else the
  * linear part with the weights frozen at the deviation.
@@ -547,8 +554,10 @@ public:
      *         unless @p space holds twisted scalar \f$n\f$-forms without cut cells,
      *         and for a reference state not in @p space, with natural
      *         boundary data, with a scheme that is not an ExtrusionScheme or has
-     *         a face bound, with LieFiber::Adjoint, a mixing ratio, or on forms
-     *         with cut cells.
+     *         a face bound, with LieFiber::Adjoint, a mixing ratio without a ratio
+     *         reference (or a ratio reference without a mixing ratio), supplied face
+     *         values on degrees other than \f$n\f$, or on forms with cut cells; and as
+     *         InteriorProduct::create() with a MixingRatio and a ReferenceState.
      */
     [[nodiscard]] static std::shared_ptr<const LieDerivative> create(const Form& X, SpacePtr space,
                                                                      std::shared_ptr<const InteriorScheme> scheme,

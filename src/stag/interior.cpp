@@ -1575,6 +1575,45 @@ KOKKOS_INLINE_FUNCTION Scalar upwind_slope(int sw, Real delta, Scalar u)
 // The reconstruction at the face between slots ix_left and ix_right for velocity u: the
 // centered average, or theta(u) times the reconstruction from the left plus
 // (1 - theta(u)) times the one from the right (recon_side()).
+// The centered reconstruction of order 4 or 6 (IxGrid::order) at the face
+// between slots ix_left and ix_right: the point value at the face of the
+// polynomial matching the averages of the 4 or 6 cells around it, with the
+// weights (-1, 7, 7, -1) / 12 and (1, -8, 37, 37, -8, 1) / 60 on uniform
+// cells and from the cell extents next to irregular cells. Where the cells
+// of order 6 are not all full cells inside the domain, order 4; where those
+// of order 4 are not either, false (the average of the two cells).
+template <class Num>
+KOKKOS_INLINE_FUNCTION bool recon_centered_high(const IxGrid& g, const IxCellMeta& cell, Num* lam)
+{
+    for (int o = g.order; o >= 4; o -= 2) {
+        const int r = o / 2;
+        bool full = true;
+        for (int m = ix_left - (r - 1); m <= ix_right + (r - 1); ++m) full = full && ((cell.valid >> m) & 1u);
+        if (!full) continue;
+        if (cell.irregular && cell.tab >= 0) {
+            const RtEntry& E = g.rt[cell.tab];
+            if (o == 6 && E.c6ok) {
+                for (int q = 0; q < 6; ++q) lam[ix_left - 2 + q] = Num(E.cw6[q]);
+                return true;
+            }
+            if (o == 4 && E.c4ok) {
+                for (int q = 0; q < 4; ++q) lam[ix_left - 1 + q] = Num(E.cw4[q]);
+                return true;
+            }
+            continue;
+        }
+        if (o == 6) {
+            const Scalar w6[6] = {1, -8, 37, 37, -8, 1};
+            for (int q = 0; q < 6; ++q) lam[ix_left - 2 + q] = Num(w6[q] / Scalar(60));
+        } else {
+            const Scalar w4[4] = {-1, 7, 7, -1};
+            for (int q = 0; q < 4; ++q) lam[ix_left - 1 + q] = Num(w4[q] / Scalar(12));
+        }
+        return true;
+    }
+    return false;
+}
+
 template <class Num>
 KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Num eps, const IxCellT<Num>& cell, Scalar u, Num* lam)
 {
@@ -1582,8 +1621,10 @@ KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Num eps, const IxCellT<Num>& 
         // Independent of u, so that the reconstruction stays bilinear: it
         // reads exterior data on both sides of a boundary face. The average
         // of the two cells, or next to irregular cells the linear function
-        // through their averages.
+        // through their averages; of order 4 or 6 where the cells around the
+        // face are all inside (recon_centered_high()).
         for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+        if (g.order >= 4 && recon_centered_high(g, cell, lam)) return;
         lam[ix_left] = lam[ix_right] = Num(0.5);
         if (cell.irregular) {
             // On uniform cells the average of the two cells is the value at
@@ -5006,6 +5047,16 @@ RtEntry make_recon_entry(const Real* lo, const Real* hi, Real xf, Real h, int in
         if (cset != CandNone) make_cand_tables(cset, lo, hi, xf, um, T.D, S, T.tc);
         if (g.ao != AoNone) make_ao_tables(g.ao, g.ao_hi, g.ao_lo, lo, hi, xf, um, T.D, S, T.ao);
     }
+    // The centered reconstructions of order 4 and 6.
+    {
+        Real l6[6], u6[6];
+        for (int q = 0; q < 6; ++q) {
+            l6[q] = lo[ix_left - 2 + q];
+            u6[q] = hi[ix_left - 2 + q];
+        }
+        E.c4ok = moment_weights(4, l6 + 1, u6 + 1, xf, xf, 0, E.cw4) ? 1 : 0;
+        E.c6ok = moment_weights(6, l6, u6, xf, xf, 0, E.cw6) ? 1 : 0;
+    }
     // The centered reconstruction next to irregular cells.
     const int s3 = inward > 0 ? ix_right + 1 : ix_left - 1;
     const Real l3[3] = {lo[ix_left], lo[ix_right], lo[s3]}, u3[3] = {hi[ix_left], hi[ix_right], hi[s3]};
@@ -5182,6 +5233,13 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     g.kind = kind;
     const bool family = kind == ReconWeno || kind == ReconTeno || kind == ReconAdaptive;
     g.order = family ? order : 0;
+    if (kind == ReconCentered) {
+        g.order = order == 0 ? 2 : order;
+        if (g.order != 2 && g.order != 4 && g.order != 6)
+            throw Error("interior product: the centered reconstruction has orders 2, 4 and 6");
+        if (g.order > 2 && block)
+            throw TypeError("interior product: centered reconstructions of order 4 and 6 run on pencil stencils only");
+    }
     g.weights = weights.rule;
     g.z_power = weights.z_power;
     g.eps_fixed = weights.eps_fixed;
