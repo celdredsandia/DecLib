@@ -21,6 +21,7 @@
 #include "detail/petsc.hpp"
 #include "forms/boundary_space_data.hpp"
 #include "stag/boundary.hpp"
+#include "stag/collocation.hpp"
 #include "stag/galerkin.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/reference_grid.hpp"
@@ -91,6 +92,7 @@ bool boundary_star_is_diagonal(const HodgeOptions& options, int n, int kc)
 {
     if (options.is_diagonal()) return true;
     if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) return false;
+    if (options.scheme == HodgeScheme::Collocation) return n == 1; // points on the boundary of a 1D box
     if (kc == n - 1) return true;
     return kc == 0 && options.scheme != HodgeScheme::Galerkin;
 }
@@ -202,7 +204,34 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
         return out;
     };
 
-    if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) {
+    if (options.scheme == HodgeScheme::Collocation) {
+        // Per face: the mass matrix of the (n-1)-dimensional collocation
+        // construction with the surface metric, rows of the owned cells.
+        std::map<std::pair<int, bool>, std::vector<const stag::detail::BoundaryPair*>> by_face;
+        for (const auto& b : d.pairs) by_face[{b.nb, b.high}].push_back(&b);
+        // Every rank builds the faces in the same order (collective-free, but
+        // the face matrices are global objects).
+        for (int nb = 0; nb < n; ++nb)
+            for (bool high : {false, true}) {
+                if (G[nb].periodic) continue;
+                const auto it = by_face.find({nb, high});
+                if (it == by_face.end()) continue;
+                const FaceMass F = collocation_face_mass(geometry, nb, high, kc, options.effective_order(),
+                                                         options.metric_stencil);
+                std::map<Key, int> local;
+                for (std::size_t c = 0; c < F.cells.size(); ++c)
+                    local[key_of(F.cells[c].axes, F.cells[c].p)] = static_cast<int>(c);
+                for (const auto* b : it->second) {
+                    const auto lc = local.find(key_of(b->axes, b->p));
+                    if (lc == local.end()) throw Error("BoundaryHodgeStar: a boundary cell is not on its face");
+                    const PetscInt row = index_of(b->axes, b->p);
+                    for (const auto& [c, v] : F.rows[static_cast<std::size_t>(lc->second)])
+                        add(row, index_of(F.cells[static_cast<std::size_t>(c)].axes,
+                                          F.cells[static_cast<std::size_t>(c)].p),
+                            v);
+                }
+            }
+    } else if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) {
         // Per face: the tensor product over its tangential axes of the edge
         // factor A / h (axes the boundary cell spans) and the vertex factor
         // Hn h (the others), as the domain star of an (n-1)-dimensional grid.

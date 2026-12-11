@@ -808,6 +808,22 @@ private:
  * coordinate surface). It is the star whose dual cochains are the
  * natural data of the variant (Form::set_boundary_values with HodgeOptions).
  *
+ * **Collocation stars.** HodgeScheme::Collocation gives, on each face
+ * \f$F\f$, the mass form \f$G_F^T H_F T_F G_F\f$ of the domain collocation
+ * star with \f$F\f$ as an \f$(n-1)\f$-dimensional grid of its own: the
+ * maps \f$S\f$ of the tables along the tangential axes the boundary cell
+ * spans, the vertex norm along the others, and the coefficients
+ * \f$\kappa = \sqrt{g_F}\,(g_F^{-1})^{(k)}\f$ of the surface metric at the
+ * staggered points of the face, joined by the metric stencil of the options
+ * (Averaged, Collocated or Split). It is summed over the faces a cell lies
+ * in, and is sparse, symmetric and positive definite from primal-hosted
+ * forms on every map (Averaged with the positivity check of the domain
+ * star). In 1D it is the diagonal ratio above. Without cross terms
+ * (rectilinear grids, orthogonal maps) it equals the Sbp boundary star
+ * entry by entry. Both variants (CollocationVariant) give this mass form.
+ * On a smooth curved face the energy \f$\langle \alpha, \star_\partial
+ * \alpha\rangle_\partial\f$ of the de Rham map converges at order 4 or 6.
+ *
  * The opposite direction is \f$(-1)^{k(n-1-k)} M_\partial^{-1}\f$, applied
  * by CG with Jacobi (HodgeOptions::inverse_solver); it is not assembled.
  * HodgeOptions::sparse_from does not apply to the boundary (the primal side
@@ -827,8 +843,8 @@ public:
      * @param domain A boundary space of \f$k\f$-forms hosted on either complex,
      *        or a domain space, in which case its boundary_space() is used.
      * @param options Discretization: HodgeScheme::Diagonal, Galerkin,
-     *        DiscreteGeometric, MetricAveraged, or HighOrder with
-     *        HighOrderVariant::Sbp (a HodgeScheme converts). The Sbp
+     *        DiscreteGeometric, MetricAveraged, HighOrder with
+     *        HighOrderVariant::Sbp, or Collocation (a HodgeScheme converts). The Sbp
      *        boundary star is, on each face, the domain Sbp star of the face
      *        as an \f$(n-1)\f$-dimensional grid (the edge factor along the
      *        axes the boundary cell spans, the vertex factor along the other
@@ -839,7 +855,8 @@ public:
      * @return Operator with range the boundary space of degree \f$n-1-k\f$,
      *         opposite orientation and the same bundle.
      * @throws TypeError for \f$n\f$-forms, the Pam and Full high-order
-     *         variants, the Sbp variant on a shifted layout or a short axis, the
+     *         variants, the Sbp variant or the Collocation scheme on a shifted
+     *         layout or a short axis, the
      *         Galerkin scheme of order 4 or 6 (the MGD basis on the
      *         boundary is not implemented yet), the
      *         Diagonal scheme on a non-orthogonal geometry, another scheme

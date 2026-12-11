@@ -534,8 +534,19 @@ it is diagonal, and loses nothing. Maps that are not orthogonal throw too, and s
 polynomial geometries (never orthogonal): their off-diagonal metric terms
 are the cross terms of the collocation star
 (:ref:`collocation-hodge-star`), whose ``Mass`` variant is this star on
-rectilinear grids and orthogonal maps and whose ``CrossPaired`` variant
-turns it into a star between cell integrals (periodic axes only so far).
+rectilinear grids and orthogonal maps, walls included. Use that scheme for
+maps that are not orthogonal and for materials (scalar or tensor), which
+this variant does not take.
+
+**The cross-paired reading.** The star is a mass matrix :math:`M = P^T S`
+with :math:`P` the metric-free pairing of the point maps (:math:`S` along
+the axes a cell spans, the norms and :math:`\tilde S` along the others).
+:math:`S = P^{-T} M` maps cell integrals to dual cell integrals at the
+order of the stencils, and :math:`M` applied to cell integrals gives the
+norm-weighted values described above, :math:`P^T` applied to dual cell
+integrals. The collocation star's ``CrossPaired`` variant is that
+:math:`S`, with the pairing as :cpp:class:`declib::CrossPairing`; see
+:doc:`../theory/hodge-star-constructions`.
 
 **Accuracy.** Measured on bounded grids (``tests/test_sbp_star.cpp``, max
 norm, relative errors, two grids from 16 or 18 cells per axis):
@@ -1765,6 +1776,48 @@ the rate; 3D from its ``DISABLED_Rates3D`` test, 12 to 24 cells):
 ``Collocated`` is about twice as large on periodic grids, from its damping;
 at walls the three are close. ``Averaged`` stays the default: it is the
 summation-by-parts star without cross terms and the smallest stencil.
+
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with collocation
+options is, on each boundary face :math:`F`, the mass form
+:math:`G_F^T H_F T_F G_F` of the star above with :math:`F` as an
+:math:`(n-1)`-dimensional grid of its own: the maps :math:`S` of the tables
+along the tangential axes the boundary cell spans, the vertex norm along the
+others, and the coefficients :math:`\kappa = \sqrt{g_F}\,(g_F^{-1})^{(k)}`
+of the surface metric :math:`g_F = J_F^T J_F` at the staggered points of the
+face, joined by the metric stencil of the options. It is summed over the
+faces a cell lies in, sparse, symmetric and positive definite from
+primal-hosted boundary forms, and the dual-hosted direction is its inverse
+(CG with Jacobi). In 1D it is the diagonal ratio of the measures. Both
+variants give this mass form, so its dual cochains are pairing-weighted
+values, the natural data the ``Mass`` variant reads. Without cross terms it
+equals the ``Sbp`` boundary star entry by entry
+(``tests/test_collocation_boundary.cpp``, rectilinear grids and orthogonal
+maps, both layouts, 2D and 3D). On a 2D map with curved sides the perimeter
+:math:`\langle 1, \star_\partial 1\rangle_\partial` and the boundary energy
+of the de Rham map of a smooth function converge to their Gauss quadratures
+at
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Layout, order
+     - Perimeter
+     - Energy
+   * - ``UniformPrimal``, 4
+     - 4.97
+     - 4.43
+   * - ``UniformPrimal``, 6
+     - 6.76
+     - 6.03
+   * - ``UniformDual``, 4
+     - 4.72
+     - 6.14
+   * - ``UniformDual``, 6
+     - 6.79
+     - 5.77
+
+(the three stencils agree in 2D, where a face carries one component).
 
 .. code-block:: cpp
 

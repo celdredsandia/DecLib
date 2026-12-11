@@ -83,7 +83,9 @@ Implemented and tested on CPU (OpenMP backend):
   eigenvalues on skewed periodic maps. Walls on both uniform layouts: the
   summation-by-parts closures (wall rows of order 2 and 3, Neumann problems
   3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the
-  natural data of its result, edges and corners of the box included.
+  natural data of its result, edges and corners of the box included. A
+  boundary star (face mass matrices with the surface metric) and a
+  comparison with the MGD stars on the theory page.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive

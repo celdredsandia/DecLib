@@ -729,6 +729,19 @@ Each step is its own pull request on a new branch, started on Chris's go:
      3.85 at 16 to 32 cells, 5.72 to 5.93 at 32 to 64).
 5. **Boundary star, fast paths, wrap-up.** G.1, F.5, the theory page and
    comparison tables, the `Sbp` docs (G.4), `TODO.md`; delete this file.
+   Split in two pull requests. **5a, boundary star and docs: done.** As
+   built: `collocation_face_mass` (`src/stag/collocation.cpp`) builds each
+   boundary face as an `(n-1)`-dimensional grid (all ranks; the face is
+   small), `κ` from the surface metric at the staggered points through
+   `grid_jacobian`, and `M_F = G_F^T H_F T_F G_F` with the three stencils;
+   `boundary_mass` sums the faces. Mass form for both variants: the
+   cross-paired face star has values at the ends of a bounded face (box
+   edges and corners) that boundary form spaces cannot hold (open with
+   Chris). Measured: equal to the `Sbp` boundary star without cross terms
+   to 1e-12; perimeter and boundary energy on curved sides 4.4 to 6.8.
+   Next to the MGD cross-paired star (2D 1-forms, 32 cells): errors 25 to
+   40 percent larger, build 2 to 3 times faster with `Averaged`.
+   **5b, fast paths (F.5): to do**, then this file goes.
 
 Steps 3 and 4 are independent of each other once step 2 is in.
 

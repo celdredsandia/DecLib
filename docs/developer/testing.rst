@@ -198,6 +198,15 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_collocation_boundary.cpp``
+   The boundary star of the collocation scheme: equal to the ``Sbp``
+   boundary star entry by entry without cross terms (rectilinear grids and
+   orthogonal maps with walls, both uniform layouts, orders 4 and 6, 2D and
+   3D, every degree); on a bent map with walls, for every metric stencil,
+   symmetric, ``apply`` equal to ``assemble``, positive,
+   the transpose, and :math:`\star_\partial\star_\partial = \pm 1`; the
+   perimeter and the boundary energy of a smooth function converging to
+   their Gauss quadratures at the order (both layouts, orders 4 and 6).
 ``test_collocation_metric.cpp``
    The metric stencils and tensor materials of the collocation star:
    ``MetricStencil::Collocated`` and ``MetricStencil::Split`` with
@@ -213,14 +222,17 @@ machines with fewer cores.
    map equal to the star of its image (periodic and walls, both orientations
    and readings); smooth full and diagonal tensors at the order. A disabled
    test (``CollocationMetric.DISABLED_Rates3D``, run with
-   ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs.
+   ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs, and
+   another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
+   with the MGD cross-paired star on the theory page (error, rate, entries
+   per row, build and apply times).
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
    periodic grids and with walls: the option defaults and names; the type
    errors (orders, ``sparse_from`` dual, a tensor material on 0-forms,
    the shifted layouts, too few cells on periodic and
    bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
-   other options, the boundary star); the ``Mass`` variant equal to
+   other options, the boundary star on a short axis); the ``Mass`` variant equal to
    ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
    orthogonal periodic map (1D–3D, both mappings and orientations, every
    degree); for both variants :math:`\star\star = \pm 1` and the

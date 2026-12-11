@@ -1573,6 +1573,37 @@ def test_collocation_star():
         assert math.log2(walled_error(32, o) / walled_error(64, o)) > 1.7
 
 
+def test_collocation_boundary_star():
+    # The collocation boundary star: equal to the SBP one on a rectilinear grid, sparse,
+    # symmetric and positive on a non-orthogonal map with walls, star star = +-1.
+    topo = dl.StagTopology((12, 10), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    for k in range(2):
+        B = M.boundary_space(k, dl.Orientation.STRAIGHT)
+        A = dl.BoundaryHodgeStar(B, dl.HodgeOptions.collocation(4)).assemble()
+        S = dl.BoundaryHodgeStar(B, dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)).assemble()
+        A.axpy(-1.0, S)
+        assert A.norm() < 1e-12 * S.norm()
+
+    def bent(xi):
+        return np.stack([xi[:, 0] + 0.08 * np.sin(np.pi * xi[:, 1]), xi[:, 1] + 0.12 * np.sin(np.pi * xi[:, 0])], axis=1)
+
+    W = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, bent))
+    for st in dl.MetricStencil:
+        h = dl.HodgeOptions.collocation(4, stencil=st)
+        for k in range(2):
+            B = W.boundary_space(k, dl.Orientation.STRAIGHT)
+            S = dl.BoundaryHodgeStar(B, h)
+            assert not S.is_diagonal
+            A = S.assemble()
+            assert (A - A.transpose()).norm() < 1e-12 * A.norm()
+            x = random_form(B, 5)
+            assert dl.BoundaryTopologicalPairing(B)(x, S(x)) > 0
+            y = dl.BoundaryHodgeStar(S.range, h)(S(x))
+            y.axpy(-(-1) ** (k * (1 - k)), x)
+            assert y.norm("max") < 1e-8
+
+
 def test_collocation_maxwell_eigenvalues():
     # d^T M_2 d u = lambda M_1 u on the skewed periodic map of the unit torus:
     # N^2 + 1 zero eigenvalues (gradients and the two harmonic forms), then
