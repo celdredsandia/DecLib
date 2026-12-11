@@ -738,6 +738,164 @@ reconstructions run on pencils only (F.3 adds the block TVD scheme).
   reconstructed); bounded tracers go through densities and the mixing
   ratio.
 
+## 6. THINC-BVD (step 6)
+
+Schemes: `ReconstructionOptions::bvd` after the best schemes of steps 2-5:
+WENO3-Z, WENO5-Z and WENO-CU6 with the fixed epsilon 1e-40, TENO6 with
+1e-40, WENO-AO (domain-mean epsilon), MC and superbee, MP5 and PPM; the
+steepness beta = 1.6 (Sun, Inaba and Xiao 2016), a scan of beta for
+WENO5-Z, TENO6, MC and MP5, and beta = 2 for those four. Reference:
+WENO7-Z with the tiny coefficient. `run_bvd.sh`, `results/bvd/`, figures
+`spectral-bvd.png`, `jiangshu-p*-bvd.png`, `transport2d-rotation.png`,
+`transport2d-deform.png`; the 2D final fields go to
+`results/bvd/profiles2d/` (not committed).
+
+Each cell takes the THINC face value instead of the rule's where THINC
+gives the smaller cell-wise total boundary variation (both faces of the
+cell, the neighbours' face values from the same candidate, read from the
+pencil shifted one cell upwind). THINC's face value is a convex
+combination of the two neighbours of the upwind cell, so the frozen
+weights are exact (`Bvd.PicardJacobianReproducesTheOperator`). An
+independent 1D NumPy script (WENO5-Z and MC with THINC-BVD, SSP-RK3)
+reproduces the C++ errors on the advected step and on the Jiang-Shu test
+to 3 digits (L1 1.594e-2 against 1.593e-2 at beta 1.6, 1.692e-2 at 2),
+also the blow-up after the domain-mean epsilon below.
+
+### 6.1 Order on smooth data and critical points (`results/bvd/convergence-*.txt`, `critical.txt`)
+
+On resolved smooth data the rule has the smaller boundary variation, so
+BVD gives its base's numbers: periodic 1D/2D rates 3 (WENO3-Z), 5
+(WENO5-Z, WENO-AO, MP5), 6 (CU6, TENO6), 4 (PPM), 2 in the 2-norm (TVD);
+at critical points (Henrick's function) the same errors as the base from
+20 cells on. Next to walls (primal and dual layouts) BVD does not run and
+every variant equals its base. Exceptions: at 10 cells (critical points)
+THINC is picked on under-resolved data (WENO3-Z 5.3e-2 -> 1.3e-1, MC
+1.6e-1 -> 1.3e-1), and on the coarse 3D periodic grids of the convergence
+driver WENO3-Z with BVD has 2.5 times the base's error (rates 1.2
+against 3.4, pre-asymptotic); the order-5 and order-6 bases stay
+unchanged there.
+
+### 6.2 Approximate dispersion relation (`results/bvd/spectral.txt`)
+
+A single resolved Fourier mode keeps the rule for the high-order bases
+(the same phi' to 6 digits). After MC, THINC is picked near the extrema of
+mid waves and removes most of the TVD clipping: dissipation Im phi' at
+kh = 0.88 drops from -0.091 to -0.007 (WENO5-Z: -0.007).
+
+### 6.3 Jiang-Shu combination (`results/bvd/jiangshu-p*.txt`, `beta-p*.txt`)
+
+200 cells, CFL 0.4:
+
+| base | L1, 1 period | with BVD | L1, 10 periods | with BVD | overshoot 10 p., BVD |
+|---|---|---|---|---|---|
+| WENO3-Z | 5.4e-2 | 2.8e-2 | 1.06e-1 | 4.9e-2 | none (base 3 %) |
+| WENO5-Z, 1e-40 | 2.56e-2 | 1.59e-2 | 4.40e-2 | 2.74e-2 | 1.3 % |
+| WENO-CU6, 1e-40 | 1.86e-2 | 1.84e-2 | 3.14e-2 | 3.05e-2 | 0.3 % |
+| TENO6, 1e-40 | 1.87e-2 | 1.82e-2 | 3.03e-2 | 3.00e-2 | none |
+| WENO-AO (domain eps) | 2.67e-2 | 2.01e-2 | 4.76e-2 | 9.6e-2 | **152 %** |
+| MC | 5.5e-2 | 3.8e-2 | 1.48e-1 | 7.3e-2 | none |
+| superbee | 2.70e-2 | 2.85e-2 | 3.99e-2 | 4.09e-2 | none |
+| MP5 | 2.18e-2 | 1.47e-2 | 3.67e-2 | 2.27e-2 | 0.08 % |
+| PPM | 2.65e-2 | 2.65e-2 | 5.48e-2 | 4.90e-2 | 0.04 % |
+| WENO7-Z, tiny (ref.) | 1.89e-2 | | 3.09e-2 | | |
+
+The gain comes from the square wave: where BVD keeps its edges within
+one intermediate cell, Linf drops from about 0.4 to 0.16-0.26. It is
+large where the base smears a jump over several cells (WENO3-Z, WENO5-Z,
+MC, MP5: 30-55 %) and small where the base already keeps it within about
+two cells (TENO6, CU6, PPM; superbee is compressive itself).
+MP5 with BVD is the best scheme at beta = 1.6 (10 periods 2.27e-2,
+against WENO7-Z's 3.09e-2).
+
+**Steepness.** The result depends on beta in a sharply non-monotone way
+(`beta-p*.txt`, L1 at 10 periods):
+
+| beta | 1.2 | 1.4 | 1.6 | 1.8 | 2.0 | 2.2 | 2.5 | 3.0 |
+|---|---|---|---|---|---|---|---|---|
+| WENO5-Z | 3.0e-2 | 2.9e-2 | 2.7e-2 | 2.7e-2 | 2.7e-2 | 2.5e-2 | 2.6e-2 | 3.3e-2 (13 % over) |
+| TENO6 | 3.0e-2 | 3.0e-2 | 3.0e-2 | 3.0e-2 | **1.8e-2** | 3.0e-2 | 3.0e-2 | 3.0e-2 |
+| MC | 4.3e-2 | 6.0e-2 | 7.3e-2 | 9.0e-2 | 8.9e-2 | 8.9e-2 | 1.0e-1 | 1.0e-1 |
+| MP5 | 2.9e-2 | 2.4e-2 | **2.3e-2** | 3.7e-2 | 3.7e-2 | 3.7e-2 | 3.7e-2 | 3.7e-2 |
+
+The edges of the square wave either lock into a sharp travelling profile
+or not, and which happens depends on beta, the base and the CFL number;
+the NumPy script shows the same. A single beta is not robust; the
+multi-stage selection of Deng, Shimizu and Xiao (2018, P_n T_m-BVD, two
+steepnesses) is the published remedy and is not built.
+
+**Domain-mean epsilon.** BVD amplifies the small wiggles a rule leaves
+next to discontinuities when the domain-mean epsilon treats them as
+smooth: after 10 periods WENO5 (JS) overshoots by 52 % (3.5 % without
+BVD), WENO5-Z by 39 % (4 %), WENO-AO by 152 % (5 %). With the fixed epsilon
+or the MP clip it is bounded and accurate (WENO-AO with 1e-40: 2.44e-2,
+no overshoot; WENO-AO-MP: 2.31e-2). So BVD needs a fixed epsilon, the MP
+clip or a limited reconstruction (stated in the docs; candidates for a
+check in step 9).
+
+### 6.4 2D transport (J.4)
+
+100 x 100 cells, SSP-RK3 at CFL 0.4, one period.
+
+**Solid-body rotation, density (`rotation-density.txt`):**
+
+| scheme | L1 | with BVD | range with BVD |
+|---|---|---|---|
+| WENO3-Z | 0.305 | 0.101 | [-1.0e-3, 1.000] |
+| WENO5-Z, 1e-40 | 0.152 | 0.097 | [-6.6e-4, 1.060] |
+| WENO-CU6, 1e-40 | 0.104 | 0.103 | [-0.121, 1.128] |
+| TENO6, 1e-40 | 0.104 | 0.100 | [-0.141, 1.159] |
+| WENO-AO | 0.145 | 0.123 | [-0.027, 1.046] |
+| MC | 0.281 | 0.122 | [0, 1.000] |
+| superbee | 0.145 | 0.105 | [0, 1.000] |
+| MP5 | 0.116 | 0.114 | [-1.8e-4, 1.043] |
+| PPM | 0.154 | 0.146 | [-4.5e-3, 1.006] |
+| WENO5-Z, beta 2 | | 0.085 | [-0.179, 1.037] |
+| TENO6, beta 2 | | 0.081 | [-0.151, 1.214] |
+| WENO7-Z, tiny (ref.) | 0.116 | | |
+
+In 2D BVD helps every base that smears (WENO3-Z three times, MC 2.3
+times, WENO5-Z 1.6 times, superbee 1.4 times) and keeps the TVD schemes
+in range; WENO3-Z and WENO5-Z with BVD beat WENO7-Z. beta = 2 lowers L1
+further but undershoots by 15-18 %.
+
+**Swirling deformation (`deform-density.txt`):** L1 0.192 -> 0.127
+(WENO5-Z), 0.328 -> 0.153 (WENO3-Z), 0.290 -> 0.167 (MC), 0.200 -> 0.156
+(superbee), 0.150 -> 0.142 (MP5), 0.129 -> 0.118 (TENO6), 0.181 -> 0.172
+(PPM). Mixing (l_r / l_u / l_o) stays close to the base for the order-5
+and order-6 schemes (WENO5-Z 1.0e-4 / 8.6e-6 / 1.1e-10); WENO3-Z with BVD
+unmixes four times more than without (l_u 6.0e-4), superbee keeps its
+unmixing (1.2e-3), and PPM with BVD lowers its real mixing (7.2e-5 -> 6.0e-5).
+
+**Mixing ratio** (`rotation-ratio.txt`, `deform-ratio.txt`): with
+`FaceBound::Positive` alone the ratio leaves [0, 1] by more with BVD
+(rho and s are compressed separately: MC max 1.16 against 1.01, WENO5-Z
+1.10 against 1.005); with `MixingRatio` every variant keeps q in [0, 1],
+and BVD lowers L1 for WENO5-Z (0.219 -> 0.207) and MC (0.286 -> 0.211),
+not for MP5 or TENO6.
+
+**0-forms** (`rotation-scalar.txt`): BVD acts on d f, so it does not bound
+f either, and with MC it overshoots by 23 % (4 % without); WENO5-Z with
+BVD loses the near-boundedness of the fixed epsilon (max 1.033).
+
+**1-form** (smooth, `rotation-oneform.txt`): BVD lowers the errors by at
+most 8 % (PPM 2.56e-2 -> 2.35e-2; WENO5-Z, TENO6, MP5 1-3 %, MC 5 %): THINC
+is rarely picked on the smooth hump.
+
+### 6.5 Summary for the later steps
+
+- BVD keeps every base's order and is cheap in code (one candidate, frozen
+  weights). With a fixed epsilon, the MP clip or a limiter it is the
+  largest single improvement on discontinuities so far for schemes that
+  smear (WENO5-Z + BVD and WENO3-Z + BVD beat WENO7-Z in 2D; MP5 + BVD is
+  the best 1D scheme at the default beta).
+- It must not follow the domain-mean epsilon (blow-up over long runs):
+  step 9 should either make it require a fixed epsilon / MP clip, or
+  document it as a hard rule.
+- One steepness is fragile (results jump with beta); P_n T_m-BVD with
+  two steepnesses would be the next thing to try if BVD becomes a default.
+- No gain for TENO6, WENO-CU6 and PPM at beta 1.6; superbee + BVD helps in
+  2D only.
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

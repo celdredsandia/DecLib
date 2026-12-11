@@ -1146,6 +1146,133 @@ the mixing ratio, the TVD limiters included. For 0-forms
                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, monotonicity_preserving=True))
    assert s.name == "extrusion-weno5-z-mp-positive"
 
+Boundary variation diminishing (THINC-BVD)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``ReconstructionOptions::bvd`` (Sun, Inaba and Xiao 2016; Deng, Shimizu
+and Xiao 2018) adds a second candidate after the rule of ``WENO`` (orders
+3, 5 and 6), ``TENO`` (orders 5 and 6), ``AdaptiveOrder``, ``Limited``,
+``MP5`` or ``PPM``: the THINC (hyperbolic tangent) reconstruction. Where
+the cells :math:`a_{-1}, a_0, a_1` around the upwind cell are strictly
+monotone, THINC fits
+
+.. math::
+
+   q(x) = q_{\min} + \frac{\Delta q}{2}\left(1 + \theta \tanh\big(\beta (x - x_d)\big)\right),
+   \qquad x \in [0, 1] \text{ across the cell},
+
+with :math:`q_{\min} = \min(a_{-1}, a_1)`, :math:`\Delta q = |a_1 - a_{-1}|`,
+:math:`\theta = \operatorname{sign}(a_1 - a_{-1})`, :math:`\beta` =
+``ReconstructionOptions::thinc_beta`` (1.6) and the jump position
+:math:`x_d` set by the cell average :math:`a_0`; elsewhere it gives
+:math:`a_0`. Its face value is a convex combination :math:`(1 - r)\,
+q_{\min} + r\, q_{\max}` of the two neighbours. Each cell then takes the
+candidate with the smaller total boundary variation
+
+.. math::
+
+   \mathrm{TBV}_i = |q^L_{i-1/2} - q^R_{i-1/2}| + |q^L_{i+1/2} - q^R_{i+1/2}|,
+
+with the face values of the cell and of both neighbours from the same
+candidate. The selection and :math:`r` are frozen in the linearization,
+so the linearization applied to the form gives the operator. The
+neighbours' face values read three cells either side of the upwind cell:
+the stencil width is at least 4, the rules that read three cells upwind
+(WENO7, TENO7, TENO8) throw ``Error``, and BVD runs where the cells -3..3
+are uniform and inside the domain; next to walls and on irregular cells
+the rule's value stands. Pencil stencils only (``TypeError`` otherwise).
+``FaceBound``, ``MixingRatio`` and the MP clip of the family apply as
+before (the clip before the selection, the bounds after it).
+
+Where the rule is exact its boundary variation is zero, so THINC is never
+picked on lines, and on resolved smooth data the rule wins: BVD keeps the
+order of its base on every layout (``FINDINGS.md`` section 6). Measured
+(1D Jiang–Shu combination at 200 cells and CFL 0.4; 2D solid-body rotation
+of LeVeque's slotted cylinder, cone and hump at 100 x 100 cells):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 16 16 18 20
+
+   * - Base (L1 without -> with BVD)
+     - 1 period
+     - 10 periods
+     - 2D rotation
+     - 2D range with BVD
+   * - WENO3-Z
+     - 5.4e-2 -> 2.8e-2
+     - 1.1e-1 -> 4.9e-2
+     - 0.31 -> 0.101
+     - [-0.001, 1.000]
+   * - WENO5-Z, :math:`\epsilon = 10^{-40}`
+     - 2.6e-2 -> 1.6e-2
+     - 4.4e-2 -> 2.7e-2
+     - 0.152 -> 0.097
+     - [-0.0007, 1.06]
+   * - TENO6, :math:`\epsilon = 10^{-40}`
+     - 1.9e-2 -> 1.8e-2
+     - 3.0e-2 -> 3.0e-2
+     - 0.104 -> 0.100
+     - [-0.14, 1.16]
+   * - Limited, MC
+     - 5.5e-2 -> 3.8e-2
+     - 1.5e-1 -> 7.3e-2
+     - 0.28 -> 0.122
+     - [0, 1.000]
+   * - Limited, superbee
+     - 2.7e-2 -> 2.9e-2
+     - 4.0e-2 -> 4.1e-2
+     - 0.145 -> 0.105
+     - [0, 1.000]
+   * - MP5
+     - 2.2e-2 -> 1.5e-2
+     - 3.7e-2 -> 2.3e-2
+     - 0.116 -> 0.114
+     - [-0.0002, 1.04]
+   * - PPM
+     - 2.7e-2 -> 2.6e-2
+     - 5.5e-2 -> 4.9e-2
+     - 0.154 -> 0.146
+     - [-0.005, 1.006]
+
+BVD helps most where the base smears a discontinuity over several cells
+(WENO3-Z, WENO5-Z, MC, MP5); TENO6, WENO-CU6 and PPM already keep it
+within about two cells and change little at :math:`\beta = 1.6`. The
+gains depend on :math:`\beta` in a sharply non-monotone way (on the
+Jiang–Shu square wave, TENO6 gains 40 % at :math:`\beta = 2` and nothing
+at 1.8 or 2.2; MP5 gains at 1.4–1.6 only), and :math:`\beta = 2` gives
+18 % undershoots in 2D, so the default stays at 1.6. BVD does not cure a
+base that oscillates: after the domain-mean epsilon (the default of the
+families) the THINC face values amplify the small wiggles the rule leaves
+next to discontinuities (WENO5 with Jiang–Shu weights overshoots by 52 %
+after ten periods, against 3.5 % without BVD); use it with a fixed
+epsilon (``EpsilonScale::Fixed``), the MP clip, or a limited
+reconstruction. On under-resolved smooth data (3D grids of 8–16 cells per
+wavelength) THINC can win the selection and raise the error of WENO3-Z
+2.5 times. With the TVD limiters the selection keeps the range to
+round-off.
+
+.. code-block:: cpp
+
+   // WENO5-Z with a fixed epsilon and THINC-BVD.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.order = 5;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;
+   o.recon.bvd = true;
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-bvd-eps1e-40", width 4
+   auto m = ExtrusionScheme::mp5()->options();
+   m.recon.bvd = true;                  // "extrusion-mp5-bvd"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+       5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED, bvd=True))
+   assert s.name == "extrusion-weno5-z-bvd-eps1e-40" and s.stencil_width == 4
+   m = dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(bvd=True))
+   assert m.name == "extrusion-mp5-bvd"
+
 Vector fields
 ~~~~~~~~~~~~~
 

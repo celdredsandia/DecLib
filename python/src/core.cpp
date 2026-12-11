@@ -691,6 +691,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else if (key == "lo") o.recon.linear_weight_low = value;
             else if (key == "mp") o.recon.monotonicity_preserving = true;
             else if (key == "alpha") o.recon.mp_alpha = value;
+            else if (key == "bvd") o.recon.bvd = true;
+            else if (key == "beta") o.recon.thinc_beta = value;
             else if (key == "eps") {
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
@@ -698,8 +700,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else throw py::value_error("unknown reconstruction family option " + parts[i]);
         }
     }
-    else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm") {
-        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee), "mp5[:alpha=<alpha>]" or "ppm".
+    else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm" || s.rfind("ppm:", 0) == 0) {
+        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
@@ -722,6 +724,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
         else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
         for (std::size_t i = first; i < parts.size(); ++i) {
             if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
+            else if (parts[i] == "bvd") o.recon.bvd = true;
+            else if (parts[i].rfind("beta=", 0) == 0) o.recon.thinc_beta = std::stod(parts[i].substr(5));
             else throw py::value_error("unknown limited reconstruction option " + parts[i]);
         }
     }

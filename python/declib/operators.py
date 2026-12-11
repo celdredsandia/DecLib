@@ -1215,6 +1215,16 @@ class ReconstructionOptions:
         interval of MP5. See :cpp:member:`declib::ReconstructionOptions::monotonicity_preserving`.
     mp_alpha : float
         :math:`\\alpha > 0` of the monotonicity-preserving interval (MP5 and the MP clip).
+    bvd : bool
+        THINC-BVD (Sun, Inaba and Xiao 2016): at each cell, take the THINC face values instead of the
+        rule's when they give the smaller total boundary variation at the cell's two faces. Families up to
+        order 6 and the limited reconstructions; reads three cells on each side (``stencil_width`` 4); only
+        on uniform cells away from walls, elsewhere the rule's value stands. Use it with
+        :attr:`EpsilonScale.FIXED`, the MP clip or a limited reconstruction: after the domain-mean epsilon
+        it amplifies the rule's small oscillations next to discontinuities. See
+        :cpp:member:`declib::ReconstructionOptions::bvd`.
+    thinc_beta : float
+        Steepness :math:`\\beta > 0` of the THINC function (``bvd`` only).
     """
 
     def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
@@ -1224,7 +1234,8 @@ class ReconstructionOptions:
                  teno_steepness: float = 4.0, adaptive_cutoff: bool = False,
                  adaptive: AdaptiveOrderScheme = AdaptiveOrderScheme.WENO_AO, linear_weight_high: float = 0.0,
                  linear_weight_low: float = 0.0, limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL,
-                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0):
+                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0, bvd: bool = False,
+                 thinc_beta: float = 1.6):
         if order not in (3, 5, 6, 7, 8):
             raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 7, 8 (TENO) "
                              "and 5 (adaptive order)")
@@ -1256,6 +1267,10 @@ class ReconstructionOptions:
             raise ValueError("linear_weight_low must be in [0, 1)")
         if not mp_alpha > 0:
             raise ValueError("mp_alpha must be positive")
+        if not thinc_beta > 0:
+            raise ValueError("thinc_beta must be positive")
+        if thinc_beta != 1.6 and not bvd:
+            raise ValueError("thinc_beta applies to bvd only")
         self.order = order
         self.weights = weights
         self.z_power = z_power
@@ -1274,6 +1289,8 @@ class ReconstructionOptions:
         self.limiter = limiter
         self.monotonicity_preserving = monotonicity_preserving
         self.mp_alpha = mp_alpha
+        self.bvd = bvd
+        self.thinc_beta = thinc_beta
 
     def _teno_options(self) -> bool:
         return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
@@ -1344,6 +1361,7 @@ class ReconstructionOptions:
             s += "-mp"
         if self.mp_alpha != 4:
             s += f"-alpha{self.mp_alpha:g}"
+        s += self._bvd_name()
         if self.gamma_constant != 0:
             s += f"-c{self.gamma_constant:g}"
         if self.gamma_power != 0:
@@ -1384,9 +1402,16 @@ class ReconstructionOptions:
             s += ":mp"
         if self.mp_alpha != 4:
             s += f":alpha={self.mp_alpha!r}"
+        s += self._bvd_spec()
         if self.epsilon_scale == EpsilonScale.FIXED:
             s += f":eps={self.fixed_epsilon!r}"
         return s
+
+    def _bvd_name(self) -> str:
+        return ("-bvd" if self.bvd else "") + (f"-beta{self.thinc_beta:g}" if self.thinc_beta != 1.6 else "")
+
+    def _bvd_spec(self) -> str:
+        return (":bvd" if self.bvd else "") + (f":beta={self.thinc_beta!r}" if self.thinc_beta != 1.6 else "")
 
     def __repr__(self) -> str:
         return (f"ReconstructionOptions(order={self.order}, weights={self.weights}, z_power={self.z_power}, "
@@ -1394,7 +1419,7 @@ class ReconstructionOptions:
                 f"fixed_epsilon={self.fixed_epsilon}, gamma_constant={self.gamma_constant}, "
                 f"gamma_power={self.gamma_power}, teno_cutoff={self.teno_cutoff}, "
                 f"teno_cutoff_kind={self.teno_cutoff_kind}, teno_steepness={self.teno_steepness}, "
-                f"adaptive_cutoff={self.adaptive_cutoff})")
+                f"adaptive_cutoff={self.adaptive_cutoff}, bvd={self.bvd}, thinc_beta={self.thinc_beta})")
 
 
 class ExtrusionStencil(enum.Enum):
@@ -1532,6 +1557,14 @@ class ExtrusionScheme:
         if recon.mp_alpha != 4 and not (reconstruction == Reconstruction.MP5 or (
                 reconstruction in _FAMILIES and recon.monotonicity_preserving)):
             raise ValueError("mp_alpha applies to Reconstruction.MP5 and the MP clip only")
+        if recon.bvd and reconstruction not in _FAMILIES and reconstruction not in _LIMITED:
+            raise ValueError("bvd applies to the WENO, TENO and adaptive-order families and the limited "
+                             "reconstructions")
+        if recon.bvd and reconstruction in (Reconstruction.WENO, Reconstruction.TENO) and recon.order > 6:
+            raise ValueError("bvd needs a rule that reads at most two cells upwind (WENO up to order 6, TENO "
+                             "up to order 6)")
+        if recon.bvd and stencil != ExtrusionStencil.PENCIL:
+            raise TypeError("bvd runs on pencil stencils only")
         if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL:
             raise TypeError("the limited reconstructions run on pencil stencils only")
         if stencil != ExtrusionStencil.PENCIL:
@@ -1576,19 +1609,23 @@ class ExtrusionScheme:
         if self.reconstruction in _FAMILIES:
             return self.recon._name(_FAMILIES[self.reconstruction])
         if self.reconstruction == Reconstruction.LIMITED:
-            return "limited-" + self.recon.limiter.value.replace("_", "-")
-        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
-            return f"mp5-alpha{self.recon.mp_alpha:g}"
-        return self.reconstruction.value
+            s = "limited-" + self.recon.limiter.value.replace("_", "-")
+        elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            s = f"mp5-alpha{self.recon.mp_alpha:g}"
+        else:
+            s = self.reconstruction.value
+        return s + self.recon._bvd_name() if self.reconstruction in _LIMITED else s
 
     def _recon_spec(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._spec(_FAMILIES[self.reconstruction])
         if self.reconstruction == Reconstruction.LIMITED:
-            return "limited:" + self.recon.limiter.value
-        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
-            return f"mp5:alpha={self.recon.mp_alpha!r}"
-        return self.reconstruction.value
+            s = "limited:" + self.recon.limiter.value
+        elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            s = f"mp5:alpha={self.recon.mp_alpha!r}"
+        else:
+            s = self.reconstruction.value
+        return s + self.recon._bvd_spec() if self.reconstruction in _LIMITED else s
 
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
@@ -1611,6 +1648,8 @@ class ExtrusionScheme:
             recon = 3
         if self.reconstruction in _FAMILIES and self.recon.monotonicity_preserving:
             recon = max(recon, 3)
+        if self.recon.bvd:
+            recon = max(recon, 4)
         if self.stencil == ExtrusionStencil.BLOCK:
             recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
         if self.stencil == ExtrusionStencil.DIRECTIONAL:
