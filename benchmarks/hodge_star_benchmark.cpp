@@ -9,8 +9,9 @@
 //   -N 16           cells per axis
 //   -k 0            form degree
 //   -order 4        order of the star
-//   -scheme galerkin   galerkin | highorder | diagonal
-//   -variant mass   mass | cross (Galerkin)
+//   -scheme galerkin   galerkin | highorder | diagonal | collocation
+//   -variant mass   mass | cross (Galerkin and collocation)
+//   -stencil averaged  averaged | collocated | split (collocation)
 //   -geom rect      rect (rectilinear) | wavy (smooth non-orthogonal map)
 //   -periodic 0     periodic axes
 //   -mf 0           matrix-free Galerkin mass matrix (HodgeOptions::matrix_free;
@@ -83,10 +84,19 @@ int main(int argc, char** argv)
         const auto M = n == 1   ? box<1>(N, periodic, wavy, sw)
                        : n == 2 ? box<2>(N, periodic, wavy, sw)
                                 : box<3>(N, periodic, wavy, sw);
-        HodgeOptions h = scheme == "highorder" ? HodgeOptions::high_order(order)
-                         : scheme == "diagonal" ? HodgeOptions(HodgeScheme::Diagonal)
-                                                : HodgeOptions::mgd(order, variant == "cross" ? GalerkinVariant::CrossPaired
-                                                                                              : GalerkinVariant::Mass);
+        const std::string stencil = get_string("-stencil", "averaged");
+        const MetricStencil ms = stencil == "split"        ? MetricStencil::Split
+                                 : stencil == "collocated" ? MetricStencil::Collocated
+                                                           : MetricStencil::Averaged;
+        HodgeOptions h = scheme == "highorder"     ? HodgeOptions::high_order(order)
+                         : scheme == "diagonal"    ? HodgeOptions(HodgeScheme::Diagonal)
+                         : scheme == "collocation" ? HodgeOptions::collocation(order,
+                                                                               variant == "mass"
+                                                                                   ? CollocationVariant::Mass
+                                                                                   : CollocationVariant::CrossPaired,
+                                                                               ms)
+                                                   : HodgeOptions::mgd(order, variant == "cross" ? GalerkinVariant::CrossPaired
+                                                                                                 : GalerkinVariant::Mass);
         h.matrix_free = mf;
         const auto V = M->space(k, Orientation::Straight);
         Form x = V->zeros();

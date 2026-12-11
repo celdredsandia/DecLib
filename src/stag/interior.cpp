@@ -778,6 +778,275 @@ KOKKOS_INLINE_FUNCTION void recon_side_cand(const IxGrid& g, Scalar eps, const I
     }
 }
 
+// Limited reconstructions (ReconLimited, ReconMP5, ReconPPM and the MP clip
+// of the families, IxGrid::mp): face values built from linear forms over the
+// cells -2..2 of the upwind side (offsets counted downwind) by selections
+// (minmod, median, min, max) and by products with frozen ratios. A form
+// carries its weights and its value; the value is always the weights applied
+// to the cell values, so the weights are the lam of the face and the Picard
+// linearization freezes the branches and the ratios.
+struct LimForm {
+    Scalar w[5] = {};
+    Scalar val = 0;
+};
+
+KOKKOS_INLINE_FUNCTION LimForm lf_cell(const Scalar* v5, int j)
+{
+    LimForm f;
+    f.w[j + 2] = 1;
+    f.val = v5[j + 2];
+    return f;
+}
+
+// a * x + b * y.
+KOKKOS_INLINE_FUNCTION LimForm lf_comb(Scalar a, const LimForm& x, Scalar b, const LimForm& y)
+{
+    LimForm f;
+    for (int q = 0; q < 5; ++q) f.w[q] = a * x.w[q] + b * y.w[q];
+    f.val = a * x.val + b * y.val;
+    return f;
+}
+
+KOKKOS_INLINE_FUNCTION LimForm lf_scale(Scalar a, const LimForm& x) { return lf_comb(a, x, Scalar(0), x); }
+
+// The argument of smallest magnitude if all have the same sign, else zero.
+KOKKOS_INLINE_FUNCTION LimForm lf_minmod(const LimForm* x, int m)
+{
+    bool pos = true, neg = true;
+    int k = 0;
+    for (int i = 0; i < m; ++i) {
+        pos = pos && x[i].val > 0;
+        neg = neg && x[i].val < 0;
+        if (Kokkos::abs(x[i].val) < Kokkos::abs(x[k].val)) k = i;
+    }
+    return pos || neg ? x[k] : LimForm{};
+}
+
+KOKKOS_INLINE_FUNCTION LimForm lf_minmod2(const LimForm& a, const LimForm& b)
+{
+    const LimForm x[2] = {a, b};
+    return lf_minmod(x, 2);
+}
+
+KOKKOS_INLINE_FUNCTION const LimForm& lf_min(const LimForm& a, const LimForm& b) { return b.val < a.val ? b : a; }
+KOKKOS_INLINE_FUNCTION const LimForm& lf_max(const LimForm& a, const LimForm& b) { return b.val > a.val ? b : a; }
+
+// The median of x, lo and hi for lo <= hi: x clipped into [lo, hi].
+KOKKOS_INLINE_FUNCTION LimForm lf_clip(const LimForm& x, const LimForm& lo, const LimForm& hi, bool& clipped)
+{
+    clipped = true;
+    if (x.val < lo.val) return lo;
+    if (x.val > hi.val) return hi;
+    clipped = false;
+    return x;
+}
+
+// The limited slope of the cell at offset 0 from the one-sided slopes sm
+// (towards offset -1) and sp (towards offset +1), per unit length.
+KOKKOS_INLINE_FUNCTION LimForm limited_slope(int limiter, const LimForm& sm, const LimForm& sp)
+{
+    switch (limiter) {
+    case SlopeMinmod: return lf_minmod2(sm, sp);
+    case SlopeVanLeer: {
+        // 2 sm sp / (sm + sp), with the ratio 2 sp / (sm + sp) frozen.
+        if (!(sm.val * sp.val > 0)) return LimForm{};
+        return lf_scale(Scalar(2) * sp.val / (sm.val + sp.val), sm);
+    }
+    case SlopeKoren: {
+        // phi(r) sm with phi(r) = max(0, min(2 r, (1 + 2 r) / 3, 2)), r = sp / sm.
+        const LimForm x[3] = {lf_scale(2, sp), lf_comb(Scalar(1) / 3, sm, Scalar(2) / 3, sp), lf_scale(2, sm)};
+        return lf_minmod(x, 3);
+    }
+    case SlopeSuperbee: {
+        const LimForm a = lf_minmod2(lf_scale(2, sm), sp), b = lf_minmod2(sm, lf_scale(2, sp));
+        return Kokkos::abs(b.val) > Kokkos::abs(a.val) ? b : a;
+    }
+    default: { // SlopeMC
+        const LimForm x[3] = {lf_scale(2, sm), lf_comb(Scalar(0.5), sm, Scalar(0.5), sp), lf_scale(2, sp)};
+        return lf_minmod(x, 3);
+    }
+    }
+}
+
+// Writes the form f (over offsets -2..2) into lam.
+KOKKOS_INLINE_FUNCTION void lf_store(const LimForm& f, bool right, Scalar* lam)
+{
+    for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+    for (int j = -2; j <= 2; ++j) lam[right ? ix_right - j : ix_left + j] = f.w[j + 2];
+}
+
+// The TVD (MUSCL) reconstruction v_0 + (x_f - x_0) s with the limited slope s
+// of the cell centres x_j (unit cells on uniform grids, the actual extents on
+// irregular cells): second order, exact for linear data. Next to a wall
+// that leaves only one of the cells -1 and 1, the slope towards it is the
+// slope of the cell (the one-sided linear extrapolation, as the WENO3
+// candidate that remains there); the upwind value if neither is usable.
+KOKKOS_INLINE_FUNCTION void recon_side_limited(int limiter, const IxCell& cell, bool right, Scalar* lam)
+{
+    const unsigned valid = cell.valid, ext = cell.ext;
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
+    auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
+    for (int m = 0; m < ix_slots; ++m) lam[m] = 0;
+    const bool okm = ok(-1), okp = ok(1);
+    if (!ok(0) || !(okm || okp)) {
+        lam[S(0)] = 1;
+        return;
+    }
+    Scalar v5[5] = {};
+    for (int j = -1; j <= 1; ++j)
+        if (j == 0 || (j < 0 ? okm : okp)) v5[j + 2] = cell.v[S(j)];
+    // Signed positions along the downwind direction.
+    Real x[3], xf;
+    if (cell.irregular) {
+        const Real sgn = right ? -1 : 1;
+        for (int j = -1; j <= 1; ++j) x[j + 1] = sgn * Real(0.5) * (cell.lo[S(j)] + cell.hi[S(j)]);
+        xf = sgn * cell.xf;
+    }
+    else {
+        for (int j = -1; j <= 1; ++j) x[j + 1] = j;
+        xf = Real(0.5);
+    }
+    const LimForm vm = lf_cell(v5, -1), v0 = lf_cell(v5, 0), vp = lf_cell(v5, 1);
+    const LimForm sm = okm ? lf_scale(Scalar(1) / (x[1] - x[0]), lf_comb(1, v0, -1, vm)) : LimForm{};
+    const LimForm sp = okp ? lf_scale(Scalar(1) / (x[2] - x[1]), lf_comb(1, vp, -1, v0)) : LimForm{};
+    const LimForm s = okm && okp ? limited_slope(limiter, sm, sp) : okm ? sm : sp;
+    lf_store(lf_comb(1, v0, xf - x[1], s), right, lam);
+}
+
+// The monotonicity-preserving interval of Suresh and Huynh (J. Comput. Phys.
+// 136, 1997) for the face value f of the upwind cell (offsets -2..2,
+// uniform cells): f is kept if it lies between v_0 and
+// v_0 + minmod(v_1 - v_0, alpha (v_0 - v_{-1})), else clipped into
+// [f_min, f_max] built from the curvatures d_j = v_{j-1} - 2 v_j + v_{j+1}.
+KOKKOS_INLINE_FUNCTION LimForm mp_limit(const LimForm& f, const Scalar* v5, Real alpha, bool& clipped)
+{
+    clipped = false;
+    const LimForm vm2 = lf_cell(v5, -2), vm = lf_cell(v5, -1), v0 = lf_cell(v5, 0), vp = lf_cell(v5, 1),
+                  vp2 = lf_cell(v5, 2);
+    const LimForm f_mp = lf_comb(1, v0, 1, lf_minmod2(lf_comb(1, vp, -1, v0), lf_scale(alpha, lf_comb(1, v0, -1, vm))));
+    if ((f.val - v0.val) * (f.val - f_mp.val) <= 0) return f;
+    auto curv = [](const LimForm& a, const LimForm& b, const LimForm& c) {
+        return lf_comb(1, lf_comb(1, a, -2, b), 1, c);
+    };
+    const LimForm dm = curv(vm2, vm, v0), d0 = curv(vm, v0, vp), dp = curv(v0, vp, vp2);
+    const LimForm xr[4] = {lf_comb(4, d0, -1, dp), lf_comb(4, dp, -1, d0), d0, dp};
+    const LimForm xl[4] = {lf_comb(4, dm, -1, d0), lf_comb(4, d0, -1, dm), dm, d0};
+    const LimForm dm4r = lf_minmod(xr, 4), dm4l = lf_minmod(xl, 4);
+    const LimForm f_ul = lf_comb(1, v0, alpha, lf_comb(1, v0, -1, vm));
+    const LimForm f_av = lf_comb(Scalar(0.5), v0, Scalar(0.5), vp);
+    const LimForm f_md = lf_comb(1, f_av, Scalar(-0.5), dm4r);
+    const LimForm f_lc = lf_comb(1, lf_comb(Scalar(1.5), v0, Scalar(-0.5), vm), Scalar(4) / 3, dm4l);
+    const LimForm f_min = lf_max(lf_min(lf_min(v0, vp), f_md), lf_min(lf_min(v0, f_ul), f_lc));
+    const LimForm f_max = lf_min(lf_max(lf_max(v0, vp), f_md), lf_max(lf_max(v0, f_ul), f_lc));
+    return lf_clip(f, f_min, f_max, clipped);
+}
+
+// The face value of the piecewise parabolic method with the extremum-
+// preserving limiter of Colella and Sekora (J. Comput. Phys. 227, 2008), in
+// the form of McCorquodale and Colella (Commun. Appl. Math. Comput. Sci. 6,
+// 2011), C = 1.25: the right edge value of the limited parabola of the
+// upwind cell (offsets -2..2, uniform cells).
+KOKKOS_INLINE_FUNCTION LimForm ppm_face(const Scalar* v5)
+{
+    const Scalar C = Scalar(1.25);
+    LimForm v[5];
+    for (int j = -2; j <= 2; ++j) v[j + 2] = lf_cell(v5, j);
+    auto V = [&](int j) -> const LimForm& { return v[j + 2]; };
+    auto curv = [](const LimForm& a, const LimForm& b, const LimForm& c) {
+        return lf_comb(1, lf_comb(1, a, -2, b), 1, c);
+    };
+    // sign * min(|x_i|) if all x_i share a sign, else zero (with x_i the
+    // argument chosen: its sign is the common one).
+    auto lim2 = [&](const LimForm* x, const Scalar* c, int m) {
+        bool pos = true, neg = true;
+        int k = 0;
+        for (int i = 0; i < m; ++i) {
+            pos = pos && x[i].val > 0;
+            neg = neg && x[i].val < 0;
+            if (c[i] * Kokkos::abs(x[i].val) < c[k] * Kokkos::abs(x[k].val)) k = i;
+        }
+        return pos || neg ? lf_scale(c[k], x[k]) : LimForm{};
+    };
+    // The interface value between offsets jl and jl + 1, fourth-order
+    // interpolation limited where it leaves the range of its neighbours.
+    auto iface = [&](int jl) {
+        LimForm a = lf_comb(Scalar(7) / 12, lf_comb(1, V(jl), 1, V(jl + 1)), Scalar(-1) / 12,
+                            lf_comb(1, V(jl - 1), 1, V(jl + 2)));
+        if ((a.val - V(jl).val) * (V(jl + 1).val - a.val) < 0) {
+            const LimForm x[3] = {lf_scale(3, curv(V(jl), a, V(jl + 1))), curv(V(jl - 1), V(jl), V(jl + 1)),
+                                  curv(V(jl), V(jl + 1), V(jl + 2))};
+            const Scalar c[3] = {1, C, C};
+            a = lf_comb(Scalar(0.5), lf_comb(1, V(jl), 1, V(jl + 1)), Scalar(-1) / 6, lim2(x, c, 3));
+        }
+        return a;
+    };
+    const LimForm aL = iface(-1), c0 = V(0);
+    LimForm aR = iface(0);
+    const LimForm dR = lf_comb(1, aR, -1, c0), dL = lf_comb(1, aL, -1, c0);
+    if (dR.val * dL.val >= 0 || (V(1).val - c0.val) * (c0.val - V(-1).val) <= 0) {
+        // A local extremum: scale the parabola's deviation by D2lim / D2a.
+        const LimForm d2a = lf_scale(6, curv(aL, c0, aR));
+        const LimForm x[4] = {d2a, curv(V(-2), V(-1), c0), curv(V(-1), c0, V(1)), curv(c0, V(1), V(2))};
+        const Scalar c[4] = {1, C, C, C};
+        const LimForm d2lim = lim2(x, c, 4);
+        const Scalar rho = d2a.val != 0 ? d2lim.val / d2a.val : Scalar(0);
+        return lf_comb(1, c0, rho, dR);
+    }
+    // Monotone: keep the parabola monotone in the cell.
+    if (Kokkos::abs(dR.val) >= 2 * Kokkos::abs(dL.val)) aR = lf_comb(1, c0, -2, dL);
+    return aR;
+}
+
+// ReconMP5 and ReconPPM: on uniform cells with -2..2 usable, the MP5 value
+// (the fifth-order linear value with the MP clip) or the PPM edge value;
+// elsewhere (walls, irregular cells) the TVD value with the MC limiter.
+KOKKOS_INLINE_FUNCTION bool recon_side_mp_ppm(const IxGrid& g, const IxCell& cell, bool right, Scalar* lam)
+{
+    const unsigned valid = cell.valid, ext = cell.ext;
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
+    auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
+    bool full = !cell.irregular;
+    for (int j = -2; j <= 2 && full; ++j) full = ok(j);
+    if (!full) return false;
+    Scalar v5[5];
+    for (int j = -2; j <= 2; ++j) v5[j + 2] = cell.v[S(j)];
+    if (g.kind == ReconPPM) {
+        lf_store(ppm_face(v5), right, lam);
+        return true;
+    }
+    LimForm f;
+    const Scalar c[5] = {Scalar(2) / 60, Scalar(-13) / 60, Scalar(47) / 60, Scalar(27) / 60, Scalar(-3) / 60};
+    for (int q = 0; q < 5; ++q) {
+        f.w[q] = c[q];
+        f.val += c[q] * v5[q];
+    }
+    bool clipped;
+    lf_store(mp_limit(f, v5, g.mp_alpha, clipped), right, lam);
+    return true;
+}
+
+// The MP clip of Balsara and Shu (J. Comput. Phys. 160, 2000) after a family
+// reconstruction lam (IxGrid::mp), on uniform cells with -2..2 usable: lam is
+// kept where its face value lies in the monotonicity-preserving interval,
+// else replaced by the clipped value.
+KOKKOS_INLINE_FUNCTION void mp_clip(const IxGrid& g, const IxCell& cell, bool right, Scalar* lam)
+{
+    const unsigned valid = cell.valid, ext = cell.ext;
+    auto S = [right](int j) { return right ? ix_right - j : ix_left + j; };
+    auto ok = [&](int j) { return ((valid >> S(j)) & 1u) != 0 || (j <= 0 && ((ext >> S(j)) & 1u) != 0); };
+    if (cell.irregular) return;
+    for (int j = -2; j <= 2; ++j)
+        if (!ok(j)) return;
+    Scalar v5[5];
+    for (int j = -2; j <= 2; ++j) v5[j + 2] = cell.v[S(j)];
+    // The family's value (it may read cells beyond -2..2); kept unless clipped.
+    LimForm f;
+    for (int m = 0; m < ix_slots; ++m) f.val += lam[m] * cell.v[m];
+    bool clipped;
+    const LimForm h = mp_limit(f, v5, g.mp_alpha, clipped);
+    if (clipped) lf_store(h, right, lam);
+}
+
 // The adaptive-order and multi-resolution schemes (IxGrid::ao), from the
 // tables of the face (AoTables): a polynomial P_0 of the big stencil -2..2
 // and smaller candidates P_k with positive linear weights g_k summing to 1,
@@ -885,17 +1154,22 @@ KOKKOS_INLINE_FUNCTION void recon_side_ao(const IxGrid& g, Scalar eps, const IxC
 
 KOKKOS_INLINE_FUNCTION void recon_side(const IxGrid& g, Scalar eps, const IxCell& cell, bool right, Scalar* lam)
 {
-    const int kind = g.kind;
-    if (g.ao != AoNone) {
-        recon_side_ao(g, eps, cell, right, lam);
+    int kind = g.kind;
+    if (kind == ReconLimited) {
+        recon_side_limited(g.limiter, cell, right, lam);
         return;
     }
-    if (g.cset != CandNone) {
-        recon_side_cand(g, eps, cell, right, lam);
-        return;
+    if (kind == ReconMP5 || kind == ReconPPM) {
+        if (recon_side_mp_ppm(g, cell, right, lam)) return;
+        // Next to walls and on irregular cells: WENO5 over the usable
+        // substencils (the cell lengths' tables on irregular cells).
+        kind = ReconWeno5;
     }
-    if (kind == ReconWeno) {
-        recon_side_weno(g, eps, cell, right, lam);
+    if (g.ao != AoNone || g.cset != CandNone || kind == ReconWeno) {
+        if (g.ao != AoNone) recon_side_ao(g, eps, cell, right, lam);
+        else if (g.cset != CandNone) recon_side_cand(g, eps, cell, right, lam);
+        else recon_side_weno(g, eps, cell, right, lam);
+        if (g.mp) mp_clip(g, cell, right, lam);
         return;
     }
     if (cell.irregular) {
@@ -4029,6 +4303,15 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     g.teno_smooth = weights.teno_smooth;
     g.teno_s = weights.teno_s;
     g.teno_adaptive = weights.teno_adaptive;
+    g.limiter = weights.limiter;
+    g.mp = family ? weights.mp : 0;
+    g.mp_alpha = weights.mp_alpha;
+    if (weights.mp && !family) throw Error("interior product: the MP clip applies to the reconstruction families");
+    if ((g.mp || kind == ReconMP5) && !(g.mp_alpha > 0)) throw Error("interior product: the MP alpha must be positive");
+    if (kind == ReconLimited && (g.limiter < SlopeMinmod || g.limiter > SlopeSuperbee))
+        throw Error("interior product: unknown slope limiter");
+    if ((kind == ReconLimited || kind == ReconMP5 || kind == ReconPPM) && block)
+        throw TypeError("interior product: the limited reconstructions run on pencil stencils only");
     for (int a = 0; a < 3; ++a)
         g.zplus_lambda[a] = weights.zplus_lambda > 0 ? weights.zplus_lambda
                             : a < n                  ? std::pow(Real(info.N[a]), Real(-2) / 3)
@@ -4054,7 +4337,8 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
         g.slot_lo = std::min(ix_left + cs.blo, ix_right - cs.bhi);
         g.slot_hi = std::max(ix_left + cs.bhi, ix_right - cs.blo);
     } else {
-        const int reach = kind == ReconWeno ? (order + 1) / 2 - 1 : 2;
+        int reach = kind == ReconWeno ? (order + 1) / 2 - 1 : 2;
+        if (g.mp) reach = std::max(reach, 2); // the MP interval reads -2..2
         g.slot_lo = ix_left - reach;
         g.slot_hi = ix_right + reach;
     }

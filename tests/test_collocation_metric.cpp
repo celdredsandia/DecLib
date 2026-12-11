@@ -247,6 +247,51 @@ TEST(CollocationMetric, Identities)
             }
 }
 
+// The factored mass matrix: G^T (H T) G applied (with and without the row
+// signs, and transposed) and its diagonal equal the assembled matrix, for
+// every stencil and degree, periodic and with walls in 2D, periodic in 3D.
+TEST(CollocationMetric, FactoredMassEqualsAssembled)
+{
+    for (bool walls : {false, true})
+        for (int n = 2; n <= 3; ++n)
+            for (int order : {4, 6}) {
+                if (n == 3 && (order == 6 || walls)) continue; // cost
+                const PetscInt N = walls ? cells_for(n, min_cells(test::AxisLayout::UniformPrimal, order), 1)
+                                         : cells_for(n, order + 2, std::max(order / 2 - 1, 1));
+                const auto M = perturbed(n, N, walls, order);
+                for (auto st : {MetricStencil::Averaged, MetricStencil::Collocated, MetricStencil::Split})
+                    for (int k = 0; k <= n; ++k) {
+                        const std::string what = label(walls ? "walls" : "periodic", st, n, Orientation::Straight, k, order);
+                        const auto V = M->space(k, Orientation::Straight);
+                        const auto D = HodgeStar::create(V, colloc(order, st))->range();
+                        detail::CollocationOperators ops(V->dm(), D->dm(), M->geometry(), k, 1, order, st, nullptr,
+                                                          detail::GalerkinProxy::None,
+                                                          detail::CollocationOperators::MassOnly);
+                        for (bool signs : {false, true}) {
+                            Mat A = ops.mass(MATAIJ, signs);
+                            const Form x = rnd(V, 5);
+                            Form y = D->zeros(), z = D->zeros();
+                            ops.mass_apply(x.global_vec(), y.global_vec(), signs, false);
+                            MatMult(A, x.global_vec(), z.global_vec());
+                            z.axpy(-1, y);
+                            EXPECT_LT(z.norm_max(), 1e-12 * y.norm_max()) << what;
+                            const Form w = rnd(D, 6);
+                            Form u = V->zeros(), t = V->zeros();
+                            ops.mass_apply(w.global_vec(), u.global_vec(), signs, true);
+                            MatMultTranspose(A, w.global_vec(), t.global_vec());
+                            t.axpy(-1, u);
+                            EXPECT_LT(t.norm_max(), 1e-12 * u.norm_max()) << what;
+                            Form d = D->zeros(), e = D->zeros();
+                            ops.mass_diagonal(d.global_vec(), signs);
+                            MatGetDiagonal(A, e.global_vec());
+                            e.axpy(-1, d);
+                            EXPECT_LT(e.norm_max(), 1e-12 * d.norm_max()) << what;
+                            MatDestroy(&A);
+                        }
+                    }
+            }
+}
+
 // Positive definite by construction: on the wavy shear where the Averaged
 // check refuses the stars of the middle degrees (a = 1.5 in 2D, 1 in 3D),
 // Collocated and Split build, their mass matrices (without the row signs of
