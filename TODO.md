@@ -515,8 +515,16 @@ correction on pencils (step 3), and the adaptive-order family (WENO-AO(5,3),
 CWENO-Z, WENO-ZQ, 1D multi-resolution WENO), WENO7 with every weight rule
 and TENO7 on pencils (step 4), and the limiters (TVD limited linear with five
 slope limiters, MP5, extremum-preserving PPM, the MP clip after the
-families) with the 2D transport benchmarks in the study driver (step 5);
-the remaining steps add BVD and the block and Jacobian work. Limiter
+families) with the 2D transport benchmarks in the study driver (step 5),
+and THINC-BVD after the families up to order 6 and the limited
+reconstructions (step 6); the remaining steps add the block and Jacobian
+work. BVD choices to confirm: the cell-wise boundary variation of Sun,
+Inaba and Xiao (2016) with one THINC steepness (no P_n T_m multi-stage
+selection of Deng et al. 2018); BVD runs only where the cells -3..3 are
+uniform and inside the domain, the rule's value stands elsewhere (walls,
+irregular cells), and rules that read three cells upwind (WENO7, TENO7,
+TENO8) throw, as the neighbours' face values would need a fifth halo
+layer and a ninth pencil slot. Limiter
 choices to confirm: next to a wall that leaves one neighbour the TVD
 slope is the one-sided slope (linear extrapolation, as the remaining
 WENO3 candidate); MP5 and PPM fall back to WENO5 (Jiang–Shu, usable

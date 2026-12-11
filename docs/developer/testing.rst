@@ -411,6 +411,18 @@ machines with fewer cores.
    linearization applied to the form gives the operator; the linear and
    nonlinear operator contracts on every grid kind; names, stencil widths
    and the errors for unsupported options and stencils.
+``test_bvd.cpp``
+   THINC-BVD after the WENO, TENO, adaptive-order and limited
+   reconstructions: lines stay exact with inflow data on every bounded
+   layout in 1D–3D (THINC is never picked where the rule is exact, the
+   rule stands next to walls and on irregular cells), the base orders hold
+   on smooth periodic data (3, 5, 6, 2 in the 2-norm, 4), an advected step
+   is sharper than with the base alone with the overshoot bound of each
+   base, positivity and mixing-ratio bounds hold under SSP-RK3, the frozen
+   linearization reproduces the operator (also on steps, where THINC is
+   picked), the linear and nonlinear contracts on every grid kind, names,
+   stencil widths and the errors for unsupported rules, stencils and
+   halos.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares

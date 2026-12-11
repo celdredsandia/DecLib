@@ -155,7 +155,9 @@ Implemented and tested on CPU (OpenMP backend):
   adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO,
   limiters (TVD limited linear with minmod, van Leer, MC, Koren and superbee
   slopes, MP5, extremum-preserving PPM, and the monotonicity-preserving clip
-  after any WENO, TENO or adaptive-order rule), its
+  after any WENO, TENO or adaptive-order rule), THINC-BVD (the face values
+  of the THINC function where they give the smaller boundary variation)
+  after any of those rules up to order 6, its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;

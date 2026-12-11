@@ -671,6 +671,68 @@ def test_limited_reconstructions(variant):
         "extrusion-mp5-alpha2"
 
 
+@pytest.mark.parametrize("variant", ["weno5_z", "teno6", "mc", "mp5", "ppm"])
+def test_bvd(variant):
+    # THINC-BVD after a family or a limited reconstruction: the name and the stencil width (4), lines
+    # with inflow values from the same line stay exact (the rule stands next to walls and THINC is
+    # never picked where the rule is exact), the frozen linearization reproduces apply on a step
+    # (where THINC is picked), and the options are checked.
+    opts = dict(bvd=True, thinc_beta=2.0)
+    if variant == "weno5_z":
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, **opts))
+        name = "extrusion-weno5-z-bvd-beta2"
+    elif variant == "teno6":
+        s = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(6, **opts))
+        name = "extrusion-teno6-bvd-beta2"
+    elif variant == "mc":
+        s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, recon=dl.ReconstructionOptions(**opts))
+        name = "extrusion-limited-mc-bvd-beta2"
+    elif variant == "mp5":
+        s = dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(mp_alpha=2.0, **opts))
+        name = "extrusion-mp5-alpha2-bvd-beta2"
+    else:
+        s = dl.ExtrusionScheme(dl.Reconstruction.PPM, recon=dl.ReconstructionOptions(**opts))
+        name = "extrusion-ppm-bvd-beta2"
+    assert s.name == name
+    assert s.stencil_width == 4
+    f = lambda x: 0.3 + 2.0 * x
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    topo = dl.StagTopology((32,), boundary=dl.Boundary.PERIODIC, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.TWISTED)
+    a = V.from_function(lambda x: 1.0 if 0.3 < x < 0.62 else 0.1, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    c = ip(X, a)
+    d = ip.linearization(X, a)(a)
+    d -= c
+    assert d.norm("max") < 1e-12
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(thinc_beta=0.0, bvd=True)
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(thinc_beta=2.0)
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(bvd=True))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z, bvd=True))
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.MP5, stencil=dl.ExtrusionStencil.BLOCK,
+                           recon=dl.ReconstructionOptions(bvd=True))
+
+
 @pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of

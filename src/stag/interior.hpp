@@ -93,6 +93,10 @@ struct WeightParams {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
+    // THINC-BVD after the rule: the selection by boundary variation and the
+    // THINC steepness beta.
+    int bvd = 0;
+    Real thinc_beta = Real(1.6);
 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
@@ -318,10 +322,12 @@ struct IxGrid {
     // Adaptive-order schemes (see WeightParams, AoTables).
     int ao = AoNone;
     Real ao_hi = 0, ao_lo = 0;
-    // Limiters (see WeightParams).
+    // Limiters and BVD (see WeightParams).
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
+    int bvd = 0;
+    Real thinc_beta = Real(1.6);
     // Reconstruction tables (RtEntry), bound per call (device or host).
     // rt_lo[b][s], rt_cnt[b][s] and rt_off[b][s]: the indices of the left
     // neighbours of the faces near the low (s = 0) and high (s = 1) walls of
