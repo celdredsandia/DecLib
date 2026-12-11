@@ -1118,6 +1118,28 @@ def test_proxy_reconstruction():
         dl.ProxyReconstruction(V1, dl.FieldKind.COMPONENTS)
 
 
+def test_mgd_proxy_reconstruction():
+    # Orders 4 and 6 reconstruct in the MGD basis: exact for polynomials of degree order - 2.
+    topo = dl.StagTopology((10, 10), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    for order, f in ((4, lambda x, y: x * x - 2 * x * y + 0.5), (6, lambda x, y: x**4 - x * y**3 + y)):
+        R = dl.ProxyReconstruction(V0, dl.FieldKind.COMPONENTS, dl.ProxyLocation.CELLS, order)
+        assert R.order == order
+        p = R(V0.from_function(f, order=10))
+        exact = R.range.from_function(f, order=10)
+        p -= exact
+        assert p.norm("max") < 1e-11
+        u = V1.from_vector_field(lambda x, y: (x * y, x - y * y), kind=dl.FieldKind.ONE_FORM, order=10)
+        q = dl.reconstruct_proxy(u, dl.FieldKind.ONE_FORM, dl.ProxyLocation.VERTICES, order=order)
+        values = q.to_numpy().reshape(-1, 2)
+        for a, c in enumerate((lambda x, y: x * y, lambda x, y: x - y * y)):
+            assert np.allclose(values[:, a], V0.from_function(c, order=10).to_numpy(), atol=1e-11)
+    with pytest.raises(TypeError):
+        dl.ProxyReconstruction(V0, dl.FieldKind.COMPONENTS, dl.ProxyLocation.CELLS, 3)
+
+
 @needs_hdf5
 def test_checkpoint_layout_and_xdmf(tmp_path):
     h5py = pytest.importorskip("h5py")
@@ -2385,6 +2407,30 @@ def test_full_tensor_material():
             ar.vec.setArray(a.vec.getArray())
             yx, yr = sx(a), sr(ar)
             assert np.max(np.abs(yx.vec.getArray() - yr.vec.getArray())) < 1e-10 * yx.norm("max")
+
+
+def test_mgd_boundary_hodge_star():
+    # The MGD boundary star (orders 4 and 6) is symmetric positive definite and inverts with its dual star.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, lambda xi: xi @ A.T,
+                                                      jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    for order in (4, 6):
+        h = dl.HodgeOptions.mgd(order)
+        for k in range(2):
+            B = M.boundary_space(k, dl.Orientation.STRAIGHT)
+            S = dl.BoundaryHodgeStar(B, h)
+            T = dl.BoundaryHodgeStar(S.range, h)
+            a = random_form(B)
+            y = T(S(a))
+            y.axpy(-1.0, a)
+            assert y.norm("max") < 1e-7 * a.norm("max")
+            I = dl.BoundaryInnerProduct(B, h)
+            b = random_form(B, 3)
+            assert I(a, b) == pytest.approx(I(b, a), rel=1e-10)
+            assert I(a, a) > 0
+    with pytest.raises(TypeError):
+        dl.BoundaryHodgeStar(M.boundary_space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(order=8))
 
 
 def test_curved_boundary_hodge_star():

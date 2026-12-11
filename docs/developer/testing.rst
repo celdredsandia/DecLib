@@ -214,6 +214,15 @@ machines with fewer cores.
    orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
    periodic map and the annulus with a material), with its ``TypeError``
    cases (ghost layers too narrow, other schemes).
+``test_mgd_boundary.cpp``
+   The boundary star of the Galerkin scheme in the MGD basis: the degree-1
+   basis against the Whitney boundary star entry by entry (2D and 3D, every
+   degree); symmetric, positive, ``apply`` equal to ``assemble``, the
+   transpose and :math:`\star_\partial\star_\partial = \pm 1` at orders 4
+   and 6 on a bent map with walls and a box periodic along one axis; the
+   perimeter (exact) and the boundary energy of a smooth function on
+   curved sides and the face energies of the unit cube in every degree
+   converging at order 4 and 6; and the ``TypeError`` cases.
 ``test_collocation_boundary.cpp``
    The boundary star of the collocation scheme: equal to the ``Sbp``
    boundary star entry by entry without cross terms (rectilinear grids and
@@ -812,7 +821,12 @@ machines with fewer cores.
    convergence on periodic grids and at least first order with boundaries
    (every layout), exact cell values for multilinear fields with boundaries
    (every layout), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
-   agreeing.
+   agreeing. The ``MgdProxy`` tests cover orders 4 and 6 (MGD basis):
+   polynomials of degree ``order - 2`` reproduced exactly on every bounded
+   layout (1D to 3D, every degree, cells and vertices), the convergence
+   rates (the full order on periodic grids, :math:`p + 1` for 0-forms and
+   :math:`p` otherwise next to walls), assembly and transpose, and the
+   ``TypeError`` cases.
 ``test_checkpoint.cpp``
    ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
    stratum DMDAs against ``DMStagVecSplitToDMDA`` (same layout and values,

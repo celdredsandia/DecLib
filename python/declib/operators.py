@@ -645,7 +645,13 @@ class ProxyReconstruction(LinearOperator):
     :math:`m r = 1`.
 
     Second order accurate on uniform grids away from non-periodic
-    boundaries, first order in the boundary layer. On a mapped geometry the
+    boundaries, first order in the boundary layer. With ``order`` 4 or 6
+    the cochain is reconstructed in the mimetic Galerkin difference (MGD)
+    basis of degree ``order - 1`` that the Galerkin Hodge star of that
+    order uses (:meth:`~declib.operators.HodgeOptions.mgd`): accurate to
+    that order on periodic axes; next to walls :math:`p + 1` for 0-forms
+    and :math:`p` for the other degrees (:math:`p = \text{order} - 1`).
+    It needs at least ``order`` cells per bounded axis. On a mapped geometry the
     reference proxy is mapped with the Piola map of the reading
     (:math:`J^{-T}` for a 1-form, :math:`J / \det J` for a flux).
 
@@ -660,6 +666,8 @@ class ProxyReconstruction(LinearOperator):
         the flux vector :math:`F` of an :math:`(n-1)`-form :math:`i_F \mathrm{vol}`.
     at : ProxyLocation, default ProxyLocation.CELLS
         Cell centers or vertices.
+    order : int, default 2
+        2 (cubical Whitney forms), 4 or 6 (MGD basis).
 
     Examples
     --------
@@ -667,8 +675,10 @@ class ProxyReconstruction(LinearOperator):
     >>> u_cells = R(u)                                     # doctest: +SKIP
     """
 
-    def __init__(self, domain: FormSpace, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS):
-        self._impl = _core.ProxyReconstruction(domain._impl, kind.value, at.value)
+    def __init__(
+        self, domain: FormSpace, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS, order: int = 2
+    ):
+        self._impl = _core.ProxyReconstruction(domain._impl, kind.value, at.value, order)
         M = domain.manifold
         n, k, r = M.dimension, domain.type.degree, domain.type.bundle.rank
         m = _binomial(n, k) if kind is FieldKind.COMPONENTS else n
@@ -682,6 +692,8 @@ class ProxyReconstruction(LinearOperator):
         """Where the values are reconstructed."""
         self.components = m
         """Number of components per fiber value."""
+        self.order = order
+        """Order of the reconstruction (2, 4 or 6)."""
 
 
 class VelocityGradient(LinearOperator):
@@ -717,13 +729,15 @@ class VelocityGradient(LinearOperator):
         self.range = M.space(t.degree, t.orientation, Bundle.scalar() if n == 1 else Bundle.trivial(n * n))
 
 
-def reconstruct_proxy(form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS) -> Form:
+def reconstruct_proxy(
+    form: Form, kind: FieldKind, at: ProxyLocation = ProxyLocation.CELLS, order: int = 2
+) -> Form:
     """The proxy of ``form`` read as ``kind`` at ``at``, as a new form.
 
-    Shorthand for ``ProxyReconstruction(form.space, kind, at)(form)``; see
-    :class:`ProxyReconstruction` and :cpp:func:`declib::reconstruct_proxy`.
+    Shorthand for ``ProxyReconstruction(form.space, kind, at, order)(form)``;
+    see :class:`ProxyReconstruction` and :cpp:func:`declib::reconstruct_proxy`.
     """
-    return ProxyReconstruction(form.space, kind, at)(form)
+    return ProxyReconstruction(form.space, kind, at, order)(form)
 
 
 class BoundaryTopologicalPairing:
@@ -765,8 +779,12 @@ class BoundaryHodgeStar(LinearOperator):
     (``HodgeOptions.collocation(order)``) gives, on each face, the mass form
     of its domain star with the surface metric and the metric stencil of the
     options: sparse and symmetric positive definite from primal-hosted forms
-    on every map, equal to the SBP boundary star without cross terms. A
-    domain space may be passed for its boundary space.
+    on every map, equal to the SBP boundary star without cross terms. The
+    Galerkin scheme of order 4 or 6 (``HodgeOptions.mgd(order)``) gives, on
+    each face, the MGD mass matrix of the face with its surface metric:
+    sparse and symmetric positive definite in every degree from
+    primal-hosted forms, the same for both variants. A domain space may be
+    passed for its boundary space.
 
     Parameters
     ----------

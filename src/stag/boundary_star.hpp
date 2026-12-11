@@ -12,8 +12,9 @@ namespace declib::detail {
 // True when the boundary star of the scheme on primal boundary kc-cells
 // (boundary degree kc, boundary dimension n - 1) is the diagonal ratio of
 // measures |sigma'| / |sigma|: the Diagonal scheme, the top degree of the
-// boundary (kc = n - 1), and boundary 0-forms for the discrete geometric
-// and metric-averaged schemes (their degree-0 stars are diagonal).
+// boundary (kc = n - 1) except for the MGD Galerkin stars (orders 4 and 6)
+// above one dimension, and boundary 0-forms for the discrete geometric and
+// metric-averaged schemes (their degree-0 stars are diagonal).
 [[nodiscard]] bool boundary_star_is_diagonal(const HodgeOptions& options, int n, int kc);
 
 // The symmetric positive definite boundary mass matrix M of a non-diagonal
@@ -34,8 +35,16 @@ namespace declib::detail {
 //     diagonal per face piece and kappa_pq / 4 = -g_pq / (4 sqrt(g)) per face
 //     cell between its edges along p and along q.
 //
+//   Galerkin of order 4 and 6: the same with the mimetic Galerkin difference
+//     basis of degree order - 1 on the primal nodes of the face (shifted
+//     inward next to the face's edges), also for faces (kc = n - 1), where
+//     the functions overlap.
+//
+// `mgd_degree` > 0 forces the MGD basis of that degree for the Galerkin
+// scheme (tests compare degree 1 with the Whitney matrices).
 // Throws TypeError for a geometry without a structured reference grid.
 // Collective on the communicator of the space.
-[[nodiscard]] Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type);
+[[nodiscard]] Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type,
+                                int mgd_degree = 0);
 
 } // namespace declib::detail

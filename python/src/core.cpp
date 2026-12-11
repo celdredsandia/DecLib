@@ -2230,11 +2230,15 @@ PYBIND11_MODULE(_core, m)
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
     m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });
 
-    m.def("ProxyReconstruction", [](const PySpace& s, const std::string& kind, const std::string& at) {
-        if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
-        return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
-                                                at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices)};
-    });
+    m.def(
+        "ProxyReconstruction",
+        [](const PySpace& s, const std::string& kind, const std::string& at, int order) {
+            if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
+            return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
+                                                    at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices,
+                                                    order)};
+        },
+        py::arg("domain"), py::arg("kind"), py::arg("at"), py::arg("order") = 2);
 
     m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target) {
         return PyOp{VelocityGradient::create(xs.p, target.p)};

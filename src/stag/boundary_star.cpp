@@ -23,6 +23,7 @@
 #include "stag/boundary.hpp"
 #include "stag/collocation.hpp"
 #include "stag/galerkin.hpp"
+#include "stag/mgd_basis.hpp"
 #include "stag/hodge_high_order.hpp"
 #include "stag/reference_grid.hpp"
 #include "stag/small_matrix.hpp"
@@ -93,12 +94,17 @@ bool boundary_star_is_diagonal(const HodgeOptions& options, int n, int kc)
     if (options.is_diagonal()) return true;
     if (options.scheme == HodgeScheme::HighOrder && options.variant == HighOrderVariant::Sbp) return false;
     if (options.scheme == HodgeScheme::Collocation) return n == 1; // points on the boundary of a 1D box
-    if (kc == n - 1) return true;
+    const bool mgd = options.scheme == HodgeScheme::Galerkin && options.effective_order() > 2;
+    if (kc == n - 1) return n == 1 || !mgd; // the MGD functions of faces overlap
     return kc == 0 && options.scheme != HodgeScheme::Galerkin;
 }
 
-Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type)
+Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType type, int mgd_degree)
 {
+    // Degree of the MGD basis (0: the Whitney construction of order 2).
+    const int mgd = mgd_degree > 0                                                            ? mgd_degree
+                    : options.scheme == HodgeScheme::Galerkin && options.effective_order() > 2 ? options.effective_order() - 1
+                                                                                               : 0;
     const auto& d = boundary_data(space);
     const int n = d.n, kc = d.kc, r = d.r, m = n - 1;
     const Geometry& geometry = space.manifold().geometry();
@@ -367,6 +373,110 @@ Mat boundary_mass(const FormSpace& space, const HodgeOptions& options, MatType t
                     if (!inside) throw Error("BoundaryHodgeStar: an SBP wall row reaches beyond the wall");
                     add(row, index_of(b.axes, p), w);
                 }
+        }
+    } else if (options.scheme == HodgeScheme::Galerkin && mgd > 0) {
+        // The MGD mass matrix of the face as an (n-1)-dimensional grid: the
+        // kc-form functions are tensor products over the tangential axes of
+        // nodal functions (axes the cell does not span) and edge functions
+        // (axes it spans) of degree mgd on the primal nodes, shifted inward
+        // next to the face's own edges; the integrand is the surface metric
+        // inner product of the reference forms, sqrt(det g) times 1, the
+        // entries of g^{-1} (kc = 1) or 1 / det g (kc = m).
+        const int p = mgd;
+        std::array<stag::detail::AxisBasis, 3> ab;
+        for (int a = 0; a < n; ++a) ab[static_cast<std::size_t>(a)] = stag::detail::AxisBasis::make(G[a], false, p);
+        const int q =
+            options.quadrature_points > 0 ? options.quadrature_points : galerkin_default_points(geometry, p);
+        std::vector<double> gx, gw;
+        stag::detail::gauss_legendre(q, gx, gw);
+        const int nq = m == 1 ? q : q * q;
+        // Strata of the face: subsets S of the m tangential slots with |S| = kc.
+        std::vector<unsigned> strata;
+        for (unsigned S = 0; S < (1u << m); ++S)
+            if (std::popcount(S) == kc) strata.push_back(S);
+        std::vector<Real> xi, J;
+        for (const auto& f : faces) {
+            int t[2] = {0, 0};
+            tangential(f.nb, t);
+            int cell[2] = {0, 0}, st[2] = {0, 0};
+            Real lo[2] = {0, 0}, hi[2] = {1, 1};
+            for (int j = 0; j < m; ++j) {
+                const auto& B = ab[static_cast<std::size_t>(t[j])];
+                cell[j] = f.p[t[j]];
+                st[j] = B.stencil_start(cell[j]);
+                lo[j] = G[t[j]].vertex(cell[j]);
+                hi[j] = G[t[j]].vertex(cell[j] + 1);
+            }
+            xi.assign(static_cast<std::size_t>(nq * n), 0);
+            std::vector<Real> w(static_cast<std::size_t>(nq));
+            for (int i = 0; i < nq; ++i) {
+                const int iq[2] = {i % q, i / q};
+                Real* x = &xi[static_cast<std::size_t>(i * n)];
+                x[f.nb] = G[f.nb].vertex(f.p[f.nb]);
+                w[i] = 1;
+                for (int j = 0; j < m; ++j) {
+                    x[t[j]] = lo[j] + gx[iq[j]] * (hi[j] - lo[j]);
+                    w[i] *= gw[iq[j]] * (hi[j] - lo[j]);
+                }
+            }
+            ev.jacobian(xi, J);
+            // Local functions: per stratum, a tuple of per-slot indices.
+            struct Fn {
+                unsigned S;
+                int l[2];
+            };
+            std::vector<Fn> fns;
+            for (const unsigned S : strata) {
+                const int c0 = ((S >> 0) & 1u) ? p : p + 1, c1 = m == 2 ? (((S >> 1) & 1u) ? p : p + 1) : 1;
+                for (int l1 = 0; l1 < c1; ++l1)
+                    for (int l0 = 0; l0 < c0; ++l0) fns.push_back({S, {l0, l1}});
+            }
+            const int nf = static_cast<int>(fns.size());
+            std::vector<Real> Ml(static_cast<std::size_t>(nf * nf), 0), v(static_cast<std::size_t>(nf));
+            for (int i = 0; i < nq; ++i) {
+                Real g[4] = {0, 0, 0, 0};
+                surface_metric(&J[static_cast<std::size_t>(i * n * n)], n, t, m, g);
+                const Real det = m == 1 ? g[0] : det_small(g, m);
+                if (!(det > 0)) throw Error("BoundaryHodgeStar: the map is singular on a boundary face");
+                const Real area = std::sqrt(det) * w[i];
+                Real phi[2][8], e[2][8];
+                for (int j = 0; j < m; ++j)
+                    ab[static_cast<std::size_t>(t[j])].eval(cell[j], xi[static_cast<std::size_t>(i * n + t[j])],
+                                                             phi[j], e[j]);
+                for (int a = 0; a < nf; ++a) {
+                    Real val = 1;
+                    for (int j = 0; j < m; ++j)
+                        val *= ((fns[a].S >> j) & 1u) ? e[j][fns[a].l[j]] : phi[j][fns[a].l[j]];
+                    v[a] = val;
+                }
+                // Inner product of the reference forms dxi^S, dxi^T.
+                auto coef = [&](unsigned S, unsigned T) -> Real {
+                    if (kc == 0) return 1;
+                    if (kc == m) return 1 / det;
+                    const int u = std::countr_zero(S), z = std::countr_zero(T); // kc = 1, m = 2
+                    const Real gi[4] = {g[3] / det, -g[1] / det, -g[2] / det, g[0] / det};
+                    return gi[u * 2 + z];
+                };
+                for (int a = 0; a < nf; ++a)
+                    for (int b = 0; b < nf; ++b)
+                        Ml[static_cast<std::size_t>(a * nf + b)] += area * coef(fns[a].S, fns[b].S) * v[a] * v[b];
+            }
+            std::vector<PetscInt> idx(static_cast<std::size_t>(nf));
+            for (int a = 0; a < nf; ++a) {
+                int pp[3] = {f.p[0], f.p[1], f.p[2]};
+                unsigned axes = 0;
+                for (int j = 0; j < m; ++j) {
+                    const auto& B = ab[static_cast<std::size_t>(t[j])];
+                    const bool edge = (fns[a].S >> j) & 1u;
+                    if (edge) axes |= 1u << t[j];
+                    pp[t[j]] = edge ? B.edge_storage(st[j] + fns[a].l[j]) : B.node_storage(st[j] + fns[a].l[j]);
+                }
+                idx[static_cast<std::size_t>(a)] = index_of(axes, pp);
+            }
+            for (int a = 0; a < nf; ++a)
+                for (int b = 0; b < nf; ++b)
+                    add(idx[static_cast<std::size_t>(a)], idx[static_cast<std::size_t>(b)],
+                        Ml[static_cast<std::size_t>(a * nf + b)]);
         }
     } else if (options.scheme == HodgeScheme::Galerkin) {
         const int q = options.quadrature_points > 0 ? options.quadrature_points : galerkin_default_points(geometry);
