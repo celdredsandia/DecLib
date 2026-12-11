@@ -34,7 +34,7 @@ The straight ∧ straight cup product (with trace values on the dual complex),
 the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
 product `WhitneyCup` exist, and so do the TRiSK operators R, W (derived from
 R), Phi, `KineticEnergy`, `MassFlux` and the PV helper. The plan in
-`TODO-trisk-cup-products.md` continues with Q (centred, APVM and WENO edge
+`plans/TODO-trisk-cup-products.md` continues with Q (centred, APVM and WENO edge
 PV, Kelvin wall rules), the upwinded mass flux, the wall closure of
 `twisted_on_primal`, a shallow water example, and kinetic energies that
 avoid the Hollingsworth instability.
@@ -85,7 +85,7 @@ piecewise-uniform cell matrices, with zero-sum face corrections) works on
 the same geometries, and so does `HodgeScheme::MetricAveraged` (the
 Toy–Nair metric conversion generalized to every degree: a point stencil
 with four-point averaged cross terms).
-`TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
+`plans/TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
 mimetic Galerkin difference basis (the Whitney star is its order-2 member),
 on rectilinear and mapped geometries, high order up to walls: the mass
 matrix by default, and a cross-paired variant that keeps cell integrals on
@@ -113,40 +113,42 @@ Jacobi now, 0.3 s per application for 1-forms at order 4 on a curved
   rows of the star next to the walls stay first order (the wall rows of
   the Whitney cross pairing).
 
-`TODO-cross-paired-collocation-star.md` plans a second family of order 4
-and 6 for rectilinear and mapped geometries, the high-order form of the
-metric-averaged star: the mass matrix is a quadrature at the staggered
-points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
-metric-free pairing built from the deconvolution stencils turns it into a
-star between cell integrals that is symmetric in that pairing. Chris's
-decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`. Steps 1 to 4 are done: the
-study in three dimensions, at order 6 and with walls; the star on periodic
-axes (`HodgeOptions::collocation()`, `CollocationVariant`,
-`MetricStencil::Averaged`, scalar materials, `HodgeStar::mass()` and
-`cross_pairing()`, `CrossPairing::create(space, options)`, the
-codifferential as `M^{-1} d^T M`); and walls on both uniform layouts (wall
-tables from `tools/generate_sbp_star.py --collocation`, natural data written
-by the forward star on faces, edges and corners, Chebyshev solves with
-`S~`); and the `Collocated` and `Split` metric stencils (positive definite
-on every valid map) with tensor materials; and the boundary star (face mass
-matrices with the surface metric, equal to the `Sbp` boundary star without
-cross terms) with the comparison tables on the theory page. Its remaining
-step: the fast paths.
+The collocation star (`HodgeScheme::Collocation`, orders 4 and 6, plan
+completed, kept as `plans/TODO-cross-paired-collocation-star.md`) is the high-order form of the metric-averaged star:
+the mass matrix is a quadrature at the staggered points (the `Sbp` star on
+rectilinear grids and orthogonal maps), and a metric-free pairing built
+from the deconvolution stencils turns it into a star between cell
+integrals that is symmetric in that pairing. The study is in
+`tools/studies/cross-paired-collocation/`. Chris's decisions (2026-12-09
+and 2026-12-10): a scheme of its own with `CrossPaired` (default) and
+`Mass` variants; metric stencils `Averaged` (default, positivity check),
+`Collocated` and `Split`; fixed Chebyshev polynomials for the pairing
+solves on periodic and bounded axes (not Krylov solves, not banded LU);
+the 4/2 and 6/3 summation-by-parts closures at walls (full order at walls
+stays with the MGD stars); metric on the primal side only; orders 4 and 6;
+the forward star writes the natural data of its result and the
+codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
 - The collocation boundary star is the mass form for both variants. The
   cross-paired face star (`S~^{-1} T G` along the face's tangential axes,
   cell integrals on the boundary dual cells) has values at the ends of a
   bounded face (the box edges and corners), and boundary form spaces have
   no slot for them; on faces whose tangential axes are periodic it would
-  be square.
+  be square. Chris decided (2026-12-11): the mass form only; the
+  cross-paired face star would first need natural data on the box edges
+  of boundary spaces.
 - The collocation operators are assembled on the host in global COO
-  indices on an extended point space (`G`, `T`, `M = MatPtAP`, `R = T G`,
-  `S~` per axis and stratum) and applied as PETSc matrices; the forward
-  cross-paired star applies `R` and then 12 to 34 Chebyshev terms per dual
-  axis on sub-vectors. The factored matrix-free kernels (the point stencil
-  between two deconvolution sweeps, several polynomial terms per exchange)
-  belong to the fast paths. In 3D at order 6 the 2-form matrix has 1881
-  entries per row on a map that is not orthogonal.
+  indices on an extended point space (`G`, `T`, `S~` per axis and
+  stratum) and held as Kokkos matrices; `M = G^T (H T) G` and `R = T G`
+  are applied as sparse products, never assembled. Still to do: the
+  Chebyshev terms of the forward star (12 to 34 per dual axis, one
+  `MatMult` and one ghost exchange each on a sub-vector) as sweeps along
+  grid lines, several terms per exchange, and with the pencil swaps of
+  the distributed MGD tensor solves (PR #103 and its follow-up) on
+  distributed axes; the dual-sourced stars solve with `M` by CG with
+  Jacobi (about 20 iterations on the wavy map), where the tensor-product
+  `M` of the reference grid would be a better preconditioner (the same
+  open item as the MGD mass inverse on maps); the assembly loops
+  themselves (0.4 to 1.9 s in 3D at 24 cells) are host code.
 - Collocation star with walls: the edge and corner values of the natural
   data (written by the forward star, read by the pairing) are not seen by
   `Form::boundary_values()` or the boundary form space, and only
@@ -333,7 +335,7 @@ closed form, `AnalyticGeometry::separable` builds stretched rectilinear
 grids with exact measures, saved vertex planes and rectilinear XDMF meshes,
 and the `Sbp` high-order star runs on orthogonal maps with the Lamé
 coefficients in its norms. High-order Galerkin stars on curvilinear grids
-are `TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
+are `plans/TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
 
 Decisions recorded from the curvilinear plan (Chris, 2026-12-07 to
 2026-12-09): the Galerkin, discrete geometric and metric-averaged stars
@@ -471,7 +473,7 @@ simplicial meshes.
 
 ## Interior product refinements
 
-`TODO-extrusion-reconstructions.md` plans a broad comparison of
+`plans/TODO-extrusion-reconstructions.md` plans a broad comparison of
 non-oscillatory, high-resolution reconstructions for the extrusion (other
 WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
 BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
@@ -522,7 +524,7 @@ needs the paper, and the obvious local analogue of the domain-mean epsilon
 (stencil-local squared differences) would grow with the jump at a
 discontinuity and switch the weights off there.
 
-`TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
+`plans/TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
 reference (equilibrium) state whose deviation the nonlinear rules
 reconstruct, so that rest states of models with gravity or bathymetry
 (hydrostatic atmospheres of any stratification, thermal shallow water) and
