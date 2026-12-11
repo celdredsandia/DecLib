@@ -490,6 +490,19 @@ reconstruction is the only free choice, made with
        candidate next to lower-degree ones, and its weight falls back to
        theirs at a discontinuity. Pencil stencils only. See
        `Adaptive order and multi-resolution`_.
+   * - ``Limited``
+     - TVD (MUSCL) limited linear reconstruction: the upwind cell's value
+       plus a limited slope (``ReconstructionOptions::limiter``: minmod,
+       van Leer, monotonized central, Koren, superbee). Second order, exact
+       for lines on every layout, no new extrema. Pencil stencils only. See
+       `Limiters`_.
+   * - ``MP5``
+     - The fifth-order linear value clipped into the monotonicity-preserving
+       interval of Suresh and Huynh. Pencil stencils only. See `Limiters`_.
+   * - ``PPM``
+     - The piecewise parabolic method with the extremum-preserving limiter
+       of Colella and Sekora. Fourth order. Pencil stencils only. See
+       `Limiters`_.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -959,6 +972,179 @@ and 2 (1D, 128 to 512 cells).
    assert a.name == "extrusion-weno-ao5-eps1e-40" and a.stencil_width == 3
    z = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z))
    assert z.name == "extrusion-weno7-z" and z.stencil_width == 4
+
+Limiters
+~~~~~~~~
+
+Three limited reconstructions, all on pencils, and a clip for the
+families. Their face values are built from the densities :math:`a_j` of
+the cells -2 to 2 of the upwind side (offsets counted downwind from the
+upwind cell) by selections (minmod, median, min, max) and products with
+frozen ratios, so each face value is a linear form in the densities whose
+coefficients are the frozen weights: the linearization applied to the
+form gives the operator, as for the WENO weights.
+
+- ``Reconstruction::Limited``: the TVD (MUSCL) limited linear
+  reconstruction :math:`\hat\alpha = a_0 + (x_f - x_0)\, s` with
+  :math:`s` the limited slope of the one-sided slopes
+  :math:`s_\pm` (centres from the cell extents on irregular cells), chosen
+  by ``ReconstructionOptions::limiter``:
+
+  .. list-table::
+     :header-rows: 1
+     :widths: 26 74
+
+     * - ``SlopeLimiter``
+       - :math:`s`
+     * - ``Minmod``
+       - :math:`\operatorname{minmod}(s_-, s_+)`
+     * - ``VanLeer``
+       - :math:`2 s_- s_+ / (s_- + s_+)` if :math:`s_- s_+ > 0`, else 0
+     * - ``MonotonizedCentral`` (default)
+       - :math:`\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)`
+     * - ``Koren``
+       - :math:`\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)`
+         (the third-order upwind-biased slope where it is allowed)
+     * - ``Superbee``
+       - the larger in magnitude of :math:`\operatorname{minmod}(2 s_-, s_+)`
+         and :math:`\operatorname{minmod}(s_-, 2 s_+)`
+
+  Second order, exact for lines on every layout; next to a wall that
+  leaves one neighbour the slope is the one-sided slope towards the
+  other. Stencil width 2. ``ExtrusionScheme::limited(limiter,
+  velocity_order)`` builds it.
+- ``Reconstruction::MP5`` (Suresh and Huynh 1997): the upwind quintic
+  :math:`(2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60`, kept if it lies
+  between :math:`a_0` and :math:`a_0 + \operatorname{minmod}(a_1 - a_0,
+  \alpha (a_0 - a_{-1}))`, else clipped into the interval built from the
+  curvatures :math:`d_j = a_{j-1} - 2a_j + a_{j+1}`, which keeps smooth
+  extrema; :math:`\alpha` = ``ReconstructionOptions::mp_alpha`` (4).
+  ``ExtrusionScheme::mp5(alpha, velocity_order)``.
+- ``Reconstruction::PPM``: the edge value of the piecewise parabolic method
+  with the extremum-preserving limiter of Colella and Sekora (2008), in
+  the form of McCorquodale and Colella (2011) with :math:`C = 1.25`:
+  fourth-order interface values limited where they leave the range of
+  their neighbours, then the parabola of the upwind cell scaled at local
+  extrema by the ratio of the limited to its own second difference, and
+  kept monotone elsewhere. ``ExtrusionScheme::ppm(velocity_order)``.
+- ``ReconstructionOptions::monotonicity_preserving`` (MP-WENO, Balsara and
+  Shu 2000): after any rule of ``WENO``, ``TENO`` or ``AdaptiveOrder``, the
+  face value is clipped into the MP5 interval; it keeps the rule's value
+  where it lies inside. The stencil width is at least 3.
+
+MP5, PPM and the clip need the five cells -2..2 on uniform cells; next to
+walls and on irregular cells MP5 and PPM fall back to ``WENO5`` over the
+usable substencils (and keep its orders there), and the clip leaves the
+family's value. ``FaceBound`` and ``MixingRatio`` (`Bound-preserving
+limiters`_) apply after every one of them. Measured (``FINDINGS.md``
+section 5; 1D Jiang–Shu combination at 200 cells and CFL 0.4, and the 2D
+solid-body rotation of LeVeque's slotted cylinder, cone and hump at 100 x
+100 cells for one revolution):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 14 15 15 16 16
+
+   * - Scheme
+     - Order (smooth, periodic)
+     - L1, 10 periods
+     - Overshoot, 10 periods
+     - 2D L1
+     - 2D range
+   * - Limited, minmod
+     - 2
+     - 2.7e-1
+     - none
+     - 0.49
+     - [0, 0.77]
+   * - Limited, MC
+     - 2
+     - 1.5e-1
+     - none
+     - 0.28
+     - [0, 0.99]
+   * - Limited, Koren
+     - 2
+     - 1.0e-1
+     - none
+     - 0.25
+     - [0, 0.99]
+   * - Limited, superbee
+     - 2
+     - 4.0e-2
+     - none
+     - 0.145
+     - [0, 1.000]
+   * - MP5
+     - 5
+     - 3.7e-2
+     - 0.02 %
+     - 0.116
+     - [-0.006, 1.07]
+   * - PPM
+     - 4
+     - 5.5e-2
+     - none
+     - 0.154
+     - [-0.006, 0.995]
+   * - WENO5-Z with the MP clip
+     - 5
+     - 3.7e-2
+     - 0.02 %
+     - 0.132
+     - [-0.008, 1.04]
+   * - TENO6 with the MP clip, :math:`\epsilon = 10^{-40}`
+     - 6
+     - 3.0e-2
+     - 0.1 %
+     - 0.097
+     - [-0.11, 1.08]
+   * - WENO5 (Jiang–Shu), for comparison
+     - 5
+     - 5.4e-2
+     - 3.7 %
+     - 0.177
+     - [-0.011, 1.03]
+
+The TVD limiters are second order in the 2-norm; in the max norm the
+cells where they clip the slope near extrema move with the grid, so their
+rates scatter, and :math:`L_X` drops towards first order there. Every
+limiter treats the four-cell wave as a row of extrema and is as
+dissipative as upwind at :math:`kh = \pi/2`; superbee is anti-dissipative
+at long waves and steepens smooth profiles. The MP clip turns WENO5-Z or
+WENO-AO with the domain-mean epsilon into nearly bounded schemes with a
+lower error (the same numbers as MP5) and changes nothing after a fixed
+tiny epsilon, whose values already lie in the interval. In 2D the pencils
+are split by direction, so a face value inside its 1D interval no longer
+bounds the update: MP5, PPM and the clipped schemes undershoot by up to
+1 % (TENO6 by 11 %), and ``FaceBound::Positive`` removes that at a small
+cost. A density carried by another (``MixingRatio``) is bounded only with
+the mixing ratio, the TVD limiters included. For 0-forms
+(:math:`L_X f = i_X\, df`) the limiters act on :math:`df` and do not bound
+:math:`f`.
+
+.. code-block:: cpp
+
+   auto tvd = ExtrusionScheme::limited(SlopeLimiter::Superbee); // "extrusion-limited-superbee", width 2
+   auto mp5 = ExtrusionScheme::mp5();                           // "extrusion-mp5", width 3
+   auto ppm = ExtrusionScheme::ppm();                           // "extrusion-ppm"
+   // WENO5-Z with the MP clip, positivity on top.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.order = 5;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.monotonicity_preserving = true;
+   o.bound = FaceBound::Positive;
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-mp-positive"
+
+.. code-block:: python
+
+   tvd = dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
+                            recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.SUPERBEE))
+   assert tvd.name == "extrusion-limited-superbee" and tvd.stencil_width == 2
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, bound=dl.FaceBound.POSITIVE,
+                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, monotonicity_preserving=True))
+   assert s.name == "extrusion-weno5-z-mp-positive"
 
 Vector fields
 ~~~~~~~~~~~~~

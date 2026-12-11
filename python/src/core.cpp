@@ -642,7 +642,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0 || s.rfind("ao:", 0) == 0) {
         // "weno:<order>:<weights>[:<option>...]" (the WENO family), "teno:<order>[:<option>...]" or
         // "ao:<scheme>[:<option>...]" (the adaptive-order family: weno_ao, cweno_z, weno_zq,
-        // multi_resolution), options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive, hi=, lo= and eps=
+        // multi_resolution), options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive, hi=, lo=, mp, alpha= and eps=
         // (EpsilonScale::Fixed).
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
@@ -687,11 +687,40 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else if (key == "adaptive") o.recon.adaptive_cutoff = true;
             else if (key == "hi") o.recon.linear_weight_high = value;
             else if (key == "lo") o.recon.linear_weight_low = value;
+            else if (key == "mp") o.recon.monotonicity_preserving = true;
+            else if (key == "alpha") o.recon.mp_alpha = value;
             else if (key == "eps") {
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
             }
             else throw py::value_error("unknown reconstruction family option " + parts[i]);
+        }
+    }
+    else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm") {
+        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee), "mp5[:alpha=<alpha>]" or "ppm".
+        std::vector<std::string> parts;
+        for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
+            next = s.find(':', at);
+            if (next == std::string::npos) next = s.size();
+            parts.push_back(s.substr(at, next - at));
+        }
+        std::size_t first = 1;
+        if (parts[0] == "limited") {
+            first = 2;
+            if (parts.size() < 2) throw py::value_error("bad limited reconstruction spec " + s);
+            const std::string& l = parts[1];
+            o.reconstruction = Reconstruction::Limited;
+            if (l == "minmod") o.recon.limiter = SlopeLimiter::Minmod;
+            else if (l == "van_leer") o.recon.limiter = SlopeLimiter::VanLeer;
+            else if (l == "mc") o.recon.limiter = SlopeLimiter::MonotonizedCentral;
+            else if (l == "koren") o.recon.limiter = SlopeLimiter::Koren;
+            else if (l == "superbee") o.recon.limiter = SlopeLimiter::Superbee;
+            else throw py::value_error("unknown slope limiter " + l);
+        }
+        else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
+        for (std::size_t i = first; i < parts.size(); ++i) {
+            if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
+            else throw py::value_error("unknown limited reconstruction option " + parts[i]);
         }
     }
     else throw py::value_error("unknown reconstruction " + s);

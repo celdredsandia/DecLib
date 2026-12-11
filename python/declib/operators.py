@@ -1077,6 +1077,33 @@ class Reconstruction(enum.Enum):
     """Adaptive-order and multi-resolution WENO of order 5 (:class:`AdaptiveOrderScheme`): a big stencil and
     smaller candidates with free positive linear weights. See
     :cpp:enumerator:`declib::Reconstruction::AdaptiveOrder`. Pencil stencils only."""
+    LIMITED = "limited"
+    """TVD (MUSCL) limited linear reconstruction with the :class:`SlopeLimiter` of
+    :class:`ReconstructionOptions`. Second order. See :cpp:enumerator:`declib::Reconstruction::Limited`.
+    Pencil stencils only."""
+    MP5 = "mp5"
+    """MP5 of Suresh and Huynh (1997), the fifth-order linear value clipped into the
+    monotonicity-preserving interval. See :cpp:enumerator:`declib::Reconstruction::MP5`. Pencil stencils
+    only."""
+    PPM = "ppm"
+    """The edge value of the piecewise parabolic method with the extremum-preserving limiter of Colella and
+    Sekora (2008). See :cpp:enumerator:`declib::Reconstruction::PPM`. Pencil stencils only."""
+
+
+class SlopeLimiter(enum.Enum):
+    """The slope limiter of :attr:`Reconstruction.LIMITED`. Mirror of :cpp:enum:`declib::SlopeLimiter`."""
+
+    MINMOD = "minmod"
+    """The smaller one-sided slope if both share a sign, else zero."""
+    VAN_LEER = "van_leer"
+    """The harmonic mean of the one-sided slopes where they share a sign, else zero."""
+    MONOTONIZED_CENTRAL = "mc"
+    """Van Leer's monotonized central limiter, :math:`\\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)`."""
+    KOREN = "koren"
+    """Koren's limiter, :math:`\\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)`, the third-order
+    upwind-biased slope where it is allowed."""
+    SUPERBEE = "superbee"
+    """Roe's superbee, the most compressive."""
 
 
 class WenoWeights(enum.Enum):
@@ -1139,7 +1166,8 @@ class EpsilonScale(enum.Enum):
 
 class ReconstructionOptions:
     """Order and parameters of the reconstruction families (:attr:`Reconstruction.WENO`,
-    :attr:`Reconstruction.TENO`, :attr:`Reconstruction.ADAPTIVE_ORDER`). Mirror of
+    :attr:`Reconstruction.TENO`, :attr:`Reconstruction.ADAPTIVE_ORDER`) and of the limited
+    reconstructions (:attr:`Reconstruction.LIMITED`, :attr:`Reconstruction.MP5`). Mirror of
     :cpp:struct:`declib::ReconstructionOptions`.
 
     Parameters
@@ -1180,6 +1208,13 @@ class ReconstructionOptions:
     linear_weight_low : float
         :math:`\\gamma_{Lo}`, the central parabola's share (WENO-AO, CWENO-Z) in :math:`[0, 1)`; 0 gives 0.85
         (WENO-AO) and 0.5 (CWENO-Z).
+    limiter : SlopeLimiter
+        The slope limiter of :attr:`Reconstruction.LIMITED`.
+    monotonicity_preserving : bool
+        MP-WENO (Balsara and Shu 2000): clip the face value of a family into the monotonicity-preserving
+        interval of MP5. See :cpp:member:`declib::ReconstructionOptions::monotonicity_preserving`.
+    mp_alpha : float
+        :math:`\\alpha > 0` of the monotonicity-preserving interval (MP5 and the MP clip).
     """
 
     def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
@@ -1188,7 +1223,8 @@ class ReconstructionOptions:
                  teno_cutoff: float = 0.0, teno_cutoff_kind: TenoCutoff = TenoCutoff.SHARP,
                  teno_steepness: float = 4.0, adaptive_cutoff: bool = False,
                  adaptive: AdaptiveOrderScheme = AdaptiveOrderScheme.WENO_AO, linear_weight_high: float = 0.0,
-                 linear_weight_low: float = 0.0):
+                 linear_weight_low: float = 0.0, limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL,
+                 monotonicity_preserving: bool = False, mp_alpha: float = 4.0):
         if order not in (3, 5, 6, 7, 8):
             raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 7, 8 (TENO) "
                              "and 5 (adaptive order)")
@@ -1218,6 +1254,8 @@ class ReconstructionOptions:
             raise ValueError("linear_weight_high must be in [0, 1)")
         if not 0 <= linear_weight_low < 1:
             raise ValueError("linear_weight_low must be in [0, 1)")
+        if not mp_alpha > 0:
+            raise ValueError("mp_alpha must be positive")
         self.order = order
         self.weights = weights
         self.z_power = z_power
@@ -1233,6 +1271,9 @@ class ReconstructionOptions:
         self.adaptive = adaptive
         self.linear_weight_high = linear_weight_high
         self.linear_weight_low = linear_weight_low
+        self.limiter = limiter
+        self.monotonicity_preserving = monotonicity_preserving
+        self.mp_alpha = mp_alpha
 
     def _teno_options(self) -> bool:
         return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
@@ -1299,6 +1340,10 @@ class ReconstructionOptions:
             s += f"-hi{self.linear_weight_high:g}"
         if self.linear_weight_low != 0:
             s += f"-lo{self.linear_weight_low:g}"
+        if self.monotonicity_preserving:
+            s += "-mp"
+        if self.mp_alpha != 4:
+            s += f"-alpha{self.mp_alpha:g}"
         if self.gamma_constant != 0:
             s += f"-c{self.gamma_constant:g}"
         if self.gamma_power != 0:
@@ -1335,6 +1380,10 @@ class ReconstructionOptions:
             s += f":hi={self.linear_weight_high!r}"
         if self.linear_weight_low != 0:
             s += f":lo={self.linear_weight_low!r}"
+        if self.monotonicity_preserving:
+            s += ":mp"
+        if self.mp_alpha != 4:
+            s += f":alpha={self.mp_alpha!r}"
         if self.epsilon_scale == EpsilonScale.FIXED:
             s += f":eps={self.fixed_epsilon!r}"
         return s
@@ -1398,6 +1447,7 @@ class RatioBounds(enum.Enum):
 
 # The reconstruction families and their names in ReconstructionOptions.
 _FAMILIES = {Reconstruction.WENO: "weno", Reconstruction.TENO: "teno", Reconstruction.ADAPTIVE_ORDER: "ao"}
+_LIMITED = (Reconstruction.LIMITED, Reconstruction.MP5, Reconstruction.PPM)
 
 
 class ExtrusionScheme:
@@ -1429,7 +1479,7 @@ class ExtrusionScheme:
     switch_width : float
         Velocity scale :math:`\\delta` of a smooth switch (positive).
     bound : FaceBound
-        Limiter of the face values (WENO reconstructions only). See
+        Limiter of the face values (every reconstruction but the centered one). See
         :cpp:enum:`declib::FaceBound`.
     bound_kappa : float
         :math:`\\kappa \\ge 1` of :attr:`FaceBound.POSITIVE`.
@@ -1445,8 +1495,9 @@ class ExtrusionScheme:
         :cpp:member:`declib::ExtrusionOptions::stencil`.
     recon : ReconstructionOptions, optional
         Order and parameters of :attr:`Reconstruction.WENO`, :attr:`Reconstruction.TENO` and
-        :attr:`Reconstruction.ADAPTIVE_ORDER` (ignored by the other reconstructions). Defaults to order 5
-        with Jiang-Shu weights.
+        :attr:`Reconstruction.ADAPTIVE_ORDER`, and the limiter of :attr:`Reconstruction.LIMITED` and
+        :attr:`Reconstruction.MP5` (ignored by the other reconstructions). Defaults to order 5 with
+        Jiang-Shu weights.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -1474,6 +1525,15 @@ class ExtrusionScheme:
             recon._check(_FAMILIES[reconstruction])
             if stencil != ExtrusionStencil.PENCIL:
                 raise TypeError("the reconstruction families run on pencil stencils only")
+        if recon.limiter != SlopeLimiter.MONOTONIZED_CENTRAL and reconstruction != Reconstruction.LIMITED:
+            raise ValueError("limiter applies to Reconstruction.LIMITED only")
+        if recon.monotonicity_preserving and reconstruction not in _FAMILIES:
+            raise ValueError("monotonicity_preserving applies to the WENO, TENO and adaptive-order families")
+        if recon.mp_alpha != 4 and not (reconstruction == Reconstruction.MP5 or (
+                reconstruction in _FAMILIES and recon.monotonicity_preserving)):
+            raise ValueError("mp_alpha applies to Reconstruction.MP5 and the MP clip only")
+        if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL:
+            raise TypeError("the limited reconstructions run on pencil stencils only")
         if stencil != ExtrusionStencil.PENCIL:
             if bound != FaceBound.NONE:
                 raise TypeError("block stencils do not support face bounds")
@@ -1496,7 +1556,8 @@ class ExtrusionScheme:
     def name(self) -> str:
         """``extrusion-<reconstruction>`` (``extrusion-weno<order>-<weights>`` for the WENO family,
         ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5``, ``-cweno-z5``, ``-weno-zq5`` or
-        ``-mr-weno5`` for the adaptive-order family, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
+        ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>``, ``extrusion-mp5`` and
+        ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
         and ``-block`` or ``-directional`` for block stencils."""
@@ -1514,11 +1575,19 @@ class ExtrusionScheme:
     def _recon_name(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._name(_FAMILIES[self.reconstruction])
+        if self.reconstruction == Reconstruction.LIMITED:
+            return "limited-" + self.recon.limiter.value.replace("_", "-")
+        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            return f"mp5-alpha{self.recon.mp_alpha:g}"
         return self.reconstruction.value
 
     def _recon_spec(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._spec(_FAMILIES[self.reconstruction])
+        if self.reconstruction == Reconstruction.LIMITED:
+            return "limited:" + self.recon.limiter.value
+        if self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
+            return f"mp5:alpha={self.recon.mp_alpha!r}"
         return self.reconstruction.value
 
     def _args(self) -> tuple:
@@ -1536,6 +1605,12 @@ class ExtrusionScheme:
             recon = 4 if self.recon.order >= 7 else 3
         if self.reconstruction == Reconstruction.ADAPTIVE_ORDER:
             recon = 3
+        if self.reconstruction == Reconstruction.LIMITED:
+            recon = 2
+        if self.reconstruction in (Reconstruction.MP5, Reconstruction.PPM):
+            recon = 3
+        if self.reconstruction in _FAMILIES and self.recon.monotonicity_preserving:
+            recon = max(recon, 3)
         if self.stencil == ExtrusionStencil.BLOCK:
             recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
         if self.stencil == ExtrusionStencil.DIRECTIONAL:
