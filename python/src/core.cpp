@@ -1574,10 +1574,34 @@ PYBIND11_MODULE(_core, m)
         if (w == "metric") return TriskWeights::Metric;
         throw TypeError("unknown TRiSK weights '" + w + "'");
     };
-    auto phi_scheme = [](const std::string& p) {
-        if (p == "combinatorial") return PhiScheme::Combinatorial;
-        if (p == "metric") return PhiScheme::Metric;
-        throw TypeError("unknown Phi scheme '" + p + "'");
+    // Phi schemes: "combinatorial", "metric", "blended", "hollingsworth" or
+    // "custom" with its blend and the terms as (weight, operator or None).
+    auto phi_scheme = [](const std::string& p, Real blend = 0.75, const py::object& terms = py::none(),
+                         Real cross_weight = 0.25) {
+        PhiOptions o;
+        if (p == "combinatorial")
+            o.scheme = PhiScheme::Combinatorial;
+        else if (p == "metric")
+            o.scheme = PhiScheme::Metric;
+        else if (p == "blended")
+            o.scheme = PhiScheme::Blended;
+        else if (p == "hollingsworth")
+            o.scheme = PhiScheme::Hollingsworth;
+        else if (p == "custom")
+            o.scheme = PhiScheme::Custom;
+        else
+            throw TypeError("unknown Phi scheme '" + p + "'");
+        o.blend = blend;
+        o.cross_weight = cross_weight;
+        if (!terms.is_none())
+            for (const auto& item : terms.cast<py::list>()) {
+                const auto t = item.cast<py::tuple>();
+                KineticEnergyTerm term;
+                term.weight = t[0].cast<Real>();
+                if (!t[1].is_none()) term.map = t[1].cast<const PyOp&>().p;
+                o.terms.push_back(term);
+            }
+        return o;
     };
     m.def("TriskR", [trisk_weights](const PySpace& s, const std::string& w) {
         return PyOp{TriskR::create(s.p, trisk_weights(w))};
@@ -1585,21 +1609,28 @@ PYBIND11_MODULE(_core, m)
     m.def("TriskW", [trisk_weights](const PySpace& s, const std::string& w) {
         return PyOp{TriskW::create(s.p, trisk_weights(w))};
     });
-    m.def("TriskPhi", [phi_scheme](const PySpace& s, const std::string& p) {
-        return PyBilinear{TriskPhi::create(s.p, phi_scheme(p))};
-    });
+    m.def(
+        "TriskPhi",
+        [phi_scheme](const PySpace& s, const std::string& p, Real blend) {
+            return PyBilinear{TriskPhi::create(s.p, phi_scheme(p, blend))};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("blend") = 0.75);
     m.def(
         "KineticEnergy",
-        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star) {
-            return PyNonlinear{KineticEnergy::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star, Real blend, const py::object& terms,
+                     Real cross_weight) {
+            return PyNonlinear{KineticEnergy::create(s.p, phi_scheme(p, blend, terms, cross_weight), star ? star->p : nullptr)};
         },
-        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr, py::arg("blend") = 0.75,
+        py::arg("terms") = py::none(), py::arg("cross_weight") = 0.25);
     m.def(
         "MassFlux",
-        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star) {
-            return PyBilinear{MassFlux::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star, Real blend, const py::object& terms,
+                     Real cross_weight) {
+            return PyBilinear{MassFlux::create(s.p, phi_scheme(p, blend, terms, cross_weight), star ? star->p : nullptr)};
         },
-        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr, py::arg("blend") = 0.75,
+        py::arg("terms") = py::none(), py::arg("cross_weight") = 0.25);
     // TriskQ; keeps the velocity alive (the carrier slot of PyBilinear).
     m.def(
         "TriskQ",
@@ -1676,7 +1707,7 @@ PYBIND11_MODULE(_core, m)
         .def("mass_derivative",
              [](const PyRatio& r, const PyForm& G) { return keep(r.p->mass_derivative(*G.p), {r.h, r.F, G.p}); });
     m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
-                                        int weno_order, Real weno_epsilon) {
+                                        int weno_order, Real weno_epsilon, Real blend) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -1686,7 +1717,7 @@ PYBIND11_MODULE(_core, m)
             o.reconstruction = DepthReconstruction::Weno;
         else
             throw TypeError("unknown depth reconstruction '" + rec + "'");
-        o.phi = phi_scheme(phi);
+        o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
         return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};

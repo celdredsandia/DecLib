@@ -36,8 +36,26 @@ product `WhitneyCup` exist, and so do the TRiSK operators R, W (derived from
 R), Phi, `KineticEnergy`, `MassFlux`, the PV helper, the PV flux `TriskQ`,
 the upwinded mass flux `MassFluxRatio`, the wall closure `TriskWallClosure`
 of `twisted_on_primal` and the shallow water example
-`examples/trisk_shallow_water`. The plan in `plans/TODO-trisk-cup-products.md`
-continues with kinetic energies that avoid the Hollingsworth instability.
+`examples/trisk_shallow_water`, and the kinetic energies against the
+Hollingsworth instability (`PhiScheme::Blended`, `Hollingsworth`,
+`Custom`). The plan in `plans/TODO-trisk-cup-products.md` continues with
+open boundaries.
+
+Found while adding the Hollingsworth kinetic energies:
+
+- The linear stability study covers uniform periodic grids only. Whether
+  the cross weight 1/4 that makes the energy-conserving TriskQ neutrally
+  stable stays stable on stretched or mapped grids and next to walls (the
+  cross average replaces a missing neighbour by the edge itself) is not
+  measured.
+- The HKRB cross average needs the diagonal Hodge star (it scales by the
+  star weights); a Galerkin-star version would need another symmetric
+  scaling.
+- `PhiScheme::Custom` takes terms of mapped velocities, not per-cell
+  quadratic forms `M_c`; the sum rule `Σ M_c = ⋆` is not checked for user
+  terms.
+- Only the energy-conserving Q has a matched kinetic energy. Q^PE / Q^DBL
+  (below) would need their own cross weights.
 
 Found while adding `MassFluxRatio`, `TriskWallClosure` and the example:
 

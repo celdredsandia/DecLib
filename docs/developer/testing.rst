@@ -735,7 +735,7 @@ machines with fewer cores.
    to the pairing, the kinetic energy (non-negative, its sum, exact
    Jacobian), the mass flux as the derivative of the kinetic energy for the
    diagonal and Galerkin stars, constant depths, the PV helper and
-   validation.
+   validation, for the combinatorial, metric and blended Phi.
 ``test_trisk_q.cpp``
    The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
    wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
@@ -763,6 +763,25 @@ machines with fewer cores.
    :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
    closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
    wall-crossing edges only, and validation.
+``test_trisk_kinetic.cpp``
+   The TRiSK kinetic energies against the Hollingsworth instability, on
+   periodic, box, channel and stretched grids and a perturbed periodic map
+   (Galerkin star there), both mappings: the blended energy is linear in
+   its blend (1 gives the combinatorial one), a uniform flow on a uniform
+   grid has :math:`K = \tfrac12 |U|^2 |c|` for every scheme, the
+   Hollingsworth cross average runs across the flow (a mode
+   :math:`\cos(2\pi y / 4\Delta)\,dx` keeps :math:`1-\beta` of its energy)
+   and its energy norm has the symbol :math:`1-\beta+\beta\cos^2 k\Delta`,
+   Custom is the weighted sum of mapped energies; every scheme is
+   non-negative and quadratic with an exact Jacobian and transpose, its
+   mass flux is the derivative of the kinetic energy (diagonal and Galerkin
+   stars) with consistent fixed-argument transposes, a constant depth
+   gives :math:`h_0 \star u` for a uniform flow, and validation. The linear
+   stability check is in ``python/tests/test_declib.py``
+   (``test_trisk_hollingsworth_stability``: dense Jacobian of the
+   linearized height-coordinate equations; the combinatorial energy grows,
+   cross weight 1/4 is neutral to round-off, HKRB's 1/3 and the blended
+   energy only slow the growth).
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,

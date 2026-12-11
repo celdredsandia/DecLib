@@ -19,6 +19,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <petscmat.h>
 #include <petscvec.h>
@@ -34,6 +35,7 @@ namespace declib {
 
 namespace detail {
 class TriskPhiCore;
+struct KineticTerms;
 class TriskQCore;
 class MassFluxRatioCore;
 class MassFluxRatioCache;
@@ -60,9 +62,16 @@ enum class TriskWeights {
 };
 
 /**
- * @brief Weights \f$\phi_{\tilde c, e}\f$ of the kinetic energy product Phi.
+ * @brief The kinetic energy of the TRiSK scheme: the weights
+ *        \f$\phi_{\tilde c, e}\f$ of the product Phi, and the variants
+ *        that control the Hollingsworth instability.
  *
- * The Hollingsworth-stable variants are not implemented yet.
+ * Combinatorial, Metric and Blended are weights of Phi, so that
+ * \f$\tilde K = \tfrac12 \mathrm{Phi}(u, \star u)\f$. Hollingsworth and
+ * Custom are sums of such energies of linear maps of the velocity,
+ * \f$\tilde K = \sum_k w_k\, \tfrac12 \mathrm{Phi}(A_k u, \star A_k u)\f$
+ * with the combinatorial Phi (PhiOptions); KineticEnergy and MassFlux
+ * accept every scheme, TriskPhi the first three.
  */
 enum class PhiScheme {
     /// \f$\phi = 1/2\f$ (1 on a wall edge with GridMapping::twisted_on_primal(),
@@ -73,7 +82,71 @@ enum class PhiScheme {
     /// its two vertices and the two cell centres next to it) inside each
     /// twisted cell, from the kite areas: each half kite next to \f$e\f$
     /// counts.
-    Metric
+    Metric,
+    /// Gassmann's blended kinetic energy (Mon. Wea. Rev. 2013; also MPAS):
+    /// \f$\tilde K = \alpha \tilde K_{\mathrm{cell}} + (1 - \alpha) \hat R K_{\mathrm{vertex}}\f$,
+    /// \f$\alpha\f$ = PhiOptions::blend. \f$K_{\mathrm{vertex}}\f$ is the
+    /// kinetic energy of the straight 2-cells (combinatorial weights 1/2
+    /// over the straight 2-cells of each edge) and \f$\hat R\f$ spreads it
+    /// over the twisted 2-cells by area, \f$\hat R_{\tilde c, v} = |v \cap \tilde c| / |v|\f$
+    /// (the kites). Still a Phi: its weights sum to 1 over each edge, so
+    /// \f$\sum \tilde K = \tfrac12 \langle u, \star u\rangle\f$.
+    Blended,
+    /// The modified kinetic energy of Hollingsworth, Kållberg, Renner and
+    /// Burridge (Q. J. R. Meteorol. Soc. 109, 1983) with the combinatorial
+    /// Phi: \f$\tilde K = (1 - \beta) \tilde K(u) + \beta \tilde K(\bar u)\f$,
+    /// \f$\beta\f$ = PhiOptions::cross_weight, where \f$\bar u_e\f$
+    /// averages the two edges parallel to \f$e\f$ one row away on either
+    /// side across the flow
+    /// (\f$\bar u_e = (\sqrt{\sigma_+} u_+ + \sqrt{\sigma_-} u_-) / (2\sqrt{\sigma_e})\f$
+    /// with \f$\sigma\f$ the diagonal star; a missing neighbour at a wall
+    /// is replaced by \f$e\f$ itself). HKRB (and NEMO's `dynkeg`) use
+    /// \f$\beta = 1/3\f$, matched to the vorticity averaging of the
+    /// energy-enstrophy (EEN) scheme; \f$\beta = 1/4\f$, the default,
+    /// matches the energy-conserving TriskQ (whose vorticity averaging
+    /// across the flow has the symbol \f$\tfrac34 + \tfrac14 \cos k\Delta\f$)
+    /// and makes the height-coordinate equations linearized about a
+    /// uniform flow neutrally stable. Needs the diagonal Hodge star. Its
+    /// energy norm is not \f$\tfrac12 \langle u, \star u\rangle\f$: on a
+    /// uniform grid the sum carries the cross terms \f$u_{j-1} u_{j+1}\f$
+    /// (symbol \f$1 - \beta + \beta \cos^2 k\Delta\f$).
+    Hollingsworth,
+    /// User terms \f$\sum_k w_k \tilde K(A_k u)\f$ (PhiOptions::terms), with
+    /// the combinatorial Phi.
+    Custom
+};
+
+/**
+ * @brief One term \f$w\, \tilde K(A u)\f$ of a PhiScheme::Custom kinetic energy.
+ */
+struct KineticEnergyTerm {
+    /// The weight \f$w \ge 0\f$.
+    Real weight = 1;
+    /// The linear map \f$A\f$ from straight 1-forms to straight 1-forms;
+    /// null is the identity.
+    OpPtr map;
+};
+
+/**
+ * @brief The kinetic energy scheme with its parameters.
+ *
+ * Converts implicitly from a PhiScheme (with the default parameters).
+ */
+struct PhiOptions {
+    /// The scheme.
+    PhiScheme scheme = PhiScheme::Combinatorial;
+    /// \f$\alpha\f$ of PhiScheme::Blended, in [0, 1] (Gassmann's 3/4 by
+    /// default; MPAS uses 0.625; 1 gives Combinatorial).
+    Real blend = 0.75;
+    /// \f$\beta\f$ of PhiScheme::Hollingsworth, in [0, 1]: 1/4 (stable with
+    /// the energy-conserving TriskQ) by default, 1/3 for HKRB's weights.
+    Real cross_weight = 0.25;
+    /// The terms of PhiScheme::Custom (at least one).
+    std::vector<KineticEnergyTerm> terms;
+
+    PhiOptions() = default;
+    /// @brief The scheme @p s with the default parameters.
+    PhiOptions(PhiScheme s) : scheme(s) {} // NOLINT(google-explicit-constructor)
 };
 
 /**
@@ -398,11 +471,14 @@ public:
     /**
      * @brief Phi for the straight 1-forms of @p left.
      * @throws TypeError unless @p left holds scalar straight 1-forms on a
-     *         two-dimensional structured grid, and as TriskR::create() for
-     *         PhiScheme::Metric.
+     *         two-dimensional structured grid; as TriskR::create() for
+     *         PhiScheme::Metric and PhiScheme::Blended; for
+     *         PhiScheme::Hollingsworth and PhiScheme::Custom (sums of energies
+     *         of mapped velocities, not one product: use KineticEnergy and
+     *         MassFlux), and for a blend outside [0, 1].
      */
     [[nodiscard]] static std::shared_ptr<const TriskPhi> create(SpacePtr left,
-                                                                PhiScheme scheme = PhiScheme::Combinatorial);
+                                                                const PhiOptions& scheme = PhiScheme::Combinatorial);
     ~TriskPhi() override;
 
     /// @brief Straight 1-forms.
@@ -430,9 +506,12 @@ private:
  *
  * With the diagonal Hodge star \f$\tilde K \ge 0\f$ cell by cell, and
  * \f$\sum_{\tilde c} \tilde K_{\tilde c} = \tfrac12 \langle u, \star u\rangle\f$
- * exactly. The Jacobian is exact,
+ * exactly (not for PhiScheme::Hollingsworth, whose energy norm smooths
+ * across the flow). The Jacobian is exact,
  * \f$J v = \tfrac12 \mathrm{Phi}(v, \star u) + \tfrac12 \mathrm{Phi}(u, \star v)\f$,
- * with a matrix-free transpose. The energy of the shallow water equations
+ * with a matrix-free transpose; for PhiScheme::Hollingsworth and
+ * PhiScheme::Custom, \f$\tilde K = \sum_k w_k \tilde K_0(A_k u)\f$ and
+ * \f$J = \sum_k w_k J_0(A_k u) A_k\f$. The energy of the shallow water equations
  * is \f$\sum_{\tilde c} (\tilde h_{\tilde c} / |\tilde c|)\, \tilde K_{\tilde c}\f$
  * plus the potential energy; its derivative in \f$u\f$ is MassFlux.
  */
@@ -442,10 +521,16 @@ public:
      * @brief The kinetic energy of the straight 1-forms of @p domain.
      * @param star A Hodge star from @p domain to the twisted 1-forms; null
      *        means `HodgeStar::create(domain)`.
-     * @throws TypeError as TriskPhi::create(), and for a @p star with other spaces.
+     * @throws TypeError unless @p domain holds scalar straight 1-forms on a
+     *         two-dimensional structured grid; as TriskR::create() for
+     *         PhiScheme::Metric and PhiScheme::Blended; for a @p star with
+     *         other spaces; for PhiScheme::Hollingsworth with a star that is
+     *         not diagonal; for PhiScheme::Custom without terms, with a
+     *         negative weight or a map that is not from and to the straight
+     *         1-forms, and for a blend or cross weight outside [0, 1].
      */
     [[nodiscard]] static std::shared_ptr<const KineticEnergy>
-    create(SpacePtr domain, PhiScheme scheme = PhiScheme::Combinatorial, OpPtr star = nullptr);
+    create(SpacePtr domain, const PhiOptions& scheme = PhiScheme::Combinatorial, OpPtr star = nullptr);
 
     /// @brief Straight 1-forms.
     [[nodiscard]] const SpacePtr& domain() const noexcept override;
@@ -453,6 +538,8 @@ public:
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     /// @brief The Hodge star it uses.
     [[nodiscard]] const OpPtr& star() const noexcept { return star_; }
+    /// @brief The scheme.
+    [[nodiscard]] PhiScheme scheme() const noexcept;
     void apply(const Form& x, Form& y) const override;
     [[nodiscard]] OpPtr jacobian(const Form& x) const override;
     void apply_jacobian(const Form& x, const Form& v, Form& y) const override;
@@ -461,9 +548,11 @@ public:
     [[nodiscard]] std::string name() const override { return "kinetic-energy"; }
 
 private:
-    KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star);
+    KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
+                  std::shared_ptr<const detail::KineticTerms> terms);
     std::shared_ptr<const detail::TriskPhiCore> core_;
     OpPtr star_;
+    std::shared_ptr<const detail::KineticTerms> terms_; // null: one term, the identity
 };
 
 /**
@@ -480,7 +569,10 @@ private:
  * \tilde K(u + \epsilon v)_{\tilde c} = \langle v, \tilde F\rangle\f$
  * exactly, for every Hodge star. For the diagonal star
  * \f$\tilde F = h_e \odot \star u\f$, and a constant depth \f$h_0\f$ gives
- * \f$h_0 \star u\f$. Bilinear (linear in each argument); the
+ * \f$h_0 \star u\f$. For PhiScheme::Hollingsworth and PhiScheme::Custom
+ * \f$\tilde F = \sum_k w_k A_k^\dagger \tilde F_0(\tilde h, A_k u)\f$
+ * (\f$A_k^\dagger\f$ the pairing adjoint), still exactly the derivative of
+ * the kinetic energy. Bilinear (linear in each argument); the
  * fixed-argument operators have matrix-free transposes.
  */
 class MassFlux final : public BilinearOperator {
@@ -491,7 +583,7 @@ public:
      * @throws TypeError as KineticEnergy::create().
      */
     [[nodiscard]] static std::shared_ptr<const MassFlux>
-    create(SpacePtr velocity, PhiScheme scheme = PhiScheme::Combinatorial, OpPtr star = nullptr);
+    create(SpacePtr velocity, const PhiOptions& scheme = PhiScheme::Combinatorial, OpPtr star = nullptr);
 
     /// @brief Twisted 2-forms (the mass).
     [[nodiscard]] const SpacePtr& left() const noexcept override;
@@ -501,21 +593,28 @@ public:
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     /// @brief The Hodge star it uses.
     [[nodiscard]] const OpPtr& star() const noexcept { return star_; }
+    /// @brief The scheme.
+    [[nodiscard]] PhiScheme scheme() const noexcept;
     void apply(const Form& a, const Form& b, Form& c) const override;
     [[nodiscard]] OpPtr fix_left(const Form& a) const override;
     [[nodiscard]] OpPtr fix_right(const Form& b) const override;
     /**
      * @brief The edge depth \f$h_e\f$ of @p h, one value per edge, written
-     *        in the layout of the twisted 1-forms (range()).
+     *        in the layout of the twisted 1-forms (range()): that of the
+     *        Phi weights (the combinatorial ones for PhiScheme::Hollingsworth
+     *        and PhiScheme::Custom).
      */
     void edge_depth(const Form& h, Form& he) const;
     /// @brief `mass-flux`.
     [[nodiscard]] std::string name() const override { return "mass-flux"; }
 
 private:
-    MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star);
+    MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
+             std::shared_ptr<const detail::KineticTerms> terms);
     std::shared_ptr<const detail::TriskPhiCore> core_;
     OpPtr star_;
+    std::shared_ptr<const detail::KineticTerms> terms_; // null: one term, the identity
+    std::shared_ptr<const MassFlux> base_;              // the one-term flux, when terms_ is set
 };
 
 /**
@@ -536,7 +635,7 @@ struct MassFluxRatioOptions {
     /// The reconstruction of \f$\hat h_e\f$.
     DepthReconstruction reconstruction = DepthReconstruction::Centered;
     /// The Phi whose edge depth \f$h_e\f$ is the denominator (that of the MassFlux in use).
-    PhiScheme phi = PhiScheme::Combinatorial;
+    PhiOptions phi = PhiScheme::Combinatorial;
     /// The WENO order, 3 or 5.
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.

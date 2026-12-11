@@ -931,6 +931,36 @@ done (TODO.md): the Kelvin-wave and geostrophic-basin reference runs and
 the steepening-wave comparison of F.5; the depth reconstruction is
 standalone (no TENO, limiters, FaceBound).*
 
+*Step 4 findings (`tools/studies/trisk-hollingsworth/`): the HKRB formula
+of H.2 is NEMO's `dynkeg` form, `K = 2/3 K(u) + 1/3 K(ū)` with ū the
+average of the parallel edges one row away across the flow. It does NOT
+satisfy the sum rule `Σ_c M_c = ⋆` of H.2: on a uniform grid its total is
+`(1 − β + β cos² kΔ) ½<u, ⋆u>` for a transverse mode, so it is a different
+energy norm (still exact energy conservation through its own mass flux).
+Built as sums of energies of mapped velocities, `K = Σ w_k K_0(A_k u)`
+with `F = Σ w_k A_k^† F_0(h, A_k u)` (exact derivative for any maps), not as
+per-cell `M_c`: `Hollingsworth` is {1 − β, I}, {β, A_H} with
+`A_H = σ^{-1/2} A_0 σ^{1/2}` (σ the diagonal star), and `Custom` takes user
+terms (w_k, A_k) instead of per-cell `M_c` stencils (a deviation from H.2:
+symmetric PSD is automatic, the sum rule is not checked). `Blended` is a
+diagonal Phi (α Phi_comb + (1 − α) R̂ Ψ, kites for R̂), so TriskPhi and the
+sum rule keep working. Linear stability (H.3) of the height-coordinate
+equations about a uniform flow, energy-conserving Q: Combinatorial grows
+(0.22 U/Δx at c/U = 0.1, fΔx/U = 0.5), HKRB's β = 1/3 only slows it
+(0.093), Blended 0.75 / 0.625 too (0.13 / 0.069). β = 1/4 is neutrally
+stable (< 1e-13 for every c/U, f and flow angle tried, both mappings):
+TriskQ's energy-conserving coefficients average q across the flow with
+symbol `3/4 + 1/4 cos kΔ`, and K must apply the same smoothing to cancel
+`dK` against the vorticity term (HKRB's 1/3 matches EEN instead). So
+`PhiOptions::cross_weight` defaults to 1/4 (Chris to confirm; 1/3 is the
+HKRB option). With `QScheme::Accurate` the cell energy is already stable
+and every modified energy destabilizes. Without rotation every energy is
+neutral; the depth-weighted shallow water equations are stable with every
+energy (energy conservation). Using the plain flux in the Coriolis term
+(only K modified, as NEMO) leaves β = 1/4 unstable (7e-3): the modified
+mass flux is part of the cure. Not done (TODO.md): the stability of β = 1/4
+on stretched and mapped grids and next to walls.*
+
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
    boundary); the two wall closures are compared, since TRiSK with

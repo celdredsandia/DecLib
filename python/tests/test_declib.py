@@ -379,6 +379,125 @@ def test_trisk_identities(mapping, boundary):
 
 @pytest.mark.parametrize("mapping", MAPPINGS)
 @pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_kinetic_energy_variants(mapping, boundary):
+    M = manifold(2, 6, boundary=boundary, mapping=mapping)
+    S1, T1, T2 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(2, dl.Orientation.TWISTED))
+    A = dl.TriskW(T1) @ dl.HodgeStar(S1)
+    terms = [(0.5, None), (0.25, A)]
+    h, u, v = random_form(T2, 2), random_form(S1, 3), random_form(S1, 4)
+    depth = T2.zeros()
+    depth.vec.pointwiseDivide(h.vec, _measures(T2).vec)
+    for p in (dl.PhiScheme.BLENDED, dl.PhiScheme.HOLLINGSWORTH, dl.PhiScheme.CUSTOM):
+        t = terms if p == dl.PhiScheme.CUSTOM else None
+        K, MF = dl.KineticEnergy(S1, p, terms=t), dl.MassFlux(S1, p, terms=t)
+        assert K(u).vec.min()[1] > -1e-15
+        lhs = depth.vec.dot(K.jacobian(u)(v).vec)
+        rhs = dl.TopologicalPairing(S1)(v, MF(h, u))
+        assert abs(lhs - rhs) < 1e-11 * (1 + abs(lhs))
+    # Custom is the weighted sum of the energies of the mapped velocities.
+    K0 = dl.KineticEnergy(S1)
+    expect = 0.5 * K0(u)
+    expect += 0.25 * K0(A(u))
+    diff = dl.KineticEnergy(S1, dl.PhiScheme.CUSTOM, terms=terms)(u)
+    diff -= expect
+    assert diff.norm("max") < 1e-13
+    # The blend is linear: alpha = 1 is the combinatorial Phi.
+    diff = dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=1.0)(u)
+    diff -= K0(u)
+    assert diff.norm("max") < 1e-14
+    blended = dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=0.25)(u)
+    assert abs(blended.vec.sum() - 0.5 * dl.TopologicalPairing(S1)(u, dl.HodgeStar(S1)(u))) < 1e-12
+    # A constant depth has ratio 1 with the blended edge depth.
+    hc = _measures(T2)
+    hc.vec.scale(2.0)
+    F = dl.MassFlux(S1, dl.PhiScheme.BLENDED, blend=0.5)(hc, u)
+    ratio = dl.MassFluxRatio(hc, F, dl.DepthReconstruction.UPWIND, phi=dl.PhiScheme.BLENDED, blend=0.5).ratio()
+    ratio.vec.shift(-1.0)
+    assert ratio.norm("max") < 1e-13
+    with pytest.raises(TypeError):
+        dl.TriskPhi(S1, dl.PhiScheme.HOLLINGSWORTH)
+    with pytest.raises(TypeError):
+        dl.KineticEnergy(S1, dl.PhiScheme.CUSTOM)
+    with pytest.raises(TypeError):
+        dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=2.0)
+    with pytest.raises(TypeError):
+        dl.MassFlux(S1, dl.PhiScheme.HOLLINGSWORTH, star=dl.HodgeStar(S1, dl.HodgeOptions.galerkin()))
+
+
+def _hollingsworth_growth(mapping, K, MF, Q, c, f0, angle, N=6):
+    """max Re(lambda) dx / U of the height-coordinate shallow water equations
+    linearized about the uniform flow U = 1 at ``angle`` on a periodic N x N
+    grid: h_t = -d~ F(h, u), u_t = -Q(q) F(H, u) - d0 B, q = (d u + f) / (R H),
+    B = (K(u) + g h) / |c|, gravity wave speed c, f in units of U / dx. The
+    tendencies are linear in h and quadratic in u, so central differences
+    give the Jacobian exactly."""
+    topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    K, MF, Q = K(S1), MF(S1), Q(T1)
+    R, d0, d1, dt1 = dl.TriskR(T2), dl.ExteriorDerivative(S0), dl.ExteriorDerivative(S1), dl.ExteriorDerivative(T1)
+    meas = dl.trisk_cell_measures(T2)
+    g = c * c
+    f = S2.from_function(lambda x, y: f0 * N)
+    u0 = S1.from_function(lambda x, y: (math.cos(angle), math.sin(angle)), kind=dl.FieldKind.ONE_FORM)
+
+    def tendency(h, u):
+        q = dl.trisk_potential_vorticity(d1(u) + f, meas, R)
+        kg = K(u)
+        kg.axpy(g, h)
+        B = S0.zeros()
+        B.vec.pointwiseDivide(kg.vec, meas.vec)
+        ut = -(Q(q, MF(meas, u)) + d0(B))
+        return np.concatenate([-dt1(MF(h, u)).vec.getArray(), ut.vec.getArray()])
+
+    nh, nu = meas.vec.getSize(), u0.vec.getSize()
+    J = np.zeros((nh + nu, nh + nu))
+    for j in range(nh + nu):
+        col = []
+        for s in (1.0, -1.0):
+            h, u = meas.copy(), u0.copy()
+            v, i = (h.vec, j) if j < nh else (u.vec, j - nh)
+            v.setValue(i, v.getValue(i) + s * 1e-3)
+            v.assemble()
+            col.append(tendency(h, u))
+        J[:, j] = (col[0] - col[1]) / 2e-3
+    return np.linalg.eigvals(J).real.max() / N
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_trisk_hollingsworth_stability(mapping):
+    # Bell, Peixoto and Thuburn (2017): with the non depth-weighted vorticity
+    # flux, the energy-conserving Q grows near the grid scale with the cell
+    # kinetic energy; the Hollingsworth energy with cross weight 1/4 (matched
+    # to the vorticity averaging of Q) is neutrally stable, HKRB's 1/3 and the
+    # blended energy only slow the growth.
+    H, C = dl.PhiScheme.HOLLINGSWORTH, dl.PhiScheme.COMBINATORIAL
+    ec, acc = dl.QScheme.ENERGY_CONSERVING, dl.QScheme.ACCURATE
+
+    def energy(scheme, **kw):
+        return (lambda S1: dl.KineticEnergy(S1, scheme, **kw)), (lambda S1: dl.MassFlux(S1, scheme, **kw))
+
+    def q(scheme):
+        return lambda T1: dl.TriskQ(T1, scheme)
+
+    for c, f0, angle in ((0.1, 0.5, 0.0), (1.0, 0.5, 0.3)):
+        comb = _hollingsworth_growth(mapping, *energy(C), q(ec), c, f0, angle)
+        assert comb > 1e-2
+        assert abs(_hollingsworth_growth(mapping, *energy(H), q(ec), c, f0, angle)) < 1e-10
+        hkrb = _hollingsworth_growth(mapping, *energy(H, cross_weight=1 / 3), q(ec), c, f0, angle)
+        assert 1e-3 < hkrb < comb
+        blended = _hollingsworth_growth(mapping, *energy(dl.PhiScheme.BLENDED), q(ec), c, f0, angle)
+        assert 1e-3 < blended < comb
+        # The accurate Q (q_e W) is stable with the cell kinetic energy.
+        assert abs(_hollingsworth_growth(mapping, *energy(C), q(acc), c, f0, angle)) < 1e-10
+    # Without rotation every kinetic energy is neutral.
+    assert abs(_hollingsworth_growth(mapping, *energy(C), q(ec), 0.1, 0.0, 0.0)) < 1e-10
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
 def test_trisk_q(mapping, boundary):
     topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
