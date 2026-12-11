@@ -440,6 +440,36 @@ TEST(Contract, LimitedTransport)
         }
 }
 
+TEST(Contract, ReferenceStates)
+{
+    // Interior products and Lie derivatives whose reconstruction reads the
+    // deviation from a reference state (ReferenceState): the linear part, the
+    // derivative in the vector field and the Lie derivative's Jacobians.
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const auto M = test::make_manifold(n, n == 1 ? 12 : 6, periodic, m, 1, PETSC_COMM_WORLD, 3);
+                const auto XS = M->space(n - 1, Orientation::Twisted);
+                const Form X = test::random_form(XS);
+                for (int k = 0; k <= n; ++k) {
+                    const auto V = M->space(k, primal_of(m));
+                    const Form ref = test::random_form(V), a = test::random_form(V);
+                    for (auto scheme : {ExtrusionScheme::upwind(), ExtrusionScheme::weno(5)}) {
+                        const std::string base = label(n, m, periodic, "k=" + std::to_string(k) + " " + scheme->name());
+                        if (k >= 1) {
+                            const auto ip = InteriorProduct::create(XS, V, scheme, ReferenceState{&ref});
+                            check_linear_contract(ip->linearization(X, a), base + " reference linearization");
+                            check_linear_contract(ip->approximate_jacobian_left(X, a), base + " reference derivative in X");
+                        }
+                        LieOptions lo;
+                        lo.reference.form = &ref;
+                        test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme, lo), a,
+                                                       base + " reference Lie derivative");
+                    }
+                }
+            }
+}
+
 TEST(Contract, InflowData)
 {
     // Exterior values make the interior product and the Lie derivative
@@ -719,6 +749,7 @@ TEST(Contract, CollocationHodgeStars)
     // neither assemblable), with and without a scalar material, the
     // codifferential and Hodge Laplacian built from them, a bundle-valued
     // star and the cross pairing (assembled). 3D at order 4, the stars only.
+    // Then the other metric stencils with tensor materials.
     const auto coef = [](std::span<const Real> x, std::span<Real> v) {
         Real s = 2;
         for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
@@ -819,9 +850,71 @@ TEST(Contract, CollocationHodgeStars)
                                 check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
                                 if (v == CollocationVariant::CrossPaired && V->cells().complex == Complex::Primal)
                                     check_linear_contract(HodgeStar::create(V, h)->cross_pairing(), L("cross_pairing"));
+                                // The boundary star (both hosts), 2D.
+                                if (n == 2 && k < n) {
+                                    const auto Bs = BoundaryHodgeStar::create(V->boundary_space(), h);
+                                    test::ContractOptions bc;
+                                    bc.assembled = V->cells().complex == Complex::Primal;
+                                    bc.tol = bc.assembled ? 1e-11 : 1e-8;
+                                    check_linear_contract(Bs, L("boundary star"), bc);
+                                }
                             }
                     }
                 }
+    // The Collocated and Split metric stencils on the perturbed periodic map
+    // (2D at orders 4 and 6, 3D at order 4), both variants: the stars, with a
+    // smooth full tensor on 1-forms (or 2-forms in 3D, the flux reading), and
+    // the Hodge Laplacian (2D).
+    for (int n = 2; n <= 3; ++n)
+        for (int order : {4, 6}) {
+            if (n == 3 && order == 6) continue;
+            const auto& m = GridMapping::straight_on_primal();
+            const int sw = order / 2 - 1;
+            const PetscInt N = std::max<PetscInt>(order, std::min(size, 2) * sw);
+            const test::mapped::Perturbed pm{n, 0.06};
+            const auto M = test::mapped::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                o.map = pm.map();
+                o.jacobian = pm.jacobian();
+            }, {N, N, N}, m, sw);
+            const int nt = n * (n + 1) / 2;
+            const auto tensor = [n](std::span<const Real> x, std::span<Real> v) {
+                const Real s = 0.3 * std::sin(2 * test::pi * x[0]);
+                std::size_t c = 0;
+                for (int a = 0; a < n; ++a)
+                    for (int b = a; b < n; ++b) v[c++] = a == b ? 2 + s + 0.2 * a : 0.1 * (a + b) * std::cos(2 * test::pi * x[1]);
+            };
+            for (auto st : {MetricStencil::Collocated, MetricStencil::Split})
+                for (auto v : {CollocationVariant::Mass, CollocationVariant::CrossPaired}) {
+                    const HodgeOptions h = HodgeOptions::collocation(order, v, st);
+                    const std::string name = std::string("collocation") + std::to_string(order) +
+                                             (st == MetricStencil::Collocated ? " collocated" : " split") +
+                                             (v == CollocationVariant::Mass ? " mass" : " cross");
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto V = M->space(k, o);
+                            const auto L = [&](const char* op) { return label(n, m, true, kname(op, k, o) + " " + name); };
+                            const auto S = HodgeStar::create(V, h);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(S, L("star"), c);
+                            const int ds = o == Orientation::Straight ? k : n - k;
+                            if (ds == n - 1 && n - 1 >= 1) {
+                                MaterialOptions mo;
+                                mo.reading = FieldKind::NMinusOneForm;
+                                const auto K = Material::from_function(M->geometry_ptr(), tensor, nt, mo);
+                                const auto SK = HodgeStar::create(V, h, K);
+                                c.assembled = SK->is_sparse();
+                                check_linear_contract(SK, L("tensor star"), c);
+                            }
+                            if (n == 3) continue;
+                            test::ContractOptions solve;
+                            solve.assembled = false;
+                            solve.tol = 1e-8;
+                            check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
+                        }
+                }
+        }
 }
 
 TEST(Contract, DiscreteGeometricHodgeStars)

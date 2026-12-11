@@ -133,22 +133,10 @@ std::shared_ptr<const detail::HighOrderStar> high_order_star(const FormSpace& do
     return std::make_shared<const detail::HighOrderStar>(std::move(op));
 }
 
-// The proxy a tensor material acts on in the Galerkin star of
-// forms of type t (TypeError if it does not apply).
+// The proxy a tensor material acts on in the star of forms of type t.
 detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* material)
 {
-    if (!material || !material->is_tensor()) return detail::GalerkinProxy::None;
-    // The pair's straight form has degree k (straight source) or n - k; the
-    // reading names the degree whose proxy the tensor acts on.
-    const bool straight = t.orientation == Orientation::Straight;
-    const int ds = straight ? t.degree : n - t.degree;
-    const bool one = material->reading() == FieldKind::OneForm;
-    if (ds != (one ? 1 : n - 1))
-        throw TypeError("HodgeStar: a tensor read as " + std::string(one ? "a 1-form" : "an (n-1)-form") +
-                        " does not apply to the star of " + std::to_string(t.degree) +
-                        "-forms of this orientation; use a scalar coefficient");
-    // A straight source is the form of the reading; a twisted source is its star.
-    return straight == one ? detail::GalerkinProxy::OneForm : detail::GalerkinProxy::Flux;
+    return detail::material_proxy(t.degree, t.orientation == Orientation::Straight, n, material);
 }
 
 // The matrix of a Galerkin, discrete geometric or metric-averaged star from
@@ -164,7 +152,7 @@ Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOp
     const int n = from.manifold().dimension();
     if (o.scheme == HodgeScheme::Collocation)
         return detail::collocation_star(from.dm(), to.dm(), G, t.degree, t.bundle.rank(), o.effective_order(),
-                                        o.metric_stencil, material, type, row_signs);
+                                        o.metric_stencil, material, galerkin_proxy(t, n, material), type, row_signs);
     if (o.scheme == HodgeScheme::MetricAveraged)
         return detail::metric_averaged_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(),
                                             material, galerkin_proxy(t, n, material), type, row_signs);
@@ -301,7 +289,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
             if (options_.sparse_from[static_cast<std::size_t>(ks)] == Complex::Dual)
                 throw TypeError("HodgeStar: the collocation scheme carries the metric on the primal complex only "
                                 "(sparse_from must not be Complex::Dual)");
-        detail::check_collocation(domain_->dm(), G, order, options_.metric_stencil, material_.get());
+        detail::check_collocation(domain_->dm(), G, order);
     }
     const bool high = !options_.is_diagonal() && !galerkin;
     // A full tensor couples the axes; the diagonal star takes it where it is
@@ -345,7 +333,19 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
                 // apply() can use the natural data of the result.
                 auto b = std::make_shared<detail::GalerkinBoundary>();
                 OpPtr d = diagonal(std::move(signs));
-                if (!solve || (to.complex == Complex::Dual && !all_periodic(G, n))) {
+                if (options_.scheme == HodgeScheme::Collocation) {
+                    // The mass matrix applied factored, Jacobi from its
+                    // diagonal (unless the options name a preconditioner).
+                    const auto mass = std::make_shared<const detail::CollocationMass>(
+                        range_, domain_,
+                        detail::collocation_operators(range_, domain_, options_, back.get(),
+                                                      detail::CollocationOperators::MassOnly),
+                        false, "colloc" + galerkin_order_tag(options_) + "_mass" + std::to_string(r), back);
+                    if (!ko.preconditioner && (options_.inverse_solver.pc_type.empty() ||
+                                               options_.inverse_solver.pc_type == PCJACOBI))
+                        ko.preconditioner = mass->diagonal_part();
+                    solve = inverse(mass, ko);
+                } else if (!solve || (to.complex == Complex::Dual && !all_periodic(G, n))) {
                     const OpPtr mass =
                         std::make_shared<const CellMass>(range_, domain_, options_, back, b.get(), natural_walls_);
                     if (!solve) solve = inverse(mass, ko);
@@ -382,6 +382,14 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
             inverse_ = sign * inverse(HodgeStar::create(range_, options_, back), ko);
             return;
         }
+    }
+    if (options_.scheme == HodgeScheme::Collocation) {
+        collocation_ = std::make_shared<const detail::CollocationMass>(
+            domain_, range_,
+            detail::collocation_operators(domain_, range_, options_, material_.get(),
+                                          detail::CollocationOperators::MassOnly),
+            true, name());
+        return;
     }
     if (galerkin) {
         auto b = std::make_shared<detail::GalerkinBoundary>();
@@ -441,6 +449,13 @@ void HodgeStar::build_cross_paired()
     // with the natural-data wall functions of the cross pairing also at order
     // 2 (the Galerkin star of order 2 merges them), so that both use the same
     // dual basis. The flag only concerns the Galerkin basis.
+    // The forward collocation star and its Mass star share one set of
+    // operators (the metric is read once): build them with both parts first.
+    std::shared_ptr<const detail::CollocationOperators> shared_ops;
+    if (collocation && forward)
+        shared_ops = detail::collocation_operators(
+            primal, dual, options_, material_.get(),
+            detail::CollocationOperators::Forward | detail::CollocationOperators::Mass);
     cross_mass_ = std::shared_ptr<const HodgeStar>(new HodgeStar(domain_, mass_variant(options_), material_, true));
     if (collocation) {
         // Metric on the primal side. Forward: y = s prod_b h_b S~_b^{-1} T G x,
@@ -448,9 +463,7 @@ void HodgeStar::build_cross_paired()
         // y = (D M)^{-1} (P^T x + P_wall^T g(x)), reading the natural data of x.
         const std::string tag = std::to_string(options_.effective_order());
         if (forward) {
-            auto ops = detail::collocation_operators(primal, dual, options_, material_.get(),
-                                                     detail::CollocationOperators::Forward);
-            cross_x_inv_ = std::make_shared<const detail::CollocationForward>(domain_, range_, std::move(ops),
+            cross_x_inv_ = std::make_shared<const detail::CollocationForward>(domain_, range_, std::move(shared_ops),
                                                                                "colloc" + tag + "_forward");
             cross_mode_ = 1;
             return;
@@ -687,6 +700,10 @@ void HodgeStar::apply(const Form& x, Form& y) const
         high_->apply(x, y);
         return;
     }
+    if (collocation_) {
+        collocation_->apply(x, y);
+        return;
+    }
     if (galerkin_) {
         DECLIB_PETSC(MatMult(galerkin_, x.global_vec(), y.global_vec()));
         // Columns that read natural boundary data (dual sources at walls).
@@ -707,6 +724,10 @@ void HodgeStar::apply_transpose(const Form& y, Form& x) const
         inverse_->apply_transpose(y, x);
         return;
     }
+    if (collocation_) {
+        collocation_->apply_transpose(y, x);
+        return;
+    }
     if (galerkin_) {
         DECLIB_PETSC(MatMultTranspose(galerkin_, y.global_vec(), x.global_vec()));
         return;
@@ -723,6 +744,7 @@ Mat HodgeStar::assemble(MatType type) const
     if (inverse_)
         throw TypeError("HodgeStar: " + name() +
                         " is the inverse of a sparse star (a dense matrix) and cannot be assembled");
+    if (collocation_) return collocation_->assemble(type);
     if (galerkin_) return assemble_galerkin(type);
     if (high_) return high_->assemble(domain_->dm(), range_->dm(), type);
     return stencil_->assemble(domain_->dm(), range_->dm(), type);

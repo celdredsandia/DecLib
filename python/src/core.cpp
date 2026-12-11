@@ -126,6 +126,8 @@ HodgeOptions hodge_options(const py::dict& d)
             o.metric_stencil = MetricStencil::Averaged;
         else if (c == "collocated")
             o.metric_stencil = MetricStencil::Collocated;
+        else if (c == "split")
+            o.metric_stencil = MetricStencil::Split;
         else
             throw py::value_error("unknown metric stencil " + c);
     }
@@ -206,7 +208,8 @@ struct PyOp {
 
 struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
-    std::shared_ptr<Form> carrier; // the carrier of a mixing-ratio interior product, or null
+    std::shared_ptr<Form> carrier;   // the carrier of a mixing-ratio interior product, or null
+    std::shared_ptr<Form> reference; // the reference state of an interior product, or null
 };
 
 struct PyCheckpoint {
@@ -222,6 +225,7 @@ struct PyLie {
     std::shared_ptr<Form> X;
     std::shared_ptr<Form> density; // or null
     std::shared_ptr<Form> carrier; // the carrier of a mixing ratio, or null
+    std::shared_ptr<Form> reference; // the reference state, or null
 };
 
 struct PyDensityWeight {
@@ -640,7 +644,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0 || s.rfind("ao:", 0) == 0) {
         // "weno:<order>:<weights>[:<option>...]" (the WENO family), "teno:<order>[:<option>...]" or
         // "ao:<scheme>[:<option>...]" (the adaptive-order family: weno_ao, cweno_z, weno_zq,
-        // multi_resolution), options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive, hi=, lo= and eps=
+        // multi_resolution), options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive, hi=, lo=, mp, alpha= and eps=
         // (EpsilonScale::Fixed).
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
@@ -685,11 +689,40 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else if (key == "adaptive") o.recon.adaptive_cutoff = true;
             else if (key == "hi") o.recon.linear_weight_high = value;
             else if (key == "lo") o.recon.linear_weight_low = value;
+            else if (key == "mp") o.recon.monotonicity_preserving = true;
+            else if (key == "alpha") o.recon.mp_alpha = value;
             else if (key == "eps") {
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
             }
             else throw py::value_error("unknown reconstruction family option " + parts[i]);
+        }
+    }
+    else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm") {
+        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee), "mp5[:alpha=<alpha>]" or "ppm".
+        std::vector<std::string> parts;
+        for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
+            next = s.find(':', at);
+            if (next == std::string::npos) next = s.size();
+            parts.push_back(s.substr(at, next - at));
+        }
+        std::size_t first = 1;
+        if (parts[0] == "limited") {
+            first = 2;
+            if (parts.size() < 2) throw py::value_error("bad limited reconstruction spec " + s);
+            const std::string& l = parts[1];
+            o.reconstruction = Reconstruction::Limited;
+            if (l == "minmod") o.recon.limiter = SlopeLimiter::Minmod;
+            else if (l == "van_leer") o.recon.limiter = SlopeLimiter::VanLeer;
+            else if (l == "mc") o.recon.limiter = SlopeLimiter::MonotonizedCentral;
+            else if (l == "koren") o.recon.limiter = SlopeLimiter::Koren;
+            else if (l == "superbee") o.recon.limiter = SlopeLimiter::Superbee;
+            else throw py::value_error("unknown slope limiter " + l);
+        }
+        else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
+        for (std::size_t i = first; i < parts.size(); ++i) {
+            if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
+            else throw py::value_error("unknown limited reconstruction option " + parts[i]);
         }
     }
     else throw py::value_error("unknown reconstruction " + s);
@@ -1483,7 +1516,10 @@ PYBIND11_MODULE(_core, m)
         .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p, B.carrier}); })
         .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p, B.carrier}); })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
-            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier});
+            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
+        })
+        .def("linearization_lift", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
+            return new_form(as_interior(B).linearization_lift(*X.p, *a.p));
         })
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
@@ -1491,8 +1527,14 @@ PYBIND11_MODULE(_core, m)
     m.def(
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-           const std::string& stencil, const PyForm* carrier, Real lower, Real upper) {
+           const std::string& stencil, const PyForm* carrier, Real lower, Real upper, const PyForm* reference) {
             const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
+            if (reference) {
+                if (carrier)
+                    throw TypeError("InteriorProduct: a mixing ratio with a reference state is not implemented yet");
+                return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, ReferenceState{reference->p.get()}),
+                                  nullptr, reference->p};
+            }
             if (!carrier) return PyBilinear{InteriorProduct::create(X.p, V.p, scheme)};
             return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, MixingRatio{carrier->p.get(), lower, upper}),
                               carrier->p};
@@ -1500,7 +1542,7 @@ PYBIND11_MODULE(_core, m)
         py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
         py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
         py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-        py::arg("upper") = std::numeric_limits<Real>::infinity());
+        py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr);
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
@@ -1634,7 +1676,7 @@ PYBIND11_MODULE(_core, m)
                          const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& stencil,
                          const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
-                         Real upper) {
+                         Real upper, const PyForm* reference) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
@@ -1643,22 +1685,24 @@ PYBIND11_MODULE(_core, m)
             o.density_order = order;
             std::shared_ptr<Form> car = carrier ? carrier->p : nullptr;
             o.mixing_ratio = MixingRatio{car.get(), lower, upper};
+            std::shared_ptr<Form> ref = reference ? reference->p : nullptr;
+            o.reference.form = ref.get();
             return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
-                         rho, car};
+                         rho, car, ref};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
              py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
              py::arg("relax"), py::arg("stencil"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
              py::arg("order") = 2, py::arg("carrier") = nullptr,
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-             py::arg("upper") = std::numeric_limits<Real>::infinity())
+             py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
-        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier}); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
         .def("approximate_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);

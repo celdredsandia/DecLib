@@ -8,6 +8,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -339,6 +340,106 @@ Mat reemit(Mat A, DM rdm, DM cdm, MatType type)
     return assemble_coo_global(rdm, cdm, ri, ci, vals, type);
 }
 
+// d_i = sum_p A_pi B_pi over all rows p (A and B with the same row and
+// column layouts, sorted rows): column sums of the entrywise product,
+// accumulated across ranks into d (layout of the columns).
+void column_sums_of_product(Mat A, Mat B, Vec d)
+{
+    DECLIB_PETSC(VecSet(d, 0));
+    PetscInt r0 = 0, r1 = 0;
+    DECLIB_PETSC(MatGetOwnershipRange(A, &r0, &r1));
+    std::vector<PetscInt> idx;
+    std::vector<PetscScalar> val;
+    for (PetscInt row = r0; row < r1; ++row) {
+        PetscInt na = 0, nb = 0;
+        const PetscInt *ca = nullptr, *cb = nullptr;
+        const PetscScalar *va = nullptr, *vb = nullptr;
+        DECLIB_PETSC(MatGetRow(A, row, &na, &ca, &va));
+        std::vector<PetscInt> cols(ca, ca + na);
+        std::vector<PetscScalar> vals(va, va + na);
+        PetscInt keep = na; // MatRestoreRow zeroes the count
+        DECLIB_PETSC(MatRestoreRow(A, row, &keep, &ca, &va));
+        DECLIB_PETSC(MatGetRow(B, row, &nb, &cb, &vb));
+        for (PetscInt i = 0, j = 0; i < na && j < nb;) {
+            if (cols[static_cast<std::size_t>(i)] < cb[j]) {
+                ++i;
+            } else if (cb[j] < cols[static_cast<std::size_t>(i)]) {
+                ++j;
+            } else {
+                idx.push_back(cb[j]);
+                val.push_back(vals[static_cast<std::size_t>(i)] * vb[j]);
+                ++i;
+                ++j;
+            }
+        }
+        DECLIB_PETSC(MatRestoreRow(B, row, &nb, &cb, &vb));
+    }
+    DECLIB_PETSC(VecSetValues(d, static_cast<PetscInt>(idx.size()), idx.data(), val.data(), ADD_VALUES));
+    DECLIB_PETSC(VecAssemblyBegin(d));
+    DECLIB_PETSC(VecAssemblyEnd(d));
+}
+
+// The positivity check of check_positivity() on M = G^T (H T) G without
+// assembling M: the scaled off-diagonal row sums are bounded by those of
+// |G|^T |H T| |G| (diagonal dominance below 1 proves positivity), and
+// otherwise the smallest eigenvalue of the scaled M is estimated by Lanczos
+// (CG) on the factored product.
+Positivity check_positivity_factored(Mat G, Mat HT, Mat absG, Mat absHT, Vec diag)
+{
+    Positivity out;
+    Vec l, t, u, v;
+    DECLIB_PETSC(VecDuplicate(diag, &l));
+    DECLIB_PETSC(VecCopy(diag, l));
+    DECLIB_PETSC(VecAbs(l));
+    DECLIB_PETSC(VecSqrtAbs(l));
+    DECLIB_PETSC(VecReciprocal(l));
+    DECLIB_PETSC(MatCreateVecs(G, nullptr, &t));
+    DECLIB_PETSC(VecDuplicate(t, &u));
+    DECLIB_PETSC(VecDuplicate(l, &v));
+    DECLIB_PETSC(MatMult(absG, l, t));
+    DECLIB_PETSC(MatMult(absHT, t, u));
+    DECLIB_PETSC(MatMultTranspose(absG, u, v));
+    DECLIB_PETSC(VecPointwiseMult(v, v, l));
+    DECLIB_PETSC(VecShift(v, -1)); // the scaled diagonal is 1
+    PetscReal worst = 0;
+    DECLIB_PETSC(VecMax(v, nullptr, &worst));
+    out.row_sum = worst;
+    if (!(worst < 1)) {
+        out.estimated = true;
+        struct Ctx {
+            Mat G, HT;
+            Vec l, t, u, s;
+        } ctx{G, HT, l, t, u, nullptr};
+        DECLIB_PETSC(VecDuplicate(l, &ctx.s));
+        PetscInt m = 0, N = 0;
+        DECLIB_PETSC(VecGetLocalSize(l, &m));
+        DECLIB_PETSC(VecGetSize(l, &N));
+        MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(G));
+        Mat S;
+        DECLIB_PETSC(MatCreateShell(comm, m, m, N, N, &ctx, &S));
+        auto mult = [](Mat A, Vec x, Vec y) -> PetscErrorCode {
+            Ctx* c = nullptr;
+            PetscCall(MatShellGetContext(A, &c));
+            PetscCall(VecPointwiseMult(c->s, c->l, x));
+            PetscCall(MatMult(c->G, c->s, c->t));
+            PetscCall(MatMult(c->HT, c->t, c->u));
+            PetscCall(MatMultTranspose(c->G, c->u, y));
+            PetscCall(VecPointwiseMult(y, y, c->l));
+            return PETSC_SUCCESS;
+        };
+        DECLIB_PETSC(MatShellSetOperation(S, MATOP_MULT, reinterpret_cast<void (*)(void)>(+mult)));
+        DECLIB_PETSC(MatShellSetVecType(S, VECSTANDARD));
+        out.lambda_min = lanczos_lambda_min(S, l);
+        MatDestroy(&S);
+        VecDestroy(&ctx.s);
+    }
+    VecDestroy(&l);
+    VecDestroy(&t);
+    VecDestroy(&u);
+    VecDestroy(&v);
+    return out;
+}
+
 // Chebyshev iteration of `terms` terms for S z = v (or S^T z = v) on the
 // interval [lo, hi], from z = 0; z overwrites v.
 void chebyshev(Mat S, Vec v, Real lo, Real hi, int terms, bool transpose)
@@ -375,7 +476,7 @@ void chebyshev(Mat S, Vec v, Real lo, Real hi, int terms, bool transpose)
 
 } // namespace
 
-void check_collocation(DM dm, const Geometry& geometry, int order, MetricStencil stencil, const Material* material)
+void check_collocation(DM dm, const Geometry& geometry, int order)
 {
     if (order == 2)
         throw TypeError("HodgeStar: the collocation scheme has orders 4 and 6; its second-order form is "
@@ -387,11 +488,6 @@ void check_collocation(DM dm, const Geometry& geometry, int order, MetricStencil
     if (geometry.dual_placement() == DualPlacement::Barycentric)
         throw TypeError("HodgeStar: the collocation scheme needs reference-centre dual vertices (its dual cells are "
                         "the images of the reference dual boxes)");
-    if (stencil == MetricStencil::Collocated)
-        throw TypeError("HodgeStar: MetricStencil::Collocated is not implemented yet");
-    if (material && material->is_tensor())
-        throw TypeError("HodgeStar: the collocation scheme does not support tensor materials yet (use a scalar "
-                        "coefficient)");
     for (int a = 0; a < n; ++a) {
         const AxisGrid& g = ref.axes[static_cast<std::size_t>(a)];
         if (g.periodic) {
@@ -427,8 +523,11 @@ struct CollocationOperators::Impl {
     std::unique_ptr<PointIndex> E;
     Mat G = nullptr;  // points <- cochains
     Mat T = nullptr;  // the point stencil
-    Mat M = nullptr;  // the mass matrix (no signs), rows and columns in the layout of xdm
-    Mat R = nullptr;  // T G (forward)
+    Mat HT = nullptr; // H T (the mass matrix is G^T (H T) G, applied factored)
+    Vec diag = nullptr;  // the diagonal of G^T H T G (no signs), layout of xdm
+    Vec signs = nullptr; // the row signs of the star, layout of xdm
+    mutable Vec wg = nullptr, wt = nullptr; // work vectors on the points
+    bool forward = false; // the forward star: R = T G, applied factored
     struct Solve {
         int axis = 0;
         Mat S = nullptr; // S~ along the axis on the points of the stratum
@@ -449,8 +548,11 @@ struct CollocationOperators::Impl {
     {
         MatDestroy(&G);
         MatDestroy(&T);
-        MatDestroy(&M);
-        MatDestroy(&R);
+        MatDestroy(&HT);
+        VecDestroy(&diag);
+        VecDestroy(&signs);
+        VecDestroy(&wg);
+        VecDestroy(&wt);
         for (auto& s : strata) {
             ISDestroy(&s.is);
             for (auto& v : s.solves) MatDestroy(&v.S);
@@ -459,10 +561,11 @@ struct CollocationOperators::Impl {
 };
 
 CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order,
-                                           MetricStencil stencil, const Material* material, unsigned parts)
-    : impl_(std::make_unique<Impl>())
+                                           MetricStencil stencil, const Material* material, GalerkinProxy proxy,
+                                           unsigned parts)
+    : impl_(std::make_unique<Impl>()), parts_((parts == MassOnly ? Mass : parts))
 {
-    check_collocation(xdm, geometry, order, stencil, material);
+    check_collocation(xdm, geometry, order);
     Impl& I = *impl_;
     I.xdm = xdm;
     I.ydm = ydm;
@@ -476,9 +579,19 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     for (int a = 0; a < n; ++a)
         I.ax[static_cast<std::size_t>(a)] = make_axis(ref.axes[static_cast<std::size_t>(a)], order);
     const auto& ax = I.ax;
-    // Cross terms only where the metric has them.
-    const bool cross = ref.mapped && !geometry.is_orthogonal() && k > 0 && k < n;
+    // Off-diagonal blocks: where the metric or a full tensor has cross terms
+    // (Averaged), always between two or more components (Collocated, Split:
+    // their diagonal blocks are interpolated too).
+    const bool tensor = material && material->is_tensor();
+    if (tensor && proxy == GalerkinProxy::None) throw Error("CollocationOperators: a tensor material needs a proxy");
+    const bool full = tensor && material->is_full_tensor();
+    const bool averaged = stencil == MetricStencil::Averaged;
+    const bool cross = k > 0 && k < n && (!averaged || (ref.mapped && !geometry.is_orthogonal()) || full);
     const bool pwc = material && material->is_piecewise_constant();
+    // The pieces each part needs: the metric (kappa, T) for the mass matrix
+    // and the forward star; the cross pairing reads G and the norms only.
+    const bool need_mass = parts == MassOnly || (parts & Mass);
+    const bool need_metric = need_mass || (parts & Forward);
     int comp_of[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     for (unsigned A = 0; A <= all; ++A)
         if (std::popcount(A) == k) {
@@ -539,13 +652,13 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     for (const unsigned A : masks)
         for_box(E.box(A), [&](const int* q) {
             add_point(A, q);
-            if (!cross) return;
+            if (!cross || !need_metric) return;
             for (const unsigned B : masks)
                 if (B != A) for_neighbours(A, B, q, [&](const int* j, Real) { add_point(B, j); });
         });
 
     // kappa at the points: sqrt(g) times the k-th compound of g^{-1}, with the material inside.
-    const std::size_t np = pstrata.size();
+    const std::size_t np = need_metric ? pstrata.size() : 0;
     std::vector<Real> xi(np * un), J(np * un * un, 0);
     for (std::size_t p = 0; p < np; ++p)
         for (int a = 0; a < n; ++a) {
@@ -559,10 +672,13 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         for (std::size_t p = 0; p < np; ++p)
             for (std::size_t a = 0; a < un; ++a) J[p * un * un + a * un + a] = 1;
     }
-    std::vector<Real> weight(np, 1);
+    // The material at the points (n x n matrix, or the scalar in its first
+    // entry): a smooth coefficient at the point; a piecewise-constant one as
+    // the mean of the primal n-cells that meet there.
+    const std::size_t nmat = un * un;
+    std::vector<Real> wmat;
     if (material) {
-        // A smooth coefficient at the point; a piecewise-constant one as the
-        // mean of the primal n-cells that meet there.
+        wmat.assign(np * nmat, 0);
         std::vector<Real> pts, x;
         std::vector<std::size_t> first(np + 1, 0);
         for (std::size_t p = 0; p < np; ++p) {
@@ -603,35 +719,46 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         } else {
             x = pts;
         }
-        std::vector<Real> K(un * un);
+        std::vector<Real> K(nmat);
+        const bool frame = ref.mapped && geometry.is_orthogonal() && n > 1 && tensor && !full;
         for (std::size_t p = 0; p < np; ++p) {
-            Real sum = 0;
+            Real* wp = &wmat[p * nmat];
             for (std::size_t s = first[p]; s < first[p + 1]; ++s) {
                 material->matrix_at(std::span<const Real>(&x[s * un], un), K);
-                sum += K[0];
+                for (std::size_t e = 0; e < nmat; ++e) wp[e] += K[e];
             }
-            weight[p] = sum / static_cast<Real>(first[p + 1] - first[p]);
+            const auto cnt = static_cast<Real>(first[p + 1] - first[p]);
+            for (std::size_t e = 0; e < nmat; ++e) wp[e] /= cnt;
+            // On an orthogonal map the components of a diagonal tensor act along the grid lines.
+            if (frame) stag::detail::rotate_to_grid_frame(&J[p * nmat], n, wp);
         }
     }
     std::vector<Real> kappa(np * um * um);
     for (std::size_t p = 0; p < np; ++p) {
         const Real* Jp = &J[p * un * un];
-        const Real adet = std::abs(stag::detail::minor_det(Jp, n, all, all));
-        Real Ji[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, gi[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-        if (!stag::detail::inverse_jacobian(Jp, n, Ji, false))
-            throw Error("HodgeStar: the map of the geometry is singular at a metric point");
-        for (int a = 0; a < n; ++a)
-            for (int b = 0; b < n; ++b) {
-                Real s = 0;
-                for (int c = 0; c < n; ++c) s += Ji[a * n + c] * Ji[b * n + c];
-                gi[a * n + b] = s;
-            }
+        const Real* wp = material ? &wmat[p * nmat] : nullptr;
         for (int a = 0; a < m; ++a)
             for (int b = 0; b < m; ++b)
                 kappa[(p * um + static_cast<std::size_t>(a)) * um + static_cast<std::size_t>(b)] =
-                    stag::detail::minor_det(gi, n, masks[static_cast<std::size_t>(a)],
-                                            masks[static_cast<std::size_t>(b)]) *
-                    adet * weight[p];
+                    metric_kappa(Jp, n, wp, tensor, proxy, masks[static_cast<std::size_t>(a)],
+                                 masks[static_cast<std::size_t>(b)]);
+    }
+    // Split: the diagonal part s_A / m at each component's own point, and
+    // the rest kappa_r = kappa - diag(s)/m collocated.
+    std::vector<Real> sdiag;
+    if (stencil == MetricStencil::Split && cross) {
+        sdiag.assign(np * um, 0);
+        for (std::size_t p = 0; p < np; ++p) {
+            Real* kp = &kappa[p * um * um];
+            Real inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+            if (!stag::detail::inverse_jacobian(kp, m, inv, false))
+                throw Error("HodgeStar: the metric of the collocation star is singular at a point");
+            for (int a = 0; a < m; ++a) {
+                const Real sa = 1 / inv[a * m + a];
+                sdiag[p * um + static_cast<std::size_t>(a)] = sa;
+                kp[a * m + a] -= sa / static_cast<Real>(m);
+            }
+        }
     }
 
     // The quadrature weight H of a point, and its element index along each axis.
@@ -665,6 +792,9 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         DECLIB_PETSC(VecGetLocalSize(v, &nx));
         DECLIB_PETSC(DMRestoreGlobalVector(xdm, &v));
     }
+    // |G| and |T| for the diagonal-dominance bound of the positivity check.
+    const bool check = need_mass && cross && averaged;
+    Mat absG = nullptr, absT = nullptr;
     {
         std::vector<PetscInt> gr, gc, tr, tc;
         std::vector<PetscScalar> gv, tv;
@@ -685,8 +815,6 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                         }
                     cols = std::move(next);
                 }
-                const auto p = static_cast<std::size_t>(add_point(A, q));
-                const Real* kp = &kappa[p * um * um];
                 for (int c = 0; c < ncomp; ++c) {
                     const PetscInt row = E(A, q, c);
                     for (const auto& [e, w] : cols) {
@@ -694,11 +822,60 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                         gc.push_back(gx(A, e[0], e[1], e[2], c));
                         gv.push_back(w);
                     }
-                    tr.push_back(row);
-                    tc.push_back(row);
-                    tv.push_back(kp[ia * m + ia]);
+                }
+                if (!need_metric) return;
+                const auto p = static_cast<std::size_t>(add_point(A, q));
+                const Real* kp = &kappa[p * um * um];
+                for (int c = 0; c < ncomp; ++c) {
+                    const PetscInt row = E(A, q, c);
+                    // The own-point term: kappa_AA (Averaged, or a single
+                    // component), s_A / m (Split); Collocated has none.
+                    Real d = 0;
+                    if (averaged || !cross)
+                        d = kp[ia * m + ia];
+                    else if (stencil == MetricStencil::Split)
+                        d = sdiag[p * um + static_cast<std::size_t>(ia)] / static_cast<Real>(m);
+                    if (d != 0) {
+                        tr.push_back(row);
+                        tc.push_back(row);
+                        tv.push_back(d);
+                    }
                 }
                 if (!cross) return;
+                if (!averaged) {
+                    // Row (A, q) of (1/m) sum_C E_C^T kappa(x_C) E_C in the
+                    // H-adjoint: E_C^T brings point values of C back to the
+                    // points of A (H_A(q) w^{CA}_{jq} = H_C(j) w^{AC}_{qj}).
+                    const Real inv_m = Real(1) / static_cast<Real>(m);
+                    auto collocate = [&](unsigned C, const int* j, Real w1) {
+                        const auto pc = static_cast<std::size_t>(add_point(C, j));
+                        const Real* kc = &kappa[pc * um * um];
+                        for (const unsigned B : masks) {
+                            const int ib = comp_of[B];
+                            const Real kab = kc[ia * m + ib] * inv_m;
+                            auto put = [&](const int* l, Real w2) {
+                                const Real v = w1 * w2 * kab;
+                                if (v == 0) return;
+                                for (int c = 0; c < ncomp; ++c) {
+                                    tr.push_back(E(A, q, c));
+                                    tc.push_back(E(B, l, c));
+                                    tv.push_back(v);
+                                }
+                            };
+                            if (B == C)
+                                put(j, 1);
+                            else
+                                for_neighbours(C, B, j, put);
+                        }
+                    };
+                    for (const unsigned C : masks) {
+                        if (C == A)
+                            collocate(C, q, 1);
+                        else
+                            for_neighbours(A, C, q, [&](const int* j, Real w) { collocate(C, j, w); });
+                    }
+                    return;
+                }
                 for (const unsigned B : masks) {
                     if (B == A) continue;
                     const int ib = comp_of[B];
@@ -715,6 +892,15 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
                 }
             });
         }
+        if (check) {
+            // MatSetPreallocationCOO may modify the index arrays: use copies.
+            std::vector<PetscInt> gr2 = gr, gc2 = gc, tr2 = tr, tc2 = tc;
+            std::vector<PetscScalar> ga(gv.size()), ta(tv.size());
+            for (std::size_t i = 0; i < gv.size(); ++i) ga[i] = std::abs(gv[i]);
+            for (std::size_t i = 0; i < tv.size(); ++i) ta[i] = std::abs(tv[i]);
+            absG = coo_matrix(comm, nE, nx, gr2, gc2, ga, MATAIJ);
+            absT = coo_matrix(comm, nE, nE, tr2, tc2, ta, MATAIJ);
+        }
         I.G = coo_matrix(comm, nE, nx, gr, gc, gv, MATAIJ);
         I.T = coo_matrix(comm, nE, nE, tr, tc, tv, MATAIJ);
         PetscInt r0 = 0;
@@ -722,35 +908,51 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         if (r0 != E.rstart()) throw Error("HodgeStar: the collocation points are not numbered in rank order");
     }
 
-    // The mass matrix M = G^T (H T) G.
-    Vec Hv;
-    DECLIB_PETSC(MatCreateVecs(I.T, nullptr, &Hv));
-    {
-        PetscScalar* h;
-        DECLIB_PETSC(VecGetArray(Hv, &h));
-        for (const unsigned A : masks)
-            for_box(E.box(A), [&](const int* q) {
-                for (int c = 0; c < ncomp; ++c) h[E(A, q, c) - E.rstart()] = norm_weight(A, q);
-            });
-        DECLIB_PETSC(VecRestoreArray(Hv, &h));
-    }
-    {
-        Mat HT;
-        DECLIB_PETSC(MatDuplicate(I.T, MAT_COPY_VALUES, &HT));
-        DECLIB_PETSC(MatDiagonalScale(HT, Hv, nullptr));
-        DECLIB_PETSC(MatPtAP(HT, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &I.M));
-        MatDestroy(&HT);
-    }
-    VecDestroy(&Hv);
-    if (cross && stencil == MetricStencil::Averaged) {
-        const Positivity pos = check_positivity(I.M);
-        if (pos.estimated && !(pos.lambda_min > positivity_floor))
-            throw TypeError("HodgeStar: the collocation star of " + std::to_string(k) +
-                            "-forms with MetricStencil::Averaged is not positive definite on this grid (scaled "
-                            "off-diagonal row sum " +
-                            std::to_string(pos.row_sum) + ", estimated smallest scaled eigenvalue " +
-                            std::to_string(pos.lambda_min) +
-                            "): the grid is too skewed; use the Galerkin scheme (HodgeOptions::mgd)");
+    // The mass matrix M = G^T (H T) G, kept factored: H T and G, with the
+    // diagonal of M for Jacobi. It is assembled (MatPtAP) only for the
+    // positivity check of Averaged with cross terms and on request (mass()).
+    if (need_mass) {
+        Vec Hv;
+        DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &Hv));
+        {
+            PetscScalar* h;
+            DECLIB_PETSC(VecGetArray(Hv, &h));
+            for (const unsigned A : masks)
+                for_box(E.box(A), [&](const int* q) {
+                    for (int c = 0; c < ncomp; ++c) h[E(A, q, c) - E.rstart()] = norm_weight(A, q);
+                });
+            DECLIB_PETSC(VecRestoreArray(Hv, &h));
+        }
+        DECLIB_PETSC(MatDuplicate(I.T, MAT_COPY_VALUES, &I.HT));
+        DECLIB_PETSC(MatDiagonalScale(I.HT, Hv, nullptr));
+        DECLIB_PETSC(MatCreateVecs(I.G, &I.diag, nullptr));
+        // diag(M)_i = sum_p G_pi (H T G)_pi: column sums of the entrywise
+        // product, accumulated across ranks.
+        {
+            Mat W;
+            DECLIB_PETSC(MatMatMult(I.HT, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &W));
+            column_sums_of_product(I.G, W, I.diag);
+            MatDestroy(&W);
+        }
+        if (check) {
+            DECLIB_PETSC(MatDiagonalScale(absT, Hv, nullptr));
+            const Positivity pos = check_positivity_factored(I.G, I.HT, absG, absT, I.diag);
+            MatDestroy(&absG);
+            MatDestroy(&absT);
+            if (pos.estimated && !(pos.lambda_min > positivity_floor))
+                throw TypeError("HodgeStar: the collocation star of " + std::to_string(k) +
+                                "-forms with MetricStencil::Averaged is not positive definite on this grid (scaled "
+                                "off-diagonal row sum at most " +
+                                std::to_string(pos.row_sum) + ", estimated smallest scaled eigenvalue " +
+                                std::to_string(pos.lambda_min) +
+                                "): the grid is too skewed; use MetricStencil::Collocated or MetricStencil::Split, "
+                                "which are positive definite on every valid map");
+        }
+        VecDestroy(&Hv);
+        DECLIB_PETSC(MatCreateVecs(I.G, &I.signs, nullptr));
+        galerkin_row_signs(I.ydm, Complex::Primal, I.k, I.ncomp, I.signs);
+        DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &I.wg));
+        DECLIB_PETSC(VecDuplicate(I.wg, &I.wt));
     }
 
     const stag::detail::GlobalIndex gy(ydm);
@@ -765,7 +967,7 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
     }
 
     if (parts & Forward) {
-        DECLIB_PETSC(MatMatMult(I.T, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &I.R));
+        I.forward = true; // R = T G, applied factored
         // S~ along each axis, on the points of the strata that do not span it.
         for (int b = 0; b < n; ++b) {
             const Axis& g = ax[static_cast<std::size_t>(b)];
@@ -899,38 +1101,83 @@ CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geome
         DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &any, 1, MPI_INT, MPI_MAX, comm));
         boundary_.any = any != 0;
     }
+    // The factors applied by mass_apply() and forward(), as Kokkos matrices.
+    auto to_kokkos = [](Mat& A) {
+        if (A) DECLIB_PETSC(MatConvert(A, MATAIJKOKKOS, MAT_INPLACE_MATRIX, &A));
+    };
+    to_kokkos(I.G);
+    to_kokkos(I.T);
+    to_kokkos(I.HT);
+    for (auto& st : I.strata)
+        for (auto& sol : st.solves) to_kokkos(sol.S);
+    // Vectors of the points (left) and of the cochains (right) to match.
+    auto to_kokkos_vec = [&](Vec& v, bool points) {
+        if (!v) return;
+        Vec w;
+        DECLIB_PETSC(points ? MatCreateVecs(I.G, nullptr, &w) : MatCreateVecs(I.G, &w, nullptr));
+        DECLIB_PETSC(VecCopy(v, w));
+        VecDestroy(&v);
+        v = w;
+    };
+    to_kokkos_vec(I.wg, true);
+    to_kokkos_vec(I.wt, true);
+    to_kokkos_vec(I.diag, false);
+    to_kokkos_vec(I.signs, false);
 }
 
 CollocationOperators::~CollocationOperators()
 {
-    MatDestroy(&mass_);
     MatDestroy(&pairing_);
 }
 
 Mat CollocationOperators::mass(MatType type, bool row_signs) const
 {
     const Impl& I = *impl_;
+    if (!I.HT) throw Error("CollocationOperators: the mass matrix was not built");
     Mat M;
-    DECLIB_PETSC(MatDuplicate(I.M, MAT_COPY_VALUES, &M));
-    if (row_signs) {
-        Vec signs;
-        DECLIB_PETSC(MatCreateVecs(M, nullptr, &signs));
-        galerkin_row_signs(I.ydm, Complex::Primal, I.k, I.ncomp, signs);
-        DECLIB_PETSC(MatDiagonalScale(M, signs, nullptr));
-        VecDestroy(&signs);
-    }
+    DECLIB_PETSC(MatPtAP(I.HT, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &M));
+    if (row_signs) DECLIB_PETSC(MatDiagonalScale(M, I.signs, nullptr));
     Mat out = reemit(M, I.ydm, I.xdm, type);
     MatDestroy(&M);
     return out;
 }
 
+void CollocationOperators::mass_apply(Vec x, Vec y, bool row_signs, bool transpose) const
+{
+    const Impl& I = *impl_;
+    if (!I.HT) throw Error("CollocationOperators: the mass matrix was not built");
+    // M is symmetric: (s M)^T y = M (s y).
+    if (row_signs && transpose) {
+        DECLIB_PETSC(VecPointwiseMult(y, I.signs, x));
+        DECLIB_PETSC(MatMult(I.G, y, I.wg));
+    } else {
+        DECLIB_PETSC(MatMult(I.G, x, I.wg));
+    }
+    DECLIB_PETSC(MatMult(I.HT, I.wg, I.wt));
+    DECLIB_PETSC(MatMultTranspose(I.G, I.wt, y));
+    if (row_signs && !transpose) DECLIB_PETSC(VecPointwiseMult(y, I.signs, y));
+}
+
+void CollocationOperators::mass_diagonal(Vec d, bool row_signs) const
+{
+    const Impl& I = *impl_;
+    if (!I.HT) throw Error("CollocationOperators: the mass matrix was not built");
+    if (row_signs)
+        DECLIB_PETSC(VecPointwiseMult(d, I.signs, I.diag));
+    else
+        DECLIB_PETSC(VecCopy(I.diag, d));
+}
+
 void CollocationOperators::forward(Vec x, Vec y, Vec ylocal) const
 {
     const Impl& I = *impl_;
-    if (!I.R) throw Error("CollocationOperators: the forward star was not built");
-    Vec e;
-    DECLIB_PETSC(MatCreateVecs(I.R, nullptr, &e));
-    DECLIB_PETSC(MatMult(I.R, x, e));
+    if (!I.forward) throw Error("CollocationOperators: the forward star was not built");
+    Vec e, g;
+    DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &e));
+    DECLIB_PETSC(VecDuplicate(e, &g));
+    DECLIB_PETSC(MatMult(I.G, x, g));
+    DECLIB_PETSC(MatMult(I.T, g, e));
+    VecDestroy(&g);
     for (const auto& s : I.strata) {
         Vec v;
         DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
@@ -960,9 +1207,9 @@ void CollocationOperators::forward(Vec x, Vec y, Vec ylocal) const
 void CollocationOperators::forward_transpose(Vec y, Vec x) const
 {
     const Impl& I = *impl_;
-    if (!I.R) throw Error("CollocationOperators: the forward star was not built");
+    if (!I.forward) throw Error("CollocationOperators: the forward star was not built");
     Vec e;
-    DECLIB_PETSC(MatCreateVecs(I.R, nullptr, &e));
+    DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &e));
     DECLIB_PETSC(VecSet(e, 0));
     {
         PetscScalar* ea;
@@ -983,7 +1230,13 @@ void CollocationOperators::forward_transpose(Vec y, Vec x) const
         }
         DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
     }
-    DECLIB_PETSC(MatMultTranspose(I.R, e, x));
+    {
+        Vec g;
+        DECLIB_PETSC(VecDuplicate(e, &g));
+        DECLIB_PETSC(MatMultTranspose(I.T, e, g));
+        DECLIB_PETSC(MatMultTranspose(I.G, g, x));
+        VecDestroy(&g);
+    }
     VecDestroy(&e);
 }
 
@@ -1003,10 +1256,253 @@ Mat CollocationOperators::pairing_transpose(MatType type) const
     return out;
 }
 
-Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
-                     const Material* material, MatType type, bool row_signs)
+FaceMass collocation_face_mass(const Geometry& geometry, int nb, bool high, int kc, int order, MetricStencil stencil)
 {
-    const CollocationOperators ops(xdm, ydm, geometry, k, ncomp, order, stencil, material,
+    const Reference ref = reference_of(geometry);
+    const int n = geometry.topology().dimension();
+    const int m = n - 1;
+    int t[2] = {0, 0};
+    for (int a = 0, j = 0; a < n; ++a)
+        if (a != nb) t[j++] = a;
+    std::array<Axis, 2> ax;
+    for (int j = 0; j < m; ++j) ax[static_cast<std::size_t>(j)] = make_axis(ref.axes[static_cast<std::size_t>(t[j])], order);
+    const AxisGrid& gn = ref.axes[static_cast<std::size_t>(nb)];
+    const Real wall = gn.vertex(high ? gn.N : 0);
+    const unsigned all = (1u << m) - 1u;
+
+    // Components: the kc-subsets of the m tangential axes (bit j: axis t[j]).
+    std::vector<unsigned> masks;
+    int comp_of[4] = {-1, -1, -1, -1};
+    for (unsigned A = 0; A <= all; ++A)
+        if (std::popcount(A) == kc) {
+            comp_of[A] = static_cast<int>(masks.size());
+            masks.push_back(A);
+        }
+    const int mc = static_cast<int>(masks.size());
+    const auto umc = static_cast<std::size_t>(mc);
+
+    // Points of component A: points of S along its axes, vertices along the
+    // others; cells: edges along its axes, vertices along the others.
+    auto pdim = [&](unsigned A, int j) {
+        const Axis& g = ax[static_cast<std::size_t>(j)];
+        return ((A >> j) & 1u) ? g.np : g.nv;
+    };
+    auto cdim = [&](unsigned A, int j) {
+        const Axis& g = ax[static_cast<std::size_t>(j)];
+        return ((A >> j) & 1u) ? g.N : g.nv;
+    };
+    std::vector<int> poff(umc + 1, 0), coff(umc + 1, 0);
+    for (int c = 0; c < mc; ++c) {
+        int np = 1, nc = 1;
+        for (int j = 0; j < m; ++j) {
+            np *= pdim(masks[static_cast<std::size_t>(c)], j);
+            nc *= cdim(masks[static_cast<std::size_t>(c)], j);
+        }
+        poff[static_cast<std::size_t>(c) + 1] = poff[static_cast<std::size_t>(c)] + np;
+        coff[static_cast<std::size_t>(c) + 1] = coff[static_cast<std::size_t>(c)] + nc;
+    }
+    auto pid = [&](unsigned A, const int* q) {
+        const int c = comp_of[A];
+        int i = 0;
+        for (int j = m - 1; j >= 0; --j) i = i * pdim(A, j) + q[j];
+        return poff[static_cast<std::size_t>(c)] + i;
+    };
+    auto cid = [&](unsigned A, const int* e) {
+        const int c = comp_of[A];
+        int i = 0;
+        for (int j = m - 1; j >= 0; --j) i = i * cdim(A, j) + e[j];
+        return coff[static_cast<std::size_t>(c)] + i;
+    };
+    auto for_points = [&](unsigned A, auto&& fn) {
+        int q[2] = {0, 0};
+        const int n1 = m == 2 ? pdim(A, 1) : 1;
+        for (q[1] = 0; q[1] < n1; ++q[1])
+            for (q[0] = 0; q[0] < pdim(A, 0); ++q[0]) fn(q);
+    };
+
+    FaceMass out;
+    out.cells.resize(static_cast<std::size_t>(coff[umc]));
+    for (const unsigned A : masks) {
+        int e[2] = {0, 0};
+        const int n1 = m == 2 ? cdim(A, 1) : 1;
+        for (e[1] = 0; e[1] < n1; ++e[1])
+            for (e[0] = 0; e[0] < cdim(A, 0); ++e[0]) {
+                FaceCell& c = out.cells[static_cast<std::size_t>(cid(A, e))];
+                c.axes = 0;
+                c.p[0] = c.p[1] = c.p[2] = 0;
+                c.p[nb] = high ? gn.N : 0;
+                for (int j = 0; j < m; ++j) {
+                    if ((A >> j) & 1u) c.axes |= 1u << t[j];
+                    c.p[t[j]] = e[j];
+                }
+            }
+    }
+
+    // kappa at every point: sqrt(det g_F) times the kc-th compound of g_F^{-1},
+    // g_F the metric of the tangential axes.
+    const int npts = poff[umc];
+    std::vector<Real> xi(static_cast<std::size_t>(npts * n)), J(static_cast<std::size_t>(npts * n * n), 0);
+    for (const unsigned A : masks)
+        for_points(A, [&](const int* q) {
+            Real* x = &xi[static_cast<std::size_t>(pid(A, q) * n)];
+            x[nb] = wall;
+            for (int j = 0; j < m; ++j) {
+                const Axis& g = ax[static_cast<std::size_t>(j)];
+                x[t[j]] = ((A >> j) & 1u) ? g.xp[static_cast<std::size_t>(q[j])] : g.xv[static_cast<std::size_t>(q[j])];
+            }
+        });
+    if (ref.mapped) {
+        if (npts) stag::grid_jacobian(*ref.mapped, xi, J);
+    } else {
+        for (int p = 0; p < npts; ++p)
+            for (int a = 0; a < n; ++a) J[static_cast<std::size_t>(p * n * n + a * n + a)] = 1;
+    }
+    std::vector<Real> kappa(static_cast<std::size_t>(npts) * umc * umc), sdiag;
+    const bool cross = mc > 1;
+    const bool averaged = stencil == MetricStencil::Averaged;
+    if (stencil == MetricStencil::Split && cross) sdiag.assign(static_cast<std::size_t>(npts) * umc, 0);
+    for (int p = 0; p < npts; ++p) {
+        const Real* Jp = &J[static_cast<std::size_t>(p * n * n)];
+        Real g[4] = {0, 0, 0, 0}, gi[4] = {0, 0, 0, 0};
+        for (int s = 0; s < m; ++s)
+            for (int u = 0; u < m; ++u) {
+                Real v = 0;
+                for (int i = 0; i < n; ++i) v += Jp[i * n + t[s]] * Jp[i * n + t[u]];
+                g[s * m + u] = v;
+            }
+        const Real det = m == 1 ? g[0] : g[0] * g[3] - g[1] * g[2];
+        if (!(det > 0)) throw Error("BoundaryHodgeStar: the map is singular on a boundary face");
+        if (m == 1) {
+            gi[0] = 1 / g[0];
+        } else {
+            gi[0] = g[3] / det;
+            gi[1] = -g[1] / det;
+            gi[2] = -g[2] / det;
+            gi[3] = g[0] / det;
+        }
+        Real* kp = &kappa[static_cast<std::size_t>(p) * umc * umc];
+        for (int a = 0; a < mc; ++a)
+            for (int b = 0; b < mc; ++b)
+                kp[a * mc + b] = std::sqrt(det) * stag::detail::minor_det(gi, m, masks[static_cast<std::size_t>(a)],
+                                                                          masks[static_cast<std::size_t>(b)]);
+        if (!sdiag.empty()) {
+            Real inv[4] = {0, 0, 0, 0};
+            if (!stag::detail::inverse_jacobian(kp, mc, inv, false))
+                throw Error("BoundaryHodgeStar: the surface metric is singular at a point");
+            for (int a = 0; a < mc; ++a) {
+                const Real sa = 1 / inv[a * mc + a];
+                sdiag[static_cast<std::size_t>(p) * umc + static_cast<std::size_t>(a)] = sa;
+                kp[a * mc + a] -= sa / static_cast<Real>(mc);
+            }
+        }
+    }
+
+    // Interpolation of component B to the points of component A (m = 2:
+    // along the axis A spans, vertices to points; along the other, points to
+    // vertices).
+    auto for_neighbours = [&](unsigned A, unsigned B, const int* q, auto&& fn) {
+        const int pa = std::countr_zero(A & ~B), ra = std::countr_zero(B & ~A);
+        const auto& lp = ax[static_cast<std::size_t>(pa)].Ixc[static_cast<std::size_t>(q[pa])];
+        const auto& lr = ax[static_cast<std::size_t>(ra)].Icx[static_cast<std::size_t>(q[ra])];
+        for (const auto& [v, wv] : lp)
+            for (const auto& [pt, wp] : lr) {
+                int j[2] = {q[0], q[1]};
+                j[pa] = v;
+                j[ra] = pt;
+                fn(j, wv * wp);
+            }
+    };
+    // G row of a point: (cell, weight).
+    auto grow = [&](unsigned A, const int* q) {
+        std::vector<std::pair<int, Real>> cols;
+        std::vector<std::pair<std::array<int, 2>, Real>> cur{{{q[0], q[1]}, Real(1)}};
+        for (int j = 0; j < m; ++j) {
+            if (!((A >> j) & 1u)) continue;
+            const Axis& g = ax[static_cast<std::size_t>(j)];
+            std::vector<std::pair<std::array<int, 2>, Real>> next;
+            for (const auto& [e, w] : cur)
+                for (const auto& [i, sv] : g.S[static_cast<std::size_t>(q[j])]) {
+                    auto f = e;
+                    f[static_cast<std::size_t>(j)] = i;
+                    next.emplace_back(f, w * sv / g.h);
+                }
+            cur = std::move(next);
+        }
+        for (const auto& [e, w] : cur) cols.emplace_back(cid(A, e.data()), w);
+        return cols;
+    };
+    auto hweight = [&](unsigned A, const int* q) {
+        Real w = 1;
+        for (int j = 0; j < m; ++j) {
+            const Axis& g = ax[static_cast<std::size_t>(j)];
+            const auto qj = static_cast<std::size_t>(q[j]);
+            w *= (((A >> j) & 1u) ? g.hc[qj] : g.hn[qj]) * g.h;
+        }
+        return w;
+    };
+
+    // M = G^T H T G, row by row of T.
+    std::vector<std::map<int, Real>> M(static_cast<std::size_t>(coff[umc]));
+    for (const unsigned A : masks) {
+        const int ia = comp_of[A];
+        for_points(A, [&](const int* q) {
+            const int pa = pid(A, q);
+            const Real* kp = &kappa[static_cast<std::size_t>(pa) * umc * umc];
+            std::map<int, Real> tg; // (T G) row of the point
+            auto addp = [&](unsigned B, const int* l, Real v) {
+                if (v == 0) return;
+                for (const auto& [c, w] : grow(B, l)) tg[c] += v * w;
+            };
+            Real d = 0;
+            if (averaged || !cross)
+                d = kp[ia * mc + ia];
+            else if (!sdiag.empty())
+                d = sdiag[static_cast<std::size_t>(pa) * umc + static_cast<std::size_t>(ia)] / static_cast<Real>(mc);
+            addp(A, q, d);
+            if (cross && averaged) {
+                for (const unsigned B : masks) {
+                    if (B == A) continue;
+                    const int ib = comp_of[B];
+                    for_neighbours(A, B, q, [&](const int* j, Real w) {
+                        const Real* kb = &kappa[static_cast<std::size_t>(pid(B, j)) * umc * umc];
+                        addp(B, j, w * Real(0.5) * (kp[ia * mc + ib] + kb[ia * mc + ib]));
+                    });
+                }
+            } else if (cross) {
+                const Real inv_m = Real(1) / static_cast<Real>(mc);
+                auto collocate = [&](unsigned C, const int* j, Real w1) {
+                    const Real* kc_ = &kappa[static_cast<std::size_t>(pid(C, j)) * umc * umc];
+                    for (const unsigned B : masks) {
+                        const Real kab = kc_[ia * mc + comp_of[B]] * inv_m * w1;
+                        if (B == C)
+                            addp(B, j, kab);
+                        else
+                            for_neighbours(C, B, j, [&](const int* l, Real w2) { addp(B, l, kab * w2); });
+                    }
+                };
+                for (const unsigned C : masks) {
+                    if (C == A)
+                        collocate(C, q, 1);
+                    else
+                        for_neighbours(A, C, q, [&](const int* j, Real w) { collocate(C, j, w); });
+                }
+            }
+            const Real h = hweight(A, q);
+            for (const auto& [r, gw] : grow(A, q))
+                for (const auto& [c, v] : tg) M[static_cast<std::size_t>(r)][c] += gw * h * v;
+        });
+    }
+    out.rows.resize(M.size());
+    for (std::size_t r = 0; r < M.size(); ++r)
+        for (const auto& [c, v] : M[r])
+            if (v != 0) out.rows[r].emplace_back(c, v);
+    return out;
+}
+
+Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
+                     const Material* material, GalerkinProxy proxy, MatType type, bool row_signs)
+{
+    const CollocationOperators ops(xdm, ydm, geometry, k, ncomp, order, stencil, material, proxy,
                                    CollocationOperators::MassOnly);
     return ops.mass(type, row_signs);
 }

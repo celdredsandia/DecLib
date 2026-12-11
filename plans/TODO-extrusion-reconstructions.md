@@ -564,6 +564,25 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    TENO6).
 5. **Limiters:** TVD limited linear, MP5 and MP-WENO, extremum-preserving
    PPM, `FaceBound` and `MixingRatio` after every rule; 2D benchmarks J.4.
+   *Done (this step's pull request).* As built: `Reconstruction::{Limited,
+   MP5, PPM}`, `SlopeLimiter {Minmod, VanLeer, MonotonizedCentral, Koren,
+   Superbee}` (`ReconstructionOptions::limiter`, default MC),
+   `monotonicity_preserving` (the MP clip after WENO, TENO and
+   AdaptiveOrder) and `mp_alpha` (4); factories `limited`, `mp5`, `ppm`;
+   specs `"limited:<limiter>"`, `"mp5[:alpha=]"`, `"ppm"`, family options
+   `mp`, `alpha=`. Face values are linear forms in -2..2 built by
+   selections and frozen-ratio products, so the frozen weights are exact.
+   TVD next to a wall with one neighbour uses the one-sided slope; MP5 and
+   PPM fall back to WENO5 where -2..2 is not uniform and usable (a TVD-MC
+   fallback cost an order at walls). The study driver gained `transport2d`
+   (solid-body rotation, LeVeque's swirling deformation, density / ratio /
+   0-form / 1-form, Lauritzen–Thuburn mixing diagnostics, block and
+   directional tokens). Results: `FINDINGS.md` section 5 (MP5 = WENO5-Z-MP
+   with the domain-mean epsilon, the best nearly bounded order-5 scheme;
+   the clip does nothing after a fixed tiny epsilon; PPM the cleanest
+   mixing; superbee the only competitive TVD limiter on discontinuities but
+   compressive; minmod and van Leer dominated; 2D pencils need `FaceBound`
+   for strict bounds; 0-forms are not bounded by any limiter).
 6. **BVD:** THINC-BVD with the best polynomial schemes of steps 2–5.
 7. **Blocks and curvilinear:** indicator space (F.1), Z and TENO weights on
    multi-resolution blocks, TENO on sector candidates (F.2), limited

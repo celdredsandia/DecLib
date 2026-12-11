@@ -563,6 +563,19 @@ reconstruction is the only free choice, made with
        candidate next to lower-degree ones, and its weight falls back to
        theirs at a discontinuity. Pencil stencils only. See
        `Adaptive order and multi-resolution`_.
+   * - ``Limited``
+     - TVD (MUSCL) limited linear reconstruction: the upwind cell's value
+       plus a limited slope (``ReconstructionOptions::limiter``: minmod,
+       van Leer, monotonized central, Koren, superbee). Second order, exact
+       for lines on every layout, no new extrema. Pencil stencils only. See
+       `Limiters`_.
+   * - ``MP5``
+     - The fifth-order linear value clipped into the monotonicity-preserving
+       interval of Suresh and Huynh. Pencil stencils only. See `Limiters`_.
+   * - ``PPM``
+     - The piecewise parabolic method with the extremum-preserving limiter
+       of Colella and Sekora. Fourth order. Pencil stencils only. See
+       `Limiters`_.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -1032,6 +1045,179 @@ and 2 (1D, 128 to 512 cells).
    assert a.name == "extrusion-weno-ao5-eps1e-40" and a.stencil_width == 3
    z = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z))
    assert z.name == "extrusion-weno7-z" and z.stencil_width == 4
+
+Limiters
+~~~~~~~~
+
+Three limited reconstructions, all on pencils, and a clip for the
+families. Their face values are built from the densities :math:`a_j` of
+the cells -2 to 2 of the upwind side (offsets counted downwind from the
+upwind cell) by selections (minmod, median, min, max) and products with
+frozen ratios, so each face value is a linear form in the densities whose
+coefficients are the frozen weights: the linearization applied to the
+form gives the operator, as for the WENO weights.
+
+- ``Reconstruction::Limited``: the TVD (MUSCL) limited linear
+  reconstruction :math:`\hat\alpha = a_0 + (x_f - x_0)\, s` with
+  :math:`s` the limited slope of the one-sided slopes
+  :math:`s_\pm` (centres from the cell extents on irregular cells), chosen
+  by ``ReconstructionOptions::limiter``:
+
+  .. list-table::
+     :header-rows: 1
+     :widths: 26 74
+
+     * - ``SlopeLimiter``
+       - :math:`s`
+     * - ``Minmod``
+       - :math:`\operatorname{minmod}(s_-, s_+)`
+     * - ``VanLeer``
+       - :math:`2 s_- s_+ / (s_- + s_+)` if :math:`s_- s_+ > 0`, else 0
+     * - ``MonotonizedCentral`` (default)
+       - :math:`\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)`
+     * - ``Koren``
+       - :math:`\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)`
+         (the third-order upwind-biased slope where it is allowed)
+     * - ``Superbee``
+       - the larger in magnitude of :math:`\operatorname{minmod}(2 s_-, s_+)`
+         and :math:`\operatorname{minmod}(s_-, 2 s_+)`
+
+  Second order, exact for lines on every layout; next to a wall that
+  leaves one neighbour the slope is the one-sided slope towards the
+  other. Stencil width 2. ``ExtrusionScheme::limited(limiter,
+  velocity_order)`` builds it.
+- ``Reconstruction::MP5`` (Suresh and Huynh 1997): the upwind quintic
+  :math:`(2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60`, kept if it lies
+  between :math:`a_0` and :math:`a_0 + \operatorname{minmod}(a_1 - a_0,
+  \alpha (a_0 - a_{-1}))`, else clipped into the interval built from the
+  curvatures :math:`d_j = a_{j-1} - 2a_j + a_{j+1}`, which keeps smooth
+  extrema; :math:`\alpha` = ``ReconstructionOptions::mp_alpha`` (4).
+  ``ExtrusionScheme::mp5(alpha, velocity_order)``.
+- ``Reconstruction::PPM``: the edge value of the piecewise parabolic method
+  with the extremum-preserving limiter of Colella and Sekora (2008), in
+  the form of McCorquodale and Colella (2011) with :math:`C = 1.25`:
+  fourth-order interface values limited where they leave the range of
+  their neighbours, then the parabola of the upwind cell scaled at local
+  extrema by the ratio of the limited to its own second difference, and
+  kept monotone elsewhere. ``ExtrusionScheme::ppm(velocity_order)``.
+- ``ReconstructionOptions::monotonicity_preserving`` (MP-WENO, Balsara and
+  Shu 2000): after any rule of ``WENO``, ``TENO`` or ``AdaptiveOrder``, the
+  face value is clipped into the MP5 interval; it keeps the rule's value
+  where it lies inside. The stencil width is at least 3.
+
+MP5, PPM and the clip need the five cells -2..2 on uniform cells; next to
+walls and on irregular cells MP5 and PPM fall back to ``WENO5`` over the
+usable substencils (and keep its orders there), and the clip leaves the
+family's value. ``FaceBound`` and ``MixingRatio`` (`Bound-preserving
+limiters`_) apply after every one of them. Measured (``FINDINGS.md``
+section 5; 1D Jiang–Shu combination at 200 cells and CFL 0.4, and the 2D
+solid-body rotation of LeVeque's slotted cylinder, cone and hump at 100 x
+100 cells for one revolution):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 14 15 15 16 16
+
+   * - Scheme
+     - Order (smooth, periodic)
+     - L1, 10 periods
+     - Overshoot, 10 periods
+     - 2D L1
+     - 2D range
+   * - Limited, minmod
+     - 2
+     - 2.7e-1
+     - none
+     - 0.49
+     - [0, 0.77]
+   * - Limited, MC
+     - 2
+     - 1.5e-1
+     - none
+     - 0.28
+     - [0, 0.99]
+   * - Limited, Koren
+     - 2
+     - 1.0e-1
+     - none
+     - 0.25
+     - [0, 0.99]
+   * - Limited, superbee
+     - 2
+     - 4.0e-2
+     - none
+     - 0.145
+     - [0, 1.000]
+   * - MP5
+     - 5
+     - 3.7e-2
+     - 0.02 %
+     - 0.116
+     - [-0.006, 1.07]
+   * - PPM
+     - 4
+     - 5.5e-2
+     - none
+     - 0.154
+     - [-0.006, 0.995]
+   * - WENO5-Z with the MP clip
+     - 5
+     - 3.7e-2
+     - 0.02 %
+     - 0.132
+     - [-0.008, 1.04]
+   * - TENO6 with the MP clip, :math:`\epsilon = 10^{-40}`
+     - 6
+     - 3.0e-2
+     - 0.1 %
+     - 0.097
+     - [-0.11, 1.08]
+   * - WENO5 (Jiang–Shu), for comparison
+     - 5
+     - 5.4e-2
+     - 3.7 %
+     - 0.177
+     - [-0.011, 1.03]
+
+The TVD limiters are second order in the 2-norm; in the max norm the
+cells where they clip the slope near extrema move with the grid, so their
+rates scatter, and :math:`L_X` drops towards first order there. Every
+limiter treats the four-cell wave as a row of extrema and is as
+dissipative as upwind at :math:`kh = \pi/2`; superbee is anti-dissipative
+at long waves and steepens smooth profiles. The MP clip turns WENO5-Z or
+WENO-AO with the domain-mean epsilon into nearly bounded schemes with a
+lower error (the same numbers as MP5) and changes nothing after a fixed
+tiny epsilon, whose values already lie in the interval. In 2D the pencils
+are split by direction, so a face value inside its 1D interval no longer
+bounds the update: MP5, PPM and the clipped schemes undershoot by up to
+1 % (TENO6 by 11 %), and ``FaceBound::Positive`` removes that at a small
+cost. A density carried by another (``MixingRatio``) is bounded only with
+the mixing ratio, the TVD limiters included. For 0-forms
+(:math:`L_X f = i_X\, df`) the limiters act on :math:`df` and do not bound
+:math:`f`.
+
+.. code-block:: cpp
+
+   auto tvd = ExtrusionScheme::limited(SlopeLimiter::Superbee); // "extrusion-limited-superbee", width 2
+   auto mp5 = ExtrusionScheme::mp5();                           // "extrusion-mp5", width 3
+   auto ppm = ExtrusionScheme::ppm();                           // "extrusion-ppm"
+   // WENO5-Z with the MP clip, positivity on top.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.order = 5;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.monotonicity_preserving = true;
+   o.bound = FaceBound::Positive;
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-mp-positive"
+
+.. code-block:: python
+
+   tvd = dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
+                            recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.SUPERBEE))
+   assert tvd.name == "extrusion-limited-superbee" and tvd.stencil_width == 2
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, bound=dl.FaceBound.POSITIVE,
+                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, monotonicity_preserving=True))
+   assert s.name == "extrusion-weno5-z-mp-positive"
 
 Vector fields
 ~~~~~~~~~~~~~
@@ -1604,6 +1790,135 @@ degree-3 interpolants give the rates of the analytic map.
 
    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
    iXa = ip(X, alpha)
+
+Reference states
+~~~~~~~~~~~~~~~~
+
+A rest state of a model with gravity or bathymetry (a lake with a flat
+surface, a hydrostatic atmosphere) is steady exactly when, on every face,
+:math:`\sum_i D_{i,f}\, (dB_i)_f = 0`, with :math:`D_{i,f}` the face values
+of the densities that the interior product reconstructs and :math:`B_i` the
+derivatives of the Hamiltonian. That is the only place a reconstruction
+enters a rest state; the derivation, which states are balanced with any
+reconstruction, and the literature are on the theory page
+:doc:`../theory/well-balanced-reconstruction`. Two things follow:
+
+- **The cells must be a discrete equilibrium.** The de Rham map of a
+  continuous lake at rest, next to a bathymetry sampled at the cell
+  centres, misses :math:`\star h + b = H_0` by :math:`O(h^2)` for every
+  reconstruction, the centered one included. Set the centre values and
+  apply the star from 0-forms instead: ``h = (*HodgeStar::create(B))(H0 - b)``
+  with ``B`` the space of straight 0-forms.
+- **One density needs no reference.** For shallow water the condition is
+  :math:`dB = 0`, with no face value in it, so a lake at rest set that way
+  is steady to round-off for every reconstruction and any bathymetry
+  (measured below). So are isothermal rest states and uniform ratios (the
+  weights are scale invariant). Stratified states, where a ratio and its
+  conjugate both vary, need a reference in ratio form, which is not
+  implemented yet.
+
+A reference makes a reconstruction read the deviation from a stored state
+(:cpp:struct:`declib::ReferenceState`, passed to ``InteriorProduct::create``
+or as ``LieOptions::reference``). The face value of :math:`\alpha` becomes
+
+.. math::
+
+   \hat a_f = r_f + \sum_m \lambda_m(w)\, w_m, \qquad
+   w = \alpha - \alpha_{\mathrm{ref}},
+
+with the weights :math:`\lambda(w)` of the scheme's rule computed from the
+deviation (its WENO epsilon included) and :math:`r_f` the centered face
+value of the reference (``ReferenceFace::Centered``: the average of the
+two cells beside the face, with the scheme's velocity interpolation and
+product correction). That is
+
+.. math::
+
+   i_X \alpha = i_X^{\mathrm{scheme}}(\alpha - \alpha_{\mathrm{ref}})
+     + i_X^{\mathrm{centered}}\, \alpha_{\mathrm{ref}},
+
+two interior products, with the exterior values (inflow data) of the
+deviation those of :math:`\alpha` minus those of the reference. Measured
+in ``tests/test_well_balanced.cpp``:
+
+1. **Exact on the offset family:** every :math:`\alpha = \alpha_{\mathrm{ref}}
+   + c\,\mu`, :math:`\mu` of constant density along the reconstruction axes,
+   gets the centered face values from either upwind side (to round-off,
+   every rule, degree, grid mapping, orientation and grid kind, pencils
+   and blocks). One stored state, :math:`h_{\mathrm{ref}} = \star(H_0 - b)`,
+   balances every level of the lake.
+2. **Single valued:** at :math:`\alpha_{\mathrm{ref}} + \delta p` the face
+   values move from :math:`r_f` by exactly :math:`\delta` times their
+   response to :math:`p` (to :math:`10^{-7}` relative at
+   :math:`\delta = 10^{-6}`), so a perturbed rest state responds at
+   :math:`O(\delta)` whatever the rule.
+3. **Perturbation accurate:** a smooth deviation over a random reference
+   converges at the design order of WENO3 and WENO5 (rates 2.8 and 3.0,
+   4.9 and 5.0 between 32, 64 and 128 cells); without the reference the
+   error does not converge (the reference is rough at every resolution).
+
+The Lie derivative with a reference uses it in both terms, with
+:math:`d\alpha_{\mathrm{ref}}` (recomputed when the reference changes) as
+the reference of :math:`i_X\, d\alpha`, so :math:`L_X \alpha_{\mathrm{ref}}`
+is the centered Lie derivative of the reference for every scheme, and
+:math:`d L_X = L_X d`, :math:`L_X f = i_X df` and conservation of
+:math:`n`-forms hold as without a reference.
+
+With a reference the map :math:`\alpha \mapsto i_X \alpha` is affine.
+``is_linear_in_right()`` is false and ``fix_left`` throws;
+``linearization(X, alpha)`` is the linear part (the rule's weights frozen
+at the deviation), and ``linearization_lift(X, alpha)`` the rest, so that
+the two add up to ``apply``. For the centered and upwind rules the
+linear part is the operator without a reference, so the Lie derivative's
+``jacobian()`` stays exact (``has_exact_jacobian()`` does not change; its
+composed operator uses ``Linearization::Approximate``, which is that
+linear part). ``approximate_jacobian_left`` holds the total face values,
+reference included, so a momentum equation built from its pairing adjoint
+sees the same face values as the transport.
+
+Not implemented yet: references with a mixing ratio (the ratio form for
+stratified states), supplied face values, centered reference faces of
+order 4 and 6, face bounds with a reference, and the Lie derivative with
+a reference on forms with cut cells or with the adjoint fiber term (all
+throw ``TypeError``). The reference is held by reference, without natural
+boundary data.
+
+Measured on shallow water in the velocity form
+(:math:`h_t = -d\, i_{\star u} h`, :math:`u_t = -d(g(\star h + b) + K)`,
+SSP-RK3; ``tests/well_balanced_study.cpp``, results in
+``tools/studies/well-balanced-weno/FINDINGS.md``):
+
+- lakes at rest set from the centre values stay at rest to round-off for
+  every rule, with and without a reference, 1D and 2D, over a smooth bump,
+  a step and a rough bottom; set by the de Rham map they have a residual of
+  :math:`O(h^2)` (3.8e-2, 9.9e-3, 2.5e-3 at 50, 100, 200 cells per unit
+  length) whatever the rule;
+- a smooth pulse of amplitude :math:`10^{-3}` over a step: L1 errors of
+  1.74e-2, 4.96e-3, 1.43e-3 (rate 1.8) at 50, 100, 200 cells without a
+  reference, 1.60e-2, 4.28e-3, 1.08e-3 (rate 2.0) with one; with a
+  reference every rule gives the same error, the second-order error of
+  the model;
+- the reference costs one extra centered interior product per apply
+  (1.7 to 2.1 times the plain cost in 1D).
+
+.. code-block:: cpp
+
+   // h_ref = *(H0 - b): the depth of the lake at rest at the cell centres.
+   Form depth = B->zeros();
+   VecSet(depth.global_vec(), H0);
+   depth.axpy(-1, b);
+   const Form href = (*HodgeStar::create(B))(depth);
+   auto ip = InteriorProduct::create(V, H, ExtrusionScheme::weno(5), ReferenceState{&href});
+   LieOptions lo;
+   lo.reference.form = &href;
+   auto L = LieDerivative::create(flux, H, ExtrusionScheme::weno(5), lo);
+
+.. code-block:: python
+
+   href = dl.HodgeStar(B)(depth)
+   ip = dl.InteriorProduct(V, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
+   L = dl.LieDerivative(flux, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
+   lift = ip.linearization_lift(flux, h)   # apply - linearization(flux, h)(h)
 
 Exact adjoint
 ~~~~~~~~~~~~~

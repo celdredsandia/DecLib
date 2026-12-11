@@ -161,7 +161,76 @@ enum class Reconstruction {
      * reach beyond a wall on the downwind side, the face falls back to the
      * WENO family with Jiang and Shu weights (order 5, then lower).
      */
-    AdaptiveOrder
+    AdaptiveOrder,
+    /**
+     * @brief TVD (MUSCL) limited linear reconstruction with the slope limiter ReconstructionOptions::limiter.
+     *
+     * \f$\hat a_f = a_0 + (x_f - x_0)\, s\f$ with \f$x_j\f$ the centres of
+     * the upwind cell (offset 0) and its neighbours (offsets -1 and 1,
+     * counted downwind), \f$x_f\f$ the face, and \f$s\f$ the limited slope
+     * from \f$s_- = (a_0 - a_{-1}) / (x_0 - x_{-1})\f$ and
+     * \f$s_+ = (a_1 - a_0) / (x_1 - x_0)\f$ (SlopeLimiter). Second order and
+     * exact for linear data, also on irregular cells (stag::AxisLayout),
+     * where the centres come from the cell extents. Where one neighbour lies
+     * beyond a wall the slope is the one-sided slope towards the other (the
+     * linear extrapolation, as the WENO3 candidate that remains there).
+     * Pencil stencils only.
+     */
+    Limited,
+    /**
+     * @brief MP5 of Suresh and Huynh (J. Comput. Phys. 136, 1997): the fifth-order linear face value
+     *        clipped into the monotonicity-preserving interval.
+     *
+     * With offsets counted downwind from the upwind cell, the linear value
+     * \f$f = (2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60\f$ is kept when it
+     * lies between \f$a_0\f$ and
+     * \f$a_0 + \operatorname{minmod}(a_1 - a_0, \alpha (a_0 - a_{-1}))\f$
+     * (\f$\alpha\f$ = ReconstructionOptions::mp_alpha), else clipped into
+     * \f$[f^{min}, f^{max}]\f$, built from the curvatures
+     * \f$d_j = a_{j-1} - 2a_j + a_{j+1}\f$ so that smooth extrema keep their
+     * accuracy. Where -2..2 is not available (walls) and on irregular cells
+     * the face falls back to Reconstruction::WENO5 over the usable
+     * substencils. Pencil stencils only.
+     */
+    MP5,
+    /**
+     * @brief The edge value of the piecewise parabolic method (Colella and Woodward, J. Comput. Phys. 54, 1984)
+     *        with the extremum-preserving limiter of Colella and Sekora (J. Comput. Phys. 227, 2008).
+     *
+     * The interface values
+     * \f$a_{j+1/2} = \tfrac{7}{12}(a_j + a_{j+1}) - \tfrac{1}{12}(a_{j-1} + a_{j+2})\f$
+     * are limited where they leave the range of their neighbours, then the
+     * parabola of the upwind cell is limited: at a local extremum its
+     * deviation from \f$a_0\f$ is scaled by \f$D^2_{lim} / D^2\f$ (the smallest
+     * of its own and 1.25 times the neighbouring second differences, if all
+     * share a sign, else zero), elsewhere it is kept monotone in the cell. The
+     * face value is the parabola's edge at the face (the form of McCorquodale
+     * and Colella, Commun. Appl. Math. Comput. Sci. 6, 2011). Fourth order at
+     * the faces on smooth data, extrema included. Where -2..2 is not available
+     * (walls) and on irregular cells the face falls back to
+     * Reconstruction::WENO5 over the usable substencils. Pencil stencils only.
+     */
+    PPM
+};
+
+/**
+ * @brief The slope limiter of Reconstruction::Limited.
+ *
+ * In terms of the one-sided slopes \f$s_-\f$ and \f$s_+\f$ (see
+ * Reconstruction::Limited), with \f$\operatorname{minmod}\f$ the argument of
+ * smallest magnitude if all share a sign and 0 otherwise. Every limiter
+ * gives \f$s = s_- = s_+\f$ on linear data.
+ */
+enum class SlopeLimiter {
+    Minmod,             ///< \f$\operatorname{minmod}(s_-, s_+)\f$: the most dissipative.
+    VanLeer,            ///< \f$2 s_- s_+ / (s_- + s_+)\f$ where \f$s_- s_+ > 0\f$, else 0.
+    MonotonizedCentral, ///< \f$\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)\f$ (van Leer's MC).
+    /// \f$\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)\f$ (Koren): the third-order
+    /// \f$\kappa = 1/3\f$ scheme where it is not limited, on uniform cells.
+    Koren,
+    /// The larger in magnitude of \f$\operatorname{minmod}(2 s_-, s_+)\f$ and \f$\operatorname{minmod}(s_-, 2 s_+)\f$
+    /// (Roe): the most compressive.
+    Superbee
 };
 
 /**
@@ -260,7 +329,8 @@ enum class EpsilonScale {
 };
 
 /// @brief Options of the reconstruction families (Reconstruction::WENO, Reconstruction::TENO and
-///        Reconstruction::AdaptiveOrder).
+///        Reconstruction::AdaptiveOrder) and of the limited reconstructions (Reconstruction::Limited,
+///        Reconstruction::MP5, Reconstruction::PPM).
 struct ReconstructionOptions {
     /// Design order: 3, 5, 7 or 6 (WenoWeights::CentralUpwind) for Reconstruction::WENO; 5, 6, 7 or 8 for
     /// Reconstruction::TENO; 5 for Reconstruction::AdaptiveOrder.
@@ -302,6 +372,14 @@ struct ReconstructionOptions {
     /// The share \f$\gamma_{Lo}\f$ of the central parabola in the weight of the parabolas (WenoAO and
     /// CentralWenoZ), in \f$(0, 1)\f$; 0 (default) gives 0.85 (WenoAO) and 0.5 (CentralWenoZ).
     Real linear_weight_low = 0;
+    SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;  ///< The slope limiter of Reconstruction::Limited.
+    /// MP-WENO (Balsara and Shu, J. Comput. Phys. 160, 2000): after the rule of Reconstruction::WENO, TENO or
+    /// AdaptiveOrder, clip the face value into the monotonicity-preserving interval of Reconstruction::MP5 (on
+    /// uniform cells where -2..2 is available; elsewhere the rule's value stands).
+    bool monotonicity_preserving = false;
+    /// \f$\alpha > 0\f$ of the monotonicity-preserving interval (Reconstruction::MP5 and
+    /// ReconstructionOptions::monotonicity_preserving); 4 is Suresh and Huynh's value.
+    Real mp_alpha = 4;
 };
 
 /**
@@ -524,6 +602,49 @@ struct MixingRatio {
     Real upper = std::numeric_limits<Real>::infinity();          ///< Global upper bound of \f$\sigma\f$.
 };
 
+/// @brief How the face values of a reference state are obtained (see ReferenceState). Never upwind-biased.
+enum class ReferenceFace {
+    /// The centered reconstruction of the reference's cell densities (Reconstruction::Centered on pencils): the
+    /// average of the two cells beside the face, with the same velocity interpolation and product correction as
+    /// the scheme. Single valued whatever the upwind side.
+    Centered
+};
+
+/**
+ * @brief A reference (equilibrium) state whose deviation an extrusion reconstruction reads.
+ *
+ * With a reference \f$\alpha_{\mathrm{ref}}\f$ the face density of \f$\alpha\f$ is
+ * \f[
+ *   \hat a_f = r_f + \sum_m \lambda_m(w)\, w_m, \qquad w = \alpha - \alpha_{\mathrm{ref}},
+ * \f]
+ * with \f$\lambda(w)\f$ the weights of the scheme's reconstruction computed from the deviation (its WENO
+ * scale included) and \f$r_f\f$ the face density of the reference (ReferenceFace). Without limiters this is
+ * \f$i_X \alpha = i_X^{\mathrm{scheme}}(\alpha - \alpha_{\mathrm{ref}}) + i_X^{\mathrm{centered}}\,
+ * \alpha_{\mathrm{ref}}\f$, and the exterior values of the deviation (inflow data) are those of
+ * \f$\alpha\f$ minus those of the reference (zero where the reference has none). So:
+ *
+ * - every \f$\alpha = \alpha_{\mathrm{ref}} + c\,\mu\f$, with \f$\mu\f$ a form of constant density along the
+ *   reconstruction axes (density 1 in every cell for \f$n\f$-forms) and \f$c\f$ any number, has the face
+ *   densities \f$r_f + c\f$ exactly, from either upwind side: one stored state balances every member of
+ *   that family (every level of a lake at rest with \f$\alpha_{\mathrm{ref}}\f$ the depth below a flat
+ *   surface);
+ * - at \f$\alpha = \alpha_{\mathrm{ref}} + \delta p\f$ the face densities differ from \f$r_f\f$ by exactly
+ *   \f$\delta\f$ times those of \f$p\f$ (the weights are scale invariant), so a rest state perturbed by
+ *   \f$\delta\f$ moves by \f$O(\delta)\f$ whatever the scheme;
+ * - the nonlinear weights see the deviation only, so a smooth perturbation of a rough reference keeps the
+ *   scheme's order.
+ *
+ * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
+ * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
+ * its face values; see the user guide (well-balanced reconstruction) for which states need one.
+ */
+struct ReferenceState {
+    /// \f$\alpha_{\mathrm{ref}}\f$, a form in the space of \f$\alpha\f$ without natural boundary data, held
+    /// by reference and read at its current value; null for no reference.
+    const Form* form = nullptr;
+    ReferenceFace face = ReferenceFace::Centered; ///< How the face densities \f$r_f\f$ of the reference are obtained.
+};
+
 /**
  * @brief The extrusion interior product of Mullen, Memari, de Goes and Desbrun.
  *
@@ -593,6 +714,13 @@ public:
     /// @brief Shorthand for Reconstruction::AdaptiveOrder with the scheme @p scheme (published parameters).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> adaptive_order(
         AdaptiveOrderScheme scheme = AdaptiveOrderScheme::WenoAO, Real epsilon = 1, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::Limited with the slope limiter @p limiter.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> limited(
+        SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::MP5 with \f$\alpha\f$ = @p alpha.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> mp5(Real alpha = 4, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::PPM.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> ppm(int velocity_order = 2);
 
     /// @brief The options in use.
     [[nodiscard]] const Options& options() const noexcept { return options_; }
@@ -606,8 +734,10 @@ public:
      *        adaptive-order family `extrusion-weno-ao5`, `extrusion-cweno-z5`, `extrusion-weno-zq5` or
      *        `extrusion-mr-weno5` (then `-p<p>` for \f$p \ne 2\f$, `-hi<gamma_Hi>` and `-lo<gamma_Lo>` for set
      *        linear weights), `-c<C>` and
-     *        `-q<q>` for set smoothness-measure parameters, and `-eps<epsilon>` for
-     *        EpsilonScale::Fixed, with `-u4` or `-u6` appended for a velocity order above 2,
+     *        `-q<q>` for set smoothness-measure parameters, `-mp` for the MP clip (then `-alpha<alpha>` for
+     *        \f$\alpha \ne 4\f$), and `-eps<epsilon>` for EpsilonScale::Fixed; `extrusion-limited-<limiter>`
+     *        (`minmod`, `van-leer`, `mc`, `koren`, `superbee`), `extrusion-mp5` (then `-alpha<alpha>`) or
+     *        `extrusion-ppm`; with `-u4` or `-u6` appended for a velocity order above 2,
      *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
      *        block stencils.
      */
@@ -669,8 +799,26 @@ public:
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
            MixingRatio mixing_ratio);
 
+    /**
+     * @brief Build \f$i_X\f$ whose reconstruction reads the deviation from a reference state (see ReferenceState).
+     *
+     * With a reference the map \f$\alpha \mapsto i_X \alpha\f$ is affine: is_linear_in_right() is false,
+     * fix_left() throws, linearization() is its linear part (the weights frozen at the deviation) and
+     * linearization_lift() the rest.
+     *
+     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound (not implemented yet with
+     *         a reference), or if the reference is not in @p form_space or has natural boundary data. A null
+     *         ReferenceState::form gives the operator without a reference.
+     */
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+           ReferenceState reference);
+
     /// @brief The mixing-ratio reconstruction (a null carrier without one).
     [[nodiscard]] const MixingRatio& mixing_ratio() const noexcept;
+
+    /// @brief The reference state (a null form without one).
+    [[nodiscard]] const ReferenceState& reference() const noexcept;
 
     /// @brief How the vector field is represented.
     [[nodiscard]] VectorRepresentation representation() const noexcept;
@@ -695,7 +843,8 @@ public:
      * changes. With the upwind reconstruction the upwind side follows the
      * sign of @p X.
      * @throws TypeError if the scheme is not linear in the form
-     *         (InteriorScheme::is_linear_in_form()), that is for WENO.
+     *         (InteriorScheme::is_linear_in_form()), that is for WENO, or with a
+     *         reference state (the map is then affine; use linearization()).
      */
     [[nodiscard]] OpPtr fix_left(const Form& X) const override;
 
@@ -712,15 +861,31 @@ public:
      * linearization used in implicit solvers, and its pairing_adjoint() is
      * the exact adjoint of that linearization. Holds both forms by
      * reference.
+     *
+     * With a reference state it is the linear part of the affine map: the
+     * scheme's reconstruction with its weights frozen at
+     * \f$(X, \alpha - \alpha_{\mathrm{ref}})\f$, and applied to \f$\alpha\f$ it gives
+     * `apply(X, alpha)` minus linearization_lift(). It follows later changes of
+     * \f$\alpha\f$ and of the reference.
      */
     [[nodiscard]] OpPtr linearization(const Form& X, const Form& alpha) const;
+
+    /**
+     * @brief `apply(X, alpha)` minus `linearization(X, alpha)` applied to \f$\alpha\f$: the constant part of
+     *        the frozen affine map \f$\beta \mapsto i_X \beta\f$, for Picard iterations.
+     *
+     * With a reference state it is \f$i_X^{\mathrm{centered}} \alpha_{\mathrm{ref}}\f$ minus the frozen
+     * reconstruction of \f$\alpha_{\mathrm{ref}}\f$, plus the contribution of the exterior values; without
+     * one, the contribution of the exterior values of \f$\alpha\f$ (zero without them). A form in range().
+     */
+    [[nodiscard]] Form linearization_lift(const Form& X, const Form& alpha) const;
 
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;
 
     /// @brief True for bilinear schemes (centered): linear in \f$X\f$.
     [[nodiscard]] bool is_linear_in_left() const noexcept override;
-    /// @brief True for schemes linear in the form (centered, upwind).
+    /// @brief True for schemes linear in the form (centered, upwind) without a reference state.
     [[nodiscard]] bool is_linear_in_right() const noexcept override;
     /// @brief The Picard linearization(a, b) (fix_left(a) for schemes linear in the form).
     [[nodiscard]] OpPtr approximate_jacobian_right(const Form& a, const Form& b) const override;
@@ -734,7 +899,9 @@ public:
      * product term of velocity interpolation of order 4 or 6), so that for
      * the upwind reconstruction it is exact away from \f$X = 0\f$; for WENO it
      * leaves out the derivative of the weights. Holds both forms by
-     * reference; an assembled matrix, rebuilt when either changes.
+     * reference; an assembled matrix, rebuilt when either changes. With a
+     * reference state the face densities held are those of the reference
+     * plus the frozen reconstruction of the deviation, as in apply().
      */
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& X, const Form& alpha) const override;
     /// @brief True: every scheme has a Picard linearization in the form.
@@ -750,7 +917,7 @@ public:
 
 private:
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-                    MixingRatio mixing_ratio);
+                    MixingRatio mixing_ratio, ReferenceState reference = {});
 
     SpacePtr vector_space_;
     SpacePtr form_space_;
@@ -759,6 +926,10 @@ private:
     VectorRepresentation representation_ = VectorRepresentation::Flux;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     MixingRatio mixing_ratio_;
+    ReferenceState reference_;
+    // With a reference: the centered pencil kernel of its face values, and scratch forms for apply().
+    std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
+    mutable std::unique_ptr<Form> deviation_, shift_;
 
 public:
     /// @cond INTERNAL

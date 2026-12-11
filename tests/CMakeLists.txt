@@ -25,6 +25,8 @@ add_executable(declib_tests
   test_mgd_cross.cpp
   test_mgd_fast_paths.cpp
   test_collocation_star.cpp
+  test_collocation_metric.cpp
+  test_collocation_boundary.cpp
   test_discrete_geometric_star.cpp
   test_metric_averaged_star.cpp
   test_tensor_material.cpp
@@ -36,6 +38,7 @@ add_executable(declib_tests
   test_reconstructions.cpp
   test_teno.cpp
   test_adaptive_order.cpp
+  test_slope_limiters.cpp
   test_geometry.cpp
   test_mapped_geometry.cpp
   test_operators.cpp
@@ -55,6 +58,7 @@ add_executable(declib_tests
   test_checkpoint.cpp
   test_proxy.cpp
   test_contract.cpp
+  test_well_balanced.cpp
   test_material.cpp
   test_pointwise.cpp
   test_skew.cpp
@@ -76,6 +80,10 @@ target_link_libraries(declib_interior_convergence PRIVATE DecLib::declib GTest::
 # Comparison study of the extrusion reconstructions on 1D grids (not a test).
 add_executable(declib_extrusion_study extrusion_study.cpp)
 target_link_libraries(declib_extrusion_study PRIVATE DecLib::declib GTest::gtest)
+
+# Study of reference states on shallow water over bathymetry (not a test).
+add_executable(declib_well_balanced_study well_balanced_study.cpp)
+target_link_libraries(declib_well_balanced_study PRIVATE DecLib::declib GTest::gtest)
 
 # Extra flags for mpiexec, e.g. --oversubscribe on small machines.
 set(DECLIB_MPIEXEC_PREFLAGS "" CACHE STRING "Flags passed to mpiexec before the test executable")

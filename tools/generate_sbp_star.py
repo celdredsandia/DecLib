@@ -68,7 +68,7 @@ its wall rows reach further: R is 3 at order 4, 5 (`UniformPrimal`) and 7
 reproduce the operator built from the blocks, with both wall blocks and at
 least one interior row.
 
-The collocation star (`TODO-cross-paired-collocation-star.md`, study in
+The collocation star (`plans/TODO-cross-paired-collocation-star.md`, study in
 `tools/studies/cross-paired-collocation/`) uses the same blocks and two more
 tables per layout and order, which this script also builds:
 

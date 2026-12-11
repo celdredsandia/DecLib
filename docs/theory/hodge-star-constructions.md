@@ -455,8 +455,10 @@ star with a varying metric weight is a reduction star: its symmetric part,
 or the split $w^{1/2} D D w^{1/2}$, falls to second order already on a
 stretched one-dimensional grid, which is why `Pam` and `Full` stay
 rectilinear. On a map that is not orthogonal the off-diagonal metric terms
-couple the $S$ factors of different axes; the collocation star below
-carries the construction there.
+couple components that live at different points, and the factored form
+above no longer holds; the collocation star below is the construction
+there, with its metric stencils joining those components, and its `Mass`
+variant equals this star wherever both apply.
 
 ### The collocation stars
 
@@ -528,6 +530,97 @@ $H_n \tilde S \Delta + d^T S^T H_c = e_N e_{N+1}^T - e_0 e_0^T$, makes the
 pairing commute with $d$ up to the wall values of the dual form. The wall
 rows are those of the closures, order 2 and 3, and the polynomial inverse of
 $\tilde S$ still exists, with 25 to 34 terms.
+
+**Metric stencils.** The cross terms can be joined in three ways, all
+symmetric in $H$:
+
+- `Averaged`: $T_{AB} = \tfrac12\left(\kappa_{AB}(x_A)\, I_{AB} +
+  I_{AB}\, \kappa_{AB}(x_B)\right)$, the two orderings of multiply and
+  interpolate averaged. Smallest, exact without cross terms, positive under
+  the check of the metric-averaged star (which fails only on grid lines
+  meeting at less than about 20 degrees on coarse grids).
+- `Collocated`: $H T = \tfrac1m \sum_A E_A^T H_A \kappa(x_A) E_A$, all $m$
+  components interpolated to the points of each one and multiplied by the
+  full $\kappa$ there. Positive semidefinite on every valid map by
+  construction, with no check, but the interpolations damp: on a
+  Cartesian grid its smallest eigenvalue is $1/m$ of the diagonal one, and
+  its errors are about twice those of `Averaged`.
+- `Split`: $\kappa = \mathrm{diag}(s)/m + \kappa_r$ with
+  $s_A = 1/(\kappa^{-1})_{AA}$; the diagonal part stays at its own points
+  and only the remainder $\kappa_r$, positive semidefinite because
+  $\kappa^{-1} \le m\,\mathrm{diag}(\kappa^{-1})$, is collocated. Positive
+  by construction and as accurate as `Averaged`, at three times the
+  entries per row.
+
+A material tensor $K$ enters $\kappa$ in the proxy of the form
+($J^{-1} K J^{-T} \det J$ for 1-forms, $J^T K J/\det J$ for fluxes), and a
+full tensor turns on the cross terms on every geometry, rectilinear
+included.
+
+**Boundary star.** The codimension-1 version applies the same
+construction to each boundary face with the surface metric
+$g_F = J_F^T J_F$: $M_\partial = \sum_F G_F^T H_F T_F G_F$, sparse and
+symmetric positive definite from the primal side, equal to the `Sbp`
+boundary star without cross terms. The perimeter and the boundary energy
+of smooth fields on curved sides converge at orders 4.4 to 6.8.
+
+**Next to the MGD stars.** Measured on the same perturbed periodic map
+(`DISABLED_CompareWithMgd` in `tests/test_collocation_metric.cpp`, 2D
+straight 1-forms, star applied to the de Rham map, max norm relative error
+at 32 cells and rate from 16; one rank, Release build):
+
+```{list-table}
+:header-rows: 1
+:widths: 28 18 14 14 13 13
+
+* - Star
+  - Error, rate
+  - Entries per row of $M$
+  - Build (s)
+  - One forward apply (ms)
+  - Positive
+* - Collocation `Averaged`, order 4
+  - 1.70e-4, 3.86
+  - 41
+  - 0.015
+  - 0.2
+  - with check
+* - Collocation `Split`, order 4
+  - 1.60e-4, 3.86
+  - 113
+  - 0.12
+  - 0.4
+  - always
+* - MGD `CrossPaired`, order 4
+  - 1.35e-4, 3.84
+  - 71
+  - 0.039
+  - 0.5
+  - always
+* - Collocation `Averaged`, order 6
+  - 8.82e-6, 5.67
+  - 109
+  - 0.051
+  - 0.3
+  - with check
+* - Collocation `Split`, order 6
+  - 7.47e-6, 5.77
+  - 309
+  - 0.66
+  - 0.6
+  - always
+* - MGD `CrossPaired`, order 6
+  - 6.23e-6, 5.60
+  - 199
+  - 0.16
+  - 1.5
+  - always
+```
+
+The MGD star is about 20 to 30 percent more accurate at the same order,
+from integrating the metric over the cells; the collocation star with the
+averaged stencil is the cheapest to build and to apply, and the split
+stencil buys positivity with no check at the cost of a wider matrix.
 
 ### The mimetic Galerkin difference stars
 

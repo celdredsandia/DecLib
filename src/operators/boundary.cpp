@@ -13,6 +13,7 @@
 #include "forms/boundary_space_data.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "stag/boundary_star.hpp"
+#include "stag/collocation.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
 #include "stag/hodge_sbp_tables.hpp"
 
@@ -90,10 +91,15 @@ BoundaryHodgeStar::BoundaryHodgeStar(SpacePtr domain, HodgeOptions options)
     const HodgeScheme scheme = options_.scheme;
     const bool sbp = scheme == HodgeScheme::HighOrder && options_.variant == HighOrderVariant::Sbp;
     if (scheme != HodgeScheme::Diagonal && scheme != HodgeScheme::Galerkin &&
-        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged && !sbp)
+        scheme != HodgeScheme::DiscreteGeometric && scheme != HodgeScheme::MetricAveraged && !sbp &&
+        scheme != HodgeScheme::Collocation)
         throw TypeError("BoundaryHodgeStar: the scheme must be Diagonal, Galerkin, DiscreteGeometric, "
-                        "MetricAveraged or HighOrder with the Sbp variant");
+                        "MetricAveraged, Collocation or HighOrder with the Sbp variant");
     if (sbp && !options_.is_diagonal()) check_sbp_boundary(domain_->manifold(), options_.effective_order());
+    if (scheme == HodgeScheme::Collocation) {
+        const SpacePtr D = dynamic_cast<const BoundaryFormSpace&>(*domain_).domain_space();
+        detail::check_collocation(D->dm(), domain_->manifold().geometry(), options_.effective_order());
+    }
     if (scheme == HodgeScheme::Galerkin && options_.effective_order() != 2)
         throw TypeError("BoundaryHodgeStar: the Galerkin scheme of order " + std::to_string(options_.effective_order()) +
                         " (the MGD basis) is not implemented yet on the boundary; use order 2");
@@ -191,6 +197,7 @@ std::string BoundaryHodgeStar::name() const
     case HodgeScheme::Galerkin: s += "_galerkin"; break;
     case HodgeScheme::DiscreteGeometric: s += "_dg"; break;
     case HodgeScheme::MetricAveraged: s += "_ma"; break;
+    case HodgeScheme::Collocation: s += "_colloc" + std::to_string(options_.effective_order()); break;
     case HodgeScheme::HighOrder:
         if (!options_.is_diagonal()) s += "_ho" + std::to_string(options_.effective_order()) + "_sbp";
         break;
