@@ -63,6 +63,11 @@ struct Positivity {
     bool estimated = false;
 };
 
+// The smallest eigenvalue of the symmetric S estimated by CG (Lanczos) from
+// a fixed right-hand side in the layout of `like`; 0 when CG finds S
+// indefinite. Collective.
+Real lanczos_lambda_min(Mat S, Vec like);
+
 // The smallest scaled eigenvalue accepted when diagonal dominance fails.
 inline constexpr Real positivity_floor = 1e-3;
 

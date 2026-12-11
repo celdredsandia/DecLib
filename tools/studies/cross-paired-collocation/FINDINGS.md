@@ -6,8 +6,9 @@ other fourth-order stars for curvilinear grids?
 
 Offline study, not part of the build or tests. It builds on `docs/theory/hodge-star-constructions.md`
 and on `../sbp-norm-star/FINDINGS.md` and does not repeat them. Scripts and their output are in this
-folder (NumPy only; run each with `python3 <script>`). The plan that follows from it is
-`TODO-cross-paired-collocation-star.md`.
+folder (NumPy only; run each with `python3 <script>`). The plan that followed from it is
+implemented as `HodgeScheme::Collocation` (see the user guide, "Collocation Hodge star", and
+`TODO.md`).
 
 ## Short answers
 
