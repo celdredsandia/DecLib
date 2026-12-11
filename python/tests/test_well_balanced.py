@@ -140,8 +140,17 @@ def test_ratio_reference(reconstruction):
         check_linear(L.jacobian(a))
     with pytest.raises(TypeError):
         dl.InteriorProduct(XS, T, scheme, reference=ref, reference_carrier=ref_rho)
+    # Finite bounds limit the ratio (upwind-biased schemes only).
+    if reconstruction == dl.Reconstruction.CENTERED:
+        with pytest.raises(TypeError):
+            dl.InteriorProduct(XS, T, scheme, carrier=rho, lower=-1e3, reference=ref, reference_carrier=ref_rho)
+    else:
+        bounded = dl.InteriorProduct(XS, T, scheme, carrier=rho, lower=-1e3, upper=1e3, reference=ref,
+                                     reference_carrier=ref_rho)
+        check_linear(bounded.linearization(X, a))
     with pytest.raises(TypeError):
-        dl.InteriorProduct(XS, T, scheme, carrier=rho, upper=1.0, reference=ref, reference_carrier=ref_rho)
+        dl.InteriorProduct(XS, T, dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE),
+                           carrier=rho, reference=ref, reference_carrier=ref_rho)
 
 
 def test_supplied_offset_faces():
@@ -213,3 +222,39 @@ def test_reference_face_order():
         dl.InteriorProduct(X.space, V, scheme, reference=ref, reference_face_order=3)
     with pytest.raises(TypeError):
         dl.InteriorProduct(X.space, V, scheme, reference_face_order=4)
+
+
+@pytest.mark.parametrize("reconstruction", [dl.Reconstruction.UPWIND, dl.Reconstruction.WENO5])
+def test_positive_bound_with_reference(reconstruction):
+    # A lake at rest over an island: the depth h = max(0, 1 - b) with the reference -b. With the positive bound
+    # the face depths are eta - b_f where the stencil is wet and 0 behind dry cells, so a forward Euler step at
+    # the CFL of the bound keeps h nonnegative; the Lie derivative's Jacobian is approximate and passes the
+    # contract.
+    M = manifold(1, 64, stencil_width=3)
+    T = M.space(1, dl.Orientation.TWISTED)
+    XS = M.space(0, dl.Orientation.TWISTED)
+
+    def bottom(x):
+        return 1.25 * np.exp(-((np.ravel(x)[0] - 0.55) / 0.15) ** 2)
+
+    ref = T.from_function(lambda x: -bottom(x), order=8)
+    h = T.from_function(lambda x: max(0.0, 1.0 - bottom(x)) + (0.3 if 0.15 < np.ravel(x)[0] < 0.3 else 0.0),
+                        order=8)
+    X = XS.from_function(lambda x: np.sin(2 * np.pi * np.ravel(x)[0]) + 0.3)
+    scheme = dl.ExtrusionScheme(reconstruction, bound=dl.FaceBound.POSITIVE)
+    L = dl.LieDerivative(X, T, scheme, reference=ref)
+    assert not L.has_exact_jacobian
+    dt = 0.25 / 64 / 1.3
+    for _ in range(40):
+        k = T.zeros()
+        L.apply(h, k)
+        h.axpy(-dt, k)
+        assert h.vec.min()[1] >= -1e-14
+    check_nonlinear(L, h)
+    ip = dl.InteriorProduct(XS, T, scheme, reference=ref)
+    check_linear(ip.linearization(X, h))
+    # Degrees other than n.
+    M2 = manifold(2, 8, stencil_width=3)
+    W = M2.space(1, dl.Orientation.STRAIGHT)
+    with pytest.raises(TypeError):
+        dl.InteriorProduct(M2.space(1, dl.Orientation.TWISTED), W, scheme, reference=random_form(W, seed=9))

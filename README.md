@@ -210,6 +210,11 @@ Implemented and tested on CPU (OpenMP backend):
   (`examples/hydrostatic_balance`). Centered reference faces of order 4 and
   6 (`ReferenceState::face_order`) carry the reference in motion at the
   rule's order (order 2 caps a moving perturbation at second order).
+  Limiters with a reference bound the total and blend toward a balanced
+  low-order value: `FaceBound::Positive` with the reference `-b` is the
+  hydrostatic reconstruction (nonnegative depths at a dry shore, a lake at
+  rest kept), and finite bounds of a ratio reference keep the ratio in its
+  bounds with the clip starting from the reference's face ratio.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos

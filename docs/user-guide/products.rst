@@ -2146,8 +2146,10 @@ offset and ratio references of face order 2, 4 and 6. Use ``face_order``
 6 (or at least the order of the rule) when a reference is installed for
 balance and the motion matters.
 
-Not implemented yet: face bounds and ratio bounds with a reference, and the Lie derivative with a
-reference on forms with cut cells or with the adjoint fiber term (all
+Face bounds and ratio bounds with a reference are described under
+`Limiters with a reference`_ below. Not implemented yet: the Lie derivative with a
+reference on forms with cut cells or with the adjoint fiber term, and limiters with a reference on
+forms other than :math:`n`-forms, on forms with cut cells or on block stencils (all
 throw ``TypeError``). The reference is held by reference, without natural
 boundary data.
 
@@ -2244,9 +2246,10 @@ in ``tests/test_well_balanced.cpp``:
   supplied secant face ratios and any rule. Without them WENO loses the
   second and every rule the third.
 
-Ratio bounds are not applied with a ratio reference yet
-(``ExtrusionOptions::ratio_bounds`` is not read; finite bounds of the
-``MixingRatio`` throw ``TypeError``). The derivative of the offset in the
+With both bounds of the ``MixingRatio`` infinite the ratio is not limited
+(``ExtrusionOptions::ratio_bounds`` is not read, unlike a mixing ratio
+without a reference); a finite bound turns the limiter on, see
+`Limiters with a reference`_. The derivative of the offset in the
 carrier is left out of the linearizations, as the carrier's is with a
 mixing ratio. ``approximate_jacobian_left`` holds the face ratio times
 the carrier's frozen transport plus the frozen transport of the
@@ -2285,6 +2288,111 @@ star, and a ratio reference with secant faces.
 
    iS = dl.InteriorProduct(F, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), carrier=h,
                            reference=S_ref, reference_carrier=h_ref, reference_face_values=secant)
+
+Limiters with a reference
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The limiters of the extrusion blend a face value toward a low-order one,
+the upwind cell's value, which is not an equilibrium face value on a
+varying reference: an active limiter would undo the balance. With a
+reference they bound the face value of the total and blend toward a
+balanced low-order value (:math:`n`-forms on pencils, without cut cells):
+
+- ``FaceBound::Positive`` with an offset reference. The low-order value is
+  the upwind deviation carried to the face,
+
+  .. math::
+
+     a_L = \min\big(\max(r_f + w_u, 0), \kappa\, a_u\big), \qquad
+     \hat a_f = a_L + \theta\, (r_f + \hat w_f - a_L),
+
+  with :math:`a_u = \alpha_u` the upwind total density and :math:`\theta`
+  the largest value in :math:`[0, 1]` that keeps :math:`\hat a_f` in
+  :math:`[0, \kappa\, a_u]`. With :math:`\alpha_{\mathrm{ref}} = -b` (a
+  lake over the bottom :math:`b`) this is the hydrostatic reconstruction
+  of Audusse et al. (SIAM J. Sci. Comput. 25, 2004),
+  :math:`h_L = \max(0, \eta_u - b_f)`. The positivity proof of the face
+  bound only uses :math:`0 \le \hat a_f \le \kappa\, a_u`, so it stands: a
+  forward Euler step under the CFL of the bound keeps the depth
+  nonnegative. At an equilibrium nothing is blended unless the clamp acts
+  (a face above the water), so a lake at rest has the face depths
+  :math:`\eta - b_f` wherever its stencil is wet and zero behind dry
+  cells. The upwind reconstruction is limited too, since :math:`r_f + w_u`
+  is not bounded by the upwind cell.
+- Bounds of a ratio reference (a finite ``MixingRatio::lower`` or
+  ``upper`` turns them on, with the ``RatioBounds`` of the scheme). The
+  bounds stay bounds of the ratio :math:`\sigma = \alpha / \rho` itself (the
+  deviation obeys no maximum principle). The clip toward the admissible
+  interval starts from the balanced ratio
+  :math:`\sigma_{\mathrm{ref},f} + (\sigma_u - \sigma_{\mathrm{ref},u})` where
+  that lies in it, from :math:`\sigma_u` otherwise; the interval always
+  holds :math:`\sigma_u`, so the proof of the mixing ratio stands. The
+  product correction of velocity orders 4 and 6 acts on the deviation of
+  the face ratios from :math:`\sigma_{\mathrm{ref},f}`, so every
+  :math:`(\sigma_{\mathrm{ref}} + c)\rho` is still carried as
+  :math:`\sigma_{\mathrm{ref},f} + c` times the carrier's flux where nothing
+  is clipped. ``FaceBound::Positive`` then bounds the carrier's face values
+  as without a reference; with both bounds infinite it throws
+  ``TypeError``.
+
+A limited face value is written as weights over the deviation plus a
+constant per face, frozen together and computed in one pass of the kernel
+(no second interior product): ``linearization`` is the frozen weights,
+the constant goes to ``linearization_lift``, and
+``approximate_jacobian_left`` holds both, so applied to :math:`X` it gives
+:math:`i_X \alpha`. The Lie derivative's Jacobian is then approximate
+(``has_exact_jacobian()`` is false, for the upwind rule too). Where the
+limiter does not act the result is the composition of the unlimited
+reference to round-off.
+
+Measured in ``tests/test_reference_limiters.cpp``: with an island in a
+lake and a wave running toward it, the depth stays nonnegative over SSP-RK3
+runs in 1D and 2D with the bound and goes negative without it (upwind,
+WENO3, WENO5); the face depths of a lake at rest are :math:`\eta - b_f`
+to round-off where the stencil is wet; bounded ratio references keep the
+ratio in its bounds on a near-vacuum carrier under every
+``RatioBounds``, while the unbounded reference leaves them. A ratio
+reference at rest (:math:`\alpha = \sigma_{\mathrm{ref}}\rho`) stays exact
+under local bounds where the reference ratio is monotone and the flow
+stays away from the walls; at an extremum of the reference only global
+bounds keep it exactly (local ones stop a cell from exporting a ratio
+beyond its own, relaxed ones widen that by :math:`O(h^2)` only, relative
+differences 3e-3 and 4e-6 at 40 cells). At a wall the local bounds see one
+neighbour, so a monotone reference counts as an extremum in the cell next
+to it.
+
+Measured in the study (``tools/studies/well-balanced-weno/FINDINGS.md``,
+section 4): shallow water around a dry island (with a wet/dry switch of
+the momentum in the driver) keeps a lake at rest to 1e-13 for every rule
+and variant; a wave running up the island keeps nonnegative depths with
+the bound for every rule, with and without the reference, while without
+it every upwind-biased rule makes negative depths and WENO5 with an
+unbounded reference blows up. On linear transport of a ratio jump over a
+smooth reference ratio on a near-vacuum carrier, the unbounded reference
+leaves the bounds (by 0.6 for WENO3 at 100 cells), every bounded variant
+keeps them, and relaxed or global bounds keep the unbounded reference's
+accuracy (1% at 400 cells, 5 to 8% better than the mixing ratio without a
+reference); local bounds cost 2 to 11%.
+
+.. code-block:: cpp
+
+   // The lake over the bottom b: the reference -b, depths kept nonnegative.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.bound = FaceBound::Positive;
+   LieOptions lo;
+   lo.reference.form = &minus_b;
+   auto L = LieDerivative::create(flux, H, ExtrusionScheme::create(o), lo);
+   // A ratio reference with the ratio kept in [0, 2.5].
+   auto iS = InteriorProduct::create(F, H, ExtrusionScheme::create(o), MixingRatio{&rho, 0.0, 2.5},
+                                     ReferenceState{&S_ref, ReferenceFace::Centered, &rho_ref});
+
+.. code-block:: python
+
+   pos = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE)
+   L = dl.LieDerivative(flux, H, pos, reference=minus_b)
+   iS = dl.InteriorProduct(F, H, pos, carrier=rho, lower=0.0, upper=2.5, reference=S_ref,
+                           reference_carrier=rho_ref)
 
 Exact adjoint
 ~~~~~~~~~~~~~

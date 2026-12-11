@@ -633,6 +633,21 @@ adds its results to `FINDINGS.md`:
    stays 2.
 4. **Limiters with a reference** (section F): `FaceBound::Positive` and
    `RatioBounds` in the kernel; the near-dry and bounded-ratio cases.
+   **Done** (pull request #PRNUM): with a reference, `FaceBound::Positive`
+   (n-forms, offset references) and finite `MixingRatio` bounds on a ratio
+   reference read the reference in the kernel: the limited face value is
+   frozen weights over the deviation plus a constant per face, in one
+   pass; the upwind rule is limited too; linearizations freeze the
+   limiter, and a Lie derivative whose limiter reads the reference has no
+   exact Jacobian. The bounded ratio product correction acts on the
+   deviation from the reference's face ratio, so every `sigma_ref + c`
+   stays exact. Findings (`FINDINGS.md` section 4): on a near-dry shore
+   the bound keeps the depth nonnegative for every rule (without it every
+   upwind-biased rule goes negative, and WENO5 with a reference blows
+   up); lakes at rest stay at rest to 1e-13. Ratio bounds keep the ratio
+   in bounds to round-off; relaxed and global bounds keep the unbounded
+   reference's accuracy (5-8% better than the mixing ratio without a
+   reference), local bounds cost 2-11%.
 5. **Mapped grids and blocks:** the terrain-following tests, the ratio
    form on block stencils, the geometric carrier for uniform states.
 6. **Exact Jacobians and conclusions:** exact Jacobians with a reference,

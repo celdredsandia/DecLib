@@ -63,6 +63,7 @@ add_executable(declib_tests
   test_proxy.cpp
   test_contract.cpp
   test_well_balanced.cpp
+  test_reference_limiters.cpp
   test_material.cpp
   test_pointwise.cpp
   test_skew.cpp

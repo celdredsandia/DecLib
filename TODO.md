@@ -601,7 +601,7 @@ respect the balance, and a documented way to set discrete equilibria (the
 de Rham map of a continuous rest state is not one, which is why
 GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
 reconstruction). Its section N defaults are the working decisions. Steps 1
-to 3 are in: offset references (`ReferenceState` with centered faces of
+to 4 are in: offset references (`ReferenceState` with centered faces of
 order 2, 4 or 6, `ReferenceState::face_order`, with the centered
 reconstructions of order 4 and 6, `ExtrusionOptions::centered_order`) on
 `InteriorProduct` and `LieDerivative`, ratio references
@@ -609,10 +609,18 @@ reconstructions of order 4 and 6, `ExtrusionOptions::centered_order`) on
 (`ReferenceFace::Supplied`, `n`-forms), the study driver
 `tests/well_balanced_study.cpp` with shallow water, thermal shallow water
 and hydrostatic columns, the results in `tools/studies/well-balanced-weno/`
-and `examples/hydrostatic_balance`. Not yet: face bounds and ratio bounds
-with a reference (step 4; a ratio
-reference ignores `ExtrusionOptions::ratio_bounds` and refuses finite
-bounds), mapped grids (step 5; supplied faces of an offset reference throw
+and `examples/hydrostatic_balance`, and limiters with a reference
+(`FaceBound::Positive` with an offset reference, the hydrostatic
+reconstruction; finite bounds of a ratio reference; `n`-forms on pencils
+without cut cells; the shore and bounded-ratio cases of the study). Not
+yet: limiters with a reference on other degrees, on forms with cut cells
+and on blocks; partially dry cells (a shore inside a cell: the face rule
+keeps positivity and the lake at rest, not the sub-cell shoreline; the
+study's wet/dry momentum switch lives in the driver); a ratio reference
+with infinite bounds is not limited (unlike a plain mixing ratio, so the
+default keeps the rule's order); local ratio bounds see one neighbour at a
+wall, so a monotone reference ratio counts as an extremum next to it;
+mapped grids (step 5; supplied faces of an offset reference throw
 on mapped geometries), Lie derivatives with a reference on forms with cut
 cells or with the adjoint fiber term, supplied faces on forms with cut
 cells, a moving (time-dependent) Euler test in the study, and a fused

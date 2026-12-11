@@ -554,6 +554,39 @@ TEST(Contract, ReferenceStates)
                             XS, T, scheme, ReferenceState{&ref, ReferenceFace::Supplied, nullptr, &faces});
                         check_linear_contract(io->approximate_jacobian_left(X, a), base + " supplied offset derivative in X");
                     }
+                // Limiters with a reference: FaceBound with an offset reference (centered and supplied faces), bounds of a
+                // ratio reference, the upwind reconstruction too.
+                for (auto r : {Reconstruction::Upwind, Reconstruction::WENO5}) {
+                    ExtrusionScheme::Options o;
+                    o.reconstruction = r;
+                    o.bound = FaceBound::Positive;
+                    o.ratio_bounds = RatioBounds::Relaxed;
+                    o.velocity_order = n == 1 ? 2 : 4;
+                    const auto scheme = ExtrusionScheme::create(o);
+                    for (bool supplied : {false, true}) {
+                        const std::string base =
+                            label(n, m, periodic, scheme->name() + (supplied ? " supplied" : "") + " limited");
+                        const ReferenceState off{&ref, supplied ? ReferenceFace::Supplied : ReferenceFace::Centered,
+                                                 nullptr, supplied ? &faces : nullptr};
+                        const auto ip = InteriorProduct::create(XS, T, scheme, off);
+                        check_linear_contract(ip->linearization(X, a), base + " offset linearization");
+                        check_linear_contract(ip->approximate_jacobian_left(X, a), base + " offset derivative in X");
+                        LieOptions lo;
+                        lo.reference = off;
+                        test::check_nonlinear_contract(*LieDerivative::create(X, T, scheme, lo), a,
+                                                       base + " offset Lie derivative");
+                        const ReferenceState rs{&ref, off.face, &ref_rho, off.face_values};
+                        const MixingRatio mr{&rho, -1.0, 3.0};
+                        const auto iq = InteriorProduct::create(XS, T, scheme, mr, rs);
+                        check_linear_contract(iq->linearization(X, a), base + " ratio linearization");
+                        check_linear_contract(iq->approximate_jacobian_left(X, a), base + " ratio derivative in X");
+                        LieOptions lr;
+                        lr.mixing_ratio = mr;
+                        lr.reference = rs;
+                        test::check_nonlinear_contract(*LieDerivative::create(X, T, scheme, lr), a,
+                                                       base + " ratio Lie derivative");
+                    }
+                }
             }
 }
 

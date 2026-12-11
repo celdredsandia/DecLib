@@ -1760,8 +1760,12 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes without a face bound. With a ``carrier``
-        it must be a ratio reference (``reference_carrier`` set). Held by reference.
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms
+        without cut cells) the limiter bounds the total face value and blends toward the balanced
+        low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
+        reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
+        :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
+        (``reference_carrier`` set). Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``; twisted scalar
         :math:`n`-forms): the reference is the ratio
@@ -1769,8 +1773,11 @@ class InteriorProduct(BilinearOperator):
         :math:`i_X \\alpha = \\sigma_{\\mathrm{ref},f}\\, i_X \\rho + i_X(\\alpha - \\sigma_{\\mathrm{ref}} \\rho)`
         face by face, so every :math:`(\\sigma_{\\mathrm{ref}} + c)\\rho` is transported as
         :math:`\\sigma_{\\mathrm{ref},f} + c` times the carrier's flux. The face ratio is the quotient of
-        the centered face densities, or ``reference_face_values``. Finite ``lower`` and ``upper`` are not
-        implemented yet with it. Held by reference.
+        the centered face densities, or ``reference_face_values``. A finite ``lower`` or ``upper`` limits
+        the ratio itself with the scheme's :class:`RatioBounds` (upwind-biased schemes on pencils), the
+        clip starting from the balanced ratio :math:`\\sigma_{\\mathrm{ref},f} + \\sigma_u -
+        \\sigma_{\\mathrm{ref},u}` where admissible; with both infinite the ratio is not limited, and a
+        face bound is refused. Held by reference.
     reference_face_values : Form, optional
         Supplied face values (:cpp:enumerator:`declib::ReferenceFace::Supplied`), :math:`n`-forms
         only: a form in the range space whose value on each face is the reference face density
@@ -2539,9 +2546,10 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"``, a face bound, or
-        forms with cut cells (not implemented yet); with a ``carrier`` only as a ratio reference. Held by
-        reference.
+        derivative of the reference for every scheme. Not with ``fiber="adjoint"`` or forms with cut
+        cells (not implemented yet); a face bound on :math:`n`-forms only; with a ``carrier`` only as a
+        ratio reference (finite ``lower`` or ``upper`` limit the ratio). A limiter that reads the
+        reference makes the Jacobian approximate, the upwind scheme's too. Held by reference.
     reference_carrier : Form, optional
         :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for
         :class:`InteriorProduct`. Held by reference.
