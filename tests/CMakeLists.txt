@@ -42,6 +42,7 @@ add_executable(declib_tests
   test_exact_jacobians.cpp
   test_indicator_space.cpp
   test_reconstructions.cpp
+  test_centered_orders.cpp
   test_teno.cpp
   test_adaptive_order.cpp
   test_slope_limiters.cpp
@@ -59,6 +60,7 @@ add_executable(declib_tests
     test_trisk.cpp
     test_trisk_q.cpp
     test_trisk_closure.cpp
+    test_trisk_kinetic.cpp
     test_whitney_cup.cpp
   test_boundary.cpp
   test_nonlinear.cpp
@@ -67,6 +69,8 @@ add_executable(declib_tests
   test_proxy.cpp
   test_contract.cpp
   test_well_balanced.cpp
+  test_reference_limiters.cpp
+  test_mapped_references.cpp
   test_material.cpp
   test_pointwise.cpp
   test_skew.cpp

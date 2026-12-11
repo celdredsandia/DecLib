@@ -92,3 +92,359 @@ plain cost in 1D (N = 400), 1.3 to 2.5 in 2D (64 by 128, noisy), where the
 lighter rules pay most. A fused kernel (one pass reading `w` and adding
 `r_f`) would remove most of it; it is left to the last step of the plan,
 if the cost matters.
+
+## 2. Ratio references and supplied faces (`run_ratio.sh`, `results/ratio/`)
+
+Options compared in every table: `none` (plain rule on the second
+density), `mr` (the rule on the ratio with the density as carrier, a
+limited `MixingRatio` without a reference), `ratio` (ratio reference with
+centered faces: the face ratio of the reference is the quotient of the
+centered face densities) and `secant` (ratio reference with supplied
+faces `s_f = -dB_h / dB_S`, the secant of the rest state). Cells are set
+from centre values (`centre`, a discrete equilibrium for one density) or
+by the de Rham map (`deRham`).
+
+**Thermal lakes at rest, collocated Lie-Poisson form** (`thermal-lp-*`,
+2D periodic, `|R| / max term`, the form GEMINA-DEC uses):
+- Lake a (uniform buoyancy, flat surface over a bump) is balanced from
+  centre values by every rule with every option (1e-14); de Rham cells
+  give 1.2e-2 whatever the rule, except with the secant (1e-14).
+- Lake b (buoyancy varying, flat bottom): centered, or any rule with a
+  centered ratio reference, is exact; WENO5 alone 2.5e-3, 6.8e-4, 1.7e-4
+  at N = 16, 32, 64 (second order), upwind first order (1.9e-2 at 32).
+- Lake c (both vary): only the secant is exact. The centered ratio
+  reference is second order (8.2e-4, 2.3e-4, 5.9e-5); WENO5 alone
+  4.7e-3, 1.4e-3, 3.6e-4.
+- The secant also balances de Rham cells (1e-14): it makes the discrete
+  balance condition hold on every face whatever the cells, so it is the
+  answer to the GEMINA-DEC report for all three lakes.
+
+**Thermal lakes, 1D velocity form** (`thermal-{a,b,c}-*`, T = 0.5). Lake
+c from centre values, N = 200: `|u|(T)` 1.5e-4 to 3.4e-4 for every rule
+and option except the secant (about 4e-14; 2e-11 from de Rham cells).
+Lake a is balanced by the cells alone (velocity form), lake b as in 2D.
+
+**Smooth surface pulse over lake c** (`thermal-pulse-c-*`, eps = 1e-3,
+L1 error / eps against a 4 times finer run). WENO5 at N = 100, 200, 400:
+none 8.9e-2, 2.1e-2, 5.3e-3; centered ratio 7.0e-2, 1.8e-2, 4.4e-3;
+secant 4.5e-3, 1.15e-3, 2.9e-4 (the error of the pulse alone, second
+order from the centered gradient). Upwind without a reference does not
+converge (about 6e-2 at every N); with the secant it gives 1.9e-3 at 200.
+With a centered ratio reference every rule gives the same error (1.77e-2
+at 200), the error of the centered background. Over lake a every option
+gives the same numbers (WENO5 4.0e-3, 1.0e-3, 2.6e-4): one buoyancy needs
+no reference.
+
+**Hydrostatic columns of an ideal gas** (`column-*`, 1D with walls,
+`|R| / |gravity term|`, 5 cells from each wall masked; densities rho and
+S = rho s with s = cp ln(theta / 250)):
+- Isentropic (s uniform): balanced from centre values (1e-13) by every
+  rule; the de Rham cells give 7e-7 except with the secant.
+- Isothermal: balanced from centre values (5e-14). De Rham cells give
+  3e-6 even with the secant (2.75e-6 at N = 100): dB_S nearly vanishes on
+  some faces while dB_rho does not, so `-dB_rho / dB_S` is not the ratio
+  of anything and the supplied face values cannot repair the cells. Build
+  the cells from centre values in that case.
+- Stable (constant buoyancy frequency): centered 6.9e-6, 1.7e-6, 4.2e-7
+  at N = 50, 100, 200; WENO5 alone 2.0e-6, 4.8e-7, 1.2e-7 (second order);
+  a centered ratio reference brings every rule to the centered numbers,
+  worse than WENO5 alone. Secant: 1e-17.
+- Two lapse rates with a kink: first order (centered 1.4e-4, 6.8e-5,
+  3.4e-5; WENO5 8.9e-5, 4.2e-5, 2.0e-5); secant 1e-17.
+
+**What this says.** The centered ratio reference removes exactly the
+part of the residual that comes from the rule (lake b, and its share of
+lake c), but its face ratio is a second-order quotient, so the remaining
+residual is second order and the same for every rule; where the plain
+high-order rule is already better than that (stable columns), the
+centered reference makes things worse. The supplied secant balances
+every rest state to round-off for every rule and at every resolution,
+and the pulse error drops by a factor of 18 at N = 200; it needs the rest
+state's B, which a model has. Upwind is first order in every unbalanced
+case and is usable only with a reference.
+
+**Blocks.** The block (MR-WENO) weights are not scale invariant (the
+indicator ratio tau / (beta + eps) has degree 2), so on blocks the
+ratio family `alpha = c rho` is reproduced only for c = 0; the pencil
+rules reproduce it for every c (`WellBalanced.RatioFamilyIsExact`).
+
+**Cost** (`ratio-cost-2d.txt`, 2D N = 64, apply of `i_V S`): a ratio
+reference costs 2.0 times the plain apply (centered or supplied faces
+alike) and about 1.2 times a limited mixing ratio (1.7 times plain).
+
+## 3. Order of the reference faces (`run_faces.sh`, `results/faces/`)
+
+Linear transport `alpha_t = -d i_X alpha` on [0, 1] (periodic) with the
+steady velocity `u = 1 + 0.5 sin(2 pi x)`, `alpha = alpha_ref + 0.1 p`
+(`alpha_ref = 2 + sin(2 pi x) + 0.3 cos(4 pi x)`, `p = sin(6 pi x +
+0.4)`), up to t = 0.25 with RK4 (dt = h / 20), against the exact cell
+integrals from the characteristics. The solution moves away from the
+stored reference, so the reference's own transport, carried with its
+centered face values of order `face_order`, is part of every step: the
+setting of a balanced state in motion. Density errors over delta.
+
+L1 errors at N = 32, 64, 128, 256 and the rate 128 -> 256:
+
+| rule | faces | 32 | 64 | 128 | 256 | rate |
+|---|---|---|---|---|---|---|
+| WENO5 | none | 5.6e-2 | 3.2e-3 | 1.2e-4 | 3.8e-6 | 4.97 |
+| WENO5 | 2 | 1.0e-1 | 2.0e-2 | 4.8e-3 | 1.2e-3 | 2.01 |
+| WENO5 | 4 | 5.4e-2 | 3.0e-3 | 1.2e-4 | 4.0e-6 | 4.90 |
+| WENO5 | 6 | 5.4e-2 | 3.0e-3 | 1.2e-4 | 3.8e-6 | 4.95 |
+| TENO6 | none | 2.0e-2 | 4.3e-4 | 7.6e-6 | 1.2e-7 | 5.97 |
+| TENO6 | 4 | 2.1e-2 | 5.1e-4 | 1.4e-5 | 6.5e-7 | 4.40 |
+| TENO6 | 6 | 2.0e-2 | 4.3e-4 | 7.6e-6 | 1.2e-7 | 5.97 |
+| WENO7-Z | none | 1.2e-2 | 1.7e-4 | 1.5e-6 | 1.3e-8 | 6.94 |
+| WENO7-Z | 4 | 1.3e-2 | 2.6e-4 | 1.0e-5 | 6.2e-7 | 4.07 |
+| WENO7-Z | 6 | 1.1e-2 | 1.7e-4 | 1.6e-6 | 1.3e-8 | 6.93 |
+| centered4 | none | 6.9e-2 | 4.6e-3 | 3.1e-4 | 1.9e-5 | 3.99 |
+| centered6 | none | 2.0e-2 | 4.3e-4 | 7.6e-6 | 1.2e-7 | 5.97 |
+
+- Face order 2 caps every rule at second order: the same error
+  (1.18e-3 at 256 cells) for every rule but upwind and WENO3, 300 times
+  the WENO5 error without a reference.
+- Face order 4 restores WENO5 (and WENO5-Z) to within 6% of the error
+  without a reference; the sixth- and seventh-order rules get fourth order.
+- Face order 6 gives the errors without a reference to two or three digits
+  for every rule (WENO7-Z too: the sixth-order face error has a small
+  constant here).
+- TENO6 in smooth regions is the linear scheme of its big stencil, the
+  six cells around the face, which is the centered reconstruction of order
+  6: TENO6 and centered6 give the same numbers, and TENO6 with face order 6
+  equals TENO6 without a reference.
+- Upwind and WENO3 do not care (their own error dominates); with a
+  reference upwind is 8% better.
+- The centered rules are linear, so a reference of their own order changes
+  nothing (centered4 with face order 4 equals centered4 alone).
+
+Recommendation: with a reference installed for balance, use `face_order`
+6, or at least the order of the rule; it costs a wider halo
+(`stencil_width` 3) and nothing per face beyond the second interior
+product. Order 2 stays the default (N.3) so that the step-1 numbers do
+not change.
+
+## 4. Limiters with a reference (`run_limiters.sh`, `results/limiters/`)
+
+The limiters bound the face value of the total and blend toward a balanced
+low-order value (plan section F): `FaceBound::Positive` with an offset
+reference blends toward `clamp(r_f + w_u, 0, kappa a_u)` (with
+`alpha_ref = -b` the hydrostatic reconstruction of Audusse et al.), and
+finite bounds of a ratio reference clip the ratio toward
+`sigma_ref,f + sigma_u - sigma_ref,u` where that is admissible. Both run in
+the kernel: the limited face value is frozen weights over the deviation
+plus a constant per face, one pass instead of two interior products.
+
+### 4.1 Near-dry shore (`shore`)
+
+Shallow water in the velocity form of section 1, 1D, periodic [0, 2],
+around the island `b = 1.25 exp(-((x - 1.5) / 0.15)^2)` (dry where
+`b > 1`). Cells are dry for the momentum below a depth of 1e-4: an edge
+between two dry cells, or between a dry cell and a wet one whose surface is
+below the dry cell's bottom, carries no flow; every other edge has
+`u_t = -d B` (a wet/dry switch in the driver; the library has none). SSP-RK3
+with CFL 0.2 on `|u| + sqrt(g h)`, to t = 0.4. Variants of each rule: plain,
+`+pos` (the bound), `+ref` and `+ref6` (the reference -b with centered faces
+of order 2 and 6), and both. Errors are L1 depth errors against WENO5-Z
+with the bound on a grid 4 times finer.
+
+- **Lake at rest around the island** (surface 1, dry island): every rule and
+  variant stays at rest, `max(|u|, |eta - 1|) <= 1.1e-13` at t = 0.4, depth
+  never negative. The face rule keeps the lake at rest up to the dry faces;
+  in this velocity form the wet/dry switch does that part.
+- **A hump of 0.2 on 0.9 < x < 1.1 running up the island:**
+
+| rule | plain | +pos | +ref | +ref+pos | +ref6 | +ref6+pos |
+|---|---|---|---|---|---|---|
+| min h, N = 100 | | | | | | |
+| upwind | 0 | 0 | -1.8e-2 | 0 | -1.3e-2 | 0 |
+| WENO3 | -3.6 | -1e-20 | -3.6e-2 | -4e-19 | -4.2e-1 | -5e-18 |
+| WENO5 | -3.1e-1 | -2e-20 | blows up | -7e-21 | blows up | -4e-18 |
+| WENO5-Z | -4.2e-1 | -4e-21 | blows up | -2e-21 | blows up | -1e-17 |
+| L1, N = 50 / 100 | | | | | | |
+| upwind | 7.0e-2 / 5.2e-2 | same | 5.7e-2 / 5.8e-2 | 5.2e-2 / 3.4e-2 | 5.7e-2 / 5.8e-2 | 5.1e-2 / 4.2e-2 |
+| WENO3 | 7.8e-2 / 8.6e-1 | 3.6e-2 / 3.7e-2 | 5.6e-2 / 5.9e-2 | 5.2e-2 / 3.5e-2 | 5.6e-2 / 7.7e-2 | 5.3e-2 / 3.8e-2 |
+| WENO5 | blows up / 5.3e-2 | 4.0e-2 / 3.8e-2 | blows up | 5.1e-2 / 4.6e-2 | blows up | 5.0e-2 / 4.4e-2 |
+| WENO5-Z | 1.4e-1 / 9.0e-2 | 3.4e-2 / 4.2e-2 | blows up | 4.9e-2 / 4.8e-2 | blows up | 5.6e-2 / 4.5e-2 |
+
+- With the bound the depth stays nonnegative (to round-off, 1e-17 of a
+  unit depth) for every rule, with and without the reference; mass is
+  conserved to 5e-14.
+- Without the bound every upwind-biased rule makes negative depths at the
+  shore; WENO5 with a reference and no bound blows up (negative depths of
+  order 10 within the run). The reference makes the unbounded case worse:
+  `r_f + w_u` is not bounded by the upwind cell even for the upwind rule
+  (-1.8e-2), which is why the upwind rule is limited too with a reference.
+- The errors do not converge between 50 and 100 cells: the shoreline (a
+  sub-cell front handled by the switch) dominates. With the bound, the
+  reference changes the error by -35% (upwind) to +44% (the fine solution
+  has no reference); face order 6 is not better than 2 here. In the velocity form
+  the lake at rest does not need the reference (section 1), so on this
+  case the bound is what matters, with or without the reference; the
+  reference earns its place where a rest state is balanced by its face
+  values (sections 2 and 3) and now keeps its bound there.
+
+### 4.2 Bounded ratio (`bounded-ratio`)
+
+Linear transport with velocity 1 on the periodic [0, 2] for one period
+(exact solution: the initial state) of a carrier `rho` (1 on 0.6 < x < 1.4
+with tanh edges of width 0.05, 1e-8 elsewhere) and `s = sigma rho` with
+`sigma = sigma_ref + 0.5` on 0.9 < x < 1.0 and the smooth reference ratio
+`sigma_ref = 1.5 + 0.5 sin(pi x)`; SSP-RK3, dt = 0.2 h. Bounds [1, 2.5].
+Options: `mr` (MixingRatio with the bounds, no reference, Local), `ref`
+(centered ratio reference, unbounded), `ref-local`, `ref-relaxed`,
+`ref-global` (the reference with the bounds). Largest excursion of sigma
+outside the bounds (cells with rho > 1e-4, every stage) and L1 errors of
+`s` and of `sigma`.
+
+| rule | option | excursion N = 100 / 200 / 400 | L1 sigma 100 | 200 | 400 |
+|---|---|---|---|---|---|
+| WENO3 | mr | 0 / 0 / 0 | 3.6e-2 | 1.8e-2 | 1.13e-2 |
+| WENO3 | ref | 0.60 / 4.3e-3 / 9.2e-4 | 1.4e-1 | 2.1e-2 | 1.16e-2 |
+| WENO3 | ref-local | 0 | 3.9e-2 | 2.0e-2 | 1.19e-2 |
+| WENO3 | ref-relaxed | 0 | 6.9e-2 | 2.0e-2 | 1.16e-2 |
+| WENO5 | mr | 0 | 1.9e-2 | 1.02e-2 | 5.58e-3 |
+| WENO5 | ref | 1.8e-2 / 4.6e-3 / 1.2e-3 | 1.7e-2 | 9.26e-3 | 5.26e-3 |
+| WENO5 | ref-local | 0 | 2.3e-2 | 1.12e-2 | 5.84e-3 |
+| WENO5 | ref-relaxed | 0 | 1.8e-2 | 9.50e-3 | 5.31e-3 |
+| WENO5 | ref-global | 0 (3e-16) | 1.9e-2 | 9.58e-3 | 5.31e-3 |
+| WENO5-Z | mr | 0 | 1.9e-2 | 9.86e-3 | 5.26e-3 |
+| WENO5-Z | ref | 1.8e-2 / 4.6e-3 / 1.2e-3 | 1.5e-2 | 8.52e-3 | 4.81e-3 |
+| WENO5-Z | ref-relaxed | 0 | 1.7e-2 | 8.77e-3 | 4.86e-3 |
+
+- The unbounded ratio reference leaves the bounds at the jump (by 0.6 for
+  WENO3 at 100 cells, 1.2e-3 for WENO5 at 400 cells); with bounds every
+  `RatioBounds` keeps them to round-off.
+- Relaxed and global bounds keep the accuracy of the unbounded reference
+  (within 1-3% at 400 cells), better than the mixing ratio without a
+  reference (5-8% smaller sigma errors for WENO5 and WENO5-Z at 400
+  cells). Local bounds clip at the jump's plateau and the extrema of
+  `sigma`: 2-11% larger errors than the unbounded reference at 400 cells.
+- The upwind rule keeps the bounds without a limiter, with or without the
+  reference (the upwind ratio is a convex combination); limited, its
+  error drops 11% (local clipping of the reference's face ratio toward
+  the upwind one).
+
+Recommendation: with a ratio reference that must stay in bounds use
+`RatioBounds::Relaxed` (or `Global` when the bounds are the invariant
+domain only): balance where the reference is monotone or global, bounds
+everywhere, and the unbounded reference's accuracy. On shallow water with
+dry land use `FaceBound::Positive`; the reference -b then gives the
+hydrostatic face depths, and the bound keeps them nonnegative.
+
+## 5. Mapped grids (`run_mapped.sh`, `results/mapped/`)
+
+On a mapped geometry the kernel reconstructs in reference space: the cell
+density is `a / |c_hat|` (reference measures) and the face value is
+multiplied by the reference flux `F / (|f_hat| det J_f)`. A physically
+uniform state `a = s |c|` then has reference densities `s det J` that vary
+from cell to cell, and the divergence of its flux under a divergence-free
+`F` is not zero: every upwind-biased rule loses it (the free-stream problem
+of section 7 of the extrusion study). The geometric carrier
+(`ExtrusionOptions::geometric_carrier`, scalar n-forms) divides by the
+physical cell integrals of 1 instead and multiplies by the physical flux
+(`F` itself for flux velocities, `adj J X` for vector velocities), so the
+face value is `sigma_f F` with `sigma` the physical density: a uniform
+`sigma` gives `sigma F` on every face and `d(sigma F) = sigma dF = 0` for
+every rule, stencil and bound. On rectilinear grids it changes nothing
+(bitwise, `GeometricCarrier.RectilinearUnchanged`).
+
+### 5.1 Uniform states and transport (`uniform`)
+
+2D, N x N cells, three grids: `perturbed` (the analytic periodic map
+`x_a = xi_a + 0.1 sin(2 pi xi_1) sin(2 pi xi_2)`), `polynomial1` (its degree-1 interpolant: det J jumps across
+cells) and `terrain` (the terrain-following map
+`z = eta + b(x) (1 - eta / H)` over the mountain `b = 0.25 exp(-(sin(pi (x
+- 1/2)) / 0.15)^2)`, walls at the ground and the lid). Residual
+`max |d i_F a| / max |i_F a|` of `a = 1.3 x` the cell integrals of 1 under
+`F = d psi`; on the periodic grids transport of a smooth bump of physical
+density by the velocity (1, 1/2) for one period (SSP-RK3, CFL 0.2): L1
+error of the physical density, and the drift `max |sigma - 1.3|` of the
+uniform state under the same flux.
+
+| grid / rule | res ref, N = 32 / 64 | res geo | L1 ref, N = 64 | L1 geo | drift ref | drift geo |
+|---|---|---|---|---|---|---|
+| perturbed upwind | 2.2e-2 / 5.4e-3 | 4e-16 | 1.83e-2 | 6.01e-3 | 5.1e-2 | 9e-16 |
+| perturbed WENO3 | 1.5e-3 / 1.1e-4 | 6e-16 | 3.10e-3 | 3.78e-3 | 7.4e-4 | 4e-15 |
+| perturbed WENO5 | 3.3e-4 / 4.0e-5 | 4e-16 | 1.44e-3 | 1.52e-3 | 2.4e-4 | 7e-15 |
+| perturbed WENO5-Z (eps 1e-40) | 3.2e-4 / 4.0e-5 | 6e-16 | 9.56e-4 | 9.98e-4 | 2.3e-4 | 6e-15 |
+| perturbed TENO6 | 3.2e-4 / 4.0e-5 | 6e-16 | 8.58e-3 | 1.36e-3 | 3.2e-4 | 3e-14 |
+| perturbed MC | 3.9e-4 / 4.4e-5 | 4e-16 | 3.52e-3 | 2.62e-3 | 1.2e-2 | 1e-15 |
+| perturbed MP5 | 3.2e-4 / 4.0e-5 | 7e-16 | 9.90e-4 | 6.47e-4 | 2.3e-4 | 2e-15 |
+| perturbed PPM | 3.3e-4 / 4.0e-5 | 4e-16 | 6.20e-3 | 1.09e-3 | 4.8e-3 | 9e-16 |
+| polynomial1 WENO5 | 4.3e-6 / 6.7e-8 | 7e-16 | 1.43e-3 | 1.52e-3 | 1.4e-7 | 7e-15 |
+| polynomial1 TENO6 | 1e-14 / 2e-14 | 5e-16 | 8.50e-3 | 1.36e-3 | 4e-9 | 3e-14 |
+| polynomial1 MC | 6.7e-4 / 8.2e-5 | 4e-16 | 3.55e-3 | 2.62e-3 | 1.2e-2 | 1e-15 |
+| terrain upwind / MC / PPM | 3.7e-2 / 1.1e-2 (PPM 6.1e-3) | 3e-16 | | | | |
+| terrain WENO5 | 6.8e-3 / 8.8e-4 | 5e-16 | | | | |
+| terrain WENO5-Z / MP5 | 5.9e-3 / 2.3e-4 | 4e-16 | | | | |
+| terrain TENO6 | 3.8e-3 / 8.5e-5 | 5e-16 | | | | |
+
+(All rows in `results/mapped/uniform-{32,64}.txt`.)
+
+- With the geometric carrier the uniform state is kept to round-off by
+  every rule on every grid, also during transport (drift 1e-15 to 3e-14).
+  Without it the residual is a truncation error: second order for upwind,
+  MC and PPM, third to fifth for the WENO family; on the terrain grid it
+  is 1e-2 (upwind) to 1e-4 (TENO6) at 64 cells.
+- On the degree-1 grid the WENO weights come from physical densities
+  (`IndicatorSpace::Auto`, section 7a of the extrusion study), so a uniform
+  state gets nearly linear weights and the residual is the linear
+  reconstruction's truncation error of `s det J` (TENO6 even 1e-14,
+  not explained); the limiters (MC, PPM) read reference
+  densities and see the det J jumps.
+- Transport: the carrier is 3x better for upwind, 6x for TENO6 and PPM,
+  25-35% better for MC and MP5, and 5-20% worse for WENO3/5/5-Z. TENO6 and
+  PPM without the carrier treat the det J variation as structure (cutoff
+  and extremum clipping); with it they are among the best rules (TENO6
+  1.36e-3, PPM 1.09e-3, MP5 6.5e-4, the best).
+- At CFL 0.4 MP5 and TENO6 with the carrier amplify round-off on exactly
+  uniform data (MP5 blew up at N = 64, TENO6 drifted 2.5e-8): MP5 with
+  `mp_alpha = 4` needs CFL <= 0.2 (its stability bound), and the anti-
+  dissipative TENO6 seeds grow from 1e-16. At CFL 0.2 both are clean; the
+  driver's default CFL is 0.2.
+
+### 5.2 Atmosphere at rest over a mountain (`mountain`)
+
+Compressible Euler in the collocated Lie-Poisson form of `column`
+(section 2), on the terrain-following grid of [0, 20 km] x [0, 10 km]
+(2N x N cells, periodic in x, walls at the ground and the lid) over a
+mountain of 1 km. Isothermal and stable (constant Brunt-Vaisala
+frequency) states, cells from the centre values (the value at the image
+of the reference centre times the cell integral of 1) or from the de Rham
+map; `|R| / |gravity term|` over the domain for the four transports of
+the entropy density (none, mr, ratio, secant).
+
+| state, cells | transport | 32 x 16 | 64 x 32 | 128 x 64 |
+|---|---|---|---|---|
+| isothermal, centre | every rule, every transport | 1e-15 to 5e-15 | 2e-15 to 7e-15 | 2e-15 to 6e-15 |
+| isothermal, de Rham | none (WENO5) | 1.25e-2 | 2.98e-3 | 4.28e-4 |
+| isothermal, de Rham | secant (WENO5) | 5.75e-5 | 7.00e-6 | 9.22e-7 |
+| stable, centre | none (WENO5) | 1.04e-2 | 4.91e-3 | 2.40e-3 |
+| stable, centre | ratio (WENO5) | 5.13e-3 | 2.46e-3 | 1.21e-3 |
+| stable, centre | secant (every rule) | 2.5e-15 to 4.3e-15 | 2.4e-15 to 4.1e-15 | 3.6e-15 to 6.1e-15 |
+| stable, de Rham | none / ratio (WENO5) | 9.3e-3 | 2.2e-3 | 3.2e-4 |
+| stable, de Rham | secant (every rule) | 9e-14 to 2e-13 | 9e-15 to 2e-14 | 6e-15 to 1.3e-14 |
+
+- The supplied secant face ratios balance the stable atmosphere over the
+  mountain to round-off for every rule (centered, upwind, WENO5, WENO5-Z),
+  with cells from centre values or the de Rham map, with or without the
+  geometric carrier: both densities share each face's velocity
+  conversion, so the face ratio is the same on mapped grids as on
+  rectilinear ones. Without it the residual converges at first order
+  from centre values (second to third from the de Rham map), and the
+  centered ratio reference halves it for upwind-biased rules.
+- The isothermal state is balanced by every transport from centre values
+  (one density, uniform ratio); from the de Rham map it is not a discrete
+  rest state (the same finding as in 1D, section 2: `dB_S` is not zero),
+  and the secant only takes the residual from 1e-2 to 1e-5 to 1e-6
+  (third order).
+- The geometric carrier changes the residuals by at most 2% here: the
+  balance comes from the face ratios, which are unit-free.
+
+Recommendation: on mapped grids turn on the geometric carrier for every
+density transported by a divergence-free (or nearly so) flux; it costs
+nothing (a different table) and keeps uniform states for every rule. For
+stratified rest states use the supplied secant ratio reference as in 1D;
+it works unchanged on terrain-following grids. Supplied offset faces and
+`FaceBound` with an offset reference need the carrier on mapped grids
+(their face values are physical densities).

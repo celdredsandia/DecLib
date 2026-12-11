@@ -394,6 +394,65 @@ machines with fewer cores.
    :math:`d L = L d`, :math:`L f = i\, df` and conservation; its Jacobian is
    the linear part (exact for centered and upwind), follows a changed
    reference and keeps the nonlinear contract; and the construction errors.
+   Ratio references and supplied faces: :math:`(\sigma_{\mathrm{ref}} + c)\rho`
+   is transported as :math:`\sigma_{\mathrm{ref},f} + c` times the scheme's
+   flux of the carrier (every rule, 1D–3D, with inflow data; blocks at
+   :math:`c = 0`); supplied face values equal to the centered ones give the
+   centered-face operator, and arbitrary ones scale the transport of the
+   unit density or of the carrier; linearization plus lift, the derivative
+   in the vector field, a changed reference and carrier, the contracts, the
+   Lie derivative as :math:`d\, i_X` with conservation; the construction
+   errors; and GEMINA-DEC's three thermal lakes at rest in the collocated
+   Lie–Poisson form, balanced to round-off with the documented reference
+   (and not without it). Centered reference faces of order 2, 4 and 6
+   (``ReferenceState::face_order``): a WENO5 deviation moving over a smooth
+   offset or ratio reference converges at 2, 4.5 and 5 (rates printed), and
+   the construction errors (unsupported orders, narrow halos, an order with
+   supplied faces).
+``test_reference_limiters.cpp``
+   Limiters with a reference state: where the limiter does not act (a deep
+   lake, wide global ratio bounds) the limited operator equals the
+   composition of the unlimited reference to round-off, at velocity orders
+   2 and 4 (product correction included); a wave running toward a dry
+   island keeps a nonnegative depth over SSP-RK3 runs in 1D and 2D with
+   ``FaceBound::Positive`` and the reference :math:`-b` (upwind, WENO3,
+   WENO5), and goes negative without the bound; the face depths of a lake at
+   rest are :math:`\eta - b_f` where the stencil is wet and zero behind dry
+   cells (hydrostatic reconstruction); a bounded ratio reference keeps the
+   carrier nonnegative and the ratio in its bounds on a near-vacuum carrier
+   under every ``RatioBounds`` (the unbounded one does not); a ratio
+   reference at rest stays exact under every ``RatioBounds`` for a monotone
+   reference ratio away from walls, under global bounds only at extrema
+   (local and relaxed differences printed); the frozen linearizations
+   (derivative in the vector field reproducing the action, its exact
+   transpose, linearization plus lift, assembly and transposes); and the
+   construction errors (degrees other than :math:`n`, cut cells, blocks).
+   ``test_contract.cpp`` (``Contract.ReferenceStates``) holds the operator
+   contracts of these limiters, with centered and supplied faces.
+``test_mapped_references.cpp``
+   The geometric carrier (``ExtrusionOptions::geometric_carrier``) and
+   reference states on mapped grids: on rectilinear grids the carrier
+   changes no bit; on a perturbed periodic map, its degree-1 interpolant and
+   a terrain-following box with walls (1D to 3D, both grid mappings) a
+   uniform density under a divergence-free flux :math:`d\psi` is steady to
+   round-off for nine rules with and without the positive bound (the
+   reference path loses it); a vector velocity carries the physical flux;
+   supplied, centered and limited offset references at
+   :math:`\alpha_{\mathrm{ref}} + c` give :math:`(r_f + c)` times the
+   physical flux; a stable atmosphere at rest over a mountain on the
+   terrain-following grid is balanced to round-off by secant faces with and
+   without the carrier (not without them); and the construction errors.
+   ``test_contract.cpp`` (``Contract.GeometricCarrier``) holds the operator
+   contracts with the carrier.
+``test_centered_orders.cpp``
+   Centered reconstructions of order 4 and 6
+   (``ExtrusionOptions::centered_order``): the face weights
+   :math:`(-1, 7, 7, -1)/12` and :math:`(1, -8, 37, 37, -8, 1)/60` on a
+   periodic grid, rates of 4 and 6 on smooth periodic data in 1D and 2D for
+   every degree (printed), at least second order with walls on every
+   bounded layout (printed), names, stencil widths and the construction
+   errors (other orders, other reconstructions, block stencils, narrow
+   halos). Their frozen operators are in ``Contract.InteriorProducts``.
 ``test_adaptive_order.cpp``
    The adaptive-order family (WENO-AO(5,3), CWENO-Z, WENO-ZQ and the 1D
    multi-resolution WENO), WENO7 with every weight rule and TENO7: they
@@ -841,7 +900,7 @@ machines with fewer cores.
    to the pairing, the kinetic energy (non-negative, its sum, exact
    Jacobian), the mass flux as the derivative of the kinetic energy for the
    diagonal and Galerkin stars, constant depths, the PV helper and
-   validation.
+   validation, for the combinatorial, metric and blended Phi.
 ``test_trisk_q.cpp``
    The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
    wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
@@ -869,6 +928,25 @@ machines with fewer cores.
    :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
    closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
    wall-crossing edges only, and validation.
+``test_trisk_kinetic.cpp``
+   The TRiSK kinetic energies against the Hollingsworth instability, on
+   periodic, box, channel and stretched grids and a perturbed periodic map
+   (Galerkin star there), both mappings: the blended energy is linear in
+   its blend (1 gives the combinatorial one), a uniform flow on a uniform
+   grid has :math:`K = \tfrac12 |U|^2 |c|` for every scheme, the
+   Hollingsworth cross average runs across the flow (a mode
+   :math:`\cos(2\pi y / 4\Delta)\,dx` keeps :math:`1-\beta` of its energy)
+   and its energy norm has the symbol :math:`1-\beta+\beta\cos^2 k\Delta`,
+   Custom is the weighted sum of mapped energies; every scheme is
+   non-negative and quadratic with an exact Jacobian and transpose, its
+   mass flux is the derivative of the kinetic energy (diagonal and Galerkin
+   stars) with consistent fixed-argument transposes, a constant depth
+   gives :math:`h_0 \star u` for a uniform flow, and validation. The linear
+   stability check is in ``python/tests/test_declib.py``
+   (``test_trisk_hollingsworth_stability``: dense Jacobian of the
+   linearized height-coordinate equations; the combinatorial energy grows,
+   cross weight 1/4 is neutral to round-off, HKRB's 1/3 and the blended
+   energy only slow the growth).
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
@@ -947,8 +1025,14 @@ machines with fewer cores.
    its own SSP-RK3 loop) with every reconstruction, without and with a
    reference state: lakes at rest from centre values and from the de Rham
    map, smooth and top-hat pulses against a fine grid, and the cost of the
-   reference. ``tools/studies/well-balanced-weno/`` holds the script, the
-   results and ``FINDINGS.md``.
+   reference; thermal shallow water (GEMINA-DEC's lakes in a 1D velocity form
+   and in the 2D collocated Lie–Poisson form, a surface pulse) and
+   hydrostatic columns of an ideal gas, with the plain scheme, a mixing
+   ratio, and ratio references with centered and secant faces; and linear
+   transport of a smooth density over a stored reference with centered
+   reference faces of order 2, 4 and 6 against the exact solution.
+   ``tools/studies/well-balanced-weno/`` holds the scripts, the results and
+   ``FINDINGS.md``.
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and
@@ -1008,7 +1092,11 @@ linearization and of the mixing-ratio Lie derivative.
 Python interface: the offset family is exact for upwind, WENO3 and WENO5,
 linearization plus ``linearization_lift`` equals the action, the Lie
 derivative at the reference is the centered one, its Jacobian is affine or
-keeps the nonlinear contract, and the construction errors.
+keeps the nonlinear contract, and the construction errors; ratio references
+(the ratio family, supplied faces equal to centered ones, the Lie
+derivative) and supplied offset faces; centered reconstructions of order
+4 and 6 (names, stencil widths, contract, rates) and reference faces of
+order 4 and 6.
 
 ``python/tests/test_exact_jacobians.py`` checks the exact Jacobians through
 the Python interface: ``is_differentiable_in_form`` of the schemes,

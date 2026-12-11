@@ -211,6 +211,8 @@ struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
     std::shared_ptr<Form> carrier;   // the carrier of a mixing-ratio interior product, or null
     std::shared_ptr<Form> reference; // the reference state of an interior product, or null
+    std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
+    std::shared_ptr<Form> face_values;       // supplied reference face values, or null
 };
 
 struct PyCheckpoint {
@@ -227,6 +229,8 @@ struct PyLie {
     std::shared_ptr<Form> density; // or null
     std::shared_ptr<Form> carrier; // the carrier of a mixing ratio, or null
     std::shared_ptr<Form> reference; // the reference state, or null
+    std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
+    std::shared_ptr<Form> face_values;       // supplied reference face values, or null
 };
 
 struct PyDensityWeight {
@@ -623,9 +627,11 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
                                                       const std::string& sw = "sign", Real width = 0,
                                                       const std::string& bound = "none", Real kappa = 2,
                                                       const std::string& ratio = "local", Real band = 1,
-                                                      Real relaxation = 0.5, const std::string& stencil = "pencil")
+                                                      Real relaxation = 0.5, const std::string& stencil = "pencil",
+                                                      bool geometric = false)
 {
     ExtrusionScheme::Options o;
+    o.geometric_carrier = geometric;
     if (bound == "none") o.bound = FaceBound::None;
     else if (bound == "positive") o.bound = FaceBound::Positive;
     else throw py::value_error("unknown face bound " + bound);
@@ -638,7 +644,10 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
     o.velocity_order = velocity_order;
-    if (s == "centered") o.reconstruction = Reconstruction::Centered;
+    if (s == "centered" || s == "centered4" || s == "centered6") {
+        o.reconstruction = Reconstruction::Centered;
+        if (s != "centered") o.centered_order = s.back() - '0';
+    }
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
@@ -1532,10 +1541,15 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyBilinear>(m, "BilinearOperator")
         .def("apply", [](const PyBilinear& B, const PyForm& a, const PyForm& b, PyForm& c) { B.p->apply(*a.p, *b.p, *c.p); })
-        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p, B.carrier}); })
-        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p, B.carrier}); })
+        .def("fix_left", [](const PyBilinear& B, const PyForm& a) {
+            return keep(B.p->fix_left(*a.p), {a.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
+        .def("fix_right", [](const PyBilinear& B, const PyForm& b) {
+            return keep(B.p->fix_right(*b.p), {b.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
-            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
+            return keep(as_interior(B).linearization(*X.p, *a.p),
+                        {X.p, a.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
         })
         .def("derivative_in_form", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return keep(as_interior(B).derivative_in_form(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
@@ -1549,22 +1563,27 @@ PYBIND11_MODULE(_core, m)
     m.def(
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-           const std::string& stencil, const PyForm* carrier, Real lower, Real upper, const PyForm* reference) {
-            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
-            if (reference) {
-                if (carrier)
-                    throw TypeError("InteriorProduct: a mixing ratio with a reference state is not implemented yet");
-                return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, ReferenceState{reference->p.get()}),
-                                  nullptr, reference->p};
-            }
-            if (!carrier) return PyBilinear{InteriorProduct::create(X.p, V.p, scheme)};
-            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, MixingRatio{carrier->p.get(), lower, upper}),
-                              carrier->p};
+           const std::string& stencil, bool geometric, const PyForm* carrier, Real lower, Real upper, const PyForm* reference,
+           const PyForm* reference_carrier, const PyForm* face_values, int face_order) {
+            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric);
+            const auto ptr = [](const PyForm* f) { return f ? f->p : std::shared_ptr<Form>(); };
+            ReferenceState rs;
+            rs.form = reference ? reference->p.get() : nullptr;
+            rs.carrier = reference_carrier ? reference_carrier->p.get() : nullptr;
+            rs.face_values = face_values ? face_values->p.get() : nullptr;
+            rs.face = face_values ? ReferenceFace::Supplied : ReferenceFace::Centered;
+            rs.face_order = face_order;
+            if (!reference && (reference_carrier || face_values || face_order != 2))
+                throw TypeError("InteriorProduct: reference_carrier, reference_face_values and reference_face_order need a reference");
+            const MixingRatio mr{carrier ? carrier->p.get() : nullptr, lower, upper};
+            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, mr, rs), ptr(carrier), ptr(reference),
+                              ptr(reference_carrier), ptr(face_values)};
         },
         py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
         py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
-        py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-        py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr);
+        py::arg("stencil"), py::arg("geometric"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+        py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
+        py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2);
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
@@ -1596,10 +1615,34 @@ PYBIND11_MODULE(_core, m)
         if (w == "metric") return TriskWeights::Metric;
         throw TypeError("unknown TRiSK weights '" + w + "'");
     };
-    auto phi_scheme = [](const std::string& p) {
-        if (p == "combinatorial") return PhiScheme::Combinatorial;
-        if (p == "metric") return PhiScheme::Metric;
-        throw TypeError("unknown Phi scheme '" + p + "'");
+    // Phi schemes: "combinatorial", "metric", "blended", "hollingsworth" or
+    // "custom" with its blend and the terms as (weight, operator or None).
+    auto phi_scheme = [](const std::string& p, Real blend = 0.75, const py::object& terms = py::none(),
+                         Real cross_weight = 0.25) {
+        PhiOptions o;
+        if (p == "combinatorial")
+            o.scheme = PhiScheme::Combinatorial;
+        else if (p == "metric")
+            o.scheme = PhiScheme::Metric;
+        else if (p == "blended")
+            o.scheme = PhiScheme::Blended;
+        else if (p == "hollingsworth")
+            o.scheme = PhiScheme::Hollingsworth;
+        else if (p == "custom")
+            o.scheme = PhiScheme::Custom;
+        else
+            throw TypeError("unknown Phi scheme '" + p + "'");
+        o.blend = blend;
+        o.cross_weight = cross_weight;
+        if (!terms.is_none())
+            for (const auto& item : terms.cast<py::list>()) {
+                const auto t = item.cast<py::tuple>();
+                KineticEnergyTerm term;
+                term.weight = t[0].cast<Real>();
+                if (!t[1].is_none()) term.map = t[1].cast<const PyOp&>().p;
+                o.terms.push_back(term);
+            }
+        return o;
     };
     m.def("TriskR", [trisk_weights](const PySpace& s, const std::string& w) {
         return PyOp{TriskR::create(s.p, trisk_weights(w))};
@@ -1607,21 +1650,28 @@ PYBIND11_MODULE(_core, m)
     m.def("TriskW", [trisk_weights](const PySpace& s, const std::string& w) {
         return PyOp{TriskW::create(s.p, trisk_weights(w))};
     });
-    m.def("TriskPhi", [phi_scheme](const PySpace& s, const std::string& p) {
-        return PyBilinear{TriskPhi::create(s.p, phi_scheme(p))};
-    });
+    m.def(
+        "TriskPhi",
+        [phi_scheme](const PySpace& s, const std::string& p, Real blend) {
+            return PyBilinear{TriskPhi::create(s.p, phi_scheme(p, blend))};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("blend") = 0.75);
     m.def(
         "KineticEnergy",
-        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star) {
-            return PyNonlinear{KineticEnergy::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star, Real blend, const py::object& terms,
+                     Real cross_weight) {
+            return PyNonlinear{KineticEnergy::create(s.p, phi_scheme(p, blend, terms, cross_weight), star ? star->p : nullptr)};
         },
-        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr, py::arg("blend") = 0.75,
+        py::arg("terms") = py::none(), py::arg("cross_weight") = 0.25);
     m.def(
         "MassFlux",
-        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star) {
-            return PyBilinear{MassFlux::create(s.p, phi_scheme(p), star ? star->p : nullptr)};
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star, Real blend, const py::object& terms,
+                     Real cross_weight) {
+            return PyBilinear{MassFlux::create(s.p, phi_scheme(p, blend, terms, cross_weight), star ? star->p : nullptr)};
         },
-        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr);
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr, py::arg("blend") = 0.75,
+        py::arg("terms") = py::none(), py::arg("cross_weight") = 0.25);
     // TriskQ; keeps the velocity alive (the carrier slot of PyBilinear).
     m.def(
         "TriskQ",
@@ -1698,7 +1748,7 @@ PYBIND11_MODULE(_core, m)
         .def("mass_derivative",
              [](const PyRatio& r, const PyForm& G) { return keep(r.p->mass_derivative(*G.p), {r.h, r.F, G.p}); });
     m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
-                                        int weno_order, Real weno_epsilon) {
+                                        int weno_order, Real weno_epsilon, Real blend) {
         MassFluxRatioOptions o;
         if (rec == "centered")
             o.reconstruction = DepthReconstruction::Centered;
@@ -1708,7 +1758,7 @@ PYBIND11_MODULE(_core, m)
             o.reconstruction = DepthReconstruction::Weno;
         else
             throw TypeError("unknown depth reconstruction '" + rec + "'");
-        o.phi = phi_scheme(phi);
+        o.phi = phi_scheme(phi, blend);
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
         return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
@@ -1734,16 +1784,17 @@ PYBIND11_MODULE(_core, m)
     });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                                const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-                               const std::string& stencil) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil)), {X.p});
+                               const std::string& stencil, bool geometric) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric)), {X.p});
     });
     // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
         .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                          const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& stencil,
-                         const std::string& fiber,
+                         bool geometric, const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
-                         Real upper, const PyForm* reference) {
+                         Real upper, const PyForm* reference, const PyForm* reference_carrier,
+                         const PyForm* face_values, int face_order) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
@@ -1754,22 +1805,31 @@ PYBIND11_MODULE(_core, m)
             o.mixing_ratio = MixingRatio{car.get(), lower, upper};
             std::shared_ptr<Form> ref = reference ? reference->p : nullptr;
             o.reference.form = ref.get();
-            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
-                         rho, car, ref};
+            std::shared_ptr<Form> rcar = reference_carrier ? reference_carrier->p : nullptr;
+            std::shared_ptr<Form> faces = face_values ? face_values->p : nullptr;
+            if (!ref && (rcar || faces || face_order != 2))
+                throw TypeError("LieDerivative: reference_carrier, reference_face_values and reference_face_order need a reference");
+            o.reference.carrier = rcar.get();
+            o.reference.face_values = faces.get();
+            o.reference.face = faces ? ReferenceFace::Supplied : ReferenceFace::Centered;
+            o.reference.face_order = face_order;
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric), o), X.p,
+                         rho, car, ref, rcar, faces};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
              py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
-             py::arg("relax"), py::arg("stencil"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
+             py::arg("relax"), py::arg("stencil"), py::arg("geometric"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
              py::arg("order") = 2, py::arg("carrier") = nullptr,
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-             py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr)
+             py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
+             py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
-        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("approximate_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);

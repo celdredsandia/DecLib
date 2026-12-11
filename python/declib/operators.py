@@ -1087,7 +1087,11 @@ class Reconstruction(enum.Enum):
     """Face reconstruction of the extrusion interior product. Mirror of :cpp:enum:`declib::Reconstruction`."""
 
     CENTERED = "centered"
-    """Average of the two neighbouring cells. Bilinear and second order."""
+    """Centered interpolation of the cell densities, bilinear and non-dissipative.
+
+    The average of the two neighbouring cells (order 2), or with ``centered_order`` 4 or 6
+    (:class:`ExtrusionScheme`) the point value at the face of the polynomial of the 4 or 6 cells around it
+    (lower orders within 2 cells of a wall). See :cpp:enumerator:`declib::Reconstruction::Centered`."""
     UPWIND = "upwind"
     """The upwind cell. First order."""
     WENO3 = "weno3"
@@ -1606,6 +1610,15 @@ class ExtrusionScheme:
         :attr:`Reconstruction.ADAPTIVE_ORDER`, and the limiter of :attr:`Reconstruction.LIMITED` and
         :attr:`Reconstruction.MP5` (ignored by the other reconstructions). Defaults to order 5 with
         Jiang-Shu weights.
+    centered_order : int
+        Order of :attr:`Reconstruction.CENTERED`: 2, 4 or 6 (above 2 pencil stencils only). See
+        :cpp:member:`declib::ExtrusionOptions::centered_order`.
+    geometric_carrier : bool
+        On a mapped geometry, reconstruct the physical densities of scalar :math:`n`-forms (cell value over
+        the cell integral of 1) and move them with the physical flux, so that a uniform density under a
+        discretely divergence-free flux is steady to round-off for every rule. Changes nothing on
+        rectilinear geometries or for lower degrees. See
+        :cpp:member:`declib::ExtrusionOptions::geometric_carrier`.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -1614,9 +1627,16 @@ class ExtrusionScheme:
                  bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
                  ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
-                 recon: ReconstructionOptions | None = None, indicators: IndicatorSpace = IndicatorSpace.AUTO):
+                 recon: ReconstructionOptions | None = None, indicators: IndicatorSpace = IndicatorSpace.AUTO,
+                 centered_order: int = 2, geometric_carrier: bool = False):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
+        if centered_order not in (2, 4, 6):
+            raise ValueError("centered_order must be 2, 4 or 6")
+        if centered_order != 2 and reconstruction != Reconstruction.CENTERED:
+            raise ValueError("centered_order applies to Reconstruction.CENTERED only")
+        if centered_order != 2 and stencil != ExtrusionStencil.PENCIL:
+            raise TypeError("centered reconstructions of order 4 and 6 run on pencil stencils only")
         if upwind_switch != UpwindSwitch.SIGN and not switch_width > 0:
             raise ValueError("a smooth upwind switch needs a positive switch_width")
         if bound != FaceBound.NONE and reconstruction == Reconstruction.CENTERED:
@@ -1668,6 +1688,8 @@ class ExtrusionScheme:
             raise ValueError("venkatakrishnan_k applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
         self.stencil = stencil
         self.indicators = indicators
+        self.geometric_carrier = bool(geometric_carrier)
+        self.centered_order = centered_order
         self.reconstruction = reconstruction
         self.recon = recon
         self.weno_epsilon = weno_epsilon
@@ -1682,15 +1704,17 @@ class ExtrusionScheme:
 
     @property
     def name(self) -> str:
-        """``extrusion-<reconstruction>`` (``extrusion-weno<order>-<weights>`` for the WENO family,
+        """``extrusion-<reconstruction>`` (``extrusion-centered4`` and ``-centered6`` for those orders,
+        ``extrusion-weno<order>-<weights>`` for the WENO family,
         ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5``, ``-cweno-z5``, ``-weno-zq5`` or
         ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>`` (on blocks
         ``limited-barth-jespersen``, ``limited-venkatakrishnan[-k<K>]`` or ``limited-mlp``), ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
-        , ``-block``, ``-directional`` or ``-sector`` for block stencils and ``-reference-indicators`` or
-        ``-physical-indicators`` for an explicit :class:`IndicatorSpace`."""
+        , ``-block``, ``-directional`` or ``-sector`` for block stencils, ``-reference-indicators`` or
+        ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and ``-geometric`` for the
+        geometric carrier."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
@@ -1702,6 +1726,8 @@ class ExtrusionScheme:
             suffix += "-" + self.stencil.value
         if self.indicators != IndicatorSpace.AUTO:
             suffix += "-" + self.indicators.value + "-indicators"
+        if self.geometric_carrier:
+            suffix += "-geometric"
         return "extrusion-" + self._recon_name() + suffix
 
     def _recon_name(self) -> str:
@@ -1714,6 +1740,8 @@ class ExtrusionScheme:
             s = "limited-" + self.recon.limiter.value.replace("_", "-")
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
             s = f"mp5-alpha{self.recon.mp_alpha:g}"
+        elif self.reconstruction == Reconstruction.CENTERED and self.centered_order != 2:
+            s = f"centered{self.centered_order}"
         else:
             s = self.reconstruction.value
         return s + self.recon._bvd_name() if self.reconstruction in _LIMITED else s
@@ -1728,6 +1756,8 @@ class ExtrusionScheme:
             s = "limited:" + self.recon.limiter.value
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
             s = f"mp5:alpha={self.recon.mp_alpha!r}"
+        elif self.reconstruction == Reconstruction.CENTERED and self.centered_order != 2:
+            s = f"centered{self.centered_order}"
         else:
             s = self.reconstruction.value
         return s + self.recon._bvd_spec() if self.reconstruction in _LIMITED else s
@@ -1735,12 +1765,14 @@ class ExtrusionScheme:
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
                 self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
-                self.ratio_relaxation, self.stencil.value + "/" + self.indicators.value)
+                self.ratio_relaxation, self.stencil.value + "/" + self.indicators.value, self.geometric_carrier)
 
     @property
     def stencil_width(self) -> int:
         """Halo width the scheme reads."""
         recon = {"weno3": 2, "weno5": 3}.get(self.reconstruction.value, 1)
+        if self.reconstruction == Reconstruction.CENTERED:
+            recon = self.centered_order // 2
         if self.reconstruction == Reconstruction.WENO:
             recon = 3 if self.recon.order == 6 else (self.recon.order + 1) // 2
         if self.reconstruction == Reconstruction.TENO:
@@ -1842,19 +1874,51 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes without a face bound, and not with a
-        ``carrier`` (not implemented yet). Held by reference.
+        :meth:`linearization_lift` the rest. Extrusion schemes; with a face bound (:math:`n`-forms
+        without cut cells) the limiter bounds the total face value and blends toward the balanced
+        low-order value :math:`r_f + w_u`, clamped into :math:`[0, \\kappa a_u]` (the hydrostatic
+        reconstruction with :math:`\\alpha_{\\mathrm{ref}} = -b`), see
+        :cpp:struct:`declib::ReferenceState`. With a ``carrier`` it must be a ratio reference
+        (``reference_carrier`` set). Held by reference.
+    reference_carrier : Form, optional
+        :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``; twisted scalar
+        :math:`n`-forms): the reference is the ratio
+        :math:`\\sigma_{\\mathrm{ref}} = \\alpha_{\\mathrm{ref}} / \\rho_{\\mathrm{ref}}`, and
+        :math:`i_X \\alpha = \\sigma_{\\mathrm{ref},f}\\, i_X \\rho + i_X(\\alpha - \\sigma_{\\mathrm{ref}} \\rho)`
+        face by face, so every :math:`(\\sigma_{\\mathrm{ref}} + c)\\rho` is transported as
+        :math:`\\sigma_{\\mathrm{ref},f} + c` times the carrier's flux. The face ratio is the quotient of
+        the centered face densities, or ``reference_face_values``. A finite ``lower`` or ``upper`` limits
+        the ratio itself with the scheme's :class:`RatioBounds` (upwind-biased schemes on pencils), the
+        clip starting from the balanced ratio :math:`\\sigma_{\\mathrm{ref},f} + \\sigma_u -
+        \\sigma_{\\mathrm{ref},u}` where admissible; with both infinite the ratio is not limited, and a
+        face bound is refused. Held by reference.
+    reference_face_values : Form, optional
+        Supplied face values (:cpp:enumerator:`declib::ReferenceFace::Supplied`), :math:`n`-forms
+        only: a form in the range space whose value on each face is the reference face density
+        :math:`r_f` (offset reference) or face ratio :math:`\\sigma_{\\mathrm{ref},f}` (ratio reference)
+        itself, for example the secant ratio a discrete equilibrium asks for. Held by reference.
+    reference_face_order : int
+        Order of the centered reference face values (without ``reference_face_values``): 2, 4 or 6, see
+        :cpp:member:`declib::ReferenceState::face_order`. The topology needs a ``stencil_width`` of at
+        least half of it.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
-                 reference: Form | None = None):
+                 reference: Form | None = None, reference_carrier: Form | None = None,
+                 reference_face_values: Form | None = None, reference_face_order: int = 2):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._carrier = carrier
         self.reference = reference
+        self.reference_carrier = reference_carrier
+        self.reference_face_values = reference_face_values
+        self.reference_face_order = reference_face_order
         self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args(),
                                            carrier._impl if carrier is not None else None, lower, upper,
-                                           reference._impl if reference is not None else None)
+                                           reference._impl if reference is not None else None,
+                                           reference_carrier._impl if reference_carrier is not None else None,
+                                           reference_face_values._impl if reference_face_values is not None
+                                           else None, reference_face_order)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -2008,12 +2072,36 @@ class TriskWeights(enum.Enum):
 
 
 class PhiScheme(enum.Enum):
-    """Weights of the kinetic energy product :class:`TriskPhi`. Mirror of :cpp:enum:`declib::PhiScheme`."""
+    """The TRiSK kinetic energy: weights of :class:`TriskPhi` and the Hollingsworth-stable variants.
+
+    Mirror of :cpp:enum:`declib::PhiScheme`. ``COMBINATORIAL``, ``METRIC``
+    and ``BLENDED`` are weights of Phi; ``HOLLINGSWORTH`` and ``CUSTOM`` sum
+    energies of mapped velocities, ``sum_k w_k K(A_k u)``, with the
+    combinatorial Phi (only :class:`KineticEnergy`, :class:`MassFlux` and
+    :class:`MassFluxRatio` accept them).
+    """
 
     COMBINATORIAL = "combinatorial"
     """Weight 1/2 per twisted cell next to an edge (the :class:`AdjointCup` product), the default."""
     METRIC = "metric"
     """The share of the diamond of each edge inside each twisted cell, from the kite areas."""
+    BLENDED = "blended"
+    """Gassmann's blend ``alpha K_cell + (1 - alpha) R^ K_vertex`` (``blend`` = alpha, 3/4 by default)."""
+    HOLLINGSWORTH = "hollingsworth"
+    """``(1 - beta) K(u) + beta K(u_bar)``, ``u_bar`` the average of the parallel edges one row away across the flow.
+
+    ``beta`` is ``cross_weight``: 1/4 by default (stable with the
+    energy-conserving :class:`TriskQ`), 1/3 for the weights of HKRB.
+    """
+    CUSTOM = "custom"
+    """``sum_k w_k K(A_k u)`` for user ``terms``, with the combinatorial Phi."""
+
+
+def _phi_terms(terms):
+    """The ``(weight, operator handle or None)`` list of the C++ extension."""
+    if terms is None:
+        return None
+    return [(float(w), A._impl if A is not None else None) for w, A in terms]
 
 
 class TriskR(LinearOperator):
@@ -2079,42 +2167,58 @@ class TriskPhi(BilinearOperator):
     left : FormSpace
         Scalar straight 1-forms.
     scheme : PhiScheme, default PhiScheme.COMBINATORIAL
-        The weights.
+        The weights: ``COMBINATORIAL``, ``METRIC`` or ``BLENDED``
+        (``HOLLINGSWORTH`` and ``CUSTOM`` raise ``TypeError``).
+    blend : float, default 0.75
+        ``alpha`` of ``PhiScheme.BLENDED``, in [0, 1].
     """
 
-    def __init__(self, left: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL):
+    def __init__(self, left: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL, blend: float = 0.75):
         self.left = left
         self.right = left.manifold.space(1, Orientation.TWISTED)
         self.range = left.manifold.space(2, Orientation.TWISTED)
         self.scheme = scheme
-        self._impl = _core.TriskPhi(left._impl, scheme.value)
+        self._impl = _core.TriskPhi(left._impl, scheme.value, blend)
 
 
 class KineticEnergy(NonlinearOperator):
     """The TRiSK kinetic energy ``K = Phi(u, star u) / 2``, a twisted 2-form, of a straight 1-form ``u``.
 
     Mirror of :cpp:class:`declib::KineticEnergy`. With the diagonal star
-    ``K >= 0`` cell by cell and ``sum K = <u, star u> / 2``; the Jacobian
-    is exact.
+    ``K >= 0`` cell by cell and ``sum K = <u, star u> / 2`` (not for
+    ``PhiScheme.HOLLINGSWORTH``, whose energy norm smooths across the flow);
+    the Jacobian is exact. ``HOLLINGSWORTH`` and ``CUSTOM`` give
+    ``K = sum_k w_k K_0(A_k u)``.
 
     Parameters
     ----------
     domain : FormSpace
         Scalar straight 1-forms.
     scheme : PhiScheme, default PhiScheme.COMBINATORIAL
-        The weights of Phi.
+        The kinetic energy.
     star : LinearOperator, optional
         A Hodge star from ``domain`` to the twisted 1-forms; the diagonal
-        :class:`HodgeStar` by default.
+        :class:`HodgeStar` by default (``HOLLINGSWORTH`` needs a diagonal one).
+    blend : float, default 0.75
+        ``alpha`` of ``PhiScheme.BLENDED``, in [0, 1].
+    terms : list of tuple, optional
+        The terms ``(w_k, A_k)`` of ``PhiScheme.CUSTOM``: a float weight
+        ``>= 0`` and a :class:`LinearOperator` from ``domain`` to ``domain``
+        (None is the identity).
+    cross_weight : float, default 0.25
+        ``beta`` of ``PhiScheme.HOLLINGSWORTH``, in [0, 1].
     """
 
     def __init__(self, domain: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL,
-                 star: LinearOperator | None = None):
+                 star: LinearOperator | None = None, blend: float = 0.75,
+                 terms: list[tuple[float, LinearOperator | None]] | None = None, cross_weight: float = 0.25):
         self.domain = domain
         self.range = domain.manifold.space(2, Orientation.TWISTED)
         self.scheme = scheme
         self._star = star
-        self._impl = _core.KineticEnergy(domain._impl, scheme.value, star._impl if star is not None else None)
+        self._terms = terms
+        self._impl = _core.KineticEnergy(domain._impl, scheme.value, star._impl if star is not None else None,
+                                         blend, _phi_terms(terms), cross_weight)
 
     def apply(self, x: Form, y: Form) -> None:
         """Compute ``y = K(x)``."""
@@ -2141,26 +2245,37 @@ class MassFlux(BilinearOperator):
     1-form). ``h_e`` is the edge depth of Phi (:meth:`edge_depth`) and
     ``S`` the pairing signs, so that ``F`` is the derivative in ``u`` of
     ``sum_c (h_c / |c|) K(u)_c``: the shallow water energy is conserved
-    exactly for every Hodge star.
+    exactly for every Hodge star. For ``PhiScheme.HOLLINGSWORTH`` and
+    ``PhiScheme.CUSTOM``, ``F = sum_k w_k A_k^dagger F_0(h, A_k u)``, still
+    the derivative of the kinetic energy.
 
     Parameters
     ----------
     velocity : FormSpace
         Scalar straight 1-forms.
     scheme : PhiScheme, default PhiScheme.COMBINATORIAL
-        The weights of Phi.
+        The kinetic energy.
     star : LinearOperator, optional
+        As for :class:`KineticEnergy`.
+    blend : float, default 0.75
+        As for :class:`KineticEnergy`.
+    terms : list of tuple, optional
+        As for :class:`KineticEnergy`.
+    cross_weight : float, default 0.25
         As for :class:`KineticEnergy`.
     """
 
     def __init__(self, velocity: FormSpace, scheme: PhiScheme = PhiScheme.COMBINATORIAL,
-                 star: LinearOperator | None = None):
+                 star: LinearOperator | None = None, blend: float = 0.75,
+                 terms: list[tuple[float, LinearOperator | None]] | None = None, cross_weight: float = 0.25):
         self.left = velocity.manifold.space(2, Orientation.TWISTED)
         self.right = velocity
         self.range = velocity.manifold.space(1, Orientation.TWISTED)
         self.scheme = scheme
         self._star = star
-        self._impl = _core.MassFlux(velocity._impl, scheme.value, star._impl if star is not None else None)
+        self._terms = terms
+        self._impl = _core.MassFlux(velocity._impl, scheme.value, star._impl if star is not None else None, blend,
+                                    _phi_terms(terms), cross_weight)
 
     def edge_depth(self, h: Form) -> Form:
         """The edge depth ``h_e = sum_c phi_{c,e} h_c / |c|``, in the layout of the twisted 1-forms."""
@@ -2334,21 +2449,26 @@ class MassFluxRatio(LinearOperator):
     reconstruction : DepthReconstruction, default DepthReconstruction.CENTERED
         The face density.
     phi : PhiScheme, default PhiScheme.COMBINATORIAL
-        The Phi of the edge depth (that of the :class:`MassFlux` in use).
+        The kinetic energy of the :class:`MassFlux` in use, whose edge depth
+        is the denominator (the combinatorial one for ``HOLLINGSWORTH`` and
+        ``CUSTOM``).
     weno_order : int, default 5
         3 or 5.
     weno_epsilon : float, default 1e-6
         The epsilon of the WENO smoothness weights.
+    blend : float, default 0.75
+        ``alpha`` of ``PhiScheme.BLENDED``.
     """
 
     def __init__(self, h: Form, F: Form, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
-                 phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6):
+                 phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
+                 blend: float = 0.75):
         self.domain = F.space
         self.range = F.space
         self.reconstruction = reconstruction
         self._forms = (h, F)
         self._handle = _core.MassFluxRatio(h._impl, F._impl, reconstruction.value, phi.value, weno_order,
-                                           weno_epsilon)
+                                           weno_epsilon, blend)
         self._impl = self._handle.op()
 
     def pairing_adjoint(self) -> LinearOperator:
@@ -2618,24 +2738,41 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"``, a ``carrier``, a
-        face bound, or forms with cut cells (not implemented yet). Held by reference.
+        derivative of the reference for every scheme. Not with ``fiber="adjoint"`` or forms with cut
+        cells (not implemented yet); a face bound on :math:`n`-forms only; with a ``carrier`` only as a
+        ratio reference (finite ``lower`` or ``upper`` limit the ratio). A limiter that reads the
+        reference makes the Jacobian approximate, the upwind scheme's too. Held by reference.
+    reference_carrier : Form, optional
+        :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for
+        :class:`InteriorProduct`. Held by reference.
+    reference_face_values : Form, optional
+        Supplied reference face values (:math:`n`-forms only), as for :class:`InteriorProduct`. Held by
+        reference.
+    reference_face_order : int
+        Order of the centered reference face values, 2, 4 or 6, as for :class:`InteriorProduct`.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
                  density: Form | None = None, advected_density: bool = False, density_order: int = 2,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
-                 reference: Form | None = None):
+                 reference: Form | None = None, reference_carrier: Form | None = None,
+                 reference_face_values: Form | None = None, reference_face_order: int = 2):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self._carrier = carrier
         self.reference = reference
+        self.reference_carrier = reference_carrier
+        self.reference_face_values = reference_face_values
+        self.reference_face_order = reference_face_order
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
                                          density._impl if density is not None else None, advected_density,
                                          density_order, carrier._impl if carrier is not None else None, lower,
-                                         upper, reference._impl if reference is not None else None)
+                                         upper, reference._impl if reference is not None else None,
+                                         reference_carrier._impl if reference_carrier is not None else None,
+                                         reference_face_values._impl if reference_face_values is not None
+                                         else None, reference_face_order)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

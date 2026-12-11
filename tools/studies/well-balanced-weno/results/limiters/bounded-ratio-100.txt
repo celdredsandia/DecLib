@@ -1,0 +1,22 @@
+# bounded ratio, 1D, N = 100, one period
+recon                  option       excursion   L1 s        L1 sigma   
+upwind                 mr           0.00e+00    2.819e-01   1.232e-01  
+upwind                 ref          0.00e+00    2.815e-01   1.237e-01  
+upwind                 ref-local    0.00e+00    2.826e-01   1.034e-01  
+upwind                 ref-relaxed  0.00e+00    2.822e-01   1.034e-01  
+upwind                 ref-global   0.00e+00    2.815e-01   1.237e-01  
+weno3                  mr           0.00e+00    4.473e-02   3.605e-02  
+weno3                  ref          5.97e-01    4.642e-02   1.431e-01  
+weno3                  ref-local    0.00e+00    4.807e-02   3.879e-02  
+weno3                  ref-relaxed  0.00e+00    4.635e-02   6.946e-02  
+weno3                  ref-global   0.00e+00    4.640e-02   7.172e-02  
+weno5                  mr           0.00e+00    1.932e-02   1.891e-02  
+weno5                  ref          1.76e-02    1.749e-02   1.727e-02  
+weno5                  ref-local    0.00e+00    2.071e-02   2.338e-02  
+weno5                  ref-relaxed  0.00e+00    1.747e-02   1.829e-02  
+weno5                  ref-global   0.00e+00    1.747e-02   1.891e-02  
+weno:5:z:eps=1e-40     mr           0.00e+00    1.932e-02   1.913e-02  
+weno:5:z:eps=1e-40     ref          1.76e-02    1.602e-02   1.548e-02  
+weno:5:z:eps=1e-40     ref-local    0.00e+00    1.962e-02   2.248e-02  
+weno:5:z:eps=1e-40     ref-relaxed  0.00e+00    1.600e-02   1.695e-02  
+weno:5:z:eps=1e-40     ref-global   0.00e+00    1.599e-02   1.733e-02  
