@@ -1,0 +1,636 @@
+// The depth upwinding of the TRiSK mass flux (MassFluxRatio) and the wall
+// closure of twisted_on_primal (TriskWallClosure).
+#include <array>
+#include <cmath>
+#include <utility>
+#include <vector>
+
+#include "declib/core/error.hpp"
+#include "declib/manifold/discrete_manifold.hpp"
+#include "declib/operators/exterior_derivative.hpp"
+#include "declib/operators/trisk.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "detail/petsc.hpp"
+#include "detail/spaces.hpp"
+#include "forms/boundary_writer.hpp"
+#include "stag/stencil.hpp"
+#include "stag/trisk.hpp"
+#include "stag/trisk_weno.hpp"
+
+namespace declib {
+
+namespace detail {
+
+using namespace trisk;
+
+namespace {
+
+void require_form(const Form& f, const FormType& want, const std::string& who, const char* what)
+{
+    if (!(f.type() == want))
+        throw TypeError(who + ": " + what + " is a " + to_string(f.type()) + ", expected a " + to_string(want));
+    require_domain_space(f.space(), who.c_str());
+    if (f.space().manifold().dimension() != 2)
+        throw TypeError(who + ": TRiSK operators need a two-dimensional grid");
+}
+
+// A ghosted local copy of a global vector, read-only.
+class LocalCopy {
+public:
+    LocalCopy(DM dm, Vec global) : dm_(dm)
+    {
+        DECLIB_PETSC(DMGetLocalVector(dm_, &loc_));
+        DECLIB_PETSC(DMGlobalToLocal(dm_, global, INSERT_VALUES, loc_));
+        DECLIB_PETSC(VecGetArrayRead(loc_, &a_));
+    }
+    ~LocalCopy()
+    {
+        VecRestoreArrayRead(loc_, &a_);
+        DMRestoreLocalVector(dm_, &loc_);
+    }
+    LocalCopy(const LocalCopy&) = delete;
+    LocalCopy& operator=(const LocalCopy&) = delete;
+    PetscScalar operator[](int i) const { return a_[i]; }
+
+private:
+    DM dm_;
+    Vec loc_ = nullptr;
+    const PetscScalar* a_ = nullptr;
+};
+
+// A zeroed local vector written into (or added to) a global vector at the end.
+class LocalSum {
+public:
+    explicit LocalSum(DM dm) : dm_(dm)
+    {
+        DECLIB_PETSC(DMGetLocalVector(dm_, &loc_));
+        DECLIB_PETSC(VecSet(loc_, 0));
+        DECLIB_PETSC(VecGetArray(loc_, &a_));
+    }
+    ~LocalSum()
+    {
+        if (a_) VecRestoreArray(loc_, &a_);
+        DMRestoreLocalVector(dm_, &loc_);
+    }
+    LocalSum(const LocalSum&) = delete;
+    LocalSum& operator=(const LocalSum&) = delete;
+    PetscScalar& operator[](int i) { return a_[i]; }
+    void add_to(Vec global, bool insert = false)
+    {
+        DECLIB_PETSC(VecRestoreArray(loc_, &a_));
+        a_ = nullptr;
+        if (!insert) DECLIB_PETSC(VecSet(global, 0));
+        DECLIB_PETSC(DMLocalToGlobal(dm_, loc_, insert ? INSERT_VALUES : ADD_VALUES, global));
+    }
+
+private:
+    DM dm_;
+    Vec loc_ = nullptr;
+    PetscScalar* a_ = nullptr;
+};
+
+} // namespace
+
+// ------------------------------------------------------------------ ratio
+
+// The geometry of the depth reconstruction: per owned twisted edge, the two
+// twisted 2-cells next to it with their incidences and the line of cells
+// across it; the Phi weights and the cell measures.
+class MassFluxRatioCore {
+public:
+    MassFluxRatioCore(const FormSpace& t2, MassFluxRatioOptions o) : opt_(o)
+    {
+        const char* who = "MassFluxRatio";
+        const DiscreteManifold& M = t2.manifold();
+        t2_ = M.space(2, Orientation::Twisted);
+        t1_ = M.space(1, Orientation::Twisted);
+        s1_ = M.space(1, Orientation::Straight);
+        const TriskGrid g(*t1_, opt_.phi == PhiScheme::Metric, who);
+        mapping2_ = g.mapping2();
+        if (opt_.weno_order != 3 && opt_.weno_order != 5)
+            throw TypeError(std::string(who) + ": the WENO order must be 3 or 5");
+        if (opt_.reconstruction == DepthReconstruction::Weno) {
+            PetscInt sw = 0;
+            DECLIB_PETSC(DMStagGetStencilWidth(t2_->dm(), &sw));
+            const PetscInt need = opt_.weno_order == 5 ? 3 : 2;
+            if (sw < need)
+                throw TypeError(std::string(who) + ": WENO depths of order " + std::to_string(opt_.weno_order) +
+                                " need a topology stencil width of at least " + std::to_string(need) + ", got " +
+                                std::to_string(sw));
+        }
+        const auto phi = trisk_phi_coo(*t2_, *t1_, opt_.phi == PhiScheme::Metric);
+        phi_ = assemble_trisk(t2_->dm(), t1_->dm(), phi, MATAIJKOKKOS);
+        measures_ = trisk_cell_measures(*t2_);
+
+        const auto t1lay = stag::detail::local_layout(t1_->dm());
+        const auto s1lay = stag::detail::local_layout(s1_->dm());
+        const auto t2lay = stag::detail::local_layout(t2_->dm());
+        const auto t1slots = stag::detail::slots_of(t1_->dm(), 2);
+        const auto s1slots = stag::detail::slots_of(s1_->dm(), 2);
+        const auto t2slots = stag::detail::slots_of(t2_->dm(), 2);
+        const unsigned cell_axes = mapping2_ ? 0u : 3u;
+        const int t2slot = t2slots.s[stag::detail::stratum_index(cell_axes, 2)][0];
+        const auto cell_local = [&](const Cell& c) { return t2lay.index(c.i, c.j, 0, t2slot); };
+        // A twisted 2-cell cut by a wall (straight_on_primal: the dual cell of a wall vertex).
+        const auto cut = [&](const Cell& c) {
+            if (!mapping2_) return false;
+            return (!g.periodic(0) && (c.i == 0 || c.i == g.N(0))) || (!g.periodic(1) && (c.j == 0 || c.j == g.N(1)));
+        };
+        const bool weno = opt_.reconstruction == DepthReconstruction::Weno;
+        for (unsigned A = 1; A <= 2; ++A) {
+            const auto box = stag::detail::owned_cells(t1_->dm(), A);
+            const int tslot = t1slots.s[stag::detail::stratum_index(A, 2)][0];
+            const int sslot = s1slots.s[stag::detail::stratum_index(A, 2)][0];
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    Edge e;
+                    e.cell = Cell{A, i, j};
+                    e.tloc = t1lay.index(i, j, 0, tslot);
+                    e.sloc = s1lay.index(i, j, 0, sslot);
+                    const std::array<Cell, 2> ends = mapping2_ ? edge_vertices(e.cell) : edge_cells(e.cell);
+                    const int axis = mapping2_ ? (A == 1u ? 0 : 1) : (A == 1u ? 1 : 0);
+                    for (int s = 0; s < 2; ++s) {
+                        const Cell& c = ends[static_cast<std::size_t>(s)];
+                        if (!g.present(c) || cut(c)) continue;
+                        e.inc[static_cast<std::size_t>(s)] = mapping2_ ? dual_incidence(c, e.cell) : primal_incidence(c, e.cell);
+                    }
+                    for (int m = 0; m < 6; ++m) {
+                        if (!weno && m != 2 && m != 3) continue;
+                        const Cell& base = m < 3 ? ends[0] : ends[1];
+                        Cell c = base;
+                        (axis == 0 ? c.i : c.j) += m < 3 ? m - 2 : m - 3;
+                        if (g.present(c) && !cut(c)) e.line[static_cast<std::size_t>(m)] = cell_local(c);
+                    }
+                    edges_.push_back(e);
+                }
+        }
+    }
+    ~MassFluxRatioCore()
+    {
+        MatDestroy(&phi_);
+        VecDestroy(&measures_);
+    }
+    MassFluxRatioCore(const MassFluxRatioCore&) = delete;
+    MassFluxRatioCore& operator=(const MassFluxRatioCore&) = delete;
+
+    const SpacePtr& t2() const noexcept { return t2_; }
+    const SpacePtr& t1() const noexcept { return t1_; }
+    const SpacePtr& s1() const noexcept { return s1_; }
+    const MassFluxRatioOptions& options() const noexcept { return opt_; }
+
+    // The ratio and its stencils at (h, F).
+    struct State {
+        std::vector<Real> r, he;      // per owned edge
+        std::vector<bool> fixed;      // r = 1 there (no reconstruction)
+        std::vector<std::array<int, 6>> idx;
+        std::vector<std::array<Real, 6>> lam;
+        Vec rt = nullptr, rs = nullptr; // r on twisted and straight 1-forms
+        ~State()
+        {
+            VecDestroy(&rt);
+            VecDestroy(&rs);
+        }
+    };
+
+    void compute(const Form& h, const Form& F, State& st) const
+    {
+        const std::size_t n = edges_.size();
+        st.r.assign(n, 1);
+        st.he.assign(n, 1);
+        st.fixed.assign(n, true);
+        st.idx.assign(n, {-1, -1, -1, -1, -1, -1});
+        st.lam.assign(n, {0, 0, 0, 0, 0, 0});
+        if (opt_.reconstruction != DepthReconstruction::Centered) {
+            Form rho = t2_->zeros();
+            DECLIB_PETSC(VecPointwiseDivide(rho.global_vec(), h.global_vec(), measures_));
+            Form he = t1_->zeros();
+            DECLIB_PETSC(MatMultTranspose(phi_, rho.global_vec(), he.global_vec()));
+            const LocalCopy rl(t2_->dm(), rho.global_vec()), hl(t1_->dm(), he.global_vec()),
+                Fl(t1_->dm(), F.global_vec());
+            for (std::size_t k = 0; k < n; ++k) {
+                const Edge& e = edges_[k];
+                st.he[k] = PetscRealPart(hl[e.tloc]);
+                if (st.he[k] == 0 || e.inc[0] == 0 || e.inc[1] == 0) continue;
+                // The upwind cell: incidence +1 for outflow (F >= 0), -1 otherwise.
+                const int want = PetscRealPart(Fl[e.tloc]) >= 0 ? 1 : -1;
+                const int up = e.inc[0] == want ? 0 : 1;
+                std::array<Real, 6> lam{};
+                std::array<int, 6> idx{-1, -1, -1, -1, -1, -1};
+                bool ok = false;
+                if (opt_.reconstruction == DepthReconstruction::Upwind) {
+                    idx[0] = e.line[static_cast<std::size_t>(up == 0 ? 2 : 3)];
+                    lam[0] = 1;
+                    ok = idx[0] >= 0;
+                } else {
+                    // Left-biased along the line when the flux runs towards its upper end.
+                    std::array<Real, 6> q{};
+                    std::array<bool, 6> have{};
+                    for (int m = 0; m < 6; ++m) {
+                        const int mm = up == 0 ? m : 5 - m;
+                        have[m] = e.line[mm] >= 0;
+                        q[m] = have[m] ? PetscRealPart(rl[e.line[mm]]) : 0;
+                    }
+                    std::array<Real, 6> w{};
+                    ok = weno_left(opt_.weno_order, q, have, opt_.weno_epsilon, w);
+                    if (!ok && opt_.weno_order == 5) ok = weno_left(3, q, have, opt_.weno_epsilon, w);
+                    if (ok)
+                        for (int m = 0; m < 6; ++m) {
+                            idx[m] = w[m] != 0 ? e.line[up == 0 ? m : 5 - m] : -1;
+                            lam[m] = w[m];
+                        }
+                }
+                if (!ok) continue;
+                Real hat = 0;
+                for (int m = 0; m < 6; ++m)
+                    if (idx[m] >= 0) hat += lam[m] * PetscRealPart(rl[idx[m]]);
+                st.r[k] = hat / st.he[k];
+                st.fixed[k] = false;
+                st.idx[k] = idx;
+                st.lam[k] = lam;
+            }
+        }
+        VecDestroy(&st.rt);
+        VecDestroy(&st.rs);
+        DECLIB_PETSC(DMCreateGlobalVector(t1_->dm(), &st.rt));
+        DECLIB_PETSC(DMCreateGlobalVector(s1_->dm(), &st.rs));
+        LocalSum lt(t1_->dm()), ls(s1_->dm());
+        for (std::size_t k = 0; k < n; ++k) {
+            lt[edges_[k].tloc] = st.r[k];
+            ls[edges_[k].sloc] = st.r[k];
+        }
+        lt.add_to(st.rt, true);
+        ls.add_to(st.rs, true);
+    }
+
+    // y = G (dr/dh dh), dh a global twisted 2-form vector.
+    void derivative(const State& st, Vec G, Vec dh, Vec y) const
+    {
+        Form drho = t2_->zeros();
+        DECLIB_PETSC(VecPointwiseDivide(drho.global_vec(), dh, measures_));
+        Form dhe = t1_->zeros();
+        DECLIB_PETSC(MatMultTranspose(phi_, drho.global_vec(), dhe.global_vec()));
+        const LocalCopy rl(t2_->dm(), drho.global_vec()), hl(t1_->dm(), dhe.global_vec()), Gl(t1_->dm(), G);
+        LocalSum out(t1_->dm());
+        for (std::size_t k = 0; k < edges_.size(); ++k) {
+            if (st.fixed[k]) continue;
+            Real dhat = 0;
+            for (int m = 0; m < 6; ++m)
+                if (st.idx[k][m] >= 0) dhat += st.lam[k][m] * PetscRealPart(rl[st.idx[k][m]]);
+            const int t = edges_[k].tloc;
+            out[t] = Gl[t] * (dhat - st.r[k] * PetscRealPart(hl[t])) / st.he[k];
+        }
+        out.add_to(y, true);
+    }
+
+    // z = (dr/dh)^T (G w).
+    void derivative_transpose(const State& st, Vec G, Vec w, Vec z) const
+    {
+        const LocalCopy Gl(t1_->dm(), G), wl(t1_->dm(), w);
+        LocalSum lam(t2_->dm());
+        LocalSum ra(t1_->dm());
+        for (std::size_t k = 0; k < edges_.size(); ++k) {
+            if (st.fixed[k]) continue;
+            const int t = edges_[k].tloc;
+            const PetscScalar a = Gl[t] * wl[t] / st.he[k];
+            for (int m = 0; m < 6; ++m)
+                if (st.idx[k][m] >= 0) lam[st.idx[k][m]] += st.lam[k][m] * a;
+            ra[t] = st.r[k] * a;
+        }
+        Form zr = t2_->zeros();
+        lam.add_to(zr.global_vec());
+        Form rav = t1_->zeros();
+        ra.add_to(rav.global_vec(), true);
+        Form phir = t2_->zeros();
+        DECLIB_PETSC(MatMult(phi_, rav.global_vec(), phir.global_vec()));
+        DECLIB_PETSC(VecAXPY(zr.global_vec(), -1, phir.global_vec()));
+        DECLIB_PETSC(VecPointwiseDivide(z, zr.global_vec(), measures_));
+    }
+
+private:
+    struct Edge {
+        Cell cell;
+        int tloc = 0, sloc = 0;
+        std::array<int, 2> inc{0, 0};                  // incidences of the two cells (0: absent or cut)
+        std::array<int, 6> line{-1, -1, -1, -1, -1, -1}; // cells across the edge; 2, 3 next to it
+    };
+    MassFluxRatioOptions opt_;
+    SpacePtr t2_, t1_, s1_;
+    bool mapping2_ = false;
+    Mat phi_ = nullptr;
+    Vec measures_ = nullptr;
+    std::vector<Edge> edges_;
+};
+
+using RatioCorePtr = std::shared_ptr<const MassFluxRatioCore>;
+
+// The state of a ratio, recomputed when h or F change.
+class MassFluxRatioCache {
+public:
+    MassFluxRatioCache(RatioCorePtr core, const Form& h, const Form& F) : core_(std::move(core)), h_(&h), F_(&F) {}
+    PetscObjectState key() const { return h_->state() + F_->state(); }
+    const MassFluxRatioCore::State& get() const
+    {
+        const PetscObjectState k = key();
+        if (!have_ || k != key_) {
+            core_->compute(*h_, *F_, st_);
+            have_ = true;
+            key_ = k;
+        }
+        return st_;
+    }
+
+private:
+    RatioCorePtr core_;
+    const Form* h_;
+    const Form* F_;
+    mutable MassFluxRatioCore::State st_;
+    mutable bool have_ = false;
+    mutable PetscObjectState key_ = 0;
+};
+
+namespace {
+
+// r on straight 1-forms (the pairing adjoint of the ratio).
+class StraightRatio final : public LinearOperator {
+public:
+    StraightRatio(RatioCorePtr core, std::shared_ptr<const MassFluxRatioCache> cache)
+        : core_(std::move(core)), cache_(std::move(cache))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return core_->s1(); }
+    const SpacePtr& range() const noexcept override { return core_->s1(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), x.global_vec(), cache_->get().rs));
+    }
+    void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
+    bool is_diagonal() const noexcept override { return true; }
+    std::string name() const override { return "mass-flux-ratio (straight)"; }
+
+protected:
+    PetscObjectState cache_key() const override { return cache_->key(); }
+
+private:
+    RatioCorePtr core_;
+    std::shared_ptr<const MassFluxRatioCache> cache_;
+};
+
+// dh -> (dr/dh dh) G.
+class RatioMassDerivative final : public LinearOperator {
+public:
+    RatioMassDerivative(RatioCorePtr core, std::shared_ptr<const MassFluxRatioCache> cache, const Form& G)
+        : core_(std::move(core)), cache_(std::move(cache)), G_(&G)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return core_->t2(); }
+    const SpacePtr& range() const noexcept override { return core_->t1(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        core_->derivative(cache_->get(), G_->global_vec(), x.global_vec(), y.global_vec());
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        check_args(x, y);
+        core_->derivative_transpose(cache_->get(), G_->global_vec(), y.global_vec(), x.global_vec());
+    }
+    std::string name() const override { return "mass-flux-ratio mass derivative"; }
+
+protected:
+    PetscObjectState cache_key() const override { return cache_->key() + G_->state(); }
+
+private:
+    RatioCorePtr core_;
+    std::shared_ptr<const MassFluxRatioCache> cache_;
+    const Form* G_;
+};
+
+} // namespace
+
+// ------------------------------------------------------------------ wall closure
+
+class TriskWallClosureCore {
+public:
+    explicit TriskWallClosureCore(SpacePtr s1) : s1_(std::move(s1))
+    {
+        const char* who = "TriskWallClosure";
+        require_domain_space(*s1_, who);
+        const FormType want{1, Orientation::Straight, Bundle::scalar()};
+        if (!(s1_->type() == want))
+            throw TypeError(std::string(who) + ": expected a space of " + to_string(want) + "s, got " +
+                            to_string(s1_->type()) + "s");
+        const TriskGrid g(*s1_, false, who);
+        if (g.mapping2())
+            throw TypeError(std::string(who) + ": the wall closure is for GridMapping::twisted_on_primal() "
+                                               "(with straight_on_primal the walls take QWallRule)");
+        if (g.wall_loops() == 0) throw TypeError(std::string(who) + ": the grid has no walls");
+        const DiscreteManifold& M = s1_->manifold();
+        s0_ = M.space(0, Orientation::Straight);
+        d0_ = ExteriorDerivative::create(s0_);
+        dbd_ = BoundaryExteriorDerivative::create(s0_->boundary_space());
+        bs1_ = s1_->boundary_space();
+        if (!dbd_->range()->same_type_as(*bs1_))
+            throw Error("TriskWallClosure: boundary spaces do not match (internal error)");
+        const auto s1lay = stag::detail::local_layout(s1_->dm());
+        const auto s0lay = stag::detail::local_layout(s0_->dm());
+        const auto s1slots = stag::detail::slots_of(s1_->dm(), 2);
+        const auto s0slots = stag::detail::slots_of(s0_->dm(), 2);
+        const int bslot = s0slots.s[stag::detail::stratum_index(3u, 2)][0];
+        for (unsigned A = 1; A <= 2; ++A) {
+            const auto box = stag::detail::owned_cells(s1_->dm(), A);
+            const int slot = s1slots.s[stag::detail::stratum_index(A, 2)][0];
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    const Cell e{A, i, j};
+                    if (!g.wall_edge(e)) continue;
+                    // The wall-edge midpoint: the dual vertex just outside the wall.
+                    const Cell b = A == 1u ? Cell{3u, i, j == 0 ? -1 : g.N(1)} : Cell{3u, i == 0 ? -1 : g.N(0), j};
+                    walls_.push_back(Wall{s1lay.index(i, j, 0, slot), s0lay.index(b.i, b.j, 0, bslot), 0});
+                }
+        }
+        // The coefficient of each wall value in dB on its wall-crossing edge.
+        Form one = s0_->zeros();
+        write_walls(one, std::vector<Real>(walls_.size(), 1));
+        Form d1 = s1_->zeros();
+        d0_->apply(one, d1);
+        const LocalCopy dl(s1_->dm(), d1.global_vec());
+        for (Wall& w : walls_) {
+            w.sign = PetscRealPart(dl[w.edge]);
+            if (std::abs(w.sign) < 0.5) throw Error("TriskWallClosure: wall value not read (internal error)");
+        }
+    }
+
+    const SpacePtr& s1() const noexcept { return s1_; }
+    const SpacePtr& s0() const noexcept { return s0_; }
+    const SpacePtr& bs1() const noexcept { return bs1_; }
+
+    void set_wall_bernoulli(const Form& QF, Form& B) const
+    {
+        // r = QF + dB with zero wall values; B_w = -r / sign on each wall-crossing edge.
+        Form b0 = s0_->zeros();
+        DECLIB_PETSC(VecCopy(B.global_vec(), b0.global_vec()));
+        Form r = s1_->zeros();
+        d0_->apply(b0, r);
+        DECLIB_PETSC(VecAXPY(r.global_vec(), 1, QF.global_vec()));
+        const LocalCopy rl(s1_->dm(), r.global_vec());
+        std::vector<Real> bw(walls_.size());
+        for (std::size_t k = 0; k < walls_.size(); ++k) bw[k] = -PetscRealPart(rl[walls_[k].edge]) / walls_[k].sign;
+        B.clear_boundary_values();
+        write_walls(B, bw);
+    }
+
+    void wall_circulation_tendency(const Form& B, Form& ub_t) const
+    {
+        const Form bb = B.boundary_values();
+        dbd_->apply(bb, ub_t);
+        ub_t.scale(-1);
+    }
+
+private:
+    struct Wall {
+        int edge = 0;  // wall-crossing edge, straight 1-form local index
+        int point = 0; // wall-edge midpoint, straight 0-form local index
+        Real sign = 0;
+    };
+
+    // Writes the wall values of a straight 0-form into its natural data.
+    void write_walls(Form& f, const std::vector<Real>& v) const
+    {
+        Vec loc = f.local_vec();
+        PetscScalar* a;
+        DECLIB_PETSC(VecGetArray(loc, &a));
+        for (std::size_t k = 0; k < walls_.size(); ++k) a[walls_[k].point] = v[k];
+        DECLIB_PETSC(VecRestoreArray(loc, &a));
+        FormBoundaryWriter::mark(f);
+    }
+
+    SpacePtr s1_, s0_, bs1_;
+    OpPtr d0_;
+    std::shared_ptr<const BoundaryExteriorDerivative> dbd_;
+    std::vector<Wall> walls_;
+};
+
+} // namespace detail
+
+// ------------------------------------------------------------------ MassFluxRatio
+
+MassFluxRatio::MassFluxRatio(std::shared_ptr<const detail::MassFluxRatioCore> core, const Form& h, const Form& F)
+    : core_(std::move(core)), cache_(std::make_shared<const detail::MassFluxRatioCache>(core_, h, F)), h_(&h), F_(&F)
+{
+}
+
+MassFluxRatio::~MassFluxRatio() = default;
+
+std::shared_ptr<const MassFluxRatio> MassFluxRatio::create(const Form& h, const Form& F,
+                                                           const MassFluxRatioOptions& options)
+{
+    const std::string who = "MassFluxRatio";
+    detail::require_form(h, FormType{2, Orientation::Twisted, Bundle::scalar()}, who, "mass");
+    detail::require_form(F, FormType{1, Orientation::Twisted, Bundle::scalar()}, who, "flux");
+    if (&h.space().manifold() != &F.space().manifold())
+        throw TypeError(who + ": the mass and the flux live on different grids");
+    auto core = std::make_shared<const detail::MassFluxRatioCore>(h.space(), options);
+    return std::shared_ptr<const MassFluxRatio>(new MassFluxRatio(std::move(core), h, F));
+}
+
+const SpacePtr& MassFluxRatio::domain() const noexcept { return core_->t1(); }
+const SpacePtr& MassFluxRatio::range() const noexcept { return core_->t1(); }
+const MassFluxRatioOptions& MassFluxRatio::options() const noexcept { return core_->options(); }
+PetscObjectState MassFluxRatio::cache_key() const { return h_->state() + F_->state(); }
+
+void MassFluxRatio::apply(const Form& x, Form& y) const
+{
+    check_args(x, y);
+    DECLIB_PETSC(VecPointwiseMult(y.global_vec(), x.global_vec(), cache_->get().rt));
+}
+
+void MassFluxRatio::apply_transpose(const Form& y, Form& x) const { apply(y, x); }
+
+void MassFluxRatio::ratio(Form& r) const
+{
+    if (!r.space().same_type_as(*core_->t1()))
+        throw TypeError(name() + ": the ratio is a " + to_string(core_->t1()->type()) + ", got a " +
+                        to_string(r.type()));
+    DECLIB_PETSC(VecCopy(cache_->get().rt, r.global_vec()));
+}
+
+Mat MassFluxRatio::assemble(MatType type) const
+{
+    Vec rt = cache_->get().rt;
+    PetscInt lo, hi;
+    DECLIB_PETSC(VecGetOwnershipRange(rt, &lo, &hi));
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> v;
+    const PetscScalar* a;
+    DECLIB_PETSC(VecGetArrayRead(rt, &a));
+    for (PetscInt i = lo; i < hi; ++i) {
+        ri.push_back(i);
+        ci.push_back(i);
+        v.push_back(a[i - lo]);
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(rt, &a));
+    return detail::assemble_coo_global(core_->t1()->dm(), core_->t1()->dm(), ri, ci, v, type);
+}
+
+OpPtr MassFluxRatio::pairing_adjoint() const
+{
+    return std::make_shared<const detail::StraightRatio>(core_, cache_);
+}
+
+OpPtr MassFluxRatio::mass_derivative(const Form& G) const
+{
+    if (!G.space().same_type_as(*core_->t1()))
+        throw TypeError(name() + ": the fixed flux is a " + to_string(G.type()) + ", expected a " +
+                        to_string(core_->t1()->type()));
+    return std::make_shared<const detail::RatioMassDerivative>(core_, cache_, G);
+}
+
+// ------------------------------------------------------------------ wall closure
+
+TriskWallClosure::TriskWallClosure(std::shared_ptr<const detail::TriskWallClosureCore> core) : core_(std::move(core)) {}
+TriskWallClosure::~TriskWallClosure() = default;
+
+std::shared_ptr<const TriskWallClosure> TriskWallClosure::create(SpacePtr velocity, const OpPtr& star)
+{
+    if (!velocity) throw Error("TriskWallClosure: null space");
+    if (star && !star->is_diagonal())
+        throw TypeError("TriskWallClosure: the no-flux condition needs a diagonal Hodge star (a non-diagonal "
+                        "star couples the wall flux to interior velocities)");
+    auto core = std::make_shared<const detail::TriskWallClosureCore>(std::move(velocity));
+    return std::shared_ptr<const TriskWallClosure>(new TriskWallClosure(std::move(core)));
+}
+
+const SpacePtr& TriskWallClosure::velocity_space() const noexcept { return core_->s1(); }
+const SpacePtr& TriskWallClosure::bernoulli_space() const noexcept { return core_->s0(); }
+const SpacePtr& TriskWallClosure::wall_circulation_space() const noexcept { return core_->bs1(); }
+
+void TriskWallClosure::set_wall_bernoulli(const Form& QF, Form& B) const
+{
+    const std::string who = "TriskWallClosure";
+    if (!QF.space().same_type_as(*core_->s1()))
+        throw TypeError(who + ": Q F is a " + to_string(QF.type()) + ", expected a " + to_string(core_->s1()->type()));
+    if (!B.space().same_type_as(*core_->s0()))
+        throw TypeError(who + ": B is a " + to_string(B.type()) + ", expected a " + to_string(core_->s0()->type()));
+    core_->set_wall_bernoulli(QF, B);
+}
+
+void TriskWallClosure::wall_circulation_tendency(const Form& B, Form& ub_t) const
+{
+    const std::string who = "TriskWallClosure";
+    if (!B.space().same_type_as(*core_->s0()))
+        throw TypeError(who + ": B is a " + to_string(B.type()) + ", expected a " + to_string(core_->s0()->type()));
+    if (!ub_t.space().same_type_as(*core_->bs1()))
+        throw TypeError(who + ": the tendency is a " + to_string(ub_t.type()) + ", expected a form of the "
+                              "velocity's boundary space");
+    core_->wall_circulation_tendency(B, ub_t);
+}
+
+Form TriskWallClosure::wall_circulation_tendency(const Form& B) const
+{
+    Form out = core_->bs1()->zeros();
+    wall_circulation_tendency(B, out);
+    return out;
+}
+
+} // namespace declib

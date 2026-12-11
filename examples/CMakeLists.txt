@@ -1,4 +1,5 @@
-foreach(example quickstart advection mixed_poisson curvilinear_mixed_poisson mgd_cross_paired_poisson)
+foreach(example quickstart advection mixed_poisson curvilinear_mixed_poisson mgd_cross_paired_poisson
+        trisk_shallow_water)
   add_executable(${example} ${example}.cpp)
   target_link_libraries(${example} PRIVATE DecLib::declib)
   if(DECLIB_BUILD_TESTS)

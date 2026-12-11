@@ -5,7 +5,7 @@ non-oscillatory, high-resolution reconstructions for the extrusion interior
 product (and so for `InteriorProduct` and `LieDerivative`), on rectilinear
 and curvilinear grids: what to build, how it fits the code, how the schemes
 are compared, and what was decided (section N, Chris's answers in review on
-2026-12-09). When the work is done this file is deleted, the matching items
+2026-12-09). When the work is done this file stays as its record, the matching items
 of `TODO.md` are removed or narrowed, and the measured comparison lives in
 the docs and in `tools/studies/extrusion-reconstructions/`.
 
@@ -584,6 +584,22 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    compressive; minmod and van Leer dominated; 2D pencils need `FaceBound`
    for strict bounds; 0-forms are not bounded by any limiter).
 6. **BVD:** THINC-BVD with the best polynomial schemes of steps 2–5.
+   *Done (this step's pull request).* As built:
+   `ReconstructionOptions::bvd` and `thinc_beta` (1.6) after WENO (orders
+   3, 5, 6), TENO (5, 6), AdaptiveOrder, Limited, MP5 and PPM; the
+   cell-wise total boundary variation of Sun, Inaba and Xiao with the
+   neighbours' face values from the same candidate (pencils shifted one
+   cell upwind); THINC's face value is a convex combination of the two
+   neighbours with a frozen ratio, so the frozen weights are exact. Runs
+   where -3..3 are uniform and inside the domain (stencil width 4); the
+   rule stands at walls and on irregular cells; WENO7/TENO7/TENO8 throw
+   (they would need a fifth halo layer). Specs `:bvd`, `:beta=`. Results:
+   `FINDINGS.md` section 6 (BVD keeps every base's order; sharpens steps
+   for WENO3-Z, WENO5-Z, MC, MP5 and in 2D for all but TENO6/CU6/PPM;
+   strongly non-monotone in beta; unstable after the domain-mean epsilon,
+   so it needs a fixed epsilon, the MP clip or a limiter). TENO-THINC
+   is TENO6 with BVD here; the multi-stage P_n T_m selection of Deng et al.
+   (2018) is not built.
 7. **Blocks and curvilinear:** indicator space (F.1), Z and TENO weights on
    multi-resolution blocks, TENO on sector candidates (F.2), limited
    linear blocks (F.3), face bounds, mixing ratios and smooth switches on
@@ -616,7 +632,8 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    (H); implicit benchmarks J.6.
 9. **Conclusions:** the comparison table and recommendations in the docs,
    proposed defaults for Chris (N.4), dominated schemes removed (N.2);
-   delete this file and update `TODO.md`.
+   update `TODO.md` and keep this file as the record of the work
+   (finished plans stay in the repository).
 
 Steps 2–7 are independent once step 1 is in; step 8 needs the rules it
 differentiates.
