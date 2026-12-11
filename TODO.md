@@ -114,7 +114,7 @@ Jacobi now, 0.3 s per application for 1-forms at order 4 on a curved
   the Whitney cross pairing).
 
 The collocation star (`HodgeScheme::Collocation`, orders 4 and 6, plan
-completed, kept as `plans/cross-paired-collocation-star.md`) is the high-order form of the metric-averaged star:
+completed, kept as `plans/TODO-cross-paired-collocation-star.md`) is the high-order form of the metric-averaged star:
 the mass matrix is a quadrature at the staggered points (the `Sbp` star on
 rectilinear grids and orthogonal maps), and a metric-free pairing built
 from the deconvolution stencils turns it into a star between cell

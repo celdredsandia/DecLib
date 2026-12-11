@@ -1,6 +1,6 @@
 # Plan: cross-paired collocation Hodge stars of order 4 and 6
 
-This file is a plan, not documentation. It describes what to change, how
+**Finished** (2026-12-11). This file is a plan, not documentation. It describes what to change, how
 the changes build on the code that exists, how they are tested and
 documented, and what Chris decided (section J). The work is done (steps 1
 to 5, pull requests #87, #89, #94, #102, #106 and #110); the plan is kept
