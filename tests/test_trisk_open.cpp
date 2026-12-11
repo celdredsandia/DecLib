@@ -1,7 +1,9 @@
-// TRiSK open boundaries under twisted_on_primal(): W and Q with open faces,
-// the wall closure with open edges, the balance laws of the shallow water
-// equations (mass, energy, total circulation change only by boundary
-// fluxes; PV compatibility on every dual cell) and the radiation condition.
+// TRiSK open boundaries: under twisted_on_primal(), W and Q with open faces
+// and the wall closure with open edges; under straight_on_primal(), the
+// boundary flux slots of W and Q and TriskOpenBoundary. The balance laws of
+// the shallow water equations (mass, energy, total circulation change only
+// by boundary fluxes; PV compatibility on every cell) and the radiation
+// condition, for both.
 #include "common.hpp"
 
 using namespace declib;
@@ -358,10 +360,9 @@ TEST(TriskOpen, Validation)
     EXPECT_THROW((void)TriskW::create(chan->space(1, Orientation::Twisted), TriskWeights::Metric, periodic_face),
                  TypeError);
     EXPECT_THROW((void)TriskW::create(box->space(1, Orientation::Twisted), TriskWeights::Metric, label), TypeError);
-    EXPECT_THROW((void)TriskW::create(m2->space(1, Orientation::Twisted), TriskWeights::Metric, right), TypeError);
-    TriskQOptions o;
-    o.open = right;
-    EXPECT_THROW((void)TriskQ::create(m2->space(1, Orientation::Twisted), o), TypeError);
+    // The boundary helper of straight_on_primal rejects twisted_on_primal.
+    EXPECT_THROW((void)TriskOpenBoundary::create(box->space(1, Orientation::Twisted), right), TypeError);
+    EXPECT_NO_THROW((void)TriskOpenBoundary::create(m2->space(1, Orientation::Twisted), right));
     EXPECT_THROW((void)TriskWallClosure::create(chan->space(1, Orientation::Straight), nullptr, periodic_face),
                  TypeError);
     const auto closure = TriskWallClosure::create(box->space(1, Orientation::Straight), nullptr, right);
@@ -379,4 +380,270 @@ TEST(TriskOpen, Validation)
     VecMin(Bb.global_vec(), nullptr, &bmin);
     EXPECT_NEAR(bmax, 7.0, 1e-14);
     EXPECT_NEAR(bmin, 0.0, 1e-14);
+}
+
+// ------------------------------------------------------------ straight_on_primal
+
+namespace {
+
+const GridMapping m2 = GridMapping::straight_on_primal();
+
+std::vector<OpenCase> cases2()
+{
+    std::vector<OpenCase> out;
+    const auto box = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, false, true}, m2, 1);
+    out.push_back({"channel open at both ends", box,
+                   {BoundaryRegion::face(0, Side::Low), BoundaryRegion::face(0, Side::High)}});
+    out.push_back({"box open on one face", box, {BoundaryRegion::face(0, Side::High)}});
+    out.push_back({"box with an open corner", box,
+                   {BoundaryRegion::face(0, Side::High), BoundaryRegion::face(1, Side::Low)}});
+    out.push_back({"box open everywhere", box, {BoundaryRegion::all()}});
+    out.push_back({"periodic channel open at both ends",
+                   test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {false, true, true}, m2, 1),
+                   {BoundaryRegion::face(0, Side::Low), BoundaryRegion::face(0, Side::High)}, false});
+    out.push_back({"stretched box with an open corner",
+                   test::make_box_manifold(2, {12, 16, 1}, {2.0, 0.7, 1}, {false, false, true}, m2, 1,
+                                           {AxisLayout::UniformDual, AxisLayout::UniformPrimal,
+                                            AxisLayout::UniformPrimal}),
+                   {BoundaryRegion::face(0, Side::Low), BoundaryRegion::face(1, Side::High)}, false});
+    return out;
+}
+
+// The rotating shallow water equations with open faces under
+// straight_on_primal: h on the dual cells, the slot fluxes as natural data
+// of F, q with boundary data on the wall-edge midpoints.
+struct OpenSwe2 {
+    OpenCase c;
+    SpacePtr S0, S1, S2, T0, T1, T2;
+    std::shared_ptr<const KineticEnergy> K;
+    std::shared_ptr<const MassFlux> MF;
+    std::shared_ptr<const TriskR> R;
+    std::shared_ptr<const TriskQ> Q;
+    std::shared_ptr<const TriskW> W;
+    std::shared_ptr<const TriskOpenBoundary> ob;
+    OpPtr d0, d1, dt1;
+    std::optional<Form> meas;
+    Real g = 1.3;
+
+    explicit OpenSwe2(OpenCase cs) : c(std::move(cs))
+    {
+        const DiscreteManifold& M = *c.M;
+        S0 = M.space(0, Orientation::Straight);
+        S1 = M.space(1, Orientation::Straight);
+        S2 = M.space(2, Orientation::Straight);
+        T0 = M.space(0, Orientation::Twisted);
+        T1 = M.space(1, Orientation::Twisted);
+        T2 = M.space(2, Orientation::Twisted);
+        K = KineticEnergy::create(S1);
+        MF = MassFlux::create(S1);
+        R = TriskR::create(T2);
+        TriskQOptions qo;
+        qo.open = c.open;
+        qo.wall_rule = QWallRule::LoopMean;
+        Q = TriskQ::create(T1, qo);
+        W = TriskW::create(T1, TriskWeights::Metric, c.open);
+        ob = TriskOpenBoundary::create(T1, c.open);
+        d0 = ExteriorDerivative::create(S0);
+        d1 = ExteriorDerivative::create(S1);
+        dt1 = ExteriorDerivative::create(T1);
+        meas = trisk_cell_measures(T2);
+    }
+
+    Form bernoulli(const Form& h, const Form& u) const
+    {
+        Form kg = (*K)(u);
+        kg.axpy(g, h);
+        Form B = S0->zeros();
+        VecPointwiseDivide(B.global_vec(), kg.global_vec(), meas->global_vec());
+        return B;
+    }
+
+    Form pv(const Form& h, const Form& u, const Form& f) const
+    {
+        Form eta = (*d1)(u);
+        eta.axpy(1, f);
+        return trisk_potential_vorticity(eta, h, *R);
+    }
+
+    // The flux with radiation slot data (depth H) for the boundary data of q.
+    Form flux(const Form& h, const Form& u, const Form& q, Real H) const
+    {
+        Form F = (*MF)(h, u);
+        ob->set_radiation_flux(bernoulli(h, u), q, g, H, F);
+        return F;
+    }
+
+    void tendency(const Form& h, const Form& u, const Form& q, const Form& F, Form& ht, Form& ut) const
+    {
+        dt1->apply(F, ht);
+        ht.scale(-1);
+        d0->apply(bernoulli(h, u), ut);
+        ut.axpy(1, (*Q)(q, F));
+        ut.scale(-1);
+    }
+};
+
+} // namespace
+
+TEST(TriskOpenStraight, WReadsTheSlotFluxesWithPvCompatibility)
+{
+    for (const auto& c : cases2()) {
+        const OpenSwe2 s(c);
+        const Form h = positive_mass(s.T2);
+        const Form u = test::random_form(s.S1);
+        Form q = test::random_form(s.T0);
+        q.set_boundary_values(BoundaryRegion::all(), [](auto x, auto v) { v[0] = 0.9 + 0.2 * x[0]; });
+        const Form F = s.flux(h, u, q, 0.8);
+        ASSERT_GT(std::abs(s.ob->outward_flux(F)) + std::abs(s.ob->energy_flux(s.bernoulli(h, u), q, F)), 1e-6)
+            << c.label;
+        // d_S W F = R d_T F with the slot fluxes, on every primal cell.
+        EXPECT_LT(test::diff_max((*s.d1)((*s.W)(F)), (*s.R)((*s.dt1)(F))), 1e-12) << c.label;
+        // Without slot data W is the closed W and antisymmetric.
+        Form G = test::random_form(s.T1), Fz = (*s.MF)(h, u);
+        const Real a = pair((*s.W)(Fz), G), b = pair((*s.W)(G), Fz);
+        EXPECT_NEAR(a, -b, 1e-12 * (std::abs(a) + 1)) << c.label;
+        EXPECT_LT(test::diff_max((*s.W)(Fz), (*TriskW::create(s.T1))(Fz)), 1e-14) << c.label;
+        EXPECT_GT(test::diff_max((*s.W)(F), (*TriskW::create(s.T1))(F)), 1e-6) << c.label;
+        // q = 1 with boundary data 1 gives W, also through fix_left.
+        Form one = s.T0->zeros();
+        VecSet(one.global_vec(), 1.0);
+        one.set_boundary_values(BoundaryRegion::all(), [](auto, auto v) { v[0] = 1.0; });
+        EXPECT_LT(test::diff_max((*s.Q)(one, F), (*s.W)(F)), 1e-13) << c.label;
+        EXPECT_LT(test::diff_max((*s.Q->fix_left(one))(F), (*s.W)(F)), 1e-13) << c.label;
+        // fix_right reads the boundary data of its argument with the slot fluxes.
+        EXPECT_LT(test::diff_max((*s.Q->fix_right(F))(q), (*s.Q)(q, F)), 1e-13) << c.label;
+    }
+}
+
+TEST(TriskOpenStraight, MassEnergyAndCirculationChangeOnlyByBoundaryFluxes)
+{
+    for (const auto& c : cases2()) {
+        const OpenSwe2 s(c);
+        const Form h = positive_mass(s.T2);
+        const Form u = test::random_form(s.S1);
+        const Form f = test::random_form(s.S2);
+        Form q = s.pv(h, u, f);
+        q.set_boundary_values(BoundaryRegion::all(), [](auto x, auto v) { v[0] = 0.8 + 0.3 * x[0] - 0.2 * x[1]; });
+        const Form F = s.flux(h, u, q, 0.8);
+        Form ht = s.T2->zeros(), ut = s.S1->zeros();
+        s.tendency(h, u, q, F, ht, ut);
+        const Real out = s.ob->outward_flux(F);
+        ASSERT_GT(std::abs(out), 1e-6) << c.label;
+        // Mass.
+        EXPECT_NEAR(vsum(ht), -out, 1e-12) << c.label;
+        // Energy: dE/dt = -sum B* F_b.
+        const Form B = s.bernoulli(h, u);
+        const Real dE = test::dot(B, ht) + pair(ut, F);
+        const Real scale = std::abs(test::dot(B, ht)) + std::abs(pair(ut, F));
+        EXPECT_NEAR(dE, -s.ob->energy_flux(B, q, F), 1e-12 * (1 + scale)) << c.label;
+        // Total circulation (loop mean wall rule): -sum q_b F_b.
+        EXPECT_NEAR(vsum((*s.d1)(ut)), -s.ob->pv_flux(q, F), 1e-11) << c.label;
+        // A uniform q = q0 with data q0: the circulation changes by q0 times the mass.
+        Form q0 = s.T0->zeros();
+        VecSet(q0.global_vec(), 0.7);
+        q0.set_boundary_values(BoundaryRegion::all(), [](auto, auto v) { v[0] = 0.7; });
+        Form ht3 = s.T2->zeros(), ut3 = s.S1->zeros();
+        s.tendency(h, u, q0, F, ht3, ut3);
+        EXPECT_NEAR(vsum((*s.d1)(ut3)), 0.7 * vsum(ht3), 1e-11) << c.label;
+    }
+}
+
+TEST(TriskOpenStraight, PotentialVorticityStaysOne)
+{
+    for (const auto& c : cases2()) {
+        const OpenSwe2 s(c);
+        const Form h = positive_mass(s.T2);
+        const Form u = test::random_form(s.S1);
+        Form f = (*s.R)(h);
+        f.axpy(-1, (*s.d1)(u));
+        Form q = s.pv(h, u, f);
+        Form one = s.T0->zeros();
+        VecSet(one.global_vec(), 1.0);
+        ASSERT_LT(test::diff_max(q, one), 1e-12) << c.label;
+        q.set_boundary_values(BoundaryRegion::all(), [](auto, auto v) { v[0] = 1.0; });
+        const Form F = s.flux(h, u, q, 0.8);
+        Form ht = s.T2->zeros(), ut = s.S1->zeros();
+        s.tendency(h, u, q, F, ht, ut);
+        EXPECT_LT(test::diff_max((*s.d1)(ut), (*s.R)(ht)), 1e-11) << c.label;
+    }
+}
+
+TEST(TriskOpenStraight, RadiationDissipatesAvailableEnergy)
+{
+    // F_b = lambda (B* - g H): d/dt (E - g H M) = -sum F_b (B* - g H) = -sum F_b^2 / lambda <= 0.
+    const Real H = 0.9;
+    for (const auto& c : cases2()) {
+        const OpenSwe2 s(c);
+        const Form h = positive_mass(s.T2);
+        // A slow flow: B is close to g times the depth (0.8 to 1.2).
+        Form u = test::random_form(s.S1);
+        u.scale(0.01);
+        // q = 1.3 in every cell.
+        Form f = (*s.R)(h);
+        f.scale(1.3);
+        f.axpy(-1, (*s.d1)(u));
+        Form q = s.pv(h, u, f);
+        // Inflow data 2, outflow the cell values 1.3, from the flux with outflow data.
+        Form q_in = s.T0->zeros();
+        q_in.set_boundary_values(BoundaryRegion::all(), [](auto, auto v) { v[0] = 2.0; });
+        q.set_boundary_values(BoundaryRegion::all(), [](auto, auto v) { v[0] = 1.0; });
+        const Form F0 = s.flux(h, u, q, H);
+        s.ob->set_open_pv(F0, q_in, q);
+        const Form F = s.flux(h, u, q, H);
+        Form ht = s.T2->zeros(), ut = s.S1->zeros();
+        s.tendency(h, u, q, F, ht, ut);
+        const Form B = s.bernoulli(h, u);
+        const Real dEa = test::dot(B, ht) + pair(ut, F) - s.g * H * vsum(ht);
+        const Real dissipation = s.ob->energy_flux(B, q, F) - s.g * H * s.ob->outward_flux(F);
+        EXPECT_GT(dissipation, 1e-6) << c.label;
+        EXPECT_NEAR(dEa, -dissipation, 1e-11 * (1 + dissipation)) << c.label;
+        // set_open_pv: with a deep exterior (B* < g H) every slot flux enters
+        // and the open data are the inflow data 2; with a shallow one every
+        // flux leaves and they are the cell values 1.3. The closed walls keep
+        // their data 1. (Boundary values carry orientation signs: compare
+        // magnitudes.)
+        for (const Real Hx : {4.0, 0.3}) {
+            Form qx = q.copy();
+            qx.set_boundary_values(BoundaryRegion::all(), [](auto, auto v) { v[0] = 1.0; });
+            const Form Fx = s.flux(h, u, qx, Hx);
+            s.ob->set_open_pv(Fx, q_in, qx);
+            Form qb = qx.boundary_values();
+            VecAbs(qb.global_vec());
+            Real qmax, qmin;
+            VecMax(qb.global_vec(), nullptr, &qmax);
+            VecMin(qb.global_vec(), nullptr, &qmin);
+            EXPECT_NEAR(qmax, Hx > 1 ? 2.0 : 1.3, 1e-12) << c.label;
+            const bool all_open = c.open.front().is_all() || c.label.find("periodic") != std::string::npos;
+            EXPECT_NEAR(qmin, all_open ? (Hx > 1 ? 2.0 : 1.3) : 1.0, 1e-12) << c.label;
+            EXPECT_TRUE(Hx > 1 ? s.ob->outward_flux(Fx) < 0 : s.ob->outward_flux(Fx) > 0) << c.label;
+        }
+    }
+}
+
+TEST(TriskOpenStraight, Validation)
+{
+    const auto chan = test::make_box_manifold(2, {8, 8, 1}, {1, 1, 1}, {false, true, true}, m2, 1);
+    const auto box = test::make_box_manifold(2, {8, 8, 1}, {1, 1, 1}, {false, false, true}, m2, 1);
+    const std::vector<BoundaryRegion> right{BoundaryRegion::face(0, Side::High)};
+    EXPECT_THROW((void)TriskOpenBoundary::create(chan->space(1, Orientation::Twisted),
+                                                 {BoundaryRegion::face(1, Side::Low)}),
+                 TypeError);
+    EXPECT_THROW((void)TriskOpenBoundary::create(box->space(1, Orientation::Twisted),
+                                                 {BoundaryRegion::label("inflow", 1)}),
+                 TypeError);
+    EXPECT_THROW((void)TriskOpenBoundary::create(box->space(1, Orientation::Straight), right), TypeError);
+    const auto ob = TriskOpenBoundary::create(box->space(1, Orientation::Twisted), right);
+    EXPECT_EQ(ob->open().size(), 1u);
+    Form F = box->space(1, Orientation::Twisted)->zeros();
+    const Form B = box->space(0, Orientation::Straight)->zeros();
+    const Form q = box->space(0, Orientation::Twisted)->zeros();
+    EXPECT_THROW(ob->set_radiation_flux(B, q, -1.0, 1.0, F), TypeError);
+    EXPECT_THROW(ob->set_radiation_flux(B, q, 1.0, 0.0, F), TypeError);
+    EXPECT_THROW((void)ob->energy_flux(q, q, F), TypeError);
+    Form qq = q.copy();
+    EXPECT_THROW(ob->set_open_pv(B, q, qq), TypeError);
+    // Zero state: zero fluxes.
+    ob->set_radiation_flux(B, q, 1.0, 1.0, F);
+    // B* = 0 and g = H = 1: F_b = -lambda g H = -|b|, and the slots of the face add up to its length 1.
+    EXPECT_NEAR(ob->outward_flux(F), -1.0, 1e-12);
 }

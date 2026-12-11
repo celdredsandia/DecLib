@@ -851,7 +851,15 @@ machines with fewer cores.
    inflow data elsewhere), keep :math:`\tilde q = 1` with inflow data 1,
    and the radiation condition makes the available energy decrease by
    exactly :math:`\sum (F^{out})^2/\lambda`; validation (labels, periodic
-   faces, ``straight_on_primal``, bad gravity or depth, kept open data).
+   faces, bad gravity or depth, kept open data). ``TriskOpenStraight``
+   does the same for ``straight_on_primal`` with the slot fluxes of
+   ``TriskOpenBoundary``: W keeps PV compatibility with the slot fluxes
+   (and is the closed W without them), ``Q(1) = W`` also through
+   ``fix_left`` and ``fix_right``, mass, energy and total circulation
+   (loop mean) change exactly by ``outward_flux``, ``energy_flux`` and
+   ``pv_flux``, :math:`\tilde q = 1` stays 1, the radiation fluxes
+   dissipate the available energy with inflow PV from ``set_open_pv``,
+   and validation.
 ``test_trisk_kinetic.cpp``
    The TRiSK kinetic energies against the Hollingsworth instability, on
    periodic, box, channel and stretched grids and a perturbed periodic map

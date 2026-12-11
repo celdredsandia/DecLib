@@ -483,6 +483,12 @@ TriskW::TriskW(SpacePtr domain, TriskWeights weights, std::vector<BoundaryRegion
     range_ = domain_->manifold().space(1, Orientation::Straight);
     const auto coo = detail::trisk_w_coo(*domain_, *range_, weights == TriskWeights::Metric, open_);
     mat_ = detail::assemble_trisk(range_->dm(), domain_->dm(), coo, MATAIJKOKKOS);
+    const auto lift = detail::trisk_slot_lift(
+        *domain_, *range_, detail::trisk_w_slot_entries(*domain_, *range_, weights == TriskWeights::Metric, open_));
+    slot_row_ = lift.row;
+    slot_col_ = lift.col;
+    slot_w_ = lift.w;
+    slots_ = detail::trisk_has_slots(*domain_, open_);
 }
 
 TriskW::~TriskW() { MatDestroy(&mat_); }
@@ -497,6 +503,7 @@ void TriskW::apply(const Form& x, Form& y) const
 {
     check_args(x, y);
     DECLIB_PETSC(MatMult(mat_, x.global_vec(), y.global_vec()));
+    if (slots_) detail::add_slot_lift(*range_, slot_row_, slot_col_, slot_w_, x, y.global_vec());
 }
 
 void TriskW::apply_transpose(const Form& y, Form& x) const
