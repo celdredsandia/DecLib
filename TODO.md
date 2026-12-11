@@ -28,6 +28,40 @@ only been tested on the OpenMP backend.
 Done when: the full suite passes on a GPU backend, and the docs list the
 tested backends with timings.
 
+## Kernel fusion and code generation
+
+A `ComposedOperator` runs one kernel and keeps one intermediate form per
+node; only chains of pointwise operations are fused. The baseline in
+`tools/studies/stencil-dsl/` (`FINDINGS.md`) measures 30 to 60 times
+between a composed operator and the single generated-style kernel of the
+same expression, of which fusion alone is 3 to 6 times.
+`TODO-stencil-dsl.md` plans a stencil representation that operators are
+lowered to, a compiler that fuses, hoists and differentiates it (tangent,
+gather-form adjoint and second-order kernels, Jacobian assembly), and
+generated Kokkos kernels compiled at run time or ahead of time, with the
+node-by-node evaluation as reference and fallback. Its open questions are
+in its section N.
+
+Independent of that plan (the node-by-node path stays), found by the
+baseline:
+
+- `StencilOp::apply_local` and `apply_ghosted` (`src/stag/stencil.cpp`):
+  loop over grid rows with a vectorized inner loop instead of
+  `Kokkos::MDRangePolicy` on host backends, resolve the layout strides
+  outside the loop, and multiply by a ratio computed once instead of
+  dividing `scale_num / scale_den` at every point. `d u` on 128³ cells
+  takes 129 ms on one core; a generated-style kernel of the whole
+  Laplacian takes 15 ms.
+- `StencilOp::apply` writes a local vector and copies it to the global
+  one; write the owned values of the global vector directly.
+- `Compose::apply` and the transposes of `Compose` and `Combination`
+  (`src/operators/linear_operator.cpp`) create a new form, and so a new
+  PETSc vector, on every application; keep the temporaries.
+
+Done when: the plan's steps are merged and `TODO-stencil-dsl.md` is
+deleted; the three items above when `d` and the diagonal star reach
+within a factor of two of the generated-style kernels in the baseline.
+
 ## Wedge products involving twisted forms
 
 The straight ∧ straight cup product (with trace values on the dual complex),

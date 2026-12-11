@@ -1,0 +1,112 @@
+dim 3, N 128, 2097152 dofs, 1 threads, graph nodes: A 6, B 8
+A: fused vs composed, relative max difference 0.00e+00
+A: fused (direct) vs composed 0.00e+00
+DA v: fused vs composed 4.96e-16
+B: fused vs composed 5.91e-16
+B: generated-style vs composed 5.91e-16
+A: specialized under MDRangePolicy vs composed 0.00e+00
+A: generated-style without hoisting vs composed 0.00e+00
+A: generated-style vs composed 0.00e+00
+DA v: generated-style vs composed 4.96e-16
+A(u)                 composed                     580.435 ms (mean   724.184)      3.6 Mdof/s    9 kernels
+A(u)                 fused, local + scatter       206.017 ms (mean   276.891)     10.2 Mdof/s    1 kernels
+A(u)                 fused, direct                266.191 ms (mean   292.527)      7.9 Mdof/s    1 kernels
+A(u)                 specialized, MDRangePolicy    92.615 ms (mean   102.316)     22.6 Mdof/s    1 kernels
+A(u)                 generated-style, no hoist     23.104 ms (mean    27.940)     90.8 Mdof/s    1 kernels
+A(u)                 generated-style               15.211 ms (mean    17.553)    137.9 Mdof/s    1 kernels
+B(u)                 composed                     987.929 ms (mean  1107.430)      2.1 Mdof/s   12 kernels
+B(u)                 fused, local + scatter       238.746 ms (mean   310.767)      8.8 Mdof/s    1 kernels
+B(u)                 fused, direct                263.208 ms (mean   332.554)      8.0 Mdof/s    1 kernels
+B(u)                 generated-style               16.122 ms (mean    16.977)    130.1 Mdof/s    1 kernels
+DA(u) v              composed, forward sweep      554.020 ms (mean   678.938)      3.8 Mdof/s   11 kernels
+DA(u) v              fused, local + scatter       177.922 ms (mean   261.975)     11.8 Mdof/s    1 kernels
+DA(u) v              fused, direct                256.521 ms (mean   311.177)      8.2 Mdof/s    1 kernels
+DA(u) v              generated-style               15.526 ms (mean    16.509)    135.1 Mdof/s    1 kernels
+DA(u)^T w            composed, reverse sweep      107.477 ms (mean   119.895)     19.5 Mdof/s    4 kernels
+ghost exchange of u  DMGlobalToLocal                2.006 ms (mean     2.454)   1045.5 Mdof/s    0 kernels
+d u alone            library kernel               128.945 ms (mean   168.844)     16.3 Mdof/s    3 kernels
+
+dim 2, N 1024, 1048576 dofs, 1 threads, graph nodes: A 6, B 8
+A: fused vs composed, relative max difference 0.00e+00
+A: fused (direct) vs composed 0.00e+00
+DA v: fused vs composed 5.98e-15
+B: fused vs composed 3.54e-15
+B: generated-style vs composed 3.54e-15
+A: specialized under MDRangePolicy vs composed 0.00e+00
+A: generated-style without hoisting vs composed 0.00e+00
+A: generated-style vs composed 0.00e+00
+DA v: generated-style vs composed 5.98e-15
+A(u)                 composed                     221.007 ms (mean   245.595)      4.7 Mdof/s    7 kernels
+A(u)                 fused, local + scatter        60.646 ms (mean    75.365)     17.3 Mdof/s    1 kernels
+A(u)                 fused, direct                 64.290 ms (mean    75.706)     16.3 Mdof/s    1 kernels
+A(u)                 specialized, MDRangePolicy    31.998 ms (mean    39.845)     32.8 Mdof/s    1 kernels
+A(u)                 generated-style, no hoist      7.676 ms (mean     8.250)    136.6 Mdof/s    1 kernels
+A(u)                 generated-style                5.274 ms (mean     8.097)    198.8 Mdof/s    1 kernels
+B(u)                 composed                     315.271 ms (mean   359.915)      3.3 Mdof/s    9 kernels
+B(u)                 fused, local + scatter        57.105 ms (mean    80.671)     18.4 Mdof/s    1 kernels
+B(u)                 fused, direct                 57.792 ms (mean    64.366)     18.1 Mdof/s    1 kernels
+B(u)                 generated-style                5.242 ms (mean     5.444)    200.1 Mdof/s    1 kernels
+DA(u) v              composed, forward sweep      215.873 ms (mean   252.541)      4.9 Mdof/s    9 kernels
+DA(u) v              fused, local + scatter        72.333 ms (mean    94.823)     14.5 Mdof/s    1 kernels
+DA(u) v              fused, direct                 71.943 ms (mean    98.796)     14.6 Mdof/s    1 kernels
+DA(u) v              generated-style                7.564 ms (mean     7.928)    138.6 Mdof/s    1 kernels
+DA(u)^T w            composed, reverse sweep       36.876 ms (mean    43.295)     28.4 Mdof/s    4 kernels
+ghost exchange of u  DMGlobalToLocal                0.766 ms (mean     0.794)   1369.0 Mdof/s    0 kernels
+d u alone            library kernel                65.493 ms (mean    78.319)     16.0 Mdof/s    2 kernels
+
+dim 3, N 128, 2097152 dofs, 4 threads, graph nodes: A 6, B 8
+A: fused vs composed, relative max difference 0.00e+00
+A: fused (direct) vs composed 0.00e+00
+DA v: fused vs composed 4.96e-16
+B: fused vs composed 5.91e-16
+B: generated-style vs composed 5.91e-16
+A: specialized under MDRangePolicy vs composed 0.00e+00
+A: generated-style without hoisting vs composed 0.00e+00
+A: generated-style vs composed 0.00e+00
+DA v: generated-style vs composed 4.96e-16
+A(u)                 composed                     232.828 ms (mean   268.718)      9.0 Mdof/s   10 kernels
+A(u)                 fused, local + scatter        62.419 ms (mean    70.061)     33.6 Mdof/s    1 kernels
+A(u)                 fused, direct                 64.254 ms (mean    71.533)     32.6 Mdof/s    1 kernels
+A(u)                 specialized, MDRangePolicy    29.411 ms (mean    35.945)     71.3 Mdof/s    1 kernels
+A(u)                 generated-style, no hoist      9.141 ms (mean    11.019)    229.4 Mdof/s    1 kernels
+A(u)                 generated-style                7.851 ms (mean     9.383)    267.1 Mdof/s    1 kernels
+B(u)                 composed                     340.473 ms (mean   398.364)      6.2 Mdof/s   14 kernels
+B(u)                 fused, local + scatter        76.464 ms (mean    81.309)     27.4 Mdof/s    1 kernels
+B(u)                 fused, direct                 74.848 ms (mean    79.392)     28.0 Mdof/s    1 kernels
+B(u)                 generated-style                7.056 ms (mean     7.856)    297.2 Mdof/s    1 kernels
+DA(u) v              composed, forward sweep      249.852 ms (mean   270.251)      8.4 Mdof/s   12 kernels
+DA(u) v              fused, local + scatter        87.892 ms (mean    93.856)     23.9 Mdof/s    1 kernels
+DA(u) v              fused, direct                 76.347 ms (mean    88.057)     27.5 Mdof/s    1 kernels
+DA(u) v              generated-style                6.499 ms (mean     7.538)    322.7 Mdof/s    1 kernels
+DA(u)^T w            composed, reverse sweep       79.678 ms (mean    89.442)     26.3 Mdof/s   12 kernels
+ghost exchange of u  DMGlobalToLocal                1.646 ms (mean     2.704)   1274.1 Mdof/s    0 kernels
+d u alone            library kernel                49.074 ms (mean    57.889)     42.7 Mdof/s    3 kernels
+
+dim 2, N 1024, 1048576 dofs, 4 threads, graph nodes: A 6, B 8
+A: fused vs composed, relative max difference 0.00e+00
+A: fused (direct) vs composed 0.00e+00
+DA v: fused vs composed 5.98e-15
+B: fused vs composed 3.54e-15
+B: generated-style vs composed 3.54e-15
+A: specialized under MDRangePolicy vs composed 0.00e+00
+A: generated-style without hoisting vs composed 0.00e+00
+A: generated-style vs composed 0.00e+00
+DA v: generated-style vs composed 5.98e-15
+A(u)                 composed                      86.554 ms (mean   111.233)     12.1 Mdof/s    8 kernels
+A(u)                 fused, local + scatter        24.033 ms (mean    28.447)     43.6 Mdof/s    1 kernels
+A(u)                 fused, direct                 24.410 ms (mean    29.276)     43.0 Mdof/s    1 kernels
+A(u)                 specialized, MDRangePolicy    11.260 ms (mean    15.429)     93.1 Mdof/s    1 kernels
+A(u)                 generated-style, no hoist      2.433 ms (mean     2.786)    430.9 Mdof/s    1 kernels
+A(u)                 generated-style                1.881 ms (mean     2.059)    557.4 Mdof/s    1 kernels
+B(u)                 composed                     131.063 ms (mean   164.654)      8.0 Mdof/s   11 kernels
+B(u)                 fused, local + scatter        20.553 ms (mean    28.730)     51.0 Mdof/s    1 kernels
+B(u)                 fused, direct                 21.265 ms (mean    27.690)     49.3 Mdof/s    1 kernels
+B(u)                 generated-style                2.043 ms (mean     2.309)    513.2 Mdof/s    1 kernels
+DA(u) v              composed, forward sweep       82.574 ms (mean   104.639)     12.7 Mdof/s   10 kernels
+DA(u) v              fused, local + scatter        23.791 ms (mean    30.202)     44.1 Mdof/s    1 kernels
+DA(u) v              fused, direct                 28.724 ms (mean    31.632)     36.5 Mdof/s    1 kernels
+DA(u) v              generated-style                2.061 ms (mean     2.211)    508.7 Mdof/s    1 kernels
+DA(u)^T w            composed, reverse sweep       29.579 ms (mean    31.400)     35.4 Mdof/s   12 kernels
+ghost exchange of u  DMGlobalToLocal                0.968 ms (mean     1.069)   1083.4 Mdof/s    0 kernels
+d u alone            library kernel                23.250 ms (mean    31.370)     45.1 Mdof/s    2 kernels
+
