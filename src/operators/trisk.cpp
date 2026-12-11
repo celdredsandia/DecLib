@@ -491,6 +491,21 @@ OpPtr MassFlux::fix_right(const Form& b) const
 
 // ---------------------------------------------------------------- PV
 
+Form trisk_cell_measures(const SpacePtr& space)
+{
+    if (!space) throw Error("trisk_cell_measures: null space");
+    const FormType want{2, Orientation::Twisted, Bundle::scalar()};
+    if (!(space->type() == want) || space->manifold().dimension() != 2)
+        throw TypeError("trisk_cell_measures: expected scalar twisted 2-forms on a two-dimensional grid, got " +
+                        to_string(space->type()) + "s");
+    detail::require_domain_space(*space, "trisk_cell_measures");
+    Form m = space->zeros();
+    Vec v = detail::trisk_cell_measures(*space);
+    DECLIB_PETSC(VecCopy(v, m.global_vec()));
+    DECLIB_PETSC(VecDestroy(&v));
+    return m;
+}
+
 void trisk_potential_vorticity(const Form& eta, const Form& h, const TriskR& R, Form& q)
 {
     const std::string who = "trisk_potential_vorticity";

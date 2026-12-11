@@ -23,11 +23,14 @@ machines with fewer cores.
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
-   algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products, the straight × twisted products
+   algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
+   trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
    (either order) and the Whitney product of twisted forms frozen on either
    side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
-   either side and the kinetic energy (diagonal and Galerkin stars), every interior
+   either side and the kinetic energy (diagonal and Galerkin stars), the
+   TRiSK Q frozen on the flux, linearized in the potential vorticity, its
+   APVM velocity derivative and its (approximate) Jacobian for every edge
+   reconstruction and wall rule, every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), the interior products and
@@ -199,6 +202,27 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_mgd_fast_paths.cpp``
+   The fast paths of the Galerkin stars: the Kronecker-product rows on
+   rectilinear grids against the cell loop (orders 2, 4, 6, 1D to 3D,
+   periodic and bounded); the exact tensor-product solves against the
+   Krylov solves (1D to 3D) and the 1D band factor solves; the solves on
+   grids split between ranks against the Kronecker matrix assembled with
+   global indices (random banded factors, periodic and bounded, unequal
+   cell counts); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   the assembled one (forward, transpose, ``assemble()`` and the inverse,
+   orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
+   periodic map and the annulus with a material), with its ``TypeError``
+   cases (ghost layers too narrow, other schemes).
+``test_mgd_boundary.cpp``
+   The boundary star of the Galerkin scheme in the MGD basis: the degree-1
+   basis against the Whitney boundary star entry by entry (2D and 3D, every
+   degree); symmetric, positive, ``apply`` equal to ``assemble``, the
+   transpose and :math:`\star_\partial\star_\partial = \pm 1` at orders 4
+   and 6 on a bent map with walls and a box periodic along one axis; the
+   perimeter (exact) and the boundary energy of a smooth function on
+   curved sides and the face energies of the unit cube in every degree
+   converging at order 4 and 6; and the ``TypeError`` cases.
 ``test_collocation_boundary.cpp``
    The boundary star of the collocation scheme: equal to the ``Sbp``
    boundary star entry by entry without cross terms (rectilinear grids and
@@ -407,6 +431,18 @@ machines with fewer cores.
    linearization applied to the form gives the operator; the linear and
    nonlinear operator contracts on every grid kind; names, stencil widths
    and the errors for unsupported options and stencils.
+``test_bvd.cpp``
+   THINC-BVD after the WENO, TENO, adaptive-order and limited
+   reconstructions: lines stay exact with inflow data on every bounded
+   layout in 1D–3D (THINC is never picked where the rule is exact, the
+   rule stands next to walls and on irregular cells), the base orders hold
+   on smooth periodic data (3, 5, 6, 2 in the 2-norm, 4), an advected step
+   is sharper than with the base alone with the overshoot bound of each
+   base, positivity and mixing-ratio bounds hold under SSP-RK3, the frozen
+   linearization reproduces the operator (also on steps, where THINC is
+   picked), the linear and nonlinear contracts on every grid kind, names,
+   stencil widths and the errors for unsupported rules, stencils and
+   halos.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
@@ -744,6 +780,33 @@ machines with fewer cores.
    Jacobian), the mass flux as the derivative of the kinetic energy for the
    diagonal and Galerkin stars, constant depths, the PV helper and
    validation.
+``test_trisk_q.cpp``
+   The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
+   wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
+   constant edge values, the energy-conserving coefficients are
+   antisymmetric in the pairing (the accurate ones are not), the total
+   circulation with ``straight_on_primal`` walls is exact under the
+   boundary-data rule (constant data per wall loop) and the loop mean, and
+   not under the plain coefficients; centred and APVM edge values are exact
+   for linear data and a uniform flow, WENO3 / WENO5 edge values converge
+   at order 2 / 5 (max norm), fix_left, fix_right and linearization agree
+   with the action (also after the fixed form changes), the APVM velocity
+   derivative against finite differences, and validation.
+``test_trisk_closure.cpp``
+   The upwinded mass flux, the ``twisted_on_primal`` wall closure and the
+   shallow water equations built from the TRiSK operators, on the grids of
+   ``test_trisk_q.cpp``: the centred ratio is 1 and every rule keeps a
+   uniform density, upwind takes the density the flux comes from (three
+   density levels, both flow directions), the ratio converges to 1 at order
+   1 (upwind) / 2 (WENO), the straight ratio is its pairing adjoint, the
+   assembled diagonal matches, the mass derivative agrees with its
+   transpose and with finite differences (upwind); the shallow water
+   tendencies conserve energy and mass for every wall rule and depth
+   reconstruction, keep the total circulation (not under the plain wall
+   rule) and the wall-crossing velocities at zero, and keep
+   :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
+   closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
+   wall-crossing edges only, and validation.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
@@ -769,7 +832,12 @@ machines with fewer cores.
    convergence on periodic grids and at least first order with boundaries
    (every layout), exact cell values for multilinear fields with boundaries
    (every layout), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
-   agreeing.
+   agreeing. The ``MgdProxy`` tests cover orders 4 and 6 (MGD basis):
+   polynomials of degree ``order - 2`` reproduced exactly on every bounded
+   layout (1D to 3D, every degree, cells and vertices), the convergence
+   rates (the full order on periodic grids, :math:`p + 1` for 0-forms and
+   :math:`p` otherwise next to walls), assembly and transpose, and the
+   ``TypeError`` cases.
 ``test_checkpoint.cpp``
    ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
    stratum DMDAs against ``DMStagVecSplitToDMDA`` (same layout and values,

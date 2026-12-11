@@ -112,6 +112,25 @@ TEST(Contract, ProxyReconstruction)
                                           L("proxy 1 vertices"), opt);
                 }
             }
+    // The MGD reconstruction of order 4 (stencils past the ghost layers).
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (int n = 1; n <= 3; ++n)
+        for (const auto& m : mappings)
+            for (bool periodic : {true, false}) {
+                const PetscInt N = n == 1 ? std::max(5, 2 * size) : 6;
+                const auto M = test::make_manifold(n, N, periodic, m);
+                for (Orientation o : orientations) {
+                    const auto L = [&](const std::string& op) { return label(n, m, periodic, op); };
+                    const test::ContractOptions opt{.pairing = false};
+                    check_linear_contract(ProxyReconstruction::create(M->space(0, o), FieldKind::Components,
+                                                                      ProxyLocation::Cells, 4),
+                                          L("proxy4 0"), opt);
+                    check_linear_contract(ProxyReconstruction::create(M->space(1, o), FieldKind::OneForm,
+                                                                      ProxyLocation::Vertices, 4),
+                                          L("proxy4 1 vertices"), opt);
+                }
+            }
 }
 
 TEST(Contract, WedgeProducts)
@@ -216,6 +235,62 @@ TEST(Contract, TriskOperators)
                     check_linear_contract(F->fix_right(u), label(2, m, periodic, "mass flux fix_right" + what));
                     test::check_multi_contract(F->jacobian(h, u), label(2, m, periodic, "mass flux Jacobian" + what));
                 }
+            }
+            // Q: stencil width 3 for WENO5.
+            const auto M3 = test::make_manifold(2, 12, periodic, m, 1, PETSC_COMM_WORLD, 3, layout);
+            const auto S1q = M3->space(1, Orientation::Straight);
+            const auto T1q = M3->space(1, Orientation::Twisted);
+            const auto T0q = M3->space(0, Orientation::Twisted);
+            const Form vel = test::random_form(S1q);
+            const Form q = test::random_form(T0q);
+            const Form Fq = test::random_form(T1q);
+            for (QWallRule r : {QWallRule::BoundaryData, QWallRule::LoopMean, QWallRule::Plain})
+                for (QEdgeReconstruction e :
+                     {QEdgeReconstruction::Centered, QEdgeReconstruction::Apvm, QEdgeReconstruction::Weno}) {
+                    // Every edge reconstruction with the default rule, every rule with Centered.
+                    if (r != QWallRule::BoundaryData && e != QEdgeReconstruction::Centered) continue;
+                    TriskQOptions o;
+                    o.wall_rule = r;
+                    o.edge = e;
+                    o.velocity = &vel;
+                    const std::string what = std::string(r == QWallRule::BoundaryData ? " boundary-data"
+                                                         : r == QWallRule::LoopMean   ? " loop-mean"
+                                                                                       : " plain") +
+                                             (e == QEdgeReconstruction::Centered ? " centered"
+                                              : e == QEdgeReconstruction::Apvm   ? " apvm"
+                                                                                 : " weno");
+                    const auto Q = TriskQ::create(T1q, o);
+                    check_linear_contract(Q->fix_left(q), label(2, m, periodic, "trisk Q fix_left" + what));
+                    check_linear_contract(Q->linearization(q, Fq), label(2, m, periodic, "trisk Q linearization" + what));
+                    if (e == QEdgeReconstruction::Apvm)
+                        check_linear_contract(Q->velocity_derivative(q, Fq),
+                                              label(2, m, periodic, "trisk Q velocity derivative" + what));
+                    if (e == QEdgeReconstruction::Centered)
+                        test::check_multi_contract(Q->jacobian(q, Fq), label(2, m, periodic, "trisk Q Jacobian" + what));
+                    else
+                        test::check_multi_contract(Q->approximate_jacobian(q, Fq),
+                                                   label(2, m, periodic, "trisk Q approximate Jacobian" + what));
+                }
+            // The mass flux ratio (depth upwinding) and its mass derivative.
+            const auto T2q = M3->space(2, Orientation::Twisted);
+            Form hq = trisk_cell_measures(T2q);
+            {
+                Form noise = test::random_form(T2q);
+                VecPointwiseMult(noise.global_vec(), noise.global_vec(), hq.global_vec());
+                hq.axpy(0.2, noise);
+            }
+            const Form Gq = test::random_form(T1q);
+            for (DepthReconstruction rec :
+                 {DepthReconstruction::Centered, DepthReconstruction::Upwind, DepthReconstruction::Weno}) {
+                const std::string what = rec == DepthReconstruction::Centered ? " centered"
+                                         : rec == DepthReconstruction::Upwind ? " upwind"
+                                                                              : " weno";
+                MassFluxRatioOptions o;
+                o.reconstruction = rec;
+                const auto r = MassFluxRatio::create(hq, Fq, o);
+                check_linear_contract(r, label(2, m, periodic, "mass flux ratio" + what));
+                check_linear_contract(r->pairing_adjoint(), label(2, m, periodic, "mass flux ratio (straight)" + what));
+                check_linear_contract(r->mass_derivative(Gq), label(2, m, periodic, "mass flux ratio mass derivative" + what));
             }
         }
 }
@@ -731,6 +806,51 @@ TEST(Contract, MgdCrossPairedHodgeStars)
             }
 }
 
+TEST(Contract, MatrixFreeGalerkinHodgeStars)
+{
+    // The matrix-free Galerkin star (HodgeOptions::matrix_free): both
+    // directions (the kernel and its CG inverse), with and without a
+    // material, on bounded and periodic boxes and a periodic analytic map,
+    // Whitney and MGD order 4 (3D Whitney only, for cost). The ghost layers
+    // are order + 1 wide, so every rank holds that many cells per axis.
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    const auto coef = [](std::span<const Real> x, std::span<Real> v) { v[0] = 2 + 0.5 * std::sin(2 * test::pi * x[0]); };
+    for (int order : {2, 4})
+        for (int n = 1; n <= 3; ++n)
+            for (const auto& m : mappings)
+                for (int geo = 0; geo < 3; ++geo) {
+                    if (n == 3 && (order == 4 || geo == 2)) continue;
+                    const int sw = order + 1;
+                    const PetscInt N = std::max<PetscInt>(order + 2, (n == 1 ? size : (size > 1 ? 2 : 1)) * sw);
+                    const bool periodic = geo != 1;
+                    std::shared_ptr<const DiscreteManifold> M;
+                    if (geo < 2)
+                        M = test::make_box_manifold(n, {N, N, N}, {1, 1, 1}, {periodic, periodic, periodic}, m, sw);
+                    else
+                        M = test::mapped::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                            const test::mapped::Perturbed pm{n, 0.06};
+                            o.map = pm.map();
+                            o.jacobian = pm.jacobian();
+                        }, {N, N, N}, m, sw);
+                    HodgeOptions h = HodgeOptions::galerkin(0, order);
+                    h.matrix_free = true;
+                    const auto w = Material::from_function(M->geometry_ptr(), coef, 1, {});
+                    const std::string name = "galerkin" + std::to_string(order) + " matrix_free" +
+                                             (geo == 2 ? " mapped" : "");
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations)
+                            for (const MaterialPtr& mat : {MaterialPtr{}, MaterialPtr{w}}) {
+                                const auto S = HodgeStar::create(M->space(k, o), h, mat);
+                                test::ContractOptions c;
+                                c.assembled = S->is_sparse();
+                                c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                                check_linear_contract(
+                                    S, label(n, m, periodic, kname((name + (mat ? " material star" : " star")).c_str(), k, o)), c);
+                            }
+                }
+}
+
 TEST(Contract, CollocationHodgeStars)
 {
     // The collocation star on periodic grids and with walls (rectilinear and
@@ -924,18 +1044,23 @@ TEST(Contract, CurvedBoundaryHodgeStars)
 {
     // The boundary stars of the cell schemes on a sheared box (planar,
     // non-orthogonal faces), every degree and host: the sparse direction
-    // assembled, the inverse direction matrix free.
+    // assembled, the inverse direction matrix free. The MGD Galerkin stars
+    // (orders 4 and 6) on 8 cells per axis.
     const Real A[3][3] = {{1.0, 0.3, -0.2}, {0.1, 0.9, 0.25}, {-0.15, 0.2, 1.1}};
-    for (int n = 2; n <= 3; ++n) {
-        const auto M = test::mapped::analytic_manifold(n, {false, false, false}, [&](auto& o) {
-            o.map = test::mapped::per_point(n, [n, &A](const Real* xi, Real* x) {
-                for (int a = 0; a < n; ++a) {
-                    x[a] = 0;
-                    for (int b = 0; b < n; ++b) x[a] += A[a][b] * xi[b];
-                }
-            }, n);
-        }, {4, 4, 4});
-        for (auto scheme : {HodgeScheme::Galerkin, HodgeScheme::DiscreteGeometric, HodgeScheme::MetricAveraged})
+    const HodgeOptions schemes[] = {HodgeOptions(HodgeScheme::Galerkin), HodgeOptions(HodgeScheme::DiscreteGeometric),
+                                    HodgeOptions(HodgeScheme::MetricAveraged), HodgeOptions::mgd(4),
+                                    HodgeOptions::mgd(6)};
+    for (int n = 2; n <= 3; ++n)
+        for (const HodgeOptions& scheme : schemes) {
+            const PetscInt N = scheme.effective_order() > 2 ? 8 : 4;
+            const auto M = test::mapped::analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                o.map = test::mapped::per_point(n, [n, &A](const Real* xi, Real* x) {
+                    for (int a = 0; a < n; ++a) {
+                        x[a] = 0;
+                        for (int b = 0; b < n; ++b) x[a] += A[a][b] * xi[b];
+                    }
+                }, n);
+            }, {N, N, N});
             for (int k = 0; k < n; ++k)
                 for (Orientation o : orientations) {
                     const auto S = BoundaryHodgeStar::create(M->boundary_space(k, o), scheme);
@@ -947,7 +1072,7 @@ TEST(Contract, CurvedBoundaryHodgeStars)
                                                    kname(("boundary star " + S->name()).c_str(), k, o)),
                                           c);
                 }
-    }
+        }
 }
 
 TEST(Contract, CurvilinearInteriorProducts)
