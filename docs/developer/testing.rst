@@ -394,6 +394,17 @@ machines with fewer cores.
    :math:`d L = L d`, :math:`L f = i\, df` and conservation; its Jacobian is
    the linear part (exact for centered and upwind), follows a changed
    reference and keeps the nonlinear contract; and the construction errors.
+   Ratio references and supplied faces: :math:`(\sigma_{\mathrm{ref}} + c)\rho`
+   is transported as :math:`\sigma_{\mathrm{ref},f} + c` times the scheme's
+   flux of the carrier (every rule, 1D–3D, with inflow data; blocks at
+   :math:`c = 0`); supplied face values equal to the centered ones give the
+   centered-face operator, and arbitrary ones scale the transport of the
+   unit density or of the carrier; linearization plus lift, the derivative
+   in the vector field, a changed reference and carrier, the contracts, the
+   Lie derivative as :math:`d\, i_X` with conservation; the construction
+   errors; and GEMINA-DEC's three thermal lakes at rest in the collocated
+   Lie–Poisson form, balanced to round-off with the documented reference
+   (and not without it).
 ``test_adaptive_order.cpp``
    The adaptive-order family (WENO-AO(5,3), CWENO-Z, WENO-ZQ and the 1D
    multi-resolution WENO), WENO7 with every weight rule and TENO7: they
@@ -874,8 +885,12 @@ machines with fewer cores.
    its own SSP-RK3 loop) with every reconstruction, without and with a
    reference state: lakes at rest from centre values and from the de Rham
    map, smooth and top-hat pulses against a fine grid, and the cost of the
-   reference. ``tools/studies/well-balanced-weno/`` holds the script, the
-   results and ``FINDINGS.md``.
+   reference; thermal shallow water (GEMINA-DEC's lakes in a 1D velocity form
+   and in the 2D collocated Lie–Poisson form, a surface pulse) and
+   hydrostatic columns of an ideal gas, with the plain scheme, a mixing
+   ratio, and ratio references with centered and secant faces.
+   ``tools/studies/well-balanced-weno/`` holds the scripts, the results and
+   ``FINDINGS.md``.
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and
@@ -935,7 +950,9 @@ linearization and of the mixing-ratio Lie derivative.
 Python interface: the offset family is exact for upwind, WENO3 and WENO5,
 linearization plus ``linearization_lift`` equals the action, the Lie
 derivative at the reference is the centered one, its Jacobian is affine or
-keeps the nonlinear contract, and the construction errors.
+keeps the nonlinear contract, and the construction errors; ratio references
+(the ratio family, supplied faces equal to centered ones, the Lie
+derivative) and supplied offset faces.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and

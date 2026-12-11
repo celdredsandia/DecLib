@@ -92,3 +92,82 @@ plain cost in 1D (N = 400), 1.3 to 2.5 in 2D (64 by 128, noisy), where the
 lighter rules pay most. A fused kernel (one pass reading `w` and adding
 `r_f`) would remove most of it; it is left to the last step of the plan,
 if the cost matters.
+
+## 2. Ratio references and supplied faces (`run_ratio.sh`, `results/ratio/`)
+
+Options compared in every table: `none` (plain rule on the second
+density), `mr` (the rule on the ratio with the density as carrier, a
+limited `MixingRatio` without a reference), `ratio` (ratio reference with
+centered faces: the face ratio of the reference is the quotient of the
+centered face densities) and `secant` (ratio reference with supplied
+faces `s_f = -dB_h / dB_S`, the secant of the rest state). Cells are set
+from centre values (`centre`, a discrete equilibrium for one density) or
+by the de Rham map (`deRham`).
+
+**Thermal lakes at rest, collocated Lie-Poisson form** (`thermal-lp-*`,
+2D periodic, `|R| / max term`, the form GEMINA-DEC uses):
+- Lake a (uniform buoyancy, flat surface over a bump) is balanced from
+  centre values by every rule with every option (1e-14); de Rham cells
+  give 1.2e-2 whatever the rule, except with the secant (1e-14).
+- Lake b (buoyancy varying, flat bottom): centered, or any rule with a
+  centered ratio reference, is exact; WENO5 alone 2.5e-3, 6.8e-4, 1.7e-4
+  at N = 16, 32, 64 (second order), upwind first order (1.9e-2 at 32).
+- Lake c (both vary): only the secant is exact. The centered ratio
+  reference is second order (8.2e-4, 2.3e-4, 5.9e-5); WENO5 alone
+  4.7e-3, 1.4e-3, 3.6e-4.
+- The secant also balances de Rham cells (1e-14): it makes the discrete
+  balance condition hold on every face whatever the cells, so it is the
+  answer to the GEMINA-DEC report for all three lakes.
+
+**Thermal lakes, 1D velocity form** (`thermal-{a,b,c}-*`, T = 0.5). Lake
+c from centre values, N = 200: `|u|(T)` 1.5e-4 to 3.4e-4 for every rule
+and option except the secant (about 4e-14; 2e-11 from de Rham cells).
+Lake a is balanced by the cells alone (velocity form), lake b as in 2D.
+
+**Smooth surface pulse over lake c** (`thermal-pulse-c-*`, eps = 1e-3,
+L1 error / eps against a 4 times finer run). WENO5 at N = 100, 200, 400:
+none 8.9e-2, 2.1e-2, 5.3e-3; centered ratio 7.0e-2, 1.8e-2, 4.4e-3;
+secant 4.5e-3, 1.15e-3, 2.9e-4 (the error of the pulse alone, second
+order from the centered gradient). Upwind without a reference does not
+converge (about 6e-2 at every N); with the secant it gives 1.9e-3 at 200.
+With a centered ratio reference every rule gives the same error (1.77e-2
+at 200), the error of the centered background. Over lake a every option
+gives the same numbers (WENO5 4.0e-3, 1.0e-3, 2.6e-4): one buoyancy needs
+no reference.
+
+**Hydrostatic columns of an ideal gas** (`column-*`, 1D with walls,
+`|R| / |gravity term|`, 5 cells from each wall masked; densities rho and
+S = rho s with s = cp ln(theta / 250)):
+- Isentropic (s uniform): balanced from centre values (1e-13) by every
+  rule; the de Rham cells give 7e-7 except with the secant.
+- Isothermal: balanced from centre values (5e-14). De Rham cells give
+  3e-6 even with the secant (2.75e-6 at N = 100): dB_S nearly vanishes on
+  some faces while dB_rho does not, so `-dB_rho / dB_S` is not the ratio
+  of anything and the supplied face values cannot repair the cells. Build
+  the cells from centre values in that case.
+- Stable (constant buoyancy frequency): centered 6.9e-6, 1.7e-6, 4.2e-7
+  at N = 50, 100, 200; WENO5 alone 2.0e-6, 4.8e-7, 1.2e-7 (second order);
+  a centered ratio reference brings every rule to the centered numbers,
+  worse than WENO5 alone. Secant: 1e-17.
+- Two lapse rates with a kink: first order (centered 1.4e-4, 6.8e-5,
+  3.4e-5; WENO5 8.9e-5, 4.2e-5, 2.0e-5); secant 1e-17.
+
+**What this says.** The centered ratio reference removes exactly the
+part of the residual that comes from the rule (lake b, and its share of
+lake c), but its face ratio is a second-order quotient, so the remaining
+residual is second order and the same for every rule; where the plain
+high-order rule is already better than that (stable columns), the
+centered reference makes things worse. The supplied secant balances
+every rest state to round-off for every rule and at every resolution,
+and the pulse error drops by a factor of 18 at N = 200; it needs the rest
+state's B, which a model has. Upwind is first order in every unbalanced
+case and is usable only with a reference.
+
+**Blocks.** The block (MR-WENO) weights are not scale invariant (the
+indicator ratio tau / (beta + eps) has degree 2), so on blocks the
+ratio family `alpha = c rho` is reproduced only for c = 0; the pencil
+rules reproduce it for every c (`WellBalanced.RatioFamilyIsExact`).
+
+**Cost** (`ratio-cost-2d.txt`, 2D N = 64, apply of `i_V S`): a ratio
+reference costs 2.0 times the plain apply (centered or supplied faces
+alike) and about 1.2 times a limited mixing ratio (1.7 times plain).

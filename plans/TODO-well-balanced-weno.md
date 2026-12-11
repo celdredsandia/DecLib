@@ -608,7 +608,18 @@ adds its results to `FINDINGS.md`:
 2. **Ratio references and supplied faces.** `ReferenceState::carrier` with
    `MixingRatio`, `ReferenceFace::Supplied`; the thermal shallow water and
    Euler cases of the study; `examples/hydrostatic_balance` with both ways
-   of building a discrete equilibrium.
+   of building a discrete equilibrium. **Done** (pull request #112):
+   ratio references are for scalar `n`-forms with an unbounded
+   `MixingRatio`, supplied faces for `n`-forms; on blocks the ratio family
+   is exact only for a zero ratio (block weights are not scale
+   invariant). Findings (`FINDINGS.md` section 2): a centered ratio
+   reference makes thermal lake b exact for every rule and leaves a
+   second-order residual on lake c and on stratified columns, the same
+   for every rule (worse than WENO5 alone on a stable column); supplied
+   secant faces `-dB_h / dB_S` balance every rest state to round-off, from
+   de Rham cells too except isothermal columns, and cut the error of a
+   pulse over lake c 18 times at 200 cells; a ratio reference costs 2.0
+   times a plain apply.
 3. **Centered faces of order 4 and 6**, with the centered reconstructions
    of those orders (N.4); perturbation convergence in the study.
 4. **Limiters with a reference** (section F): `FaceBound::Positive` and
@@ -617,7 +628,8 @@ adds its results to `FINDINGS.md`:
    form on block stencils, the geometric carrier for uniform states.
 6. **Exact Jacobians and conclusions:** exact Jacobians with a reference,
    a fused kernel path if the measured cost asks for it, the docs
-   comparison and recommendations, `TODO.md`, delete this file.
+   comparison and recommendations, `TODO.md`; this file stays in the
+   repository as a record (Chris, 2026-12-11).
 
 Steps 3, 4 and 5 are independent once step 2 is in.
 

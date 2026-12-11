@@ -201,7 +201,13 @@ Implemented and tested on CPU (OpenMP backend):
   either upwind side and a smooth perturbation of a rough background keeps
   the rule's order; affine linearizations with their lift. Lakes at rest set
   from centre values are steady to round-off with or without one
-  (`docs/theory/well-balanced-reconstruction.md`).
+  (`docs/theory/well-balanced-reconstruction.md`). Ratio references
+  (`ReferenceState::carrier` with a `MixingRatio`) transport a carried
+  density with the reference's face ratio times the carrier's flux, and
+  supplied face values (`ReferenceFace::Supplied`) give the secant ratio a
+  stratified rest state asks for: thermal shallow water lakes and
+  hydrostatic columns of any stratification are balanced to round-off
+  (`examples/hydrostatic_balance`).
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos

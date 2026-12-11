@@ -507,6 +507,32 @@ TEST(Contract, ReferenceStates)
                                                        base + " reference Lie derivative");
                     }
                 }
+                // Ratio references and supplied faces on twisted scalar n-forms without cut cells.
+                const auto T = M->space(n, Orientation::Twisted);
+                if (!periodic && T->cells().complex != Complex::Primal) continue;
+                Form rho = test::random_form(T), ref_rho = test::random_form(T);
+                VecShift(rho.global_vec(), 2);
+                VecShift(ref_rho.global_vec(), 2);
+                const Form ref = test::random_form(T), a = test::random_form(T), faces = test::random_form(XS);
+                for (auto scheme : {ExtrusionScheme::centered(), ExtrusionScheme::weno(5)})
+                    for (bool supplied : {false, true}) {
+                        const std::string base = label(n, m, periodic, scheme->name() + (supplied ? " supplied" : ""));
+                        const ReferenceState rs{&ref, supplied ? ReferenceFace::Supplied : ReferenceFace::Centered,
+                                                &ref_rho, supplied ? &faces : nullptr};
+                        const auto ip = InteriorProduct::create(XS, T, scheme, MixingRatio{&rho}, rs);
+                        check_linear_contract(ip->linearization(X, a), base + " ratio reference linearization");
+                        check_linear_contract(ip->approximate_jacobian_left(X, a),
+                                              base + " ratio reference derivative in X");
+                        LieOptions lo;
+                        lo.mixing_ratio = MixingRatio{&rho};
+                        lo.reference = rs;
+                        test::check_nonlinear_contract(*LieDerivative::create(X, T, scheme, lo), a,
+                                                       base + " ratio reference Lie derivative");
+                        if (!supplied) continue;
+                        const auto io = InteriorProduct::create(
+                            XS, T, scheme, ReferenceState{&ref, ReferenceFace::Supplied, nullptr, &faces});
+                        check_linear_contract(io->approximate_jacobian_left(X, a), base + " supplied offset derivative in X");
+                    }
             }
 }
 

@@ -130,10 +130,40 @@ constant part a lift, as for boundary data.
 
 A stored reference balances that state and its affine family. In the form
 of $(*)$ the isothermal and isentropic families are balanced without any
-reference, which is why a stored reference is enough for rest states. A
-stratified state needs the reference in ratio form (a reference ratio
-times the carrier's face value) or supplied face values; those are not
-implemented yet.
+reference, which is why a stored reference is enough for rest states.
+
+## Ratio references and the secant face ratio
+
+For two densities $h$ and $S = s h$, $(*)$ reads
+$h_f\,(dB_h + s_f\, dB_S) = 0$ with $s_f = S_f / h_f$: the face ratio must
+be the secant $s_f = -dB_h / dB_S$ of the state on every face where
+$dB_S 
+e 0$, and $h_f$ is free. A reference in ratio form fixes exactly
+that. With $\sigma_{\mathrm{ref}} = S_{\mathrm{ref}} / h_{\mathrm{ref}}$ cell
+by cell, a face ratio $\sigma_{\mathrm{ref},f}$ and the live carrier $h$,
+
+```{math}
+w_m = S_m - \sigma_{\mathrm{ref},m}\, h_m, \qquad
+i_X S = \sigma_{\mathrm{ref},f}\, i_X^{\mathrm{rule}} h + i_X^{\mathrm{rule}} w ,
+```
+
+so the face ratio is $s_f = \sigma_{\mathrm{ref},f} + \hat w_f / \hat h_f$.
+At the reference ratio $w = 0$, $s_f = \sigma_{\mathrm{ref},f}$ whatever
+$\hat h_f$ (the upwind side and the weights of the rule), and every
+$S = (\sigma_{\mathrm{ref}} + c) h$ has $s_f = \sigma_{\mathrm{ref},f} + c$
+for scale-invariant weights. The face ratio itself is a choice:
+
+- the quotient of the centered face densities,
+  $ar S_f / ar h_f$. For a flat-bottom lake with $h^2 s = C$ it is
+  $C / (h_L h_R)$, which is the secant of $B_h = S/2$, $B_S = h/2$; for
+  stratified states it is a second-order approximation of the secant;
+- the secant itself, supplied as data. Computed from the state's own
+  $B$, it makes that state a discrete equilibrium whatever its cells
+  (the second construction of the section on discrete equilibria), and by
+  the mean value theorem it is a second-order face value of the ratio.
+
+Bounds of the ratio stay bounds of the ratio itself, since the deviation
+obeys no maximum principle; with a reference they are not applied yet.
 
 ## The approaches in the literature
 

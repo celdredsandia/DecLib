@@ -1739,19 +1739,39 @@ class InteriorProduct(BilinearOperator):
         \\alpha_{\\mathrm{ref}}`. Every :math:`\\alpha_{\\mathrm{ref}} + c\\mu` (:math:`\\mu` of constant
         density) then gets the centered face values from either upwind side. The map is affine in
         :math:`\\alpha`: ``fix_left`` raises, :meth:`linearization` is its linear part and
-        :meth:`linearization_lift` the rest. Extrusion schemes without a face bound, and not with a
-        ``carrier`` (not implemented yet). Held by reference.
+        :meth:`linearization_lift` the rest. Extrusion schemes without a face bound. With a ``carrier``
+        it must be a ratio reference (``reference_carrier`` set). Held by reference.
+    reference_carrier : Form, optional
+        :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``; twisted scalar
+        :math:`n`-forms): the reference is the ratio
+        :math:`\\sigma_{\\mathrm{ref}} = \\alpha_{\\mathrm{ref}} / \\rho_{\\mathrm{ref}}`, and
+        :math:`i_X \\alpha = \\sigma_{\\mathrm{ref},f}\\, i_X \\rho + i_X(\\alpha - \\sigma_{\\mathrm{ref}} \\rho)`
+        face by face, so every :math:`(\\sigma_{\\mathrm{ref}} + c)\\rho` is transported as
+        :math:`\\sigma_{\\mathrm{ref},f} + c` times the carrier's flux. The face ratio is the quotient of
+        the centered face densities, or ``reference_face_values``. Finite ``lower`` and ``upper`` are not
+        implemented yet with it. Held by reference.
+    reference_face_values : Form, optional
+        Supplied face values (:cpp:enumerator:`declib::ReferenceFace::Supplied`), :math:`n`-forms
+        only: a form in the range space whose value on each face is the reference face density
+        :math:`r_f` (offset reference) or face ratio :math:`\\sigma_{\\mathrm{ref},f}` (ratio reference)
+        itself, for example the secant ratio a discrete equilibrium asks for. Held by reference.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
-                 reference: Form | None = None):
+                 reference: Form | None = None, reference_carrier: Form | None = None,
+                 reference_face_values: Form | None = None):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._carrier = carrier
         self.reference = reference
+        self.reference_carrier = reference_carrier
+        self.reference_face_values = reference_face_values
         self._impl = _core.InteriorProduct(vector_space._impl, form_space._impl, *scheme._args(),
                                            carrier._impl if carrier is not None else None, lower, upper,
-                                           reference._impl if reference is not None else None)
+                                           reference._impl if reference is not None else None,
+                                           reference_carrier._impl if reference_carrier is not None else None,
+                                           reference_face_values._impl if reference_face_values is not None
+                                           else None)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -2493,24 +2513,37 @@ class LieDerivative(NonlinearOperator):
         (:cpp:member:`declib::LieOptions::reference`): both interior products reconstruct the
         deviation and add the reference's centered face values (the second one with
         :math:`d\\alpha_{\\mathrm{ref}}`), so :math:`L_X \\alpha_{\\mathrm{ref}}` is the centered Lie
-        derivative of the reference for every scheme. Not with ``fiber="adjoint"``, a ``carrier``, a
-        face bound, or forms with cut cells (not implemented yet). Held by reference.
+        derivative of the reference for every scheme. Not with ``fiber="adjoint"``, a face bound, or
+        forms with cut cells (not implemented yet); with a ``carrier`` only as a ratio reference. Held by
+        reference.
+    reference_carrier : Form, optional
+        :math:`\\rho_{\\mathrm{ref}}` of a ratio reference (needs ``carrier``), as for
+        :class:`InteriorProduct`. Held by reference.
+    reference_face_values : Form, optional
+        Supplied reference face values (:math:`n`-forms only), as for :class:`InteriorProduct`. Held by
+        reference.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
                  density: Form | None = None, advected_density: bool = False, density_order: int = 2,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
-                 reference: Form | None = None):
+                 reference: Form | None = None, reference_carrier: Form | None = None,
+                 reference_face_values: Form | None = None):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
         self._density = density
         self._carrier = carrier
         self.reference = reference
+        self.reference_carrier = reference_carrier
+        self.reference_face_values = reference_face_values
         self._impl = _core.LieDerivative(X._impl, space._impl, *scheme._args(), fiber,
                                          density._impl if density is not None else None, advected_density,
                                          density_order, carrier._impl if carrier is not None else None, lower,
-                                         upper, reference._impl if reference is not None else None)
+                                         upper, reference._impl if reference is not None else None,
+                                         reference_carrier._impl if reference_carrier is not None else None,
+                                         reference_face_values._impl if reference_face_values is not None
+                                         else None)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""
