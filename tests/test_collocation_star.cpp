@@ -173,17 +173,15 @@ TEST(CollocationStar, TypeErrors)
         h.collocation_variant = CollocationVariant::Mass;
         EXPECT_THROW((void)HodgeStar::create(V, h), TypeError);
     }
-    // The collocated metric stencil and tensor materials are not implemented yet.
-    EXPECT_THROW((void)HodgeStar::create(
-                     V, HodgeOptions::collocation(4, CollocationVariant::CrossPaired, MetricStencil::Collocated)),
-                 TypeError);
+    // A tensor material applies to the stars of 1-forms only (here 0-forms).
     {
         const auto geo = M->geometry().shared_from_this();
         const auto tensor = Material::from_function(geo, [](std::span<const Real>, std::span<Real> v) {
             v[0] = 1;
             v[1] = 2;
         }, 2);
-        EXPECT_THROW((void)HodgeStar::create(V, HodgeOptions::collocation(), tensor), TypeError);
+        EXPECT_THROW((void)HodgeStar::create(M->space(0, Orientation::Straight), HodgeOptions::collocation(), tensor),
+                     TypeError);
     }
     // Bounded axes: the uniform layouts from the cell counts of the wall
     // tables (10 at order 4; 14 and 19 at order 6), not the shifted layouts.
@@ -248,9 +246,9 @@ TEST(CollocationStar, TypeErrors)
     EXPECT_THROW(
         (void)HodgeStar::create(V, HodgeOptions::collocation(4, CollocationVariant::Mass))->cross_pairing(),
         TypeError);
-    // The boundary star: bounded axes are not implemented yet.
+    // The boundary star: an axis too short for the wall tables.
     {
-        const auto B = test::make_box_manifold(2, {12, 12, 12}, {1, 1, 1}, {false, false, false},
+        const auto B = test::make_box_manifold(2, {8, 12, 12}, {1, 1, 1}, {false, false, false},
                                                GridMapping::straight_on_primal(), 2);
         EXPECT_THROW((void)BoundaryHodgeStar::create(B->boundary_space(0, Orientation::Straight),
                                                      HodgeOptions::collocation()),

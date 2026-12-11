@@ -24,9 +24,10 @@ machines with fewer cores.
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
-   trace, projections, boundary stars and d, proxies, both cup products,
-   the straight × twisted products (either order) and the Whitney product
-   of twisted forms frozen on either side, every interior
+   trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
+   (either order) and the Whitney product of twisted forms frozen on either
+   side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
+   either side and the kinetic energy (diagonal and Galerkin stars), every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
    (periodic, with walls and on a curved map), and the Lie
@@ -209,13 +210,41 @@ machines with fewer cores.
    orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
    periodic map and the annulus with a material), with its ``TypeError``
    cases (ghost layers too narrow, other schemes).
+``test_collocation_boundary.cpp``
+   The boundary star of the collocation scheme: equal to the ``Sbp``
+   boundary star entry by entry without cross terms (rectilinear grids and
+   orthogonal maps with walls, both uniform layouts, orders 4 and 6, 2D and
+   3D, every degree); on a bent map with walls, for every metric stencil,
+   symmetric, ``apply`` equal to ``assemble``, positive,
+   the transpose, and :math:`\star_\partial\star_\partial = \pm 1`; the
+   perimeter and the boundary energy of a smooth function converging to
+   their Gauss quadratures at the order (both layouts, orders 4 and 6).
+``test_collocation_metric.cpp``
+   The metric stencils and tensor materials of the collocation star:
+   ``MetricStencil::Collocated`` and ``MetricStencil::Split`` with
+   :math:`\star\star = \pm 1`, the transpose, the cross pairing turning the
+   star into the mass matrix (symmetric, positive), ``mass()`` against the
+   ``Mass`` star and a matrix different from ``Averaged`` with two or more
+   components, on the perturbed map with periodic axes and with walls (1D–3D,
+   both mappings and orientations); positive mass matrices (Lanczos estimate)
+   and :math:`\star\star = \pm 1` on the strong shear where ``Averaged`` is
+   refused; the rates of all three stencils for 2D 1-forms in both directions
+   (periodic at the order, walls at 2 and 3) and of :math:`(\Delta + 1)u = f`;
+   every stencil and both variants with the pulled-back tensor of an affine
+   map equal to the star of its image (periodic and walls, both orientations
+   and readings); smooth full and diagonal tensors at the order. A disabled
+   test (``CollocationMetric.DISABLED_Rates3D``, run with
+   ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs, and
+   another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
+   with the MGD cross-paired star on the theory page (error, rate, entries
+   per row, build and apply times).
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
    periodic grids and with walls: the option defaults and names; the type
-   errors (orders, ``sparse_from`` dual, ``MetricStencil::Collocated``,
-   tensor materials, the shifted layouts, too few cells on periodic and
+   errors (orders, ``sparse_from`` dual, a tensor material on 0-forms,
+   the shifted layouts, too few cells on periodic and
    bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
-   other options, the boundary star); the ``Mass`` variant equal to
+   other options, the boundary star on a short axis); the ``Mass`` variant equal to
    ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
    orthogonal periodic map (1D–3D, both mappings and orientations, every
    degree); for both variants :math:`\star\star = \pm 1` and the
@@ -670,6 +699,19 @@ machines with fewer cores.
    (commutes with d; the TRiSK R and C-grid average weights in 2D),
    convergence rates for every degree pair in 2D, fixed-argument assembly,
    the ``BoundaryValues`` policy and validation.
+``test_trisk.cpp``
+   TRiSK operators in 2D with both mappings, on periodic grids, box and
+   channel grids with every wall layout, a stretched box, a perturbed
+   periodic map and an annulus sector: R keeps mass and (metric weights)
+   spreads cell areas to cell areas, metric and combinatorial R agree with
+   dual vertices at the cell centres, PV compatibility
+   :math:`d_S W \tilde F = R\, d_T \tilde F` and antisymmetry of W,
+   combinatorial R and W against :math:`\tilde 1 \wedge` of
+   ``WhitneyCup``, combinatorial Phi against ``AdjointCup``, Phi integrating
+   to the pairing, the kinetic energy (non-negative, its sum, exact
+   Jacobian), the mass flux as the derivative of the kinetic energy for the
+   diagonal and Galerkin stars, constant depths, the PV helper and
+   validation.
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,

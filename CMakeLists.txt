@@ -99,6 +99,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/multi_operator.cpp
     src/operators/velocity_gradient.cpp
     src/operators/trace.cpp
+    src/operators/trisk.cpp
     src/operators/wedge.cpp
     src/solvers/common.cpp
     src/solvers/linear_solver.cpp
@@ -119,6 +120,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/metric_averaged.cpp
     src/stag/boundary_star.cpp
     src/stag/topology.cpp
+    src/stag/trisk.cpp
     src/stag/analytic_geometry.cpp
     src/stag/grid_mapped_geometry.cpp
     src/stag/polynomial_geometry.cpp

@@ -18,6 +18,11 @@ namespace declib::detail {
 // forms of one orientation and degree (see galerkin_star()).
 enum class GalerkinProxy { None, OneForm, Flux };
 
+// The proxy a tensor material acts on in the star of `degree`-forms of the
+// given orientation in n dimensions (None for no material or a scalar one).
+// Throws TypeError when the tensor's reading does not apply to that star.
+GalerkinProxy material_proxy(int degree, bool straight, int n, const Material* material);
+
 // The columns of a dual-sourced Galerkin star that read natural boundary
 // data: y[rows[e]] += vals[e] * x_local[cols[e]], with `rows` global
 // indices of the range and `cols` indices into the ghosted local vector of

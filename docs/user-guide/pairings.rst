@@ -396,6 +396,12 @@ matrix :math:`M_\partial`; the opposite direction is
        :math:`p` and :math:`q` of each face cell; the diagonal star on
        orthogonal grids, exact for uniform fields on affine faces
 
+The summation-by-parts variant of the high-order star and the collocation
+star have boundary stars of their own, the face versions of their mass
+stars on the reference grid of the face (see :ref:`sbp-hodge-star` and
+:ref:`collocation-hodge-star`); every degree is sparse there, the top one
+included.
+
 The other cases (the top boundary degree :math:`k = n-1` for every scheme,
 0-forms for the discrete geometric and metric-averaged schemes, and so every
 2D boundary star of those two) are the diagonal ratio above on any geometry.

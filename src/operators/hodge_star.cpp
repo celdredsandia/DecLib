@@ -137,22 +137,10 @@ std::shared_ptr<const detail::HighOrderStar> high_order_star(const FormSpace& do
     return std::make_shared<const detail::HighOrderStar>(std::move(op));
 }
 
-// The proxy a tensor material acts on in the Galerkin star of
-// forms of type t (TypeError if it does not apply).
+// The proxy a tensor material acts on in the star of forms of type t.
 detail::GalerkinProxy galerkin_proxy(const FormType& t, int n, const Material* material)
 {
-    if (!material || !material->is_tensor()) return detail::GalerkinProxy::None;
-    // The pair's straight form has degree k (straight source) or n - k; the
-    // reading names the degree whose proxy the tensor acts on.
-    const bool straight = t.orientation == Orientation::Straight;
-    const int ds = straight ? t.degree : n - t.degree;
-    const bool one = material->reading() == FieldKind::OneForm;
-    if (ds != (one ? 1 : n - 1))
-        throw TypeError("HodgeStar: a tensor read as " + std::string(one ? "a 1-form" : "an (n-1)-form") +
-                        " does not apply to the star of " + std::to_string(t.degree) +
-                        "-forms of this orientation; use a scalar coefficient");
-    // A straight source is the form of the reading; a twisted source is its star.
-    return straight == one ? detail::GalerkinProxy::OneForm : detail::GalerkinProxy::Flux;
+    return detail::material_proxy(t.degree, t.orientation == Orientation::Straight, n, material);
 }
 
 // The matrix of a Galerkin, discrete geometric or metric-averaged star from
@@ -168,7 +156,7 @@ Mat cell_scheme_matrix(const FormSpace& from, const FormSpace& to, const HodgeOp
     const int n = from.manifold().dimension();
     if (o.scheme == HodgeScheme::Collocation)
         return detail::collocation_star(from.dm(), to.dm(), G, t.degree, t.bundle.rank(), o.effective_order(),
-                                        o.metric_stencil, material, type, row_signs);
+                                        o.metric_stencil, material, galerkin_proxy(t, n, material), type, row_signs);
     if (o.scheme == HodgeScheme::MetricAveraged)
         return detail::metric_averaged_star(from.dm(), to.dm(), G, from.cells().complex, t.degree, t.bundle.rank(),
                                             material, galerkin_proxy(t, n, material), type, row_signs);
@@ -410,7 +398,7 @@ HodgeStar::HodgeStar(SpacePtr domain, HodgeOptions options, MaterialPtr material
             if (options_.sparse_from[static_cast<std::size_t>(ks)] == Complex::Dual)
                 throw TypeError("HodgeStar: the collocation scheme carries the metric on the primal complex only "
                                 "(sparse_from must not be Complex::Dual)");
-        detail::check_collocation(domain_->dm(), G, order, options_.metric_stencil, material_.get());
+        detail::check_collocation(domain_->dm(), G, order);
     }
     const bool high = !options_.is_diagonal() && !galerkin;
     // A full tensor couples the axes; the diagonal star takes it where it is

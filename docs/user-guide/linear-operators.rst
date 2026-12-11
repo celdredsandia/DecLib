@@ -534,8 +534,19 @@ it is diagonal, and loses nothing. Maps that are not orthogonal throw too, and s
 polynomial geometries (never orthogonal): their off-diagonal metric terms
 are the cross terms of the collocation star
 (:ref:`collocation-hodge-star`), whose ``Mass`` variant is this star on
-rectilinear grids and orthogonal maps and whose ``CrossPaired`` variant
-turns it into a star between cell integrals (periodic axes only so far).
+rectilinear grids and orthogonal maps, walls included. Use that scheme for
+maps that are not orthogonal and for materials (scalar or tensor), which
+this variant does not take.
+
+**The cross-paired reading.** The star is a mass matrix :math:`M = P^T S`
+with :math:`P` the metric-free pairing of the point maps (:math:`S` along
+the axes a cell spans, the norms and :math:`\tilde S` along the others).
+:math:`S = P^{-T} M` maps cell integrals to dual cell integrals at the
+order of the stencils, and :math:`M` applied to cell integrals gives the
+norm-weighted values described above, :math:`P^T` applied to dual cell
+integrals. The collocation star's ``CrossPaired`` variant is that
+:math:`S`, with the pairing as :cpp:class:`declib::CrossPairing`; see
+:doc:`../theory/hodge-star-constructions`.
 
 **Accuracy.** Measured on bounded grids (``tests/test_sbp_star.cpp``, max
 norm, relative errors, two grids from 16 or 18 cells per axis):
@@ -1451,6 +1462,32 @@ multiply" and "multiply, then interpolate", which makes :math:`T` and
 :math:`M` symmetric). Degrees 0 and :math:`n` have no cross terms, and
 :math:`M_0` is diagonal.
 
+Two other **metric stencils** are positive definite by construction. With
+:math:`E_A` the map that brings all :math:`m` components to the points of
+component :math:`A` (its own untouched, the others by :math:`I_{AB}`):
+
+.. math::
+
+   \text{Collocated:}\quad H T = \frac1m \sum_A E_A^T H_A\, \kappa(x_A)\, E_A,
+   \qquad
+   \text{Split:}\quad \kappa = \tfrac1m \operatorname{diag}(s) + \kappa_r,\;
+   s_A = 1/(\kappa^{-1})_{AA},
+
+where ``Split`` applies the diagonal part at each component's own points (as
+``Averaged`` does) and the rest :math:`\kappa_r` as ``Collocated`` does.
+Each term of ``Collocated`` is positive semidefinite, since :math:`\kappa`
+is positive definite at every point, and the terms share no null vector;
+:math:`\kappa_r` is positive semidefinite because
+:math:`\kappa^{-1} \le m \operatorname{diag}(\kappa^{-1})`. The library
+assembles each row of both from the rows of the interpolations, using that
+they are adjoint in the norms (:math:`H_A I_{AB} = (H_B I_{BA})^T`). Both
+interpolate the diagonal blocks too, also on rectilinear grids, where they
+are no longer the summation-by-parts star; ``Collocated`` damps the
+highest grid modes (on a Cartesian grid the smallest eigenvalue of
+:math:`T` is :math:`1/m`), ``Split`` much less. They have the same
+stencil, so their matrices have the entries per row of ``Averaged`` with
+cross terms.
+
 .. figure:: figures/collocation-stencil.svg
    :alt: The points of the two components of a 1-form in 2D, the deconvolution along an edge and the 16 points of a cross term.
 
@@ -1534,14 +1571,15 @@ valid map. With cross terms, ``Averaged`` is positive definite on moderately
 skewed grids but not by construction, so ``HodgeStar::create()`` runs the
 check of the metric-averaged star on :math:`M` (strict diagonal dominance of
 the scaled matrix, else a Lanczos estimate of its smallest eigenvalue above
-:math:`10^{-3}`) and throws ``TypeError`` when it fails; the Galerkin star
-(``HodgeOptions::mgd``) builds on such grids. The margin is wide: a shear
+:math:`10^{-3}`) and throws ``TypeError`` when it fails, pointing to the other two stencils. The margin is wide: a shear
 whose slope swings between :math:`\pm 2\pi a` along the grid (8 cells per
 axis) builds at :math:`a = 0.3` (grid lines 28 degrees apart) and is refused
 from :math:`a` between 0.8 and 1 in 2D and from :math:`a = 0.4` in 3D; finer
 grids tolerate more.
-``MetricStencil::Collocated``, positive definite on every valid map, is not
-implemented yet and throws.
+``MetricStencil::Collocated`` and ``MetricStencil::Split`` need no check:
+on the shear with :math:`a = 1.5` (2D) and :math:`a = 1` (3D), where
+``Averaged`` is refused, their scaled mass matrices have smallest
+eigenvalues near :math:`9 \cdot 10^{-3}` and :math:`8 \cdot 10^{-4}`.
 
 **Geometries and sizes.** Rectilinear geometries and every structured mapped
 geometry with reference-centre dual vertices (barycentric dual vertices
@@ -1557,8 +1595,15 @@ cross terms 5 (9) per spanned axis as a tensor product.
 **Materials.** A scalar coefficient multiplies :math:`\kappa` at the points
 (a piecewise-constant one, :cpp:func:`declib::Material::from_cells`, as the
 mean of the primal cells that meet at the point); the inverse direction
-inverts the star of the reciprocal material. A smooth coefficient keeps the
-order. Tensor materials are not implemented yet and throw.
+inverts the star of the reciprocal material. Diagonal and full tensors act on
+the proxy of their reading as for the metric-averaged star,
+:math:`\kappa = J^{-1} K J^{-T} \det J` on 1-form proxies and
+:math:`J^T K J/\det J` on fluxes (a diagonal tensor along the grid lines on
+an orthogonal map), and add cross terms on every geometry when they are
+full. On the reference box with the pulled-back tensor of an affine map
+every stencil and both variants reproduce the star of the image to
+round-off (``tests/test_collocation_metric.cpp``). Smooth coefficients keep
+the order.
 
 .. _collocation-walls:
 
@@ -1672,7 +1717,7 @@ unless noted):
      - 5.76-5.94
    * - Same in 3D (12 to 24 cells, pre-asymptotic)
      - 3.55-3.93
-     - not run
+     - 5.30 (1-forms, ``DISABLED_Rates3D``)
    * - Same with a smooth scalar material, 1D and 2D
      - 3.63-3.96
      - 5.70-5.93
@@ -1694,6 +1739,102 @@ unless noted):
    * - Maxwell eigenvalue :math:`4\pi^2` of :math:`d^T M_2 d\, u = \lambda M_1 u` in 2D (8 to 16 to 32 and 10 to 20 to 40 cells)
      - 3.89, 3.98
      - 5.80, 5.95
+
+The three metric stencils side by side (``tests/test_collocation_metric.cpp``,
+2D 1-forms, both directions, the same map; errors at the finer grid, then
+the rate; 3D from its ``DISABLED_Rates3D`` test, 12 to 24 cells):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 22 22 22
+
+   * - Problem
+     - ``Averaged``
+     - ``Collocated``
+     - ``Split``
+   * - Star, periodic, order 4
+     - 1.4-1.7e-4, 3.85-3.86
+     - 2.7-2.8e-4, 3.89-3.92
+     - 1.6-1.8e-4, 3.86-3.93
+   * - Star, periodic, order 6
+     - 7.9-8.1e-7, 5.76-5.88
+     - 1.1-1.2e-6, 5.83
+     - 6.8-7.1e-7, 5.84-5.88
+   * - Star with walls, order 4 (16 to 32 cells)
+     - 0.8-1.0e-2, 1.99-2.18
+     - 1.0-2.4e-2, 1.86-1.95
+     - 0.5-1.1e-2, 1.71-2.03
+   * - Star with walls, order 6 (24 to 48 cells)
+     - 1.2-2.2e-3, 2.83-2.85
+     - 1.0-1.3e-3, 2.96-3.11
+     - 0.9-1.7e-3, 2.89-2.92
+   * - Star with a smooth full tensor, periodic, order 4 / order 6 (16 to 32 and 32 to 64 cells)
+     - 2.1e-4, 3.61 / 2.9e-7, 5.85
+     - 2.5e-4, 3.85 / 2.4e-7, 5.93
+     - 1.6e-4, 3.79 / 2.6e-7, 5.72
+   * - :math:`(\Delta + 1) u = f`, periodic, order 4 / order 6
+     - see above
+     - 4.5e-4, 3.95 / 1.2e-6, 5.83
+     - 3.0e-4, 3.97 / 6.8e-7, 5.87
+   * - 3D star, periodic, order 4: 1-forms, 2-forms
+     - 4.9e-4, 3.77; 6.7e-4, 3.74
+     - 1.0e-3, 3.82; 1.1e-3, 3.56
+     - 7.6e-4, 3.83; 7.5e-4, 3.67
+   * - 3D star, periodic, order 6, 1-forms
+     - 5.1e-5, 5.30
+     - 8.3e-5, 5.50
+     - 6.7e-5, 5.49
+   * - 3D star with walls, order 4: 1-forms, 2-forms
+     - 1.3e-2, 1.93; 1.5e-2, 1.99
+     - 2.3e-2, 1.84; 1.8e-2, 2.00
+     - 1.6e-2, 1.73; 1.1e-2, 2.17
+
+``Split`` matches ``Averaged`` (within about a third either way) and
+``Collocated`` is about twice as large on periodic grids, from its damping;
+at walls the three are close. ``Averaged`` stays the default: it is the
+summation-by-parts star without cross terms and the smallest stencil.
+
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with collocation
+options is, on each boundary face :math:`F`, the mass form
+:math:`G_F^T H_F T_F G_F` of the star above with :math:`F` as an
+:math:`(n-1)`-dimensional grid of its own: the maps :math:`S` of the tables
+along the tangential axes the boundary cell spans, the vertex norm along the
+others, and the coefficients :math:`\kappa = \sqrt{g_F}\,(g_F^{-1})^{(k)}`
+of the surface metric :math:`g_F = J_F^T J_F` at the staggered points of the
+face, joined by the metric stencil of the options. It is summed over the
+faces a cell lies in, sparse, symmetric and positive definite from
+primal-hosted boundary forms, and the dual-hosted direction is its inverse
+(CG with Jacobi). In 1D it is the diagonal ratio of the measures. Both
+variants give this mass form, so its dual cochains are pairing-weighted
+values, the natural data the ``Mass`` variant reads. Without cross terms it
+equals the ``Sbp`` boundary star entry by entry
+(``tests/test_collocation_boundary.cpp``, rectilinear grids and orthogonal
+maps, both layouts, 2D and 3D). On a 2D map with curved sides the perimeter
+:math:`\langle 1, \star_\partial 1\rangle_\partial` and the boundary energy
+of the de Rham map of a smooth function converge to their Gauss quadratures
+at
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Layout, order
+     - Perimeter
+     - Energy
+   * - ``UniformPrimal``, 4
+     - 4.97
+     - 4.43
+   * - ``UniformPrimal``, 6
+     - 6.76
+     - 6.03
+   * - ``UniformDual``, 4
+     - 4.72
+     - 6.14
+   * - ``UniformDual``, 6
+     - 6.79
+     - 5.77
+
+(the three stencils agree in 2D, where a face carries one component).
 
 .. code-block:: cpp
 

@@ -25,6 +25,8 @@ add_executable(declib_tests
   test_mgd_cross.cpp
   test_mgd_fast_paths.cpp
   test_collocation_star.cpp
+  test_collocation_metric.cpp
+  test_collocation_boundary.cpp
   test_discrete_geometric_star.cpp
   test_metric_averaged_star.cpp
   test_tensor_material.cpp
@@ -46,6 +48,7 @@ add_executable(declib_tests
   test_inflow.cpp
   test_wedge.cpp
   test_adjoint_cup.cpp
+    test_trisk.cpp
     test_whitney_cup.cpp
   test_boundary.cpp
   test_nonlinear.cpp

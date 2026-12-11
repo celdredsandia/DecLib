@@ -185,6 +185,41 @@ TEST(Contract, WhitneyCupProducts)
             }
 }
 
+TEST(Contract, TriskOperators)
+{
+    for (const auto& m : mappings)
+        for (const auto& [periodic, layout] : test::grid_kinds) {
+            const auto M = test::make_manifold(2, 8, periodic, m, 1, PETSC_COMM_WORLD, 1, layout);
+            const auto S1 = M->space(1, Orientation::Straight);
+            const auto T1 = M->space(1, Orientation::Twisted);
+            const auto T2 = M->space(2, Orientation::Twisted);
+            for (TriskWeights w : {TriskWeights::Combinatorial, TriskWeights::Metric}) {
+                const std::string ws = w == TriskWeights::Metric ? " metric" : " combinatorial";
+                check_linear_contract(TriskR::create(T2, w), label(2, m, periodic, "trisk R" + ws));
+                check_linear_contract(TriskW::create(T1, w), label(2, m, periodic, "trisk W" + ws));
+            }
+            const Form u = test::random_form(S1);
+            const Form y = test::random_form(T1);
+            const Form h = test::random_form(T2);
+            for (PhiScheme p : {PhiScheme::Combinatorial, PhiScheme::Metric}) {
+                const std::string ps = p == PhiScheme::Metric ? " metric" : " combinatorial";
+                const auto Phi = TriskPhi::create(S1, p);
+                check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
+                check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+                for (bool galerkin : {false, true}) {
+                    const OpPtr star = galerkin ? OpPtr(HodgeStar::create(S1, HodgeOptions::galerkin())) : nullptr;
+                    const std::string what = ps + (galerkin ? " galerkin star" : "");
+                    test::check_nonlinear_contract(*KineticEnergy::create(S1, p, star), u,
+                                                   label(2, m, periodic, "kinetic energy" + what));
+                    const auto F = MassFlux::create(S1, p, star);
+                    check_linear_contract(F->fix_left(h), label(2, m, periodic, "mass flux fix_left" + what));
+                    check_linear_contract(F->fix_right(u), label(2, m, periodic, "mass flux fix_right" + what));
+                    test::check_multi_contract(F->jacobian(h, u), label(2, m, periodic, "mass flux Jacobian" + what));
+                }
+            }
+        }
+}
+
 TEST(Contract, InteriorProducts)
 {
     for (int n = 1; n <= 3; ++n)
@@ -694,6 +729,7 @@ TEST(Contract, CollocationHodgeStars)
     // neither assemblable), with and without a scalar material, the
     // codifferential and Hodge Laplacian built from them, a bundle-valued
     // star and the cross pairing (assembled). 3D at order 4, the stars only.
+    // Then the other metric stencils with tensor materials.
     const auto coef = [](std::span<const Real> x, std::span<Real> v) {
         Real s = 2;
         for (std::size_t a = 0; a < x.size(); ++a) s += 0.5 * std::sin(2 * test::pi * x[a] + 0.3 * a);
@@ -794,9 +830,71 @@ TEST(Contract, CollocationHodgeStars)
                                 check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
                                 if (v == CollocationVariant::CrossPaired && V->cells().complex == Complex::Primal)
                                     check_linear_contract(HodgeStar::create(V, h)->cross_pairing(), L("cross_pairing"));
+                                // The boundary star (both hosts), 2D.
+                                if (n == 2 && k < n) {
+                                    const auto Bs = BoundaryHodgeStar::create(V->boundary_space(), h);
+                                    test::ContractOptions bc;
+                                    bc.assembled = V->cells().complex == Complex::Primal;
+                                    bc.tol = bc.assembled ? 1e-11 : 1e-8;
+                                    check_linear_contract(Bs, L("boundary star"), bc);
+                                }
                             }
                     }
                 }
+    // The Collocated and Split metric stencils on the perturbed periodic map
+    // (2D at orders 4 and 6, 3D at order 4), both variants: the stars, with a
+    // smooth full tensor on 1-forms (or 2-forms in 3D, the flux reading), and
+    // the Hodge Laplacian (2D).
+    for (int n = 2; n <= 3; ++n)
+        for (int order : {4, 6}) {
+            if (n == 3 && order == 6) continue;
+            const auto& m = GridMapping::straight_on_primal();
+            const int sw = order / 2 - 1;
+            const PetscInt N = std::max<PetscInt>(order, std::min(size, 2) * sw);
+            const test::mapped::Perturbed pm{n, 0.06};
+            const auto M = test::mapped::analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                o.map = pm.map();
+                o.jacobian = pm.jacobian();
+            }, {N, N, N}, m, sw);
+            const int nt = n * (n + 1) / 2;
+            const auto tensor = [n](std::span<const Real> x, std::span<Real> v) {
+                const Real s = 0.3 * std::sin(2 * test::pi * x[0]);
+                std::size_t c = 0;
+                for (int a = 0; a < n; ++a)
+                    for (int b = a; b < n; ++b) v[c++] = a == b ? 2 + s + 0.2 * a : 0.1 * (a + b) * std::cos(2 * test::pi * x[1]);
+            };
+            for (auto st : {MetricStencil::Collocated, MetricStencil::Split})
+                for (auto v : {CollocationVariant::Mass, CollocationVariant::CrossPaired}) {
+                    const HodgeOptions h = HodgeOptions::collocation(order, v, st);
+                    const std::string name = std::string("collocation") + std::to_string(order) +
+                                             (st == MetricStencil::Collocated ? " collocated" : " split") +
+                                             (v == CollocationVariant::Mass ? " mass" : " cross");
+                    for (int k = 0; k <= n; ++k)
+                        for (Orientation o : orientations) {
+                            const auto V = M->space(k, o);
+                            const auto L = [&](const char* op) { return label(n, m, true, kname(op, k, o) + " " + name); };
+                            const auto S = HodgeStar::create(V, h);
+                            test::ContractOptions c;
+                            c.assembled = S->is_sparse();
+                            c.tol = S->is_sparse() ? 1e-11 : 1e-8;
+                            check_linear_contract(S, L("star"), c);
+                            const int ds = o == Orientation::Straight ? k : n - k;
+                            if (ds == n - 1 && n - 1 >= 1) {
+                                MaterialOptions mo;
+                                mo.reading = FieldKind::NMinusOneForm;
+                                const auto K = Material::from_function(M->geometry_ptr(), tensor, nt, mo);
+                                const auto SK = HodgeStar::create(V, h, K);
+                                c.assembled = SK->is_sparse();
+                                check_linear_contract(SK, L("tensor star"), c);
+                            }
+                            if (n == 3) continue;
+                            test::ContractOptions solve;
+                            solve.assembled = false;
+                            solve.tol = 1e-8;
+                            check_linear_contract(hodge_laplacian(V, h), L("hodge_laplacian"), solve);
+                        }
+                }
+        }
 }
 
 TEST(Contract, DiscreteGeometricHodgeStars)

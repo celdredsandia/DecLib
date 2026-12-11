@@ -98,6 +98,27 @@ def test_frozen_products(n):
             check_linear(w.fix_right(random_form(Tl, 11)))
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_operators(mapping, boundary):
+    M = manifold(2, 6, boundary=boundary, mapping=mapping)
+    S1, T1, T2 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(2, dl.Orientation.TWISTED))
+    for w in dl.TriskWeights:
+        check_linear(dl.TriskR(T2, w))
+        check_linear(dl.TriskW(T1, w))
+    u, y, h = random_form(S1, 4), random_form(T1, 5), random_form(T2, 6)
+    for p in dl.PhiScheme:
+        Phi = dl.TriskPhi(S1, p)
+        check_linear(Phi.fix_left(u))
+        check_linear(Phi.fix_right(y))
+        F = dl.MassFlux(S1, p)
+        check_linear(F.fix_left(h))
+        check_linear(F.fix_right(u))
+        K = dl.KineticEnergy(S1, p)
+        check_linear(K.jacobian(u))
+
+
 def test_is_identity():
     V = manifold(2, 4).space(1, dl.Orientation.STRAIGHT)
     I = dl.identity(V)

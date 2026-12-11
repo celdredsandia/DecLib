@@ -77,12 +77,16 @@ Implemented and tested on CPU (OpenMP backend):
   rectilinear grids and orthogonal maps (`CollocationVariant::Mass`), and a
   metric-free pairing of deconvolutions, inverted by a fixed polynomial,
   turns it into a star between cell integrals on both complexes that is
-  symmetric in that pairing (`CollocationVariant::CrossPaired`); scalar
-  materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
+  symmetric in that pairing (`CollocationVariant::CrossPaired`); three
+  metric stencils (`MetricStencil::Averaged` with a positivity check,
+  `Collocated` and `Split`, positive definite on every valid map); scalar,
+  diagonal and full tensor materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
   eigenvalues on skewed periodic maps. Walls on both uniform layouts: the
   summation-by-parts closures (wall rows of order 2 and 3, Neumann problems
   3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the
-  natural data of its result, edges and corners of the box included.
+  natural data of its result, edges and corners of the box included. A
+  boundary star (face mass matrices with the surface metric) and a
+  comparison with the MGD stars on the theory page.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive
@@ -135,6 +139,12 @@ Implemented and tested on CPU (OpenMP backend):
   (`WhitneyCup`: exact Leibniz, Frobenius and graded commutativity; the
   TRiSK R and C-grid average as `1 ∧ x`); dual-hosted results carry trace
   values on the extended boundary cells.
+- TRiSK operators on 2D structured grids (either grid mapping, walls,
+  rectilinear and mapped geometries): `TriskR` (combinatorial or metric
+  weights, mass preserving), `TriskW` derived from R (exact PV compatibility
+  and antisymmetry, half and quarter cells at walls), the kinetic energy
+  product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
+  for every Hodge star, and the potential vorticity helper.
 - The extrusion interior product of Mullen et al. (2011) with centered,
   upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
