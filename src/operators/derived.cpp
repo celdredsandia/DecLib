@@ -530,7 +530,10 @@ public:
     // scheme has one, else the reconstruction frozen at alpha).
     OpPtr jacobian(const Form& alpha) const override
     {
-        const OpPtr lin = ik_->has_exact_jacobian_right() ? ik_->exact_jacobian_right(*X_, alpha)
+        // derivative_in_form(), not exact_jacobian_right(): like linearization() it
+        // reads the exterior values and traces of alpha, which set how the cut cells
+        // are read (for schemes linear in the form it is linearization()).
+        const OpPtr lin = ik_->has_exact_jacobian_right() ? ik_->derivative_in_form(*X_, alpha)
                                                           : ik_->linearization(*X_, alpha);
         return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * lin;
     }
@@ -600,7 +603,8 @@ public:
     {
         // The exact derivative in the form where the scheme has one (unless
         // picard), else the frozen reconstruction.
-        op_ = (!picard && ik1->has_exact_jacobian_right() ? ik1->exact_jacobian_right(X, da_)
+        // derivative_in_form() reads the exterior values of d alpha like linearization().
+        op_ = (!picard && ik1->has_exact_jacobian_right() ? ik1->derivative_in_form(X, da_)
                                                           : ik1->linearization(X, da_)) *
               dnode_->jacobian(alpha);
     }

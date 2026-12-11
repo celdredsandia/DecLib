@@ -30,7 +30,7 @@ std::shared_ptr<const ExtrusionScheme> spec_scheme(const std::string& spec, int 
 // The differentiable rules (fixed epsilon), and the piecewise-smooth ones.
 const char* const smooth_specs[] = {
     "weno:3:jiang_shu:eps=1e-6", "weno:5:jiang_shu:eps=1e-6", "weno:5:mapped:eps=1e-6",
-    "weno:5:z:eps=1e-6",         "weno:5:z_plus:eps=1e-6",    "weno:7:z:eps=1e-6",
+    "weno:5:z:eps=1e-6",         "weno:5:z_plus:eps=1e-6",    "weno:7:z:eps=1e-6",  "weno:7:z_plus:eps=1e-6",
     "weno:6:central_upwind:eps=1e-6", "teno:5:smooth:eps=1e-6", "teno:6:smooth:eps=1e-6",
     "teno:8:smooth:eps=1e-6",    "ao:weno_ao:eps=1e-6",       "ao:cweno_z:eps=1e-6",
     "ao:weno_zq:eps=1e-6",       "ao:multi_resolution:eps=1e-6"};
