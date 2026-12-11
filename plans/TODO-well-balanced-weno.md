@@ -622,7 +622,7 @@ adds its results to `FINDINGS.md`:
    times a plain apply.
 3. **Centered faces of order 4 and 6**, with the centered reconstructions
    of those orders (N.4); perturbation convergence in the study. **Done**
-   (pull request #PRNUM): `ExtrusionOptions::centered_order` (2, 4, 6;
+   (pull request #114): `ExtrusionOptions::centered_order` (2, 4, 6;
    `ExtrusionScheme::centered(velocity_order, order)`, pencils only, the
    order drops to 2 within one or two cells of a wall) and
    `ReferenceState::face_order`. Findings (`FINDINGS.md` section 3): on
