@@ -221,7 +221,10 @@ machines with fewer cores.
    (periodic at the order, walls at 2 and 3) and of :math:`(\Delta + 1)u = f`;
    every stencil and both variants with the pulled-back tensor of an affine
    map equal to the star of its image (periodic and walls, both orientations
-   and readings); smooth full and diagonal tensors at the order. A disabled
+   and readings); smooth full and diagonal tensors at the order; the factored
+   mass matrix (``mass_apply``, its transpose, with and without the row signs,
+   and its diagonal) equal to the assembled one for every stencil and degree,
+   periodic and with walls. A disabled
    test (``CollocationMetric.DISABLED_Rates3D``, run with
    ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs, and
    another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
