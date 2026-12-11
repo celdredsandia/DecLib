@@ -71,13 +71,25 @@ void check_collocation(DM dm, const Geometry& geometry, int order);
 // the box into the cells beyond those walls of the local vector; P^T reads
 // the same values.
 //
-// Assembled with global COO indices, rows owned by this rank. Collective.
+// G, T and the S~ pieces are assembled with global COO indices, rows owned
+// by this rank, and held as Kokkos matrices; M = G^T (H T) G and R = T G
+// are applied factored (one product each), never assembled except by
+// mass(). The positivity check runs on the factored M (diagonal dominance
+// of |G|^T |H T| |G|, else a Lanczos estimate). Collective.
 // Throws TypeError as check_collocation(), and when M of the Averaged
 // stencil with cross terms fails the positivity check of the metric-averaged
 // star.
 class CollocationOperators {
 public:
-    enum Parts : unsigned { MassOnly = 0, Forward = 1, Pairing = 2 };
+    // MassOnly (or the Mass bit): the factored mass matrix; Forward: the
+    // forward cross-paired star; Pairing: the cross pairing.
+    enum Parts : unsigned { MassOnly = 0, Forward = 1, Pairing = 2, Mass = 4 };
+    // Whether these operators hold every part of `parts`.
+    [[nodiscard]] bool has(unsigned parts) const noexcept
+    {
+        const unsigned want = parts == MassOnly ? Mass : parts;
+        return (parts_ & want) == want;
+    }
 
     CollocationOperators(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
                          const Material* material, GalerkinProxy proxy, unsigned parts);
@@ -87,8 +99,15 @@ public:
 
     // The mass-form star: s M (rows in the layout of ydm, columns of xdm,
     // s = complement_sign of the cell axes, the sign of the diagonal star),
-    // or the symmetric M without `row_signs`. The caller owns it.
+    // or the symmetric M without `row_signs`, assembled by MatPtAP on each
+    // call. The caller owns it.
     [[nodiscard]] Mat mass(MatType type, bool row_signs) const;
+    // y = s M x (or M x, or the transpose M s y), factored: G, then H T, then
+    // G^T, without assembling M (2 to 25 times faster in 3D, the most for
+    // 2-forms at order 6). x and y global vectors of xdm / ydm.
+    void mass_apply(Vec x, Vec y, bool row_signs, bool transpose) const;
+    // The diagonal of s M (or M) into d (a global vector).
+    void mass_diagonal(Vec d, bool row_signs) const;
 
     // y = s star x (Parts::Forward): x and y global vectors; the values on
     // the extended dual boundary cells go to the ghosted local vector
@@ -111,7 +130,7 @@ public:
 
 private:
     std::unique_ptr<Impl> impl_;
-    Mat mass_ = nullptr;
+    unsigned parts_ = 0;
     Mat pairing_ = nullptr;
     GalerkinBoundary boundary_;
 };
