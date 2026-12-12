@@ -1613,6 +1613,12 @@ class ExtrusionScheme:
     centered_order : int
         Order of :attr:`Reconstruction.CENTERED`: 2, 4 or 6 (above 2 pencil stencils only). See
         :cpp:member:`declib::ExtrusionOptions::centered_order`.
+    geometric_carrier : bool
+        On a mapped geometry, reconstruct the physical densities of scalar :math:`n`-forms (cell value over
+        the cell integral of 1) and move them with the physical flux, so that a uniform density under a
+        discretely divergence-free flux is steady to round-off for every rule. Changes nothing on
+        rectilinear geometries or for lower degrees. See
+        :cpp:member:`declib::ExtrusionOptions::geometric_carrier`.
     """
 
     def __init__(self, reconstruction: Reconstruction = Reconstruction.CENTERED,
@@ -1622,7 +1628,7 @@ class ExtrusionScheme:
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
                  ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
                  recon: ReconstructionOptions | None = None, indicators: IndicatorSpace = IndicatorSpace.AUTO,
-                 centered_order: int = 2):
+                 centered_order: int = 2, geometric_carrier: bool = False):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if centered_order not in (2, 4, 6):
@@ -1682,6 +1688,7 @@ class ExtrusionScheme:
             raise ValueError("venkatakrishnan_k applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
         self.stencil = stencil
         self.indicators = indicators
+        self.geometric_carrier = bool(geometric_carrier)
         self.centered_order = centered_order
         self.reconstruction = reconstruction
         self.recon = recon
@@ -1705,8 +1712,9 @@ class ExtrusionScheme:
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
-        , ``-block``, ``-directional`` or ``-sector`` for block stencils and ``-reference-indicators`` or
-        ``-physical-indicators`` for an explicit :class:`IndicatorSpace`."""
+        , ``-block``, ``-directional`` or ``-sector`` for block stencils, ``-reference-indicators`` or
+        ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and ``-geometric`` for the
+        geometric carrier."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
@@ -1718,6 +1726,8 @@ class ExtrusionScheme:
             suffix += "-" + self.stencil.value
         if self.indicators != IndicatorSpace.AUTO:
             suffix += "-" + self.indicators.value + "-indicators"
+        if self.geometric_carrier:
+            suffix += "-geometric"
         return "extrusion-" + self._recon_name() + suffix
 
     def _recon_name(self) -> str:
@@ -1755,7 +1765,7 @@ class ExtrusionScheme:
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
                 self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
-                self.ratio_relaxation, self.stencil.value + "/" + self.indicators.value)
+                self.ratio_relaxation, self.stencil.value + "/" + self.indicators.value, self.geometric_carrier)
 
     @property
     def stencil_width(self) -> int:

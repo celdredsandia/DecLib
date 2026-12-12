@@ -2534,7 +2534,63 @@ the blocks; about :math:`2 \cdot 10^{-5}` with physical ones, which read the
 drift of the state; :math:`2 \cdot 10^{-2}` for upwind). Smooth maps or a
 centered reconstruction are the choice where uniform states matter on
 vertex grids; a free-stream preserving reconstruction is listed in
-``TODO.md``.
+``TODO.md``. For densities (:math:`n`-forms) carried by a divergence-free
+flux, the geometric carrier below keeps uniform states for every rule.
+
+Uniform states on mapped grids: the geometric carrier
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the reference grid a uniform physical density :math:`c` has the reference
+densities :math:`c\,|c| / |\hat c| \approx c \det J`, which vary from cell to
+cell, while the flux conversion divides by :math:`\det J` at the face
+centre. The face value is therefore :math:`F` times :math:`c` times the
+ratio of the reconstructed :math:`\det J` to the one at the face, and
+:math:`d\, i_F \alpha` of a uniform :math:`\alpha` under a divergence-free
+:math:`F` is the reconstruction error of :math:`\det J`: second order for
+the centered rule, of the rule's order where the weights are linear, and
+:math:`O(1)` wherever the weights switch on the metric (on a degree-1
+"jittered" grid every upwind-biased rule loses the uniform state by 50 to
+200 percent).
+
+:cpp:member:`declib::ExtrusionOptions::geometric_carrier` (``geometric_carrier=True``
+in Python) treats the volume form as the carrier of the density: the scheme
+reconstructs the ratio of :math:`\alpha` to the cell integrals of 1, the
+physical density :math:`\sigma_c = \alpha_c / |c|` (exterior cells beyond
+walls too), and the carrier's face value is the :math:`\det J` the flux
+conversion divides by, so the face value is :math:`\hat\sigma_f` times the
+physical flux through the face: :math:`F` itself for a flux velocity, and
+:math:`\operatorname{adj} J\, X = \det J\, J^{-1} X` at the points of a vector
+velocity, integrated over the face with the velocity order. Every rule keeps
+a constant :math:`\sigma` exactly, so :math:`\alpha = c\,|c|` (``c`` times
+the de Rham map of 1) under a flux with :math:`dF = 0` is steady to
+round-off, and the face bound and ratio bounds act on the physical density.
+It applies to scalar :math:`n`-forms on mapped geometries; on rectilinear
+geometries and for lower degrees it changes nothing, and on forms with cut
+cells it is not implemented yet (``TypeError``). Supplied face values and
+limiters of an offset reference on a mapped geometry need it: their face
+values are physical densities.
+
+Measured in ``tests/well_balanced_study.cpp`` (mode ``uniform``, results in
+``tools/studies/well-balanced-weno/FINDINGS.md``): with the geometric
+carrier a uniform density under a divergence-free flux is kept to round-off
+(residuals 3e-16 to 7e-16) by every rule on a perturbed map, its degree-1
+interpolant and a terrain-following grid; without it the residual is a
+truncation error, 1e-2 (upwind) to 1e-4 (TENO6) on the terrain grid at 64
+cells. In transport of a smooth bump the carrier is 3 to 6 times more
+accurate for upwind, TENO6 and PPM (which otherwise treat the variation of
+det J as structure), 25 to 35 % for MC and MP5, and 5 to 20 % less accurate
+for WENO3/5. Turn it on for densities carried by a divergence-free flux on
+mapped grids; it costs nothing beyond a different table.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o = ExtrusionScheme::weno(5)->options();
+   o.geometric_carrier = true;
+   auto ip = InteriorProduct::create(F.space_ptr(), V, ExtrusionScheme::create(o));
+
+.. code-block:: python
+
+   ip = dl.InteriorProduct(F.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, geometric_carrier=True))
 
 Reference states
 ~~~~~~~~~~~~~~~~
@@ -2766,6 +2822,23 @@ lapse rates). The
 example ``examples/hydrostatic_balance.cpp`` (and ``.py``) shows both
 constructions of a discrete equilibrium: centre values with the inverse
 star, and a ratio reference with secant faces.
+
+**Mapped and terrain-following grids.** The balance condition is face by
+face, and on a mapped grid both densities' face values meet the same
+conversion of the velocity at each face, so the secant face ratios balance a
+rest state there too, with or without the geometric carrier (`Uniform
+states on mapped grids: the geometric carrier`_). Ratios do not depend on
+the measures, so ratio references (centered or supplied) mean the same
+thing on mapped grids; supplied face values of an offset reference are
+physical face densities and need the geometric carrier. Measured
+(``MappedReferences.AtmosphereAtRestOverAMountain``, the study's
+``mountain`` mode): the supplied secant face ratios balance a stably
+stratified atmosphere over a mountain on a terrain-following grid to
+round-off for every rule, with cells from centre values or the de Rham map
+and with or without the geometric carrier (both densities share each
+face's velocity conversion, so the face ratio does not see the map).
+Without the reference the residual is 1e-2 to 1e-3 of the gravity term and
+converges at first order from centre values.
 
 .. code-block:: cpp
 

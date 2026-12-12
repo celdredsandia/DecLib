@@ -1214,6 +1214,63 @@ TEST(Contract, CurvilinearInteriorProducts)
             }
 }
 
+TEST(Contract, GeometricCarrier)
+{
+    // ExtrusionOptions::geometric_carrier on curved maps (physical densities, physical fluxes): the frozen and
+    // linear interior products of scalar twisted n-forms, the derivative in X, the Lie derivative, and an
+    // offset reference with supplied faces and the positive bound, periodic and on a terrain-following box with
+    // walls, both velocity representations.
+    namespace mp = test::mapped;
+    auto geo = [](std::shared_ptr<const ExtrusionScheme> s, FaceBound bound = FaceBound::None) {
+        auto o = s->options();
+        o.geometric_carrier = true;
+        o.bound = bound;
+        return ExtrusionScheme::create(o);
+    };
+    for (int n = 2; n <= 3; ++n)
+        for (bool periodic : {true, false})
+            for (const auto& m : mappings) {
+                std::array<bool, 3> per{true, true, true};
+                if (!periodic) per[std::size_t(n - 1)] = false;
+                const auto M = mp::analytic_manifold(n, per, [&](auto& o) {
+                    if (periodic) {
+                        const mp::Perturbed P{n, Real(0.1)};
+                        o.map = P.map();
+                        o.jacobian = P.jacobian();
+                    } else {
+                        const mp::Terrain T{n};
+                        o.map = T.map();
+                        o.jacobian = T.jacobian();
+                    }
+                }, {6, 6, 6}, m, 3);
+                const auto V = M->space(n, Orientation::Twisted);
+                if (!periodic && V->cells().complex == Complex::Dual) continue;
+                for (bool flux : {true, false}) {
+                    const auto XS = flux ? M->space(n - 1, Orientation::Twisted)
+                                         : M->space(FormType{0, Orientation::Straight, Bundle::tangent(n)});
+                    const Form X = test::random_form(XS), a = test::random_form(V);
+                    const std::string base =
+                        "geometric " + label(n, m, periodic, std::string(flux ? "flux " : "vector ") + "i_X on n-forms");
+                    const auto c = InteriorProduct::create(XS, V, geo(ExtrusionScheme::centered(4)));
+                    check_linear_contract(c->fix_left(X), base + " centered fix_left");
+                    check_linear_contract(c->fix_right(a), base + " centered fix_right");
+                    const auto w = InteriorProduct::create(XS, V, geo(ExtrusionScheme::weno(5)));
+                    check_linear_contract(w->linearization(X, a), base + " weno5 linearization");
+                    check_linear_contract(w->approximate_jacobian_left(X, a), base + " weno5 derivative in X");
+                    Form ref = test::random_form(V);
+                    VecShift(ref.global_vec(), 3);
+                    Form faces = w->range()->zeros();
+                    faces.fill(1.5);
+                    const auto sup = InteriorProduct::create(XS, V, geo(ExtrusionScheme::weno(5), FaceBound::Positive),
+                                                             ReferenceState{&ref, ReferenceFace::Supplied, nullptr, &faces});
+                    check_linear_contract(sup->linearization(X, a), base + " positive supplied reference linearization");
+                    if (flux)
+                        test::check_nonlinear_contract(*LieDerivative::create(X, V, geo(ExtrusionScheme::weno(3))), a,
+                                                       base + " Lie derivative");
+                }
+            }
+}
+
 TEST(Contract, BundleOperators)
 {
     // The velocity gradient and Lie derivatives of tangent- and

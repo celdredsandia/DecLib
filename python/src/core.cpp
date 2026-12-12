@@ -627,9 +627,11 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
                                                       const std::string& sw = "sign", Real width = 0,
                                                       const std::string& bound = "none", Real kappa = 2,
                                                       const std::string& ratio = "local", Real band = 1,
-                                                      Real relaxation = 0.5, const std::string& stencil = "pencil")
+                                                      Real relaxation = 0.5, const std::string& stencil = "pencil",
+                                                      bool geometric = false)
 {
     ExtrusionScheme::Options o;
+    o.geometric_carrier = geometric;
     if (bound == "none") o.bound = FaceBound::None;
     else if (bound == "positive") o.bound = FaceBound::Positive;
     else throw py::value_error("unknown face bound " + bound);
@@ -1561,9 +1563,9 @@ PYBIND11_MODULE(_core, m)
     m.def(
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-           const std::string& stencil, const PyForm* carrier, Real lower, Real upper, const PyForm* reference,
+           const std::string& stencil, bool geometric, const PyForm* carrier, Real lower, Real upper, const PyForm* reference,
            const PyForm* reference_carrier, const PyForm* face_values, int face_order) {
-            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
+            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric);
             const auto ptr = [](const PyForm* f) { return f ? f->p : std::shared_ptr<Form>(); };
             ReferenceState rs;
             rs.form = reference ? reference->p.get() : nullptr;
@@ -1579,7 +1581,7 @@ PYBIND11_MODULE(_core, m)
         },
         py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
         py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
-        py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+        py::arg("stencil"), py::arg("geometric"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
         py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
         py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2);
     m.def("interior_representation", [](const PyBilinear& B) {
@@ -1820,14 +1822,14 @@ PYBIND11_MODULE(_core, m)
     });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                                const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-                               const std::string& stencil) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil)), {X.p});
+                               const std::string& stencil, bool geometric) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric)), {X.p});
     });
     // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
         .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                          const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& stencil,
-                         const std::string& fiber,
+                         bool geometric, const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
                          Real upper, const PyForm* reference, const PyForm* reference_carrier,
                          const PyForm* face_values, int face_order) {
@@ -1849,12 +1851,12 @@ PYBIND11_MODULE(_core, m)
             o.reference.face_values = faces.get();
             o.reference.face = faces ? ReferenceFace::Supplied : ReferenceFace::Centered;
             o.reference.face_order = face_order;
-            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric), o), X.p,
                          rho, car, ref, rcar, faces};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
              py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
-             py::arg("relax"), py::arg("stencil"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
+             py::arg("relax"), py::arg("stencil"), py::arg("geometric"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
              py::arg("order") = 2, py::arg("carrier") = nullptr,
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
              py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,

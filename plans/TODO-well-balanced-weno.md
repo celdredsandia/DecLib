@@ -650,6 +650,22 @@ adds its results to `FINDINGS.md`:
    reference), local bounds cost 2-11%.
 5. **Mapped grids and blocks:** the terrain-following tests, the ratio
    form on block stencils, the geometric carrier for uniform states.
+   **Mapped grids done** (pull request #124):
+   `ExtrusionOptions::geometric_carrier` (scalar `n`-forms on mapped
+   geometries: physical cell integrals of 1 as the densities' measures and
+   the physical flux, so the face value is the physical density times
+   `F`; no-op on rectilinear grids; cut cells throw) and the
+   terrain-following map in the tests. Supplied offset faces and
+   `FaceBound` with an offset reference need the carrier on mapped grids.
+   Findings (`FINDINGS.md` section 5): with the carrier uniform states are
+   kept to round-off by every rule and stencil on perturbed, degree-1 and
+   terrain-following grids (without it a truncation error, up to 1e-2 on
+   the terrain grid at 64 cells); transport is 3-6 times more accurate for
+   upwind, TENO6 and PPM and 5-20% less for WENO3/5; the supplied secant
+   ratio reference balances a stratified atmosphere over a mountain to
+   round-off for every rule, with or without the carrier. **The ratio
+   form on block stencils** waits for step 7a of the extrusion plan (pull
+   request #116, block mixing ratios) and follows as its own pull request.
 6. **Exact Jacobians and conclusions:** exact Jacobians with a reference,
    a fused kernel path if the measured cost asks for it, the docs
    comparison and recommendations, `TODO.md`; this file stays in the

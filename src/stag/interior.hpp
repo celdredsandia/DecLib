@@ -448,7 +448,8 @@ public:
     // Measure fields are ghosted local vectors owned by the geometry.
     InteriorKernel(IxGrid grid, std::vector<IxGroup> groups, DM xdm, DM adm, DM tdm, Vec mx, Vec ma, Vec mt,
                    std::shared_ptr<_p_Vec> jinv = nullptr, std::shared_ptr<_p_Vec> owned_mx = nullptr,
-                   const BlockTables* blocks = nullptr, std::vector<RtEntry> recon_tables = {});
+                   const BlockTables* blocks = nullptr, std::vector<RtEntry> recon_tables = {},
+                   std::shared_ptr<_p_Vec> owned_ma = nullptr);
 
     // out = i_X alpha, with the configured reconstruction. The exterior
     // values of X and of alpha are read where they are set and the flag is
@@ -565,6 +566,7 @@ private:
     std::shared_ptr<_p_Vec> jinv_; // the tables of IxGrid::jinv and jinve, or of mxe, or null
     std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
     std::shared_ptr<_p_Vec> ind_;      // the table of IxGrid::ind (local layout of alpha), or null
+    std::shared_ptr<_p_Vec> owned_ma_; // ma_ when the kernel made it (physical measures: geometric carrier)
     const Form* carrier_ = nullptr;
     IxReference reference_;
     struct BlockStore;
@@ -595,9 +597,15 @@ public:
 // directional WENO candidates. For kind ReconWeno, ReconTeno and
 // ReconAdaptive, `order` and `weights` (the rule and its parameters, the
 // candidate set, the adaptive-order scheme) choose the member of the family.
+// With `geometric` (the geometric carrier, ExtrusionOptions::geometric_carrier)
+// and alpha a scalar n-form on a mapped geometry, the densities are physical
+// (cell value over the cell integral of 1 in physical space, exterior cells
+// too) and the velocity carries the physical flux (flux velocities undivided
+// by det J, vector velocities through adj J = det J J^{-1}), so that a uniform
+// physical density moves with the flux exactly; elsewhere it changes nothing.
 InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& aspace, const FormSpace& tspace,
                                     int velocity, int kind, Real eps, int velocity_order,
                                     int upwind_switch = UpwindSign, Real switch_width = 0, int stencil = 0,
-                                    int order = 0, WeightParams weights = {});
+                                    int order = 0, WeightParams weights = {}, bool geometric = false);
 
 } // namespace declib::detail

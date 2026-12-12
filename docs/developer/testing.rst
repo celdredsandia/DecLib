@@ -429,6 +429,21 @@ machines with fewer cores.
    construction errors (degrees other than :math:`n`, cut cells, blocks).
    ``test_contract.cpp`` (``Contract.ReferenceStates``) holds the operator
    contracts of these limiters, with centered and supplied faces.
+``test_mapped_references.cpp``
+   The geometric carrier (``ExtrusionOptions::geometric_carrier``) and
+   reference states on mapped grids: on rectilinear grids the carrier
+   changes no bit; on a perturbed periodic map, its degree-1 interpolant and
+   a terrain-following box with walls (1D to 3D, both grid mappings) a
+   uniform density under a divergence-free flux :math:`d\psi` is steady to
+   round-off for nine rules with and without the positive bound (the
+   reference path loses it); a vector velocity carries the physical flux;
+   supplied, centered and limited offset references at
+   :math:`\alpha_{\mathrm{ref}} + c` give :math:`(r_f + c)` times the
+   physical flux; a stable atmosphere at rest over a mountain on the
+   terrain-following grid is balanced to round-off by secant faces with and
+   without the carrier (not without them); and the construction errors.
+   ``test_contract.cpp`` (``Contract.GeometricCarrier``) holds the operator
+   contracts with the carrier.
 ``test_centered_orders.cpp``
    Centered reconstructions of order 4 and 6
    (``ExtrusionOptions::centered_order``): the face weights

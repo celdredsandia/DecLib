@@ -1,0 +1,32 @@
+# atmosphere at rest over a mountain, 2D terrain-following, 64 x 32: |R| / |gravity term|
+state        recon                  flux     centre     deRham     centre geo deRham geo
+isothermal   centered               none     3.71e-15   5.69e-03   3.71e-15   5.67e-03  
+isothermal   centered               ratio    3.71e-15   5.69e-03   3.71e-15   5.67e-03  
+isothermal   centered               secant   1.55e-15   1.41e-05   1.55e-15   1.42e-05  
+isothermal   upwind                 none     7.18e-15   3.01e-03   7.18e-15   2.96e-03  
+isothermal   upwind                 mr       7.18e-15   3.01e-03   7.18e-15   2.96e-03  
+isothermal   upwind                 ratio    7.22e-15   3.01e-03   7.23e-15   2.96e-03  
+isothermal   upwind                 secant   2.95e-15   7.01e-06   2.96e-15   7.02e-06  
+isothermal   weno5                  none     7.21e-15   2.98e-03   7.21e-15   2.97e-03  
+isothermal   weno5                  mr       7.21e-15   2.98e-03   7.21e-15   2.97e-03  
+isothermal   weno5                  ratio    7.21e-15   2.98e-03   7.21e-15   2.97e-03  
+isothermal   weno5                  secant   3.01e-15   7.00e-06   3.01e-15   7.00e-06  
+isothermal   weno:5:z:eps=1e-40     none     7.21e-15   2.98e-03   7.21e-15   2.97e-03  
+isothermal   weno:5:z:eps=1e-40     mr       7.21e-15   2.98e-03   7.21e-15   2.97e-03  
+isothermal   weno:5:z:eps=1e-40     ratio    7.21e-15   2.98e-03   7.21e-15   2.97e-03  
+isothermal   weno:5:z:eps=1e-40     secant   3.01e-15   7.00e-06   3.01e-15   7.00e-06  
+stable       centered               none     2.43e-03   4.31e-03   2.44e-03   4.29e-03  
+stable       centered               ratio    2.43e-03   4.31e-03   2.44e-03   4.29e-03  
+stable       centered               secant   2.38e-15   1.80e-14   2.38e-15   1.80e-14  
+stable       upwind                 none     4.93e-03   2.27e-03   4.93e-03   2.23e-03  
+stable       upwind                 mr       4.93e-03   2.27e-03   4.93e-03   2.23e-03  
+stable       upwind                 ratio    2.47e-03   2.24e-03   2.47e-03   2.20e-03  
+stable       upwind                 secant   4.06e-15   8.72e-15   4.06e-15   8.72e-15  
+stable       weno5                  none     4.91e-03   2.21e-03   4.92e-03   2.21e-03  
+stable       weno5                  mr       4.91e-03   2.15e-03   4.92e-03   2.15e-03  
+stable       weno5                  ratio    2.46e-03   2.22e-03   2.47e-03   2.22e-03  
+stable       weno5                  secant   4.12e-15   8.86e-15   4.13e-15   8.87e-15  
+stable       weno:5:z:eps=1e-40     none     4.91e-03   2.21e-03   4.92e-03   2.21e-03  
+stable       weno:5:z:eps=1e-40     mr       4.91e-03   2.15e-03   4.92e-03   2.15e-03  
+stable       weno:5:z:eps=1e-40     ratio    2.46e-03   2.22e-03   2.47e-03   2.22e-03  
+stable       weno:5:z:eps=1e-40     secant   4.12e-15   8.86e-15   4.13e-15   8.87e-15  
