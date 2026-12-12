@@ -66,7 +66,7 @@ def solve(N):
     A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]], W)
 
     f = d.range.from_function(lambda x, y: 2 * math.pi**2 * u_exact(x, y))
-    b = A.range.zeros()
+    b = A.ranges.zeros()
     b[1] = s1(f)
     b[1] *= -1.0  # d^dagger s1 u = s0 delta u, so s1 d sigma = -s1 f gives -lap u = f
 

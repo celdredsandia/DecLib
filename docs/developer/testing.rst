@@ -780,8 +780,14 @@ machines with fewer cores.
    blocks against the single-output partials, one forward and one reverse
    sweep against the blocks, a Taylor test, Jacobians following the point,
    approximate WENO Jacobians, ``as_multi_linear`` against the block
-   algebra in 1D–3D); and ``BilinearOperator::jacobian`` and
-   ``approximate_jacobian`` for wedges and interior products.
+   algebra in 1D–3D); ``BilinearOperator::jacobian`` and
+   ``approximate_jacobian`` for wedges and interior products; and
+   ``LinearOperator`` and ``MultiOperator`` as one kind: an operator on
+   forms on one-component multi-forms and as its own only block, a
+   one-by-one block operator on forms through an ``OpPtr``, a block
+   operator with no single domain, ``MultiOperator::from``, mixed sums and
+   products through the ``OpPtr`` algebra, the inverse of a one-by-one
+   block operator, and the shape errors.
 ``test_natural_conditions.cpp``
    Boundary data of the Hodge Laplacian declared on spaces: validation of
    ``with_natural`` and of ``EssentialCondition::codifferential_value``
@@ -826,7 +832,10 @@ machines with fewer cores.
    (one outer iteration, agreement with the eliminated system and with a
    monolithic solve) in 1D–3D and both mappings; identity and diagonal
    problems solved without a ``KSP``; the matrix following a frozen form;
-   linear and affine composed operators; and divergence and type errors.
+   linear and affine composed operators; divergence and type errors; and
+   a block operator passed as an ``OpPtr`` (equal to the ``MultiOpPtr``
+   solve) and a one-by-one block operator with a form right-hand side and
+   preconditioner (equal to the plain solve), with the shape errors.
    Nonlinear problems and solvers: Newton for :math:`-\Delta u + u^3 = f`
    with essential conditions converges quadratically (residual history) in
    the exact, matrix-free exact and finite-difference modes, 1D–3D, both
@@ -1186,7 +1195,11 @@ assignment, the block operator contract (shell, ``MATNEST`` and monolithic
 assembly, transposes, pairing adjoint) in 1D–3D, block algebra,
 ``block_diag`` and ``identity``, essential conditions on a mixed system,
 composed operators with several outputs (blocks, sweeps, Taylor test,
-``as_multi_linear``) and bilinear Jacobians.
+``as_multi_linear``), bilinear Jacobians, ``LinearOperator`` and
+``MultiOperator`` as one kind (operators on forms on one-component
+multi-forms, one-by-one block operators on forms, mixed sums and products,
+blocks and inverses of one-by-one block operators, shape errors) and
+problems that take either kind with a form or a multi-form right-hand side.
 
 ``python/tests/test_solvers.py`` checks linear problems and solvers through
 the Python interface: Poisson with essential conditions at second order, the

@@ -24,7 +24,11 @@ using MultiOpPtr = std::shared_ptr<const MultiOperator>;
 /**
  * @brief A block linear operator
  *        \f$A : V_0 \times \dots \times V_{n-1} \to W_0 \times \dots \times W_{m-1}\f$,
- *        \f$(A x)_i = \sum_j A_{ij} x_j\f$.
+ *        \f$(A x)_i = \sum_j A_{ij} x_j\f$: the LinearOperator on
+ *        multi-forms given by its blocks.
+ *
+ * A MultiOperator is a LinearOperator, so every function that takes an
+ * OpPtr takes it; a one-by-one block operator also acts on forms.
  *
  * Each block \f$A_{ij} : V_j \to W_i\f$ is a LinearOperator or null (a zero
  * block). The operator has the whole capability contract of a
@@ -42,7 +46,7 @@ using MultiOpPtr = std::shared_ptr<const MultiOperator>;
  * Products, sums, scalar multiples and transposes of block operators are
  * block operators (see the free functions below).
  */
-class MultiOperator : public std::enable_shared_from_this<MultiOperator> {
+class MultiOperator : public LinearOperator {
 public:
     /**
      * @brief The block operator with blocks @p blocks (row major; null for a zero block).
@@ -56,78 +60,77 @@ public:
     [[nodiscard]] static MultiOpPtr create(std::vector<std::vector<OpPtr>> blocks, MultiSpacePtr domain = {},
                                            MultiSpacePtr range = {});
 
-    virtual ~MultiOperator() = default;
+    /**
+     * @brief @p A as a block operator: itself when it is one, otherwise the
+     *        one-by-one block operator of the operator on forms @p A.
+     */
+    [[nodiscard]] static MultiOpPtr from(OpPtr A);
 
     /// @brief The product of the spaces of the columns.
-    [[nodiscard]] const MultiSpacePtr& domain() const noexcept { return domain_; }
+    [[nodiscard]] const MultiSpacePtr& domains() const noexcept override { return domain_; }
     /// @brief The product of the spaces of the rows.
-    [[nodiscard]] const MultiSpacePtr& range() const noexcept { return range_; }
-
-    /// @brief Number of block rows.
-    [[nodiscard]] std::size_t rows() const noexcept { return blocks_.size(); }
-    /// @brief Number of block columns.
-    [[nodiscard]] std::size_t cols() const noexcept { return domain_->size(); }
+    [[nodiscard]] const MultiSpacePtr& ranges() const noexcept override { return range_; }
+    /// @brief The one column space of a one-column operator, else null.
+    [[nodiscard]] const SpacePtr& domain() const noexcept override;
+    /// @brief The one row space of a one-row operator, else null.
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
 
     /// @brief Block \f$A_{ij}\f$, null for a zero block. @throws Error if out of range.
-    [[nodiscard]] const OpPtr& block(std::size_t i, std::size_t j) const;
+    [[nodiscard]] OpPtr block(std::size_t i, std::size_t j) const override;
 
     /// @brief \f$y = A x\f$; @p y must not share memory with @p x.
-    virtual void apply(const MultiForm& x, MultiForm& y) const;
+    void apply(const MultiForm& x, MultiForm& y) const override;
 
-    /// @brief \f$A x\f$ as a new multi-form.
-    [[nodiscard]] MultiForm operator()(const MultiForm& x) const;
+    /// @brief \f$y = A x\f$ for a one-by-one operator. @throws TypeError otherwise.
+    void apply(const Form& x, Form& y) const override;
 
     /// @brief Algebraic transpose \f$x = A^T y\f$, matrix-free when the blocks' transposes are.
-    virtual void apply_transpose(const MultiForm& y, MultiForm& x) const;
+    void apply_transpose(const MultiForm& y, MultiForm& x) const override;
+
+    /// @brief Algebraic transpose for a one-by-one operator. @throws TypeError otherwise.
+    void apply_transpose(const Form& y, Form& x) const override;
+
+    using LinearOperator::operator();
 
     /// @brief The pairing adjoint, \f$(A^\dagger)_{ji} = (A_{ij})^\dagger\f$, between the dual spaces.
-    [[nodiscard]] MultiOpPtr pairing_adjoint() const;
+    [[nodiscard]] OpPtr pairing_adjoint() const override;
 
     /// @brief A `MATSHELL` that calls apply() and apply_transpose() on the monolithic layout. Owned by the caller.
-    [[nodiscard]] Mat shell() const;
+    [[nodiscard]] Mat shell() const override;
 
     /**
-     * @brief The assembled operator, owned by the caller.
+     * @brief The assembled operator: a `MATNEST` of the blocks assembled as
+     *        `MATAIJKOKKOS` for @p type `MATNEST`, otherwise one monolithic
+     *        matrix of @p type (assembled through COO). Owned by the caller.
      *
-     * `MATNEST` (default): each non-null block assembled in `MATAIJKOKKOS`,
-     * nested with the index sets MultiFormSpace::global_is(); vectors made
-     * from it are `VECKOKKOS`. An AIJ type (`MATAIJKOKKOS`, `MATAIJ`): one
-     * monolithic matrix in the MultiFormSpace layout, assembled in that type.
+     * Through a MultiOpPtr the default is `MATNEST`; through an OpPtr it is
+     * the LinearOperator default, a monolithic `MATAIJKOKKOS`.
      */
-    [[nodiscard]] Mat assemble(MatType type = MATNEST) const;
+    [[nodiscard]] Mat assemble(MatType type = MATNEST) const override;
 
     /// @brief The assembled transpose, in the same types as assemble(). Owned by the caller.
-    [[nodiscard]] Mat assemble_transpose(MatType type = MATNEST) const;
+    [[nodiscard]] Mat assemble_transpose(MatType type = MATNEST) const override;
 
     /**
-     * @brief Refill @p A, a matrix previously returned by assemble(), after
-     *        the forms the blocks hold changed.
-     *
-     * A `MATNEST` is refilled block by block (LinearOperator::assemble_into()),
-     * keeping its blocks; a monolithic matrix is reassembled and copied.
-     * @throws Error for a `MATNEST` without a block that is now non-null.
+     * @brief Refill @p A, a matrix returned by assemble(): block by block for
+     *        a `MATNEST`, by a new assembly and a copy otherwise.
      */
-    void assemble_into(Mat A) const;
+    void assemble_into(Mat A) const override;
 
     /// @brief True when square with identity diagonal blocks and null off-diagonal blocks.
-    [[nodiscard]] bool is_identity() const noexcept;
+    [[nodiscard]] bool is_identity() const noexcept override;
 
     /// @brief True when the off-diagonal blocks are null and the diagonal blocks are diagonal.
-    [[nodiscard]] bool is_diagonal() const noexcept;
+    [[nodiscard]] bool is_diagonal() const noexcept override;
 
     /// @brief The single block of a one-by-one operator (a zero operator if it is null). @throws TypeError otherwise.
     [[nodiscard]] OpPtr as_operator() const;
 
-    /**
-     * @brief The sum of the blocks' LinearOperator::cache_key(): changes
-     *        whenever a block's coefficients may have changed.
-     *
-     * LinearSolver uses it to decide when to refill its matrix.
-     */
-    [[nodiscard]] PetscObjectState cache_key() const;
+    /// @brief The sum of the blocks' cache keys.
+    [[nodiscard]] PetscObjectState cache_key() const override;
 
     /// @brief Name used in error messages.
-    [[nodiscard]] virtual std::string name() const;
+    [[nodiscard]] std::string name() const override;
 
 protected:
     /// @brief For derived classes: blocks and spaces already checked by create().
@@ -135,6 +138,9 @@ protected:
 
     /// @brief Check blocks against spaces and infer the missing spaces (used by create()).
     static void check(const std::vector<std::vector<OpPtr>>& blocks, MultiSpacePtr& domain, MultiSpacePtr& range);
+
+    /// @brief This operator as a MultiOpPtr.
+    [[nodiscard]] MultiOpPtr self() const;
 
 private:
     std::vector<std::vector<OpPtr>> blocks_;

@@ -45,13 +45,13 @@ upwind switch), which is exact away from :math:`X = 0` for upwind.
 .. code-block:: cpp
 
    MultiOpPtr J = w->jacobian(a, b);      // [w(., b)  w(a, .)]
-   MultiForm v(J->domain());              // (da, db)
+   MultiForm v(J->domains());             // (da, db)
    MultiForm dw = (*J)(v);                // w(da, b) + w(a, db)
 
 .. code-block:: python
 
    J = w.jacobian(a, b)
-   dw = J(J.domain.zeros())
+   dw = J(J.domains.zeros())
 
 Wedge product
 -------------

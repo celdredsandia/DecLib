@@ -100,7 +100,7 @@ public:
 private:
     MultiOpPtr checked(MultiOpPtr J) const
     {
-        if (!J || !J->domain()->same_type_as(*D_) || !J->range()->same_type_as(*R_))
+        if (!J || !J->domains()->same_type_as(*D_) || !J->ranges()->same_type_as(*R_))
             throw TypeError("NonlinearOperator: a linearization of " + name_ + " does not map its domain to its range");
         return J;
     }

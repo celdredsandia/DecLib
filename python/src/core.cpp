@@ -399,7 +399,7 @@ PyOp keep(OpPtr op, std::vector<std::shared_ptr<Form>> forms)
 class KeepAliveMulti final : public MultiOperator {
 public:
     KeepAliveMulti(MultiOpPtr op, std::vector<std::shared_ptr<Form>> keep)
-        : MultiOperator(wrap_blocks(*op, keep), op->domain(), op->range()), op_(std::move(op)), keep_(std::move(keep))
+        : MultiOperator(wrap_blocks(*op, keep), op->domains(), op->ranges()), op_(std::move(op)), keep_(std::move(keep))
     {
     }
     void apply(const MultiForm& x, MultiForm& y) const override { op_->apply(x, y); }
@@ -2168,8 +2168,8 @@ PYBIND11_MODULE(_core, m)
                          std::optional<PyMultiSpace> range) {
             return PyMultiOp{MultiOperator::create(op_blocks(blocks), domain ? domain->p : nullptr, range ? range->p : nullptr)};
         }), py::arg("blocks"), py::arg("domain") = py::none(), py::arg("range") = py::none())
-        .def("domain", [](const PyMultiOp& A) { return PyMultiSpace{A.p->domain()}; })
-        .def("range", [](const PyMultiOp& A) { return PyMultiSpace{A.p->range()}; })
+        .def("domains", [](const PyMultiOp& A) { return PyMultiSpace{A.p->domains()}; })
+        .def("ranges", [](const PyMultiOp& A) { return PyMultiSpace{A.p->ranges()}; })
         .def("rows", [](const PyMultiOp& A) { return A.p->rows(); })
         .def("cols", [](const PyMultiOp& A) { return A.p->cols(); })
         .def("block", [](const PyMultiOp& A, std::size_t i, std::size_t j) -> std::optional<PyOp> {
@@ -2179,7 +2179,7 @@ PYBIND11_MODULE(_core, m)
         })
         .def("apply", [](const PyMultiOp& A, const PyMultiForm& x, PyMultiForm& y) { A.p->apply(*x.p, *y.p); })
         .def("apply_transpose", [](const PyMultiOp& A, const PyMultiForm& y, PyMultiForm& x) { A.p->apply_transpose(*y.p, *x.p); })
-        .def("pairing_adjoint", [](const PyMultiOp& A) { return PyMultiOp{A.p->pairing_adjoint()}; })
+        .def("pairing_adjoint", [](const PyMultiOp& A) { return PyMultiOp{MultiOperator::from(A.p->pairing_adjoint())}; })
         .def("shell", [](const PyMultiOp& A) { return wrap_owned(A.p->shell()); })
         .def("assemble", [](const PyMultiOp& A, const std::string& type) { return wrap_owned(A.p->assemble(type.c_str())); },
              py::arg("type") = std::string(MATNEST))
@@ -2190,6 +2190,7 @@ PYBIND11_MODULE(_core, m)
         .def("is_diagonal", [](const PyMultiOp& A) { return A.p->is_diagonal(); })
         .def("is_identity", [](const PyMultiOp& A) { return A.p->is_identity(); })
         .def("as_operator", [](const PyMultiOp& A) { return PyOp{A.p->as_operator()}; })
+        .def("symbolic_products", [](const PyMultiOp& A) { return A.p->symbolic_products(); })
         .def("name", [](const PyMultiOp& A) { return A.p->name(); });
     m.def("multi_compose", [](const PyMultiOp& A, const PyMultiOp& B) { return PyMultiOp{A.p * B.p}; });
     m.def("multi_add", [](const PyMultiOp& A, const PyMultiOp& B) { return PyMultiOp{A.p + B.p}; });

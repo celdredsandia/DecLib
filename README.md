@@ -261,8 +261,9 @@ Implemented and tested on CPU (OpenMP backend):
   outputs, with block Jacobians.
 - Mixed systems: products of form spaces (`MultiFormSpace`) whose elements
   (`MultiForm`) keep all components in one monolithic vector with
-  zero-copy component views, block operators (`MultiOperator`) with the
-  full operator contract, assembled as `MATNEST` or as one monolithic
+  zero-copy component views, block operators (`MultiOperator`, a kind of
+  `LinearOperator`: either acts on forms or multi-forms and they mix in
+  the operator algebra) with the full operator contract, assembled as `MATNEST` or as one monolithic
   matrix, essential conditions on mixed systems, and block Jacobians of
   bilinear operators (`BilinearOperator::jacobian`).
 - Linear problems and solvers (`LinearProblem`, `LinearSolver`,

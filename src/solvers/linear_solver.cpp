@@ -117,6 +117,9 @@ void LinearProblem::check_square() const
 LinearProblemPtr LinearProblem::create(OpPtr A, const Form& b)
 {
     if (!A) throw Error("LinearProblem: null operator");
+    if (!A->domain() || !A->range())
+        throw TypeError("LinearProblem: " + A->name() + " acts on several forms; pass a multi-form right-hand side");
+    if (dynamic_cast<const MultiOperator*>(A.get())) A = MultiOperator::from(std::move(A))->as_operator();
     if (!b.space().same_type_as(*A->range()))
         throw TypeError("LinearProblem: the right-hand side is a " + to_string(b.type()) + ", but " + A->name() +
                         " maps to " + to_string(A->range()->type()));
@@ -131,14 +134,15 @@ LinearProblemPtr LinearProblem::create(OpPtr A, const Form& b)
     return p;
 }
 
-LinearProblemPtr LinearProblem::create(MultiOpPtr A, const MultiForm& b)
+LinearProblemPtr LinearProblem::create(OpPtr Aop, const MultiForm& b)
 {
-    if (!A) throw Error("LinearProblem: null operator");
-    if (!b.space().same_type_as(*A->range()))
+    if (!Aop) throw Error("LinearProblem: null operator");
+    MultiOpPtr A = MultiOperator::from(std::move(Aop));
+    if (!b.space().same_type_as(*A->ranges()))
         throw TypeError("LinearProblem: the right-hand side does not belong to the range of " + A->name());
     LinearProblemPtr p(new LinearProblem);
-    p->domain_ = A->domain();
-    p->range_ = A->range();
+    p->domain_ = A->domains();
+    p->range_ = A->ranges();
     p->check_square();
     p->op_ = std::move(A);
     p->rhs_ = std::make_unique<MultiForm>(p->range_);
@@ -250,6 +254,10 @@ void LinearProblem::set_preconditioner(OpPtr P)
         precond_ = nullptr;
         return;
     }
+    if (dynamic_cast<const MultiOperator*>(P.get()) || !P->domain() || !P->range()) {
+        set_preconditioner(MultiOperator::from(std::move(P)));
+        return;
+    }
     if (domain_->size() != 1 || !P->domain()->same_type_as(*domain_->component(0)) ||
         !P->range()->same_type_as(*range_->component(0)))
         throw TypeError("LinearProblem::set_preconditioner: " + P->name() + " does not map between the problem's spaces");
@@ -258,7 +266,7 @@ void LinearProblem::set_preconditioner(OpPtr P)
 
 void LinearProblem::set_preconditioner(MultiOpPtr P)
 {
-    if (P && (!P->domain()->same_type_as(*domain_) || !P->range()->same_type_as(*range_)))
+    if (P && (!P->domains()->same_type_as(*domain_) || !P->ranges()->same_type_as(*range_)))
         throw TypeError("LinearProblem::set_preconditioner: " + P->name() + " does not map between the problem's spaces");
     precond_ = std::move(P);
 }

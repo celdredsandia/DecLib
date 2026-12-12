@@ -783,6 +783,14 @@ Done when: WENO5 measures fifth order for every degree in
 - The form methods of an operator on one-component multi-forms act on views,
   which carry no boundary data or exterior values; such operators that need
   them override the form methods too.
+- `LinearOperator` and `MultiOperator` are one kind, but the free functions
+  on `MultiOpPtr` (`transpose`, `block_diag`, `identity` of a
+  `MultiFormSpace`, `apply_essential`) and the `MultiOpPtr` overloads of the
+  problems remain beside the `OpPtr` ones; they could fold into the `OpPtr`
+  versions once no caller needs the `MultiOpPtr` return type.
+- `NonlinearOperator::jacobian` still returns a `MultiOpPtr`; with the merge
+  it could return an `OpPtr` (a one-by-one block operator is a linear
+  operator on forms already).
 
 ## Checkpointing and plotting output
 

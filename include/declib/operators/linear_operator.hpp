@@ -14,6 +14,7 @@
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/forms/multi_form.hpp"
 
 namespace declib {
 
@@ -24,7 +25,19 @@ class Expr;
 using OpPtr = std::shared_ptr<const LinearOperator>;
 
 /**
- * @brief A linear map \f$A : V \to W\f$ between form spaces.
+ * @brief A linear map \f$A : V \to W\f$ between form spaces, or
+ *        \f$A : V_0 \times \dots \times V_{n-1} \to W_0 \times \dots
+ *        \times W_{m-1}\f$ between multi-form spaces.
+ *
+ * Every operator takes both kinds of argument, as LinearProblem and
+ * LinearSolver do. An operator on forms is the one-by-one block case of
+ * the multi-form interface (domains(), ranges(), rows(), cols(), block()
+ * and apply() on MultiForm%s wrap its form methods); a block operator
+ * (MultiOperator, the operator algebra on block operators, the Jacobians
+ * of composed operators) is an operator on multi-forms whose form methods
+ * act when it is one by one. A subclass on forms overrides domain(),
+ * range() and apply(const Form&, Form&); one on multi-forms overrides
+ * domains(), ranges() and apply(const MultiForm&, MultiForm&).
  *
  * Operators are built once (type checks, stencil and geometry factors
  * precomputed, optional assembly) and applied many times. Construction
@@ -49,14 +62,39 @@ public:
     LinearOperator& operator=(const LinearOperator&) = delete;
     virtual ~LinearOperator();
 
-    /// @brief The space \f$V\f$ of inputs.
-    [[nodiscard]] virtual const SpacePtr& domain() const noexcept = 0;
+    /// @brief The space \f$V\f$ of inputs; for an operator on multi-forms, the one component of domains() (null for several).
+    [[nodiscard]] virtual const SpacePtr& domain() const;
 
-    /// @brief The space \f$W\f$ of outputs.
-    [[nodiscard]] virtual const SpacePtr& range() const noexcept = 0;
+    /// @brief The space \f$W\f$ of outputs; for an operator on multi-forms, the one component of ranges() (null for several).
+    [[nodiscard]] virtual const SpacePtr& range() const;
 
-    /// @brief \f$y = A x\f$.
-    virtual void apply(const Form& x, Form& y) const = 0;
+    /// @brief The inputs as a multi-form space; for an operator on forms, the product of domain() alone.
+    [[nodiscard]] virtual const MultiSpacePtr& domains() const;
+
+    /// @brief The outputs as a multi-form space; for an operator on forms, the product of range() alone.
+    [[nodiscard]] virtual const MultiSpacePtr& ranges() const;
+
+    /// @brief Number of block rows: the components of ranges() (1 for an operator on forms).
+    [[nodiscard]] std::size_t rows() const { return ranges()->size(); }
+
+    /// @brief Number of block columns: the components of domains() (1 for an operator on forms).
+    [[nodiscard]] std::size_t cols() const { return domains()->size(); }
+
+    /**
+     * @brief Block \f$A_{ij}\f$, an operator on forms, or null for a zero
+     *        block. An operator on forms is its own block (0, 0).
+     * @throws Error if out of range.
+     */
+    [[nodiscard]] virtual OpPtr block(std::size_t i, std::size_t j) const;
+
+    /**
+     * @brief \f$y = A x\f$.
+     * @throws TypeError for an operator on several forms.
+     */
+    virtual void apply(const Form& x, Form& y) const;
+
+    /// @brief \f$y = A x\f$ on multi-forms of domains() and ranges(); @p y must not share memory with @p x.
+    virtual void apply(const MultiForm& x, MultiForm& y) const;
 
     /// @brief \f$y \mathrel{+}= a A x\f$. The default calls apply() into a temporary.
     virtual void apply_add(const Form& x, Form& y, Scalar a = 1) const;
@@ -71,8 +109,14 @@ public:
      */
     virtual void apply_transpose(const Form& y, Form& x) const;
 
+    /// @brief Algebraic transpose \f$x = A^T y\f$ on multi-forms.
+    virtual void apply_transpose(const MultiForm& y, MultiForm& x) const;
+
     /// @brief Convenience: a new form \f$A x\f$ in range().
     [[nodiscard]] Form operator()(const Form& x) const;
+
+    /// @brief Convenience: a new multi-form \f$A x\f$ in ranges().
+    [[nodiscard]] MultiForm operator()(const MultiForm& x) const;
 
     /// @brief The expression node \f$A x\f$ (see Expr, ComposedOperator); Expr is declared with ComposedOperator.
     [[nodiscard]] Expr operator()(const Expr& x) const;
@@ -90,8 +134,8 @@ public:
      */
     [[nodiscard]] virtual OpPtr pairing_adjoint() const;
 
-    /// @brief A `MATSHELL` that calls apply() and apply_transpose(). Owned by the caller.
-    [[nodiscard]] Mat shell() const;
+    /// @brief A `MATSHELL` that calls apply() and apply_transpose() (on the monolithic layout of a block operator). Owned by the caller.
+    [[nodiscard]] virtual Mat shell() const;
 
     /// @brief An assembled sparse matrix of type @p type. Owned by the caller.
     [[nodiscard]] virtual Mat assemble(MatType type = MATAIJKOKKOS) const;
@@ -177,6 +221,7 @@ protected:
     void check_args(const Form& x, const Form& y) const;
 
 private:
+    mutable MultiSpacePtr domains_, ranges_; // the products of domain() and range(), built on first use
     mutable Mat cached_ = nullptr;
     mutable PetscObjectState cached_key_ = 0;
 };

@@ -135,7 +135,7 @@ public:
         J_->apply(x, y);
         y.scale(c_->tau);
         if (S_) {
-            MultiForm t(range());
+            MultiForm t(ranges());
             S_->apply(x, t);
             y.axpy(c_->sigma, t);
         }
@@ -145,7 +145,7 @@ public:
         J_->apply_transpose(y, x);
         x.scale(c_->tau);
         if (S_) {
-            MultiForm t(domain());
+            MultiForm t(domains());
             S_->apply_transpose(y, t);
             x.axpy(c_->sigma, t);
         }
@@ -155,7 +155,7 @@ public:
 private:
     ShiftedJacobian(std::vector<std::vector<OpPtr>> blocks, std::shared_ptr<const Coefficients> c, MultiOpPtr J,
                     MultiOpPtr S)
-        : MultiOperator(std::move(blocks), J->domain(), J->range()), c_(std::move(c)), J_(std::move(J)),
+        : MultiOperator(std::move(blocks), J->domains(), J->ranges()), c_(std::move(c)), J_(std::move(J)),
           S_(std::move(S))
     {
     }
@@ -233,6 +233,9 @@ NonlinearProblemPtr NonlinearProblem::create(NonlinearPtr F, const Form& b)
 NonlinearProblemPtr NonlinearProblem::create(OpPtr A, const Form& b)
 {
     if (!A) throw Error("NonlinearProblem: null operator");
+    if (!A->domain() || !A->range())
+        throw TypeError("NonlinearProblem: " + A->name() + " acts on several forms; pass a multi-form right-hand side");
+    if (dynamic_cast<const MultiOperator*>(A.get())) A = MultiOperator::from(std::move(A))->as_operator();
     const Expr x = Expr::argument(A->domain(), "x");
     return create(ComposedOperator::create((*A)(x), {x}, A->name()), b);
 }
@@ -256,6 +259,10 @@ void NonlinearProblem::set_shift_operator(OpPtr S)
         set_shift_operator(MultiOpPtr{});
         return;
     }
+    if (dynamic_cast<const MultiOperator*>(S.get()) || !S->domain() || !S->range()) {
+        set_shift_operator(MultiOperator::from(std::move(S)));
+        return;
+    }
     if (domain()->size() != 1)
         throw TypeError("NonlinearProblem::set_shift_operator: the problem is a block system; pass a MultiOperator");
     set_shift_operator(MultiOperator::create({{std::move(S)}}, domain(), range()));
@@ -263,7 +270,7 @@ void NonlinearProblem::set_shift_operator(OpPtr S)
 
 void NonlinearProblem::set_shift_operator(MultiOpPtr S)
 {
-    if (S && (!S->domain()->same_type_as(*domain()) || !S->range()->same_type_as(*range())))
+    if (S && (!S->domains()->same_type_as(*domain()) || !S->ranges()->same_type_as(*range())))
         throw TypeError("NonlinearProblem::set_shift_operator: " + S->name() + " does not map the domain to the range");
     if (!S && coeffs_->sigma != Scalar(0) && !domain()->same_type_as(*range()))
         throw TypeError("NonlinearProblem::set_shift_operator: sigma is not zero and the domain and range differ");
@@ -293,6 +300,10 @@ void NonlinearProblem::set_preconditioner(OpPtr P)
         set_preconditioner(MultiOpPtr{});
         return;
     }
+    if (dynamic_cast<const MultiOperator*>(P.get()) || !P->domain() || !P->range()) {
+        set_preconditioner(MultiOperator::from(std::move(P)));
+        return;
+    }
     if (domain()->size() != 1)
         throw TypeError("NonlinearProblem::set_preconditioner: the problem is a block system; pass a MultiOperator");
     if (!P->domain()->same_type_as(*domain()->component(0)) || !P->range()->same_type_as(*range()->component(0)))
@@ -302,7 +313,7 @@ void NonlinearProblem::set_preconditioner(OpPtr P)
 
 void NonlinearProblem::set_preconditioner(MultiOpPtr P)
 {
-    if (P && (!P->domain()->same_type_as(*domain()) || !P->range()->same_type_as(*range())))
+    if (P && (!P->domains()->same_type_as(*domain()) || !P->ranges()->same_type_as(*range())))
         throw TypeError("NonlinearProblem::set_preconditioner: " + P->name() + " does not map between the problem's spaces");
     precond_ = std::move(P);
     if (precond_) precond_builder_ = nullptr;
@@ -537,8 +548,8 @@ void NonlinearSolver::build()
     } else if (builder) {
         // Built at the linearization point, so it follows the iterate.
         jac_p_ = builder(*point_);
-        if (!jac_p_ || !jac_p_->domain()->same_type_as(*problem_->domain()) ||
-            !jac_p_->range()->same_type_as(*problem_->range()))
+        if (!jac_p_ || !jac_p_->domains()->same_type_as(*problem_->domain()) ||
+            !jac_p_->ranges()->same_type_as(*problem_->range()))
             throw TypeError("NonlinearSolver: the preconditioner builder returned an operator that does not map "
                             "between the problem's spaces");
         pmat_ = assembled(jac_p_);

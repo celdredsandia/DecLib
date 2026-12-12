@@ -1189,7 +1189,7 @@ public:
     }
     void apply(const MultiForm& x, MultiForm& y) const override
     {
-        if (!x.space().same_type_as(*domain()) || !y.space().same_type_as(*range()))
+        if (!x.space().same_type_as(*domains()) || !y.space().same_type_as(*ranges()))
             throw TypeError(name() + ": multi-forms do not match the domain and range");
         if (evaluate_) {
             P_->G->apply(x, y);
@@ -1200,7 +1200,7 @@ public:
     }
     void apply_transpose(const MultiForm& y, MultiForm& x) const override
     {
-        if (!x.space().same_type_as(*domain()) || !y.space().same_type_as(*range()))
+        if (!x.space().same_type_as(*domains()) || !y.space().same_type_as(*ranges()))
             throw TypeError(name() + ": multi-forms do not match the domain and range");
         P_->refresh();
         P_->lin.vjp(y.pointers(), x.pointers());

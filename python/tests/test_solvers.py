@@ -128,8 +128,8 @@ def test_mixed_poisson_with_an_exact_schur_complement(mapping):
     W = dl.MultiFormSpace([Vs, d.range], ["sigma", "u"])
     A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]], W)
     S = -1.0 * (A.block(1, 0) @ dl.inverse(A.block(0, 0)) @ A.block(0, 1))
-    b = A.range.zeros()
-    b[1] = random_form(A.range[1], 3)
+    b = A.ranges.zeros()
+    b[1] = random_form(A.ranges[1], 3)
     problem = dl.LinearProblem(A, b)
     problem.set_schur_preconditioner(S)
     opts = PETSc.Options()
@@ -394,10 +394,10 @@ def test_transpose_solve_of_a_block_system():
     I = dl.identity(V)
     A = dl.MultiOperator([[L + I, 0.5 * I], [None, L + 2.0 * I]])
     solver = dl.LinearSolver(rtol=1e-12)
-    solver.problem = dl.LinearProblem(A, A.range.zeros())
-    b = A.range.zeros()
+    solver.problem = dl.LinearProblem(A, A.ranges.zeros())
+    b = A.ranges.zeros()
     b[0], b[1] = random_form(V, 4), random_form(V, 5)
-    x = A.domain.zeros()
+    x = A.domains.zeros()
     assert solver.solve_transpose(x, b).converged
     At = A.T
     res = At(x)
@@ -448,18 +448,18 @@ def test_schur_complement_helper():
     A, _ = mixed_poisson(dl.GridMapping.straight_on_primal())
     S = dl.schur_complement(A)
     want = -1.0 * (A.block(1, 0) @ dl.inverse(A.block(0, 0)) @ A.block(0, 1))
-    u = random_form(A.domain[1], 9)
+    u = random_form(A.domains[1], 9)
     assert diff(S(u), want(u)) < 1e-12 * want(u).norm("max")
-    assert S.domain.same_type_as(A.domain[1]) and S.range.same_type_as(A.range[1])
+    assert S.domain.same_type_as(A.domains[1]) and S.range.same_type_as(A.ranges[1])
     # A first diagonal block that is not diagonal has no exact Schur complement.
-    B = dl.MultiOperator([[A.block(0, 0) @ dl.hodge_laplacian(A.domain[0]), A.block(0, 1)], [A.block(1, 0), None]])
+    B = dl.MultiOperator([[A.block(0, 0) @ dl.hodge_laplacian(A.domains[0]), A.block(0, 1)], [A.block(1, 0), None]])
     with pytest.raises(TypeError):
         dl.schur_complement(B)
 
 
 def test_nonlinear_schur_preconditioner_follows_the_iterate():
     A, s1 = mixed_poisson(dl.GridMapping.straight_on_primal())
-    W = A.domain
+    W = A.domains
     s, u = dl.Expr.argument(W[0], "sigma"), dl.Expr.argument(W[1], "u")
     F = dl.ComposedOperator([A.block(0, 0)(s) + A.block(0, 1)(u), A.block(1, 0)(s) - 0.5 * s1(u * u * u)], [s, u])
     xs = F.domain_space.zeros()
@@ -658,7 +658,7 @@ def test_nonlinear_operator_as_a_linear_problem():
     M = manifold(2, 8)
     V = M.space(0, dl.Orientation.STRAIGHT)
     A = dl.MultiOperator([[dl.hodge_laplacian(V) + dl.identity(V), dl.identity(V)], [None, dl.identity(V)]])
-    c = A.range.zeros()
+    c = A.ranges.zeros()
     c[0] = random_form(V, 3)
     c[1] = random_form(V, 4)
 
@@ -666,20 +666,20 @@ def test_nonlinear_operator_as_a_linear_problem():
         A.apply(x, y)
         y -= c
 
-    G = dl.NonlinearOperator.from_functions(A.domain, A.range, apply, jacobian=lambda x: A,
+    G = dl.NonlinearOperator.from_functions(A.domains, A.ranges, apply, jacobian=lambda x: A,
                                             structure=dl.Structure.AFFINE)
-    b = A.range.zeros()
+    b = A.ranges.zeros()
     b[0] = random_form(V, 5)
     b[1] = random_form(V, 6)
     solver = dl.LinearSolver(rtol=1e-12)
     solver.problem = dl.LinearProblem(G, b)
-    x = A.domain.zeros()
+    x = A.domains.zeros()
     solver.solve(x)
     r = G(x)
     r -= b
     assert r.norm("max") < 1e-9 * max(1.0, b.norm("max"))
     with pytest.raises(TypeError):
-        dl.LinearProblem(dl.NonlinearOperator.from_functions(A.domain, A.range, apply), b)
+        dl.LinearProblem(dl.NonlinearOperator.from_functions(A.domains, A.ranges, apply), b)
     with pytest.raises(TypeError):
         dl.LinearProblem(G, b[0])
     C = dl.NonlinearOperator.from_composed(coupled(V))

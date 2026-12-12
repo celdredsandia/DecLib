@@ -23,7 +23,10 @@ A problem is built from
 
 * a :cpp:class:`declib::LinearOperator` and a :cpp:class:`declib::Form`;
 * a :cpp:class:`declib::MultiOperator` and a :cpp:class:`declib::MultiForm`
-  (a block system, see :ref:`block-systems`);
+  (a block system, see :ref:`block-systems`). Both are linear operators
+  (see :ref:`one-kind-of-linear-operator`): an ``OpPtr`` that holds a block
+  operator gives a block system, an operator on forms takes a
+  one-component multi-form, and a one-by-one block operator takes a form;
 * a :cpp:class:`declib::ComposedOperator` whose structure is linear or
   affine, with a form (one argument and one output) or a multi-form of its
   outputs. The constant part of an affine operator moves to the right-hand
