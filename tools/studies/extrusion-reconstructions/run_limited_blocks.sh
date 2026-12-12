@@ -9,6 +9,8 @@
 # Writes results/limited-blocks/*.txt. Usage:
 # run_limited_blocks.sh <build dir> [jobs] [N2d] [N3d]
 # Use an optimized build (-DCMAKE_BUILD_TYPE=Release); runs on one rank each.
+# Step 9 removed the Venkatakrishnan and MLP block limiters (FINDINGS.md section 9.2); their rows in the
+# recorded results came from earlier runs of this script.
 set -euo pipefail
 build=$(cd "$1" && pwd)
 jobs=${2:-4}
@@ -19,7 +21,7 @@ out=$here/results/limited-blocks
 mkdir -p "$out"
 export OMP_NUM_THREADS=1 OMP_PROC_BIND=false
 study=$build/tests/declib_extrusion_study
-lim=limited:barth_jespersen/block,limited:venkatakrishnan/block,limited:mlp/block
+lim=limited:barth_jespersen/block
 pencils=upwind,limited:mc,limited:superbee,mp5
 {
   for c in rotation deform; do
@@ -27,7 +29,6 @@ pencils=upwind,limited:mc,limited:superbee,mp5
     echo "$study transport2d $c density $pencils $N2 0.4 > $out/$c-pencils.txt 2>/dev/null"
     echo "$study transport2d $c ratio $(echo "$lim" | sed 's#\([^,]*\)#\1/pos/mr#g'),limited:mc/pos/mr $N2 0.4 > $out/$c-ratio.txt 2>/dev/null"
   done
-  echo "$study transport2d rotation density limited:venkatakrishnan:k=5/block,limited:venkatakrishnan:k=20/block $N2 0.4 > $out/rotation-venkatakrishnan-k.txt 2>/dev/null"
   for g in jitter wavy; do
     echo "$study curvilinear $g density upwind,limited:mc,limited:superbee,$lim,weno5/block/pos 64 0.4 > $out/$g-density.txt 2>/dev/null"
   done

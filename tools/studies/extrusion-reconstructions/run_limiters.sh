@@ -4,6 +4,8 @@
 # benchmarks J.4): writes results/limiters/*.txt. Usage:
 # run_limiters.sh <build dir> [jobs]
 # Use an optimized build (-DCMAKE_BUILD_TYPE=Release); runs on one rank each.
+# Step 9 removed the minmod and van Leer limiters (FINDINGS.md section 9.2); their rows in the
+# recorded results came from earlier runs of this script.
 set -euo pipefail
 build=$(cd "$1" && pwd)
 jobs=${2:-3}
@@ -13,7 +15,7 @@ mkdir -p "$out/profiles2d"
 export OMP_NUM_THREADS=1 OMP_PROC_BIND=false
 conv=$build/tests/declib_interior_convergence
 study=$build/tests/declib_extrusion_study
-lim=limited:minmod,limited:van_leer,limited:mc,limited:koren,limited:superbee
+lim=limited:mc,limited:koren,limited:superbee
 new=mp5,ppm,weno:5:z:mp,weno:5:z:eps=1e-40:mp,teno:6:mp,ao:weno_ao:mp
 ref=upwind,weno5,weno:5:z:eps=1e-40,teno:6:eps=1e-40,weno:7:z@1e-30
 specs=$lim,$new,$ref

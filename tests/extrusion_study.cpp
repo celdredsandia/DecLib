@@ -10,6 +10,7 @@
 //     ./build/tests/declib_extrusion_study transport3d <specs> [N] [cfl]
 //     ./build/tests/declib_extrusion_study implicit <specs> [N] [cfl] [periods] [profile]
 //     ./build/tests/declib_extrusion_study implicit2d <specs> [N] [cfl] [profile]
+//     ./build/tests/declib_extrusion_study cost <specs> [N] [dim]
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp: centered, upwind, weno3, weno5, weno:<order>:<weights>).
@@ -100,6 +101,14 @@
 //   unit square, N^2 cells (default 48), one revolution at the given CFL
 //   number (default 1); spec tokens as for transport2d. Reports the
 //   iterations, failed steps, L1, min, max and the wall time.
+// - cost (benchmark J.8): the time of one application of L_X to a twisted
+//   n-form (the LeVeque data in 2D, the sphere and bell of transport3d in
+//   3D) on the periodic unit square or cube of N^n cells (default 128 in 2D;
+//   dim 2 or 3, default 2) with the flux u_i = 1 + 0.5 sin(2 pi x_{i+1}),
+//   and of the assembly of its Picard (frozen) and, where it has one, exact
+//   Jacobian, on the Kokkos backend the library was built with; spec tokens
+//   as for transport2d. Each time is the best of repeated runs; the ratios
+//   are to the first spec's apply.
 //
 // Time stepping lives in this driver: the library has none.
 #include <array>
@@ -999,6 +1008,78 @@ void curvilinear(const std::string& geo, const std::string& form, const std::vec
     }
 }
 
+// ---- Cost (J.8) ----
+
+// Best-of time in seconds of f(): repeats until 0.5 s have passed (at least 3 runs).
+template<class F>
+double best_time(F&& f)
+{
+    f(); // warm-up (tables, caches)
+    double best = 1e300, total = 0;
+    for (int run = 0; run < 3 || total < 0.5; ++run) {
+        const auto start = std::chrono::steady_clock::now();
+        f();
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        best = std::min(best, t);
+        total += t;
+        if (run > 200) break;
+    }
+    return best;
+}
+
+void cost(const std::vector<std::string>& specs, PetscInt N, int dim)
+{
+    PetscPrintf(PETSC_COMM_WORLD,
+                "# cost, %dD periodic, N = %d (%d cells), best of repeated runs; ratio to the first apply\n"
+                "%-34s %-10s %-7s %-12s %-7s %-12s %-7s\n",
+                dim, int(N), int(dim == 2 ? N * N : N * N * N), "recon", "apply[ms]", "ratio", "picard[ms]",
+                "ratio", "exact[ms]", "ratio");
+    double base = 0;
+    for (const auto& spec : specs) {
+        const Spec2 sp = parse2(spec);
+        const auto s = ExtrusionScheme::create(sp.o);
+        const auto M = test::make_box_manifold(dim, {N, N, dim == 3 ? N : 1}, {1, 1, 1}, {true, true, true},
+                                               GridMapping::twisted_on_primal(), s->stencil_width() + 1);
+        const SpacePtr XS = M->space(dim - 1, Orientation::Twisted), V = M->space(dim, Orientation::Twisted);
+        const Form X = XS->from_vector_field(
+            [dim](std::span<const Real> x, std::span<Scalar> v) {
+                for (int i = 0; i < dim; ++i) v[i] = 1 + 0.5 * std::sin(2 * test::pi * x[(i + 1) % dim]);
+            },
+            FieldKind::NMinusOneForm, {6});
+        const auto L = LieDerivative::create(X, V, s);
+        const Form a = V->from_function(
+            [dim](std::span<const Real> x, std::span<Scalar> v) {
+                if (dim == 2) {
+                    v[0] = leveque(x[0], x[1]);
+                    return;
+                }
+                const Real rs = std::hypot(std::hypot(x[0] - 0.35, x[1] - 0.35), x[2] - 0.35) / 0.15;
+                const Real rb = std::hypot(std::hypot(x[0] - 0.65, x[1] - 0.65), x[2] - 0.35) / 0.15;
+                v[0] = rs <= 1 ? 1 : rb < 1 ? 0.5 * (1 + std::cos(test::pi * rb)) : 0;
+            },
+            {4});
+        Form r = V->zeros();
+        const double ta = best_time([&] { L->apply(a, r); });
+        const double tp = best_time([&] {
+            Mat A = L->approximate_jacobian(a)->assemble(MATAIJ);
+            MatDestroy(&A);
+        });
+        double te = -1;
+        if (L->has_exact_jacobian())
+            te = best_time([&] {
+                Mat A = L->jacobian(a)->assemble(MATAIJ);
+                MatDestroy(&A);
+            });
+        if (base == 0) base = ta;
+        if (te < 0)
+            PetscPrintf(PETSC_COMM_WORLD, "%-34s %-10.3f %-7.2f %-12.3f %-7.2f %-12s %-7s\n", spec.c_str(), 1e3 * ta,
+                        ta / base, 1e3 * tp, tp / base, "-", "-");
+        else
+            PetscPrintf(PETSC_COMM_WORLD, "%-34s %-10.3f %-7.2f %-12.3f %-7.2f %-12.3f %-7.2f\n", spec.c_str(),
+                        1e3 * ta, ta / base, 1e3 * tp, tp / base, 1e3 * te, te / base);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1029,7 +1110,9 @@ int main(int argc, char** argv)
         else if (mode == "curvilinear" && argc > 4)
             curvilinear(argv[2], argv[3], test::split_specs(argv[4]), argc > 5 ? std::atoi(argv[5]) : 64,
                         argc > 6 ? std::atof(argv[6]) : 0.4);
-        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...] | curvilinear <geometry> <form> <specs> [N] [cfl] | transport3d <specs> [N] [cfl] | implicit <specs> [N] [cfl] [periods] [profile] | implicit2d <specs> [N] [cfl] [profile]\n", argv[0]);
+        else if (mode == "cost" && argc > 2)
+            cost(specs, argc > 3 ? std::atoi(argv[3]) : 128, argc > 4 ? std::atoi(argv[4]) : 2);
+        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...] | curvilinear <geometry> <form> <specs> [N] [cfl] | transport3d <specs> [N] [cfl] | implicit <specs> [N] [cfl] [periods] [profile] | implicit2d <specs> [N] [cfl] [profile] | cost <specs> [N] [dim]\n", argv[0]);
     }
     PetscFinalize();
     return 0;
