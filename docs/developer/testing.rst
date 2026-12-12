@@ -966,6 +966,26 @@ machines with fewer cores.
    :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
    closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
    wall-crossing edges only, and validation.
+``test_trisk_open.cpp``
+   Open boundaries with ``twisted_on_primal`` on a channel open at both
+   ends, a box open on one face, a box with an open corner, a box open
+   everywhere, a periodic channel open at both ends and a stretched box
+   with an open corner: W and Q are antisymmetric on interior and open
+   edges together; the shallow water tendencies change mass, energy and
+   total circulation only by the boundary fluxes (Bernoulli port data and
+   PV flux of the open edges; linear PV on uniform boxes, constant PV and
+   inflow data elsewhere), keep :math:`\tilde q = 1` with inflow data 1,
+   and the radiation condition makes the available energy decrease by
+   exactly :math:`\sum (F^{out})^2/\lambda`; validation (labels, periodic
+   faces, bad gravity or depth, kept open data). ``TriskOpenStraight``
+   does the same for ``straight_on_primal`` with the slot fluxes of
+   ``TriskOpenBoundary``: W keeps PV compatibility with the slot fluxes
+   (and is the closed W without them), ``Q(1) = W`` also through
+   ``fix_left`` and ``fix_right``, mass, energy and total circulation
+   (loop mean) change exactly by ``outward_flux``, ``energy_flux`` and
+   ``pv_flux``, :math:`\tilde q = 1` stays 1, the radiation fluxes
+   dissipate the available energy with inflow PV from ``set_open_pv``,
+   and validation.
 ``test_trisk_kinetic.cpp``
    The TRiSK kinetic energies against the Hollingsworth instability, on
    periodic, box, channel and stretched grids and a perturbed periodic map

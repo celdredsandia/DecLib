@@ -2,6 +2,7 @@
 // closure of twisted_on_primal (TriskWallClosure).
 #include <array>
 #include <cmath>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,7 @@
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
 #include "forms/boundary_writer.hpp"
+#include "stag/measure_reader.hpp"
 #include "stag/stencil.hpp"
 #include "stag/trisk.hpp"
 #include "stag/trisk_weno.hpp"
@@ -412,7 +414,7 @@ private:
 
 class TriskWallClosureCore {
 public:
-    explicit TriskWallClosureCore(SpacePtr s1) : s1_(std::move(s1))
+    TriskWallClosureCore(SpacePtr s1, std::vector<BoundaryRegion> open) : s1_(std::move(s1)), open_(std::move(open))
     {
         const char* who = "TriskWallClosure";
         require_domain_space(*s1_, who);
@@ -425,8 +427,11 @@ public:
             throw TypeError(std::string(who) + ": the wall closure is for GridMapping::twisted_on_primal() "
                                                "(with straight_on_primal the walls take QWallRule)");
         if (g.wall_loops() == 0) throw TypeError(std::string(who) + ": the grid has no walls");
+        const OpenFaces faces(g, open_, who);
         const DiscreteManifold& M = s1_->manifold();
         s0_ = M.space(0, Orientation::Straight);
+        t0_ = M.space(0, Orientation::Twisted);
+        t1_ = M.space(1, Orientation::Twisted);
         d0_ = ExteriorDerivative::create(s0_);
         dbd_ = BoundaryExteriorDerivative::create(s0_->boundary_space());
         bs1_ = s1_->boundary_space();
@@ -434,24 +439,48 @@ public:
             throw Error("TriskWallClosure: boundary spaces do not match (internal error)");
         const auto s1lay = stag::detail::local_layout(s1_->dm());
         const auto s0lay = stag::detail::local_layout(s0_->dm());
+        const auto t1lay = stag::detail::local_layout(t1_->dm());
+        const auto t0lay = stag::detail::local_layout(t0_->dm());
         const auto s1slots = stag::detail::slots_of(s1_->dm(), 2);
         const auto s0slots = stag::detail::slots_of(s0_->dm(), 2);
+        const auto t1slots = stag::detail::slots_of(t1_->dm(), 2);
+        const auto t0slots = stag::detail::slots_of(t0_->dm(), 2);
         const int bslot = s0slots.s[stag::detail::stratum_index(3u, 2)][0];
+        const int vslot = t0slots.s[stag::detail::stratum_index(0u, 2)][0];
+        const Geometry& geo = M.geometry();
+        const MeasureReader lengths(geo.measure(t1_->cells()), 2);
         for (unsigned A = 1; A <= 2; ++A) {
             const auto box = stag::detail::owned_cells(s1_->dm(), A);
             const int slot = s1slots.s[stag::detail::stratum_index(A, 2)][0];
+            const int tslot = t1slots.s[stag::detail::stratum_index(A, 2)][0];
             for (int j = box.lo[1]; j < box.hi[1]; ++j)
                 for (int i = box.lo[0]; i < box.hi[0]; ++i) {
                     const Cell e{A, i, j};
                     if (!g.wall_edge(e)) continue;
                     // The wall-edge midpoint: the dual vertex just outside the wall.
                     const Cell b = A == 1u ? Cell{3u, i, j == 0 ? -1 : g.N(1)} : Cell{3u, i == 0 ? -1 : g.N(0), j};
-                    walls_.push_back(Wall{s1lay.index(i, j, 0, slot), s0lay.index(b.i, b.j, 0, bslot), 0});
+                    Wall w{s1lay.index(i, j, 0, slot), s0lay.index(b.i, b.j, 0, bslot), 0};
+                    if (faces.edge(g, e)) {
+                        w.open = true;
+                        w.flux = t1lay.index(i, j, 0, tslot);
+                        const auto cells = edge_cells(e);
+                        const Cell& c = g.present(cells[0]) ? cells[0] : cells[1];
+                        w.outward = primal_incidence(c, e);
+                        const auto ends = edge_vertices(e);
+                        for (int k = 0; k < 2; ++k)
+                            w.ends[static_cast<std::size_t>(k)] =
+                                t0lay.index(ends[static_cast<std::size_t>(k)].i, ends[static_cast<std::size_t>(k)].j, 0,
+                                            vslot);
+                        const int idx[3] = {i, j, 0};
+                        w.length = lengths(A, idx);
+                    }
+                    walls_.push_back(w);
                 }
         }
+        any_open_ = faces.any();
         // The coefficient of each wall value in dB on its wall-crossing edge.
         Form one = s0_->zeros();
-        write_walls(one, std::vector<Real>(walls_.size(), 1));
+        write_walls(one, std::vector<Real>(walls_.size(), 1), false);
         Form d1 = s1_->zeros();
         d0_->apply(one, d1);
         const LocalCopy dl(s1_->dm(), d1.global_vec());
@@ -459,25 +488,72 @@ public:
             w.sign = PetscRealPart(dl[w.edge]);
             if (std::abs(w.sign) < 0.5) throw Error("TriskWallClosure: wall value not read (internal error)");
         }
+        if (any_open_) {
+            // The coefficient of each boundary value of u_b in the vorticity of
+            // the dual cell of its boundary vertex: d of a velocity with all
+            // boundary values 1 and zero owned values, in the layout of the
+            // twisted 0-forms (paired with the straight 2-forms).
+            Form u = s1_->zeros();
+            Form ones = bs1_->zeros();
+            DECLIB_PETSC(VecSet(ones.global_vec(), 1));
+            u.set_boundary_values(ones);
+            const OpPtr d1op = ExteriorDerivative::create(s1_);
+            Form du = d1op->range()->zeros();
+            d1op->apply(u, du);
+            inc_.emplace(t0_->zeros());
+            DECLIB_PETSC(VecCopy(du.global_vec(), inc_->global_vec()));
+            const Form trace = inc_->boundary_values();
+            PetscInt nb = 0, nt = 0;
+            DECLIB_PETSC(VecGetLocalSize(trace.global_vec(), &nt));
+            DECLIB_PETSC(VecGetLocalSize(ones.global_vec(), &nb));
+            if (nb != nt) throw Error("TriskWallClosure: boundary layouts do not match (internal error)");
+        }
     }
 
     const SpacePtr& s1() const noexcept { return s1_; }
     const SpacePtr& s0() const noexcept { return s0_; }
+    const SpacePtr& t0() const noexcept { return t0_; }
+    const SpacePtr& t1() const noexcept { return t1_; }
     const SpacePtr& bs1() const noexcept { return bs1_; }
+    const std::vector<BoundaryRegion>& open() const noexcept { return open_; }
 
     void set_wall_bernoulli(const Form& QF, Form& B) const
     {
-        // r = QF + dB with zero wall values; B_w = -r / sign on each wall-crossing edge.
+        // The open values are data: keep them.
+        std::vector<Real> bw(walls_.size(), 0);
+        {
+            Vec loc = B.local_vec();
+            const PetscScalar* a;
+            DECLIB_PETSC(VecGetArrayRead(loc, &a));
+            for (std::size_t k = 0; k < walls_.size(); ++k)
+                if (walls_[k].open) bw[k] = PetscRealPart(a[walls_[k].point]);
+            DECLIB_PETSC(VecRestoreArrayRead(loc, &a));
+        }
+        // r = QF + dB with zero wall values; B_w = -r / sign on each closed wall-crossing edge.
         Form b0 = s0_->zeros();
         DECLIB_PETSC(VecCopy(B.global_vec(), b0.global_vec()));
         Form r = s1_->zeros();
         d0_->apply(b0, r);
         DECLIB_PETSC(VecAXPY(r.global_vec(), 1, QF.global_vec()));
         const LocalCopy rl(s1_->dm(), r.global_vec());
-        std::vector<Real> bw(walls_.size());
-        for (std::size_t k = 0; k < walls_.size(); ++k) bw[k] = -PetscRealPart(rl[walls_[k].edge]) / walls_[k].sign;
+        for (std::size_t k = 0; k < walls_.size(); ++k)
+            if (!walls_[k].open) bw[k] = -PetscRealPart(rl[walls_[k].edge]) / walls_[k].sign;
         B.clear_boundary_values();
-        write_walls(B, bw);
+        write_walls(B, bw, false);
+    }
+
+    void set_radiation_bernoulli(const Form& F, Real gravity, Real depth, Form& B) const
+    {
+        const Real c = std::sqrt(gravity * depth);
+        const LocalCopy Fl(t1_->dm(), F.global_vec());
+        std::vector<Real> bw(walls_.size(), 0);
+        for (std::size_t k = 0; k < walls_.size(); ++k) {
+            const Wall& w = walls_[k];
+            if (!w.open) continue;
+            const Real lam = w.length * c / gravity;
+            bw[k] = gravity * depth + w.outward * PetscRealPart(Fl[w.flux]) / lam;
+        }
+        write_walls(B, bw, true);
     }
 
     void wall_circulation_tendency(const Form& B, Form& ub_t) const
@@ -487,28 +563,71 @@ public:
         ub_t.scale(-1);
     }
 
+    // ub_t -= the PV flux of the open edges: each sends - q_w F_out / 2 into
+    // the vorticity of the dual cells of its two end vertices.
+    void add_open_circulation(const Form& q, const Form& F, const Form& q_in, Form& ub_t) const
+    {
+        if (!any_open_) return;
+        const LocalCopy Fl(t1_->dm(), F.global_vec()), ql(t0_->dm(), q.global_vec()),
+            qil(t0_->dm(), q_in.global_vec());
+        LocalSum P(t0_->dm());
+        for (const Wall& w : walls_) {
+            if (!w.open) continue;
+            const PetscScalar Fout = static_cast<Real>(w.outward) * Fl[w.flux];
+            const LocalCopy& src = PetscRealPart(Fout) < 0 ? qil : ql;
+            const PetscScalar qw = Real(0.5) * (src[w.ends[0]] + src[w.ends[1]]);
+            for (int e : w.ends) P[e] += -Real(0.5) * qw * Fout;
+        }
+        Form p = t0_->zeros();
+        P.add_to(p.global_vec());
+        // Divide by the coefficient of u_b in the vorticity (zero off the boundary).
+        {
+            PetscScalar* pa;
+            const PetscScalar* ia;
+            PetscInt n = 0;
+            DECLIB_PETSC(VecGetLocalSize(p.global_vec(), &n));
+            DECLIB_PETSC(VecGetArray(p.global_vec(), &pa));
+            DECLIB_PETSC(VecGetArrayRead(inc_->global_vec(), &ia));
+            for (PetscInt i = 0; i < n; ++i) pa[i] = std::abs(ia[i]) > 0.5 ? pa[i] / ia[i] : PetscScalar(0);
+            DECLIB_PETSC(VecRestoreArrayRead(inc_->global_vec(), &ia));
+            DECLIB_PETSC(VecRestoreArray(p.global_vec(), &pa));
+        }
+        const Form trace = p.boundary_values();
+        DECLIB_PETSC(VecAXPY(ub_t.global_vec(), 1, trace.global_vec()));
+    }
+
 private:
     struct Wall {
         int edge = 0;  // wall-crossing edge, straight 1-form local index
         int point = 0; // wall-edge midpoint, straight 0-form local index
         Real sign = 0;
+        bool open = false;
+        int flux = 0;                // open: the flux, twisted 1-form local index
+        int outward = 0;             // open: the sign of the outward flux
+        std::array<int, 2> ends{};   // open: the end vertices, twisted 0-form local indices
+        Real length = 0;             // open: the length of the primal edge
     };
 
-    // Writes the wall values of a straight 0-form into its natural data.
-    void write_walls(Form& f, const std::vector<Real>& v) const
+    // Writes the values of a straight 0-form at wall-edge midpoints into its
+    // natural data: every wall, or (`open_only`) the open ones.
+    void write_walls(Form& f, const std::vector<Real>& v, bool open_only) const
     {
         Vec loc = f.local_vec();
         PetscScalar* a;
         DECLIB_PETSC(VecGetArray(loc, &a));
-        for (std::size_t k = 0; k < walls_.size(); ++k) a[walls_[k].point] = v[k];
+        for (std::size_t k = 0; k < walls_.size(); ++k)
+            if (!open_only || walls_[k].open) a[walls_[k].point] = v[k];
         DECLIB_PETSC(VecRestoreArray(loc, &a));
         FormBoundaryWriter::mark(f);
     }
 
-    SpacePtr s1_, s0_, bs1_;
+    SpacePtr s1_, s0_, t0_, t1_, bs1_;
+    std::vector<BoundaryRegion> open_;
     OpPtr d0_;
     std::shared_ptr<const BoundaryExteriorDerivative> dbd_;
     std::vector<Wall> walls_;
+    bool any_open_ = false;
+    std::optional<Form> inc_;
 };
 
 } // namespace detail
@@ -591,38 +710,55 @@ OpPtr MassFluxRatio::mass_derivative(const Form& G) const
 TriskWallClosure::TriskWallClosure(std::shared_ptr<const detail::TriskWallClosureCore> core) : core_(std::move(core)) {}
 TriskWallClosure::~TriskWallClosure() = default;
 
-std::shared_ptr<const TriskWallClosure> TriskWallClosure::create(SpacePtr velocity, const OpPtr& star)
+std::shared_ptr<const TriskWallClosure> TriskWallClosure::create(SpacePtr velocity, const OpPtr& star,
+                                                                 std::vector<BoundaryRegion> open)
 {
     if (!velocity) throw Error("TriskWallClosure: null space");
     if (star && !star->is_diagonal())
         throw TypeError("TriskWallClosure: the no-flux condition needs a diagonal Hodge star (a non-diagonal "
                         "star couples the wall flux to interior velocities)");
-    auto core = std::make_shared<const detail::TriskWallClosureCore>(std::move(velocity));
+    auto core = std::make_shared<const detail::TriskWallClosureCore>(std::move(velocity), std::move(open));
     return std::shared_ptr<const TriskWallClosure>(new TriskWallClosure(std::move(core)));
 }
 
 const SpacePtr& TriskWallClosure::velocity_space() const noexcept { return core_->s1(); }
 const SpacePtr& TriskWallClosure::bernoulli_space() const noexcept { return core_->s0(); }
 const SpacePtr& TriskWallClosure::wall_circulation_space() const noexcept { return core_->bs1(); }
+const std::vector<BoundaryRegion>& TriskWallClosure::open() const noexcept { return core_->open(); }
+
+namespace {
+
+void require_closure_form(const Form& f, const SpacePtr& V, const char* what)
+{
+    if (!f.space().same_type_as(*V))
+        throw TypeError(std::string("TriskWallClosure: ") + what + " is a " + to_string(f.type()) + ", expected a " +
+                        to_string(V->type()));
+}
+
+} // namespace
 
 void TriskWallClosure::set_wall_bernoulli(const Form& QF, Form& B) const
 {
-    const std::string who = "TriskWallClosure";
-    if (!QF.space().same_type_as(*core_->s1()))
-        throw TypeError(who + ": Q F is a " + to_string(QF.type()) + ", expected a " + to_string(core_->s1()->type()));
-    if (!B.space().same_type_as(*core_->s0()))
-        throw TypeError(who + ": B is a " + to_string(B.type()) + ", expected a " + to_string(core_->s0()->type()));
+    require_closure_form(QF, core_->s1(), "Q F");
+    require_closure_form(B, core_->s0(), "B");
     core_->set_wall_bernoulli(QF, B);
+}
+
+void TriskWallClosure::set_radiation_bernoulli(const Form& F, Real gravity, Real depth, Form& B) const
+{
+    require_closure_form(F, core_->t1(), "the flux");
+    require_closure_form(B, core_->s0(), "B");
+    if (!(gravity > 0) || !(depth > 0))
+        throw TypeError("TriskWallClosure: the radiation condition needs a positive gravity and external depth");
+    core_->set_radiation_bernoulli(F, gravity, depth, B);
 }
 
 void TriskWallClosure::wall_circulation_tendency(const Form& B, Form& ub_t) const
 {
-    const std::string who = "TriskWallClosure";
-    if (!B.space().same_type_as(*core_->s0()))
-        throw TypeError(who + ": B is a " + to_string(B.type()) + ", expected a " + to_string(core_->s0()->type()));
+    require_closure_form(B, core_->s0(), "B");
     if (!ub_t.space().same_type_as(*core_->bs1()))
-        throw TypeError(who + ": the tendency is a " + to_string(ub_t.type()) + ", expected a form of the "
-                              "velocity's boundary space");
+        throw TypeError("TriskWallClosure: the tendency is a " + to_string(ub_t.type()) +
+                        ", expected a form of the velocity's boundary space");
     core_->wall_circulation_tendency(B, ub_t);
 }
 
@@ -630,6 +766,23 @@ Form TriskWallClosure::wall_circulation_tendency(const Form& B) const
 {
     Form out = core_->bs1()->zeros();
     wall_circulation_tendency(B, out);
+    return out;
+}
+
+void TriskWallClosure::wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in,
+                                                 Form& ub_t) const
+{
+    require_closure_form(q, core_->t0(), "q");
+    require_closure_form(q_in, core_->t0(), "the inflow q");
+    require_closure_form(F, core_->t1(), "the flux");
+    wall_circulation_tendency(B, ub_t);
+    core_->add_open_circulation(q, F, q_in, ub_t);
+}
+
+Form TriskWallClosure::wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in) const
+{
+    Form out = core_->bs1()->zeros();
+    wall_circulation_tendency(B, q, F, q_in, out);
     return out;
 }
 

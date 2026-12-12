@@ -1,5 +1,9 @@
 # Plan: TRiSK operators and straight-twisted / twisted-twisted cup products
 
+**Status: finished.** All five steps are in the library (step 5, open
+boundaries, for both grid mappings). The plan is kept as the record of the
+design; remaining work is in `TODO.md`.
+
 This file is a plan, not documentation. It describes what to add, how it
 builds on the code that exists now, how it is tested and documented, and
 the questions for Chris (section K, each with a suggested default). When
@@ -680,6 +684,17 @@ domain), the budgets above measured to round-off for both mappings, then
 a recommendation: the boundary data of F̃, q̃ and B on an open
 `BoundaryRegion`, the closure helpers, and the conditions to offer.
 
+Results (step 5): `tools/studies/trisk-open-boundaries/FINDINGS.md`; all
+four balance laws hold exactly in both mappings, with explicit boundary
+weights of W, and the Flather-type radiation conditions are energy
+stable (summary in J.3 under step 5). In the library: open faces with
+`twisted_on_primal` (`TriskW::create(T1, w, open)`, `TriskQOptions::open`,
+`TriskWallClosure::create(S1, star, open)` with
+`set_radiation_bernoulli` and the open `wall_circulation_tendency`;
+`tests/test_trisk_open.cpp`), and open faces with `straight_on_primal`
+(slot fluxes as natural data of F̃ read by W and Q, `TriskOpenBoundary`
+with B*, inflow PV and radiation; `TriskOpenStraight` tests).
+
 ## H. Kinetic energy and the Hollingsworth instability
 
 ### H.1 The problem
@@ -849,7 +864,8 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 4. Hollingsworth kinetic energies (`Blended`, `Hollingsworth`, `Custom`)
    and the linear stability test.
 5. Open boundaries (G.4): the study first, then the boundary data and
-   closures it recommends; deletes this file.
+   closures it recommends. (Done; this file is kept as the record of the
+   plan.)
 
 ## K. Open questions, with suggested defaults
 
@@ -960,6 +976,30 @@ energy (energy conservation). Using the plain flux in the Coriolis term
 (only K modified, as NEMO) leaves β = 1/4 unstable (7e-3): the modified
 mass flux is part of the cure. Not done (TODO.md): the stability of β = 1/4
 on stretched and mapped grids and next to walls.*
+
+*Step 5 study findings (`tools/studies/trisk-open-boundaries/`, see its
+`FINDINGS.md`): the balance laws are exact in both mappings (mass, energy,
+total circulation and q ≡ 1 to round-off, combinatorial and metric R,
+uniform, stretched and off-centre grids, channels, open corners, all
+sides open). Mapping II: one boundary flux slot per (boundary vertex, open
+side) as natural data of F̃; W gets the explicit weights
+`W[e, slot(v)] = P2[c(e), e] R[c(e), v]` (unique; interior W unchanged);
+`dE/dt = −Σ B*_b F̃_b` with `B*_b = B_v + q_b Σ_e W_eb F̃_e`, so the
+modified boundary Bernoulli value of G.4 is the exact option. Mapping I:
+`B_w` at open midpoints is the port data, W gets `±1/2` rows on the
+boundary dual edges b(v) for the open edges at v and corner entries
+`±(1/2 − R[c, v])` on closed-wall rows (unique; interior W unchanged);
+closed rows that skip the corner columns make W inconsistent. The
+Flather-type conditions `F̃_b = λ (B* − B_ext)` (II) and
+`B_w = B_ext + F_out / λ` (I), `λ = L c / g`, give
+`d/dt (E − B_ext M) ≤ 0` exactly; a Kelvin wave leaves a channel with
+3e-5 to 8e-5 of its energy left at 32 cells per unit length, and an
+oblique hump reflects 6e-4 (I) / 2e-3 (II) of its energy at 20. The exact
+mapping II weights are a family `W + t d(δ_v)` per slot; only the local
+member (t = 0) is consistent (first order on a steady geostrophic channel
+flow; a Thuburn-rule spoke extension, |t| = 1/2, is O(1) off). Found on
+the way: next to walls, mapping II is O(1) inconsistent for a depth gradient
+normal to the wall (half dual cells; closed channels too), in TODO.md.*
 
 1. **Mappings for TRiSK.** *Decided by Chris (2026-12-09): both mappings,
    with `straight_on_primal` primary (no flux as data on the extended dual
