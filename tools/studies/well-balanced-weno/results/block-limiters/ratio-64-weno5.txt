@@ -1,0 +1,7 @@
+# bounded ratio, 2D, N = 64, one period
+recon                                    option       excursion   L1 s        L1 sigma   
+weno5                                    mr           0.00e+00    1.513e-02   2.847e-02  
+weno5                                    ref          1.10e+00    1.230e-02   8.835e-02  
+weno5                                    ref-local    0.00e+00    1.655e-02   3.355e-02  
+weno5                                    ref-relaxed  0.00e+00    1.230e-02   4.299e-02  
+weno5                                    ref-global   0.00e+00    1.233e-02   4.602e-02  

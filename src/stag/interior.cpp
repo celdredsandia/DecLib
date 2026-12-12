@@ -2351,6 +2351,10 @@ struct BlockPlan {
     Scalar lam[ix_block_cells];
     Scalar dlam[2][ix_block_cells];
     int mc = 0;                // the sign-upwind cell (face bounds and mixing ratios)
+    // Constant parts of a_0 and a_t (nonzero with a reference state only,
+    // frozen with the weights): a_0 = lam . v + k0, a_t = dlam_t . v + kd_t.
+    Scalar k0 = 0;
+    Scalar kd[2] = {};
     int org[3] = {};           // origin of the directional cell map
     short where[ix_dk_where];  // directional cells by offset from org, or -1
 };
@@ -3355,9 +3359,25 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
         }
     };
     const bool mix = mixing(g);
-    const bool bounded = g.kind >= ReconWeno3 && g.bound == BoundPositive;
+    const bool bounded = limit_kind(g) && g.bound == BoundPositive;
+    P.k0 = P.kd[0] = P.kd[1] = 0;
+    // The reference's face values (r_f of an offset reference, the face ratio
+    // sigma_ref,f of a ratio reference) at the target and its neighbours
+    // along the product axes; an offset reference's part of a_t is the
+    // difference of its neighbours' face values, as in the pencils'
+    // correction (the centered reference).
+    const int rslot = gr.out_slot[c];
+    auto rface_at = [&](const int* t) { return g.rface ? g.rface[g.tl.index(t[0], t[1], t[2], rslot)] : Scalar(0); };
+    const Scalar rf0 = g.refkind != RefNone ? rface_at(p) : Scalar(0);
+    Scalar rfd[2] = {0, 0};
+    if (g.refkind == RefOffset)
+        for (int t = 0; t < P.nax; ++t) rfd[t] = rface_at(P.q[1 + 2 * t]) - rface_at(P.q[2 + 2 * t]);
     if (!mix && !bounded) {
         reconstruct(c, A, AE, eps);
+        if (g.refkind == RefOffset) {
+            P.k0 = rf0;
+            for (int t = 0; t < P.nax; ++t) P.kd[t] = rfd[t];
+        }
         return;
     }
     // Limiters (FaceBound, MixingRatio) on the face value and the product
@@ -3383,17 +3403,58 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
     };
     if (!mix) {
         reconstruct(c, A, AE, eps);
-        const Scalar a = P.v[P.mc];
-        blend(positive(dot(P.lam), a));
+        Scalar a = P.v[P.mc];
+        if (g.refkind == RefOffset) {
+            // FaceBound::Positive with an offset reference (bound_positive_ref
+            // on the block's weights): the densities are those of the
+            // deviation w, the upwind total a_u = w_u + r_u, and the face value
+            // is blended toward the upwind deviation carried to the face,
+            // r_f + w_u, clamped into [0, kappa a_u].
+            IxCell rc;
+            density(g, d, c, p, g.rref, g.rrefe, ma, rc);
+            const Scalar ru = rc.v[left ? ix_left : ix_right], wu = P.v[P.mc];
+            a = wu + ru;
+            if (!(a > Scalar(0))) {
+                for (int m = 0; m < P.ncell; ++m) P.lam[m] = P.dlam[0][m] = P.dlam[1][m] = 0;
+                P.lam[P.mc] = 1;
+                P.k0 = ru;
+                return;
+            }
+            const Scalar top = Scalar(g.kappa) * a;
+            Scalar aL = rf0 + wu;
+            int clamp = 0;
+            if (aL < Scalar(0)) {
+                aL = 0;
+                clamp = 1;
+            } else if (aL > top) {
+                aL = top;
+                clamp = 2;
+            }
+            const Scalar th = clip_theta(aL, dot(P.lam) + rf0, 0, Real(top));
+            for (int m = 0; m < P.ncell; ++m) P.lam[m] *= th;
+            P.k0 = th * rf0;
+            if (clamp == 0) {
+                P.lam[P.mc] += Scalar(1) - th;
+                P.k0 = rf0;
+            } else if (clamp == 2) {
+                P.lam[P.mc] += (Scalar(1) - th) * Scalar(g.kappa);
+                P.k0 += (Scalar(1) - th) * Scalar(g.kappa) * ru;
+            }
+            for (int t = 0; t < P.nax; ++t) P.kd[t] = rfd[t];
+        } else {
+            blend(positive(dot(P.lam), a));
+        }
         if (P.nax == 0) return;
-        const Scalar a0 = dot(P.lam);
+        const Scalar a0 = dot(P.lam) + P.k0;
         Scalar corr = 0;
-        for (int t = 0; t < P.nax; ++t) corr += du(t) * dot(P.dlam[t]);
+        for (int t = 0; t < P.nax; ++t) corr += du(t) * (dot(P.dlam[t]) + P.kd[t]);
         Scalar tc = 1;
         if (u0 == Scalar(0)) tc = corr == Scalar(0) ? Scalar(1) : Scalar(0);
         else tc = clip_theta(a0, a0 + corr / u0, 0, g.kappa * Real(Kokkos::max(a, Scalar(0))));
-        for (int t = 0; t < P.nax; ++t)
+        for (int t = 0; t < P.nax; ++t) {
             for (int m = 0; m < P.ncell; ++m) P.dlam[t][m] *= tc;
+            P.kd[t] *= tc;
+        }
         return;
     }
     // Mixing ratio: first the carrier on the same cells, then alpha.
@@ -3414,13 +3475,28 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
         if (u0 == Scalar(0)) thc = pr == Scalar(0) ? Scalar(1) : Scalar(0);
         else thc = clip_theta(rho_f0, rho_f0 + pr / u0, 0, g.kappa * Real(Kokkos::max(rho_up, Scalar(0))));
     }
-    // The ratio interval from the pencil cells of alpha and the carrier.
+    // The ratio interval from the pencil cells of alpha and the carrier. With
+    // a ratio reference (RefRatio) the densities are those of the deviation
+    // w = alpha - sigma_ref rho, the cells' ratios w / rho + sigma_ref, and
+    // the face ratio is clipped as in mixing_ratio(): toward the balanced
+    // base sigma_ref,f + w_u / rho_u where that is admissible.
+    const bool rref = g.refkind == RefRatio;
+    const Scalar sf0 = rref ? rf0 : Scalar(0);
+    Scalar sref_up = 0;
     Real lo = 0, hi = 0;
     if (rho_up > Scalar(0)) {
         IxCell ac, rc;
         density(g, d, c, p, A, AE, ma, ac);
         density(g, d, 0, p, g.car, g.care, ma, rc);
-        ratio_interval(g, ac, rc, left ? ix_left : ix_right, lo, hi);
+        Scalar sref[ix_slots] = {};
+        if (rref) {
+            IxCell qa, qc;
+            density(g, d, 0, p, g.rref, g.rrefe, ma, qa);
+            density(g, d, 0, p, g.rcar, g.rcare, ma, qc);
+            for (int m = 0; m < ix_slots; ++m) sref[m] = qc.v[m] > Scalar(0) ? qa.v[m] / qc.v[m] : Scalar(0);
+            sref_up = sref[left ? ix_left : ix_right];
+        }
+        ratio_interval(g, ac, rc, left ? ix_left : ix_right, lo, hi, sref);
     }
     reconstruct(c, A, AE, eps);
     if (!(rho_up > Scalar(0))) {
@@ -3432,7 +3508,7 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
         return;
     }
     const int mc = P.mc;
-    const Scalar su = P.v[mc] / rho_up;
+    const Scalar su = P.v[mc] / rho_up + sref_up;
     blend(thr);
     // mu: the weights of the face ratio sigma_0 = mu . v. The block's face
     // carrier can be a small difference of O(1) terms (a face beside a
@@ -3441,10 +3517,17 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
     // ratio is evaluated with an error of 1e-16 times that amplification,
     // past the ratio bounds. Beyond an amplification of 1e6 the face takes
     // the upwind ratio (mu = e_mc / rho_up, no cancellation).
+    // The base of the clip: the balanced ratio beta = sigma_ref,f + w_u / rho_u
+    // with a ratio reference where it lies in [lo, hi], the upwind ratio
+    // otherwise; the face ratio is mu . v + ks.
+    const Scalar beta = sf0 + P.v[mc] / rho_up;
+    const bool balanced = rref && beta >= Scalar(lo) && beta <= Scalar(hi);
     Scalar ts = 0;
-    if (rho_f0 > Scalar(0) && amp <= Scalar(1e6) * rho_f0) ts = clip_theta(su, dot(P.lam) / rho_f0, lo, hi);
+    if (rho_f0 > Scalar(0) && amp <= Scalar(1e6) * rho_f0)
+        ts = clip_theta(balanced ? beta : su, sf0 + dot(P.lam) / rho_f0, lo, hi);
     const Scalar sl = rho_f0 > Scalar(0) ? ts / rho_f0 : Scalar(0);
-    Scalar sig0 = 0;
+    const Scalar ks = !rref ? Scalar(0) : balanced ? sf0 : (Scalar(1) - ts) * sref_up + ts * sf0;
+    Scalar sig0 = ks;
     for (int m = 0; m < P.ncell; ++m) {
         P.lam[m] *= sl;
         if (m == mc) P.lam[m] += (Scalar(1) - ts) / rho_up;
@@ -3453,17 +3536,22 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
     // The ratio's part of the correction, P(alpha) - sigma_0 P(rho), scaled
     // by ths so that the effective ratio stays in [lo, hi]; the flux is then
     // u_0 rho_f sigma_0 + sum_t du_t ((thc - ths) P_t(rho) sigma_0 + ths a_t).
+    // With a ratio reference a_t = P_t(w) + sigma_ref,f P_t(rho) (the
+    // composition), whose constant goes to kd.
     Scalar ths = 1;
     if (P.nax > 0) {
         const Scalar F = u0 * rho_f0 + thc * pr;
         Scalar ps = 0;
-        for (int t = 0; t < P.nax; ++t) ps += du(t) * (dot(P.dlam[t]) - sig0 * prt[t]);
+        for (int t = 0; t < P.nax; ++t) ps += du(t) * (dot(P.dlam[t]) + (sf0 - sig0) * prt[t]);
         if (F != Scalar(0)) ths = clip_theta(sig0, sig0 + ps / F, lo, hi);
         else ths = ps == Scalar(0) ? Scalar(1) : Scalar(0);
     }
-    for (int t = 0; t < P.nax; ++t)
+    for (int t = 0; t < P.nax; ++t) {
         for (int m = 0; m < P.ncell; ++m) P.dlam[t][m] = (thc - ths) * prt[t] * P.lam[m] + ths * P.dlam[t][m];
+        P.kd[t] = prt[t] * ((thc - ths) * ks + ths * sf0);
+    }
     for (int m = 0; m < P.ncell; ++m) P.lam[m] *= rho_f0;
+    P.k0 = rho_f0 * ks;
 }
 
 // The face density at the target p along d from one side alone (no product
@@ -3529,6 +3617,18 @@ KOKKOS_INLINE_FUNCTION void block_vel_coefs(const BlockPlan& P, V&& val, Scalar*
     for (int t = 0; t < P.nax; ++t) {
         cq[1 + 2 * t] = P.k[t] * at[t];
         cq[2 + 2 * t] = -P.k[t] * at[t];
+    }
+}
+
+// Adds the constant parts k0, kd of a reference state to the coefficients
+// of block_vel_coefs() of the form itself (the action, and the derivative in
+// the vector field); the operators linear in the form leave them out.
+KOKKOS_INLINE_FUNCTION void block_add_constants(const BlockPlan& P, Scalar* cq)
+{
+    cq[0] += P.k0;
+    for (int t = 0; t < P.nax; ++t) {
+        cq[1 + 2 * t] += P.k[t] * P.kd[t];
+        cq[2 + 2 * t] -= P.k[t] * P.kd[t];
     }
 }
 
@@ -3733,7 +3833,6 @@ struct ReferenceAccess {
 void InteriorKernel::set_reference(IxReference ref)
 {
     if (ref.kind == RefNone) return;
-    if (grid_.block) throw TypeError("interior product: block stencils do not support limiters with a reference state");
     if (!ref.form || !ref.faces || (ref.kind == RefRatio && !ref.carrier))
         throw Error("interior product: incomplete reference state for the limiter");
     grid_.refkind = ref.kind;
@@ -3964,6 +4063,7 @@ void InteriorKernel::apply(const Form& X, const Form& alpha, Form& out, bool x_e
                                             ma.data(), P);
                             Scalar cq[5];
                             block_vel_coefs(P, [&](int m) { return P.v[m]; }, cq);
+                            block_add_constants(P, cq);
                             const Scalar val = block_flux(P, cq);
                             acc += d.sign * tm * val;
                         }
@@ -4586,6 +4686,7 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
                                 make_block_plan(g, grp, d, c, p, nullptr, nullptr, xd, xdx, h.a, h.ae, h.mx, h.ma, B);
                                 Scalar cq[5];
                                 block_vel_coefs(B, [&](int m) { return B.v[m]; }, cq);
+                                block_add_constants(B, cq);
                                 if (xd && g.kind != ReconCentered && !limited(g)) {
                                     const Scalar ts = upwind_slope(g.upwind_switch, g.switch_width, B.ud[0]);
                                     if (ts != Scalar(0)) {
@@ -4894,6 +4995,7 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
                             make_block_plan(g, gr, d, c, p, nullptr, nullptr, nullptr, nullptr, ad, ae, mx, ma, P);
                             Scalar cq[5];
                             block_vel_coefs(P, [&](int m) { return P.v[m]; }, cq);
+                            block_add_constants(P, cq);
                             for (int q = 0; q < P.n; ++q) {
                                 if (cq[q] == Scalar(0)) continue;
                                 const Scalar coef = w * cq[q];

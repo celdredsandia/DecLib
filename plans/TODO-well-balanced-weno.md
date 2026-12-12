@@ -664,8 +664,17 @@ adds its results to `FINDINGS.md`:
    upwind, TENO6 and PPM and 5-20% less for WENO3/5; the supplied secant
    ratio reference balances a stratified atmosphere over a mountain to
    round-off for every rule, with or without the carrier. **The ratio
-   form on block stencils** waits for step 7a of the extrusion plan (pull
-   request #116, block mixing ratios) and follows as its own pull request.
+   form on block stencils** (step 5b) done after step 7a of the extrusion
+   plan landed (pull request to follow, stacked on #127): unbounded ratio
+   references already ran on blocks; the limiters with a reference
+   (`FaceBound::Positive` with an offset reference, bounded ratio
+   references) now run in the block kernel on `Block`, `Directional` and
+   `Sector`, with the reference's constants in the block face value and
+   product terms. Findings (`FINDINGS.md` section 7): bounds and
+   positivity hold on every stencil at the bounds' CFL (0.125 per axis in
+   2D; at 0.2 relaxed and global bounds fail on pencils too); local ratio
+   bounds keep the mixing ratio's accuracy; the reference without the bound
+   makes even the limited and upwind blocks negative at a dry shore.
 6. **Exact Jacobians and conclusions:** exact Jacobians with a reference,
    a fused kernel path if the measured cost asks for it, the docs
    comparison and recommendations, `TODO.md`; this file stays in the

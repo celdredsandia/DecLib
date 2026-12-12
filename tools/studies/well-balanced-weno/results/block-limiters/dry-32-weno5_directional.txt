@@ -1,0 +1,6 @@
+# dry island, 2D, N = 32, one period
+recon                                    min h       L1 h       
+weno5/directional                        -9.59e-02   1.497e-02  
+weno5/directional+pos                    -1.98e-18   1.521e-02  
+weno5/directional+ref                    -1.03e-01   1.484e-02  
+weno5/directional+ref+pos                0.00e+00    1.466e-02  

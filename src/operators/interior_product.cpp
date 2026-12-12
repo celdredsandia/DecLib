@@ -1110,8 +1110,6 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
             if (e->options().reconstruction == Reconstruction::Centered)
                 throw TypeError("InteriorProduct: bounds of a ratio reference need an upwind-biased reconstruction "
                                 "(any but the centered one)");
-            if (e->options().stencil != ExtrusionStencil::Pencil)
-                throw TypeError("InteriorProduct: bounds of a ratio reference run on pencil stencils only");
             if (!(mixing_ratio.lower <= mixing_ratio.upper))
                 throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
         } else if (e->options().bound != FaceBound::None) {

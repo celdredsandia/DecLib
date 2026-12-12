@@ -71,7 +71,8 @@
 //   velocity, against the exact cell integrals: no reference and centered reference faces of order 2, 4
 //   and 6 (ReferenceState::face_order), errors relative to delta.
 //
-// Limiters with a reference (shore, bounded-ratio): see shore() and bounded_ratio().
+// Limiters with a reference (shore, bounded-ratio): see shore() and bounded_ratio(); on block stencils
+// (blocks-dry, blocks-ratio): see blocks2d().
 // Mapped grids (uniform, mountain): see uniform() and mountain().
 // Exact Jacobians with a reference (implicit): see implicit_transport().
 //
@@ -103,10 +104,23 @@ namespace {
 constexpr Real gravity = 9.812;
 constexpr Real H0 = 1;
 
+// A spec of recon_spec.hpp, optionally followed by "/block", "/directional" or "/sector" for the stencil.
+void apply_spec(const std::string& spec, ExtrusionScheme::Options& o)
+{
+    const auto slash = spec.find('/');
+    test::apply_recon_spec(spec.substr(0, slash), o);
+    if (slash == std::string::npos) return;
+    const std::string st = spec.substr(slash + 1);
+    if (st == "block") o.stencil = ExtrusionStencil::Block;
+    else if (st == "directional") o.stencil = ExtrusionStencil::Directional;
+    else if (st == "sector") o.stencil = ExtrusionStencil::Sector;
+    else throw std::runtime_error("unknown stencil " + st);
+}
+
 std::shared_ptr<const ExtrusionScheme> scheme(const std::string& spec)
 {
     ExtrusionScheme::Options o;
-    test::apply_recon_spec(spec, o);
+    apply_spec(spec, o);
     return ExtrusionScheme::create(o);
 }
 
@@ -1421,6 +1435,159 @@ void bounded_ratio(PetscInt N, const std::vector<std::string>& specs)
         }
 }
 
+// ---------------------------------------------------------------- limiters with a reference on block stencils
+
+namespace blocks2d_case {
+
+// The unit square, periodic, velocity (1, 1): after T = 1 the exact solution is the initial state.
+Real smooth_box(Real x, Real a, Real b)
+{
+    auto edge = [](Real t) { return 0.5 * (1 + std::tanh(t / 0.04)); };
+    return edge(x - a) * edge(b - x);
+}
+
+} // namespace blocks2d_case
+
+// Limiters with a reference on block stencils (specs may end in /block, /directional or /sector), 2D periodic
+// unit square, transport by the velocity (1, 1) for one period with SSP-RK3 at dt = cfl dx (argument 5,
+// default 0.2; exact solution: the initial state).
+// - dry: h = max(0, 1 - b) + a hump of 0.3 on 0.15 < x < 0.3 over the island b = 1.25 exp(-r^2 / 0.15^2)
+//   centred at (0.55, 0.55), with the offset reference -b: plain, +pos (FaceBound::Positive), +ref, +ref+pos.
+//   The reference is not an equilibrium of this transport; the case measures what the bound and the reference
+//   cost or gain in accuracy, and positivity. Prints the smallest depth density over every stage and the L1
+//   error of h at T.
+// - ratio: a carrier (1 on a smoothed square 0.25 < x, y < 0.75, 1e-8 elsewhere) and s = sigma rho with sigma =
+//   sigma_ref + 0.5 on 0.45 < x < 0.55, sigma_ref = 1.5 + 0.5 sin(2 pi x) sin(2 pi y), bounds [1, 2.5]: the
+//   options of bounded_ratio() (mr, ref, ref-local, ref-relaxed, ref-global). Prints the largest excursion of
+//   sigma outside the bounds (rho > 1e-4, every stage) and the L1 errors of s and sigma at T.
+void blocks2d(const std::string& what, PetscInt N, const std::vector<std::string>& specs, Real cfl)
+{
+    using namespace blocks2d_case;
+    const auto M = test::make_box_manifold(2, {N, N, 1}, {1, 1, 1}, {true, true, true},
+                                           GridMapping::twisted_on_primal(), width_of(specs) + 1);
+    const SpacePtr H = M->space(2, Orientation::Twisted), V = M->space(1, Orientation::Twisted);
+    auto cells = [&](const std::function<Real(Real, Real)>& f) {
+        return H->from_function([f](std::span<const Real> x, std::span<Scalar> v) { v[0] = f(x[0], x[1]); }, {6});
+    };
+    const Form X = test::from_components(V, test::flux_of([](std::span<const Real>, Real* v) { v[0] = v[1] = 1; }, 2),
+                                         {4});
+    const auto d = ExteriorDerivative::create(V);
+    const int steps = int(std::lround(Real(N) / cfl));
+    const Real dx = Real(1) / Real(N), dt = Real(1) / Real(steps);
+    const Real area = dx * dx;
+    // SSP-RK3 of the pair (r, q) (r unused when null), recording every stage.
+    auto rk3 = [&](auto&& rhs, Form* r, Form& q, auto&& record) {
+        Form r1 = H->zeros(), q1 = H->zeros(), r2 = H->zeros(), q2 = H->zeros();
+        Form kr = H->zeros(), kq = H->zeros();
+        auto euler = [&](const Form* r0, const Form& q0, Form& ro, Form& qo) {
+            rhs(r0, q0, kr, kq);
+            if (r0) {
+                ro = r0->copy();
+                ro.axpy(-dt, kr);
+            }
+            qo = q0.copy();
+            qo.axpy(-dt, kq);
+        };
+        for (int k = 0; k < steps; ++k) {
+            euler(r, q, r1, q1);
+            record(r ? &r1 : nullptr, q1);
+            euler(r ? &r1 : nullptr, q1, r2, q2);
+            if (r) r2.scale(0.25).axpy(0.75, *r);
+            q2.scale(0.25).axpy(0.75, q);
+            record(r ? &r2 : nullptr, q2);
+            euler(r ? &r2 : nullptr, q2, r1, q1);
+            if (r) r->scale(Real(1) / 3).axpy(Real(2) / 3, r1);
+            q.scale(Real(1) / 3).axpy(Real(2) / 3, q1);
+            record(r, q);
+        }
+    };
+    if (what == "dry") {
+        PetscPrintf(PETSC_COMM_WORLD, "# dry island, 2D, N = %d, one period\n%-40s %-11s %-11s\n", int(N), "recon",
+                    "min h", "L1 h");
+        auto island = [](Real x, Real y) {
+            return 1.25 * std::exp(-((x - 0.55) * (x - 0.55) + (y - 0.55) * (y - 0.55)) / (0.15 * 0.15));
+        };
+        const Form h0 = cells([&](Real x, Real y) {
+            return std::max<Real>(0, 1 - island(x, y)) + (x > 0.15 && x < 0.3 ? 0.3 : 0.0);
+        });
+        const Form ref = cells([&](Real x, Real y) { return -island(x, y); });
+        const char* const variants[] = {"", "+pos", "+ref", "+ref+pos"};
+        for (const auto& spec : specs)
+            for (int v = 0; v < 4; ++v) {
+                ExtrusionScheme::Options o;
+                apply_spec(spec, o);
+                if (v % 2 == 1) o.bound = FaceBound::Positive;
+                const auto sc = ExtrusionScheme::create(o);
+                const auto ip = v >= 2 ? InteriorProduct::create(V, H, sc, ReferenceState{&ref})
+                                       : InteriorProduct::create(V, H, sc);
+                Form h = h0.copy();
+                Real lo = std::numeric_limits<Real>::infinity();
+                rk3([&](const Form*, const Form& q0, Form&, Form& kq) { d->apply((*ip)(X, q0), kq); }, nullptr, h,
+                    [&](const Form*, const Form& q) {
+                        Real m;
+                        VecMin(q.global_vec(), nullptr, &m);
+                        lo = std::min(lo, m / area);
+                    });
+                const std::vector<Real> hv = values(h), ev = values(h0);
+                Real l1 = 0;
+                for (std::size_t i = 0; i < hv.size(); ++i) l1 += std::abs(hv[i] - ev[i]);
+                const std::string label = spec + variants[v];
+                PetscPrintf(PETSC_COMM_WORLD, "%-40s %-11.2e %-11.3e\n", label.c_str(), double(lo), double(l1));
+            }
+        return;
+    }
+    PetscPrintf(PETSC_COMM_WORLD, "# bounded ratio, 2D, N = %d, one period\n%-40s %-12s %-11s %-11s %-11s\n", int(N),
+                "recon", "option", "excursion", "L1 s", "L1 sigma");
+    auto carrier = [](Real x, Real y) { return 1e-8 + smooth_box(x, 0.25, 0.75) * smooth_box(y, 0.25, 0.75); };
+    auto sref = [](Real x, Real y) { return 1.5 + 0.5 * std::sin(2 * test::pi * x) * std::sin(2 * test::pi * y); };
+    const Form rho0 = cells(carrier);
+    const Form s0 = cells([&](Real x, Real y) { return (sref(x, y) + (x > 0.45 && x < 0.55 ? 0.5 : 0.0)) * carrier(x, y); });
+    const Form ref = cells([&](Real x, Real y) { return sref(x, y) * carrier(x, y); }), ref_rho = rho0.copy();
+    const Real lo = 1, hi = 2.5;
+    const char* const options[] = {"mr", "ref", "ref-local", "ref-relaxed", "ref-global"};
+    for (const auto& spec : specs)
+        for (const char* opt : options) {
+            ExtrusionScheme::Options o;
+            apply_spec(spec, o);
+            const std::string os = opt;
+            const bool bounded = os != "ref";
+            if (bounded) o.bound = FaceBound::Positive;
+            if (os == "ref-relaxed") o.ratio_bounds = RatioBounds::Relaxed;
+            if (os == "ref-global") o.ratio_bounds = RatioBounds::Global;
+            const auto sc = ExtrusionScheme::create(o);
+            Form rho = rho0.copy(), s = s0.copy(), cr = rho0.copy();
+            const auto ir = InteriorProduct::create(V, H, sc);
+            const MixingRatio mr = bounded ? MixingRatio{&cr, lo, hi} : MixingRatio{&cr};
+            const auto is = os == "mr" ? InteriorProduct::create(V, H, sc, mr)
+                                       : InteriorProduct::create(V, H, sc, mr,
+                                                                 ReferenceState{&ref, ReferenceFace::Centered, &ref_rho});
+            Real excursion = 0;
+            rk3(
+                [&](const Form* r0, const Form& q0, Form& kr, Form& kq) {
+                    VecCopy(r0->global_vec(), cr.global_vec());
+                    d->apply((*ir)(X, cr), kr);
+                    d->apply((*is)(X, q0), kq);
+                },
+                &rho, s,
+                [&](const Form* r, const Form& q) {
+                    const std::vector<Real> rv = values(*r), qv = values(q);
+                    for (std::size_t i = 0; i < rv.size(); ++i)
+                        if (rv[i] / area > 1e-4) {
+                            const Real sg = qv[i] / rv[i];
+                            excursion = std::max({excursion, lo - sg, sg - hi});
+                        }
+                });
+            const std::vector<Real> sv = values(s), se = values(s0), rv = values(rho), re = values(rho0);
+            Real l1s = 0, l1g = 0;
+            for (std::size_t i = 0; i < sv.size(); ++i) {
+                l1s += std::abs(sv[i] - se[i]);
+                if (re[i] / area > 1e-4) l1g += std::abs(sv[i] / rv[i] - se[i] / re[i]) * area;
+            }
+            PetscPrintf(PETSC_COMM_WORLD, "%-40s %-12s %-11.2e %-11.3e %-11.3e\n", spec.c_str(), opt,
+                        double(excursion), double(l1s), double(l1g));
+        }
+}
+
 // ---------------------------------------------------------------- mapped grids: the geometric carrier
 
 namespace mapped_case {
@@ -1715,6 +1882,10 @@ int main(int argc, char** argv)
             shore(N, specs, argc > 5 ? std::stod(argv[5]) : 0.4);
         else if (mode == "bounded-ratio")
             bounded_ratio(N, specs);
+        else if (mode == "blocks-dry")
+            blocks2d("dry", N, specs, argc > 5 ? std::stod(argv[5]) : 0.2);
+        else if (mode == "blocks-ratio")
+            blocks2d("ratio", N, specs, argc > 5 ? std::stod(argv[5]) : 0.2);
         else if (mode == "uniform")
             uniform(N, specs, argc > 5 ? std::stod(argv[5]) : 0.2);
         else if (mode == "mountain")

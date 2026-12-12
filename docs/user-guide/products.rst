@@ -2554,7 +2554,7 @@ balance and the motion matters.
 Face bounds and ratio bounds with a reference are described under
 `Limiters with a reference`_ below. Not implemented yet: the Lie derivative with a
 reference on forms with cut cells or with the adjoint fiber term, and limiters with a reference on
-forms other than :math:`n`-forms, on forms with cut cells or on block stencils (all
+forms other than :math:`n`-forms or on forms with cut cells (all
 throw ``TypeError``). The reference is held by reference, without natural
 boundary data.
 
@@ -2736,7 +2736,8 @@ The limiters of the extrusion blend a face value toward a low-order one,
 the upwind cell's value, which is not an equilibrium face value on a
 varying reference: an active limiter would undo the balance. With a
 reference they bound the face value of the total and blend toward a
-balanced low-order value (:math:`n`-forms on pencils, without cut cells):
+balanced low-order value (:math:`n`-forms on pencil and block stencils, without
+cut cells):
 
 - ``FaceBound::Positive`` with an offset reference. The low-order value is
   the upwind deviation carried to the face,
@@ -2785,6 +2786,38 @@ the constant goes to ``linearization_lift``, and
 (``has_exact_jacobian()`` is false, for the upwind rule too). Where the
 limiter does not act the result is the composition of the unlimited
 reference to round-off.
+
+**Block stencils.** On ``Block``, ``Directional`` and ``Sector`` the same
+limiters run in the block kernel. The block face value
+:math:`a_0 = \lambda \cdot w + k_0` and its product terms
+:math:`a_t = \lambda_t \cdot w + k_t` (velocity order 4) get constants:
+for an offset reference :math:`k_0 = r_f` and :math:`k_t` the difference of
+the reference's face values at the neighbours along the product axis (the
+centered reference's correction), so that unlimited the face values are
+those of the composition; for a ratio reference the block's face ratio is
+clipped from the balanced base as above, and the ratio's part of the
+product correction acts on :math:`P_t(w) + \sigma_{\mathrm{ref},f}\,
+P_t(\rho)`. Measured in ``tests/test_block_reference_limiters.cpp``
+(every block rule: MR-WENO3 and WENO5, the limited linear block, upwind,
+and WENO5 on the directional and sector candidates): where the limiters do
+not act the face values are the composition to round-off at velocity
+orders 2 and 4; the depth around a dry island stays nonnegative over
+SSP-RK3 runs with the bound and goes negative without it; bounded ratio
+references keep the ratio in its bounds on a near-vacuum carrier under
+every ``RatioBounds`` while the unbounded one leaves them; a ratio
+reference at rest is kept under global bounds; and the frozen
+linearizations, their transposes and the lift reproduce the operator. The
+ratio family :math:`(\sigma_{\mathrm{ref}} + c)\rho` is still exact on
+``Block`` at :math:`c = 0` only (its weights are not scale invariant).
+In the study (``FINDINGS.md`` section 7: 2D transport for one period,
+pencils against ``Block``, ``Directional`` and ``Sector``) the bounded
+options keep the ratio in its bounds on every stencil and the bound keeps
+depths nonnegative around a dry island, where the reference without it
+makes the limited and upwind blocks negative too; local ratio bounds give
+the accuracy of the mixing ratio without a reference. The ratio bounds
+need the time step of their condition, which counts every outflow face
+(here 0.125 per axis in 2D): at 0.2 relaxed and global bounds were left
+on pencils and blocks alike.
 
 Measured in ``tests/test_reference_limiters.cpp``: with an island in a
 lake and a wave running toward it, the depth stays nonnegative over SSP-RK3

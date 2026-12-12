@@ -483,7 +483,7 @@ TEST(ReferenceLimiters, Validation)
     const auto up = InteriorProduct::create(XS, S2, scheme(Reconstruction::Upwind, FaceBound::Positive),
                                             ReferenceState{&r2});
     EXPECT_FALSE(up->is_linear_in_right());
-    // Bounds of a ratio reference: not on blocks.
+    // Bounds of a ratio reference: on blocks too (tests/test_block_reference_limiters.cpp).
     const auto M2 = test::make_manifold(2, 8, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 3);
     const auto X2 = M2->space(1, Orientation::Twisted);
     const auto V2 = M2->space(2, Orientation::Twisted);
@@ -493,9 +493,8 @@ TEST(ReferenceLimiters, Validation)
     ExtrusionScheme::Options blk;
     blk.reconstruction = Reconstruction::WENO5;
     blk.stencil = ExtrusionStencil::Block;
-    EXPECT_THROW((void)InteriorProduct::create(X2, V2, ExtrusionScheme::create(blk), MixingRatio{&rho, 0.0},
-                                               ReferenceState{&ref, ReferenceFace::Centered, &rho}),
-                 TypeError);
+    EXPECT_NO_THROW((void)InteriorProduct::create(X2, V2, ExtrusionScheme::create(blk), MixingRatio{&rho, 0.0},
+                                                  ReferenceState{&ref, ReferenceFace::Centered, &rho}));
     EXPECT_NO_THROW((void)InteriorProduct::create(X2, V2, ExtrusionScheme::create(blk), MixingRatio{&rho},
                                                   ReferenceState{&ref, ReferenceFace::Centered, &rho}));
 }
