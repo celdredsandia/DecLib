@@ -2902,6 +2902,54 @@ domain-mean epsilon flattens the weights, so Picard converges with it in 7
 to 21 iterations at every CFL number. The study's ``FINDINGS.md``
 (section 8) has the whole table.
 
+On block stencils (mode ``implicit2d``: solid-body rotation of smooth
+cosine bells and of LeVeque's shapes on :math:`24^2` cells, same solver):
+
+.. list-table:: Mean nonlinear iterations per step on blocks (steps not converged)
+   :header-rows: 1
+
+   * - scheme
+     - bells CFL 1, Picard
+     - bells CFL 1, Newton
+     - LeVeque CFL 1, Picard
+     - LeVeque CFL 1, Newton
+     - LeVeque CFL 4, Picard
+     - LeVeque CFL 4, Newton
+   * - WENO5-Z, pencils
+     - 9.8 (0)
+     - 3.0 (0)
+     - 15.5 (3)
+     - 4.1 (0)
+     - 30 (27)
+     - 11.9 (0)
+   * - WENO5-Z, ``Block``
+     - 14.5 (0)
+     - 3.0 (0)
+     - 27.2 (47)
+     - 4.1 (0)
+     - 30 (27)
+     - 15.5 (4)
+   * - WENO5-JS, ``Directional``
+     - 8.2 (0)
+     - 2.9 (0)
+     - 11.1 (3)
+     - 3.5 (0)
+     - 17.6 (8)
+     - 5.6 (0)
+   * - WENO5-Z, ``Sector``
+     - 4.2 (4)
+     - 2.5 (1)
+     - 4.8 (3)
+     - 2.5 (0)
+     - 6.9 (3)
+     - 4.3 (1)
+
+Newton is as effective on the multi-resolution blocks as on pencils. The
+directional and sector candidates with Z weights stay close to their
+linear weights (the central weight is :math:`10^5`), so Picard converges in
+a few iterations there and Newton saves about a third. Smooth TENO5 blocks
+gain nothing, as on pencils (``FINDINGS.md`` section 8b).
+
 Lie derivative
 --------------
 

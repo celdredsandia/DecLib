@@ -1265,7 +1265,7 @@ with the smooth cutoff, with `EpsilonScale::Fixed` and no MP clip, on
 pencils without a face bound. The rest keep the Picard Jacobian (the
 dual-number pass gives the derivative of the active branch for MP5, PPM,
 the TVD limiters and sharp TENO; the domain-mean epsilon would add a dense
-rank-one term). Blocks, directional and sector stencils are step 8b.
+rank-one term). Blocks, directional and sector stencils: section 8b.
 
 Checks (`tests/test_exact_jacobians.cpp`): central differences
 (Richardson-extrapolated, 1e-7) for every differentiable rule in 1D to 3D,
@@ -1333,6 +1333,86 @@ Findings:
   switches between branches from one iterate to the next.
 - Smooth data (`sine-*`): every rule converges in 1-2 iterations with
   either Jacobian; the nonlinearity of the weights is small there.
+
+## 8b. Exact Jacobians on block stencils (step 8b)
+
+Step 8b extends `InteriorProduct::derivative_in_form` to the block,
+directional and sector stencils. Forward mode over the cells is out of the
+question there (a WENO5 block reads 125 cells in 3D, a sector list up to
+810), but the nonlinear weights depend on the cells only through a few
+inputs: the smoothness indicators of the candidates (`c^T H c` with the
+least-squares coefficients `c = M v`), the corner slopes of Zhu and Shu's
+beta_1 (differences of two cells) and, with physical indicators, the
+density of the upwind cell in the epsilon floor. The weight rules
+(`mr_block_weights`, `block_teno`, `dk_block_weights`, beta_1) are
+templated on the number type and run on dual numbers in those inputs (at
+most 10: nine sector candidates and the floor); the derivative is chained to
+the cells through the gradients of the inputs (`M^T (H + H^T) c`, +-1 for a
+slope) and `sum_l q_l grad W_l` is added to the frozen weights of the face
+density and of its derivatives (product terms). The limited blocks
+differentiate the phi of the vertex that sets it: (bound - v_C) / D for
+Barth-Jespersen and MLP, Venkatakrishnan's function (dual numbers in the
+distance to the bound and the increment), zero where phi is 1 or 0.
+
+Exact (`is_differentiable_in_form`): WENO3/WENO5 with Jiang-Shu or Z
+weights and TENO5 with the smooth cutoff, `EpsilonScale::Fixed`, on all
+three block stencils. Active branch only: sharp TENO, the block limiters
+(Venkatakrishnan's epsilon is K^3 times the domain-mean scale and is held
+fixed). Checks (`tests/test_exact_jacobians_blocks.cpp`): against
+Richardson-extrapolated central differences the derivative is right to
+1e-10 relative in 1D to 3D, periodic and bounded, velocity order 4, smooth
+switches, inflow data, physical indicators on a smooth map; the frozen
+weights miss by 1e-3 to 2 on the same data, so the tests separate the two.
+
+### 8b.1 Implicit midpoint on blocks (`run_implicit_blocks.sh`, `results/implicit/blocks-*.txt`)
+
+Benchmark J.6 in 2D (`implicit2d`): the solid-body rotation of the cosine
+bells (smooth) and of LeVeque's slotted cylinder, cone and hump on the
+periodic unit square, 24^2 cells, one revolution with the implicit
+midpoint rule, each step solved to 1e-10 by defect correction with LU on
+the assembled Jacobian (at most 30 iterations). Mean iterations per step /
+steps not converged (107 steps at CFL 1, 27 at CFL 4):
+
+| scheme | bells CFL 1 Picard | Newton | bells CFL 4 Picard | Newton | LeVeque CFL 1 Picard | Newton | LeVeque CFL 4 Picard | Newton | Newton+LS |
+|---|---|---|---|---|---|---|---|---|---|
+| WENO5-Z pencils | 9.8 / 0 | 3.0 / 0 | 24.9 / 7 | 5.3 / 0 | 15.5 / 3 | 4.1 / 0 | 30 / 27 | 11.9 / 0 | 10.9 / 2 |
+| WENO5-Z block | 14.5 / 0 | 3.0 / 0 | 29.4 / 24 | 5.7 / 0 | 27.2 / 47 | 4.1 / 0 | 30 / 27 | 15.5 / 4 | 10.1 / 1 |
+| WENO3-JS block | 4.8 / 0 | 2.7 / 0 | 7.4 / 0 | 4.2 / 0 | 7.8 / 9 | 4.0 / 3 | 11.2 / 5 | 5.3 / 1 | 5.2 / 1 |
+| TENO5 smooth block | 30 / 107 | 19.7 / 53 | 30 / 27 | 29.4 / 26 | 30 / 106 | 29.7 / 103 | 30 / 27 | 30 / 27 | 29.1 / 24 |
+| WENO5-JS directional | 8.2 / 0 | 2.9 / 0 | 14.5 / 6 | 5.0 / 0 | 11.1 / 3 | 3.5 / 0 | 17.6 / 8 | 5.6 / 0 | 5.5 / 0 |
+| WENO5-Z directional | 3.4 / 1 | 2.2 / 0 | 4.9 / 2 | 2.8 / 0 | 3.9 / 3 | 2.3 / 0 | 4.9 / 1 | 3.3 / 1 | 3.3 / 1 |
+| WENO5-Z sector | 4.2 / 4 | 2.5 / 1 | 5.4 / 2 | 3.0 / 0 | 4.8 / 3 | 2.5 / 0 | 6.9 / 3 | 4.3 / 1 | 4.6 / 2 |
+| Barth-Jespersen block | 10.4 / 0 | - | 26.1 / 5 | - | 15.3 / 0 | - | 29.4 / 21 | - | - |
+
+A Newton iteration costs what a Picard iteration costs (one assembly and
+one LU of the same pattern; 23 and 25 ms for the WENO5-Z block at CFL 1),
+so the wall times follow the counts: the WENO5-Z block takes 8 s with
+Newton against 36 s (bells) and 11 s against 67 s (LeVeque) with Picard.
+The solutions agree to three digits where both converge.
+
+Findings:
+- On multi-resolution blocks Newton is as effective as on pencils: 3-4
+  iterations per step at CFL 1 on smooth and discontinuous data, against
+  14-27 for Picard, which fails 47 of 107 LeVeque steps. At CFL 4 Newton
+  takes 6 (bells) and 10-16 (LeVeque) iterations; backtracking brings the
+  LeVeque case from 15.5 to 10.1 and the failures from 4 to 1.
+- The directional and sector stencils with Z weights are easy for Picard
+  already (3.4-6.9 iterations): the central candidate's linear weight 1e5
+  keeps the weights close to linear. Newton still saves a third of the
+  iterations (2.2-4.3). With Jiang-Shu weights Picard needs 8-18 and Newton
+  2.9-5.6.
+- WENO3-JS blocks need few iterations either way; plain Newton fails 3
+  LeVeque steps at CFL 1 that backtracking recovers.
+- TENO5 with the smooth cutoff gains nothing on blocks either: the cutoff
+  is steep in the indicators, so Newton stalls like Picard (19-30
+  iterations, most steps not converged), as on pencils (section 8.1).
+- Barth-Jespersen blocks (Picard only; their derivative is the active
+  branch, not an exact Jacobian) converge at CFL 1 in 10-15 iterations
+  and fail most LeVeque steps at CFL 4.
+- The block solutions keep the accuracy findings of sections 7-7c: the
+  multi-resolution blocks with fixed epsilon clip the bells (max 0.45-0.49
+  against 0.78 on pencils at 24^2), the directional and sector stencils
+  undershoot slightly at CFL 4 (-0.005).
 
 ## Notes on the tools
 

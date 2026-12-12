@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Section 8b of the reconstruction study (step 8, exact Jacobians on block
 # stencils): implicit midpoint solid-body rotation of the cosine bells and of
-# LeVeque's shapes on 32^2 cells with Picard and Newton iterations
+# LeVeque's shapes on 24^2 cells with Picard and Newton iterations
 # (benchmark J.6 on blocks); writes results/implicit/blocks-*.txt.
 # Usage: run_implicit_blocks.sh <build dir> [jobs]
 # Use an optimized build (-DCMAKE_BUILD_TYPE=Release); runs on one rank each.
@@ -23,7 +23,9 @@ specs=$specs,limited:barth_jespersen/block
     for profile in bells leveque; do
       for s in ${specs//,/ }; do
         tag=$(echo "$s" | tr '/:=' '-__')
-        echo "$study implicit2d $s 32 $cfl $profile > $out/blocks-$profile-cfl$cfl-$tag.part 2>/dev/null"
+        p=$out/blocks-$profile-cfl$cfl-$tag.part
+        # Finished parts are kept, so an interrupted run resumes.
+        [ -f "$p" ] || echo "$study implicit2d $s 24 $cfl $profile > $p.tmp 2>/dev/null && mv $p.tmp $p"
       done
     done
   done
