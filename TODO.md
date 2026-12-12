@@ -38,8 +38,33 @@ the upwinded mass flux `MassFluxRatio`, the wall closure `TriskWallClosure`
 of `twisted_on_primal` and the shallow water example
 `examples/trisk_shallow_water`, and the kinetic energies against the
 Hollingsworth instability (`PhiScheme::Blended`, `Hollingsworth`,
-`Custom`). The plan in `plans/TODO-trisk-cup-products.md` continues with
-open boundaries.
+`Custom`), and open boundaries for both mappings (the plan
+`plans/TODO-trisk-cup-products.md` is finished): the study
+(`tools/studies/trisk-open-boundaries/`) shows exact balance laws with
+explicit boundary weights of W and energy-stable radiation conditions;
+`twisted_on_primal` takes open faces in `TriskW`, `TriskQOptions::open` and
+`TriskWallClosure` (`set_radiation_bernoulli`, the open
+`wall_circulation_tendency`), `straight_on_primal` the slot fluxes (natural
+data of F̃, read by W and Q) and `TriskOpenBoundary` (boundary Bernoulli
+value, inflow PV, radiation).
+
+Found in the open-boundary study:
+
+- Not measured: open boundaries on mapped grids (the boundary weights are
+  combinatorial and should carry over), the upwinded mass flux ratio on
+  open edges (ĥ from inflow data), the Hollingsworth cross average next to
+  open edges.
+- With `straight_on_primal`, the momentum equation next to a wall is
+  O(1) inconsistent for a depth gradient normal to the wall: a steady
+  geostrophic channel flow has |u_t| = f U / 4 on the edges leaving the
+  wall, at every resolution, in closed and open channels alike. The half
+  dual cell's mean depth sits a quarter cell inside the wall, so `d B`
+  along those edges sees 3/4 of the depth difference. `twisted_on_primal`
+  is first order there. A fix has to keep the energy identity (B is the
+  derivative of the energy in h); not designed.
+- Flather-type conditions reflect obliquely incident waves (2e-3 to 6e-4
+  of the energy of a hump at 20 cells per unit length); higher-order
+  absorbing conditions are not studied.
 
 Found while adding the Hollingsworth kinetic energies:
 

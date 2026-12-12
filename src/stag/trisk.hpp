@@ -33,13 +33,55 @@ struct TriskWEntry {
     Real v = 0;
 };
 
-// The entries of W, in the order of trisk_w_coo().
-std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s1, bool metric);
+// The entries of W, in the order of trisk_w_coo(). `open`: the faces whose
+// wall edges carry flux under twisted_on_primal (their columns are read).
+std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s1, bool metric,
+                                         const std::vector<BoundaryRegion>& open = {});
+
+// The columns of W on the boundary flux slots under straight_on_primal with
+// open faces: one slot per boundary vertex v and open face f, the extended
+// boundary dual edge of v in f (the natural data of the twisted 1-forms,
+// stored on the primal edge leaving v outward: `slot`, unwrapped). The rows
+// are the owned wall edges e of f at v, with W_{e, slot} = D_T[v, slot]
+// R[c(e), v] / D_S[c(e), e] for the cell c(e) next to e: the unique local
+// weights that keep PV compatibility (d_S W = R d_T with the slot fluxes).
+// With `by_vertex`, the entries of every slot of the owned boundary vertices
+// instead (rows possibly in the ghost region), grouped by slot.
+struct TriskSlotEntry {
+    trisk::Cell row, slot, vertex;
+    int axis = 0, side = 0; // the open face of the slot
+    int outward = 1;        // D_T[v, slot]: the outward flux is outward * data
+    int inc = 1;            // D_S[c(e), e]
+    Real r = 0;             // R[c(e), v]
+    Real v = 0;             // the weight
+};
+std::vector<TriskSlotEntry> trisk_w_slot_entries(const FormSpace& t1, const FormSpace& s1, bool metric,
+                                                 const std::vector<BoundaryRegion>& open, bool by_vertex = false);
+
+// The slot columns as local indices: rows in the ghosted local layout of the
+// straight 1-forms, columns (the natural data) in that of the twisted ones.
+struct TriskSlotLift {
+    std::vector<int> row, col;
+    std::vector<Real> w;
+    [[nodiscard]] bool empty() const noexcept { return w.empty(); }
+};
+TriskSlotLift trisk_slot_lift(const FormSpace& t1, const FormSpace& s1, const std::vector<TriskSlotEntry>& entries);
+
+// True if W on the grid of `t1` has slot columns (straight_on_primal with an
+// open face); the same on every rank.
+bool trisk_has_slots(const FormSpace& t1, const std::vector<BoundaryRegion>& open);
+
+// y += the slot columns applied to the natural data of `x` (y global, rows
+// owned), each entry scaled by `coef` (one per entry; null: 1). Collective:
+// every rank calls it when trisk_has_slots(), also with no entries.
+void add_slot_lift(const FormSpace& s1, const std::vector<int>& row, const std::vector<int>& col,
+                   const std::vector<Real>& w, const Form& x, Vec y, const std::vector<PetscScalar>* coef = nullptr);
 
 // W: twisted 1-forms (columns, `t1`) to straight 1-forms (rows, `s1`), from
 // the R of the same weights by the rule of Thuburn et al. (2009) applied cell
 // by cell; walls enter as corners of zero weight.
-TriskCoo trisk_w_coo(const FormSpace& t1, const FormSpace& s1, bool metric);
+TriskCoo trisk_w_coo(const FormSpace& t1, const FormSpace& s1, bool metric,
+                     const std::vector<BoundaryRegion>& open = {});
 
 // The weights phi_{c, e} of Phi: rows the twisted 2-cells c (`t2`), columns
 // the edges e in the layout of `edges` (straight or twisted 1-forms; the
@@ -64,6 +106,10 @@ TriskCoo trisk_cross_average_coo(const FormSpace& s1);
 // The measures of the 2-cells of a 2-form space as a new global vector
 // (read from the geometry; any geometry, also non-orthogonal maps).
 Vec trisk_cell_measures(const FormSpace& v2);
+
+// Checks the open faces of a TRiSK operator on the grid of `V` (TypeError for
+// labels and periodic axes).
+void require_open_supported(const FormSpace& V, const std::vector<BoundaryRegion>& open, const char* who);
 
 // Assembles a copy of `coo` (rows in the layout of `ydm`, columns of `xdm`).
 Mat assemble_trisk(DM ydm, DM xdm, const TriskCoo& coo, MatType type);

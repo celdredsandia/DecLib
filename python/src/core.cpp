@@ -1649,9 +1649,12 @@ PYBIND11_MODULE(_core, m)
     m.def("TriskR", [trisk_weights](const PySpace& s, const std::string& w) {
         return PyOp{TriskR::create(s.p, trisk_weights(w))};
     });
-    m.def("TriskW", [trisk_weights](const PySpace& s, const std::string& w) {
-        return PyOp{TriskW::create(s.p, trisk_weights(w))};
-    });
+    m.def(
+        "TriskW",
+        [trisk_weights](const PySpace& s, const std::string& w, const std::vector<BoundaryRegion>& open) {
+            return PyOp{TriskW::create(s.p, trisk_weights(w), open)};
+        },
+        py::arg("space"), py::arg("weights"), py::arg("open") = std::vector<BoundaryRegion>{});
     m.def(
         "TriskPhi",
         [phi_scheme](const PySpace& s, const std::string& p, Real blend) {
@@ -1679,7 +1682,7 @@ PYBIND11_MODULE(_core, m)
         "TriskQ",
         [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
                         const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
-                        Real weno_epsilon) {
+                        Real weno_epsilon, const std::vector<BoundaryRegion>& open) {
             TriskQOptions o;
             if (scheme == "energy-conserving")
                 o.scheme = QScheme::EnergyConserving;
@@ -1709,11 +1712,12 @@ PYBIND11_MODULE(_core, m)
             o.apvm_c = apvm_c;
             o.weno_order = weno_order;
             o.weno_epsilon = weno_epsilon;
+            o.open = open;
             return PyBilinear{TriskQ::create(s.p, o), velocity ? velocity->p : nullptr};
         },
         py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
         py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
-        py::arg("weno_epsilon") = 1e-6);
+        py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{});
     auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
         const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
         if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
@@ -1769,15 +1773,49 @@ PYBIND11_MODULE(_core, m)
         std::shared_ptr<const TriskWallClosure> p;
     };
     py::class_<PyWallClosure>(m, "TriskWallClosure")
-        .def(py::init([](const PySpace& s, const PyOp* star) {
-                 return PyWallClosure{TriskWallClosure::create(s.p, star ? star->p : nullptr)};
+        .def(py::init([](const PySpace& s, const PyOp* star, const std::vector<BoundaryRegion>& open) {
+                 return PyWallClosure{TriskWallClosure::create(s.p, star ? star->p : nullptr, open)};
              }),
-             py::arg("velocity"), py::arg("star") = nullptr)
+             py::arg("velocity"), py::arg("star") = nullptr, py::arg("open") = std::vector<BoundaryRegion>{})
         .def("set_wall_bernoulli", [](const PyWallClosure& c, const PyForm& QF, PyForm& B) {
             c.p->set_wall_bernoulli(*QF.p, *B.p);
         })
-        .def("wall_circulation_tendency", [](const PyWallClosure& c, const PyForm& B, PyForm& out) {
-            c.p->wall_circulation_tendency(*B.p, *out.p);
+        .def("set_radiation_bernoulli", [](const PyWallClosure& c, const PyForm& F, Real g, Real H, PyForm& B) {
+            c.p->set_radiation_bernoulli(*F.p, g, H, *B.p);
+        })
+        .def(
+            "wall_circulation_tendency",
+            [](const PyWallClosure& c, const PyForm& B, PyForm& out, const PyForm* q, const PyForm* F,
+               const PyForm* q_in) {
+                if (!q && !F && !q_in) {
+                    c.p->wall_circulation_tendency(*B.p, *out.p);
+                    return;
+                }
+                if (!q || !F || !q_in)
+                    throw TypeError("TriskWallClosure: the open-edge PV flux needs q, F and q_in together");
+                c.p->wall_circulation_tendency(*B.p, *q->p, *F->p, *q_in->p, *out.p);
+            },
+            py::arg("B"), py::arg("out"), py::arg("q") = nullptr, py::arg("F") = nullptr, py::arg("q_in") = nullptr);
+    struct PyOpenBoundary {
+        std::shared_ptr<const TriskOpenBoundary> p;
+    };
+    py::class_<PyOpenBoundary>(m, "TriskOpenBoundary")
+        .def(py::init([trisk_weights](const PySpace& s, const std::vector<BoundaryRegion>& open,
+                                      const std::string& weights) {
+                 return PyOpenBoundary{TriskOpenBoundary::create(s.p, open, trisk_weights(weights))};
+             }),
+             py::arg("fluxes"), py::arg("open"), py::arg("weights") = std::string("metric"))
+        .def("set_open_pv", [](const PyOpenBoundary& c, const PyForm& F, const PyForm& q_in, PyForm& q) {
+            c.p->set_open_pv(*F.p, *q_in.p, *q.p);
+        })
+        .def("set_radiation_flux", [](const PyOpenBoundary& c, const PyForm& B, const PyForm& q, Real g, Real H,
+                                      PyForm& F) { c.p->set_radiation_flux(*B.p, *q.p, g, H, *F.p); })
+        .def("outward_flux", [](const PyOpenBoundary& c, const PyForm& F) { return c.p->outward_flux(*F.p); })
+        .def("energy_flux", [](const PyOpenBoundary& c, const PyForm& B, const PyForm& q, const PyForm& F) {
+            return c.p->energy_flux(*B.p, *q.p, *F.p);
+        })
+        .def("pv_flux", [](const PyOpenBoundary& c, const PyForm& q, const PyForm& F) {
+            return c.p->pv_flux(*q.p, *F.p);
         });
     m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
         const auto* r = dynamic_cast<const TriskR*>(R.p.get());
