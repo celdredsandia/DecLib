@@ -68,9 +68,15 @@ Real ao_default_high(AdaptiveOrderScheme a)
 }
 Real ao_default_low(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.5; }
 
-detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r)
+detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r,
+                                   IndicatorSpace indicators = IndicatorSpace::Auto)
 {
     detail::WeightParams w;
+    switch (indicators) {
+    case IndicatorSpace::Auto: w.indicators = detail::IndicatorAuto; break;
+    case IndicatorSpace::Reference: w.indicators = detail::IndicatorReference; break;
+    case IndicatorSpace::Physical: w.indicators = detail::IndicatorPhysical; break;
+    }
     switch (r.weights) {
     case WenoWeights::JiangShu: w.rule = detail::WeightsJiangShu; break;
     case WenoWeights::Mapped: w.rule = detail::WeightsMapped; break;
@@ -622,12 +628,6 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (r.bvd && options.stencil != ExtrusionStencil::Pencil)
             throw TypeError("ExtrusionScheme: bvd runs on pencil stencils only");
     }
-    if (options.stencil != ExtrusionStencil::Pencil) {
-        if (options.bound != FaceBound::None)
-            throw TypeError("ExtrusionScheme: block stencils do not support face bounds");
-        if (options.upwind_switch != UpwindSwitch::Sign && options.reconstruction != Reconstruction::Centered)
-            throw TypeError("ExtrusionScheme: block stencils need the sign upwind switch");
-    }
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
 
@@ -782,6 +782,8 @@ std::string ExtrusionScheme::name() const
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
     if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
+    if (options_.indicators == IndicatorSpace::Reference) s += "-reference-indicators";
+    if (options_.indicators == IndicatorSpace::Physical) s += "-physical-indicators";
     return s;
 }
 
@@ -863,7 +865,8 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         !e                                                       ? 0
         : e->options().reconstruction == Reconstruction::Centered ? e->options().centered_order
                                                                    : e->options().recon.order,
-        e ? weight_params(e->options().reconstruction, e->options().recon) : detail::WeightParams{}));
+        e ? weight_params(e->options().reconstruction, e->options().recon, e->options().indicators)
+          : detail::WeightParams{}));
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;

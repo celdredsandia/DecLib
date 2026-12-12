@@ -455,8 +455,12 @@ enum class ExtrusionStencil {
      * order 2 the fourth-order product correction takes the derivatives of
      * the density along \f$\sigma\f$ from the same polynomial.
      *
-     * Not supported (TypeError): FaceBound, MixingRatio, a smooth
-     * UpwindSwitch, forms hosted on the dual complex of a grid with walls,
+     * FaceBound and MixingRatio act on the face value and the upwind cell
+     * of the block as on pencils (the face weights blended toward the upwind
+     * cell, the product correction scaled; the ratio interval from the
+     * cells along b). A smooth UpwindSwitch blends the blocks of both sides.
+     *
+     * Not supported (TypeError): forms hosted on the dual complex of a grid with walls,
      * irregular layouts (stag::AxisLayout other than UniformPrimal on a
      * bounded axis), and bounded axes with fewer than 5 cells (WENO5) or 3.
      */
@@ -476,6 +480,41 @@ enum class ExtrusionStencil {
      * is 3 for WENO3 and 5 for WENO5. Same restrictions as Block.
      */
     Directional
+};
+
+/**
+ * @brief The densities the nonlinear parts of a reconstruction read on a mapped geometry.
+ *
+ * Every reconstruction runs on the reference grid, on reference densities
+ * \f$\alpha_C / |C|_{\text{ref}}\f$ (see InteriorProduct). The reference
+ * density of a smooth physical field carries the factor \f$\det J\f$ of
+ * the map: smooth on analytic and smooth polynomial maps, but on vertex
+ * grids (degree-1 polynomial coordinates) it jumps from cell to cell, which
+ * can make smoothness indicators see a rough field where the physical one
+ * is smooth. With Physical, the smoothness indicators, the WENO epsilon
+ * scale, the TENO cutoff and the indicators of the adaptive-order rules
+ * and of the block and directional stencils read the physical densities
+ * \f$\alpha_C / |C|_{\text{phys}}\f$, while the face values are still
+ * reconstructed from (and the face bounds and mixing ratios still act on)
+ * the reference densities. The epsilon gets the floor
+ * \f$(10^{-10} \max |\alpha_C / |C|_{\text{phys}}|)^2\f$ over the stencil,
+ * so a uniform physical state (whose indicators are rounding noise) gets
+ * the linear weights. The weights
+ * are those of the physical densities applied to the reference ones, so
+ * the frozen linearizations, transposes and conservation are unchanged;
+ * exterior data beyond a wall take the ratio
+ * \f$|C|_{\text{ref}} / |C|_{\text{phys}}\f$ of the nearest cell inside.
+ * Limiter decisions (Reconstruction::Limited, MP5, PPM and the
+ * monotonicity-preserving clip) always read the reference densities: with
+ * physical ones, a uniform state makes every slope ratio 0/0 and the limiters
+ * fall to first order on the reference densities. No effect on rectilinear
+ * geometries or on the centered, upwind, limited, MP5 and PPM reconstructions.
+ */
+enum class IndicatorSpace {
+    /// Physical on vertex grids (stag::PolynomialGeometry of degree 1), Reference on every other geometry.
+    Auto,
+    Reference,  ///< The reference densities the reconstruction reads.
+    Physical    ///< The physical densities (reference density times \f$|C|_{\text{ref}} / |C|_{\text{phys}}\f$).
 };
 
 /**
@@ -615,6 +654,8 @@ struct ExtrusionOptions {
     Real ratio_relaxation = 0.5;
     /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
+    /// @brief The densities the indicators read on mapped geometries (see IndicatorSpace).
+    IndicatorSpace indicators = IndicatorSpace::Auto;
     /// @brief Order and parameters of the reconstruction families (Reconstruction::WENO and Reconstruction::TENO).
     ReconstructionOptions recon = {};
 };

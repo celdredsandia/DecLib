@@ -1,0 +1,10 @@
+# 2D deform, ratio, N = 100, CFL 0.400 (375 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max       
+weno5/block/pos              2.083e-01  2.610e-01  7.297e-01  -3.754e-23 1.164e+00 
+weno5/directional/pos        2.075e-01  2.600e-01  7.264e-01  -1.401e-22 1.167e+00 
+weno3/block/pos              2.641e-01  3.166e-01  8.265e-01  -6.120e-20 1.112e+00 
+weno5/pos                    2.127e-01  2.745e-01  7.308e-01  -4.096e-32 1.047e+00 
+weno5/block/pos/mr           2.609e-01  3.174e-01  8.067e-01  -4.664e-22 9.840e-01 
+weno5/directional/pos/mr     2.607e-01  3.173e-01  8.061e-01  -5.907e-22 9.847e-01 
+weno3/block/pos/mr           3.058e-01  3.506e-01  8.356e-01  -2.345e-19 9.771e-01 
+weno5/pos/mr                 2.713e-01  3.232e-01  7.980e-01  -1.000e-27 9.728e-01 

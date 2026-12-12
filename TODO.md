@@ -449,13 +449,28 @@ Still to do on mapped geometries:
 - a separable mesh reloads like any analytic mesh (with its map, or as the
   degree-2 interpolant without it); its saved vertex planes would allow a
   separable reload with interpolated axis maps;
-- block stencils (`Block` and `Directional`) with face bounds, mixing
-  ratios, smooth upwind switches, dual-hosted forms on grids with walls
-  (cut cells) and irregular layouts (they throw `TypeError` for these);
+- block stencils (`Block` and `Directional`) with dual-hosted forms on
+  grids with walls (cut cells) and irregular layouts (they throw
+  `TypeError` for these); scale-invariant weights on the multi-resolution
+  blocks (Zhu and Shu's `tau / (beta + eps)` is quadratic in the data, so a
+  uniform mixing ratio under global ratio bounds is not transported
+  exactly on `Block`; the Z and TENO weights of the reconstruction plan's
+  step 7b would be);
   directional candidates on sectors (corner blocks) instead of the 2n
   axis-shifted blocks, which would keep a square's corners closer to the
   upwind range (the block stencils overshoot by 2 to 9% of the jump there,
   pencils by under 0.2%);
+- uniform states on vertex grids of irregular meshes: the reference
+  densities of `rho = 1` are `|C|_phys / |C|_ref`, which jump with the
+  jitter, and every upwind-biased reconstruction (upwind, limiters, WENO,
+  TENO, blocks; `IndicatorSpace` cannot help) loses the uniform state by
+  O(1) (densities 0.5 to 2.3 after one swirl period on a quarter-cell
+  jittered grid; centered within 1%; reconstruction study section 7.4). A
+  free-stream preserving variant would reconstruct the physical densities
+  `alpha_C / |C|_phys` and multiply the face value by the physical flux
+  cochain, which is exact for a uniform state when `X` is discretely
+  divergence free; it changes what is reconstructed (physical instead of
+  reference averages) and needs its own frozen linearization;
 - the velocity gradient at walls of mapped (and rectilinear) grids: its
   largest error, from the one-sided differences of the proxy at the walls,
   converges at 1.5 to 1.7 on the annulus between 32 and 64 cells (1.8 on

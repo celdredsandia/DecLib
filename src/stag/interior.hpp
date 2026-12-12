@@ -94,11 +94,15 @@ struct WeightParams {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
+    // The densities the indicators read on mapped geometries (an
+    // IndicatorSpaceKind): resolved by make_interior_kernel().
+    int indicators = 0;
     // THINC-BVD after the rule: the selection by boundary variation and the
     // THINC steepness beta.
     int bvd = 0;
     Real thinc_beta = Real(1.6);
 };
+enum IndicatorSpaceKind : int { IndicatorAuto = 0, IndicatorReference = 1, IndicatorPhysical = 2 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
@@ -370,6 +374,11 @@ struct IxGrid {
     Scalar cscale[3] = {};                 // WENO scale of the carrier, set per call
     const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
     const Scalar* care = nullptr;          // its exterior values, or null
+    // IndicatorSpace::Physical on a mapped geometry: |T + b|_ref / |T + b|_phys
+    // per local index of alpha (the cell behind each value), bound per call;
+    // null: the indicators read the reference densities.
+    const Scalar* ind = nullptr;
+    int ind_phys = 0; // 1 if the kernel has that table
     // A reference state read by the limiters (IxReference): its kind, the
     // reference's values (ghosted local layout of alpha) and exterior
     // values, those of its carrier (RefRatio), and the face values (ghosted
@@ -535,6 +544,7 @@ private:
     Vec mx_, ma_, mt_;
     std::shared_ptr<_p_Vec> jinv_; // the tables of IxGrid::jinv and jinve, or of mxe, or null
     std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
+    std::shared_ptr<_p_Vec> ind_;      // the table of IxGrid::ind (local layout of alpha), or null
     const Form* carrier_ = nullptr;
     IxReference reference_;
     struct BlockStore;
@@ -549,6 +559,11 @@ public:
     [[nodiscard]] const Form* carrier() const noexcept { return carrier_; }
     // Sets the limiter (before first use).
     void set_limiter(const IxLimiter& lim);
+    // Sets the table of IxGrid::ind (IndicatorSpace::Physical), a local
+    // vector of alpha's DM.
+    void set_indicator_table(std::shared_ptr<_p_Vec> table);
+    // True if the indicators read physical densities.
+    [[nodiscard]] bool physical_indicators() const noexcept { return grid_.ind_phys != 0; }
     // Sets the reference state the limiter reads (before first use; pencils only).
     void set_reference(IxReference ref);
 };

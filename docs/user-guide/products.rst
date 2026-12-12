@@ -1957,10 +1957,40 @@ The weights are frozen in the linearizations exactly as for the pencils,
 so every operator, adjoint and Jacobian works with either stencil. Blocks
 run on the reference grid of a mapped geometry, like the pencils.
 
+**Limiters and switches on blocks.** ``FaceBound``, ``MixingRatio`` and a
+smooth ``UpwindSwitch`` act on the block stencils as on the pencils, with
+the face value and the product correction written over the block's cells:
+
+* ``FaceBound::Positive`` blends the face weights toward the upwind cell
+  by :math:`\theta` so that :math:`0 \le \hat a_f \le \kappa a_u`, and
+  scales the product correction
+  :math:`\sum_t k_t (u_{t+} - u_{t-})\, \partial_t \hat a` so that the face
+  value plus the correction per unit velocity stays in the same interval.
+* ``MixingRatio`` reconstructs the carrier on the same block first
+  (bounded likewise), then the form; its face ratio is clipped toward the
+  upwind ratio into the ratio interval, which reads the pencil cells
+  along :math:`b` (``RatioBounds``), and the ratio's part of the product
+  correction is scaled to keep the effective ratio inside it. Where the
+  face carrier is a small difference of large terms (beside a near-vacuum
+  cell whose block reaches dense cells, amplification
+  :math:`\sum_m |\lambda_m \rho_m| / \rho_f > 10^6`), the face takes the
+  upwind ratio, whose weights do not cancel.
+* A smooth switch blends the reconstructions from both cells beside the
+  face, :math:`\theta(u)` and :math:`1 - \theta(u)`; the velocity
+  linearization adds the slope term :math:`u\, \theta'(u)` times the
+  difference of the two one-sided face values.
+
+The bounds hold under SSP-RK3 at the CFL number of the pencils
+(``tests/test_block_limiters.cpp``: positivity near vacuum and the entropy
+bounds of a carried ratio, ``Block`` and ``Directional``, velocity orders 2
+to 6). A uniform ratio is transported exactly with local and relaxed ratio
+bounds; with global bounds only by ``Directional``: the multi-resolution
+weights of ``Block`` are not scale invariant (:math:`\tau / (\beta + \epsilon)`
+is quadratic in the data), so :math:`c\rho` gets other weights than
+:math:`\rho`.
+
 The following raise ``TypeError`` with block stencils:
 
-* ``FaceBound`` and ``MixingRatio``;
-* a smooth ``UpwindSwitch``;
 * forms hosted on the dual complex of a grid with walls;
 * irregular layouts on a bounded axis;
 * bounded axes with fewer than :math:`2L + 1` cells.
@@ -2140,6 +2170,83 @@ degree-3 interpolants give the rates of the analytic map.
 
    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
    iXa = ip(X, alpha)
+
+Indicator space
+~~~~~~~~~~~~~~~
+
+On a mapped geometry the reconstructions read the reference densities
+:math:`\alpha_C / |C|_{\text{ref}}`, which carry the factor :math:`\det J`
+of the map. On analytic and smooth polynomial maps that factor is smooth;
+on a vertex grid (:cpp:class:`declib::stag::PolynomialGeometry` of degree 1)
+of an irregular mesh it jumps from cell to cell, and the smoothness
+indicators see a rough field where the physical one is smooth.
+:cpp:enum:`declib::IndicatorSpace` (``ExtrusionOptions::indicators``,
+``indicators=`` of :py:class:`~declib.operators.ExtrusionScheme`) picks the densities
+the nonlinear weights read:
+
+- ``Reference``: the reference densities.
+- ``Physical``: the physical densities :math:`\alpha_C / |C|_{\text{phys}}`
+  for the smoothness indicators, the WENO epsilon scale, the TENO cutoff,
+  the adaptive-order indicators and the indicators of the ``Block`` and
+  ``Directional`` stencils. The weights so found are applied to the
+  reference densities, so the face values, the face bounds and mixing
+  ratios, the frozen linearizations, the transposes and conservation are
+  those of the reference reconstruction. The epsilon gets the floor
+  :math:`(10^{-10} \max |\rho|)^2` over the stencil (and the indicators are
+  computed from densities shifted by the one next to the face), so a uniform
+  physical state gets the linear weights instead of weights of rounding noise.
+- ``Auto`` (the default): ``Physical`` on vertex grids, ``Reference`` on
+  every other geometry. Rectilinear grids and the centered and upwind
+  reconstructions are not affected.
+
+Limiter decisions (``Limited``, ``MP5``, ``PPM`` and the
+monotonicity-preserving clip) always read the reference densities: on a
+uniform physical state every slope ratio would be :math:`0/0`, and the
+limiters would fall to first order on the reference densities (the wavy map
+below loses two orders of magnitude that way).
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.indicators = IndicatorSpace::Physical;
+   auto ip = InteriorProduct::create(X.space_ptr(), V, ExtrusionScheme::create(o));
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=dl.IndicatorSpace.PHYSICAL)
+
+Measured (``tests/test_indicator_space.cpp``): on the smooth perturbed map
+both spaces give the same orders (WENO5 4.4 to 4.5 between 32 and 64 cells
+on pencils, blocks and directional stencils, physical errors up to 13%
+smaller on pencils; TENO6 identical). On a vertex grid with every vertex
+moved pseudo-randomly by up to a quarter cell, the distance of WENO5 to its
+linear scheme drops from 0.19 to 0.034 (pencils), from 3.6e-2 to 2.5e-5
+(``Block``) and from 2.9e-2 to 1.8e-5 (``Directional``) with physical
+indicators.
+
+In transport of a discontinuous density for one period (64 x 64 cells,
+CFL 0.4, velocity order 6; the reconstruction study's ``curvilinear`` mode
+in ``tests/extrusion_study.cpp``, section 7 of
+``tools/studies/extrusion-reconstructions/FINDINGS.md``), the two spaces
+agree to 0.3% on the annulus and on a wavy degree-2 map. On the jittered
+vertex grid physical indicators lower the L1 error of WENO5 from 0.65 to
+0.53 (WENO5-Z 0.66 to 0.53, TENO6 0.58 to 0.53), change nothing for
+``Directional`` (0.41, the best scheme there) and cost 7% for ``Block``
+(0.46 to 0.49).
+
+A uniform state is not kept on such grids by any upwind-biased
+reconstruction, whatever the indicator space: the reference densities of
+:math:`\rho = 1` are :math:`|C|_{\text{phys}} / |C|_{\text{ref}}`, which jump
+with the jitter, and after one period the densities range from about 0.5
+to 2.3 (centered stays within 1%). On the annulus the uniform state is
+kept to round-off, on the wavy map to :math:`2 \cdot 10^{-9}` to
+:math:`2 \cdot 10^{-6}` with reference indicators (WENO, TENO, MP5, PPM and
+the blocks; about :math:`2 \cdot 10^{-5}` with physical ones, which read the
+drift of the state; :math:`2 \cdot 10^{-2}` for upwind). Smooth maps or a
+centered reconstruction are the choice where uniform states matter on
+vertex grids; a free-stream preserving reconstruction is listed in
+``TODO.md``.
 
 Reference states
 ~~~~~~~~~~~~~~~~

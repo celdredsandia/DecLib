@@ -177,7 +177,8 @@ Implemented and tested on CPU (OpenMP backend):
   read rows of cells along each swept axis (pencils) or multi-dimensional
   blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and
   5^n cells with the multi-resolution WENO of Zhu and Shu, or with the
-  directional candidates of Dumbser and Käser). Bundle-valued
+  directional candidates of Dumbser and Käser; face bounds, mixing ratios
+  and smooth upwind switches work on both). Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`). On mapped geometries the extrusion runs on the
@@ -186,7 +187,9 @@ Implemented and tested on CPU (OpenMP backend):
   and tangent/cotangent-bundle forms (`VelocityGradient` by the chain rule
   with `J⁻¹`), with the rates of the rectilinear grids on smooth maps and
   on vertex (degree-1) grids, where the velocity conversions read a smooth
-  grid Jacobian (sixth-order differences of the map); the
+  grid Jacobian (sixth-order differences of the map) and the nonlinear
+  weights read the physical densities (`IndicatorSpace`, also selectable
+  on any map); the
   fourth-order face density of `DensityWeightedVelocity` corrects its cell
   densities for the variation of `det J` and stays fourth order.
 - Bound-preserving limiters of the upwind-biased reconstructions of

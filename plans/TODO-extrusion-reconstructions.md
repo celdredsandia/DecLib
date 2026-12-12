@@ -604,6 +604,30 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    multi-resolution blocks, TENO on sector candidates (F.2), limited
    linear blocks (F.3), face bounds, mixing ratios and smooth switches on
    blocks (F.4); benchmarks J.5 and J.7.
+   Split by Chris into three pull requests: 7a (F.4, F.1, J.7), 7b (F.2),
+   7c (F.3, J.5).
+   *Done (7a, this step's first pull request).* As built: `FaceBound`,
+   `MixingRatio` and the smooth `UpwindSwitch` on `Block` and `Directional`
+   (the face weights and the product correction over the block's cells are
+   clipped; the smooth switch blends both sides and adds the slope term to
+   the velocity linearization); `IndicatorSpace {Auto, Reference,
+   Physical}` (`ExtrusionOptions::indicators`, Python `indicators=`, stencil
+   spec suffix `/ref`, `/phys` in the study driver): with `Physical` the
+   nonlinear weights, epsilon scale, TENO cutoff and block indicators read
+   the physical densities (a table of `|C|_ref / |C|_phys` per cell) and
+   are applied to the reference densities; `Auto` is `Physical` on
+   degree-1 polynomial grids only. Limiter decisions stay on the reference
+   densities, and the physical indicators get an epsilon floor `(1e-10
+   max|rho|)^2` and a shift by the density next to the face, so a uniform
+   state gets the linear weights. Fixed on the way: `clip_theta` returned a
+   negative or huge theta when the base value was past its bound by
+   round-off (pencils too), and the frozen block flux is now written as
+   differences (cancellation with large derivative weights), and a block
+   face whose carrier is a small difference of large terms (next to
+   vacuum) takes the upwind ratio (amplification above 1e6). The study
+   driver gained the `curvilinear` mode (annulus, wavy degree-2 map,
+   jittered vertex grid, Cartesian; density and uniform state) and
+   `run_curvilinear.sh`. Results: `FINDINGS.md` section 7.
 8. **Exact Jacobians** for the differentiable rules and their transposes
    (H); implicit benchmarks J.6.
 9. **Conclusions:** the comparison table and recommendations in the docs,

@@ -896,6 +896,171 @@ is rarely picked on the smooth hump.
 - No gain for TENO6, WENO-CU6 and PPM at beta 1.6; superbee + BVD helps in
   2D only.
 
+## 7. Blocks and curvilinear grids (step 7a)
+
+Step 7a puts the face bounds, mixing ratios and smooth upwind switches on
+the block stencils (F.4), adds the indicator space of the nonlinear
+weights on mapped grids (F.1), and runs the curvilinear benchmarks (J.7):
+`run_curvilinear.sh`, results in `results/curvilinear/`.
+
+### 7.1 Bounds and mixing ratios on blocks (`results/curvilinear/*-blocks-*.txt`)
+
+2D, 100 x 100 cells, SSP-RK3 at CFL 0.4, one period, velocity order 4
+(`/pos` = `FaceBound::Positive`, `/mr` = `MixingRatio` with the density
+as carrier):
+
+| scheme | rotation density L1 | min | max | deform ratio L1 | min | max |
+|---|---|---|---|---|---|---|
+| WENO5 block | 0.209 | -8.5e-2 | 1.168 | | | |
+| WENO5 directional | 0.209 | -8.4e-2 | 1.165 | | | |
+| WENO5 pencils | 0.177 | -1.1e-2 | 1.028 | | | |
+| WENO5 block /pos | 0.186 | -5e-24 | 1.164 | 0.208 | -4e-23 | 1.164 |
+| WENO5 directional /pos | 0.186 | -2e-24 | 1.165 | 0.208 | -1e-22 | 1.167 |
+| WENO3 block /pos | 0.255 | -2e-19 | 1.115 | 0.264 | -6e-20 | 1.112 |
+| WENO5 pencils /pos | 0.176 | 2e-17 | 1.028 | 0.213 | -4e-32 | 1.047 |
+| WENO5 block /pos/mr | | | | 0.261 | -5e-22 | 0.984 |
+| WENO5 directional /pos/mr | | | | 0.261 | -6e-22 | 0.985 |
+| WENO3 block /pos/mr | | | | 0.306 | -2e-19 | 0.977 |
+| WENO5 pencils /pos/mr | | | | 0.271 | -1e-27 | 0.973 |
+
+Solid-body rotation of the ratio (`rotation-blocks-ratio.txt`): bounded
+blocks 0.186 (positive) and 0.220 (mixing ratio, max 0.988), pencils 0.177
+and 0.229, WENO3 blocks 0.255 and 0.277.
+
+- The positivity bound removes the undershoots of the blocks (-8.5% to
+  round-off) and lowers their L1 error by 11%; the overshoots (16 to 17%
+  at the square's corners) stay. With the mixing ratio the ratio stays
+  inside its initial range, at the usual cost in L1 (+25%).
+- With the bounds the blocks catch up with the pencils: on the
+  deformational flow 0.208 against 0.213 (positive) and 0.261 against
+  0.271 (mixing ratio), in rotation 0.220 against 0.229 with the mixing
+  ratio (0.186 against 0.177 positive). Unbounded they trail by 18% in
+  rotation.
+- Fixed on the way: `clip_theta` returned a negative (once -0.05) or huge
+  theta when the base value was past its bound by round-off, on pencils
+  as well; it is now clamped at 0. The frozen block flux is written as
+  differences `u0 lam v + sum_t (u_t+ - u_t-) dlam_t v`, since the
+  clipped derivative weights can be large and the sum of products
+  cancelled to 1e-11 next to vacuum.
+- Found by the 4-rank run: next to vacuum a block's face carrier can be a
+  small difference of O(1) terms (the face beside a near-vacuum cell
+  whose 5 x 5 block reaches the dense square), and the ratio weights
+  `lam / rho_f` then amplify rounding by up to 1e10; the carrier
+  transported as its own ratio was 1e-4 off its own fluxes, and the
+  entropy bounds broke by 3e-12 after 30 steps. Beyond an amplification
+  `sum |lam rho| / rho_f` of 1e6 the face now takes the upwind ratio.
+  Pencils and the directional candidates never came near (their weights
+  vanish on the far side of a jump).
+- A uniform ratio is transported to round-off with local and relaxed
+  ratio bounds on both block stencils, and with global bounds only on
+  `Directional`: the multi-resolution weights of `Block` (Zhu and Shu's
+  `tau / (beta + eps)` with squared `tau`) are not scale invariant, so
+  `c rho` gets other weights than `rho` (test
+  `MultiResolutionWeightsAreNotScaleInvariant`; for 7b).
+
+### 7.2 Indicator space (F.1)
+
+Physical indicators read `rho_C = alpha_C / |C|_phys` (a per-cell table
+`|C|_ref / |C|_phys` times the reference density), the weights are
+applied to the reference densities. Two corrections came out of the
+benchmarks:
+
+- Limiters read the reference densities. With physical ones, a uniform
+  state makes every slope ratio 0/0, MC falls to first order on the
+  reference densities and the uniform state on the wavy map lost two
+  orders of magnitude (L1 2.2e-3 against 2.8e-5; MP5 2.7e-3 against
+  2.7e-8, PPM 2.2e-3 against 4.6e-8). `Physical` now changes only the
+  nonlinear weights (WENO, TENO, adaptive order, blocks).
+- Physical densities of a uniform state are constant up to round-off
+  (1e-15), and with a fixed tiny epsilon the weights followed the noise
+  (WENO5-Z distance to its linear scheme 1.9e-3 at t = 0). The indicators
+  of the general tables are quadratic forms in the values, whose
+  cancellation leaves O(1e-16 scale^2): the physical densities are now
+  shifted by the density next to the face, and the epsilon gets the floor
+  `(1e-10 max |rho|)^2`. The test `UniformStatesGetTheLinearWeights`
+  gives distances 1e-17 to 4e-12 for WENO5, WENO5-Z, TENO6, `Block`,
+  `Directional`.
+
+Orders on the smooth perturbed map (`test_indicator_space.cpp`, 32 to 64
+cells): WENO5 4.4 to 4.5 in both spaces on all stencils (physical errors
+up to 13% smaller on pencils), TENO6 identical (still pre-asymptotic,
+2.3 and 3.3). On a vertex grid with vertices moved by up to a quarter
+cell, the distance of WENO5 to its linear scheme drops from 0.19 to 0.034
+(pencils), 3.6e-2 to 2.5e-5 (`Block`), 2.9e-2 to 1.8e-5 (`Directional`).
+
+### 7.3 Curvilinear transport (J.7, `results/curvilinear/<grid>-density.txt`)
+
+Twisted 2-form (density) transported by `X = d psi` for one period with
+SSP-RK3 at CFL 0.4, velocity order 6, relative L1 error of the physical
+averages: solid-body rotation of a cone and cylinder on the annulus
+`r` in [1, 2] (walls, 128 cells around, 21 across), LeVeque's swirl of the
+slotted cylinder, cone and hump on the wavy degree-2 map (amplitude 0.05)
+and on the jittered vertex grid (quarter-cell jitter), 64 x 64 cells.
+
+| scheme | annulus ref / phys | wavy ref / phys | jittered ref / phys | Cartesian |
+|---|---|---|---|---|
+| upwind | 1.44 | 1.05 | 1.00 | 0.98 |
+| limited MC | 0.708 | 0.449 | 0.655 | 0.419 |
+| MP5 | 0.391 | 0.230 | 0.564 | 0.213 |
+| PPM | 0.467 | 0.280 | 0.652 | 0.261 |
+| WENO5 | 0.536 / 0.536 | 0.317 / 0.317 | 0.654 / 0.526 | 0.290 |
+| WENO5-Z, 1e-40 | 0.484 / 0.484 | 0.287 / 0.287 | 0.664 / 0.535 | 0.262 |
+| TENO6, 1e-40 | 0.368 / 0.368 | 0.176 / 0.176 | 0.580 / 0.532 | 0.163 |
+| WENO5 block | 0.582 / 0.582 | 0.315 / 0.315 | 0.456 / 0.487 | 0.307 |
+| WENO5 directional | 0.584 / 0.584 | 0.312 / 0.312 | 0.410 / 0.409 | 0.304 |
+
+- On smooth maps (annulus, wavy) the two spaces agree to 0.3%, and the
+  errors are those of the Cartesian square times the resolution loss of
+  the map (wavy +7 to 9%).
+- On the jittered vertex grid every scheme loses against the Cartesian
+  square, the pencils by factors 1.6 (MC) to 3.6 (TENO6). Physical indicators win 8 to
+  20% for the pencil WENO and TENO schemes (WENO5 0.654 to 0.526), lose
+  7% for `Block` and change nothing for `Directional`. The block stencils
+  are the best schemes there (directional 0.41, against MP5 0.56): their
+  least-squares polynomials average the jitter over 9 to 25 cells.
+
+### 7.4 Uniform states (`results/curvilinear/<grid>-uniform.txt`)
+
+The same runs from the uniform density `rho = 1`; L1 and Linf after one
+period, and the largest `|L_X rho|` per area at t = 0 relative to `u/h`:
+
+- Annulus: exact (1e-14) for every scheme: the rotation follows the
+  grid lines and `det J` does not vary along them.
+- Wavy map: centered 1.1e-8 (Linf), TENO6 2.3e-9, MP5 and WENO5-Z 8.9e-8,
+  WENO5 3.8e-7, PPM 7.1e-7, blocks 1.7e-6, MC 2.6e-4, upwind 1.9e-2. The reference
+  densities vary smoothly with `det J`, and the reconstruction error of
+  that variation is the error. With physical indicators the rate at t = 0
+  is the one of the linear weights (1.96e-6 like reference), but after one
+  period the state has drifted by about 1e-6 and the physical indicators
+  read that drift: WENO5 2.0e-5, WENO5-Z 2.1e-5, TENO6 9.2e-6 (Linf).
+  `Auto` keeps the reference space on such maps.
+- Jittered vertex grid: the uniform state is lost by every
+  upwind-biased scheme, by O(1): upwind, MC, MP5, PPM, WENO, TENO and the
+  blocks all end with densities between about 0.5 and 1.9 to 2.3 (TENO6
+  from -0.76 to 2.83 with reference indicators, -0.21 to 2.33 with
+  physical ones); centered stays within 1%. The reference densities of
+  `rho = 1` are `|C|_phys / |C|_ref`, which jump by the jitter from cell
+  to cell, and an upwind-biased face value of a jumping sequence is not
+  the face's `det J`: the discrete fluxes of the uniform state no longer
+  telescope. Physical indicators cannot help (the face values are still
+  reconstructed from reference densities). A free-stream preserving
+  variant would reconstruct the physical densities and multiply them by
+  the physical flux cochain (`X` is discretely divergence free, so a
+  uniform state would be exact): proposed in `TODO.md`.
+
+### 7.5 Summary for the later steps
+
+- The bounded and mixing-ratio paths work on both block stencils and keep
+  the frozen linearizations exact; the blocks need them more than the
+  pencils (undershoots 8% unbounded).
+- `IndicatorSpace::Auto` (physical on vertex grids) is right for WENO and
+  TENO pencils on irregular vertex grids and harmless elsewhere; it should
+  stay the default in step 9 unless the free-stream preserving
+  reconstruction replaces it.
+- Vertex grids of irregular meshes need that free-stream preserving
+  reconstruction: no indicator choice fixes the O(1) loss of the uniform
+  state.
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

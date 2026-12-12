@@ -491,7 +491,39 @@ machines with fewer cores.
    (:cpp:enumerator:`declib::ExtrusionStencil::Directional`) at the orders
    of the blocks, and every stencil keeping face values near the range of
    the upwind values for a square advected diagonally; and the
-   ``TypeError`` cases.
+   ``TypeError`` cases (the face bounds and smooth switches build).
+``test_block_limiters.cpp``
+   Face bounds, mixing ratios and smooth upwind switches on the block and
+   directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the
+   densities nonnegative with ``FaceBound::Positive`` (velocity orders 2,
+   4 and 6) and the entropy bounds of a carried ratio with every
+   ``RatioBounds``, where the unlimited blocks break them; a uniform ratio
+   transported exactly (local and relaxed bounds; global bounds on the
+   directional stencil, the multi-resolution weights not being scale
+   invariant, which a test records); the unclipped mixing ratio equal to
+   the form's own reconstruction; the carrier transported as its own
+   mixing ratio getting the carrier's fluxes next to vacuum (pencils,
+   blocks, directional; velocity orders 2 and 4); the frozen linearizations in the form and
+   the vector field against the action, their matrices and transposes; and
+   smooth switches keeping the orders (WENO3 above 2.6, WENO5 above 4.4 for
+   a velocity changing sign), smooth in the velocity at :math:`u = 0`, with
+   their linearizations and the Lie derivative's contracts.
+``test_indicator_space.cpp``
+   :cpp:enum:`declib::IndicatorSpace` on mapped geometries: names and the
+   default (physical indicators on degree-1 vertex grids only, the
+   reference ones on analytic maps, no effect on rectilinear grids, for
+   pencil, block and directional stencils); physical indicators keeping the
+   orders on the smooth perturbed map (WENO5 above 4 on every stencil,
+   TENO6 within 0.1 of the reference indicators); the frozen
+   linearizations reproducing the action and their contracts, periodic and
+   with walls, for WENO5, WENO5-Z with the MP clip, TENO6 and the block
+   stencils, and the Lie derivative's contract; on a jittered vertex grid
+   the weights of the physical indicators staying nearer the linear ones
+   (less than half the distance of the reference indicators'); a uniform
+   physical state on a degree-2 map getting the linear weights (WENO5,
+   WENO5-Z and TENO6 with a fixed tiny epsilon, block, directional; within
+   1e-9); and the limited, MP5 and PPM reconstructions reading the
+   reference densities whatever the indicator space.
 ``test_curvilinear_extrusion.cpp``
    The extrusion interior product and the Lie derivative on structured
    mapped geometries (run on the reference grid): the identity map gives
