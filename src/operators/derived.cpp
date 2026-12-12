@@ -2129,11 +2129,20 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
 
 bool LieDerivative::has_exact_jacobian() const noexcept
 {
+    // A limiter that reads a reference state limits the upwind
+    // reconstruction too, and has no exact derivative.
+    if (options_.reference.form) {
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+        const MixingRatio& mr = options_.mixing_ratio;
+        const bool limited = options_.reference.carrier
+                                 ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
+                                 : e && e->options().bound != FaceBound::None;
+        if (limited) return false;
+    }
     // The graph's: with an advected density the velocity depends on alpha,
     // and i_X alpha is linear in X for the centered reconstruction only; the
     // interior products need their exact derivative in the form
-    // (InteriorProduct::has_exact_jacobian_right(), false where a limiter
-    // reads a reference state: it limits the upwind reconstruction too).
+    // (InteriorProduct::has_exact_jacobian_right()).
     return G_->has_exact_jacobian();
 }
 

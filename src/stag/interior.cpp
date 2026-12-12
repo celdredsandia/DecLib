@@ -1614,6 +1614,13 @@ KOKKOS_INLINE_FUNCTION bool recon_centered_high(const IxGrid& g, const IxCellMet
     return false;
 }
 
+// The WENO epsilon along b (eps here) is IxGrid::eps times the mean over the
+// domain of the squared difference of neighbouring densities along b, for
+// each fiber component on its own (so the components of a trivial bundle
+// are reconstructed independently). It is of order h^2 for smooth data,
+// which keeps WENO3 at third order near critical points, much smaller than
+// the jump squared at a discontinuity, and unchanged when alpha is scaled
+// or shifted.
 template <class Num>
 KOKKOS_INLINE_FUNCTION void recon(const IxGrid& g, Num eps, const IxCellT<Num>& cell, Scalar u, Num* lam)
 {
@@ -1814,27 +1821,12 @@ KOKKOS_INLINE_FUNCTION void bound_positive_ref(Real kappa, const Scalar* v, int 
     }
 }
 
-// The face value of alpha transported as a mixing ratio sigma = alpha / rho
-// of the carrier rho (MixingRatio), by sequential limiting: rho_f is the
-// carrier's face value (bounded like alpha's would be, by theta_rho toward
-// the upwind cell), the target face value a_H of alpha is its own
-// reconstruction lam blended toward the upwind cell by the same theta_rho
-// (so that alpha = c rho gives a_H = c rho_f), and the ratio a_H / rho_f is
-// clipped toward the upwind ratio sigma_up into the ratio interval [lo, hi]:
-//
-//   a_f = rho_f (sigma_up + theta_s (a_H / rho_f - sigma_up)).
-//
-// Where nothing is clipped the face value is alpha's own reconstruction,
-// at its full order. R.mu holds the weights of the face ratio a_f / rho_f
-// over the slots of alpha (densities cell.v); also rho_f, the upwind
-// carrier and [lo, hi]. `up` is the sign-upwind slot. A nonpositive
-// upwind carrier gives mu = 0: nothing leaves that cell; rho_f = 0 the
-// upwind ratio, which the product correction may still carry.
 // The ratio interval [lo, hi] of a face (MixingRatio): from the ratios of
 // the pencil cells of alpha (cell) and its carrier (rc, positive at the
-// sign-upwind slot up) along b, plus the reference ratios sref of a ratio
-// reference (cell then holds the deviation); slots where the carrier is not
-// positive are left out. It contains the upwind ratio.
+// sign-upwind slot up) along b; slots where the carrier is not positive are
+// left out. It contains the upwind ratio. With sref (a ratio reference) the
+// densities of cell are those of the deviation and a cell's ratio is
+// cell / rc + sref.
 KOKKOS_INLINE_FUNCTION void ratio_interval(const IxGrid& g, const IxCell& cell, const IxCell& rc, int up, Real& lo,
                                            Real& hi, const Scalar* sref = nullptr)
 {
@@ -1860,6 +1852,22 @@ KOKKOS_INLINE_FUNCTION void ratio_interval(const IxGrid& g, const IxCell& cell, 
     hi = Kokkos::max(hi, su);
 }
 
+// The face value of alpha transported as a mixing ratio sigma = alpha / rho
+// of the carrier rho (MixingRatio), by sequential limiting: rho_f is the
+// carrier's face value (bounded like alpha's would be, by theta_rho toward
+// the upwind cell), the target face value a_H of alpha is its own
+// reconstruction lam blended toward the upwind cell by the same theta_rho
+// (so that alpha = c rho gives a_H = c rho_f), and the ratio a_H / rho_f is
+// clipped toward the upwind ratio sigma_up into the ratio interval [lo, hi]:
+//
+//   a_f = rho_f (sigma_up + theta_s (a_H / rho_f - sigma_up)).
+//
+// Where nothing is clipped the face value is alpha's own reconstruction,
+// at its full order. R.mu holds the weights of the face ratio a_f / rho_f
+// over the slots of alpha (densities cell.v); also rho_f, the upwind
+// carrier and [lo, hi]. `up` is the sign-upwind slot. A nonpositive
+// upwind carrier gives mu = 0: nothing leaves that cell; rho_f = 0 the
+// upwind ratio, which the product correction may still carry.
 //
 // With a ratio reference (RefRatio) the densities cell.v are those of the
 // deviation w = alpha - sigma_ref rho, sf is the reference's face ratio
