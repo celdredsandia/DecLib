@@ -127,7 +127,7 @@ public:
     [[nodiscard]] static LinearProblemPtr create(OpPtr A, const Form& b);
 
     /// @brief A block system \f$A x = b\f$. @throws TypeError if @p b is not in `A->range()` or @p A is not square.
-    [[nodiscard]] static LinearProblemPtr create(MultiOpPtr A, const MultiForm& b);
+    [[nodiscard]] static LinearProblemPtr create(OpPtr A, const MultiForm& b);
 
     /**
      * @brief \f$G(x) = b\f$ for a ComposedOperator \f$G\f$ whose structure is

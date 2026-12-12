@@ -7,6 +7,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/operators/multi_operator.hpp"
 #include "declib/operators/pairing.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
@@ -613,6 +614,124 @@ private:
 
 LinearOperator::~LinearOperator() { MatDestroy(&cached_); }
 
+namespace {
+
+// The defaults of the form and multi-form methods call each other; an
+// operator that overrides neither would recurse. Each default marks the
+// operator while it runs and fails when it is entered again.
+thread_local const void* active_space = nullptr;
+thread_local const void* active_apply = nullptr;
+
+class Reentry {
+public:
+    Reentry(const void*& slot, const LinearOperator* op, const char* what) : slot_(slot), prev_(slot)
+    {
+        if (slot == op)
+            throw Error("LinearOperator " + op->name() + ": override " + what + " for forms or for multi-forms");
+        slot_ = op;
+    }
+    ~Reentry() { slot_ = prev_; }
+    Reentry(const Reentry&) = delete;
+    Reentry& operator=(const Reentry&) = delete;
+
+private:
+    const void*& slot_;
+    const void* prev_;
+};
+
+const SpacePtr& no_space()
+{
+    static const SpacePtr none;
+    return none;
+}
+
+void require_one(const LinearOperator& op, const char* what)
+{
+    if (op.rows() != 1 || op.cols() != 1)
+        throw TypeError(std::string("LinearOperator::") + what + ": " + op.name() + " acts on multi-forms of " +
+                        std::to_string(op.cols()) + " components; pass multi-forms");
+}
+
+MultiForm view(const MultiSpacePtr& W, const Form& x) { return MultiForm::view_of(W, x.global_vec()); }
+
+// A block operator, or an operator that acts on several forms.
+bool is_block(const OpPtr& A) { return dynamic_cast<const MultiOperator*>(A.get()) || !A->domain() || !A->range(); }
+
+} // namespace
+
+const SpacePtr& LinearOperator::domain() const
+{
+    Reentry guard(active_space, this, "domain()");
+    const auto& D = domains();
+    return D->size() == 1 ? D->component(0) : no_space();
+}
+
+const SpacePtr& LinearOperator::range() const
+{
+    Reentry guard(active_space, this, "range()");
+    const auto& R = ranges();
+    return R->size() == 1 ? R->component(0) : no_space();
+}
+
+const MultiSpacePtr& LinearOperator::domains() const
+{
+    if (!domains_) {
+        Reentry guard(active_space, this, "domains()");
+        domains_ = MultiFormSpace::create({domain()});
+    }
+    return domains_;
+}
+
+const MultiSpacePtr& LinearOperator::ranges() const
+{
+    if (!ranges_) {
+        Reentry guard(active_space, this, "ranges()");
+        ranges_ = MultiFormSpace::create({range()});
+    }
+    return ranges_;
+}
+
+OpPtr LinearOperator::block(std::size_t i, std::size_t j) const
+{
+    if (i != 0 || j != 0)
+        throw Error(name() + ": no block (" + std::to_string(i) + ", " + std::to_string(j) + ")");
+    // Itself, shared when it is owned by a shared pointer.
+    if (auto self = weak_from_this().lock()) return self;
+    return OpPtr(OpPtr(), this);
+}
+
+void LinearOperator::apply(const Form& x, Form& y) const
+{
+    Reentry guard(active_apply, this, "apply()");
+    require_one(*this, "apply");
+    MultiForm yv = view(ranges(), y);
+    apply(view(domains(), x), yv);
+}
+
+void LinearOperator::apply(const MultiForm& x, MultiForm& y) const
+{
+    Reentry guard(active_apply, this, "apply()");
+    require_one(*this, "apply");
+    if (!x.space().same_type_as(*domains()) || !y.space().same_type_as(*ranges()))
+        throw TypeError(name() + ": multi-forms do not match the domain and range");
+    apply(x[0], y[0]);
+}
+
+void LinearOperator::apply_transpose(const MultiForm& y, MultiForm& x) const
+{
+    require_one(*this, "apply_transpose");
+    if (!x.space().same_type_as(*domains()) || !y.space().same_type_as(*ranges()))
+        throw TypeError(name() + ": multi-forms do not match the domain and range");
+    apply_transpose(y[0], x[0]);
+}
+
+MultiForm LinearOperator::operator()(const MultiForm& x) const
+{
+    MultiForm y(ranges());
+    apply(x, y);
+    return y;
+}
+
 void LinearOperator::apply_add(const Form& x, Form& y, Scalar a) const
 {
     Form t = range()->zeros();
@@ -627,6 +746,7 @@ void LinearOperator::apply_transpose(const Form& y, Form& x) const
 
 Form LinearOperator::operator()(const Form& x) const
 {
+    require_one(*this, "operator()");
     Form y = range()->zeros();
     check_args(x, y);
     apply(x, y);
@@ -725,30 +845,40 @@ void LinearOperator::check_args(const Form& x, const Form& y) const
 OpPtr operator*(OpPtr A, OpPtr B)
 {
     if (!A || !B) throw Error("operator*: null operator");
+    if (is_block(A) || is_block(B)) return MultiOperator::from(std::move(A)) * MultiOperator::from(std::move(B));
     return std::make_shared<const Compose>(std::move(A), std::move(B));
 }
 
 OpPtr operator+(OpPtr A, OpPtr B)
 {
     if (!A || !B) throw Error("operator+: null operator");
+    if (is_block(A) || is_block(B)) return MultiOperator::from(std::move(A)) + MultiOperator::from(std::move(B));
     return std::make_shared<const Combination>(Scalar(1), std::move(A), Scalar(1), std::move(B));
 }
 
 OpPtr operator-(OpPtr A, OpPtr B)
 {
     if (!A || !B) throw Error("operator-: null operator");
+    if (is_block(A) || is_block(B)) return MultiOperator::from(std::move(A)) - MultiOperator::from(std::move(B));
     return std::make_shared<const Combination>(Scalar(1), std::move(A), Scalar(-1), std::move(B));
 }
 
 OpPtr operator*(Scalar a, OpPtr A)
 {
     if (!A) throw Error("operator*: null operator");
+    if (is_block(A)) return a * MultiOperator::from(std::move(A));
     return std::make_shared<const Scaled>(a, std::move(A));
 }
 
 OpPtr inverse(OpPtr A, KSPOptions options)
 {
     if (!A) throw Error("inverse: null operator");
+    if (is_block(A)) {
+        const MultiOpPtr M = MultiOperator::from(std::move(A));
+        if (M->rows() != 1 || M->cols() != 1)
+            throw TypeError("inverse: " + M->name() + " is a block operator; solve with a LinearSolver");
+        return inverse(M->as_operator(), std::move(options));
+    }
     return std::make_shared<const Inverse>(std::move(A), std::move(options));
 }
 
@@ -810,6 +940,7 @@ OpPtr identity(SpacePtr space)
 OpPtr transpose(OpPtr A)
 {
     if (!A) throw Error("transpose: null operator");
+    if (is_block(A)) return transpose(MultiOperator::from(std::move(A)));
     return std::make_shared<const Transposed>(std::move(A));
 }
 

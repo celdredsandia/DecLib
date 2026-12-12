@@ -15,33 +15,80 @@ from declib.material import Material
 
 
 class LinearOperator:
-    """A linear map :math:`A : V \\to W` between form spaces.
+    """A linear map :math:`A : V \\to W` between form spaces or multi-form spaces.
 
     Mirror of :cpp:class:`declib::LinearOperator`. Call an operator to apply
-    it and compose operators with ``@``. Python subclasses may override
-    :meth:`apply` to prototype an operator on the host before writing a
-    kernel.
+    it and compose operators with ``@``. An operator on forms also acts on
+    one-component :class:`~declib.forms.MultiForm` objects, and a
+    :class:`MultiOperator` is the block kind of linear operator: the two mix
+    in sums and products (the result is a :class:`MultiOperator`), and
+    problems take either. Python subclasses may override :meth:`apply` to
+    prototype an operator on the host before writing a kernel.
     """
 
     domain: FormSpace
-    """Space of inputs."""
+    """Space of inputs (``None`` for a block operator with several components)."""
     range: FormSpace
-    """Space of outputs."""
+    """Space of outputs (``None`` for a block operator with several components)."""
 
-    def apply(self, x: Form, y: Form) -> None:
-        """Compute :math:`y = A x`."""
+    @property
+    def domains(self) -> MultiFormSpace:
+        """The domain as a multi-form space, with one component for an operator on forms."""
+        d = self.__dict__.get("_domains_cache")
+        if d is None:
+            d = self.__dict__["_domains_cache"] = MultiFormSpace([self.domain])
+        return d
+
+    @property
+    def ranges(self) -> MultiFormSpace:
+        """The range as a multi-form space, with one component for an operator on forms."""
+        r = self.__dict__.get("_ranges_cache")
+        if r is None:
+            r = self.__dict__["_ranges_cache"] = MultiFormSpace([self.range])
+        return r
+
+    @property
+    def rows(self) -> int:
+        """Number of block rows (components of the range), 1 for an operator on forms."""
+        return len(self.ranges)
+
+    @property
+    def cols(self) -> int:
+        """Number of block columns (components of the domain), 1 for an operator on forms."""
+        return len(self.domains)
+
+    def block(self, i: int, j: int) -> LinearOperator | None:
+        """Block :math:`(i, j)`; an operator on forms is its own only block."""
+        if (i, j) != (0, 0):
+            raise IndexError(f"{self.name}: no block ({i}, {j})")
+        return self
+
+    def apply(self, x: Form | MultiForm, y: Form | MultiForm) -> None:
+        """Compute :math:`y = A x`, on forms or on one-component multi-forms."""
+        if isinstance(x, MultiForm):
+            _require_one(self, "apply", x, y)
+            self.apply(x[0], y[0])
+            return
         self._impl.apply(x._impl, y._impl)
 
-    def __call__(self, x: Form) -> Form:
-        """Apply to a form, or build an expression node when ``x`` is an :class:`~declib.composed.Expr`."""
+    def __call__(self, x: Form | MultiForm) -> Form | MultiForm:
+        """Apply to a form or a multi-form, or build an expression node when ``x`` is an :class:`~declib.composed.Expr`."""
+        if isinstance(x, MultiForm):
+            y = self.ranges.zeros()
+            self.apply(x, y)
+            return y
         if not isinstance(x, Form):
             return x._apply_linear(self)
         y = self.range.zeros()
         self.apply(x, y)
         return y
 
-    def apply_transpose(self, y: Form, x: Form) -> None:
+    def apply_transpose(self, y: Form | MultiForm, x: Form | MultiForm) -> None:
         """Algebraic transpose :math:`x = A^T y` of the coefficient matrix."""
+        if isinstance(y, MultiForm):
+            _require_one(self, "apply_transpose", y, x)
+            self.apply_transpose(y[0], x[0])
+            return
         self._impl.apply_transpose(y._impl, x._impl)
 
     @property
@@ -63,15 +110,21 @@ class LinearOperator:
         return self._impl.name()
 
     def __matmul__(self, other: LinearOperator) -> LinearOperator:
+        if isinstance(self, MultiOperator) or isinstance(other, MultiOperator):
+            return MultiOperator._of(self) @ MultiOperator._of(other)
         if not other.range.same_type_as(self.domain):
             raise TypeError(f"cannot compose: {other.range.type} does not match {self.domain.type}")
         return _Wrapped(other.domain, self.range, _core.compose(self._impl, other._impl))
 
     def __add__(self, other: LinearOperator) -> LinearOperator:
+        if isinstance(self, MultiOperator) or isinstance(other, MultiOperator):
+            return MultiOperator._of(self) + MultiOperator._of(other)
         _check_same_spaces(self, other)
         return _Wrapped(self.domain, self.range, _core.add(self._impl, other._impl))
 
     def __sub__(self, other: LinearOperator) -> LinearOperator:
+        if isinstance(self, MultiOperator) or isinstance(other, MultiOperator):
+            return MultiOperator._of(self) - MultiOperator._of(other)
         _check_same_spaces(self, other)
         return _Wrapped(self.domain, self.range, _core.subtract(self._impl, other._impl))
 
@@ -129,6 +182,19 @@ class LinearOperator:
         return self._impl.symbolic_products()
 
 
+def _impl_of(A: LinearOperator):
+    """The core operator of ``A``; a Python subclass that only overrides :meth:`~LinearOperator.apply` is wrapped."""
+    impl = getattr(A, "_impl", None)
+    return impl if impl is not None else _core.python_operator(A)
+
+
+def _require_one(op: LinearOperator, what: str, *args: MultiForm) -> None:
+    if op.rows != 1 or op.cols != 1:
+        raise TypeError(f"LinearOperator.{what}: {op.name} acts on multi-forms of {op.cols} components; pass multi-forms")
+    if any(len(a) != 1 for a in args):
+        raise TypeError(f"LinearOperator.{what}: {op.name} acts on one-component multi-forms")
+
+
 def _check_same_spaces(a: LinearOperator, b: LinearOperator) -> None:
     if not (a.domain.same_type_as(b.domain) and a.range.same_type_as(b.range)):
         raise TypeError("cannot add operators with different domains or ranges")
@@ -144,6 +210,10 @@ def inverse(A: LinearOperator, rtol: float = 1e-10, prefix: str = "") -> LinearO
 
     See :cpp:func:`declib::inverse`.
     """
+    if isinstance(A, MultiOperator):
+        if A.rows != 1 or A.cols != 1:
+            raise TypeError(f"inverse: {A.name} is a block operator; solve with a LinearSolver")
+        A = A.as_operator()
     return _Wrapped(A.range, A.domain, _core.inverse(A._impl, rtol, prefix))
 
 
@@ -902,8 +972,8 @@ class BilinearOperator:
 
     def _block_jacobian(self, a: Form, b: Form, approximate: bool) -> MultiOperator:
         impl = _core.bilinear_jacobian(self._impl, a._impl, b._impl, approximate)
-        return MultiOperator._from_impl(MultiFormSpace._from_impl([self.left, self.right], impl.domain()),
-                                        MultiFormSpace._from_impl([self.range], impl.range()), impl)
+        return MultiOperator._from_impl(MultiFormSpace._from_impl([self.left, self.right], impl.domains()),
+                                        MultiFormSpace._from_impl([self.range], impl.ranges()), impl)
 
 
 class FiberProduct(enum.Enum):
@@ -3257,15 +3327,18 @@ def apply_essential(space: FormSpace | MultiFormSpace, A, x: Form | MultiForm, b
     _core.apply_essential(space._impl, A, x._impl, b._impl)
 
 
-class MultiOperator:
+class MultiOperator(LinearOperator):
     """A block operator :math:`A : V_0 \\times V_1 \\times \\dots \\to W_0 \\times W_1 \\times \\dots`.
 
-    Mirror of :cpp:class:`declib::MultiOperator`. Block :math:`(i, j)` is a
-    :class:`LinearOperator` from ``domain[j]`` to ``range[i]``, or ``None``
-    for a zero block. Call it on a :class:`~declib.forms.MultiForm`,
-    compose with ``@``, add, subtract, scale and transpose (:attr:`T`) as
-    for :class:`LinearOperator`. :meth:`assemble` gives a ``MATNEST`` by
-    default.
+    Mirror of :cpp:class:`declib::MultiOperator`: the block kind of
+    :class:`LinearOperator`. Block :math:`(i, j)` is a
+    :class:`LinearOperator` from ``domains[j]`` to ``ranges[i]``, or
+    ``None`` for a zero block. Call it on a
+    :class:`~declib.forms.MultiForm` (a one-by-one block operator also on a
+    :class:`~declib.forms.Form`), compose with ``@``, add, subtract, scale
+    and transpose (:attr:`T`) as any :class:`LinearOperator`; an operator on
+    forms in a sum or product is taken as a one-by-one block.
+    :meth:`assemble` gives a ``MATNEST`` by default.
 
     Parameters
     ----------
@@ -3279,27 +3352,53 @@ class MultiOperator:
 
     def __init__(self, blocks, domain: MultiFormSpace | None = None, range: MultiFormSpace | None = None):
         rows = [list(r) for r in blocks]
-        impl = _core.MultiOperator([[None if A is None else A._impl for A in r] for r in rows],
+        for r in rows:
+            for A in r:
+                if isinstance(A, MultiOperator):
+                    if A.rows != 1 or A.cols != 1:
+                        raise TypeError(f"MultiOperator: block {A.name} acts on several components")
+        rows = [[A.as_operator() if isinstance(A, MultiOperator) else A for A in r] for r in rows]
+        impl = _core.MultiOperator([[None if A is None else _impl_of(A) for A in r] for r in rows],
                                    None if domain is None else domain._impl,
                                    None if range is None else range._impl)
         n = len(rows[0]) if rows else len(domain)
         if domain is None:
             domain = MultiFormSpace._from_impl(
-                [next(r[j].domain for r in rows if r[j] is not None) for j in builtins.range(n)], impl.domain())
+                [next(r[j].domain for r in rows if r[j] is not None) for j in builtins.range(n)], impl.domains())
         if range is None:
-            range = MultiFormSpace._from_impl([next(A.range for A in r if A is not None) for r in rows], impl.range())
-        self.domain, self.range, self._impl = domain, range, impl
-
-    domain: MultiFormSpace
-    """Space of inputs."""
-    range: MultiFormSpace
-    """Space of outputs."""
+            range = MultiFormSpace._from_impl([next(A.range for A in r if A is not None) for r in rows], impl.ranges())
+        self._domains, self._ranges, self._impl = domain, range, impl
 
     @classmethod
     def _from_impl(cls, domain: MultiFormSpace, range: MultiFormSpace, impl) -> MultiOperator:
         out = cls.__new__(cls)
-        out.domain, out.range, out._impl = domain, range, impl
+        out._domains, out._ranges, out._impl = domain, range, impl
         return out
+
+    @classmethod
+    def _of(cls, A: LinearOperator) -> MultiOperator:
+        """``A`` as a block operator: itself, or a one-by-one block of an operator on forms."""
+        return A if isinstance(A, MultiOperator) else cls([[A]])
+
+    @property
+    def domains(self) -> MultiFormSpace:
+        """Space of inputs, a multi-form space."""
+        return self._domains
+
+    @property
+    def ranges(self) -> MultiFormSpace:
+        """Space of outputs, a multi-form space."""
+        return self._ranges
+
+    @property
+    def domain(self) -> FormSpace | None:
+        """The only component of :attr:`domains`, or ``None`` when it has several."""
+        return self._domains[0] if len(self._domains) == 1 else None
+
+    @property
+    def range(self) -> FormSpace | None:
+        """The only component of :attr:`ranges`, or ``None`` when it has several."""
+        return self._ranges[0] if len(self._ranges) == 1 else None
 
     @property
     def rows(self) -> int:
@@ -3314,33 +3413,44 @@ class MultiOperator:
     def block(self, i: int, j: int) -> LinearOperator | None:
         """Block :math:`(i, j)`, or ``None`` for a zero block."""
         b = self._impl.block(i, j)
-        return None if b is None else _Wrapped(self.domain[j], self.range[i], b)
+        return None if b is None else _Wrapped(self._domains[j], self._ranges[i], b)
 
-    def apply(self, x: MultiForm, y: MultiForm) -> None:
-        """Compute :math:`y = A x`."""
+    def apply(self, x: MultiForm | Form, y: MultiForm | Form) -> None:
+        """Compute :math:`y = A x` (on forms only for a one-by-one block operator)."""
+        if isinstance(x, Form):
+            _require_one(self, "apply")
+            self.as_operator().apply(x, y)
+            return
         self._impl.apply(x._impl, y._impl)
 
-    def __call__(self, x: MultiForm) -> MultiForm:
-        y = self.range.zeros()
+    def __call__(self, x: MultiForm | Form) -> MultiForm | Form:
+        if isinstance(x, Form):
+            _require_one(self, "__call__")
+            return self.as_operator()(x)
+        y = self._ranges.zeros()
         self.apply(x, y)
         return y
 
-    def apply_transpose(self, y: MultiForm, x: MultiForm) -> None:
+    def apply_transpose(self, y: MultiForm | Form, x: MultiForm | Form) -> None:
         """Algebraic transpose :math:`x = A^T y`, matrix-free."""
+        if isinstance(y, Form):
+            _require_one(self, "apply_transpose")
+            self.as_operator().apply_transpose(y, x)
+            return
         self._impl.apply_transpose(y._impl, x._impl)
 
     @property
     def T(self) -> MultiOperator:
         """The transpose, whose block :math:`(j, i)` is the transpose of block :math:`(i, j)`."""
-        return MultiOperator._from_impl(self.range, self.domain, _core.multi_transpose(self._impl))
+        return MultiOperator._from_impl(self._ranges, self._domains, _core.multi_transpose(self._impl))
 
     def pairing_adjoint(self) -> MultiOperator:
         """The adjoint under the sum of the components' duality pairings.
 
         Block :math:`(j, i)` is the pairing adjoint of block :math:`(i, j)`;
-        maps ``range.dual_space()`` to ``domain.dual_space()``.
+        maps ``ranges.dual_space()`` to ``domains.dual_space()``.
         """
-        return MultiOperator._from_impl(self.range.dual_space(), self.domain.dual_space(),
+        return MultiOperator._from_impl(self._ranges.dual_space(), self._domains.dual_space(),
                                         self._impl.pairing_adjoint())
 
     def shell(self):
@@ -3371,24 +3481,27 @@ class MultiOperator:
 
     def as_operator(self) -> LinearOperator:
         """The single block of a 1x1 operator; raises ``TypeError`` otherwise."""
-        return _Wrapped(self.domain[0], self.range[0], self._impl.as_operator())
+        return _Wrapped(self._domains[0], self._ranges[0], self._impl.as_operator())
 
     @property
     def name(self) -> str:
         """Name used in error messages."""
         return self._impl.name()
 
-    def __matmul__(self, other: MultiOperator) -> MultiOperator:
-        return MultiOperator._from_impl(other.domain, self.range, _core.multi_compose(self._impl, other._impl))
+    def __matmul__(self, other: LinearOperator) -> MultiOperator:
+        other = MultiOperator._of(other)
+        return MultiOperator._from_impl(other._domains, self._ranges, _core.multi_compose(self._impl, other._impl))
 
-    def __add__(self, other: MultiOperator) -> MultiOperator:
-        return MultiOperator._from_impl(self.domain, self.range, _core.multi_add(self._impl, other._impl))
+    def __add__(self, other: LinearOperator) -> MultiOperator:
+        other = MultiOperator._of(other)
+        return MultiOperator._from_impl(self._domains, self._ranges, _core.multi_add(self._impl, other._impl))
 
-    def __sub__(self, other: MultiOperator) -> MultiOperator:
-        return MultiOperator._from_impl(self.domain, self.range, _core.multi_subtract(self._impl, other._impl))
+    def __sub__(self, other: LinearOperator) -> MultiOperator:
+        other = MultiOperator._of(other)
+        return MultiOperator._from_impl(self._domains, self._ranges, _core.multi_subtract(self._impl, other._impl))
 
     def __rmul__(self, a: float) -> MultiOperator:
-        return MultiOperator._from_impl(self.domain, self.range, _core.multi_scale(a, self._impl))
+        return MultiOperator._from_impl(self._domains, self._ranges, _core.multi_scale(a, self._impl))
 
     def __neg__(self) -> MultiOperator:
         return (-1.0) * self
@@ -3400,8 +3513,8 @@ def block_diag(ops: list[LinearOperator]) -> MultiOperator:
     See :cpp:func:`declib::block_diag`.
     """
     impl = _core.block_diag([A._impl for A in ops])
-    return MultiOperator._from_impl(MultiFormSpace._from_impl([A.domain for A in ops], impl.domain()),
-                                    MultiFormSpace._from_impl([A.range for A in ops], impl.range()), impl)
+    return MultiOperator._from_impl(MultiFormSpace._from_impl([A.domain for A in ops], impl.domains()),
+                                    MultiFormSpace._from_impl([A.range for A in ops], impl.ranges()), impl)
 
 
 def boundary_projection(space: FormSpace, regions: list[BoundaryRegion]) -> LinearOperator:

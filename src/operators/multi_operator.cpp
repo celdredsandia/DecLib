@@ -20,8 +20,8 @@ PetscErrorCode multi_shell_mult(Mat A, Vec x, Vec y)
     PetscFunctionBeginUser;
     PetscCall(MatShellGetContext(A, &ctx));
     try {
-        const declib::MultiForm fx = declib::MultiForm::view_of(ctx->op->domain(), x);
-        declib::MultiForm fy = declib::MultiForm::view_of(ctx->op->range(), y);
+        const declib::MultiForm fx = declib::MultiForm::view_of(ctx->op->domains(), x);
+        declib::MultiForm fy = declib::MultiForm::view_of(ctx->op->ranges(), y);
         ctx->op->apply(fx, fy);
     } catch (const std::exception& e) {
         SETERRQ(PETSC_COMM_SELF, PETSC_ERR_LIB, "%s", e.what());
@@ -35,8 +35,8 @@ PetscErrorCode multi_shell_mult_transpose(Mat A, Vec y, Vec x)
     PetscFunctionBeginUser;
     PetscCall(MatShellGetContext(A, &ctx));
     try {
-        const declib::MultiForm fy = declib::MultiForm::view_of(ctx->op->range(), y);
-        declib::MultiForm fx = declib::MultiForm::view_of(ctx->op->domain(), x);
+        const declib::MultiForm fy = declib::MultiForm::view_of(ctx->op->ranges(), y);
+        declib::MultiForm fx = declib::MultiForm::view_of(ctx->op->domains(), x);
         ctx->op->apply_transpose(fy, fx);
     } catch (const std::exception& e) {
         SETERRQ(PETSC_COMM_SELF, PETSC_ERR_LIB, "%s", e.what());
@@ -138,6 +138,9 @@ void MultiOperator::check(const std::vector<std::vector<OpPtr>>& blocks, MultiSp
         for (std::size_t j = 0; j < n; ++j) {
             const OpPtr& A = blocks[i][j];
             if (!A) continue;
+            if (!A->domain() || !A->range())
+                throw TypeError("MultiOperator: block (" + std::to_string(i) + ", " + std::to_string(j) +
+                                ") acts on several forms; blocks are operators on forms");
             if (!dom[j]) dom[j] = A->domain();
             if (!ran[i]) ran[i] = A->range();
             if (!A->domain()->same_type_as(*dom[j]))
@@ -180,7 +183,30 @@ MultiOpPtr MultiOperator::create(std::vector<std::vector<OpPtr>> blocks, MultiSp
     return MultiOpPtr(new MultiOperator(std::move(blocks), std::move(domain), std::move(range)));
 }
 
-const OpPtr& MultiOperator::block(std::size_t i, std::size_t j) const
+MultiOpPtr MultiOperator::from(OpPtr A)
+{
+    if (!A) throw Error("MultiOperator::from: null operator");
+    if (auto M = std::dynamic_pointer_cast<const MultiOperator>(A)) return M;
+    if (!A->domain() || !A->range())
+        throw TypeError("MultiOperator::from: " + A->name() + " acts on several forms but is not a block operator");
+    return create({{A}}, A->domains(), A->ranges());
+}
+
+MultiOpPtr MultiOperator::self() const { return std::static_pointer_cast<const MultiOperator>(shared_from_this()); }
+
+const SpacePtr& MultiOperator::domain() const noexcept
+{
+    static const SpacePtr none;
+    return domain_->size() == 1 ? domain_->component(0) : none;
+}
+
+const SpacePtr& MultiOperator::range() const noexcept
+{
+    static const SpacePtr none;
+    return range_->size() == 1 ? range_->component(0) : none;
+}
+
+OpPtr MultiOperator::block(std::size_t i, std::size_t j) const
 {
     if (i >= rows() || j >= cols())
         throw Error(name() + ": no block (" + std::to_string(i) + ", " + std::to_string(j) + ")");
@@ -222,11 +248,20 @@ void MultiOperator::apply(const MultiForm& x, MultiForm& y) const
     }
 }
 
-MultiForm MultiOperator::operator()(const MultiForm& x) const
+void MultiOperator::apply(const Form& x, Form& y) const
 {
-    MultiForm y(range_);
-    apply(x, y);
-    return y;
+    if (rows() != 1 || cols() != 1)
+        throw TypeError(name() + ": acts on multi-forms of " + std::to_string(cols()) + " components; pass multi-forms");
+    if (blocks_[0][0]) blocks_[0][0]->apply(x, y);
+    else y.fill(0);
+}
+
+void MultiOperator::apply_transpose(const Form& y, Form& x) const
+{
+    if (rows() != 1 || cols() != 1)
+        throw TypeError(name() + ": acts on multi-forms of " + std::to_string(cols()) + " components; pass multi-forms");
+    if (blocks_[0][0]) blocks_[0][0]->apply_transpose(y, x);
+    else x.fill(0);
 }
 
 void MultiOperator::apply_transpose(const MultiForm& y, MultiForm& x) const
@@ -251,7 +286,7 @@ void MultiOperator::apply_transpose(const MultiForm& y, MultiForm& x) const
     }
 }
 
-MultiOpPtr MultiOperator::pairing_adjoint() const
+OpPtr MultiOperator::pairing_adjoint() const
 {
     std::vector<std::vector<OpPtr>> b(cols(), std::vector<OpPtr>(rows()));
     for (std::size_t i = 0; i < rows(); ++i)
@@ -262,7 +297,7 @@ MultiOpPtr MultiOperator::pairing_adjoint() const
 
 Mat MultiOperator::shell() const
 {
-    auto* ctx = new MultiShellContext{shared_from_this()};
+    auto* ctx = new MultiShellContext{self()};
     Mat A;
     PetscErrorCode ierr = MatCreateShell(range_->comm(), range_->local_size(), domain_->local_size(),
                                          range_->global_size(), domain_->global_size(), ctx, &A);
@@ -345,7 +380,7 @@ Mat MultiOperator::assemble(MatType type) const
     return A;
 }
 
-Mat MultiOperator::assemble_transpose(MatType type) const { return transpose(shared_from_this())->assemble(type); }
+Mat MultiOperator::assemble_transpose(MatType type) const { return transpose(self())->assemble(type); }
 
 void MultiOperator::assemble_into(Mat A) const
 {
@@ -411,32 +446,32 @@ OpPtr MultiOperator::as_operator() const
 MultiOpPtr operator*(MultiOpPtr A, MultiOpPtr B)
 {
     if (!A || !B) throw Error("MultiOperator product: null operator");
-    if (!B->range()->same_type_as(*A->domain())) throw TypeError("MultiOperator product: the spaces do not match");
+    if (!B->ranges()->same_type_as(*A->domains())) throw TypeError("MultiOperator product: the spaces do not match");
     std::vector<std::vector<OpPtr>> c(A->rows(), std::vector<OpPtr>(B->cols()));
     for (std::size_t i = 0; i < A->rows(); ++i)
         for (std::size_t k = 0; k < B->cols(); ++k)
             for (std::size_t j = 0; j < A->cols(); ++j) {
-                const OpPtr& a = A->block(i, j);
-                const OpPtr& b = B->block(j, k);
+                const OpPtr a = A->block(i, j);
+                const OpPtr b = B->block(j, k);
                 if (!a || !b) continue;
                 const OpPtr t = a * b;
                 c[i][k] = c[i][k] ? c[i][k] + t : t;
             }
-    return MultiOperator::create(std::move(c), B->domain(), A->range());
+    return MultiOperator::create(std::move(c), B->domains(), A->ranges());
 }
 
 MultiOpPtr operator+(MultiOpPtr A, MultiOpPtr B)
 {
     if (!A || !B) throw Error("MultiOperator sum: null operator");
-    if (!A->domain()->same_type_as(*B->domain()) || !A->range()->same_type_as(*B->range()))
+    if (!A->domains()->same_type_as(*B->domains()) || !A->ranges()->same_type_as(*B->ranges()))
         throw TypeError("MultiOperator sum: the spaces do not match");
     std::vector<std::vector<OpPtr>> c(A->rows(), std::vector<OpPtr>(A->cols()));
     for (std::size_t i = 0; i < A->rows(); ++i)
         for (std::size_t j = 0; j < A->cols(); ++j) {
-            const OpPtr &a = A->block(i, j), &b = B->block(i, j);
+            const OpPtr a = A->block(i, j), b = B->block(i, j);
             c[i][j] = a && b ? a + b : (a ? a : b);
         }
-    return MultiOperator::create(std::move(c), A->domain(), A->range());
+    return MultiOperator::create(std::move(c), A->domains(), A->ranges());
 }
 
 MultiOpPtr operator*(Scalar a, MultiOpPtr A)
@@ -446,7 +481,7 @@ MultiOpPtr operator*(Scalar a, MultiOpPtr A)
     for (std::size_t i = 0; i < A->rows(); ++i)
         for (std::size_t j = 0; j < A->cols(); ++j)
             if (A->block(i, j)) c[i][j] = a * A->block(i, j);
-    return MultiOperator::create(std::move(c), A->domain(), A->range());
+    return MultiOperator::create(std::move(c), A->domains(), A->ranges());
 }
 
 MultiOpPtr operator-(MultiOpPtr A, MultiOpPtr B) { return std::move(A) + Scalar(-1) * std::move(B); }
@@ -458,7 +493,7 @@ MultiOpPtr transpose(MultiOpPtr A)
     for (std::size_t i = 0; i < A->rows(); ++i)
         for (std::size_t j = 0; j < A->cols(); ++j)
             if (A->block(i, j)) c[j][i] = transpose(A->block(i, j));
-    return MultiOperator::create(std::move(c), A->range(), A->domain());
+    return MultiOperator::create(std::move(c), A->ranges(), A->domains());
 }
 
 MultiOpPtr identity(MultiSpacePtr space)

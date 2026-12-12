@@ -23,30 +23,30 @@ def multi_diff(a, b):
 
 def check_multi(A, tol=1e-11):
     """The contract for a block operator: transpose, shell, MATNEST and monolithic assembly, pairing adjoint."""
-    x, w = random_multi(A.domain, 1), random_multi(A.range, 2)
+    x, w = random_multi(A.domains, 1), random_multi(A.ranges, 2)
     y = A(x)
-    z = A.domain.zeros()
+    z = A.domains.zeros()
     A.apply_transpose(w, z)
     scale = 1 + y.norm() * w.norm() + x.norm() * z.norm()
     assert abs(y.dot(w) - x.dot(z)) < tol * scale
     for M in (A.shell(), A.assemble(), A.assemble("aijkokkos")):
-        ym = A.range.zeros()
+        ym = A.ranges.zeros()
         M.mult(x.vec, ym.vec)
         assert multi_diff(ym, y) < tol * (1 + y.norm("max"))
     for mat_type in ("nest", "aijkokkos"):
         T = A.assemble_transpose(mat_type)
-        zt = A.domain.zeros()
+        zt = A.domains.zeros()
         T.mult(w.vec, zt.vec)
         assert multi_diff(zt, z) < tol * (1 + z.norm("max"))
         R = A.assemble(mat_type)
         A.assemble_into(R)
-        yr = A.range.zeros()
+        yr = A.ranges.zeros()
         R.mult(x.vec, yr.vec)
         assert multi_diff(yr, y) < tol * (1 + y.norm("max"))
-    beta = random_multi(A.range.dual_space(), 3)
+    beta = random_multi(A.ranges.dual_space(), 3)
     ad = A.pairing_adjoint()(beta)
-    lhs = sum(dl.TopologicalPairing(A.range[i])(y[i], beta[i]) for i in range(A.rows))
-    rhs = sum(dl.TopologicalPairing(A.domain[j])(x[j], ad[j]) for j in range(A.cols))
+    lhs = sum(dl.TopologicalPairing(A.ranges[i])(y[i], beta[i]) for i in range(A.rows))
+    rhs = sum(dl.TopologicalPairing(A.domains[j])(x[j], ad[j]) for j in range(A.cols))
     assert abs(lhs - rhs) < tol * (1 + abs(lhs))
 
 
@@ -95,13 +95,13 @@ def test_block_operator_contract(n, boundary):
     check_multi(A)
     check_multi(A.T)
     check_multi(A.T @ A)
-    x = random_multi(A.domain, 5)
+    x = random_multi(A.domains, 5)
     s = (A + 2.0 * A - A)(x)
     want = A(x).scale(2.0)
     assert multi_diff(s, want) < 1e-12 * (1 + want.norm("max"))
-    I = dl.identity(A.domain)
+    I = dl.identity(A.domains)
     assert I.is_identity and multi_diff(I(x), x) == 0
-    D = dl.block_diag([dl.HodgeStar(A.domain[0]), dl.HodgeStar(A.domain[1])])
+    D = dl.block_diag([dl.HodgeStar(A.domains[0]), dl.HodgeStar(A.domains[1])])
     assert D.is_diagonal and not D.is_identity
     check_multi(D)
 
@@ -112,7 +112,7 @@ def test_essential_conditions_on_a_mixed_system():
     Vc = V0.with_essential([dl.EssentialCondition(dl.BoundaryRegion.all(), lambda x, y: 1.0 + x * y)])
     L = dl.hodge_laplacian(Vc)
     A = dl.block_diag([L, dl.HodgeStar(M.space(2, dl.Orientation.STRAIGHT))])
-    W = A.domain
+    W = A.domains
     assert W.essential_is().getSize() > 0
     for mat_type in ("nest", "aijkokkos"):
         Am = A.assemble(mat_type)
@@ -172,7 +172,7 @@ def test_composed_operators_with_several_outputs():
     q = dl.Expr.argument(V1, "q")
     Lc = dl.ComposedOperator([s0(p) + (d0.pairing_adjoint() @ s1)(q), s1(d0(p))], [p, q]).as_multi_linear()
     A = dl.MultiOperator([[s0, d0.pairing_adjoint() @ s1], [s1 @ d0, None]])
-    xl = random_multi(Lc.domain, 10)
+    xl = random_multi(Lc.domains, 10)
     assert multi_diff(Lc(xl), A(xl)) < 1e-12 * (1 + A(xl).norm("max"))
     check_multi(Lc)
 
@@ -184,8 +184,8 @@ def test_bilinear_jacobians():
     w = dl.Wedge(V0, V1, dl.CupProduct())
     a, b = random_form(V0, 11), random_form(V1, 12)
     J = w.jacobian(a, b)
-    assert J.domain.names == ("left", "right")
-    v = random_multi(J.domain, 13)
+    assert J.domains.names == ("left", "right")
+    v = random_multi(J.domains, 13)
     r = w(a + v[0], b + v[1]) - w(a, b) - w(v[0], v[1])
     d = J(v)[0]
     d -= r
@@ -203,3 +203,78 @@ def test_bilinear_jacobians():
     d -= weno.linearization(X, b)(vb)
     assert d.norm("max") < 1e-13 * (1 + d.norm("max"))
     check_multi(Jw)
+
+
+def test_linear_and_block_operators_are_one_kind():
+    M = manifold(2, 4, dl.Boundary.PERIODIC)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    # An operator on forms acts on one-component multi-forms and is its own only block.
+    assert L.rows == 1 and L.cols == 1 and L.block(0, 0) is L
+    assert L.domains[0].same_type_as(V)
+    with pytest.raises(IndexError):
+        L.block(0, 1)
+    x = random_multi(L.domains, 21)
+    assert np.max(np.abs(L(x)[0].vec.array - L(x[0]).vec.array)) == 0
+    # A block operator is a LinearOperator; a one-by-one one acts on forms.
+    one = dl.MultiOperator([[L]])
+    assert isinstance(one, dl.LinearOperator)
+    assert one.domain.same_type_as(V) and one.range.same_type_as(V)
+    assert np.max(np.abs(one(x[0]).vec.array - L(x[0]).vec.array)) == 0
+    A = mixed_laplacian(M)
+    assert isinstance(A, dl.LinearOperator) and A.domain is None and A.range is None
+    with pytest.raises(TypeError):
+        A(x[0])
+    with pytest.raises(TypeError):
+        L(random_multi(A.domains, 22))
+    # Mixed algebra gives block operators.
+    s = one + L
+    assert isinstance(s, dl.MultiOperator)
+    want = L(x[0])
+    want *= 2.0
+    assert np.max(np.abs(s(x[0]).vec.array - want.vec.array)) < 1e-12 * (1 + want.norm("max"))
+    p = L @ one
+    assert isinstance(p, dl.MultiOperator)
+    want = L(L(x[0]))
+    assert np.max(np.abs(p(x[0]).vec.array - want.vec.array)) < 1e-12 * (1 + want.norm("max"))
+    with pytest.raises(TypeError):
+        A @ L
+    # Blocks may be one-by-one block operators; the inverse of one is the inverse of its block.
+    star = dl.HodgeStar(V)
+    B = dl.MultiOperator([[dl.MultiOperator([[star]])]])
+    assert np.max(np.abs(B(x[0]).vec.array - star(x[0]).vec.array)) == 0
+    y = dl.inverse(B)(star(x[0]))
+    assert np.max(np.abs(y.vec.array - x[0].vec.array)) < 1e-10 * (1 + x[0].norm("max"))
+    with pytest.raises(TypeError):
+        dl.inverse(A)
+    with pytest.raises(TypeError):
+        dl.MultiOperator([[A]])
+
+
+def test_problems_take_either_kind_of_operator():
+    M = manifold(2, 8, dl.Boundary.NONE)
+    V = M.space(0, dl.Orientation.TWISTED)
+    L = dl.hodge_laplacian(V) + dl.identity(V)
+    f = random_form(V, 23)
+
+    def solve(problem, x):
+        solver = dl.LinearSolver(rtol=1e-12)
+        solver.problem = problem
+        solver.solve(x)
+
+    u, w, v = V.zeros(), V.zeros(), dl.MultiFormSpace([V]).zeros()
+    solve(dl.LinearProblem(L, f), u)
+    # A one-by-one block operator with a form right-hand side, and its preconditioner.
+    problem = dl.LinearProblem(dl.MultiOperator([[L]]), f)
+    problem.set_preconditioner(dl.MultiOperator([[L]]))
+    solve(problem, w)
+    assert np.max(np.abs(u.vec.array - w.vec.array)) < 1e-9 * (1 + u.norm("max"))
+    # An operator on forms with a multi-form right-hand side.
+    b = dl.MultiFormSpace([V]).zeros()
+    b[0] = f
+    solve(dl.LinearProblem(L, b), v)
+    assert np.max(np.abs(u.vec.array - v[0].vec.array)) < 1e-9 * (1 + u.norm("max"))
+    # A block system needs a multi-form right-hand side.
+    A = mixed_laplacian(M)
+    with pytest.raises(TypeError):
+        dl.LinearProblem(A, f)

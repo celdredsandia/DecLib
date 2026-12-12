@@ -360,18 +360,18 @@ TEST(NonlinearMultiForm, LinearProblemFromAffineMap)
     const auto M = test::make_manifold(2, 8, true);
     const auto V = M->space(0, Orientation::Straight);
     const MultiOpPtr A = coupled_picard(V);
-    const auto c = std::make_shared<MultiForm>(A->range());
+    const auto c = std::make_shared<MultiForm>(A->ranges());
     (*c)[0] = test::random_form(V);
     (*c)[1] = test::random_form(V);
     // G(x) = A x - c, so G(x) = b means A x = b + c.
     const auto affine = NonlinearOperator::from_functions(
-        A->domain(), A->range(),
+        A->domains(), A->ranges(),
         [A, c](const MultiForm& x, MultiForm& y) {
             A->apply(x, y);
             y.axpy(-1, *c);
         },
         [A](const MultiForm&) { return A; }, {}, Structure::Affine, "affine");
-    MultiForm b(A->range());
+    MultiForm b(A->ranges());
     b[0] = test::random_form(V);
     b[1] = test::random_form(V);
     auto problem = LinearProblem::create(affine, b);
@@ -380,20 +380,20 @@ TEST(NonlinearMultiForm, LinearProblemFromAffineMap)
     EXPECT_EQ(problem->composed(), nullptr);
     LinearSolver solver(PETSC_COMM_WORLD, {.rtol = 1e-12});
     solver.set_problem(problem);
-    MultiForm x(A->domain());
+    MultiForm x(A->domains());
     solver.solve(x);
     MultiForm res = (*affine)(x);
     res.axpy(-1, b);
     EXPECT_LT(res.norm_max(), 1e-9 * std::max<Real>(1, b.norm_max()));
     // A linear map is its own operator.
     const auto linear = NonlinearOperator::from_functions(
-        A->domain(), A->range(), [A](const MultiForm& x, MultiForm& y) { A->apply(x, y); },
+        A->domains(), A->ranges(), [A](const MultiForm& x, MultiForm& y) { A->apply(x, y); },
         [A](const MultiForm&) { return A; }, {}, Structure::Linear, "linear");
     auto lp = LinearProblem::create(linear, b);
     EXPECT_FALSE(lp->has_constant_part());
     LinearSolver s2(PETSC_COMM_WORLD, {.rtol = 1e-12});
     s2.set_problem(lp);
-    MultiForm y(A->domain());
+    MultiForm y(A->domains());
     s2.solve(y);
     MultiForm res2 = (*A)(y);
     res2.axpy(-1, b);
@@ -402,7 +402,7 @@ TEST(NonlinearMultiForm, LinearProblemFromAffineMap)
     const auto F = coupled_reaction(V);
     EXPECT_THROW((void)LinearProblem::create(coupled_from_functions(F, true, false), b), TypeError);
     const auto nojac = NonlinearOperator::from_functions(
-        A->domain(), A->range(), [A](const MultiForm& x, MultiForm& y) { A->apply(x, y); }, {},
+        A->domains(), A->ranges(), [A](const MultiForm& x, MultiForm& y) { A->apply(x, y); }, {},
         [A](const MultiForm&) { return A; }, Structure::Linear, "no exact Jacobian");
     EXPECT_THROW((void)LinearProblem::create(nojac, b), TypeError);
 }

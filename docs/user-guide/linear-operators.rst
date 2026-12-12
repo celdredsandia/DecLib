@@ -2171,6 +2171,63 @@ or algebraic multigrid on the whole system), with the same action.
 transposes of block operators are block operators;
 :cpp:func:`declib::block_diag` and ``identity(W)`` build the common ones.
 
+.. _one-kind-of-linear-operator:
+
+One kind of linear operator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:class:`declib::MultiOperator` derives from
+:cpp:class:`declib::LinearOperator`: a block operator *is* a linear
+operator, and every linear operator acts on multi-forms. The interface
+that both share:
+
+* ``domains()`` and ``ranges()`` are the multi-form spaces; an operator on
+  forms has one component, the product of ``domain()`` and ``range()``.
+* ``domain()`` and ``range()`` are the form spaces of a one-component
+  operator and null for a block operator with several components.
+* ``rows()``, ``cols()`` and ``block(i, j)``: an operator on forms is its
+  own only block.
+* ``apply`` and ``apply_transpose`` on multi-forms; an operator on forms
+  takes one-component multi-forms (views of the same vector), and a
+  one-by-one block operator takes forms.
+
+So an ``OpPtr`` may hold either kind. Products, sums, differences, scalar
+multiples and transposes of ``OpPtr`` values that involve a block operator
+(or an operator with no single domain) are block operators, with operators
+on forms taken as one-by-one blocks; ``MultiOperator::from(A)`` gives the
+block view of any ``OpPtr``. :cpp:func:`declib::inverse` of a one-by-one
+block operator is the inverse of its block; a larger block operator has no
+inverse operator, solve with a :cpp:class:`declib::LinearSolver`. Default
+arguments follow the static type: ``assemble()`` on a ``MultiOpPtr`` gives
+a ``MATNEST``, on an ``OpPtr`` a monolithic ``MATAIJKOKKOS``; pass the type
+to be explicit. The
+problems (see :doc:`solvers`) take either kind with a form or a multi-form
+right-hand side, as long as the shapes agree.
+
+In Python, :class:`~declib.operators.MultiOperator` is a subclass of
+:class:`~declib.operators.LinearOperator` with the same rules: ``A.domains`` and
+``A.ranges`` are the :class:`~declib.forms.MultiFormSpace` objects,
+``A.domain`` and ``A.range`` are the form spaces of a one-component
+operator (``None`` otherwise), and ``L @ A``, ``L + A`` and ``A - L`` mix
+both kinds.
+
+.. code-block:: cpp
+
+   OpPtr L = hodge_laplacian(V);
+   MultiForm x(L->domains());                 // one component
+   MultiForm y = (*L)(x);                     // L on the component
+   OpPtr A = MultiOperator::create({{L}});    // a block operator as an OpPtr
+   Form z = (*A)(x[0]);                       // one-by-one: acts on forms
+   OpPtr B = A + L;                           // a block operator
+
+.. code-block:: python
+
+   L = dl.hodge_laplacian(V)
+   y = L(L.domains.zeros())                   # a MultiForm
+   A = dl.MultiOperator([[L]])
+   z = A(V.zeros())                           # a Form
+   B = A + L                                  # a MultiOperator
+
 The mixed form of the Hodge Laplacian on :math:`(k-1)`-forms
 :math:`\sigma` and :math:`k`-forms :math:`u`, as a saddle-point system:
 
@@ -2181,7 +2238,7 @@ The mixed form of the Hodge Laplacian on :math:`(k-1)`-forms
    auto s0 = HodgeStar::create(V0), s1 = HodgeStar::create(d->range());
    auto A  = MultiOperator::create({{s0, d->pairing_adjoint() * s1},
                                     {s1 * d, nullptr}});
-   MultiForm x(A->domain());
+   MultiForm x(A->domains());
    x["1"] = u0.copy();                                     // copy a form into a component
    MultiForm y = (*A)(x);
    Mat nest = A->assemble();                               // MATNEST
@@ -2192,7 +2249,7 @@ The mixed form of the Hodge Laplacian on :math:`(k-1)`-forms
    d = dl.ExteriorDerivative(V0)
    s0, s1 = dl.HodgeStar(V0), dl.HodgeStar(d.range)
    A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]])
-   x = A.domain.zeros()
+   x = A.domains.zeros()
    x[1] = u0
    y = A(x)
    nest, mono = A.assemble(), A.assemble("aijkokkos")

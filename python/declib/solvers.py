@@ -80,6 +80,23 @@ def _operator_impl(A: LinearOperator):
     return impl if impl is not None else _core.python_operator(A)
 
 
+def _set_operator(problem, P, single_setter, multi_setter, what: str) -> None:
+    """Pass ``P`` to the single-form or the block setter of a problem's core object.
+
+    A one-by-one :class:`~declib.operators.MultiOperator` stands for its
+    block on a single-form problem, and an operator on forms is a
+    one-by-one block on a multi-form problem.
+    """
+    if P is None or not isinstance(P, MultiOperator):
+        single_setter(None if P is None else _operator_impl(P))
+    elif not problem.is_single:
+        multi_setter(P._impl)
+    elif P.rows == 1 and P.cols == 1:
+        single_setter(P.as_operator()._impl)
+    else:
+        raise TypeError(f"{what}: {P.name} acts on several components; the problem has one")
+
+
 class LinearProblem:
     """The data of a linear system :math:`A x = b`: what to solve, not how.
 
@@ -93,7 +110,11 @@ class LinearProblem:
     Parameters
     ----------
     A : LinearOperator, MultiOperator, ComposedOperator or NonlinearOperator
-        The operator: one form, a block system, a linear or affine
+        The operator: a :class:`~declib.operators.LinearOperator` on forms
+        or a block :class:`~declib.operators.MultiOperator` (either one
+        with a :class:`~declib.forms.Form` or a
+        :class:`~declib.forms.MultiForm` right-hand side, when the shapes
+        agree), a linear or affine
         composed operator, or a :class:`~declib.operators.NonlinearOperator`
         from :meth:`~declib.operators.NonlinearOperator.from_functions`
         declared linear or affine (its exact Jacobian is the matrix; the
@@ -125,11 +146,16 @@ class LinearProblem:
             else:
                 impl = _core.LinearProblem.from_composed_single(A._impl, b._impl)
                 self._set(impl, MultiFormSpace([A.domains[0]]), MultiFormSpace([A.range]), True)
-        elif isinstance(A, MultiOperator):
-            self._set(_core.LinearProblem.from_multi(A._impl, b._impl), A.domain, A.range, False)
         elif isinstance(b, MultiForm):
-            raise TypeError("LinearProblem: a LinearOperator takes a Form right-hand side")
+            A = MultiOperator._of(A)
+            self._refs += (A,)
+            self._set(_core.LinearProblem.from_multi(A._impl, b._impl), A.domains, A.ranges, False)
         else:
+            if isinstance(A, MultiOperator):
+                if A.rows != 1 or A.cols != 1:
+                    raise TypeError(f"LinearProblem: {A.name} acts on several components; pass a MultiForm right-hand side")
+                A = A.as_operator()
+                self._refs += (A,)
             impl = _core.LinearProblem.from_operator(_operator_impl(A), b._impl)
             self._set(impl, MultiFormSpace([A.domain]), MultiFormSpace([A.range]), True)
 
@@ -180,10 +206,8 @@ class LinearProblem:
         Needed with ``matrix_free=True`` for anything but ``-pc_type none``.
         """
         self._refs += (P,)
-        if isinstance(P, MultiOperator):
-            self._impl.set_preconditioner_multi(P._impl)
-        else:
-            self._impl.set_preconditioner(_operator_impl(P))
+        _set_operator(self, P, self._impl.set_preconditioner, self._impl.set_preconditioner_multi,
+                      "LinearProblem.set_preconditioner")
 
     def set_null_space(self, kernel: NullSpace, transpose: NullSpace | None = None) -> None:
         """The kernel of :math:`A` and, for a non-symmetric :math:`A`, the kernel of :math:`A^T`.
@@ -222,7 +246,7 @@ def schur_complement(A: MultiOperator) -> LinearOperator:
     """
     from declib.operators import _Wrapped
 
-    return _Wrapped(A.domain[1], A.range[1], _core.schur_complement(A._impl))
+    return _Wrapped(A.domains[1], A.ranges[1], _core.schur_complement(A._impl))
 
 
 def _splits(field_splits) -> list[list[str]]:
@@ -457,10 +481,8 @@ class NonlinearProblem:
     def set_shift_operator(self, S: LinearOperator | MultiOperator | None) -> None:
         """The shift operator :math:`S` (``None``: the identity), mapping the domain to the range."""
         self._refs.append(S)
-        if isinstance(S, MultiOperator):
-            self._impl.set_shift_operator_multi(S._impl)
-        else:
-            self._impl.set_shift_operator(None if S is None else _operator_impl(S))
+        _set_operator(self, S, self._impl.set_shift_operator, self._impl.set_shift_operator_multi,
+                      "NonlinearProblem.set_shift_operator")
 
     @property
     def jacobian_mode(self) -> JacobianMode:
@@ -479,10 +501,8 @@ class NonlinearProblem:
     def set_preconditioner(self, P: LinearOperator | MultiOperator | None) -> None:
         """A linear operator assembled as ``Pmat`` in place of the Jacobian (it does not follow the iterate)."""
         self._refs.append(P)
-        if isinstance(P, MultiOperator):
-            self._impl.set_preconditioner_multi(P._impl)
-        else:
-            self._impl.set_preconditioner(None if P is None else _operator_impl(P))
+        _set_operator(self, P, self._impl.set_preconditioner, self._impl.set_preconditioner_multi,
+                      "NonlinearProblem.set_preconditioner")
 
     def set_null_space(self, kernel: NullSpace, transpose: NullSpace | None = None) -> None:
         """The kernel of the Jacobian and of its transpose, as :meth:`LinearProblem.set_null_space`."""

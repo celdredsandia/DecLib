@@ -189,8 +189,8 @@ TEST(LinearSolver, MixedPoissonWithAnExactSchurComplement)
             const auto M = test::make_manifold(n, cells(n), false, m);
             const MultiOpPtr A = mixed_poisson(M, primal_of(m));
             const OpPtr S = schur_of(A);
-            MultiForm b(A->range());
-            b[1] = test::random_form(A->range()->component(1));
+            MultiForm b(A->ranges());
+            b[1] = test::random_form(A->ranges()->component(1));
             auto problem = LinearProblem::create(A, b);
             problem->set_schur_preconditioner(S);
             set_option("-mixed_pc_fieldsplit_type", "schur");
@@ -215,7 +215,7 @@ TEST(LinearSolver, MixedPoissonWithAnExactSchurComplement)
             ASSERT_PETSC(PCFieldSplitGetSchurPre(pc, &pre, &Sp));
             EXPECT_EQ(pre, PC_FIELDSPLIT_SCHUR_PRE_USER);
             ASSERT_NE(Sp, nullptr);
-            MultiForm x(A->domain());
+            MultiForm x(A->domains());
             const SolveResult r = solver.solve(x);
             for (const char* opt : {"-mixed_pc_fieldsplit_type", "-mixed_pc_fieldsplit_schur_fact_type",
                                     "-mixed_fieldsplit_sigma_ksp_type", "-mixed_fieldsplit_sigma_pc_type",
@@ -237,7 +237,7 @@ TEST(LinearSolver, MixedPoissonWithAnExactSchurComplement)
             mono.set_problem(LinearProblem::create(A, b));
             clear_option("-mono_pc_type");
             clear_option("-mono_ksp_gmres_restart");
-            MultiForm y(A->domain());
+            MultiForm y(A->domains());
             mono.solve(y);
             EXPECT_LT(test::multi_diff_max(x, y), 1e-6 * std::max<Real>(1, x.norm_max()));
         }
@@ -255,14 +255,14 @@ TEST(LinearSolver, SchurComplementGetsTheNullSpace)
             const auto M = test::make_manifold(n, cells(n), true, m);
             const MultiOpPtr A = mixed_poisson(M, primal_of(m));
             // A consistent right-hand side: A of a random multi-form.
-            MultiForm x0(A->domain());
-            x0[0] = test::random_form(A->domain()->component(0));
-            x0[1] = test::random_form(A->domain()->component(1));
+            MultiForm x0(A->domains());
+            x0[0] = test::random_form(A->domains()->component(0));
+            x0[1] = test::random_form(A->domains()->component(1));
             const MultiForm b = (*A)(x0);
             auto problem = LinearProblem::create(A, b);
             problem->set_schur_preconditioner(schur_of(A));
             // (0, constants) is also in the kernel of the transpose.
-            problem->set_null_space(NullSpace::constants(A->domain(), 1), NullSpace::constants(A->range(), 1));
+            problem->set_null_space(NullSpace::constants(A->domains(), 1), NullSpace::constants(A->ranges(), 1));
             set_option("-sn_pc_fieldsplit_schur_fact_type", "full");
             set_option("-sn_fieldsplit_sigma_ksp_type", "preonly");
             set_option("-sn_fieldsplit_sigma_pc_type", "jacobi");
@@ -286,7 +286,7 @@ TEST(LinearSolver, SchurComplementGetsTheNullSpace)
             Mat S, Sp;
             ASSERT_PETSC(KSPGetOperators(sub[1], &S, &Sp));
             ASSERT_PETSC(PetscFree(sub));
-            const Form one = pointwise::constant(A->domain()->component(1), 1);
+            const Form one = pointwise::constant(A->domains()->component(1), 1);
             for (Mat mat : {S, Sp}) {
                 MatNullSpace ns = nullptr, tns = nullptr;
                 ASSERT_PETSC(MatGetNullSpace(mat, &ns));
@@ -302,7 +302,7 @@ TEST(LinearSolver, SchurComplementGetsTheNullSpace)
                 ASSERT_PETSC(VecDot(vecs[0], one.global_vec(), &c));
                 EXPECT_NEAR(std::abs(c), one.norm2(), 1e-10 * one.norm2());
             }
-            MultiForm x(A->domain());
+            MultiForm x(A->domains());
             const SolveResult r = solver.solve(x);
             EXPECT_TRUE(r.converged) << "reason " << r.reason << " after " << r.iterations;
             MultiForm res = (*A)(x);
@@ -354,17 +354,17 @@ TEST(LinearSolver, IdentityAndDiagonalProblemsNeedNoKSP)
             // multi-form spaces.
             const auto V1 = M->space(n, Orientation::Twisted);
             const MultiOpPtr D = block_diag({star, HodgeStar::create(V1)});
-            MultiForm xb = test::random_multi(D->domain());
+            MultiForm xb = test::random_multi(D->domains());
             const MultiForm bb = (*D)(xb);
             LinearSolver s5;
             s5.set_problem(LinearProblem::create(D, bb));
-            MultiForm y(D->domain());
+            MultiForm y(D->domains());
             EXPECT_FALSE(s5.solve(y).used_ksp);
             EXPECT_LT(test::multi_diff_max(y, xb), 1e-13 * std::max<Real>(1, xb.norm_max()));
-            auto idm = LinearProblem::identity(D->domain());
+            auto idm = LinearProblem::identity(D->domains());
             LinearSolver s6;
             s6.set_problem(idm);
-            MultiForm z(D->domain());
+            MultiForm z(D->domains());
             EXPECT_FALSE(s6.solve(xb, z).used_ksp);
             EXPECT_EQ(test::multi_diff_max(z, xb), 0);
             // Solving in place: x = b already.
@@ -473,6 +473,53 @@ TEST(LinearSolver, DivergenceAndTypeErrors)
     EXPECT_THROW((void)NullSpace::from_forms(std::vector<const Form*>{&b, &b}), TypeError);
     LinearSolver none;
     EXPECT_THROW(none.solve(x), Error);
+}
+
+// Problems take a LinearOperator whether it acts on forms or on multi-forms:
+// a block operator passed as an OpPtr is a block system, and a one-by-one
+// block operator stands for its block.
+TEST(LinearSolver, BlockAndSingleOperatorsAreOneKind)
+{
+    const auto M = test::make_manifold(2, 8, false);
+    const MultiOpPtr A = mixed_poisson(M, Orientation::Straight);
+    const OpPtr Aop = A;
+    MultiForm b(A->ranges());
+    b[1] = test::random_form(A->ranges()->component(1));
+    const LinearSolverOptions options{.prefix = "kind_", .rtol = 1e-12, .max_it = 2000, .mat_type = MATAIJ};
+    // Full GMRES without a preconditioner: the same iteration for both, and no factorization package needed
+    // (the saddle-point matrix has structurally missing diagonal entries, which PETSc's own LU refuses).
+    set_option("-kind_ksp_type", "gmres");
+    set_option("-kind_ksp_gmres_restart", "500");
+    set_option("-kind_pc_type", "none");
+    LinearSolver block(PETSC_COMM_WORLD, options), single(PETSC_COMM_WORLD, options);
+    block.set_problem(LinearProblem::create(A, b));
+    single.set_problem(LinearProblem::create(Aop, b));
+    MultiForm x(A->domains()), y(A->domains());
+    block.solve(x);
+    single.solve(y);
+    EXPECT_LT(test::multi_diff_max(x, y), 1e-10 * std::max<Real>(1, x.norm_max()));
+    // A one-by-one block operator on forms.
+    const auto V = M->space(0, Orientation::Twisted);
+    const OpPtr L = hodge_laplacian(V) + identity(V);
+    const Form f = test::random_form(V);
+    LinearSolver plain(PETSC_COMM_WORLD, options), wrapped(PETSC_COMM_WORLD, options);
+    plain.set_problem(LinearProblem::create(L, f));
+    auto problem = LinearProblem::create(OpPtr(MultiOperator::create({{L}})), f);
+    // A one-by-one preconditioner is accepted as well.
+    problem->set_preconditioner(OpPtr(MultiOperator::create({{L}})));
+    EXPECT_TRUE(problem->preconditioner());
+    wrapped.set_problem(problem);
+    Form u = V->zeros(), w = V->zeros();
+    plain.solve(u);
+    wrapped.solve(w);
+    clear_option("-kind_ksp_type");
+    clear_option("-kind_ksp_gmres_restart");
+    clear_option("-kind_pc_type");
+    EXPECT_LT(test::diff_max(u, w), 1e-10 * std::max<Real>(1, u.norm_max()));
+    // A block operator with several components needs multi-forms.
+    EXPECT_THROW((void)LinearProblem::create(Aop, b[1]), TypeError);
+    // A block preconditioner on a one-form problem must match its shape.
+    EXPECT_THROW(problem->set_preconditioner(Aop), TypeError);
 }
 
 // ---------------------------------------------------------------- nonlinear
@@ -863,15 +910,15 @@ TEST(LinearSolver, TransposeSolvesWithNullSpacesAndBlocks)
     set_option("-tmixed_pc_type", "none");
     set_option("-tmixed_ksp_type", "gmres");
     set_option("-tmixed_ksp_gmres_restart", "400");
-    solver.set_problem(LinearProblem::create(A, MultiForm(A->range())));
-    const MultiForm b1 = test::random_multi(A->range()), b2 = test::random_multi(A->domain());
-    MultiForm x1(A->domain()), x2(A->range());
+    solver.set_problem(LinearProblem::create(A, MultiForm(A->ranges())));
+    const MultiForm b1 = test::random_multi(A->ranges()), b2 = test::random_multi(A->domains());
+    MultiForm x1(A->domains()), x2(A->ranges());
     solver.solve(b1, x1);
     solver.solve_transpose(b2, x2);
     for (const char* o : {"-tmixed_pc_type", "-tmixed_ksp_type", "-tmixed_ksp_gmres_restart"}) clear_option(o);
     const Real lhs = x1.dot(b2), rhs = b1.dot(x2);
     EXPECT_NEAR(lhs, rhs, 1e-8 * (x1.norm2() * b2.norm2() + b1.norm2() * x2.norm2()));
-    MultiForm wrong(A->range());
+    MultiForm wrong(A->ranges());
     EXPECT_THROW(solver.solve_transpose(b1, wrong), TypeError);
 }
 
@@ -915,7 +962,7 @@ namespace {
 MultiOpPtr mixed_with_tracer(const std::shared_ptr<const DiscreteManifold>& M, Orientation o)
 {
     const MultiOpPtr P = mixed_poisson(M, o);
-    const auto Vs = P->domain()->component(0), Vu = P->domain()->component(1);
+    const auto Vs = P->domains()->component(0), Vu = P->domains()->component(1);
     const auto W = MultiFormSpace::create({Vs, Vu, Vu}, {"sigma", "u", "T"});
     return MultiOperator::create({{P->block(0, 0), P->block(0, 1), nullptr},
                                   {P->block(1, 0), nullptr, nullptr},
@@ -932,9 +979,9 @@ TEST(LinearSolver, NestedFieldSplits)
             SCOPED_TRACE(std::to_string(n) + "D " + test::mapping_name(m));
             const auto M = test::make_manifold(n, cells(n), false, m);
             const MultiOpPtr A = mixed_with_tracer(M, primal_of(m));
-            MultiForm b(A->range());
-            b[1] = test::random_form(A->range()->component(1));
-            b[2] = test::random_form(A->range()->component(2));
+            MultiForm b(A->ranges());
+            b[1] = test::random_form(A->ranges()->component(1));
+            b[2] = test::random_form(A->ranges()->component(2));
             const std::vector<std::pair<const char*, const char*>> opts = {
                 {"-nest_ksp_type", "fgmres"},
                 {"-nest_pc_fieldsplit_type", "multiplicative"},
@@ -956,7 +1003,7 @@ TEST(LinearSolver, NestedFieldSplits)
             LinearSolver solver(PETSC_COMM_WORLD,
                                 {.prefix = "nest_", .rtol = 1e-9, .field_splits = {{"sigma", "u"}, {"T"}}});
             solver.set_problem(LinearProblem::create(A, b));
-            MultiForm x(A->domain());
+            MultiForm x(A->domains());
             const SolveResult r = solver.solve(x);
             for (const auto& [k, v] : opts) clear_option(k);
             EXPECT_TRUE(r.converged);
@@ -989,7 +1036,7 @@ TEST(LinearSolver, NestedFieldSplits)
     for (const std::vector<std::vector<std::string>>& g :
          std::vector<std::vector<std::vector<std::string>>>{{{"sigma", "u"}}, {{"sigma", "u"}, {"u", "T"}}, {{"sigma", "p"}, {"u", "T"}}}) {
         LinearSolver bad(PETSC_COMM_WORLD, {.field_splits = g});
-        EXPECT_THROW(bad.set_problem(LinearProblem::create(A, MultiForm(A->range()))), TypeError);
+        EXPECT_THROW(bad.set_problem(LinearProblem::create(A, MultiForm(A->ranges()))), TypeError);
     }
 }
 
@@ -1005,7 +1052,7 @@ TEST(LinearSolver, SchurComplementHelper)
     MatDestroy(&a);
     MatDestroy(&b);
     // A non-diagonal first block, or not two-by-two.
-    const auto V = A->domain()->component(1);
+    const auto V = A->domains()->component(1);
     EXPECT_THROW((void)schur_complement(MultiOperator::create({{hodge_laplacian(V)}})), TypeError);
     const auto W = MultiFormSpace::create({V, V});
     EXPECT_THROW((void)schur_complement(MultiOperator::create({{hodge_laplacian(V), identity(V)}, {identity(V), nullptr}}, W)),
@@ -1019,7 +1066,7 @@ namespace {
 ComposedPtr nonlinear_mixed(const std::shared_ptr<const DiscreteManifold>& M, Orientation o, Real k)
 {
     const MultiOpPtr P = mixed_poisson(M, o);
-    const auto Vs = P->domain()->component(0), Vu = P->domain()->component(1);
+    const auto Vs = P->domains()->component(0), Vu = P->domains()->component(1);
     const Expr s = Expr::argument(Vs, "sigma"), u = Expr::argument(Vu, "u");
     const OpPtr star = HodgeStar::create(Vu);
     return ComposedOperator::create({(*P->block(0, 0))(s) + (*P->block(0, 1))(u), (*P->block(1, 0))(s) - k * (*star)(u * u * u)},
