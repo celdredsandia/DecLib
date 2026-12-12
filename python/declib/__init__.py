@@ -133,7 +133,20 @@ try:
     )
     from declib.topology import Boundary, CellSet, StagTopology
     from declib import pointwise, solvers
-    from declib.composed import ComposedOperator, Expr, Linearization, Structure
+    from declib.composed import (
+        ComposedFunctional,
+        ComposedOperator,
+        Expr,
+        Linearization,
+        ScalarExpr,
+        Structure,
+        integral,
+        inner,
+        max_of,
+        min_of,
+        pair,
+        sum_of,
+    )
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
     from declib.solvers import (
         JacobianMode,
@@ -206,6 +219,14 @@ __all__ = [
     "FieldKind",
     "CoefficientAverage",
     "ComposedOperator",
+    "ComposedFunctional",
+    "ScalarExpr",
+    "pair",
+    "inner",
+    "integral",
+    "sum_of",
+    "max_of",
+    "min_of",
     "MaterialSeries",
     "Material",
     "MultiForm",

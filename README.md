@@ -259,6 +259,11 @@ Implemented and tested on CPU (OpenMP backend):
   nodes) by forward sweeps, reverse sweeps (adjoints) and assembled from
   the algebra. `LieDerivative` is one. Operators may have several
   outputs, with block Jacobians.
+- Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
+  (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
+  arithmetic and functions) over composed operators, with gradients by
+  reverse mode (one evaluation and one reverse sweep), as dual forms or
+  coefficient covectors.
 - Mixed systems: products of form spaces (`MultiFormSpace`) whose elements
   (`MultiForm`) keep all components in one monolithic vector with
   zero-copy component views, block operators (`MultiOperator`) with the

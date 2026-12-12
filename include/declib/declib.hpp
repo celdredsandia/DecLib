@@ -36,6 +36,7 @@
 #include "declib/operators/pairing.hpp"
 #include "declib/operators/pointwise.hpp"
 #include "declib/operators/composed.hpp"
+#include "declib/operators/composed_functional.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/proxy.hpp"
 #include "declib/operators/skew.hpp"

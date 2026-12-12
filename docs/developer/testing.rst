@@ -765,6 +765,21 @@ machines with fewer cores.
    two arguments, one reverse sweep for both, zero partials and Jacobians
    following the point; the Lie derivative's Jacobian against its terms and
    :math:`d L_X = L_X d`; and the type errors.
+``test_composed_functional.cpp``
+   Scalar expressions and composed functionals: ``pair``, ``inner``,
+   ``integral`` (of 0- and :math:`n`-forms), ``sum_of``, ``max_of`` and
+   ``min_of`` against the pairings and coefficient sums on periodic and
+   bounded grids (extended dual cells left out); for every degree and
+   orientation in 1D–3D with both grid mappings, periodic and bounded, the
+   gradient of :math:`\tfrac12 (u, u)` against :math:`M u`, a Taylor test, and
+   the integral of the de Rham map of 1 against the volume; Taylor tests of gradients
+   through exterior derivatives, pointwise chains and scalar functions; the
+   gradient of :math:`\tfrac12 (u, u)` against :math:`M u` and against the
+   coefficient covector; several arguments with shared leaves, null gradient
+   entries and unread arguments; unit subgradients of extrema; frozen nodes
+   with ``Linearization::Approximate``; constant functionals and type errors;
+   and the pointer interfaces of composed operators with several outputs
+   (``apply``, ``apply_jacobian_transpose``, ``apply_and_pullback``).
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -1155,6 +1170,12 @@ through the Python interface: application, structure, ``as_linear`` against
 sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
+
+``python/tests/test_composed_functional.py`` checks scalar expressions and
+composed functionals through the Python interface: the leaves against the
+pairings, Taylor tests and the gradient of :math:`\tfrac12 (u, u)`,
+covectors, several arguments on multi-forms, constants, type errors, and
+parameters kept alive by the functional.
 
 ``python/tests/test_limiter.py`` checks the bound-preserving limiters
 through the Python interface: scheme names and option errors, forward Euler

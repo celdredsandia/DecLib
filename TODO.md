@@ -784,6 +784,20 @@ Done when: WENO5 measures fifth order for every degree in
   which carry no boundary data or exterior values; such operators that need
   them override the form methods too.
 
+## Scalar nodes and composed functionals
+
+- Boundary pairings (`BoundaryTopologicalPairing`, `BoundaryInnerProduct`)
+  are not scalar leaves yet; neither are the TRiSK energy pairings or the
+  cross pairing.
+- A scalar expression cannot scale a form inside an `Expr` (a form times a
+  `ScalarExpr`), so a functional's gradient is not itself an expression and
+  there is no Hessian action. Both need the adjoint-of-linearization nodes.
+- `integral` takes scalar 0-forms and n-forms only; bundle-valued forms are
+  integrated component by component by the caller.
+- Each gradient builds the linearizer of the form graph afresh (as
+  `ComposedOperator::apply_jacobian_transpose` does); keeping one per
+  functional and kind would save its allocations in optimization loops.
+
 ## Checkpointing and plotting output
 
 `CheckpointFile` saves meshes and forms (single values and time series) to

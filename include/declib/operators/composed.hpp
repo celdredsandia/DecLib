@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -302,6 +303,39 @@ public:
      *        assembly come from its Jacobian. @throws TypeError unless structure() is Linear.
      */
     [[nodiscard]] MultiOpPtr as_multi_linear() const;
+
+    /**
+     * @brief \f$y_i = G_i(x_0, x_1, \dots)\f$ for every output; @p x holds
+     *        one form per argument and @p y one per output (null entries
+     *        are skipped).
+     */
+    void apply(const std::vector<const Form*>& x, const std::vector<Form*>& y) const;
+
+    /**
+     * @brief \f$z_j = \sum_i (\partial G_i / \partial x_j)^T w_i\f$ for
+     *        every argument in one reverse sweep; @p w holds one form per
+     *        output (null entries are zero) and @p z one per argument (null
+     *        entries are skipped).
+     */
+    void apply_jacobian_transpose(const std::vector<const Form*>& x, const std::vector<const Form*>& w,
+                                  const std::vector<Form*>& z, Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The outputs and a reverse sweep seeded from them, with one
+     *        evaluation of the graph.
+     *
+     * Evaluates the outputs at @p x, calls @p seed with them and one form
+     * per output to fill with the weights \f$w_i\f$ (in the output spaces,
+     * zero on entry), then writes
+     * \f$z_j = \sum_i (\partial G_i / \partial x_j)^T w_i\f$ as
+     * apply_jacobian_transpose(). This is the reverse mode of a scalar
+     * function of the outputs (ComposedFunctional). The output forms
+     * passed to @p seed live until it returns.
+     */
+    void apply_and_pullback(
+        const std::vector<const Form*>& x,
+        const std::function<void(const std::vector<const Form*>& y, const std::vector<Form*>& w)>& seed,
+        const std::vector<Form*>& z, Linearization kind = Linearization::Exact) const;
 
     /// @brief \f$y = G(x)\f$ for a one-argument operator.
     void apply(const Form& x, Form& y) const;

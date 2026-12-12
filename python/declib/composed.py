@@ -26,6 +26,18 @@ An operator may have several outputs; it then maps a
 :class:`~declib.forms.MultiForm` of its arguments to a
 :class:`~declib.forms.MultiForm` of its outputs, and its Jacobian is a
 :class:`~declib.operators.MultiOperator`.
+
+Scalar expressions (:class:`ScalarExpr`) reduce expressions to numbers
+(:func:`pair`, :func:`inner`, :func:`integral`, :func:`sum_of`,
+:func:`max_of`, :func:`min_of`) and combine them; a
+:class:`ComposedFunctional` evaluates one and gives its gradient by reverse
+mode:
+
+>>> u = dl.Expr.argument(V0, "u")
+>>> F = dl.ComposedFunctional(0.5 * dl.inner(u, u) + dl.integral(u) ** 2, [u])
+>>> x = V0.zeros()
+>>> F.value(x)
+0.0
 """
 
 from __future__ import annotations
@@ -35,9 +47,32 @@ from collections.abc import Sequence
 
 from declib import _core
 from declib.forms import Form, FormSpace, MultiForm, MultiFormSpace
-from declib.operators import BilinearOperator, LinearOperator, MultiOperator, NonlinearOperator, _Wrapped
+from declib.operators import (
+    BilinearOperator,
+    Functional,
+    HodgeOptions,
+    HodgeScheme,
+    LinearOperator,
+    MultiOperator,
+    NonlinearOperator,
+    _hodge,
+    _Wrapped,
+)
 
-__all__ = ["Expr", "ComposedOperator", "Linearization", "Structure"]
+__all__ = [
+    "Expr",
+    "ComposedOperator",
+    "ComposedFunctional",
+    "Linearization",
+    "ScalarExpr",
+    "Structure",
+    "integral",
+    "inner",
+    "max_of",
+    "min_of",
+    "pair",
+    "sum_of",
+]
 
 
 class Linearization(enum.Enum):
@@ -447,3 +482,250 @@ class _ComposedNonlinear(NonlinearOperator):
     @property
     def name(self) -> str:
         return self._impl.name()
+
+
+class ScalarExpr:
+    """A scalar node of an expression graph; mirror of :cpp:class:`declib::ScalarExpr`.
+
+    Build leaves with :func:`pair`, :func:`inner`, :func:`integral`,
+    :func:`sum_of`, :func:`max_of` and :func:`min_of`, and combine them
+    with ``+``, ``-``, ``*``, ``/``, ``**`` (a float exponent), ``abs()``,
+    floats, and the methods :meth:`exp`, :meth:`log`, :meth:`sqrt`,
+    :meth:`tanh`, :meth:`maximum` and :meth:`minimum`. Using the same
+    expression twice shares its node.
+    """
+
+    def __init__(self, value: float = 0.0):
+        self._impl = _core.ScalarExpr.constant(float(value))
+        self._refs: tuple = ()
+
+    @classmethod
+    def _make(cls, impl, refs: tuple = ()) -> ScalarExpr:
+        out = cls.__new__(cls)
+        out._impl, out._refs = impl, refs
+        return out
+
+    @staticmethod
+    def _of(x) -> ScalarExpr:
+        return x if isinstance(x, ScalarExpr) else ScalarExpr(float(x))
+
+    @property
+    def name(self) -> str:
+        """A description of the node."""
+        return self._impl.name()
+
+    @property
+    def is_constant(self) -> bool:
+        """Whether the expression reads no form."""
+        return self._impl.is_constant()
+
+    def _combine(self, coeffs, exprs, offset: float = 0.0) -> ScalarExpr:
+        refs = tuple(r for e in exprs for r in e._refs)
+        return ScalarExpr._make(_core.ScalarExpr.combination([float(c) for c in coeffs], [e._impl for e in exprs],
+                                                             float(offset)), refs)
+
+    def _binary(self, op: str, other) -> ScalarExpr:
+        other = ScalarExpr._of(other)
+        return ScalarExpr._make(_core.ScalarExpr.binary(op, self._impl, other._impl), self._refs + other._refs)
+
+    def _unary(self, f: str, p: float = 0.0) -> ScalarExpr:
+        return ScalarExpr._make(_core.ScalarExpr.unary(f, self._impl, float(p)), self._refs)
+
+    def __add__(self, other) -> ScalarExpr:
+        if isinstance(other, ScalarExpr):
+            return self._combine((1, 1), (self, other))
+        return self._combine((1,), (self,), float(other))
+
+    def __radd__(self, other) -> ScalarExpr:
+        return self.__add__(other)
+
+    def __sub__(self, other) -> ScalarExpr:
+        if isinstance(other, ScalarExpr):
+            return self._combine((1, -1), (self, other))
+        return self._combine((1,), (self,), -float(other))
+
+    def __rsub__(self, other) -> ScalarExpr:
+        return self._combine((-1,), (self,), float(other))
+
+    def __neg__(self) -> ScalarExpr:
+        return self._combine((-1,), (self,))
+
+    def __mul__(self, other) -> ScalarExpr:
+        if isinstance(other, ScalarExpr):
+            return self._binary("multiply", other)
+        return self._combine((float(other),), (self,))
+
+    def __rmul__(self, other) -> ScalarExpr:
+        return self.__mul__(other)
+
+    def __truediv__(self, other) -> ScalarExpr:
+        if isinstance(other, ScalarExpr):
+            return self._binary("divide", other)
+        return self._combine((1.0 / float(other),), (self,))
+
+    def __rtruediv__(self, other) -> ScalarExpr:
+        return ScalarExpr._of(other)._binary("divide", self)
+
+    def __pow__(self, p: float) -> ScalarExpr:
+        return self._unary("pow", float(p))
+
+    def __abs__(self) -> ScalarExpr:
+        return self._unary("abs")
+
+    def exp(self) -> ScalarExpr:
+        """:math:`e^x`."""
+        return self._unary("exp")
+
+    def log(self) -> ScalarExpr:
+        """:math:`\\log x`."""
+        return self._unary("log")
+
+    def sqrt(self) -> ScalarExpr:
+        """:math:`\\sqrt x`."""
+        return self._unary("sqrt")
+
+    def tanh(self) -> ScalarExpr:
+        """:math:`\\tanh x`."""
+        return self._unary("tanh")
+
+    def maximum(self, other) -> ScalarExpr:
+        """:math:`\\max(x, y)`, with the gradient of the larger (of ``self`` on a tie)."""
+        return self._binary("max", other)
+
+    def minimum(self, other) -> ScalarExpr:
+        """:math:`\\min(x, y)`, with the gradient of the smaller (of ``self`` on a tie)."""
+        return self._binary("min", other)
+
+
+def pair(a: Expr, b: Expr) -> ScalarExpr:
+    """:math:`\\langle a, b \\rangle`, the topological pairing (``b`` in ``a.space.dual_space()``).
+
+    Mirror of :cpp:func:`declib::pair`; raises ``TypeError`` for other spaces.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.pair(a._impl, b._impl), a._refs + b._refs)
+
+
+def inner(a: Expr, b: Expr, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL) -> ScalarExpr:
+    """:math:`(a, b) = \\langle a, M b \\rangle`, the inner product with the mass matrix of the Hodge star ``scheme``.
+
+    Mirror of :cpp:func:`declib::inner`.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.inner(a._impl, b._impl, _hodge(scheme)), a._refs + b._refs)
+
+
+def integral(a: Expr, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL) -> ScalarExpr:
+    """:math:`\\int_M a` of an :math:`n`-form, or :math:`\\int_M a \\star 1` of a 0-form (star ``scheme``).
+
+    Mirror of :cpp:func:`declib::integral`; raises ``TypeError`` for other
+    degrees and bundle-valued forms.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.integral(a._impl, _hodge(scheme)), a._refs)
+
+
+def sum_of(a: Expr) -> ScalarExpr:
+    """The sum of the coefficients of ``a`` on the domain's cells."""
+    return ScalarExpr._make(_core.ScalarExpr.sum_of(a._impl), a._refs)
+
+
+def max_of(a: Expr) -> ScalarExpr:
+    """The maximum coefficient of ``a`` on the domain's cells (its gradient is a unit covector there)."""
+    return ScalarExpr._make(_core.ScalarExpr.max_of(a._impl), a._refs)
+
+
+def min_of(a: Expr) -> ScalarExpr:
+    """The minimum coefficient of ``a`` on the domain's cells (its gradient is a unit covector there)."""
+    return ScalarExpr._make(_core.ScalarExpr.min_of(a._impl), a._refs)
+
+
+class ComposedFunctional(Functional):
+    """A functional :math:`\\mathcal{F}(x_0, x_1, \\dots)` given by a :class:`ScalarExpr`.
+
+    Mirror of :cpp:class:`declib::ComposedFunctional`. The value costs one
+    evaluation of the graph of forms, the gradient one evaluation and one
+    reverse sweep. :meth:`gradient` gives dual forms :math:`g_j` in
+    ``domains[j].dual_space()``, with
+    :math:`d\\mathcal{F}[v] = \\sum_j \\langle v_j, g_j \\rangle`;
+    :meth:`covector` gives the coefficient covectors :math:`c_j`, with
+    :math:`d\\mathcal{F}[v] = \\sum_j c_j \\cdot v_j`.
+
+    Parameters
+    ----------
+    expression : ScalarExpr
+        The scalar expression.
+    arguments : list of Expr
+        The arguments, in order; each an :meth:`Expr.argument`.
+    name : str
+        Name used in error messages.
+    """
+
+    def __init__(self, expression: ScalarExpr | float, arguments: Sequence[Expr], name: str = "functional"):
+        expression = ScalarExpr._of(expression)
+        self._impl = _core.ComposedFunctional(expression._impl, [a._impl for a in arguments], name)
+        self._refs = expression._refs
+        self.domains = tuple(a.space for a in arguments)
+        """Spaces of the arguments."""
+        self.domain = self.domains[0] if len(self.domains) == 1 else None
+        """Space of the argument of a one-argument functional (``None`` otherwise)."""
+        self._domain_space = None
+
+    @property
+    def num_arguments(self) -> int:
+        """Number of arguments."""
+        return len(self.domains)
+
+    @property
+    def domain_space(self) -> MultiFormSpace:
+        """The product of the argument spaces."""
+        if self._domain_space is None:
+            self._domain_space = MultiFormSpace._from_impl(self.domains, self._impl.domains())
+        return self._domain_space
+
+    @property
+    def name(self) -> str:
+        """Name used in error messages."""
+        return self._impl.name()
+
+    @property
+    def has_exact_gradient(self) -> bool:
+        """Whether every node that depends on an argument has an exact derivative."""
+        return self._impl.has_exact_gradient()
+
+    def value(self, x: Form | Sequence[Form] | MultiForm) -> float:
+        """:math:`\\mathcal{F}(x_0, x_1, \\dots)`: one form per argument, or a multi-form."""
+        if isinstance(x, MultiForm):
+            return self._impl.value_multi(x._impl)
+        return self._impl.value([f._impl for f in _forms(x)])
+
+    def __call__(self, *x: Form | MultiForm) -> float:
+        """:meth:`value` of one form per argument, or of a multi-form."""
+        return self.value(x[0] if len(x) == 1 and isinstance(x[0], MultiForm) else list(x))
+
+    def value_and_gradient(self, x: Form | Sequence[Form] | MultiForm, g: Form | Sequence[Form | None] | MultiForm,
+                           kind: Linearization = Linearization.EXACT) -> float:
+        """The value, and the gradients into ``g`` (``None`` skips one), with one evaluation of the graph."""
+        if isinstance(x, MultiForm):
+            return self._impl.value_and_gradient_multi(x._impl, g._impl, kind.value)
+        gs = [g] if isinstance(g, Form) else list(g)
+        return self._impl.value_and_gradient([f._impl for f in _forms(x)],
+                                             [None if f is None else f._impl for f in gs], kind.value)
+
+    def gradient(self, x: Form | Sequence[Form] | MultiForm, g: Form | Sequence[Form | None] | MultiForm,
+                 kind: Linearization = Linearization.EXACT) -> None:
+        """Write the gradients :math:`g_j`, in ``domains[j].dual_space()``, into ``g``."""
+        self.value_and_gradient(x, g, kind)
+
+    def covector(self, x: Form | Sequence[Form], c: Form | Sequence[Form | None],
+                 kind: Linearization = Linearization.EXACT) -> float:
+        """Write the coefficient covectors :math:`c_j = \\partial\\mathcal{F}/\\partial x_j` (in ``domains[j]``); returns the value."""
+        cs = [c] if isinstance(c, Form) else list(c)
+        return self._impl.covector([f._impl for f in _forms(x)], [None if f is None else f._impl for f in cs],
+                                   kind.value)
+
+    def check_gradient(self, x: Form | MultiForm, v: Form | MultiForm, h0: float = 1e-2, n: int = 6) -> list[float]:
+        """Taylor remainders :math:`|\\mathcal{F}(x + h v) - \\mathcal{F}(x) - h \\langle v, g \\rangle|` for :math:`h = h_0 2^{-i}`.
+
+        They fall by about 4 per halving for an exact gradient.
+        """
+        if isinstance(x, MultiForm):
+            return self._impl.check_gradient_multi(x._impl, v._impl, h0, n)
+        return self._impl.check_gradient(x._impl, v._impl, h0, n)
