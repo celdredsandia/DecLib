@@ -264,6 +264,11 @@ Implemented and tested on CPU (OpenMP backend):
   arithmetic and functions) over composed operators, with gradients by
   reverse mode (one evaluation and one reverse sweep), as dual forms or
   coefficient covectors.
+- Derivative graphs (`tangent`, `adjoint`): derivatives of expressions as
+  expressions, differentiable again (exactly for linear, bilinear and
+  pointwise nodes); operators of any number of inputs (`NaryOperator`);
+  scalars scaling forms; gradients of composed functionals as expressions
+  (`gradient_expression`), whose Jacobian is the Hessian.
 - Mixed systems: products of form spaces (`MultiFormSpace`) whose elements
   (`MultiForm`) keep all components in one monolithic vector with
   zero-copy component views, block operators (`MultiOperator`) with the

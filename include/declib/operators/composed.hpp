@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "declib/core/types.hpp"
@@ -155,6 +156,122 @@ namespace pointwise {
 [[nodiscard]] Expr min(const Expr& x, const Expr& y);   ///< Node \f$\min(x, y)\f$.
 [[nodiscard]] Expr max(const Expr& x, const Expr& y);   ///< Node \f$\max(x, y)\f$.
 } // namespace pointwise
+
+/**
+ * @brief An operator of several forms, \f$y = G(x_0, \dots, x_{m-1})\f$,
+ *        as one node of an expression graph.
+ *
+ * Linear, bilinear and nonlinear operators are nodes of one or two inputs;
+ * an NaryOperator is a node of any number of inputs, called on a list of
+ * expressions. Subclasses give its action and, per input, its partial
+ * derivative at a point as a LinearOperator (held by reference to the
+ * point, like every Jacobian). The derivative nodes of tangent() and
+ * adjoint() are NaryOperators.
+ *
+ * **Structure.** is_linear_in() marks the inputs the operator is linear in
+ * for fixed other inputs and depends_on() the inputs it reads at all; a
+ * node that is linear in every input it depends on is multilinear, and
+ * ComposedOperator::structure() multiplies the degrees of those inputs.
+ * Any other dependence makes the node nonlinear.
+ */
+class NaryOperator : public std::enable_shared_from_this<NaryOperator> {
+public:
+    virtual ~NaryOperator() = default;
+
+    /// @brief Number of inputs.
+    [[nodiscard]] virtual int num_inputs() const noexcept = 0;
+
+    /// @brief Space of input @p s.
+    [[nodiscard]] virtual const SpacePtr& input(int s) const = 0;
+
+    /// @brief Space of the result.
+    [[nodiscard]] virtual const SpacePtr& range() const noexcept = 0;
+
+    /// @brief \f$y = G(x_0, \dots)\f$; @p x holds one form per input.
+    virtual void apply(const std::vector<const Form*>& x, Form& y) const = 0;
+
+    /// @brief Whether \f$G\f$ is linear in input @p s for fixed other inputs. Default: false.
+    [[nodiscard]] virtual bool is_linear_in(int s) const noexcept { return false; }
+
+    /// @brief Whether \f$G\f$ reads input @p s (a false input has a zero derivative). Default: true.
+    [[nodiscard]] virtual bool depends_on(int s) const noexcept { return true; }
+
+    /// @brief Whether derivative() is exact for input @p s. Default: true.
+    [[nodiscard]] virtual bool has_exact_derivative(int s) const noexcept { return true; }
+
+    /// @brief Whether approximate_derivative() gives an operator for input @p s (false: the input is frozen). Default: true.
+    [[nodiscard]] virtual bool has_approximate_derivative(int s) const noexcept { return true; }
+
+    /**
+     * @brief \f$\partial G / \partial x_s\f$ at @p x, from `input(s)` to
+     *        range(), holding @p x by reference.
+     *
+     * Its transpose must be matrix-free when its action is.
+     */
+    [[nodiscard]] virtual OpPtr derivative(int s, const std::vector<const Form*>& x) const = 0;
+
+    /// @brief A cheaper linearization for input @p s, used by Linearization::Approximate. Default: derivative().
+    [[nodiscard]] virtual OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const
+    {
+        return derivative(s, x);
+    }
+
+    /// @brief Name used in error messages.
+    [[nodiscard]] virtual std::string name() const { return "nary"; }
+
+    /// @brief The node \f$G(x_0, \dots)\f$. @throws TypeError for a wrong number or type of inputs.
+    [[nodiscard]] Expr operator()(const std::vector<Expr>& inputs) const;
+};
+
+/// @brief Shared pointer to an immutable NaryOperator.
+using NaryPtr = std::shared_ptr<const NaryOperator>;
+
+/**
+ * @brief The tangents \f$\dot y_i = \sum_l \partial G_i / \partial z_l\, \dot z_l\f$
+ *        of @p outputs as expressions.
+ *
+ * Differentiation as a transformation of the graph: each entry of
+ * @p directions pairs a leaf \f$z_l\f$ (an argument or a parameter) with
+ * an expression \f$\dot z_l\f$ in its space, usually a new argument. The
+ * result shares the nodes of @p outputs, so a ComposedOperator of the
+ * outputs and their tangents evaluates them once. Every node of the
+ * result is again differentiable (linear and bilinear nodes, linear
+ * combinations and the arithmetic pointwise operations to any order; the
+ * derivatives of other nodes once, see NaryOperator). An output that
+ * depends on no leaf has a zero tangent (a constant).
+ *
+ * With Linearization::Exact a node without an exact derivative on the
+ * way throws TypeError naming it; Linearization::Approximate uses each
+ * node's own rule, as ComposedOperator::jacobian() does. A
+ * ComposedOperator of the tangents agrees with
+ * ComposedOperator::apply_jacobian() to round-off.
+ */
+[[nodiscard]] std::vector<Expr> tangent(const std::vector<Expr>& outputs,
+                                        const std::vector<std::pair<Expr, Expr>>& directions,
+                                        Linearization kind = Linearization::Exact);
+
+/// @brief tangent() of one output.
+[[nodiscard]] Expr tangent(const Expr& output, const std::vector<std::pair<Expr, Expr>>& directions,
+                           Linearization kind = Linearization::Exact);
+
+/**
+ * @brief The adjoints \f$\bar z_l = \sum_i (\partial G_i / \partial z_l)^T w_i\f$
+ *        with respect to @p leaves, as expressions.
+ *
+ * @p weights holds one expression per output, in its space (an empty
+ * Expr is zero); @p leaves are arguments or parameters. The covectors
+ * are coefficient vectors, as in ComposedOperator::apply_jacobian_transpose(),
+ * and a ComposedOperator of the adjoints agrees with it to round-off. The
+ * result shares the nodes of @p outputs; nodes read twice get the sum of
+ * their consumers' contributions, and a leaf that no output depends on
+ * gets zero (a constant). Exactness and @p kind as in tangent().
+ */
+[[nodiscard]] std::vector<Expr> adjoint(const std::vector<Expr>& outputs, const std::vector<Expr>& weights,
+                                        const std::vector<Expr>& leaves, Linearization kind = Linearization::Exact);
+
+/// @brief adjoint() of one output.
+[[nodiscard]] std::vector<Expr> adjoint(const Expr& output, const Expr& weight, const std::vector<Expr>& leaves,
+                                        Linearization kind = Linearization::Exact);
 
 class ComposedOperator;
 

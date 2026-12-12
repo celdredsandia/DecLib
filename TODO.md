@@ -789,9 +789,17 @@ Done when: WENO5 measures fifth order for every degree in
 - Boundary pairings (`BoundaryTopologicalPairing`, `BoundaryInnerProduct`)
   are not scalar leaves yet; neither are the TRiSK energy pairings or the
   cross pairing.
-- A scalar expression cannot scale a form inside an `Expr` (a form times a
-  `ScalarExpr`), so a functional's gradient is not itself an expression and
-  there is no Hessian action. Both need the adjoint-of-linearization nodes.
+- Second derivatives of nonlinear operators (`LieDerivative` with WENO,
+  user `NonlinearOperator`s), of `abs`, `min`, `max`, `atan2` and powers of
+  two forms are not available: the Jacobian of a derivative graph through
+  them is approximate (those terms dropped). `NonlinearOperator` needs
+  second-derivative methods for them (differentiable-operators plan,
+  section E).
+- `NaryOperator` has no Python subclass adapter yet; Python reaches it
+  through the derivative graphs and scalar scaling only.
+- `tangent` and `adjoint` rebuild a Jacobian node's local Jacobian at every
+  application; caching it per point would save work for operators whose
+  Jacobian is costly to form.
 - `integral` takes scalar 0-forms and n-forms only; bundle-valued forms are
   integrated component by component by the caller.
 - Each gradient builds the linearizer of the form graph afresh (as

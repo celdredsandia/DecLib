@@ -66,12 +66,14 @@ __all__ = [
     "Linearization",
     "ScalarExpr",
     "Structure",
+    "adjoint",
     "integral",
     "inner",
     "max_of",
     "min_of",
     "pair",
     "sum_of",
+    "tangent",
 ]
 
 
@@ -228,6 +230,8 @@ class Expr:
     def __mul__(self, other) -> Expr:
         if isinstance(other, Expr):
             return self._binary("multiply", other)
+        if isinstance(other, ScalarExpr):
+            return other * self
         return self._combine((float(other),), (self,))
 
     def __rmul__(self, other) -> Expr:
@@ -550,9 +554,12 @@ class ScalarExpr:
     def __neg__(self) -> ScalarExpr:
         return self._combine((-1,), (self,))
 
-    def __mul__(self, other) -> ScalarExpr:
+    def __mul__(self, other):
         if isinstance(other, ScalarExpr):
             return self._binary("multiply", other)
+        if isinstance(other, Expr):
+            # A form scaled by the scalar: a node of the form graph.
+            return Expr._make(_core.ScalarExpr.scale(self._impl, other._impl), other.space, self._refs + other._refs)
         return self._combine((float(other),), (self,))
 
     def __rmul__(self, other) -> ScalarExpr:
@@ -690,6 +697,19 @@ class ComposedFunctional(Functional):
         """Whether every node that depends on an argument has an exact derivative."""
         return self._impl.has_exact_gradient()
 
+    def covector_expression(self, j: int = 0, kind: Linearization = Linearization.EXACT) -> Expr:
+        """The coefficient covector :math:`c_j` as an expression of the arguments, in ``domains[j]``.
+
+        Mirror of :cpp:func:`declib::ComposedFunctional::covector_expression`:
+        the reverse sweep as a graph, which can go into another expression
+        or be differentiated again (its Jacobian is the Hessian).
+        """
+        return Expr._make(self._impl.covector_expression(j, kind.value), self.domains[j], self._refs)
+
+    def gradient_expression(self, j: int = 0, kind: Linearization = Linearization.EXACT) -> Expr:
+        """The gradient :math:`g_j` as an expression, in ``domains[j].dual_space()``."""
+        return Expr._make(self._impl.gradient_expression(j, kind.value), self.domains[j].dual_space(), self._refs)
+
     def value(self, x: Form | Sequence[Form] | MultiForm) -> float:
         """:math:`\\mathcal{F}(x_0, x_1, \\dots)`: one form per argument, or a multi-form."""
         if isinstance(x, MultiForm):
@@ -729,3 +749,37 @@ class ComposedFunctional(Functional):
         if isinstance(x, MultiForm):
             return self._impl.check_gradient_multi(x._impl, v._impl, h0, n)
         return self._impl.check_gradient(x._impl, v._impl, h0, n)
+
+
+def tangent(outputs: Expr | Sequence[Expr], directions: Sequence[tuple[Expr, Expr]],
+            kind: Linearization = Linearization.EXACT):
+    """The tangents :math:`\\sum_l \\partial G_i / \\partial z_l\\, \\dot z_l` of ``outputs`` as expressions.
+
+    Mirror of :cpp:func:`declib::tangent`: ``directions`` pairs leaves
+    (arguments or parameters) with expressions in their spaces. Returns an
+    :class:`Expr` for one output, a list otherwise.
+    """
+    outs = [outputs] if isinstance(outputs, Expr) else list(outputs)
+    leaves = [l for l, _ in directions]
+    dirs = [d for _, d in directions]
+    refs = tuple(r for e in outs + dirs for r in e._refs)
+    r = [Expr._make(e, o.space, refs)
+         for e, o in zip(_core.expr_tangent([o._impl for o in outs], [l._impl for l in leaves],
+                                            [d._impl for d in dirs], kind.value), outs)]
+    return r[0] if isinstance(outputs, Expr) else r
+
+
+def adjoint(outputs: Expr | Sequence[Expr], weights: Expr | Sequence[Expr | None], leaves: Sequence[Expr],
+            kind: Linearization = Linearization.EXACT) -> list[Expr]:
+    """The adjoints :math:`\\sum_i (\\partial G_i / \\partial z_l)^T w_i` with respect to ``leaves``, as expressions.
+
+    Mirror of :cpp:func:`declib::adjoint`: one weight per output (``None``
+    is zero); the covectors are coefficient vectors, as in
+    :meth:`ComposedOperator.apply_jacobian_transpose`.
+    """
+    outs = [outputs] if isinstance(outputs, Expr) else list(outputs)
+    ws = [weights] if isinstance(weights, Expr) or weights is None else list(weights)
+    refs = tuple(r for e in outs + [w for w in ws if w is not None] for r in e._refs)
+    impl = _core.expr_adjoint([o._impl for o in outs], [None if w is None else w._impl for w in ws],
+                              [l._impl for l in leaves], kind.value)
+    return [Expr._make(e, l.space, refs) for e, l in zip(impl, leaves)]

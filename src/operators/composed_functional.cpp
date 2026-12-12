@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -17,7 +18,7 @@ namespace declib {
 namespace detail {
 
 enum class ScalarKind { Constant, Pair, Inner, Sum, Max, Min, Combination, Multiply, Divide, Unary, Larger, Smaller };
-enum class ScalarFn { Exp, Log, Sqrt, Abs, Pow, Tanh };
+enum class ScalarFn { Exp, Log, Sqrt, Abs, Pow, Tanh, Sign, Step };
 
 struct ScalarNode {
     ScalarKind kind = ScalarKind::Constant;
@@ -239,6 +240,122 @@ struct SpaceData {
     OwnedVec signs, mask, below, above;
 };
 
+
+// x -> s x, with the signs s of a pairing, between two spaces with the same
+// layout (a space and its dual).
+class SignOp final : public LinearOperator {
+public:
+    SignOp(SpacePtr domain, SpacePtr range, Vec signs) : d_(std::move(domain)), r_(std::move(range))
+    {
+        DECLIB_PETSC(VecDuplicate(signs, &s_.v));
+        DECLIB_PETSC(VecCopy(signs, s_.v));
+    }
+    const SpacePtr& domain() const noexcept override { return d_; }
+    const SpacePtr& range() const noexcept override { return r_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), s_.v, x.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        DECLIB_PETSC(VecPointwiseMult(x.global_vec(), s_.v, y.global_vec()));
+    }
+    bool is_diagonal() const noexcept override { return d_->same_type_as(*r_); }
+    std::string name() const override { return "pairing signs"; }
+
+private:
+    SpacePtr d_, r_;
+    OwnedVec s_;
+};
+
+// The zero operator.
+class ZeroOp final : public LinearOperator {
+public:
+    ZeroOp(SpacePtr d, SpacePtr r) : d_(std::move(d)), r_(std::move(r)) {}
+    const SpacePtr& domain() const noexcept override { return d_; }
+    const SpacePtr& range() const noexcept override { return r_; }
+    void apply(const Form&, Form& y) const override { y.fill(0); }
+    void apply_transpose(const Form&, Form& x) const override { x.fill(0); }
+    std::string name() const override { return "zero"; }
+
+private:
+    SpacePtr d_, r_;
+};
+
+// delta -> (c . delta) x: the derivative of s x with respect to a form that s reads.
+class RankOne final : public LinearOperator {
+public:
+    RankOne(Form c, const Form* x) : c_(std::move(c)), x_(x) {}
+    const SpacePtr& domain() const noexcept override { return c_.space_ptr(); }
+    const SpacePtr& range() const noexcept override { return x_->space_ptr(); }
+    void apply(const Form& d, Form& y) const override
+    {
+        Scalar a;
+        DECLIB_PETSC(VecDot(c_.global_vec(), d.global_vec(), &a));
+        DECLIB_PETSC(VecAXPBY(y.global_vec(), a, 0, x_->global_vec()));
+    }
+    void apply_transpose(const Form& z, Form& out) const override
+    {
+        Scalar a;
+        DECLIB_PETSC(VecDot(x_->global_vec(), z.global_vec(), &a));
+        DECLIB_PETSC(VecAXPBY(out.global_vec(), a, 0, c_.global_vec()));
+    }
+    std::string name() const override { return "rank one"; }
+
+private:
+    Form c_;
+    const Form* x_;
+};
+
+// The unit covector at the first coefficient of a (on the domain's cells)
+// that attains its maximum or minimum: piecewise constant in a.
+class Extremum final : public NaryOperator {
+public:
+    Extremum(SpacePtr V, bool max) : V_(std::move(V)), max_(max)
+    {
+        Vec sg = TopologicalPairing::signs(*V_);
+        mask_.v = sg;
+        DECLIB_PETSC(VecAbs(mask_.v));
+        const Real big = std::numeric_limits<Real>::max() / 4;
+        DECLIB_PETSC(VecDuplicate(mask_.v, &pen_.v));
+        DECLIB_PETSC(VecCopy(mask_.v, pen_.v));
+        DECLIB_PETSC(VecShift(pen_.v, -1));
+        DECLIB_PETSC(VecScale(pen_.v, max_ ? big : -big));
+    }
+    int num_inputs() const noexcept override { return 1; }
+    const SpacePtr& input(int) const override { return V_; }
+    const SpacePtr& range() const noexcept override { return V_; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        Vec t = y.global_vec();
+        DECLIB_PETSC(VecPointwiseMult(t, mask_.v, x[0]->global_vec()));
+        DECLIB_PETSC(VecAXPY(t, 1, pen_.v));
+        PetscInt at;
+        PetscReal m;
+        if (max_)
+            DECLIB_PETSC(VecMax(t, &at, &m));
+        else
+            DECLIB_PETSC(VecMin(t, &at, &m));
+        DECLIB_PETSC(VecSet(t, 0));
+        PetscInt lo, hi;
+        DECLIB_PETSC(VecGetOwnershipRange(t, &lo, &hi));
+        if (at >= lo && at < hi) DECLIB_PETSC(VecSetValue(t, at, 1, INSERT_VALUES));
+        DECLIB_PETSC(VecAssemblyBegin(t));
+        DECLIB_PETSC(VecAssemblyEnd(t));
+    }
+    bool depends_on(int) const noexcept override { return false; }
+    OpPtr derivative(int, const std::vector<const Form*>&) const override
+    {
+        return std::make_shared<const ZeroOp>(V_, V_);
+    }
+    std::string name() const override { return max_ ? "argmax" : "argmin"; }
+
+private:
+    SpacePtr V_;
+    bool max_;
+    OwnedVec mask_, pen_;
+};
+
 } // namespace
 
 struct ComposedFunctional::Impl {
@@ -353,6 +470,8 @@ struct ComposedFunctional::Impl {
                 case ScalarFn::Abs: r = std::abs(a); break;
                 case ScalarFn::Pow: r = std::pow(a, n.c); break;
                 case ScalarFn::Tanh: r = std::tanh(a); break;
+                case ScalarFn::Sign: r = a > 0 ? 1 : (a < 0 ? -1 : 0); break;
+                case ScalarFn::Step: r = a >= 0 ? 1 : 0; break;
                 }
                 break;
             }
@@ -428,6 +547,8 @@ struct ComposedFunctional::Impl {
                 case ScalarFn::Abs: d = x > 0 ? 1 : (x < 0 ? -1 : 0); break;
                 case ScalarFn::Pow: d = n.c * std::pow(x, n.c - 1); break;
                 case ScalarFn::Tanh: d = 1 - v[i] * v[i]; break;
+                case ScalarFn::Sign:
+                case ScalarFn::Step: d = 0; break;
                 }
                 adj[c[0]] += a * d;
                 break;
@@ -684,5 +805,250 @@ std::vector<Real> ComposedFunctional::check_gradient(const Form& x, const Form& 
 }
 
 std::string ComposedFunctional::name() const { return impl_->name; }
+
+// ---------------------------------------------------------------- scalars in form graphs
+
+namespace {
+
+// The value of a scalar expression that reads no form.
+Scalar constant_value(const ScalarNode& n)
+{
+    std::vector<Scalar> a;
+    for (const auto& c : n.in) a.push_back(constant_value(*c));
+    switch (n.kind) {
+    case ScalarKind::Constant: return n.c;
+    case ScalarKind::Combination: {
+        Scalar r = n.c;
+        for (std::size_t s = 0; s < a.size(); ++s) r += n.coeffs[s] * a[s];
+        return r;
+    }
+    case ScalarKind::Multiply: return a[0] * a[1];
+    case ScalarKind::Divide: return a[0] / a[1];
+    case ScalarKind::Larger: return a[0] >= a[1] ? a[0] : a[1];
+    case ScalarKind::Smaller: return a[0] <= a[1] ? a[0] : a[1];
+    case ScalarKind::Unary:
+        switch (n.fn) {
+        case ScalarFn::Exp: return std::exp(a[0]);
+        case ScalarFn::Log: return std::log(a[0]);
+        case ScalarFn::Sqrt: return std::sqrt(a[0]);
+        case ScalarFn::Abs: return std::abs(a[0]);
+        case ScalarFn::Pow: return std::pow(a[0], n.c);
+        case ScalarFn::Tanh: return std::tanh(a[0]);
+        case ScalarFn::Sign: return a[0] > 0 ? 1 : (a[0] < 0 ? -1 : 0);
+        case ScalarFn::Step: return a[0] >= 0 ? 1 : 0;
+        }
+        break;
+    default: break;
+    }
+    throw Error("ScalarExpr: " + n.name + " reads a form");
+}
+
+// The distinct forms the leaves of a scalar expression read, in first-use order.
+void leaf_forms(const NodePtr& n, std::unordered_set<const ScalarNode*>& seen, std::vector<Expr>& out,
+                std::unordered_set<const void*>& have)
+{
+    if (!seen.insert(n.get()).second) return;
+    for (const auto& c : n->in) leaf_forms(c, seen, out, have);
+    for (const auto& f : n->forms)
+        if (have.insert(f.node().get()).second) out.push_back(f);
+}
+
+// The expression with every form replaced by its entry in `to`.
+NodePtr substitute(const NodePtr& n, const std::unordered_map<const void*, Expr>& to,
+                   std::unordered_map<const ScalarNode*, NodePtr>& memo)
+{
+    if (auto it = memo.find(n.get()); it != memo.end()) return it->second;
+    auto copy = std::make_shared<ScalarNode>(*n);
+    for (auto& c : copy->in) c = substitute(c, to, memo);
+    for (auto& f : copy->forms) f = to.at(f.node().get());
+    NodePtr r = copy;
+    memo.emplace(n.get(), r);
+    return r;
+}
+
+// s x as a node of the form graph: inputs are the forms s reads, then x.
+class ScalarScale final : public NaryOperator {
+public:
+    ScalarScale(const ScalarExpr& s, SpacePtr X) : X_(std::move(X))
+    {
+        std::unordered_set<const ScalarNode*> seen;
+        std::unordered_set<const void*> have;
+        leaf_forms(s.node(), seen, leaves_, have);
+        std::unordered_map<const void*, Expr> to;
+        std::vector<Expr> args;
+        for (const auto& f : leaves_) {
+            args.push_back(Expr::argument(f.space(), f.name()));
+            to.emplace(f.node().get(), args.back());
+            in_.push_back(f.space());
+        }
+        in_.push_back(X_);
+        std::unordered_map<const ScalarNode*, NodePtr> memo;
+        F_ = ComposedFunctional::create(ScalarExpr(substitute(s.node(), to, memo)), args, s.name());
+        name_ = "(" + s.name() + ") *";
+    }
+    [[nodiscard]] const std::vector<Expr>& leaves() const { return leaves_; }
+    int num_inputs() const noexcept override { return static_cast<int>(in_.size()); }
+    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return X_; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        const Scalar a = F_->value(std::vector<const Form*>(x.begin(), x.end() - 1));
+        DECLIB_PETSC(VecAXPBY(y.global_vec(), a, 0, x.back()->global_vec()));
+    }
+    bool is_linear_in(int s) const noexcept override { return s == num_inputs() - 1; }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        const std::vector<const Form*> lx(x.begin(), x.end() - 1);
+        if (s == num_inputs() - 1) return F_->value(lx) * identity(X_);
+        std::vector<Form*> c(lx.size(), nullptr);
+        Form cs = in_[static_cast<std::size_t>(s)]->zeros();
+        c[static_cast<std::size_t>(s)] = &cs;
+        (void)F_->covector(lx, c);
+        return std::make_shared<const RankOne>(std::move(cs), x.back());
+    }
+    std::string name() const override { return name_; }
+
+private:
+    SpacePtr X_;
+    std::vector<Expr> leaves_;
+    std::vector<SpacePtr> in_;
+    ComposedFunctionalPtr F_;
+    std::string name_;
+};
+
+} // namespace
+
+Expr operator*(const ScalarExpr& s, const Expr& x)
+{
+    if (!x) throw Error("ScalarExpr * Expr: empty expression");
+    const NodePtr& n = node_of(s);
+    if (s.is_constant()) return constant_value(*n) * x;
+    auto op = std::make_shared<const ScalarScale>(s, x.space());
+    std::vector<Expr> in = op->leaves();
+    in.push_back(x);
+    return (*op)(in);
+}
+
+Expr operator*(const Expr& x, const ScalarExpr& s) { return s * x; }
+
+const std::vector<Expr>& ComposedFunctional::arguments() const noexcept { return impl_->arguments; }
+
+Expr ComposedFunctional::covector_expression(int j, Linearization kind) const
+{
+    const Impl& g = *impl_;
+    const SpacePtr& Vj = domain(j);
+    if (!g.op) return Expr::constant(Vj->zeros(), "0");
+    const std::size_t N = g.order.size();
+    std::vector<std::optional<ScalarExpr>> adj(N);
+    adj[N - 1] = ScalarExpr(Scalar(1));
+    auto add = [&](int i, const ScalarExpr& e) {
+        auto& a = adj[static_cast<std::size_t>(i)];
+        a = a ? *a + e : e;
+    };
+    // a e, as a plain scaling when a is a number.
+    auto scaled = [](const ScalarExpr& a, const Expr& e) -> Expr {
+        if (a.is_constant()) {
+            const Scalar c = constant_value(*a.node());
+            return c == Scalar(1) ? e : c * e;
+        }
+        return a * e;
+    };
+    auto sign_op = [&](const SpacePtr& from, const SpacePtr& to, const SpaceData* d) {
+        return std::make_shared<const SignOp>(from, to, d->signs.v);
+    };
+    std::vector<std::vector<Expr>> seed(g.outs.size());
+    for (std::size_t i = N; i-- > 0;) {
+        if (!adj[i]) continue;
+        const ScalarExpr a = *adj[i];
+        const ScalarNode& n = *g.order[i];
+        const auto& c = g.in[i];
+        const auto& lo = g.leaf_out[i];
+        auto node = [&](int k) { return ScalarExpr(g.order[static_cast<std::size_t>(k)]); };
+        const ScalarExpr self(g.order[i]);
+        switch (n.kind) {
+        case ScalarKind::Constant: break;
+        case ScalarKind::Pair: {
+            const Expr& p = g.outs[static_cast<std::size_t>(lo[0])];
+            const Expr& q = g.outs[static_cast<std::size_t>(lo[1])];
+            seed[static_cast<std::size_t>(lo[0])].push_back(scaled(a, (*sign_op(q.space(), p.space(), g.leaf_space[i]))(q)));
+            seed[static_cast<std::size_t>(lo[1])].push_back(scaled(a, (*sign_op(p.space(), q.space(), g.leaf_space[i]))(p)));
+            break;
+        }
+        case ScalarKind::Inner: {
+            const Expr& p = g.outs[static_cast<std::size_t>(lo[0])];
+            const Expr& q = g.outs[static_cast<std::size_t>(lo[1])];
+            const OpPtr& M = n.ip->mass();
+            const SpacePtr& Vs = M->range();
+            seed[static_cast<std::size_t>(lo[0])].push_back(scaled(a, (*sign_op(Vs, p.space(), g.leaf_space[i]))((*M)(q))));
+            seed[static_cast<std::size_t>(lo[1])].push_back(
+                scaled(a, (*transpose(M))((*sign_op(p.space(), Vs, g.leaf_space[i]))(p))));
+            break;
+        }
+        case ScalarKind::Sum: {
+            const Expr& p = g.outs[static_cast<std::size_t>(lo[0])];
+            Form mask = p.space()->zeros();
+            DECLIB_PETSC(VecCopy(g.leaf_space[i]->mask.v, mask.global_vec()));
+            seed[static_cast<std::size_t>(lo[0])].push_back(scaled(a, Expr::constant(std::move(mask), "mask")));
+            break;
+        }
+        case ScalarKind::Max:
+        case ScalarKind::Min: {
+            const Expr& p = g.outs[static_cast<std::size_t>(lo[0])];
+            const auto e = std::make_shared<const Extremum>(p.space(), n.kind == ScalarKind::Max);
+            seed[static_cast<std::size_t>(lo[0])].push_back(scaled(a, (*e)({p})));
+            break;
+        }
+        case ScalarKind::Combination:
+            for (std::size_t s = 0; s < c.size(); ++s) add(c[s], n.coeffs[s] * a);
+            break;
+        case ScalarKind::Multiply:
+            add(c[0], a * node(c[1]));
+            add(c[1], a * node(c[0]));
+            break;
+        case ScalarKind::Divide:
+            add(c[0], a / node(c[1]));
+            add(c[1], -(a * self / node(c[1])));
+            break;
+        case ScalarKind::Larger:
+        case ScalarKind::Smaller: {
+            // The larger (smaller) input, the first on a tie.
+            const ScalarExpr d = n.kind == ScalarKind::Larger ? node(c[0]) - node(c[1]) : node(c[1]) - node(c[0]);
+            const ScalarExpr pick = unary(ScalarFn::Step, d, "step");
+            add(c[0], a * pick);
+            add(c[1], a * (1.0 - pick));
+            break;
+        }
+        case ScalarKind::Unary: {
+            const ScalarExpr x = node(c[0]);
+            switch (n.fn) {
+            case ScalarFn::Exp: add(c[0], a * self); break;
+            case ScalarFn::Log: add(c[0], a / x); break;
+            case ScalarFn::Sqrt: add(c[0], 0.5 * a / self); break;
+            case ScalarFn::Abs: add(c[0], a * unary(ScalarFn::Sign, x, "sign")); break;
+            case ScalarFn::Pow: add(c[0], (n.c * a) * scalar::pow(x, n.c - 1)); break;
+            case ScalarFn::Tanh: add(c[0], a * (1.0 - self * self)); break;
+            case ScalarFn::Sign:
+            case ScalarFn::Step: break;
+            }
+            break;
+        }
+        }
+    }
+    std::vector<Expr> w(g.outs.size());
+    for (std::size_t k = 0; k < seed.size(); ++k) {
+        if (seed[k].empty()) continue;
+        Expr t = seed[k][0];
+        for (std::size_t r = 1; r < seed[k].size(); ++r) t = t + seed[k][r];
+        w[k] = t;
+    }
+    return adjoint(g.outs, w, {g.arguments[static_cast<std::size_t>(j)]}, kind).front();
+}
+
+Expr ComposedFunctional::gradient_expression(int j, Linearization kind) const
+{
+    const SpacePtr& Vj = domain(j);
+    const auto S = std::make_shared<const SignOp>(Vj, Vj->dual_space(), impl_->arg_data[static_cast<std::size_t>(j)]->signs.v);
+    return (*S)(covector_expression(j, kind));
+}
 
 } // namespace declib

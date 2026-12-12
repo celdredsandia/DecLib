@@ -22,7 +22,7 @@ namespace declib {
 
 namespace detail {
 
-enum class NodeKind { Argument, Parameter, Linear, Bilinear, Nonlinear, Combination, Pointwise, Fused };
+enum class NodeKind { Argument, Parameter, Linear, Bilinear, Nonlinear, Combination, Pointwise, Fused, Nary };
 
 struct ExprNode {
     NodeKind kind = NodeKind::Parameter;
@@ -43,6 +43,8 @@ struct ExprNode {
     std::vector<Scalar> coeffs;
     // Fused: a chain of pointwise operations of the inputs, in one kernel
     std::shared_ptr<const FusedKernel> fused;
+    // Nary: an operator of any number of inputs
+    NaryPtr nary;
 };
 
 } // namespace detail
@@ -70,6 +72,8 @@ Expr make(ExprNode n) { return Expr(std::make_shared<const ExprNode>(std::move(n
 
 Expr combination(std::vector<Scalar> coeffs, std::vector<Expr> inputs, std::string name)
 {
+    if (inputs.empty() || coeffs.size() != inputs.size())
+        throw Error("linear combination: one coefficient per expression expected");
     ExprNode n;
     n.kind = NodeKind::Combination;
     n.space = require(inputs.front(), "linear combination")->space;
@@ -203,6 +207,24 @@ Expr NonlinearOperator::operator()(const Expr& x) const
     n.nonlinear = shared_from_this();
     n.space = range();
     n.inputs = {x.node()};
+    n.name = name();
+    return make(std::move(n));
+}
+
+Expr NaryOperator::operator()(const std::vector<Expr>& inputs) const
+{
+    if (static_cast<int>(inputs.size()) != num_inputs())
+        throw TypeError(name() + ": expected " + std::to_string(num_inputs()) + " inputs, got " +
+                        std::to_string(inputs.size()));
+    ExprNode n;
+    n.kind = NodeKind::Nary;
+    n.nary = shared_from_this();
+    n.space = range();
+    for (std::size_t s = 0; s < inputs.size(); ++s) {
+        require(inputs[s], "NaryOperator node");
+        require_type(input(static_cast<int>(s)), inputs[s], name(), ("input " + std::to_string(s)).c_str());
+        n.inputs.push_back(inputs[s].node());
+    }
     n.name = name();
     return make(std::move(n));
 }
@@ -439,6 +461,7 @@ private:
         }
         default: { // a built-in PointwiseMap
             const auto* p = dynamic_cast<const PointwiseMap*>(n->nonlinear.get());
+            if (!p) throw Error("fusion: node " + n->name + " of kind " + std::to_string(static_cast<int>(n->kind)) + " is not pointwise");
             const int a = emit(root, n->inputs[0], false, t);
             if (p->builtin() == -2)
                 t.push(I{I::Power, 0, a, a, 0, p->exponent()});
@@ -546,7 +569,8 @@ std::vector<int> last_use(const Impl& g)
 // (its local derivatives hold them by reference).
 bool keeps_inputs(NodeKind k)
 {
-    return k == NodeKind::Bilinear || k == NodeKind::Nonlinear || k == NodeKind::Pointwise || k == NodeKind::Fused;
+    return k == NodeKind::Bilinear || k == NodeKind::Nonlinear || k == NodeKind::Pointwise || k == NodeKind::Fused ||
+           k == NodeKind::Nary;
 }
 
 // The values of every node at one point. Nodes share storage when their
@@ -592,6 +616,12 @@ struct Workspace {
                 std::vector<Vec> x;
                 for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]->global_vec());
                 n.fused->run(x, own[i]->global_vec(), -1);
+                break;
+            }
+            case NodeKind::Nary: {
+                std::vector<const Form*> x;
+                for (int c : in) x.push_back(val[static_cast<std::size_t>(c)]);
+                n.nary->apply(x, *own[i]);
                 break;
             }
             case NodeKind::Combination:
@@ -775,6 +805,10 @@ public:
                     !(s == 0 ? n.bilinear->has_approximate_jacobian_left()
                              : n.bilinear->has_approximate_jacobian_right()))
                     continue;
+                if (n.kind == NodeKind::Nary &&
+                    (!n.nary->depends_on(static_cast<int>(s)) ||
+                     (!exact && !n.nary->has_approximate_derivative(static_cast<int>(s)))))
+                    continue;
                 edge_[i][s] = true;
                 act_[i] |= act_[c];
                 if (n.kind != NodeKind::Combination && n.kind != NodeKind::Linear)
@@ -824,6 +858,13 @@ public:
                     std::vector<const Form*> x;
                     for (int c : in) x.push_back(v[static_cast<std::size_t>(c)]);
                     L.op = std::make_shared<const FusedJacobian>(n.fused, std::move(x), static_cast<int>(s));
+                    break;
+                }
+                case NodeKind::Nary: {
+                    std::vector<const Form*> x;
+                    for (int c : in) x.push_back(v[static_cast<std::size_t>(c)]);
+                    L.op = exact ? n.nary->derivative(static_cast<int>(s), x)
+                                 : n.nary->approximate_derivative(static_cast<int>(s), x);
                     break;
                 }
                 default: break;
@@ -1458,6 +1499,25 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
             poly[i] = r[static_cast<std::size_t>(n.fused->result())];
             break;
         }
+        case NodeKind::Nary: {
+            // Multilinear in the inputs it reads, or nonlinear.
+            Poly p = zero;
+            for (std::size_t s = 0; s < in.size() && !p.nonlinear; ++s) {
+                const int si = static_cast<int>(s);
+                if (!dep(s) || !n.nary->depends_on(si)) continue;
+                if (n.nary->is_linear_in(si))
+                    p = product(p, P(s));
+                else
+                    p.nonlinear = true;
+            }
+            for (std::size_t s = 0; s < in.size(); ++s)
+                if (dep(s) && n.nary->depends_on(static_cast<int>(s)) &&
+                    !n.nary->has_exact_derivative(static_cast<int>(s)))
+                    g->exact[i] = false;
+            if (p.nonlinear) p.monos.clear();
+            poly[i] = p;
+            break;
+        }
         case NodeKind::Pointwise:
             if (n.binop == PointwiseBinary::Multiply)
                 poly[i] = product(P(0), P(1));
@@ -1768,6 +1828,373 @@ MultiOpPtr ComposedOperator::as_multi_linear() const
     auto P = std::make_shared<LinPoint>(shared_from_this(), static_cast<const MultiForm&>(*zero).pointers(),
                                         Linearization::Exact, std::vector<std::shared_ptr<void>>{zero});
     return MultiJacobian::make(std::move(P), true);
+}
+
+// ---------------------------------------------------------------- derivative graphs
+
+namespace {
+
+// The derivative of node n with respect to input s at x (one form per input
+// of n), as Linearizer::build forms it.
+OpPtr local_derivative(const ExprNode& n, int s, const std::vector<const Form*>& x, bool exact)
+{
+    switch (n.kind) {
+    case NodeKind::Linear: return n.linear;
+    case NodeKind::Bilinear:
+        if (s == 0)
+            return exact ? n.bilinear->exact_jacobian_left(*x[0], *x[1])
+                         : n.bilinear->approximate_jacobian_left(*x[0], *x[1]);
+        return exact ? n.bilinear->exact_jacobian_right(*x[0], *x[1])
+                     : n.bilinear->approximate_jacobian_right(*x[0], *x[1]);
+    case NodeKind::Nonlinear: return exact ? n.nonlinear->jacobian(*x[0]) : n.nonlinear->approximate_jacobian(*x[0]);
+    case NodeKind::Pointwise: return n.binary->jacobian(s, *x[0], *x[1]);
+    case NodeKind::Nary: return exact ? n.nary->derivative(s, x) : n.nary->approximate_derivative(s, x);
+    default: break;
+    }
+    throw Error("local_derivative: node " + n.name + " has no local derivative operator");
+}
+
+// v -> B(v, b)^T w (which = 0) or v -> B(a, v)^T w (which = 1) as functions of
+// the fixed argument: the derivatives of the partial transposes of an exactly
+// bilinear B, matrix-free.
+class PartialTransposeDerivative final : public LinearOperator {
+public:
+    PartialTransposeDerivative(BilinearPtr B, int which, const Form* w)
+        : B_(std::move(B)), which_(which), w_(w)
+    {
+    }
+    // which = 0: d/db of fix_right(b)^T w, from right() to left();
+    // which = 1: d/da of fix_left(a)^T w, from left() to right().
+    const SpacePtr& domain() const noexcept override { return which_ == 0 ? B_->right() : B_->left(); }
+    const SpacePtr& range() const noexcept override { return which_ == 0 ? B_->left() : B_->right(); }
+    void apply(const Form& v, Form& y) const override
+    {
+        if (which_ == 0)
+            B_->fix_right(v)->apply_transpose(*w_, y);
+        else
+            B_->fix_left(v)->apply_transpose(*w_, y);
+    }
+    // <fix_right(v)^T w, z> = <w, B(z, v)> = <fix_left(z)^T w, v>, and the mirror.
+    void apply_transpose(const Form& z, Form& x) const override
+    {
+        if (which_ == 0)
+            B_->fix_left(z)->apply_transpose(*w_, x);
+        else
+            B_->fix_right(z)->apply_transpose(*w_, x);
+    }
+    std::string name() const override { return "d(" + B_->name() + " partial transpose)"; }
+
+private:
+    BilinearPtr B_;
+    int which_;
+    const Form* w_;
+};
+
+bool exactly_bilinear(const ExprNode& n)
+{
+    return n.kind == NodeKind::Bilinear && n.bilinear->is_linear_in_left() && n.bilinear->is_linear_in_right();
+}
+
+// The node (inputs of n..., v) -> D_s n(inputs) v, or D_s n(inputs)^T v.
+class LocalDerivative final : public NaryOperator {
+public:
+    LocalDerivative(NodePtr node, int s, bool exact, bool transpose)
+        : node_(std::move(node)), s_(s), exact_(exact), transpose_(transpose),
+          k_(static_cast<int>(node_->inputs.size())), bil_(exact && exactly_bilinear(*node_))
+    {
+        for (const auto& c : node_->inputs) in_.push_back(c->space);
+        const SpacePtr& xs = node_->inputs[static_cast<std::size_t>(s_)]->space;
+        in_.push_back(transpose_ ? node_->space : xs);
+        range_ = transpose_ ? xs : node_->space;
+    }
+    int num_inputs() const noexcept override { return k_ + 1; }
+    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        const OpPtr L = local(x);
+        if (transpose_)
+            L->apply_transpose(*x[static_cast<std::size_t>(k_)], y);
+        else
+            L->apply(*x[static_cast<std::size_t>(k_)], y);
+    }
+    bool is_linear_in(int r) const noexcept override { return r == k_ || (bil_ && r != s_); }
+    bool depends_on(int r) const noexcept override { return !(bil_ && r == s_); }
+    bool has_exact_derivative(int r) const noexcept override { return r == k_ || bil_; }
+    bool has_approximate_derivative(int r) const noexcept override { return r == k_ || bil_; }
+    OpPtr derivative(int r, const std::vector<const Form*>& x) const override
+    {
+        if (r == k_) {
+            const OpPtr L = local(x);
+            return transpose_ ? transpose(L) : L;
+        }
+        if (bil_ && r != s_) {
+            const Form* v = x[static_cast<std::size_t>(k_)];
+            if (transpose_) return std::make_shared<const PartialTransposeDerivative>(node_->bilinear, s_, v);
+            // B(v, b) in b is fix_left(v); B(a, v) in a is fix_right(v).
+            return s_ == 0 ? node_->bilinear->fix_left(*v) : node_->bilinear->fix_right(*v);
+        }
+        throw TypeError(name() + ": the second derivative of " + node_->name + " is not available");
+    }
+    std::string name() const override
+    {
+        return std::string(transpose_ ? "adjoint" : "tangent") + "[" + std::to_string(s_) + "](" + node_->name + ")";
+    }
+
+private:
+    OpPtr local(const std::vector<const Form*>& x) const
+    {
+        const std::vector<const Form*> xs(x.begin(), x.begin() + k_);
+        return local_derivative(*node_, s_, xs, exact_);
+    }
+
+    NodePtr node_;
+    int s_;
+    bool exact_, transpose_;
+    int k_;
+    bool bil_;
+    std::vector<SpacePtr> in_;
+    SpacePtr range_;
+};
+
+// f'(x) of a built-in pointwise function as an expression (y = f(x) is the
+// node itself), or an empty Expr when it is not expressible.
+Expr pointwise_derivative(const PointwiseMap& f, const Expr& x, const Expr& y)
+{
+    using F = PointwiseFunction;
+    if (f.builtin() == -2) {
+        const Real p = f.exponent();
+        if (p == Real(1)) return constant_of(x.space(), 1);
+        if (p == Real(2)) return 2.0 * x;
+        return p * pointwise::pow(x, p - 1);
+    }
+    if (f.builtin() < 0) return {};
+    switch (static_cast<F>(f.builtin())) {
+    case F::Exp: return y;
+    case F::Log: return 1.0 / x;
+    case F::Sqrt: return 0.5 / y;
+    case F::Sin: return pointwise::cos(x);
+    case F::Cos: return -pointwise::sin(x);
+    case F::Tan: return 1.0 + y * y;
+    case F::Asin: return pointwise::pow(1.0 - x * x, -0.5);
+    case F::Acos: return -pointwise::pow(1.0 - x * x, -0.5);
+    case F::Atan: return 1.0 / (1.0 + x * x);
+    case F::Sinh: return pointwise::cosh(x);
+    case F::Cosh: return pointwise::sinh(x);
+    case F::Tanh: return 1.0 - y * y;
+    case F::Abs: return {};
+    }
+    return {};
+}
+
+// D_s n [v] (transpose = false) or D_s n^T v (transpose = true) as an
+// expression, with rule `exact`.
+Expr local_term(const NodePtr& n, int s, bool exact, const Expr& v, bool transpose)
+{
+    const auto su = static_cast<std::size_t>(s);
+    const Expr y(n);
+    auto in = [&](std::size_t r) { return Expr(n->inputs[r]); };
+    switch (n->kind) {
+    case NodeKind::Linear: return transpose ? (*declib::transpose(n->linear))(v) : (*n->linear)(v);
+    case NodeKind::Combination: return n->coeffs[su] * v;
+    case NodeKind::Pointwise:
+        switch (n->binop) {
+        case PointwiseBinary::Add: return v;
+        case PointwiseBinary::Subtract: return s == 0 ? v : -v;
+        case PointwiseBinary::Multiply: return v * in(s == 0 ? 1 : 0);
+        case PointwiseBinary::Divide: return s == 0 ? v / in(1) : -((y / in(1)) * v);
+        default: break;
+        }
+        break;
+    case NodeKind::Nonlinear:
+        if (exact)
+            if (const auto* f = dynamic_cast<const PointwiseMap*>(n->nonlinear.get()))
+                if (Expr d = pointwise_derivative(*f, in(0), y)) return d * v;
+        break;
+    case NodeKind::Bilinear:
+        if (!transpose && exact && exactly_bilinear(*n)) return s == 0 ? (*n->bilinear)(v, in(1)) : (*n->bilinear)(in(0), v);
+        break;
+    default: break;
+    }
+    std::vector<Expr> inputs;
+    for (std::size_t r = 0; r < n->inputs.size(); ++r) inputs.push_back(in(r));
+    inputs.push_back(v);
+    return (*std::make_shared<const LocalDerivative>(n, s, exact, transpose))(inputs);
+}
+
+Expr zero_of(const SpacePtr& V) { return Expr::constant(V->zeros(), "0"); }
+
+Expr sum_of_terms(std::vector<Expr> terms, const char* name)
+{
+    if (terms.size() == 1) return terms.front();
+    std::vector<Scalar> ones(terms.size(), 1);
+    return combination(std::move(ones), std::move(terms), name);
+}
+
+// The nodes of the graphs of roots, inputs first.
+std::vector<NodePtr> topological(const std::vector<NodePtr>& roots)
+{
+    std::vector<NodePtr> order;
+    std::unordered_set<const ExprNode*> seen;
+    std::function<void(const NodePtr&)> visit = [&](const NodePtr& n) {
+        if (!seen.insert(n.get()).second) return;
+        for (const auto& c : n->inputs) visit(c);
+        order.push_back(n);
+    };
+    for (const auto& r : roots) visit(r);
+    return order;
+}
+
+// Whether node n has an exact derivative with respect to input s, and
+// whether it has one at all with the approximate rule.
+bool input_exact(const ExprNode& n, int s)
+{
+    switch (n.kind) {
+    case NodeKind::Bilinear: return s == 0 ? n.bilinear->has_exact_jacobian_left() : n.bilinear->has_exact_jacobian_right();
+    case NodeKind::Nonlinear: return n.nonlinear->has_exact_jacobian();
+    case NodeKind::Nary: return n.nary->has_exact_derivative(s);
+    default: return true;
+    }
+}
+
+bool input_approximable(const ExprNode& n, int s)
+{
+    switch (n.kind) {
+    case NodeKind::Bilinear:
+        return s == 0 ? n.bilinear->has_approximate_jacobian_left() : n.bilinear->has_approximate_jacobian_right();
+    case NodeKind::Nary: return n.nary->has_approximate_derivative(s);
+    default: return true;
+    }
+}
+
+bool reads(const ExprNode& n, int s) { return n.kind != NodeKind::Nary || n.nary->depends_on(s); }
+
+// The rule of node n with respect to its active inputs: nullopt for a
+// frozen node. Throws for an inexact node under Linearization::Exact.
+std::optional<bool> node_exact(const ExprNode& n, const std::vector<bool>& active_in, Linearization kind,
+                               const char* who)
+{
+    bool exact = true;
+    for (std::size_t s = 0; s < active_in.size(); ++s)
+        if (active_in[s] && reads(n, static_cast<int>(s)) && !input_exact(n, static_cast<int>(s))) exact = false;
+    if (kind == Linearization::Frozen) throw Error(std::string(who) + ": Linearization::Frozen is not a kind");
+    if (kind == Linearization::Exact) {
+        if (!exact)
+            throw TypeError(std::string(who) + ": node " + n.name + " has no exact derivative; use Linearization::Approximate");
+        return true;
+    }
+    const Linearization r = n.rule ? *n.rule : (exact ? Linearization::Exact : Linearization::Approximate);
+    if (r == Linearization::Frozen) return std::nullopt;
+    return r == Linearization::Exact;
+}
+
+bool is_leaf(const ExprNode& n) { return n.kind == NodeKind::Argument || n.kind == NodeKind::Parameter; }
+
+} // namespace
+
+std::vector<Expr> tangent(const std::vector<Expr>& outputs, const std::vector<std::pair<Expr, Expr>>& directions,
+                          Linearization kind)
+{
+    std::unordered_map<const ExprNode*, Expr> tan;
+    for (const auto& [leaf, dir] : directions) {
+        const NodePtr& l = require(leaf, "tangent");
+        require(dir, "tangent");
+        if (!is_leaf(*l)) throw TypeError("tangent: " + l->name + " is not an argument or a parameter");
+        require_type(l->space, dir, "tangent", ("the direction of " + l->name).c_str());
+        if (!tan.emplace(l.get(), dir).second) throw TypeError("tangent: " + l->name + " has two directions");
+    }
+    std::vector<NodePtr> roots;
+    for (const auto& o : outputs) roots.push_back(require(o, "tangent"));
+    for (const NodePtr& n : topological(roots)) {
+        if (is_leaf(*n)) continue;
+        std::vector<bool> act(n->inputs.size());
+        bool any = false;
+        for (std::size_t s = 0; s < n->inputs.size(); ++s)
+            any |= (act[s] = tan.count(n->inputs[s].get()) > 0 && reads(*n, static_cast<int>(s)));
+        if (!any) continue;
+        const auto exact = node_exact(*n, act, kind, "tangent");
+        if (!exact) continue;
+        std::vector<Expr> terms;
+        for (std::size_t s = 0; s < n->inputs.size(); ++s) {
+            if (!act[s] || (!*exact && !input_approximable(*n, static_cast<int>(s)))) continue;
+            terms.push_back(local_term(n, static_cast<int>(s), *exact, tan.at(n->inputs[s].get()), false));
+        }
+        if (!terms.empty()) tan.emplace(n.get(), sum_of_terms(std::move(terms), "tangent"));
+    }
+    std::vector<Expr> r;
+    for (const auto& o : outputs) {
+        auto it = tan.find(o.node().get());
+        r.push_back(it != tan.end() ? it->second : zero_of(o.space()));
+    }
+    return r;
+}
+
+Expr tangent(const Expr& output, const std::vector<std::pair<Expr, Expr>>& directions, Linearization kind)
+{
+    return tangent(std::vector<Expr>{output}, directions, kind).front();
+}
+
+std::vector<Expr> adjoint(const std::vector<Expr>& outputs, const std::vector<Expr>& weights,
+                          const std::vector<Expr>& leaves, Linearization kind)
+{
+    if (weights.size() != outputs.size()) throw TypeError("adjoint: one weight per output expected");
+    std::unordered_set<const ExprNode*> leafset;
+    for (const auto& l : leaves) {
+        const NodePtr& n = require(l, "adjoint");
+        if (!is_leaf(*n)) throw TypeError("adjoint: " + n->name + " is not an argument or a parameter");
+        if (!leafset.insert(n.get()).second) throw TypeError("adjoint: " + n->name + " is listed twice");
+    }
+    std::vector<NodePtr> roots;
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        roots.push_back(require(outputs[i], "adjoint"));
+        if (weights[i]) require_type(outputs[i].space(), weights[i], "adjoint", "a weight");
+    }
+    const std::vector<NodePtr> order = topological(roots);
+    // Nodes that depend on a leaf.
+    std::unordered_set<const ExprNode*> active;
+    for (const NodePtr& n : order) {
+        if (leafset.count(n.get())) {
+            active.insert(n.get());
+            continue;
+        }
+        for (const auto& c : n->inputs)
+            if (active.count(c.get())) {
+                active.insert(n.get());
+                break;
+            }
+    }
+    std::unordered_map<const ExprNode*, std::vector<Expr>> contrib;
+    for (std::size_t i = 0; i < outputs.size(); ++i)
+        if (weights[i] && active.count(roots[i].get())) contrib[roots[i].get()].push_back(weights[i]);
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        const NodePtr& n = *it;
+        if (is_leaf(*n)) continue;
+        auto ci = contrib.find(n.get());
+        if (ci == contrib.end()) continue;
+        const Expr w = sum_of_terms(std::move(ci->second), "adjoint");
+        contrib.erase(ci);
+        std::vector<bool> act(n->inputs.size());
+        for (std::size_t s = 0; s < n->inputs.size(); ++s)
+            act[s] = active.count(n->inputs[s].get()) > 0 && reads(*n, static_cast<int>(s));
+        const auto exact = node_exact(*n, act, kind, "adjoint");
+        if (!exact) continue;
+        for (std::size_t s = 0; s < n->inputs.size(); ++s) {
+            if (!act[s] || (!*exact && !input_approximable(*n, static_cast<int>(s)))) continue;
+            contrib[n->inputs[s].get()].push_back(local_term(n, static_cast<int>(s), *exact, w, true));
+        }
+    }
+    std::vector<Expr> r;
+    for (const auto& l : leaves) {
+        auto it = contrib.find(l.node().get());
+        r.push_back(it != contrib.end() ? sum_of_terms(std::move(it->second), "adjoint") : zero_of(l.space()));
+    }
+    return r;
+}
+
+std::vector<Expr> adjoint(const Expr& output, const Expr& weight, const std::vector<Expr>& leaves,
+                          Linearization kind)
+{
+    return adjoint(std::vector<Expr>{output}, std::vector<Expr>{weight}, leaves, kind);
 }
 
 } // namespace declib

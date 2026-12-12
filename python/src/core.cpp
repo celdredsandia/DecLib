@@ -2223,6 +2223,29 @@ PYBIND11_MODULE(_core, m)
         return PyComposed{ComposedOperator::create(o, a, name)};
     });
 
+    // Derivative graphs.
+    m.def("expr_tangent", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& leaves,
+                             const std::vector<PyExpr>& dirs, const std::string& kind) {
+        if (leaves.size() != dirs.size()) throw py::value_error("one direction per leaf expected");
+        std::vector<Expr> o;
+        std::vector<std::pair<Expr, Expr>> d;
+        for (const auto& x : outs) o.push_back(x.e);
+        for (std::size_t i = 0; i < leaves.size(); ++i) d.emplace_back(leaves[i].e, dirs[i].e);
+        std::vector<PyExpr> r;
+        for (auto& e : tangent(o, d, linearization(kind))) r.push_back(PyExpr{std::move(e)});
+        return r;
+    });
+    m.def("expr_adjoint", [](const std::vector<PyExpr>& outs, const std::vector<std::optional<PyExpr>>& weights,
+                             const std::vector<PyExpr>& leaves, const std::string& kind) {
+        std::vector<Expr> o, w, l;
+        for (const auto& x : outs) o.push_back(x.e);
+        for (const auto& x : weights) w.push_back(x ? x->e : Expr());
+        for (const auto& x : leaves) l.push_back(x.e);
+        std::vector<PyExpr> r;
+        for (auto& e : adjoint(o, w, l, linearization(kind))) r.push_back(PyExpr{std::move(e)});
+        return r;
+    });
+
     // Scalar expressions and composed functionals.
     py::class_<PyScalarExpr>(m, "ScalarExpr")
         .def_static("constant", [](Scalar c) { return PyScalarExpr{ScalarExpr(c)}; })
@@ -2256,6 +2279,7 @@ PYBIND11_MODULE(_core, m)
             if (f == "pow") return PyScalarExpr{scalar::pow(x.s, p)};
             throw py::value_error("unknown scalar function " + f);
         })
+        .def_static("scale", [](const PyScalarExpr& a, const PyExpr& x) { return PyExpr{a.s * x.e}; })
         .def("name", [](const PyScalarExpr& x) { return x.s.name(); })
         .def("is_constant", [](const PyScalarExpr& x) { return x.s.is_constant(); });
 
@@ -2285,6 +2309,12 @@ PYBIND11_MODULE(_core, m)
             return F.p->covector(form_ptrs(x), cp, linearization(kind));
         })
         .def("has_exact_gradient", [](const PyFunctional& F) { return F.p->has_exact_gradient(); })
+        .def("covector_expression", [](const PyFunctional& F, int j, const std::string& kind) {
+            return PyExpr{F.p->covector_expression(j, linearization(kind))};
+        })
+        .def("gradient_expression", [](const PyFunctional& F, int j, const std::string& kind) {
+            return PyExpr{F.p->gradient_expression(j, linearization(kind))};
+        })
         .def("check_gradient", [](const PyFunctional& F, const PyForm& x, const PyForm& v, Real h0, int n) {
             return F.p->check_gradient(*x.p, *v.p, h0, n);
         })
