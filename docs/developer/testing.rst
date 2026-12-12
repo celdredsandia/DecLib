@@ -1019,7 +1019,17 @@ machines with fewer cores.
    coefficients between solves (and a new step size, which rebuilds the
    Jacobian), the problem's Jacobian and type checks (shift operators,
    preconditioner spaces), a Taylor test of the Jacobian, and functional
-   gradients.
+   gradients. Operators on forms and multi-forms: operators on forms
+   acting on one-component multi-forms (and a multi-form problem built from
+   one), operators from functions on forms (with and without a Jacobian, and
+   as a linear problem), one-component multi-form operators acting on forms,
+   an operator that overrides no action (an error, not a recursion);
+   operators from functions on multi-forms: Newton with the exact Jacobian
+   in 1D–3D (the same iterations as the composed operator), Jacobian-free
+   Newton–Krylov preconditioned with a Picard operator and with no
+   linearization (``PCNONE``), a shifted stage equation, linear problems
+   from linear and affine maps, Taylor remainders (second order for the
+   derivative, first for Picard), and the type errors.
 ``test_advection.cpp``
    Acceptance tests for the bilinear operators: the split advection operator is skew in the
    energy inner product, implicit midpoint conserves energy to round-off on
@@ -1187,7 +1197,10 @@ affine composed operator and divergence reporting; and nonlinear problems:
 Newton with a Python ``NonlinearOperator`` and backward Euler steps, a
 composed problem with essential conditions in every Jacobian mode, WENO5
 advection (Jacobian-free Newton–Krylov against Picard), a coupled block
-system with a field split, and divergence reporting.
+system with a field split, and divergence reporting; and
+``NonlinearOperator.from_functions`` on multi-forms (exact Jacobian, Picard
+preconditioner, no linearization with ``PCNONE``) and on forms, and an
+affine one as a linear problem.
 
 ``python/tests/test_pointwise.py`` checks the pointwise functions, the
 ``Form`` arithmetic operators, Jacobians (Taylor test, central differences

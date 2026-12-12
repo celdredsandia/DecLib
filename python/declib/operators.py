@@ -2009,10 +2009,11 @@ class InteriorProduct(BilinearOperator):
 
 
 class NonlinearOperator:
-    """A differentiable nonlinear map :math:`F : V \\to W`.
+    """A differentiable nonlinear map :math:`F : V \\to W` between forms or multi-forms.
 
     Mirror of :cpp:class:`declib::NonlinearOperator`. Subclass it and
-    implement :meth:`apply` and :meth:`jacobian`.
+    implement :meth:`apply` and :meth:`jacobian` on forms, or build one from
+    functions on forms or on multi-forms with :meth:`from_functions`.
     """
 
     domain: FormSpace
@@ -2042,6 +2043,73 @@ class NonlinearOperator:
         See :cpp:func:`declib::NonlinearOperator::approximate_jacobian`.
         """
         return self.jacobian(x)
+
+    @property
+    def has_approximate_jacobian(self) -> bool:
+        """Whether :meth:`approximate_jacobian` is available (default ``True``).
+
+        See :cpp:func:`declib::NonlinearOperator::has_approximate_jacobian`.
+        """
+        return True
+
+    @property
+    def structure(self):
+        """The declared :class:`~declib.composed.Structure` (default ``NONLINEAR``).
+
+        See :cpp:func:`declib::NonlinearOperator::structure`.
+        """
+        from declib.composed import Structure
+
+        return Structure.NONLINEAR
+
+    @staticmethod
+    def from_functions(domain: FormSpace | MultiFormSpace, range: FormSpace | MultiFormSpace, apply,
+                       jacobian=None, approximate=None, structure=None,
+                       name: str = "NonlinearOperator") -> NonlinearOperator:
+        """An operator given by functions, on forms or on multi-forms.
+
+        See :cpp:func:`declib::NonlinearOperator::from_functions`. The
+        functions are called back from C++ with forms or multi-forms that
+        borrow the solver's vectors: keep no reference to them.
+
+        Parameters
+        ----------
+        domain, range : FormSpace or MultiFormSpace
+            Spaces of the inputs and outputs, both form spaces or both
+            multi-form spaces.
+        apply : callable
+            ``apply(x, y)`` writes :math:`F(x)` into ``y``.
+        jacobian : callable, optional
+            ``jacobian(x)`` returns the derivative :math:`DF(x)`, a
+            :class:`LinearOperator` on forms or a :class:`MultiOperator` on
+            multi-forms, holding ``x`` by reference.
+        approximate : callable, optional
+            A cheaper linearization with the same signature; solvers
+            assemble it to precondition Jacobian-free Newton–Krylov. Without
+            either, the solver runs Jacobian-free Newton–Krylov with no
+            preconditioner matrix.
+        structure : Structure, optional
+            The declared structure (default ``NONLINEAR``);
+            ``LINEAR`` or ``AFFINE`` lets a
+            :class:`~declib.solvers.LinearProblem` take the operator (it
+            then needs ``jacobian``).
+        name : str
+            Name used in error messages.
+        """
+        from declib.composed import Structure
+
+        structure = Structure.NONLINEAR if structure is None else Structure(structure)
+        return _CoreNonlinear._from_functions(domain, range, apply, jacobian, approximate, structure, name)
+
+    @staticmethod
+    def from_composed(G) -> NonlinearOperator:
+        """A :class:`~declib.composed.ComposedOperator` as an operator on the multi-forms of its arguments and outputs.
+
+        See :cpp:func:`declib::NonlinearOperator::from_composed`.
+        """
+        out = _CoreNonlinear(G.domain_space, G.range_space, _core.NonlinearOperator.from_composed(G._impl))
+        out._refs = {"composed": G}
+        return out
 
     def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
         """The Jacobian-vector product :math:`y = DF(x)\\, v`.
@@ -2086,6 +2154,145 @@ class NonlinearOperator:
         y = self.range.zeros()
         self.apply(x, y)
         return y
+
+
+
+class _CoreNonlinear(NonlinearOperator):
+    """A NonlinearOperator with a C++ handle: one from :meth:`NonlinearOperator.from_functions` or ``from_composed``."""
+
+    def __init__(self, domain, range, impl):
+        self._multi = isinstance(domain, MultiFormSpace)
+        if self._multi:
+            self.domains, self.ranges = domain, range
+            single = len(domain) == 1 and len(range) == 1
+            self.domain = domain.components[0] if single else None
+            self.range = range.components[0] if single else None
+        else:
+            self.domain, self.range = domain, range
+        self._impl = impl
+        # The latest linearization of each kind, which the solvers hold.
+        self._refs = {}
+
+    @classmethod
+    def _from_functions(cls, domain, range, apply, jacobian, approximate, structure, name):
+        from declib.forms import MultiForm
+
+        multi = isinstance(domain, MultiFormSpace)
+        if multi != isinstance(range, MultiFormSpace):
+            raise TypeError("NonlinearOperator.from_functions: domain and range must both be form spaces or both "
+                            "multi-form spaces")
+        out = cls.__new__(cls)
+        refs = {}
+
+        if multi:
+            def wrap_in(impl):
+                return MultiForm._from_impl(domain, impl)
+
+            def wrap_out(impl):
+                return MultiForm._from_impl(range, impl)
+        else:
+            def wrap_in(impl):
+                return Form._from_impl(domain, impl)
+
+            def wrap_out(impl):
+                return Form._from_impl(range, impl)
+
+        def call_apply(x_impl, y_impl):
+            apply(wrap_in(x_impl), wrap_out(y_impl))
+
+        def linearization(f, kind):
+            if f is None:
+                return None
+
+            def call(x_impl):
+                J = f(wrap_in(x_impl))
+                refs[kind] = J
+                if multi and isinstance(J, MultiOperator):
+                    return J._impl
+                return J
+
+            return call
+
+        make = _core.NonlinearOperator.from_multi_functions if multi else _core.NonlinearOperator.from_functions
+        impl = make(domain._impl, range._impl, call_apply, linearization(jacobian, "exact"),
+                    linearization(approximate, "approximate"), structure.value, name)
+        out.__init__(domain, range, impl)
+        out._refs = refs
+        return out
+
+    @property
+    def name(self) -> str:
+        return self._impl.name()
+
+    @property
+    def has_exact_jacobian(self) -> bool:
+        return self._impl.has_exact_jacobian()
+
+    @property
+    def has_approximate_jacobian(self) -> bool:
+        return self._impl.has_approximate_jacobian()
+
+    @property
+    def structure(self):
+        from declib.composed import Structure
+
+        return Structure(self._impl.structure())
+
+    def _multi_args(self, x) -> bool:
+        from declib.forms import MultiForm
+
+        return isinstance(x, MultiForm)
+
+    def apply(self, x, y) -> None:
+        """:math:`y = F(x)` on forms or on multi-forms."""
+        if self._multi_args(x):
+            self._impl.apply_multi(x._impl, y._impl)
+        else:
+            self._impl.apply(x._impl, y._impl)
+
+    def __call__(self, x):
+        """:math:`F(x)` as a new form or multi-form, or an expression node for an :class:`~declib.composed.Expr`."""
+        if self._multi_args(x):
+            y = self.ranges.zeros()
+            self.apply(x, y)
+            return y
+        return super().__call__(x)
+
+    def jacobian(self, x):
+        """The linearization :math:`DF(x)` (held by reference): a :class:`MultiOperator` for a multi-form ``x``."""
+        if self._multi_args(x):
+            return MultiOperator._from_impl(self.domains, self.ranges, self._impl.jacobian_multi(x._impl, "exact"))
+        return _Wrapped(self.domain, self.range, self._impl.jacobian(x._impl))
+
+    def approximate_jacobian(self, x):
+        """The cheaper linearization at ``x`` (held by reference)."""
+        if self._multi_args(x):
+            return MultiOperator._from_impl(self.domains, self.ranges,
+                                            self._impl.jacobian_multi(x._impl, "approximate"))
+        return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
+
+    def apply_jacobian(self, x, v, y) -> None:
+        """:math:`y = DF(x)\\, v`."""
+        if self._multi_args(x):
+            self._impl.apply_jacobian_multi(x._impl, v._impl, y._impl)
+        else:
+            self._impl.apply_jacobian(x._impl, v._impl, y._impl)
+
+    def apply_jacobian_transpose(self, x, w, z) -> None:
+        """:math:`z = DF(x)^T w`."""
+        if self._multi_args(x):
+            self._impl.apply_jacobian_transpose_multi(x._impl, w._impl, z._impl)
+        else:
+            self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
+
+    def check_jacobian(self, x, v, h0: float = 1e-2, n: int = 6, kind=None) -> list[float]:
+        """Taylor remainders; on multi-forms, ``kind`` (a :class:`~declib.composed.Linearization`) picks the linearization."""
+        if self._multi_args(x):
+            from declib.composed import Linearization
+
+            kind = Linearization.EXACT if kind is None else Linearization(kind)
+            return list(self._impl.check_jacobian_multi(x._impl, v._impl, h0, n, kind.value))
+        return list(self._impl.check_jacobian(x._impl, v._impl, h0, n))
 
 
 class TriskWeights(enum.Enum):

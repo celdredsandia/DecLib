@@ -19,26 +19,6 @@
 
 namespace declib {
 
-/**
- * @brief How a node of a composed operator is linearized.
- *
- * See ComposedOperator::jacobian().
- */
-enum class Linearization {
-    Exact,       ///< The true derivative.
-    Approximate, ///< The operator's cheaper linearization (NonlinearOperator::approximate_jacobian(), BilinearOperator::approximate_jacobian_left() and approximate_jacobian_right()).
-    Frozen       ///< The derivative of the node is dropped: its inputs are treated as constants.
-};
-
-/// @brief The structure of a composed operator, found by analysing its graph.
-enum class Structure {
-    Constant,  ///< Does not depend on any argument.
-    Linear,    ///< Linear in its arguments, with no constant part.
-    Affine,    ///< Linear plus a part that depends on no argument.
-    Bilinear,  ///< Two arguments, linear in each, every term depending on both.
-    Nonlinear  ///< Anything else.
-};
-
 /// @cond INTERNAL
 namespace detail {
 struct ExprNode;

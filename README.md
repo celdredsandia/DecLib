@@ -278,7 +278,11 @@ Implemented and tested on CPU (OpenMP backend):
   steps), exact, matrix-free exact, Jacobian-free Newton–Krylov or
   approximate (Picard) Jacobians chosen automatically, essential conditions
   held fixed, natural boundary data read by every residual, and block
-  systems with field splits.
+  systems with field splits. `NonlinearOperator` takes forms or
+  multi-forms, and `NonlinearOperator::from_functions` gives residuals that
+  are not expressions of the library's operators (a function with optional
+  exact and approximate linearizations) to the same nonlinear and linear
+  problems.
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in

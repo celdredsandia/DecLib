@@ -457,6 +457,16 @@ std::string structure_name(Structure s)
     return "nonlinear";
 }
 
+Structure structure_value(const std::string& s)
+{
+    if (s == "constant") return Structure::Constant;
+    if (s == "linear") return Structure::Linear;
+    if (s == "affine") return Structure::Affine;
+    if (s == "bilinear") return Structure::Bilinear;
+    if (s == "nonlinear") return Structure::Nonlinear;
+    throw py::value_error("unknown structure " + s);
+}
+
 std::vector<const Form*> form_ptrs(const std::vector<PyForm>& x)
 {
     std::vector<const Form*> r;
@@ -2032,7 +2042,81 @@ PYBIND11_MODULE(_core, m)
         .def("apply_jacobian_transpose", [](const PyNonlinear& F, const PyForm& x, const PyForm& w, PyForm& z) {
             F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p);
         })
-        .def("name", [](const PyNonlinear& F) { return F.p->name(); });
+        .def("name", [](const PyNonlinear& F) { return F.p->name(); })
+        // Operators given by Python callables, on forms or on multi-forms: apply(x, y) writes y;
+        // jacobian(x) and approximate(x) return a linearization holding x by reference. The
+        // forms and multi-forms passed are borrowed handles.
+        .def_static("from_functions", [](const PySpace& D, const PySpace& R, const py::object& apply,
+                                         const py::object& jacobian, const py::object& approximate,
+                                         const std::string& structure, const std::string& name) {
+            auto borrow = [](const Form& x) { return PyForm{std::shared_ptr<Form>(const_cast<Form*>(&x), [](Form*) {})}; };
+            auto fa = std::make_shared<PyCallable>(apply);
+            NonlinearOperator::FormFunction a = [fa, borrow](const Form& x, Form& y) {
+                py::gil_scoped_acquire gil;
+                fa->f(borrow(x), borrow(y));
+            };
+            auto lin = [&](const py::object& f) -> NonlinearOperator::FormJacobian {
+                if (f.is_none()) return {};
+                auto fj = std::make_shared<PyCallable>(f);
+                return [fj, borrow](const Form& x) -> OpPtr {
+                    py::gil_scoped_acquire gil;
+                    return python_linear(fj->f(borrow(x)));
+                };
+            };
+            return PyNonlinear{NonlinearOperator::from_functions(D.p, R.p, std::move(a), lin(jacobian),
+                                                                 lin(approximate), structure_value(structure), name)};
+        })
+        .def_static("from_multi_functions", [](const PyMultiSpace& D, const PyMultiSpace& R, const py::object& apply,
+                                               const py::object& jacobian, const py::object& approximate,
+                                               const std::string& structure, const std::string& name) {
+            auto borrow = [](const MultiForm& x) {
+                return PyMultiForm{std::shared_ptr<MultiForm>(const_cast<MultiForm*>(&x), [](MultiForm*) {})};
+            };
+            auto fa = std::make_shared<PyCallable>(apply);
+            NonlinearOperator::MultiFormFunction a = [fa, borrow](const MultiForm& x, MultiForm& y) {
+                py::gil_scoped_acquire gil;
+                fa->f(borrow(x), borrow(y));
+            };
+            auto lin = [&](const py::object& f) -> NonlinearOperator::MultiFormJacobian {
+                if (f.is_none()) return {};
+                auto fj = std::make_shared<PyCallable>(f);
+                return [fj, borrow, W = D.p, Rg = R.p](const MultiForm& x) -> MultiOpPtr {
+                    py::gil_scoped_acquire gil;
+                    return python_multi(fj->f(borrow(x)), W, Rg);
+                };
+            };
+            return PyNonlinear{NonlinearOperator::from_functions(D.p, R.p, std::move(a), lin(jacobian),
+                                                                 lin(approximate), structure_value(structure), name)};
+        })
+        .def_static("from_composed", [](const PyComposed& G) { return PyNonlinear{NonlinearOperator::from_composed(G.p)}; })
+        .def("domain", [](const PyNonlinear& F) -> py::object {
+            const auto& V = F.p->domain();
+            return V ? py::cast(PySpace{V}) : py::none();
+        })
+        .def("range", [](const PyNonlinear& F) -> py::object {
+            const auto& V = F.p->range();
+            return V ? py::cast(PySpace{V}) : py::none();
+        })
+        .def("domains", [](const PyNonlinear& F) { return PyMultiSpace{F.p->domains()}; })
+        .def("ranges", [](const PyNonlinear& F) { return PyMultiSpace{F.p->ranges()}; })
+        .def("apply_multi", [](const PyNonlinear& F, const PyMultiForm& x, PyMultiForm& y) { F.p->apply(*x.p, *y.p); })
+        .def("jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const std::string& kind) {
+            return keep(kind == "exact" ? F.p->jacobian(*x.p) : F.p->approximate_jacobian(*x.p), {multi_ref(x)});
+        })
+        .def("apply_jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v, PyMultiForm& y) {
+            F.p->apply_jacobian(*x.p, *v.p, *y.p);
+        })
+        .def("apply_jacobian_transpose_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& w,
+                                                  PyMultiForm& z) { F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p); })
+        .def("has_approximate_jacobian", [](const PyNonlinear& F) { return F.p->has_approximate_jacobian(); })
+        .def("structure", [](const PyNonlinear& F) { return structure_name(F.p->structure()); })
+        .def("check_jacobian", [](const PyNonlinear& F, const PyForm& x, const PyForm& v, Real h0, int n) {
+            return F.p->check_jacobian(*x.p, *v.p, h0, n);
+        })
+        .def("check_jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v, Real h0, int n,
+                                        const std::string& kind) {
+            return F.p->check_jacobian(*x.p, *v.p, h0, n, linearization(kind));
+        });
 
     // Multi-form spaces, multi-forms and block operators.
     py::class_<PyMultiSpace>(m, "MultiFormSpace")
@@ -2167,6 +2251,12 @@ PYBIND11_MODULE(_core, m)
         .def_static("from_composed_single", [](const PyComposed& G, const PyForm& b) {
             return PyProblem{LinearProblem::create(G.p, *b.p)};
         })
+        .def_static("from_nonlinear", [](const PyNonlinear& G, const PyMultiForm& b) {
+            return PyProblem{LinearProblem::create(G.p, *b.p)};
+        })
+        .def_static("from_nonlinear_single", [](const PyNonlinear& G, const PyForm& b) {
+            return PyProblem{LinearProblem::create(G.p, *b.p)};
+        })
         .def_static("identity", [](const PySpace& s) { return PyProblem{LinearProblem::identity(s.p)}; })
         .def_static("identity_multi", [](const PyMultiSpace& W) { return PyProblem{LinearProblem::identity(W.p)}; })
         .def("rhs", [](const PyProblem& P) { return PyMultiForm{std::shared_ptr<MultiForm>(P.p, &P.p->rhs())}; })
@@ -2227,6 +2317,12 @@ PYBIND11_MODULE(_core, m)
             return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
         })
         .def_static("from_composed_single", [](const PyComposed& F, const PyForm& b) {
+            return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
+        })
+        .def_static("from_nonlinear", [](const PyNonlinear& F, const PyMultiForm& b) {
+            return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
+        })
+        .def_static("from_nonlinear_single", [](const PyNonlinear& F, const PyForm& b) {
             return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
         })
         .def("rhs", [](const PyNlProblem& P) { return PyMultiForm{std::shared_ptr<MultiForm>(P.p, &P.p->rhs())}; })

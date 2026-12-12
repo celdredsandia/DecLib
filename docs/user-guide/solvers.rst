@@ -442,7 +442,8 @@ A :cpp:class:`declib::NonlinearProblem` is the residual equation
    R(x) = \sigma S x + \tau F(x) - b = 0,
 
 where :math:`F` is a :cpp:class:`declib::ComposedOperator` (one or several
-arguments and outputs), a :cpp:class:`declib::NonlinearOperator` or a
+arguments and outputs), a :cpp:class:`declib::NonlinearOperator` on forms or
+multi-forms (also one given by its action, :ref:`multi-form-residuals`) or a
 :cpp:class:`declib::LinearOperator`, and :math:`S` is the identity unless
 :cpp:func:`declib::NonlinearProblem::set_shift_operator` gives a mass matrix
 or another linear operator. It starts with :math:`\sigma = 0`,
@@ -547,6 +548,68 @@ on :math:`-\Delta u + u^3 = f`:
    problem.jacobian_mode = dl.JacobianMode.FINITE_DIFFERENCE
    cube = dl.PointwiseMap.power(V, 3)
    problem.set_preconditioner_builder(lambda x: L + cube.jacobian(x))   # L + 3 diag(x^2)
+
+.. _multi-form-residuals:
+
+Operators on forms and multi-forms
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A :cpp:class:`declib::NonlinearOperator` takes forms or multi-forms, as
+the problems and solvers do. An operator on forms (the library's
+``LieDerivative``, ``PointwiseMap``, ``KineticEnergy`` and subclasses that
+override the form methods) is the one-component case of the multi-form
+interface: ``domains()``, ``ranges()``, ``apply``, ``jacobian`` and
+``approximate_jacobian`` on :cpp:class:`declib::MultiForm` objects wrap its
+form methods. An operator on multi-forms (a subclass that overrides the
+multi-form methods) is a map
+:math:`G : V_0 \times \dots \times V_{m-1} \to W_0 \times \dots \times W_{k-1}`
+whose linearizations are :cpp:class:`declib::MultiOperator` objects; with
+one component it takes forms too.
+
+:cpp:func:`declib::NonlinearOperator::from_functions` builds one from
+functions, on forms or on multi-forms, for the residuals that are not
+expressions of the library's operators: the tendency of a model assembled
+in an application, the stacked stage equations of an implicit Runge–Kutta
+method. Its linearizations, at a point held by reference, are optional:
+
+- the exact Jacobian (``has_exact_jacobian()``); the default mode is then
+  ``Exact``;
+- an approximate linearization (a Picard operator, frozen coefficients);
+  the default mode is then ``FiniteDifference``, assembling it as ``Pmat``;
+- neither (``has_approximate_jacobian()`` is false): ``FiniteDifference``
+  with no preconditioner matrix, so the ``KSP`` gets ``PCNONE``
+  (Jacobian-free Newton–Krylov). A preconditioner operator or builder set
+  on the problem is still assembled as ``Pmat``.
+
+:cpp:func:`declib::NonlinearOperator::from_composed` gives a
+:cpp:class:`declib::ComposedOperator` as an operator on multi-forms: a
+nonlinear problem built from a composed operator holds it this way.
+
+.. code-block:: cpp
+
+   auto G = NonlinearOperator::from_functions(
+       W, W,
+       [&](const MultiForm& x, MultiForm& y) { model.tendency(x, y); },
+       [&](const MultiForm& x) { return model.linearization(x); });    // optional
+   auto problem = NonlinearProblem::create(G, un);
+   problem->set_coefficients(1, -h * a_ii);                            // Y - h a_ii G(Y) = r
+
+A :cpp:class:`declib::LinearProblem` takes an operator whose declared
+:cpp:func:`declib::NonlinearOperator::structure` is ``Linear`` or
+``Affine`` and that has an exact Jacobian, with a form or multi-form
+right-hand side: the Jacobian is the matrix, and for an affine map
+:math:`G(0)` moves to the right-hand side, as for an affine composed
+operator.
+
+.. code-block:: python
+
+   G = dl.NonlinearOperator.from_functions(W, W, lambda x, y: model.tendency(x, y),
+                                           jacobian=lambda x: model.linearization(x))
+   problem = dl.NonlinearProblem(G, un)
+
+``check_jacobian`` on multi-forms gives the Taylor remainders of either
+linearization: they fall by about 4 per halving of the step for the
+derivative and by about 2 for a first-order approximation.
 
 Boundary conditions in nonlinear problems
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

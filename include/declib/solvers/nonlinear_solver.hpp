@@ -47,15 +47,21 @@ using NonlinearProblemPtr = std::shared_ptr<NonlinearProblem>;
  *
  * \f$F\f$ is a ComposedOperator (any expression of linear, bilinear and
  * nonlinear operators, with one or several arguments and outputs), a
- * NonlinearOperator or a LinearOperator; \f$S\f$ is the identity unless
+ * NonlinearOperator on forms or on multi-forms (such as one given by its
+ * action with NonlinearOperator::from_functions(): the tendency of a model,
+ * a stack of stage equations) or a LinearOperator; \f$S\f$ is the identity unless
  * set_shift_operator() gives another linear operator (a mass matrix, for
  * implicit Runge–Kutta stages of \f$M u' = G(u)\f$). The coefficients
  * \f$\sigma\f$, \f$\tau\f$ and the right-hand side \f$b\f$ may change
  * between solves, so one problem serves every step of a time integrator.
  *
  * The Jacobian is \f$\sigma S + \tau\, DF(x)\f$, exact or approximate
- * (ComposedOperator::jacobian()); set_jacobian() chooses how the solver
- * uses it.
+ * (NonlinearOperator::jacobian() and approximate_jacobian(),
+ * ComposedOperator::jacobian()); set_jacobian() chooses how the solver uses
+ * it. A NonlinearOperator without any linearization
+ * (NonlinearOperator::has_approximate_jacobian() false) is solved by Jacobian-free Newton–Krylov with
+ * no preconditioner matrix (`PCNONE` by default), unless
+ * set_preconditioner() or set_preconditioner_builder() gives one.
  *
  * Boundary conditions come from the spaces and forms, as for LinearProblem:
  * the essential conditions of the domain spaces fix those values of the
@@ -75,7 +81,14 @@ public:
     /// @brief As create(ComposedPtr, const MultiForm&) for an operator of one argument and one output.
     [[nodiscard]] static NonlinearProblemPtr create(ComposedPtr F, const Form& b);
 
-    /// @brief \f$F(x) = b\f$ for a nonlinear operator. @throws TypeError as create(ComposedPtr, const Form&).
+    /**
+     * @brief \f$F(x) = b\f$ for a nonlinear operator, on multi-forms of
+     *        `F->domains()` and `F->ranges()` (one component for an operator on forms).
+     * @throws TypeError if @p b is not in `F->ranges()` or the system is not square.
+     */
+    [[nodiscard]] static NonlinearProblemPtr create(NonlinearPtr F, const MultiForm& b);
+
+    /// @brief \f$F(x) = b\f$ for a nonlinear operator on forms. @throws TypeError as create(ComposedPtr, const Form&).
     [[nodiscard]] static NonlinearProblemPtr create(NonlinearPtr F, const Form& b);
 
     /// @brief \f$A x = b\f$ for a linear operator (with a shift, an implicit step of a linear equation). @throws TypeError as create(ComposedPtr, const Form&).
@@ -92,13 +105,21 @@ public:
     [[nodiscard]] const MultiForm& rhs() const noexcept { return *rhs_; }
 
     /// @brief The space of the solution.
-    [[nodiscard]] const MultiSpacePtr& domain() const noexcept { return F_->domains(); }
+    [[nodiscard]] const MultiSpacePtr& domain() const noexcept { return domain_; }
 
     /// @brief The space of the residual.
-    [[nodiscard]] const MultiSpacePtr& range() const noexcept { return F_->ranges(); }
+    [[nodiscard]] const MultiSpacePtr& range() const noexcept { return range_; }
 
-    /// @brief The operator \f$F\f$ (NonlinearOperator and LinearOperator problems hold it as a ComposedOperator).
+    /**
+     * @brief The operator \f$F\f$ as a ComposedOperator (problems on forms
+     *        hold NonlinearOperator%s and LinearOperator%s as one), or null
+     *        for a NonlinearOperator problem on multi-forms or without
+     *        linearizations.
+     */
     [[nodiscard]] const ComposedPtr& op() const noexcept { return F_; }
+
+    /// @brief The operator \f$F\f$ as a NonlinearOperator on multi-forms, for every problem.
+    [[nodiscard]] const NonlinearPtr& residual_operator() const noexcept { return G_; }
 
     /// @brief True when the problem was built on single forms (its solution is a Form).
     [[nodiscard]] bool is_single() const noexcept { return single_; }
@@ -138,7 +159,8 @@ public:
     /**
      * @brief How the solver uses the Jacobian.
      * @throws TypeError for JacobianMode::Exact or JacobianMode::ExactMatrixFree
-     *         when \f$F\f$ has no exact Jacobian.
+     *         when \f$F\f$ has no exact Jacobian, and for
+     *         JacobianMode::Approximate when it has no linearization.
      */
     void set_jacobian(JacobianMode mode);
 
@@ -227,7 +249,8 @@ public:
     /**
      * @brief The Jacobian \f$\sigma S + \tau\, DF(x)\f$ at @p x (held by
      *        reference, so it follows later changes of @p x).
-     * @throws TypeError with Linearization::Exact if \f$F\f$ has no exact Jacobian.
+     * @throws TypeError with Linearization::Exact if \f$F\f$ has no exact
+     *         Jacobian, and with the other kinds if it has no linearization.
      */
     [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
 
@@ -250,6 +273,8 @@ private:
     NonlinearProblem() : coeffs_(std::make_shared<Coefficients>()) {}
 
     ComposedPtr F_;
+    NonlinearPtr G_;
+    MultiSpacePtr domain_, range_;
     MultiOpPtr S_, precond_;
     PreconditionerBuilder precond_builder_;
     SchurBuilder schur_;

@@ -141,6 +141,22 @@ public:
     [[nodiscard]] static LinearProblemPtr create(ComposedPtr G, const Form& b);
 
     /**
+     * @brief \f$G(x) = b\f$ for a NonlinearOperator whose declared
+     *        NonlinearOperator::structure() is Linear or Affine, on
+     *        multi-forms of its domains() and ranges().
+     *
+     * The operator of the problem is its exact Jacobian (taken at zero; it
+     * does not depend on the point), and for an affine \f$G\f$ the solver
+     * moves \f$G(0)\f$ to the right-hand side.
+     * @throws TypeError for other structures, without an exact Jacobian, or
+     *         for a non-square system.
+     */
+    [[nodiscard]] static LinearProblemPtr create(NonlinearPtr G, const MultiForm& b);
+
+    /// @brief As create(NonlinearPtr, const MultiForm&) for an operator on forms (or on one-component multi-forms).
+    [[nodiscard]] static LinearProblemPtr create(NonlinearPtr G, const Form& b);
+
+    /**
      * @brief The problem \f$x = b\f$ on @p space, for explicit time stepping.
      *
      * LinearSolver::solve() copies the right-hand side into the solution and
@@ -176,8 +192,14 @@ public:
     /// @brief The (linear part of the) operator as a block operator; 1x1 for single-form problems.
     [[nodiscard]] const MultiOpPtr& op() const noexcept { return op_; }
 
-    /// @brief The composed operator the problem was built from, or null.
+    /// @brief The affine composed operator the problem was built from, or null (null for a linear one, held by op()).
     [[nodiscard]] const ComposedPtr& composed() const noexcept { return composed_; }
+
+    /// @brief The NonlinearOperator the problem was built from, or null.
+    [[nodiscard]] const NonlinearPtr& residual_operator() const noexcept { return residual_; }
+
+    /// @brief True when the operator is affine: apply_full() adds a constant part that the solver moves to the right-hand side.
+    [[nodiscard]] bool has_constant_part() const noexcept { return composed_ || affine_; }
 
     /**
      * @brief The operator assembled for the preconditioner (`Pmat`) instead of \f$A\f$.
@@ -252,11 +274,13 @@ private:
     MultiSpacePtr domain_, range_;
     MultiOpPtr op_, precond_;
     ComposedPtr composed_;
+    NonlinearPtr residual_;
     std::unique_ptr<MultiForm> rhs_, zero_;
     NullSpace null_, tnull_;
     OpPtr schur_;
     bool single_ = false;
     bool identity_ = false;
+    bool affine_ = false;
 };
 
 /// @brief How LinearSolver solves.
