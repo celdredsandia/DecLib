@@ -15,7 +15,7 @@ a time on Chris's go.
 **Status: finished** (2026-12-12). Every step of section M is done: offset
 references (#101), ratio references and supplied faces (#112), centered
 faces of order 4 and 6 (#114), limiters with a reference (#121), mapped
-grids (#124) and limiters on block stencils (step 5b), exact Jacobians and
+grids (#124) and limiters on block stencils (#130), exact Jacobians and
 the one-pass kernel (#127), and the conclusions (step 6b: "Choosing a
 reference" in `docs/user-guide/products.rst`, `FINDINGS.md` section 8).
 What stays open is in `TODO.md`.
@@ -673,7 +673,7 @@ adds its results to `FINDINGS.md`:
    ratio reference balances a stratified atmosphere over a mountain to
    round-off for every rule, with or without the carrier. **The ratio
    form on block stencils** (step 5b) done after step 7a of the extrusion
-   plan landed (pull request to follow, stacked on #127): unbounded ratio
+   plan landed (pull request #130): unbounded ratio
    references already ran on blocks; the limiters with a reference
    (`FaceBound::Positive` with an offset reference, bounded ratio
    references) now run in the block kernel on `Block`, `Directional` and
@@ -699,7 +699,7 @@ adds its results to `FINDINGS.md`:
    passes 1.7-2.0); Newton with a reference takes 2.3-8 iterations per
    implicit step where Picard takes 3.2-24.5, and the reference itself
    cuts Picard's iterations by 10-39%. **The conclusions done** (step
-   6b, pull request to follow, stacked on step 5b's): "Choosing a
+   6b, pull request #131): "Choosing a
    reference" in `products.rst` (recommendations by situation with the
    measured numbers), `FINDINGS.md` section 8, a pointer from the theory
    page, and `TODO.md` narrowed to what stays open. No default changed:
