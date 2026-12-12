@@ -158,15 +158,17 @@ Implemented and tested on CPU (OpenMP backend):
   compatibility exact), and a shallow water example.
 - The extrusion interior product of Mullen et al. (2011) with centered
   (order 2, 4 or 6, bilinear), upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
-  `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,
-  domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
-  WENO-CU6, TENO5 to TENO8 with sharp, smooth or adaptive cutoffs, the
-  adaptive-order WENO-AO(5,3), CWENO-Z, WENO-ZQ and 1D multi-resolution WENO,
-  limiters (TVD limited linear with minmod, van Leer, MC, Koren and superbee
+  `ReconstructionOptions` (order 3, 5 or 7; Z (default), Jiang–Shu and Z+ weights,
+  domain-mean or fixed epsilon, by default the one each rule keeps its order
+  with; precomputed tables on irregular wall cells),
+  WENO-CU6, TENO5, TENO6 and TENO8 with sharp, smooth or adaptive cutoffs, the
+  adaptive-order WENO-AO(5,3) and CWENO-Z,
+  limiters (TVD limited linear with MC, Koren and superbee
   slopes, MP5, extremum-preserving PPM, and the monotonicity-preserving clip
   after any WENO, TENO or adaptive-order rule), THINC-BVD (the face values
   of the THINC function where they give the smaller boundary variation)
-  after any of those rules up to order 6, its
+  after any of those rules up to order 6, recommendations by use from a
+  comparison study (`tools/studies/extrusion-reconstructions/`), its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
@@ -183,7 +185,7 @@ Implemented and tested on CPU (OpenMP backend):
   5^n cells with the multi-resolution WENO of Zhu and Shu, or with the
   directional candidates of Dumbser and Käser, or with sector (corner-block)
   candidates; Jiang–Shu, Z and TENO weights on all three; limited linear
-  blocks with Barth–Jespersen, Venkatakrishnan or MLP limiters; face bounds,
+  blocks with the Barth–Jespersen limiter; face bounds,
   mixing ratios and smooth upwind switches work on them). Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles

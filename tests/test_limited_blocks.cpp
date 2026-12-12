@@ -1,9 +1,10 @@
 // The limited linear reconstruction on block stencils
 // (Reconstruction::Limited on ExtrusionStencil::Block, BlockLimiter):
 // names and validation, linear data reproduced, second order on smooth
-// data, face values in the range of the block (Barth-Jespersen) or of the
-// vertex cells (MLP), scale invariance and the uniform ratio under global
-// ratio bounds, the frozen linearizations and the contracts.
+// data, face values in the range of the block, scale invariance and the
+// uniform ratio under global ratio bounds, the frozen linearizations and
+// the contracts. (The Venkatakrishnan and MLP block limiters were removed:
+// FINDINGS.md section 9.2.)
 #include "common.hpp"
 #include "operator_contract.hpp"
 
@@ -11,10 +12,9 @@ using namespace declib;
 
 namespace {
 
-const BlockLimiter limiters[] = {BlockLimiter::BarthJespersen, BlockLimiter::Venkatakrishnan,
-                                 BlockLimiter::MultiDimensional};
+const BlockLimiter limiters[] = {BlockLimiter::BarthJespersen};
 
-std::shared_ptr<const ExtrusionScheme> limited(BlockLimiter l, int velocity_order = 2, Real k = 1,
+std::shared_ptr<const ExtrusionScheme> limited(BlockLimiter l, int velocity_order = 2,
                                                FaceBound bound = FaceBound::None,
                                                RatioBounds ratio = RatioBounds::Local)
 {
@@ -22,7 +22,6 @@ std::shared_ptr<const ExtrusionScheme> limited(BlockLimiter l, int velocity_orde
     o.reconstruction = Reconstruction::Limited;
     o.stencil = ExtrusionStencil::Block;
     o.recon.block_limiter = l;
-    o.recon.venkatakrishnan_k = k;
     o.velocity_order = velocity_order;
     o.bound = bound;
     o.ratio_bounds = ratio;
@@ -50,10 +49,8 @@ void step_density(std::span<const Real> x, std::span<Scalar> o)
 TEST(LimitedBlocks, NamesAndValidation)
 {
     EXPECT_EQ(limited(BlockLimiter::BarthJespersen)->name(), "extrusion-limited-barth-jespersen-block");
-    EXPECT_EQ(limited(BlockLimiter::Venkatakrishnan, 2, 0.5)->name(),
-              "extrusion-limited-venkatakrishnan-k0.5-block");
-    EXPECT_EQ(limited(BlockLimiter::MultiDimensional, 4)->name(), "extrusion-limited-mlp-u4-block");
-    EXPECT_EQ(limited(BlockLimiter::MultiDimensional)->stencil_width(), 2);
+    EXPECT_EQ(limited(BlockLimiter::BarthJespersen, 4)->name(), "extrusion-limited-barth-jespersen-u4-block");
+    EXPECT_EQ(limited(BlockLimiter::BarthJespersen)->stencil_width(), 2);
     ExtrusionScheme::Options o;
     o.reconstruction = Reconstruction::Limited;
     // No directional or sector candidates, no MP5 or PPM on blocks.
@@ -67,18 +64,10 @@ TEST(LimitedBlocks, NamesAndValidation)
         EXPECT_THROW((void)ExtrusionScheme::create(o), TypeError);
     }
     o.reconstruction = Reconstruction::Limited;
-    o.recon.limiter = SlopeLimiter::Minmod; // the pencil limiter
+    o.recon.limiter = SlopeLimiter::Superbee; // the pencil limiter
     EXPECT_THROW((void)ExtrusionScheme::create(o), Error);
     o.recon.limiter = SlopeLimiter::MonotonizedCentral;
-    o.recon.venkatakrishnan_k = 2; // Venkatakrishnan only
-    EXPECT_THROW((void)ExtrusionScheme::create(o), Error);
-    o.recon.block_limiter = BlockLimiter::Venkatakrishnan;
     EXPECT_NO_THROW((void)ExtrusionScheme::create(o));
-    o.recon.venkatakrishnan_k = 0;
-    EXPECT_THROW((void)ExtrusionScheme::create(o), Error);
-    o.recon.venkatakrishnan_k = 1;
-    o.stencil = ExtrusionStencil::Pencil; // block limiters on pencils
-    EXPECT_THROW((void)ExtrusionScheme::create(o), Error);
 }
 
 TEST(LimitedBlocks, LinearDataAreReproduced)
@@ -146,9 +135,8 @@ TEST(LimitedBlocks, SecondOrderOnSmoothData)
 
 TEST(LimitedBlocks, FaceValuesStayInRange)
 {
-    // A square of ones on zero swept diagonally: Barth-Jespersen and MLP
-    // keep every face value in [0, 1] (in the upwind range, times the
-    // velocity), Venkatakrishnan within a few percent.
+    // A square of ones on zero swept diagonally: Barth-Jespersen keeps
+    // every face value in [0, 1] (in the upwind range, times the velocity).
     for (int n = 2; n <= 3; ++n)
         for (BlockLimiter l : limiters) {
             const auto s = limited(l);
@@ -168,7 +156,7 @@ TEST(LimitedBlocks, FaceValuesStayInRange)
             PetscReal lo, ulo;
             VecMin(got.global_vec(), nullptr, &lo);
             VecMin(up.global_vec(), nullptr, &ulo);
-            const Real tol = l == BlockLimiter::Venkatakrishnan ? Real(0.05) : Real(1e-12);
+            const Real tol = 1e-12;
             EXPECT_LT(got.norm_max(), (1 + tol) * top) << n << "D " << s->name();
             EXPECT_GT(lo, ulo - tol * top) << n << "D " << s->name();
         }
@@ -176,8 +164,7 @@ TEST(LimitedBlocks, FaceValuesStayInRange)
 
 TEST(LimitedBlocks, ScaleInvariantAndUniformRatio)
 {
-    // phi depends on ratios of increments (and Venkatakrishnan's epsilon
-    // on the domain-mean scale), so i_X (c a) = c i_X a, and a uniform ratio
+    // phi depends on ratios of increments, so i_X (c a) = c i_X a, and a uniform ratio
     // under global ratio bounds is transported exactly next to vacuum.
     const auto M = test::make_manifold(2, 24, true, GridMapping::twisted_on_primal(), 1, PETSC_COMM_WORLD, 4);
     const auto XS = M->space(1, Orientation::Twisted);
@@ -196,7 +183,7 @@ TEST(LimitedBlocks, ScaleInvariantAndUniformRatio)
             EXPECT_LT(test::diff_max(got, want), 1e-12 * want.norm_max()) << s->name() << " c=" << c;
         }
         for (int vo : {2, 4}) {
-            const auto sc = limited(l, vo, 1, FaceBound::Positive, RatioBounds::Global);
+            const auto sc = limited(l, vo, FaceBound::Positive, RatioBounds::Global);
             Form q = rho.copy();
             q.scale(3.7);
             LieOptions lo;

@@ -672,17 +672,53 @@ def test_weno_family(order):
         dl.ReconstructionOptions(9)
     # On blocks the family has the Jiang-Shu and Z rules (orders 3 and 5) only.
     with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.MAPPED),
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z_PLUS),
                            stencil=dl.ExtrusionStencil.BLOCK)
 
 
-@pytest.mark.parametrize("weights", ["MAPPED", "Z", "Z_PLUS"])
+def test_automatic_epsilon():
+    # EpsilonScale.AUTO (the default) mirrors declib::resolved_epsilon_scale: the fixed epsilon for Z of
+    # order 5 and 7, WENO-CU6, TENO and the adaptive-order family (also on directional and sector
+    # candidates), the domain mean for Jiang-Shu, Z+, order 3, blocks and the presets.
+    R, W, E, S = dl.Reconstruction, dl.WenoWeights, dl.EpsilonScale, dl.ExtrusionStencil
+    o = dl.ReconstructionOptions()
+    assert o.weights == W.Z and o.epsilon_scale == E.AUTO
+    assert o.resolved_epsilon_scale(R.WENO) == E.FIXED
+    assert dl.ReconstructionOptions(7).resolved_epsilon_scale(R.WENO) == E.FIXED
+    assert dl.ReconstructionOptions(6, W.CENTRAL_UPWIND).resolved_epsilon_scale(R.WENO) == E.FIXED
+    assert dl.ReconstructionOptions(5, W.JIANG_SHU).resolved_epsilon_scale(R.WENO) == E.DOMAIN_MEAN
+    assert dl.ReconstructionOptions(5, W.Z_PLUS).resolved_epsilon_scale(R.WENO) == E.DOMAIN_MEAN
+    assert dl.ReconstructionOptions(3).resolved_epsilon_scale(R.WENO) == E.DOMAIN_MEAN
+    assert o.resolved_epsilon_scale(R.TENO) == E.FIXED
+    assert o.resolved_epsilon_scale(R.ADAPTIVE_ORDER) == E.FIXED
+    assert o.resolved_epsilon_scale(R.WENO, S.BLOCK) == E.DOMAIN_MEAN
+    assert o.resolved_epsilon_scale(R.WENO, S.DIRECTIONAL) == E.FIXED
+    assert o.resolved_epsilon_scale(R.TENO, S.SECTOR) == E.FIXED
+    assert o.resolved_epsilon_scale(R.WENO5) == E.DOMAIN_MEAN
+    assert dl.ReconstructionOptions(5, epsilon_scale=E.DOMAIN_MEAN).resolved_epsilon_scale(R.TENO) == E.DOMAIN_MEAN
+    # Names show the epsilon where it differs from the automatic one (as the C++ names).
+    for recon, name in ((dl.ReconstructionOptions(), "extrusion-weno5-z"),
+                        (dl.ReconstructionOptions(epsilon_scale=E.DOMAIN_MEAN), "extrusion-weno5-z-dm"),
+                        (dl.ReconstructionOptions(fixed_epsilon=1e-30), "extrusion-weno5-z-eps1e-30"),
+                        (dl.ReconstructionOptions(5, W.JIANG_SHU, epsilon_scale=E.FIXED),
+                         "extrusion-weno5-jiang-shu-eps1e-40"),
+                        (dl.ReconstructionOptions(5, W.JIANG_SHU), "extrusion-weno5-jiang-shu")):
+        s = dl.ExtrusionScheme(R.WENO, recon=recon)
+        assert s.name == name
+    assert dl.ExtrusionScheme(R.WENO, recon=dl.ReconstructionOptions()).is_differentiable_in_form
+    assert not dl.ExtrusionScheme(R.WENO, recon=dl.ReconstructionOptions(
+        epsilon_scale=E.DOMAIN_MEAN)).is_differentiable_in_form
+
+
+@pytest.mark.parametrize("weights", ["Z", "Z_PLUS"])
 def test_weno_weight_rules(weights):
     # The weight rules reproduce linear data with inflow values from the same function, keep the
-    # scale invariance of the domain-mean epsilon, and carry their parameters into the name.
+    # scale invariance of the domain-mean epsilon, and carry their parameters into the name (Z
+    # takes the fixed epsilon by default, so its domain mean is named).
     w = getattr(dl.WenoWeights, weights)
-    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, w))
-    assert s.name == "extrusion-weno5-" + w.value.replace("_", "-")
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                           recon=dl.ReconstructionOptions(5, w, epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN))
+    assert s.name == "extrusion-weno5-" + w.value.replace("_", "-") + ("-dm" if w == dl.WenoWeights.Z else "")
     topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     XS = M.space(0, dl.Orientation.TWISTED)
@@ -715,18 +751,21 @@ def test_weno_weight_rules(weights):
 def test_teno_and_cu6(variant):
     # TENO and WENO-CU6 reproduce quadratics with inflow values from the same function (falling
     # back to the WENO family near the walls), keep the scale invariance of the domain-mean
-    # epsilon, carry their options into the name and the stencil width, and check them.
+    # epsilon, carry their options into the name and the stencil width, and check them. (Their
+    # default is the fixed epsilon, so the domain mean is named.)
+    dm = dl.EpsilonScale.DOMAIN_MEAN
     if variant == "cu6":
         s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
-                               recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
-        name, width = "extrusion-weno6-central-upwind", 3
+                               recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND, epsilon_scale=dm))
+        name, width = "extrusion-weno6-central-upwind-dm", 3
     else:
         order = int(variant[4])
         r = dl.ReconstructionOptions(order, teno_cutoff_kind=dl.TenoCutoff.SMOOTH if "smooth" in variant
-                                     else dl.TenoCutoff.SHARP, adaptive_cutoff="adaptive" in variant)
+                                     else dl.TenoCutoff.SHARP, adaptive_cutoff="adaptive" in variant,
+                                     epsilon_scale=dm)
         s = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r)
         name = f"extrusion-teno{order}" + ("-smooth" if "smooth" in variant else "") + (
-            "-adaptive" if "adaptive" in variant else "")
+            "-adaptive" if "adaptive" in variant else "") + "-dm"
         width = 4 if order == 8 else 3
     assert s.name == name
     assert s.stencil_width == width
@@ -762,26 +801,31 @@ def test_teno_and_cu6(variant):
         dl.ExtrusionScheme(dl.Reconstruction.WENO,
                            recon=dl.ReconstructionOptions(5, teno_cutoff_kind=dl.TenoCutoff.SMOOTH))
     r = dl.ReconstructionOptions(8, teno_cutoff=1e-6, gamma_power=4.0, epsilon_scale=dl.EpsilonScale.FIXED)
-    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4-eps1e-40"
+    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4"
+    r = dl.ReconstructionOptions(8, fixed_epsilon=1e-30)
+    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-eps1e-30"
+    # TENO7 was removed (FINDINGS.md section 9.2), and TENO has its own weights.
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(7))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z_PLUS))
 
 
-@pytest.mark.parametrize("variant", ["weno_ao", "cweno_z", "weno_zq", "multi_resolution", "weno7_z", "teno7"])
+@pytest.mark.parametrize("variant", ["weno_ao", "cweno_z", "weno7_z"])
 def test_adaptive_order(variant):
-    # The adaptive-order family (WENO-AO, CWENO-Z, WENO-ZQ, multi-resolution WENO) and the order-7
-    # schemes reproduce the polynomials of their candidates with inflow values from the same
-    # function (falling back to the WENO family near the walls), carry their options into the name
-    # and the stencil width, and check them.
-    if variant in ("weno7_z", "teno7"):
-        family = dl.Reconstruction.WENO if variant == "weno7_z" else dl.Reconstruction.TENO
-        r = dl.ReconstructionOptions(7, dl.WenoWeights.Z if variant == "weno7_z" else dl.WenoWeights.JIANG_SHU)
-        name, width, degree = ("extrusion-weno7-z" if variant == "weno7_z" else "extrusion-teno7"), 4, 3
+    # The adaptive-order family (WENO-AO, CWENO-Z) and WENO7 reproduce the polynomials of their
+    # candidates with inflow values from the same function (falling back to the WENO family near
+    # the walls), carry their options into the name and the stencil width, and check them.
+    if variant == "weno7_z":
+        family = dl.Reconstruction.WENO
+        r = dl.ReconstructionOptions(7, dl.WenoWeights.Z)
+        name, width, degree = "extrusion-weno7-z", 4, 3
     else:
         family = dl.Reconstruction.ADAPTIVE_ORDER
         scheme = dl.AdaptiveOrderScheme(variant)
         r = dl.ReconstructionOptions(5, adaptive=scheme)
-        name = {"weno_ao": "extrusion-weno-ao5", "cweno_z": "extrusion-cweno-z5", "weno_zq": "extrusion-weno-zq5",
-                "multi_resolution": "extrusion-mr-weno5"}[variant]
-        width, degree = 3, {"weno_ao": 2, "cweno_z": 2, "weno_zq": 1, "multi_resolution": 0}[variant]
+        name = {"weno_ao": "extrusion-weno-ao5", "cweno_z": "extrusion-cweno-z5"}[variant]
+        width, degree = 3, 2
     s = dl.ExtrusionScheme(family, recon=r)
     assert s.name == name
     assert s.stencil_width == width
@@ -812,12 +856,12 @@ def test_adaptive_order(variant):
     hi = dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO, linear_weight_high=0.9,
                                   linear_weight_low=0.8)
     assert dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER, recon=hi).name == "extrusion-weno-ao5-hi0.9-lo0.8"
-    with pytest.raises(ValueError):
-        dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER, recon=dl.ReconstructionOptions(
-            5, adaptive=dl.AdaptiveOrderScheme.MULTI_RESOLUTION, linear_weight_high=0.9))
+    with pytest.raises(ValueError):  # own weights: only the default (or Jiang-Shu)
+        dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER,
+                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z_PLUS))
 
 
-@pytest.mark.parametrize("variant", ["minmod", "van_leer", "mc", "koren", "superbee", "mp5", "ppm", "weno5_mp"])
+@pytest.mark.parametrize("variant", ["mc", "koren", "superbee", "mp5", "ppm", "weno5_mp"])
 def test_limited_reconstructions(variant):
     # The TVD limiters, MP5, PPM and the MP clip after a family reproduce lines with inflow values
     # from the same line (one-sided slopes and the WENO5 fallback next to the walls), carry their
@@ -855,7 +899,7 @@ def test_limited_reconstructions(variant):
     with pytest.raises(ValueError):
         dl.ExtrusionScheme(dl.Reconstruction.PPM, recon=dl.ReconstructionOptions(mp_alpha=2.0))
     with pytest.raises(ValueError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.MINMOD))
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.SUPERBEE))
     with pytest.raises(ValueError):
         dl.ReconstructionOptions(mp_alpha=0.0)
     with pytest.raises(TypeError):
@@ -921,6 +965,19 @@ def test_bvd(variant):
         dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(bvd=True))
     with pytest.raises(ValueError):
         dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z, bvd=True))
+    # Order 5 and up on the domain-mean epsilon blows up with BVD unless the MP clip runs first;
+    # order 3 (which takes the domain mean) is fine.
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU,
+                                                                                  bvd=True))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(
+            5, epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN, bvd=True))
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+        5, dl.WenoWeights.JIANG_SHU, bvd=True, monotonicity_preserving=True)).name == \
+        "extrusion-weno5-jiang-shu-mp-bvd"
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(3, bvd=True)).name == \
+        "extrusion-weno3-z-bvd"
     with pytest.raises(TypeError):
         dl.ExtrusionScheme(dl.Reconstruction.MP5, stencil=dl.ExtrusionStencil.BLOCK,
                            recon=dl.ReconstructionOptions(bvd=True))
@@ -984,8 +1041,10 @@ def test_block_weight_rules(stencil):
                            recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED))
     t = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=st,
                            recon=dl.ReconstructionOptions(5, epsilon_scale=dl.EpsilonScale.FIXED))
-    assert z.name == "extrusion-weno5-z-eps1e-40-" + stencil.lower()
-    assert t.name == "extrusion-teno5-eps1e-40-" + stencil.lower()
+    # The fixed epsilon is the automatic one on directional and sector candidates, not on blocks.
+    eps = "eps1e-40-" if stencil == "BLOCK" else ""
+    assert z.name == "extrusion-weno5-z-" + eps + stencil.lower()
+    assert t.name == "extrusion-teno5-" + eps + stencil.lower()
     topo = dl.StagTopology((16, 16), boundary=dl.Boundary.PERIODIC, stencil_width=5)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0 - y, 0.5 + x],
@@ -1003,15 +1062,16 @@ def test_block_weight_rules(stencil):
         e = ip.linearization(X, a)(a)
         e -= c
         assert e.norm("max") < 1e-11
-    for order in (6, 7):
+    for order in (6, 8):
         with pytest.raises(TypeError):
             dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(order), stencil=st)
 
 
-@pytest.mark.parametrize("limiter", ["BARTH_JESPERSEN", "VENKATAKRISHNAN", "MULTI_DIMENSIONAL"])
+@pytest.mark.parametrize("limiter", ["BARTH_JESPERSEN"])
 def test_limited_blocks(limiter):
     # The limited linear reconstruction on blocks: second order on smooth data, face values of a square in
-    # the upwind range (Barth-Jespersen, MLP), the frozen linearization reproduces apply.
+    # the upwind range, the frozen linearization reproduces apply. (The Venkatakrishnan and MLP block
+    # limiters were removed: FINDINGS.md section 9.2.)
     lim = getattr(dl.BlockLimiter, limiter)
     s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK,
                            recon=dl.ReconstructionOptions(block_limiter=lim))
@@ -1039,13 +1099,9 @@ def test_limited_blocks(limiter):
     sq = V.from_function(lambda x, y: 1.0 if 0.3 < x < 0.7 and 0.25 < y < 0.65 else 0.0, order=2)
     f = ip(X, sq)
     up = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))(X, sq)
-    if lim != dl.BlockLimiter.VENKATAKRISHNAN:
-        assert f.norm("max") <= up.norm("max") * (1 + 1e-12)
+    assert f.norm("max") <= up.norm("max") * (1 + 1e-12)
     with pytest.raises(TypeError):
         dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.DIRECTIONAL)
-    if lim != dl.BlockLimiter.BARTH_JESPERSEN:  # the block limiters on pencils
-        with pytest.raises(ValueError):
-            dl.ExtrusionScheme(dl.Reconstruction.LIMITED, recon=dl.ReconstructionOptions(block_limiter=lim))
 
 def test_vector_field_representations():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)

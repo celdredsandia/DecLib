@@ -651,9 +651,9 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
     else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0 || s.rfind("ao:", 0) == 0) {
         // "weno:<order>:<weights>[:<option>...]" (the WENO family), "teno:<order>[:<option>...]" or
-        // "ao:<scheme>[:<option>...]" (the adaptive-order family: weno_ao, cweno_z, weno_zq,
-        // multi_resolution), options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive, hi=, lo=, mp, alpha= and eps=
-        // (EpsilonScale::Fixed).
+        // "ao:<scheme>[:<option>...]" (the adaptive-order family: weno_ao, cweno_z), options p=, lambda=, c=, q=,
+        // ct=, s=, smooth, adaptive, hi=, lo=, mp, alpha=, bvd, beta=, eps= (EpsilonScale::Fixed) and dm
+        // (EpsilonScale::DomainMean); without eps= or dm, EpsilonScale::Auto.
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
@@ -668,8 +668,6 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             const std::string& a = parts[1];
             if (a == "weno_ao") o.recon.adaptive = AdaptiveOrderScheme::WenoAO;
             else if (a == "cweno_z") o.recon.adaptive = AdaptiveOrderScheme::CentralWenoZ;
-            else if (a == "weno_zq") o.recon.adaptive = AdaptiveOrderScheme::WenoZQ;
-            else if (a == "multi_resolution") o.recon.adaptive = AdaptiveOrderScheme::MultiResolution;
             else throw py::value_error("unknown adaptive-order scheme " + a);
         }
         else o.recon.order = std::stoi(parts[1]);
@@ -677,7 +675,6 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             first = 3;
             const std::string& w = parts[2];
             if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
-            else if (w == "mapped") o.recon.weights = WenoWeights::Mapped;
             else if (w == "z") o.recon.weights = WenoWeights::Z;
             else if (w == "z_plus") o.recon.weights = WenoWeights::ZPlus;
             else if (w == "central_upwind") o.recon.weights = WenoWeights::CentralUpwind;
@@ -705,12 +702,13 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
             }
+            else if (key == "dm") o.recon.epsilon_scale = EpsilonScale::DomainMean;
             else throw py::value_error("unknown reconstruction family option " + parts[i]);
         }
     }
     else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm" || s.rfind("ppm:", 0) == 0) {
-        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee; on blocks barth_jespersen,
-        // venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
+        // "limited:<limiter>" (mc, koren, superbee; on blocks barth_jespersen), "mp5[:alpha=<alpha>]" or "ppm",
+        // each with ":bvd" and ":beta=<beta>".
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
@@ -723,20 +721,15 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             if (parts.size() < 2) throw py::value_error("bad limited reconstruction spec " + s);
             const std::string& l = parts[1];
             o.reconstruction = Reconstruction::Limited;
-            if (l == "minmod") o.recon.limiter = SlopeLimiter::Minmod;
-            else if (l == "van_leer") o.recon.limiter = SlopeLimiter::VanLeer;
-            else if (l == "mc") o.recon.limiter = SlopeLimiter::MonotonizedCentral;
+            if (l == "mc") o.recon.limiter = SlopeLimiter::MonotonizedCentral;
             else if (l == "koren") o.recon.limiter = SlopeLimiter::Koren;
             else if (l == "superbee") o.recon.limiter = SlopeLimiter::Superbee;
             else if (l == "barth_jespersen") o.recon.block_limiter = BlockLimiter::BarthJespersen;
-            else if (l == "venkatakrishnan") o.recon.block_limiter = BlockLimiter::Venkatakrishnan;
-            else if (l == "mlp") o.recon.block_limiter = BlockLimiter::MultiDimensional;
             else throw py::value_error("unknown slope limiter " + l);
         }
         else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
         for (std::size_t i = first; i < parts.size(); ++i) {
             if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
-            else if (parts[i].rfind("k=", 0) == 0) o.recon.venkatakrishnan_k = std::stod(parts[i].substr(2));
             else if (parts[i] == "bvd") o.recon.bvd = true;
             else if (parts[i].rfind("beta=", 0) == 0) o.recon.thinc_beta = std::stod(parts[i].substr(5));
             else throw py::value_error("unknown limited reconstruction option " + parts[i]);

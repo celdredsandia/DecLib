@@ -13,6 +13,24 @@
 
 namespace declib {
 
+EpsilonScale resolved_epsilon_scale(Reconstruction reconstruction, const ReconstructionOptions& options,
+                                    ExtrusionStencil stencil) noexcept
+{
+    if (options.epsilon_scale != EpsilonScale::Auto) return options.epsilon_scale;
+    // Where the study measured the fixed epsilon best (FINDINGS.md sections 2-4, 7b, 9): the rules that keep
+    // their order at critical points with it, on pencils and on the directional and sector candidates.
+    if (stencil == ExtrusionStencil::Block || options.order == 3) return EpsilonScale::DomainMean;
+    switch (reconstruction) {
+    case Reconstruction::WENO:
+        return options.weights == WenoWeights::Z || options.weights == WenoWeights::CentralUpwind
+                   ? EpsilonScale::Fixed
+                   : EpsilonScale::DomainMean;
+    case Reconstruction::TENO:
+    case Reconstruction::AdaptiveOrder: return EpsilonScale::Fixed;
+    default: return EpsilonScale::DomainMean;
+    }
+}
+
 namespace {
 
 int recon_kind(const InteriorScheme& s)
@@ -54,8 +72,6 @@ bool is_limited(Reconstruction r)
 int slope_limiter(SlopeLimiter l)
 {
     switch (l) {
-    case SlopeLimiter::Minmod: return detail::SlopeMinmod;
-    case SlopeLimiter::VanLeer: return detail::SlopeVanLeer;
     case SlopeLimiter::MonotonizedCentral: return detail::SlopeMC;
     case SlopeLimiter::Koren: return detail::SlopeKoren;
     case SlopeLimiter::Superbee: return detail::SlopeSuperbee;
@@ -63,14 +79,11 @@ int slope_limiter(SlopeLimiter l)
     return detail::SlopeMC;
 }
 
-// The published C_T of TENO by order (order 7: that of order 6).
-Real teno_default_cutoff(int order) { return order == 5 ? 1e-5 : order <= 7 ? 1e-7 : 1e-8; }
+// The published C_T of TENO by order.
+Real teno_default_cutoff(int order) { return order == 5 ? 1e-5 : order == 6 ? 1e-7 : 1e-8; }
 
 // The published linear weights gamma_Hi and gamma_Lo of the adaptive-order schemes.
-Real ao_default_high(AdaptiveOrderScheme a)
-{
-    return a == AdaptiveOrderScheme::WenoAO ? 0.85 : a == AdaptiveOrderScheme::CentralWenoZ ? 0.75 : 0.98;
-}
+Real ao_default_high(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.75; }
 Real ao_default_low(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.5; }
 
 detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r,
@@ -83,26 +96,24 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
     case IndicatorSpace::Reference: w.indicators = detail::IndicatorReference; break;
     case IndicatorSpace::Physical: w.indicators = detail::IndicatorPhysical; break;
     }
-    switch (r.weights) {
+    // The presets (WENO3, WENO5, the WENO5 fallback of MP5 and PPM) keep Jiang and Shu's weights whatever
+    // ReconstructionOptions::weights says; the candidate-set and adaptive-order rules have their own.
+    switch (kind == Reconstruction::WENO ? r.weights : WenoWeights::JiangShu) {
     case WenoWeights::JiangShu: w.rule = detail::WeightsJiangShu; break;
-    case WenoWeights::Mapped: w.rule = detail::WeightsMapped; break;
     case WenoWeights::Z: w.rule = detail::WeightsZ; break;
     case WenoWeights::ZPlus: w.rule = detail::WeightsZPlus; break;
     case WenoWeights::CentralUpwind: w.rule = detail::WeightsJiangShu; break;
     }
     w.z_power = r.z_power;
     w.zplus_lambda = r.zplus_lambda;
-    w.eps_fixed = r.epsilon_scale == EpsilonScale::Fixed ? 1 : 0;
+    w.eps_fixed = resolved_epsilon_scale(kind, r, stencil) == EpsilonScale::Fixed ? 1 : 0;
     if (kind == Reconstruction::WENO && r.weights == WenoWeights::CentralUpwind) {
         w.cset = detail::CandCU6;
         w.gam_c = r.gamma_constant > 0 ? r.gamma_constant : Real(20);
         w.gam_q = r.gamma_power > 0 ? r.gamma_power : Real(1);
     }
     if (kind == Reconstruction::TENO) {
-        w.cset = r.order == 5   ? detail::CandTeno5
-                 : r.order == 6 ? detail::CandTeno6
-                 : r.order == 7 ? detail::CandTeno7
-                                : detail::CandTeno8;
+        w.cset = r.order == 5 ? detail::CandTeno5 : r.order == 6 ? detail::CandTeno6 : detail::CandTeno8;
         w.gam_c = r.gamma_constant > 0 ? r.gamma_constant : Real(1);
         w.gam_q = r.gamma_power > 0 ? r.gamma_power : Real(6);
         w.teno_ct = r.teno_cutoff > 0 ? r.teno_cutoff : teno_default_cutoff(r.order);
@@ -114,8 +125,6 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         switch (r.adaptive) {
         case AdaptiveOrderScheme::WenoAO: w.ao = detail::AoWenoAO; break;
         case AdaptiveOrderScheme::CentralWenoZ: w.ao = detail::AoCWenoZ; break;
-        case AdaptiveOrderScheme::WenoZQ: w.ao = detail::AoWenoZQ; break;
-        case AdaptiveOrderScheme::MultiResolution: w.ao = detail::AoMultiResolution; break;
         }
         w.ao_hi = r.linear_weight_high > 0 ? r.linear_weight_high : ao_default_high(r.adaptive);
         w.ao_lo = r.linear_weight_low > 0 ? r.linear_weight_low : ao_default_low(r.adaptive);
@@ -126,9 +135,6 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         w.rule = detail::WeightsTeno;
     }
     w.limiter = slope_limiter(r.limiter);
-    w.block_limiter = r.block_limiter == BlockLimiter::Venkatakrishnan    ? detail::BlockLimVenkatakrishnan
-                      : r.block_limiter == BlockLimiter::MultiDimensional ? detail::BlockLimMlp
-                                                                          : detail::BlockLimBarthJespersen;
     w.mp = is_family(kind) && r.monotonicity_preserving ? 1 : 0;
     w.mp_alpha = r.mp_alpha;
     w.bvd = r.bvd ? 1 : 0;
@@ -585,8 +591,8 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (weno && (r.order == 6) != cu6)
             throw Error("ExtrusionScheme: order 6 of the WENO family is WENO-CU6 (WenoWeights::CentralUpwind), "
                         "which has order 6 only");
-        if (teno && (r.order < 5 || r.order > 8))
-            throw Error("ExtrusionScheme: TENO has orders 5, 6, 7 and 8");
+        if (teno && r.order != 5 && r.order != 6 && r.order != 8)
+            throw Error("ExtrusionScheme: TENO has orders 5, 6 and 8");
         if (ao && r.order != 5) throw Error("ExtrusionScheme: the adaptive-order family has order 5");
         if (options.stencil != ExtrusionStencil::Pencil) {
             // On blocks: WENO of order 3 or 5 with the Jiang-Shu (published block rule) or Z weights, and TENO
@@ -602,9 +608,9 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
             if (r.adaptive_cutoff)
                 throw TypeError("ExtrusionScheme: the adaptive TENO cutoff runs on pencil stencils only");
         }
-        if (!weno && r.weights != WenoWeights::JiangShu)
+        if (!weno && r.weights != WenoWeights::Z && r.weights != WenoWeights::JiangShu)
             throw Error("ExtrusionScheme: TENO and the adaptive-order family have their own weights; leave "
-                        "ReconstructionOptions::weights at JiangShu");
+                        "ReconstructionOptions::weights at its default");
         if (!(r.z_power > 0)) throw Error("ExtrusionScheme: z_power must be positive");
         if (r.z_power != 2 && !(weno && r.weights == WenoWeights::Z) && !cwenoz)
             throw Error("ExtrusionScheme: z_power applies to WenoWeights::Z and AdaptiveOrderScheme::CentralWenoZ only");
@@ -631,9 +637,8 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
             throw Error("ExtrusionScheme: linear_weight_low must be in [0, 1)");
         if (r.adaptive != AdaptiveOrderScheme::WenoAO && !ao)
             throw Error("ExtrusionScheme: ReconstructionOptions::adaptive applies to Reconstruction::AdaptiveOrder only");
-        if (r.linear_weight_high != 0 && (!ao || r.adaptive == AdaptiveOrderScheme::MultiResolution))
-            throw Error("ExtrusionScheme: linear_weight_high applies to the adaptive-order schemes with free linear "
-                        "weights (WenoAO, CentralWenoZ, WenoZQ)");
+        if (r.linear_weight_high != 0 && !ao)
+            throw Error("ExtrusionScheme: linear_weight_high applies to Reconstruction::AdaptiveOrder only");
         if (r.linear_weight_low != 0 && !(ao && (r.adaptive == AdaptiveOrderScheme::WenoAO || cwenoz)))
             throw Error("ExtrusionScheme: linear_weight_low applies to AdaptiveOrderScheme::WenoAO and CentralWenoZ only");
     }
@@ -658,9 +663,6 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (r.block_limiter != BlockLimiter::BarthJespersen && !block_limited)
             throw Error("ExtrusionScheme: ReconstructionOptions::block_limiter applies to Reconstruction::Limited on "
                         "ExtrusionStencil::Block only");
-        if (!(r.venkatakrishnan_k > 0)) throw Error("ExtrusionScheme: venkatakrishnan_k must be positive");
-        if (r.venkatakrishnan_k != 1 && !(block_limited && r.block_limiter == BlockLimiter::Venkatakrishnan))
-            throw Error("ExtrusionScheme: venkatakrishnan_k applies to BlockLimiter::Venkatakrishnan only");
         if (r.bvd && !(is_family(k) || is_limited(k)))
             throw Error("ExtrusionScheme: bvd applies to the WENO, TENO and adaptive-order families and the limited "
                         "reconstructions");
@@ -671,6 +673,11 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (r.thinc_beta != Real(1.6) && !r.bvd) throw Error("ExtrusionScheme: thinc_beta applies to bvd only");
         if (r.bvd && options.stencil != ExtrusionStencil::Pencil)
             throw TypeError("ExtrusionScheme: bvd runs on pencil stencils only");
+        if (r.bvd && is_family(k) && r.order >= 5 && !r.monotonicity_preserving &&
+            resolved_epsilon_scale(k, r, options.stencil) == EpsilonScale::DomainMean)
+            throw Error("ExtrusionScheme: bvd after a rule of order 5 or 6 needs EpsilonScale::Fixed or the MP clip "
+                        "(the THINC values amplify the oscillations the domain-mean epsilon leaves next to "
+                        "discontinuities)");
     }
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
@@ -768,7 +775,6 @@ std::string ExtrusionScheme::name() const
         s += "-weno" + std::to_string(options_.recon.order);
         switch (options_.recon.weights) {
         case WenoWeights::JiangShu: s += "-jiang-shu"; break;
-        case WenoWeights::Mapped: s += "-mapped"; break;
         case WenoWeights::Z: s += "-z"; break;
         case WenoWeights::ZPlus: s += "-z-plus"; break;
         case WenoWeights::CentralUpwind: s += "-central-upwind"; break;
@@ -787,8 +793,6 @@ std::string ExtrusionScheme::name() const
         switch (options_.recon.adaptive) {
         case AdaptiveOrderScheme::WenoAO: s += "-weno-ao5"; break;
         case AdaptiveOrderScheme::CentralWenoZ: s += "-cweno-z5"; break;
-        case AdaptiveOrderScheme::WenoZQ: s += "-weno-zq5"; break;
-        case AdaptiveOrderScheme::MultiResolution: s += "-mr-weno5"; break;
         }
         if (options_.recon.z_power != 2) s += "-p" + name_number(options_.recon.z_power);
         if (options_.recon.linear_weight_high != 0) s += "-hi" + name_number(options_.recon.linear_weight_high);
@@ -796,17 +800,10 @@ std::string ExtrusionScheme::name() const
         break;
     case Reconstruction::Limited:
         if (options_.stencil != ExtrusionStencil::Pencil) {
-            switch (options_.recon.block_limiter) {
-            case BlockLimiter::BarthJespersen: s += "-limited-barth-jespersen"; break;
-            case BlockLimiter::Venkatakrishnan: s += "-limited-venkatakrishnan"; break;
-            case BlockLimiter::MultiDimensional: s += "-limited-mlp"; break;
-            }
-            if (options_.recon.venkatakrishnan_k != 1) s += "-k" + name_number(options_.recon.venkatakrishnan_k);
+            s += "-limited-barth-jespersen";
             break;
         }
         switch (options_.recon.limiter) {
-        case SlopeLimiter::Minmod: s += "-limited-minmod"; break;
-        case SlopeLimiter::VanLeer: s += "-limited-van-leer"; break;
         case SlopeLimiter::MonotonizedCentral: s += "-limited-mc"; break;
         case SlopeLimiter::Koren: s += "-limited-koren"; break;
         case SlopeLimiter::Superbee: s += "-limited-superbee"; break;
@@ -822,8 +819,15 @@ std::string ExtrusionScheme::name() const
     if (is_family(options_.reconstruction)) {
         if (options_.recon.gamma_constant != 0) s += "-c" + name_number(options_.recon.gamma_constant);
         if (options_.recon.gamma_power != 0) s += "-q" + name_number(options_.recon.gamma_power);
-        if (options_.recon.epsilon_scale == EpsilonScale::Fixed)
+        // The epsilon appears when it differs from the rule's automatic choice (EpsilonScale::Auto with the
+        // default fixed_epsilon), so a scheme has one name however its epsilon was asked for.
+        ReconstructionOptions automatic = options_.recon;
+        automatic.epsilon_scale = EpsilonScale::Auto;
+        const EpsilonScale want = resolved_epsilon_scale(options_.reconstruction, automatic, options_.stencil);
+        const EpsilonScale got = resolved_epsilon_scale(options_.reconstruction, options_.recon, options_.stencil);
+        if (got == EpsilonScale::Fixed && (want != EpsilonScale::Fixed || options_.recon.fixed_epsilon != Real(1e-40)))
             s += "-eps" + name_number(options_.recon.fixed_epsilon);
+        if (got == EpsilonScale::DomainMean && want == EpsilonScale::Fixed) s += "-dm";
     }
     if (options_.velocity_order != 2) s += "-u" + std::to_string(options_.velocity_order);
     if (options_.reconstruction != Reconstruction::Centered) {
@@ -861,7 +865,9 @@ bool ExtrusionScheme::is_differentiable_in_form() const noexcept
     if (!is_family(o.reconstruction)) return false; // presets (domain-mean scale) and limiters
     const auto& r = o.recon;
     // The MP clip and the THINC-BVD selection pick branches.
-    if (r.epsilon_scale != EpsilonScale::Fixed || r.monotonicity_preserving || r.bvd) return false;
+    if (resolved_epsilon_scale(o.reconstruction, r, o.stencil) != EpsilonScale::Fixed || r.monotonicity_preserving ||
+        r.bvd)
+        return false;
     if (o.reconstruction == Reconstruction::TENO)
         return r.teno_cutoff_kind == TenoCutoff::Smooth && !r.adaptive_cutoff;
     return true;
@@ -925,11 +931,10 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
     auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_),
         !e ? Real(1)
-        : is_family(e->options().reconstruction) && e->options().recon.epsilon_scale == EpsilonScale::Fixed
+        : is_family(e->options().reconstruction) &&
+                resolved_epsilon_scale(e->options().reconstruction, e->options().recon, e->options().stencil) ==
+                    EpsilonScale::Fixed
             ? e->options().recon.fixed_epsilon
-        : e->options().reconstruction == Reconstruction::Limited && e->options().stencil != ExtrusionStencil::Pencil
-            // Venkatakrishnan's eps^2 = K^3 times the scale of the densities.
-            ? std::pow(e->options().recon.venkatakrishnan_k, Real(3))
             : e->options().weno_epsilon,
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
         e ? e->options().switch_width : Real(0),

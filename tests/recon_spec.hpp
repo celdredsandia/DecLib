@@ -2,19 +2,23 @@
 // extrusion_study): "centered" ("centered4", "centered6" for orders 4 and
 // 6), "upwind", "weno3", "weno5" (the presets),
 // "weno:<order>:<weights>[:<option>...]" (the WENO family; weights
-// jiang_shu, mapped, z, z_plus, central_upwind) or
+// jiang_shu, z, z_plus, central_upwind) or
 // "teno:<order>[:<option>...]" (TENO) or "ao:<scheme>[:<option>...]" (the
-// adaptive-order family: weno_ao, cweno_z, weno_zq, multi_resolution), with
+// adaptive-order family: weno_ao, cweno_z), with
 // the options p=<p>, lambda=<lambda>, c=<C>, q=<q>, ct=<C_T>, s=<steepness>,
 // smooth, adaptive, hi=<gamma_Hi>, lo=<gamma_Lo>, mp (the MP clip),
-// alpha=<alpha>, eps=<epsilon> (EpsilonScale::Fixed), bvd (THINC-BVD) and
+// alpha=<alpha>, eps=<epsilon> (EpsilonScale::Fixed), auto
+// (EpsilonScale::Auto, the library default), bvd (THINC-BVD) and
 // beta=<beta> (the THINC steepness), or the limited reconstructions
-// "limited:<limiter>" (minmod, van_leer, mc, koren, superbee; on blocks
-// barth_jespersen, venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" and
+// "limited:<limiter>" (mc, koren, superbee; on blocks
+// barth_jespersen), "mp5[:alpha=<alpha>]" and
 // "ppm" (each also with :bvd and :beta=<beta>), as in the Python binding,
 // optionally followed by "@<eps>" for the WENO epsilon
 // coefficient (ExtrusionOptions::weno_epsilon, e.g. "weno5@0.1"). A
-// comma-separated list gives several.
+// comma-separated list gives several. Unlike the library, whose default is
+// EpsilonScale::Auto, a family spec without eps= or auto takes the
+// domain-mean epsilon, so that the specs of the recorded study runs keep
+// their meaning.
 #pragma once
 
 #include <sstream>
@@ -50,13 +54,12 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
         }
         const bool teno = parts[0] == "teno", ao = parts[0] == "ao";
         o.reconstruction = teno ? Reconstruction::TENO : ao ? Reconstruction::AdaptiveOrder : Reconstruction::WENO;
+        o.recon.epsilon_scale = declib::EpsilonScale::DomainMean;
         std::size_t first = 2;
         if (ao) {
             const std::string& a = parts.at(1);
             if (a == "weno_ao") o.recon.adaptive = declib::AdaptiveOrderScheme::WenoAO;
             else if (a == "cweno_z") o.recon.adaptive = declib::AdaptiveOrderScheme::CentralWenoZ;
-            else if (a == "weno_zq") o.recon.adaptive = declib::AdaptiveOrderScheme::WenoZQ;
-            else if (a == "multi_resolution") o.recon.adaptive = declib::AdaptiveOrderScheme::MultiResolution;
             else throw std::invalid_argument("unknown adaptive-order scheme " + a);
         }
         else o.recon.order = std::stoi(parts.at(1));
@@ -64,7 +67,6 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
             first = 3;
             const std::string w = parts.size() > 2 ? parts[2] : "jiang_shu";
             if (w == "jiang_shu") o.recon.weights = declib::WenoWeights::JiangShu;
-            else if (w == "mapped") o.recon.weights = declib::WenoWeights::Mapped;
             else if (w == "z") o.recon.weights = declib::WenoWeights::Z;
             else if (w == "z_plus") o.recon.weights = declib::WenoWeights::ZPlus;
             else if (w == "central_upwind") o.recon.weights = declib::WenoWeights::CentralUpwind;
@@ -92,12 +94,13 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
                 o.recon.epsilon_scale = declib::EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
             }
+            else if (key == "auto") o.recon.epsilon_scale = declib::EpsilonScale::Auto;
             else throw std::invalid_argument("unknown reconstruction option " + parts[i]);
         }
     }
     else if (spec.rfind("limited:", 0) == 0 || spec == "mp5" || spec.rfind("mp5:", 0) == 0 || spec == "ppm" || spec.rfind("ppm:", 0) == 0) {
-        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee; the block limiters barth_jespersen,
-        // venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
+        // "limited:<limiter>" (mc, koren, superbee; the block limiter barth_jespersen), "mp5[:alpha=<alpha>]"
+        // or "ppm", each with ":bvd" and ":beta=<beta>".
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= spec.size(); at = next + 1) {
             next = spec.find(':', at);
@@ -110,20 +113,15 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
             if (parts.size() < 2) throw std::invalid_argument("bad limited reconstruction spec " + spec);
             const std::string& l = parts[1];
             o.reconstruction = Reconstruction::Limited;
-            if (l == "minmod") o.recon.limiter = declib::SlopeLimiter::Minmod;
-            else if (l == "van_leer") o.recon.limiter = declib::SlopeLimiter::VanLeer;
-            else if (l == "mc") o.recon.limiter = declib::SlopeLimiter::MonotonizedCentral;
+            if (l == "mc") o.recon.limiter = declib::SlopeLimiter::MonotonizedCentral;
             else if (l == "koren") o.recon.limiter = declib::SlopeLimiter::Koren;
             else if (l == "superbee") o.recon.limiter = declib::SlopeLimiter::Superbee;
             else if (l == "barth_jespersen") o.recon.block_limiter = declib::BlockLimiter::BarthJespersen;
-            else if (l == "venkatakrishnan") o.recon.block_limiter = declib::BlockLimiter::Venkatakrishnan;
-            else if (l == "mlp") o.recon.block_limiter = declib::BlockLimiter::MultiDimensional;
             else throw std::invalid_argument("unknown slope limiter " + l);
         }
         else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
         for (std::size_t i = first; i < parts.size(); ++i) {
             if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
-            else if (parts[i].rfind("k=", 0) == 0) o.recon.venkatakrishnan_k = std::stod(parts[i].substr(2));
             else if (parts[i] == "bvd") o.recon.bvd = true;
             else if (parts[i].rfind("beta=", 0) == 0) o.recon.thinc_beta = std::stod(parts[i].substr(5));
             else throw std::invalid_argument("unknown limited reconstruction option " + parts[i]);

@@ -141,14 +141,13 @@ enum class Reconstruction {
     /**
      * @brief Targeted ENO (Fu, Hu and Adams, J. Comput. Phys. 305, 2016), configured by ExtrusionOptions::recon.
      *
-     * Orders 5, 6, 7 and 8 on pencil stencils. With offsets counted downwind
+     * Orders 5, 6 and 8 on pencil stencils (TENO5 also on the block
+     * stencils). With offsets counted downwind
      * from the upwind cell, the candidates are the three-cell polynomials on
      * -2..0, -1..1 and 0..2 (TENO5); TENO6 adds 0..3, TENO8 also -3..0 and
-     * 0..4, so TENO6 and TENO8 read downwind cells (central-biased). TENO7
-     * applies the TENO weights to the four candidates of WENO7 (-3..0 to
-     * 0..3, upwind-biased) with
-     * \f$\tau_7 = |\beta_{-3..0} + 3\beta_{-2..1} - 3\beta_{-1..2} - \beta_{0..3}|\f$
-     * (Castro, Costa and Don). The
+     * 0..4, so TENO6 and TENO8 read downwind cells (central-biased). (TENO7,
+     * the TENO weights on the four candidates of WENO7, was removed: less
+     * accurate than TENO6 and not bounded, `FINDINGS.md` section 9.2.) The
      * smoothness measures \f$\gamma_k = (C + \tau / (\beta_k + \epsilon))^q\f$,
      * normalized to \f$\chi_k = \gamma_k / \sum_j \gamma_j\f$, decide which
      * candidates survive: \f$\delta_k = 0\f$ if \f$\chi_k < C_T\f$ and 1
@@ -165,11 +164,11 @@ enum class Reconstruction {
      * adaptive cutoff. Where the big stencil would read cells beyond a wall on
      * the downwind side, or its linear weights are not all positive
      * (irregular cells), the face falls back to the WENO family with Jiang
-     * and Shu weights (order 5, order 7 for TENO7 and TENO8, then lower).
+     * and Shu weights (order 5, order 7 for TENO8, then lower).
      */
     TENO,
     /**
-     * @brief Adaptive-order and multi-resolution WENO, configured by ExtrusionOptions::recon (AdaptiveOrder).
+     * @brief Adaptive-order WENO, configured by ExtrusionOptions::recon (AdaptiveOrder).
      *
      * Order 5 on pencil stencils. A polynomial \f$P_0\f$ of the five cells
      * -2..2 around the upwind cell (offsets counted downwind) and smaller
@@ -179,7 +178,7 @@ enum class Reconstruction {
      *     + \sum_{k \ge 1} \omega_k P_k, \f]
      * which is \f$P_0\f$ (fifth order) when the nonlinear weights
      * \f$\omega\f$ equal the linear ones, and a combination of the small
-     * candidates (order 3, or 2 for the lines of WenoZQ) at a discontinuity.
+     * candidates (order 3) at a discontinuity.
      * The linear weights do not depend on the cells, so no negative linear
      * weights arise on irregular cells (stag::AxisLayout): the polynomials
      * and indicators come from the cell extents. Where the five cells would
@@ -250,11 +249,11 @@ enum class Reconstruction {
  * In terms of the one-sided slopes \f$s_-\f$ and \f$s_+\f$ (see
  * Reconstruction::Limited), with \f$\operatorname{minmod}\f$ the argument of
  * smallest magnitude if all share a sign and 0 otherwise. Every limiter
- * gives \f$s = s_- = s_+\f$ on linear data.
+ * gives \f$s = s_- = s_+\f$ on linear data. (Minmod and van Leer were
+ * removed: MC, Koren and superbee were more accurate on every benchmark of
+ * the reconstruction study, `FINDINGS.md` section 9.2.)
  */
 enum class SlopeLimiter {
-    Minmod,             ///< \f$\operatorname{minmod}(s_-, s_+)\f$: the most dissipative.
-    VanLeer,            ///< \f$2 s_- s_+ / (s_- + s_+)\f$ where \f$s_- s_+ > 0\f$, else 0.
     MonotonizedCentral, ///< \f$\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)\f$ (van Leer's MC).
     /// \f$\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)\f$ (Koren): the third-order
     /// \f$\kappa = 1/3\f$ scheme where it is not limited, on uniform cells.
@@ -274,24 +273,17 @@ enum class SlopeLimiter {
  * \f$\Delta_v = \nabla a \cdot (x_v - x_C)\f$ and the bound
  * \f$\Delta^+_v = M_v - a_C\f$ for \f$\Delta_v > 0\f$, \f$m_v - a_C\f$
  * for \f$\Delta_v < 0\f$. The densities read are the reference ones.
- * Every limiter keeps \f$\phi = 1\f$ on linear data away from extrema.
+ * The limiter keeps \f$\phi = 1\f$ on linear data away from extrema.
+ * (Venkatakrishnan's limiter and the multi-dimensional limiting process
+ * MLP-u1 were removed: Venkatakrishnan's was more diffusive and left the
+ * bounds, MLP gave Barth and Jespersen's results at a higher cost,
+ * `FINDINGS.md` section 9.2.)
  */
 enum class BlockLimiter {
     /// Barth and Jespersen (AIAA paper 89-0366, 1989): \f$\phi_v = \min(1, \Delta^+_v / \Delta_v)\f$ with
     /// \f$M_v, m_v\f$ the largest and smallest densities of the \f$3^n\f$ block. Face values stay in the
     /// range of the block.
-    BarthJespersen,
-    /// Venkatakrishnan (J. Comput. Phys. 118, 1995): the smooth
-    /// \f$\phi_v = ((\Delta^{+2} + \varepsilon^2) \Delta + 2 \Delta^2 \Delta^+) /
-    /// (\Delta (\Delta^{+2} + 2 \Delta^2 + \Delta^+ \Delta + \varepsilon^2))\f$ with the bounds of BarthJespersen
-    /// and \f$\varepsilon^2 = K^3 s\f$, \f$K\f$ = ReconstructionOptions::venkatakrishnan_k and \f$s\f$ the
-    /// domain mean of the squared differences of neighbouring densities (scale invariant); less clipping at smooth
-    /// extrema, small overshoots.
-    Venkatakrishnan,
-    /// The multi-dimensional limiting process of Park, Yoon and Kim (J. Comput. Phys. 229, 2010), MLP-u1:
-    /// BarthJespersen with \f$M_v, m_v\f$ over the \f$2^n\f$ cells sharing the vertex \f$v\f$, so every vertex
-    /// value stays in the range of its own cells.
-    MultiDimensional
+    BarthJespersen
 };
 
 /**
@@ -300,7 +292,10 @@ enum class BlockLimiter {
  * \f$\beta_k\f$ are Jiang and Shu's smoothness indicators of the
  * candidates over the upwind cell, \f$\epsilon\f$ as in
  * ExtrusionOptions::weno_epsilon (or ReconstructionOptions::fixed_epsilon),
- * and \f$\omega_k = \alpha_k / \sum_j \alpha_j\f$.
+ * and \f$\omega_k = \alpha_k / \sum_j \alpha_j\f$. (WENO-ZQ and the
+ * one-dimensional multi-resolution WENO were removed: their weights are not
+ * scale invariant and overshot with either epsilon, `FINDINGS.md` section
+ * 9.2; the multi-resolution weights of ExtrusionStencil::Block stay.)
  */
 enum class AdaptiveOrderScheme {
     /// WENO-AO(5,3) (Balsara, Garain and Shu, J. Comput. Phys. 326, 2016): the parabolas on -2..0, -1..1, 0..2,
@@ -314,24 +309,7 @@ enum class AdaptiveOrderScheme {
     /// \f$\alpha_k = \gamma_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with \f$\tau = |\beta_{-2..0} -
     /// \beta_{0..2}|\f$, \f$p\f$ = ReconstructionOptions::z_power and \f$\beta_0\f$ the indicator of
     /// \f$P_0\f$.
-    CentralWenoZ,
-    /// WENO-ZQ (Zhu and Qiu, J. Comput. Phys. 318, 2016): the lines on -1..0 and 0..1, \f$\gamma_0 =
-    /// \gamma_{Hi}\f$ (0.98 by default) and \f$(1 - \gamma_{Hi}) / 2\f$ for each line;
-    /// \f$\alpha_k = \gamma_k (1 + \tau / (\beta_k + \epsilon))\f$ with
-    /// \f$\tau = ((|\beta_0 - \beta_1| + |\beta_0 - \beta_2|) / 2)^2\f$ and \f$\beta_0\f$ the indicator of the
-    /// modified polynomial \f$(P_0 - \gamma_1 P_1 - \gamma_2 P_2) / \gamma_0\f$. Not scale invariant (as
-    /// published).
-    WenoZQ,
-    /// One-dimensional multi-resolution WENO (Zhu and Shu, J. Comput. Phys. 375, 2018), the pencil form of the
-    /// block default (ExtrusionStencil::Block): the nested central stencils of 1, 3 and 5 cells, the
-    /// hierarchical polynomials \f$p_2 = (q_2 - \gamma_{12} q_1) / \gamma_{22}\f$, \f$p_3 = (q_3 -
-    /// \gamma_{13} q_1 - \gamma_{23} p_2) / \gamma_{33}\f$ with \f$\gamma_{\cdot 2} = (1, 10) / 11\f$ and
-    /// \f$\gamma_{\cdot 3} = (1, 10, 100) / 111\f$, \f$\alpha_k = \gamma_{k3} (1 + \tau / (\beta_k + \epsilon))\f$,
-    /// \f$\tau\f$ the squared mean of \f$|\beta_3 - \beta_k|\f$, and \f$\beta_1\f$ the squared slope of the
-    /// two one-sided lines combined by their own weights, \f$\beta_2, \beta_3\f$ the indicators of
-    /// \f$q_2, q_3\f$ (those of \f$p_2, p_3\f$ cost order). Fixed linear weights; not scale invariant (as
-    /// published).
-    MultiResolution
+    CentralWenoZ
 };
 
 /**
@@ -342,17 +320,15 @@ enum class AdaptiveOrderScheme {
  * ExtrusionOptions::weno_epsilon (or ReconstructionOptions::fixed_epsilon),
  * the weights are \f$\omega_k = \alpha_k / \sum_j \alpha_j\f$. The Z rules
  * use the global indicator \f$\tau_3 = |\beta_0 - \beta_1|\f$ (order 3),
- * \f$\tau_5 = |\beta_0 - \beta_2|\f$ (order 5). Mapped, Z and ZPlus need
+ * \f$\tau_5 = |\beta_0 - \beta_2|\f$ (order 5). Z and ZPlus need
  * every candidate: at a face next to a wall where some are dropped, the
- * weights are Jiang and Shu's.
+ * weights are Jiang and Shu's. (The mapped weights of Henrick, Aslam and
+ * Powers were removed: Z had the same accuracy with less overshoot,
+ * `FINDINGS.md` section 9.2.)
  */
 enum class WenoWeights {
     /// \f$\alpha_k = d_k / (\epsilon + \beta_k)^2\f$ (Jiang and Shu, J. Comput. Phys. 126, 1996).
     JiangShu,
-    /// The Jiang-Shu weights mapped by
-    /// \f$g_k(\omega) = \omega (d_k + d_k^2 - 3 d_k \omega + \omega^2) / (d_k^2 + \omega (1 - 2 d_k))\f$
-    /// (Henrick, Aslam and Powers, J. Comput. Phys. 207, 2005), which keeps the order at critical points.
-    Mapped,
     /// \f$\alpha_k = d_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with \f$p\f$ =
     /// ReconstructionOptions::z_power (Borges, Carmona, Costa and Don, J. Comput. Phys. 227, 2008; order 3:
     /// Don and Borges, J. Comput. Phys. 250, 2013).
@@ -380,45 +356,59 @@ enum class TenoCutoff {
     Smooth
 };
 
-/// @brief How the WENO family scales its \f$\epsilon\f$ (Reconstruction::WENO).
+/// @brief How the reconstruction families scale their \f$\epsilon\f$ (Reconstruction::WENO, TENO and
+///        AdaptiveOrder).
 enum class EpsilonScale {
     /// ExtrusionOptions::weno_epsilon times the domain mean of the squared differences of neighbouring densities
     /// along the axis: scale and shift invariant, of order \f$h^2\f$ on smooth data (the presets' choice).
     DomainMean,
-    /// The constant ReconstructionOptions::fixed_epsilon, as in the papers of the Z weights; not scale invariant.
-    Fixed
+    /// The constant ReconstructionOptions::fixed_epsilon, as in the papers of the Z weights; with the tiny
+    /// default \f$10^{-40}\f$ the Z, TENO and adaptive-order weights stay invariant under scaling down to that
+    /// size.
+    Fixed,
+    /**
+     * The default: the scale the reconstruction study measured best for the rule (resolved_epsilon_scale()).
+     * Fixed for the rules that keep their order at critical points with it (WenoWeights::Z of order 5 and 7,
+     * WenoWeights::CentralUpwind, Reconstruction::TENO and Reconstruction::AdaptiveOrder, also on the
+     * ExtrusionStencil::Directional and Sector candidates); DomainMean for WenoWeights::JiangShu and ZPlus,
+     * for every rule of order 3 (WENO3-Z drops to second order at critical points with a fixed epsilon) and
+     * on ExtrusionStencil::Block (a fixed epsilon makes the multi-resolution blocks clip smooth extrema).
+     */
+    Auto
 };
 
 /// @brief Options of the reconstruction families (Reconstruction::WENO, Reconstruction::TENO and
 ///        Reconstruction::AdaptiveOrder) and of the limited reconstructions (Reconstruction::Limited,
 ///        Reconstruction::MP5, Reconstruction::PPM).
 struct ReconstructionOptions {
-    /// Design order: 3, 5, 7 or 6 (WenoWeights::CentralUpwind) for Reconstruction::WENO; 5, 6, 7 or 8 for
+    /// Design order: 3, 5, 7 or 6 (WenoWeights::CentralUpwind) for Reconstruction::WENO; 5, 6 or 8 for
     /// Reconstruction::TENO; 5 for Reconstruction::AdaptiveOrder.
     int order = 5;
-    WenoWeights weights = WenoWeights::JiangShu;  ///< The nonlinear weight rule.
+    /// The nonlinear weight rule of Reconstruction::WENO. Reconstruction::TENO and AdaptiveOrder have their
+    /// own weights and accept only the default here (or JiangShu).
+    WenoWeights weights = WenoWeights::Z;
     /// Exponent \f$p > 0\f$ of WenoWeights::Z and AdaptiveOrderScheme::CentralWenoZ.
     Real z_power = 2;
     /// \f$\lambda \ge 0\f$ of WenoWeights::ZPlus; 0 (default) gives \f$N_b^{-2/3}\f$ with \f$N_b\f$ the
     /// number of cells along the reconstruction axis (Acker et al.'s \f$\Delta x^{2/3}\f$ on a unit length).
     Real zplus_lambda = 0;
-    EpsilonScale epsilon_scale = EpsilonScale::DomainMean;  ///< How \f$\epsilon\f$ is scaled.
+    EpsilonScale epsilon_scale = EpsilonScale::Auto;  ///< How \f$\epsilon\f$ is scaled.
     Real fixed_epsilon = 1e-40;  ///< \f$\epsilon > 0\f$ of EpsilonScale::Fixed.
     /// \f$C \ge 0\f$ of the smoothness measure \f$(C + \tau / (\beta_k + \epsilon))^q\f$ of Reconstruction::TENO
     /// and WenoWeights::CentralUpwind; 0 (default) gives the published value (1 for TENO, 20 for WENO-CU6).
     Real gamma_constant = 0;
     /// Its exponent \f$q \ge 0\f$; 0 (default) gives the published value (6 for TENO, 1 for WENO-CU6).
     Real gamma_power = 0;
-    /// The cutoff \f$C_T\f$ of Reconstruction::TENO, in \f$[0, 1)\f$; 0 (default) gives \f$10^{-5}\f$, \f$10^{-7}\f$,
-    /// \f$10^{-7}\f$ and \f$10^{-8}\f$ for orders 5, 6, 7 and 8.
+    /// The cutoff \f$C_T\f$ of Reconstruction::TENO, in \f$[0, 1)\f$; 0 (default) gives \f$10^{-5}\f$, \f$10^{-7}\f$
+    /// and \f$10^{-8}\f$ for orders 5, 6 and 8.
     Real teno_cutoff = 0;
     TenoCutoff teno_cutoff_kind = TenoCutoff::Sharp;  ///< Sharp or smooth cutoff (Reconstruction::TENO).
     Real teno_steepness = 4;  ///< Steepness \f$s > 0\f$ of TenoCutoff::Smooth.
     /// TENO-A (Fu, Hu and Adams): \f$C_T = 10^{-\lfloor 10.5 - 3.5 (1 - g(m)) \rfloor}\f$ from a local scale-separation
     /// sensor (\f$g(m) = (1 - m)^4 (1 + 4m)\f$, \f$m = 1 - \min(1, \eta / C_r)\f$, \f$C_r\f$ = 0.25 for order 5
     /// and 0.23 above, \f$\eta\f$ the smallest of the sensors
-    /// \f$(|2 \Delta_+ \Delta_-| + e) / (\Delta_+^2 + \Delta_-^2 + e)\f$ over the cells -1 .. 1 (order 5), -2 .. 2
-    /// (order 7), or -1 .. 2 (orders 6 and 8),
+    /// \f$(|2 \Delta_+ \Delta_-| + e) / (\Delta_+^2 + \Delta_-^2 + e)\f$ over the cells -1 .. 1 (order 5) or -1 .. 2
+    /// (orders 6 and 8),
     /// with \f$e = 0.9 C_r / (1 - 0.9 C_r)\, 10^{-6}\f$ times the scale of EpsilonScale::DomainMean, so that it
     /// stays scale invariant). \f$C_T\f$ then ranges from \f$10^{-7}\f$ near discontinuities to \f$10^{-10}\f$ in
     /// smooth regions; excludes ReconstructionOptions::teno_cutoff. Piecewise constant in the data, so not
@@ -427,8 +417,7 @@ struct ReconstructionOptions {
     /// The scheme of Reconstruction::AdaptiveOrder.
     AdaptiveOrderScheme adaptive = AdaptiveOrderScheme::WenoAO;
     /// The linear weight \f$\gamma_{Hi}\f$ of the big stencil of Reconstruction::AdaptiveOrder, in \f$(0, 1)\f$;
-    /// 0 (default) gives the published value (0.85 WenoAO, 0.75 CentralWenoZ, 0.98 WenoZQ). Not used by
-    /// AdaptiveOrderScheme::MultiResolution.
+    /// 0 (default) gives the published value (0.85 WenoAO, 0.75 CentralWenoZ).
     Real linear_weight_high = 0;
     /// The share \f$\gamma_{Lo}\f$ of the central parabola in the weight of the parabolas (WenoAO and
     /// CentralWenoZ), in \f$(0, 1)\f$; 0 (default) gives 0.85 (WenoAO) and 0.5 (CentralWenoZ).
@@ -437,8 +426,6 @@ struct ReconstructionOptions {
     SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;
     /// The gradient limiter of Reconstruction::Limited on ExtrusionStencil::Block.
     BlockLimiter block_limiter = BlockLimiter::BarthJespersen;
-    /// \f$K > 0\f$ of BlockLimiter::Venkatakrishnan (\f$\varepsilon^2 = K^3 s\f$); larger values clip less.
-    Real venkatakrishnan_k = 1;
     /// MP-WENO (Balsara and Shu, J. Comput. Phys. 160, 2000): after the rule of Reconstruction::WENO, TENO or
     /// AdaptiveOrder, clip the face value into the monotonicity-preserving interval of Reconstruction::MP5 (on
     /// uniform cells where -2..2 is available; elsewhere the rule's value stands).
@@ -461,12 +448,16 @@ struct ReconstructionOptions {
      * (stencil width 4) and runs on uniform cells away from walls; next to
      * walls and on irregular cells the rule's value stands. Pencil stencils
      * only. The weights of the selected value are frozen in the
-     * linearizations. Use it with EpsilonScale::Fixed, the MP clip or a
-     * limited reconstruction: after the domain-mean epsilon the THINC values
-     * amplify the small oscillations the rule leaves next to discontinuities
-     * (WENO5 overshoots by 52 % after ten periods of the Jiang-Shu test).
-     * Throws Error with other reconstructions or rules that read three cells
-     * upwind (WENO7, TENO7, TENO8), TypeError on block stencils.
+     * linearizations. After the domain-mean epsilon the THINC values
+     * amplify the small oscillations a rule of order 5 or 6 leaves next to
+     * discontinuities (WENO5 overshoots by 52 % after ten periods of the
+     * Jiang-Shu test), so such a rule needs EpsilonScale::Fixed (the default
+     * EpsilonScale::Auto resolves to it for Z, WENO-CU6, TENO and the
+     * adaptive-order family) or the MP clip; order 3 and the limited
+     * reconstructions take it as they are. Throws Error with other
+     * reconstructions, with rules that read three cells upwind (WENO7, TENO8)
+     * and with a rule of order 5 or 6 on the domain-mean epsilon without the
+     * MP clip; TypeError on block stencils.
      */
     bool bvd = false;
     /// The THINC steepness \f$\beta > 0\f$ of ReconstructionOptions::bvd (1.6, Sun, Inaba and Xiao's value).
@@ -555,6 +546,17 @@ enum class ExtrusionStencil {
      */
     Sector
 };
+
+/**
+ * @brief The epsilon scale a reconstruction family uses: ReconstructionOptions::epsilon_scale, or for
+ *        EpsilonScale::Auto the scale it stands for (see there).
+ *
+ * EpsilonScale::Fixed for Reconstruction::WENO with WenoWeights::Z of order 5 or 7 or WenoWeights::CentralUpwind,
+ * for Reconstruction::TENO and Reconstruction::AdaptiveOrder, except on ExtrusionStencil::Block and at order 3;
+ * EpsilonScale::DomainMean otherwise (also for the presets and the reconstructions without an epsilon).
+ */
+[[nodiscard]] EpsilonScale resolved_epsilon_scale(Reconstruction reconstruction, const ReconstructionOptions& options,
+                                                  ExtrusionStencil stencil = ExtrusionStencil::Pencil) noexcept;
 
 /**
  * @brief The densities the nonlinear parts of a reconstruction read on a mapped geometry.
@@ -681,6 +683,9 @@ struct ExtrusionOptions {
      * so the weights still switch off the stencils that cross it. It does
      * not change when the form is scaled or shifted. Larger \f$c\f$ reaches
      * the design order on coarser grids and lets more oscillation through.
+     * Used by the WENO3 and WENO5 presets and by the families where
+     * ReconstructionOptions::epsilon_scale is (or EpsilonScale::Auto resolves
+     * to) EpsilonScale::DomainMean; ignored with EpsilonScale::Fixed.
      */
     Real weno_epsilon = 1;
     /**
@@ -934,18 +939,22 @@ public:
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order = 5, Real epsilon = 1,
                                                                      int velocity_order = 2);
 
-    /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3 or 5 with the weight rule @p weights
-    ///        (default parameters), or order 6 with WenoWeights::CentralUpwind.
+    /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3, 5 or 7 with the weight rule
+    ///        @p weights (default parameters, EpsilonScale::Auto), or order 6 with WenoWeights::CentralUpwind;
+    ///        @p epsilon is ExtrusionOptions::weno_epsilon (used where the scale resolves to the domain mean).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order, WenoWeights weights, Real epsilon = 1,
                                                                      int velocity_order = 2);
 
-    /// @brief Shorthand for Reconstruction::TENO of order 5, 6, 7 or 8 with the cutoff @p cutoff (published
-    ///        parameters).
+    /// @brief Shorthand for Reconstruction::TENO of order 5, 6 or 8 with the cutoff @p cutoff (published
+    ///        parameters, EpsilonScale::Auto, which is the fixed epsilon for TENO; @p epsilon, the domain-mean
+    ///        coefficient, then has no effect).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> teno(int order = 5,
                                                                      TenoCutoff cutoff = TenoCutoff::Sharp,
                                                                      Real epsilon = 1, int velocity_order = 2);
 
-    /// @brief Shorthand for Reconstruction::AdaptiveOrder with the scheme @p scheme (published parameters).
+    /// @brief Shorthand for Reconstruction::AdaptiveOrder with the scheme @p scheme (published parameters,
+    ///        EpsilonScale::Auto, which is the fixed epsilon for these schemes; @p epsilon, the domain-mean
+    ///        coefficient, then has no effect).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> adaptive_order(
         AdaptiveOrderScheme scheme = AdaptiveOrderScheme::WenoAO, Real epsilon = 1, int velocity_order = 2);
     /// @brief Shorthand for Reconstruction::Limited with the slope limiter @p limiter.
@@ -963,15 +972,20 @@ public:
      * @brief `extrusion-centered` (`extrusion-centered4` and `extrusion-centered6` for orders 4 and 6),
      *        `extrusion-upwind`, `extrusion-weno3`,
      *        `extrusion-weno5`, or for the WENO family `extrusion-weno<order>-<weights>`
-     *        (`jiang-shu`, `mapped`, `z`, `z-plus`, `central-upwind`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
+     *        (`jiang-shu`, `z`, `z-plus`, `central-upwind`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
      *        `-lambda<lambda>` for a set \f$\lambda\f$), for TENO `extrusion-teno<order>` (then `-smooth`,
      *        `-s<s>` for a steepness other than 4, `-adaptive`, `-ct<C_T>` for a set cutoff), for the
-     *        adaptive-order family `extrusion-weno-ao5`, `extrusion-cweno-z5`, `extrusion-weno-zq5` or
-     *        `extrusion-mr-weno5` (then `-p<p>` for \f$p \ne 2\f$, `-hi<gamma_Hi>` and `-lo<gamma_Lo>` for set
+     *        adaptive-order family `extrusion-weno-ao5` or `extrusion-cweno-z5` (then `-p<p>` for
+     *        \f$p \ne 2\f$, `-hi<gamma_Hi>` and `-lo<gamma_Lo>` for set
      *        linear weights), `-c<C>` and
      *        `-q<q>` for set smoothness-measure parameters, `-mp` for the MP clip (then `-alpha<alpha>` for
-     *        \f$\alpha \ne 4\f$), and `-eps<epsilon>` for EpsilonScale::Fixed; `extrusion-limited-<limiter>`
-     *        (`minmod`, `van-leer`, `mc`, `koren`, `superbee`), `extrusion-mp5` (then `-alpha<alpha>`) or
+     *        \f$\alpha \ne 4\f$), and `-eps<epsilon>` or `-dm` where the epsilon differs from the
+     *        rule's automatic choice (resolved_epsilon_scale() with EpsilonScale::Auto and the default
+     *        `fixed_epsilon`): `-eps<epsilon>` for EpsilonScale::Fixed where the rule would take the
+     *        domain mean or with another `fixed_epsilon`, `-dm` for EpsilonScale::DomainMean where the rule
+     *        would take the fixed epsilon (so `extrusion-weno5-z` has the fixed \f$10^{-40}\f$ and
+     *        `extrusion-weno5-jiang-shu` the domain mean); `extrusion-limited-<limiter>`
+     *        (`mc`, `koren`, `superbee`; on blocks `barth-jespersen`), `extrusion-mp5` (then `-alpha<alpha>`) or
      *        `extrusion-ppm`; with `-u4` or `-u6` appended for a velocity order above 2,
      *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
      *        block stencils.

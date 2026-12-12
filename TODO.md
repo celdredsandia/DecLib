@@ -457,7 +457,7 @@ Still to do on mapped geometries:
   `Sector`; Jiang-Shu, Z, TENO; reconstruction study section 7b): the
   fixed-epsilon Z and TENO multi-resolution blocks are bounded but clip
   smooth extrema (L1 11-34% worse), and the limited linear blocks
-  (Barth-Jespersen, MLP) are bounded but second order and more diffusive
+  (Barth-Jespersen) are bounded but second order and more diffusive
   than the TVD pencils on Cartesian grids (section 7c), so a block rule that
   is both sharp and nearly bounded is open (a hierarchical TENO test that
   does not fall back to `q_1` at extrema, or a limited quadratic block);
@@ -567,64 +567,59 @@ simplicial meshes.
 
 ## Interior product refinements
 
-`plans/TODO-extrusion-reconstructions.md` plans a broad comparison of
-non-oscillatory, high-resolution reconstructions for the extrusion (other
-WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
-BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
-with the sixth-order product correction and the exact Jacobians of the
-differentiable rules below; its decisions are in its section N. Its
-framework is in (`ReconstructionOptions`, `Reconstruction::WENO`, eight
-pencil slots, precomputed irregular-cell tables, weight-rule hooks on
-blocks, the study driver `tests/extrusion_study.cpp` and the baseline in
-`tools/studies/extrusion-reconstructions/`), and so are the mapped, Z and
-Z+ weights with a fixed-epsilon option (step 2), and TENO5, TENO6, TENO8
-(sharp, smooth and adaptive cutoffs), WENO-CU6 and the sixth-order product
-correction on pencils (step 3), and the adaptive-order family (WENO-AO(5,3),
-CWENO-Z, WENO-ZQ, 1D multi-resolution WENO), WENO7 with every weight rule
-and TENO7 on pencils (step 4), and the limiters (TVD limited linear with five
-slope limiters, MP5, extremum-preserving PPM, the MP clip after the
-families) with the 2D transport benchmarks in the study driver (step 5),
-and THINC-BVD after the families up to order 6 and the limited
-reconstructions (step 6); the remaining steps add the block and Jacobian
-work. BVD choices to confirm: the cell-wise boundary variation of Sun,
-Inaba and Xiao (2016) with one THINC steepness (no P_n T_m multi-stage
-selection of Deng et al. 2018); BVD runs only where the cells -3..3 are
-uniform and inside the domain, the rule's value stands elsewhere (walls,
-irregular cells), and rules that read three cells upwind (WENO7, TENO7,
-TENO8) throw, as the neighbours' face values would need a fifth halo
-layer and a ninth pencil slot. Limiter
-choices to confirm: next to a wall that leaves one neighbour the TVD
-slope is the one-sided slope (linear extrapolation, as the remaining
-WENO3 candidate); MP5 and PPM fall back to WENO5 (Jiang–Shu, usable
-substencils) wherever their five cells are not all uniform and usable
-(walls, irregular cells), and the MP clip after the families is skipped
-there; PPM uses C = 1.25 of
-McCorquodale and Colella. Choices of step 4 to confirm against the papers:
-TENO7 uses tau_7 = |beta_0 + 3 beta_1 - 3 beta_2 - beta_3| (that of WENO7-Z)
-and the cutoff 1e-7 of TENO6 (no published TENO7 found); CWENO-Z takes
-gamma_Hi = 0.75 with parabolas 1:2:1 and beta_0 of the big stencil's
-polynomial; WENO-ZQ measures beta_0 on the modified polynomial
-(P_0 - sum gamma_k P_k) / gamma_0. WENO-ZQ and the multi-resolution WENO
-are not scale invariant (as published) and overshoot by 4-5 % with either
-epsilon (FINDINGS.md section 4): candidates for removal in step 9. The
-multi-resolution weights (pencils and blocks) now measure the stencil
-polynomials q_l instead of the hierarchical p_l, whose indicators cost
-order (3.7 instead of 5 on 1D 0-forms). Two
-choices of step 3 to confirm against the papers: tau_8 of TENO8 is taken
-as tau_6 (|beta_big - (beta_up + beta_down + 4 beta_cen)/6|) with the big
-stencil's indicator, and the default cutoffs of TENO6 and TENO8 are 1e-7
-and 1e-8 (only TENO5's 1e-5 and the TENO-A constants were checked).
-TENO and WENO-CU6 overshoot by 6-12 % with the domain-mean epsilon and
-need a fixed or tiny one (FINDINGS.md section 3); their defaults stay
-with the family's until step 9. TENO8 falls back to WENO7 next to walls,
-where its errors are small but its rates on coarse open boxes are erratic
-(3D k = 3: 6.9 then 1.0); on finer 1D grids the WENO7 fallback settles
-at i_X 3.9 and L_X 2.9 (WENO5: 3 and 2), so these are pre-asymptotic
-(FINDINGS.md section 4.4). The local scale-invariant weights of Don, Li, Van Dao
-and Wang (2022) listed in the plan's D.1 are not in: their local scale
-needs the paper, and the obvious local analogue of the domain-mean epsilon
-(stencil-local squared differences) would grow with the jump at a
-discontinuity and switch the weights off there.
+`plans/TODO-extrusion-reconstructions.md` (complete, kept as the record)
+compared non-oscillatory, high-resolution reconstructions for the
+extrusion on pencil and block stencils, rectilinear and curvilinear
+grids: the WENO family (Jiang–Shu, Z, Z+ weights, orders 3 to 7,
+WENO-CU6), TENO5, TENO6, TENO8, WENO-AO(5,3) and CWENO-Z, the TVD, MP5 and
+PPM limiters and the MP clip, THINC-BVD, the block rules and limiters, the
+sixth-order product and the exact Jacobians. Its conclusions are in the
+docs ("Choosing a reconstruction", "Defaults", "Removed reconstructions")
+and in `tools/studies/extrusion-reconstructions/FINDINGS.md` section 9:
+the family defaults to Z weights with the epsilon chosen per rule
+(`EpsilonScale::Auto`), BVD after an order-5 rule on the domain-mean
+epsilon throws, and the mapped weights, WENO-ZQ and the 1D multi-resolution
+WENO, TENO7, the minmod and van Leer limiters and the Venkatakrishnan and
+MLP block limiters were removed. Left open:
+
+- Performance: one application of the Lie derivative costs nearly the
+  same with every pencil rule (upwind 0.86-0.94 of WENO5, FINDINGS.md
+  section 9.1), so most of it is outside the reconstruction (velocity
+  averaging, the face loops, the exterior derivative): profile and speed
+  up that part. Velocity order 6 (3-11 times WENO5), BVD (2.3-2.5 times)
+  and the block stencils (multi-resolution 23 times in 3D, directional and
+  sector 14-15 times in 2D) are the expensive options.
+- BVD choices to confirm: the cell-wise boundary variation of Sun, Inaba
+  and Xiao (2016) with one THINC steepness (no P_n T_m multi-stage
+  selection of Deng et al. 2018); BVD runs only where the cells -3..3 are
+  uniform and inside the domain, the rule's value stands elsewhere (walls,
+  irregular cells), and rules that read three cells upwind (WENO7, TENO8)
+  throw, as the neighbours' face values would need a fifth halo layer and
+  a ninth pencil slot.
+- Limiter choices to confirm: next to a wall that leaves one neighbour the
+  TVD slope is the one-sided slope (linear extrapolation, as the remaining
+  WENO3 candidate); MP5 and PPM fall back to WENO5 (Jiang–Shu, usable
+  substencils) wherever their five cells are not all uniform and usable
+  (walls, irregular cells), and the MP clip after the families is skipped
+  there; PPM uses C = 1.25 of McCorquodale and Colella.
+- Choices to confirm against the papers: CWENO-Z takes gamma_Hi = 0.75
+  with parabolas 1:2:1 and beta_0 of the big stencil's polynomial; tau_8 of
+  TENO8 is taken as tau_6 (|beta_big - (beta_up + beta_down + 4
+  beta_cen)/6|) with the big stencil's indicator, and the default cutoffs
+  of TENO6 and TENO8 are 1e-7 and 1e-8 (only TENO5's 1e-5 and the TENO-A
+  constants were checked).
+- TENO8 falls back to WENO7 next to walls, where its errors are small but
+  its rates on coarse open boxes are erratic (3D k = 3: 6.9 then 1.0); on
+  finer 1D grids the WENO7 fallback settles at i_X 3.9 and L_X 2.9 (WENO5:
+  3 and 2), so these are pre-asymptotic (FINDINGS.md section 4.4).
+- With the fixed epsilon the sensor of the adaptive TENO cutoff takes the
+  papers' unscaled xi^2, so TENO-A is scale invariant only with the
+  domain-mean epsilon.
+- The local scale-invariant weights of Don, Li, Van Dao and Wang (2022)
+  listed in the plan's D.1 are not in: their local scale needs the paper,
+  and the obvious local analogue of the domain-mean epsilon
+  (stencil-local squared differences) would grow with the jump at a
+  discontinuity and switch the weights off there.
 
 `plans/TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
 reference (equilibrium) state whose deviation the nonlinear rules
@@ -774,13 +769,3 @@ reads the files in Python with h5py only. Left:
   and keep reading versions 1 and 2 (both repeat the plane), in C++ and in
   `declib.post`. Done when: new files
   have no repeated plane and old files still load.
-
-## Open questions for Chris
-
-- **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
-  WENO5 overshoot at a step from about 1% to about 0.3%, but WENO3 then
-  needs grids roughly twice as fine to reach third order. The
-  reconstruction study (`tools/studies/extrusion-reconstructions/FINDINGS.md`
-  sections 1.3 and 2) measured every weight rule at 1, 0.1 and a fixed
-  1e-40: WENO5-Z and Z+ do best with the fixed epsilon, WENO3 rules need the
-  scaled one. Step 9 of the plan proposes the defaults.

@@ -1100,15 +1100,15 @@ class Reconstruction(enum.Enum):
     """Fifth-order WENO from the upwind side."""
     WENO = "weno"
     """The WENO family, with the order and nonlinear weight rule from :class:`ReconstructionOptions`.
-    With :attr:`WenoWeights.JIANG_SHU` it equals :attr:`WENO3` and :attr:`WENO5` to round-off; order 7
-    is WENO7 (every rule but CU6); order 6 is WENO-CU6 (:attr:`WenoWeights.CENTRAL_UPWIND`). Pencil
-    stencils only."""
+    With :attr:`WenoWeights.JIANG_SHU` and the domain-mean epsilon it equals :attr:`WENO3` and
+    :attr:`WENO5` to round-off; order 7 is WENO7 (every rule but CU6); order 6 is WENO-CU6
+    (:attr:`WenoWeights.CENTRAL_UPWIND`). Orders 3 and 5 also on the block stencils."""
     TENO = "teno"
-    """Targeted ENO of order 5, 6, 7 or 8 (Fu, Hu and Adams 2016), with the cutoff and parameters from
-    :class:`ReconstructionOptions`. TENO6 and TENO8 read downwind cells; TENO7 uses the candidates of
-    WENO7. See :cpp:enumerator:`declib::Reconstruction::TENO`. Pencil stencils only."""
+    """Targeted ENO of order 5, 6 or 8 (Fu, Hu and Adams 2016), with the cutoff and parameters from
+    :class:`ReconstructionOptions`. TENO6 and TENO8 read downwind cells. See
+    :cpp:enumerator:`declib::Reconstruction::TENO`. TENO5 also on the block stencils."""
     ADAPTIVE_ORDER = "adaptive_order"
-    """Adaptive-order and multi-resolution WENO of order 5 (:class:`AdaptiveOrderScheme`): a big stencil and
+    """Adaptive-order WENO of order 5 (:class:`AdaptiveOrderScheme`): a big stencil and
     smaller candidates with free positive linear weights. See
     :cpp:enumerator:`declib::Reconstruction::AdaptiveOrder`. Pencil stencils only."""
     LIMITED = "limited"
@@ -1125,12 +1125,11 @@ class Reconstruction(enum.Enum):
 
 
 class SlopeLimiter(enum.Enum):
-    """The slope limiter of :attr:`Reconstruction.LIMITED`. Mirror of :cpp:enum:`declib::SlopeLimiter`."""
+    """The slope limiter of :attr:`Reconstruction.LIMITED`. Mirror of :cpp:enum:`declib::SlopeLimiter`.
 
-    MINMOD = "minmod"
-    """The smaller one-sided slope if both share a sign, else zero."""
-    VAN_LEER = "van_leer"
-    """The harmonic mean of the one-sided slopes where they share a sign, else zero."""
+    (Minmod and van Leer were removed: monotonized central, Koren and superbee were more accurate on every
+    benchmark of the reconstruction study.)"""
+
     MONOTONIZED_CENTRAL = "mc"
     """Van Leer's monotonized central limiter, :math:`\\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)`."""
     KOREN = "koren"
@@ -1143,29 +1142,25 @@ class SlopeLimiter(enum.Enum):
 class BlockLimiter(enum.Enum):
     """The gradient limiter of :attr:`Reconstruction.LIMITED` on :attr:`ExtrusionStencil.BLOCK`: the gradient of
     the linear least-squares polynomial of the :math:`3^n` block is scaled by the smallest factor over the
-    vertices of the upwind cell. Mirror of :cpp:enum:`declib::BlockLimiter`."""
+    vertices of the upwind cell. Mirror of :cpp:enum:`declib::BlockLimiter`. (Venkatakrishnan's limiter and
+    MLP-u1 were removed: the first was more diffusive and left the bounds, the second gave Barth and
+    Jespersen's results at a higher cost.)"""
 
     BARTH_JESPERSEN = "barth_jespersen"
     """The limiter of Barth and Jespersen (1989) with the bounds of the whole block, so face values stay in
     its range."""
-    VENKATAKRISHNAN = "venkatakrishnan"
-    """Venkatakrishnan (1995), the smooth form with :math:`\\varepsilon^2 = K^3 s` (``venkatakrishnan_k``)."""
-    MULTI_DIMENSIONAL = "mlp"
-    """The multi-dimensional limiting process MLP-u1 of Park, Yoon and Kim (2010), with the bounds of the
-    cells sharing each vertex."""
 
 
 class WenoWeights(enum.Enum):
     """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`.
 
-    Mapped, Z and Z+ need every candidate; at faces next to a wall where some are dropped the weights
-    are Jiang and Shu's.
+    Z and Z+ need every candidate; at faces next to a wall where some are dropped the weights are Jiang
+    and Shu's. Z is the default. (The mapped weights of Henrick, Aslam and Powers were removed: Z had the
+    same accuracy with less overshoot.)
     """
 
     JIANG_SHU = "jiang_shu"
     """The weights of Jiang and Shu, :math:`\\alpha_k = d_k / (\\epsilon + \\beta_k)^2`."""
-    MAPPED = "mapped"
-    """The Jiang-Shu weights mapped towards the linear weights (Henrick, Aslam and Powers 2005)."""
     Z = "z"
     """The weights of Borges et al., :math:`\\alpha_k = d_k (1 + (\\tau / (\\beta_k + \\epsilon))^p)`
     (Don and Borges at order 3)."""
@@ -1188,7 +1183,11 @@ class TenoCutoff(enum.Enum):
 
 
 class AdaptiveOrderScheme(enum.Enum):
-    """The scheme of :attr:`Reconstruction.ADAPTIVE_ORDER`. Mirror of :cpp:enum:`declib::AdaptiveOrderScheme`."""
+    """The scheme of :attr:`Reconstruction.ADAPTIVE_ORDER`. Mirror of :cpp:enum:`declib::AdaptiveOrderScheme`.
+
+    (WENO-ZQ and the one-dimensional multi-resolution WENO were removed: their weights are not scale
+    invariant and overshot with either epsilon. The multi-resolution weights of
+    :attr:`ExtrusionStencil.BLOCK` stay.)"""
 
     WENO_AO = "weno_ao"
     """WENO-AO(5,3) of Balsara, Garain and Shu (2016), with the big stencil and three parabolas,
@@ -1196,21 +1195,20 @@ class AdaptiveOrderScheme(enum.Enum):
     CENTRAL_WENO_Z = "cweno_z"
     """CWENO-Z of Cravero, Puppo, Semplice and Visconti (2017), with the same candidates, :math:`\\gamma_{Hi} = 0.75`,
     parabola weights 1:2:1 and Z-type weights with :math:`\\tau = |\\beta_{-2..0} - \\beta_{0..2}|`."""
-    WENO_ZQ = "weno_zq"
-    """WENO-ZQ of Zhu and Qiu (2016), with the big stencil and two lines, :math:`\\gamma_{Hi} = 0.98`. Not scale
-    invariant."""
-    MULTI_RESOLUTION = "multi_resolution"
-    """The one-dimensional multi-resolution WENO of Zhu and Shu (2018) on the nested central stencils of 1, 3
-    and 5 cells (the pencil form of the block default). Not scale invariant."""
 
 
 class EpsilonScale(enum.Enum):
-    """How the WENO family scales its epsilon. Mirror of :cpp:enum:`declib::EpsilonScale`."""
+    """How the reconstruction families scale their epsilon. Mirror of :cpp:enum:`declib::EpsilonScale`."""
 
     DOMAIN_MEAN = "domain_mean"
     """``weno_epsilon`` times the domain mean of the squared neighbour differences (scale invariant)."""
     FIXED = "fixed"
-    """The constant ``fixed_epsilon`` (not scale invariant)."""
+    """The constant ``fixed_epsilon`` (1e-40 by default)."""
+    AUTO = "auto"
+    """The default, the scale the reconstruction study measured best for the rule
+    (:meth:`ReconstructionOptions.resolved_epsilon_scale`). Fixed for the Z weights of order 5 and 7, WENO-CU6,
+    TENO and the adaptive-order family (also on the directional and sector candidates); domain mean for the
+    Jiang-Shu and Z+ weights, for every rule of order 3 and on :attr:`ExtrusionStencil.BLOCK`."""
 
 
 class ReconstructionOptions:
@@ -1223,16 +1221,17 @@ class ReconstructionOptions:
     ----------
     order : int
         Formal order on uniform cells: 3, 5, 7 or 6 (:attr:`WenoWeights.CENTRAL_UPWIND`) for the WENO
-        family, 5, 6, 7 or 8 for TENO, 5 for the adaptive-order family.
+        family, 5, 6 or 8 for TENO, 5 for the adaptive-order family.
     weights : WenoWeights
-        The nonlinear weight rule of the WENO family (TENO and the adaptive-order family leave it at
-        Jiang-Shu).
+        The nonlinear weight rule of the WENO family, Z by default (TENO and the adaptive-order family have
+        their own weights and accept only the default or Jiang-Shu here).
     z_power : float
         Exponent :math:`p > 0` of :attr:`WenoWeights.Z` and :attr:`AdaptiveOrderScheme.CENTRAL_WENO_Z`.
     zplus_lambda : float
         :math:`\\lambda \\ge 0` of :attr:`WenoWeights.Z_PLUS`; 0 gives :math:`N_b^{-2/3}` per axis.
     epsilon_scale : EpsilonScale
-        How epsilon is scaled.
+        How epsilon is scaled; :attr:`EpsilonScale.AUTO` (default) picks it by rule
+        (:meth:`resolved_epsilon_scale`).
     fixed_epsilon : float
         Epsilon of :attr:`EpsilonScale.FIXED`.
     gamma_constant : float
@@ -1241,7 +1240,7 @@ class ReconstructionOptions:
     gamma_power : float
         Its exponent :math:`q \\ge 0`; 0 gives the published value (6 for TENO, 1 for WENO-CU6).
     teno_cutoff : float
-        :math:`C_T` of TENO in :math:`[0, 1)`; 0 gives 1e-5, 1e-7, 1e-7 and 1e-8 for orders 5, 6, 7 and 8.
+        :math:`C_T` of TENO in :math:`[0, 1)`; 0 gives 1e-5, 1e-7 and 1e-8 for orders 5, 6 and 8.
     teno_cutoff_kind : TenoCutoff
         Sharp or smooth cutoff.
     teno_steepness : float
@@ -1252,8 +1251,8 @@ class ReconstructionOptions:
     adaptive : AdaptiveOrderScheme
         The scheme of :attr:`Reconstruction.ADAPTIVE_ORDER`.
     linear_weight_high : float
-        :math:`\\gamma_{Hi}` of the big stencil in :math:`[0, 1)`; 0 gives the published value (0.85, 0.75,
-        0.98 for WENO-AO, CWENO-Z, WENO-ZQ). Not used by the multi-resolution scheme.
+        :math:`\\gamma_{Hi}` of the big stencil in :math:`[0, 1)`; 0 gives the published value (0.85 for
+        WENO-AO, 0.75 for CWENO-Z).
     linear_weight_low : float
         :math:`\\gamma_{Lo}`, the central parabola's share (WENO-AO, CWENO-Z) in :math:`[0, 1)`; 0 gives 0.85
         (WENO-AO) and 0.5 (CWENO-Z).
@@ -1261,8 +1260,6 @@ class ReconstructionOptions:
         The slope limiter of :attr:`Reconstruction.LIMITED` on pencil stencils.
     block_limiter : BlockLimiter
         The gradient limiter of :attr:`Reconstruction.LIMITED` on :attr:`ExtrusionStencil.BLOCK`.
-    venkatakrishnan_k : float
-        :math:`K > 0` of :attr:`BlockLimiter.VENKATAKRISHNAN`; larger values clip less.
     monotonicity_preserving : bool
         MP-WENO (Balsara and Shu 2000): clip the face value of a family into the monotonicity-preserving
         interval of MP5. See :cpp:member:`declib::ReconstructionOptions::monotonicity_preserving`.
@@ -1272,26 +1269,27 @@ class ReconstructionOptions:
         THINC-BVD (Sun, Inaba and Xiao 2016): at each cell, take the THINC face values instead of the
         rule's when they give the smaller total boundary variation at the cell's two faces. Families up to
         order 6 and the limited reconstructions; reads three cells on each side (``stencil_width`` 4); only
-        on uniform cells away from walls, elsewhere the rule's value stands. Use it with
-        :attr:`EpsilonScale.FIXED`, the MP clip or a limited reconstruction: after the domain-mean epsilon
-        it amplifies the rule's small oscillations next to discontinuities. See
+        on uniform cells away from walls, elsewhere the rule's value stands. After the domain-mean epsilon it
+        amplifies the small oscillations a rule of order 5 or 6 leaves next to discontinuities, so such a
+        rule needs the fixed epsilon (the default for Z, WENO-CU6, TENO and the adaptive-order family) or
+        the MP clip (``ValueError`` otherwise); order 3 and the limited reconstructions take it as they
+        are. See
         :cpp:member:`declib::ReconstructionOptions::bvd`.
     thinc_beta : float
         Steepness :math:`\\beta > 0` of the THINC function (``bvd`` only).
     """
 
-    def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.JIANG_SHU, z_power: float = 2.0,
-                 zplus_lambda: float = 0.0, epsilon_scale: EpsilonScale = EpsilonScale.DOMAIN_MEAN,
+    def __init__(self, order: int = 5, weights: WenoWeights = WenoWeights.Z, z_power: float = 2.0,
+                 zplus_lambda: float = 0.0, epsilon_scale: EpsilonScale = EpsilonScale.AUTO,
                  fixed_epsilon: float = 1e-40, gamma_constant: float = 0.0, gamma_power: float = 0.0,
                  teno_cutoff: float = 0.0, teno_cutoff_kind: TenoCutoff = TenoCutoff.SHARP,
                  teno_steepness: float = 4.0, adaptive_cutoff: bool = False,
                  adaptive: AdaptiveOrderScheme = AdaptiveOrderScheme.WENO_AO, linear_weight_high: float = 0.0,
                  linear_weight_low: float = 0.0, limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL,
                  monotonicity_preserving: bool = False, mp_alpha: float = 4.0, bvd: bool = False,
-                 thinc_beta: float = 1.6, block_limiter: BlockLimiter = BlockLimiter.BARTH_JESPERSEN,
-                 venkatakrishnan_k: float = 1.0):
+                 thinc_beta: float = 1.6, block_limiter: BlockLimiter = BlockLimiter.BARTH_JESPERSEN):
         if order not in (3, 5, 6, 7, 8):
-            raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 7, 8 (TENO) "
+            raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 8 (TENO) "
                              "and 5 (adaptive order)")
         if not z_power > 0:
             raise ValueError("z_power must be positive")
@@ -1321,10 +1319,6 @@ class ReconstructionOptions:
             raise ValueError("linear_weight_low must be in [0, 1)")
         if not mp_alpha > 0:
             raise ValueError("mp_alpha must be positive")
-        if not venkatakrishnan_k > 0:
-            raise ValueError("venkatakrishnan_k must be positive")
-        if venkatakrishnan_k != 1 and block_limiter != BlockLimiter.VENKATAKRISHNAN:
-            raise ValueError("venkatakrishnan_k applies to BlockLimiter.VENKATAKRISHNAN only")
         if not thinc_beta > 0:
             raise ValueError("thinc_beta must be positive")
         if thinc_beta != 1.6 and not bvd:
@@ -1348,9 +1342,30 @@ class ReconstructionOptions:
         self.monotonicity_preserving = monotonicity_preserving
         self.mp_alpha = mp_alpha
         self.block_limiter = block_limiter
-        self.venkatakrishnan_k = venkatakrishnan_k
         self.bvd = bvd
         self.thinc_beta = thinc_beta
+
+    def resolved_epsilon_scale(self, reconstruction: "Reconstruction",
+                               stencil: "ExtrusionStencil | None" = None) -> EpsilonScale:
+        """The epsilon scale the family ``reconstruction`` uses on ``stencil`` (default pencils):
+        ``epsilon_scale``, or for :attr:`EpsilonScale.AUTO` the scale it stands
+        for. See
+        :cpp:func:`declib::resolved_epsilon_scale`."""
+        if self.epsilon_scale != EpsilonScale.AUTO:
+            return self.epsilon_scale
+        return self._automatic_epsilon_scale(reconstruction, stencil)
+
+    def _automatic_epsilon_scale(self, reconstruction: "Reconstruction",
+                                 stencil: "ExtrusionStencil | None" = None) -> EpsilonScale:
+        """The scale :attr:`EpsilonScale.AUTO` stands for, whatever :attr:`epsilon_scale` is set to."""
+        if (stencil is not None and stencil == ExtrusionStencil.BLOCK) or self.order == 3:
+            return EpsilonScale.DOMAIN_MEAN
+        if reconstruction == Reconstruction.WENO:
+            return (EpsilonScale.FIXED if self.weights in (WenoWeights.Z, WenoWeights.CENTRAL_UPWIND)
+                    else EpsilonScale.DOMAIN_MEAN)
+        if reconstruction in (Reconstruction.TENO, Reconstruction.ADAPTIVE_ORDER):
+            return EpsilonScale.FIXED
+        return EpsilonScale.DOMAIN_MEAN
 
     def _teno_options(self) -> bool:
         return (self.teno_cutoff != 0 or self.teno_cutoff_kind != TenoCutoff.SHARP or self.teno_steepness != 4
@@ -1362,8 +1377,8 @@ class ReconstructionOptions:
         cu6 = family == "weno" and self.weights == WenoWeights.CENTRAL_UPWIND
         cwenoz = family == "ao" and self.adaptive == AdaptiveOrderScheme.CENTRAL_WENO_Z
         if family == "teno":
-            if self.order not in (5, 6, 7, 8):
-                raise ValueError("TENO has orders 5, 6, 7 and 8")
+            if self.order not in (5, 6, 8):
+                raise ValueError("TENO has orders 5, 6 and 8")
         elif family == "ao":
             if self.order != 5:
                 raise ValueError("the adaptive-order family has order 5")
@@ -1373,9 +1388,9 @@ class ReconstructionOptions:
             if (self.order == 6) != cu6:
                 raise ValueError("order 6 of the WENO family is WENO-CU6 (WenoWeights.CENTRAL_UPWIND), "
                                  "which has order 6 only")
-        if family != "weno" and self.weights != WenoWeights.JIANG_SHU:
-            raise ValueError("TENO and the adaptive-order family have their own weights; leave weights at "
-                             "JIANG_SHU")
+        if family != "weno" and self.weights not in (WenoWeights.Z, WenoWeights.JIANG_SHU):
+            raise ValueError("TENO and the adaptive-order family have their own weights; leave weights at its "
+                             "default")
         if self.z_power != 2 and not (family == "weno" and self.weights == WenoWeights.Z) and not cwenoz:
             raise ValueError("z_power applies to WenoWeights.Z and AdaptiveOrderScheme.CENTRAL_WENO_Z only")
         if (self.gamma_constant != 0 or self.gamma_power != 0) and family != "teno" and not cu6:
@@ -1384,20 +1399,18 @@ class ReconstructionOptions:
             raise ValueError("the TENO cutoff options apply to Reconstruction.TENO only")
         if family != "ao" and self.adaptive != AdaptiveOrderScheme.WENO_AO:
             raise ValueError("adaptive applies to Reconstruction.ADAPTIVE_ORDER only")
-        if self.linear_weight_high != 0 and (family != "ao" or self.adaptive == AdaptiveOrderScheme.MULTI_RESOLUTION):
-            raise ValueError("linear_weight_high applies to the adaptive-order schemes with free linear weights")
+        if self.linear_weight_high != 0 and family != "ao":
+            raise ValueError("linear_weight_high applies to Reconstruction.ADAPTIVE_ORDER only")
         if self.linear_weight_low != 0 and not (
                 family == "ao" and self.adaptive in (AdaptiveOrderScheme.WENO_AO, AdaptiveOrderScheme.CENTRAL_WENO_Z)):
             raise ValueError("linear_weight_low applies to AdaptiveOrderScheme.WENO_AO and CENTRAL_WENO_Z only")
 
-    def _name(self, family: str) -> str:
+    def _name(self, family: str, stencil: "ExtrusionStencil | None" = None) -> str:
         """The reconstruction part of :attr:`ExtrusionScheme.name`."""
         if family == "teno":
             s = f"teno{self.order}"
         elif family == "ao":
-            s = {AdaptiveOrderScheme.WENO_AO: "weno-ao5", AdaptiveOrderScheme.CENTRAL_WENO_Z: "cweno-z5",
-                 AdaptiveOrderScheme.WENO_ZQ: "weno-zq5",
-                 AdaptiveOrderScheme.MULTI_RESOLUTION: "mr-weno5"}[self.adaptive]
+            s = {AdaptiveOrderScheme.WENO_AO: "weno-ao5", AdaptiveOrderScheme.CENTRAL_WENO_Z: "cweno-z5"}[self.adaptive]
         else:
             s = f"weno{self.order}-" + self.weights.value.replace("_", "-")
         if self.z_power != 2:
@@ -1426,8 +1439,14 @@ class ReconstructionOptions:
             s += f"-c{self.gamma_constant:g}"
         if self.gamma_power != 0:
             s += f"-q{self.gamma_power:g}"
-        if self.epsilon_scale == EpsilonScale.FIXED:
+        # The epsilon appears where it differs from the rule's automatic choice, as in C++.
+        r = _FAMILY_RECONSTRUCTION[family]
+        got = self.resolved_epsilon_scale(r, stencil)
+        want = self._automatic_epsilon_scale(r, stencil)
+        if got == EpsilonScale.FIXED and (want != EpsilonScale.FIXED or self.fixed_epsilon != 1e-40):
             s += f"-eps{self.fixed_epsilon:g}"
+        if got == EpsilonScale.DOMAIN_MEAN and want == EpsilonScale.FIXED:
+            s += "-dm"
         return s
 
     def _spec(self, family: str) -> str:
@@ -1465,6 +1484,8 @@ class ReconstructionOptions:
         s += self._bvd_spec()
         if self.epsilon_scale == EpsilonScale.FIXED:
             s += f":eps={self.fixed_epsilon!r}"
+        elif self.epsilon_scale == EpsilonScale.DOMAIN_MEAN:
+            s += ":dm"
         return s
 
     def _bvd_name(self) -> str:
@@ -1557,6 +1578,7 @@ class RatioBounds(enum.Enum):
 # The reconstruction families and their names in ReconstructionOptions.
 _FAMILIES = {Reconstruction.WENO: "weno", Reconstruction.TENO: "teno", Reconstruction.ADAPTIVE_ORDER: "ao"}
 _LIMITED = (Reconstruction.LIMITED, Reconstruction.MP5, Reconstruction.PPM)
+_FAMILY_RECONSTRUCTION = {v: k for k, v in _FAMILIES.items()}
 
 
 class ExtrusionScheme:
@@ -1608,8 +1630,8 @@ class ExtrusionScheme:
     recon : ReconstructionOptions, optional
         Order and parameters of :attr:`Reconstruction.WENO`, :attr:`Reconstruction.TENO` and
         :attr:`Reconstruction.ADAPTIVE_ORDER`, and the limiter of :attr:`Reconstruction.LIMITED` and
-        :attr:`Reconstruction.MP5` (ignored by the other reconstructions). Defaults to order 5 with
-        Jiang-Shu weights.
+        :attr:`Reconstruction.MP5` (ignored by the other reconstructions). Defaults to order 5 with Z
+        weights and :attr:`EpsilonScale.AUTO`.
     centered_order : int
         Order of :attr:`Reconstruction.CENTERED`: 2, 4 or 6 (above 2 pencil stencils only). See
         :cpp:member:`declib::ExtrusionOptions::centered_order`.
@@ -1671,6 +1693,9 @@ class ExtrusionScheme:
                              "up to order 6)")
         if recon.bvd and stencil != ExtrusionStencil.PENCIL:
             raise TypeError("bvd runs on pencil stencils only")
+        if (recon.bvd and reconstruction in _FAMILIES and recon.order >= 5 and not recon.monotonicity_preserving
+                and recon.resolved_epsilon_scale(reconstruction, stencil) == EpsilonScale.DOMAIN_MEAN):
+            raise ValueError("bvd after a rule of order 5 or 6 needs EpsilonScale.FIXED or the MP clip")
         block_limited = reconstruction == Reconstruction.LIMITED and stencil == ExtrusionStencil.BLOCK
         if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL and not block_limited:
             raise TypeError("MP5 and PPM run on pencil stencils, Reconstruction.LIMITED on pencils and blocks")
@@ -1678,8 +1703,6 @@ class ExtrusionScheme:
             raise ValueError("limiter applies to pencils; on blocks block_limiter chooses the limiter")
         if recon.block_limiter != BlockLimiter.BARTH_JESPERSEN and not block_limited:
             raise ValueError("block_limiter applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
-        if recon.venkatakrishnan_k != 1 and not block_limited:
-            raise ValueError("venkatakrishnan_k applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
         self.stencil = stencil
         self.indicators = indicators
         self.centered_order = centered_order
@@ -1699,9 +1722,8 @@ class ExtrusionScheme:
     def name(self) -> str:
         """``extrusion-<reconstruction>`` (``extrusion-centered4`` and ``-centered6`` for those orders,
         ``extrusion-weno<order>-<weights>`` for the WENO family,
-        ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5``, ``-cweno-z5``, ``-weno-zq5`` or
-        ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>`` (on blocks
-        ``limited-barth-jespersen``, ``limited-venkatakrishnan[-k<K>]`` or ``limited-mlp``), ``extrusion-mp5`` and
+        ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5`` or ``-cweno-z5`` for the adaptive-order
+        family, ``extrusion-limited-<limiter>`` (on blocks ``limited-barth-jespersen``), ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
@@ -1722,10 +1744,9 @@ class ExtrusionScheme:
 
     def _recon_name(self) -> str:
         if self.reconstruction in _FAMILIES:
-            return self.recon._name(_FAMILIES[self.reconstruction])
+            return self.recon._name(_FAMILIES[self.reconstruction], self.stencil)
         if self.reconstruction == Reconstruction.LIMITED and self.stencil != ExtrusionStencil.PENCIL:
-            s = "limited-" + self.recon.block_limiter.value.replace("_", "-")
-            return s + (f"-k{self.recon.venkatakrishnan_k:g}" if self.recon.venkatakrishnan_k != 1 else "")
+            return "limited-" + self.recon.block_limiter.value.replace("_", "-")
         if self.reconstruction == Reconstruction.LIMITED:
             s = "limited-" + self.recon.limiter.value.replace("_", "-")
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
@@ -1740,8 +1761,7 @@ class ExtrusionScheme:
         if self.reconstruction in _FAMILIES:
             return self.recon._spec(_FAMILIES[self.reconstruction])
         if self.reconstruction == Reconstruction.LIMITED and self.stencil != ExtrusionStencil.PENCIL:
-            s = "limited:" + self.recon.block_limiter.value
-            return s + (f":k={self.recon.venkatakrishnan_k!r}" if self.recon.venkatakrishnan_k != 1 else "")
+            return "limited:" + self.recon.block_limiter.value
         if self.reconstruction == Reconstruction.LIMITED:
             s = "limited:" + self.recon.limiter.value
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
@@ -1766,7 +1786,7 @@ class ExtrusionScheme:
         if self.reconstruction == Reconstruction.WENO:
             recon = 3 if self.recon.order == 6 else (self.recon.order + 1) // 2
         if self.reconstruction == Reconstruction.TENO:
-            recon = 4 if self.recon.order >= 7 else 3
+            recon = 4 if self.recon.order == 8 else 3
         if self.reconstruction == Reconstruction.ADAPTIVE_ORDER:
             recon = 3
         if self.reconstruction == Reconstruction.LIMITED:
@@ -1804,7 +1824,8 @@ class ExtrusionScheme:
         """Whether :math:`\\alpha \\mapsto i_X \\alpha` is differentiable with its derivative available.
 
         True for centered and upwind, and without a face bound for the WENO family, TENO with
-        ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with ``EpsilonScale.FIXED`` and
+        ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with the fixed epsilon (explicit
+        or from :attr:`EpsilonScale.AUTO`) and
         without the MP clip or ``bvd``, on pencils and on the block stencils alike (the limited
         reconstructions, also with a block limiter, select branches). :meth:`InteriorProduct.derivative_in_form` is then the
         exact Jacobian in the form. See :cpp:func:`declib::ExtrusionScheme::is_differentiable_in_form`.
@@ -1816,7 +1837,8 @@ class ExtrusionScheme:
         if self.reconstruction not in _FAMILIES:
             return False
         r = self.recon
-        if r.epsilon_scale != EpsilonScale.FIXED or r.monotonicity_preserving or r.bvd:
+        if (r.resolved_epsilon_scale(self.reconstruction, self.stencil) != EpsilonScale.FIXED
+                or r.monotonicity_preserving or r.bvd):
             return False
         if self.reconstruction == Reconstruction.TENO:
             return r.teno_cutoff_kind == TenoCutoff.SMOOTH and not r.adaptive_cutoff

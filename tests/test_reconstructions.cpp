@@ -1,8 +1,9 @@
 // The reconstruction framework of the extrusion interior product
 // (ReconstructionOptions): the WENO family with Jiang-Shu weights against
 // the WENO3 and WENO5 presets on every grid kind, the weight rules
-// (mapped, Z, Z+, fixed epsilon): polynomial reproduction, scale
-// invariance and order, the operator contract, and validation.
+// (Z, Z+, fixed epsilon): polynomial reproduction, scale invariance and
+// order, the operator contract, validation, and the defaults (Z weights,
+// the epsilon chosen per rule by EpsilonScale::Auto).
 #include "common.hpp"
 #include "operator_contract.hpp"
 
@@ -122,7 +123,7 @@ TEST(Reconstructions, WenoFamilyMatchesThePresets)
 
 namespace {
 
-const WenoWeights all_rules[] = {WenoWeights::JiangShu, WenoWeights::Mapped, WenoWeights::Z, WenoWeights::ZPlus};
+const WenoWeights all_rules[] = {WenoWeights::JiangShu, WenoWeights::Z, WenoWeights::ZPlus};
 
 std::shared_ptr<const ExtrusionScheme> rule_scheme(int order, WenoWeights w, bool fixed = false)
 {
@@ -130,7 +131,7 @@ std::shared_ptr<const ExtrusionScheme> rule_scheme(int order, WenoWeights w, boo
     o.reconstruction = Reconstruction::WENO;
     o.recon.order = order;
     o.recon.weights = w;
-    if (fixed) o.recon.epsilon_scale = EpsilonScale::Fixed;
+    o.recon.epsilon_scale = fixed ? EpsilonScale::Fixed : EpsilonScale::DomainMean;
     return ExtrusionScheme::create(o);
 }
 
@@ -288,7 +289,6 @@ TEST(Reconstructions, Validation)
     EXPECT_FALSE(s->is_linear_in_form());
     EXPECT_THROW(ExtrusionScheme::weno(4, WenoWeights::JiangShu), Error);
     EXPECT_THROW(ExtrusionScheme::weno(9, WenoWeights::JiangShu), Error);
-    EXPECT_EQ(ExtrusionScheme::weno(5, WenoWeights::Mapped)->name(), "extrusion-weno5-mapped");
     EXPECT_EQ(ExtrusionScheme::weno(3, WenoWeights::Z)->name(), "extrusion-weno3-z");
     EXPECT_EQ(ExtrusionScheme::weno(5, WenoWeights::ZPlus)->name(), "extrusion-weno5-z-plus");
     {
@@ -320,7 +320,7 @@ TEST(Reconstructions, Validation)
     o.reconstruction = Reconstruction::WENO;
     o.stencil = ExtrusionStencil::Block;
     EXPECT_NO_THROW(ExtrusionScheme::create(o));
-    o.recon.weights = WenoWeights::Mapped;
+    o.recon.weights = WenoWeights::ZPlus;
     EXPECT_THROW(ExtrusionScheme::create(o), TypeError);
     // The topology must hold the halo the order needs.
     const auto M = test::make_manifold(2, 8, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 2);
@@ -329,4 +329,146 @@ TEST(Reconstructions, Validation)
                  TypeError);
     EXPECT_NO_THROW(InteriorProduct::create(M->space(1, Orientation::Twisted), M->space(2, Orientation::Twisted),
                                             ExtrusionScheme::weno(3, WenoWeights::JiangShu)));
+}
+
+TEST(Reconstructions, AutomaticEpsilon)
+{
+    // EpsilonScale::Auto (the default) takes the fixed epsilon where the
+    // rule keeps its order with it (Z of order 5 and 7, WENO-CU6, TENO, the
+    // adaptive-order family; also on directional and sector candidates) and
+    // the domain mean elsewhere (Jiang-Shu, Z+, order 3, multi-resolution
+    // blocks, the presets); a set scale stands.
+    const auto resolved = [](Reconstruction k, int order, WenoWeights w,
+                             ExtrusionStencil st = ExtrusionStencil::Pencil) {
+        ReconstructionOptions r;
+        r.order = order;
+        r.weights = w;
+        return resolved_epsilon_scale(k, r, st);
+    };
+    const auto F = EpsilonScale::Fixed, D = EpsilonScale::DomainMean;
+    EXPECT_EQ(ReconstructionOptions{}.weights, WenoWeights::Z);
+    EXPECT_EQ(ReconstructionOptions{}.epsilon_scale, EpsilonScale::Auto);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 5, WenoWeights::Z), F);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 7, WenoWeights::Z), F);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 6, WenoWeights::CentralUpwind), F);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 5, WenoWeights::JiangShu), D);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 7, WenoWeights::JiangShu), D);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 5, WenoWeights::ZPlus), D);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 3, WenoWeights::Z), D);
+    EXPECT_EQ(resolved(Reconstruction::TENO, 5, WenoWeights::Z), F);
+    EXPECT_EQ(resolved(Reconstruction::TENO, 8, WenoWeights::Z), F);
+    EXPECT_EQ(resolved(Reconstruction::AdaptiveOrder, 5, WenoWeights::Z), F);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 5, WenoWeights::Z, ExtrusionStencil::Block), D);
+    EXPECT_EQ(resolved(Reconstruction::TENO, 5, WenoWeights::Z, ExtrusionStencil::Block), D);
+    EXPECT_EQ(resolved(Reconstruction::WENO, 5, WenoWeights::Z, ExtrusionStencil::Directional), F);
+    EXPECT_EQ(resolved(Reconstruction::TENO, 5, WenoWeights::Z, ExtrusionStencil::Sector), F);
+    EXPECT_EQ(resolved(Reconstruction::WENO5, 5, WenoWeights::Z), D);
+    EXPECT_EQ(resolved(Reconstruction::MP5, 5, WenoWeights::Z), D);
+    EXPECT_EQ(resolved(Reconstruction::Limited, 5, WenoWeights::Z), D);
+    ReconstructionOptions set;
+    set.epsilon_scale = EpsilonScale::DomainMean;
+    EXPECT_EQ(resolved_epsilon_scale(Reconstruction::TENO, set), D);
+    set.epsilon_scale = EpsilonScale::Fixed;
+    set.weights = WenoWeights::JiangShu;
+    EXPECT_EQ(resolved_epsilon_scale(Reconstruction::WENO, set), F);
+
+    // Names show the epsilon where it differs from the automatic one.
+    ExtrusionScheme::Options o;
+    o.reconstruction = Reconstruction::WENO;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-z");
+    EXPECT_TRUE(ExtrusionScheme::create(o)->is_differentiable_in_form()); // the fixed epsilon
+    o.recon.epsilon_scale = EpsilonScale::DomainMean;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-z-dm");
+    EXPECT_FALSE(ExtrusionScheme::create(o)->is_differentiable_in_form());
+    o.recon.epsilon_scale = EpsilonScale::Fixed;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-z");
+    o.recon.fixed_epsilon = 1e-30;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-z-eps1e-30");
+    o.recon.fixed_epsilon = 1e-40;
+    o.recon.weights = WenoWeights::JiangShu;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-jiang-shu-eps1e-40");
+    o.recon.epsilon_scale = EpsilonScale::Auto;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-jiang-shu");
+    o.reconstruction = Reconstruction::TENO;
+    o.recon.weights = WenoWeights::Z;
+    o.recon.order = 6;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno6");
+    o.recon.weights = WenoWeights::JiangShu; // TENO ignores the weights; Jiang-Shu stays accepted
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno6");
+
+    // The automatic scale gives the results of the scale it stands for,
+    // and the presets keep Jiang and Shu's weights whatever the weights
+    // option says.
+    const auto M = test::make_manifold(2, 12, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 5);
+    const auto XS = M->space(1, Orientation::Twisted);
+    const auto V = M->space(2, Orientation::Twisted);
+    const Form X = test::random_form(XS);
+    const Form a = test::random_form(V);
+    struct Case {
+        Reconstruction k;
+        int order;
+        WenoWeights w;
+        ExtrusionStencil st;
+    };
+    const Case cases[] = {{Reconstruction::WENO, 5, WenoWeights::Z, ExtrusionStencil::Pencil},
+                          {Reconstruction::WENO, 5, WenoWeights::JiangShu, ExtrusionStencil::Pencil},
+                          {Reconstruction::WENO, 3, WenoWeights::Z, ExtrusionStencil::Pencil},
+                          {Reconstruction::TENO, 5, WenoWeights::Z, ExtrusionStencil::Pencil},
+                          {Reconstruction::AdaptiveOrder, 5, WenoWeights::Z, ExtrusionStencil::Pencil},
+                          {Reconstruction::WENO, 5, WenoWeights::Z, ExtrusionStencil::Block},
+                          {Reconstruction::WENO, 5, WenoWeights::Z, ExtrusionStencil::Directional}};
+    for (const Case& c : cases) {
+        ExtrusionScheme::Options automatic;
+        automatic.reconstruction = c.k;
+        automatic.recon.order = c.order;
+        automatic.recon.weights = c.w;
+        automatic.stencil = c.st;
+        ExtrusionScheme::Options set = automatic;
+        set.recon.epsilon_scale = resolved_epsilon_scale(c.k, automatic.recon, c.st);
+        const auto sa = ExtrusionScheme::create(automatic), ss = ExtrusionScheme::create(set);
+        EXPECT_EQ(sa->name(), ss->name());
+        const Form ya = (*InteriorProduct::create(XS, V, sa))(X, a);
+        const Form ys = (*InteriorProduct::create(XS, V, ss))(X, a);
+        EXPECT_EQ(test::diff_max(ya, ys), 0) << sa->name();
+    }
+    ExtrusionScheme::Options p;
+    p.reconstruction = Reconstruction::WENO5;
+    ASSERT_EQ(p.recon.weights, WenoWeights::Z);
+    ExtrusionScheme::Options js;
+    js.reconstruction = Reconstruction::WENO;
+    js.recon.weights = WenoWeights::JiangShu;
+    const Form yp = (*InteriorProduct::create(XS, V, ExtrusionScheme::create(p)))(X, a);
+    const Form yj = (*InteriorProduct::create(XS, V, ExtrusionScheme::create(js)))(X, a);
+    EXPECT_LT(rel_diff(yp, yj), 1e-13);
+}
+
+TEST(Reconstructions, BvdNeedsTheFixedEpsilonAtOrderFive)
+{
+    // THINC-BVD after a rule of order 5 or 6 on the domain-mean epsilon
+    // amplifies its oscillations next to discontinuities (FINDINGS.md
+    // section 6): Error, unless the MP clip runs first. Order 3 takes the
+    // domain mean and stays bounded with BVD.
+    ExtrusionScheme::Options o;
+    o.reconstruction = Reconstruction::WENO;
+    o.recon.bvd = true;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-z-bvd");
+    o.recon.epsilon_scale = EpsilonScale::DomainMean;
+    EXPECT_THROW(ExtrusionScheme::create(o), Error);
+    o.recon.monotonicity_preserving = true;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno5-z-mp-bvd-dm");
+    o.recon.monotonicity_preserving = false;
+    o.recon.epsilon_scale = EpsilonScale::Auto;
+    o.recon.weights = WenoWeights::JiangShu;
+    EXPECT_THROW(ExtrusionScheme::create(o), Error);
+    o.recon.order = 3;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno3-jiang-shu-bvd");
+    o.reconstruction = Reconstruction::TENO;
+    o.recon.weights = WenoWeights::Z;
+    o.recon.order = 6;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno6-bvd");
+    o.recon.epsilon_scale = EpsilonScale::DomainMean;
+    EXPECT_THROW(ExtrusionScheme::create(o), Error);
+    o.reconstruction = Reconstruction::WENO;
+    o.recon.weights = WenoWeights::CentralUpwind;
+    EXPECT_THROW(ExtrusionScheme::create(o), Error);
 }
