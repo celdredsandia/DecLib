@@ -444,6 +444,22 @@ machines with fewer cores.
    without the carrier (not without them); and the construction errors.
    ``test_contract.cpp`` (``Contract.GeometricCarrier``) holds the operator
    contracts with the carrier.
+``test_reference_jacobians.cpp``
+   Offset references in one kernel pass (``ReferenceState::single_pass``)
+   against the two-pass composition: ``apply``, the linearization and its
+   lift and transpose, the derivative in :math:`X` (matrix-free, transposed
+   and assembled), ``fix_right`` and the exact Jacobian agree to
+   :math:`10^{-12}` for nine rules, velocity orders 2 and 4, centered faces
+   of order 2 and 4 and supplied faces, forms of every degree in 1D to 3D on
+   periodic and bounded grids (both grid mappings and orientations; the
+   combinations outside the single pass use the composition on both sides),
+   and on a perturbed and a terrain-following map with the geometric
+   carrier, flux and vector velocities. Exact Jacobians with a reference
+   against Richardson-extrapolated central differences (offset references
+   in one and two passes, supplied faces, ratio references with an
+   unbounded mixing ratio, mapped grids), the Lie derivative's Taylor test
+   with offset references of degree 1 and 2 and a ratio reference, and the
+   limiters that read a reference keeping the Picard Jacobian.
 ``test_centered_orders.cpp``
    Centered reconstructions of order 4 and 6
    (``ExtrusionOptions::centered_order``): the face weights

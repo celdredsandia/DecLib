@@ -448,3 +448,77 @@ stratified rest states use the supplied secant ratio reference as in 1D;
 it works unchanged on terrain-following grids. Supplied offset faces and
 `FaceBound` with an offset reference need the carrier on mapped grids
 (their face values are physical densities).
+
+## 6. Exact Jacobians and one kernel pass (`run_jacobians.sh`, `results/jacobians/`)
+
+With a reference the face value is `lam(w) . w + r_f` with `w` the
+deviation, so the exact Jacobian in `alpha` is the derivative of the rule
+at `w` (the forward-mode derivative of step 8 of the reconstruction plan);
+the reference's part is constant (offset) or depends on the carrier only
+(ratio reference with an unbounded mixing ratio). Limiters that read the
+reference keep the Picard Jacobian. An offset reference on scalar n-forms
+on pencils now runs in one pass of the kernel over `w`, which adds the
+cached face values `r_f`; it agrees with the two-pass composition to
+round-off (`tests/test_reference_jacobians.cpp`).
+
+### 6.1 Cost of one pass (`cost`)
+
+Seconds per apply of `i_V h` (the shallow water depth of section 1, 1D
+400 cells and 2D 64^2, one rank): plain, the reference as two interior
+products, and in one pass.
+
+| rule | 1D two passes / plain | 1D one pass / plain | 2D two passes / plain | 2D one pass / plain |
+|---|---|---|---|---|
+| centered | 2.01 | 1.01 | 1.99 | 1.00 |
+| upwind | 2.01 | 1.02 | 2.00 | 1.06 |
+| WENO3 | 1.94 | 1.01 | 1.99 | 1.00 |
+| WENO5 | 1.90 | 1.01 | 1.92 | 1.03 |
+| WENO5-Z (eps 1e-40) | 1.76 | 1.02 | 1.77 | 1.04 |
+| TENO6 | 1.71 | 1.00 | 1.70 | 1.02 |
+| MC | 1.92 | 1.02 | 1.86 | 0.95 |
+| MP5 | 1.91 | 1.01 | 2.00 | 1.11 |
+| PPM | 1.82 | 1.07 | 1.77 | 1.01 |
+
+The reference is free in one pass (the face values are computed once and
+cached; the deviation is one vector update).
+
+### 6.2 Newton and Picard with a reference (`implicit`)
+
+Transport over the stored reference of section 3 (`alpha = alpha_ref +
+delta p`, velocity `1 + 0.5 sin(2 pi x)`, 200 cells, T = 1) with the
+implicit midpoint rule, each step solved to a relative residual of 1e-10
+(at most 40 iterations) by defect correction with LU on the assembled
+Jacobian; `p` smooth (`sin(6 pi x + 0.4)`) or a top hat (1 on [0.3, 0.5]).
+Mean iterations per step (steps not converged), without / with the
+reference (centered faces of order 4):
+
+| rule | Jacobian | hat, delta 0.1, CFL 1 | CFL 4 | CFL 16 | smooth, delta 0.1, CFL 4 | CFL 16 |
+|---|---|---|---|---|---|---|
+| WENO5-JS eps 1e-6 | Picard | 6.4 / 5.8 | 15.6 (1) / 11.4 | 22.8 (2) / 16.4 (1) | 6.2 / 5.3 | 6.3 / 5.0 |
+| | Newton | 2.8 / 2.7 | 5.0 / 4.1 | 8.0 / 7.2 | 2.8 / 2.7 | 3.3 / 3.2 |
+| WENO5-Z eps 1e-6 | Picard | 5.7 / 5.1 | 16.8 (9) / 10.3 | 24.5 (6) / 18.5 (4) | 4.2 / 3.4 | 4.5 / 3.2 |
+| | Newton | 2.6 / 2.4 | 5.3 / 4.2 | 7.7 / 6.8 | 2.5 / 2.3 | 2.5 / 2.6 |
+| TENO6 smooth cutoff | Picard | 28.0 (159) / 27.3 (155) | 33.1 (57) / 31.4 (54) | 29.5 (13) / 32.1 (13) | 1 / 1 | 1 / 1 |
+| | Newton | 7.3 (21) / 5.8 (11) | 24.2 (36) / 16.2 (15) | 26.7 (7) / 18.1 (4) | 1 / 1 | 1 / 1 |
+| WENO5 (domain-mean eps) | Picard | 3.9 / 4.0 | 5.4 / 5.1 | 5.2 / 5.5 | 2.7 / 2.6 | 2.8 / 2.7 |
+
+With delta 1e-3 every rule converges in at most 4.2 iterations on average
+(Picard) and 3.2 (Newton), with and without the reference.
+
+- The exact Jacobian with a reference converges like the one without:
+  Newton takes 2.3 to 8 iterations where Picard takes 3.2 to 24.5 (and
+  fails steps) for the smooth WENO rules, 1.2 to 3.2 times fewer, most at
+  large CFL numbers on the top hat.
+- The reference itself reduces the iterations: Picard by 10 to 39% (the
+  weights act on the deviation, whose structure is the perturbation's, not
+  the background's), Newton by up to 21% (one case 4% more); the TENO6
+  cutoff fails fewer steps with it (Newton 15 instead of 36 at CFL 4).
+- The domain-mean epsilon of the presets keeps Picard at 2 to 5.5
+  iterations, fewer than Newton with a fixed epsilon at CFL 4 and above,
+  as in section 8 of the extrusion study; with a reference too.
+- The errors are those of the time step at these CFL numbers and the
+  same with and without the reference to 1%.
+
+Recommendation: keep the one-pass default; for implicit steps with a
+reference use a differentiable rule and its exact Jacobian (or the
+presets with Picard at large CFL numbers), as without a reference.

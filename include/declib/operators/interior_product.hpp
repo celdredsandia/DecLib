@@ -902,6 +902,11 @@ struct ReferenceState {
     /// At rest the order does not matter; in motion the reference is carried with these face values, so they
     /// cap the order of a smooth perturbation. The topology's stencil width must hold face_order / 2 cells.
     int face_order = 2;
+    /// With an offset reference on scalar \f$n\f$-forms on pencils (rectilinear grids, or a mapped geometry with
+    /// ExtrusionOptions::geometric_carrier, no cut cells): one pass of the kernel over the deviation that adds the
+    /// reference's face values, cached while the reference does not change, instead of a second interior product
+    /// of the reference. The two agree to round-off; false keeps the two-pass composition (for comparisons).
+    bool single_pass = true;
 };
 
 /**
@@ -1193,14 +1198,18 @@ public:
      * limiters, MP clip, THINC-BVD, EpsilonScale::DomainMean) it is the derivative of the branch the data select (a
      * generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
      * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
-     * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$. Holds
+     * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$ (of an
+     * offset reference) or \f$\alpha - \sigma_{\mathrm{ref}}\rho\f$ (of a ratio reference with an unbounded
+     * MixingRatio, the carrier held fixed); the reference's own part does not depend on \f$\alpha\f$. Holds
      * both forms by reference and follows their changes.
-     * @throws TypeError for block stencils, face bounds and mixing ratios (not implemented yet).
+     * @throws TypeError for block stencils, face bounds, mixing ratios without a ratio reference and limiters
+     *         that read a reference state (not implemented yet).
      */
     [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
 
-    /// @brief True if the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form())
-    ///        and no mixing ratio is set: exact_jacobian_right() is then derivative_in_form().
+    /// @brief True if the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form()),
+    ///        no mixing ratio is set (a ratio reference with an unbounded MixingRatio is fine) and no limiter
+    ///        reads a reference state: exact_jacobian_right() is then derivative_in_form().
     [[nodiscard]] bool has_exact_jacobian_right() const noexcept override;
     /// @brief derivative_in_form(X, alpha) (fix_left(X) for schemes linear in the form without a reference).
     ///        @throws TypeError if has_exact_jacobian_right() is false.
@@ -1259,8 +1268,11 @@ private:
     // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
     // number per face), and the unit density whose transport the supplied offset multiplies.
     std::shared_ptr<const detail::ReferenceFaces> faces_;
-    // True if the limiter reads the reference (one pass of kernel_ gives the whole result).
+    // True if a limiter reads the reference (FaceBound with an offset reference, bounds of a ratio reference).
     bool limited_reference_ = false;
+    // True if kernel_ reads the reference and one pass over the deviation gives the whole result: with a limiter
+    // that reads it, or ReferenceState::single_pass for an offset reference.
+    bool kernel_reference_ = false;
 
 public:
     /// @cond INTERNAL

@@ -232,7 +232,10 @@ Implemented and tested on CPU (OpenMP backend):
   a uniform density under a divergence-free flux is steady to round-off for
   every rule (also on jittered degree-1 grids), and secant face ratios
   balance a stratified atmosphere at rest over a mountain on a
-  terrain-following grid.
+  terrain-following grid. An offset reference on scalar `n`-forms runs in
+  one kernel pass (`ReferenceState::single_pass`: the cost of the plain
+  rule), and the differentiable rules keep their exact Jacobians with
+  offset references and unbounded ratio references.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos

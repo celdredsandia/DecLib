@@ -976,7 +976,24 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         lim.carrier = reference_.carrier && !limited_reference_ ? nullptr : mixing_ratio_.carrier;
         kernel->set_limiter(lim);
     }
-    if (limited_reference_) {
+    // An offset reference in one pass: the kernel adds the reference's face values (one per face: n-forms) to
+    // the reconstruction of the deviation. The face values are densities in the kernel's measures, so on a
+    // mapped geometry only with the geometric carrier (physical densities on both sides).
+    const bool mapped = stag::reference_geometry(M.geometry()) != nullptr;
+    bool cut = false;
+    if (form_space_->cells().complex != Complex::Primal) {
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(form_space_->dm(), &bt[0], &bt[1], &bt[2]));
+        for (int a = 0; a < n; ++a) cut = cut || bt[a] != DM_BOUNDARY_PERIODIC;
+    }
+    const bool single_pass = e && reference_.form && !reference_.carrier && reference_.single_pass &&
+                             e->options().stencil == ExtrusionStencil::Pencil && t.degree == n &&
+                             t.bundle.kind() == BundleKind::Scalar && !cut && (!mapped || geometric) &&
+                             // Supplied faces scale the transport of the unit density face by face, after the
+                             // product correction of velocity orders above 2: keep that composition.
+                             (reference_.face == ReferenceFace::Centered || e->options().velocity_order == 2);
+    kernel_reference_ = limited_reference_ || single_pass;
+    if (kernel_reference_) {
         faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, !reference_.carrier,
                                                                 geometric);
         detail::IxReference r;
@@ -1179,7 +1196,10 @@ bool InteriorProduct::has_exact_jacobian_right() const noexcept
 {
     // A limiter that reads the reference limits the upwind reconstruction too.
     if (limited_reference_) return false;
-    return scheme_->is_linear_in_form() || (scheme_->is_differentiable_in_form() && !mixing_ratio_.carrier);
+    // A mixing ratio limits the face ratio; with an unbounded ratio reference the deviation is reconstructed
+    // on its own (the carrier's part does not depend on the form).
+    return scheme_->is_linear_in_form() ||
+           (scheme_->is_differentiable_in_form() && (!mixing_ratio_.carrier || reference_.carrier));
 }
 
 OpPtr InteriorProduct::exact_jacobian_right(const Form& X, const Form& alpha) const
@@ -1201,7 +1221,11 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
         throw TypeError(name() + "::derivative_in_form: block stencils are not supported yet");
     if (e->options().bound != FaceBound::None)
         throw TypeError(name() + "::derivative_in_form: face bounds are not supported");
-    if (mixing_ratio_.carrier) throw TypeError(name() + "::derivative_in_form: mixing ratios are not supported");
+    if (limited_reference_)
+        throw TypeError(name() + "::derivative_in_form: limiters that read a reference state are not supported");
+    if (mixing_ratio_.carrier && !reference_.carrier)
+        throw TypeError(name() + "::derivative_in_form: mixing ratios are not supported (a ratio reference with an "
+                                 "unbounded MixingRatio is)");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
     if (reference_.form) {
         auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
@@ -1223,7 +1247,7 @@ OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alph
     // carrier's frozen transport. With a limiter that reads the reference the frozen face values hold both.
     auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
     const OpPtr frozen = std::make_shared<const FrozenInVectorOp>(self, kernel_, X, dev->form(), dev);
-    if (limited_reference_) return frozen;
+    if (kernel_reference_) return frozen;
     OpPtr ref;
     if (reference_.carrier)
         ref = std::make_shared<const FaceScaledOp>(
@@ -1256,7 +1280,7 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     }
     deviation_into(alpha, *reference_.form, *deviation_, reference_.carrier, mixing_ratio_.carrier);
     kernel_->apply(X, *deviation_, out);
-    if (limited_reference_) return;
+    if (kernel_reference_) return;
     if (reference_.carrier)
         kernel_->apply(X, *mixing_ratio_.carrier, *shift_);
     else
@@ -1291,7 +1315,18 @@ OpPtr InteriorProduct::fix_right(const Form& alpha) const
     if (!scheme_->is_bilinear()) throw TypeError(name() + ": the scheme is not linear in the vector field");
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
-    if (!faces_) return std::make_shared<const InVectorOp>(self, kernel_, alpha);
+    if (kernel_reference_) {
+        // The kernel adds the reference's face values to those of the deviation.
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev);
+    }
+    if (!reference_.form) return std::make_shared<const InVectorOp>(self, kernel_, alpha);
+    if (!faces_) {
+        // The deviation's part plus the reference's centered transport (with its own face order).
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev) +
+               std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
+    }
     // The centered scheme with a ratio reference or supplied faces: the deviation's part plus the face values
     // times the transport of the carrier (ratio) or of the unit density (supplied offset).
     auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
@@ -1311,8 +1346,9 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
     if (reference_.form) {
         auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
         const Form* w = &dev->form();
-        // A limiter that reads the reference makes even the upwind reconstruction nonlinear.
-        const bool linear = scheme_->is_linear_in_form() && !limited_reference_;
+        // A limiter that reads the reference makes even the upwind reconstruction nonlinear. A kernel that reads
+        // it adds its face values in a plain apply, so the linear part is the frozen one there too.
+        const bool linear = scheme_->is_linear_in_form() && !kernel_reference_;
         return std::make_shared<const InFormOp>(self, kernel_, X, linear ? nullptr : w, w, dev);
     }
     if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr, &alpha);

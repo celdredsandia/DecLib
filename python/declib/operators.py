@@ -1901,12 +1901,17 @@ class InteriorProduct(BilinearOperator):
         Order of the centered reference face values (without ``reference_face_values``): 2, 4 or 6, see
         :cpp:member:`declib::ReferenceState::face_order`. The topology needs a ``stencil_width`` of at
         least half of it.
+    reference_single_pass : bool
+        Apply an offset reference on scalar :math:`n`-forms in one pass of the kernel (the default;
+        :cpp:member:`declib::ReferenceState::single_pass`), or as two interior products (``False``, for
+        comparisons). The two agree to round-off.
     """
 
     def __init__(self, vector_space: FormSpace, form_space: FormSpace, scheme: ExtrusionScheme,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
-                 reference_face_values: Form | None = None, reference_face_order: int = 2):
+                 reference_face_values: Form | None = None, reference_face_order: int = 2,
+                 reference_single_pass: bool = True):
         self.left, self.right, self.scheme = vector_space, form_space, scheme
         self._carrier = carrier
         self.reference = reference
@@ -1918,7 +1923,7 @@ class InteriorProduct(BilinearOperator):
                                            reference._impl if reference is not None else None,
                                            reference_carrier._impl if reference_carrier is not None else None,
                                            reference_face_values._impl if reference_face_values is not None
-                                           else None, reference_face_order)
+                                           else None, reference_face_order, reference_single_pass)
         t = form_space.type
         self.range = form_space.manifold.space(t.degree - 1, t.orientation, t.bundle)
 
@@ -2750,13 +2755,16 @@ class LieDerivative(NonlinearOperator):
         reference.
     reference_face_order : int
         Order of the centered reference face values, 2, 4 or 6, as for :class:`InteriorProduct`.
+    reference_single_pass : bool
+        One kernel pass for an offset reference on scalar :math:`n`-forms, as for :class:`InteriorProduct`.
     """
 
     def __init__(self, X: Form, space: FormSpace, scheme: ExtrusionScheme, fiber: str = "gradient",
                  density: Form | None = None, advected_density: bool = False, density_order: int = 2,
                  carrier: Form | None = None, lower: float = -math.inf, upper: float = math.inf,
                  reference: Form | None = None, reference_carrier: Form | None = None,
-                 reference_face_values: Form | None = None, reference_face_order: int = 2):
+                 reference_face_values: Form | None = None, reference_face_order: int = 2,
+                 reference_single_pass: bool = True):
         self.domain = self.range = space
         self.scheme = scheme
         self._X = X
@@ -2772,7 +2780,7 @@ class LieDerivative(NonlinearOperator):
                                          upper, reference._impl if reference is not None else None,
                                          reference_carrier._impl if reference_carrier is not None else None,
                                          reference_face_values._impl if reference_face_values is not None
-                                         else None, reference_face_order)
+                                         else None, reference_face_order, reference_single_pass)
 
     def velocity(self) -> Form:
         """A copy of the velocity the operator uses: ``X``, or :math:`F / \\bar\\rho` with a density."""

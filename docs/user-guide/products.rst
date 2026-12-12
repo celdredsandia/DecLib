@@ -2573,8 +2573,26 @@ SSP-RK3; ``tests/well_balanced_study.cpp``, results in
   reference, 1.60e-2, 4.28e-3, 1.08e-3 (rate 2.0) with one; with a
   reference every rule gives the same error, the second-order error of
   the model;
-- the reference costs one extra centered interior product per apply
-  (1.7 to 2.1 times the plain cost in 1D).
+- as two interior products the reference costs 1.7 to 2.0 times the
+  plain apply; in one kernel pass (below) 1.00 to 1.11 times.
+
+**One kernel pass.** For an offset reference on scalar :math:`n`-forms on
+pencils (rectilinear grids, or mapped grids with the geometric carrier; no
+cut cells; supplied faces at velocity order 2) the interior product runs
+the kernel once over the deviation and adds the reference's face value
+:math:`r_f` on every face, the total :math:`\lambda \cdot w + r_f` then
+taking the product correction of velocity orders 4 and 6 as a whole. The
+face values are computed once and cached while the reference does not
+change (they do not depend on :math:`X`). It is the default
+(:cpp:member:`declib::ReferenceState::single_pass`); it agrees with the
+composition of two interior products to round-off in ``apply``, the
+linearization and its lift, the derivatives in :math:`X` and in the form,
+their transposes and their assembly (``tests/test_reference_jacobians.cpp``,
+1D to 3D, periodic and bounded, every rule, face orders 2 and 4, mapped
+grids), and costs 1.00 to 1.11 times the plain apply instead of 1.7 to 2.0
+(``FINDINGS.md`` section 6). Other reference states (lower degrees, bundles,
+block stencils, ratio references) use the composition; ``single_pass =
+false`` (Python ``reference_single_pass=False``) asks for it everywhere.
 
 .. code-block:: cpp
 
@@ -2759,7 +2777,8 @@ balanced low-order value (:math:`n`-forms on pencils, without cut cells):
 
 A limited face value is written as weights over the deviation plus a
 constant per face, frozen together and computed in one pass of the kernel
-(no second interior product): ``linearization`` is the frozen weights,
+(no second interior product, as for the unlimited offset reference
+above): ``linearization`` is the frozen weights,
 the constant goes to ``linearization_lift``, and
 ``approximate_jacobian_left`` holds both, so applied to :math:`X` it gives
 :math:`i_X \alpha`. The Lie derivative's Jacobian is then approximate
@@ -2865,20 +2884,29 @@ It is the exact Jacobian when the rule is differentiable in the form
 The other rules get the derivative of their active branch and keep the
 Picard Jacobian: the domain-mean epsilon of the presets (its derivative
 adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
-limiters, MP5, PPM, the MP clip and THINC-BVD (branch selections); a face bound or a
-mixing ratio throws ``TypeError`` in ``derivative_in_form``, as do block,
+limiters, MP5, PPM, the MP clip and THINC-BVD (branch selections); a face bound, a
+mixing ratio (other than that of an unbounded ratio reference) or a limiter that reads a
+reference throws ``TypeError`` in ``derivative_in_form``, as do block,
 directional and sector stencils (not implemented yet). The epsilon is a
 constant, and the absolute values in the Z rules' :math:`\tau` have kinks
 where two indicators cross, where the derivative is that of one side.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
-differentiable schemes without a mixing ratio, and
+differentiable schemes without a mixing ratio (an unbounded ratio reference
+is fine) and without a limiter that reads a reference, and
 ``exact_jacobian_right(X, alpha)`` (used by ``BilinearOperator::jacobian()``
 and the composed operators) is then the derivative. So
 :cpp:class:`declib::LieDerivative` and every composed operator that contains
 such an interior product have exact Jacobians and adjoints, and Newton's
 method converges quadratically (see the implicit benchmark below). With a
-reference state the derivative is that of the deviation's reconstruction.
+reference state the derivative is that of the deviation's reconstruction:
+at :math:`w = \alpha - \alpha_{\mathrm{ref}}` for an offset reference (one
+or two passes, centered or supplied faces, mapped grids) and at
+:math:`w = \alpha - \sigma_{\mathrm{ref}}\rho` for a ratio reference with
+an unbounded :cpp:struct:`declib::MixingRatio` (the carrier held fixed);
+the reference's own part does not depend on :math:`\alpha`. A limiter that
+reads the reference (``FaceBound`` with an offset reference, finite bounds
+of a ratio reference) keeps the Picard Jacobian, for the upwind rule too.
 The tests compare the derivative with Richardson-extrapolated central
 differences in 1D to 3D (:math:`10^{-7}`), check :math:`J(\alpha)\alpha =
 i_X\alpha` for the scale-invariant rules, and run the Taylor test of the
@@ -2953,6 +2981,19 @@ its Jacobian change faster than Newton's steps, so it gains little. The
 domain-mean epsilon flattens the weights, so Picard converges with it in 7
 to 21 iterations at every CFL number. The study's ``FINDINGS.md``
 (section 8) has the whole table.
+
+**Implicit time stepping with a reference** (mode ``implicit`` of
+``tests/well_balanced_study.cpp``, section 6 of the well-balanced study's
+``FINDINGS.md``). Transport of a perturbation over a stored reference
+(200 cells, implicit midpoint, a top hat or a smooth perturbation of size
+0.1, CFL 1 to 16): the exact Jacobian with a reference converges like the
+one without, Newton taking 2.3 to 8 iterations per step where Picard takes
+3.2 to 24.5 (and fails steps at CFL 4 and above) for WENO5-JS and WENO5-Z
+with :math:`\varepsilon = 10^{-6}`. The reference itself cuts Picard's
+iterations by 10 to 39% and Newton's by up to 21%, since the weights see
+the perturbation rather than the background. The presets with the
+domain-mean epsilon keep Picard at 2 to 5.5 iterations, with or without a
+reference.
 
 Lie derivative
 --------------

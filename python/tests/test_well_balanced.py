@@ -290,3 +290,46 @@ def test_geometric_carrier_keeps_uniform_states(reconstruction):
     check_linear(ip.linearization(X, random_form(V, seed=3)))
     if reconstruction != dl.Reconstruction.UPWIND:  # linear: the Taylor remainder is round-off already
         check_nonlinear(dl.LieDerivative(X, V, geo), random_form(V, seed=4))
+
+
+@pytest.mark.parametrize("reconstruction", [dl.Reconstruction.UPWIND, dl.Reconstruction.WENO5,
+                                            dl.Reconstruction.PPM])
+def test_single_pass_agrees_with_two_passes(reconstruction):
+    # An offset reference in one kernel pass (the default) and as two interior products.
+    M, V, X = setup()
+    ref, a = random_form(V, seed=2), random_form(V, seed=3)
+    s = dl.ExtrusionScheme(reconstruction)
+    one = dl.InteriorProduct(X.space, V, s, reference=ref)
+    two = dl.InteriorProduct(X.space, V, s, reference=ref, reference_single_pass=False)
+    d = one(X, a)
+    d.axpy(-1.0, two(X, a))
+    assert d.norm("max") < 1e-12 * max(1.0, two(X, a).norm("max"))
+    L1 = dl.LieDerivative(X, V, s, reference=ref)
+    L2 = dl.LieDerivative(X, V, s, reference=ref, reference_single_pass=False)
+    d = L1(a)
+    d.axpy(-1.0, L2(a))
+    assert d.norm("max") < 1e-12 * max(1.0, L2(a).norm("max"))
+
+
+def test_exact_jacobian_with_a_reference():
+    # A differentiable rule (fixed epsilon) keeps its exact Jacobian with an offset reference and with a ratio
+    # reference with an unbounded mixing ratio; a limiter that reads the reference makes it Picard.
+    M, V, X = setup(N=10)
+    recon = dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.FIXED,
+                                     fixed_epsilon=1e-2)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon)
+    ref, a = random_form(V, seed=2), random_form(V, seed=3)
+    ip = dl.InteriorProduct(X.space, V, s, reference=ref)
+    assert ip.has_exact_jacobian_right
+    check_linear(ip.derivative_in_form(X, a))
+    L = dl.LieDerivative(X, V, s, reference=ref)
+    assert L.has_exact_jacobian
+    check_nonlinear(L, a)
+    Vt = M.space(2, dl.Orientation.TWISTED)
+    rho, rho_ref = random_form(Vt, seed=4), random_form(Vt, seed=5)
+    rho.vec.shift(3.0)
+    rho_ref.vec.shift(3.0)
+    Lr = dl.LieDerivative(X, Vt, s, carrier=rho, reference=random_form(Vt, seed=6), reference_carrier=rho_ref)
+    assert Lr.has_exact_jacobian
+    bounded = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon, bound=dl.FaceBound.POSITIVE)
+    assert not dl.LieDerivative(X, V, bounded, reference=ref).has_exact_jacobian

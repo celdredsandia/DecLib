@@ -635,7 +635,8 @@ respect the balance, and a documented way to set discrete equilibria (the
 de Rham map of a continuous rest state is not one, which is why
 GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
 reconstruction). Its section N defaults are the working decisions. Steps 1
-to 4 and the mapped-grid part of step 5 are in: offset references (`ReferenceState` with centered faces of
+to 4, the mapped-grid part of step 5 and the exact Jacobians and single
+kernel pass of step 6 are in: offset references (`ReferenceState` with centered faces of
 order 2, 4 or 6, `ReferenceState::face_order`, with the centered
 reconstructions of order 4 and 6, `ExtrusionOptions::centered_order`) on
 `InteriorProduct` and `LieDerivative`, ratio references
@@ -650,7 +651,13 @@ without cut cells; the shore and bounded-ratio cases of the study), and on
 mapped grids the geometric carrier (`ExtrusionOptions::geometric_carrier`:
 physical densities moved by the physical flux, uniform states exact for
 every rule; supplied faces and limiters of offset references there) with
-the uniform-state and mountain cases of the study. Not
+the uniform-state and mountain cases of the study, exact Jacobians with
+offset references and unbounded ratio references (limiters that read the
+reference stay Picard), and the offset reference in one kernel pass on
+scalar `n`-forms on pencils (`ReferenceState::single_pass`, 1.00 to 1.11
+times the plain cost; ratio references, lower degrees, bundles, blocks,
+cut cells and supplied faces above velocity order 2 keep the two-pass
+composition). Not
 yet: limiters with a reference on other degrees, on forms with cut cells
 and on blocks; partially dry cells (a shore inside a cell: the face rule
 keeps positivity and the lake at rest, not the sub-cell shoreline; the
@@ -663,9 +670,12 @@ mixing ratios of step 7a of the reconstruction plan), the geometric carrier
 on forms with cut cells (dual-hosted n-forms with walls) and with block
 stencils measured, Lie derivatives with a reference on forms with cut
 cells or with the adjoint fiber term, supplied faces on forms with cut
-cells, a moving (time-dependent) Euler test in the study, and a fused
-kernel if the cost of the second interior product matters (it doubles the
-cost of a light rule in 1D). The multi-resolution weights of the block
+cells, a moving (time-dependent) Euler test in the study, the single
+kernel pass for ratio references (their composition costs 2.0 times the
+plain apply; a fused path needs the carrier's face value in the kernel
+without the local ratio clip of the mixing ratio), exact Jacobians through
+limiters that read a reference (the derivative of the active branch), and
+the conclusions of the plan (its step 6 comparison in the docs). The multi-resolution weights of the block
 stencils are not scale invariant (`tau / (beta + eps)` has degree 2), so
 on blocks only the reference itself, not its ratio family, is exact.
 The centered reconstructions of order 4 and 6 run on pencils only (block

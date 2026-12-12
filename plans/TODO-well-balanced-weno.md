@@ -669,7 +669,20 @@ adds its results to `FINDINGS.md`:
 6. **Exact Jacobians and conclusions:** exact Jacobians with a reference,
    a fused kernel path if the measured cost asks for it, the docs
    comparison and recommendations, `TODO.md`; this file stays in the
-   repository as a record (Chris, 2026-12-11).
+   repository as a record (Chris, 2026-12-11). **Exact Jacobians and the
+   one-pass kernel done** (pull request to follow, stacked on the
+   extrusion plan's step 8a, pull request #122): `derivative_in_form` and
+   the exact Lie derivative Jacobian with offset references and with
+   ratio references of an unbounded mixing ratio (limiters that read the
+   reference stay Picard); an offset reference on scalar n-forms on
+   pencils (centered faces or velocity order 2) runs in one kernel pass
+   over the deviation that adds cached reference face values
+   (`ReferenceState::single_pass`, default on). Findings (`FINDINGS.md`
+   section 6): one pass costs 1.00-1.11 times the plain product (two
+   passes 1.7-2.0); Newton with a reference takes 2.3-8 iterations per
+   implicit step where Picard takes 3.2-24.5, and the reference itself
+   cuts Picard's iterations by 10-39%. **The conclusions** (docs
+   comparison and recommendations) follow after step 5b.
 
 Steps 3, 4 and 5 are independent once step 2 is in.
 
