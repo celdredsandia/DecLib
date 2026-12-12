@@ -1947,6 +1947,59 @@ data the central candidate carries almost all of the weight, so the
 orders are those of ``Block``. Centered and Upwind are the same as for
 ``Block``.
 
+``ExtrusionStencil::Sector`` replaces the :math:`2n` one-sided blocks of
+``Directional`` with the :math:`2^n` sector (corner) blocks shifted by
+:math:`\pm L` along every axis, as in the finite-volume TENO of Ji, Fu et
+al. on unstructured meshes (arXiv:2105.02127): near the corner of a
+discontinuity one sector can lie in the smooth region where no axis-shifted
+block does. The cells read form the :math:`(4L+1)^n` cube around the
+upwind cell; widths and restrictions are those of ``Directional``.
+
+**Weight rules on blocks.** ``Reconstruction::WENO`` (order 3 or 5) and
+``Reconstruction::TENO`` (order 5) run on every block stencil, configured
+by ``ExtrusionOptions::recon`` as on the pencils:
+
+* ``WenoWeights::JiangShu`` is the published rule above (WENO3 and WENO5).
+* ``WenoWeights::Z`` on ``Block`` weights the nested candidates by
+  :math:`\gamma_{l,L}(1 + (\tau / (\beta_l + \epsilon))^p)` with
+  :math:`\tau` the mean of :math:`|\beta_L - \beta_l|`, unsquared (also
+  in :math:`\beta_1`), and :math:`p` = ``z_power``. On ``Directional`` and
+  ``Sector`` it gives :math:`\lambda_s (1 + (\tau / (\sigma_s +
+  \epsilon))^p)` with :math:`\tau` the mean of :math:`|\sigma_s -
+  \sigma_0|` over the one-sided candidates.
+* ``Reconstruction::TENO`` applies the TENO cutoff (``teno_cutoff``, sharp
+  or smooth, the smoothness measure :math:`(C + \tau/(\beta + \epsilon))^q`)
+  with the same :math:`\tau` to the nested candidates of ``Block``, always
+  keeping :math:`q_1`, and to the candidates of ``Directional`` and
+  ``Sector``, always keeping the smoothest.
+
+With ``EpsilonScale::Fixed`` these rules are homogeneous of degree 1 in the
+data (:math:`\tau / (\beta + \epsilon)` has degree 0), so a uniform ratio
+under global ratio bounds is transported exactly on every block stencil.
+Other weight rules, TENO above order 5, the MP clip and the adaptive cutoff
+raise ``TypeError`` on blocks.
+
+On smooth data every rule keeps the linear weights, so the orders are those
+of the Jiang-Shu blocks (above 4.4 for order 5 in 1D and 2D, 4 in 3D).
+In LeVeque's solid-body rotation of the slotted cylinder and swirling
+deformation (100 x 100 cells, one period, reconstruction study section 7b):
+
+* The block stencils overshoot by 15-17% with every rule on ``Directional``
+  and ``Sector``: the corner overshoot does not come from the choice of
+  candidates. TENO with the fixed epsilon on sectors halves the undershoot
+  (3.3-4.2% against 7-9%) and cuts the overshooting mixing :math:`l_o` of
+  correlated tracers 13 times.
+* Z and TENO with the fixed epsilon on ``Block`` stay in :math:`[0, 1]`
+  (mixing overshoot at round-off) but clip the extrema (maximum 0.91 to
+  0.93, :math:`L_1` error 11-34% larger than Jiang-Shu): with an epsilon
+  below every indicator, :math:`q_1` takes the weight wherever the
+  higher candidates curve. With the domain-mean epsilon they sit between
+  the two (overshoot 11-15%).
+* The pencils stay the most accurate (WENO5-Z with the fixed epsilon: rotation
+  :math:`L_1` 0.15 against 0.19 to 0.25 for the blocks, overshoot 0.8 to
+  5.5%). Bounded blocks need ``FaceBound::Positive`` and mixing ratios
+  (see below).
+
 At a wall, a block that would cross the wall is shifted inward, with one
 exception: along :math:`b`, the cells beyond the wall upstream of the face
 hold the exterior values and are read as inflow data, as for the pencils.
@@ -1954,7 +2007,7 @@ Above velocity order 2, the fourth-order product average takes the
 derivatives of the density along :math:`\sigma` from the same polynomial.
 
 The weights are frozen in the linearizations exactly as for the pencils,
-so every operator, adjoint and Jacobian works with either stencil. Blocks
+so every operator, adjoint and Jacobian works with every stencil. Blocks
 run on the reference grid of a mapped geometry, like the pencils.
 
 **Limiters and switches on blocks.** ``FaceBound``, ``MixingRatio`` and a
@@ -1984,10 +2037,11 @@ The bounds hold under SSP-RK3 at the CFL number of the pencils
 (``tests/test_block_limiters.cpp``: positivity near vacuum and the entropy
 bounds of a carried ratio, ``Block`` and ``Directional``, velocity orders 2
 to 6). A uniform ratio is transported exactly with local and relaxed ratio
-bounds; with global bounds only by ``Directional``: the multi-resolution
-weights of ``Block`` are not scale invariant (:math:`\tau / (\beta + \epsilon)`
-is quadratic in the data), so :math:`c\rho` gets other weights than
-:math:`\rho`.
+bounds; with global bounds by ``Directional`` and ``Sector``, and by
+``Block`` with the Z or TENO weights and a fixed epsilon: the published
+multi-resolution weights of ``Block`` are not scale invariant
+(:math:`\tau / (\beta + \epsilon)` is quadratic in the data), so
+:math:`c\rho` gets other weights than :math:`\rho`.
 
 The following raise ``TypeError`` with block stencils:
 
@@ -1995,10 +2049,11 @@ The following raise ``TypeError`` with block stencils:
 * irregular layouts on a bounded axis;
 * bounded axes with fewer than :math:`2L + 1` cells.
 
-``Directional`` has the same restrictions. The stencil width is 3 for WENO5
-and 2 otherwise with ``Block``, and 5 for WENO5 and 3 for WENO3 with
-``Directional``, whose one-sided blocks reach :math:`2L` cells past the
-upwind cell (the velocity order can ask for more).
+``Directional`` and ``Sector`` have the same restrictions. The stencil
+width is 3 for WENO5 (and the order-5 families) and 2 otherwise with
+``Block``, and 5 for order 5 and 3 for order 3 with ``Directional`` and
+``Sector``, whose one-sided blocks reach :math:`2L` cells past the upwind
+cell (the velocity order can ask for more).
 
 Measured rates of :math:`i_X \alpha` with velocity order 6, periodic grids
 (``declib_interior_convergence ... block``):
@@ -2034,7 +2089,7 @@ periodic and on the open box. For a square advected diagonally, the face
 values of both block stencils overshoot the upwind range by 2 to 9% of the
 jump at the corners, where the pencils stay within 0.2%. The
 cost per face is that of the blocks: up to :math:`5^3 = 125` cells and 35
-coefficients for WENO5 in 3D (425 cells for ``Directional``), against 6
+coefficients for WENO5 in 3D (425 cells for ``Directional``, 729 for ``Sector``), against 6
 cells for a pencil.
 
 .. code-block:: cpp
@@ -2049,6 +2104,22 @@ cells for a pencil.
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=6, stencil=dl.ExtrusionStencil.BLOCK)
    ip = dl.InteriorProduct(X.space, V, s)
+
+TENO on sector candidates with the fixed epsilon:
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::TENO;
+   o.recon.order = 5;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;
+   o.stencil = ExtrusionStencil::Sector;
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-teno5-eps1e-40-sector"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=dl.ExtrusionStencil.SECTOR,
+                          recon=dl.ReconstructionOptions(5, epsilon_scale=dl.EpsilonScale.FIXED))
 
 Curvilinear grids
 ~~~~~~~~~~~~~~~~~

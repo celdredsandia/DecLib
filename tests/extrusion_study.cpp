@@ -46,7 +46,7 @@
 //   rho, both twisted 2-forms; reports the ratio q = s / rho), "scalar" (a
 //   straight 0-form, L_X f = i_X d f) or "oneform" (a straight 1-form, the
 //   Lie advection i_X d a + d i_X a of the smooth hump times dx + 0.5 dy).
-//   A spec may end in "/<token>..." with the tokens block, directional (the
+//   A spec may end in "/<token>..." with the tokens block, directional, sector (the
 //   extrusion stencil), pos (FaceBound::Positive), mr (the mixing ratio,
 //   form ratio, bounds [0, 1]), u4, u6 (the velocity order) and ref, phys
 //   (IndicatorSpace::Reference or Physical). Reports L1,
@@ -335,6 +335,7 @@ Spec2 parse2(const std::string& spec)
         const std::string& t = parts[i];
         if (t == "block") r.o.stencil = ExtrusionStencil::Block;
         else if (t == "directional") r.o.stencil = ExtrusionStencil::Directional;
+        else if (t == "sector") r.o.stencil = ExtrusionStencil::Sector;
         else if (t == "pos") r.o.bound = FaceBound::Positive;
         else if (t == "mr") r.mr = true;
         else if (t == "u4") r.o.velocity_order = 4;

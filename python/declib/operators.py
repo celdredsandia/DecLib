@@ -1463,10 +1463,16 @@ class ExtrusionStencil(enum.Enum):
     BLOCK = "block"
     """Multi-dimensional blocks of cells, with least-squares polynomials of degree 2 and 4 on :math:`3^n`
     and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). Face bounds, mixing ratios
-    and smooth switches act as on pencils; no dual-hosted forms on grids with walls or irregular layouts."""
+    and smooth switches act as on pencils; no dual-hosted forms on grids with walls or irregular layouts.
+    The WENO family of order 3 or 5 with Z weights and TENO of order 5 apply the scale-invariant Z rule or
+    the TENO cutoff to the nested candidates (also to the candidates of the directional and sector
+    stencils)."""
     DIRECTIONAL = "directional"
     """Blocks with the directional WENO candidates of Dumbser and Käser (central and one-sided blocks,
     weights :math:`\\lambda_s / (\\sigma_s + \\epsilon)^4`) for WENO3 and WENO5."""
+    SECTOR = "sector"
+    """Directional blocks with the :math:`2^n` sector (corner) blocks shifted along every axis in place
+    of the :math:`2n` axis-shifted ones (as the finite-volume TENO of Ji, Fu et al., arXiv:2105.02127)."""
 
 
 class IndicatorSpace(enum.Enum):
@@ -1613,7 +1619,16 @@ class ExtrusionScheme:
         if reconstruction in _FAMILIES:
             recon._check(_FAMILIES[reconstruction])
             if stencil != ExtrusionStencil.PENCIL:
-                raise TypeError("the reconstruction families run on pencil stencils only")
+                block_weno = (reconstruction == Reconstruction.WENO and recon.order in (3, 5)
+                              and recon.weights in (WenoWeights.JIANG_SHU, WenoWeights.Z))
+                block_teno = reconstruction == Reconstruction.TENO and recon.order == 5
+                if not (block_weno or block_teno):
+                    raise TypeError("on block stencils the families have WENO of order 3 or 5 with Jiang-Shu or Z "
+                                    "weights, and TENO of order 5")
+                if recon.monotonicity_preserving:
+                    raise TypeError("the MP clip runs on pencil stencils only")
+                if recon.adaptive_cutoff:
+                    raise TypeError("the adaptive TENO cutoff runs on pencil stencils only")
         if recon.limiter != SlopeLimiter.MONOTONIZED_CENTRAL and reconstruction != Reconstruction.LIMITED:
             raise ValueError("limiter applies to Reconstruction.LIMITED only")
         if recon.monotonicity_preserving and reconstruction not in _FAMILIES:
@@ -1655,7 +1670,7 @@ class ExtrusionScheme:
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
-        , ``-block`` or ``-directional`` for block stencils and ``-reference-indicators`` or
+        , ``-block``, ``-directional`` or ``-sector`` for block stencils and ``-reference-indicators`` or
         ``-physical-indicators`` for an explicit :class:`IndicatorSpace`."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
@@ -1721,10 +1736,15 @@ class ExtrusionScheme:
             recon = max(recon, 3)
         if self.recon.bvd:
             recon = max(recon, 4)
-        if self.stencil == ExtrusionStencil.BLOCK:
-            recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
-        if self.stencil == ExtrusionStencil.DIRECTIONAL:
-            recon = {"weno3": 3, "weno5": 5}.get(self.reconstruction.value, 2)
+        if self.stencil != ExtrusionStencil.PENCIL:
+            # The block level: 2 for WENO5 and the order-5 families, 1 for WENO3 and order 3.
+            order = self.recon.order if self.reconstruction in _FAMILIES else 0
+            level = 2 if self.reconstruction == Reconstruction.WENO5 or order == 5 else \
+                1 if self.reconstruction == Reconstruction.WENO3 or order == 3 else 0
+            if self.stencil == ExtrusionStencil.BLOCK:
+                recon = 3 if level == 2 else 2
+            else:
+                recon = {2: 5, 1: 3}.get(level, 2)
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 

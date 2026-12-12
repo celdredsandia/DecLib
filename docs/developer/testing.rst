@@ -508,6 +508,20 @@ machines with fewer cores.
    smooth switches keeping the orders (WENO3 above 2.6, WENO5 above 4.4 for
    a velocity changing sign), smooth in the velocity at :math:`u = 0`, with
    their linearizations and the Lie derivative's contracts.
+``test_block_weights.cpp``
+   Weight rules on the block stencils (``Block``, ``Directional`` and
+   ``Sector``): names, stencil widths and the rules that throw (mapped
+   weights, orders other than 3 and 5, TENO above order 5, the MP clip,
+   the adaptive cutoff, the adaptive-order family); the Jiang-Shu family
+   equal to the WENO3 and WENO5 presets; Z and TENO above order 4.4 on
+   periodic grids in 1D and 2D (WENO3-Z above 2.6) and above 2.5 for the
+   Lie derivative on an open box with inflow data; homogeneity of degree 1
+   in the form with the fixed epsilon (factors :math:`10^{-6}` to
+   :math:`10^5`); a uniform ratio under global ratio bounds near vacuum;
+   the frozen linearizations against the action in 1D to 3D, periodic and
+   bounded, with the contracts of the linearizations and of the Lie
+   derivative; face values near the upwind range for a square; and the
+   sector candidates converging in 3D.
 ``test_indicator_space.cpp``
    :cpp:enum:`declib::IndicatorSpace` on mapped geometries: names and the
    default (physical indicators on degree-1 vertex grids only, the

@@ -1061,6 +1061,95 @@ period, and the largest `|L_X rho|` per area at t = 0 relative to `u/h`:
   reconstruction: no indicator choice fixes the O(1) loss of the uniform
   state.
 
+## 7b. Weight rules on blocks (step 7b)
+
+Step 7b puts the Z weights and the TENO cutoff on the block stencils (F.2):
+on the nested multi-resolution candidates of `Block` (Z:
+`gamma_l (1 + (tau / (beta_l + eps))^p)`, tau the mean of
+`|beta_L - beta_l|`, unsquared; TENO: the cutoff over the nested
+candidates, `q_1` always kept), on the Dumbser-Kaeser candidates of
+`Directional` and on the new sector candidates of `Sector` (the 2^n corner
+blocks shifted by +-L along every axis, as in the finite-volume TENO of
+arXiv:2105.02127; Z: `lambda_s (1 + (tau / (sigma_s + eps))^p)`, TENO:
+the cutoff with the smoothest candidate kept). `run_block_weights.sh`,
+results in `results/block-weights/`.
+
+### 7b.1 Smooth data and invariance (`tests/test_block_weights.cpp`)
+
+- Every rule keeps the linear weights on smooth data: order 5 above 4.4 in
+  1D and 2D on all three stencils (sectors above 4 in 3D from 10 to 20
+  cells), WENO3-Z above 2.6, and the Lie derivative above 2.5 on an open
+  box with inflow data.
+- With `EpsilonScale::Fixed` the Z and TENO rules are homogeneous of
+  degree 1 in the data on every block stencil (factors 1e-6 to 1e5 within
+  1e-12), so a uniform ratio under `RatioBounds::Global` is transported
+  exactly also on `Block` (the Jiang-Shu multi-resolution rule is not
+  scale invariant, section 7.1).
+
+### 7b.2 2D transport (`results/block-weights/<case>-<stencil>.txt`)
+
+Same setup as 7.1 (100 x 100 cells, SSP-RK3 at CFL 0.4, one period,
+density). `eps=1e-40` is the fixed epsilon; without it the domain-mean
+epsilon. Rotation: slotted cylinder, cone and hump; deform: the same in
+the swirling deformation, with the mixing diagnostics of the correlated
+tracers (`l_o` = overshooting mixing).
+
+| scheme | rot L1 | rot min | rot max | def L1 | def min | def max | def l_o |
+|---|---|---|---|---|---|---|---|
+| WENO5 pencils | 0.177 | -1.1e-2 | 1.028 | 0.208 | -8.7e-3 | 1.046 | 5.5e-5 |
+| WENO5-Z eps=1e-40 pencils | 0.152 | -1.3e-3 | 1.008 | 0.192 | -4.6e-3 | 1.055 | 3.6e-10 |
+| TENO5 eps=1e-40 pencils | 0.127 | -2.0e-2 | 1.069 | 0.168 | -2.4e-2 | 1.094 | 1.8e-6 |
+| TENO6 eps=1e-40 pencils | 0.104 | -1.4e-1 | 1.138 | 0.129 | -8.7e-2 | 1.149 | 1.0e-6 |
+| WENO5 block | 0.209 | -8.5e-2 | 1.168 | 0.224 | -7.6e-2 | 1.155 | 3.0e-4 |
+| WENO5-Z eps=1e-40 block | 0.246 | 1.5e-10 | 0.927 | 0.300 | -4e-22 | 0.912 | 6e-16 |
+| TENO5 eps=1e-40 block | 0.231 | -6.0e-9 | 0.934 | 0.298 | -3e-21 | 0.914 | 2.4e-11 |
+| WENO5-Z block | 0.214 | -5.9e-2 | 1.127 | 0.235 | -6.1e-2 | 1.108 | 3.0e-4 |
+| TENO5 block | 0.211 | -7.4e-2 | 1.149 | 0.233 | -6.9e-2 | 1.128 | 3.0e-4 |
+| WENO5 directional | 0.209 | -8.4e-2 | 1.165 | 0.223 | -7.6e-2 | 1.159 | 3.0e-4 |
+| WENO5-Z eps=1e-40 directional | 0.209 | -8.7e-2 | 1.171 | 0.224 | -7.9e-2 | 1.160 | 3.0e-4 |
+| TENO5 eps=1e-40 directional | 0.209 | -8.7e-2 | 1.164 | 0.219 | -7.9e-2 | 1.160 | 2.9e-4 |
+| WENO5 sector | 0.208 | -7.7e-2 | 1.160 | 0.223 | -7.5e-2 | 1.151 | 3.0e-4 |
+| WENO5-Z eps=1e-40 sector | 0.208 | -6.9e-2 | 1.164 | 0.224 | -7.7e-2 | 1.159 | 3.0e-4 |
+| TENO5 eps=1e-40 sector | 0.194 | -3.3e-2 | 1.158 | 0.208 | -4.2e-2 | 1.154 | 2.3e-5 |
+| WENO5-Z directional | 0.208 | -8.6e-2 | 1.172 | 0.223 | -7.7e-2 | 1.161 | 3.0e-4 |
+| TENO5 directional | 0.208 | -8.5e-2 | 1.164 | 0.223 | -7.7e-2 | 1.159 | 3.0e-4 |
+| WENO5-Z sector | 0.208 | -8.6e-2 | 1.172 | 0.223 | -7.7e-2 | 1.161 | 3.0e-4 |
+| TENO5 sector | 0.208 | -7.2e-2 | 1.154 | 0.222 | -7.4e-2 | 1.148 | 3.0e-4 |
+
+The TENO cutoff on sectors needs the fixed epsilon: with the domain-mean
+epsilon it is the Jiang-Shu sector scheme within 1%.
+Findings:
+
+- **The corner overshoot of the blocks does not come from the candidates.**
+  Directional and sector candidates with any rule overshoot by 15-17%,
+  like the multi-resolution blocks with the published rule. On
+  `Directional` the rules hardly matter: the central candidate (linear
+  weight 1e5) wins unless a one-sided candidate is smoother by a factor
+  of about 300 in `sigma`, and next to a smeared discontinuity every
+  candidate reads the smeared cells around the upwind cell.
+- **TENO on sectors is the best unbounded block scheme**: it halves the
+  undershoot (3.3-4.2% against 7-9%), cuts the overshooting mixing `l_o`
+  13x and the rotation L1 by 7%; the overshoot stays at 15-16%.
+- **Z and TENO with the fixed epsilon on the multi-resolution blocks are
+  bounded** (no undershoot or overshoot, `l_o` at round-off) **but clip the
+  extrema** (maximum 0.91-0.93) and are 11-34% less accurate in L1: with
+  an epsilon below every indicator, `q_1` takes the weight wherever the
+  higher candidates curve, including at smooth extrema. They behave like a
+  limiter, not like a low-dissipation WENO. With the domain-mean epsilon
+  they sit between (overshoot 11-15%, L1 within 2-5% of Jiang-Shu).
+- The pencils stay ahead on both counts (WENO5-Z with the fixed epsilon:
+  L1 0.152 against 0.194-0.246, overshoot 0.8-5.5%).
+
+### 7b.3 Summary for the later steps
+
+- The block stencils need `FaceBound::Positive` and mixing ratios (7a) or
+  the limited linear blocks of 7c for bounds; weight rules alone do not
+  fix the corner overshoot.
+- Removal candidates for step 9: Z on `Directional` and `Sector` (no
+  difference from Jiang-Shu); keep TENO on `Sector` as the block scheme
+  with the smallest undershoot, and the fixed-epsilon Z blocks as a
+  bounded (dissipative) block option.
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

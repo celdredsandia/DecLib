@@ -19,6 +19,11 @@ int recon_kind(const InteriorScheme& s)
 {
     const auto* e = dynamic_cast<const ExtrusionScheme*>(&s);
     if (!e) throw TypeError("interior product: unknown scheme " + s.name());
+    // On block stencils the WENO and TENO families run the block levels of
+    // their order (the weight rule picks Z or TENO, weight_params()).
+    if (e->options().stencil != ExtrusionStencil::Pencil &&
+        (e->options().reconstruction == Reconstruction::WENO || e->options().reconstruction == Reconstruction::TENO))
+        return e->options().recon.order == 3 ? detail::ReconWeno3 : detail::ReconWeno5;
     switch (e->options().reconstruction) {
     case Reconstruction::Centered: return detail::ReconCentered;
     case Reconstruction::Upwind: return detail::ReconUpwind;
@@ -69,7 +74,8 @@ Real ao_default_high(AdaptiveOrderScheme a)
 Real ao_default_low(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.5; }
 
 detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r,
-                                   IndicatorSpace indicators = IndicatorSpace::Auto)
+                                   IndicatorSpace indicators = IndicatorSpace::Auto,
+                                   ExtrusionStencil stencil = ExtrusionStencil::Pencil)
 {
     detail::WeightParams w;
     switch (indicators) {
@@ -113,6 +119,11 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         }
         w.ao_hi = r.linear_weight_high > 0 ? r.linear_weight_high : ao_default_high(r.adaptive);
         w.ao_lo = r.linear_weight_low > 0 ? r.linear_weight_low : ao_default_low(r.adaptive);
+    }
+    if (stencil != ExtrusionStencil::Pencil && kind == Reconstruction::TENO) {
+        // The TENO cutoff over the block candidates: no candidate-set tables.
+        w.cset = detail::CandNone;
+        w.rule = detail::WeightsTeno;
     }
     w.limiter = slope_limiter(r.limiter);
     w.mp = is_family(kind) && r.monotonicity_preserving ? 1 : 0;
@@ -567,8 +578,20 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (teno && (r.order < 5 || r.order > 8))
             throw Error("ExtrusionScheme: TENO has orders 5, 6, 7 and 8");
         if (ao && r.order != 5) throw Error("ExtrusionScheme: the adaptive-order family has order 5");
-        if (options.stencil != ExtrusionStencil::Pencil)
-            throw TypeError("ExtrusionScheme: the reconstruction families run on pencil stencils only");
+        if (options.stencil != ExtrusionStencil::Pencil) {
+            // On blocks: WENO of order 3 or 5 with the Jiang-Shu (published block rule) or Z weights, and TENO
+            // of order 5 (the cutoff over the block candidates).
+            const bool block_weno = weno && (r.order == 3 || r.order == 5) &&
+                                    (r.weights == WenoWeights::JiangShu || r.weights == WenoWeights::Z);
+            const bool block_teno = teno && r.order == 5;
+            if (!block_weno && !block_teno)
+                throw TypeError("ExtrusionScheme: on block stencils the families have WENO of order 3 or 5 with "
+                                "WenoWeights::JiangShu or Z, and TENO of order 5");
+            if (r.monotonicity_preserving)
+                throw TypeError("ExtrusionScheme: the MP clip runs on pencil stencils only");
+            if (r.adaptive_cutoff)
+                throw TypeError("ExtrusionScheme: the adaptive TENO cutoff runs on pencil stencils only");
+        }
         if (!weno && r.weights != WenoWeights::JiangShu)
             throw Error("ExtrusionScheme: TENO and the adaptive-order family have their own weights; leave "
                         "ReconstructionOptions::weights at JiangShu");
@@ -782,6 +805,7 @@ std::string ExtrusionScheme::name() const
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
     if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
+    if (options_.stencil == ExtrusionStencil::Sector) s += "-sector";
     if (options_.indicators == IndicatorSpace::Reference) s += "-reference-indicators";
     if (options_.indicators == IndicatorSpace::Physical) s += "-physical-indicators";
     return s;
@@ -815,11 +839,14 @@ int ExtrusionScheme::stencil_width() const noexcept
     if (options_.recon.bvd) recon = std::max(recon, 4); // the neighbours' face values read -3..3
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
-    if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
-    if (options_.stencil == ExtrusionStencil::Directional) {
-        recon = 2;
-        if (options_.reconstruction == Reconstruction::WENO3) recon = 3;
-        if (options_.reconstruction == Reconstruction::WENO5) recon = 5;
+    if (options_.stencil != ExtrusionStencil::Pencil) {
+        // The block level: 2 for WENO5 and the order-5 families, 1 for WENO3 and order 3.
+        const Reconstruction k = options_.reconstruction;
+        const int L = k == Reconstruction::WENO5 || (is_family(k) && options_.recon.order == 5) ? 2
+                      : k == Reconstruction::WENO3 || (is_family(k) && options_.recon.order == 3) ? 1
+                                                                                                 : 0;
+        if (options_.stencil == ExtrusionStencil::Block) recon = L == 2 ? 3 : 2;
+        else recon = L == 2 ? 5 : L == 1 ? 3 : 2;
     }
     // The velocity stencils reach order / 2 cells; above order 2 the product
     // correction also reads them at the neighbouring targets.
@@ -860,12 +887,14 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
         e ? e->options().switch_width : Real(0),
         !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
-        : e->options().stencil == ExtrusionStencil::Block ? 1
-                                                            : 2,
+        : e->options().stencil == ExtrusionStencil::Block       ? 1
+        : e->options().stencil == ExtrusionStencil::Directional ? 2
+                                                                  : 3,
         !e                                                       ? 0
         : e->options().reconstruction == Reconstruction::Centered ? e->options().centered_order
                                                                    : e->options().recon.order,
-        e ? weight_params(e->options().reconstruction, e->options().recon, e->options().indicators)
+        e ? weight_params(e->options().reconstruction, e->options().recon, e->options().indicators,
+                          e->options().stencil)
           : detail::WeightParams{}));
     if (e) {
         const ExtrusionOptions& o = e->options();

@@ -750,6 +750,7 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     if (st == "pencil") o.stencil = ExtrusionStencil::Pencil;
     else if (st == "block") o.stencil = ExtrusionStencil::Block;
     else if (st == "directional") o.stencil = ExtrusionStencil::Directional;
+    else if (st == "sector") o.stencil = ExtrusionStencil::Sector;
     else throw py::value_error("unknown extrusion stencil " + st);
     if (ind == "auto") o.indicators = IndicatorSpace::Auto;
     else if (ind == "reference") o.indicators = IndicatorSpace::Reference;

@@ -68,7 +68,9 @@ enum SlopeLimiterKind : int { SlopeMinmod = 0, SlopeVanLeer = 1, SlopeMC = 2, Sl
 // of Balsara, Garain and Shu, CWENO-Z of Cravero et al., WENO-ZQ of Zhu and
 // Qiu, and the one-dimensional multi-resolution WENO of Zhu and Shu.
 enum AoKind : int { AoNone = 0, AoWenoAO = 1, AoCWenoZ = 2, AoWenoZQ = 3, AoMultiResolution = 4 };
-enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3 };
+enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3, WeightsTeno = 4 };
+// WeightsTeno: the TENO cutoff over the candidates of the block stencils
+// (Reconstruction::TENO on Block, Directional and Sector).
 
 // Parameters of the nonlinear weight rules of the WENO family.
 struct WeightParams {
@@ -418,7 +420,7 @@ struct IxGrid {
     // BlockTables). blk_L is the widest level; the tables are bound per call
     // (device or host).
     int block = 0;
-    int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates for WENO (ExtrusionStencil::Directional)
+    int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
     int blk_ncoef[3] = {1, 0, 0};
     int blk_ncell[3] = {1, 0, 0};

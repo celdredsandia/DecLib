@@ -451,15 +451,14 @@ Still to do on mapped geometries:
   separable reload with interpolated axis maps;
 - block stencils (`Block` and `Directional`) with dual-hosted forms on
   grids with walls (cut cells) and irregular layouts (they throw
-  `TypeError` for these); scale-invariant weights on the multi-resolution
-  blocks (Zhu and Shu's `tau / (beta + eps)` is quadratic in the data, so a
-  uniform mixing ratio under global ratio bounds is not transported
-  exactly on `Block`; the Z and TENO weights of the reconstruction plan's
-  step 7b would be);
-  directional candidates on sectors (corner blocks) instead of the 2n
-  axis-shifted blocks, which would keep a square's corners closer to the
-  upwind range (the block stencils overshoot by 2 to 9% of the jump there,
-  pencils by under 0.2%);
+  `TypeError` for these); the corner overshoot of the block stencils (15
+  to 17% of the jump in the 2D rotation and deformation, pencils 1-5%)
+  with every candidate set and weight rule (`Block`, `Directional`,
+  `Sector`; Jiang-Shu, Z, TENO; reconstruction study section 7b): the
+  fixed-epsilon Z and TENO multi-resolution blocks are bounded but clip
+  smooth extrema (L1 11-34% worse), so a block rule that is both sharp and
+  nearly bounded is open (the limited linear blocks of step 7c, or a
+  hierarchical TENO test that does not fall back to `q_1` at extrema);
 - uniform states on vertex grids of irregular meshes: the reference
   densities of `rho = 1` are `|C|_phys / |C|_ref`, which jump with the
   jitter, and every upwind-biased reconstruction (upwind, limiters, WENO,
