@@ -1894,7 +1894,9 @@ KOKKOS_INLINE_FUNCTION void limit_face(const IxGrid& g, const IxDir& d, int c, c
                                        Scalar u, const IxCell& cell, Scalar* lam, Scalar rf, Scalar& k, Scalar& aup)
 {
     const int up = u < Scalar(0) ? ix_right : ix_left;
-    k = 0;
+    // An offset reference without a limiter (or where none applies) adds its
+    // face value: the total is lam . w + r_f.
+    k = g.refkind == RefOffset ? rf : Scalar(0);
     aup = cell.v[up];
     if (!limit_kind(g)) return;
     if (mixing(g)) {
@@ -4776,6 +4778,7 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
     IxGrid gm = grid_;
     CarrierAccess jinv_access(nullptr, gm, false, jinv_.get(), ind_.get());
+    ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
     ReadView av(alpha.local_vec()), aev(alpha.exterior_vec()), yv(y.local_vec()), mxv(mx_), mav(ma_), mtv(mt_);

@@ -15,6 +15,7 @@
 //     ./build/tests/declib_well_balanced_study bounded-ratio 1 <N> <specs>
 //     ./build/tests/declib_well_balanced_study uniform       2 <N> <specs> [CFL]
 //     ./build/tests/declib_well_balanced_study mountain      2 <N> <specs>
+//     ./build/tests/declib_well_balanced_study implicit      1 <N> <specs> [delta] [CFL] [T] [smooth|hat]
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp). Every spec runs without and with a reference state.
@@ -47,8 +48,9 @@
 //   the total variation of the surface over that of the fine solution.
 //   With a profile prefix, writes "<profile>-<spec>[+ref].txt" (x, surface
 //   - 1, fine surface - 1) along y = 1/2.
-// - cost: seconds per apply of the interior product i_V h, without and
-//   with a reference, and their ratio.
+// - cost: seconds per apply of the interior product i_V h, without a
+//   reference and with one as two interior products and in one kernel
+//   pass (ReferenceState::single_pass), and the ratios to the plain apply.
 //
 // Two-density models (thermal shallow water, compressible Euler columns) compare four transports of the
 // second density: "none" (the plain scheme), "mr" (MixingRatio with the default ratio bounds), "ratio" (a
@@ -71,6 +73,7 @@
 //
 // Limiters with a reference (shore, bounded-ratio): see shore() and bounded_ratio().
 // Mapped grids (uniform, mountain): see uniform() and mountain().
+// Exact Jacobians with a reference (implicit): see implicit_transport().
 //
 // Bathymetries: bump (LeVeque's cosine bump on 1.4 < x < 1.6; a Gaussian
 // ridge in 2D), step (0.25 on 1.4 < x < 1.6), rough (0.1 plus a square
@@ -153,9 +156,11 @@ struct Model {
     }
 
     // The interior product of a spec, with or without the reference.
-    void use(const std::shared_ptr<const ExtrusionScheme>& s, bool reference)
+    void use(const std::shared_ptr<const ExtrusionScheme>& s, bool reference, bool single_pass = true)
     {
-        ip = reference ? InteriorProduct::create(V, H, s, ReferenceState{&href}) : InteriorProduct::create(V, H, s);
+        ReferenceState rs{&href};
+        rs.single_pass = single_pass;
+        ip = reference ? InteriorProduct::create(V, H, s, rs) : InteriorProduct::create(V, H, s);
     }
 
     // The surface *h + b at the cell centres.
@@ -211,6 +216,15 @@ std::vector<Real> values(const Form& f)
     std::vector<Real> v(p, p + n);
     VecRestoreArrayRead(f.global_vec(), &p);
     return v;
+}
+
+// Writes v into the (one-rank) global vector of f.
+void set_values(Form& f, const std::vector<Real>& v)
+{
+    PetscScalar* p;
+    VecGetArray(f.global_vec(), &p);
+    for (std::size_t i = 0; i < v.size(); ++i) p[i] = v[i];
+    VecRestoreArray(f.global_vec(), &p);
 }
 
 struct Variant {
@@ -349,17 +363,17 @@ void pulse(int dim, PetscInt N, const std::vector<std::string>& specs, const std
 
 void cost(int dim, PetscInt N, const std::vector<std::string>& specs)
 {
-    PetscPrintf(PETSC_COMM_WORLD, "# cost of i_V h, %dD, N = %d\n%-22s %-12s %-12s %-6s\n", dim, int(N), "recon",
-                "plain [s]", "ref [s]", "ratio");
+    PetscPrintf(PETSC_COMM_WORLD, "# cost of i_V h, %dD, N = %d\n%-22s %-12s %-12s %-12s %-6s %-6s\n", dim, int(N),
+                "recon", "plain [s]", "2-pass [s]", "1-pass [s]", "ratio2", "ratio1");
     Model m(dim, N, "bump", width_of(specs));
     Form h = m.href.copy();
     VecShift(h.global_vec(), 1e-3);
     const Form flux = test::random_form(m.V);
     Form out = m.V->dual_space()->zeros();
     for (const auto& spec : specs) {
-        double t[2];
-        for (int r = 0; r < 2; ++r) {
-            m.use(scheme(spec), r == 1);
+        double t[3];
+        for (int r = 0; r < 3; ++r) {
+            m.use(scheme(spec), r >= 1, r == 2);
             Form y = m.ip->range()->zeros();
             m.ip->apply(flux, h, y);
             const int reps = dim == 1 ? 400 : 40;
@@ -367,7 +381,8 @@ void cost(int dim, PetscInt N, const std::vector<std::string>& specs)
             for (int k = 0; k < reps; ++k) m.ip->apply(flux, h, y);
             t[r] = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / reps;
         }
-        PetscPrintf(PETSC_COMM_WORLD, "%-22s %-12.3e %-12.3e %-6.2f\n", spec.c_str(), t[0], t[1], t[1] / t[0]);
+        PetscPrintf(PETSC_COMM_WORLD, "%-22s %-12.3e %-12.3e %-12.3e %-6.2f %-6.2f\n", spec.c_str(), t[0], t[1], t[2],
+                    t[1] / t[0], t[2] / t[0]);
     }
 }
 
@@ -901,6 +916,17 @@ Real ref_int(Real x)
     return 2 * x - std::cos(2 * test::pi * x) / (2 * test::pi) + 0.3 * std::sin(4 * test::pi * x) / (4 * test::pi);
 }
 Real pert_int(Real x) { return -std::cos(6 * test::pi * x + 0.4) / (6 * test::pi); }
+// A periodic top hat (1 on [0.3, 0.5]) and its antiderivative.
+Real hat(Real x)
+{
+    const Real f = x - std::floor(x);
+    return f >= 0.3 && f <= 0.5 ? 1 : 0;
+}
+Real hat_int(Real x)
+{
+    const Real k = std::floor(x), f = x - k;
+    return 0.2 * k + std::clamp(f - Real(0.3), Real(0), Real(0.2));
+}
 
 } // namespace transport_case
 
@@ -964,6 +990,117 @@ void transport(PetscInt N, const std::vector<std::string>& specs, Real delta, Re
             }
             PetscPrintf(PETSC_COMM_WORLD, "%-22s %-8s %-12.3e %-12.3e\n", spec.c_str(),
                         fo ? std::to_string(fo).c_str() : "none", double(l1 / (delta * N * h)), double(linf / (delta * h)));
+        }
+}
+
+// Implicit midpoint for the transport above: a1 = a0 - dt L((a0 + a1) / 2) with L = d i_X (the Lie derivative of
+// the 1-form), solved by defect correction (I + dt/2 J) delta = R with J the exact Jacobian (Newton, where the
+// rule is differentiable) or the Picard linearization, LU on one rank, tolerance 1e-10. Without and with the
+// reference (centered faces of order 4, one kernel pass). Average and largest iteration counts, failed steps,
+// L1 error over delta against the exact solution, seconds.
+void implicit_transport(PetscInt N, const std::vector<std::string>& specs, Real delta, Real cfl, Real T,
+                        const std::string& shape)
+{
+    const bool top = shape == "hat";
+    using namespace transport_case;
+    const auto M = test::make_box_manifold(1, {N, 1, 1}, {1, 1, 1}, {true, true, true},
+                                           GridMapping::twisted_on_primal(), 4);
+    const auto V = M->space(1, Orientation::Twisted);
+    const auto XS = M->space(0, Orientation::Twisted);
+    const test::VectorField U = [](std::span<const Real> x, Real* v) { v[0] = velocity(x[0]); };
+    const Form X = XS->from_vector_field(test::vector_of(U, 1), FieldKind::NMinusOneForm);
+    const Form aref = V->from_function([](std::span<const Real> x, std::span<Scalar> v) { v[0] = ref(x[0]); }, {10});
+    const Real h = Real(1) / N;
+    // Cell integrals from the antiderivatives (exact for the top hat too).
+    const auto P = [top](Real x) { return top ? hat_int(x) : pert_int(x); };
+    Form a0 = V->zeros();
+    {
+        std::vector<Real> c(N);
+        for (PetscInt i = 0; i < N; ++i) c[i] = ref_int((i + 1) * h) - ref_int(i * h) + delta * (P((i + 1) * h) - P(i * h));
+        set_values(a0, c);
+    }
+    std::vector<Real> exact(N);
+    for (PetscInt i = 0; i < N; ++i) {
+        const Real A = foot(i * h, T), B = foot((i + 1) * h, T);
+        exact[i] = ref_int(B) - ref_int(A) + delta * (P(B) - P(A));
+    }
+    // CFL on the largest velocity, 1.5.
+    const int steps = int(std::ceil(T * 1.5 / (cfl * h) - 1e-9));
+    const Real dt = T / steps;
+    PetscPrintf(PETSC_COMM_WORLD,
+                "# implicit midpoint over a stored reference, 1D, %s perturbation, N = %d, T = %.2f, delta = %.1e, CFL %.2f (%d steps)\n"
+                "%-26s %-5s %-7s %-7s %-5s %-6s %-11s %-8s\n",
+                top ? "top-hat" : "smooth", int(N), double(T), double(delta), double(1.5 * dt / h), steps, "recon", "ref",
+                "jac", "iters", "max",
+                "failed", "L1/delta", "time[s]");
+    for (const auto& spec : specs)
+        for (bool with_ref : {false, true}) {
+            LieOptions lo;
+            if (with_ref) {
+                lo.reference.form = &aref;
+                lo.reference.face_order = 4;
+            }
+            const auto L = LieDerivative::create(X, V, scheme(spec), lo);
+            for (bool newton : {false, true}) {
+                if (newton && !L->has_exact_jacobian()) continue;
+                const auto start = std::chrono::steady_clock::now();
+                Form a = a0.copy(), y = V->zeros(), mid = V->zeros(), r = V->zeros(), dlt = V->zeros();
+                KSP ksp;
+                KSPCreate(PETSC_COMM_WORLD, &ksp);
+                KSPSetType(ksp, KSPPREONLY);
+                PC pc;
+                KSPGetPC(ksp, &pc);
+                PCSetType(pc, PCLU);
+                long total = 0;
+                int most = 0, failed = 0;
+                bool diverged = false;
+                auto residual = [&]() {
+                    mid = a.copy();
+                    mid.axpy(1, y).scale(0.5);
+                    L->apply(mid, r);
+                    r.scale(dt).axpy(1, y).axpy(-1, a);
+                    return r.norm2();
+                };
+                for (int n = 0; n < steps && !diverged; ++n) {
+                    y = a.copy();
+                    const Real scale = std::max(a.norm2(), Real(1e-300));
+                    Real res = residual();
+                    int it = 0;
+                    while (res > 1e-10 * scale && it < 40) {
+                        const OpPtr J = newton ? L->jacobian(mid) : L->approximate_jacobian(mid);
+                        Mat A = J->assemble(MATAIJ);
+                        MatScale(A, 0.5 * dt);
+                        MatShift(A, 1);
+                        KSPSetOperators(ksp, A, A);
+                        KSPSolve(ksp, r.global_vec(), dlt.global_vec());
+                        MatDestroy(&A);
+                        y.axpy(-1, dlt);
+                        res = residual();
+                        ++it;
+                        if (!std::isfinite(res) || res > 1e8 * scale) {
+                            diverged = true;
+                            break;
+                        }
+                    }
+                    if (res > 1e-10 * scale) ++failed;
+                    total += it;
+                    most = std::max(most, it);
+                    a = y.copy();
+                }
+                KSPDestroy(&ksp);
+                const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                if (diverged) {
+                    PetscPrintf(PETSC_COMM_WORLD, "%-26s %-5s %-7s diverged\n", spec.c_str(), with_ref ? "yes" : "no",
+                                newton ? "Newton" : "Picard");
+                    continue;
+                }
+                const std::vector<Real> got = values(a);
+                Real l1 = 0;
+                for (PetscInt i = 0; i < N; ++i) l1 += std::abs(got[i] - exact[i]);
+                PetscPrintf(PETSC_COMM_WORLD, "%-26s %-5s %-7s %-7.2f %-5d %-6d %-11.3e %-8.2f\n", spec.c_str(),
+                            with_ref ? "yes" : "no", newton ? "Newton" : "Picard", double(total) / steps, most, failed,
+                            double(l1 / (delta * N * h)), secs);
+            }
         }
 }
 
@@ -1584,6 +1721,9 @@ int main(int argc, char** argv)
             mountain(N, specs);
         else if (mode == "transport")
             transport(N, specs, argc > 5 ? std::stod(argv[5]) : 0.1, argc > 6 ? std::stod(argv[6]) : 0.25);
+        else if (mode == "implicit")
+            implicit_transport(N, specs, argc > 5 ? std::stod(argv[5]) : 0.1, argc > 6 ? std::stod(argv[6]) : 1.0,
+                               argc > 7 ? std::stod(argv[7]) : 1.0, argc > 8 ? argv[8] : "smooth");
         else
             throw std::invalid_argument("unknown mode " + mode);
     } catch (const std::exception& e) {

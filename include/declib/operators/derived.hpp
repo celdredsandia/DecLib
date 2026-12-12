@@ -583,7 +583,7 @@ public:
     /// @brief The exact Jacobian, or the Picard linearization, at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
     /// @brief True when the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form()) and
-    ///        no mixing ratio is set, without the adjoint fiber term for nonlinear schemes (jacobian() is otherwise
+    ///        no mixing ratio is set (a ratio reference with an unbounded one is fine), without the adjoint fiber term for nonlinear schemes (jacobian() is otherwise
     ///        Picard); with an advected density true for the centered reconstruction only. A reference state does
     ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
     ///        reference): false.
