@@ -678,7 +678,20 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    iterations per step at CFL <= 1 against 11-28 for Picard; at CFL 4-16
    10-16 and almost every step converged, where Picard stalls; smooth TENO
    gains little (steep cutoff); Picard with the domain-mean epsilon
-   converges at every CFL number. 8b (blocks, directional, sector) next.
+   converges at every CFL number.
+   *Done (8b, blocks).* As built: the block weight rules (multi-resolution
+   Jiang-Shu/Z/TENO, Zhu and Shu's beta_1, directional and sector weights)
+   are templated on the number type and run on dual numbers in their few
+   inputs (indicators, beta_1 slopes, the physical-indicator epsilon
+   floor), chained to the cells through the gradients of the indicators;
+   the limited blocks differentiate phi of the active vertex.
+   `is_differentiable_in_form()` covers the block rules with
+   `EpsilonScale::Fixed` (block limiters: active branch). Study:
+   `run_implicit_blocks.sh` (mode `implicit2d`, 2D solid-body rotation),
+   `FINDINGS.md` section 8b: on multi-resolution blocks Newton 3-4
+   iterations per step at CFL 1 against 14-27 for Picard; directional and
+   sector Z weights are easy for Picard (3-7) and Newton saves a third;
+   smooth TENO gains nothing, as on pencils.
 9. **Conclusions:** the comparison table and recommendations in the docs,
    proposed defaults for Chris (N.4), dominated schemes removed (N.2);
    update `TODO.md` and keep this file as the record of the work

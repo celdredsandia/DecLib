@@ -1803,14 +1803,15 @@ class ExtrusionScheme:
     def is_differentiable_in_form(self) -> bool:
         """Whether :math:`\\alpha \\mapsto i_X \\alpha` is differentiable with its derivative available.
 
-        True for centered and upwind, and on pencil stencils without a face bound for the WENO family, TENO
-        with ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with
-        ``EpsilonScale.FIXED`` and without the MP clip or ``bvd``. :meth:`InteriorProduct.derivative_in_form` is then the
+        True for centered and upwind, and without a face bound for the WENO family, TENO with
+        ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with ``EpsilonScale.FIXED`` and
+        without the MP clip or ``bvd``, on pencils and on the block stencils alike (the limited
+        reconstructions, also with a block limiter, select branches). :meth:`InteriorProduct.derivative_in_form` is then the
         exact Jacobian in the form. See :cpp:func:`declib::ExtrusionScheme::is_differentiable_in_form`.
         """
         if self.is_linear_in_form:
             return True
-        if self.stencil != ExtrusionStencil.PENCIL or self.bound != FaceBound.NONE:
+        if self.bound != FaceBound.NONE:
             return False
         if self.reconstruction not in _FAMILIES:
             return False
@@ -1933,9 +1934,10 @@ class InteriorProduct(BilinearOperator):
         """The derivative :math:`\\beta \\mapsto \\partial_\\alpha (i_X \\alpha)\\, \\beta` at ``(X, alpha)``.
 
         The weights of :meth:`linearization` plus the derivative of the weights (forward-mode
-        differentiation of the reconstruction, the epsilon held fixed): the exact Jacobian in the form when
-        :attr:`has_exact_jacobian_right`, the derivative of the active branch for the piecewise-smooth
-        rules on pencils. Raises ``TypeError`` for block stencils, face bounds and a ``carrier``. Follows
+        differentiation of the reconstruction, on block stencils of the weights in the indicators, the
+        epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
+        derivative of the active branch for the piecewise-smooth rules (also the block limiters). Raises
+        ``TypeError`` for face bounds and a ``carrier``. Follows
         later changes to ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
         """
         return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))

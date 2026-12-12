@@ -170,8 +170,8 @@ Implemented and tested on CPU (OpenMP backend):
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
   (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
-  differentiable rules on pencils (fixed epsilon, smooth TENO cutoff;
-  forward-mode differentiation of the reconstruction,
+  differentiable rules on pencils and block stencils (fixed epsilon,
+  smooth TENO cutoff; forward-mode differentiation of the reconstruction,
   `InteriorProduct::derivative_in_form`) and the Picard linearization
   otherwise;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted

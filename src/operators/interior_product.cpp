@@ -857,7 +857,7 @@ bool ExtrusionScheme::is_differentiable_in_form() const noexcept
 {
     const auto& o = options_;
     if (is_linear_in_form()) return true;
-    if (o.stencil != ExtrusionStencil::Pencil || o.bound != FaceBound::None) return false;
+    if (o.bound != FaceBound::None) return false;
     if (!is_family(o.reconstruction)) return false; // presets (domain-mean scale) and limiters
     const auto& r = o.recon;
     // The MP clip and the THINC-BVD selection pick branches.
@@ -1177,8 +1177,7 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     require(alpha, form_space_, name(), "form");
     if (scheme_->is_linear_in_form()) return linearization(X, alpha);
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-    if (!e || e->options().stencil != ExtrusionStencil::Pencil)
-        throw TypeError(name() + "::derivative_in_form: block stencils are not supported yet");
+    if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
     if (e->options().bound != FaceBound::None)
         throw TypeError(name() + "::derivative_in_form: face bounds are not supported");
     if (mixing_ratio_.carrier) throw TypeError(name() + "::derivative_in_form: mixing ratios are not supported");

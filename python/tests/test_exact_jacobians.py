@@ -29,15 +29,23 @@ def test_differentiable_schemes():
     assert not S(dl.Reconstruction.WENO, recon=mp).is_differentiable_in_form
     assert not S(dl.Reconstruction.WENO, recon=fixed(5), bound=dl.FaceBound.POSITIVE).is_differentiable_in_form
     assert not S(dl.Reconstruction.MP5).is_differentiable_in_form
+    # Block stencils: the same rules; the block limiters select branches.
+    for st in (dl.ExtrusionStencil.BLOCK, dl.ExtrusionStencil.DIRECTIONAL, dl.ExtrusionStencil.SECTOR):
+        assert S(dl.Reconstruction.WENO, recon=fixed(5, dl.WenoWeights.Z), stencil=st).is_differentiable_in_form
+        assert not S(dl.Reconstruction.WENO5, stencil=st).is_differentiable_in_form
+    assert not S(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK).is_differentiable_in_form
 
 
 @pytest.mark.parametrize("n", [1, 2])
 @pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
-def test_derivative_matches_differences(n, boundary):
-    M = manifold(n, 10, boundary=boundary, stencil_width=3)
+@pytest.mark.parametrize("stencil", ["PENCIL", "BLOCK", "DIRECTIONAL", "SECTOR"])
+def test_derivative_matches_differences(n, boundary, stencil):
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5, dl.WenoWeights.Z),
+                                stencil=getattr(dl.ExtrusionStencil, stencil))
+    M = manifold(n, 12, boundary=boundary, stencil_width=scheme.stencil_width)
     X = random_form(M.space(n - 1, dl.Orientation.TWISTED), seed=1)
     V = M.space(n, dl.Orientation.STRAIGHT)
-    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5, dl.WenoWeights.Z)))
+    ip = dl.InteriorProduct(X.space, V, scheme)
     assert ip.has_exact_jacobian_right
     a, v = random_form(V, seed=2), random_form(V, seed=3)
     J = ip.derivative_in_form(X, a)
@@ -70,11 +78,18 @@ def test_errors():
     a = random_form(V, seed=2)
     ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5))
     assert not ip.has_exact_jacobian_right
-    blk = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5),
-                                                            stencil=dl.ExtrusionStencil.BLOCK))
-    assert not blk.has_exact_jacobian_right
+    # Face bounds throw; the block limiters give the derivative of the active branch.
+    bnd = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5),
+                                                            bound=dl.FaceBound.POSITIVE))
+    assert not bnd.has_exact_jacobian_right
     with pytest.raises(TypeError):
-        blk.derivative_in_form(X, a)
+        bnd.derivative_in_form(X, a)
+    lim = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
+                                                            stencil=dl.ExtrusionStencil.BLOCK))
+    assert not lim.has_exact_jacobian_right
+    lhs = lim.derivative_in_form(X, a)(a)
+    lhs -= lim(X, a)
+    assert lhs.norm("max") < 1e-10 * lim(X, a).norm("max")
 
 
 @pytest.mark.parametrize("weights", ["JIANG_SHU", "MAPPED"])
