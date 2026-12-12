@@ -2872,6 +2872,21 @@ enters the same frozen-coefficient machinery as the Picard weights, so the
 derivative is matrix-free in both directions (its ``apply_transpose`` is a
 transposed kernel) and assembles in the same sparsity pattern.
 
+On block stencils (``Block``, ``Directional``, ``Sector``) a face density
+reads up to hundreds of cells, so the dual numbers carry instead the few
+inputs the nonlinear weights depend on: the smoothness indicators of the
+candidates (quadratic forms :math:`c^T H c` of the least-squares
+coefficients :math:`c = M v`), the corner slopes of Zhu and Shu's
+:math:`\beta_1`, and with physical indicators the density of the upwind
+cell in the epsilon floor. The derivative of the weights in those inputs is
+chained to the cells through their gradients
+(:math:`M^T (H + H^T) c` for an indicator), and
+:math:`\sum_l q_l\, \nabla W_l` is added to the frozen weights, for the
+face density and for its derivatives in the product terms. The limited
+blocks differentiate :math:`\phi` of the vertex that sets it (the bound
+minus :math:`v_C` over the increment for Barth–Jespersen and MLP,
+Venkatakrishnan's function), the derivative of the active branch.
+
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
@@ -2879,17 +2894,22 @@ It is the exact Jacobian when the rule is differentiable in the form
 - on pencils without a face bound: every WENO weight rule (Jiang–Shu,
   mapped, Z, Z+, central-upwind) and the adaptive-order and multi-resolution
   rules with ``EpsilonScale::Fixed``, and TENO with
-  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip.
+  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip;
+- on block, directional and sector stencils without a face bound: WENO3 and
+  WENO5 with Jiang–Shu or Z weights and TENO5 with ``TenoCutoff::Smooth``,
+  all with ``EpsilonScale::Fixed``.
 
 The other rules get the derivative of their active branch and keep the
 Picard Jacobian: the domain-mean epsilon of the presets (its derivative
 adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
-limiters, MP5, PPM, the MP clip and THINC-BVD (branch selections); a face bound, a
-mixing ratio (other than that of an unbounded ratio reference) or a limiter that reads a
-reference throws ``TypeError`` in ``derivative_in_form``, as do block,
-directional and sector stencils (not implemented yet). The epsilon is a
-constant, and the absolute values in the Z rules' :math:`\tau` have kinks
-where two indicators cross, where the derivative is that of one side.
+limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiters (branch
+selections; Venkatakrishnan's epsilon scales with the domain-mean density
+differences and is held fixed); a face bound, a mixing ratio (other than
+that of an unbounded ratio reference) or a limiter that reads a reference
+throws ``TypeError`` in ``derivative_in_form``. The epsilon is a constant,
+and the absolute values in the Z rules' :math:`\tau` (and in the global
+indicator of every block rule, including :math:`\beta_1`) have kinks where
+two indicators cross, where the derivative is that of one side.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
 differentiable schemes without a mixing ratio (an unbounded ratio reference
@@ -2908,7 +2928,8 @@ the reference's own part does not depend on :math:`\alpha`. A limiter that
 reads the reference (``FaceBound`` with an offset reference, finite bounds
 of a ratio reference) keeps the Picard Jacobian, for the upwind rule too.
 The tests compare the derivative with Richardson-extrapolated central
-differences in 1D to 3D (:math:`10^{-7}`), check :math:`J(\alpha)\alpha =
+differences in 1D to 3D on pencils and blocks (:math:`10^{-7}`; the frozen
+weights miss by :math:`10^{-3}` to 1), check :math:`J(\alpha)\alpha =
 i_X\alpha` for the scale-invariant rules, and run the Taylor test of the
 operator contract.
 
@@ -2981,6 +3002,54 @@ its Jacobian change faster than Newton's steps, so it gains little. The
 domain-mean epsilon flattens the weights, so Picard converges with it in 7
 to 21 iterations at every CFL number. The study's ``FINDINGS.md``
 (section 8) has the whole table.
+
+On block stencils (mode ``implicit2d``: solid-body rotation of smooth
+cosine bells and of LeVeque's shapes on :math:`24^2` cells, same solver):
+
+.. list-table:: Mean nonlinear iterations per step on blocks (steps not converged)
+   :header-rows: 1
+
+   * - scheme
+     - bells CFL 1, Picard
+     - bells CFL 1, Newton
+     - LeVeque CFL 1, Picard
+     - LeVeque CFL 1, Newton
+     - LeVeque CFL 4, Picard
+     - LeVeque CFL 4, Newton
+   * - WENO5-Z, pencils
+     - 9.8 (0)
+     - 3.0 (0)
+     - 15.5 (3)
+     - 4.1 (0)
+     - 30 (27)
+     - 11.9 (0)
+   * - WENO5-Z, ``Block``
+     - 14.5 (0)
+     - 3.0 (0)
+     - 27.2 (47)
+     - 4.1 (0)
+     - 30 (27)
+     - 15.5 (4)
+   * - WENO5-JS, ``Directional``
+     - 8.2 (0)
+     - 2.9 (0)
+     - 11.1 (3)
+     - 3.5 (0)
+     - 17.6 (8)
+     - 5.6 (0)
+   * - WENO5-Z, ``Sector``
+     - 4.2 (4)
+     - 2.5 (1)
+     - 4.8 (3)
+     - 2.5 (0)
+     - 6.9 (3)
+     - 4.3 (1)
+
+Newton is as effective on the multi-resolution blocks as on pencils. The
+directional and sector candidates with Z weights stay close to their
+linear weights (the central weight is :math:`10^5`), so Picard converges in
+a few iterations there and Newton saves about a third. Smooth TENO5 blocks
+gain nothing, as on pencils (``FINDINGS.md`` section 8b).
 
 **Implicit time stepping with a reference** (mode ``implicit`` of
 ``tests/well_balanced_study.cpp``, section 6 of the well-balanced study's

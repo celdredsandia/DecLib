@@ -83,14 +83,11 @@ TEST(ExactJacobians, DifferentiableSchemes)
     for (const char* s : {"centered", "upwind"}) EXPECT_TRUE(spec_scheme(s)->is_differentiable_in_form()) << s;
     for (const char* s : smooth_specs) EXPECT_TRUE(spec_scheme(s)->is_differentiable_in_form()) << s;
     for (const char* s : branch_specs) EXPECT_FALSE(spec_scheme(s)->is_differentiable_in_form()) << s;
-    // Domain-mean epsilon, face bounds and block stencils are not.
+    // Domain-mean epsilon and face bounds are not (block stencils: test_exact_jacobians_blocks.cpp).
     EXPECT_FALSE(spec_scheme("weno:5:z")->is_differentiable_in_form());
     ExtrusionScheme::Options o;
     test::apply_recon_spec("weno:5:z:eps=1e-6", o);
     o.bound = FaceBound::Positive;
-    EXPECT_FALSE(ExtrusionScheme::create(o)->is_differentiable_in_form());
-    o.bound = FaceBound::None;
-    o.stencil = ExtrusionStencil::Block;
     EXPECT_FALSE(ExtrusionScheme::create(o)->is_differentiable_in_form());
 }
 
@@ -235,12 +232,9 @@ TEST(ExactJacobians, Errors)
     const auto V = M->space(2, Orientation::Twisted);
     const Form X = test::random_form(XS);
     const Form a = smooth_form(V);
-    // Block stencils, face bounds and mixing ratios.
+    // Face bounds and mixing ratios.
     ExtrusionScheme::Options o;
     test::apply_recon_spec("weno:5:z:eps=1e-6", o);
-    o.stencil = ExtrusionStencil::Block;
-    EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a), TypeError);
-    o.stencil = ExtrusionStencil::Pencil;
     o.bound = FaceBound::Positive;
     EXPECT_THROW((void)InteriorProduct::create(XS, V, ExtrusionScheme::create(o))->derivative_in_form(X, a), TypeError);
     o.bound = FaceBound::None;

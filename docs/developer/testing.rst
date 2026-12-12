@@ -579,7 +579,21 @@ machines with fewer cores.
    for the scale-invariant rules, also the piecewise-smooth ones (derivative
    of the active branch); the contract of the composed Lie derivative with
    its Taylor test (Jiang-Shu and mapped weights, whose derivative has no
-   kinks), periodic and bounded; and the errors (blocks, face bounds).
+   kinks), periodic and bounded; and the errors (face bounds, mixing ratios).
+``test_exact_jacobians_blocks.cpp``
+   Exact Jacobians on block stencils (``Block``, ``Directional``,
+   ``Sector``): which block schemes are differentiable (the block limiters
+   are not); the derivative of every differentiable block rule (multi-resolution
+   WENO3/WENO5 with Jiang-Shu and Z weights, smooth TENO5) against
+   Richardson-extrapolated central differences (to :math:`10^{-7}`) in 1D to
+   3D, periodic and bounded; velocity order 4 (product terms), smooth upwind
+   switches and inflow data; physical indicators on a smooth map (the
+   epsilon floor differentiated); the Barth-Jespersen, MLP and
+   Venkatakrishnan limiters against central differences (active branch);
+   Euler's identity :math:`J(\alpha)\alpha = i_X\alpha` for the
+   scale-invariant rules, sharp TENO and the limiters; the derivative's
+   operator contract and the composed Lie derivative's Taylor test
+   (directional Jiang-Shu weights); and the errors.
 ``test_indicator_space.cpp``
    :cpp:enum:`declib::IndicatorSpace` on mapped geometries: names and the
    default (physical indicators on degree-1 vertex grids only, the
@@ -1117,8 +1131,9 @@ order 4 and 6.
 ``python/tests/test_exact_jacobians.py`` checks the exact Jacobians through
 the Python interface: ``is_differentiable_in_form`` of the schemes,
 ``derivative_in_form`` against extrapolated central differences in 1D and
-2D, periodic and bounded, its difference from the Picard linearization, the
-errors, and the contract (with the Taylor test) of Lie derivatives with
+2D, periodic and bounded, on pencils and the three block stencils, its
+difference from the Picard linearization, the errors (face bounds) and the
+active-branch derivative of the limited blocks, and the contract (with the Taylor test) of Lie derivatives with
 fixed-epsilon WENO5, whose ``approximate_jacobian`` stays Picard.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
