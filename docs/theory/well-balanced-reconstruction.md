@@ -192,3 +192,12 @@ obeys no maximum principle; with a reference they are not applied yet.
 - **Moving water and geostrophic equilibria** (Noelle, Xing and Shu, JCP
   2007; Chertock, Dudzinski, Kurganov and Lukáčová-Medvid'ová, Numer.
   Math. 2018; Kurganov, Liu and Zeitlin, JCP 2020) are not covered.
+
+## What the study recommends
+
+The measured comparison of every option (one-density and stratified rest
+states, references in motion, shores, bounded ratios, mapped grids, block
+stencils, implicit time stepping and cost) and the recommendations by
+situation are in the user guide, section "Choosing a reference" of
+{doc}`../user-guide/products`, and in `FINDINGS.md` of
+`tools/studies/well-balanced-weno/`.

@@ -646,60 +646,47 @@ MLP block limiters were removed. Left open:
   (stencil-local squared differences) would grow with the jump at a
   discontinuity and switch the weights off there.
 
-`plans/TODO-well-balanced-weno.md` plans well-balanced reconstructions: a
-reference (equilibrium) state whose deviation the nonlinear rules
-reconstruct, so that rest states of models with gravity or bathymetry
-(hydrostatic atmospheres of any stratification, thermal shallow water) and
-uniform states on mapped grids are kept to round-off, with limiters that
-respect the balance, and a documented way to set discrete equilibria (the
-de Rham map of a continuous rest state is not one, which is why
-GEMINA-DEC's uniform-buoyancy lake at rest drifts with every
-reconstruction). Its section N defaults are the working decisions. Steps 1
-to 4, the mapped-grid part of step 5 and the exact Jacobians and single
-kernel pass of step 6 are in: offset references (`ReferenceState` with centered faces of
-order 2, 4 or 6, `ReferenceState::face_order`, with the centered
-reconstructions of order 4 and 6, `ExtrusionOptions::centered_order`) on
-`InteriorProduct` and `LieDerivative`, ratio references
-(`ReferenceState::carrier` with a `MixingRatio`) and supplied face values
-(`ReferenceFace::Supplied`, `n`-forms), the study driver
-`tests/well_balanced_study.cpp` with shallow water, thermal shallow water
-and hydrostatic columns, the results in `tools/studies/well-balanced-weno/`
-and `examples/hydrostatic_balance`, and limiters with a reference
-(`FaceBound::Positive` with an offset reference, the hydrostatic
-reconstruction; finite bounds of a ratio reference; `n`-forms on pencils
-without cut cells; the shore and bounded-ratio cases of the study), and on
-mapped grids the geometric carrier (`ExtrusionOptions::geometric_carrier`:
-physical densities moved by the physical flux, uniform states exact for
-every rule; supplied faces and limiters of offset references there) with
-the uniform-state and mountain cases of the study, exact Jacobians with
-offset references and unbounded ratio references (limiters that read the
-reference stay Picard), and the offset reference in one kernel pass on
-scalar `n`-forms on pencils (`ReferenceState::single_pass`, 1.00 to 1.11
-times the plain cost; ratio references, lower degrees, bundles, blocks,
-cut cells and supplied faces above velocity order 2 keep the two-pass
-composition). Not
-yet: limiters with a reference on other degrees and on forms with cut
-cells (on block stencils they run as on pencils); partially dry cells (a shore inside a cell: the face rule
-keeps positivity and the lake at rest, not the sub-cell shoreline; the
-study's wet/dry momentum switch lives in the driver); a ratio reference
-with infinite bounds is not limited (unlike a plain mixing ratio, so the
-default keeps the rule's order); local ratio bounds see one neighbour at a
-wall, so a monotone reference ratio counts as an extremum next to it;
-the geometric carrier
-on forms with cut cells (dual-hosted n-forms with walls) and with block
-stencils measured, Lie derivatives with a reference on forms with cut
-cells or with the adjoint fiber term, supplied faces on forms with cut
-cells, a moving (time-dependent) Euler test in the study, the single
-kernel pass for ratio references (their composition costs 2.0 times the
-plain apply; a fused path needs the carrier's face value in the kernel
-without the local ratio clip of the mixing ratio), exact Jacobians through
-limiters that read a reference (the derivative of the active branch), and
-the conclusions of the plan (its step 6 comparison in the docs). The multi-resolution weights of the block
-stencils are not scale invariant (`tau / (beta + eps)` has degree 2), so
-on blocks only the reference itself, not its ratio family, is exact.
-The centered reconstructions of order 4 and 6 run on pencils only (block
-stencils throw) and drop to the average of two cells within one or two
-cells of a wall (symmetric stencils only; no one-sided closure).
+`plans/TODO-well-balanced-weno.md` (finished, kept as a record) added
+well-balanced reconstructions: a reference (equilibrium) state whose
+deviation the nonlinear rules reconstruct (`ReferenceState`, offset and
+ratio forms, centered faces of order 2, 4 or 6 and supplied faces),
+limiters that read the reference (`FaceBound::Positive`, bounded ratio
+references; pencils and blocks), the geometric carrier for uniform states
+on mapped grids, exact Jacobians and a one-pass kernel, the study in
+`tools/studies/well-balanced-weno/` and the recommendations in the user
+guide ("Choosing a reference"). Open:
+
+- limiters with a reference on degrees below `n` and on forms with cut
+  cells; supplied faces, the geometric carrier and Lie derivatives with a
+  reference on forms with cut cells (dual-hosted `n`-forms with walls) or
+  with the adjoint fiber term;
+- partially dry cells (a shore inside a cell: the face rule keeps
+  positivity and the lake at rest, not the sub-cell shoreline; the study's
+  wet/dry momentum switch lives in its driver);
+- moving equilibria (moving water, geostrophic balance), which involve the
+  kinetic energy and potential vorticity operators, and references for the
+  TRiSK operators (WENO `Q`, a reconstructed mass flux);
+- a ratio reference with infinite bounds is not limited (unlike a plain
+  mixing ratio, so the default keeps the rule's order); local ratio bounds
+  see one neighbour at a wall, so a monotone reference ratio counts as an
+  extremum next to it;
+- the single kernel pass for ratio references (their composition costs 2.0
+  times the plain apply; a fused path needs the carrier's face value in
+  the kernel without the local ratio clip of the mixing ratio), and exact
+  Jacobians through limiters that read a reference (the derivative of the
+  active branch);
+- the geometric carrier on block stencils is not measured; a moving
+  (time-dependent) Euler test is not in the study; the study's runs predate
+  the extrusion defaults of `EpsilonScale::Auto` and the Z weights ("WENO5"
+  in `FINDINGS.md` is Jiang–Shu with the domain-mean epsilon);
+- the multi-resolution weights of the block stencils are not scale
+  invariant (`tau / (beta + eps)` has degree 2), so on blocks only the
+  reference itself, not its ratio family, is exact; the centered
+  reconstructions of order 4 and 6 run on pencils only (block stencils
+  throw) and drop to the average of two cells within one or two cells of a
+  wall (symmetric stencils only; no one-sided closure).
+
+Other interior product items:
 
 - With velocity order 4 the product u^b α̂_b is averaged to fourth order,
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order
