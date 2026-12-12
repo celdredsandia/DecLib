@@ -1,5 +1,9 @@
 # Plan: TRiSK operators and straight-twisted / twisted-twisted cup products
 
+**Status: finished.** All five steps are in the library (step 5, open
+boundaries, for both grid mappings). The plan is kept as the record of the
+design; remaining work is in `TODO.md`.
+
 This file is a plan, not documentation. It describes what to add, how it
 builds on the code that exists now, how it is tested and documented, and
 the questions for Chris (section K, each with a suggested default). When
@@ -687,8 +691,9 @@ stable (summary in J.3 under step 5). In the library: open faces with
 `twisted_on_primal` (`TriskW::create(T1, w, open)`, `TriskQOptions::open`,
 `TriskWallClosure::create(S1, star, open)` with
 `set_radiation_bernoulli` and the open `wall_circulation_tendency`;
-`tests/test_trisk_open.cpp`); `straight_on_primal` with open faces
-(flux slots as natural data of F̃, B*) follows.
+`tests/test_trisk_open.cpp`), and open faces with `straight_on_primal`
+(slot fluxes as natural data of F̃ read by W and Q, `TriskOpenBoundary`
+with B*, inflow PV and radiation; `TriskOpenStraight` tests).
 
 ## H. Kinetic energy and the Hollingsworth instability
 
@@ -859,7 +864,8 @@ classes and enums), NumPy-style docstrings with `:cpp:class:` links.
 4. Hollingsworth kinetic energies (`Blended`, `Hollingsworth`, `Custom`)
    and the linear stability test.
 5. Open boundaries (G.4): the study first, then the boundary data and
-   closures it recommends; deletes this file.
+   closures it recommends. (Done; this file is kept as the record of the
+   plan.)
 
 ## K. Open questions, with suggested defaults
 

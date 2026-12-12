@@ -175,6 +175,16 @@ public:
 
         build_edges(g);
         build_entries(g);
+        // straight_on_primal with open faces: the boundary flux slots, read
+        // from the natural data of F with the boundary data of q at the
+        // row's wall-edge midpoint as the coefficient.
+        const auto slots = trisk_w_slot_entries(*t1_, *s1_, opt_.weights == TriskWeights::Metric, opt_.open);
+        const auto lift = trisk_slot_lift(*t1_, *s1_, slots);
+        srow_ = lift.row;
+        scol_ = lift.col;
+        sw_ = lift.w;
+        for (const TriskSlotEntry& e : slots) sqb_.push_back(q_local(boundary_cell(g, e.row)));
+        slots_ = trisk_has_slots(*t1_, opt_.open);
     }
     ~TriskQCore()
     {
@@ -456,6 +466,20 @@ public:
         return out;
     }
 
+    // y += the slot columns of Q: W_{e, slot} q_b(e) F_slot, from the natural
+    // data of F and q (straight_on_primal with open faces; otherwise nothing).
+    void add_slots(const Form& q, const Form& F, Vec y) const
+    {
+        if (!slots_) return; // the same on every rank: the rest is collective
+        std::vector<PetscScalar> coef(sw_.size());
+        Vec ql = q.local_vec();
+        const PetscScalar* qa;
+        DECLIB_PETSC(VecGetArrayRead(ql, &qa));
+        for (std::size_t k = 0; k < sw_.size(); ++k) coef[k] = qa[sqb_[k]];
+        DECLIB_PETSC(VecRestoreArrayRead(ql, &qa));
+        add_slot_lift(*s1_, srow_, scol_, sw_, F, y, &coef);
+    }
+
     // Per owned edge: the local index in the straight 1-form layout.
     std::size_t num_edges() const noexcept { return edges_.size(); }
     int edge_local(std::size_t n) const noexcept { return edges_[n].sloc; }
@@ -646,6 +670,10 @@ private:
     std::vector<Entry> entries_;
     std::vector<PetscInt> ri_, ci_;
     Mat W_ = nullptr;
+    // The slot columns (straight_on_primal with open faces).
+    std::vector<int> srow_, scol_, sqb_;
+    std::vector<Real> sw_;
+    bool slots_ = false;
 };
 
 namespace {
@@ -663,6 +691,7 @@ public:
     {
         check_args(x, y);
         DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
+        core_->add_slots(*q_, x, y.global_vec());
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
@@ -713,6 +742,7 @@ public:
         const auto vals = core_->values(qhat.global_vec(), xa);
         DECLIB_PETSC(VecRestoreArrayRead(xl, &xa));
         core_->multiply(vals, F_->global_vec(), y.global_vec());
+        core_->add_slots(x, *F_, y.global_vec());
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
@@ -868,6 +898,7 @@ void TriskQ::apply(const Form& a, const Form& b, Form& c) const
     detail::require_form(b, right(), name(), "second argument");
     detail::require_form(c, range(), name(), "output");
     core_->multiply(core_->values_at(a), b.global_vec(), c.global_vec());
+    core_->add_slots(a, b, c.global_vec());
 }
 
 OpPtr TriskQ::fix_left(const Form& a) const

@@ -2006,7 +2006,12 @@ class TriskW(LinearOperator):
     ``GridMapping.twisted_on_primal`` the wall edges carry no flux and W
     ignores those columns, except on open faces: their wall edges carry flux
     and W reads them like interior edges (see :class:`TriskWallClosure` for
-    the rest of the open-boundary closure).
+    the rest of the open-boundary closure). With
+    ``GridMapping.straight_on_primal`` the open faces carry the boundary
+    fluxes as natural data of the flux (one slot per boundary vertex and
+    face), which the action reads on the wall edges (see
+    :class:`TriskOpenBoundary`); assembled matrices hold the interior
+    weights.
 
     Parameters
     ----------
@@ -2015,8 +2020,7 @@ class TriskW(LinearOperator):
     weights : TriskWeights, default TriskWeights.METRIC
         The weights of the ``R`` it is derived from.
     open : list of declib.forms.BoundaryRegion, optional
-        The open faces (``GridMapping.twisted_on_primal`` only;
-        ``GridMapping.straight_on_primal`` is not implemented yet).
+        The open faces.
     """
 
     def __init__(self, domain: FormSpace, weights: TriskWeights = TriskWeights.METRIC,
@@ -2231,8 +2235,10 @@ class TriskQ(BilinearOperator):
     weno_epsilon : float, default 1e-6
         The epsilon of the WENO smoothness weights.
     open : list of declib.forms.BoundaryRegion, optional
-        The open faces (``GridMapping.twisted_on_primal``): ``Q`` is built on
-        the :class:`TriskW` with these faces.
+        The open faces: ``Q`` is built on the :class:`TriskW` with these
+        faces. With ``GridMapping.straight_on_primal`` the action reads the
+        slot fluxes with the boundary data of ``q`` at the midpoint of each
+        wall edge as the coefficient (see :class:`TriskOpenBoundary`).
     """
 
     def __init__(self, fluxes: FormSpace, scheme: QScheme = QScheme.ENERGY_CONSERVING,
@@ -2440,6 +2446,77 @@ class TriskWallClosure:
                                              F._impl if F is not None else None,
                                              q_in._impl if q_in is not None else None)
         return out
+
+
+class TriskOpenBoundary:
+    """Open boundaries of the TRiSK shallow water equations with ``GridMapping.straight_on_primal``.
+
+    Mirror of :cpp:class:`declib::TriskOpenBoundary`. The half dual cell of
+    a boundary vertex ``v`` on an open face ``f`` exchanges mass through its
+    extended boundary dual edge in ``f``, the slot ``(v, f)``: the natural
+    data of the flux ``F`` (one value per slot, two at a vertex on two open
+    faces), which the twisted exterior derivative, :class:`TriskW` and
+    :class:`TriskQ` (with the same ``open`` faces) read. In ``Q`` the slot
+    column of a wall edge takes the boundary data of ``q`` at the edge's
+    midpoint as its coefficient, which :meth:`set_open_pv` writes. With the
+    outward slot fluxes ``F_b`` and the boundary Bernoulli values
+    ``B*_b = B_v + sum_e s_e (R / D_S) q_e F_e`` (``s_e`` the sign of the
+    topological pairing on ``e``), mass, energy and total
+    circulation (``QWallRule.LOOP_MEAN``) change exactly by
+    ``-sum F_b`` (:meth:`outward_flux`), ``-sum B*_b F_b``
+    (:meth:`energy_flux`) and ``-sum qbar_b F_b`` (:meth:`pv_flux`), and
+    ``q = 1`` (data 1) stays 1. With ``GridMapping.twisted_on_primal`` use
+    :class:`TriskWallClosure`.
+
+    Parameters
+    ----------
+    fluxes : FormSpace
+        Scalar twisted 1-forms on a 2D structured grid with
+        ``GridMapping.straight_on_primal``.
+    open : list of declib.forms.BoundaryRegion
+        The open faces.
+    weights : TriskWeights, default TriskWeights.METRIC
+        The weights of the ``R`` that ``W`` and ``Q`` use.
+    """
+
+    def __init__(self, fluxes: FormSpace, open: list[BoundaryRegion],
+                 weights: TriskWeights = TriskWeights.METRIC):
+        self.flux_space = fluxes
+        self.pv_space = fluxes.manifold.space(0, Orientation.TWISTED)
+        self.bernoulli_space = fluxes.manifold.space(0, Orientation.STRAIGHT)
+        self.open = list(open)
+        self._impl = _core.TriskOpenBoundary(fluxes._impl, [r._impl for r in self.open], weights.value)
+
+    def set_open_pv(self, F: Form, q_in: Form, q: Form) -> None:
+        """Write the boundary data of ``q`` on the open wall edges.
+
+        The boundary data of ``q_in`` where the flux enters, the value of the
+        cell next to the edge where it leaves; the direction is the sign of
+        the outward slot fluxes of ``F`` at the edge's two ends. The data on
+        the closed walls are kept.
+        """
+        self._impl.set_open_pv(F._impl, q_in._impl, q._impl)
+
+    def set_radiation_flux(self, B: Form, q: Form, gravity: float, depth: float, F: Form) -> None:
+        """Write the radiation (Flather-type) slot fluxes ``F_b = lam (B*_b - g H)`` into ``F``.
+
+        ``lam = |b| sqrt(g H) / g``, with ``H`` the external depth at rest
+        and ``|b|`` the length of the slot. The available energy
+        ``E - g H M`` then cannot grow.
+        """
+        self._impl.set_radiation_flux(B._impl, q._impl, gravity, depth, F._impl)
+
+    def outward_flux(self, F: Form) -> float:
+        """``sum F_b``, the outward slot fluxes of ``F``."""
+        return self._impl.outward_flux(F._impl)
+
+    def energy_flux(self, B: Form, q: Form, F: Form) -> float:
+        """``sum B*_b F_b``."""
+        return self._impl.energy_flux(B._impl, q._impl, F._impl)
+
+    def pv_flux(self, q: Form, F: Form) -> float:
+        """``sum qbar_b F_b`` with ``qbar_b = sum_e R q_e``."""
+        return self._impl.pv_flux(q._impl, F._impl)
 
 
 class Functional:

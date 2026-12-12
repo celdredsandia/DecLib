@@ -1775,6 +1775,27 @@ PYBIND11_MODULE(_core, m)
                 c.p->wall_circulation_tendency(*B.p, *q->p, *F->p, *q_in->p, *out.p);
             },
             py::arg("B"), py::arg("out"), py::arg("q") = nullptr, py::arg("F") = nullptr, py::arg("q_in") = nullptr);
+    struct PyOpenBoundary {
+        std::shared_ptr<const TriskOpenBoundary> p;
+    };
+    py::class_<PyOpenBoundary>(m, "TriskOpenBoundary")
+        .def(py::init([trisk_weights](const PySpace& s, const std::vector<BoundaryRegion>& open,
+                                      const std::string& weights) {
+                 return PyOpenBoundary{TriskOpenBoundary::create(s.p, open, trisk_weights(weights))};
+             }),
+             py::arg("fluxes"), py::arg("open"), py::arg("weights") = std::string("metric"))
+        .def("set_open_pv", [](const PyOpenBoundary& c, const PyForm& F, const PyForm& q_in, PyForm& q) {
+            c.p->set_open_pv(*F.p, *q_in.p, *q.p);
+        })
+        .def("set_radiation_flux", [](const PyOpenBoundary& c, const PyForm& B, const PyForm& q, Real g, Real H,
+                                      PyForm& F) { c.p->set_radiation_flux(*B.p, *q.p, g, H, *F.p); })
+        .def("outward_flux", [](const PyOpenBoundary& c, const PyForm& F) { return c.p->outward_flux(*F.p); })
+        .def("energy_flux", [](const PyOpenBoundary& c, const PyForm& B, const PyForm& q, const PyForm& F) {
+            return c.p->energy_flux(*B.p, *q.p, *F.p);
+        })
+        .def("pv_flux", [](const PyOpenBoundary& c, const PyForm& q, const PyForm& F) {
+            return c.p->pv_flux(*q.p, *F.p);
+        });
     m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
         const auto* r = dynamic_cast<const TriskR*>(R.p.get());
         if (!r) throw TypeError("trisk_potential_vorticity: R must be a TriskR");

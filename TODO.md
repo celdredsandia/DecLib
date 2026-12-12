@@ -38,17 +38,15 @@ the upwinded mass flux `MassFluxRatio`, the wall closure `TriskWallClosure`
 of `twisted_on_primal` and the shallow water example
 `examples/trisk_shallow_water`, and the kinetic energies against the
 Hollingsworth instability (`PhiScheme::Blended`, `Hollingsworth`,
-`Custom`). The plan in `plans/TODO-trisk-cup-products.md` continues with
-open boundaries: the study (`tools/studies/trisk-open-boundaries/`) shows
-exact balance laws in both mappings with explicit boundary weights of W and
-energy-stable radiation conditions. Open faces with `twisted_on_primal` are
-in the library (`TriskW`, `TriskQOptions::open`, `TriskWallClosure` with
-`set_radiation_bernoulli` and the open `wall_circulation_tendency`). Next:
-`straight_on_primal` with open faces (throws "not implemented yet"): one
-flux slot per (boundary vertex, open side) as natural data of F̃, W's slot
-columns `P2[c(e),e] R[c(e),v]`, the boundary PV q_b, the modified
-Bernoulli value `B* = B_v + q_b Σ W F` and its radiation condition
-`F_b = λ (B* - B_ext)`.
+`Custom`), and open boundaries for both mappings (the plan
+`plans/TODO-trisk-cup-products.md` is finished): the study
+(`tools/studies/trisk-open-boundaries/`) shows exact balance laws with
+explicit boundary weights of W and energy-stable radiation conditions;
+`twisted_on_primal` takes open faces in `TriskW`, `TriskQOptions::open` and
+`TriskWallClosure` (`set_radiation_bernoulli`, the open
+`wall_circulation_tendency`), `straight_on_primal` the slot fluxes (natural
+data of F̃, read by W and Q) and `TriskOpenBoundary` (boundary Bernoulli
+value, inflow PV, radiation).
 
 Found in the open-boundary study:
 

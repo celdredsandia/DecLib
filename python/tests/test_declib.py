@@ -666,6 +666,59 @@ def test_trisk_open_boundaries():
         dl.TriskW(M.space(1, dl.Orientation.TWISTED), open=[dl.BoundaryRegion.face(2, dl.Side.LOW)])
 
 
+def test_trisk_open_boundaries_straight_on_primal():
+    """straight_on_primal with an open face: slot fluxes, radiation, mass, energy and PV compatibility."""
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), dl.GridMapping.straight_on_primal())
+    S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
+    T0, T1, T2 = (M.space(k, dl.Orientation.TWISTED) for k in range(3))
+    right = dl.BoundaryRegion.face(0, dl.Side.HIGH)
+    ob = dl.TriskOpenBoundary(T1, [right])
+    assert len(ob.open) == 1 and ob.pv_space.type == T0.type
+    R, W = dl.TriskR(T2), dl.TriskW(T1, open=[right])
+    Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, open=[right])
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    meas = dl.trisk_cell_measures(T2)
+    h = random_form(T2, 1)
+    h.vec.scale(0.2)
+    h.vec.shift(1.0)
+    h.vec.pointwiseMult(h.vec, meas.vec)
+    u = random_form(S1, 2)
+    d1 = dl.ExteriorDerivative(S1)
+    f = R(h)
+    f -= d1(u)
+    eta = d1(u)
+    eta += f
+    q = dl.trisk_potential_vorticity(eta, h, R)
+    q.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    kg = K(u)
+    kg.axpy(1.3, h)
+    B = S0.zeros()
+    B.vec.pointwiseDivide(kg.vec, meas.vec)
+    F = MF(h, u)
+    ob.set_radiation_flux(B, q, 1.3, 0.9, F)
+    assert abs(ob.outward_flux(F)) > 1e-6
+    # PV compatibility of W with the slot fluxes, and Q(1) = W.
+    assert (d1(W(F)) - R(dl.ExteriorDerivative(T1)(F))).norm("max") < 1e-12
+    QF = Q(q, F)
+    assert (QF - W(F)).norm("max") < 1e-13
+    ht = -dl.ExteriorDerivative(T1)(F)
+    ut = -(QF + dl.ExteriorDerivative(S0)(B))
+    assert abs(ht.vec.sum() + ob.outward_flux(F)) < 1e-12
+    dE = B.vec.dot(ht.vec) + dl.TopologicalPairing(S1)(ut, F)
+    assert abs(dE + ob.energy_flux(B, q, F)) < 1e-11
+    assert dE - 1.3 * 0.9 * ht.vec.sum() < -1e-6
+    assert abs(d1(ut).vec.sum() + ob.pv_flux(q, F)) < 1e-11
+    assert (d1(ut) - R(ht)).norm("max") < 1e-11
+    q_in = T0.zeros()
+    q_in.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 2.0)
+    ob.set_open_pv(F, q_in, q)
+    with pytest.raises(TypeError):
+        ob.set_radiation_flux(B, q, -1.0, 1.0, F)
+    with pytest.raises(TypeError):
+        dl.TriskOpenBoundary(M.space(1, dl.Orientation.STRAIGHT), [right])
+
+
 def _measures(V):
     """The measures of the n-cells of an n-form space (diagonal star of the constant 0-form 1)."""
     P = dl.HodgeStar(V).range

@@ -41,6 +41,7 @@ class TriskQCore;
 class MassFluxRatioCore;
 class MassFluxRatioCache;
 class TriskWallClosureCore;
+class TriskOpenBoundaryCore;
 } // namespace detail
 
 /**
@@ -217,8 +218,8 @@ private:
  * WhitneyCup on twisted 1-forms.
  *
  * Walls. With GridMapping::straight_on_primal() every edge is dynamic:
- * the flux through the extended dual boundary edges is zero (natural data,
- * not read) and W is antisymmetric on all edges. With
+ * the flux through the extended dual boundary edges of closed walls is
+ * zero (natural data, not read) and W is antisymmetric on all edges. With
  * GridMapping::twisted_on_primal() the primal wall edges carry no flux: W
  * ignores those columns, and its rows on the dual edges that cross the
  * walls (where \f$u = 0\f$ is an essential condition) are what PV
@@ -237,6 +238,14 @@ private:
  * TriskWallClosure::wall_circulation_tendency(). With these, PV
  * compatibility holds on every dual cell, and mass, energy and total
  * circulation change only by boundary fluxes (see TriskWallClosure).
+ *
+ * Open boundaries (GridMapping::straight_on_primal()). The extended
+ * boundary dual edges of the open faces carry the boundary fluxes as the
+ * natural data of \f$\tilde F\f$ (one slot per boundary vertex and open
+ * face), and W reads them on the wall edges of each face at the vertex
+ * with the weights of TriskOpenBoundary. The action includes them (an
+ * affine lift); assemble() holds the interior weights, which do not
+ * change. PV compatibility then holds with the slot fluxes.
  */
 class TriskW final : public LinearOperator {
 public:
@@ -245,8 +254,7 @@ public:
      * @param open The open faces (BoundaryRegion::face() or
      *        BoundaryRegion::all()), whose wall edges carry flux.
      * @throws TypeError as TriskR::create(); for open faces on a periodic
-     *         axis or given by a label, and for open faces with
-     *         GridMapping::straight_on_primal() (not implemented yet).
+     *         axis or given by a label.
      */
     [[nodiscard]] static std::shared_ptr<const TriskW> create(SpacePtr domain,
                                                               TriskWeights weights = TriskWeights::Metric,
@@ -274,6 +282,10 @@ private:
     TriskWeights weights_;
     std::vector<BoundaryRegion> open_;
     Mat mat_ = nullptr;
+    // straight_on_primal with open faces: the slot columns (local indices).
+    std::vector<int> slot_row_, slot_col_;
+    std::vector<Real> slot_w_;
+    bool slots_ = false;
 };
 
 /**
@@ -381,10 +393,13 @@ struct TriskQOptions {
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.
     Real weno_epsilon = 1e-6;
-    /// The open faces (GridMapping::twisted_on_primal()): Q is built on
-    /// the W of TriskW::create() with these faces, so the fluxes through
-    /// their wall edges enter like interior fluxes, with the same
-    /// coefficients.
+    /// The open faces: Q is built on the W of TriskW::create() with these
+    /// faces. With GridMapping::twisted_on_primal() the fluxes through their
+    /// wall edges enter like interior fluxes, with the same coefficients.
+    /// With GridMapping::straight_on_primal() the action reads the slot
+    /// fluxes (the natural data of \f$\tilde F\f$) with the boundary data
+    /// of \f$\tilde q\f$ at the midpoint of the row's wall edge as the
+    /// coefficient (see TriskOpenBoundary); matrices hold the rest.
     std::vector<BoundaryRegion> open;
 };
 
@@ -872,6 +887,118 @@ public:
 private:
     explicit TriskWallClosure(std::shared_ptr<const detail::TriskWallClosureCore> core);
     std::shared_ptr<const detail::TriskWallClosureCore> core_;
+};
+
+/**
+ * @brief Open boundaries of the TRiSK shallow water equations with
+ *        GridMapping::straight_on_primal(): the boundary flux slots, the
+ *        boundary Bernoulli value, the inflow potential vorticity and the
+ *        radiation condition.
+ *
+ * With this mapping the depth \f$\tilde h\f$ lives on the dual cells of
+ * the primal vertices and the flux \f$\tilde F\f$ on the dual edges; the
+ * velocities on the primal wall edges are dynamic. A half (or quarter) dual
+ * cell of a boundary vertex \f$v\f$ on an open face \f$f\f$ exchanges mass
+ * through its extended boundary dual edge in \f$f\f$, the *slot*
+ * \f$(v, f)\f$: the natural data of \f$\tilde F\f$
+ * (Form::set_boundary_values() or set_radiation_flux()), one value per
+ * slot, two at a vertex on two open faces. The twisted exterior derivative
+ * reads them, so \f$\tilde h_t = -d \tilde F\f$ needs nothing more, and
+ * TriskW and TriskQ with the same open faces (TriskW::create(),
+ * TriskQOptions::open) read them through the slot columns
+ * \f[ W_{e, (v, f)} = D_T[v, (v, f)]\; R_{c(e), v} / D_S[c(e), e] \f]
+ * on the wall edges \f$e\f$ of \f$f\f$ at \f$v\f$ (\f$c(e)\f$ the cell next
+ * to \f$e\f$): the unique local weights that keep PV compatibility,
+ * \f$d_S W \tilde F = R\, d_T \tilde F\f$ with the slot fluxes. The
+ * interior weights do not change. These columns act on natural data, so
+ * they are part of the action (an affine lift) and not of assembled
+ * matrices. In Q the slot column of row \f$e\f$ takes the boundary data of
+ * \f$\tilde q\f$ at the midpoint of \f$e\f$ as its coefficient
+ * \f$q_e\f$, which set_open_pv() writes (inflow data where the flux enters,
+ * the potential vorticity of the cell next to \f$e\f$ where it leaves).
+ *
+ * With the outward slot fluxes \f$F_b\f$ and
+ * \f$B^*_b = B_v + \sum_e s_e (R_{c(e), v} / D_S[c(e), e])\, q_e \tilde F_e\f$
+ * (\f$s_e\f$ the sign of the topological pairing on \f$e\f$), exactly,
+ * - mass: \f$\partial_t \sum \tilde h = -\sum_b F_b\f$ (outward_flux());
+ * - energy: \f$\partial_t E = -\sum_b B^*_b F_b\f$ (energy_flux());
+ * - total circulation (QWallRule::LoopMean):
+ *   \f$\partial_t \sum d u = -\sum_b \bar q_b F_b\f$ with
+ *   \f$\bar q_b = \sum_e R_{c(e), v}\, q_e\f$ (pv_flux());
+ * - PV compatibility on every primal cell (with \f$\tilde q \equiv 1\f$ and
+ *   boundary data 1).
+ *
+ * The radiation condition (Flather type) of set_radiation_flux(),
+ * \f$F_b = \lambda_b (B^*_b - g H)\f$ with
+ * \f$\lambda_b = |b| \sqrt{g H} / g\f$ (\f$|b|\f$ the length of the slot,
+ * half the wall edges at \f$v\f$ in \f$f\f$), makes the available energy
+ * \f$E - g H \sum \tilde h\f$ non-increasing:
+ * \f$\partial_t (E - g H M) = -\sum_b F_b^2 / \lambda_b\f$.
+ * \f$B^*\f$ reads the boundary data of \f$\tilde q\f$ and set_open_pv()
+ * reads the sign of the slot fluxes, so a time step sets the data of
+ * \f$\tilde q\f$ from a predicted flux (for example the flux of the
+ * previous stage, or set_radiation_flux() with outflow data first); any
+ * data keep the balance laws exact. With GridMapping::twisted_on_primal()
+ * use TriskWallClosure instead.
+ */
+class TriskOpenBoundary final {
+public:
+    /**
+     * @brief The open faces of the fluxes (twisted 1-forms) of @p fluxes.
+     * @param open The open faces (BoundaryRegion::face() or
+     *        BoundaryRegion::all()).
+     * @param weights The weights of the R that W and Q use.
+     * @throws TypeError unless @p fluxes holds scalar twisted 1-forms of a
+     *         two-dimensional structured grid with
+     *         GridMapping::straight_on_primal(), and for open faces on a
+     *         periodic axis or given by a label.
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskOpenBoundary>
+    create(SpacePtr fluxes, std::vector<BoundaryRegion> open, TriskWeights weights = TriskWeights::Metric);
+    ~TriskOpenBoundary();
+
+    /// @brief Twisted 1-forms (fluxes).
+    [[nodiscard]] const SpacePtr& flux_space() const noexcept;
+    /// @brief Twisted 0-forms (potential vorticity).
+    [[nodiscard]] const SpacePtr& pv_space() const noexcept;
+    /// @brief Straight 0-forms (the Bernoulli function).
+    [[nodiscard]] const SpacePtr& bernoulli_space() const noexcept;
+    /// @brief The open faces.
+    [[nodiscard]] const std::vector<BoundaryRegion>& open() const noexcept;
+    /**
+     * @brief Writes the boundary data of @p q on the open wall edges: the
+     *        boundary data of @p q_in where the flux enters, the value of
+     *        the cell next to the edge where it leaves.
+     *
+     * The direction is the sign of the sum of the outward slot fluxes of
+     * @p F (its natural data) at the two ends of the edge. The data on the
+     * closed walls are kept.
+     * @throws TypeError for forms of other types.
+     */
+    void set_open_pv(const Form& F, const Form& q_in, Form& q) const;
+    /**
+     * @brief Writes the radiation (Flather-type) slot fluxes
+     *        \f$F_b = \lambda_b (B^*_b - g H)\f$ into the natural data of
+     *        @p F, from its owned values, the Bernoulli function @p B and
+     *        the boundary data of @p q.
+     *
+     * An outgoing long wave (\f$F_b = |b| \sqrt{g H}\, \eta\f$,
+     * \f$B = g (H + \eta)\f$) leaves without reflection at normal
+     * incidence, and the available energy cannot grow.
+     * @throws TypeError for forms of other types and unless @p gravity and
+     *         @p depth are positive.
+     */
+    void set_radiation_flux(const Form& B, const Form& q, Real gravity, Real depth, Form& F) const;
+    /// @brief \f$\sum_b F_b\f$, the outward slot fluxes of @p F (collective).
+    [[nodiscard]] Real outward_flux(const Form& F) const;
+    /// @brief \f$\sum_b B^*_b F_b\f$ (collective).
+    [[nodiscard]] Real energy_flux(const Form& B, const Form& q, const Form& F) const;
+    /// @brief \f$\sum_b \bar q_b F_b\f$ (collective).
+    [[nodiscard]] Real pv_flux(const Form& q, const Form& F) const;
+
+private:
+    explicit TriskOpenBoundary(std::shared_ptr<const detail::TriskOpenBoundaryCore> core);
+    std::shared_ptr<const detail::TriskOpenBoundaryCore> core_;
 };
 
 /**
