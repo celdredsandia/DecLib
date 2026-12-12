@@ -1,0 +1,7 @@
+# 2D deform, density, N = 100, CFL 0.400 (375 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        l_r        l_u        l_o       
+weno5/directional            2.233e-01  2.553e-01  7.293e-01  -7.642e-02 1.159e+00  2.353e-04  1.169e-04  3.049e-04 
+weno:5:z:eps=1e-40/directional 2.236e-01  2.546e-01  7.242e-01  -7.899e-02 1.160e+00  2.352e-04  1.170e-04  3.049e-04 
+teno:5:eps=1e-40/directional 2.191e-01  2.558e-01  7.307e-01  -7.852e-02 1.160e+00  2.300e-04  1.152e-04  2.888e-04 
+weno:5:z/directional         2.232e-01  2.539e-01  7.243e-01  -7.741e-02 1.161e+00  2.353e-04  1.169e-04  3.049e-04 
+teno:5/directional           2.232e-01  2.558e-01  7.297e-01  -7.662e-02 1.159e+00  2.353e-04  1.169e-04  3.049e-04 

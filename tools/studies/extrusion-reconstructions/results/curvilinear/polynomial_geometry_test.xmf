@@ -1,0 +1,12 @@
+<?xml version="1.0" ?>
+<!DOCTYPE Xdmf SYSTEM "Xdmf.dtd" []>
+<Xdmf Version="3.0">
+  <Domain>
+    <Grid Name="mesh" GridType="Uniform">
+      <Topology TopologyType="3DSMesh" Dimensions="5 6 7"/>
+      <Geometry GeometryType="XYZ">
+        <DataItem Dimensions="5 6 7 3" NumberType="Float" Precision="8" Format="HDF">polynomial_geometry_test.h5:/meshes/mesh/coordinates/vertex</DataItem>
+      </Geometry>
+    </Grid>
+  </Domain>
+</Xdmf>

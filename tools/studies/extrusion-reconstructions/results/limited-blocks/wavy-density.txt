@@ -1,0 +1,9 @@
+# curvilinear wavy, density, N = 64, CFL 0.40
+recon                                L1         L2         Linf       min        max       
+upwind                               1.049e+00  6.873e-01  7.219e-01  7.744e-28  4.911e-01 
+limited:mc                           4.487e-01  4.268e-01  8.356e-01  0.000e+00  8.537e-01 
+limited:superbee                     3.305e-01  3.721e-01  8.895e-01  0.000e+00  9.353e-01 
+limited:barth_jespersen/block        4.854e-01  4.421e-01  8.152e-01  1.792e-37  8.331e-01 
+limited:venkatakrishnan/block        5.489e-01  4.658e-01  7.742e-01  -1.502e-02 8.083e-01 
+limited:mlp/block                    4.908e-01  4.454e-01  8.122e-01  1.779e-37  8.234e-01 
+weno5/block/pos                      2.900e-01  3.244e-01  7.912e-01  -9.687e-23 1.114e+00 

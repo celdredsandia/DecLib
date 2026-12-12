@@ -76,6 +76,32 @@ public:
     [[nodiscard]] virtual bool is_linear_in_right() const noexcept { return true; }
 
     /**
+     * @brief True when the exact derivative with respect to \f$a\f$ is available
+     *        (exact_jacobian_left()); the default is is_linear_in_left().
+     *
+     * An operator that is nonlinear but differentiable in \f$a\f$ overrides it
+     * together with exact_jacobian_left(). Composed operators use it for
+     * their exact Jacobians.
+     */
+    [[nodiscard]] virtual bool has_exact_jacobian_left() const noexcept { return is_linear_in_left(); }
+
+    /// @brief As has_exact_jacobian_left(), for \f$b\f$ (exact_jacobian_right()); the default is is_linear_in_right().
+    [[nodiscard]] virtual bool has_exact_jacobian_right() const noexcept { return is_linear_in_right(); }
+
+    /**
+     * @brief The exact derivative \f$\delta a \mapsto \partial_a B(a, b)\, \delta a\f$ at \f$(a, b)\f$.
+     *
+     * The default is fix_right(b) when is_linear_in_left(). Holds its
+     * arguments by reference.
+     * @throws TypeError if has_exact_jacobian_left() is false.
+     */
+    [[nodiscard]] virtual OpPtr exact_jacobian_left(const Form& a, const Form& b) const;
+
+    /// @brief As exact_jacobian_left(), for \f$b\f$: fix_left(a) by default. @throws TypeError if
+    ///        has_exact_jacobian_right() is false.
+    [[nodiscard]] virtual OpPtr exact_jacobian_right(const Form& a, const Form& b) const;
+
+    /**
      * @brief An approximate derivative with respect to \f$a\f$ at \f$(a, b)\f$,
      *        or null when the approximation drops it (treats \f$a\f$ as constant).
      *
@@ -119,10 +145,11 @@ public:
      *
      * The domain is the multi-form space \f$U \times V\f$ (components
      * "left" and "right"), the range is \f$W\f$ (one component). The blocks
-     * are fix_right(b) and fix_left(a). Throws TypeError when the operator
-     * is not linear in one of its arguments (is_linear_in_left(),
-     * is_linear_in_right()); approximate_jacobian() covers that case. Holds
-     * @p a and @p b by reference.
+     * are exact_jacobian_left(a, b) and exact_jacobian_right(a, b) (fix_right(b)
+     * and fix_left(a) for a bilinear operator). Throws TypeError when an
+     * exact derivative is not available (has_exact_jacobian_left(),
+     * has_exact_jacobian_right()); approximate_jacobian() covers that case.
+     * Holds @p a and @p b by reference.
      */
     [[nodiscard]] std::shared_ptr<const MultiOperator> jacobian(const Form& a, const Form& b) const;
 

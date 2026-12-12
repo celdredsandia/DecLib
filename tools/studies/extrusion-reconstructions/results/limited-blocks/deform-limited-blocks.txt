@@ -1,0 +1,5 @@
+# 2D deform, density, N = 100, CFL 0.400 (375 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max        l_r        l_u        l_o       
+limited:barth_jespersen/block 3.219e-01  3.615e-01  8.521e-01  2.022e-93  9.573e-01  9.019e-04  2.091e-04  1.852e-15 
+limited:venkatakrishnan/block 3.736e-01  3.861e-01  8.361e-01  -1.452e-02 9.536e-01  1.567e-03  5.117e-05  2.892e-04 
+limited:mlp/block            3.251e-01  3.641e-01  8.467e-01  1.441e-88  9.517e-01  9.022e-04  2.068e-04  1.745e-15 

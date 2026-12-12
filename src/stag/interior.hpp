@@ -64,11 +64,17 @@ enum ReconKind : int {
 // of the piecewise parabolic method with the extremum-preserving limiter of
 // Colella and Sekora. IxGrid::mp adds the MP clip to the families.
 enum SlopeLimiterKind : int { SlopeMinmod = 0, SlopeVanLeer = 1, SlopeMC = 2, SlopeKoren = 3, SlopeSuperbee = 4 };
+// The limiters of ReconLimited on block stencils (block_side_limited()):
+// Barth-Jespersen, Venkatakrishnan and the multi-dimensional limiting process
+// (MLP-u1) on the linear least-squares polynomial of the 3^n block.
+enum BlockLimiterKind : int { BlockLimBarthJespersen = 0, BlockLimVenkatakrishnan = 1, BlockLimMlp = 2 };
 // The adaptive-order and multi-resolution schemes (ReconAdaptive): WENO-AO(5,3)
 // of Balsara, Garain and Shu, CWENO-Z of Cravero et al., WENO-ZQ of Zhu and
 // Qiu, and the one-dimensional multi-resolution WENO of Zhu and Shu.
 enum AoKind : int { AoNone = 0, AoWenoAO = 1, AoCWenoZ = 2, AoWenoZQ = 3, AoMultiResolution = 4 };
-enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3 };
+enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3, WeightsTeno = 4 };
+// WeightsTeno: the TENO cutoff over the candidates of the block stencils
+// (Reconstruction::TENO on Block, Directional and Sector).
 
 // Parameters of the nonlinear weight rules of the WENO family.
 struct WeightParams {
@@ -94,11 +100,19 @@ struct WeightParams {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
+    // The limiter of ReconLimited on blocks (a BlockLimiterKind) and the K of
+    // Venkatakrishnan's (eps^2 = K^3 times the scale of the densities).
+    int block_limiter = BlockLimBarthJespersen;
+    Real venkat_k = 1;
+    // The densities the indicators read on mapped geometries (an
+    // IndicatorSpaceKind): resolved by make_interior_kernel().
+    int indicators = 0;
     // THINC-BVD after the rule: the selection by boundary variation and the
     // THINC steepness beta.
     int bvd = 0;
     Real thinc_beta = Real(1.6);
 };
+enum IndicatorSpaceKind : int { IndicatorAuto = 0, IndicatorReference = 1, IndicatorPhysical = 2 };
 enum VelocityKind : int { VelocityFlux = 0, VelocityVector = 1 };
 enum UpwindSwitchKind : int { UpwindSign = 0, UpwindTanh = 1, UpwindAlgebraic = 2 };
 enum BoundKind : int { BoundNone = 0, BoundPositive = 1 };
@@ -349,6 +363,7 @@ struct IxGrid {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
+    int blk_limiter = BlockLimBarthJespersen;
     int bvd = 0;
     Real thinc_beta = Real(1.6);
     // Reconstruction tables (RtEntry), bound per call (device or host).
@@ -370,6 +385,11 @@ struct IxGrid {
     Scalar cscale[3] = {};                 // WENO scale of the carrier, set per call
     const Scalar* car = nullptr;           // carrier values (ghosted local layout of alpha), bound per call
     const Scalar* care = nullptr;          // its exterior values, or null
+    // IndicatorSpace::Physical on a mapped geometry: |T + b|_ref / |T + b|_phys
+    // per local index of alpha (the cell behind each value), bound per call;
+    // null: the indicators read the reference densities.
+    const Scalar* ind = nullptr;
+    int ind_phys = 0; // 1 if the kernel has that table
     // A reference state read by the limiters (IxReference): its kind, the
     // reference's values (ghosted local layout of alpha) and exterior
     // values, those of its carrier (RefRatio), and the face values (ghosted
@@ -408,8 +428,12 @@ struct IxGrid {
     // least-squares reconstructions with multi-resolution WENO weights (see
     // BlockTables). blk_L is the widest level; the tables are bound per call
     // (device or host).
+    // 1: the plans hold the derivatives of the face densities in alpha
+    // instead of the frozen weights (recon_derivative() on pencils; on
+    // blocks the derivative terms of block_side() and its variants).
+    int derivative = 0;
     int block = 0;
-    int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates for WENO (ExtrusionStencil::Directional)
+    int blk_dir = 0; // 1: Dumbser-Kaeser directional candidates (ExtrusionStencil::Directional), 2: sectors (Sector)
     int blk_L = 0;
     int blk_ncoef[3] = {1, 0, 0};
     int blk_ncell[3] = {1, 0, 0};
@@ -439,8 +463,12 @@ public:
     // Matrix of alpha -> i_X alpha with the reconstruction weights frozen at
     // (X, alpha_ref), exterior values included; alpha_ref is ignored by the
     // centered reconstruction. Exterior values enter no entry; exterior_layout
-    // as for apply().
-    Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false) const;
+    // as for apply(). With derivative (no face bound or mixing ratio), the
+    // derivative in alpha at alpha_ref instead: the weights
+    // of each face density replaced by its derivative (IxGrid::derivative).
+    // The same for apply_frozen() and apply_transpose_in_form().
+    Mat assemble_in_form(const Form& X, const Form* alpha_ref, MatType type, bool exterior_layout = false,
+                         bool derivative = false) const;
 
     // Matrix of X -> i_X alpha (centered reconstruction only), with the
     // exterior values of alpha and without those of X. With Xdir, any
@@ -487,7 +515,7 @@ public:
     // Matrix-free apply of the first matrix: y = A x, with the reconstruction
     // weights frozen at (X, alpha_ref); exterior_layout as for apply().
     void apply_frozen(const Form& X, const Form* alpha_ref, const Form& x, Form& y,
-                      bool exterior_layout = false) const;
+                      bool exterior_layout = false, bool derivative = false) const;
 
     // Matrix-free transposes of the two matrices above: x = A^T y, computed
     // by scattering the same entries with atomics and summing the ghost
@@ -496,7 +524,8 @@ public:
     // instead of X: the transpose in alpha of the mixed operator below, with
     // X the input z.
     void apply_transpose_in_form(const Form& X, const Form* alpha_ref, const Form& y, Form& x,
-                                 bool exterior_layout = false, const Form* Xdir = nullptr) const;
+                                 bool exterior_layout = false, const Form* Xdir = nullptr,
+                                 bool derivative = false) const;
     void apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const;
 
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
@@ -536,6 +565,7 @@ private:
     Vec mx_, ma_, mt_;
     std::shared_ptr<_p_Vec> jinv_; // the tables of IxGrid::jinv and jinve, or of mxe, or null
     std::shared_ptr<_p_Vec> owned_mx_; // mx_ when the kernel made it (fluxes on mapped geometries)
+    std::shared_ptr<_p_Vec> ind_;      // the table of IxGrid::ind (local layout of alpha), or null
     std::shared_ptr<_p_Vec> owned_ma_; // ma_ when the kernel made it (physical measures: geometric carrier)
     const Form* carrier_ = nullptr;
     IxReference reference_;
@@ -551,6 +581,11 @@ public:
     [[nodiscard]] const Form* carrier() const noexcept { return carrier_; }
     // Sets the limiter (before first use).
     void set_limiter(const IxLimiter& lim);
+    // Sets the table of IxGrid::ind (IndicatorSpace::Physical), a local
+    // vector of alpha's DM.
+    void set_indicator_table(std::shared_ptr<_p_Vec> table);
+    // True if the indicators read physical densities.
+    [[nodiscard]] bool physical_indicators() const noexcept { return grid_.ind_phys != 0; }
     // Sets the reference state the limiter reads (before first use; pencils only).
     void set_reference(IxReference ref);
 };

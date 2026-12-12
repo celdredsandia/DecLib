@@ -1,0 +1,30 @@
+# implicit midpoint, Jiang-Shu combination, N = 200, 1 period(s), CFL 4.000 (50 steps), tolerance 1e-10
+recon                          jac       iters   max     failed  L1         max-1      time[s] 
+upwind                         Picard    1.00    1       0       2.763e-01  -4.679e-01 0.04    
+upwind                         Newton    1.00    1       0       2.763e-01  -4.679e-01 0.04    
+upwind                         Newton+LS 1.00    1       0       2.763e-01  -4.679e-01 0.03    
+weno5                          Picard    11.66   23      0       2.789e-01  2.153e-01  0.37    
+weno5                          Newton    (no exact Jacobian)
+mp5                            Picard    24.50   30      39      2.809e-01  2.209e-01  0.82    
+mp5                            Newton    (no exact Jacobian)
+weno:5:jiang_shu:eps=1e-6      Picard    28.08   30      23      2.755e-01  2.094e-01  0.74    
+weno:5:jiang_shu:eps=1e-6      Newton    9.86    22      0       2.755e-01  2.094e-01  0.28    
+weno:5:jiang_shu:eps=1e-6      Newton+LS 9.26    30      1       2.755e-01  2.094e-01  0.29    
+weno:5:mapped:eps=1e-6         Picard    29.86   30      47      2.792e-01  2.220e-01  1.00    
+weno:5:mapped:eps=1e-6         Newton    9.78    19      0       2.792e-01  2.219e-01  0.33    
+weno:5:mapped:eps=1e-6         Newton+LS 8.84    15      0       2.792e-01  2.219e-01  0.38    
+weno:5:z:eps=1e-6              Picard    29.72   30      47      2.780e-01  2.217e-01  0.97    
+weno:5:z:eps=1e-6              Newton    12.64   28      0       2.781e-01  2.214e-01  0.37    
+weno:5:z:eps=1e-6              Newton+LS 11.74   30      3       2.780e-01  2.214e-01  0.60    
+weno:5:z:eps=1e-40             Picard    29.72   30      47      2.780e-01  2.218e-01  0.70    
+weno:5:z:eps=1e-40             Newton    12.08   30      2       2.781e-01  2.215e-01  0.33    
+weno:5:z:eps=1e-40             Newton+LS 10.48   30      1       2.781e-01  2.215e-01  0.34    
+teno:6:smooth:eps=1e-6         Picard    30.00   30      50      2.821e-01  2.327e-01  0.73    
+teno:6:smooth:eps=1e-6         Newton    28.10   30      44      2.775e-01  2.319e-01  0.92    
+teno:6:smooth:eps=1e-6         Newton+LS 22.90   30      28      2.831e-01  2.448e-01  1.22    
+ao:weno_ao:eps=1e-6            Picard    29.18   30      44      2.800e-01  2.240e-01  0.64    
+ao:weno_ao:eps=1e-6            Newton    11.96   30      2       2.800e-01  2.231e-01  0.37    
+ao:weno_ao:eps=1e-6            Newton+LS 11.36   30      3       2.800e-01  2.235e-01  0.54    
+weno:7:z:eps=1e-40             Picard    28.82   30      40      2.819e-01  2.239e-01  0.87    
+weno:7:z:eps=1e-40             Newton    16.22   30      7       2.821e-01  2.240e-01  0.61    
+weno:7:z:eps=1e-40             Newton+LS 15.96   30      12      2.819e-01  2.240e-01  0.77    

@@ -896,6 +896,524 @@ is rarely picked on the smooth hump.
 - No gain for TENO6, WENO-CU6 and PPM at beta 1.6; superbee + BVD helps in
   2D only.
 
+## 7. Blocks and curvilinear grids (step 7a)
+
+Step 7a puts the face bounds, mixing ratios and smooth upwind switches on
+the block stencils (F.4), adds the indicator space of the nonlinear
+weights on mapped grids (F.1), and runs the curvilinear benchmarks (J.7):
+`run_curvilinear.sh`, results in `results/curvilinear/`.
+
+### 7.1 Bounds and mixing ratios on blocks (`results/curvilinear/*-blocks-*.txt`)
+
+2D, 100 x 100 cells, SSP-RK3 at CFL 0.4, one period, velocity order 4
+(`/pos` = `FaceBound::Positive`, `/mr` = `MixingRatio` with the density
+as carrier):
+
+| scheme | rotation density L1 | min | max | deform ratio L1 | min | max |
+|---|---|---|---|---|---|---|
+| WENO5 block | 0.209 | -8.5e-2 | 1.168 | | | |
+| WENO5 directional | 0.209 | -8.4e-2 | 1.165 | | | |
+| WENO5 pencils | 0.177 | -1.1e-2 | 1.028 | | | |
+| WENO5 block /pos | 0.186 | -5e-24 | 1.164 | 0.208 | -4e-23 | 1.164 |
+| WENO5 directional /pos | 0.186 | -2e-24 | 1.165 | 0.208 | -1e-22 | 1.167 |
+| WENO3 block /pos | 0.255 | -2e-19 | 1.115 | 0.264 | -6e-20 | 1.112 |
+| WENO5 pencils /pos | 0.176 | 2e-17 | 1.028 | 0.213 | -4e-32 | 1.047 |
+| WENO5 block /pos/mr | | | | 0.261 | -5e-22 | 0.984 |
+| WENO5 directional /pos/mr | | | | 0.261 | -6e-22 | 0.985 |
+| WENO3 block /pos/mr | | | | 0.306 | -2e-19 | 0.977 |
+| WENO5 pencils /pos/mr | | | | 0.271 | -1e-27 | 0.973 |
+
+Solid-body rotation of the ratio (`rotation-blocks-ratio.txt`): bounded
+blocks 0.186 (positive) and 0.220 (mixing ratio, max 0.988), pencils 0.177
+and 0.229, WENO3 blocks 0.255 and 0.277.
+
+- The positivity bound removes the undershoots of the blocks (-8.5% to
+  round-off) and lowers their L1 error by 11%; the overshoots (16 to 17%
+  at the square's corners) stay. With the mixing ratio the ratio stays
+  inside its initial range, at the usual cost in L1 (+25%).
+- With the bounds the blocks catch up with the pencils: on the
+  deformational flow 0.208 against 0.213 (positive) and 0.261 against
+  0.271 (mixing ratio), in rotation 0.220 against 0.229 with the mixing
+  ratio (0.186 against 0.177 positive). Unbounded they trail by 18% in
+  rotation.
+- Fixed on the way: `clip_theta` returned a negative (once -0.05) or huge
+  theta when the base value was past its bound by round-off, on pencils
+  as well; it is now clamped at 0. The frozen block flux is written as
+  differences `u0 lam v + sum_t (u_t+ - u_t-) dlam_t v`, since the
+  clipped derivative weights can be large and the sum of products
+  cancelled to 1e-11 next to vacuum.
+- Found by the 4-rank run: next to vacuum a block's face carrier can be a
+  small difference of O(1) terms (the face beside a near-vacuum cell
+  whose 5 x 5 block reaches the dense square), and the ratio weights
+  `lam / rho_f` then amplify rounding by up to 1e10; the carrier
+  transported as its own ratio was 1e-4 off its own fluxes, and the
+  entropy bounds broke by 3e-12 after 30 steps. Beyond an amplification
+  `sum |lam rho| / rho_f` of 1e6 the face now takes the upwind ratio.
+  Pencils and the directional candidates never came near (their weights
+  vanish on the far side of a jump).
+- A uniform ratio is transported to round-off with local and relaxed
+  ratio bounds on both block stencils, and with global bounds only on
+  `Directional`: the multi-resolution weights of `Block` (Zhu and Shu's
+  `tau / (beta + eps)` with squared `tau`) are not scale invariant, so
+  `c rho` gets other weights than `rho` (test
+  `MultiResolutionWeightsAreNotScaleInvariant`; for 7b).
+
+### 7.2 Indicator space (F.1)
+
+Physical indicators read `rho_C = alpha_C / |C|_phys` (a per-cell table
+`|C|_ref / |C|_phys` times the reference density), the weights are
+applied to the reference densities. Two corrections came out of the
+benchmarks:
+
+- Limiters read the reference densities. With physical ones, a uniform
+  state makes every slope ratio 0/0, MC falls to first order on the
+  reference densities and the uniform state on the wavy map lost two
+  orders of magnitude (L1 2.2e-3 against 2.8e-5; MP5 2.7e-3 against
+  2.7e-8, PPM 2.2e-3 against 4.6e-8). `Physical` now changes only the
+  nonlinear weights (WENO, TENO, adaptive order, blocks).
+- Physical densities of a uniform state are constant up to round-off
+  (1e-15), and with a fixed tiny epsilon the weights followed the noise
+  (WENO5-Z distance to its linear scheme 1.9e-3 at t = 0). The indicators
+  of the general tables are quadratic forms in the values, whose
+  cancellation leaves O(1e-16 scale^2): the physical densities are now
+  shifted by the density next to the face, and the epsilon gets the floor
+  `(1e-10 max |rho|)^2`. The test `UniformStatesGetTheLinearWeights`
+  gives distances 1e-17 to 4e-12 for WENO5, WENO5-Z, TENO6, `Block`,
+  `Directional`.
+
+Orders on the smooth perturbed map (`test_indicator_space.cpp`, 32 to 64
+cells): WENO5 4.4 to 4.5 in both spaces on all stencils (physical errors
+up to 13% smaller on pencils), TENO6 identical (still pre-asymptotic,
+2.3 and 3.3). On a vertex grid with vertices moved by up to a quarter
+cell, the distance of WENO5 to its linear scheme drops from 0.19 to 0.034
+(pencils), 3.6e-2 to 2.5e-5 (`Block`), 2.9e-2 to 1.8e-5 (`Directional`).
+
+### 7.3 Curvilinear transport (J.7, `results/curvilinear/<grid>-density.txt`)
+
+Twisted 2-form (density) transported by `X = d psi` for one period with
+SSP-RK3 at CFL 0.4, velocity order 6, relative L1 error of the physical
+averages: solid-body rotation of a cone and cylinder on the annulus
+`r` in [1, 2] (walls, 128 cells around, 21 across), LeVeque's swirl of the
+slotted cylinder, cone and hump on the wavy degree-2 map (amplitude 0.05)
+and on the jittered vertex grid (quarter-cell jitter), 64 x 64 cells.
+
+| scheme | annulus ref / phys | wavy ref / phys | jittered ref / phys | Cartesian |
+|---|---|---|---|---|
+| upwind | 1.44 | 1.05 | 1.00 | 0.98 |
+| limited MC | 0.708 | 0.449 | 0.655 | 0.419 |
+| MP5 | 0.391 | 0.230 | 0.564 | 0.213 |
+| PPM | 0.467 | 0.280 | 0.652 | 0.261 |
+| WENO5 | 0.536 / 0.536 | 0.317 / 0.317 | 0.654 / 0.526 | 0.290 |
+| WENO5-Z, 1e-40 | 0.484 / 0.484 | 0.287 / 0.287 | 0.664 / 0.535 | 0.262 |
+| TENO6, 1e-40 | 0.368 / 0.368 | 0.176 / 0.176 | 0.580 / 0.532 | 0.163 |
+| WENO5 block | 0.582 / 0.582 | 0.315 / 0.315 | 0.456 / 0.487 | 0.307 |
+| WENO5 directional | 0.584 / 0.584 | 0.312 / 0.312 | 0.410 / 0.409 | 0.304 |
+
+- On smooth maps (annulus, wavy) the two spaces agree to 0.3%, and the
+  errors are those of the Cartesian square times the resolution loss of
+  the map (wavy +7 to 9%).
+- On the jittered vertex grid every scheme loses against the Cartesian
+  square, the pencils by factors 1.6 (MC) to 3.6 (TENO6). Physical indicators win 8 to
+  20% for the pencil WENO and TENO schemes (WENO5 0.654 to 0.526), lose
+  7% for `Block` and change nothing for `Directional`. The block stencils
+  are the best schemes there (directional 0.41, against MP5 0.56): their
+  least-squares polynomials average the jitter over 9 to 25 cells.
+
+### 7.4 Uniform states (`results/curvilinear/<grid>-uniform.txt`)
+
+The same runs from the uniform density `rho = 1`; L1 and Linf after one
+period, and the largest `|L_X rho|` per area at t = 0 relative to `u/h`:
+
+- Annulus: exact (1e-14) for every scheme: the rotation follows the
+  grid lines and `det J` does not vary along them.
+- Wavy map: centered 1.1e-8 (Linf), TENO6 2.3e-9, MP5 and WENO5-Z 8.9e-8,
+  WENO5 3.8e-7, PPM 7.1e-7, blocks 1.7e-6, MC 2.6e-4, upwind 1.9e-2. The reference
+  densities vary smoothly with `det J`, and the reconstruction error of
+  that variation is the error. With physical indicators the rate at t = 0
+  is the one of the linear weights (1.96e-6 like reference), but after one
+  period the state has drifted by about 1e-6 and the physical indicators
+  read that drift: WENO5 2.0e-5, WENO5-Z 2.1e-5, TENO6 9.2e-6 (Linf).
+  `Auto` keeps the reference space on such maps.
+- Jittered vertex grid: the uniform state is lost by every
+  upwind-biased scheme, by O(1): upwind, MC, MP5, PPM, WENO, TENO and the
+  blocks all end with densities between about 0.5 and 1.9 to 2.3 (TENO6
+  from -0.76 to 2.83 with reference indicators, -0.21 to 2.33 with
+  physical ones); centered stays within 1%. The reference densities of
+  `rho = 1` are `|C|_phys / |C|_ref`, which jump by the jitter from cell
+  to cell, and an upwind-biased face value of a jumping sequence is not
+  the face's `det J`: the discrete fluxes of the uniform state no longer
+  telescope. Physical indicators cannot help (the face values are still
+  reconstructed from reference densities). A free-stream preserving
+  variant would reconstruct the physical densities and multiply them by
+  the physical flux cochain (`X` is discretely divergence free, so a
+  uniform state would be exact): proposed in `TODO.md`.
+
+### 7.5 Summary for the later steps
+
+- The bounded and mixing-ratio paths work on both block stencils and keep
+  the frozen linearizations exact; the blocks need them more than the
+  pencils (undershoots 8% unbounded).
+- `IndicatorSpace::Auto` (physical on vertex grids) is right for WENO and
+  TENO pencils on irregular vertex grids and harmless elsewhere; it should
+  stay the default in step 9 unless the free-stream preserving
+  reconstruction replaces it.
+- Vertex grids of irregular meshes need that free-stream preserving
+  reconstruction: no indicator choice fixes the O(1) loss of the uniform
+  state.
+
+## 7b. Weight rules on blocks (step 7b)
+
+Step 7b puts the Z weights and the TENO cutoff on the block stencils (F.2):
+on the nested multi-resolution candidates of `Block` (Z:
+`gamma_l (1 + (tau / (beta_l + eps))^p)`, tau the mean of
+`|beta_L - beta_l|`, unsquared; TENO: the cutoff over the nested
+candidates, `q_1` always kept), on the Dumbser-Kaeser candidates of
+`Directional` and on the new sector candidates of `Sector` (the 2^n corner
+blocks shifted by +-L along every axis, as in the finite-volume TENO of
+arXiv:2105.02127; Z: `lambda_s (1 + (tau / (sigma_s + eps))^p)`, TENO:
+the cutoff with the smoothest candidate kept). `run_block_weights.sh`,
+results in `results/block-weights/`.
+
+### 7b.1 Smooth data and invariance (`tests/test_block_weights.cpp`)
+
+- Every rule keeps the linear weights on smooth data: order 5 above 4.4 in
+  1D and 2D on all three stencils (sectors above 4 in 3D from 10 to 20
+  cells), WENO3-Z above 2.6, and the Lie derivative above 2.5 on an open
+  box with inflow data.
+- With `EpsilonScale::Fixed` the Z and TENO rules are homogeneous of
+  degree 1 in the data on every block stencil (factors 1e-6 to 1e5 within
+  1e-12), so a uniform ratio under `RatioBounds::Global` is transported
+  exactly also on `Block` (the Jiang-Shu multi-resolution rule is not
+  scale invariant, section 7.1).
+
+### 7b.2 2D transport (`results/block-weights/<case>-<stencil>.txt`)
+
+Same setup as 7.1 (100 x 100 cells, SSP-RK3 at CFL 0.4, one period,
+density). `eps=1e-40` is the fixed epsilon; without it the domain-mean
+epsilon. Rotation: slotted cylinder, cone and hump; deform: the same in
+the swirling deformation, with the mixing diagnostics of the correlated
+tracers (`l_o` = overshooting mixing).
+
+| scheme | rot L1 | rot min | rot max | def L1 | def min | def max | def l_o |
+|---|---|---|---|---|---|---|---|
+| WENO5 pencils | 0.177 | -1.1e-2 | 1.028 | 0.208 | -8.7e-3 | 1.046 | 5.5e-5 |
+| WENO5-Z eps=1e-40 pencils | 0.152 | -1.3e-3 | 1.008 | 0.192 | -4.6e-3 | 1.055 | 3.6e-10 |
+| TENO5 eps=1e-40 pencils | 0.127 | -2.0e-2 | 1.069 | 0.168 | -2.4e-2 | 1.094 | 1.8e-6 |
+| TENO6 eps=1e-40 pencils | 0.104 | -1.4e-1 | 1.138 | 0.129 | -8.7e-2 | 1.149 | 1.0e-6 |
+| WENO5 block | 0.209 | -8.5e-2 | 1.168 | 0.224 | -7.6e-2 | 1.155 | 3.0e-4 |
+| WENO5-Z eps=1e-40 block | 0.246 | 1.5e-10 | 0.927 | 0.300 | -4e-22 | 0.912 | 6e-16 |
+| TENO5 eps=1e-40 block | 0.231 | -6.0e-9 | 0.934 | 0.298 | -3e-21 | 0.914 | 2.4e-11 |
+| WENO5-Z block | 0.214 | -5.9e-2 | 1.127 | 0.235 | -6.1e-2 | 1.108 | 3.0e-4 |
+| TENO5 block | 0.211 | -7.4e-2 | 1.149 | 0.233 | -6.9e-2 | 1.128 | 3.0e-4 |
+| WENO5 directional | 0.209 | -8.4e-2 | 1.165 | 0.223 | -7.6e-2 | 1.159 | 3.0e-4 |
+| WENO5-Z eps=1e-40 directional | 0.209 | -8.7e-2 | 1.171 | 0.224 | -7.9e-2 | 1.160 | 3.0e-4 |
+| TENO5 eps=1e-40 directional | 0.209 | -8.7e-2 | 1.164 | 0.219 | -7.9e-2 | 1.160 | 2.9e-4 |
+| WENO5 sector | 0.208 | -7.7e-2 | 1.160 | 0.223 | -7.5e-2 | 1.151 | 3.0e-4 |
+| WENO5-Z eps=1e-40 sector | 0.208 | -6.9e-2 | 1.164 | 0.224 | -7.7e-2 | 1.159 | 3.0e-4 |
+| TENO5 eps=1e-40 sector | 0.194 | -3.3e-2 | 1.158 | 0.208 | -4.2e-2 | 1.154 | 2.3e-5 |
+| WENO5-Z directional | 0.208 | -8.6e-2 | 1.172 | 0.223 | -7.7e-2 | 1.161 | 3.0e-4 |
+| TENO5 directional | 0.208 | -8.5e-2 | 1.164 | 0.223 | -7.7e-2 | 1.159 | 3.0e-4 |
+| WENO5-Z sector | 0.208 | -8.6e-2 | 1.172 | 0.223 | -7.7e-2 | 1.161 | 3.0e-4 |
+| TENO5 sector | 0.208 | -7.2e-2 | 1.154 | 0.222 | -7.4e-2 | 1.148 | 3.0e-4 |
+
+The TENO cutoff on sectors needs the fixed epsilon: with the domain-mean
+epsilon it is the Jiang-Shu sector scheme within 1%.
+Findings:
+
+- **The corner overshoot of the blocks does not come from the candidates.**
+  Directional and sector candidates with any rule overshoot by 15-17%,
+  like the multi-resolution blocks with the published rule. On
+  `Directional` the rules hardly matter: the central candidate (linear
+  weight 1e5) wins unless a one-sided candidate is smoother by a factor
+  of about 300 in `sigma`, and next to a smeared discontinuity every
+  candidate reads the smeared cells around the upwind cell.
+- **TENO on sectors is the best unbounded block scheme**: it halves the
+  undershoot (3.3-4.2% against 7-9%), cuts the overshooting mixing `l_o`
+  13x and the rotation L1 by 7%; the overshoot stays at 15-16%.
+- **Z and TENO with the fixed epsilon on the multi-resolution blocks are
+  bounded** (no undershoot or overshoot, `l_o` at round-off) **but clip the
+  extrema** (maximum 0.91-0.93) and are 11-34% less accurate in L1: with
+  an epsilon below every indicator, `q_1` takes the weight wherever the
+  higher candidates curve, including at smooth extrema. They behave like a
+  limiter, not like a low-dissipation WENO. With the domain-mean epsilon
+  they sit between (overshoot 11-15%, L1 within 2-5% of Jiang-Shu).
+- The pencils stay ahead on both counts (WENO5-Z with the fixed epsilon:
+  L1 0.152 against 0.194-0.246, overshoot 0.8-5.5%).
+
+### 7b.3 Summary for the later steps
+
+- The block stencils need `FaceBound::Positive` and mixing ratios (7a) or
+  the limited linear blocks of 7c for bounds; weight rules alone do not
+  fix the corner overshoot.
+- Removal candidates for step 9: Z on `Directional` and `Sector` (no
+  difference from Jiang-Shu); keep TENO on `Sector` as the block scheme
+  with the smallest undershoot, and the fixed-epsilon Z blocks as a
+  bounded (dissipative) block option.
+
+## 7c. Limited linear blocks and the 3D benchmark (step 7c)
+
+Step 7c adds `Reconstruction::Limited` on `ExtrusionStencil::Block` (F.3):
+the linear least-squares polynomial of the 3^n block, exact on the upwind
+cell, with its gradient limited by Barth-Jespersen (bounds of the block),
+Venkatakrishnan (smooth, `eps^2 = K^3 s`) or MLP-u1 (bounds of the cells
+sharing each vertex), the factor taken over the 2^n vertices of the cell.
+It also adds the 3D swirling deformation of LeVeque (J.5, `transport3d`
+mode of the driver). `run_limited_blocks.sh`, results in
+`results/limited-blocks/`.
+
+### 7c.1 2D transport (`results/limited-blocks/{rotation,deform}-*.txt`)
+
+100 x 100 cells, SSP-RK3 at CFL 0.4, one period, density (ratio: `/pos/mr`,
+the carried ratio of section 7.1):
+
+| scheme | rot L1 | rot min | rot max | def L1 | def l_o | rot ratio L1 | def ratio L1 |
+|---|---|---|---|---|---|---|---|
+| upwind | 1.078 | 8e-4 | 0.545 | 0.877 | 3e-16 | | |
+| TVD MC pencils | 0.281 | 0 | 0.987 | 0.290 | 3e-15 | 0.286 | 0.304 |
+| TVD superbee pencils | 0.145 | 0 | 1.000 | 0.200 | 4e-11 | | |
+| MP5 pencils | 0.116 | -5.6e-3 | 1.069 | 0.150 | 1.3e-6 | | |
+| Barth-Jespersen block | 0.309 | 2e-16 | 0.949 | 0.322 | 1.9e-15 | 0.306 | 0.328 |
+| Venkatakrishnan block (K = 1) | 0.388 | -2.2e-2 | 0.936 | 0.374 | 2.9e-4 | 0.372 | 0.376 |
+| MLP block | 0.310 | 3e-16 | 0.943 | 0.325 | 1.7e-15 | 0.309 | 0.331 |
+
+Venkatakrishnan with K = 5 and 20: rotation L1 0.352 and 0.348, but
+undershoots of 7.9 and 9.1% and overshoots of 9 and 12%.
+
+### 7c.2 Mapped grids (`results/limited-blocks/{jitter,wavy}-density.txt`)
+
+The `curvilinear` swirl of section 7.3, 64 cells:
+
+| scheme | jitter L1 | jitter max | wavy L1 | wavy max |
+|---|---|---|---|---|
+| upwind | 1.000 | 0.829 | 1.049 | 0.491 |
+| TVD MC pencils | 0.655 | 1.119 | 0.449 | 0.854 |
+| TVD superbee pencils | 0.570 | 1.209 | 0.331 | 0.935 |
+| Barth-Jespersen block | 0.564 | 1.162 | 0.485 | 0.833 |
+| Venkatakrishnan block | 0.598 | 1.152 | 0.549 | 0.808 |
+| MLP block | 0.622 | 1.127 | 0.491 | 0.823 |
+| WENO5 block /pos | 0.479 | 1.224 | 0.290 | 1.114 |
+
+(Maxima above 1 on the jittered grid are the reference-density artefact of
+section 7.4, which no reconstruction removes.)
+
+### 7c.3 3D swirling deformation (J.5, `results/limited-blocks/deform3d-*.txt`)
+
+32^3 cells, CFL 0.4, one period (240 steps), one core, optimized build:
+
+| scheme | L1 | L2 | min | max | seconds |
+|---|---|---|---|---|---|
+| upwind | 1.403 | 0.784 | 5e-33 | 0.349 | 72 |
+| TVD MC pencils | 0.620 | 0.432 | 0 | 0.962 | 77 |
+| MP5 pencils | 0.338 | 0.284 | -1.3e-2 | 1.036 | 83 |
+| WENO5 pencils | 0.508 | 0.363 | -1.0e-2 | 1.011 | 79 |
+| WENO5-Z eps=1e-40 pencils | 0.464 | 0.337 | -2.8e-3 | 0.999 | 80 |
+| Barth-Jespersen block | 0.790 | 0.508 | 2e-41 | 0.831 | 108 |
+| Venkatakrishnan block | 0.891 | 0.543 | -5.7e-3 | 0.775 | 110 |
+| MLP block | 0.793 | 0.509 | 5e-41 | 0.825 | 134 |
+| WENO5 block | 0.713 | 0.410 | -6.7e-2 | 1.261 | 701 |
+| WENO5 block /pos | 0.581 | 0.419 | -1e-19 | 1.256 | 683 |
+| WENO3 block | 0.764 | 0.453 | -4.2e-2 | 1.110 | 142 |
+
+WENO5 with directional candidates ran for more than 57 minutes without
+finishing (more than 4.9 times the multi-resolution block) and was
+stopped; TENO5 sector candidates were not run in 3D
+(`DIRECTIONAL3D=1 run_limited_blocks.sh` runs both).
+
+Findings:
+
+- **The limited linear blocks are bounded without face bounds** in 2D and
+  3D: no undershoot, no overshoot, no overshooting mixing (Barth-Jespersen
+  and MLP keep every face value in the range of the block, and under
+  SSP-RK3 at CFL 0.4 that kept the densities in [0, 1]). They are the only
+  block schemes so far with that property.
+- **They are more diffusive than the TVD pencils on Cartesian grids**: L1
+  10% larger than MC in 2D, 27% in 3D, at 1.4-1.7 times the cost
+  (probably because the least-squares gradient averages over the
+  transverse layers and the vertex bounds clip more than the 1D MC
+  limiter; not isolated).
+- **On the jittered vertex grid Barth-Jespersen blocks beat the MC pencils**
+  (L1 0.564 against 0.655) and match superbee (0.570) with a smaller
+  overshoot, the robust second-order baseline on vertex grids that N.16
+  asked for. On the wavy map the pencils are better.
+- **MLP gives the same results as Barth-Jespersen** (within 1-10%, slightly
+  worse on jitter) at a higher cost; **Venkatakrishnan is dominated**
+  (more diffusive at K = 1, over- and undershoots at larger K):
+  removal candidates for step 9.
+- **WENO5 blocks in 3D cost 9 times the pencils** and are less accurate
+  (L1 0.71 against 0.51) with a 26% overshoot; the corner overshoot of
+  section 7b grows in 3D.
+
+### 7c.4 Summary for the later steps
+
+- Keep Barth-Jespersen blocks as the bounded block baseline (vertex grids);
+  MLP and Venkatakrishnan are removal candidates.
+- The block stencils do not pay off on Cartesian grids in 2D or 3D at
+  these resolutions; their case rests on irregular vertex grids and on
+  strong deformation with mixed derivatives (section 7.1).
+
+## 8. Exact Jacobians and implicit time stepping (step 8a)
+
+Step 8a differentiates the pencil reconstructions in the form
+(`InteriorProduct::derivative_in_form`): the reconstruction kernels are
+templated on the number type and run once more on forward-mode dual
+numbers with one derivative per pencil slot, which gives the gradient
+`lam_m + sum_j v_j d lam_j / d v_m` of each face density. It replaces the
+frozen weights in the plan of the face, so assembly, `apply` and the
+matrix-free transpose need no new kernel. Exact (`is_differentiable_in_form`):
+the WENO family with every weight rule, the adaptive-order rules and TENO
+with the smooth cutoff, with `EpsilonScale::Fixed` and no MP clip, on
+pencils without a face bound. The rest keep the Picard Jacobian (the
+dual-number pass gives the derivative of the active branch for MP5, PPM,
+the TVD limiters and sharp TENO; the domain-mean epsilon would add a dense
+rank-one term). Blocks, directional and sector stencils: section 8b.
+
+Checks (`tests/test_exact_jacobians.cpp`): central differences
+(Richardson-extrapolated, 1e-7) for every differentiable rule in 1D to 3D,
+periodic and bounded (irregular wall cells), velocity orders 2 to 6,
+smooth upwind switches, reference states; Euler's identity
+`J(a) a = i_X a` for the scale-invariant rules; Taylor tests of the Lie
+derivative through `check_nonlinear_contract`. The Taylor test needs
+smooth weights: the absolute values in the tau of Z, Z+, TENO and the
+adaptive-order rules (|beta_0 - beta_2|) are kinks that random steps of
+1e-2 straddle, and the fixed tiny epsilon makes the weights stiff, so the
+contract runs Jiang-Shu and mapped weights with epsilon 1e-2; the kinked
+rules are checked against differences at small steps.
+
+### 8.1 Implicit midpoint (`run_implicit.sh`, `results/implicit/`)
+
+Benchmark J.6: the Jiang-Shu combination on 200 cells, one period with
+the implicit midpoint rule, each step solved to a relative residual of
+1e-10 from the previous solution by defect correction with LU on the
+assembled Jacobian, at most 30 iterations per step (a step that does not
+converge keeps its last iterate). "Newton+LS" halves the step until the
+residual falls. Mean nonlinear iterations per step / steps not converged:
+
+| scheme | CFL 0.5 Picard | Newton | CFL 1 Picard | Newton | CFL 4 Picard | Newton | Newton+LS | CFL 16 Picard | Newton |
+|---|---|---|---|---|---|---|---|---|---|
+| WENO5 preset (domain-mean eps) | 7.1 / 0 | - | 8.3 / 0 | - | 11.7 / 0 | - | - | 21.2 / 0 | - |
+| MP5 | 10.5 / 110 | - | 25.4 / 164 | - | 24.5 / 39 | - | - | 30 / 13 | - |
+| WENO5-JS eps 1e-6 | 11.4 / 0 | 3.0 / 0 | 13.7 / 0 | 4.0 / 0 | 28.1 / 23 | 9.9 / 0 | 9.3 / 1 | 29.1 / 9 | 10.6 / 0 |
+| WENO5-M eps 1e-6 | 15.4 / 0 | 3.0 / 0 | 18.6 / 2 | 4.0 / 0 | 29.9 / 47 | 9.8 / 0 | 8.8 / 0 | 27.9 / 10 | 11.4 / 0 |
+| WENO5-Z eps 1e-6 | 12.7 / 0 | 3.1 / 0 | 15.9 / 1 | 4.1 / 0 | 29.7 / 47 | 12.6 / 0 | 11.7 / 3 | 27.7 / 10 | 12.9 / 0 |
+| WENO5-Z eps 1e-40 | 12.8 / 0 | 3.1 / 0 | 17.0 / 3 | 4.6 / 1 | 29.7 / 47 | 12.1 / 2 | 10.5 / 1 | 28.1 / 10 | 13.7 / 1 |
+| TENO6 smooth eps 1e-6 | 28.5 / 360 | 16.5 / 171 | 28.7 / 182 | 18.5 / 93 | 30 / 50 | 28.1 / 44 | 22.9 / 28 | 30 / 13 | 28.6 / 12 |
+| WENO-AO eps 1e-6 | 24.1 / 124 | 3.8 / 0 | 27.7 / 142 | 4.6 / 0 | 29.2 / 44 | 12.0 / 2 | 11.4 / 3 | 28.5 / 11 | 11.9 / 1 |
+| WENO7-Z eps 1e-40 | 15.0 / 1 | 3.6 / 0 | 23.4 / 58 | 6.7 / 4 | 28.8 / 40 | 16.2 / 7 | 16.0 / 12 | 29.8 / 10 | 14.9 / 1 |
+
+(CFL 16 is 15.4: 13 steps.) A Newton iteration costs about what a Picard
+iteration costs (one assembly and one LU), so the wall time follows the
+iteration counts: Newton is 2.5-4.5 times faster than Picard at CFL 0.5-1
+and 2-3 times at CFL 4-16.
+
+Findings:
+- Newton with the exact Jacobian converges quadratically: 3-4 iterations
+  per step at CFL up to 1 for every smooth WENO rule (the last
+  iterations square the residual), against 11-28 for Picard with the same fixed epsilon.
+  The solutions agree (L1 the same to 3 digits where both converge).
+- At CFL 4-16 the first iterates are far from the solution (the
+  discontinuities move 4-16 cells); Newton needs 10-16 iterations and
+  converges almost every step; Picard stalls in most steps (23-47 of 50
+  not converged at CFL 4). Backtracking on the residual helps a little at
+  CFL 2-8 (WENO-Z 15.8 -> 12.1 at CFL 8) and not at all at small CFL.
+- Picard converges much better with the domain-mean epsilon (WENO5 preset:
+  7-21 iterations, every step converged at every CFL) than with a fixed
+  tiny one: the large epsilon flattens the weights. Newton is not
+  available there (dense rank-one term); the fixed-epsilon schemes with
+  Newton beat the preset with Picard at CFL <= 1 (3-4 against 7-8
+  iterations) and lose at CFL >= 4 (10-14 against 12-21, both fine).
+- WENO-AO is the worst Picard case (124 of 400 steps not converged at
+  CFL 0.5, 142 of 200 at CFL 1: the switch between the high and the low polynomial is stiff)
+  and one of the best Newton cases (3.8-4.6).
+- TENO6 with the smooth cutoff gains little from Newton (16-28 iterations,
+  many steps not converged): the cutoff is a steep sigmoid in the smoothness
+  measure, so the Jacobian changes over steps much smaller than the Newton
+  corrections; backtracking halves the failures. A wider cutoff
+  (`teno_steepness`) would be the thing to try for implicit TENO.
+- MP5 (Picard only) fails most steps and diverges at CFL 2: the clip
+  switches between branches from one iterate to the next.
+- Smooth data (`sine-*`): every rule converges in 1-2 iterations with
+  either Jacobian; the nonlinearity of the weights is small there.
+
+## 8b. Exact Jacobians on block stencils (step 8b)
+
+Step 8b extends `InteriorProduct::derivative_in_form` to the block,
+directional and sector stencils. Forward mode over the cells is out of the
+question there (a WENO5 block reads 125 cells in 3D, a sector list up to
+810), but the nonlinear weights depend on the cells only through a few
+inputs: the smoothness indicators of the candidates (`c^T H c` with the
+least-squares coefficients `c = M v`), the corner slopes of Zhu and Shu's
+beta_1 (differences of two cells) and, with physical indicators, the
+density of the upwind cell in the epsilon floor. The weight rules
+(`mr_block_weights`, `block_teno`, `dk_block_weights`, beta_1) are
+templated on the number type and run on dual numbers in those inputs (at
+most 10: nine sector candidates and the floor); the derivative is chained to
+the cells through the gradients of the inputs (`M^T (H + H^T) c`, +-1 for a
+slope) and `sum_l q_l grad W_l` is added to the frozen weights of the face
+density and of its derivatives (product terms). The limited blocks
+differentiate the phi of the vertex that sets it: (bound - v_C) / D for
+Barth-Jespersen and MLP, Venkatakrishnan's function (dual numbers in the
+distance to the bound and the increment), zero where phi is 1 or 0.
+
+Exact (`is_differentiable_in_form`): WENO3/WENO5 with Jiang-Shu or Z
+weights and TENO5 with the smooth cutoff, `EpsilonScale::Fixed`, on all
+three block stencils. Active branch only: sharp TENO, the block limiters
+(Venkatakrishnan's epsilon is K^3 times the domain-mean scale and is held
+fixed). Checks (`tests/test_exact_jacobians_blocks.cpp`): against
+Richardson-extrapolated central differences the derivative is right to
+1e-10 relative in 1D to 3D, periodic and bounded, velocity order 4, smooth
+switches, inflow data, physical indicators on a smooth map; the frozen
+weights miss by 1e-3 to 2 on the same data, so the tests separate the two.
+
+### 8b.1 Implicit midpoint on blocks (`run_implicit_blocks.sh`, `results/implicit/blocks-*.txt`)
+
+Benchmark J.6 in 2D (`implicit2d`): the solid-body rotation of the cosine
+bells (smooth) and of LeVeque's slotted cylinder, cone and hump on the
+periodic unit square, 24^2 cells, one revolution with the implicit
+midpoint rule, each step solved to 1e-10 by defect correction with LU on
+the assembled Jacobian (at most 30 iterations). Mean iterations per step /
+steps not converged (107 steps at CFL 1, 27 at CFL 4):
+
+| scheme | bells CFL 1 Picard | Newton | bells CFL 4 Picard | Newton | LeVeque CFL 1 Picard | Newton | LeVeque CFL 4 Picard | Newton | Newton+LS |
+|---|---|---|---|---|---|---|---|---|---|
+| WENO5-Z pencils | 9.8 / 0 | 3.0 / 0 | 24.9 / 7 | 5.3 / 0 | 15.5 / 3 | 4.1 / 0 | 30 / 27 | 11.9 / 0 | 10.9 / 2 |
+| WENO5-Z block | 14.5 / 0 | 3.0 / 0 | 29.4 / 24 | 5.7 / 0 | 27.2 / 47 | 4.1 / 0 | 30 / 27 | 15.5 / 4 | 10.1 / 1 |
+| WENO3-JS block | 4.8 / 0 | 2.7 / 0 | 7.4 / 0 | 4.2 / 0 | 7.8 / 9 | 4.0 / 3 | 11.2 / 5 | 5.3 / 1 | 5.2 / 1 |
+| TENO5 smooth block | 30 / 107 | 19.7 / 53 | 30 / 27 | 29.4 / 26 | 30 / 106 | 29.7 / 103 | 30 / 27 | 30 / 27 | 29.1 / 24 |
+| WENO5-JS directional | 8.2 / 0 | 2.9 / 0 | 14.5 / 6 | 5.0 / 0 | 11.1 / 3 | 3.5 / 0 | 17.6 / 8 | 5.6 / 0 | 5.5 / 0 |
+| WENO5-Z directional | 3.4 / 1 | 2.2 / 0 | 4.9 / 2 | 2.8 / 0 | 3.9 / 3 | 2.3 / 0 | 4.9 / 1 | 3.3 / 1 | 3.3 / 1 |
+| WENO5-Z sector | 4.2 / 4 | 2.5 / 1 | 5.4 / 2 | 3.0 / 0 | 4.8 / 3 | 2.5 / 0 | 6.9 / 3 | 4.3 / 1 | 4.6 / 2 |
+| Barth-Jespersen block | 10.4 / 0 | - | 26.1 / 5 | - | 15.3 / 0 | - | 29.4 / 21 | - | - |
+
+A Newton iteration costs what a Picard iteration costs (one assembly and
+one LU of the same pattern; 23 and 25 ms for the WENO5-Z block at CFL 1),
+so the wall times follow the counts: the WENO5-Z block takes 8 s with
+Newton against 36 s (bells) and 11 s against 67 s (LeVeque) with Picard.
+The solutions agree to three digits where both converge.
+
+Findings:
+- On multi-resolution blocks Newton is as effective as on pencils: 3-4
+  iterations per step at CFL 1 on smooth and discontinuous data, against
+  14-27 for Picard, which fails 47 of 107 LeVeque steps. At CFL 4 Newton
+  takes 6 (bells) and 10-16 (LeVeque) iterations; backtracking brings the
+  LeVeque case from 15.5 to 10.1 and the failures from 4 to 1.
+- The directional and sector stencils with Z weights are easy for Picard
+  already (3.4-6.9 iterations): the central candidate's linear weight 1e5
+  keeps the weights close to linear. Newton still saves a third of the
+  iterations (2.2-4.3). With Jiang-Shu weights Picard needs 8-18 and Newton
+  2.9-5.6.
+- WENO3-JS blocks need few iterations either way; plain Newton fails 3
+  LeVeque steps at CFL 1 that backtracking recovers.
+- TENO5 with the smooth cutoff gains nothing on blocks either: the cutoff
+  is steep in the indicators, so Newton stalls like Picard (19-30
+  iterations, most steps not converged), as on pencils (section 8.1).
+- Barth-Jespersen blocks (Picard only; their derivative is the active
+  branch, not an exact Jacobian) converge at CFL 1 in 10-15 iterations
+  and fail most LeVeque steps at CFL 4.
+- The block solutions keep the accuracy findings of sections 7-7c: the
+  multi-resolution blocks with fixed epsilon clip the bells (max 0.45-0.49
+  against 0.78 on pencils at 24^2), the directional and sector stencils
+  undershoot slightly at CFL 4 (-0.005).
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

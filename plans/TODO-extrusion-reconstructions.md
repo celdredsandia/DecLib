@@ -604,8 +604,94 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    multi-resolution blocks, TENO on sector candidates (F.2), limited
    linear blocks (F.3), face bounds, mixing ratios and smooth switches on
    blocks (F.4); benchmarks J.5 and J.7.
+   Split by Chris into three pull requests: 7a (F.4, F.1, J.7), 7b (F.2),
+   7c (F.3, J.5).
+   *Done (7a, this step's first pull request).* As built: `FaceBound`,
+   `MixingRatio` and the smooth `UpwindSwitch` on `Block` and `Directional`
+   (the face weights and the product correction over the block's cells are
+   clipped; the smooth switch blends both sides and adds the slope term to
+   the velocity linearization); `IndicatorSpace {Auto, Reference,
+   Physical}` (`ExtrusionOptions::indicators`, Python `indicators=`, stencil
+   spec suffix `/ref`, `/phys` in the study driver): with `Physical` the
+   nonlinear weights, epsilon scale, TENO cutoff and block indicators read
+   the physical densities (a table of `|C|_ref / |C|_phys` per cell) and
+   are applied to the reference densities; `Auto` is `Physical` on
+   degree-1 polynomial grids only. Limiter decisions stay on the reference
+   densities, and the physical indicators get an epsilon floor `(1e-10
+   max|rho|)^2` and a shift by the density next to the face, so a uniform
+   state gets the linear weights. Fixed on the way: `clip_theta` returned a
+   negative or huge theta when the base value was past its bound by
+   round-off (pencils too), and the frozen block flux is now written as
+   differences (cancellation with large derivative weights), and a block
+   face whose carrier is a small difference of large terms (next to
+   vacuum) takes the upwind ratio (amplification above 1e6). The study
+   driver gained the `curvilinear` mode (annulus, wavy degree-2 map,
+   jittered vertex grid, Cartesian; density and uniform state) and
+   `run_curvilinear.sh`. Results: `FINDINGS.md` section 7.
+   *Done (7b).* As built: `WenoWeights::Z` (WENO order 3 or 5) and
+   `Reconstruction::TENO` (order 5) on `Block` (the nested candidates, tau
+   unsquared, TENO keeps `q_1`), `Directional` and the new
+   `ExtrusionStencil::Sector` (the 2^n corner blocks shifted by +-L along
+   every axis; TENO keeps the smoothest candidate); other rules, TENO above
+   order 5, the MP clip and the adaptive cutoff throw `TypeError` on
+   blocks. With the fixed epsilon the rules are scale invariant, so a
+   uniform ratio under global bounds is exact on `Block` too. Study:
+   `run_block_weights.sh`, `FINDINGS.md` section 7b: the corner overshoot
+   (15-17%) is not a matter of candidates or rules; TENO on sectors halves
+   the undershoot; fixed-epsilon Z/TENO multi-resolution blocks are
+   bounded but clip extrema (L1 11-34% worse).
+   *Done (7c).* As built: `Reconstruction::Limited` on `Block` is the
+   linear least-squares polynomial of the 3^n block (exact on the cell)
+   limited by `BlockLimiter` {`BarthJespersen` (default), `Venkatakrishnan`
+   (`venkatakrishnan_k`, epsilon^2 = K^3 times the domain mean of the
+   squared neighbour differences), `MultiDimensional` (MLP-u1,
+   vertex-local bounds)}, phi the minimum over the 2^n vertices;
+   wall vertices of shifted blocks are not limited; frozen weights and the
+   product correction 2 phi G_t as for the pencils. MP5 and PPM and
+   Limited on `Directional` or `Sector` throw `TypeError`. The study driver
+   gained `transport3d` (LeVeque's 3D swirl, J.5). Study:
+   `run_limited_blocks.sh`, `FINDINGS.md` section 7c: Barth-Jespersen and
+   MLP blocks bounded in 2D and 3D without face bounds; more diffusive than
+   MC pencils on Cartesian grids (L1 +10% 2D, +27% 3D), better on the
+   jittered vertex grid (0.564 against 0.655); Venkatakrishnan and MLP are
+   removal candidates; WENO5 blocks in 3D cost 9 times the pencils.
 8. **Exact Jacobians** for the differentiable rules and their transposes
    (H); implicit benchmarks J.6.
+   *Done (8a, pencils).* As built: the pencil reconstruction kernels are
+   templated on the number type; `recon_derivative` runs them on
+   forward-mode dual numbers (one derivative per pencil slot) and gives
+   `lam + (d lam / d v) . v`, which replaces the frozen weights in the
+   face plan (`IxGrid::derivative`), so assembly, apply and the matrix-free
+   transpose are those of the Picard path.
+   `InteriorScheme::is_differentiable_in_form()` (WENO family, AO, smooth
+   fixed-cutoff TENO with `EpsilonScale::Fixed`, no MP clip, pencils, no
+   face bound), `InteriorProduct::derivative_in_form()` (also the
+   active-branch derivative of MP5, PPM, TVD, THINC-BVD and sharp TENO),
+   `has_exact_jacobian_right()` / `exact_jacobian_right()` (new virtuals
+   of `BilinearOperator`, used by `jacobian()` and the composed
+   operators), so `LieDerivative::jacobian()` is exact for those schemes
+   and `approximate_jacobian()` stays Picard. Deviations from H: face
+   bounds and the mixing ratio throw in `derivative_in_form` (no
+   active-branch derivative of the limiter yet), and the domain-mean
+   epsilon is held fixed (its rank-one term is left out), both in
+   `TODO.md`. Study: `run_implicit.sh`, `FINDINGS.md` section 8: Newton 3-4
+   iterations per step at CFL <= 1 against 11-28 for Picard; at CFL 4-16
+   10-16 and almost every step converged, where Picard stalls; smooth TENO
+   gains little (steep cutoff); Picard with the domain-mean epsilon
+   converges at every CFL number.
+   *Done (8b, blocks).* As built: the block weight rules (multi-resolution
+   Jiang-Shu/Z/TENO, Zhu and Shu's beta_1, directional and sector weights)
+   are templated on the number type and run on dual numbers in their few
+   inputs (indicators, beta_1 slopes, the physical-indicator epsilon
+   floor), chained to the cells through the gradients of the indicators;
+   the limited blocks differentiate phi of the active vertex.
+   `is_differentiable_in_form()` covers the block rules with
+   `EpsilonScale::Fixed` (block limiters: active branch). Study:
+   `run_implicit_blocks.sh` (mode `implicit2d`, 2D solid-body rotation),
+   `FINDINGS.md` section 8b: on multi-resolution blocks Newton 3-4
+   iterations per step at CFL 1 against 14-27 for Picard; directional and
+   sector Z weights are easy for Picard (3-7) and Newton saves a third;
+   smooth TENO gains nothing, as on pencils.
 9. **Conclusions:** the comparison table and recommendations in the docs,
    proposed defaults for Chris (N.4), dominated schemes removed (N.2);
    update `TODO.md` and keep this file as the record of the work

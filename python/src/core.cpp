@@ -711,7 +711,8 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
         }
     }
     else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm" || s.rfind("ppm:", 0) == 0) {
-        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
+        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee; on blocks barth_jespersen,
+        // venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
@@ -729,11 +730,15 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else if (l == "mc") o.recon.limiter = SlopeLimiter::MonotonizedCentral;
             else if (l == "koren") o.recon.limiter = SlopeLimiter::Koren;
             else if (l == "superbee") o.recon.limiter = SlopeLimiter::Superbee;
+            else if (l == "barth_jespersen") o.recon.block_limiter = BlockLimiter::BarthJespersen;
+            else if (l == "venkatakrishnan") o.recon.block_limiter = BlockLimiter::Venkatakrishnan;
+            else if (l == "mlp") o.recon.block_limiter = BlockLimiter::MultiDimensional;
             else throw py::value_error("unknown slope limiter " + l);
         }
         else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
         for (std::size_t i = first; i < parts.size(); ++i) {
             if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
+            else if (parts[i].rfind("k=", 0) == 0) o.recon.venkatakrishnan_k = std::stod(parts[i].substr(2));
             else if (parts[i] == "bvd") o.recon.bvd = true;
             else if (parts[i].rfind("beta=", 0) == 0) o.recon.thinc_beta = std::stod(parts[i].substr(5));
             else throw py::value_error("unknown limited reconstruction option " + parts[i]);
@@ -745,10 +750,19 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (sw == "algebraic") o.upwind_switch = UpwindSwitch::Algebraic;
     else throw py::value_error("unknown upwind switch " + sw);
     o.switch_width = width;
-    if (stencil == "pencil") o.stencil = ExtrusionStencil::Pencil;
-    else if (stencil == "block") o.stencil = ExtrusionStencil::Block;
-    else if (stencil == "directional") o.stencil = ExtrusionStencil::Directional;
-    else throw py::value_error("unknown extrusion stencil " + stencil);
+    // "<stencil>[/<indicator space>]"
+    const auto slash = stencil.find('/');
+    const std::string st = stencil.substr(0, slash);
+    const std::string ind = slash == std::string::npos ? "auto" : stencil.substr(slash + 1);
+    if (st == "pencil") o.stencil = ExtrusionStencil::Pencil;
+    else if (st == "block") o.stencil = ExtrusionStencil::Block;
+    else if (st == "directional") o.stencil = ExtrusionStencil::Directional;
+    else if (st == "sector") o.stencil = ExtrusionStencil::Sector;
+    else throw py::value_error("unknown extrusion stencil " + st);
+    if (ind == "auto") o.indicators = IndicatorSpace::Auto;
+    else if (ind == "reference") o.indicators = IndicatorSpace::Reference;
+    else if (ind == "physical") o.indicators = IndicatorSpace::Physical;
+    else throw py::value_error("unknown indicator space " + ind);
     return ExtrusionScheme::create(o);
 }
 
@@ -1536,6 +1550,9 @@ PYBIND11_MODULE(_core, m)
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return keep(as_interior(B).linearization(*X.p, *a.p),
                         {X.p, a.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
+        .def("derivative_in_form", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
+            return keep(as_interior(B).derivative_in_form(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
         })
         .def("linearization_lift", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
             return new_form(as_interior(B).linearization_lift(*X.p, *a.p));

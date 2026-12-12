@@ -9,9 +9,9 @@
 // smooth, adaptive, hi=<gamma_Hi>, lo=<gamma_Lo>, mp (the MP clip),
 // alpha=<alpha>, eps=<epsilon> (EpsilonScale::Fixed), bvd (THINC-BVD) and
 // beta=<beta> (the THINC steepness), or the limited reconstructions
-// "limited:<limiter>" (minmod, van_leer, mc, koren, superbee),
-// "mp5[:alpha=<alpha>]" and "ppm" (each also with :bvd and :beta=<beta>),
-// as in the Python binding,
+// "limited:<limiter>" (minmod, van_leer, mc, koren, superbee; on blocks
+// barth_jespersen, venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" and
+// "ppm" (each also with :bvd and :beta=<beta>), as in the Python binding,
 // optionally followed by "@<eps>" for the WENO epsilon
 // coefficient (ExtrusionOptions::weno_epsilon, e.g. "weno5@0.1"). A
 // comma-separated list gives several.
@@ -96,7 +96,8 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
         }
     }
     else if (spec.rfind("limited:", 0) == 0 || spec == "mp5" || spec.rfind("mp5:", 0) == 0 || spec == "ppm" || spec.rfind("ppm:", 0) == 0) {
-        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
+        // "limited:<limiter>" (minmod, van_leer, mc, koren, superbee; the block limiters barth_jespersen,
+        // venkatakrishnan[:k=<K>], mlp), "mp5[:alpha=<alpha>]" or "ppm", each with ":bvd" and ":beta=<beta>".
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= spec.size(); at = next + 1) {
             next = spec.find(':', at);
@@ -114,11 +115,15 @@ inline void apply_recon_spec(std::string spec, declib::ExtrusionScheme::Options&
             else if (l == "mc") o.recon.limiter = declib::SlopeLimiter::MonotonizedCentral;
             else if (l == "koren") o.recon.limiter = declib::SlopeLimiter::Koren;
             else if (l == "superbee") o.recon.limiter = declib::SlopeLimiter::Superbee;
+            else if (l == "barth_jespersen") o.recon.block_limiter = declib::BlockLimiter::BarthJespersen;
+            else if (l == "venkatakrishnan") o.recon.block_limiter = declib::BlockLimiter::Venkatakrishnan;
+            else if (l == "mlp") o.recon.block_limiter = declib::BlockLimiter::MultiDimensional;
             else throw std::invalid_argument("unknown slope limiter " + l);
         }
         else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
         for (std::size_t i = first; i < parts.size(); ++i) {
             if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
+            else if (parts[i].rfind("k=", 0) == 0) o.recon.venkatakrishnan_k = std::stod(parts[i].substr(2));
             else if (parts[i] == "bvd") o.recon.bvd = true;
             else if (parts[i].rfind("beta=", 0) == 0) o.recon.thinc_beta = std::stod(parts[i].substr(5));
             else throw std::invalid_argument("unknown limited reconstruction option " + parts[i]);

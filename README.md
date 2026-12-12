@@ -169,7 +169,11 @@ Implemented and tested on CPU (OpenMP backend):
   after any of those rules up to order 6, its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
-  (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
+  (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
+  differentiable rules on pencils and block stencils (fixed epsilon,
+  smooth TENO cutoff; forward-mode differentiation of the reconstruction,
+  `InteriorProduct::derivative_in_form`) and the Picard linearization
+  otherwise;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
   or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5
@@ -177,7 +181,10 @@ Implemented and tested on CPU (OpenMP backend):
   read rows of cells along each swept axis (pencils) or multi-dimensional
   blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and
   5^n cells with the multi-resolution WENO of Zhu and Shu, or with the
-  directional candidates of Dumbser and Käser). Bundle-valued
+  directional candidates of Dumbser and Käser, or with sector (corner-block)
+  candidates; Jiang–Shu, Z and TENO weights on all three; limited linear
+  blocks with Barth–Jespersen, Venkatakrishnan or MLP limiters; face bounds,
+  mixing ratios and smooth upwind switches work on them). Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`). On mapped geometries the extrusion runs on the
@@ -186,7 +193,9 @@ Implemented and tested on CPU (OpenMP backend):
   and tangent/cotangent-bundle forms (`VelocityGradient` by the chain rule
   with `J⁻¹`), with the rates of the rectilinear grids on smooth maps and
   on vertex (degree-1) grids, where the velocity conversions read a smooth
-  grid Jacobian (sixth-order differences of the map); the
+  grid Jacobian (sixth-order differences of the map) and the nonlinear
+  weights read the physical densities (`IndicatorSpace`, also selectable
+  on any map); the
   fourth-order face density of `DensityWeightedVelocity` corrects its cell
   densities for the variation of `det J` and stays fourth order.
 - Bound-preserving limiters of the upwind-biased reconstructions of

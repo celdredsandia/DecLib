@@ -506,7 +506,94 @@ machines with fewer cores.
    (:cpp:enumerator:`declib::ExtrusionStencil::Directional`) at the orders
    of the blocks, and every stencil keeping face values near the range of
    the upwind values for a square advected diagonally; and the
-   ``TypeError`` cases.
+   ``TypeError`` cases (the face bounds and smooth switches build).
+``test_block_limiters.cpp``
+   Face bounds, mixing ratios and smooth upwind switches on the block and
+   directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the
+   densities nonnegative with ``FaceBound::Positive`` (velocity orders 2,
+   4 and 6) and the entropy bounds of a carried ratio with every
+   ``RatioBounds``, where the unlimited blocks break them; a uniform ratio
+   transported exactly (local and relaxed bounds; global bounds on the
+   directional stencil, the multi-resolution weights not being scale
+   invariant, which a test records); the unclipped mixing ratio equal to
+   the form's own reconstruction; the carrier transported as its own
+   mixing ratio getting the carrier's fluxes next to vacuum (pencils,
+   blocks, directional; velocity orders 2 and 4); the frozen linearizations in the form and
+   the vector field against the action, their matrices and transposes; and
+   smooth switches keeping the orders (WENO3 above 2.6, WENO5 above 4.4 for
+   a velocity changing sign), smooth in the velocity at :math:`u = 0`, with
+   their linearizations and the Lie derivative's contracts.
+``test_block_weights.cpp``
+   Weight rules on the block stencils (``Block``, ``Directional`` and
+   ``Sector``): names, stencil widths and the rules that throw (mapped
+   weights, orders other than 3 and 5, TENO above order 5, the MP clip,
+   the adaptive cutoff, the adaptive-order family); the Jiang-Shu family
+   equal to the WENO3 and WENO5 presets; Z and TENO above order 4.4 on
+   periodic grids in 1D and 2D (WENO3-Z above 2.6) and above 2.5 for the
+   Lie derivative on an open box with inflow data; homogeneity of degree 1
+   in the form with the fixed epsilon (factors :math:`10^{-6}` to
+   :math:`10^5`); a uniform ratio under global ratio bounds near vacuum;
+   the frozen linearizations against the action in 1D to 3D, periodic and
+   bounded, with the contracts of the linearizations and of the Lie
+   derivative; face values near the upwind range for a square; and the
+   sector candidates converging in 3D.
+``test_limited_blocks.cpp``
+   The limited linear reconstruction on blocks
+   (:cpp:enum:`declib::BlockLimiter`: Barth-Jespersen, Venkatakrishnan,
+   MLP): names and validation (no directional or sector candidates, no MP5
+   or PPM on blocks, the pencil and block limiter options each on their own
+   stencil); linear data reproduced on open boxes with inflow data in 1D
+   to 3D; second order on smooth data (above 1.8 in the 2-norm, 1D and 2D);
+   face values of a square inside the upwind range (Barth-Jespersen, MLP)
+   or within 5% (Venkatakrishnan) in 2D and 3D; homogeneity of degree 1
+   and a uniform ratio under global ratio bounds near vacuum; the frozen
+   linearizations against the action in 1D to 3D, periodic and bounded,
+   velocity orders 2 and 4, with the contracts of the linearizations and of
+   the Lie derivative.
+``test_exact_jacobians.cpp``
+   Exact Jacobians of the extrusion reconstructions in the form
+   (:cpp:func:`declib::InteriorProduct::derivative_in_form`): which schemes
+   are differentiable
+   (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`); the
+   derivative of every differentiable pencil rule against
+   Richardson-extrapolated central differences (to :math:`10^{-7}`) in 1D to
+   3D, periodic and bounded with irregular wall cells, straight and twisted
+   forms of every degree, velocity orders 2 to 6, smooth upwind switches and
+   a reference state; Euler's identity :math:`J(\alpha)\alpha = i_X\alpha`
+   for the scale-invariant rules, also the piecewise-smooth ones (derivative
+   of the active branch); the contract of the composed Lie derivative with
+   its Taylor test (Jiang-Shu and mapped weights, whose derivative has no
+   kinks), periodic and bounded; and the errors (face bounds, mixing ratios).
+``test_exact_jacobians_blocks.cpp``
+   Exact Jacobians on block stencils (``Block``, ``Directional``,
+   ``Sector``): which block schemes are differentiable (the block limiters
+   are not); the derivative of every differentiable block rule (multi-resolution
+   WENO3/WENO5 with Jiang-Shu and Z weights, smooth TENO5) against
+   Richardson-extrapolated central differences (to :math:`10^{-7}`) in 1D to
+   3D, periodic and bounded; velocity order 4 (product terms), smooth upwind
+   switches and inflow data; physical indicators on a smooth map (the
+   epsilon floor differentiated); the Barth-Jespersen, MLP and
+   Venkatakrishnan limiters against central differences (active branch);
+   Euler's identity :math:`J(\alpha)\alpha = i_X\alpha` for the
+   scale-invariant rules, sharp TENO and the limiters; the derivative's
+   operator contract and the composed Lie derivative's Taylor test
+   (directional Jiang-Shu weights); and the errors.
+``test_indicator_space.cpp``
+   :cpp:enum:`declib::IndicatorSpace` on mapped geometries: names and the
+   default (physical indicators on degree-1 vertex grids only, the
+   reference ones on analytic maps, no effect on rectilinear grids, for
+   pencil, block and directional stencils); physical indicators keeping the
+   orders on the smooth perturbed map (WENO5 above 4 on every stencil,
+   TENO6 within 0.1 of the reference indicators); the frozen
+   linearizations reproducing the action and their contracts, periodic and
+   with walls, for WENO5, WENO5-Z with the MP clip, TENO6 and the block
+   stencils, and the Lie derivative's contract; on a jittered vertex grid
+   the weights of the physical indicators staying nearer the linear ones
+   (less than half the distance of the reference indicators'); a uniform
+   physical state on a degree-2 map getting the linear weights (WENO5,
+   WENO5-Z and TENO6 with a fixed tiny epsilon, block, directional; within
+   1e-9); and the limited, MP5 and PPM reconstructions reading the
+   reference densities whatever the indicator space.
 ``test_curvilinear_extrusion.cpp``
    The extrusion interior product and the Lie derivative on structured
    mapped geometries (run on the reference grid): the identity map gives
@@ -1024,6 +1111,14 @@ keeps the nonlinear contract, and the construction errors; ratio references
 derivative) and supplied offset faces; centered reconstructions of order
 4 and 6 (names, stencil widths, contract, rates) and reference faces of
 order 4 and 6.
+
+``python/tests/test_exact_jacobians.py`` checks the exact Jacobians through
+the Python interface: ``is_differentiable_in_form`` of the schemes,
+``derivative_in_form`` against extrapolated central differences in 1D and
+2D, periodic and bounded, on pencils and the three block stencils, its
+difference from the Picard linearization, the errors (face bounds) and the
+active-branch derivative of the limited blocks, and the contract (with the Taylor test) of Lie derivatives with
+fixed-epsilon WENO5, whose ``approximate_jacobian`` stays Picard.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and

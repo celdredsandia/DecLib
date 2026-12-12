@@ -809,9 +809,9 @@ public:
                     const Form& a = *v[in[0]];
                     const Form& b = *v[in[1]];
                     if (s == 0)
-                        L.op = exact ? n.bilinear->fix_right(b) : n.bilinear->approximate_jacobian_left(a, b);
+                        L.op = exact ? n.bilinear->exact_jacobian_left(a, b) : n.bilinear->approximate_jacobian_left(a, b);
                     else
-                        L.op = exact ? n.bilinear->fix_left(a) : n.bilinear->approximate_jacobian_right(a, b);
+                        L.op = exact ? n.bilinear->exact_jacobian_right(a, b) : n.bilinear->approximate_jacobian_right(a, b);
                     break;
                 }
                 case NodeKind::Nonlinear:
@@ -1405,7 +1405,8 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
             break;
         case NodeKind::Bilinear: {
             const bool la = n.bilinear->is_linear_in_left(), lb = n.bilinear->is_linear_in_right();
-            g->exact[i] = (!dep(0) || la) && (!dep(1) || lb);
+            g->exact[i] = (!dep(0) || n.bilinear->has_exact_jacobian_left()) &&
+                          (!dep(1) || n.bilinear->has_exact_jacobian_right());
             if ((dep(0) && !la) || (dep(1) && !lb))
                 poly[i].nonlinear = true;
             else

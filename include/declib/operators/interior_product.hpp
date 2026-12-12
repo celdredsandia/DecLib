@@ -79,6 +79,15 @@ public:
      */
     [[nodiscard]] virtual bool is_linear_in_form() const noexcept { return is_bilinear(); }
 
+    /**
+     * @brief True if \f$\alpha \mapsto i_X \alpha\f$ is continuously differentiable (almost everywhere) for
+     *        every fixed \f$X\f$, with its derivative available: InteriorProduct::derivative_in_form() is then
+     *        the exact Jacobian in the form.
+     *
+     * Schemes linear in the form are. The default is is_linear_in_form().
+     */
+    [[nodiscard]] virtual bool is_differentiable_in_form() const noexcept { return is_linear_in_form(); }
+
     /// @brief Halo width in cells that the scheme reads, see stag::Topology::Options::stencil_width.
     [[nodiscard]] virtual int stencil_width() const noexcept { return 1; }
 };
@@ -190,7 +199,13 @@ enum class Reconstruction {
      * where the centres come from the cell extents. Where one neighbour lies
      * beyond a wall the slope is the one-sided slope towards the other (the
      * linear extrapolation, as the WENO3 candidate that remains there).
-     * Pencil stencils only.
+     *
+     * On ExtrusionStencil::Block the reconstruction is multi-dimensional:
+     * the linear polynomial \f$a_C + \nabla a \cdot x\f$ in the index
+     * coordinates of the upwind cell \f$C\f$, exact on \f$C\f$ and fitted in
+     * the least-squares sense to the other cells of the \f$3^n\f$ block,
+     * with its gradient limited by the factor of ReconstructionOptions::block_limiter
+     * (BlockLimiter). Not on Directional or Sector (TypeError).
      */
     Limited,
     /**
@@ -247,6 +262,36 @@ enum class SlopeLimiter {
     /// The larger in magnitude of \f$\operatorname{minmod}(2 s_-, s_+)\f$ and \f$\operatorname{minmod}(s_-, 2 s_+)\f$
     /// (Roe): the most compressive.
     Superbee
+};
+
+/**
+ * @brief The gradient limiter of Reconstruction::Limited on ExtrusionStencil::Block.
+ *
+ * The gradient \f$\nabla a\f$ of the linear least-squares polynomial of the
+ * \f$3^n\f$ block around the upwind cell \f$C\f$ is scaled by
+ * \f$\phi = \min_v \phi_v \in [0, 1]\f$ over the \f$2^n\f$ vertices
+ * \f$x_v\f$ of \f$C\f$, with the increments
+ * \f$\Delta_v = \nabla a \cdot (x_v - x_C)\f$ and the bound
+ * \f$\Delta^+_v = M_v - a_C\f$ for \f$\Delta_v > 0\f$, \f$m_v - a_C\f$
+ * for \f$\Delta_v < 0\f$. The densities read are the reference ones.
+ * Every limiter keeps \f$\phi = 1\f$ on linear data away from extrema.
+ */
+enum class BlockLimiter {
+    /// Barth and Jespersen (AIAA paper 89-0366, 1989): \f$\phi_v = \min(1, \Delta^+_v / \Delta_v)\f$ with
+    /// \f$M_v, m_v\f$ the largest and smallest densities of the \f$3^n\f$ block. Face values stay in the
+    /// range of the block.
+    BarthJespersen,
+    /// Venkatakrishnan (J. Comput. Phys. 118, 1995): the smooth
+    /// \f$\phi_v = ((\Delta^{+2} + \varepsilon^2) \Delta + 2 \Delta^2 \Delta^+) /
+    /// (\Delta (\Delta^{+2} + 2 \Delta^2 + \Delta^+ \Delta + \varepsilon^2))\f$ with the bounds of BarthJespersen
+    /// and \f$\varepsilon^2 = K^3 s\f$, \f$K\f$ = ReconstructionOptions::venkatakrishnan_k and \f$s\f$ the
+    /// domain mean of the squared differences of neighbouring densities (scale invariant); less clipping at smooth
+    /// extrema, small overshoots.
+    Venkatakrishnan,
+    /// The multi-dimensional limiting process of Park, Yoon and Kim (J. Comput. Phys. 229, 2010), MLP-u1:
+    /// BarthJespersen with \f$M_v, m_v\f$ over the \f$2^n\f$ cells sharing the vertex \f$v\f$, so every vertex
+    /// value stays in the range of its own cells.
+    MultiDimensional
 };
 
 /**
@@ -388,7 +433,12 @@ struct ReconstructionOptions {
     /// The share \f$\gamma_{Lo}\f$ of the central parabola in the weight of the parabolas (WenoAO and
     /// CentralWenoZ), in \f$(0, 1)\f$; 0 (default) gives 0.85 (WenoAO) and 0.5 (CentralWenoZ).
     Real linear_weight_low = 0;
-    SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;  ///< The slope limiter of Reconstruction::Limited.
+    /// The slope limiter of Reconstruction::Limited on pencil stencils.
+    SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;
+    /// The gradient limiter of Reconstruction::Limited on ExtrusionStencil::Block.
+    BlockLimiter block_limiter = BlockLimiter::BarthJespersen;
+    /// \f$K > 0\f$ of BlockLimiter::Venkatakrishnan (\f$\varepsilon^2 = K^3 s\f$); larger values clip less.
+    Real venkatakrishnan_k = 1;
     /// MP-WENO (Balsara and Shu, J. Comput. Phys. 160, 2000): after the rule of Reconstruction::WENO, TENO or
     /// AdaptiveOrder, clip the face value into the monotonicity-preserving interval of Reconstruction::MP5 (on
     /// uniform cells where -2..2 is available; elsewhere the rule's value stands).
@@ -451,12 +501,28 @@ enum class ExtrusionStencil {
      * on the upwind cell (Zhu and Shu, J. Comput. Phys. 375, 2018), whose
      * smoothness indicators take every mixed derivative of \f$q_2\f$ and
      * \f$q_3\f$.
+     * Reconstruction::WENO of order 3 or 5 with WenoWeights::Z replaces
+     * their rule by the scale-invariant
+     * \f$\gamma_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with
+     * \f$\tau\f$ the mean of \f$|\beta_K - \beta_k|\f$, unsquared (also in
+     * \f$\beta_1\f$), and Reconstruction::TENO of order 5 applies the TENO
+     * cutoff (ReconstructionOptions::teno_cutoff, sharp or smooth) to the
+     * three nested candidates, keeping \f$q_1\f$; WenoWeights::JiangShu
+     * with order 3 or 5 is WENO3 or WENO5. On Directional and Sector the
+     * same options turn the weights into
+     * \f$\lambda_s (1 + (\tau / (\sigma_s + \epsilon))^p)\f$ (Z) or the
+     * TENO cutoff over the candidates (the smoothest kept), \f$\tau\f$ the
+     * mean of \f$|\sigma_s - \sigma_0|\f$ over the one-sided blocks.
      * Blocks that would cross a wall are shifted inward. Above velocity
      * order 2 the fourth-order product correction takes the derivatives of
      * the density along \f$\sigma\f$ from the same polynomial.
      *
-     * Not supported (TypeError): FaceBound, MixingRatio, a smooth
-     * UpwindSwitch, forms hosted on the dual complex of a grid with walls,
+     * FaceBound and MixingRatio act on the face value and the upwind cell
+     * of the block as on pencils (the face weights blended toward the upwind
+     * cell, the product correction scaled; the ratio interval from the
+     * cells along b). A smooth UpwindSwitch blends the blocks of both sides.
+     *
+     * Not supported (TypeError): forms hosted on the dual complex of a grid with walls,
      * irregular layouts (stag::AxisLayout other than UniformPrimal on a
      * bounded axis), and bounded axes with fewer than 5 cells (WENO5) or 3.
      */
@@ -475,7 +541,54 @@ enum class ExtrusionStencil {
      * blocks reach \f$2L\f$ cells past the upwind cell, so the stencil width
      * is 3 for WENO3 and 5 for WENO5. Same restrictions as Block.
      */
-    Directional
+    Directional,
+    /**
+     * @brief Directional blocks with sector (corner-block) candidates.
+     *
+     * As Directional, with the \f$2^n\f$ sector blocks shifted by
+     * \f$\pm L\f$ along every axis (clamped at walls) in place of the
+     * \f$2n\f$ axis-shifted ones, as in the finite-volume TENO of Ji, Fu
+     * et al. (arXiv:2105.02127, J. Comput. Phys. 2021): near a corner of a discontinuity one
+     * sector lies inside the smooth region. The cells read form the
+     * \f$(4L + 1)^n\f$ cube around the upwind cell; same stencil widths and
+     * restrictions as Directional.
+     */
+    Sector
+};
+
+/**
+ * @brief The densities the nonlinear parts of a reconstruction read on a mapped geometry.
+ *
+ * Every reconstruction runs on the reference grid, on reference densities
+ * \f$\alpha_C / |C|_{\text{ref}}\f$ (see InteriorProduct). The reference
+ * density of a smooth physical field carries the factor \f$\det J\f$ of
+ * the map: smooth on analytic and smooth polynomial maps, but on vertex
+ * grids (degree-1 polynomial coordinates) it jumps from cell to cell, which
+ * can make smoothness indicators see a rough field where the physical one
+ * is smooth. With Physical, the smoothness indicators, the WENO epsilon
+ * scale, the TENO cutoff and the indicators of the adaptive-order rules
+ * and of the block and directional stencils read the physical densities
+ * \f$\alpha_C / |C|_{\text{phys}}\f$, while the face values are still
+ * reconstructed from (and the face bounds and mixing ratios still act on)
+ * the reference densities. The epsilon gets the floor
+ * \f$(10^{-10} \max |\alpha_C / |C|_{\text{phys}}|)^2\f$ over the stencil,
+ * so a uniform physical state (whose indicators are rounding noise) gets
+ * the linear weights. The weights
+ * are those of the physical densities applied to the reference ones, so
+ * the frozen linearizations, transposes and conservation are unchanged;
+ * exterior data beyond a wall take the ratio
+ * \f$|C|_{\text{ref}} / |C|_{\text{phys}}\f$ of the nearest cell inside.
+ * Limiter decisions (Reconstruction::Limited, MP5, PPM and the
+ * monotonicity-preserving clip) always read the reference densities: with
+ * physical ones, a uniform state makes every slope ratio 0/0 and the limiters
+ * fall to first order on the reference densities. No effect on rectilinear
+ * geometries or on the centered, upwind, limited, MP5 and PPM reconstructions.
+ */
+enum class IndicatorSpace {
+    /// Physical on vertex grids (stag::PolynomialGeometry of degree 1), Reference on every other geometry.
+    Auto,
+    Reference,  ///< The reference densities the reconstruction reads.
+    Physical    ///< The physical densities (reference density times \f$|C|_{\text{ref}} / |C|_{\text{phys}}\f$).
 };
 
 /**
@@ -615,6 +728,8 @@ struct ExtrusionOptions {
     Real ratio_relaxation = 0.5;
     /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
+    /// @brief The densities the indicators read on mapped geometries (see IndicatorSpace).
+    IndicatorSpace indicators = IndicatorSpace::Auto;
     /// @brief Order and parameters of the reconstruction families (Reconstruction::WENO and Reconstruction::TENO).
     ReconstructionOptions recon = {};
     /**
@@ -891,6 +1006,23 @@ public:
                                 const GridMapping& mapping) const override;
     [[nodiscard]] bool is_bilinear() const noexcept override;
     [[nodiscard]] bool is_linear_in_form() const noexcept override;
+    /**
+     * @brief True for the reconstructions whose face densities are differentiable functions of the cell
+     *        densities, without a face bound: centered, upwind, and the families Reconstruction::WENO (every
+     *        weight rule), Reconstruction::TENO with TenoCutoff::Smooth (without
+     *        ReconstructionOptions::adaptive_cutoff) and Reconstruction::AdaptiveOrder, all with
+     *        EpsilonScale::Fixed and without the MP clip or THINC-BVD; on pencils and on the block stencils
+     *        (ExtrusionStencil::Block, Directional, Sector) alike.
+     *
+     * The absolute values in the global indicators \f$\tau\f$ of the Z-type rules are differentiable away from
+     * a set of measure zero, like the upwind side in \f$X\f$. Not differentiable: the WENO3 and WENO5
+     * presets and EpsilonScale::DomainMean (the epsilon depends on the densities of the whole axis; its
+     * derivative, a dense rank-one term, is left out), the sharp and adaptive TENO cutoffs, the limiters
+     * (Reconstruction::Limited on pencils and blocks with every BlockLimiter, MP5, PPM, the MP clip), THINC-BVD
+     * (a selection) and face bounds. InteriorProduct::derivative_in_form() still gives the derivative of the
+     * branch the data select for all of them but the face bounds.
+     */
+    [[nodiscard]] bool is_differentiable_in_form() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
 
 private:
@@ -1048,6 +1180,34 @@ public:
      * one, the contribution of the exterior values of \f$\alpha\f$ (zero without them). A form in range().
      */
     [[nodiscard]] Form linearization_lift(const Form& X, const Form& alpha) const;
+
+    /**
+     * @brief The derivative \f$\beta \mapsto \partial_\alpha (i_X \alpha)\, \beta\f$ at \f$(X, \alpha)\f$
+     *        in the form, with \f$X\f$ fixed.
+     *
+     * Each face density \f$\hat\alpha_f = \sum_m \lambda_m(a)\, a_m\f$ (cell densities \f$a\f$)
+     * contributes \f$\sum_m (\lambda_m + \sum_j a_j\, \partial \lambda_j / \partial a_m)\, \beta_m\f$:
+     * the weights of linearization() plus the derivative of the weights, computed by forward-mode
+     * differentiation of the reconstruction (on block stencils, of the nonlinear weights in their few inputs,
+     * the indicators of the candidates and the slopes of Zhu and Shu's \f$\beta_1\f$, chained to the cell
+     * densities through the gradients of the indicators). The epsilon of the nonlinear weights is held fixed. For a
+     * scheme with InteriorScheme::is_differentiable_in_form() this is the exact Jacobian (it is
+     * exact_jacobian_right()); for the piecewise-smooth rules (sharp or adaptive TENO cutoff, limiters
+     * including the block limiters, MP clip, THINC-BVD, EpsilonScale::DomainMean) it is the derivative of the
+     * branch the data select (a generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
+     * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
+     * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$. Holds
+     * both forms by reference and follows their changes.
+     * @throws TypeError for face bounds and mixing ratios (not implemented yet).
+     */
+    [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
+
+    /// @brief True if the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form())
+    ///        and no mixing ratio is set: exact_jacobian_right() is then derivative_in_form().
+    [[nodiscard]] bool has_exact_jacobian_right() const noexcept override;
+    /// @brief derivative_in_form(X, alpha) (fix_left(X) for schemes linear in the form without a reference).
+    ///        @throws TypeError if has_exact_jacobian_right() is false.
+    [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
 
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;

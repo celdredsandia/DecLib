@@ -19,6 +19,11 @@ int recon_kind(const InteriorScheme& s)
 {
     const auto* e = dynamic_cast<const ExtrusionScheme*>(&s);
     if (!e) throw TypeError("interior product: unknown scheme " + s.name());
+    // On block stencils the WENO and TENO families run the block levels of
+    // their order (the weight rule picks Z or TENO, weight_params()).
+    if (e->options().stencil != ExtrusionStencil::Pencil &&
+        (e->options().reconstruction == Reconstruction::WENO || e->options().reconstruction == Reconstruction::TENO))
+        return e->options().recon.order == 3 ? detail::ReconWeno3 : detail::ReconWeno5;
     switch (e->options().reconstruction) {
     case Reconstruction::Centered: return detail::ReconCentered;
     case Reconstruction::Upwind: return detail::ReconUpwind;
@@ -68,9 +73,16 @@ Real ao_default_high(AdaptiveOrderScheme a)
 }
 Real ao_default_low(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.5; }
 
-detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r)
+detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r,
+                                   IndicatorSpace indicators = IndicatorSpace::Auto,
+                                   ExtrusionStencil stencil = ExtrusionStencil::Pencil)
 {
     detail::WeightParams w;
+    switch (indicators) {
+    case IndicatorSpace::Auto: w.indicators = detail::IndicatorAuto; break;
+    case IndicatorSpace::Reference: w.indicators = detail::IndicatorReference; break;
+    case IndicatorSpace::Physical: w.indicators = detail::IndicatorPhysical; break;
+    }
     switch (r.weights) {
     case WenoWeights::JiangShu: w.rule = detail::WeightsJiangShu; break;
     case WenoWeights::Mapped: w.rule = detail::WeightsMapped; break;
@@ -108,7 +120,15 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         w.ao_hi = r.linear_weight_high > 0 ? r.linear_weight_high : ao_default_high(r.adaptive);
         w.ao_lo = r.linear_weight_low > 0 ? r.linear_weight_low : ao_default_low(r.adaptive);
     }
+    if (stencil != ExtrusionStencil::Pencil && kind == Reconstruction::TENO) {
+        // The TENO cutoff over the block candidates: no candidate-set tables.
+        w.cset = detail::CandNone;
+        w.rule = detail::WeightsTeno;
+    }
     w.limiter = slope_limiter(r.limiter);
+    w.block_limiter = r.block_limiter == BlockLimiter::Venkatakrishnan    ? detail::BlockLimVenkatakrishnan
+                      : r.block_limiter == BlockLimiter::MultiDimensional ? detail::BlockLimMlp
+                                                                          : detail::BlockLimBarthJespersen;
     w.mp = is_family(kind) && r.monotonicity_preserving ? 1 : 0;
     w.mp_alpha = r.mp_alpha;
     w.bvd = r.bvd ? 1 : 0;
@@ -337,10 +357,13 @@ public:
     // exterior values, cut dual cells are read as whole cells (as with the
     // data, which only shift the result). With `dev` (a reference state),
     // alpha_ref and layout are its deviation form, refreshed before use.
+    // With `derivative`, the derivative in the form at alpha_ref instead of
+    // the frozen reconstruction (InteriorProduct::derivative_in_form()).
     InFormOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
              const Form& X, const Form* alpha_ref, const Form* layout = nullptr,
-             std::shared_ptr<const Deviation> dev = nullptr)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout), dev_(std::move(dev))
+             std::shared_ptr<const Deviation> dev = nullptr, bool derivative = false)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout),
+          dev_(std::move(dev)), derivative_(derivative)
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->right(); }
@@ -351,19 +374,22 @@ public:
         if (!ref_)
             kernel_->apply(*X_, x, y, true, false, exterior_layout());
         else
-            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout());
+            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout(), derivative_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         sync();
-        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout());
+        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout(), nullptr, derivative_);
     }
     Mat assemble(MatType type) const override
     {
         sync();
-        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout());
+        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), derivative_);
     }
-    std::string name() const override { return ref_ ? "linearized i_X" : "i_X"; }
+    std::string name() const override
+    {
+        return derivative_ ? "derivative of i_X in the form" : ref_ ? "linearized i_X" : "i_X";
+    }
 
 protected:
     PetscObjectState cache_key() const override
@@ -386,6 +412,7 @@ private:
     const Form* ref_;
     const Form* layout_;
     std::shared_ptr<const Deviation> dev_;
+    bool derivative_;
 };
 
 // X -> i_X alpha with alpha fixed (bilinear schemes).
@@ -561,8 +588,20 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (teno && (r.order < 5 || r.order > 8))
             throw Error("ExtrusionScheme: TENO has orders 5, 6, 7 and 8");
         if (ao && r.order != 5) throw Error("ExtrusionScheme: the adaptive-order family has order 5");
-        if (options.stencil != ExtrusionStencil::Pencil)
-            throw TypeError("ExtrusionScheme: the reconstruction families run on pencil stencils only");
+        if (options.stencil != ExtrusionStencil::Pencil) {
+            // On blocks: WENO of order 3 or 5 with the Jiang-Shu (published block rule) or Z weights, and TENO
+            // of order 5 (the cutoff over the block candidates).
+            const bool block_weno = weno && (r.order == 3 || r.order == 5) &&
+                                    (r.weights == WenoWeights::JiangShu || r.weights == WenoWeights::Z);
+            const bool block_teno = teno && r.order == 5;
+            if (!block_weno && !block_teno)
+                throw TypeError("ExtrusionScheme: on block stencils the families have WENO of order 3 or 5 with "
+                                "WenoWeights::JiangShu or Z, and TENO of order 5");
+            if (r.monotonicity_preserving)
+                throw TypeError("ExtrusionScheme: the MP clip runs on pencil stencils only");
+            if (r.adaptive_cutoff)
+                throw TypeError("ExtrusionScheme: the adaptive TENO cutoff runs on pencil stencils only");
+        }
         if (!weno && r.weights != WenoWeights::JiangShu)
             throw Error("ExtrusionScheme: TENO and the adaptive-order family have their own weights; leave "
                         "ReconstructionOptions::weights at JiangShu");
@@ -609,8 +648,19 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (!(r.mp_alpha > 0)) throw Error("ExtrusionScheme: mp_alpha must be positive");
         if (r.mp_alpha != 4 && !(k == Reconstruction::MP5 || (is_family(k) && r.monotonicity_preserving)))
             throw Error("ExtrusionScheme: mp_alpha applies to Reconstruction::MP5 and the MP clip only");
-        if (is_limited(k) && options.stencil != ExtrusionStencil::Pencil)
-            throw TypeError("ExtrusionScheme: the limited reconstructions run on pencil stencils only");
+        const bool block_limited = k == Reconstruction::Limited && options.stencil == ExtrusionStencil::Block;
+        if (is_limited(k) && options.stencil != ExtrusionStencil::Pencil && !block_limited)
+            throw TypeError("ExtrusionScheme: MP5 and PPM run on pencil stencils, Reconstruction::Limited on pencils "
+                            "and on ExtrusionStencil::Block");
+        if (block_limited && r.limiter != SlopeLimiter::MonotonizedCentral)
+            throw Error("ExtrusionScheme: ReconstructionOptions::limiter applies to pencils; on blocks "
+                        "ReconstructionOptions::block_limiter chooses the limiter");
+        if (r.block_limiter != BlockLimiter::BarthJespersen && !block_limited)
+            throw Error("ExtrusionScheme: ReconstructionOptions::block_limiter applies to Reconstruction::Limited on "
+                        "ExtrusionStencil::Block only");
+        if (!(r.venkatakrishnan_k > 0)) throw Error("ExtrusionScheme: venkatakrishnan_k must be positive");
+        if (r.venkatakrishnan_k != 1 && !(block_limited && r.block_limiter == BlockLimiter::Venkatakrishnan))
+            throw Error("ExtrusionScheme: venkatakrishnan_k applies to BlockLimiter::Venkatakrishnan only");
         if (r.bvd && !(is_family(k) || is_limited(k)))
             throw Error("ExtrusionScheme: bvd applies to the WENO, TENO and adaptive-order families and the limited "
                         "reconstructions");
@@ -621,12 +671,6 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (r.thinc_beta != Real(1.6) && !r.bvd) throw Error("ExtrusionScheme: thinc_beta applies to bvd only");
         if (r.bvd && options.stencil != ExtrusionStencil::Pencil)
             throw TypeError("ExtrusionScheme: bvd runs on pencil stencils only");
-    }
-    if (options.stencil != ExtrusionStencil::Pencil) {
-        if (options.bound != FaceBound::None)
-            throw TypeError("ExtrusionScheme: block stencils do not support face bounds");
-        if (options.upwind_switch != UpwindSwitch::Sign && options.reconstruction != Reconstruction::Centered)
-            throw TypeError("ExtrusionScheme: block stencils need the sign upwind switch");
     }
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
@@ -751,6 +795,15 @@ std::string ExtrusionScheme::name() const
         if (options_.recon.linear_weight_low != 0) s += "-lo" + name_number(options_.recon.linear_weight_low);
         break;
     case Reconstruction::Limited:
+        if (options_.stencil != ExtrusionStencil::Pencil) {
+            switch (options_.recon.block_limiter) {
+            case BlockLimiter::BarthJespersen: s += "-limited-barth-jespersen"; break;
+            case BlockLimiter::Venkatakrishnan: s += "-limited-venkatakrishnan"; break;
+            case BlockLimiter::MultiDimensional: s += "-limited-mlp"; break;
+            }
+            if (options_.recon.venkatakrishnan_k != 1) s += "-k" + name_number(options_.recon.venkatakrishnan_k);
+            break;
+        }
         switch (options_.recon.limiter) {
         case SlopeLimiter::Minmod: s += "-limited-minmod"; break;
         case SlopeLimiter::VanLeer: s += "-limited-van-leer"; break;
@@ -782,6 +835,9 @@ std::string ExtrusionScheme::name() const
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
     if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
+    if (options_.stencil == ExtrusionStencil::Sector) s += "-sector";
+    if (options_.indicators == IndicatorSpace::Reference) s += "-reference-indicators";
+    if (options_.indicators == IndicatorSpace::Physical) s += "-physical-indicators";
     if (options_.geometric_carrier) s += "-geometric";
     return s;
 }
@@ -796,6 +852,20 @@ bool ExtrusionScheme::is_bilinear() const noexcept { return options_.reconstruct
 bool ExtrusionScheme::is_linear_in_form() const noexcept
 {
     return options_.reconstruction == Reconstruction::Centered || options_.reconstruction == Reconstruction::Upwind;
+}
+
+bool ExtrusionScheme::is_differentiable_in_form() const noexcept
+{
+    const auto& o = options_;
+    if (is_linear_in_form()) return true;
+    if (o.bound != FaceBound::None) return false;
+    if (!is_family(o.reconstruction)) return false; // presets (domain-mean scale) and limiters
+    const auto& r = o.recon;
+    // The MP clip and the THINC-BVD selection pick branches.
+    if (r.epsilon_scale != EpsilonScale::Fixed || r.monotonicity_preserving || r.bvd) return false;
+    if (o.reconstruction == Reconstruction::TENO)
+        return r.teno_cutoff_kind == TenoCutoff::Smooth && !r.adaptive_cutoff;
+    return true;
 }
 
 int ExtrusionScheme::stencil_width() const noexcept
@@ -814,11 +884,14 @@ int ExtrusionScheme::stencil_width() const noexcept
     if (options_.recon.bvd) recon = std::max(recon, 4); // the neighbours' face values read -3..3
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
-    if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
-    if (options_.stencil == ExtrusionStencil::Directional) {
-        recon = 2;
-        if (options_.reconstruction == Reconstruction::WENO3) recon = 3;
-        if (options_.reconstruction == Reconstruction::WENO5) recon = 5;
+    if (options_.stencil != ExtrusionStencil::Pencil) {
+        // The block level: 2 for WENO5 and the order-5 families, 1 for WENO3 and order 3.
+        const Reconstruction k = options_.reconstruction;
+        const int L = k == Reconstruction::WENO5 || (is_family(k) && options_.recon.order == 5) ? 2
+                      : k == Reconstruction::WENO3 || (is_family(k) && options_.recon.order == 3) ? 1
+                                                                                                 : 0;
+        if (options_.stencil == ExtrusionStencil::Block) recon = L == 2 ? 3 : 2;
+        else recon = L == 2 ? 5 : L == 1 ? 3 : 2;
     }
     // The velocity stencils reach order / 2 cells; above order 2 the product
     // correction also reads them at the neighbouring targets.
@@ -864,16 +937,22 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         !e ? Real(1)
         : is_family(e->options().reconstruction) && e->options().recon.epsilon_scale == EpsilonScale::Fixed
             ? e->options().recon.fixed_epsilon
+        : e->options().reconstruction == Reconstruction::Limited && e->options().stencil != ExtrusionStencil::Pencil
+            // Venkatakrishnan's eps^2 = K^3 times the scale of the densities.
+            ? std::pow(e->options().recon.venkatakrishnan_k, Real(3))
             : e->options().weno_epsilon,
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
         e ? e->options().switch_width : Real(0),
         !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
-        : e->options().stencil == ExtrusionStencil::Block ? 1
-                                                            : 2,
+        : e->options().stencil == ExtrusionStencil::Block       ? 1
+        : e->options().stencil == ExtrusionStencil::Directional ? 2
+                                                                  : 3,
         !e                                                       ? 0
         : e->options().reconstruction == Reconstruction::Centered ? e->options().centered_order
                                                                    : e->options().recon.order,
-        e ? weight_params(e->options().reconstruction, e->options().recon) : detail::WeightParams{},
+        e ? weight_params(e->options().reconstruction, e->options().recon, e->options().indicators,
+                          e->options().stencil)
+          : detail::WeightParams{},
         e && e->options().geometric_carrier));
     const bool geometric = e && e->options().geometric_carrier;
     if (e) {
@@ -1095,6 +1174,40 @@ bool InteriorProduct::is_linear_in_right() const noexcept
 }
 
 OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
+
+bool InteriorProduct::has_exact_jacobian_right() const noexcept
+{
+    return scheme_->is_linear_in_form() || (scheme_->is_differentiable_in_form() && !mixing_ratio_.carrier);
+}
+
+OpPtr InteriorProduct::exact_jacobian_right(const Form& X, const Form& alpha) const
+{
+    if (!has_exact_jacobian_right())
+        throw TypeError(name() + "::exact_jacobian_right: the scheme is not differentiable in the form; use "
+                                 "derivative_in_form() for the derivative of the active branch, or linearization()");
+    if (is_linear_in_right()) return fix_left(X);
+    return derivative_in_form(X, alpha);
+}
+
+OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) const
+{
+    require(X, vector_space_, name(), "vector field");
+    require(alpha, form_space_, name(), "form");
+    if (scheme_->is_linear_in_form()) return linearization(X, alpha);
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
+    if (e->options().bound != FaceBound::None)
+        throw TypeError(name() + "::derivative_in_form: face bounds are not supported");
+    if (mixing_ratio_.carrier) throw TypeError(name() + "::derivative_in_form: mixing ratios are not supported");
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (reference_.form) {
+        // An offset reference (a ratio reference needs a mixing ratio, which throws above).
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+        const Form* w = &dev->form();
+        return std::make_shared<const InFormOp>(self, kernel_, X, w, w, dev, true);
+    }
+    return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
+}
 
 OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alpha) const
 {

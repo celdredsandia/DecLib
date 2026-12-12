@@ -6,6 +6,10 @@
 //     ./build/tests/declib_extrusion_study spectral <specs> [N]
 //     ./build/tests/declib_extrusion_study jiangshu <specs> [N] [periods] [cfl] [profile]
 //     ./build/tests/declib_extrusion_study transport2d <case> <form> <specs> [N] [cfl] [profile]
+//     ./build/tests/declib_extrusion_study curvilinear <geometry> <form> <specs> [N] [cfl]
+//     ./build/tests/declib_extrusion_study transport3d <specs> [N] [cfl]
+//     ./build/tests/declib_extrusion_study implicit <specs> [N] [cfl] [periods] [profile]
+//     ./build/tests/declib_extrusion_study implicit2d <specs> [N] [cfl] [profile]
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp: centered, upwind, weno3, weno5, weno:<order>:<weights>).
@@ -45,18 +49,63 @@
 //   rho, both twisted 2-forms; reports the ratio q = s / rho), "scalar" (a
 //   straight 0-form, L_X f = i_X d f) or "oneform" (a straight 1-form, the
 //   Lie advection i_X d a + d i_X a of the smooth hump times dx + 0.5 dy).
-//   A spec may end in "/<token>..." with the tokens block, directional (the
+//   A spec may end in "/<token>..." with the tokens block, directional, sector (the
 //   extrusion stencil), pos (FaceBound::Positive), mr (the mixing ratio,
-//   form ratio, bounds [0, 1]) and u4, u6 (the velocity order). Reports L1,
+//   form ratio, bounds [0, 1]), u4, u6 (the velocity order) and ref, phys
+//   (IndicatorSpace::Reference or Physical). Reports L1,
 //   L2, Linf errors relative to the norms of the initial data, the minimum
 //   and the maximum (of q for the ratio form) and, for "density" in the
 //   deformational flow, l_r, l_u, l_o. With a profile prefix, writes
 //   "<profile>-<spec>.txt" (x, y, final value) for the density, ratio and
 //   scalar forms.
 //
+// - curvilinear (benchmark J.7): 2D transport of a twisted 2-form on mapped
+//   grids, with a discretely divergence-free flux X = d psi (psi the stream
+//   function at the vertices), SSP-RK3 at the given CFL number (relative to
+//   the largest speed and the smallest cell, sqrt of its area), for one
+//   period. <geometry> is "annulus" (the analytic polar map of r in [1, 2],
+//   theta periodic, walls at r = 1, 2; solid-body rotation psi = -pi r^2,
+//   one revolution; a slotted cylinder, cone and hump of radius 0.35 at
+//   r = 1.5), "wavy" (degree-2 polynomial coordinates of x = xi + 0.05
+//   sin(2 pi eta), y = eta + 0.05 sin(2 pi xi) on the periodic unit
+//   square), "jitter" (a vertex grid, degree 1, with every vertex moved
+//   pseudo-randomly by up to a quarter cell) or "cartesian" (the unit
+//   square); the last three with LeVeque's swirl psi = sin^2(pi x)
+//   sin^2(pi y) cos(pi t / T) / pi, T = 1.5, and LeVeque's data. <form> is
+//   "density" (L1, L2 (area weighted), Linf of the physical cell averages
+//   against the initial ones, min, max) or "uniform" (the uniform-state
+//   test: rho = 1, which the exact flow keeps; Linf = max |rho - 1| after
+//   the period, and |L_X rho|_max relative to the largest outflow per area
+//   at t = 0 in place of L2). N is the number of cells per unit length along
+//   theta / 2 pi or along x (default 64).
+// - transport3d (benchmark J.5): LeVeque's 3D swirling deformation of a
+//   twisted 3-form (a sphere of ones and a cosine bell) on the periodic unit
+//   cube, N^3 cells (default 32), SSP-RK3 at the given CFL number (default
+//   0.4), one period; spec tokens as for transport2d. Reports L1, L2, Linf,
+//   min, max and the wall time.
+// - implicit (benchmark J.6): the 1D transport of the jiangshu mode with the
+//   implicit midpoint rule at the given CFL number (default 1, N = 200, one
+//   period), each step solved to a relative residual of 1e-10 by defect
+//   correction with the Picard linearization (reconstruction frozen at the
+//   midpoint) and, where LieDerivative::has_exact_jacobian(), Newton with
+//   the exact Jacobian, without and with backtracking (the step halved until
+//   the residual falls); every linear system is assembled and solved by LU.
+//   <profile> is "jiangshu" (default) or "sine" (sin(pi x)). Reports the
+//   mean and largest number of nonlinear iterations per step, the steps
+//   not converged in 30 iterations, the L1 error of the cell averages,
+//   max(a) - 1 and the wall time; "diverged" when a residual exceeds 1e8
+//   times the solution.
+// - implicit2d (J.6 on blocks): the same solves for the solid-body rotation
+//   of a twisted 2-form ("bells", default, or "leveque") on the periodic
+//   unit square, N^2 cells (default 48), one revolution at the given CFL
+//   number (default 1); spec tokens as for transport2d. Reports the
+//   iterations, failed steps, L1, min, max and the wall time.
+//
 // Time stepping lives in this driver: the library has none.
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <complex>
 #include <cstdio>
 #include <cstring>
@@ -64,7 +113,7 @@
 #include <string>
 #include <vector>
 
-#include "common.hpp"
+#include "mapped_common.hpp"
 #include "recon_spec.hpp"
 
 using namespace declib;
@@ -247,6 +296,125 @@ void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Re
 }
 
 
+// ---- Implicit time stepping (J.6) ----
+
+// Implicit midpoint a1 = a0 - dt L((a0 + a1) / 2), solved by defect
+// correction (I + dt/2 J) delta = -R(a1) with J the exact Jacobian (Newton)
+// or the Picard linearization (reconstruction frozen at the midpoint).
+// Each linear system is assembled and solved directly (LU on one rank).
+// method: 0 Picard, 1 Newton, 2 Newton with backtracking (the step halved
+// until the residual falls). Advances a by `steps` steps of dt.
+struct ImplicitStats {
+    long total = 0;
+    int most = 0, failed = 0;
+    bool diverged = false;
+    double secs = 0;
+};
+
+ImplicitStats implicit_steps(const LieDerivative& L, const SpacePtr& V, Form& a, Real dt, int steps, int method)
+{
+    ImplicitStats st;
+    const bool newton = method > 0, search = method == 2;
+    const auto start = std::chrono::steady_clock::now();
+    Form y = V->zeros(), mid = V->zeros(), r = V->zeros(), delta = V->zeros();
+    KSP ksp;
+    KSPCreate(PETSC_COMM_WORLD, &ksp);
+    KSPSetType(ksp, KSPPREONLY);
+    PC pc;
+    KSPGetPC(ksp, &pc);
+    PCSetType(pc, PCLU);
+    // R(y) = y - a + dt L((a + y) / 2), written into r; returns its 2-norm.
+    auto residual = [&]() {
+        mid = a.copy();
+        mid.axpy(1, y).scale(0.5);
+        L.apply(mid, r);
+        r.scale(dt).axpy(1, y).axpy(-1, a);
+        return r.norm2();
+    };
+    for (int n = 0; n < steps && !st.diverged; ++n) {
+        y = a.copy();
+        const Real scale = std::max(a.norm2(), Real(1e-300));
+        Real res = residual();
+        int it = 0;
+        while (res > 1e-10 * scale && it < 30) {
+            const OpPtr J = newton ? L.jacobian(mid) : L.approximate_jacobian(mid);
+            Mat A = J->assemble(MATAIJ);
+            MatScale(A, 0.5 * dt);
+            MatShift(A, 1);
+            KSPSetOperators(ksp, A, A);
+            KSPSolve(ksp, r.global_vec(), delta.global_vec());
+            MatDestroy(&A);
+            y.axpy(-1, delta);
+            const Real res0 = res;
+            res = residual();
+            Real step = 1;
+            for (int b = 0; search && b < 12 && !(res < (1 - 1e-4 * step) * res0); ++b) {
+                step *= 0.5;
+                y.axpy(step, delta);
+                res = residual();
+            }
+            ++it;
+            if (!std::isfinite(res) || res > 1e8 * scale) {
+                st.diverged = true;
+                break;
+            }
+        }
+        if (res > 1e-10 * scale) ++st.failed;
+        st.total += it;
+        st.most = std::max(st.most, it);
+        a = y.copy();
+    }
+    KSPDestroy(&ksp);
+    st.secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return st;
+}
+
+const char* implicit_label(int method) { return method == 0 ? "Picard" : method == 1 ? "Newton" : "Newton+LS"; }
+
+void implicit_midpoint(const std::vector<std::string>& specs, PetscInt N, Real cfl, int periods,
+                       const std::string& profile)
+{
+    const Real h = domain_length / Real(N);
+    const Real T = periods * domain_length;
+    const int steps = int(std::ceil(T / (cfl * h) - 1e-9));
+    const Real dt = T / steps;
+    const bool smooth = profile == "sine";
+    PetscPrintf(PETSC_COMM_WORLD,
+                "# implicit midpoint, %s, N = %d, %d period(s), CFL %.3f (%d steps), tolerance 1e-10\n"
+                "%-30s %-9s %-7s %-7s %-7s %-10s %-10s %-8s\n",
+                smooth ? "sine" : "Jiang-Shu combination", int(N), periods, dt / h, steps, "recon", "jac",
+                "iters", "max", "failed", "L1", "max-1", "time[s]");
+    auto f0 = smooth ? +[](Real x) { return std::sin(test::pi * x); } : jiang_shu;
+    for (const auto& spec : specs) {
+        const auto s = scheme(spec);
+        const Setup S = setup(N, s->stencil_width() + 1);
+        const auto L = LieDerivative::create(S.X, S.V, s);
+        const Form a0 = S.V->from_function(shifted(f0), {16});
+        for (const int method : {0, 1, 2}) { // Picard, Newton, Newton with backtracking
+            const char* label = implicit_label(method);
+            if (method > 0 && !L->has_exact_jacobian()) {
+                if (method == 1)
+                    PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s (no exact Jacobian)\n", spec.c_str(), "Newton");
+                continue;
+            }
+            Form a = a0.copy();
+            const ImplicitStats st = implicit_steps(*L, S.V, a, dt, steps, method);
+            if (st.diverged) {
+                PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s diverged\n", spec.c_str(), label);
+                continue;
+            }
+            const std::vector<Real> v = values(a), v0 = values(a0);
+            Real l1 = 0, mx = -1e300;
+            for (std::size_t j = 0; j < v.size(); ++j) {
+                l1 += std::abs(v[j] - v0[j]) / domain_length;
+                mx = std::max(mx, v[j] / h);
+            }
+            PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s %-7.2f %-7d %-7d %-10.3e %-10.3e %-8.2f\n", spec.c_str(), label,
+                        double(st.total) / steps, st.most, st.failed, l1, mx - 1, st.secs);
+        }
+    }
+}
+
 // ---- 2D transport (J.4) ----
 
 // LeVeque's slotted cylinder, cone and hump (radius 0.15) on the unit square.
@@ -312,10 +480,13 @@ Spec2 parse2(const std::string& spec)
         const std::string& t = parts[i];
         if (t == "block") r.o.stencil = ExtrusionStencil::Block;
         else if (t == "directional") r.o.stencil = ExtrusionStencil::Directional;
+        else if (t == "sector") r.o.stencil = ExtrusionStencil::Sector;
         else if (t == "pos") r.o.bound = FaceBound::Positive;
         else if (t == "mr") r.mr = true;
         else if (t == "u4") r.o.velocity_order = 4;
         else if (t == "u6") r.o.velocity_order = 6;
+        else if (t == "ref") r.o.indicators = IndicatorSpace::Reference;
+        else if (t == "phys") r.o.indicators = IndicatorSpace::Physical;
         else throw std::invalid_argument("unknown spec token " + t);
     }
     return r;
@@ -527,6 +698,307 @@ void transport2d(const std::string& kase, const std::string& form, const std::ve
     }
 }
 
+// ---- 3D deformational flow (J.5) ----
+
+// LeVeque's 3D swirl (SIAM J. Numer. Anal. 33, 1996): u = 2 sin^2(pi x)
+// sin(2 pi y) sin(2 pi z) g, v = -sin(2 pi x) sin^2(pi y) sin(2 pi z) g,
+// w = -sin(2 pi x) sin(2 pi y) sin^2(pi z) g, g = cos(pi t / T), T = 1.5,
+// divergence free; a sphere of ones (radius 0.15 at (0.35, 0.35, 0.35)) and
+// a cosine bell (radius 0.15 at (0.65, 0.65, 0.35), peak 1) on zero.
+void transport3d(const std::vector<std::string>& specs, PetscInt N, Real cfl)
+{
+    const Real h = Real(1) / Real(N), T = 1.5, umax = 2;
+    const int steps = int(std::ceil(T * umax / (cfl * h) - 1e-9));
+    const Real dt = T / steps;
+    PetscPrintf(PETSC_COMM_WORLD, "# 3D deform, density, N = %d, CFL %.3f (%d SSP-RK3 steps)\n%-28s %-10s %-10s %-10s %-10s %-10s %-8s\n",
+                int(N), dt * umax / h, steps, "recon", "L1", "L2", "Linf", "min", "max", "seconds");
+    const FormFunction init = [](std::span<const Real> x, std::span<Scalar> v) {
+        const Real rs = std::hypot(std::hypot(x[0] - 0.35, x[1] - 0.35), x[2] - 0.35) / 0.15;
+        const Real rb = std::hypot(std::hypot(x[0] - 0.65, x[1] - 0.65), x[2] - 0.35) / 0.15;
+        v[0] = rs <= 1 ? 1 : rb < 1 ? 0.5 * (1 + std::cos(test::pi * rb)) : 0;
+    };
+    for (const auto& spec : specs) {
+        const Spec2 sp = parse2(spec);
+        const auto s = ExtrusionScheme::create(sp.o);
+        const auto M = test::make_box_manifold(3, {N, N, N}, {1, 1, 1}, {true, true, true},
+                                               GridMapping::twisted_on_primal(), s->stencil_width() + 1);
+        const SpacePtr XS = M->space(2, Orientation::Twisted), V = M->space(3, Orientation::Twisted);
+        auto vfield = [&](Real t) {
+            const Real g = std::cos(test::pi * t / T);
+            return XS->from_vector_field(
+                [g](std::span<const Real> x, std::span<Scalar> v) {
+                    const Real sx = std::sin(test::pi * x[0]), sy = std::sin(test::pi * x[1]),
+                               sz = std::sin(test::pi * x[2]);
+                    const Real s2x = std::sin(2 * test::pi * x[0]), s2y = std::sin(2 * test::pi * x[1]),
+                               s2z = std::sin(2 * test::pi * x[2]);
+                    v[0] = 2 * sx * sx * s2y * s2z * g;
+                    v[1] = -s2x * sy * sy * s2z * g;
+                    v[2] = -s2x * s2y * sz * sz * g;
+                },
+                FieldKind::NMinusOneForm, {4});
+        };
+        Form q = V->from_function(init, {6});
+        const Form q0 = q.copy();
+        Form a1 = q.copy(), a2 = q.copy();
+        const auto t0 = std::chrono::steady_clock::now();
+        auto euler = [&](Real t, const Form& x, Form& y) {
+            const Form X = vfield(t);
+            const Form r = (*LieDerivative::create(X, V, s))(x);
+            VecCopy(x.global_vec(), y.global_vec());
+            y.axpy(-dt, r);
+        };
+        for (int n = 0; n < steps; ++n) {
+            const Real t = n * dt;
+            euler(t, q, a1);
+            euler(t + dt, a1, a2);
+            a2.scale(0.25).axpy(0.75, q);
+            euler(t + 0.5 * dt, a2, a1);
+            q.scale(Real(1) / 3).axpy(Real(2) / 3, a1);
+        }
+        const Real secs = std::chrono::duration<Real>(std::chrono::steady_clock::now() - t0).count();
+        std::vector<Real> v = values(q), v0 = values(q0);
+        const Real w = 1 / (h * h * h);
+        for (std::size_t j = 0; j < v.size(); ++j) {
+            v[j] *= w;
+            v0[j] *= w;
+        }
+        const Norms e = norms(v, v0);
+        Real mn = 1e300, mx = -1e300;
+        for (Real x : v) {
+            mn = std::min(mn, x);
+            mx = std::max(mx, x);
+        }
+        PetscPrintf(PETSC_COMM_WORLD, "%-28s %-10.3e %-10.3e %-10.3e %-10.3e %-10.3e %-8.1f\n", spec.c_str(), e.l1, e.l2,
+                    e.linf, mn, mx, secs);
+    }
+}
+
+// ---- curvilinear transport (J.7) ----
+
+Real jitter_unit(std::uint64_t a, std::uint64_t b, std::uint64_t c)
+{
+    std::uint64_t z = a * 0x9E3779B97F4A7C15ull ^ (b + 0x632BE59BD9B4E019ull) * 0xBF58476D1CE4E5B9ull ^
+                      (c + 0x94D049BB133111EBull) * 0xD6E8FEB86969D7Bull;
+    z ^= z >> 31;
+    z *= 0xBF58476D1CE4E5B9ull;
+    z ^= z >> 29;
+    return Real(z >> 11) * Real(0x1.0p-53) * 2 - 1;
+}
+
+// The slotted cylinder, cone and hump (radius 0.35) on the annulus 1 <= r <= 2.
+Real annulus_data(Real x, Real y)
+{
+    const Real r0 = 0.35;
+    auto r = [&](Real cx, Real cy) { return std::hypot(x - cx, y - cy) / r0; };
+    if (r(1.5, 0) <= 1 && (std::abs(y) >= 0.06 || x >= 1.75)) return 1;
+    if (r(-1.5, 0) <= 1) return 1 - r(-1.5, 0);
+    if (r(0, 1.5) <= 1) return 0.25 * (1 + std::cos(test::pi * r(0, 1.5)));
+    return 0;
+}
+
+std::shared_ptr<const DiscreteManifold> curvilinear_manifold(const std::string& geo, PetscInt N, int width)
+{
+    namespace mp = test::mapped;
+    const GridMapping m = GridMapping::twisted_on_primal();
+    if (geo == "annulus") {
+        const PetscInt Nr = std::max<PetscInt>(8, N / 6);
+        return mp::analytic_manifold(2, {false, true, true}, [](auto& o) {
+            o.map = mp::polar(2);
+            o.jacobian = mp::per_point(2, [](const Real* xi, Real* J) {
+                J[0] = std::cos(xi[1]);
+                J[1] = -xi[0] * std::sin(xi[1]);
+                J[2] = std::sin(xi[1]);
+                J[3] = xi[0] * std::cos(xi[1]);
+            }, 4);
+            o.origin[0] = 1;
+            o.lengths[0] = 1;
+            o.lengths[1] = 2 * test::pi;
+        }, {Nr, N, 1}, m, width);
+    }
+    if (geo == "wavy")
+        return mp::polynomial_manifold(2, {true, true, true}, mp::per_point(2, [](const Real* xi, Real* x) {
+            x[0] = xi[0] + 0.05 * std::sin(2 * test::pi * xi[1]);
+            x[1] = xi[1] + 0.05 * std::sin(2 * test::pi * xi[0]);
+        }, 2), [](auto& o) { o.degree = 2; }, {N, N, 1}, m, width);
+    if (geo == "jitter")
+        return mp::polynomial_manifold(2, {true, true, true}, mp::per_point(2, [N](const Real* xi, Real* x) {
+            std::uint64_t i[2];
+            for (int b = 0; b < 2; ++b) i[b] = std::uint64_t(((std::lround(xi[b] * N) % N) + N) % N);
+            for (int a = 0; a < 2; ++a) x[a] = xi[a] + 0.25 / Real(N) * jitter_unit(i[0] + 7 * a, i[1], 0);
+        }, 2), [](auto& o) { o.degree = 1; }, {N, N, 1}, m, width);
+    if (geo == "cartesian") return test::make_box_manifold(2, {N, N, 1}, {1, 1, 1}, {true, true, true}, m, width);
+    throw std::invalid_argument("unknown geometry " + geo);
+}
+
+// Implicit midpoint on 2D blocks (benchmark J.6 on block stencils): the
+// solid-body rotation of a twisted 2-form (profile "bells", the two cosine
+// bells, or "leveque", the slotted cylinder, cone and hump) on the periodic
+// unit square, N^2 cells, one revolution at the given CFL number (of the
+// largest speed), each step solved as in implicit_midpoint() with Picard,
+// Newton and Newton with backtracking. Reports iterations per step, the
+// steps not converged in 30 iterations, L1 (relative), min, max and the
+// wall time.
+void implicit2d(const std::vector<std::string>& specs, PetscInt N, Real cfl, const std::string& profile)
+{
+    const Flow flow{true};
+    const Real h = Real(1) / Real(N);
+    const int steps = int(std::ceil(flow.period() * flow.umax() / (cfl * h) - 1e-9));
+    const Real dt = flow.period() / steps;
+    const bool bell = profile != "leveque";
+    PetscPrintf(PETSC_COMM_WORLD,
+                "# implicit midpoint, 2D rotation, %s, N = %d, CFL %.3f (%d steps), tolerance 1e-10\n"
+                "%-34s %-9s %-7s %-7s %-7s %-10s %-10s %-10s %-8s\n",
+                bell ? "cosine bells" : "LeVeque", int(N), dt * flow.umax() / h, steps, "recon", "jac", "iters",
+                "max", "failed", "L1", "min", "max", "time[s]");
+    for (const auto& spec : specs) {
+        const Spec2 sp = parse2(spec);
+        const auto s = ExtrusionScheme::create(sp.o);
+        const auto M = test::make_box_manifold(2, {N, N, 1}, {1, 1, 1}, {true, true, true},
+                                               GridMapping::twisted_on_primal(), s->stencil_width() + 1);
+        const SpacePtr XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Twisted);
+        const Form X = XS->from_vector_field(
+            [&flow](std::span<const Real> x, std::span<Scalar> v) {
+                Real u[2];
+                flow(0, x[0], x[1], u);
+                v[0] = u[0];
+                v[1] = u[1];
+            },
+            FieldKind::NMinusOneForm, {6});
+        const auto L = LieDerivative::create(X, V, s);
+        const Form a0 = V->from_function(
+            [bell](std::span<const Real> x, std::span<Scalar> v) {
+                v[0] = bell ? bells(x[0], x[1]) : leveque(x[0], x[1]);
+            },
+            {8});
+        for (const int method : {0, 1, 2}) {
+            const char* label = implicit_label(method);
+            if (method > 0 && !L->has_exact_jacobian()) {
+                if (method == 1)
+                    PetscPrintf(PETSC_COMM_WORLD, "%-34s %-9s (no exact Jacobian)\n", spec.c_str(), "Newton");
+                continue;
+            }
+            Form a = a0.copy();
+            const ImplicitStats st = implicit_steps(*L, V, a, dt, steps, method);
+            if (st.diverged) {
+                PetscPrintf(PETSC_COMM_WORLD, "%-34s %-9s diverged\n", spec.c_str(), label);
+                continue;
+            }
+            std::vector<Real> v = values(a), v0 = values(a0);
+            Real mn = 1e300, mx = -1e300;
+            for (std::size_t j = 0; j < v.size(); ++j) {
+                v[j] /= h * h;
+                v0[j] /= h * h;
+                mn = std::min(mn, v[j]);
+                mx = std::max(mx, v[j]);
+            }
+            PetscPrintf(PETSC_COMM_WORLD, "%-34s %-9s %-7.2f %-7d %-7d %-10.3e %-10.3e %-10.3e %-8.2f\n",
+                        spec.c_str(), label, double(st.total) / steps, st.most, st.failed, norms(v, v0).l1, mn, mx,
+                        st.secs);
+        }
+    }
+}
+
+void curvilinear(const std::string& geo, const std::string& form, const std::vector<std::string>& specs, PetscInt N,
+                 Real cfl)
+{
+    const bool annulus = geo == "annulus", uniform = form == "uniform";
+    if (!uniform && form != "density") throw std::invalid_argument("unknown form " + form);
+    const Real T = annulus ? 1 : 1.5;
+    const Real umax = annulus ? 4 * test::pi : 1;
+    PetscPrintf(PETSC_COMM_WORLD, "# curvilinear %s, %s, N = %d, CFL %.2f\n%-36s %-10s %-10s %-10s %-10s %-10s\n",
+                geo.c_str(), form.c_str(), int(N), cfl, "recon", "L1", uniform ? "L(1)" : "L2", "Linf", "min", "max");
+    for (const auto& spec : specs) {
+        const Spec2 sp = parse2(spec);
+        const auto s = ExtrusionScheme::create(sp.o);
+        const auto M = curvilinear_manifold(geo, N, s->stencil_width() + 1);
+        const SpacePtr V = M->space(2, Orientation::Twisted), P = M->space(0, Orientation::Twisted);
+        // psi at t = 0; the swirl scales with cos(pi t / T).
+        const Form psi = P->from_function([annulus](std::span<const Real> x, std::span<Scalar> v) {
+            v[0] = annulus ? -test::pi * (x[0] * x[0] + x[1] * x[1])
+                           : std::pow(std::sin(test::pi * x[0]) * std::sin(test::pi * x[1]), 2) / test::pi;
+        });
+        Form X0 = (*ExteriorDerivative::create(P))(psi);
+        // The orientation of d psi against the flux of the velocity field.
+        const Form Xv = X0.space_ptr()->from_vector_field(
+            [annulus](std::span<const Real> x, std::span<Scalar> v) {
+                if (annulus) {
+                    v[0] = -2 * test::pi * x[1];
+                    v[1] = 2 * test::pi * x[0];
+                } else {
+                    v[0] = std::pow(std::sin(test::pi * x[0]), 2) * std::sin(2 * test::pi * x[1]);
+                    v[1] = -std::pow(std::sin(test::pi * x[1]), 2) * std::sin(2 * test::pi * x[0]);
+                }
+            },
+            FieldKind::NMinusOneForm, {6});
+        if (test::dot(X0, Xv) < 0) X0.scale(-1);
+        const Form area = V->from_function([](std::span<const Real>, std::span<Scalar> v) { v[0] = 1; }, {6});
+        Real amin = 1e300;
+        for (Real a : values(area)) amin = std::min(amin, a);
+        MPI_Allreduce(MPI_IN_PLACE, &amin, 1, MPIU_REAL, MPI_MIN, PETSC_COMM_WORLD);
+        const int steps = int(std::ceil(T * umax / (cfl * std::sqrt(amin)) - 1e-9));
+        const Real dt = T / steps;
+        Form q = uniform ? area.copy()
+                         : V->from_function([annulus](std::span<const Real> x, std::span<Scalar> v) {
+                               v[0] = annulus ? annulus_data(x[0], x[1])
+                                              : leveque(x[0] - std::floor(x[0]), x[1] - std::floor(x[1]));
+                           }, {8});
+        const Form q0 = q.copy();
+        Form X = X0.copy();
+        std::shared_ptr<const LieDerivative> L;
+        auto rate = [&](Real t, const Form& x) {
+            if (!L || !annulus) {
+                VecCopy(X0.global_vec(), X.global_vec());
+                if (!annulus) X.scale(std::cos(test::pi * t / T));
+                L = LieDerivative::create(X, V, s);
+            }
+            return (*L)(x);
+        };
+        Real l_one = 0;
+        if (uniform) {
+            // |L_X rho| at t = 0 per area, relative to the largest outflow per area.
+            const std::vector<Real> r = values(rate(0, q)), a = values(area);
+            Real mx = 0;
+            for (std::size_t j = 0; j < r.size(); ++j) mx = std::max(mx, std::abs(r[j]) / a[j]);
+            MPI_Allreduce(MPI_IN_PLACE, &mx, 1, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+            l_one = mx * std::sqrt(amin) / umax;
+        }
+        Form a1 = q.copy(), a2 = q.copy();
+        for (int n = 0; n < steps; ++n) {
+            const Real t = n * dt;
+            VecCopy(q.global_vec(), a1.global_vec());
+            a1.axpy(-dt, rate(t, q));
+            VecCopy(a1.global_vec(), a2.global_vec());
+            a2.axpy(-dt, rate(t + dt, a1));
+            a2.scale(0.25).axpy(0.75, q);
+            VecCopy(a2.global_vec(), a1.global_vec());
+            a1.axpy(-dt, rate(t + 0.5 * dt, a2));
+            q.scale(Real(1) / 3).axpy(Real(2) / 3, a1);
+        }
+        // Physical cell averages; area-weighted norms.
+        std::vector<Real> v = values(q), v0 = values(q0);
+        const std::vector<Real> a = values(area);
+        Real e1 = 0, e2 = 0, ei = 0, n1 = 0, n2 = 0, ni = 0, mn = 1e300, mx = -1e300;
+        for (std::size_t j = 0; j < v.size(); ++j) {
+            v[j] /= a[j];
+            v0[j] /= a[j];
+            const Real e = std::abs(v[j] - v0[j]);
+            e1 += a[j] * e;
+            e2 += a[j] * e * e;
+            ei = std::max(ei, e);
+            n1 += a[j] * std::abs(v0[j]);
+            n2 += a[j] * v0[j] * v0[j];
+            ni = std::max(ni, std::abs(v0[j]));
+            mn = std::min(mn, v[j]);
+            mx = std::max(mx, v[j]);
+        }
+        Real sums[4] = {e1, e2, n1, n2}, maxs[4] = {ei, ni, mx, -mn};
+        MPI_Allreduce(MPI_IN_PLACE, sums, 4, MPIU_REAL, MPI_SUM, PETSC_COMM_WORLD);
+        MPI_Allreduce(MPI_IN_PLACE, maxs, 4, MPIU_REAL, MPI_MAX, PETSC_COMM_WORLD);
+        PetscPrintf(PETSC_COMM_WORLD, "%-36s %-10.3e %-10.3e %-10.3e %-10.3e %-10.3e\n", spec.c_str(), sums[0] / sums[2],
+                    uniform ? l_one : std::sqrt(sums[1] / sums[3]), maxs[0] / maxs[1], -maxs[3], maxs[2]);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -546,7 +1018,18 @@ int main(int argc, char** argv)
         else if (mode == "transport2d" && argc > 4)
             transport2d(argv[2], argv[3], test::split_specs(argv[4]), argc > 5 ? std::atoi(argv[5]) : 100,
                         argc > 6 ? std::atof(argv[6]) : 0.4, argc > 7 ? argv[7] : "");
-        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...]\n", argv[0]);
+        else if (mode == "transport3d" && argc > 2)
+            transport3d(specs, argc > 3 ? std::atoi(argv[3]) : 32, argc > 4 ? std::atof(argv[4]) : 0.4);
+        else if (mode == "implicit")
+            implicit_midpoint(specs, argc > 3 ? std::atoi(argv[3]) : 200, argc > 4 ? std::atof(argv[4]) : 1.0,
+                              argc > 5 ? std::atoi(argv[5]) : 1, argc > 6 ? argv[6] : "jiangshu");
+        else if (mode == "implicit2d" && argc > 2)
+            implicit2d(specs, argc > 3 ? std::atoi(argv[3]) : 48, argc > 4 ? std::atof(argv[4]) : 1.0,
+                       argc > 5 ? argv[5] : "bells");
+        else if (mode == "curvilinear" && argc > 4)
+            curvilinear(argv[2], argv[3], test::split_specs(argv[4]), argc > 5 ? std::atoi(argv[5]) : 64,
+                        argc > 6 ? std::atof(argv[6]) : 0.4);
+        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...] | curvilinear <geometry> <form> <specs> [N] [cfl] | transport3d <specs> [N] [cfl] | implicit <specs> [N] [cfl] [periods] [profile] | implicit2d <specs> [N] [cfl] [profile]\n", argv[0]);
     }
     PetscFinalize();
     return 0;

@@ -670,8 +670,10 @@ def test_weno_family(order):
         assert c.norm("max") < 1e-12
     with pytest.raises(ValueError):
         dl.ReconstructionOptions(9)
+    # On blocks the family has the Jiang-Shu and Z rules (orders 3 and 5) only.
     with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.MAPPED),
+                           stencil=dl.ExtrusionStencil.BLOCK)
 
 
 @pytest.mark.parametrize("weights", ["MAPPED", "Z", "Z_PLUS"])
@@ -924,11 +926,11 @@ def test_bvd(variant):
                            recon=dl.ReconstructionOptions(bvd=True))
 
 
-@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
+@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL", "SECTOR"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of
-    # Dumbser and Kaeser: same order as the pencils on smooth data, the frozen linearization
-    # reproduces apply, and the unsupported options raise TypeError.
+    # Dumbser and Kaeser, or with the sector candidates: same order as the pencils on smooth data, the frozen linearization
+    # reproduces apply, and the limiters build.
     st = getattr(dl.ExtrusionStencil, stencil)
     s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=st)
     width = 3 if stencil == "BLOCK" else 5
@@ -954,9 +956,96 @@ def test_block_stencils(stencil):
         c -= want
         errors.append(c.norm("max") / want.norm("max"))
     assert math.log2(errors[0] / errors[1]) > 4.5
-    with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=st)
+    # Face bounds, mixing ratios and smooth switches act on blocks as on pencils.
+    b = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=st)
+    assert b.name == "extrusion-weno5-positive-" + stencil.lower()
+    t = dl.ExtrusionScheme(dl.Reconstruction.WENO5, upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.1, stencil=st)
+    assert t.name == "extrusion-weno5-tanh-" + stencil.lower()
+    V2 = M.space(2, dl.Orientation.TWISTED)
+    rho = V2.from_function(lambda x, y: 1.0 + 0.5 * math.sin(2 * math.pi * x), order=4)
+    s2 = rho.copy()
+    s2 *= 3.0
+    Xf = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
+                                                             kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    lr, ls = V2.zeros(), V2.zeros()
+    dl.LieDerivative(Xf, V2, b).apply(rho, lr)
+    dl.LieDerivative(Xf, V2, b, carrier=rho, lower=0.0, upper=10.0).apply(s2, ls)
+    ls.axpy(-3.0, lr)
+    assert ls.norm("max") < 1e-12 * lr.norm("max")
 
+
+
+@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL", "SECTOR"])
+def test_block_weight_rules(stencil):
+    # Z weights and the TENO cutoff on block stencils: with the fixed epsilon of the papers the
+    # product is homogeneous of degree 1 in the form, and the frozen linearization reproduces apply.
+    st = getattr(dl.ExtrusionStencil, stencil)
+    z = dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=st,
+                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED))
+    t = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=st,
+                           recon=dl.ReconstructionOptions(5, epsilon_scale=dl.EpsilonScale.FIXED))
+    assert z.name == "extrusion-weno5-z-eps1e-40-" + stencil.lower()
+    assert t.name == "extrusion-teno5-eps1e-40-" + stencil.lower()
+    topo = dl.StagTopology((16, 16), boundary=dl.Boundary.PERIODIC, stencil_width=5)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0 - y, 0.5 + x],
+                                                             dl.FieldKind.N_MINUS_ONE_FORM)
+    V = M.space(2, dl.Orientation.TWISTED)
+    a = V.from_function(lambda x, y: 1.0 if (x - 0.4) ** 2 + (y - 0.5) ** 2 < 0.06 else 0.0, order=4)
+    for s in (z, t):
+        ip = dl.InteriorProduct(X.space, V, s)
+        c = ip(X, a)
+        b = a.copy()
+        b *= 1e4
+        d = ip(X, b)
+        d.axpy(-1e4, c)
+        assert d.norm("max") < 1e-12 * 1e4 * c.norm("max")
+        e = ip.linearization(X, a)(a)
+        e -= c
+        assert e.norm("max") < 1e-11
+    for order in (6, 7):
+        with pytest.raises(TypeError):
+            dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(order), stencil=st)
+
+
+@pytest.mark.parametrize("limiter", ["BARTH_JESPERSEN", "VENKATAKRISHNAN", "MULTI_DIMENSIONAL"])
+def test_limited_blocks(limiter):
+    # The limited linear reconstruction on blocks: second order on smooth data, face values of a square in
+    # the upwind range (Barth-Jespersen, MLP), the frozen linearization reproduces apply.
+    lim = getattr(dl.BlockLimiter, limiter)
+    s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK,
+                           recon=dl.ReconstructionOptions(block_limiter=lim))
+    assert s.name == "extrusion-limited-" + lim.value.replace("_", "-") + "-block" and s.stencil_width == 2
+    errors = []
+    for N in (32, 64):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=2)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
+                                                                 dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.STRAIGHT)
+        a = V.from_function(lambda x, y: math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y), order=8)
+        ip = dl.InteriorProduct(X.space, V, s)
+        c = ip(X, a)
+        d = ip.linearization(X, a)(a)
+        d -= c
+        assert d.norm("max") < 1e-11
+        want = ip.range.from_function(
+            lambda x, y: [-0.5 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y),
+                          1.0 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)], order=8,
+            kind=dl.FieldKind.ONE_FORM)
+        c -= want
+        errors.append(c.norm("2") / want.norm("2"))
+    assert math.log2(errors[0] / errors[1]) > 1.8
+    sq = V.from_function(lambda x, y: 1.0 if 0.3 < x < 0.7 and 0.25 < y < 0.65 else 0.0, order=2)
+    f = ip(X, sq)
+    up = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))(X, sq)
+    if lim != dl.BlockLimiter.VENKATAKRISHNAN:
+        assert f.norm("max") <= up.norm("max") * (1 + 1e-12)
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.DIRECTIONAL)
+    if lim != dl.BlockLimiter.BARTH_JESPERSEN:  # the block limiters on pencils
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(dl.Reconstruction.LIMITED, recon=dl.ReconstructionOptions(block_limiter=lim))
 
 def test_vector_field_representations():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)
@@ -2053,6 +2142,38 @@ def test_grid_jacobian():
         v = np.stack(np.meshgrid(np.arange(N) / N, np.arange(N) / N), axis=-1).reshape(-1, 2)
         errors.append(np.abs(g1.grid_jacobian(v) - jac(v)).max())
     assert np.log2(errors[0] / errors[1]) > 4.5
+
+
+def test_indicator_space():
+    # On a vertex grid the default reads the physical densities, on an analytic map the reference ones.
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO5).indicators == dl.IndicatorSpace.AUTO
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=dl.IndicatorSpace.PHYSICAL,
+                              stencil=dl.ExtrusionStencil.BLOCK).name == \
+        "extrusion-weno5-block-physical-indicators"
+    m, jac = _perturbed(0.1)
+    topo = dl.StagTopology((12, 12), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+
+    def run(M, ind):
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(
+            lambda x, y: [1.0 + 0.3 * math.sin(2 * math.pi * y), 0.5], kind=dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.TWISTED)
+        a = V.from_function(lambda x, y: math.exp(math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)), order=4)
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=ind)
+        return dl.InteriorProduct(X.space, V, s)(X, a)
+
+    def diff(a, b):
+        d = a.copy()
+        d -= b
+        return d.norm("max") / b.norm("max")
+
+    for geom, same, other in ((dl.PolynomialGeometry(topo, map=m, degree=1), dl.IndicatorSpace.PHYSICAL,
+                               dl.IndicatorSpace.REFERENCE),
+                              (dl.AnalyticGeometry(topo, m, jacobian=jac), dl.IndicatorSpace.REFERENCE,
+                               dl.IndicatorSpace.PHYSICAL)):
+        M = dl.DiscreteManifold(topo, geom)
+        auto = run(M, dl.IndicatorSpace.AUTO)
+        assert diff(auto, run(M, same)) < 1e-14
+        assert diff(auto, run(M, other)) > 1e-12
 
 
 def test_curvilinear_velocity_gradient():

@@ -1,0 +1,6 @@
+# 2D deform, ratio, N = 100, CFL 0.400 (375 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max       
+limited:barth_jespersen/block/pos/mr 3.278e-01  3.645e-01  8.410e-01  1.432e-93  9.726e-01 
+limited:venkatakrishnan/block/pos/mr 3.758e-01  3.903e-01  8.342e-01  -9.894e-20 9.325e-01 
+limited:mlp/block/pos/mr     3.312e-01  3.669e-01  8.413e-01  1.044e-88  9.673e-01 
+limited:mc/pos/mr            3.040e-01  3.477e-01  8.343e-01  0.000e+00  9.775e-01 

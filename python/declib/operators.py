@@ -883,10 +883,11 @@ class BilinearOperator:
     def jacobian(self, a: Form, b: Form) -> MultiOperator:
         """The Jacobian :math:`[\\partial_a B \\;\\; \\partial_b B]` at ``(a, b)`` as a 1x2 :class:`MultiOperator`.
 
-        Its blocks are :meth:`fix_right` ``(b)`` and :meth:`fix_left` ``(a)``;
-        its domain has components ``"left"`` and ``"right"``. Raises
-        ``TypeError`` when the operator is not linear in an argument (WENO
-        interior products); use :meth:`approximate_jacobian` then. Follows
+        Its blocks are the exact derivatives (:meth:`fix_right` ``(b)`` and :meth:`fix_left` ``(a)`` for a
+        bilinear operator; for an interior product of a scheme differentiable in the form, its
+        :meth:`InteriorProduct.derivative_in_form`); its domain has components ``"left"`` and ``"right"``.
+        Raises ``TypeError`` when an exact derivative is not available (interior products not linear in
+        the vector field, or not differentiable in the form); use :meth:`approximate_jacobian` then. Follows
         later changes to ``a`` and ``b``. See
         :cpp:func:`declib::BilinearOperator::jacobian`.
         """
@@ -1139,6 +1140,21 @@ class SlopeLimiter(enum.Enum):
     """Roe's superbee, the most compressive."""
 
 
+class BlockLimiter(enum.Enum):
+    """The gradient limiter of :attr:`Reconstruction.LIMITED` on :attr:`ExtrusionStencil.BLOCK`: the gradient of
+    the linear least-squares polynomial of the :math:`3^n` block is scaled by the smallest factor over the
+    vertices of the upwind cell. Mirror of :cpp:enum:`declib::BlockLimiter`."""
+
+    BARTH_JESPERSEN = "barth_jespersen"
+    """The limiter of Barth and Jespersen (1989) with the bounds of the whole block, so face values stay in
+    its range."""
+    VENKATAKRISHNAN = "venkatakrishnan"
+    """Venkatakrishnan (1995), the smooth form with :math:`\\varepsilon^2 = K^3 s` (``venkatakrishnan_k``)."""
+    MULTI_DIMENSIONAL = "mlp"
+    """The multi-dimensional limiting process MLP-u1 of Park, Yoon and Kim (2010), with the bounds of the
+    cells sharing each vertex."""
+
+
 class WenoWeights(enum.Enum):
     """The nonlinear weight rule of the WENO family. Mirror of :cpp:enum:`declib::WenoWeights`.
 
@@ -1242,7 +1258,11 @@ class ReconstructionOptions:
         :math:`\\gamma_{Lo}`, the central parabola's share (WENO-AO, CWENO-Z) in :math:`[0, 1)`; 0 gives 0.85
         (WENO-AO) and 0.5 (CWENO-Z).
     limiter : SlopeLimiter
-        The slope limiter of :attr:`Reconstruction.LIMITED`.
+        The slope limiter of :attr:`Reconstruction.LIMITED` on pencil stencils.
+    block_limiter : BlockLimiter
+        The gradient limiter of :attr:`Reconstruction.LIMITED` on :attr:`ExtrusionStencil.BLOCK`.
+    venkatakrishnan_k : float
+        :math:`K > 0` of :attr:`BlockLimiter.VENKATAKRISHNAN`; larger values clip less.
     monotonicity_preserving : bool
         MP-WENO (Balsara and Shu 2000): clip the face value of a family into the monotonicity-preserving
         interval of MP5. See :cpp:member:`declib::ReconstructionOptions::monotonicity_preserving`.
@@ -1268,7 +1288,8 @@ class ReconstructionOptions:
                  adaptive: AdaptiveOrderScheme = AdaptiveOrderScheme.WENO_AO, linear_weight_high: float = 0.0,
                  linear_weight_low: float = 0.0, limiter: SlopeLimiter = SlopeLimiter.MONOTONIZED_CENTRAL,
                  monotonicity_preserving: bool = False, mp_alpha: float = 4.0, bvd: bool = False,
-                 thinc_beta: float = 1.6):
+                 thinc_beta: float = 1.6, block_limiter: BlockLimiter = BlockLimiter.BARTH_JESPERSEN,
+                 venkatakrishnan_k: float = 1.0):
         if order not in (3, 5, 6, 7, 8):
             raise ValueError("the reconstruction families have orders 3, 5, 6, 7 (WENO), 5, 6, 7, 8 (TENO) "
                              "and 5 (adaptive order)")
@@ -1300,6 +1321,10 @@ class ReconstructionOptions:
             raise ValueError("linear_weight_low must be in [0, 1)")
         if not mp_alpha > 0:
             raise ValueError("mp_alpha must be positive")
+        if not venkatakrishnan_k > 0:
+            raise ValueError("venkatakrishnan_k must be positive")
+        if venkatakrishnan_k != 1 and block_limiter != BlockLimiter.VENKATAKRISHNAN:
+            raise ValueError("venkatakrishnan_k applies to BlockLimiter.VENKATAKRISHNAN only")
         if not thinc_beta > 0:
             raise ValueError("thinc_beta must be positive")
         if thinc_beta != 1.6 and not bvd:
@@ -1322,6 +1347,8 @@ class ReconstructionOptions:
         self.limiter = limiter
         self.monotonicity_preserving = monotonicity_preserving
         self.mp_alpha = mp_alpha
+        self.block_limiter = block_limiter
+        self.venkatakrishnan_k = venkatakrishnan_k
         self.bvd = bvd
         self.thinc_beta = thinc_beta
 
@@ -1462,11 +1489,35 @@ class ExtrusionStencil(enum.Enum):
     """One-dimensional rows of cells along each swept direction (dimension splitting)."""
     BLOCK = "block"
     """Multi-dimensional blocks of cells, with least-squares polynomials of degree 2 and 4 on :math:`3^n`
-    and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). No face bounds, mixing
-    ratios, smooth switches, dual-hosted forms on grids with walls or irregular layouts."""
+    and :math:`5^n` cells and multi-resolution WENO weights (Zhu and Shu 2018). Face bounds, mixing ratios
+    and smooth switches act as on pencils; no dual-hosted forms on grids with walls or irregular layouts.
+    The WENO family of order 3 or 5 with Z weights and TENO of order 5 apply the scale-invariant Z rule or
+    the TENO cutoff to the nested candidates (also to the candidates of the directional and sector
+    stencils)."""
     DIRECTIONAL = "directional"
     """Blocks with the directional WENO candidates of Dumbser and Käser (central and one-sided blocks,
     weights :math:`\\lambda_s / (\\sigma_s + \\epsilon)^4`) for WENO3 and WENO5."""
+    SECTOR = "sector"
+    """Directional blocks with the :math:`2^n` sector (corner) blocks shifted along every axis in place
+    of the :math:`2n` axis-shifted ones (as the finite-volume TENO of Ji, Fu et al., arXiv:2105.02127)."""
+
+
+class IndicatorSpace(enum.Enum):
+    """The densities the nonlinear parts of a reconstruction read on a mapped geometry.
+
+    Mirror of :cpp:enum:`declib::IndicatorSpace`. The face values are always reconstructed from the
+    reference densities; with :attr:`PHYSICAL` the smoothness indicators, the epsilon scale, the TENO
+    cutoff and the adaptive-order and block indicators read the physical densities (reference density
+    times :math:`|C|_{ref} / |C|_{phys}`), with an epsilon floor of :math:`(10^{-10}\\max|\\rho|)^2` over
+    the stencil, so a uniform state (rounding-noise indicators) gets the linear weights. Limiter decisions (limited, MP5, PPM, the MP clip) always
+    read the reference densities. No effect on rectilinear geometries."""
+
+    AUTO = "auto"
+    """Physical on vertex grids (polynomial coordinates of degree 1), reference on every other geometry."""
+    REFERENCE = "reference"
+    """The reference densities the reconstruction reads."""
+    PHYSICAL = "physical"
+    """The physical densities."""
 
 
 class UpwindSwitch(enum.Enum):
@@ -1551,6 +1602,9 @@ class ExtrusionScheme:
     stencil : ExtrusionStencil
         The cells the reconstruction reads. See
         :cpp:member:`declib::ExtrusionOptions::stencil`.
+    indicators : IndicatorSpace
+        The densities the indicators read on mapped geometries. See
+        :cpp:member:`declib::ExtrusionOptions::indicators`.
     recon : ReconstructionOptions, optional
         Order and parameters of :attr:`Reconstruction.WENO`, :attr:`Reconstruction.TENO` and
         :attr:`Reconstruction.ADAPTIVE_ORDER`, and the limiter of :attr:`Reconstruction.LIMITED` and
@@ -1573,8 +1627,8 @@ class ExtrusionScheme:
                  bound: FaceBound = FaceBound.NONE, bound_kappa: float = 2.0,
                  ratio_bounds: RatioBounds = RatioBounds.LOCAL, ratio_band: float = 1.0,
                  ratio_relaxation: float = 0.5, stencil: ExtrusionStencil = ExtrusionStencil.PENCIL,
-                 recon: ReconstructionOptions | None = None, centered_order: int = 2,
-                 geometric_carrier: bool = False):
+                 recon: ReconstructionOptions | None = None, indicators: IndicatorSpace = IndicatorSpace.AUTO,
+                 centered_order: int = 2, geometric_carrier: bool = False):
         if velocity_order not in (2, 4, 6):
             raise ValueError("velocity_order must be 2, 4 or 6")
         if centered_order not in (2, 4, 6):
@@ -1598,7 +1652,16 @@ class ExtrusionScheme:
         if reconstruction in _FAMILIES:
             recon._check(_FAMILIES[reconstruction])
             if stencil != ExtrusionStencil.PENCIL:
-                raise TypeError("the reconstruction families run on pencil stencils only")
+                block_weno = (reconstruction == Reconstruction.WENO and recon.order in (3, 5)
+                              and recon.weights in (WenoWeights.JIANG_SHU, WenoWeights.Z))
+                block_teno = reconstruction == Reconstruction.TENO and recon.order == 5
+                if not (block_weno or block_teno):
+                    raise TypeError("on block stencils the families have WENO of order 3 or 5 with Jiang-Shu or Z "
+                                    "weights, and TENO of order 5")
+                if recon.monotonicity_preserving:
+                    raise TypeError("the MP clip runs on pencil stencils only")
+                if recon.adaptive_cutoff:
+                    raise TypeError("the adaptive TENO cutoff runs on pencil stencils only")
         if recon.limiter != SlopeLimiter.MONOTONIZED_CENTRAL and reconstruction != Reconstruction.LIMITED:
             raise ValueError("limiter applies to Reconstruction.LIMITED only")
         if recon.monotonicity_preserving and reconstruction not in _FAMILIES:
@@ -1614,14 +1677,17 @@ class ExtrusionScheme:
                              "up to order 6)")
         if recon.bvd and stencil != ExtrusionStencil.PENCIL:
             raise TypeError("bvd runs on pencil stencils only")
-        if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL:
-            raise TypeError("the limited reconstructions run on pencil stencils only")
-        if stencil != ExtrusionStencil.PENCIL:
-            if bound != FaceBound.NONE:
-                raise TypeError("block stencils do not support face bounds")
-            if upwind_switch != UpwindSwitch.SIGN and reconstruction != Reconstruction.CENTERED:
-                raise TypeError("block stencils need the sign upwind switch")
+        block_limited = reconstruction == Reconstruction.LIMITED and stencil == ExtrusionStencil.BLOCK
+        if reconstruction in _LIMITED and stencil != ExtrusionStencil.PENCIL and not block_limited:
+            raise TypeError("MP5 and PPM run on pencil stencils, Reconstruction.LIMITED on pencils and blocks")
+        if block_limited and recon.limiter != SlopeLimiter.MONOTONIZED_CENTRAL:
+            raise ValueError("limiter applies to pencils; on blocks block_limiter chooses the limiter")
+        if recon.block_limiter != BlockLimiter.BARTH_JESPERSEN and not block_limited:
+            raise ValueError("block_limiter applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
+        if recon.venkatakrishnan_k != 1 and not block_limited:
+            raise ValueError("venkatakrishnan_k applies to Reconstruction.LIMITED on ExtrusionStencil.BLOCK only")
         self.stencil = stencil
+        self.indicators = indicators
         self.geometric_carrier = bool(geometric_carrier)
         self.centered_order = centered_order
         self.reconstruction = reconstruction
@@ -1641,11 +1707,14 @@ class ExtrusionScheme:
         """``extrusion-<reconstruction>`` (``extrusion-centered4`` and ``-centered6`` for those orders,
         ``extrusion-weno<order>-<weights>`` for the WENO family,
         ``extrusion-teno<order>`` for TENO, ``extrusion-weno-ao5``, ``-cweno-z5``, ``-weno-zq5`` or
-        ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>``, ``extrusion-mp5`` and
+        ``-mr-weno5`` for the adaptive-order family, ``extrusion-limited-<limiter>`` (on blocks
+        ``limited-barth-jespersen``, ``limited-venkatakrishnan[-k<K>]`` or ``limited-mlp``), ``extrusion-mp5`` and
         ``extrusion-ppm``, with the suffixes of :cpp:func:`declib::ExtrusionScheme::name`),
         with ``-u4`` or ``-u6`` for a higher velocity order, ``-tanh`` or ``-algebraic`` for a smooth upwind switch (not for centered), ``-positive``
         for :attr:`FaceBound.POSITIVE`, ``-ratio-global`` or ``-ratio-relaxed`` for those ratio bounds
-        ``-block`` or ``-directional`` for block stencils and ``-geometric`` for the geometric carrier."""
+        , ``-block``, ``-directional`` or ``-sector`` for block stencils, ``-reference-indicators`` or
+        ``-physical-indicators`` for an explicit :class:`IndicatorSpace` and ``-geometric`` for the
+        geometric carrier."""
         suffix = "" if self.velocity_order == 2 else f"-u{self.velocity_order}"
         if self.reconstruction != Reconstruction.CENTERED and self.upwind_switch != UpwindSwitch.SIGN:
             suffix += "-" + self.upwind_switch.value
@@ -1655,6 +1724,8 @@ class ExtrusionScheme:
             suffix += "-ratio-" + self.ratio_bounds.value
         if self.stencil != ExtrusionStencil.PENCIL:
             suffix += "-" + self.stencil.value
+        if self.indicators != IndicatorSpace.AUTO:
+            suffix += "-" + self.indicators.value + "-indicators"
         if self.geometric_carrier:
             suffix += "-geometric"
         return "extrusion-" + self._recon_name() + suffix
@@ -1662,6 +1733,9 @@ class ExtrusionScheme:
     def _recon_name(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._name(_FAMILIES[self.reconstruction])
+        if self.reconstruction == Reconstruction.LIMITED and self.stencil != ExtrusionStencil.PENCIL:
+            s = "limited-" + self.recon.block_limiter.value.replace("_", "-")
+            return s + (f"-k{self.recon.venkatakrishnan_k:g}" if self.recon.venkatakrishnan_k != 1 else "")
         if self.reconstruction == Reconstruction.LIMITED:
             s = "limited-" + self.recon.limiter.value.replace("_", "-")
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
@@ -1675,6 +1749,9 @@ class ExtrusionScheme:
     def _recon_spec(self) -> str:
         if self.reconstruction in _FAMILIES:
             return self.recon._spec(_FAMILIES[self.reconstruction])
+        if self.reconstruction == Reconstruction.LIMITED and self.stencil != ExtrusionStencil.PENCIL:
+            s = "limited:" + self.recon.block_limiter.value
+            return s + (f":k={self.recon.venkatakrishnan_k!r}" if self.recon.venkatakrishnan_k != 1 else "")
         if self.reconstruction == Reconstruction.LIMITED:
             s = "limited:" + self.recon.limiter.value
         elif self.reconstruction == Reconstruction.MP5 and self.recon.mp_alpha != 4:
@@ -1688,7 +1765,7 @@ class ExtrusionScheme:
     def _args(self) -> tuple:
         return (self._recon_spec(), self.weno_epsilon, self.velocity_order, self.upwind_switch.value,
                 self.switch_width, self.bound.value, self.bound_kappa, self.ratio_bounds.value, self.ratio_band,
-                self.ratio_relaxation, self.stencil.value, self.geometric_carrier)
+                self.ratio_relaxation, self.stencil.value + "/" + self.indicators.value, self.geometric_carrier)
 
     @property
     def stencil_width(self) -> int:
@@ -1710,10 +1787,15 @@ class ExtrusionScheme:
             recon = max(recon, 3)
         if self.recon.bvd:
             recon = max(recon, 4)
-        if self.stencil == ExtrusionStencil.BLOCK:
-            recon = 3 if self.reconstruction == Reconstruction.WENO5 else 2
-        if self.stencil == ExtrusionStencil.DIRECTIONAL:
-            recon = {"weno3": 3, "weno5": 5}.get(self.reconstruction.value, 2)
+        if self.stencil != ExtrusionStencil.PENCIL:
+            # The block level: 2 for WENO5 and the order-5 families, 1 for WENO3 and order 3.
+            order = self.recon.order if self.reconstruction in _FAMILIES else 0
+            level = 2 if self.reconstruction == Reconstruction.WENO5 or order == 5 else \
+                1 if self.reconstruction == Reconstruction.WENO3 or order == 3 else 0
+            if self.stencil == ExtrusionStencil.BLOCK:
+                recon = 3 if level == 2 else 2
+            else:
+                recon = {2: 5, 1: 3}.get(level, 2)
         velocity = self.velocity_order // 2 + (1 if self.velocity_order > 2 else 0)
         return max(recon, velocity)
 
@@ -1726,6 +1808,29 @@ class ExtrusionScheme:
     def is_linear_in_form(self) -> bool:
         """Whether :math:`\\alpha \\mapsto i_X \\alpha` is linear for a fixed :math:`X`; true for centered and upwind."""
         return self.reconstruction in (Reconstruction.CENTERED, Reconstruction.UPWIND)
+
+    @property
+    def is_differentiable_in_form(self) -> bool:
+        """Whether :math:`\\alpha \\mapsto i_X \\alpha` is differentiable with its derivative available.
+
+        True for centered and upwind, and without a face bound for the WENO family, TENO with
+        ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with ``EpsilonScale.FIXED`` and
+        without the MP clip or ``bvd``, on pencils and on the block stencils alike (the limited
+        reconstructions, also with a block limiter, select branches). :meth:`InteriorProduct.derivative_in_form` is then the
+        exact Jacobian in the form. See :cpp:func:`declib::ExtrusionScheme::is_differentiable_in_form`.
+        """
+        if self.is_linear_in_form:
+            return True
+        if self.bound != FaceBound.NONE:
+            return False
+        if self.reconstruction not in _FAMILIES:
+            return False
+        r = self.recon
+        if r.epsilon_scale != EpsilonScale.FIXED or r.monotonicity_preserving or r.bvd:
+            return False
+        if self.reconstruction == Reconstruction.TENO:
+            return r.teno_cutoff_kind == TenoCutoff.SMOOTH and not r.adaptive_cutoff
+        return True
 
 
 class VectorRepresentation(enum.Enum):
@@ -1834,6 +1939,26 @@ class InteriorProduct(BilinearOperator):
         :cpp:func:`declib::InteriorProduct::linearization`.
         """
         return _Wrapped(self.right, self.range, self._impl.linearization(X._impl, alpha._impl))
+
+    def derivative_in_form(self, X: Form, alpha: Form) -> LinearOperator:
+        """The derivative :math:`\\beta \\mapsto \\partial_\\alpha (i_X \\alpha)\\, \\beta` at ``(X, alpha)``.
+
+        The weights of :meth:`linearization` plus the derivative of the weights (forward-mode
+        differentiation of the reconstruction, on block stencils of the weights in the indicators, the
+        epsilon held fixed): the exact Jacobian in the form when :attr:`has_exact_jacobian_right`, the
+        derivative of the active branch for the piecewise-smooth rules (also the block limiters). Raises
+        ``TypeError`` for face bounds and a ``carrier``. Follows
+        later changes to ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
+        """
+        return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
+
+    @property
+    def has_exact_jacobian_right(self) -> bool:
+        """Whether the scheme is differentiable in the form (and no ``carrier`` is set).
+
+        See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right`.
+        """
+        return self.scheme.is_differentiable_in_form and self._carrier is None
 
     def linearization_lift(self, X: Form, alpha: Form) -> Form:
         """``apply(X, alpha)`` minus ``linearization(X, alpha)`` applied to ``alpha``: the constant part.
@@ -2553,8 +2678,11 @@ class LieDerivative(NonlinearOperator):
 
     Mirror of :cpp:class:`declib::LieDerivative`. Works with the centered,
     upwind, WENO3 and WENO5 reconstructions; with WENO it is nonlinear in
-    :math:`\\alpha`. :meth:`jacobian` is the Picard linearization (the
-    reconstruction frozen at :math:`\\alpha`), exact for centered and upwind.
+    :math:`\\alpha`. :meth:`jacobian` is the exact Jacobian when
+    :attr:`has_exact_jacobian` (centered, upwind, and schemes that are
+    differentiable in the form, :attr:`ExtrusionScheme.is_differentiable_in_form`),
+    and the Picard linearization (the reconstruction frozen at :math:`\\alpha`)
+    otherwise; :meth:`approximate_jacobian` is always the Picard linearization.
     ``X`` is held by reference, as for :class:`InteriorProduct`.
 
     Bundle-valued forms use the global Cartesian frame: trivial bundles are
@@ -2657,19 +2785,25 @@ class LieDerivative(NonlinearOperator):
         self._impl.apply(x._impl, y._impl)
 
     def jacobian(self, x: Form) -> LinearOperator:
-        """The Picard linearization at ``x``; follows later changes of ``x``."""
+        """The exact Jacobian at ``x`` if :attr:`has_exact_jacobian`, else the Picard linearization.
+
+        Follows later changes of ``x``.
+        """
         return _Wrapped(self.domain, self.range, self._impl.jacobian(x._impl))
 
     @property
     def has_exact_jacobian(self) -> bool:
-        """``True`` for the centered and upwind schemes, ``False`` for WENO (Picard).
+        """Whether :meth:`jacobian` is exact.
 
-        With an advected density only the centered scheme has an exact Jacobian.
+        ``True`` for the centered and upwind schemes and for schemes that are
+        differentiable in the form (:attr:`ExtrusionScheme.is_differentiable_in_form`)
+        without a ``carrier`` or ``fiber="adjoint"``; with an advected density only the
+        centered scheme has an exact Jacobian. A ``reference`` does not change it.
         """
         return self._impl.has_exact_jacobian()
 
     def approximate_jacobian(self, x: Form) -> LinearOperator:
-        """The Picard linearization at ``x`` (the same as :meth:`jacobian`)."""
+        """The Picard linearization at ``x`` (reconstruction frozen at ``x``), also when :meth:`jacobian` is exact."""
         return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
 
     def vector_field_jacobian(self, x: Form) -> LinearOperator:
@@ -2683,11 +2817,11 @@ class LieDerivative(NonlinearOperator):
         return _Wrapped(self._X.space, self.range, self._impl.vector_field_jacobian(x._impl))
 
     def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
-        """:math:`y = DL_X(x)\\, v` with the Picard linearization."""
+        """:math:`y = DL_X(x)\\, v` with :meth:`jacobian` (exact or Picard)."""
         self._impl.apply_jacobian(x._impl, v._impl, y._impl)
 
     def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
-        """:math:`z = DL_X(x)^T w` with the Picard linearization, matrix-free."""
+        """:math:`z = DL_X(x)^T w` with :meth:`jacobian` (exact or Picard), matrix-free."""
         self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
 
     @property

@@ -315,9 +315,12 @@ TEST(Reconstructions, Validation)
         z.recon.z_power = 3; // not for Z+
         EXPECT_THROW(ExtrusionScheme::create(z), Error);
     }
+    // On blocks the family has the Jiang-Shu and Z rules of orders 3 and 5 (test_block_weights.cpp).
     ExtrusionScheme::Options o;
     o.reconstruction = Reconstruction::WENO;
     o.stencil = ExtrusionStencil::Block;
+    EXPECT_NO_THROW(ExtrusionScheme::create(o));
+    o.recon.weights = WenoWeights::Mapped;
     EXPECT_THROW(ExtrusionScheme::create(o), TypeError);
     // The topology must hold the halo the order needs.
     const auto M = test::make_manifold(2, 8, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 2);

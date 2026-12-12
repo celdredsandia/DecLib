@@ -1309,6 +1309,9 @@ form gives the operator, as for the WENO weights.
   leaves one neighbour the slope is the one-sided slope towards the
   other. Stencil width 2. ``ExtrusionScheme::limited(limiter,
   velocity_order)`` builds it.
+  On ``ExtrusionStencil::Block`` the limited linear reconstruction is
+  multi-dimensional, with the gradient limiters of
+  ``ReconstructionOptions::block_limiter`` (see :ref:`limited linear blocks <limited-blocks>`).
 - ``Reconstruction::MP5`` (Suresh and Huynh 1997): the upwind quintic
   :math:`(2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60`, kept if it lies
   between :math:`a_0` and :math:`a_0 + \operatorname{minmod}(a_1 - a_0,
@@ -1947,6 +1950,59 @@ data the central candidate carries almost all of the weight, so the
 orders are those of ``Block``. Centered and Upwind are the same as for
 ``Block``.
 
+``ExtrusionStencil::Sector`` replaces the :math:`2n` one-sided blocks of
+``Directional`` with the :math:`2^n` sector (corner) blocks shifted by
+:math:`\pm L` along every axis, as in the finite-volume TENO of Ji, Fu et
+al. on unstructured meshes (arXiv:2105.02127): near the corner of a
+discontinuity one sector can lie in the smooth region where no axis-shifted
+block does. The cells read form the :math:`(4L+1)^n` cube around the
+upwind cell; widths and restrictions are those of ``Directional``.
+
+**Weight rules on blocks.** ``Reconstruction::WENO`` (order 3 or 5) and
+``Reconstruction::TENO`` (order 5) run on every block stencil, configured
+by ``ExtrusionOptions::recon`` as on the pencils:
+
+* ``WenoWeights::JiangShu`` is the published rule above (WENO3 and WENO5).
+* ``WenoWeights::Z`` on ``Block`` weights the nested candidates by
+  :math:`\gamma_{l,L}(1 + (\tau / (\beta_l + \epsilon))^p)` with
+  :math:`\tau` the mean of :math:`|\beta_L - \beta_l|`, unsquared (also
+  in :math:`\beta_1`), and :math:`p` = ``z_power``. On ``Directional`` and
+  ``Sector`` it gives :math:`\lambda_s (1 + (\tau / (\sigma_s +
+  \epsilon))^p)` with :math:`\tau` the mean of :math:`|\sigma_s -
+  \sigma_0|` over the one-sided candidates.
+* ``Reconstruction::TENO`` applies the TENO cutoff (``teno_cutoff``, sharp
+  or smooth, the smoothness measure :math:`(C + \tau/(\beta + \epsilon))^q`)
+  with the same :math:`\tau` to the nested candidates of ``Block``, always
+  keeping :math:`q_1`, and to the candidates of ``Directional`` and
+  ``Sector``, always keeping the smoothest.
+
+With ``EpsilonScale::Fixed`` these rules are homogeneous of degree 1 in the
+data (:math:`\tau / (\beta + \epsilon)` has degree 0), so a uniform ratio
+under global ratio bounds is transported exactly on every block stencil.
+Other weight rules, TENO above order 5, the MP clip and the adaptive cutoff
+raise ``TypeError`` on blocks.
+
+On smooth data every rule keeps the linear weights, so the orders are those
+of the Jiang-Shu blocks (above 4.4 for order 5 in 1D and 2D, 4 in 3D).
+In LeVeque's solid-body rotation of the slotted cylinder and swirling
+deformation (100 x 100 cells, one period, reconstruction study section 7b):
+
+* The block stencils overshoot by 15-17% with every rule on ``Directional``
+  and ``Sector``: the corner overshoot does not come from the choice of
+  candidates. TENO with the fixed epsilon on sectors halves the undershoot
+  (3.3-4.2% against 7-9%) and cuts the overshooting mixing :math:`l_o` of
+  correlated tracers 13 times.
+* Z and TENO with the fixed epsilon on ``Block`` stay in :math:`[0, 1]`
+  (mixing overshoot at round-off) but clip the extrema (maximum 0.91 to
+  0.93, :math:`L_1` error 11-34% larger than Jiang-Shu): with an epsilon
+  below every indicator, :math:`q_1` takes the weight wherever the
+  higher candidates curve. With the domain-mean epsilon they sit between
+  the two (overshoot 11-15%).
+* The pencils stay the most accurate (WENO5-Z with the fixed epsilon: rotation
+  :math:`L_1` 0.15 against 0.19 to 0.25 for the blocks, overshoot 0.8 to
+  5.5%). Bounded blocks need ``FaceBound::Positive`` and mixing ratios
+  (see below).
+
 At a wall, a block that would cross the wall is shifted inward, with one
 exception: along :math:`b`, the cells beyond the wall upstream of the face
 hold the exterior values and are read as inflow data, as for the pencils.
@@ -1954,21 +2010,123 @@ Above velocity order 2, the fourth-order product average takes the
 derivatives of the density along :math:`\sigma` from the same polynomial.
 
 The weights are frozen in the linearizations exactly as for the pencils,
-so every operator, adjoint and Jacobian works with either stencil. Blocks
+so every operator, adjoint and Jacobian works with every stencil. Blocks
 run on the reference grid of a mapped geometry, like the pencils.
+
+**Limiters and switches on blocks.** ``FaceBound``, ``MixingRatio`` and a
+smooth ``UpwindSwitch`` act on the block stencils as on the pencils, with
+the face value and the product correction written over the block's cells:
+
+* ``FaceBound::Positive`` blends the face weights toward the upwind cell
+  by :math:`\theta` so that :math:`0 \le \hat a_f \le \kappa a_u`, and
+  scales the product correction
+  :math:`\sum_t k_t (u_{t+} - u_{t-})\, \partial_t \hat a` so that the face
+  value plus the correction per unit velocity stays in the same interval.
+* ``MixingRatio`` reconstructs the carrier on the same block first
+  (bounded likewise), then the form; its face ratio is clipped toward the
+  upwind ratio into the ratio interval, which reads the pencil cells
+  along :math:`b` (``RatioBounds``), and the ratio's part of the product
+  correction is scaled to keep the effective ratio inside it. Where the
+  face carrier is a small difference of large terms (beside a near-vacuum
+  cell whose block reaches dense cells, amplification
+  :math:`\sum_m |\lambda_m \rho_m| / \rho_f > 10^6`), the face takes the
+  upwind ratio, whose weights do not cancel.
+* A smooth switch blends the reconstructions from both cells beside the
+  face, :math:`\theta(u)` and :math:`1 - \theta(u)`; the velocity
+  linearization adds the slope term :math:`u\, \theta'(u)` times the
+  difference of the two one-sided face values.
+
+The bounds hold under SSP-RK3 at the CFL number of the pencils
+(``tests/test_block_limiters.cpp``: positivity near vacuum and the entropy
+bounds of a carried ratio, ``Block`` and ``Directional``, velocity orders 2
+to 6). A uniform ratio is transported exactly with local and relaxed ratio
+bounds; with global bounds by ``Directional`` and ``Sector``, and by
+``Block`` with the Z or TENO weights and a fixed epsilon: the published
+multi-resolution weights of ``Block`` are not scale invariant
+(:math:`\tau / (\beta + \epsilon)` is quadratic in the data), so
+:math:`c\rho` gets other weights than :math:`\rho`.
+
+.. _limited-blocks:
+
+**Limited linear blocks.** ``Reconstruction::Limited`` on
+``ExtrusionStencil::Block`` reconstructs the linear polynomial
+:math:`a_C + \nabla a \cdot x` in the index coordinates of the upwind cell
+:math:`C`: exact on :math:`C` and fitted in the least-squares sense to the
+other cells of the :math:`3^n` block (shifted inward at walls, with the
+exterior densities upstream as inflow data). The gradient is scaled by
+:math:`\phi = \min_v \phi_v` over the :math:`2^n` vertices :math:`x_v` of
+:math:`C`, with the increment :math:`\Delta_v = \nabla a \cdot (x_v - x_C)`
+and the bound :math:`\Delta^+_v = M_v - a_C` (or :math:`m_v - a_C` for a
+negative increment). ``ReconstructionOptions::block_limiter`` chooses
+:math:`\phi_v`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 74
+
+   * - ``BlockLimiter``
+     - :math:`\phi_v`
+   * - ``BarthJespersen`` (default)
+     - :math:`\min(1, \Delta^+_v / \Delta_v)`, :math:`M_v, m_v` the
+       extremes of the :math:`3^n` block (Barth and Jespersen 1989)
+   * - ``Venkatakrishnan``
+     - :math:`((\Delta^{+2} + \varepsilon^2)\Delta + 2\Delta^2\Delta^+) /
+       (\Delta(\Delta^{+2} + 2\Delta^2 + \Delta^+\Delta + \varepsilon^2))`
+       with the same bounds, :math:`\varepsilon^2 = K^3 s`, :math:`K` =
+       ``venkatakrishnan_k`` and :math:`s` the domain mean of the squared
+       differences of neighbouring densities (Venkatakrishnan 1995)
+   * - ``MultiDimensional``
+     - :math:`\min(1, \Delta^+_v / \Delta_v)` with :math:`M_v, m_v` over the
+       :math:`2^n` cells sharing the vertex (MLP-u1, Park, Yoon and Kim 2010)
+
+The face value is :math:`a_C + \phi\, \partial_b a\, \sigma/2`, and the
+product correction of velocity orders 4 and 6 takes
+:math:`\phi\, \partial_t a`. A vertex on a wall that shifted the block is
+left out of the minimum, so the gradient extrapolates there as the
+one-sided slopes of the pencils do. :math:`\phi` is frozen in the
+linearizations, and the reconstruction is homogeneous of degree 1 in the
+data, so a uniform ratio under global ratio bounds is transported exactly.
+Barth-Jespersen and MLP keep every face value in the range of the block,
+reproduce linear data (:math:`\phi = 1`) and converge at second order on
+smooth data (2.0 to 2.2 in the 2-norm); Venkatakrishnan overshoots by a
+few percent. Directional and sector candidates, and MP5 and PPM on blocks,
+raise ``TypeError``. Stencil width 2.
+
+In the 2D rotation and deformation of a density (100 x 100 cells, one
+period, reconstruction study section 7c) Barth-Jespersen and MLP keep the
+densities in :math:`[0, 1]` without face bounds, at :math:`L_1` errors
+about 10% above the MC pencils (0.31 against 0.28); Venkatakrishnan is
+more diffusive at :math:`K = 1` and over- and undershoots by 8-12% at
+larger :math:`K`. On a jittered vertex grid Barth-Jespersen blocks beat
+the MC pencils (0.56 against 0.66). In LeVeque's 3D deformation
+(:math:`32^3` cells) they stay bounded at 1.4 times the cost of the
+pencils, with :math:`L_1` 0.79 against 0.62 for MC pencils; WENO5 blocks
+cost 9 times the pencils there and overshoot by 26%.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::Limited;
+   o.stencil = ExtrusionStencil::Block;
+   o.recon.block_limiter = BlockLimiter::MultiDimensional;
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-limited-mlp-block"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK,
+                          recon=dl.ReconstructionOptions(block_limiter=dl.BlockLimiter.MULTI_DIMENSIONAL))
 
 The following raise ``TypeError`` with block stencils:
 
-* ``FaceBound`` and ``MixingRatio``;
-* a smooth ``UpwindSwitch``;
 * forms hosted on the dual complex of a grid with walls;
 * irregular layouts on a bounded axis;
 * bounded axes with fewer than :math:`2L + 1` cells.
 
-``Directional`` has the same restrictions. The stencil width is 3 for WENO5
-and 2 otherwise with ``Block``, and 5 for WENO5 and 3 for WENO3 with
-``Directional``, whose one-sided blocks reach :math:`2L` cells past the
-upwind cell (the velocity order can ask for more).
+``Directional`` and ``Sector`` have the same restrictions. The stencil
+width is 3 for WENO5 (and the order-5 families) and 2 otherwise with
+``Block``, and 5 for order 5 and 3 for order 3 with ``Directional`` and
+``Sector``, whose one-sided blocks reach :math:`2L` cells past the upwind
+cell (the velocity order can ask for more).
 
 Measured rates of :math:`i_X \alpha` with velocity order 6, periodic grids
 (``declib_interior_convergence ... block``):
@@ -2004,7 +2162,7 @@ periodic and on the open box. For a square advected diagonally, the face
 values of both block stencils overshoot the upwind range by 2 to 9% of the
 jump at the corners, where the pencils stay within 0.2%. The
 cost per face is that of the blocks: up to :math:`5^3 = 125` cells and 35
-coefficients for WENO5 in 3D (425 cells for ``Directional``), against 6
+coefficients for WENO5 in 3D (425 cells for ``Directional``, 729 for ``Sector``), against 6
 cells for a pencil.
 
 .. code-block:: cpp
@@ -2019,6 +2177,22 @@ cells for a pencil.
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=6, stencil=dl.ExtrusionStencil.BLOCK)
    ip = dl.InteriorProduct(X.space, V, s)
+
+TENO on sector candidates with the fixed epsilon:
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::TENO;
+   o.recon.order = 5;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;
+   o.stencil = ExtrusionStencil::Sector;
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-teno5-eps1e-40-sector"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=dl.ExtrusionStencil.SECTOR,
+                          recon=dl.ReconstructionOptions(5, epsilon_scale=dl.EpsilonScale.FIXED))
 
 Curvilinear grids
 ~~~~~~~~~~~~~~~~~
@@ -2140,6 +2314,84 @@ degree-3 interpolants give the rates of the analytic map.
 
    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
    iXa = ip(X, alpha)
+
+Indicator space
+~~~~~~~~~~~~~~~
+
+On a mapped geometry the reconstructions read the reference densities
+:math:`\alpha_C / |C|_{\text{ref}}`, which carry the factor :math:`\det J`
+of the map. On analytic and smooth polynomial maps that factor is smooth;
+on a vertex grid (:cpp:class:`declib::stag::PolynomialGeometry` of degree 1)
+of an irregular mesh it jumps from cell to cell, and the smoothness
+indicators see a rough field where the physical one is smooth.
+:cpp:enum:`declib::IndicatorSpace` (``ExtrusionOptions::indicators``,
+``indicators=`` of :py:class:`~declib.operators.ExtrusionScheme`) picks the densities
+the nonlinear weights read:
+
+- ``Reference``: the reference densities.
+- ``Physical``: the physical densities :math:`\alpha_C / |C|_{\text{phys}}`
+  for the smoothness indicators, the WENO epsilon scale, the TENO cutoff,
+  the adaptive-order indicators and the indicators of the ``Block`` and
+  ``Directional`` stencils. The weights so found are applied to the
+  reference densities, so the face values, the face bounds and mixing
+  ratios, the frozen linearizations, the transposes and conservation are
+  those of the reference reconstruction. The epsilon gets the floor
+  :math:`(10^{-10} \max |\rho|)^2` over the stencil (and the indicators are
+  computed from densities shifted by the one next to the face), so a uniform
+  physical state gets the linear weights instead of weights of rounding noise.
+- ``Auto`` (the default): ``Physical`` on vertex grids, ``Reference`` on
+  every other geometry. Rectilinear grids and the centered and upwind
+  reconstructions are not affected.
+
+Limiter decisions (``Limited``, ``MP5``, ``PPM`` and the
+monotonicity-preserving clip) always read the reference densities: on a
+uniform physical state every slope ratio would be :math:`0/0`, and the
+limiters would fall to first order on the reference densities (the wavy map
+below loses two orders of magnitude that way).
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.indicators = IndicatorSpace::Physical;
+   auto ip = InteriorProduct::create(X.space_ptr(), V, ExtrusionScheme::create(o));
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=dl.IndicatorSpace.PHYSICAL)
+
+Measured (``tests/test_indicator_space.cpp``): on the smooth perturbed map
+both spaces give the same orders (WENO5 4.4 to 4.5 between 32 and 64 cells
+on pencils, blocks and directional stencils, physical errors up to 13%
+smaller on pencils; TENO6 identical). On a vertex grid with every vertex
+moved pseudo-randomly by up to a quarter cell, the distance of WENO5 to its
+linear scheme drops from 0.19 to 0.034 (pencils), from 3.6e-2 to 2.5e-5
+(``Block``) and from 2.9e-2 to 1.8e-5 (``Directional``) with physical
+indicators.
+
+In transport of a discontinuous density for one period (64 x 64 cells,
+CFL 0.4, velocity order 6; the reconstruction study's ``curvilinear`` mode
+in ``tests/extrusion_study.cpp``, section 7 of
+``tools/studies/extrusion-reconstructions/FINDINGS.md``), the two spaces
+agree to 0.3% on the annulus and on a wavy degree-2 map. On the jittered
+vertex grid physical indicators lower the L1 error of WENO5 from 0.65 to
+0.53 (WENO5-Z 0.66 to 0.53, TENO6 0.58 to 0.53), change nothing for
+``Directional`` (0.41, the best scheme there) and cost 7% for ``Block``
+(0.46 to 0.49).
+
+A uniform state is not kept on such grids by any upwind-biased
+reconstruction, whatever the indicator space: the reference densities of
+:math:`\rho = 1` are :math:`|C|_{\text{phys}} / |C|_{\text{ref}}`, which jump
+with the jitter, and after one period the densities range from about 0.5
+to 2.3 (centered stays within 1%). On the annulus the uniform state is
+kept to round-off, on the wavy map to :math:`2 \cdot 10^{-9}` to
+:math:`2 \cdot 10^{-6}` with reference indicators (WENO, TENO, MP5, PPM and
+the blocks; about :math:`2 \cdot 10^{-5}` with physical ones, which read the
+drift of the state; :math:`2 \cdot 10^{-2}` for upwind). Smooth maps or a
+centered reconstruction are the choice where uniform states matter on
+vertex grids; a free-stream preserving reconstruction is listed in
+``TODO.md``. For densities (:math:`n`-forms) carried by a divergence-free
+flux, the geometric carrier below keeps uniform states for every rule.
 
 Uniform states on mapped grids: the geometric carrier
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2579,6 +2831,198 @@ assembled matrix :math:`A` of :math:`\alpha \mapsto i_X \alpha`. Exact
 adjointness is what makes discrete Lie derivatives and Hamiltonian brackets
 conserve energy.
 
+Exact Jacobians
+~~~~~~~~~~~~~~~
+
+A nonlinear reconstruction gives each face density as
+:math:`F = \sum_m \lambda_m(v)\, v_m`, with :math:`v` the cell values of the
+pencil and :math:`\lambda` weights that depend on them. The Picard
+linearization (``InteriorProduct::linearization``) freezes
+:math:`\lambda`; the derivative in the form,
+:cpp:func:`declib::InteriorProduct::derivative_in_form`, also differentiates
+the weights:
+
+.. math::
+
+   \frac{\partial F}{\partial v_m} = \lambda_m + \sum_j v_j\, \frac{\partial \lambda_j}{\partial v_m}.
+
+The reconstruction kernels are templated on the number type and run once
+more on forward-mode dual numbers with one derivative per pencil slot, so the
+derivative is that of the code that computes :math:`F`, to round-off. It
+enters the same frozen-coefficient machinery as the Picard weights, so the
+derivative is matrix-free in both directions (its ``apply_transpose`` is a
+transposed kernel) and assembles in the same sparsity pattern.
+
+On block stencils (``Block``, ``Directional``, ``Sector``) a face density
+reads up to hundreds of cells, so the dual numbers carry instead the few
+inputs the nonlinear weights depend on: the smoothness indicators of the
+candidates (quadratic forms :math:`c^T H c` of the least-squares
+coefficients :math:`c = M v`), the corner slopes of Zhu and Shu's
+:math:`\beta_1`, and with physical indicators the density of the upwind
+cell in the epsilon floor. The derivative of the weights in those inputs is
+chained to the cells through their gradients
+(:math:`M^T (H + H^T) c` for an indicator), and
+:math:`\sum_l q_l\, \nabla W_l` is added to the frozen weights, for the
+face density and for its derivatives in the product terms. The limited
+blocks differentiate :math:`\phi` of the vertex that sets it (the bound
+minus :math:`v_C` over the increment for Barth–Jespersen and MLP,
+Venkatakrishnan's function), the derivative of the active branch.
+
+It is the exact Jacobian when the rule is differentiable in the form
+(:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
+
+- centered and upwind (linear);
+- on pencils without a face bound: every WENO weight rule (Jiang–Shu,
+  mapped, Z, Z+, central-upwind) and the adaptive-order and multi-resolution
+  rules with ``EpsilonScale::Fixed``, and TENO with
+  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip;
+- on block, directional and sector stencils without a face bound: WENO3 and
+  WENO5 with Jiang–Shu or Z weights and TENO5 with ``TenoCutoff::Smooth``,
+  all with ``EpsilonScale::Fixed``.
+
+The other rules get the derivative of their active branch and keep the
+Picard Jacobian: the domain-mean epsilon of the presets (its derivative
+adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
+limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiters (branch
+selections; Venkatakrishnan's epsilon scales with the domain-mean density
+differences and is held fixed); a face bound or a mixing ratio throws
+``TypeError`` in ``derivative_in_form``. The epsilon is a constant, and the
+absolute values in the Z rules' :math:`\tau` (and in the global indicator
+of every block rule, including :math:`\beta_1`) have kinks where two
+indicators cross, where the derivative is that of one side.
+
+:cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
+differentiable schemes without a mixing ratio, and
+``exact_jacobian_right(X, alpha)`` (used by ``BilinearOperator::jacobian()``
+and the composed operators) is then the derivative. So
+:cpp:class:`declib::LieDerivative` and every composed operator that contains
+such an interior product have exact Jacobians and adjoints, and Newton's
+method converges quadratically (see the implicit benchmark below). With a
+reference state the derivative is that of the deviation's reconstruction.
+The tests compare the derivative with Richardson-extrapolated central
+differences in 1D to 3D on pencils and blocks (:math:`10^{-7}`; the frozen
+weights miss by :math:`10^{-3}` to 1), check :math:`J(\alpha)\alpha =
+i_X\alpha` for the scale-invariant rules, and run the Taylor test of the
+operator contract.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.epsilon_scale = EpsilonScale::Fixed;      // differentiable
+   auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+   OpPtr D = ip->derivative_in_form(X, a);           // exact in the form
+   auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
+   bool exact = L->has_exact_jacobian();             // true
+   OpPtr J = L->jacobian(a), P = L->approximate_jacobian(a); // exact, Picard
+
+.. code-block:: python
+
+   r = dl.ReconstructionOptions(5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=r)
+   assert s.is_differentiable_in_form
+   D = dl.InteriorProduct(XS, V, s).derivative_in_form(X, a)
+   L = dl.LieDerivative(X, V, s)
+   J, P = L.jacobian(a), L.approximate_jacobian(a)   # exact, Picard
+
+**Implicit time stepping** (benchmark J.6 of the study, mode ``implicit``
+of ``tests/extrusion_study.cpp``). The 1D Jiang–Shu combination on 200
+cells, one period with the implicit midpoint rule, each step solved to a
+relative residual of :math:`10^{-10}` by defect correction with LU on the
+assembled Jacobian:
+
+.. list-table:: Mean nonlinear iterations per step (steps not converged in 30)
+   :header-rows: 1
+
+   * - scheme
+     - CFL 1, Picard
+     - CFL 1, Newton
+     - CFL 4, Picard
+     - CFL 4, Newton
+   * - WENO5 (domain-mean epsilon)
+     - 8.3 (0)
+     - n/a
+     - 11.7 (0)
+     - n/a
+   * - WENO5-JS, fixed :math:`\varepsilon = 10^{-6}`
+     - 13.7 (0)
+     - 4.0 (0)
+     - 28.1 (23)
+     - 9.9 (0)
+   * - WENO5-Z, fixed :math:`\varepsilon = 10^{-6}`
+     - 15.9 (1)
+     - 4.1 (0)
+     - 29.7 (47)
+     - 12.6 (0)
+   * - WENO-AO(5,3), fixed :math:`\varepsilon = 10^{-6}`
+     - 27.7 (142)
+     - 4.6 (0)
+     - 29.2 (44)
+     - 12.0 (2)
+   * - TENO6, smooth cutoff
+     - 28.7 (182)
+     - 18.5 (93)
+     - 30 (50)
+     - 28.1 (44)
+
+Newton with the exact Jacobian converges quadratically for the smooth WENO
+rules (3 to 4 iterations per step up to CFL 1, 2.5 to 4.5 times faster than
+Picard with the same epsilon), and converges almost every step at CFL 4 to
+16, where Picard stalls. The steep sigmoid of the smooth TENO cutoff makes
+its Jacobian change faster than Newton's steps, so it gains little. The
+domain-mean epsilon flattens the weights, so Picard converges with it in 7
+to 21 iterations at every CFL number. The study's ``FINDINGS.md``
+(section 8) has the whole table.
+
+On block stencils (mode ``implicit2d``: solid-body rotation of smooth
+cosine bells and of LeVeque's shapes on :math:`24^2` cells, same solver):
+
+.. list-table:: Mean nonlinear iterations per step on blocks (steps not converged)
+   :header-rows: 1
+
+   * - scheme
+     - bells CFL 1, Picard
+     - bells CFL 1, Newton
+     - LeVeque CFL 1, Picard
+     - LeVeque CFL 1, Newton
+     - LeVeque CFL 4, Picard
+     - LeVeque CFL 4, Newton
+   * - WENO5-Z, pencils
+     - 9.8 (0)
+     - 3.0 (0)
+     - 15.5 (3)
+     - 4.1 (0)
+     - 30 (27)
+     - 11.9 (0)
+   * - WENO5-Z, ``Block``
+     - 14.5 (0)
+     - 3.0 (0)
+     - 27.2 (47)
+     - 4.1 (0)
+     - 30 (27)
+     - 15.5 (4)
+   * - WENO5-JS, ``Directional``
+     - 8.2 (0)
+     - 2.9 (0)
+     - 11.1 (3)
+     - 3.5 (0)
+     - 17.6 (8)
+     - 5.6 (0)
+   * - WENO5-Z, ``Sector``
+     - 4.2 (4)
+     - 2.5 (1)
+     - 4.8 (3)
+     - 2.5 (0)
+     - 6.9 (3)
+     - 4.3 (1)
+
+Newton is as effective on the multi-resolution blocks as on pencils. The
+directional and sector candidates with Z weights stay close to their
+linear weights (the central weight is :math:`10^5`), so Picard converges in
+a few iterations there and Newton saves about a third. Smooth TENO5 blocks
+gain nothing, as on pencils (``FINDINGS.md`` section 8b).
+
 Lie derivative
 --------------
 
@@ -2592,12 +3036,15 @@ exactly for every scheme: closed forms stay closed.
   centered, upwind, WENO3 and WENO5. With WENO the weights depend on the
   form, so :math:`\alpha \mapsto L_X \alpha` is a
   :cpp:class:`declib::NonlinearOperator` for a fixed :math:`X`. Its
-  ``jacobian(alpha)`` is the Picard linearization, the reconstruction frozen
-  at :math:`\alpha` (and at :math:`d\alpha` in the second term), built from
-  ``InteriorProduct::linearization``. Applied to :math:`\alpha` it gives
-  :math:`L_X \alpha` exactly. It is the exact Jacobian for centered and
-  upwind; for WENO it leaves out the derivative of the weights, so Newton's
-  method with it (:cpp:enumerator:`declib::JacobianMode::Approximate` in a
+  ``jacobian(alpha)`` is exact when the scheme is differentiable in the form
+  (`Exact Jacobians`_): centered, upwind, and the smooth rules with a fixed
+  epsilon. Otherwise it is the Picard linearization, the reconstruction
+  frozen at :math:`\alpha` (and at :math:`d\alpha` in the second term),
+  built from ``InteriorProduct::linearization``; applied to :math:`\alpha`
+  it gives :math:`L_X \alpha` exactly. ``approximate_jacobian(alpha)`` is
+  always the Picard linearization. The Picard linearization leaves out the
+  derivative of the weights, so Newton's method with it
+  (:cpp:enumerator:`declib::JacobianMode::Approximate` in a
   :cpp:class:`declib::NonlinearSolver`) converges like a Picard iteration;
   the default, Jacobian-free Newton–Krylov preconditioned with it, converges
   faster (:doc:`solvers`).
@@ -3300,8 +3747,8 @@ Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
 - the Jacobian and its adjoint assembled, through ``jacobian(x)->assemble()``
   and ``jacobian(x)->assemble_transpose()``;
 - :cpp:func:`declib::NonlinearOperator::has_exact_jacobian`, false when
-  ``jacobian`` is an approximation (the Picard linearization of a WENO
-  :cpp:class:`declib::LieDerivative`), and
+  ``jacobian`` is an approximation (the Picard linearization of a
+  :cpp:class:`declib::LieDerivative` with the WENO presets), and
   :cpp:func:`declib::NonlinearOperator::approximate_jacobian`, a cheaper
   linearization for preconditioning (by default ``jacobian`` itself). The
   adjoint of an approximate Jacobian is the adjoint of the approximation.
