@@ -73,6 +73,22 @@ OpPtr BilinearOperator::fix_right(const Form& b) const
     return std::make_shared<const FixedArgument>(shared_from_this(), b, false);
 }
 
+OpPtr BilinearOperator::exact_jacobian_left(const Form& /*a*/, const Form& b) const
+{
+    if (!is_linear_in_left())
+        throw TypeError(name() + "::exact_jacobian_left: not linear in the first argument, and no exact derivative "
+                                 "is available");
+    return fix_right(b);
+}
+
+OpPtr BilinearOperator::exact_jacobian_right(const Form& a, const Form& /*b*/) const
+{
+    if (!is_linear_in_right())
+        throw TypeError(name() + "::exact_jacobian_right: not linear in the second argument, and no exact "
+                                 "derivative is available");
+    return fix_left(a);
+}
+
 OpPtr BilinearOperator::approximate_jacobian_left(const Form& /*a*/, const Form& b) const
 {
     return is_linear_in_left() ? fix_right(b) : nullptr;
@@ -107,13 +123,13 @@ MultiOpPtr jacobian_blocks(const BilinearOperator& B, OpPtr da, OpPtr db)
 MultiOpPtr BilinearOperator::jacobian(const Form& a, const Form& b) const
 {
     check_point(*this, a, b, "jacobian");
-    if (!is_linear_in_left())
-        throw TypeError(name() + "::jacobian: not linear in the first argument, so the exact derivative is not "
-                                 "available; use approximate_jacobian()");
-    if (!is_linear_in_right())
-        throw TypeError(name() + "::jacobian: not linear in the second argument, so the exact derivative is not "
-                                 "available; use approximate_jacobian()");
-    return jacobian_blocks(*this, fix_right(b), fix_left(a));
+    if (!has_exact_jacobian_left())
+        throw TypeError(name() + "::jacobian: the exact derivative in the first argument is not available; use "
+                                 "approximate_jacobian()");
+    if (!has_exact_jacobian_right())
+        throw TypeError(name() + "::jacobian: the exact derivative in the second argument is not available; use "
+                                 "approximate_jacobian()");
+    return jacobian_blocks(*this, exact_jacobian_left(a, b), exact_jacobian_right(a, b));
 }
 
 MultiOpPtr BilinearOperator::approximate_jacobian(const Form& a, const Form& b) const

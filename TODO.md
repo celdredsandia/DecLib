@@ -678,10 +678,15 @@ cells of a wall (symmetric stencils only; no one-sided closure).
 - The Lie derivative of a top-degree form, d i_X α, converges more slowly
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
-- The Jacobian of `LieDerivative` with WENO is the Picard linearization
-  (weights frozen). The exact Jacobian, with the derivative of the WENO
-  weights, is not implemented yet; it would give Newton's method quadratic
-  convergence in implicit WENO advection.
+- Exact Jacobians (`InteriorProduct::derivative_in_form`) cover the pencil
+  rules only. Still Picard: block, directional and sector stencils (the
+  least-squares and multi-resolution block weights are differentiable;
+  step 8b of `plans/TODO-extrusion-reconstructions.md`), face bounds and
+  the mixing ratio (the
+  active-branch derivative of the limiter), the adjoint fiber term of
+  `LieDerivative` (`fiber = Adjoint` with a nonlinear scheme), and the
+  domain-mean epsilon (its derivative is a dense rank-one term, which a
+  matrix-free Jacobian could add).
 
 - `LieDerivative::vector_field_jacobian()` (the frozen derivative in the
   vector field, for Lie–Poisson brackets) is not defined with a density or

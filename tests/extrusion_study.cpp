@@ -8,6 +8,7 @@
 //     ./build/tests/declib_extrusion_study transport2d <case> <form> <specs> [N] [cfl] [profile]
 //     ./build/tests/declib_extrusion_study curvilinear <geometry> <form> <specs> [N] [cfl]
 //     ./build/tests/declib_extrusion_study transport3d <specs> [N] [cfl]
+//     ./build/tests/declib_extrusion_study implicit <specs> [N] [cfl] [periods] [profile]
 //
 // with <specs> a comma-separated list of reconstruction specs
 // (recon_spec.hpp: centered, upwind, weno3, weno5, weno:<order>:<weights>).
@@ -81,6 +82,18 @@
 //   cube, N^3 cells (default 32), SSP-RK3 at the given CFL number (default
 //   0.4), one period; spec tokens as for transport2d. Reports L1, L2, Linf,
 //   min, max and the wall time.
+// - implicit (benchmark J.6): the 1D transport of the jiangshu mode with the
+//   implicit midpoint rule at the given CFL number (default 1, N = 200, one
+//   period), each step solved to a relative residual of 1e-10 by defect
+//   correction with the Picard linearization (reconstruction frozen at the
+//   midpoint) and, where LieDerivative::has_exact_jacobian(), Newton with
+//   the exact Jacobian, without and with backtracking (the step halved until
+//   the residual falls); every linear system is assembled and solved by LU.
+//   <profile> is "jiangshu" (default) or "sine" (sin(pi x)). Reports the
+//   mean and largest number of nonlinear iterations per step, the steps
+//   not converged in 30 iterations, the L1 error of the cell averages,
+//   max(a) - 1 and the wall time; "diverged" when a residual exceeds 1e8
+//   times the solution.
 //
 // Time stepping lives in this driver: the library has none.
 #include <array>
@@ -276,6 +289,109 @@ void jiangshu(const std::vector<std::string>& specs, PetscInt N, int periods, Re
     }
 }
 
+
+// ---- Implicit time stepping (J.6) ----
+
+// Implicit midpoint a1 = a0 - dt L((a0 + a1) / 2), solved by defect
+// correction (I + dt/2 J) delta = -R(a1) with J the exact Jacobian (Newton)
+// or the Picard linearization (reconstruction frozen at the midpoint).
+// Each linear system is assembled and solved directly (LU on one rank).
+void implicit_midpoint(const std::vector<std::string>& specs, PetscInt N, Real cfl, int periods,
+                       const std::string& profile)
+{
+    const Real h = domain_length / Real(N);
+    const Real T = periods * domain_length;
+    const int steps = int(std::ceil(T / (cfl * h) - 1e-9));
+    const Real dt = T / steps;
+    const bool smooth = profile == "sine";
+    PetscPrintf(PETSC_COMM_WORLD,
+                "# implicit midpoint, %s, N = %d, %d period(s), CFL %.3f (%d steps), tolerance 1e-10\n"
+                "%-30s %-9s %-7s %-7s %-7s %-10s %-10s %-8s\n",
+                smooth ? "sine" : "Jiang-Shu combination", int(N), periods, dt / h, steps, "recon", "jac",
+                "iters", "max", "failed", "L1", "max-1", "time[s]");
+    auto f0 = smooth ? +[](Real x) { return std::sin(test::pi * x); } : jiang_shu;
+    for (const auto& spec : specs) {
+        const auto s = scheme(spec);
+        const Setup S = setup(N, s->stencil_width() + 1);
+        const auto L = LieDerivative::create(S.X, S.V, s);
+        const Form a0 = S.V->from_function(shifted(f0), {16});
+        for (const int method : {0, 1, 2}) { // Picard, Newton, Newton with backtracking
+            const bool newton = method > 0, search = method == 2;
+            const char* label = method == 0 ? "Picard" : method == 1 ? "Newton" : "Newton+LS";
+            if (newton && !L->has_exact_jacobian()) {
+                if (!search) PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s (no exact Jacobian)\n", spec.c_str(), "Newton");
+                continue;
+            }
+            const auto start = std::chrono::steady_clock::now();
+            Form a = a0.copy(), y = S.V->zeros(), mid = S.V->zeros(), r = S.V->zeros(), delta = S.V->zeros();
+            KSP ksp;
+            KSPCreate(PETSC_COMM_WORLD, &ksp);
+            KSPSetType(ksp, KSPPREONLY);
+            PC pc;
+            KSPGetPC(ksp, &pc);
+            PCSetType(pc, PCLU);
+            long total = 0;
+            int most = 0, failed = 0;
+            bool diverged = false;
+            // R(y) = y - a + dt L((a + y) / 2), written into r; returns its 2-norm.
+            auto residual = [&]() {
+                mid = a.copy();
+                mid.axpy(1, y).scale(0.5);
+                L->apply(mid, r);
+                r.scale(dt).axpy(1, y).axpy(-1, a);
+                return r.norm2();
+            };
+            for (int n = 0; n < steps && !diverged; ++n) {
+                y = a.copy();
+                const Real scale = std::max(a.norm2(), Real(1e-300));
+                Real res = residual();
+                int it = 0;
+                while (res > 1e-10 * scale && it < 30) {
+                    const OpPtr J = newton ? L->jacobian(mid) : L->approximate_jacobian(mid);
+                    Mat A = J->assemble(MATAIJ);
+                    MatScale(A, 0.5 * dt);
+                    MatShift(A, 1);
+                    KSPSetOperators(ksp, A, A);
+                    KSPSolve(ksp, r.global_vec(), delta.global_vec());
+                    MatDestroy(&A);
+                    y.axpy(-1, delta);
+                    const Real res0 = res;
+                    res = residual();
+                    // Backtracking: halve the step until the residual falls.
+                    Real step = 1;
+                    for (int b = 0; search && b < 12 && !(res < (1 - 1e-4 * step) * res0); ++b) {
+                        step *= 0.5;
+                        y.axpy(step, delta);
+                        res = residual();
+                    }
+                    ++it;
+                    if (!std::isfinite(res) || res > 1e8 * scale) {
+                        diverged = true;
+                        break;
+                    }
+                }
+                if (res > 1e-10 * scale) ++failed;
+                total += it;
+                most = std::max(most, it);
+                a = y.copy();
+            }
+            KSPDestroy(&ksp);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            if (diverged) {
+                PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s diverged\n", spec.c_str(), label);
+                continue;
+            }
+            const std::vector<Real> v = values(a), v0 = values(a0);
+            Real l1 = 0, mx = -1e300;
+            for (std::size_t j = 0; j < v.size(); ++j) {
+                l1 += std::abs(v[j] - v0[j]) / domain_length;
+                mx = std::max(mx, v[j] / h);
+            }
+            PetscPrintf(PETSC_COMM_WORLD, "%-30s %-9s %-7.2f %-7d %-7d %-10.3e %-10.3e %-8.2f\n", spec.c_str(), label,
+                        double(total) / steps, most, failed, l1, mx - 1, secs);
+        }
+    }
+}
 
 // ---- 2D transport (J.4) ----
 
@@ -814,10 +930,13 @@ int main(int argc, char** argv)
                         argc > 6 ? std::atof(argv[6]) : 0.4, argc > 7 ? argv[7] : "");
         else if (mode == "transport3d" && argc > 2)
             transport3d(specs, argc > 3 ? std::atoi(argv[3]) : 32, argc > 4 ? std::atof(argv[4]) : 0.4);
+        else if (mode == "implicit")
+            implicit_midpoint(specs, argc > 3 ? std::atoi(argv[3]) : 200, argc > 4 ? std::atof(argv[4]) : 1.0,
+                              argc > 5 ? std::atoi(argv[5]) : 1, argc > 6 ? argv[6] : "jiangshu");
         else if (mode == "curvilinear" && argc > 4)
             curvilinear(argv[2], argv[3], test::split_specs(argv[4]), argc > 5 ? std::atoi(argv[5]) : 64,
                         argc > 6 ? std::atof(argv[6]) : 0.4);
-        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...] | curvilinear <geometry> <form> <specs> [N] [cfl] | transport3d <specs> [N] [cfl]\n", argv[0]);
+        else PetscPrintf(PETSC_COMM_WORLD, "usage: %s critical|spectral|jiangshu <specs> [...] | transport2d <case> <form> <specs> [...] | curvilinear <geometry> <form> <specs> [N] [cfl] | transport3d <specs> [N] [cfl] | implicit <specs> [N] [cfl] [periods] [profile]\n", argv[0]);
     }
     PetscFinalize();
     return 0;

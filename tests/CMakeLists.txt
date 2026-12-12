@@ -39,6 +39,7 @@ add_executable(declib_tests
   test_block_limiters.cpp
   test_block_weights.cpp
   test_limited_blocks.cpp
+  test_exact_jacobians.cpp
   test_indicator_space.cpp
   test_reconstructions.cpp
   test_centered_orders.cpp

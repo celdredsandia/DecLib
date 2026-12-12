@@ -883,10 +883,11 @@ class BilinearOperator:
     def jacobian(self, a: Form, b: Form) -> MultiOperator:
         """The Jacobian :math:`[\\partial_a B \\;\\; \\partial_b B]` at ``(a, b)`` as a 1x2 :class:`MultiOperator`.
 
-        Its blocks are :meth:`fix_right` ``(b)`` and :meth:`fix_left` ``(a)``;
-        its domain has components ``"left"`` and ``"right"``. Raises
-        ``TypeError`` when the operator is not linear in an argument (WENO
-        interior products); use :meth:`approximate_jacobian` then. Follows
+        Its blocks are the exact derivatives (:meth:`fix_right` ``(b)`` and :meth:`fix_left` ``(a)`` for a
+        bilinear operator; for an interior product of a scheme differentiable in the form, its
+        :meth:`InteriorProduct.derivative_in_form`); its domain has components ``"left"`` and ``"right"``.
+        Raises ``TypeError`` when an exact derivative is not available (interior products not linear in
+        the vector field, or not differentiable in the form); use :meth:`approximate_jacobian` then. Follows
         later changes to ``a`` and ``b``. See
         :cpp:func:`declib::BilinearOperator::jacobian`.
         """
@@ -1798,6 +1799,28 @@ class ExtrusionScheme:
         """Whether :math:`\\alpha \\mapsto i_X \\alpha` is linear for a fixed :math:`X`; true for centered and upwind."""
         return self.reconstruction in (Reconstruction.CENTERED, Reconstruction.UPWIND)
 
+    @property
+    def is_differentiable_in_form(self) -> bool:
+        """Whether :math:`\\alpha \\mapsto i_X \\alpha` is differentiable with its derivative available.
+
+        True for centered and upwind, and on pencil stencils without a face bound for the WENO family, TENO
+        with ``TenoCutoff.SMOOTH`` (not adaptive) and the adaptive-order family, all with
+        ``EpsilonScale.FIXED`` and without the MP clip or ``bvd``. :meth:`InteriorProduct.derivative_in_form` is then the
+        exact Jacobian in the form. See :cpp:func:`declib::ExtrusionScheme::is_differentiable_in_form`.
+        """
+        if self.is_linear_in_form:
+            return True
+        if self.stencil != ExtrusionStencil.PENCIL or self.bound != FaceBound.NONE:
+            return False
+        if self.reconstruction not in _FAMILIES:
+            return False
+        r = self.recon
+        if r.epsilon_scale != EpsilonScale.FIXED or r.monotonicity_preserving or r.bvd:
+            return False
+        if self.reconstruction == Reconstruction.TENO:
+            return r.teno_cutoff_kind == TenoCutoff.SMOOTH and not r.adaptive_cutoff
+        return True
+
 
 class VectorRepresentation(enum.Enum):
     """How the advecting field is held. Mirror of :cpp:enum:`declib::VectorRepresentation`."""
@@ -1905,6 +1928,25 @@ class InteriorProduct(BilinearOperator):
         :cpp:func:`declib::InteriorProduct::linearization`.
         """
         return _Wrapped(self.right, self.range, self._impl.linearization(X._impl, alpha._impl))
+
+    def derivative_in_form(self, X: Form, alpha: Form) -> LinearOperator:
+        """The derivative :math:`\\beta \\mapsto \\partial_\\alpha (i_X \\alpha)\\, \\beta` at ``(X, alpha)``.
+
+        The weights of :meth:`linearization` plus the derivative of the weights (forward-mode
+        differentiation of the reconstruction, the epsilon held fixed): the exact Jacobian in the form when
+        :attr:`has_exact_jacobian_right`, the derivative of the active branch for the piecewise-smooth
+        rules on pencils. Raises ``TypeError`` for block stencils, face bounds and a ``carrier``. Follows
+        later changes to ``X`` and ``alpha``. See :cpp:func:`declib::InteriorProduct::derivative_in_form`.
+        """
+        return _Wrapped(self.right, self.range, self._impl.derivative_in_form(X._impl, alpha._impl))
+
+    @property
+    def has_exact_jacobian_right(self) -> bool:
+        """Whether the scheme is differentiable in the form (and no ``carrier`` is set).
+
+        See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right`.
+        """
+        return self.scheme.is_differentiable_in_form and self._carrier is None
 
     def linearization_lift(self, X: Form, alpha: Form) -> Form:
         """``apply(X, alpha)`` minus ``linearization(X, alpha)`` applied to ``alpha``: the constant part.
@@ -2624,8 +2666,11 @@ class LieDerivative(NonlinearOperator):
 
     Mirror of :cpp:class:`declib::LieDerivative`. Works with the centered,
     upwind, WENO3 and WENO5 reconstructions; with WENO it is nonlinear in
-    :math:`\\alpha`. :meth:`jacobian` is the Picard linearization (the
-    reconstruction frozen at :math:`\\alpha`), exact for centered and upwind.
+    :math:`\\alpha`. :meth:`jacobian` is the exact Jacobian when
+    :attr:`has_exact_jacobian` (centered, upwind, and schemes that are
+    differentiable in the form, :attr:`ExtrusionScheme.is_differentiable_in_form`),
+    and the Picard linearization (the reconstruction frozen at :math:`\\alpha`)
+    otherwise; :meth:`approximate_jacobian` is always the Picard linearization.
     ``X`` is held by reference, as for :class:`InteriorProduct`.
 
     Bundle-valued forms use the global Cartesian frame: trivial bundles are
@@ -2728,19 +2773,25 @@ class LieDerivative(NonlinearOperator):
         self._impl.apply(x._impl, y._impl)
 
     def jacobian(self, x: Form) -> LinearOperator:
-        """The Picard linearization at ``x``; follows later changes of ``x``."""
+        """The exact Jacobian at ``x`` if :attr:`has_exact_jacobian`, else the Picard linearization.
+
+        Follows later changes of ``x``.
+        """
         return _Wrapped(self.domain, self.range, self._impl.jacobian(x._impl))
 
     @property
     def has_exact_jacobian(self) -> bool:
-        """``True`` for the centered and upwind schemes, ``False`` for WENO (Picard).
+        """Whether :meth:`jacobian` is exact.
 
-        With an advected density only the centered scheme has an exact Jacobian.
+        ``True`` for the centered and upwind schemes and for schemes that are
+        differentiable in the form (:attr:`ExtrusionScheme.is_differentiable_in_form`)
+        without a ``carrier`` or ``fiber="adjoint"``; with an advected density only the
+        centered scheme has an exact Jacobian. A ``reference`` does not change it.
         """
         return self._impl.has_exact_jacobian()
 
     def approximate_jacobian(self, x: Form) -> LinearOperator:
-        """The Picard linearization at ``x`` (the same as :meth:`jacobian`)."""
+        """The Picard linearization at ``x`` (reconstruction frozen at ``x``), also when :meth:`jacobian` is exact."""
         return _Wrapped(self.domain, self.range, self._impl.approximate_jacobian(x._impl))
 
     def vector_field_jacobian(self, x: Form) -> LinearOperator:
@@ -2754,11 +2805,11 @@ class LieDerivative(NonlinearOperator):
         return _Wrapped(self._X.space, self.range, self._impl.vector_field_jacobian(x._impl))
 
     def apply_jacobian(self, x: Form, v: Form, y: Form) -> None:
-        """:math:`y = DL_X(x)\\, v` with the Picard linearization."""
+        """:math:`y = DL_X(x)\\, v` with :meth:`jacobian` (exact or Picard)."""
         self._impl.apply_jacobian(x._impl, v._impl, y._impl)
 
     def apply_jacobian_transpose(self, x: Form, w: Form, z: Form) -> None:
-        """:math:`z = DL_X(x)^T w` with the Picard linearization, matrix-free."""
+        """:math:`z = DL_X(x)^T w` with :meth:`jacobian` (exact or Picard), matrix-free."""
         self._impl.apply_jacobian_transpose(x._impl, w._impl, z._impl)
 
     @property

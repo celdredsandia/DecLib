@@ -169,7 +169,11 @@ Implemented and tested on CPU (OpenMP backend):
   after any of those rules up to order 6, its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
-  (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
+  (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
+  differentiable rules on pencils (fixed epsilon, smooth TENO cutoff;
+  forward-mode differentiation of the reconstruction,
+  `InteriorProduct::derivative_in_form`) and the Picard linearization
+  otherwise;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
   or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5

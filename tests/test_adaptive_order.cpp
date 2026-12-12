@@ -259,9 +259,10 @@ TEST(AdaptiveOrder, MultiResolutionIndicators)
 
 TEST(AdaptiveOrder, Contract)
 {
-    // Frozen linearizations and Picard Jacobians of the Lie derivative keep
-    // the linear-operator contract (adjoint, assembly, transposes) on every
-    // grid kind.
+    // Frozen linearizations and the Jacobians of the Lie derivative (Picard,
+    // exact for the order-7 rules with their fixed epsilon) keep the
+    // linear-operator contract (adjoint, assembly, transposes) on every grid
+    // kind.
     for (const auto& [periodic, layout] : test::grid_kinds) {
         const auto M = test::make_manifold(2, cells(2), periodic, GridMapping::straight_on_primal(), 1,
                                            PETSC_COMM_WORLD, 4, layout);
@@ -274,8 +275,13 @@ TEST(AdaptiveOrder, Contract)
             for (const Variant& v : variants) {
                 test::check_linear_contract(InteriorProduct::create(XS, V, scheme_of(v, false, 6))->linearization(X, a),
                                             what + " linearization " + scheme_of(v)->name());
+                // The order-7 rules have a fixed epsilon, so their Jacobians are exact; the tau
+                // of Z and Z+ has kinks that steps of 1e-2 on random data straddle.
+                test::ContractOptions o;
+                if (v.order == 7 && (v.weights == WenoWeights::Z || v.weights == WenoWeights::ZPlus))
+                    o.taylor_step = 1e-4;
                 test::check_nonlinear_contract(*LieDerivative::create(X, V, scheme_of(v, v.order == 7)), a,
-                                               what + " Lie derivative " + scheme_of(v)->name());
+                                               what + " Lie derivative " + scheme_of(v)->name(), o);
             }
         }
     }

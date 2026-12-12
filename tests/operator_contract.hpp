@@ -19,6 +19,10 @@ struct ContractOptions {
     Real tol = 1e-11;      ///< Relative tolerance of the agreement checks.
     bool pairing = true;   ///< Check the pairing adjoint too.
     bool assembled = true; ///< The operator can be assembled (false for Krylov inverses).
+    /// First step h of the Taylor test of exact Jacobians (then halved six times). Smaller for operators
+    /// that are smooth only between kinks (the |.| in the tau of the Z-type WENO weights), which larger
+    /// random steps straddle.
+    Real taylor_step = 1e-2;
 };
 
 namespace detail {
@@ -162,7 +166,7 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
     F.apply(x, f0);
     Real prev = -1;
     int quadratic = 0;
-    for (Real h = 1e-2; h > 1e-4; h /= 2) {
+    for (Real h = o.taylor_step; h > o.taylor_step / 100; h /= 2) {
         Form xp = x.copy();
         xp.axpy(h, v);
         Form fp = F.range()->zeros();

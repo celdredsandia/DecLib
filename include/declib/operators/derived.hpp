@@ -410,19 +410,25 @@ struct LieOptions {
  * Since both terms use the same interior product,
  * \f$d\, L_X = L_X\, d\f$ holds exactly for every scheme.
  *
- * jacobian() is the Picard linearization: the reconstruction frozen at
- * \f$\alpha\f$ in both terms,
+ * jacobian() is the exact Jacobian
+ * \f$\beta \mapsto d\, \partial_\alpha i_X \beta + \partial_{d\alpha} i_X\, d\beta\f$
+ * (InteriorProduct::derivative_in_form() in both terms) when the scheme is
+ * differentiable in the form (InteriorScheme::is_differentiable_in_form():
+ * centered, upwind, and on pencils the WENO, smooth-cutoff TENO and
+ * adaptive-order families with a fixed epsilon), so that Newton's method
+ * converges quadratically. Otherwise it is the Picard linearization: the
+ * reconstruction frozen at \f$\alpha\f$ in both terms,
  * \f$\beta \mapsto d\, i_X^{(\alpha)} \beta + i_X^{(d\alpha)} d\beta\f$, built from
- * InteriorProduct::linearization(). Without inflow data, applied to \f$\alpha\f$ itself it gives
- * exactly \f$L_X \alpha\f$. It is the exact Jacobian for the centered and
- * upwind reconstructions; for WENO it leaves out the derivative of the
- * weights, so Newton's method with it converges like a Picard iteration.
+ * InteriorProduct::linearization(); without inflow data, applied to \f$\alpha\f$ itself it gives
+ * exactly \f$L_X \alpha\f$. It leaves out the derivative of the weights, so
+ * Newton's method with it converges like a Picard iteration.
  *
  * The operator is a ComposedOperator (composed()) with \f$\alpha\f$ as
  * argument and \f$X\f$ as parameter; jacobian() is its Jacobian with
- * Linearization::Exact for the centered and upwind reconstructions and
+ * Linearization::Exact when has_exact_jacobian() (the interior products
+ * enter through InteriorProduct::exact_jacobian_right()) and
  * Linearization::Approximate (InteriorProduct::approximate_jacobian_right(),
- * which is InteriorProduct::linearization()) for WENO.
+ * which is InteriorProduct::linearization()) otherwise.
  * apply_jacobian() and apply_jacobian_transpose() are its forward and
  * reverse sweeps. For forms hosted on the dual complex of a grid with a
  * non-periodic axis each of the two terms is one node, which adds the
@@ -521,9 +527,8 @@ struct LieOptions {
  * \f$L_X \alpha = d\bigl(\sigma_{\mathrm{ref},f}\, i_X^s \rho + i_X^s(\alpha - \sigma_{\mathrm{ref}}\rho)\bigr)\f$,
  * and with supplied faces the reference's part uses ReferenceState::face_values. \f$d\alpha_{\mathrm{ref}}\f$ is recomputed by apply()
  * and the Jacobian methods when the reference changes. jacobian() is the
- * linear part (the weights frozen at the deviation), which is exact for the
- * centered and upwind reconstructions; composed() then uses
- * Linearization::Approximate.
+ * derivative at the deviation for differentiable schemes (exact), else the
+ * linear part with the weights frozen at the deviation.
  *
  * Holds @p X by reference: later changes of @p X are seen by apply() and by
  * Jacobians.
@@ -575,12 +580,17 @@ public:
     [[nodiscard]] const SpacePtr& range() const noexcept override;
     void apply(const Form& alpha, Form& y) const override;
 
-    /// @brief The Picard linearization at @p alpha, see above. Holds @p alpha by reference.
+    /// @brief The exact Jacobian, or the Picard linearization, at @p alpha, see above. Holds @p alpha by reference.
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
-    /// @brief True for the centered and upwind reconstructions, false for WENO (jacobian() is then Picard); with an
-    ///        advected density true for the centered reconstruction only. A reference state does not change it,
-    ///        unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio reference): false.
+    /// @brief True when the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form()) and
+    ///        no mixing ratio is set, without the adjoint fiber term for nonlinear schemes (jacobian() is otherwise
+    ///        Picard); with an advected density true for the centered reconstruction only. A reference state does
+    ///        not change it, unless a limiter reads it (FaceBound with an offset reference, bounds of a ratio
+    ///        reference): false.
     [[nodiscard]] bool has_exact_jacobian() const noexcept override;
+    /// @brief The Picard linearization at @p alpha (reconstruction frozen at @p alpha), also when jacobian() is
+    ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
+    [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;
 
     /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().
     void apply_jacobian(const Form& alpha, const Form& v, Form& y) const override;
