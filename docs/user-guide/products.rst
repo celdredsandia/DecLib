@@ -2954,6 +2954,108 @@ reference); local bounds cost 2 to 11%.
    iS = dl.InteriorProduct(F, H, pos, carrier=rho, lower=0.0, upper=2.5, reference=S_ref,
                            reference_carrier=rho_ref)
 
+Choosing a reference
+~~~~~~~~~~~~~~~~~~~~
+
+The well-balanced study (``tools/studies/well-balanced-weno/``,
+``FINDINGS.md``, driver ``tests/well_balanced_study.cpp``) ran every
+reference option on shallow water, thermal shallow water, hydrostatic
+columns, a near-dry shore, bounded ratios, mapped grids and block
+stencils. Its runs predate the defaults of `Defaults`_: "WENO5" there is
+Jiang–Shu with the domain-mean epsilon, and the Z weights with the fixed
+epsilon are named as such. Recommendations by situation:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 30 48
+
+   * - Situation
+     - Use
+     - Measured
+   * - Rest state with one density (lake at rest in the velocity form,
+       isothermal or isentropic column, uniform ratio)
+     - No reference; build the cells as a discrete equilibrium (centre
+       values and the star from 0-forms, `Reference states`_)
+     - Steady to round-off (:math:`10^{-13}` or less) for every rule with
+       or without a reference; the de Rham map of the continuous state is off by
+       :math:`O(h^2)` for every rule, the centered one included (3.8e-2,
+       9.9e-3, 2.5e-3 at 50, 100, 200 cells). An offset reference still
+       lowers the error of a pulse over a step or a rough bottom (by 25 %
+       at 200 cells), where the background's upwind face values are
+       :math:`O(1)` wrong at the bottom's edges.
+   * - Stratified rest state (thermal lakes with varying buoyancy,
+       hydrostatic atmospheres)
+     - Ratio reference with supplied secant face ratios
+       :math:`-dB_h / dB_S` (`Ratio references and supplied faces`_,
+       ``examples/hydrostatic_balance``)
+     - Round-off (:math:`10^{-14}` to :math:`10^{-17}`) for every rule and
+       resolution, from de Rham cells too except on isothermal columns;
+       a pulse over thermal lake c is 18 times more accurate at 200 cells.
+       A centered ratio reference leaves a second-order residual, the same
+       for every rule, and is worse than WENO5 alone on a stable column
+       (6.9e-6 against 2.0e-6 at 50 cells).
+   * - Perturbation moving over a smooth reference with a high-order rule
+     - ``ReferenceState::face_order`` 6, or at least the rule's order
+       (pencils)
+     - Face order 2 caps every rule at second order (1.2e-3 at 256 cells
+       for every rule, 300 times WENO5 without a reference); order 4
+       restores WENO5, order 6 gives the errors without a reference up to
+       WENO7-Z. The default stays 2.
+   * - Shore, near-dry or near-vacuum density
+     - ``FaceBound::Positive`` with the offset reference :math:`-b` (the
+       hydrostatic reconstruction)
+     - Depth nonnegative to round-off for every rule and stencil, lake at
+       rest kept to :math:`10^{-13}`. Without the bound every upwind-biased
+       rule goes negative, and a reference makes it worse: WENO5 with a
+       reference blows up on the 1D shore, and the limited and upwind
+       blocks go negative too.
+   * - Bounded ratio over a reference (tracer, entropy)
+     - A ratio reference with finite ``RatioBounds``: ``Local`` near a
+       vacuum edge of the carrier, ``Relaxed`` or ``Global`` elsewhere;
+       a time step within the bounds' condition
+       :math:`(1 + c)\, \kappa\, \Delta t \sum u^+ |f| \le |c|`
+     - Bounds kept to round-off on every stencil (the unbounded reference
+       leaves them by up to 115 next to a near-vacuum edge). Local bounds
+       match the mixing ratio's accuracy; relaxed and global bounds keep
+       the unbounded reference's accuracy (5 to 8 % better than the mixing
+       ratio in 1D, best with WENO5-Z and the fixed epsilon) and need the
+       time step: at 0.2 per axis in 2D they failed on pencils and blocks
+       alike, the condition allows 0.125.
+   * - Mapped or terrain-following grids
+     - ``ExtrusionOptions::geometric_carrier`` for scalar :math:`n`-forms
+       (needed by supplied offset faces and offset-reference bounds there)
+     - Uniform states kept to round-off by every rule and stencil (without
+       it up to 1e-2 on the terrain grid at 64 cells); transport 3 to 6
+       times more accurate for upwind, TENO6 and PPM, 5 to 20 % less for
+       WENO3 and WENO5. The secant ratio reference balances an atmosphere
+       at rest over a mountain to round-off with or without it.
+   * - Implicit time stepping
+     - A differentiable rule with an offset or unbounded ratio reference
+       and the exact Jacobian (`Exact Jacobians`_)
+     - Newton 2.3 to 8 iterations per step against Picard's 3.2 to 24.5
+       (Picard fails steps from CFL 4); the reference itself cuts Picard's
+       iterations by 10 to 39 %. Limiters that read the reference keep the
+       Picard Jacobian.
+   * - Block stencils
+     - The same options as on pencils (centered faces of order 2 only)
+     - Bounds and positivity as on pencils; ``Directional`` and
+       ``Sector`` within 1 to 4 % of ``Block`` with the WENO5 preset;
+       WENO5-Z with the fixed epsilon on ``Block`` is 19 % more accurate
+       with the reference at a dry shore.
+
+Cost: an offset reference on a scalar :math:`n`-form on pencils runs in
+one kernel pass (``ReferenceState::single_pass``, 1.00 to 1.11 times the
+plain apply); the other cases compose two interior products (1.7 to 2.1
+times), and a ratio reference costs 2.0 times the plain apply (1.2 times
+a limited mixing ratio).
+
+What a reference does not do: moving equilibria (moving water,
+geostrophic balance) involve the kinetic energy and potential vorticity
+operators and are not balanced by a reconstruction; partially dry cells
+(a shoreline inside a cell) are left to the model; forms with cut cells,
+the adjoint fiber term and limiters on degrees below :math:`n` keep the
+restrictions listed in ``TODO.md``.
+
 Exact adjoint
 ~~~~~~~~~~~~~
 

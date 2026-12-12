@@ -601,3 +601,43 @@ Recommendation: on block stencils use the reference limiters as on pencils
 (`FaceBound::Positive` with an offset reference at a shore, bounded ratio
 references with local bounds for near-vacuum carriers), at a time step
 within the bounds' CFL condition, which counts every outflow face.
+
+## 8. Conclusions
+
+The recommendations by situation, with the numbers behind them, are in
+the user guide (`docs/user-guide/products.rst`, "Choosing a reference").
+In short:
+
+- **Balance comes from the face values only where the rest state has two
+  varying densities.** One-density rest states (lakes at rest in the
+  velocity form, isothermal and isentropic columns, uniform ratios) are
+  steady to round-off for every rule once the cells are a discrete
+  equilibrium (centre values and the star from 0-forms); the de Rham map
+  of a continuous rest state is not one, for any rule (sections 1, 2).
+  That is GEMINA-DEC's lake a.
+- **Stratified rest states need the supplied secant ratio**
+  `-dB_h / dB_S`: round-off for every rule, resolution and stencil, from
+  de Rham cells too except isothermal columns, and an 18 times smaller
+  pulse error over thermal lake c (sections 2, 5.2). A centered ratio
+  reference only moves the residual to the centered scheme's second order
+  (lakes b and c of GEMINA-DEC: b exact, c second order).
+- **A reference in motion needs centered faces of the rule's order**:
+  face order 2 caps every rule at second order; 6 gives back the errors
+  without a reference (section 3). The default stays 2, as decided for
+  the plan (N.3).
+- **Limiters must read the reference.** A reference without the bound is
+  worse than no reference at a dry shore (WENO5 blows up; even upwind and
+  limited blocks go negative); with `FaceBound::Positive` and bounded
+  ratio references the depth and the ratio stay in bounds to round-off on
+  pencils and blocks, at the bounds' CFL condition (sections 4, 7).
+- **On mapped grids the geometric carrier** keeps uniform states for every
+  rule and improves the low-order and TENO6 transport (section 5.1).
+- **Cost and Jacobians are not an obstacle**: one kernel pass for offset
+  references on scalar n-forms (1.00 to 1.11 times plain), 2.0 times for
+  ratio references; Newton with the exact Jacobian converges as without a
+  reference, and the reference makes Picard faster (section 6).
+
+The runs predate the extrusion plan's new defaults (Z weights,
+`EpsilonScale::Auto`): "WENO5" in these tables is Jiang–Shu with the
+domain-mean epsilon, as the scripts' specs then meant. Rerunning a script
+now runs the new preset under the same name.

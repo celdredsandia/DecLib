@@ -244,7 +244,8 @@ Implemented and tested on CPU (OpenMP backend):
   terrain-following grid. An offset reference on scalar `n`-forms runs in
   one kernel pass (`ReferenceState::single_pass`: the cost of the plain
   rule), and the differentiable rules keep their exact Jacobians with
-  offset references and unbounded ratio references.
+  offset references and unbounded ratio references. The user guide's
+  "Choosing a reference" gives the measured recommendations by situation.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
