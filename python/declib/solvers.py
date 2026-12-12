@@ -579,6 +579,35 @@ class NonlinearSolveResult:
     """Krylov iterations over all of them."""
     residual_norm: float
     """Final residual norm."""
+    rejected_steps: int = 0
+    """Anderson mixes that the step check rejected (:attr:`AndersonOptions.admissible`)."""
+
+
+@dataclasses.dataclass
+class AndersonOptions:
+    """The safeguarded Anderson iteration of :class:`NonlinearSolver`; mirror of :cpp:struct:`declib::AndersonOptions`.
+
+    Type-II Anderson mixing of the plain steps :math:`x - \\beta F(x)` over
+    the last ``depth`` differences, in the least-squares norm with diagonal
+    ``weights``. ``admissible(x)`` sees each mixed iterate (a
+    :class:`~declib.forms.MultiForm` view, valid during the call) before the
+    residual is evaluated there; a rejected mix is replaced by the plain
+    step. With ``finish_with_update`` the solution is the plain step of the
+    last iterate.
+    """
+
+    depth: int = 0
+    """Differences kept; 0 leaves the ``SNES`` to PETSc."""
+    damping: float = 1.0
+    """:math:`\\beta`."""
+    delay: int = 0
+    """Plain steps before the first mix."""
+    finish_with_update: bool = False
+    """End with a plain step from the last iterate."""
+    weights: MultiForm | None = None
+    """Diagonal weights of the least-squares norm, read at every step (``None``: Euclidean)."""
+    admissible: object = None
+    """The step check, ``admissible(x) -> bool`` (``None``: every mix is kept)."""
 
 
 class NonlinearSolver:
@@ -611,13 +640,27 @@ class NonlinearSolver:
         Matrix type, as for :class:`LinearSolver`.
     field_splits : list of list of str, optional
         Groups of components for the field split, as for :class:`LinearSolver`.
+    anderson : AndersonOptions, optional
+        With a positive depth, the safeguarded Anderson iteration instead of
+        the ``SNES`` type.
     """
 
     def __init__(self, comm=None, prefix: str = "", rtol: float = 1e-8, atol: float = 1e-50, stol: float = 1e-8,
                  max_it: int = 50, linear_rtol: float = 0.0, throw_on_divergence: bool = True,
-                 essential_conditions: bool = True, mat_type: str = "", field_splits=None):
+                 essential_conditions: bool = True, mat_type: str = "", field_splits=None,
+                 anderson: AndersonOptions | None = None):
+        a = anderson or AndersonOptions()
+        self._anderson = a
+        # The step check needs the problem's domain; a holder, not self, so the extension holds no cycle.
+        self._domain = domain = [None]
+        check = None
+        if a.admissible is not None:
+            def check(impl):
+                return bool(a.admissible(MultiForm._from_impl(domain[0], impl)))
         self._impl = _core.NonlinearSolver(comm, prefix, rtol, atol, stol, max_it, linear_rtol, throw_on_divergence,
-                                           essential_conditions, mat_type, _splits(field_splits))
+                                           essential_conditions, mat_type, _splits(field_splits), a.depth, a.damping,
+                                           a.delay, a.finish_with_update,
+                                           None if a.weights is None else a.weights._impl, check)
         self._problem = None
 
     @property
@@ -629,6 +672,7 @@ class NonlinearSolver:
     def problem(self, problem: NonlinearProblem) -> None:
         self._impl.set_problem(problem._impl)
         self._problem = problem
+        self._domain[0] = problem.domain
 
     @property
     def snes(self):

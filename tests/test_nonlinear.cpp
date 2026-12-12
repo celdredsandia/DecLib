@@ -589,3 +589,110 @@ TEST(NonlinearMultiForm, MultiFormOperatorsTakeForms)
     EXPECT_THROW(F2->apply(x, y), TypeError);
     EXPECT_THROW((void)F2->jacobian(x), TypeError);
 }
+
+namespace {
+
+// F(x) = h (L x + x + x^3) - b on periodic 0-forms: x - F(x) is a slowly
+// contracting fixed-point map (rate about 1 - h), which Anderson accelerates.
+struct SlowFixedPoint {
+    SpacePtr V;
+    Form ustar;
+    NonlinearProblemPtr problem;
+    static constexpr Real h = 1.0 / 600;
+
+    explicit SlowFixedPoint(int n)
+        : V(test::make_manifold(n, 8, true)->space(0, Orientation::Straight)),
+          ustar(test::from_components(V, [](std::span<const Real> p, std::span<Scalar> o) {
+              o[0] = 0.5 * std::sin(2 * test::pi * p[0]) + 0.2;
+          }))
+    {
+        const OpPtr L = hodge_laplacian(V);
+        const Expr x = Expr::argument(V, "x");
+        const auto F = ComposedOperator::create(h * ((*L)(x) + x + x * x * x), {x}, "slow");
+        problem = NonlinearProblem::create(F, (*F)(ustar));
+    }
+
+    NonlinearSolveResult solve(Form& u, AndersonOptions a, PetscInt max_it = 400) const
+    {
+        NonlinearSolver solver(PETSC_COMM_WORLD,
+                               {.rtol = 1e-10, .atol = 1e-13, .stol = 0, .max_it = max_it,
+                                .throw_on_divergence = false, .anderson = std::move(a)});
+        solver.set_problem(problem);
+        return solver.solve(u);
+    }
+};
+
+} // namespace
+
+TEST(Nonlinear, AndersonAcceleratesAFixedPointIteration)
+{
+    for (int n = 1; n <= 3; ++n) {
+        SCOPED_TRACE("n = " + std::to_string(n));
+        const SlowFixedPoint p(n);
+        // Plain steps (one difference, never mixed) stall far from the solution.
+        Form plain = p.V->zeros();
+        const auto rp = p.solve(plain, {.depth = 1, .delay = 1000}, 200);
+        EXPECT_FALSE(rp.converged);
+        EXPECT_EQ(rp.iterations, 200);
+        EXPECT_GT(test::diff_max(plain, p.ustar), 1e-2);
+        // Anderson(5) converges.
+        Form u = p.V->zeros();
+        const auto r = p.solve(u, {.depth = 5});
+        EXPECT_TRUE(r.converged) << r.iterations;
+        EXPECT_LT(r.iterations, 200);
+        EXPECT_EQ(r.rejected_steps, 0);
+        EXPECT_LT(test::diff_max(u, p.ustar), 1e-6);
+        // Uniform weights do not change the least-squares solution.
+        auto w = std::make_shared<MultiForm>(p.problem->domain());
+        VecSet(w->global_vec(), 2.0);
+        Form uw = p.V->zeros();
+        const auto rw = p.solve(uw, {.depth = 5, .weights = w});
+        EXPECT_EQ(rw.iterations, r.iterations);
+        EXPECT_LT(test::diff_max(uw, u), 1e-10);
+    }
+}
+
+TEST(Nonlinear, AndersonStepCheckFallsBackToThePlainStep)
+{
+    const SlowFixedPoint p(2);
+    Form plain = p.V->zeros();
+    const auto rp = p.solve(plain, {.depth = 3, .delay = 1000}, 30);
+    // A check that rejects every mix: the plain steps, with each mix counted.
+    int calls = 0;
+    Form u = p.V->zeros();
+    const auto r = p.solve(u,
+                           {.depth = 3, .delay = 2, .admissible = [&](const MultiForm& x) {
+                                EXPECT_EQ(x.size(), 1u);
+                                ++calls;
+                                return false;
+                            }},
+                           30);
+    EXPECT_EQ(r.iterations, rp.iterations);
+    EXPECT_EQ(test::diff_max(u, plain), 0);
+    EXPECT_EQ(r.rejected_steps, calls);
+    EXPECT_EQ(calls, 28); // steps 3 to 30 mix: after the delay of 2, with differences from step 2 on
+    // A check that bounds the iterate: every accepted mix satisfies it.
+    const Real bound = 0.7;
+    int rejected = 0;
+    Form v = p.V->zeros();
+    const auto rb = p.solve(v, {.depth = 5, .admissible = [&](const MultiForm& x) {
+                                   const bool ok = x[0].norm_max() <= bound;
+                                   rejected += ok ? 0 : 1;
+                                   return ok;
+                               }});
+    EXPECT_TRUE(rb.converged);
+    EXPECT_EQ(rb.rejected_steps, rejected);
+    // Finishing with a plain step returns x - F(x) of the last iterate.
+    Form f1 = p.V->zeros(), f2 = p.V->zeros();
+    const auto r1 = p.solve(f1, {.depth = 5});
+    const auto r2 = p.solve(f2, {.depth = 5, .finish_with_update = true});
+    EXPECT_EQ(r1.iterations, r2.iterations);
+    Form step = p.V->zeros();
+    MultiForm sv = MultiForm::view_of(p.problem->domain(), step.global_vec());
+    p.problem->residual(MultiForm::view_of(p.problem->domain(), f1.global_vec()), sv);
+    Form want = f1.copy();
+    want.axpy(-1, step);
+    EXPECT_LT(test::diff_max(f2, want), 1e-14);
+    EXPECT_THROW(NonlinearSolver(PETSC_COMM_WORLD, {.anderson = {.depth = -1}}), TypeError);
+    EXPECT_THROW(NonlinearSolver(PETSC_COMM_WORLD, {.anderson = {.depth = 2, .damping = 0}}), TypeError);
+}

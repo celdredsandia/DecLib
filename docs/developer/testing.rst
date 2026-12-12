@@ -1071,7 +1071,12 @@ machines with fewer cores.
    Newton–Krylov preconditioned with a Picard operator and with no
    linearization (``PCNONE``), a shifted stage equation, linear problems
    from linear and affine maps, Taylor remainders (second order for the
-   derivative, first for Picard), and the type errors.
+   derivative, first for Picard), and the type errors. The safeguarded
+   Anderson iteration: a slowly contracting fixed-point map in 1D–3D that
+   200 plain steps do not solve and Anderson(5) does, uniform weights that
+   change nothing, a step check that rejects every mix (the plain iterates
+   exactly, each rejection counted), a bounding check, the final plain step,
+   and invalid options.
 ``test_advection.cpp``
    Acceptance tests for the bilinear operators: the split advection operator is skew in the
    energy inner product, implicit midpoint conserves energy to round-off on

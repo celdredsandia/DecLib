@@ -717,3 +717,38 @@ def test_nonlinear_operator_from_functions_on_forms(exact):
         y = x.space.zeros()
         F.apply(x, y)
         assert diff(y[0], f) < 1e-13
+
+
+def test_safeguarded_anderson():
+    # x - F(x) with F = h (L x + x + x^3) - b contracts slowly; Anderson converges.
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    x = dl.Expr.argument(V, "x")
+    h = 1.0 / 600
+    F = dl.ComposedOperator(h * (L(x) + x + x * x * x), [x])
+    ustar = V.from_function(lambda *c: 0.5 * math.sin(2 * math.pi * c[0]) + 0.2)
+    problem = dl.NonlinearProblem(F, F(ustar))
+
+    def solve(anderson, max_it=400):
+        solver = dl.NonlinearSolver(rtol=1e-10, atol=1e-13, stol=0.0, max_it=max_it, throw_on_divergence=False,
+                                    anderson=anderson)
+        solver.problem = problem
+        u = V.zeros()
+        return solver.solve(u), u
+
+    plain, _ = solve(dl.AndersonOptions(depth=1, delay=1000), 200)
+    assert not plain.converged
+    r, u = solve(dl.AndersonOptions(depth=5))
+    assert r.converged and r.iterations < 200 and r.rejected_steps == 0
+    d = u.copy()
+    d -= ustar
+    assert d.norm("max") < 1e-6
+    seen = []
+
+    def check(xm):
+        seen.append(xm[0].norm("max"))
+        return False
+
+    r, _ = solve(dl.AndersonOptions(depth=3, delay=2, admissible=check), 30)
+    assert r.rejected_steps == len(seen) == 28
