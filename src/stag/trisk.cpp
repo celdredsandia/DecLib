@@ -8,6 +8,7 @@
 #include <tuple>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/form.hpp"
 #include "declib/geometry/mapped_geometry.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/stag/axis_grid.hpp"
@@ -63,10 +64,12 @@ TriskCoo trisk_r_coo(const FormSpace& t2, const FormSpace& s2, bool metric)
     return out;
 }
 
-std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s1, bool metric)
+std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s1, bool metric,
+                                         const std::vector<BoundaryRegion>& open_regions)
 {
     require_scalar(t1, "TriskW");
     const TriskGrid g(t1, metric, "TriskW");
+    const OpenFaces open(g, open_regions, "TriskW");
     const stag::detail::GlobalIndex rg(s1.dm()), cg(t1.dm());
     std::vector<TriskWEntry> out;
     for (unsigned A = 1; A <= 2; ++A) {
@@ -90,9 +93,10 @@ std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s
                     for (int b = 0; b < 4; ++b) {
                         if (b == ka) continue;
                         const Cell& e = t.spokes[b];
-                        // Fluxes: dofs in the domain; under mapping I none through walls.
+                        // Fluxes: dofs in the domain; under mapping I none through
+                        // walls, except open ones.
                         if (!g.present(e)) continue;
-                        if (!g.mapping2() && g.wall_edge(e)) continue;
+                        if (!g.mapping2() && g.wall_edge(e) && !open.edge(g, e)) continue;
                         const Real v = w_column(t, R, b)[ka];
                         if (v == 0) continue;
                         out.push_back(TriskWEntry{a, e, ri, global(cg, g, e), v});
@@ -103,10 +107,10 @@ std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s
     return out;
 }
 
-TriskCoo trisk_w_coo(const FormSpace& t1, const FormSpace& s1, bool metric)
+TriskCoo trisk_w_coo(const FormSpace& t1, const FormSpace& s1, bool metric, const std::vector<BoundaryRegion>& open)
 {
     TriskCoo out;
-    for (const TriskWEntry& e : trisk_w_entries(t1, s1, metric)) {
+    for (const TriskWEntry& e : trisk_w_entries(t1, s1, metric, open)) {
         out.ri.push_back(e.ri);
         out.ci.push_back(e.ci);
         out.v.push_back(e.v);
@@ -282,6 +286,134 @@ Vec trisk_cell_measures(const FormSpace& v2)
     DECLIB_PETSC(DMLocalToGlobal(dm, loc, INSERT_VALUES, out));
     DECLIB_PETSC(VecDestroy(&loc));
     return out;
+}
+
+void require_open_supported(const FormSpace& V, const std::vector<BoundaryRegion>& open, const char* who)
+{
+    if (open.empty()) return;
+    const TriskGrid g(V, false, who);
+    (void)OpenFaces(g, open, who);
+}
+
+std::vector<TriskSlotEntry> trisk_w_slot_entries(const FormSpace& t1, const FormSpace& s1, bool metric,
+                                                 const std::vector<BoundaryRegion>& open_regions, bool by_vertex)
+{
+    std::vector<TriskSlotEntry> out;
+    if (open_regions.empty()) return out;
+    const TriskGrid g(t1, metric, "TriskW");
+    const OpenFaces open(g, open_regions, "TriskW");
+    if (!g.mapping2() || !open.any()) return out;
+    // The outward spoke of a vertex on face (axis, side) (spokes: +x, +y, -x, -y).
+    const auto outward_spoke = [](int axis, int side) { return axis == 0 ? (side == 1 ? 0 : 2) : (side == 1 ? 1 : 3); };
+    // The entry of wall edge a (spoke ka of the twisted cell t of vertex v)
+    // in the slot of spoke b.
+    const auto entry = [&](const Cell& a, const TwistedCell& t, int ka, int b, int axis, int side) {
+        int corner = -1, inc = 0;
+        if (ka == (b + 1) % 4) {
+            corner = (b + 1) % 4;
+            inc = t.ds[corner][0];
+        } else if (ka == (b + 3) % 4) {
+            corner = (b + 2) % 4;
+            inc = t.ds[corner][1];
+        } else {
+            throw Error("TriskW: wall edge is not next to the outward spoke (internal error)");
+        }
+        if (!g.present(t.corners[corner]) || inc == 0)
+            throw Error("TriskW: wall edge without an inner cell (internal error)");
+        const Real r = r_weight(g, t, corner);
+        TriskSlotEntry e;
+        e.row = a;
+        e.slot = t.spokes[b];
+        e.vertex = t.cell;
+        e.axis = axis;
+        e.side = side;
+        e.outward = t.dt[b];
+        e.inc = inc;
+        e.r = r;
+        e.v = t.dt[b] * r / inc;
+        out.push_back(e);
+    };
+    if (!by_vertex) {
+        for (unsigned A = 1; A <= 2; ++A) {
+            const auto box = stag::detail::owned_cells(s1.dm(), A);
+            for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                    const Cell a{A, i, j};
+                    if (!open.edge(g, a)) continue;
+                    const int axis = A == 1u ? 1 : 0;
+                    const int side = (A == 1u ? j : i) == 0 ? 0 : 1;
+                    const int b = outward_spoke(axis, side);
+                    for (const Cell& v : edge_vertices(a)) {
+                        const TwistedCell t = twisted_cell(g, v);
+                        int ka = -1;
+                        for (int k = 0; k < 4; ++k)
+                            if (g.same(t.spokes[k], a)) ka = k;
+                        if (ka < 0) throw Error("TriskW: spoke not found (internal error)");
+                        entry(a, t, ka, b, axis, side);
+                    }
+                }
+        }
+        return out;
+    }
+    // By owned boundary vertex: every slot of the vertex with all its rows.
+    const auto box = stag::detail::owned_cells(t1.dm(), 0u);
+    for (int j = box.lo[1]; j < box.hi[1]; ++j)
+        for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+            const Cell v{0u, i, j};
+            const TwistedCell t = twisted_cell(g, v);
+            for (int axis = 0; axis < 2; ++axis)
+                for (int side = 0; side < 2; ++side) {
+                    if (!open.face(axis, side)) continue;
+                    if ((axis == 0 ? i : j) != (side == 1 ? g.N(axis) : 0)) continue;
+                    const int b = outward_spoke(axis, side);
+                    for (int ka : {(b + 1) % 4, (b + 3) % 4})
+                        if (g.present(t.spokes[ka])) entry(t.spokes[ka], t, ka, b, axis, side);
+                }
+        }
+    return out;
+}
+
+bool trisk_has_slots(const FormSpace& t1, const std::vector<BoundaryRegion>& open)
+{
+    if (open.empty()) return false;
+    const TriskGrid g(t1, false, "TriskW");
+    return g.mapping2() && OpenFaces(g, open, "TriskW").any();
+}
+
+TriskSlotLift trisk_slot_lift(const FormSpace& t1, const FormSpace& s1, const std::vector<TriskSlotEntry>& entries)
+{
+    TriskSlotLift out;
+    if (entries.empty()) return out;
+    const auto slay = stag::detail::local_layout(s1.dm());
+    const auto tlay = stag::detail::local_layout(t1.dm());
+    const auto ss = stag::detail::slots_of(s1.dm(), 2);
+    const auto ts = stag::detail::slots_of(t1.dm(), 2);
+    for (const TriskSlotEntry& e : entries) {
+        out.row.push_back(slay.index(e.row.i, e.row.j, 0, ss.s[stag::detail::stratum_index(e.row.axes, 2)][0]));
+        out.col.push_back(tlay.index(e.slot.i, e.slot.j, 0, ts.s[stag::detail::stratum_index(e.slot.axes, 2)][0]));
+        out.w.push_back(e.v);
+    }
+    return out;
+}
+
+void add_slot_lift(const FormSpace& s1, const std::vector<int>& row, const std::vector<int>& col,
+                   const std::vector<Real>& w, const Form& x, Vec y, const std::vector<PetscScalar>* coef)
+{
+    DM dm = s1.dm();
+    Vec loc;
+    DECLIB_PETSC(DMGetLocalVector(dm, &loc));
+    DECLIB_PETSC(VecSet(loc, 0));
+    PetscScalar* a;
+    const PetscScalar* xa;
+    Vec xl = x.local_vec();
+    DECLIB_PETSC(VecGetArray(loc, &a));
+    DECLIB_PETSC(VecGetArrayRead(xl, &xa));
+    for (std::size_t k = 0; k < w.size(); ++k)
+        a[row[k]] += w[k] * (coef ? (*coef)[k] : PetscScalar(1)) * xa[col[k]];
+    DECLIB_PETSC(VecRestoreArrayRead(xl, &xa));
+    DECLIB_PETSC(VecRestoreArray(loc, &a));
+    DECLIB_PETSC(DMLocalToGlobal(dm, loc, ADD_VALUES, y));
+    DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
 }
 
 Mat assemble_trisk(DM ydm, DM xdm, const TriskCoo& coo, MatType type)

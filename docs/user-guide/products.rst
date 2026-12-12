@@ -686,6 +686,150 @@ against finite differences (``tests/test_trisk_closure.cpp``).
    ubt = closure.wall_circulation_tendency(B)
    ut = -(QF + r.pairing_adjoint()(d0(B)))
 
+**Open boundaries with** ``twisted_on_primal``. Faces listed as open (each
+a ``BoundaryRegion::face`` or ``BoundaryRegion::all``; periodic axes and
+labels throw a ``TypeError``) carry flux: the half dual edges that cross
+them hold a prognostic velocity and the primal wall edges a flux
+:math:`\tilde F_w`. Pass the same faces to ``TriskW::create(T1, weights,
+open)``, ``TriskQOptions::open`` and ``TriskWallClosure::create(S1, star,
+open)``. W reads the open wall edges like interior edges (Thuburn's cell
+rule over interior and open edges together); its rows on the closed wall
+edges of a corner cell read the open edges of that cell, and its rows on
+the extended boundary dual edges hold :math:`\pm 1/2` for each open edge at
+the boundary vertex. These weights are the unique local ones with
+:math:`W = -W^T` and exact budgets, and the interior weights do not change.
+
+On the open edges :math:`B_w` is boundary data, the port variable: set it
+in the natural data of :math:`B` (``Form::set_boundary_values``) or with
+``set_radiation_bernoulli(F, g, H, B)`` before ``set_wall_bernoulli``,
+which keeps it. The open form of ``wall_circulation_tendency(B, q, F,
+q_in)`` adds the PV flux of the open edges: each sends
+:math:`-q_w F^{out}_w / 2` into the vorticity of the dual cells of its two
+ends, where :math:`F^{out}_w` is the outward flux and :math:`q_w` the mean
+of the inflow data ``q_in`` at the two ends where the flux enters and of
+:math:`\tilde q` where it leaves. Then, exactly,
+
+.. math::
+
+   \partial_t \sum \tilde h = -\sum_w F^{out}_w, \qquad
+   \partial_t E = -\sum_w B_w F^{out}_w, \qquad
+   \partial_t \sum du = -\sum_w q_w F^{out}_w,
+
+and :math:`\tilde q = 1` stays 1 on every dual cell with inflow data 1.
+The radiation (Flather-type) condition
+:math:`B_w = gH + F^{out}_w / \lambda_w`, :math:`\lambda_w = |w|\sqrt{gH}/g`,
+lets an outgoing long wave leave without reflection at normal incidence and
+gives :math:`\partial_t (E - gH \sum \tilde h) = -\sum_w (F^{out}_w)^2 / \lambda_w \le 0`.
+In the study behind it (``tools/studies/trisk-open-boundaries``) a Kelvin
+wave leaving a channel leaves :math:`3 \cdot 10^{-5}` of its energy behind
+at 32 cells per unit length, and an obliquely incident hump reflects
+:math:`6 \cdot 10^{-4}`. ``tests/test_trisk_open.cpp`` checks the
+antisymmetry, the three budgets, PV compatibility and the radiation
+inequality on channels, boxes, corners, all-open boxes and stretched grids.
+
+.. code-block:: cpp
+
+   std::vector<BoundaryRegion> open{BoundaryRegion::face(0, Side::High)};
+   auto W = TriskW::create(T1, TriskWeights::Metric, open);
+   TriskQOptions qo;
+   qo.open = open;
+   auto Q = TriskQ::create(T1, qo);
+   auto closure = TriskWallClosure::create(S1, MF->star(), open);
+   closure->set_radiation_bernoulli(F, g, H, B);      // B_w on the open edges
+   closure->set_wall_bernoulli(QF, B);                // closed walls, keeps the open data
+   Form ubt = closure->wall_circulation_tendency(B, q, F, q_in);
+
+.. code-block:: python
+
+   open_ = [dl.BoundaryRegion.face(0, dl.Side.HIGH)]
+   W, Q = dl.TriskW(T1, open=open_), dl.TriskQ(T1, open=open_)
+   closure = dl.TriskWallClosure(S1, MF.star(), open=open_)
+   closure.set_radiation_bernoulli(F, g, H, B)
+   closure.set_wall_bernoulli(QF, B)
+   ubt = closure.wall_circulation_tendency(B, q, F, q_in)
+
+**Open boundaries with** ``straight_on_primal``. The depth lives on the
+dual cells of the primal vertices and every primal edge, the wall edges
+included, carries a dynamic velocity. The half (or quarter) dual cell of a
+boundary vertex :math:`v` on an open face :math:`f` exchanges mass through
+its extended boundary dual edge in :math:`f`, the *slot* :math:`(v, f)`,
+whose flux :math:`F_b` is natural data of :math:`\tilde F` (one value per
+slot; a vertex on two open faces has two). The twisted :math:`d` reads
+them, so :math:`\partial_t \tilde h = -d\tilde F` needs nothing more.
+``TriskW::create(T1, weights, open)`` and ``TriskQOptions::open`` read
+them through the slot columns
+
+.. math::
+
+   W_{e, (v, f)} = D_T[v, (v, f)]\; R_{c(e), v} / D_S[c(e), e]
+
+on the wall edges :math:`e` of :math:`f` at :math:`v`, with :math:`c(e)`
+the cell next to :math:`e`: the unique local weights that keep PV
+compatibility with the slot fluxes. The interior weights do not change.
+The slot columns act on natural data, so they are part of the action (an
+affine lift) and not of assembled matrices. In Q the slot column of row
+:math:`e` takes the boundary data :math:`q_e` of :math:`\tilde q` at the
+midpoint of :math:`e` as its coefficient.
+
+:cpp:class:`declib::TriskOpenBoundary` closes the equations:
+``set_open_pv(F, q_in, q)`` writes :math:`q_e` (the inflow data ``q_in``
+where the flux enters, the value of the cell next to :math:`e` where it
+leaves), ``set_radiation_flux(B, q, g, H, F)`` writes the slot fluxes of
+the radiation condition, and ``outward_flux``, ``energy_flux`` and
+``pv_flux`` give the boundary terms. With the boundary Bernoulli values
+:math:`B^*_b = B_v + \sum_e s_e (R_{c(e), v} / D_S[c(e), e])\, q_e \tilde F_e`
+(:math:`s_e` the sign of the topological pairing on :math:`e`) and :math:`\bar q_b = \sum_e R_{c(e), v}\, q_e`, exactly,
+
+.. math::
+
+   \partial_t \sum \tilde h = -\sum_b F_b, \qquad
+   \partial_t E = -\sum_b B^*_b F_b, \qquad
+   \partial_t \sum du = -\sum_b \bar q_b F_b,
+
+the last with ``QWallRule::LoopMean``, and :math:`\tilde q = 1` stays 1
+on every primal cell with boundary data 1. The radiation condition
+:math:`F_b = \lambda_b (B^*_b - gH)`, :math:`\lambda_b = |b|\sqrt{gH}/g`
+(:math:`|b|` half the length of the wall edges of :math:`f` at :math:`v`),
+gives :math:`\partial_t (E - gH \sum \tilde h) = -\sum_b F_b^2/\lambda_b \le 0`.
+:math:`B^*` reads :math:`q_e` and ``set_open_pv`` reads the sign of the
+slot fluxes, so a time step sets :math:`q_e` from a predicted flux (the
+flux of the previous stage, or a first ``set_radiation_flux`` with
+outflow data); any data keep the balance laws exact. In the study a Kelvin
+wave leaving a channel leaves :math:`8 \cdot 10^{-5}` of its energy behind
+at 32 cells per unit length, and an obliquely incident hump reflects
+:math:`2 \cdot 10^{-3}`. These local weights are first order at the open
+faces for a steady geostrophic flow, and next to any wall the
+``straight_on_primal`` momentum equation is O(1) inconsistent for a depth
+gradient normal to the wall (see ``TODO.md``); ``twisted_on_primal`` is
+the more accurate choice for open boundaries. The tests in
+``tests/test_trisk_open.cpp`` (``TriskOpenStraight``) check PV
+compatibility of W with the slot fluxes, the three budgets, :math:`\tilde
+q = 1` and the radiation identity on the same grids.
+
+.. code-block:: cpp
+
+   std::vector<BoundaryRegion> open{BoundaryRegion::face(0, Side::High)};
+   TriskQOptions qo;
+   qo.open = open;
+   qo.wall_rule = QWallRule::LoopMean;
+   auto Q = TriskQ::create(T1, qo);
+   auto ob = TriskOpenBoundary::create(T1, open);
+   Form F = (*MF)(h, u);
+   ob->set_open_pv(F_prev, q_in, q);                   // q_e from a predicted flux
+   ob->set_radiation_flux(B, q, g, H, F);              // slot fluxes into F
+   Form ht = (*dT1)(F);                                // then scale by -1
+   Form QF = (*Q)(q, F);                               // reads the slot fluxes
+
+.. code-block:: python
+
+   ob = dl.TriskOpenBoundary(T1, [dl.BoundaryRegion.face(0, dl.Side.HIGH)])
+   Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, open=ob.open)
+   F = MF(h, u)
+   ob.set_open_pv(F_prev, q_in, q)
+   ob.set_radiation_flux(B, q, g, H, F)
+   ht = -dT1(F)
+   ut = -(Q(q, F) + d0(B))
+
 **The shallow water equations.**
 :download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`
 (and :download:`trisk_shallow_water.py <../../examples/trisk_shallow_water.py>`)

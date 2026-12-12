@@ -155,7 +155,13 @@ Implemented and tested on CPU (OpenMP backend):
   energy-conserving upwinded mass flux `MassFluxRatio` (upwind or WENO
   depth), the wall closure `TriskWallClosure` of `twisted_on_primal` (wall
   Bernoulli values and wall circulation: energy, total circulation and PV
-  compatibility exact), and a shallow water example.
+  compatibility exact), open boundaries with either mapping (open faces in
+  `TriskW`, `TriskQ` and the closure with `twisted_on_primal`: Bernoulli
+  port data and the PV flux of the open edges; boundary flux slots and
+  `TriskOpenBoundary` with `straight_on_primal`; energy-stable
+  Flather-type radiation conditions; mass, energy and circulation change
+  only by boundary fluxes, PV compatibility exact), and a shallow water
+  example.
 - The extrusion interior product of Mullen et al. (2011) with centered
   (order 2, 4 or 6, bilinear), upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
   `ReconstructionOptions` (order 3, 5 or 7; Jiang–Shu, mapped, Z and Z+ weights,

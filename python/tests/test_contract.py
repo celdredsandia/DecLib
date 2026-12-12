@@ -107,6 +107,10 @@ def test_trisk_operators(mapping, boundary):
     for w in dl.TriskWeights:
         check_linear(dl.TriskR(T2, w))
         check_linear(dl.TriskW(T1, w))
+        if boundary == dl.Boundary.GHOSTED:
+            check_linear(dl.TriskW(T1, w, open=[dl.BoundaryRegion.all()]))
+            q = random_form(M.space(0, dl.Orientation.TWISTED), 7)
+            check_linear(dl.TriskQ(T1, weights=w, open=[dl.BoundaryRegion.all()]).fix_left(q))
     u, y, h = random_form(S1, 4), random_form(T1, 5), random_form(T2, 6)
     terms = [(0.5, None), (0.25, dl.TriskW(T1) @ dl.HodgeStar(S1))]
     for p in dl.PhiScheme:
