@@ -773,6 +773,17 @@ Other interior product items:
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 
+## Operators on forms and multi-forms
+
+- An operator from `NonlinearOperator::from_functions` without
+  linearizations is solved by Jacobian-free Newton–Krylov with `PCNONE`. A
+  stacked system of implicit Runge–Kutta stages could be preconditioned by
+  the stage-diagonal blocks of a per-stage linearization; no helper builds
+  that yet.
+- The form methods of an operator on one-component multi-forms act on views,
+  which carry no boundary data or exterior values; such operators that need
+  them override the form methods too.
+
 ## Checkpointing and plotting output
 
 `CheckpointFile` saves meshes and forms (single values and time series) to

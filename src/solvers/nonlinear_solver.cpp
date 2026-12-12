@@ -169,7 +169,7 @@ private:
 
 NonlinearProblem::~NonlinearProblem() = default;
 
-NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const MultiForm& b)
+NonlinearProblemPtr NonlinearProblem::create(NonlinearPtr F, const MultiForm& b)
 {
     if (!F) throw Error("NonlinearProblem: null operator");
     const auto& D = F->domains();
@@ -178,11 +178,23 @@ NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const MultiForm& b)
         throw TypeError("NonlinearProblem: " + F->name() + " is not square (" + std::to_string(R->global_size()) +
                         " x " + std::to_string(D->global_size()) + ", or different partitions)");
     if (!b.space().same_type_as(*R))
-        throw TypeError("NonlinearProblem: the right-hand side does not belong to the outputs of " + F->name());
+        throw TypeError("NonlinearProblem: the right-hand side does not belong to the range of " + F->name());
     NonlinearProblemPtr p(new NonlinearProblem);
-    p->F_ = std::move(F);
+    p->domain_ = D;
+    p->range_ = R;
+    p->G_ = std::move(F);
     p->rhs_ = std::make_unique<MultiForm>(R);
     DECLIB_PETSC(VecCopy(const_cast<MultiForm&>(b).global_vec(), p->rhs_->global_vec()));
+    return p;
+}
+
+NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const MultiForm& b)
+{
+    if (!F) throw Error("NonlinearProblem: null operator");
+    if (!b.space().same_type_as(*F->ranges()))
+        throw TypeError("NonlinearProblem: the right-hand side does not belong to the outputs of " + F->name());
+    NonlinearProblemPtr p = create(NonlinearOperator::from_composed(F), b);
+    p->F_ = std::move(F);
     return p;
 }
 
@@ -204,6 +216,16 @@ NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const Form& b)
 NonlinearProblemPtr NonlinearProblem::create(NonlinearPtr F, const Form& b)
 {
     if (!F) throw Error("NonlinearProblem: null operator");
+    if (!F->has_approximate_jacobian()) {
+        // Nothing to linearize: the operator itself, on one-component multi-forms.
+        if (!F->domain() || !b.space().same_type_as(*F->range()))
+            throw TypeError("NonlinearProblem: the right-hand side does not belong to the range of " + F->name());
+        MultiForm bm(F->ranges());
+        bm[0] = b.copy();
+        NonlinearProblemPtr p = create(std::move(F), bm);
+        p->single_ = true;
+        return p;
+    }
     const Expr x = Expr::argument(F->domain(), "x");
     return create(ComposedOperator::create((*F)(x), {x}, F->name()), b);
 }
@@ -219,7 +241,7 @@ void NonlinearProblem::set_coefficients(Scalar sigma, Scalar tau)
 {
     if (sigma != Scalar(0) && !S_ && !domain()->same_type_as(*range()))
         throw TypeError("NonlinearProblem::set_coefficients: a non-zero sigma needs a shift operator, or the domain "
-                        "and range of " + F_->name() + " to have the same type");
+                        "and range of " + G_->name() + " to have the same type");
     // The Jacobians read the coefficients; only a shift term that appears
     // or disappears changes their structure.
     if ((sigma == Scalar(0)) != (coeffs_->sigma == Scalar(0))) ++version_;
@@ -251,8 +273,10 @@ void NonlinearProblem::set_shift_operator(MultiOpPtr S)
 
 void NonlinearProblem::set_jacobian(JacobianMode mode)
 {
-    if ((mode == JacobianMode::Exact || mode == JacobianMode::ExactMatrixFree) && !F_->has_exact_jacobian())
-        throw TypeError("NonlinearProblem::set_jacobian: " + F_->name() + " has no exact Jacobian");
+    if ((mode == JacobianMode::Exact || mode == JacobianMode::ExactMatrixFree) && !G_->has_exact_jacobian())
+        throw TypeError("NonlinearProblem::set_jacobian: " + G_->name() + " has no exact Jacobian");
+    if (mode == JacobianMode::Approximate && !G_->has_approximate_jacobian())
+        throw TypeError("NonlinearProblem::set_jacobian: " + G_->name() + " has no linearization");
     mode_ = mode;
     ++version_;
 }
@@ -260,7 +284,7 @@ void NonlinearProblem::set_jacobian(JacobianMode mode)
 JacobianMode NonlinearProblem::resolved_jacobian_mode() const noexcept
 {
     if (mode_ != JacobianMode::Auto) return mode_;
-    return F_->has_exact_jacobian() ? JacobianMode::Exact : JacobianMode::FiniteDifference;
+    return G_->has_exact_jacobian() ? JacobianMode::Exact : JacobianMode::FiniteDifference;
 }
 
 void NonlinearProblem::set_preconditioner(OpPtr P)
@@ -329,7 +353,7 @@ void NonlinearProblem::set_null_space(NullSpace kernel, NullSpace transpose_kern
 void NonlinearProblem::residual(const MultiForm& x, MultiForm& r) const
 {
     const Scalar sigma = coeffs_->sigma, tau = coeffs_->tau;
-    F_->apply(x, r);
+    G_->apply(x, r);
     if (tau != Scalar(1)) r.scale(tau);
     if (sigma != Scalar(0)) {
         if (S_) {
@@ -348,10 +372,21 @@ MultiOpPtr NonlinearProblem::jacobian(const MultiForm& x, Linearization kind) co
     // The coefficients are read when the operator is used.
     MultiOpPtr S;
     if (coeffs_->sigma != Scalar(0)) S = S_ ? S_ : declib::identity(domain());
-    return ShiftedJacobian::make(coeffs_, F_->jacobian(x, kind), std::move(S));
+    return ShiftedJacobian::make(coeffs_, kind == Linearization::Exact ? G_->jacobian(x) : G_->approximate_jacobian(x), std::move(S));
 }
 
 // ---------------------------------------------------------------- NonlinearSolver
+
+namespace {
+
+// Jacobian-free Newton-Krylov with nothing to assemble for the preconditioner.
+bool without_preconditioner_matrix(const NonlinearProblem& p)
+{
+    return p.resolved_jacobian_mode() == JacobianMode::FiniteDifference && !p.preconditioner() &&
+           !p.preconditioner_builder() && !p.residual_operator()->has_approximate_jacobian();
+}
+
+} // namespace
 
 NonlinearSolver::NonlinearSolver(MPI_Comm comm, NonlinearSolverOptions options) : comm_(comm), options_(std::move(options))
 {
@@ -423,11 +458,13 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     if (options_.linear_rtol > 0) DECLIB_PETSC(KSPSetTolerances(k, options_.linear_rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
     PC pc;
     DECLIB_PETSC(KSPGetPC(k, &pc));
-    if (!problem_->is_single() && W->size() > 1) set_field_splits(pc, *W, options_.field_splits);
+    const bool unpreconditioned = without_preconditioner_matrix(*problem_);
+    if (unpreconditioned) DECLIB_PETSC(PCSetType(pc, PCNONE));
+    else if (!problem_->is_single() && W->size() > 1) set_field_splits(pc, *W, options_.field_splits);
     build();
     // Nested splits need the outer split set up, which happens in the
     // first linear solve.
-    if (!problem_->is_single() && has_nested_splits(*W, options_.field_splits))
+    if (!unpreconditioned && !problem_->is_single() && has_nested_splits(*W, options_.field_splits))
         DECLIB_PETSC(KSPSetPreSolve(k, ksp_pre_solve, this));
     DECLIB_PETSC(SNESSetFromOptions(snes_));
     configured_ = true;
@@ -505,7 +542,8 @@ void NonlinearSolver::build()
             throw TypeError("NonlinearSolver: the preconditioner builder returned an operator that does not map "
                             "between the problem's spaces");
         pmat_ = assembled(jac_p_);
-    } else if (mode == JacobianMode::Exact || mode == JacobianMode::Approximate) {
+    } else if (mode == JacobianMode::Exact || mode == JacobianMode::Approximate ||
+               without_preconditioner_matrix(*problem_)) {
         pmat_ = amat_;
         reference(pmat_);
     } else {

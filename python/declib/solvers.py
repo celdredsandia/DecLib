@@ -92,9 +92,12 @@ class LinearProblem:
 
     Parameters
     ----------
-    A : LinearOperator, MultiOperator or ComposedOperator
-        The operator: one form, a block system, or a linear or affine
-        composed operator.
+    A : LinearOperator, MultiOperator, ComposedOperator or NonlinearOperator
+        The operator: one form, a block system, a linear or affine
+        composed operator, or a :class:`~declib.operators.NonlinearOperator`
+        from :meth:`~declib.operators.NonlinearOperator.from_functions`
+        declared linear or affine (its exact Jacobian is the matrix; the
+        constant part of an affine one moves to the right-hand side).
     b : Form or MultiForm
         The right-hand side, in the range of ``A``; copied (see :attr:`rhs`).
         A composed operator takes a :class:`~declib.forms.Form` when it has
@@ -104,9 +107,18 @@ class LinearProblem:
 
     def __init__(self, A, b: Form | MultiForm):
         from declib.composed import ComposedOperator
+        from declib.operators import _CoreNonlinear
 
         self._refs = (A,)
-        if isinstance(A, ComposedOperator):
+        if isinstance(A, _CoreNonlinear):
+            if isinstance(b, MultiForm):
+                self._set(_core.LinearProblem.from_nonlinear(A._impl, b._impl),
+                          A.domains if A._multi else MultiFormSpace([A.domain]),
+                          A.ranges if A._multi else MultiFormSpace([A.range]), False)
+            else:
+                self._set(_core.LinearProblem.from_nonlinear_single(A._impl, b._impl), MultiFormSpace([A.domain]),
+                          MultiFormSpace([A.range]), True)
+        elif isinstance(A, ComposedOperator):
             if isinstance(b, MultiForm):
                 impl = _core.LinearProblem.from_composed(A._impl, b._impl)
                 self._set(impl, A.domain_space, A.range_space, False)
@@ -373,7 +385,9 @@ class NonlinearProblem:
     ----------
     F : ComposedOperator, NonlinearOperator or LinearOperator
         The operator; Python subclasses of :class:`~declib.operators.NonlinearOperator`
-        and :class:`~declib.operators.LinearOperator` work (called back from C++).
+        and :class:`~declib.operators.LinearOperator` work (called back from C++),
+        and :meth:`~declib.operators.NonlinearOperator.from_functions` gives
+        a map on forms or multi-forms by its action.
     b : Form or MultiForm
         The right-hand side, copied (see :attr:`rhs`): a
         :class:`~declib.forms.MultiForm` of the outputs of a composed
@@ -383,14 +397,29 @@ class NonlinearProblem:
 
     def __init__(self, F, b: Form | MultiForm):
         from declib.composed import ComposedOperator, Expr
+        from declib.operators import _CoreNonlinear
 
         self._refs = [F]
+        if isinstance(F, _CoreNonlinear):
+            self.op = F
+            if isinstance(b, MultiForm):
+                self._impl = _core.NonlinearProblem.from_nonlinear(F._impl, b._impl)
+                self.is_single = False
+            else:
+                self._impl = _core.NonlinearProblem.from_nonlinear_single(F._impl, b._impl)
+                self.is_single = True
+            comps_d = F.domains.components if F._multi else (F.domain,)
+            comps_r = F.ranges.components if F._multi else (F.range,)
+            self.domain = MultiFormSpace._from_impl(comps_d, self._impl.domain())
+            self.range = MultiFormSpace._from_impl(comps_r, self._impl.range())
+            self._rhs = None
+            return
         if not isinstance(F, ComposedOperator):
             x = Expr.argument(F.domain, "x")
             F = ComposedOperator(F(x), [x], getattr(F, "name", type(F).__name__))
             self._refs.append(F)
         self.op = F
-        """The operator as a :class:`~declib.composed.ComposedOperator`."""
+        """The operator as a :class:`~declib.composed.ComposedOperator`, or the operator from :meth:`~declib.operators.NonlinearOperator.from_functions` given."""
         if isinstance(b, MultiForm):
             self._impl = _core.NonlinearProblem.from_composed(F._impl, b._impl)
             self.is_single = False

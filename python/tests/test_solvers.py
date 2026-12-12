@@ -597,3 +597,123 @@ def test_natural_conditions_on_the_space():
     assert terms.derivative_of_codifferential is not None and terms.codifferential_of_derivative is not None
     s = dl.codifferential(dl.Expr.argument(M.space(2, dl.Orientation.STRAIGHT)))
     assert s.space.type.degree == 1
+
+
+def coupled(V):
+    u, v = dl.Expr.argument(V, "u"), dl.Expr.argument(V, "v")
+    return dl.ComposedOperator([dl.hodge_laplacian(V)(u) + u + v, v - u * u * u], [u, v])
+
+
+@pytest.mark.parametrize("linearization", ["exact", "picard", "none"])
+def test_nonlinear_operator_from_functions_on_multi_forms(linearization):
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    F = coupled(V)
+    picard = dl.MultiOperator([[dl.hodge_laplacian(V) + dl.identity(V), dl.identity(V)], [None, dl.identity(V)]])
+    calls = []
+
+    def apply(x, y):
+        calls.append(1)
+        F.apply(x, y)
+
+    G = dl.NonlinearOperator.from_functions(
+        F.domain_space, F.range_space, apply,
+        jacobian=(lambda x: F.jacobian(x)) if linearization == "exact" else None,
+        approximate=(lambda x: picard) if linearization == "picard" else None,
+        name="coupled")
+    assert G.has_exact_jacobian == (linearization == "exact")
+    assert G.has_approximate_jacobian == (linearization != "none")
+    assert G.structure == dl.Structure.NONLINEAR and G.name == "coupled"
+    xs = F.domain_space.zeros()
+    xs[0] = random_form(V, 1)
+    xs[1] = random_form(V, 2)
+    b = G(xs)
+    problem = dl.NonlinearProblem(G, b)
+    exact = linearization == "exact"
+    solver = dl.NonlinearSolver(rtol=1e-12 if exact else 1e-10, atol=1e-13 if exact else 1e-11,
+                                linear_rtol=1e-12 if exact else 1e-6)
+    solver.problem = problem
+    if linearization == "none":
+        assert solver.ksp.getPC().getType() == "none"
+    x = F.domain_space.zeros()
+    assert solver.solve(x).converged
+    assert calls
+    d = x.copy()
+    d -= xs
+    assert d.norm("max") < 1e-7
+    if exact:
+        v = F.domain_space.zeros()
+        v[0] = random_form(V, 7)
+        v[1] = random_form(V, 8)
+        r = G.check_jacobian(xs, v, h0=1e-3, n=3)
+        assert math.log2(r[1] / r[2]) == pytest.approx(2.0, abs=0.1)
+    elif linearization == "none":
+        with pytest.raises(TypeError):
+            G.jacobian(xs)
+    else:  # without an exact Jacobian, jacobian() is the linearization it has
+        assert G.jacobian(xs).rows == 2
+
+
+def test_nonlinear_operator_as_a_linear_problem():
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    A = dl.MultiOperator([[dl.hodge_laplacian(V) + dl.identity(V), dl.identity(V)], [None, dl.identity(V)]])
+    c = A.range.zeros()
+    c[0] = random_form(V, 3)
+    c[1] = random_form(V, 4)
+
+    def apply(x, y):
+        A.apply(x, y)
+        y -= c
+
+    G = dl.NonlinearOperator.from_functions(A.domain, A.range, apply, jacobian=lambda x: A,
+                                            structure=dl.Structure.AFFINE)
+    b = A.range.zeros()
+    b[0] = random_form(V, 5)
+    b[1] = random_form(V, 6)
+    solver = dl.LinearSolver(rtol=1e-12)
+    solver.problem = dl.LinearProblem(G, b)
+    x = A.domain.zeros()
+    solver.solve(x)
+    r = G(x)
+    r -= b
+    assert r.norm("max") < 1e-9 * max(1.0, b.norm("max"))
+    with pytest.raises(TypeError):
+        dl.LinearProblem(dl.NonlinearOperator.from_functions(A.domain, A.range, apply), b)
+    with pytest.raises(TypeError):
+        dl.LinearProblem(G, b[0])
+    C = dl.NonlinearOperator.from_composed(coupled(V))
+    assert C.has_exact_jacobian and C.structure == dl.Structure.NONLINEAR
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_nonlinear_operator_from_functions_on_forms(exact):
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    cube = dl.PointwiseMap.power(V, 3)
+
+    def apply(x, y):
+        L.apply(x, y)
+        y += cube(x)
+
+    F = dl.NonlinearOperator.from_functions(V, V, apply,
+                                            jacobian=(lambda x: L + cube.jacobian(x)) if exact else None)
+    assert F.domain is V and F.has_exact_jacobian == exact and F.has_approximate_jacobian == exact
+    us = random_form(V, 3)
+    f = F(us)
+    problem = dl.NonlinearProblem(F, f)
+    solver = dl.NonlinearSolver(rtol=1e-12 if exact else 1e-10, atol=1e-14 if exact else 1e-12,
+                                linear_rtol=1e-12 if exact else 1e-6)
+    solver.problem = problem
+    u = V.zeros()
+    u.fill(1.0)
+    assert solver.solve(u).converged
+    assert diff(u, us) < 1e-7
+    # The same operator on one-component multi-forms.
+    x = dl.MultiFormSpace([V]).zeros()
+    x[0] = us
+    if exact:
+        y = x.space.zeros()
+        F.apply(x, y)
+        assert diff(y[0], f) < 1e-13

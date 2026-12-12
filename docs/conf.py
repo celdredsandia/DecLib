@@ -161,6 +161,7 @@ napoleon_type_aliases = {
     "MultiOperator": ":class:`~declib.operators.MultiOperator`",
     "ComposedOperator": ":class:`~declib.composed.ComposedOperator`",
     "SolverStrategy": ":class:`~declib.solvers.SolverStrategy`",
+    "Structure": ":class:`~declib.composed.Structure`",
     "NonlinearOperator": ":class:`~declib.operators.NonlinearOperator`",
 }
 
