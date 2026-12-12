@@ -406,10 +406,8 @@ TEST(Bvd, Validation)
     auto w7 = family(Reconstruction::WENO, 7, WenoWeights::Z, 2, false);
     w7.recon.bvd = true;
     EXPECT_THROW(ExtrusionScheme::create(w7), Error);
-    auto t7 = family(Reconstruction::TENO, 7, WenoWeights::JiangShu, 2, false);
+    auto t7 = family(Reconstruction::TENO, 8, WenoWeights::JiangShu, 2, false);
     t7.recon.bvd = true;
-    EXPECT_THROW(ExtrusionScheme::create(t7), Error);
-    t7.recon.order = 8;
     EXPECT_THROW(ExtrusionScheme::create(t7), Error);
     t7.recon.order = 6;
     EXPECT_EQ(ExtrusionScheme::create(t7)->name(), "extrusion-teno6-bvd");

@@ -38,7 +38,8 @@ ExtrusionScheme::Options options_of(const Variant& v, bool fixed = false, int ve
     if (v.r == Reconstruction::WENO) o.recon.weights = WenoWeights::CentralUpwind;
     o.recon.teno_cutoff_kind = v.cutoff;
     o.recon.adaptive_cutoff = v.adaptive;
-    if (fixed) o.recon.epsilon_scale = EpsilonScale::Fixed;
+    // Explicit scales: the tests compare the two epsilons of every rule.
+    o.recon.epsilon_scale = fixed ? EpsilonScale::Fixed : EpsilonScale::DomainMean;
     o.velocity_order = velocity_order;
     return o;
 }
@@ -231,14 +232,17 @@ TEST(Teno, Validation)
     o.recon.teno_steepness = 2;
     o.recon.gamma_constant = 2;
     o.recon.gamma_power = 4;
+    o.recon.epsilon_scale = EpsilonScale::Fixed; // the automatic choice of TENO: not in the name
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno8-smooth-s2-c2-q4");
+    o.recon.epsilon_scale = EpsilonScale::DomainMean;
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno8-smooth-s2-c2-q4-dm");
     o.recon.epsilon_scale = EpsilonScale::Fixed;
-    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno8-smooth-s2-c2-q4-eps1e-40");
     o.recon.teno_cutoff = 1e-6;
-    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno8-smooth-s2-ct1e-06-c2-q4-eps1e-40");
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno8-smooth-s2-ct1e-06-c2-q4");
     o.recon.adaptive_cutoff = true; // excludes a set cutoff
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.teno_cutoff = 0;
-    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno8-smooth-s2-adaptive-c2-q4-eps1e-40");
+    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-teno8-smooth-s2-adaptive-c2-q4");
     o.recon.teno_cutoff_kind = TenoCutoff::Sharp; // steepness for the smooth cutoff only
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.teno_steepness = 4;
@@ -249,7 +253,7 @@ TEST(Teno, Validation)
     o.recon.gamma_power = -1;
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.gamma_power = 0;
-    o.recon.weights = WenoWeights::Z; // TENO has its own weights
+    o.recon.weights = WenoWeights::ZPlus; // TENO has its own weights: only the default (or Jiang-Shu)
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.weights = WenoWeights::JiangShu;
     o.stencil = ExtrusionStencil::Block;

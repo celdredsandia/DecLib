@@ -1414,7 +1414,232 @@ Findings:
   against 0.78 on pencils at 24^2), the directional and sector stencils
   undershoot slightly at CFL 4 (-0.005).
 
+## 9. Conclusions: cost, removed schemes, defaults (step 9)
+
+Step 9 measures the cost (J.8), removes the schemes that the earlier
+sections showed to be dominated (decision N.2: removed from the library,
+their results kept here), and sets the defaults from the evidence
+(decision N.4). The recommendations by use are in
+`docs/user-guide/products.rst` ("Choosing a reconstruction").
+
+### 9.1 Cost (J.8, `run_cost.sh`, `results/cost/cost-{2d,3d}.txt`)
+
+Mode `cost` of the study driver: the best-of time of one application of
+`L_X` to a twisted n-form (LeVeque's shapes in 2D, the sphere and bell of
+section 7c.3 in 3D) on the periodic square (256^2 cells) and cube (48^3
+cells), and of the assembly of the Picard (frozen) and, where there is
+one, the exact Jacobian, with the flux `u_i = 1 + 0.5 sin(2 pi x_{i+1})`;
+one OpenMP thread, optimized build. Times relative to one application of
+the WENO5 preset (2D 43.6 ms, 3D 109 ms):
+
+| scheme | 2D apply | Picard | exact | 3D apply | Picard | exact |
+|---|---|---|---|---|---|---|
+| upwind | 0.94 | 2.27 | 2.37 | 0.86 | 2.00 | 2.12 |
+| centered (order 2 / 4 / 6) | 0.86-0.90 | 2.48-3.38 | 2.39-3.47 | 0.87-0.92 | 2.30-3.43 | 2.33-3.29 |
+| WENO3, WENO3-Z | 0.90-0.97 | 2.62-2.77 | - | 0.99-1.07 | 2.73-2.82 | - |
+| WENO5 (preset) | 1.00 | 3.23 | - | 1.00 | 3.26 | - |
+| WENO5-Z, fixed eps | 1.21 | 3.73 | 4.91 | 1.17 | 3.86 | 4.65 |
+| WENO7-Z, fixed eps | 1.25 | 4.30 | 5.73 | 1.27 | 4.35 | 6.04 |
+| WENO-CU6, fixed eps | 1.25 | 3.82 | 5.64 | 1.11 | 3.91 | 5.50 |
+| TENO5 / TENO6 / TENO8 | 1.15 / 1.16 / 1.47 | 3.58 / 3.96 / 4.82 | - | 1.11 / 1.15 / 1.48 | 3.48 / 3.82 / 5.05 | - |
+| WENO-AO / CWENO-Z | 1.07 / 1.16 | 3.63 / 3.66 | 5.59 / 5.76 | 1.10 / 1.03 | 3.51 / 3.43 | 5.63 / 5.42 |
+| TVD (MC, Koren, superbee) | 0.92-0.94 | 2.42-2.53 | - | 0.97-1.00 | 2.18-2.28 | - |
+| MP5 / PPM | 0.93 / 1.20 | 3.27 / 2.85 | - | 0.92 / 1.14 | 3.24 / 2.61 | - |
+| WENO5-Z + MP clip | 1.32 | 3.99 | - | 1.31 | 3.82 | - |
+| WENO5-Z + BVD / MP5 + BVD | 2.52 / 1.50 | 5.96 / 4.32 | - | 2.26 / 1.26 | 5.97 / 3.95 | - |
+| WENO5 + `FaceBound::Positive` | 0.95 | 2.66 | - | 1.00 | 2.31 | - |
+| WENO5, velocity order 6 | 3.18 | 11.95 | - | 8.11 | 36.5 | - |
+| WENO5-Z, velocity order 6 | 4.27 | 14.55 | 19.24 | 10.94 | 42.2 | 55.2 |
+| WENO5 / WENO5-Z `Block` | 3.38 / 3.59 | 12.5 / 12.1 | - / 16.4 | 23.1 / 23.7 | 88.3 / 89.3 | - / 118 |
+| Barth-Jespersen `Block` | 0.90 | 3.41 | - | 2.33 | 9.67 | - |
+| WENO5 / WENO5-Z `Directional` | 14.5 / 13.9 | 44.7 / 44.9 | - / 50.8 | not run | | |
+| WENO5-Z / TENO5 `Sector` | 14.8 / 15.0 | 51.1 / 51.2 | 57.4 / - | not run | | |
+
+- **The reconstruction is a small part of one application.** Upwind costs
+  0.86-0.94 of WENO5 and TENO8, the most expensive pencil rule, 1.47: most
+  of the time is scheme independent (velocity averaging, the face loops
+  and the exterior derivative). Choosing among the pencil rules is a
+  question of accuracy, not of cost (open performance item in `TODO.md`).
+- An assembled Jacobian costs 2-4 applications (Picard) and 2.4-6.3 (exact);
+  the exact one costs 1.3-1.6 times the frozen one, far less than the
+  Picard iterations it saves (section 8).
+- What does cost: velocity order 6 (3-4 times in 2D, 8-11 times in 3D),
+  THINC-BVD on WENO5-Z (2.3-2.5 times), the multi-resolution blocks (3.4
+  times in 2D, 23 in 3D) and the directional and sector candidates (14-15
+  times in 2D; not run in 3D). The limited linear blocks cost the
+  pencils' price in 2D and 2.3 times in 3D.
+
+### 9.2 Removed schemes
+
+Chris chose to remove six schemes (2026-12-12). Each was dominated on
+every benchmark by a scheme that stays; the measurements stay in the
+sections cited, and the study scripts no longer request them.
+
+**1. Mapped weights (`WenoWeights::Mapped`, Henrick, Aslam and Powers
+2005).** Kept: Z (Borges et al. 2008).
+- Order 5, same order and error at critical points as Z (4.8e-10, rate
+  5.00, section 2.1), but a narrower resolved band (Re within 0.01 up to
+  kh 0.98 against 1.08, section 2.2).
+- Jiang-Shu combination (section 2.3), L1 / overshoot: 1 period 2.67e-2 /
+  5.3 % (Z 2.62e-2 / 4.4 %), 10 periods 4.78e-2 / 4.6 % (Z 4.77e-2 /
+  4.3 %): more overshoot for the same error. With the fixed epsilon Z
+  reaches 4.40e-2 / 1.6 % and keeps its order at critical points (mapped
+  weights were not run with the fixed epsilon; Z is the rule the study
+  carried forward).
+- Order 3: equal to Z (5.36e-2 against 5.40e-2, 1.06e-1 both), so no
+  reason to keep a second rule. Order 7: the same errors at critical
+  points as Z, narrower band (1.08 against 1.28, section 4.2).
+- Implicit stepping (section 8.1, eps 1e-6): Picard needs 15.4-18.6
+  iterations per step at CFL 0.5-1 against 12.7-15.9 for Z; Newton the
+  same.
+- Cost: the same as Z (2D apply 1.23 against 1.21, section 9.1).
+- Not available on block stencils (TypeError since step 7b).
+
+**2. WENO-ZQ and MR-WENO on pencils (`AdaptiveOrderScheme::WenoZQ`,
+`MultiResolution`; Zhu and Qiu 2016/2018).** Kept: WENO-AO, CWENO-Z and
+WENO5-Z. (The multi-resolution weights of `ExtrusionStencil::Block` are a
+different rule, Zhu and Shu's on the block candidates, and stay.)
+- Their global indicator `tau` is a squared difference of indicators
+  compared with `beta` at a different power, so the weights are **not
+  scale invariant**: scaling the data changes the scheme (section 4.3).
+- Jiang-Shu combination (section 4.3), L1 / overshoot, 10 periods: with
+  the fixed epsilon WENO-ZQ 4.53e-2 / 4.7 %, MR-WENO 4.67e-2 / 4.5 %,
+  against WENO5-Z 4.40e-2 / 1.6 % and CWENO-Z 4.65e-2 / none; with the
+  domain-mean epsilon 4.76e-2 / 5.1-5.2 %. They overshoot with either
+  epsilon.
+- Order: 5 at critical points, but erratic below 80 cells with the fixed
+  epsilon (rates 5.7-8.1, section 4.1) and wandering in the 3D Lie
+  derivative (3.6-5.8, where WENO-AO and CWENO-Z give 4.7-5.1, section
+  4.4).
+- Most grid-scale dissipation of the order-5 schemes (-Im at kh = pi 1.48
+  and 1.37 against 1.07 for WENO5-Z, section 4.2).
+- Cost: the same as the other adaptive-order rules (section 9.1).
+
+**3. TENO7 (`Reconstruction::TENO` at order 7).** Kept: TENO6 and TENO8.
+- Jiang-Shu combination (section 4.3), L1 / overshoot: 1 period 1.68e-2
+  / 0.14 % (TENO6 1.87e-2 / 1.5 %, TENO8 1.55e-2 / 1.1 %), 10 periods
+  3.25e-2 / 1.4 % with a **3.1 % undershoot** (TENO6 3.03e-2 / 0.08 %,
+  TENO8 2.77e-2 / 0.6 %): less accurate than TENO6 after ten periods and
+  not bounded.
+- Resolved band (section 4.2): no dissipation up to kh 1.18, against 1.77
+  for TENO6 and 1.67 for TENO8 (its linear scheme is upwind-biased; the
+  even orders are central).
+- Same order as WENO7-Z, which has no overshoot or undershoot at all
+  (3.09e-2 / none) and an exact Jacobian.
+- Cost: 1.34 (2D apply) against 1.16 for TENO6; refused by THINC-BVD.
+
+**4. Minmod and van Leer limiters (`SlopeLimiter::Minmod`, `VanLeer`).**
+Kept: monotonized central (the default), Koren and superbee.
+- Jiang-Shu combination (section 5.3), L1 after 1 / 10 periods (all TVD
+  limiters are bounded): minmod 1.15e-1 / 2.69e-1, van Leer 6.73e-2 /
+  1.77e-1, MC 5.52e-2 / 1.48e-1, Koren 4.50e-2 / 1.04e-1, superbee
+  2.70e-2 / 3.99e-2.
+- 2D solid-body rotation (section 5.5), L1 / max: minmod 0.49 / 0.77, van
+  Leer 0.33 / 0.93, MC 0.28 / 0.99, Koren 0.25 / 0.99, superbee 0.145 /
+  1.000.
+- Real mixing in the swirling deformation (section 5.5): minmod l_r
+  2.6e-3, almost four times MC's 7.0e-4.
+- Critical points (section 5.1): minmod 1.8e-4 (rate 2.00), van Leer
+  9.7e-5 (2.26), MC and Koren 4.6e-5 (3.04).
+- Dissipation (section 5.2): minmod has the narrowest band of every
+  limiter (-Im below 0.01 only up to kh 0.29, MC and Koren 0.49).
+- Same cost as MC (section 9.1). With MC as the robust default and
+  superbee as the sharp one, neither adds a trade-off.
+
+**5. Venkatakrishnan block limiter (`BlockLimiter::Venkatakrishnan`,
+`ReconstructionOptions::venkatakrishnan_k`).** Kept: Barth-Jespersen
+(the default).
+- 2D, 100^2, one period (section 7c.1), L1 / min / max: rotation 0.388 /
+  -2.2e-2 / 0.936 against Barth-Jespersen 0.309 / 2e-16 / 0.949; swirl
+  0.374 against 0.322, with overshooting mixing l_o 2.9e-4 (BJ 1.9e-15).
+  It is more diffusive **and** leaves the bounds.
+- Larger K clips less but makes it worse: K = 5 and 20 give rotation L1
+  0.352 and 0.348 with undershoots of 7.9 and 9.1 % and overshoots of 9
+  and 12 %.
+- Mapped grids (section 7c.2), L1: jitter 0.598 (BJ 0.564), wavy 0.549
+  (BJ 0.485). 3D swirl (section 7c.3): L1 0.891 against 0.790, min
+  -5.7e-3 (BJ bounded).
+- Its epsilon is K^3 times the domain-mean scale, held fixed in the
+  derivative, so the exact-Jacobian tests needed K = 1e-4 (section 8b).
+- Cost: the same as Barth-Jespersen (section 9.1).
+
+**6. MLP block limiter (`BlockLimiter::MultiDimensional`, MLP-u1).**
+Kept: Barth-Jespersen.
+- Same results as Barth-Jespersen within 1-10 %, never better: 2D
+  rotation L1 0.310 against 0.309, swirl 0.325 against 0.322 (section
+  7c.1); jitter 0.622 against 0.564, wavy 0.491 against 0.485 (section
+  7c.2); 3D swirl 0.793 against 0.790 (section 7c.3). Bounded like
+  Barth-Jespersen.
+- Cost: 1.2 times Barth-Jespersen in 2D, 1.6 times in 3D (apply, section
+  9.1; 3D swirl run 134 s against 108 s, section 7c.3).
+
+**Kept although named as candidates earlier:**
+- Z (and TENO) weights on `Directional` and `Sector` blocks: their
+  accuracy equals Jiang-Shu's there (section 7b), but with Z weights
+  Picard needs 3.4-6.9 iterations per step against 8-18 with Jiang-Shu,
+  and Newton 2.2-4.3 (section 8b); TENO on sectors is the most accurate
+  unbounded block scheme (section 7b).
+- CWENO-Z: bounded in the Jiang-Shu test with the fixed epsilon (4.65e-2,
+  no overshoot) but no more accurate than WENO5-Z; it stays as the
+  bounded order-5 adaptive-order rule.
+
+### 9.3 Defaults
+
+Chris chose (2026-12-12) Z weights and the epsilon per rule:
+
+- `ReconstructionOptions::weights` defaults to `WenoWeights::Z` (was
+  Jiang-Shu): the best order-5 rule (section 2), the rule of WENO7 without
+  overshoot (section 4.3), and Picard-friendly on directional and sector
+  blocks (section 8b). TENO and the adaptive-order family have their own
+  weights and accept the default or Jiang-Shu.
+- `ReconstructionOptions::epsilon_scale` defaults to the new
+  `EpsilonScale::Auto` (was the domain mean), which
+  `resolved_epsilon_scale()` turns into:
+  - **fixed** (1e-40) for Z at orders 5 and 7, WENO-CU6, TENO and the
+    adaptive-order family on pencils, and Z and TENO on `Directional` and
+    `Sector`. With it WENO5-Z keeps order 5 at critical points and
+    overshoots 1.6 % instead of 4.3 % after ten periods (sections 2.1,
+    2.3), WENO7-Z does not overshoot (section 4.3), TENO and WENO-CU6 stop
+    overshooting by 6-12 % (section 3.3), CWENO-Z stays bounded (section
+    4.3), the rules become differentiable (Newton 3-4 iterations per step
+    against 11-28 for Picard, section 8.1), and the sector and directional
+    Z weights converge in 3.4-6.9 Picard iterations (section 8b);
+  - **domain mean** for Jiang-Shu and Z+ (Z+ drops to order 4.1 at
+    critical points with the fixed epsilon, section 2.1; Jiang-Shu loses
+    accuracy there, 3.2e-9 at eps 1e-6 against 1.6e-9, and as published
+    drops towards order 3 for smaller eps; at order 7 both drop to 6 with
+    a constant velocity, `tests/test_adaptive_order.cpp`), order 3
+    (WENO3-Z drops to 2.1, section 2.1), the multi-resolution weights of `Block` (the fixed epsilon clips
+    the extrema there: maximum 0.91-0.93, L1 +11-34 %, section 7b) and
+    every other reconstruction. The presets `WENO3`/`WENO5` keep Jiang and
+    Shu's weights and the domain mean whatever the options say, and
+    `ExtrusionOptions` still defaults to `Centered`.
+- **BVD guard:** `bvd` after a rule of order 5 or 6 on the domain-mean
+  epsilon throws, unless the MP clip runs first (WENO5-JS + BVD overshoots
+  52 % after ten periods, section 6.3). Order 3 is exempt: it takes the
+  domain mean, and WENO3-Z + BVD stays in [-0.001, 1.000] in the 2D
+  rotation (section 6.4).
+- **Names** show the epsilon only where it differs from the automatic
+  choice: `extrusion-weno5-z` is WENO5-Z with the fixed epsilon,
+  `extrusion-weno5-z-dm` the same rule on the domain mean,
+  `extrusion-weno5-jiang-shu-eps1e-40` Jiang-Shu on the fixed one. Names
+  of earlier sections (`-eps1e-40` everywhere the fixed epsilon was set)
+  are those of the runs as recorded.
+- With the fixed epsilon the sensor of the adaptive TENO cutoff takes the
+  papers' unscaled `xi^2`, so TENO-A is scale invariant only with the
+  domain mean (it was measured with the domain mean in section 3).
+
 ## Notes on the tools
+
+- Reconstruction specs of the study (`tests/recon_spec.hpp`) keep their
+  recorded meaning after step 9: a family spec without `eps=` runs on the
+  domain-mean epsilon, as before; the token `auto` asks for the library
+  default (`EpsilonScale::Auto`). The removed schemes' specs are gone, so
+  the scripts that ran them (`run_baseline.sh` and friends) no longer
+  request them; their results stay in `results/`.
+- Mode `cost <specs> [N] [dim]` (step 9, J.8) times one application of
+  the Lie derivative and the assembly of its Picard and exact Jacobians;
+  `run_cost.sh` runs it in 2D (256^2) and 3D (48^3).
 
 - `declib_interior_convergence` now takes a comma-separated list of
   reconstruction specs (`tests/recon_spec.hpp`) and gives open boxes the

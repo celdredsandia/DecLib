@@ -696,6 +696,26 @@ adds its schemes to the study and its results to `FINDINGS.md`:
    proposed defaults for Chris (N.4), dominated schemes removed (N.2);
    update `TODO.md` and keep this file as the record of the work
    (finished plans stay in the repository).
+   *Done (this step's pull request); the plan is complete.* As built:
+   benchmark J.8 (mode `cost`, `run_cost.sh`, `FINDINGS.md` section 9.1:
+   the apply time hardly depends on the pencil rule, upwind 0.86-0.94 of
+   WENO5; blocks 23 times in 3D); "Choosing a reconstruction" in the docs
+   (recommendations by use, cost, a posteriori limiting in a user's
+   stepper), with "Defaults" and "Removed reconstructions". Chris chose
+   (2026-12-12) to remove the mapped weights, WENO-ZQ and the 1D
+   multi-resolution WENO, TENO7, the minmod and van Leer limiters and the
+   Venkatakrishnan and MLP block limiters (reasons and numbers in
+   `FINDINGS.md` section 9.2; Z on directional/sector blocks and CWENO-Z
+   stay), and the defaults: `WenoWeights::Z` and the new
+   `EpsilonScale::Auto` (`resolved_epsilon_scale()`: fixed for Z of orders
+   5 and 7, WENO-CU6, TENO, the adaptive-order family, also on directional
+   and sector candidates; domain mean for Jiang-Shu, Z+, order 3, `Block`
+   and the rest), and THINC-BVD after an order-5 or order-6 rule on the
+   domain-mean epsilon throws unless the MP clip runs first. Deviation from
+   the card: order 3 keeps BVD on the domain mean (WENO3-Z + BVD measured
+   bounded, section 6.4). The presets and `Centered` stay as they were;
+   names show the epsilon only where it differs from the automatic choice
+   (`-dm`, `-eps<e>`).
 
 Steps 2–7 are independent once step 1 is in; step 8 needs the rules it
 differentiates.

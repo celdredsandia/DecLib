@@ -18,8 +18,11 @@ def test_differentiable_schemes():
     assert S(dl.Reconstruction.UPWIND).is_differentiable_in_form
     # The presets use the domain-mean epsilon, whose derivative is a dense rank-one term.
     assert not S(dl.Reconstruction.WENO5).is_differentiable_in_form
-    assert not S(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5)).is_differentiable_in_form
-    for w in (dl.WenoWeights.JIANG_SHU, dl.WenoWeights.MAPPED, dl.WenoWeights.Z, dl.WenoWeights.Z_PLUS):
+    assert not S(dl.Reconstruction.WENO,
+                 recon=dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU)).is_differentiable_in_form
+    # The family default (Z weights) takes the fixed epsilon.
+    assert S(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5)).is_differentiable_in_form
+    for w in (dl.WenoWeights.JIANG_SHU, dl.WenoWeights.Z, dl.WenoWeights.Z_PLUS):
         assert S(dl.Reconstruction.WENO, recon=fixed(5, w)).is_differentiable_in_form
     assert S(dl.Reconstruction.TENO, recon=fixed(6, teno_cutoff_kind=dl.TenoCutoff.SMOOTH)).is_differentiable_in_form
     assert not S(dl.Reconstruction.TENO, recon=fixed(6)).is_differentiable_in_form
@@ -92,14 +95,13 @@ def test_errors():
     assert lhs.norm("max") < 1e-10 * lim(X, a).norm("max")
 
 
-@pytest.mark.parametrize("weights", ["JIANG_SHU", "MAPPED"])
 @pytest.mark.parametrize("k", [0, 1, 2])
-def test_lie_derivative_is_exact(weights, k):
+def test_lie_derivative_is_exact(k):
     # Moderate epsilon keeps the Taylor test of the contract in its asymptotic range.
     M = manifold(2, 10, stencil_width=3)
     X = random_form(M.space(1, dl.Orientation.TWISTED), seed=1)
     W = M.space(k, dl.Orientation.STRAIGHT)
-    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5, getattr(dl.WenoWeights, weights), 1e-2))
+    scheme = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5, dl.WenoWeights.JIANG_SHU, 1e-2))
     L = dl.LieDerivative(X, W, scheme)
     assert L.has_exact_jacobian
     a = random_form(W, seed=4)

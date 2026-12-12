@@ -27,8 +27,8 @@ std::shared_ptr<const ExtrusionScheme> family(ExtrusionStencil st, Rule rule, bo
     ExtrusionScheme::Options o;
     o.reconstruction = rule == Rule::Teno ? Reconstruction::TENO : Reconstruction::WENO;
     o.recon.order = order;
-    if (rule == Rule::Z) o.recon.weights = WenoWeights::Z;
-    if (fixed_eps) o.recon.epsilon_scale = EpsilonScale::Fixed;
+    o.recon.weights = rule == Rule::JiangShu ? WenoWeights::JiangShu : WenoWeights::Z;
+    o.recon.epsilon_scale = fixed_eps ? EpsilonScale::Fixed : EpsilonScale::DomainMean;
     o.velocity_order = velocity_order;
     o.stencil = st;
     return ExtrusionScheme::create(o);
@@ -90,8 +90,12 @@ void step_density(std::span<const Real> x, std::span<Scalar> o)
 TEST(BlockWeights, NamesAndValidation)
 {
     EXPECT_EQ(family(ExtrusionStencil::Block, Rule::Z)->name(), "extrusion-weno5-z-block");
-    EXPECT_EQ(family(ExtrusionStencil::Sector, Rule::Teno)->name(), "extrusion-teno5-sector");
-    EXPECT_EQ(family(ExtrusionStencil::Directional, Rule::Z, true)->name(), "extrusion-weno5-z-eps1e-40-directional");
+    // The epsilon appears where it differs from the automatic one (fixed on directional and sector
+    // candidates for Z and TENO, the domain mean on blocks).
+    EXPECT_EQ(family(ExtrusionStencil::Sector, Rule::Teno)->name(), "extrusion-teno5-dm-sector");
+    EXPECT_EQ(family(ExtrusionStencil::Sector, Rule::Teno, true)->name(), "extrusion-teno5-sector");
+    EXPECT_EQ(family(ExtrusionStencil::Directional, Rule::Z, true)->name(), "extrusion-weno5-z-directional");
+    EXPECT_EQ(family(ExtrusionStencil::Block, Rule::Z, true)->name(), "extrusion-weno5-z-eps1e-40-block");
     // The block levels set the widths: 3 (2) on blocks, 5 (3) on directional and sector candidates.
     EXPECT_EQ(family(ExtrusionStencil::Block, Rule::Z)->stencil_width(), 3);
     EXPECT_EQ(family(ExtrusionStencil::Block, Rule::Z, false, 2, 3)->stencil_width(), 2);
@@ -107,7 +111,7 @@ TEST(BlockWeights, NamesAndValidation)
         ExtrusionScheme::Options b;
         b.stencil = st;
         b.reconstruction = Reconstruction::WENO;
-        b.recon.weights = WenoWeights::Mapped;
+        b.recon.weights = WenoWeights::ZPlus;
         EXPECT_THROW((void)ExtrusionScheme::create(b), TypeError);
         b.recon.weights = WenoWeights::Z;
         b.recon.order = 7;

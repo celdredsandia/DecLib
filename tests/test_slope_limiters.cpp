@@ -23,8 +23,7 @@ Real rel_diff(const Form& a, const Form& b) { return test::diff_max(a, b) / std:
 std::vector<ExtrusionScheme::Options> variants(int velocity_order = 2)
 {
     std::vector<ExtrusionScheme::Options> v;
-    for (SlopeLimiter l : {SlopeLimiter::Minmod, SlopeLimiter::VanLeer, SlopeLimiter::MonotonizedCentral,
-                           SlopeLimiter::Koren, SlopeLimiter::Superbee})
+    for (SlopeLimiter l : {SlopeLimiter::MonotonizedCentral, SlopeLimiter::Koren, SlopeLimiter::Superbee})
         v.push_back(ExtrusionScheme::limited(l, velocity_order)->options());
     v.push_back(ExtrusionScheme::mp5(4, velocity_order)->options());
     v.push_back(ExtrusionScheme::ppm(velocity_order)->options());
@@ -33,6 +32,7 @@ std::vector<ExtrusionScheme::Options> variants(int velocity_order = 2)
         o.reconstruction = r;
         o.recon.order = r == Reconstruction::TENO ? 6 : 5;
         o.recon.weights = r == Reconstruction::WENO ? WenoWeights::Z : WenoWeights::JiangShu;
+        o.recon.epsilon_scale = EpsilonScale::DomainMean; // the clip matters after the domain-mean epsilon
         o.recon.monotonicity_preserving = true;
         o.velocity_order = velocity_order;
         v.push_back(o);
@@ -343,8 +343,6 @@ TEST(SlopeLimiters, PicardJacobianReproducesTheOperator)
 
 TEST(SlopeLimiters, Validation)
 {
-    EXPECT_EQ(ExtrusionScheme::limited(SlopeLimiter::Minmod)->name(), "extrusion-limited-minmod");
-    EXPECT_EQ(ExtrusionScheme::limited(SlopeLimiter::VanLeer)->name(), "extrusion-limited-van-leer");
     EXPECT_EQ(ExtrusionScheme::limited()->name(), "extrusion-limited-mc");
     EXPECT_EQ(ExtrusionScheme::limited(SlopeLimiter::Koren)->name(), "extrusion-limited-koren");
     EXPECT_EQ(ExtrusionScheme::limited(SlopeLimiter::Superbee)->name(), "extrusion-limited-superbee");
@@ -360,6 +358,7 @@ TEST(SlopeLimiters, Validation)
     ExtrusionScheme::Options w;
     w.reconstruction = Reconstruction::WENO;
     w.recon.order = 3;
+    w.recon.weights = WenoWeights::JiangShu;
     w.recon.monotonicity_preserving = true;
     EXPECT_EQ(ExtrusionScheme::create(w)->name(), "extrusion-weno3-jiang-shu-mp");
     EXPECT_EQ(ExtrusionScheme::create(w)->stencil_width(), 3); // the MP interval reads two cells each side
@@ -372,7 +371,7 @@ TEST(SlopeLimiters, Validation)
     w.recon.mp_alpha = 2; // alpha without the MP clip
     EXPECT_THROW(ExtrusionScheme::create(w), Error);
     w.recon.mp_alpha = 4;
-    w.recon.limiter = SlopeLimiter::Minmod; // Limited only
+    w.recon.limiter = SlopeLimiter::Superbee; // Limited only
     EXPECT_THROW(ExtrusionScheme::create(w), Error);
 
     ExtrusionScheme::Options o;
