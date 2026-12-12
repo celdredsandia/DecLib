@@ -91,6 +91,30 @@ private:
 [[nodiscard]] ScalarExpr inner(const Expr& a, const Expr& b, const HodgeOptions& scheme = {});
 
 /**
+ * @brief The boundary pairing \f$\langle a, b \rangle_\partial\f$
+ *        (BoundaryTopologicalPairing) as a scalar node.
+ *
+ * @p a and @p b are forms of a boundary space and of its dual boundary
+ * space, or primal-hosted forms of the domain, which enter through their
+ * trace (a Trace node). Natural boundary data of a dual-hosted form are
+ * not values of the graph: pass them as a form of its boundary space.
+ * Bilinear, with exact gradients.
+ * @throws TypeError for a dual-hosted domain form, \f$n\f$-forms, or
+ *         spaces that are not dual on the boundary.
+ */
+[[nodiscard]] ScalarExpr boundary_pair(const Expr& a, const Expr& b);
+
+/**
+ * @brief The boundary inner product \f$(a, b)_\partial\f$
+ *        (BoundaryInnerProduct with @p scheme) as a scalar node.
+ *
+ * The arguments as for boundary_pair(), both in the same boundary space.
+ * Bilinear, with exact gradients.
+ * @throws TypeError as boundary_pair(), and if the spaces differ.
+ */
+[[nodiscard]] ScalarExpr boundary_inner(const Expr& a, const Expr& b, const HodgeOptions& scheme = {});
+
+/**
  * @brief \f$\int_M a\f$: \f$\langle a, 1 \rangle\f$ for an \f$n\f$-form,
  *        \f$(a, 1) = \langle a, \star 1 \rangle\f$ for a 0-form with the
  *        Hodge star @p scheme (ignored for \f$n\f$-forms).

@@ -141,6 +141,8 @@ try:
         ScalarExpr,
         Structure,
         adjoint,
+        boundary_inner,
+        boundary_pair,
         integral,
         inner,
         max_of,
@@ -148,6 +150,10 @@ try:
         pair,
         sum_of,
         tangent,
+        with_boundary_values,
+        with_essential_values,
+        with_exterior_values,
+        with_natural_values,
     )
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
     from declib.solvers import (
@@ -231,6 +237,12 @@ __all__ = [
     "min_of",
     "tangent",
     "adjoint",
+    "boundary_pair",
+    "boundary_inner",
+    "with_exterior_values",
+    "with_boundary_values",
+    "with_natural_values",
+    "with_essential_values",
     "MaterialSeries",
     "Material",
     "MultiForm",

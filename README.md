@@ -269,6 +269,12 @@ Implemented and tested on CPU (OpenMP backend):
   pointwise nodes); operators of any number of inputs (`NaryOperator`);
   scalars scaling forms; gradients of composed functionals as expressions
   (`gradient_expression`), whose Jacobian is the Hessian.
+- Boundary data in graphs: nodes that put exterior values, natural data
+  and essential values on a form (`with_exterior_values`,
+  `with_boundary_values`, `with_natural_values`, `with_essential_values`),
+  strong inflow (`impose_inflow`), and boundary pairings as scalar nodes
+  (`boundary_pair`, `boundary_inner`), so data that change in time are
+  parameters of the graph.
 - Mixed systems: products of form spaces (`MultiFormSpace`) whose elements
   (`MultiForm`) keep all components in one monolithic vector with
   zero-copy component views, block operators (`MultiOperator`) with the

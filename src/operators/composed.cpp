@@ -574,7 +574,9 @@ bool keeps_inputs(NodeKind k)
 }
 
 // The values of every node at one point. Nodes share storage when their
-// values do not overlap in time, except outputs and the nodes in `pinned`.
+// values do not overlap in time, except outputs, the nodes in `pinned` and
+// NaryOperator nodes, whose results may carry boundary data or exterior
+// values (with_exterior_values()) that another node must not inherit.
 struct Workspace {
     Pool pool;
     std::vector<Form*> own;
@@ -588,7 +590,7 @@ struct Workspace {
         const std::vector<int> last = last_use(g);
         std::vector<std::vector<int>> dies(N);
         for (std::size_t i = 0; i < N; ++i)
-            if (!pinned[i] && last[i] < static_cast<int>(N)) dies[static_cast<std::size_t>(std::max(last[i], static_cast<int>(i)))].push_back(static_cast<int>(i));
+            if (!pinned[i] && last[i] < static_cast<int>(N) && g.nodes[i]->kind != NodeKind::Nary) dies[static_cast<std::size_t>(std::max(last[i], static_cast<int>(i)))].push_back(static_cast<int>(i));
         for (std::size_t i = 0; i < N; ++i) {
             const ExprNode& n = *g.nodes[i];
             if (n.kind == NodeKind::Parameter)
@@ -1500,9 +1502,17 @@ ComposedPtr ComposedOperator::create(std::vector<Expr> outputs, std::vector<Expr
             break;
         }
         case NodeKind::Nary: {
-            // Multilinear in the inputs it reads, or nonlinear.
+            // Linear in its inputs together (a sum), multilinear in the inputs it reads, or nonlinear.
             Poly p = zero;
-            for (std::size_t s = 0; s < in.size() && !p.nonlinear; ++s) {
+            if (n.nary->is_linear()) {
+                bool first = true;
+                for (std::size_t s = 0; s < in.size(); ++s) {
+                    if (!n.nary->depends_on(static_cast<int>(s))) continue;
+                    p = first ? P(s) : sum(p, P(s));
+                    first = false;
+                }
+            }
+            for (std::size_t s = 0; s < in.size() && !p.nonlinear && !n.nary->is_linear(); ++s) {
                 const int si = static_cast<int>(s);
                 if (!dep(s) || !n.nary->depends_on(si)) continue;
                 if (n.nary->is_linear_in(si))
@@ -1900,7 +1910,8 @@ class LocalDerivative final : public NaryOperator {
 public:
     LocalDerivative(NodePtr node, int s, bool exact, bool transpose)
         : node_(std::move(node)), s_(s), exact_(exact), transpose_(transpose),
-          k_(static_cast<int>(node_->inputs.size())), bil_(exact && exactly_bilinear(*node_))
+          k_(static_cast<int>(node_->inputs.size())), bil_(exact && exactly_bilinear(*node_)),
+          lin_(node_->kind == NodeKind::Nary && node_->nary->is_linear())
     {
         for (const auto& c : node_->inputs) in_.push_back(c->space);
         const SpacePtr& xs = node_->inputs[static_cast<std::size_t>(s_)]->space;
@@ -1918,10 +1929,12 @@ public:
         else
             L->apply(*x[static_cast<std::size_t>(k_)], y);
     }
+    // A node linear in its inputs together has derivatives that do not depend on the point.
     bool is_linear_in(int r) const noexcept override { return r == k_ || (bil_ && r != s_); }
-    bool depends_on(int r) const noexcept override { return !(bil_ && r == s_); }
-    bool has_exact_derivative(int r) const noexcept override { return r == k_ || bil_; }
-    bool has_approximate_derivative(int r) const noexcept override { return r == k_ || bil_; }
+    bool is_linear() const noexcept override { return lin_; }
+    bool depends_on(int r) const noexcept override { return lin_ ? r == k_ : !(bil_ && r == s_); }
+    bool has_exact_derivative(int r) const noexcept override { return r == k_ || bil_ || lin_; }
+    bool has_approximate_derivative(int r) const noexcept override { return r == k_ || bil_ || lin_; }
     OpPtr derivative(int r, const std::vector<const Form*>& x) const override
     {
         if (r == k_) {
@@ -1952,7 +1965,7 @@ private:
     int s_;
     bool exact_, transpose_;
     int k_;
-    bool bil_;
+    bool bil_, lin_;
     std::vector<SpacePtr> in_;
     SpacePtr range_;
 };
@@ -2013,6 +2026,15 @@ Expr local_term(const NodePtr& n, int s, bool exact, const Expr& v, bool transpo
         break;
     case NodeKind::Bilinear:
         if (!transpose && exact && exactly_bilinear(*n)) return s == 0 ? (*n->bilinear)(v, in(1)) : (*n->bilinear)(in(0), v);
+        break;
+    case NodeKind::Nary:
+        // A node linear in its inputs together: itself, with v in input s and zeros elsewhere.
+        if (!transpose && n->nary->is_linear()) {
+            std::vector<Expr> inputs;
+            for (std::size_t r = 0; r < n->inputs.size(); ++r)
+                inputs.push_back(r == su ? v : Expr::constant(n->inputs[r]->space->zeros(), "0"));
+            return (*n->nary)(inputs);
+        }
         break;
     default: break;
     }

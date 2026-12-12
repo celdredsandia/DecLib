@@ -794,6 +794,19 @@ machines with fewer cores.
    every scalar node against ``gradient``; scalars scaling forms (values,
    contract, Taylor test, structure); and a user ``NaryOperator`` (structure,
    contract, sweeps, type errors).
+``test_boundary_nodes.cpp``
+   Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
+   Lie derivative (values against the operator applied to a form with the
+   data, Jacobian the operator's, contract, and no exact Jacobian when the
+   data depend on an argument) in 1D–3D; ``with_boundary_values`` and
+   ``with_natural_values`` feeding the dual exterior derivative for every
+   degree, 1D–3D and both mappings (values, structure, contract, zero second
+   derivative); ``with_essential_values`` against :math:`P x + (I - P) g` and
+   ``set_essential_values`` (block contract of the Jacobian); strong inflow
+   as a node against ``impose_inflow`` with its ``diag(1 - m)`` derivative;
+   ``boundary_pair`` and ``boundary_inner`` against the boundary pairings in
+   2D and 3D with gradient Taylor tests; and a ``NaryOperator`` linear in all
+   inputs (structure, second derivatives); type errors throughout.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost

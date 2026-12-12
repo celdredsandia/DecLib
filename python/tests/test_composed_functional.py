@@ -145,3 +145,65 @@ def test_gradient_expression_and_scalar_scaling():
     want = d0(x)
     want *= 2 * dl.ComposedFunctional(s, [f])(x)
     assert max_diff(S(x), want) < 1e-12 * (1 + want.norm("max"))
+
+
+def test_boundary_data_nodes():
+    M = manifold(2, 8, dl.Boundary.NONE, stencil_width=3)
+    S0 = M.space(0, dl.Orientation.STRAIGHT)
+    T0 = M.space(0, dl.Orientation.TWISTED)  # hosted on the dual complex
+    assert S0.complex != T0.complex
+    D, P = (T0, S0) if T0.complex == dl.Complex.DUAL else (S0, T0)
+    # Natural data: d(with_boundary_values(x, g)) reads g.
+    d = dl.ExteriorDerivative(D)
+    gb = random_form(D.boundary_space(), 21)
+    x = dl.Expr.argument(D, "x")
+    G = dl.ComposedOperator(d(dl.with_boundary_values(x, dl.Expr.parameter(gb, "g"))), [x])
+    xv = random_form(D, 22)
+    xd = xv.copy()
+    xd.set_boundary_values(gb)
+    assert max_diff(G(xv), d(xd)) < 1e-13
+    assert max_diff(G(xv), d(xv)) > 1e-6
+    # Exterior values are carried to the operators downstream (inflow data of L_X).
+    Xf = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda *c: (0.7, -0.45), dl.FieldKind.N_MINUS_ONE_FORM)
+    Xf.set_exterior_values(Xf.space.from_vector_field(lambda *c: (0.7, -0.45), dl.FieldKind.N_MINUS_ONE_FORM))
+    L = dl.LieDerivative(Xf, S0, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))
+    e = S0.zeros()
+    e.set_exterior_values(lambda *c: 1.0 + 0.5 * c[0])
+    y = dl.Expr.argument(S0, "y")
+    E = dl.ComposedOperator(L(dl.with_exterior_values(y, dl.Expr.parameter(e, "data"))), [y])
+    yv = random_form(S0, 23)
+    yd = yv.copy()
+    yd.set_exterior_values(e)
+    assert yd.has_exterior_values
+    assert max_diff(E(yv), L(yd)) < 1e-13
+    assert max_diff(E(yv), L(yv)) > 1e-6
+    # Essential values: P x + (I - P) g.
+    V = P.with_essential([dl.EssentialCondition(region=dl.BoundaryRegion.face(0, dl.Side.LOW))])
+    a, g = dl.Expr.argument(V, "a"), dl.Expr.argument(V, "g")
+    H = dl.ComposedOperator(dl.with_essential_values(a, g), [a, g])
+    assert H.structure == dl.Structure.LINEAR
+    av, gv = random_form(V, 24), random_form(V, 25)
+    Pj = dl.boundary_projection(V, [dl.BoundaryRegion.face(0, dl.Side.LOW)])
+    want = Pj(av)
+    want += gv
+    want -= Pj(gv)
+    assert max_diff(H(av, gv), want) < 1e-14
+    assert max_diff(dl.ComposedOperator(dl.with_essential_values(a), [a])(av), Pj(av)) < 1e-14
+    with pytest.raises(TypeError):
+        dl.with_boundary_values(dl.Expr.argument(P, "p"), dl.Expr.argument(P.boundary_space(), "q"))
+    with pytest.raises(TypeError):
+        dl.with_natural_values(dl.Expr.argument(D, "z"))
+
+
+def test_boundary_pairings_as_scalars():
+    M = manifold(2, 8, dl.Boundary.NONE, stencil_width=3)
+    S0 = M.space(0, dl.Orientation.STRAIGHT)
+    T0 = M.space(0, dl.Orientation.TWISTED)
+    P = S0 if S0.complex == dl.Complex.PRIMAL else T0
+    B = P.boundary_space()
+    a, b, c = dl.Expr.argument(P, "a"), dl.Expr.argument(B.dual_space(), "b"), dl.Expr.argument(P, "c")
+    xa, xb, xc = random_form(P, 31), random_form(B.dual_space(), 32), random_form(P, 33)
+    F = dl.ComposedFunctional(dl.boundary_pair(a, b), [a, b])
+    assert F(xa, xb) == pytest.approx(dl.BoundaryTopologicalPairing(P)(xa, xb), rel=1e-12)
+    H = dl.ComposedFunctional(dl.boundary_inner(a, c), [a, c])
+    assert H(xa, xc) == pytest.approx(dl.BoundaryInnerProduct(P)(xa, xc), rel=1e-12)
