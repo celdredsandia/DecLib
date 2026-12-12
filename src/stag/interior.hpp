@@ -64,6 +64,10 @@ enum ReconKind : int {
 // of the piecewise parabolic method with the extremum-preserving limiter of
 // Colella and Sekora. IxGrid::mp adds the MP clip to the families.
 enum SlopeLimiterKind : int { SlopeMinmod = 0, SlopeVanLeer = 1, SlopeMC = 2, SlopeKoren = 3, SlopeSuperbee = 4 };
+// The limiters of ReconLimited on block stencils (block_side_limited()):
+// Barth-Jespersen, Venkatakrishnan and the multi-dimensional limiting process
+// (MLP-u1) on the linear least-squares polynomial of the 3^n block.
+enum BlockLimiterKind : int { BlockLimBarthJespersen = 0, BlockLimVenkatakrishnan = 1, BlockLimMlp = 2 };
 // The adaptive-order and multi-resolution schemes (ReconAdaptive): WENO-AO(5,3)
 // of Balsara, Garain and Shu, CWENO-Z of Cravero et al., WENO-ZQ of Zhu and
 // Qiu, and the one-dimensional multi-resolution WENO of Zhu and Shu.
@@ -96,6 +100,10 @@ struct WeightParams {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
+    // The limiter of ReconLimited on blocks (a BlockLimiterKind) and the K of
+    // Venkatakrishnan's (eps^2 = K^3 times the scale of the densities).
+    int block_limiter = BlockLimBarthJespersen;
+    Real venkat_k = 1;
     // The densities the indicators read on mapped geometries (an
     // IndicatorSpaceKind): resolved by make_interior_kernel().
     int indicators = 0;
@@ -355,6 +363,7 @@ struct IxGrid {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
+    int blk_limiter = BlockLimBarthJespersen;
     int bvd = 0;
     Real thinc_beta = Real(1.6);
     // Reconstruction tables (RtEntry), bound per call (device or host).

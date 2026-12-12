@@ -1,0 +1,6 @@
+# 2D rotation, ratio, N = 100, CFL 0.400 (1111 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max       
+limited:barth_jespersen/block/pos/mr 3.063e-01  3.435e-01  7.438e-01  3.240e-16  9.585e-01 
+limited:venkatakrishnan/block/pos/mr 3.724e-01  3.825e-01  7.181e-01  -1.167e-19 9.047e-01 
+limited:mlp/block/pos/mr     3.085e-01  3.451e-01  7.443e-01  3.851e-16  9.526e-01 
+limited:mc/pos/mr            2.857e-01  3.278e-01  7.460e-01  0.000e+00  9.764e-01 

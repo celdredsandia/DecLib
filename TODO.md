@@ -456,9 +456,11 @@ Still to do on mapped geometries:
   with every candidate set and weight rule (`Block`, `Directional`,
   `Sector`; Jiang-Shu, Z, TENO; reconstruction study section 7b): the
   fixed-epsilon Z and TENO multi-resolution blocks are bounded but clip
-  smooth extrema (L1 11-34% worse), so a block rule that is both sharp and
-  nearly bounded is open (the limited linear blocks of step 7c, or a
-  hierarchical TENO test that does not fall back to `q_1` at extrema);
+  smooth extrema (L1 11-34% worse), and the limited linear blocks
+  (Barth-Jespersen, MLP) are bounded but second order and more diffusive
+  than the TVD pencils on Cartesian grids (section 7c), so a block rule that
+  is both sharp and nearly bounded is open (a hierarchical TENO test that
+  does not fall back to `q_1` at extrema, or a limited quadratic block);
 - uniform states on vertex grids of irregular meshes: the reference
   densities of `rho = 1` are `|C|_phys / |C|_ref`, which jump with the
   jitter, and every upwind-biased reconstruction (upwind, limiters, WENO,

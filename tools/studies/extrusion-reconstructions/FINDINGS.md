@@ -1150,6 +1150,107 @@ Findings:
   with the smallest undershoot, and the fixed-epsilon Z blocks as a
   bounded (dissipative) block option.
 
+## 7c. Limited linear blocks and the 3D benchmark (step 7c)
+
+Step 7c adds `Reconstruction::Limited` on `ExtrusionStencil::Block` (F.3):
+the linear least-squares polynomial of the 3^n block, exact on the upwind
+cell, with its gradient limited by Barth-Jespersen (bounds of the block),
+Venkatakrishnan (smooth, `eps^2 = K^3 s`) or MLP-u1 (bounds of the cells
+sharing each vertex), the factor taken over the 2^n vertices of the cell.
+It also adds the 3D swirling deformation of LeVeque (J.5, `transport3d`
+mode of the driver). `run_limited_blocks.sh`, results in
+`results/limited-blocks/`.
+
+### 7c.1 2D transport (`results/limited-blocks/{rotation,deform}-*.txt`)
+
+100 x 100 cells, SSP-RK3 at CFL 0.4, one period, density (ratio: `/pos/mr`,
+the carried ratio of section 7.1):
+
+| scheme | rot L1 | rot min | rot max | def L1 | def l_o | rot ratio L1 | def ratio L1 |
+|---|---|---|---|---|---|---|---|
+| upwind | 1.078 | 8e-4 | 0.545 | 0.877 | 3e-16 | | |
+| TVD MC pencils | 0.281 | 0 | 0.987 | 0.290 | 3e-15 | 0.286 | 0.304 |
+| TVD superbee pencils | 0.145 | 0 | 1.000 | 0.200 | 4e-11 | | |
+| MP5 pencils | 0.116 | -5.6e-3 | 1.069 | 0.150 | 1.3e-6 | | |
+| Barth-Jespersen block | 0.309 | 2e-16 | 0.949 | 0.322 | 1.9e-15 | 0.306 | 0.328 |
+| Venkatakrishnan block (K = 1) | 0.388 | -2.2e-2 | 0.936 | 0.374 | 2.9e-4 | 0.372 | 0.376 |
+| MLP block | 0.310 | 3e-16 | 0.943 | 0.325 | 1.7e-15 | 0.309 | 0.331 |
+
+Venkatakrishnan with K = 5 and 20: rotation L1 0.352 and 0.348, but
+undershoots of 7.9 and 9.1% and overshoots of 9 and 12%.
+
+### 7c.2 Mapped grids (`results/limited-blocks/{jitter,wavy}-density.txt`)
+
+The `curvilinear` swirl of section 7.3, 64 cells:
+
+| scheme | jitter L1 | jitter max | wavy L1 | wavy max |
+|---|---|---|---|---|
+| upwind | 1.000 | 0.829 | 1.049 | 0.491 |
+| TVD MC pencils | 0.655 | 1.119 | 0.449 | 0.854 |
+| TVD superbee pencils | 0.570 | 1.209 | 0.331 | 0.935 |
+| Barth-Jespersen block | 0.564 | 1.162 | 0.485 | 0.833 |
+| Venkatakrishnan block | 0.598 | 1.152 | 0.549 | 0.808 |
+| MLP block | 0.622 | 1.127 | 0.491 | 0.823 |
+| WENO5 block /pos | 0.479 | 1.224 | 0.290 | 1.114 |
+
+(Maxima above 1 on the jittered grid are the reference-density artefact of
+section 7.4, which no reconstruction removes.)
+
+### 7c.3 3D swirling deformation (J.5, `results/limited-blocks/deform3d-*.txt`)
+
+32^3 cells, CFL 0.4, one period (240 steps), one core, optimized build:
+
+| scheme | L1 | L2 | min | max | seconds |
+|---|---|---|---|---|---|
+| upwind | 1.403 | 0.784 | 5e-33 | 0.349 | 72 |
+| TVD MC pencils | 0.620 | 0.432 | 0 | 0.962 | 77 |
+| MP5 pencils | 0.338 | 0.284 | -1.3e-2 | 1.036 | 83 |
+| WENO5 pencils | 0.508 | 0.363 | -1.0e-2 | 1.011 | 79 |
+| WENO5-Z eps=1e-40 pencils | 0.464 | 0.337 | -2.8e-3 | 0.999 | 80 |
+| Barth-Jespersen block | 0.790 | 0.508 | 2e-41 | 0.831 | 108 |
+| Venkatakrishnan block | 0.891 | 0.543 | -5.7e-3 | 0.775 | 110 |
+| MLP block | 0.793 | 0.509 | 5e-41 | 0.825 | 134 |
+| WENO5 block | 0.713 | 0.410 | -6.7e-2 | 1.261 | 701 |
+| WENO5 block /pos | 0.581 | 0.419 | -1e-19 | 1.256 | 683 |
+| WENO3 block | 0.764 | 0.453 | -4.2e-2 | 1.110 | 142 |
+
+WENO5 with directional candidates ran for more than 57 minutes without
+finishing (more than 4.9 times the multi-resolution block) and was
+stopped; TENO5 sector candidates were not run in 3D
+(`DIRECTIONAL3D=1 run_limited_blocks.sh` runs both).
+
+Findings:
+
+- **The limited linear blocks are bounded without face bounds** in 2D and
+  3D: no undershoot, no overshoot, no overshooting mixing (Barth-Jespersen
+  and MLP keep every face value in the range of the block, and under
+  SSP-RK3 at CFL 0.4 that kept the densities in [0, 1]). They are the only
+  block schemes so far with that property.
+- **They are more diffusive than the TVD pencils on Cartesian grids**: L1
+  10% larger than MC in 2D, 27% in 3D, at 1.4-1.7 times the cost
+  (probably because the least-squares gradient averages over the
+  transverse layers and the vertex bounds clip more than the 1D MC
+  limiter; not isolated).
+- **On the jittered vertex grid Barth-Jespersen blocks beat the MC pencils**
+  (L1 0.564 against 0.655) and match superbee (0.570) with a smaller
+  overshoot, the robust second-order baseline on vertex grids that N.16
+  asked for. On the wavy map the pencils are better.
+- **MLP gives the same results as Barth-Jespersen** (within 1-10%, slightly
+  worse on jitter) at a higher cost; **Venkatakrishnan is dominated**
+  (more diffusive at K = 1, over- and undershoots at larger K):
+  removal candidates for step 9.
+- **WENO5 blocks in 3D cost 9 times the pencils** and are less accurate
+  (L1 0.71 against 0.51) with a 26% overshoot; the corner overshoot of
+  section 7b grows in 3D.
+
+### 7c.4 Summary for the later steps
+
+- Keep Barth-Jespersen blocks as the bounded block baseline (vertex grids);
+  MLP and Venkatakrishnan are removal candidates.
+- The block stencils do not pay off on Cartesian grids in 2D or 3D at
+  these resolutions; their case rests on irregular vertex grids and on
+  strong deformation with mixed derivatives (section 7.1).
+
 ## Notes on the tools
 
 - `declib_interior_convergence` now takes a comma-separated list of

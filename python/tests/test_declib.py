@@ -1007,6 +1007,46 @@ def test_block_weight_rules(stencil):
         with pytest.raises(TypeError):
             dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(order), stencil=st)
 
+
+@pytest.mark.parametrize("limiter", ["BARTH_JESPERSEN", "VENKATAKRISHNAN", "MULTI_DIMENSIONAL"])
+def test_limited_blocks(limiter):
+    # The limited linear reconstruction on blocks: second order on smooth data, face values of a square in
+    # the upwind range (Barth-Jespersen, MLP), the frozen linearization reproduces apply.
+    lim = getattr(dl.BlockLimiter, limiter)
+    s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK,
+                           recon=dl.ReconstructionOptions(block_limiter=lim))
+    assert s.name == "extrusion-limited-" + lim.value.replace("_", "-") + "-block" and s.stencil_width == 2
+    errors = []
+    for N in (32, 64):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=2)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
+                                                                 dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.STRAIGHT)
+        a = V.from_function(lambda x, y: math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y), order=8)
+        ip = dl.InteriorProduct(X.space, V, s)
+        c = ip(X, a)
+        d = ip.linearization(X, a)(a)
+        d -= c
+        assert d.norm("max") < 1e-11
+        want = ip.range.from_function(
+            lambda x, y: [-0.5 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y),
+                          1.0 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)], order=8,
+            kind=dl.FieldKind.ONE_FORM)
+        c -= want
+        errors.append(c.norm("2") / want.norm("2"))
+    assert math.log2(errors[0] / errors[1]) > 1.8
+    sq = V.from_function(lambda x, y: 1.0 if 0.3 < x < 0.7 and 0.25 < y < 0.65 else 0.0, order=2)
+    f = ip(X, sq)
+    up = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))(X, sq)
+    if lim != dl.BlockLimiter.VENKATAKRISHNAN:
+        assert f.norm("max") <= up.norm("max") * (1 + 1e-12)
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.DIRECTIONAL)
+    if lim != dl.BlockLimiter.BARTH_JESPERSEN:  # the block limiters on pencils
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(dl.Reconstruction.LIMITED, recon=dl.ReconstructionOptions(block_limiter=lim))
+
 def test_vector_field_representations():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))

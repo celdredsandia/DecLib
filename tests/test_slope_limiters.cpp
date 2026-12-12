@@ -392,7 +392,9 @@ TEST(SlopeLimiters, Validation)
     for (Reconstruction r : {Reconstruction::Limited, Reconstruction::MP5, Reconstruction::PPM}) {
         o.reconstruction = r;
         o.stencil = ExtrusionStencil::Block;
-        EXPECT_THROW(ExtrusionScheme::create(o), TypeError);
+        // The limited linear reconstruction has a block form (test_limited_blocks.cpp).
+        if (r == Reconstruction::Limited) EXPECT_NO_THROW(ExtrusionScheme::create(o));
+        else EXPECT_THROW(ExtrusionScheme::create(o), TypeError);
         o.stencil = ExtrusionStencil::Directional;
         EXPECT_THROW(ExtrusionScheme::create(o), TypeError);
         o.stencil = ExtrusionStencil::Pencil;

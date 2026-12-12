@@ -2300,7 +2300,7 @@ KOKKOS_INLINE_FUNCTION Scalar block_beta1(const IxGrid& g, const BlockRange& ran
     return b1;
 }
 
-enum BlockMode : int { BlockUpwind = 0, BlockLinear = 1, BlockWeno3 = 2, BlockWeno5 = 3 };
+enum BlockMode : int { BlockUpwind = 0, BlockLinear = 1, BlockWeno3 = 2, BlockWeno5 = 3, BlockLimited = 4 };
 
 // The TENO selection of the block stencils (WeightsTeno) over K candidates
 // with linear weights d, indicators beta and global indicator tau: gamma_k
@@ -2385,6 +2385,172 @@ KOKKOS_INLINE_FUNCTION void mr_block_weights(const IxGrid& g, int K, const Scala
     for (int k = 0; k < K; ++k) o[k] = w[k] / ws;
 }
 
+// The limited linear reconstruction on the 3^n block (ReconLimited on
+// ExtrusionStencil::Block): the linear polynomial p(x) = v_C + G . x in the
+// index coordinates centred at the cell C at jC, exact on C and fitted in
+// the least-squares sense to the other cells of the 3^n block (shifted
+// inward at walls; upstream beyond a wall the exterior densities as inflow
+// data), with its slope limited by a factor phi in [0, 1] (the densities
+// read are the reference ones, as for every limiter):
+// - BlockLimBarthJespersen (Barth and Jespersen, AIAA 89-0366):
+//   phi = min over the 2^n vertices x_v of C of min(1, (M - v_C) / D_v) for
+//   increments D_v = G . x_v > 0 ((m - v_C) / D_v for D_v < 0), with M and
+//   m the largest and smallest densities of the block;
+// - BlockLimVenkatakrishnan (J. Comput. Phys. 118, 1995): the same with
+//   Venkatakrishnan's smooth function of the bound and the increment and
+//   eps^2 = K^3 times the scale of the densities (passed as eps);
+// - BlockLimMlp (the multi-dimensional limiting process of Park, Yoon and
+//   Kim, J. Comput. Phys. 229, 2010, MLP-u1): Barth-Jespersen with the
+//   bounds of the 2^n cells sharing each vertex.
+// Vertices on a wall that shifted the block are left out (the gradient
+// extrapolates there, as the one-sided slopes of the pencils).
+// Adds the face value v_C + phi G_b sigma / 2 (times wf) and twice the
+// derivative phi G_t along each product axis (times wd); returns the plan
+// index of C.
+KOKKOS_INLINE_FUNCTION int block_side_limited(const IxGrid& g, const IxDir& d, int c, const int* jC, int sigma,
+                                              Scalar eps, const Scalar* A, const Scalar* AE, const Scalar* ma,
+                                              Scalar wf, Scalar wd, BlockPlan& P)
+{
+    const BlockRange range = block_range(g, d, sigma);
+    int sb[3] = {0, 0, 0};
+    for (int a = 0; a < g.n; ++a) sb[a] = block_shift(range, a, jC[a], 1);
+    const int base = P.ncell, cells = g.blk_ncell[1];
+    int off[27][3];
+    bool ok[27];
+    for (int q = 0; q < cells; ++q) {
+        int jdx[3] = {jC[0], jC[1], jC[2]}, rest = q;
+        off[q][0] = off[q][1] = off[q][2] = 0;
+        for (int a = 0; a < g.n; ++a) {
+            off[q][a] = sb[a] - 1 + rest % 3;
+            jdx[a] += off[q][a];
+            rest /= 3;
+        }
+        const int m = base + q;
+        P.ext[m] = 0;
+        P.lam[m] = 0;
+        P.dlam[0][m] = 0;
+        P.dlam[1][m] = 0;
+        P.aidx[m] = -1;
+        P.ainv[m] = 0;
+        P.v[m] = 0;
+        ok[q] = false;
+        if (!in_box(g.al, jdx)) continue;
+        ok[q] = true;
+        if (!block_inside(g, d, d.b, jdx[d.b])) {
+            P.ext[m] = 1;
+            P.v[m] = AE ? clipped_exterior(g, d, jdx, c, AE, ma) : Scalar(0);
+            continue;
+        }
+        const int idx = g.al.index(jdx[0], jdx[1], jdx[2], d.a_slot[c]);
+        P.aidx[m] = idx;
+        P.ainv[m] = Scalar(1) / ma[g.mal.index(jdx[0], jdx[1], jdx[2], d.ma_slot)];
+        P.v[m] = A ? A[idx] * P.ainv[m] : Scalar(0);
+    }
+    P.ncell += cells;
+    int qc = 0;
+    for (int a = g.n - 1; a >= 0; --a) qc = qc * 3 + (1 - sb[a]);
+    const int mc = base + qc;
+    const Scalar vc = P.v[mc];
+    // Least squares: N G = sum_q o_q (v_q - v_C), N = sum_q o_q o_q^T; the
+    // weights of cell q in G are N^{-1} o_q.
+    Scalar N[3][3] = {}, Ni[3][3] = {};
+    for (int q = 0; q < cells; ++q) {
+        if (!ok[q] || q == qc) continue;
+        for (int a = 0; a < g.n; ++a)
+            for (int e = 0; e < g.n; ++e) N[a][e] += Scalar(off[q][a] * off[q][e]);
+    }
+    for (int a = 0; a < 3; ++a) Ni[a][a] = 1;
+    if (g.n == 1) Ni[0][0] = Scalar(1) / N[0][0];
+    else if (g.n == 2) {
+        const Scalar det = N[0][0] * N[1][1] - N[0][1] * N[1][0];
+        Ni[0][0] = N[1][1] / det;
+        Ni[1][1] = N[0][0] / det;
+        Ni[0][1] = -N[0][1] / det;
+        Ni[1][0] = -N[1][0] / det;
+    } else {
+        const Scalar c00 = N[1][1] * N[2][2] - N[1][2] * N[2][1], c01 = N[1][2] * N[2][0] - N[1][0] * N[2][2],
+                     c02 = N[1][0] * N[2][1] - N[1][1] * N[2][0];
+        const Scalar det = N[0][0] * c00 + N[0][1] * c01 + N[0][2] * c02;
+        Ni[0][0] = c00 / det;
+        Ni[1][0] = c01 / det;
+        Ni[2][0] = c02 / det;
+        Ni[0][1] = (N[0][2] * N[2][1] - N[0][1] * N[2][2]) / det;
+        Ni[1][1] = (N[0][0] * N[2][2] - N[0][2] * N[2][0]) / det;
+        Ni[2][1] = (N[0][1] * N[2][0] - N[0][0] * N[2][1]) / det;
+        Ni[0][2] = (N[0][1] * N[1][2] - N[0][2] * N[1][1]) / det;
+        Ni[1][2] = (N[0][2] * N[1][0] - N[0][0] * N[1][2]) / det;
+        Ni[2][2] = (N[0][0] * N[1][1] - N[0][1] * N[1][0]) / det;
+    }
+    auto weight = [&](int a, int q) {
+        Scalar s = 0;
+        for (int e = 0; e < g.n; ++e) s += Ni[a][e] * Scalar(off[q][e]);
+        return s;
+    };
+    Scalar G[3] = {0, 0, 0};
+    for (int q = 0; q < cells; ++q) {
+        if (!ok[q] || q == qc) continue;
+        for (int a = 0; a < g.n; ++a) G[a] += weight(a, q) * (P.v[base + q] - vc);
+    }
+    // The limiter over the 2^n vertices of C.
+    Scalar M = vc, m = vc;
+    for (int q = 0; q < cells; ++q)
+        if (ok[q]) {
+            M = Kokkos::max(M, P.v[base + q]);
+            m = Kokkos::min(m, P.v[base + q]);
+        }
+    Scalar phi = 1;
+    for (int v = 0; v < (1 << g.n); ++v) {
+        Scalar D = 0;
+        for (int a = 0; a < g.n; ++a) D += G[a] * Scalar(((v >> a) & 1) ? 0.5 : -0.5);
+        Scalar Mv = M, mv = m;
+        if (g.blk_limiter == BlockLimMlp) {
+            // The cells sharing the vertex: offsets 0 or toward the vertex along every axis.
+            Mv = mv = vc;
+            for (int q = 0; q < cells; ++q) {
+                if (!ok[q]) continue;
+                bool shares = true;
+                for (int a = 0; a < g.n && shares; ++a) {
+                    const int toward = ((v >> a) & 1) ? 1 : -1;
+                    shares = off[q][a] == 0 || off[q][a] == toward;
+                }
+                if (!shares) continue;
+                Mv = Kokkos::max(Mv, P.v[base + q]);
+                mv = Kokkos::min(mv, P.v[base + q]);
+            }
+        }
+        // A vertex on a wall that shifted the block (no cells beyond it): the
+        // gradient extrapolates there unlimited, as the one-sided slopes of the
+        // pencils do next to a wall.
+        bool wall = false;
+        for (int a = 0; a < g.n; ++a)
+            if ((sb[a] > 0 && !((v >> a) & 1)) || (sb[a] < 0 && ((v >> a) & 1))) wall = true;
+        if (D == Scalar(0) || wall) continue;
+        const Scalar dp = D > Scalar(0) ? Mv - vc : mv - vc;
+        Scalar f;
+        if (g.blk_limiter == BlockLimVenkatakrishnan) {
+            f = ((dp * dp + eps) * D + Scalar(2) * D * D * dp) / (D * (dp * dp + Scalar(2) * D * D + dp * D + eps));
+        } else {
+            f = Kokkos::min(Scalar(1), dp / D);
+        }
+        phi = Kokkos::min(phi, Kokkos::max(Scalar(0), f));
+    }
+    // Spread: face value v_C + phi G_b sigma / 2, twice the derivative phi G_t.
+    const Scalar hf = wf * phi * Scalar(0.5) * Scalar(sigma);
+    P.lam[mc] += wf;
+    for (int q = 0; q < cells; ++q) {
+        if (!ok[q] || q == qc) continue;
+        const Scalar wb = weight(d.b, q);
+        P.lam[base + q] += hf * wb;
+        P.lam[mc] -= hf * wb;
+        for (int t = 0; t < P.nax; ++t) {
+            const Scalar wt = Scalar(2) * wd * phi * weight(P.pax[t], q);
+            P.dlam[t][base + q] += wt;
+            P.dlam[t][mc] -= wt;
+        }
+    }
+    return mc;
+}
+
 // Adds to P the reconstruction from the cell at jC at its face sigma / 2
 // along b: wf times the face density into lam and wd times twice its
 // derivative along each product axis into dlam. BlockUpwind: q_1 (the
@@ -2394,6 +2560,7 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
                                        Scalar eps, const Scalar* A, const Scalar* AE, const Scalar* ma, Scalar wf,
                                        Scalar wd, BlockPlan& P)
 {
+    if (mode == BlockLimited) return block_side_limited(g, d, c, jC, sigma, eps, A, AE, ma, wf, wd, P);
     const BlockRange range = block_range(g, d, sigma);
     const int Lb = mode == BlockWeno5 ? 2 : 1, w = 2 * Lb + 1;
     int sb[3] = {0, 0, 0}, s1[3] = {0, 0, 0};
@@ -2761,7 +2928,10 @@ KOKKOS_INLINE_FUNCTION void make_block_plan(const IxGrid& g, const IxGroup& gr, 
         block_side(g, d, c, jr, -1, BlockLinear, eps, A, AE, ma, Scalar(0.5), Scalar(0.5), P);
         return;
     }
-    const int mode = g.kind == ReconUpwind ? BlockUpwind : g.kind == ReconWeno3 ? BlockWeno3 : BlockWeno5;
+    const int mode = g.kind == ReconUpwind    ? BlockUpwind
+                     : g.kind == ReconWeno3   ? BlockWeno3
+                     : g.kind == ReconLimited ? BlockLimited
+                                              : BlockWeno5;
     const Scalar u0 = P.ud[0];
     const bool left = u0 >= Scalar(0);
     const Scalar th = upwind_weight(g.upwind_switch, g.switch_width, u0);
@@ -2909,7 +3079,10 @@ KOKKOS_INLINE_FUNCTION Scalar block_side_value(const IxGrid& g, const IxDir& d, 
     jl[d.b] += d.left_off;
     int jr[3] = {jl[0], jl[1], jl[2]};
     ++jr[d.b];
-    const int mode = g.kind == ReconUpwind ? BlockUpwind : g.kind == ReconWeno3 ? BlockWeno3 : BlockWeno5;
+    const int mode = g.kind == ReconUpwind    ? BlockUpwind
+                     : g.kind == ReconWeno3   ? BlockWeno3
+                     : g.kind == ReconLimited ? BlockLimited
+                                              : BlockWeno5;
     const bool dir = g.blk_dir && mode != BlockUpwind;
     P.ncell = 0;
     P.nax = 0;
@@ -5067,8 +5240,14 @@ InteriorKernel make_interior_kernel(const FormSpace& xspace, const FormSpace& as
     if ((g.mp || kind == ReconMP5) && !(g.mp_alpha > 0)) throw Error("interior product: the MP alpha must be positive");
     if (kind == ReconLimited && (g.limiter < SlopeMinmod || g.limiter > SlopeSuperbee))
         throw Error("interior product: unknown slope limiter");
-    if ((kind == ReconLimited || kind == ReconMP5 || kind == ReconPPM) && block)
-        throw TypeError("interior product: the limited reconstructions run on pencil stencils only");
+    if ((kind == ReconMP5 || kind == ReconPPM) && block)
+        throw TypeError("interior product: MP5 and PPM run on pencil stencils only");
+    if (kind == ReconLimited && stencil >= 2)
+        throw TypeError("interior product: the limited linear reconstruction on blocks has no directional or "
+                        "sector candidates (use the plain block stencil)");
+    g.blk_limiter = weights.block_limiter;
+    if (kind == ReconLimited && block && (g.blk_limiter < BlockLimBarthJespersen || g.blk_limiter > BlockLimMlp))
+        throw Error("interior product: unknown block limiter");
     for (int a = 0; a < 3; ++a)
         g.zplus_lambda[a] = weights.zplus_lambda > 0 ? weights.zplus_lambda
                             : a < n                  ? std::pow(Real(info.N[a]), Real(-2) / 3)

@@ -126,6 +126,9 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         w.rule = detail::WeightsTeno;
     }
     w.limiter = slope_limiter(r.limiter);
+    w.block_limiter = r.block_limiter == BlockLimiter::Venkatakrishnan    ? detail::BlockLimVenkatakrishnan
+                      : r.block_limiter == BlockLimiter::MultiDimensional ? detail::BlockLimMlp
+                                                                          : detail::BlockLimBarthJespersen;
     w.mp = is_family(kind) && r.monotonicity_preserving ? 1 : 0;
     w.mp_alpha = r.mp_alpha;
     w.bvd = r.bvd ? 1 : 0;
@@ -638,8 +641,19 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
         if (!(r.mp_alpha > 0)) throw Error("ExtrusionScheme: mp_alpha must be positive");
         if (r.mp_alpha != 4 && !(k == Reconstruction::MP5 || (is_family(k) && r.monotonicity_preserving)))
             throw Error("ExtrusionScheme: mp_alpha applies to Reconstruction::MP5 and the MP clip only");
-        if (is_limited(k) && options.stencil != ExtrusionStencil::Pencil)
-            throw TypeError("ExtrusionScheme: the limited reconstructions run on pencil stencils only");
+        const bool block_limited = k == Reconstruction::Limited && options.stencil == ExtrusionStencil::Block;
+        if (is_limited(k) && options.stencil != ExtrusionStencil::Pencil && !block_limited)
+            throw TypeError("ExtrusionScheme: MP5 and PPM run on pencil stencils, Reconstruction::Limited on pencils "
+                            "and on ExtrusionStencil::Block");
+        if (block_limited && r.limiter != SlopeLimiter::MonotonizedCentral)
+            throw Error("ExtrusionScheme: ReconstructionOptions::limiter applies to pencils; on blocks "
+                        "ReconstructionOptions::block_limiter chooses the limiter");
+        if (r.block_limiter != BlockLimiter::BarthJespersen && !block_limited)
+            throw Error("ExtrusionScheme: ReconstructionOptions::block_limiter applies to Reconstruction::Limited on "
+                        "ExtrusionStencil::Block only");
+        if (!(r.venkatakrishnan_k > 0)) throw Error("ExtrusionScheme: venkatakrishnan_k must be positive");
+        if (r.venkatakrishnan_k != 1 && !(block_limited && r.block_limiter == BlockLimiter::Venkatakrishnan))
+            throw Error("ExtrusionScheme: venkatakrishnan_k applies to BlockLimiter::Venkatakrishnan only");
         if (r.bvd && !(is_family(k) || is_limited(k)))
             throw Error("ExtrusionScheme: bvd applies to the WENO, TENO and adaptive-order families and the limited "
                         "reconstructions");
@@ -774,6 +788,15 @@ std::string ExtrusionScheme::name() const
         if (options_.recon.linear_weight_low != 0) s += "-lo" + name_number(options_.recon.linear_weight_low);
         break;
     case Reconstruction::Limited:
+        if (options_.stencil != ExtrusionStencil::Pencil) {
+            switch (options_.recon.block_limiter) {
+            case BlockLimiter::BarthJespersen: s += "-limited-barth-jespersen"; break;
+            case BlockLimiter::Venkatakrishnan: s += "-limited-venkatakrishnan"; break;
+            case BlockLimiter::MultiDimensional: s += "-limited-mlp"; break;
+            }
+            if (options_.recon.venkatakrishnan_k != 1) s += "-k" + name_number(options_.recon.venkatakrishnan_k);
+            break;
+        }
         switch (options_.recon.limiter) {
         case SlopeLimiter::Minmod: s += "-limited-minmod"; break;
         case SlopeLimiter::VanLeer: s += "-limited-van-leer"; break;
@@ -883,6 +906,9 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         !e ? Real(1)
         : is_family(e->options().reconstruction) && e->options().recon.epsilon_scale == EpsilonScale::Fixed
             ? e->options().recon.fixed_epsilon
+        : e->options().reconstruction == Reconstruction::Limited && e->options().stencil != ExtrusionStencil::Pencil
+            // Venkatakrishnan's eps^2 = K^3 times the scale of the densities.
+            ? std::pow(e->options().recon.venkatakrishnan_k, Real(3))
             : e->options().weno_epsilon,
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
         e ? e->options().switch_width : Real(0),

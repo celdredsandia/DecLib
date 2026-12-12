@@ -178,8 +178,9 @@ Implemented and tested on CPU (OpenMP backend):
   blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and
   5^n cells with the multi-resolution WENO of Zhu and Shu, or with the
   directional candidates of Dumbser and Käser, or with sector (corner-block)
-  candidates; Jiang–Shu, Z and TENO weights on all three; face bounds, mixing
-  ratios and smooth upwind switches work on them). Bundle-valued
+  candidates; Jiang–Shu, Z and TENO weights on all three; limited linear
+  blocks with Barth–Jespersen, Venkatakrishnan or MLP limiters; face bounds,
+  mixing ratios and smooth upwind switches work on them). Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`). On mapped geometries the extrusion runs on the

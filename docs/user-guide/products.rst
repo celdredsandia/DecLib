@@ -1309,6 +1309,9 @@ form gives the operator, as for the WENO weights.
   leaves one neighbour the slope is the one-sided slope towards the
   other. Stencil width 2. ``ExtrusionScheme::limited(limiter,
   velocity_order)`` builds it.
+  On ``ExtrusionStencil::Block`` the limited linear reconstruction is
+  multi-dimensional, with the gradient limiters of
+  ``ReconstructionOptions::block_limiter`` (see :ref:`limited linear blocks <limited-blocks>`).
 - ``Reconstruction::MP5`` (Suresh and Huynh 1997): the upwind quintic
   :math:`(2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60`, kept if it lies
   between :math:`a_0` and :math:`a_0 + \operatorname{minmod}(a_1 - a_0,
@@ -2042,6 +2045,76 @@ bounds; with global bounds by ``Directional`` and ``Sector``, and by
 multi-resolution weights of ``Block`` are not scale invariant
 (:math:`\tau / (\beta + \epsilon)` is quadratic in the data), so
 :math:`c\rho` gets other weights than :math:`\rho`.
+
+.. _limited-blocks:
+
+**Limited linear blocks.** ``Reconstruction::Limited`` on
+``ExtrusionStencil::Block`` reconstructs the linear polynomial
+:math:`a_C + \nabla a \cdot x` in the index coordinates of the upwind cell
+:math:`C`: exact on :math:`C` and fitted in the least-squares sense to the
+other cells of the :math:`3^n` block (shifted inward at walls, with the
+exterior densities upstream as inflow data). The gradient is scaled by
+:math:`\phi = \min_v \phi_v` over the :math:`2^n` vertices :math:`x_v` of
+:math:`C`, with the increment :math:`\Delta_v = \nabla a \cdot (x_v - x_C)`
+and the bound :math:`\Delta^+_v = M_v - a_C` (or :math:`m_v - a_C` for a
+negative increment). ``ReconstructionOptions::block_limiter`` chooses
+:math:`\phi_v`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 74
+
+   * - ``BlockLimiter``
+     - :math:`\phi_v`
+   * - ``BarthJespersen`` (default)
+     - :math:`\min(1, \Delta^+_v / \Delta_v)`, :math:`M_v, m_v` the
+       extremes of the :math:`3^n` block (Barth and Jespersen 1989)
+   * - ``Venkatakrishnan``
+     - :math:`((\Delta^{+2} + \varepsilon^2)\Delta + 2\Delta^2\Delta^+) /
+       (\Delta(\Delta^{+2} + 2\Delta^2 + \Delta^+\Delta + \varepsilon^2))`
+       with the same bounds, :math:`\varepsilon^2 = K^3 s`, :math:`K` =
+       ``venkatakrishnan_k`` and :math:`s` the domain mean of the squared
+       differences of neighbouring densities (Venkatakrishnan 1995)
+   * - ``MultiDimensional``
+     - :math:`\min(1, \Delta^+_v / \Delta_v)` with :math:`M_v, m_v` over the
+       :math:`2^n` cells sharing the vertex (MLP-u1, Park, Yoon and Kim 2010)
+
+The face value is :math:`a_C + \phi\, \partial_b a\, \sigma/2`, and the
+product correction of velocity orders 4 and 6 takes
+:math:`\phi\, \partial_t a`. A vertex on a wall that shifted the block is
+left out of the minimum, so the gradient extrapolates there as the
+one-sided slopes of the pencils do. :math:`\phi` is frozen in the
+linearizations, and the reconstruction is homogeneous of degree 1 in the
+data, so a uniform ratio under global ratio bounds is transported exactly.
+Barth-Jespersen and MLP keep every face value in the range of the block,
+reproduce linear data (:math:`\phi = 1`) and converge at second order on
+smooth data (2.0 to 2.2 in the 2-norm); Venkatakrishnan overshoots by a
+few percent. Directional and sector candidates, and MP5 and PPM on blocks,
+raise ``TypeError``. Stencil width 2.
+
+In the 2D rotation and deformation of a density (100 x 100 cells, one
+period, reconstruction study section 7c) Barth-Jespersen and MLP keep the
+densities in :math:`[0, 1]` without face bounds, at :math:`L_1` errors
+about 10% above the MC pencils (0.31 against 0.28); Venkatakrishnan is
+more diffusive at :math:`K = 1` and over- and undershoots by 8-12% at
+larger :math:`K`. On a jittered vertex grid Barth-Jespersen blocks beat
+the MC pencils (0.56 against 0.66). In LeVeque's 3D deformation
+(:math:`32^3` cells) they stay bounded at 1.4 times the cost of the
+pencils, with :math:`L_1` 0.79 against 0.62 for MC pencils; WENO5 blocks
+cost 9 times the pencils there and overshoot by 26%.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::Limited;
+   o.stencil = ExtrusionStencil::Block;
+   o.recon.block_limiter = BlockLimiter::MultiDimensional;
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-limited-mlp-block"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK,
+                          recon=dl.ReconstructionOptions(block_limiter=dl.BlockLimiter.MULTI_DIMENSIONAL))
 
 The following raise ``TypeError`` with block stencils:
 
