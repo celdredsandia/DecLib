@@ -84,7 +84,7 @@ Result solve(PetscInt N)
         u_exact(x, v);
         v[0] *= 2 * M_PI * M_PI;
     });
-    MultiForm b(A->range());
+    MultiForm b(A->ranges());
     b[1] = (*M2)(f);
     b[1].scale(-1);
 

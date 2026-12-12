@@ -486,8 +486,11 @@ TEST(LinearSolver, BlockAndSingleOperatorsAreOneKind)
     MultiForm b(A->ranges());
     b[1] = test::random_form(A->ranges()->component(1));
     const LinearSolverOptions options{.prefix = "kind_", .rtol = 1e-12, .max_it = 2000, .mat_type = MATAIJ};
-    set_option("-kind_pc_type", "lu");
-    set_option("-kind_pc_factor_mat_solver_type", "mumps");
+    // Full GMRES without a preconditioner: the same iteration for both, and no factorization package needed
+    // (the saddle-point matrix has structurally missing diagonal entries, which PETSc's own LU refuses).
+    set_option("-kind_ksp_type", "gmres");
+    set_option("-kind_ksp_gmres_restart", "500");
+    set_option("-kind_pc_type", "none");
     LinearSolver block(PETSC_COMM_WORLD, options), single(PETSC_COMM_WORLD, options);
     block.set_problem(LinearProblem::create(A, b));
     single.set_problem(LinearProblem::create(Aop, b));
@@ -509,8 +512,9 @@ TEST(LinearSolver, BlockAndSingleOperatorsAreOneKind)
     Form u = V->zeros(), w = V->zeros();
     plain.solve(u);
     wrapped.solve(w);
+    clear_option("-kind_ksp_type");
+    clear_option("-kind_ksp_gmres_restart");
     clear_option("-kind_pc_type");
-    clear_option("-kind_pc_factor_mat_solver_type");
     EXPECT_LT(test::diff_max(u, w), 1e-10 * std::max<Real>(1, u.norm_max()));
     // A block operator with several components needs multi-forms.
     EXPECT_THROW((void)LinearProblem::create(Aop, b[1]), TypeError);
