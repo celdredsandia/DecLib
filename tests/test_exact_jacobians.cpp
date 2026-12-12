@@ -29,11 +29,10 @@ std::shared_ptr<const ExtrusionScheme> spec_scheme(const std::string& spec, int 
 
 // The differentiable rules (fixed epsilon), and the piecewise-smooth ones.
 const char* const smooth_specs[] = {
-    "weno:3:jiang_shu:eps=1e-6", "weno:5:jiang_shu:eps=1e-6", "weno:5:mapped:eps=1e-6",
+    "weno:3:jiang_shu:eps=1e-6", "weno:5:jiang_shu:eps=1e-6",
     "weno:5:z:eps=1e-6",         "weno:5:z_plus:eps=1e-6",    "weno:7:z:eps=1e-6",  "weno:7:z_plus:eps=1e-6",
     "weno:6:central_upwind:eps=1e-6", "teno:5:smooth:eps=1e-6", "teno:6:smooth:eps=1e-6",
-    "teno:8:smooth:eps=1e-6",    "ao:weno_ao:eps=1e-6",       "ao:cweno_z:eps=1e-6",
-    "ao:weno_zq:eps=1e-6",       "ao:multi_resolution:eps=1e-6"};
+    "teno:8:smooth:eps=1e-6",    "ao:weno_ao:eps=1e-6",       "ao:cweno_z:eps=1e-6"};
 const char* const branch_specs[] = {"teno:5:eps=1e-6", "teno:6:adaptive:smooth:eps=1e-6", "limited:mc",
                                     "limited:superbee", "mp5", "ppm", "weno:5:z:mp:eps=1e-6", "weno5",
                                     "weno:5:z:bvd:eps=1e-6"};
@@ -120,7 +119,12 @@ TEST(ExactJacobians, MatchCentralDifferences)
                         const std::string what = std::string(spec) + " " + std::to_string(n) + "D k=" +
                                                  std::to_string(k) + " " + test::grid_label(periodic, layout) +
                                                  (ori == Orientation::Straight ? " straight" : " twisted");
-                        EXPECT_LT(fd_error(*ip, X, a, D, v, 1e-5), 1e-7) << what;
+                        // The rules with a global indicator (Z, Z+, WENO-CU6, TENO, adaptive order)
+                        // have kinks where two indicators cross (tau = |beta_0 - beta_2|), which a
+                        // random direction can straddle at a step of 1e-5 (WENO5-Z+ in 2D: 0.009 at
+                        // 1e-5, 1e-10 at 1e-6); they take a step of 1e-6, Jiang-Shu 1e-5.
+                        const Real h = std::string(spec).find("jiang_shu") == std::string::npos ? 1e-6 : 1e-5;
+                        EXPECT_LT(fd_error(*ip, X, a, D, v, h), 1e-7) << what;
                     }
             }
         }
@@ -187,14 +191,14 @@ TEST(ExactJacobians, LieDerivativeContracts)
 {
     // The composed Lie derivative: exact Jacobian (Taylor test in the
     // contract) for differentiable schemes, on periodic and bounded grids
-    // and on dual-hosted forms with cut cells. The Jiang-Shu and mapped
-    // weights are smooth everywhere; the rules with a global indicator tau
+    // and on dual-hosted forms with cut cells. The Jiang-Shu weights (of
+    // orders 3 and 5) are smooth everywhere; the rules with a global indicator tau
     // (Z, Z+, TENO, adaptive order) have kinks where two indicators cross
     // (|beta_0 - beta_2|), which the steps of the Taylor test on random data
     // can straddle, so their derivatives are checked against differences
     // above. An epsilon of 1e-2 keeps the curvature of the weights moderate.
     for (bool periodic : {true, false})
-        for (const char* spec : {"weno:5:jiang_shu:eps=1e-2", "weno:5:mapped:eps=1e-2"}) {
+        for (const char* spec : {"weno:5:jiang_shu:eps=1e-2", "weno:3:jiang_shu:eps=1e-2"}) {
             const auto s = spec_scheme(spec, 4);
             for (GridMapping mp : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
                 const auto M = test::make_manifold(2, 10, periodic, mp, 1, PETSC_COMM_WORLD, s->stencil_width());

@@ -5,8 +5,8 @@
 // sector weights with every block rule, 1D to 3D, periodic and bounded,
 // velocity orders 2 and 4, smooth upwind switches, physical indicators on a
 // mapped grid), Euler's identity J(a) a = i_X a for the scale-invariant
-// rules (also the sharp TENO cutoff and the block limiters, whose
-// derivative is that of the active branch), the composed Lie derivative
+// rules (also the sharp TENO cutoff and the Barth-Jespersen block limiter,
+// whose derivative is that of the active branch), the composed Lie derivative
 // (Taylor tests through the contracts) and the transposes.
 #include "common.hpp"
 #include "mapped_common.hpp"
@@ -87,9 +87,8 @@ TEST(ExactJacobiansBlocks, DifferentiableSchemes)
         o.bound = FaceBound::Positive;
         EXPECT_FALSE(ExtrusionScheme::create(o)->is_differentiable_in_form()) << stencil_label(st);
     }
-    // The block limiters select branches.
-    for (const char* s : {"limited:barth_jespersen", "limited:venkatakrishnan", "limited:mlp"})
-        EXPECT_FALSE(block_scheme(s, ExtrusionStencil::Block)->is_differentiable_in_form()) << s;
+    // The block limiter selects branches.
+    EXPECT_FALSE(block_scheme("limited:barth_jespersen", ExtrusionStencil::Block)->is_differentiable_in_form());
 }
 
 TEST(ExactJacobiansBlocks, MatchCentralDifferences)
@@ -194,11 +193,8 @@ TEST(ExactJacobiansBlocks, PhysicalIndicators)
 TEST(ExactJacobiansBlocks, EulerIdentityForActiveBranches)
 {
     // Scale-invariant rules (tiny epsilon): J(a) a = i_X a, also for the
-    // sharp TENO cutoff and the Barth-Jespersen and MLP block limiters (the
-    // derivative of the active branch). Venkatakrishnan's epsilon scales
-    // with the densities (K^3 times the domain-mean scale) but is held
-    // fixed, so the identity needs a small K (K = 1e-2 leaves up to 1e-2
-    // relative where an increment is small). (The multi-resolution Jiang-Shu
+    // sharp TENO cutoff and the Barth-Jespersen block limiter (the
+    // derivative of the active branch). (The multi-resolution Jiang-Shu
     // rule squares its global indicator and is not scale invariant.)
     struct Case {
         const char* spec;
@@ -211,9 +207,7 @@ TEST(ExactJacobiansBlocks, EulerIdentityForActiveBranches)
                           {"teno:5:eps=1e-40", ExtrusionStencil::Directional, 1e-10},
                           {"weno:3:z:eps=1e-40", ExtrusionStencil::Sector, 1e-10},
                           {"teno:5:eps=1e-40", ExtrusionStencil::Sector, 1e-10},
-                          {"limited:barth_jespersen", ExtrusionStencil::Block, 1e-10},
-                          {"limited:mlp", ExtrusionStencil::Block, 1e-10},
-                          {"limited:venkatakrishnan:k=0.0001", ExtrusionStencil::Block, 1e-8}};
+                          {"limited:barth_jespersen", ExtrusionStencil::Block, 1e-10}};
     for (bool periodic : {true, false})
         for (const Case& c : cases)
             for (int vo : {2, 4}) {
@@ -237,14 +231,12 @@ TEST(ExactJacobiansBlocks, EulerIdentityForActiveBranches)
 
 TEST(ExactJacobiansBlocks, BlockLimitersMatchCentralDifferences)
 {
-    // The block limiters on random data: phi is the limiter of one vertex
-    // (Barth-Jespersen and MLP: the ratio of the bound to the increment;
-    // Venkatakrishnan's smooth function), away from the kinks where the
-    // active vertex or bound changes. Venkatakrishnan with a small K, so
-    // that its domain-mean epsilon (held fixed) hardly moves.
+    // The block limiter on random data: phi is the limiter of one vertex
+    // (the ratio of the bound to the increment), away from the kinks where
+    // the active vertex or bound changes.
     for (int n = 1; n <= 3; ++n)
         for (bool periodic : {true, false})
-            for (const char* spec : {"limited:barth_jespersen", "limited:mlp", "limited:venkatakrishnan:k=0.0001"})
+            for (const char* spec : {"limited:barth_jespersen"})
                 for (int vo : {2, 4}) {
                     if (n == 3 && vo == 4) continue;
                     const auto s = block_scheme(spec, ExtrusionStencil::Block, vo);

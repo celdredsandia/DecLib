@@ -41,7 +41,7 @@ namespace declib::detail {
 // ReconWeno is the WENO family of the reconstruction framework (any order
 // and weight rule, IxGrid::order and IxGrid::weights; order 6 is WENO-CU6,
 // IxGrid::cset); ReconTeno the targeted ENO schemes (IxGrid::cset);
-// ReconAdaptive the adaptive-order and multi-resolution schemes of a big
+// ReconAdaptive the adaptive-order schemes of a big
 // stencil and smaller candidates with free positive linear weights
 // (IxGrid::ao);
 // ReconWeno3 and ReconWeno5 are the Jiang-Shu presets with their literal
@@ -63,16 +63,13 @@ enum ReconKind : int {
 // monotonicity-preserving clip of Suresh and Huynh; ReconPPM: the edge value
 // of the piecewise parabolic method with the extremum-preserving limiter of
 // Colella and Sekora. IxGrid::mp adds the MP clip to the families.
-enum SlopeLimiterKind : int { SlopeMinmod = 0, SlopeVanLeer = 1, SlopeMC = 2, SlopeKoren = 3, SlopeSuperbee = 4 };
-// The limiters of ReconLimited on block stencils (block_side_limited()):
-// Barth-Jespersen, Venkatakrishnan and the multi-dimensional limiting process
-// (MLP-u1) on the linear least-squares polynomial of the 3^n block.
-enum BlockLimiterKind : int { BlockLimBarthJespersen = 0, BlockLimVenkatakrishnan = 1, BlockLimMlp = 2 };
-// The adaptive-order and multi-resolution schemes (ReconAdaptive): WENO-AO(5,3)
-// of Balsara, Garain and Shu, CWENO-Z of Cravero et al., WENO-ZQ of Zhu and
-// Qiu, and the one-dimensional multi-resolution WENO of Zhu and Shu.
-enum AoKind : int { AoNone = 0, AoWenoAO = 1, AoCWenoZ = 2, AoWenoZQ = 3, AoMultiResolution = 4 };
-enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsMapped = 1, WeightsZ = 2, WeightsZPlus = 3, WeightsTeno = 4 };
+// (ReconLimited on block stencils always uses Barth and Jespersen's limiter,
+// block_side_limited().)
+enum SlopeLimiterKind : int { SlopeMC = 0, SlopeKoren = 1, SlopeSuperbee = 2 };
+// The adaptive-order schemes (ReconAdaptive): WENO-AO(5,3) of Balsara, Garain
+// and Shu and CWENO-Z of Cravero et al.
+enum AoKind : int { AoNone = 0, AoWenoAO = 1, AoCWenoZ = 2 };
+enum WeightRuleKind : int { WeightsJiangShu = 0, WeightsZ = 1, WeightsZPlus = 2, WeightsTeno = 3 };
 // WeightsTeno: the TENO cutoff over the candidates of the block stencils
 // (Reconstruction::TENO on Block, Directional and Sector).
 
@@ -100,10 +97,6 @@ struct WeightParams {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
-    // The limiter of ReconLimited on blocks (a BlockLimiterKind) and the K of
-    // Venkatakrishnan's (eps^2 = K^3 times the scale of the densities).
-    int block_limiter = BlockLimBarthJespersen;
-    Real venkat_k = 1;
     // The densities the indicators read on mapped geometries (an
     // IndicatorSpaceKind): resolved by make_interior_kernel().
     int indicators = 0;
@@ -182,7 +175,7 @@ inline constexpr int rt_max_r = 4; // candidates of up to 4 cells (order 7)
 // downwind from the upwind cell: candidate k covers lo[k] .. lo[k] + r[k] -
 // 1, the big stencil blo .. bhi. up, cen and down are the three-cell
 // candidates (-2..0, -1..1, 0..2) that enter the global indicators tau.
-enum CandSetKind : int { CandNone = 0, CandTeno5 = 1, CandTeno6 = 2, CandTeno8 = 3, CandCU6 = 4, CandTeno7 = 5 };
+enum CandSetKind : int { CandNone = 0, CandTeno5 = 1, CandTeno6 = 2, CandTeno8 = 3, CandCU6 = 4 };
 inline constexpr int cs_max_k = 6; // candidates
 inline constexpr int cs_max_r = 5; // cells of a candidate
 inline constexpr int cs_max_b = 8; // cells of the big stencil
@@ -214,12 +207,6 @@ KOKKOS_INLINE_FUNCTION CandSet cand_set(int kind)
         s.lo[5] = 0, s.r[5] = 5;
         s.blo = -3, s.bhi = 4;
     }
-    if (kind == CandTeno7) {
-        // The four candidates of WENO7 (Balsara and Shu).
-        s.nc = 4;
-        for (int k = 0; k < 4; ++k) s.lo[k] = k - 3, s.r[k] = 4;
-        s.blo = -3, s.bhi = 3;
-    }
     if (kind == CandCU6) {
         s.nc = 4;
         s.lo[3] = 1, s.r[3] = 3;
@@ -246,17 +233,9 @@ struct RtCands {
 // five cells -2..2 of their big stencil (offsets from the upwind cell,
 // counted downwind): the weights c[k] of component k's face value and the
 // matrices B[k] of its smoothness indicator v^T B v (Jiang and Shu's
-// definition over the upwind cell). Components:
-// - AoWenoAO and AoCWenoZ: 0 the polynomial of the five cells, 1..3 the
-//   parabolas on -2..0, -1..1, 0..2;
-// - AoWenoZQ: 0 the polynomial of the five cells (its indicator is that of
-//   the modified polynomial (P_0 - g_1 P_1 - g_2 P_2) / g_0), 1 and 2 the
-//   lines on -1..0 and 0..1;
-// - AoMultiResolution: 0 the upwind cell, 1 the parabola on -1..1, 2 the
-//   polynomial of the five cells; the indicators those of the hierarchical
-//   polynomials p_2 = (q_2 - g_12 q_1) / g_22 and p_3 = (q_3 - g_13 q_1 -
-//   g_23 p_2) / g_33 (B[1], B[2]; B[0] unused: beta_1 comes from the two
-//   one-sided slopes).
+// definition over the upwind cell). Components (AoWenoAO and AoCWenoZ):
+// 0 the polynomial of the five cells, 1..3 the parabolas on -2..0, -1..1,
+// 0..2.
 // gam holds the linear weights of the components. ok = 0 if a polynomial
 // does not exist (the scheme falls back to the WENO family).
 inline constexpr int ao_max_k = 4;
@@ -363,7 +342,6 @@ struct IxGrid {
     int limiter = SlopeMC;
     int mp = 0;
     Real mp_alpha = 4;
-    int blk_limiter = BlockLimBarthJespersen;
     int bvd = 0;
     Real thinc_beta = Real(1.6);
     // Reconstruction tables (RtEntry), bound per call (device or host).

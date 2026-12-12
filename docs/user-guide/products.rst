@@ -913,29 +913,29 @@ reconstruction is the only free choice, made with
    * - ``WENO``
      - The WENO family: the order and the nonlinear weight rule come from
        ``ExtrusionOptions::recon`` (:cpp:struct:`declib::ReconstructionOptions`):
-       Jiang–Shu, mapped, Z or Z+ weights at orders 3, 5 and 7, and the
+       Jiang–Shu, Z (the default) or Z+ weights at orders 3, 5 and 7, and the
        central-upwind WENO-CU6 at order 6, with the domain-mean or a fixed
-       :math:`\epsilon`. With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
-       ``WENO5`` to round-off. Pencil stencils only. See
+       :math:`\epsilon` (by default the one the rule keeps its order with).
+       With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
+       ``WENO5`` to round-off. Pencils, and orders 3 and 5 on block stencils. See
        `Reconstruction families`_.
    * - ``TENO``
-     - Targeted ENO of orders 5 to 8 (Fu, Hu and Adams): candidates that
+     - Targeted ENO of orders 5, 6 and 8 (Fu, Hu and Adams): candidates that
        the smoothness sensor marks as crossing a discontinuity get weight
        zero, the others keep their linear weights. Sharp, smooth or adaptive
        cutoff. Pencil stencils only. See `TENO and WENO-CU6`_.
    * - ``AdaptiveOrder``
      - Adaptive-order WENO of order 5 (``ReconstructionOptions::adaptive``):
-       WENO-AO(5,3), CWENO-Z, WENO-ZQ and the one-dimensional
-       multi-resolution WENO. The polynomial on the whole stencil is one
+       WENO-AO(5,3) and CWENO-Z. The polynomial on the whole stencil is one
        candidate next to lower-degree ones, and its weight falls back to
        theirs at a discontinuity. Pencil stencils only. See
-       `Adaptive order and multi-resolution`_.
+       `Adaptive order`_.
    * - ``Limited``
      - TVD (MUSCL) limited linear reconstruction: the upwind cell's value
-       plus a limited slope (``ReconstructionOptions::limiter``: minmod,
-       van Leer, monotonized central, Koren, superbee). Second order, exact
-       for lines on every layout, no new extrema. Pencil stencils only. See
-       `Limiters`_.
+       plus a limited slope (``ReconstructionOptions::limiter``:
+       monotonized central, Koren, superbee). Second order, exact
+       for lines on every layout, no new extrema. On block stencils the
+       multi-dimensional Barth–Jespersen limiter. See `Limiters`_.
    * - ``MP5``
      - The fifth-order linear value clipped into the monotonicity-preserving
        interval of Suresh and Huynh. Pencil stencils only. See `Limiters`_.
@@ -982,11 +982,7 @@ reconstruction into parts that weight rules combine:
      * - ``JiangShu``
        - :math:`d_k / (\epsilon_b + \beta_k)^2`
        - Jiang and Shu (1996)
-     * - ``Mapped``
-       - the Jiang–Shu weights mapped by
-         :math:`g_k(\omega) = \omega (d_k + d_k^2 - 3 d_k \omega + \omega^2) / (d_k^2 + \omega (1 - 2 d_k))`
-       - Henrick, Aslam and Powers (2005)
-     * - ``Z``
+     * - ``Z`` (default)
        - :math:`d_k \bigl(1 + (\tau / (\beta_k + \epsilon_b))^p\bigr)`,
          :math:`p` = ``z_power`` (default 2)
        - Borges et al. (2008); order 3: Don and Borges (2013)
@@ -998,15 +994,24 @@ reconstruction into parts that weight rules combine:
   with the global indicators :math:`\tau = |\beta_0 - \beta_1|` (order 3),
   :math:`\tau = |\beta_0 - \beta_2|` (order 5) and
   :math:`\tau = |\beta_0 + 3\beta_1 - 3\beta_2 - \beta_3|` (order 7; Castro,
-  Costa and Don 2011). The mapped, Z and Z+ rules
+  Costa and Don 2011). The Z and Z+ rules
   need every candidate: at a face next to a wall where some are dropped,
   the weights are Jiang and Shu's.
 - **Epsilon** (``ReconstructionOptions::epsilon_scale``):
-  ``EpsilonScale::DomainMean`` (default) is :math:`\epsilon_b` as above;
+  ``EpsilonScale::DomainMean`` is :math:`\epsilon_b` as above;
   ``EpsilonScale::Fixed`` is the constant ``fixed_epsilon`` (default
   :math:`10^{-40}`, as in the papers of the Z weights), which is not scale
   invariant but leaves the Z weights' :math:`\tau` alone to handle critical
-  points.
+  points. ``EpsilonScale::Auto`` (the default) picks per rule what the
+  reconstruction study measured best (:cpp:func:`declib::resolved_epsilon_scale`):
+  the fixed epsilon for the Z weights of orders 5 and 7, WENO-CU6, TENO and
+  the adaptive-order family, also on directional and sector candidates
+  (they keep their order at critical points with it and stop overshooting);
+  the domain mean for the Jiang–Shu and Z+ weights and order 3 (which drop
+  an order at critical points with the fixed one) and for the
+  multi-resolution weights of block stencils (where the fixed one clips
+  extrema). The presets ``WENO3`` and ``WENO5`` always take the domain mean
+  and Jiang and Shu's weights. See `Defaults`_.
 
 On uniform cells the face values, linear weights and indicators are the
 literal tables of the presets. On the irregular cells next to the walls of
@@ -1027,7 +1032,9 @@ order 3 and 5 converge at rates 3.0 and 5.0 with every rule and the
 domain-mean epsilon; with a fixed :math:`\epsilon = 10^{-40}` WENO5-Z keeps
 5.0, WENO5-Z+ drops to about 4.1 and WENO3-Z to 2.0. Measured in 1D
 (``tools/studies/extrusion-reconstructions/``, ``FINDINGS.md`` section 2;
-200 cells, Jiang–Shu combination after one period, SSP-RK3 at CFL 0.4):
+200 cells, Jiang–Shu combination after one period, SSP-RK3 at CFL 0.4;
+the mapped weights, also measured there, were removed, see
+`Removed reconstructions`_):
 
 .. list-table::
    :header-rows: 1
@@ -1043,11 +1050,6 @@ domain-mean epsilon; with a fixed :math:`\epsilon = 10^{-40}` WENO5-Z keeps
      - 0.69
      - 2.9e-2
      - 2.7 %
-   * - WENO5 mapped
-     - 4.8e-10
-     - 0.88
-     - 2.7e-2
-     - 5.3 %
    * - WENO5-Z
      - 4.8e-10
      - 0.88
@@ -1087,26 +1089,26 @@ relation on 64 cells.)
 
    // Fifth-order WENO with Jiang-Shu weights through the family.
    auto s = ExtrusionScheme::weno(5, WenoWeights::JiangShu);
-   // The same through the options.
+   // The same through the options (Jiang-Shu takes the domain-mean epsilon).
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::WENO;
    o.recon.order = 5;
    o.recon.weights = WenoWeights::JiangShu;
    auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-weno5-jiang-shu"
-   // WENO5-Z with the papers' fixed epsilon.
+   // The family default: WENO5-Z with the papers' fixed epsilon.
    o.recon.weights = WenoWeights::Z;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;
-   auto z = ExtrusionScheme::create(o); // z->name() == "extrusion-weno5-z-eps1e-40"
+   auto z = ExtrusionScheme::create(o); // z->name() == "extrusion-weno5-z"
+   // WENO5-Z with the domain-mean epsilon instead.
+   o.recon.epsilon_scale = EpsilonScale::DomainMean;
+   auto d = ExtrusionScheme::create(o); // d->name() == "extrusion-weno5-z-dm"
 
 .. code-block:: python
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU))
    assert s.name == "extrusion-weno5-jiang-shu" and s.stencil_width == 3
-   z = dl.ExtrusionScheme(dl.Reconstruction.WENO,
-                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z,
-                                                         epsilon_scale=dl.EpsilonScale.FIXED))
-   assert z.name == "extrusion-weno5-z-eps1e-40"
+   z = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5))
+   assert z.name == "extrusion-weno5-z"  # the default: Z weights, fixed epsilon
 
 TENO and WENO-CU6
 ~~~~~~~~~~~~~~~~~
@@ -1127,9 +1129,6 @@ the upwind cell, offsets counted downwind from it (0 is the upwind cell):
    * - TENO6
      - TENO5's and [0, 3]
      - 1/20, 9/20, 3/10, 1/5
-   * - TENO7
-     - [-3, 0], [-2, 1], [-1, 2], [0, 3]
-     - 1/35, 12/35, 18/35, 4/35
    * - TENO8
      - TENO6's, [-3, 0] and [0, 4]
      - 2/35, 3/7, 9/35, 6/35, 1/70, 1/14
@@ -1138,9 +1137,9 @@ the upwind cell, offsets counted downwind from it (0 is the upwind cell):
      - 1/20, 9/20, 9/20, 1/20
 
 The :math:`d_k` combine the candidates' face values into the face value of
-the polynomial on the whole stencil (orders 5 to 8; the order-6 and
-order-8 stencils are central or central-biased, TENO7 has the candidates
-of WENO7). The smoothness indicators
+the polynomial on the whole stencil (orders 5, 6 and 8; the order-6 and
+order-8 stencils are central or central-biased; TENO7 was removed, see
+`Removed reconstructions`_). The smoothness indicators
 are those of the family. TENO measures each candidate with
 
 .. math::
@@ -1149,15 +1148,13 @@ are those of the family. TENO measures each candidate with
    \chi_k = \gamma_k / \textstyle\sum_j \gamma_j,
 
 :math:`C = 1`, :math:`q = 6` (``gamma_constant``, ``gamma_power``),
-:math:`\tau = |\beta_0 - \beta_2|` at order 5,
-:math:`\tau = |\beta_0 + 3\beta_1 - 3\beta_2 - \beta_3|` at order 7 (that
-of WENO7-Z) and
+:math:`\tau = |\beta_0 - \beta_2|` at order 5 and
 :math:`\tau = |\beta_{\rm big} - (\beta_0 + \beta_2 + 4 \beta_1)/6|` at
 orders 6 and 8,
 with :math:`\beta_{\rm big}` the indicator of the whole stencil, and
 switches each candidate with a cutoff :math:`C_T` (``teno_cutoff``; default
-:math:`10^{-5}`, :math:`10^{-7}`, :math:`10^{-7}`, :math:`10^{-8}` at orders
-5, 6, 7, 8; order 7 takes that of order 6, no published value):
+:math:`10^{-5}`, :math:`10^{-7}`, :math:`10^{-8}` at orders
+5, 6, 8):
 
 - ``TenoCutoff::Sharp``: :math:`\delta_k = 0` if :math:`\chi_k < C_T`,
   else 1 (Fu, Hu and Adams 2016);
@@ -1177,18 +1174,20 @@ cutoff)`` builds the TENO schemes.
 
 Where the whole stencil is not available (next to a wall, or on the
 irregular cells of the dual-uniform and shifted layouts) they fall back to
-the family with Jiang–Shu weights of order 5 (order 7 for TENO7 and
-TENO8). The topology needs a ``stencil_width`` of 3 (4 for TENO7 and
-TENO8). Face bounds, mixing
+the family with Jiang–Shu weights of order 5 (order 7 for TENO8). The
+topology needs a ``stencil_width`` of 3 (4 for TENO8). Face bounds, mixing
 ratios, upwind switches, velocity orders and inflow data apply as to the
 family, and the frozen linearization holds the weights :math:`\omega_k`
 fixed.
 
 The domain-mean :math:`\epsilon_b` is too large for these schemes: next
 to a discontinuity it lets the sensor take the central candidates, and a
-step overshoots by 6 to 12 %. Use ``EpsilonScale::Fixed`` or a tiny
-``weno_epsilon`` (:math:`10^{-30}` times the domain mean gives the same
-numbers as :math:`10^{-40}` and stays scale invariant). Measured in 1D
+step overshoots by 6 to 12 %. ``EpsilonScale::Auto`` (the default) gives
+them ``EpsilonScale::Fixed``; a tiny ``weno_epsilon`` with the domain mean
+(:math:`10^{-30}` times the domain mean gives the same numbers as
+:math:`10^{-40}`) stays scale invariant. The adaptive cutoff's sensor takes
+the papers' unscaled :math:`\xi^2` with the fixed epsilon, so TENO-A is
+scale invariant only with the domain mean. Measured in 1D
 (``FINDINGS.md`` section 3; columns as in the table above, Jiang–Shu
 combination with :math:`\epsilon = 10^{-40}`, after 1 and 10 periods):
 
@@ -1240,12 +1239,11 @@ by less than 1 %. With velocity order 6 the periodic rates are 5 (TENO5),
 
 .. code-block:: cpp
 
-   // TENO6 with the sharp cutoff and a fixed epsilon.
+   // TENO6 with the sharp cutoff (and the fixed epsilon, its default).
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::TENO;
    o.recon.order = 6;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;
-   auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-teno6-eps1e-40"
+   auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-teno6"
    // WENO-CU6 through the family.
    auto c = ExtrusionScheme::weno(6, WenoWeights::CentralUpwind); // "extrusion-weno6-central-upwind"
    // TENO5 with the smooth cutoff.
@@ -1253,15 +1251,14 @@ by less than 1 %. With velocity order 6 the periodic rates are 5 (TENO5),
 
 .. code-block:: python
 
-   t = dl.ExtrusionScheme(dl.Reconstruction.TENO,
-                          recon=dl.ReconstructionOptions(6, epsilon_scale=dl.EpsilonScale.FIXED))
-   assert t.name == "extrusion-teno6-eps1e-40" and t.stencil_width == 3
+   t = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(6))
+   assert t.name == "extrusion-teno6" and t.stencil_width == 3
    c = dl.ExtrusionScheme(dl.Reconstruction.WENO,
                           recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
    assert c.name == "extrusion-weno6-central-upwind"
 
-Adaptive order and multi-resolution
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Adaptive order
+~~~~~~~~~~~~~~
 
 ``Reconstruction::AdaptiveOrder`` (order 5, ``ReconstructionOptions::adaptive``
 picks the scheme) reconstructs from the polynomial :math:`P_0` on the big
@@ -1299,37 +1296,23 @@ the family:
      - :math:`\gamma_k (1 + (\tau / (\beta_k + \epsilon_b))^p)`,
        :math:`\tau = |\beta_{[-2,0]} - \beta_{[0,2]}|`, :math:`p` =
        ``z_power`` (Cravero, Puppo, Semplice and Visconti 2017)
-   * - ``WenoZQ``
-     - [-2, 2]; [-1, 0], [0, 1]; :math:`\gamma_0 = \gamma_{Hi} = 0.98`
-     - :math:`\gamma_k (1 + \tau / (\beta_k + \epsilon_b))`,
-       :math:`\tau` the square of the mean of :math:`|\beta_0 - \beta_k|`,
-       :math:`\beta_0` that of :math:`(P_0 - \sum_k \gamma_k P_k)/\gamma_0`
-       (Zhu and Qiu 2016)
-   * - ``MultiResolution``
-     - nested [0], [-1, 1], [-2, 2] with the hierarchical combination of
-       the blocks, :math:`\gamma = (1, 10, 100)/111`
-     - :math:`\gamma_k (1 + \tau / (\beta_k + \epsilon_b))`,
-       :math:`\tau` the square of the mean of :math:`|\beta_3 - \beta_k|`;
-       :math:`\beta_1` the squared slope of the two one-sided lines combined
-       by their own weights, :math:`\beta_2, \beta_3` those of the stencil
-       polynomials (Zhu and Shu 2018)
 
 ``linear_weight_high`` and ``linear_weight_low`` replace
-:math:`\gamma_{Hi}` (WENO-AO, CWENO-Z, WENO-ZQ) and :math:`\gamma_{Lo}`
-(WENO-AO, CWENO-Z). The indicators are those of the family, summed over
-all derivatives of each polynomial. WENO-ZQ and the multi-resolution
-scheme compare :math:`\tau` and :math:`\beta` at different powers, as
-published, so they are not scale invariant. On the irregular cells of the
+:math:`\gamma_{Hi}` and :math:`\gamma_{Lo}`. The indicators are those of
+the family, summed over all derivatives of each polynomial. The family
+takes the fixed epsilon by default (``EpsilonScale::Auto``); WENO-ZQ and
+the one-dimensional multi-resolution WENO were removed (`Removed
+reconstructions`_). On the irregular cells of the
 dual-uniform and shifted layouts the polynomials and indicators come from
 the cell lengths, as for the family; where a cell of [-2, 2] is missing
 (next to a wall) they fall back to the family with Jiang–Shu weights of
 order 5. The stencil width is 3. ``ExtrusionScheme::adaptive_order(scheme, epsilon,
 velocity_order)`` builds them.
 
-WENO7 (``Reconstruction::WENO`` with ``order = 7``, every weight rule) and
-TENO7 (``Reconstruction::TENO``, ``order = 7``) need a ``stencil_width`` of
-4. Measured in 1D (``FINDINGS.md`` section 4; columns as in the TENO
-table, Jiang–Shu combination after 1 and 10 periods):
+WENO7 (``Reconstruction::WENO`` with ``order = 7``, every weight rule)
+needs a ``stencil_width`` of 4. Measured in 1D (``FINDINGS.md`` section 4;
+columns as in the TENO table, Jiang–Shu combination after 1 and 10
+periods; WENO-ZQ, MR-WENO and TENO7, measured there too, were removed):
 
 .. list-table::
    :header-rows: 1
@@ -1353,30 +1336,12 @@ table, Jiang–Shu combination after 1 and 10 periods):
      - 2.5e-2
      - 4.7e-2
      - none
-   * - WENO-ZQ, :math:`\epsilon = 10^{-40}`
-     - 4.8e-10
-     - 0.88
-     - 2.6e-2
-     - 4.5e-2
-     - 4.7 %
-   * - MR-WENO, :math:`\epsilon = 10^{-40}`
-     - 4.8e-10
-     - 0.88
-     - 2.6e-2
-     - 4.7e-2
-     - 4.5 %
    * - WENO7-Z, :math:`\epsilon = 10^{-40}`
      - 2.5e-13
      - 1.18
      - 1.9e-2
      - 3.1e-2
      - none
-   * - TENO7, :math:`\epsilon = 10^{-40}`
-     - 2.5e-13
-     - 1.18
-     - 1.7e-2
-     - 3.3e-2
-     - 1.4 %
    * - WENO5-Z, :math:`\epsilon = 10^{-40}`
      - 4.8e-10
      - 0.88
@@ -1386,19 +1351,18 @@ table, Jiang–Shu combination after 1 and 10 periods):
 
 With the domain-mean epsilon all of them overshoot by 4 to 7 %. On smooth
 periodic data with velocity order 6 the adaptive-order schemes converge at
-5 and WENO7 and TENO7 at 6 in 1D (the sixth-order product caps them) and
+5 and WENO7 at 6 in 1D (the sixth-order product caps it) and
 6.5 to 7.9 in 2D and 3D; with a constant velocity WENO7 gives 7. Next to
 walls WENO7 gives :math:`i_X` 3.9 and :math:`L_X` 2.9 against WENO5's 3
 and 2 (1D, 128 to 512 cells).
 
 .. code-block:: cpp
 
-   // WENO-AO(5,3) with the fixed epsilon.
+   // WENO-AO(5,3) (with the fixed epsilon, its default).
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::AdaptiveOrder;
    o.recon.adaptive = AdaptiveOrderScheme::WenoAO;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;
-   auto a = ExtrusionScheme::create(o); // a->name() == "extrusion-weno-ao5-eps1e-40"
+   auto a = ExtrusionScheme::create(o); // a->name() == "extrusion-weno-ao5"
    // CWENO-Z through the factory.
    auto c = ExtrusionScheme::adaptive_order(AdaptiveOrderScheme::CentralWenoZ); // "extrusion-cweno-z5"
    // WENO7-Z.
@@ -1407,9 +1371,8 @@ and 2 (1D, 128 to 512 cells).
 .. code-block:: python
 
    a = dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER,
-                          recon=dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO,
-                                                         epsilon_scale=dl.EpsilonScale.FIXED))
-   assert a.name == "extrusion-weno-ao5-eps1e-40" and a.stencil_width == 3
+                          recon=dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO))
+   assert a.name == "extrusion-weno-ao5" and a.stencil_width == 3
    z = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z))
    assert z.name == "extrusion-weno7-z" and z.stencil_width == 4
 
@@ -1436,10 +1399,6 @@ form gives the operator, as for the WENO weights.
 
      * - ``SlopeLimiter``
        - :math:`s`
-     * - ``Minmod``
-       - :math:`\operatorname{minmod}(s_-, s_+)`
-     * - ``VanLeer``
-       - :math:`2 s_- s_+ / (s_- + s_+)` if :math:`s_- s_+ > 0`, else 0
      * - ``MonotonizedCentral`` (default)
        - :math:`\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)`
      * - ``Koren``
@@ -1449,7 +1408,9 @@ form gives the operator, as for the WENO weights.
        - the larger in magnitude of :math:`\operatorname{minmod}(2 s_-, s_+)`
          and :math:`\operatorname{minmod}(s_-, 2 s_+)`
 
-  Second order, exact for lines on every layout; next to a wall that
+  (minmod is the smallest in magnitude of its arguments if they share a
+  sign, else 0; the minmod and van Leer limiters were removed, see
+  `Removed reconstructions`_.) Second order, exact for lines on every layout; next to a wall that
   leaves one neighbour the slope is the one-sided slope towards the
   other. Stencil width 2. ``ExtrusionScheme::limited(limiter,
   velocity_order)`` builds it.
@@ -1494,12 +1455,6 @@ solid-body rotation of LeVeque's slotted cylinder, cone and hump at 100 x
      - Overshoot, 10 periods
      - 2D L1
      - 2D range
-   * - Limited, minmod
-     - 2
-     - 2.7e-1
-     - none
-     - 0.49
-     - [0, 0.77]
    * - Limited, MC
      - 2
      - 1.5e-1
@@ -1530,7 +1485,7 @@ solid-body rotation of LeVeque's slotted cylinder, cone and hump at 100 x
      - none
      - 0.154
      - [-0.006, 0.995]
-   * - WENO5-Z with the MP clip
+   * - WENO5-Z, domain-mean :math:`\epsilon`, with the MP clip
      - 5
      - 3.7e-2
      - 0.02 %
@@ -1571,14 +1526,15 @@ the mixing ratio, the TVD limiters included. For 0-forms
    auto tvd = ExtrusionScheme::limited(SlopeLimiter::Superbee); // "extrusion-limited-superbee", width 2
    auto mp5 = ExtrusionScheme::mp5();                           // "extrusion-mp5", width 3
    auto ppm = ExtrusionScheme::ppm();                           // "extrusion-ppm"
-   // WENO5-Z with the MP clip, positivity on top.
+   // WENO5-Z on the domain-mean epsilon with the MP clip, positivity on top.
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::WENO;
    o.recon.order = 5;
    o.recon.weights = WenoWeights::Z;
+   o.recon.epsilon_scale = EpsilonScale::DomainMean;
    o.recon.monotonicity_preserving = true;
    o.bound = FaceBound::Positive;
-   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-mp-positive"
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-mp-dm-positive"
 
 .. code-block:: python
 
@@ -1586,8 +1542,9 @@ the mixing ratio, the TVD limiters included. For 0-forms
                             recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.SUPERBEE))
    assert tvd.name == "extrusion-limited-superbee" and tvd.stencil_width == 2
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, bound=dl.FaceBound.POSITIVE,
-                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, monotonicity_preserving=True))
-   assert s.name == "extrusion-weno5-z-mp-positive"
+                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, monotonicity_preserving=True,
+                                                         epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN))
+   assert s.name == "extrusion-weno5-z-mp-dm-positive"
 
 Boundary variation diminishing (THINC-BVD)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1621,7 +1578,7 @@ candidate. The selection and :math:`r` are frozen in the linearization,
 so the linearization applied to the form gives the operator. The
 neighbours' face values read three cells either side of the upwind cell:
 the stencil width is at least 4, the rules that read three cells upwind
-(WENO7, TENO7, TENO8) throw ``Error``, and BVD runs where the cells -3..3
+(WENO7, TENO8) throw ``Error``, and BVD runs where the cells -3..3
 are uniform and inside the domain; next to walls and on irregular cells
 the rule's value stands. Pencil stencils only (``TypeError`` otherwise).
 ``FaceBound``, ``MixingRatio`` and the MP clip of the family apply as
@@ -1685,34 +1642,34 @@ gains depend on :math:`\beta` in a sharply non-monotone way (on the
 Jiang–Shu square wave, TENO6 gains 40 % at :math:`\beta = 2` and nothing
 at 1.8 or 2.2; MP5 gains at 1.4–1.6 only), and :math:`\beta = 2` gives
 18 % undershoots in 2D, so the default stays at 1.6. BVD does not cure a
-base that oscillates: after the domain-mean epsilon (the default of the
-families) the THINC face values amplify the small wiggles the rule leaves
-next to discontinuities (WENO5 with Jiang–Shu weights overshoots by 52 %
-after ten periods, against 3.5 % without BVD); use it with a fixed
-epsilon (``EpsilonScale::Fixed``), the MP clip, or a limited
-reconstruction. On under-resolved smooth data (3D grids of 8–16 cells per
+base that oscillates: after the domain-mean epsilon the THINC face values
+amplify the small wiggles a rule of order 5 or 6 leaves next to
+discontinuities (WENO5 with Jiang–Shu weights overshoots by 52 % after
+ten periods, against 3.5 % without BVD), so ``ExtrusionScheme::create``
+throws ``Error`` for BVD after such a rule on the domain-mean epsilon
+unless the MP clip runs first. Use the fixed epsilon (the default of the
+Z weights, TENO and WENO-CU6), the MP clip, or a limited reconstruction.
+Order 3 takes the domain mean and stays bounded with BVD (WENO3-Z above). On under-resolved smooth data (3D grids of 8–16 cells per
 wavelength) THINC can win the selection and raise the error of WENO3-Z
 2.5 times. With the TVD limiters the selection keeps the range to
 round-off.
 
 .. code-block:: cpp
 
-   // WENO5-Z with a fixed epsilon and THINC-BVD.
+   // WENO5-Z (fixed epsilon, its default) and THINC-BVD.
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::WENO;
    o.recon.order = 5;
    o.recon.weights = WenoWeights::Z;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;
    o.recon.bvd = true;
-   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-bvd-eps1e-40", width 4
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-bvd", width 4
    auto m = ExtrusionScheme::mp5()->options();
    m.recon.bvd = true;                  // "extrusion-mp5-bvd"
 
 .. code-block:: python
 
-   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
-       5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED, bvd=True))
-   assert s.name == "extrusion-weno5-z-bvd-eps1e-40" and s.stencil_width == 4
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, bvd=True))
+   assert s.name == "extrusion-weno5-z-bvd" and s.stencil_width == 4
    m = dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(bvd=True))
    assert m.name == "extrusion-mp5-bvd"
 
@@ -2123,6 +2080,9 @@ by ``ExtrusionOptions::recon`` as on the pencils:
 With ``EpsilonScale::Fixed`` these rules are homogeneous of degree 1 in the
 data (:math:`\tau / (\beta + \epsilon)` has degree 0), so a uniform ratio
 under global ratio bounds is transported exactly on every block stencil.
+By default (``EpsilonScale::Auto``) the rules take the domain mean on
+``Block`` (the fixed epsilon clips extrema there, see below) and the fixed
+epsilon on ``Directional`` and ``Sector``.
 Other weight rules, TENO above order 5, the MP clip and the adaptive cutoff
 raise ``TypeError`` on blocks.
 
@@ -2202,26 +2162,11 @@ exterior densities upstream as inflow data). The gradient is scaled by
 :math:`C`, with the increment :math:`\Delta_v = \nabla a \cdot (x_v - x_C)`
 and the bound :math:`\Delta^+_v = M_v - a_C` (or :math:`m_v - a_C` for a
 negative increment). ``ReconstructionOptions::block_limiter`` chooses
-:math:`\phi_v`:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 26 74
-
-   * - ``BlockLimiter``
-     - :math:`\phi_v`
-   * - ``BarthJespersen`` (default)
-     - :math:`\min(1, \Delta^+_v / \Delta_v)`, :math:`M_v, m_v` the
-       extremes of the :math:`3^n` block (Barth and Jespersen 1989)
-   * - ``Venkatakrishnan``
-     - :math:`((\Delta^{+2} + \varepsilon^2)\Delta + 2\Delta^2\Delta^+) /
-       (\Delta(\Delta^{+2} + 2\Delta^2 + \Delta^+\Delta + \varepsilon^2))`
-       with the same bounds, :math:`\varepsilon^2 = K^3 s`, :math:`K` =
-       ``venkatakrishnan_k`` and :math:`s` the domain mean of the squared
-       differences of neighbouring densities (Venkatakrishnan 1995)
-   * - ``MultiDimensional``
-     - :math:`\min(1, \Delta^+_v / \Delta_v)` with :math:`M_v, m_v` over the
-       :math:`2^n` cells sharing the vertex (MLP-u1, Park, Yoon and Kim 2010)
+:math:`\phi_v`; ``BlockLimiter::BarthJespersen`` (the default and only
+one, Barth and Jespersen 1989) takes :math:`\min(1, \Delta^+_v /
+\Delta_v)` with :math:`M_v, m_v` the extremes of the :math:`3^n` block.
+(Venkatakrishnan's limiter and MLP-u1 were removed, see `Removed
+reconstructions`_.)
 
 The face value is :math:`a_C + \phi\, \partial_b a\, \sigma/2`, and the
 product correction of velocity orders 4 and 6 takes
@@ -2230,18 +2175,15 @@ left out of the minimum, so the gradient extrapolates there as the
 one-sided slopes of the pencils do. :math:`\phi` is frozen in the
 linearizations, and the reconstruction is homogeneous of degree 1 in the
 data, so a uniform ratio under global ratio bounds is transported exactly.
-Barth-Jespersen and MLP keep every face value in the range of the block,
-reproduce linear data (:math:`\phi = 1`) and converge at second order on
-smooth data (2.0 to 2.2 in the 2-norm); Venkatakrishnan overshoots by a
-few percent. Directional and sector candidates, and MP5 and PPM on blocks,
+Barth-Jespersen keeps every face value in the range of the block,
+reproduces linear data (:math:`\phi = 1`) and converges at second order on
+smooth data (2.0 to 2.2 in the 2-norm). Directional and sector candidates, and MP5 and PPM on blocks,
 raise ``TypeError``. Stencil width 2.
 
 In the 2D rotation and deformation of a density (100 x 100 cells, one
-period, reconstruction study section 7c) Barth-Jespersen and MLP keep the
+period, reconstruction study section 7c) Barth-Jespersen keeps the
 densities in :math:`[0, 1]` without face bounds, at :math:`L_1` errors
-about 10% above the MC pencils (0.31 against 0.28); Venkatakrishnan is
-more diffusive at :math:`K = 1` and over- and undershoots by 8-12% at
-larger :math:`K`. On a jittered vertex grid Barth-Jespersen blocks beat
+about 10% above the MC pencils (0.31 against 0.28). On a jittered vertex grid Barth-Jespersen blocks beat
 the MC pencils (0.56 against 0.66). In LeVeque's 3D deformation
 (:math:`32^3` cells) they stay bounded at 1.4 times the cost of the
 pencils, with :math:`L_1` 0.79 against 0.62 for MC pencils; WENO5 blocks
@@ -2252,13 +2194,12 @@ cost 9 times the pencils there and overshoot by 26%.
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::Limited;
    o.stencil = ExtrusionStencil::Block;
-   o.recon.block_limiter = BlockLimiter::MultiDimensional;
-   const auto s = ExtrusionScheme::create(o);   // "extrusion-limited-mlp-block"
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-limited-barth-jespersen-block"
 
 .. code-block:: python
 
-   s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK,
-                          recon=dl.ReconstructionOptions(block_limiter=dl.BlockLimiter.MULTI_DIMENSIONAL))
+   s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK)
+   assert s.name == "extrusion-limited-barth-jespersen-block"
 
 The following raise ``TypeError`` with block stencils:
 
@@ -2322,21 +2263,22 @@ cells for a pencil.
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=6, stencil=dl.ExtrusionStencil.BLOCK)
    ip = dl.InteriorProduct(X.space, V, s)
 
-TENO on sector candidates with the fixed epsilon:
+TENO on sector candidates (with the fixed epsilon, its default there; on
+``Block`` the default is the domain mean):
 
 .. code-block:: cpp
 
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::TENO;
    o.recon.order = 5;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;
    o.stencil = ExtrusionStencil::Sector;
-   const auto s = ExtrusionScheme::create(o);   // "extrusion-teno5-eps1e-40-sector"
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-teno5-sector"
 
 .. code-block:: python
 
    s = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=dl.ExtrusionStencil.SECTOR,
-                          recon=dl.ReconstructionOptions(5, epsilon_scale=dl.EpsilonScale.FIXED))
+                          recon=dl.ReconstructionOptions(5))
+   assert s.name == "extrusion-teno5-sector"
 
 Curvilinear grids
 ~~~~~~~~~~~~~~~~~
@@ -3028,32 +2970,33 @@ chained to the cells through their gradients
 :math:`\sum_l q_l\, \nabla W_l` is added to the frozen weights, for the
 face density and for its derivatives in the product terms. The limited
 blocks differentiate :math:`\phi` of the vertex that sets it (the bound
-minus :math:`v_C` over the increment for Barth–Jespersen and MLP,
-Venkatakrishnan's function), the derivative of the active branch.
+minus :math:`v_C` over the increment), the derivative of the active branch.
 
 It is the exact Jacobian when the rule is differentiable in the form
 (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
 
 - centered and upwind (linear);
 - on pencils without a face bound: every WENO weight rule (Jiang–Shu,
-  mapped, Z, Z+, central-upwind) and the adaptive-order and multi-resolution
-  rules with ``EpsilonScale::Fixed``, and TENO with
-  ``TenoCutoff::Smooth`` and a fixed cutoff, without the MP clip;
+  Z, Z+, central-upwind) and the adaptive-order rules with the fixed
+  epsilon, and TENO with ``TenoCutoff::Smooth`` and a fixed cutoff, without
+  the MP clip (the fixed epsilon is the default of the Z weights, WENO-CU6,
+  TENO and the adaptive-order family, so the family default WENO5-Z is
+  differentiable);
 - on block, directional and sector stencils without a face bound: WENO3 and
   WENO5 with Jiang–Shu or Z weights and TENO5 with ``TenoCutoff::Smooth``,
-  all with ``EpsilonScale::Fixed``.
+  all with the fixed epsilon (the default on directional and sector
+  candidates, not on ``Block``).
 
 The other rules get the derivative of their active branch and keep the
 Picard Jacobian: the domain-mean epsilon of the presets (its derivative
 adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
-limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiters (branch
-selections; Venkatakrishnan's epsilon scales with the domain-mean density
-differences and is held fixed); a face bound, a mixing ratio (other than
-that of an unbounded ratio reference) or a limiter that reads a reference
-throws ``TypeError`` in ``derivative_in_form``. The epsilon is a constant,
-and the absolute values in the Z rules' :math:`\tau` (and in the global
-indicator of every block rule, including :math:`\beta_1`) have kinks where
-two indicators cross, where the derivative is that of one side.
+limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
+selections); a face bound, a mixing ratio (other than that of an unbounded
+ratio reference) or a limiter that reads a reference throws ``TypeError``
+in ``derivative_in_form``. The epsilon is a constant, and the absolute
+values in the Z rules' :math:`\tau` (and in the global indicator of every
+block rule, including :math:`\beta_1`) have kinks where two indicators
+cross, where the derivative is that of one side.
 
 :cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
 differentiable schemes without a mixing ratio (an unbounded ratio reference
@@ -3081,8 +3024,7 @@ operator contract.
 
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::WENO;
-   o.recon.weights = WenoWeights::Z;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;      // differentiable
+   o.recon.weights = WenoWeights::Z;                 // fixed epsilon by default: differentiable
    auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
    OpPtr D = ip->derivative_in_form(X, a);           // exact in the form
    auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
@@ -3091,7 +3033,7 @@ operator contract.
 
 .. code-block:: python
 
-   r = dl.ReconstructionOptions(5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED)
+   r = dl.ReconstructionOptions(5, dl.WenoWeights.Z)   # fixed epsilon by default
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=r)
    assert s.is_differentiable_in_form
    D = dl.InteriorProduct(XS, V, s).derivative_in_form(X, a)
@@ -3207,6 +3149,243 @@ iterations by 10 to 39% and Newton's by up to 21%, since the weights see
 the perturbation rather than the background. The presets with the
 domain-mean epsilon keep Picard at 2 to 5.5 iterations, with or without a
 reference.
+
+Choosing a reconstruction
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The comparison study (``tools/studies/extrusion-reconstructions/``,
+``FINDINGS.md``) ran every reconstruction on the benchmarks of the sections
+above. Recommendations by use, with the numbers behind them (the Z
+weights, TENO and WENO-CU6 named here take the fixed :math:`\epsilon` by
+default, see `Defaults`_):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 30 52
+
+   * - Use
+     - Recommended
+     - Evidence
+   * - Smooth flows, energy budgets
+     - ``Centered`` of order 2, 4 or 6 (with the same velocity order)
+     - No numerical dissipation, an exact adjoint and energy-conserving
+       advection; rates 3.97 and 5.94 in 1D. Oscillates at
+       discontinuities.
+   * - Smooth flows with some upwinding
+     - WENO5-Z with the fixed :math:`\epsilon`; TENO6 with a fixed tiny
+       :math:`\epsilon`
+     - Full order at critical points (WENO5-Z 4.8e-10, a third of
+       Jiang–Shu's error; TENO6 sixth order). TENO6 has no dissipation up
+       to :math:`kh = 1.77` (WENO5-Z 0.88, Jiang–Shu 0.69).
+   * - Discontinuous tracers in 1D and on pencils
+     - TENO6 or TENO8 with a fixed tiny :math:`\epsilon`; WENO7-Z with the
+       fixed :math:`\epsilon` where no overshoot is allowed
+     - Jiang–Shu combination, 10 periods, L1 / overshoot: TENO8 2.77e-2 /
+       0.6 %, TENO6 3.03e-2 / 0.08 %, WENO7-Z 3.09e-2 / none, MP5 3.67e-2 /
+       0.02 %, WENO5-Z 4.40e-2 / 1.6 %, WENO5 (Jiang–Shu) 5.44e-2 / 3.5 %.
+   * - Discontinuous tracers in 2D and 3D
+     - MP5, or WENO5-Z with the fixed :math:`\epsilon` and THINC-BVD; TENO6
+       with ``FaceBound::Positive``
+     - Solid-body rotation, L1: WENO5-Z + BVD 0.097, TENO6 0.104
+       (undershoot 14 % without a face bound), MP5 0.116, WENO7-Z 0.116,
+       superbee 0.145, WENO5-Z 0.152, WENO5 (Jiang–Shu) 0.177. Split
+       pencils are not bounded in 2D even with the MP clip.
+   * - Positive densities, bounded mixing ratios
+     - Any scheme with ``FaceBound::Positive`` for densities and
+       a :cpp:struct:`declib::MixingRatio` with bounds for ratios; PPM for the cleanest mixing;
+       TVD MC or superbee where no face bound is wanted
+     - The face bounds keep every scheme in range under the SSP CFL
+       condition at a few per cent in L1 (MP5 0.116 to 0.127). PPM has the
+       smallest real mixing without overshooting (:math:`l_r` 7.2e-5,
+       :math:`l_o` 0). 0-forms are not bounded by any limiter: carry them
+       as mixing ratios of a density.
+   * - Implicit time stepping
+     - A differentiable rule (``is_differentiable_in_form()``): WENO5-Z or
+       WENO7-Z with the fixed :math:`\epsilon` on pencils, the Z weights on
+       ``Directional`` and ``Sector`` blocks
+     - Implicit midpoint at CFL 1, mean Newton iterations per step 3–4
+       against 11–28 for Picard; on sector and directional blocks Picard
+       already needs only 3–7 with Z weights (8–18 with Jiang–Shu). MP5
+       diverges at CFL 2 with Picard; the smooth TENO cutoff gains nothing
+       from Newton.
+   * - Vertex grids of irregular meshes
+     - ``IndicatorSpace::Auto`` (the default); ``Directional`` blocks, or
+       Barth–Jespersen blocks for a bounded scheme
+     - Jittered grid, L1: directional 0.41, WENO5 block 0.46 (reference indicators), WENO5 with
+       physical indicators 0.53 (reference 0.65), Barth–Jespersen block
+       0.56, MC pencils 0.66. Every upwind-biased scheme loses the uniform
+       state there by O(1) (a free-stream preserving reconstruction is in
+       ``TODO.md``).
+
+**Cost** (benchmark J.8, mode ``cost`` of ``tests/extrusion_study.cpp``,
+``run_cost.sh``; one application of :math:`L_X` to a twisted
+:math:`n`-form on :math:`256^2` and :math:`48^3` periodic cells, one
+thread, relative to the ``WENO5`` preset, 43.6 ms in 2D and 109 ms in 3D):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 15 15 15 15
+
+   * - Scheme
+     - 2D apply
+     - 2D Picard Jacobian
+     - 2D exact Jacobian
+     - 3D apply
+   * - Upwind, centered (orders 2 to 6)
+     - 0.86–0.94
+     - 2.3–3.4
+     - 2.4–3.5
+     - 0.86–0.92
+   * - WENO3, WENO5, TVD limiters, MP5
+     - 0.90–1.00
+     - 2.4–3.3
+     - –
+     - 0.92–1.07
+   * - WENO5-Z, WENO7-Z, WENO-CU6, TENO5/6, WENO-AO, CWENO-Z, PPM
+     - 1.07–1.25
+     - 2.9–4.3
+     - 4.9–5.8
+     - 1.03–1.27
+   * - TENO8; WENO5-Z with the MP clip
+     - 1.47; 1.32
+     - 4.8; 4.0
+     - –
+     - 1.48; 1.31
+   * - WENO5-Z with THINC-BVD
+     - 2.52
+     - 6.0
+     - –
+     - 2.26
+   * - WENO5-Z with velocity order 6
+     - 4.27
+     - 14.6
+     - 19.2
+     - 10.9
+   * - Barth–Jespersen ``Block``
+     - 0.90
+     - 3.4
+     - –
+     - 2.33
+   * - WENO5(-Z) ``Block``
+     - 3.4–3.6
+     - 12.1–12.5
+     - 16.4
+     - 23.1–23.7
+   * - ``Directional``, ``Sector`` (order 5)
+     - 13.9–15.0
+     - 45–51
+     - 51–57
+     - not run
+
+Most of an application is independent of the reconstruction (the velocity
+averages, the face loops and :math:`d`): upwind costs 0.86–0.94 of WENO5,
+so among the pencil rules the choice is one of accuracy. An exact Jacobian
+costs 1.3 to 1.6 times the frozen one and saves most of the Picard
+iterations. What costs is velocity order 6, BVD, and the block stencils
+(``FINDINGS.md`` section 9.1).
+
+**Combining with a posteriori limiting.** The library has no time
+stepping, so a posteriori limiters such as MOOD or flux-corrected
+transport live in the user's stepper. Both fit the operator: the interior
+product gives the face fluxes :math:`i_X \alpha` and :math:`L_X \alpha =
+d\, i_X \alpha` (plus :math:`i_X d\alpha` for :math:`k < n`), so a stepper
+can evaluate a high-order candidate, flag the cells that break a bound or
+produce a non-finite value, and recompute the fluxes of their faces with a
+low-order :cpp:class:`declib::InteriorProduct` (upwind or a limited
+reconstruction) before applying :math:`d`; for FCT, blend the low- and
+high-order face fluxes with Zalesak's limiter in the same place.
+
+Defaults
+~~~~~~~~
+
+The study set the defaults of :cpp:struct:`declib::ReconstructionOptions`
+(``FINDINGS.md`` section 9.3):
+
+- ``weights`` is ``WenoWeights::Z``: with the fixed epsilon WENO5-Z keeps
+  order 5 at critical points with a third of Jiang–Shu's error and
+  overshoots 1.6 % after ten periods (Jiang–Shu 3.5 %), WENO7-Z does not
+  overshoot, and on directional and sector blocks the Z weights need 3 to
+  7 Picard iterations per implicit step where Jiang–Shu needs 8 to 18.
+- ``epsilon_scale`` is ``EpsilonScale::Auto``, which
+  :cpp:func:`declib::resolved_epsilon_scale` turns into the fixed
+  :math:`\epsilon = 10^{-40}` for the Z weights of orders 5 and 7,
+  WENO-CU6, TENO and the adaptive-order family (on directional and sector
+  candidates too), and into the domain mean for the Jiang–Shu and Z+
+  weights, order 3 and the multi-resolution weights of ``Block``. With
+  the fixed epsilon those rules keep their order, stop overshooting (TENO
+  and WENO-CU6 by 6 to 12 %, CWENO-Z entirely) and become differentiable
+  (`Exact Jacobians`_); with it the others lose an order at critical
+  points (Z+ 4.1, WENO3-Z 2.1) or clip extrema (``Block``, :math:`L_1`
+  11 to 34 % higher). Set ``EpsilonScale::DomainMean`` or
+  ``EpsilonScale::Fixed`` to choose; names show the epsilon where it
+  differs from the automatic choice (``-dm`` or ``-eps<epsilon>``).
+- THINC-BVD after a rule of order 5 or 6 on the domain-mean epsilon throws
+  ``Error`` unless the MP clip runs first (the THINC values amplify its
+  oscillations: 52 % overshoot after ten periods); order 3 stays bounded
+  with it.
+- Unchanged: ``ExtrusionOptions`` defaults to ``Centered``, the presets
+  ``WENO3`` and ``WENO5`` keep Jiang and Shu's weights and the domain mean,
+  ``Limited`` keeps the monotonized central limiter and Barth–Jespersen on
+  blocks.
+
+Removed reconstructions
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Six reconstructions that the study found dominated were removed (their
+measurements stay in ``FINDINGS.md``, section 9.2 has the full reasons):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 60
+
+   * - Removed
+     - Use instead
+     - Why
+   * - Mapped WENO weights (Henrick, Aslam and Powers)
+     - ``WenoWeights::Z``
+     - Same order and critical-point error as Z (4.8e-10), narrower
+       resolved band (:math:`kh` 0.98 against 1.08), more overshoot for
+       the same error (5.3 % against 4.4 % after one period; WENO5-Z with
+       the fixed epsilon 1.6 % after ten), slower Picard iterations (15–19
+       against 13–16 per implicit step), equal at order 3.
+   * - WENO-ZQ and the one-dimensional multi-resolution WENO
+       (``AdaptiveOrderScheme::WenoZQ``, ``MultiResolution``)
+     - WENO-AO, CWENO-Z or WENO5-Z
+     - Not scale invariant (their :math:`\tau` and :math:`\beta` enter at
+       different powers); overshoot 4.5–5.2 % after ten periods with either
+       epsilon (WENO5-Z 1.6 %, CWENO-Z none); erratic rates below 80 cells
+       and 3.6–5.8 in the 3D Lie derivative; the most grid-scale
+       dissipation of the order-5 rules. The multi-resolution weights of
+       ``Block`` are Zhu and Shu's block rule and stay.
+   * - TENO7
+     - TENO6, TENO8 or WENO7-Z
+     - After ten periods :math:`L_1` 3.25e-2 with 1.4 % overshoot and 3.1 %
+       undershoot, where TENO6 gives 3.03e-2 / 0.08 % and WENO7-Z 3.09e-2
+       without either; resolved band :math:`kh` 1.18 against 1.77 (TENO6);
+       no THINC-BVD.
+   * - Minmod and van Leer slope limiters
+     - ``SlopeLimiter::MonotonizedCentral`` (default), Koren or superbee
+     - The most diffusive TVD limiters at the same cost: ten-period
+       :math:`L_1` 2.69e-1 and 1.77e-1 against MC 1.48e-1 and superbee
+       3.99e-2; 2D rotation :math:`L_1` 0.49 and 0.33 (peak 0.77 and 0.93)
+       against MC 0.28, superbee 0.145; minmod mixes almost four times as much as MC.
+   * - Venkatakrishnan block limiter (and ``venkatakrishnan_k``)
+     - Barth–Jespersen
+     - More diffusive and not bounded: 2D rotation :math:`L_1` 0.388 with
+       a 2.2 % undershoot against 0.309 bounded; larger :math:`K` gives
+       8–12 % over- and undershoots; worse on mapped grids (jitter 0.598
+       against 0.564) and in 3D (0.891 against 0.790).
+   * - MLP-u1 block limiter (``BlockLimiter::MultiDimensional``)
+     - Barth–Jespersen
+     - Within 1–10 % of Barth–Jespersen and never better (rotation 0.310
+       against 0.309, jitter 0.622 against 0.564, 3D 0.793 against 0.790),
+       at 1.2 (2D) to 1.6 (3D) times its cost.
+
+The Z and TENO weights on ``Directional`` and ``Sector`` candidates and
+CWENO-Z were candidates too, and stay: the first converge in far fewer
+Picard iterations than Jiang–Shu there (TENO on sectors is the most
+accurate unbounded block scheme), CWENO-Z is the bounded order-5
+adaptive-order rule.
 
 Lie derivative
 --------------

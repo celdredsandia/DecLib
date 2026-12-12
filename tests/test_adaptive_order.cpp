@@ -16,26 +16,21 @@ PetscInt cells(int n) { return n == 1 ? 20 : (n == 2 ? 12 : 10); }
 Real rel_diff(const Form& a, const Form& b) { return test::diff_max(a, b) / std::max<Real>(1, b.norm_max()); }
 
 // The schemes under test, with the degree of the polynomials every candidate
-// reproduces and whether the rule is scale invariant.
+// reproduces.
 struct Variant {
     Reconstruction r;
     int order;
     AdaptiveOrderScheme ao = AdaptiveOrderScheme::WenoAO;
     WenoWeights weights = WenoWeights::JiangShu;
     int degree = 2;
-    bool scale_invariant = true;
 };
 
 const Variant variants[] = {
     {Reconstruction::AdaptiveOrder, 5, AdaptiveOrderScheme::WenoAO},
     {Reconstruction::AdaptiveOrder, 5, AdaptiveOrderScheme::CentralWenoZ},
-    {Reconstruction::AdaptiveOrder, 5, AdaptiveOrderScheme::WenoZQ, WenoWeights::JiangShu, 1, false},
-    {Reconstruction::AdaptiveOrder, 5, AdaptiveOrderScheme::MultiResolution, WenoWeights::JiangShu, 0, false},
     {Reconstruction::WENO, 7, AdaptiveOrderScheme::WenoAO, WenoWeights::JiangShu, 3},
-    {Reconstruction::WENO, 7, AdaptiveOrderScheme::WenoAO, WenoWeights::Mapped, 3},
     {Reconstruction::WENO, 7, AdaptiveOrderScheme::WenoAO, WenoWeights::Z, 3},
     {Reconstruction::WENO, 7, AdaptiveOrderScheme::WenoAO, WenoWeights::ZPlus, 3},
-    {Reconstruction::TENO, 7, AdaptiveOrderScheme::WenoAO, WenoWeights::JiangShu, 3},
 };
 
 ExtrusionScheme::Options options_of(const Variant& v, bool fixed = false, int velocity_order = 2)
@@ -45,7 +40,8 @@ ExtrusionScheme::Options options_of(const Variant& v, bool fixed = false, int ve
     o.recon.order = v.order;
     o.recon.weights = v.weights;
     if (v.r == Reconstruction::AdaptiveOrder) o.recon.adaptive = v.ao;
-    if (fixed) o.recon.epsilon_scale = EpsilonScale::Fixed;
+    // Explicit scales: the tests compare the two epsilons of every rule.
+    o.recon.epsilon_scale = fixed ? EpsilonScale::Fixed : EpsilonScale::DomainMean;
     o.velocity_order = velocity_order;
     return o;
 }
@@ -93,9 +89,8 @@ Real periodic_error(int n, int k, PetscInt N, const ExtrusionScheme::Options& o)
 TEST(AdaptiveOrder, ReproducesPolynomials)
 {
     // Every candidate reproduces polynomials of the variant's degree (the
-    // parabolas of WENO-AO and CWENO-Z: quadratics; the lines of WENO-ZQ:
-    // linears; the first level of the multi-resolution hierarchy: constants;
-    // the order-7 candidates: cubics), the weights are nonnegative and sum to
+    // parabolas of WENO-AO and CWENO-Z: quadratics; the order-7 candidates:
+    // cubics), the weights are nonnegative and sum to
     // one, and the fallback near walls is the WENO family of order 5 (7), so
     // with a constant velocity and inflow data from the same polynomial,
     // i_X alpha of a primal-hosted form is exact on every bounded layout
@@ -136,9 +131,7 @@ TEST(AdaptiveOrder, ScaleInvariant)
 {
     // With EpsilonScale::DomainMean the indicators, tau and epsilon scale
     // with the square of the form, so i_X (c alpha) = c i_X alpha for
-    // WENO-AO, CWENO-Z and the order-7 schemes (WENO-ZQ and the
-    // multi-resolution WENO compare tau with beta at a different power, as
-    // published, and are not scale invariant).
+    // WENO-AO, CWENO-Z and the order-7 schemes.
     for (int n = 1; n <= 2; ++n)
         for (const auto& [periodic, layout] : test::grid_kinds) {
             const auto M = test::make_manifold(n, cells(n), periodic, GridMapping::straight_on_primal(), 1,
@@ -150,7 +143,6 @@ TEST(AdaptiveOrder, ScaleInvariant)
             Form ca = a.copy();
             ca.scale(1e-7);
             for (const Variant& v : variants) {
-                if (!v.scale_invariant) continue;
                 const auto ip = InteriorProduct::create(XS, V, scheme_of(v));
                 Form y = ip->range()->zeros(), cy = ip->range()->zeros();
                 ip->apply(X, a, y);
@@ -168,9 +160,7 @@ TEST(AdaptiveOrder, Converge)
     // axis): the adaptive-order schemes recover the order 5 of their big
     // stencil, and the order-7 schemes reach at least 6 (the velocity
     // interpolation caps them at 6), for k-forms of every degree in 1D and
-    // 2D. WENO-ZQ compares tau with beta at different powers, so with a fixed
-    // tiny epsilon it drops towards order 4 at the critical points of the data
-    // (3.6-4.0 measured); the domain-mean epsilon keeps its order 5.
+    // 2D, with either epsilon.
     for (int n = 1; n <= 2; ++n)
         for (int k = 1; k <= n; ++k)
             for (const Variant& v : variants)
@@ -178,9 +168,7 @@ TEST(AdaptiveOrder, Converge)
                     const ExtrusionScheme::Options o = options_of(v, fixed, 6);
                     const Real e0 = periodic_error(n, k, 32, o), e1 = periodic_error(n, k, 64, o);
                     const Real rate = std::log2(e0 / e1);
-                    const bool zq_fixed = fixed && v.r == Reconstruction::AdaptiveOrder &&
-                                          v.ao == AdaptiveOrderScheme::WenoZQ;
-                    const Real want = zq_fixed ? 3.4 : v.order == 5 ? (n == 1 ? 4.6 : 4.4) : 5.5;
+                    const Real want = v.order == 5 ? (n == 1 ? 4.6 : 4.4) : 5.5;
                     EXPECT_GT(rate, want) << n << "D k=" << k << " " << ExtrusionScheme::create(o)->name()
                                           << " errors " << e0 << " " << e1;
                 }
@@ -192,7 +180,7 @@ TEST(AdaptiveOrder, SeventhOrderWithConstantVelocity)
     // order-7 schemes converge at order 7 in 1D (above 6.5 from 32 to 64
     // cells, the data have critical points). With a fixed tiny epsilon the
     // Jiang-Shu and Z+ weights drop to order 6 at critical points (6.0-6.2
-    // measured), mapped, Z and TENO weights keep 7.
+    // measured), Z weights keep 7.
     const auto error = [](PetscInt N, const ExtrusionScheme::Options& o) {
         const auto M = test::make_manifold(1, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 4);
         const auto XS = M->space(0, Orientation::Twisted);
@@ -221,12 +209,13 @@ TEST(AdaptiveOrder, SeventhOrderWithConstantVelocity)
 
 TEST(AdaptiveOrder, MultiResolutionIndicators)
 {
-    // The multi-resolution WENO measures the polynomials q_2 and q_3 of its
-    // stencils: with the indicators of the hierarchical p_2 and p_3 (which
-    // differ from beta_1 by O(h^2) relative) the weights leave the linear
-    // ones at O(h^2), and the 1D 0-form Lie derivative i_X d f of smooth
-    // periodic data fell to order 3.7 from 64 to 128 cells, on pencils and
-    // blocks alike. Now both keep order 5 (4.97 measured).
+    // The multi-resolution weights of block stencils measure the polynomials
+    // q_2 and q_3 of their stencils: with the indicators of the hierarchical
+    // p_2 and p_3 (which differ from beta_1 by O(h^2) relative) the weights
+    // leave the linear ones at O(h^2), and the 1D 0-form Lie derivative
+    // i_X d f of smooth periodic data fell to order 3.7 from 64 to 128 cells.
+    // Now it keeps order 5 (4.97 measured). (The pencil multi-resolution
+    // WENO, which had the same bug, was removed: FINDINGS.md section 9.2.)
     const auto error = [](PetscInt N, ExtrusionStencil stencil) {
         const auto M = test::make_manifold(1, N, true, GridMapping::straight_on_primal(), 1, PETSC_COMM_WORLD, 4);
         const auto XS = M->space(0, Orientation::Twisted);
@@ -237,24 +226,16 @@ TEST(AdaptiveOrder, MultiResolutionIndicators)
         const Form f = test::from_components(V, w.value(), {8});
         const OpPtr d = ExteriorDerivative::create(V);
         ExtrusionScheme::Options o;
-        if (stencil == ExtrusionStencil::Pencil) {
-            o.reconstruction = Reconstruction::AdaptiveOrder;
-            o.recon.adaptive = AdaptiveOrderScheme::MultiResolution;
-        } else {
-            o.reconstruction = Reconstruction::WENO5;
-            o.stencil = stencil;
-        }
+        o.reconstruction = Reconstruction::WENO5;
+        o.stencil = stencil;
         o.velocity_order = 6;
         const auto ip = InteriorProduct::create(XS, d->range(), ExtrusionScheme::create(o));
         const Form got = (*ip)(X, (*d)(f));
         const Form want = test::from_components(V, test::interior_of(U, w.derivative(), 1, 1), {8});
         return test::diff_max(got, want) / want.norm_max();
     };
-    for (ExtrusionStencil stencil : {ExtrusionStencil::Pencil, ExtrusionStencil::Block}) {
-        const Real e0 = error(64, stencil), e1 = error(128, stencil);
-        EXPECT_GT(std::log2(e0 / e1), 4.6) << (stencil == ExtrusionStencil::Pencil ? "pencil" : "block")
-                                           << " errors " << e0 << " " << e1;
-    }
+    const Real e0 = error(64, ExtrusionStencil::Block), e1 = error(128, ExtrusionStencil::Block);
+    EXPECT_GT(std::log2(e0 / e1), 4.6) << "block errors " << e0 << " " << e1;
 }
 
 TEST(AdaptiveOrder, Contract)
@@ -291,15 +272,12 @@ TEST(AdaptiveOrder, Validation)
 {
     EXPECT_EQ(ExtrusionScheme::adaptive_order()->name(), "extrusion-weno-ao5");
     EXPECT_EQ(ExtrusionScheme::adaptive_order(AdaptiveOrderScheme::CentralWenoZ)->name(), "extrusion-cweno-z5");
-    EXPECT_EQ(ExtrusionScheme::adaptive_order(AdaptiveOrderScheme::WenoZQ)->name(), "extrusion-weno-zq5");
-    EXPECT_EQ(ExtrusionScheme::adaptive_order(AdaptiveOrderScheme::MultiResolution)->name(), "extrusion-mr-weno5");
     EXPECT_EQ(ExtrusionScheme::adaptive_order()->stencil_width(), 3);
     EXPECT_FALSE(ExtrusionScheme::adaptive_order()->is_linear_in_form());
     EXPECT_EQ(ExtrusionScheme::weno(7, WenoWeights::JiangShu)->name(), "extrusion-weno7-jiang-shu");
     EXPECT_EQ(ExtrusionScheme::weno(7, WenoWeights::Z)->name(), "extrusion-weno7-z");
     EXPECT_EQ(ExtrusionScheme::weno(7, WenoWeights::JiangShu)->stencil_width(), 4);
-    EXPECT_EQ(ExtrusionScheme::teno(7)->name(), "extrusion-teno7");
-    EXPECT_EQ(ExtrusionScheme::teno(7)->stencil_width(), 4);
+    EXPECT_THROW(ExtrusionScheme::teno(7), Error); // TENO7 was removed (FINDINGS.md section 9.2)
     EXPECT_THROW(ExtrusionScheme::weno(9, WenoWeights::JiangShu), Error);
     EXPECT_THROW(ExtrusionScheme::teno(9), Error);
 
@@ -321,21 +299,15 @@ TEST(AdaptiveOrder, Validation)
     o.recon.adaptive = AdaptiveOrderScheme::WenoAO; // z_power for CWENO-Z only
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.z_power = 2;
-    o.recon.adaptive = AdaptiveOrderScheme::WenoZQ;
-    o.recon.linear_weight_low = 0.5; // ZQ has one free linear weight
-    EXPECT_THROW(ExtrusionScheme::create(o), Error);
-    o.recon.linear_weight_low = 0;
-    o.recon.linear_weight_high = 0.95;
-    EXPECT_EQ(ExtrusionScheme::create(o)->name(), "extrusion-weno-zq5-hi0.95");
-    o.recon.adaptive = AdaptiveOrderScheme::MultiResolution; // fixed linear weights
-    EXPECT_THROW(ExtrusionScheme::create(o), Error);
-    o.recon.linear_weight_high = 0;
     o.recon.order = 7; // order 5 only
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.order = 5;
-    o.recon.weights = WenoWeights::Z; // own weights
+    o.recon.weights = WenoWeights::ZPlus; // own weights: only the default (or Jiang-Shu) is accepted
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.weights = WenoWeights::JiangShu;
+    EXPECT_NO_THROW(ExtrusionScheme::create(o));
+    o.recon.weights = WenoWeights::Z;
+    EXPECT_NO_THROW(ExtrusionScheme::create(o));
     o.recon.gamma_constant = 2; // TENO and WENO-CU6 only
     EXPECT_THROW(ExtrusionScheme::create(o), Error);
     o.recon.gamma_constant = 0;
@@ -347,7 +319,7 @@ TEST(AdaptiveOrder, Validation)
     // The adaptive-order options do not apply to the other families.
     ExtrusionScheme::Options w;
     w.reconstruction = Reconstruction::WENO;
-    w.recon.adaptive = AdaptiveOrderScheme::WenoZQ;
+    w.recon.adaptive = AdaptiveOrderScheme::CentralWenoZ;
     EXPECT_THROW(ExtrusionScheme::create(w), Error);
     w.recon.adaptive = AdaptiveOrderScheme::WenoAO;
     w.recon.linear_weight_high = 0.9;

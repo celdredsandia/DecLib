@@ -362,13 +362,20 @@ machines with fewer cores.
    both mappings and orientations, every degree and every grid kind
    (periodic and the four bounded layouts, with inflow data), with a smooth
    switch and velocity order 4, a face bound, and mixing ratios; every
-   weight rule (Jiang–Shu, mapped, Z, Z+, with the domain-mean or a fixed
+   weight rule (Jiang–Shu, Z, Z+, with the domain-mean or a fixed
    epsilon) reproduces quadratics (order 5) and linear forms (order 3) with
    inflow data on every bounded layout in 1D–3D, is scale invariant with
    the domain-mean epsilon, and converges at order on periodic data; the
    linear and nonlinear operator contracts of the linearizations and Lie
    derivatives of every rule; names, stencil widths, and the errors for
-   unsupported orders, parameters, block stencils and narrow halos.
+   unsupported orders, parameters, block stencils and narrow halos; the
+   defaults (Z weights, ``EpsilonScale::Auto``):
+   :cpp:func:`declib::resolved_epsilon_scale` for every family, order and
+   stencil, names that show the epsilon only where it differs from the
+   automatic one, the automatic scale giving bit-identical results to the
+   scale it stands for, the presets keeping Jiang and Shu's weights, and
+   THINC-BVD refused after an order-5 or order-6 rule on the domain-mean
+   epsilon without the MP clip.
 ``test_teno.cpp``
    TENO5, TENO6, TENO8 (sharp, smooth and adaptive cutoffs) and WENO-CU6:
    they reproduce quadratics with inflow data on every bounded layout in
@@ -470,21 +477,20 @@ machines with fewer cores.
    errors (other orders, other reconstructions, block stencils, narrow
    halos). Their frozen operators are in ``Contract.InteriorProducts``.
 ``test_adaptive_order.cpp``
-   The adaptive-order family (WENO-AO(5,3), CWENO-Z, WENO-ZQ and the 1D
-   multi-resolution WENO), WENO7 with every weight rule and TENO7: they
-   reproduce the polynomials of their candidates (quadratics, linears,
-   constants, cubics) with inflow data on every bounded layout in 1D–3D,
-   WENO-AO, CWENO-Z and the order-7 schemes are scale invariant with the
-   domain-mean epsilon, the order-5 schemes converge at 5 and the order-7
-   ones at 6 on periodic data with velocity order 6 (WENO7 at 7 with a
-   constant velocity); the multi-resolution indicators keep order 5 on 1D
-   0-forms on pencils and blocks; the linear and nonlinear operator
+   The adaptive-order family (WENO-AO(5,3), CWENO-Z) and WENO7 with every
+   weight rule: they reproduce the polynomials of their candidates
+   (quadratics, cubics) with inflow data on every bounded layout in 1D–3D,
+   are scale invariant with the domain-mean epsilon, the order-5 schemes
+   converge at 5 and the order-7 ones at 6 on periodic data with velocity
+   order 6 (WENO7 at 7 with a constant velocity); the multi-resolution
+   indicators of block stencils keep order 5 on 1D 0-forms; the linear and nonlinear operator
    contracts of their linearizations and Lie derivatives; names, stencil
-   widths, and the errors for unsupported orders and options.
+   widths, and the errors for unsupported orders and options (TENO7 and
+   foreign weights included).
 ``test_slope_limiters.cpp``
    The limited reconstructions on pencils (the TVD limited linear
-   reconstruction with the minmod, van Leer, monotonized central, Koren and
-   superbee limiters, MP5, PPM, and the MP clip after the WENO, TENO and
+   reconstruction with the monotonized central, Koren and superbee
+   limiters, MP5, PPM, and the MP clip after the WENO, TENO and
    adaptive-order families): they reproduce lines with inflow data on every
    bounded layout in 1D–3D (one-sided slopes at walls, the WENO5 fallback
    of MP5 and PPM), converge at 2 (TVD, 2-norm), 5 (MP5, MP clip), 6 (TENO6
@@ -541,7 +547,7 @@ machines with fewer cores.
    their linearizations and the Lie derivative's contracts.
 ``test_block_weights.cpp``
    Weight rules on the block stencils (``Block``, ``Directional`` and
-   ``Sector``): names, stencil widths and the rules that throw (mapped
+   ``Sector``): names, stencil widths and the rules that throw (Z+
    weights, orders other than 3 and 5, TENO above order 5, the MP clip,
    the adaptive cutoff, the adaptive-order family); the Jiang-Shu family
    equal to the WENO3 and WENO5 presets; Z and TENO above order 4.4 on
@@ -555,13 +561,11 @@ machines with fewer cores.
    sector candidates converging in 3D.
 ``test_limited_blocks.cpp``
    The limited linear reconstruction on blocks
-   (:cpp:enum:`declib::BlockLimiter`: Barth-Jespersen, Venkatakrishnan,
-   MLP): names and validation (no directional or sector candidates, no MP5
+   (:cpp:enum:`declib::BlockLimiter`: Barth-Jespersen): names and validation (no directional or sector candidates, no MP5
    or PPM on blocks, the pencil and block limiter options each on their own
    stencil); linear data reproduced on open boxes with inflow data in 1D
    to 3D; second order on smooth data (above 1.8 in the 2-norm, 1D and 2D);
-   face values of a square inside the upwind range (Barth-Jespersen, MLP)
-   or within 5% (Venkatakrishnan) in 2D and 3D; homogeneity of degree 1
+   face values of a square inside the upwind range in 2D and 3D; homogeneity of degree 1
    and a uniform ratio under global ratio bounds near vacuum; the frozen
    linearizations against the action in 1D to 3D, periodic and bounded,
    velocity orders 2 and 4, with the contracts of the linearizations and of
@@ -578,8 +582,8 @@ machines with fewer cores.
    a reference state; Euler's identity :math:`J(\alpha)\alpha = i_X\alpha`
    for the scale-invariant rules, also the piecewise-smooth ones (derivative
    of the active branch); the contract of the composed Lie derivative with
-   its Taylor test (Jiang-Shu and mapped weights, whose derivative has no
-   kinks), periodic and bounded; and the errors (face bounds, mixing ratios).
+   its Taylor test (Jiang-Shu weights of orders 3 and 5, whose derivative
+   has no kinks), periodic and bounded; and the errors (face bounds, mixing ratios).
 ``test_exact_jacobians_blocks.cpp``
    Exact Jacobians on block stencils (``Block``, ``Directional``,
    ``Sector``): which block schemes are differentiable (the block limiters
@@ -588,8 +592,8 @@ machines with fewer cores.
    Richardson-extrapolated central differences (to :math:`10^{-7}`) in 1D to
    3D, periodic and bounded; velocity order 4 (product terms), smooth upwind
    switches and inflow data; physical indicators on a smooth map (the
-   epsilon floor differentiated); the Barth-Jespersen, MLP and
-   Venkatakrishnan limiters against central differences (active branch);
+   epsilon floor differentiated); the Barth-Jespersen limiter against
+   central differences (active branch);
    Euler's identity :math:`J(\alpha)\alpha = i_X\alpha` for the
    scale-invariant rules, sharp TENO and the limiters; the derivative's
    operator contract and the composed Lie derivative's Taylor test
@@ -1065,8 +1069,10 @@ machines with fewer cores.
    face-value errors and rates at critical points (Henrick, Aslam and
    Powers), the approximate dispersion relation (Pirozzoli), and the
    Jiang–Shu combination (L1 and max errors, over- and undershoot, total
-   variation increase, profiles). ``tools/studies/extrusion-reconstructions/``
-   holds the script that runs it with ``declib_interior_convergence`` on an
+   variation increase, profiles), 2D and 3D transport, curvilinear grids,
+   implicit time stepping, and the cost of one application and of the
+   Jacobians (mode ``cost``). ``tools/studies/extrusion-reconstructions/``
+   holds the scripts that run it with ``declib_interior_convergence`` on an
    optimized build, the results, the figures and ``FINDINGS.md``.
 
 ``well_balanced_study.cpp``
