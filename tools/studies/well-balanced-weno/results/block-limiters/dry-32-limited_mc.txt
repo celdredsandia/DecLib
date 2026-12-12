@@ -1,0 +1,6 @@
+# dry island, 2D, N = 32, one period
+recon                                    min h       L1 h       
+limited:mc                               0.00e+00    3.580e-02  
+limited:mc+pos                           0.00e+00    3.580e-02  
+limited:mc+ref                           -8.19e-02   3.474e-02  
+limited:mc+ref+pos                       0.00e+00    3.518e-02  

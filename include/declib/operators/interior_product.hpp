@@ -859,8 +859,8 @@ enum class ReferenceFace {
  * minus \f$\sigma_{\mathrm{ref}}\rho\f$ from the exterior values of the three other forms, which must then
  * have them.
  *
- * **Limiters with a reference** (\f$n\f$-forms on pencils, without cut cells). The limiters bound the face
- * values of the total, not of the deviation, and their low-order values are balanced:
+ * **Limiters with a reference** (\f$n\f$-forms on pencil and block stencils, without cut cells). The limiters
+ * bound the face values of the total, not of the deviation, and their low-order values are balanced:
  *
  * - FaceBound::Positive with an offset reference: the low-order value is the upwind deviation carried to the
  *   face, \f$a_L = r_f + w_u\f$, clamped into \f$[0, \kappa\, a_u]\f$ (\f$a_u = \alpha_u\f$ the upwind
@@ -885,7 +885,10 @@ enum class ReferenceFace {
  * together: the linearization is the frozen weights (the linear part), the constant goes into the lift, and
  * the derivative in the vector field (InteriorProduct::approximate_jacobian_left) carries both. The two
  * parts are then computed in one pass, and with velocity order 6 the product correction stays fourth order
- * (as with every limiter).
+ * (as with every limiter). On block stencils (Block, Directional, Sector) the block's face value and its
+ * product terms get the same constants: the reference's face value and, for an offset reference, the
+ * difference of its face values at the neighbours along each product axis (its centered correction); for a
+ * ratio reference the reference's face ratio times the carrier's terms.
  *
  * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
  * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
@@ -1119,7 +1122,7 @@ public:
      *
      * A null carrier of @p mixing_ratio gives the overload with a reference only, a null ReferenceState::form
      * the overload with a mixing ratio only. With both, any ExtrusionScheme (the centered one too) on pencils or
-     * blocks; with a finite bound of the ratio (limited, see ReferenceState) an upwind-biased one on pencils.
+     * blocks; with a finite bound of the ratio (limited, see ReferenceState) an upwind-biased one.
      *
      * @throws TypeError as the two overloads, and if ReferenceState::carrier is set without a mixing ratio or
      *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the

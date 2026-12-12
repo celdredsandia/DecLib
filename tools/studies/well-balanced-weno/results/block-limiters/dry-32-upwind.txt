@@ -1,0 +1,6 @@
+# dry island, 2D, N = 32, one period
+recon                                    min h       L1 h       
+upwind                                   0.00e+00    1.036e-01  
+upwind+pos                               0.00e+00    1.036e-01  
+upwind+ref                               -1.04e-01   1.088e-01  
+upwind+ref+pos                           0.00e+00    1.088e-01  

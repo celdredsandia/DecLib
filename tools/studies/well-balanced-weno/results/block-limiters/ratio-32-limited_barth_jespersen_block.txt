@@ -1,0 +1,7 @@
+# bounded ratio, 2D, N = 32, one period
+recon                                    option       excursion   L1 s        L1 sigma   
+limited:barth_jespersen/block            mr           0.00e+00    6.720e-02   6.672e-02  
+limited:barth_jespersen/block            ref          3.11e+02    6.634e-02   3.591e+00  
+limited:barth_jespersen/block            ref-local    0.00e+00    6.567e-02   6.087e-02  
+limited:barth_jespersen/block            ref-relaxed  0.00e+00    6.634e-02   1.078e-01  
+limited:barth_jespersen/block            ref-global   0.00e+00    6.643e-02   1.159e-01  

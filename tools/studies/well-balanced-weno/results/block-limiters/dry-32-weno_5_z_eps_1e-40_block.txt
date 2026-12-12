@@ -1,0 +1,6 @@
+# dry island, 2D, N = 32, one period
+recon                                    min h       L1 h       
+weno:5:z:eps=1e-40/block                 -2.08e-75   4.009e-02  
+weno:5:z:eps=1e-40/block+pos             0.00e+00    4.008e-02  
+weno:5:z:eps=1e-40/block+ref             -7.70e-02   3.224e-02  
+weno:5:z:eps=1e-40/block+ref+pos         0.00e+00    3.273e-02  

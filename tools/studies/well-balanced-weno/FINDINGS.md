@@ -522,3 +522,82 @@ With delta 1e-3 every rule converges in at most 4.2 iterations on average
 Recommendation: keep the one-pass default; for implicit steps with a
 reference use a differentiable rule and its exact Jacobian (or the
 presets with Picard at large CFL numbers), as without a reference.
+
+## 7. Limiters with a reference on block stencils (`run_block_limiters.sh`, `results/block-limiters/`)
+
+`FaceBound::Positive` with an offset reference and the bounds of a ratio
+reference now run in the block kernel (`Block`, `Directional`, `Sector`)
+as they do on pencils (section 4): the block face value and its product
+terms get the reference's constants (`r_f` and the difference of the
+neighbours' face values for an offset reference; the face ratio times the
+carrier's terms for a ratio reference). Driver modes `blocks-dry` and
+`blocks-ratio`: 2D periodic unit square, transport by the velocity (1, 1)
+for one period (exact solution: the initial state), SSP-RK3 at CFL 0.1
+per axis. Specs ending in `/block`, `/directional`, `/sector` select the
+stencil; the others are pencils.
+
+**Bounded ratio** (`ratio-*`: carrier 1 on a smoothed square, 1e-8
+outside; `sigma = sigma_ref + 0.5` on a strip, `sigma_ref = 1.5 + 0.5
+sin(2 pi x) sin(2 pi y)`, bounds [1, 2.5]; options as in section 4.2).
+Largest excursion of sigma outside the bounds and L1 error of sigma, N = 64:
+
+| rule | mr | ref (excursion) | ref | ref-local | ref-relaxed | ref-global |
+|---|---|---|---|---|---|---|
+| WENO5, pencils | 2.85e-2 | 1.1 | 8.8e-2 | 3.36e-2 | 4.30e-2 | 4.60e-2 |
+| WENO5, Block | 3.25e-2 | 15 | 2.3e-1 | 3.54e-2 | 7.89e-2 | 8.59e-2 |
+| WENO5, Directional | 3.25e-2 | 14 | 2.2e-1 | 3.54e-2 | 7.76e-2 | 8.48e-2 |
+| WENO5, Sector | 3.25e-2 | 14 | 2.2e-1 | 3.54e-2 | 7.74e-2 | 8.46e-2 |
+| WENO5-Z eps 1e-40, pencils | 2.80e-2 | 0.064 | 3.12e-2 | 3.50e-2 | 2.90e-2 | 3.12e-2 |
+| WENO5-Z eps 1e-40, Block | 3.70e-2 | 0.42 | 4.52e-2 | 3.70e-2 | 4.12e-2 | 4.55e-2 |
+| MC, pencils | 3.74e-2 | 19 | 1.8e-1 | 3.66e-2 | 5.09e-2 | 5.88e-2 |
+| Barth-Jespersen, Block | 4.43e-2 | 115 | 8.2e-1 | 3.78e-2 | 7.22e-2 | 8.03e-2 |
+
+- Every bounded option keeps the ratio in its bounds (excursion 0) on every
+  stencil, at 32 and 64 cells; the unbounded ratio reference leaves them by
+  up to 115 (sigma of near-vacuum cells next to the carrier's edge).
+- At CFL 0.2 per axis the relaxed and global bounds were left by 0.3 to 1.5
+  on pencils and blocks alike: the condition of the ratio bounds,
+  `(1 + c) kappa dt sum u+ |f| <= |c|` (`c = 1`, `kappa = 2`), allows 0.125
+  per axis here. Local bounds held there by luck. The runs use 0.1.
+- Local bounds give sigma errors close to those of the mixing ratio
+  without a reference (3.5e-2 to 3.8e-2 on blocks against 3.3e-2 to
+  4.4e-2); relaxed and global bounds keep
+  the s error of the unbounded reference (WENO5 1.24e-2 against 1.44e-2 for
+  mr) but double the sigma error on blocks, where the near-vacuum edge cells
+  dominate it. On pencils WENO5-Z with a fixed epsilon is best with relaxed
+  bounds (2.9e-2), as in 1D (section 4.2).
+- Directional and Sector give the Block numbers to 1-4%: with the domain-mean
+  epsilon of the WENO5 preset all three stay close to their linear weights.
+
+**Dry island** (`dry-*`: depth `max(0, 1 - b) + 0.3` on a strip over the
+island `b = 1.25 exp(-r^2 / 0.15^2)`, offset reference `-b`; variants
+plain, +pos, +ref, +ref+pos). The reference is not an equilibrium of this
+transport, so the case measures positivity and what the bound and the
+reference cost. N = 64, smallest depth density over every stage and L1
+error of h:
+
+| rule | plain | +pos | +ref | +ref+pos |
+|---|---|---|---|---|
+| WENO5, pencils | -1.0e-2 / 1.020e-2 | 0 / 1.025e-2 | -2.0e-2 / 1.019e-2 | 0 / 1.020e-2 |
+| WENO5, Block | -3.1e-2 / 9.63e-3 | 0 / 9.54e-3 | -3.2e-2 / 9.64e-3 | 0 / 9.46e-3 |
+| WENO5, Directional | -3.1e-2 / 9.64e-3 | 0 / 9.55e-3 | -3.2e-2 / 9.64e-3 | 0 / 9.46e-3 |
+| WENO5, Sector | -3.1e-2 / 9.64e-3 | 0 / 9.55e-3 | -3.2e-2 / 9.63e-3 | 0 / 9.46e-3 |
+| WENO5-Z eps 1e-40, Block | -1e-5 / 1.37e-2 | 0 / 1.37e-2 | -3.0e-2 / 1.11e-2 | 0 / 1.12e-2 |
+| Barth-Jespersen, Block | 0 / 1.84e-2 | 0 / 1.84e-2 | -5.6e-2 / 1.83e-2 | 0 / 1.80e-2 |
+| upwind, Block | 0 / 8.56e-2 | 0 / 8.56e-2 | -7.7e-2 / 8.87e-2 | 0 / 8.88e-2 |
+
+- With the bound the depth stays nonnegative (round-off, 1e-18) on every
+  stencil, with and without the reference.
+- With the reference and no bound every rule makes negative depths, the
+  limited and upwind blocks too (which are positive without the reference):
+  `r_f + w_u` is not bounded by the upwind cell, so the reference needs the
+  bound on blocks as on pencils.
+- The bound costs at most 1% of the L1 error; the blocks are 5-8% more
+  accurate than pencils for the WENO5 preset; with WENO5-Z and a fixed
+  epsilon the reference lowers the Block error by 19% (the deviation is
+  smoother than the depth at the shore).
+
+Recommendation: on block stencils use the reference limiters as on pencils
+(`FaceBound::Positive` with an offset reference at a shore, bounded ratio
+references with local bounds for near-vacuum carriers), at a time step
+within the bounds' CFL condition, which counts every outflow face.

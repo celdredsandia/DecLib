@@ -1911,7 +1911,7 @@ class InteriorProduct(BilinearOperator):
         face by face, so every :math:`(\\sigma_{\\mathrm{ref}} + c)\\rho` is transported as
         :math:`\\sigma_{\\mathrm{ref},f} + c` times the carrier's flux. The face ratio is the quotient of
         the centered face densities, or ``reference_face_values``. A finite ``lower`` or ``upper`` limits
-        the ratio itself with the scheme's :class:`RatioBounds` (upwind-biased schemes on pencils), the
+        the ratio itself with the scheme's :class:`RatioBounds` (upwind-biased schemes), the
         clip starting from the balanced ratio :math:`\\sigma_{\\mathrm{ref},f} + \\sigma_u -
         \\sigma_{\\mathrm{ref},u}` where admissible; with both infinite the ratio is not limited, and a
         face bound is refused. Held by reference.

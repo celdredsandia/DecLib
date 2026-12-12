@@ -678,15 +678,14 @@ scalar `n`-forms on pencils (`ReferenceState::single_pass`, 1.00 to 1.11
 times the plain cost; ratio references, lower degrees, bundles, blocks,
 cut cells and supplied faces above velocity order 2 keep the two-pass
 composition). Not
-yet: limiters with a reference on other degrees, on forms with cut cells
-and on blocks; partially dry cells (a shore inside a cell: the face rule
+yet: limiters with a reference on other degrees and on forms with cut
+cells (on block stencils they run as on pencils); partially dry cells (a shore inside a cell: the face rule
 keeps positivity and the lake at rest, not the sub-cell shoreline; the
 study's wet/dry momentum switch lives in the driver); a ratio reference
 with infinite bounds is not limited (unlike a plain mixing ratio, so the
 default keeps the rule's order); local ratio bounds see one neighbour at a
 wall, so a monotone reference ratio counts as an extremum next to it;
-the ratio form on block stencils (the rest of step 5: it needs the block
-mixing ratios of step 7a of the reconstruction plan), the geometric carrier
+the geometric carrier
 on forms with cut cells (dual-hosted n-forms with walls) and with block
 stencils measured, Lie derivatives with a reference on forms with cut
 cells or with the adjoint fiber term, supplied faces on forms with cut

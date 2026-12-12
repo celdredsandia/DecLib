@@ -333,3 +333,36 @@ def test_exact_jacobian_with_a_reference():
     assert Lr.has_exact_jacobian
     bounded = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon, bound=dl.FaceBound.POSITIVE)
     assert not dl.LieDerivative(X, V, bounded, reference=ref).has_exact_jacobian
+
+
+@pytest.mark.parametrize("stencil", [dl.ExtrusionStencil.BLOCK, dl.ExtrusionStencil.SECTOR])
+def test_limiters_with_a_reference_on_blocks(stencil):
+    # On block stencils the limiters read the reference in the kernel as on pencils: where they do not act (a
+    # deep lake, wide ratio bounds) the face values are the composition of the unlimited reference; the
+    # Lie derivative with a bounded ratio reference passes the contract with its Picard Jacobian.
+    M = manifold(2, 12, stencil_width=5)
+    T = M.space(2, dl.Orientation.TWISTED)
+    XS = M.space(1, dl.Orientation.TWISTED)
+    X = random_form(XS, seed=1)
+    ref = random_form(T, seed=2)
+    h = ref.copy()
+    h.vec.shift(50.0)
+    ref.vec.shift(40.0)
+    plain = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=stencil)
+    pos = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=stencil, bound=dl.FaceBound.POSITIVE)
+    t, tp = dl.InteriorProduct(XS, T, pos, reference=ref)(X, h), dl.InteriorProduct(XS, T, plain, reference=ref)(X, h)
+    t.axpy(-1.0, tp)
+    assert t.norm("max") < 1e-12 * tp.norm("max")
+    rho, ref_rho = positive_form(T, 3), positive_form(T, 4)
+    a = random_form(T, seed=5)
+    wide = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=stencil, ratio_bounds=dl.RatioBounds.GLOBAL)
+    bounded = dl.InteriorProduct(XS, T, wide, carrier=rho, lower=-1e3, upper=1e3, reference=ref,
+                                 reference_carrier=ref_rho)
+    unbounded = dl.InteriorProduct(XS, T, plain, carrier=rho, reference=ref, reference_carrier=ref_rho)
+    t, tu = bounded(X, a), unbounded(X, a)
+    t.axpy(-1.0, tu)
+    assert t.norm("max") < 1e-12 * tu.norm("max")
+    check_linear(bounded.linearization(X, a))
+    L = dl.LieDerivative(X, T, wide, carrier=rho, lower=-1e3, upper=1e3, reference=ref, reference_carrier=ref_rho)
+    assert not L.has_exact_jacobian
+    check_nonlinear(L, a)

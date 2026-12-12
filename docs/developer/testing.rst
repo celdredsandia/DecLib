@@ -433,9 +433,17 @@ machines with fewer cores.
    (local and relaxed differences printed); the frozen linearizations
    (derivative in the vector field reproducing the action, its exact
    transpose, linearization plus lift, assembly and transposes); and the
-   construction errors (degrees other than :math:`n`, cut cells, blocks).
+   construction errors (degrees other than :math:`n`, cut cells).
    ``test_contract.cpp`` (``Contract.ReferenceStates``) holds the operator
    contracts of these limiters, with centered and supplied faces.
+``test_block_reference_limiters.cpp``
+   The same limiters on block stencils (MR-WENO3/5, the limited linear
+   block and upwind on ``Block``, WENO5 on ``Directional`` and ``Sector``,
+   2D): the composition where they do not act (velocity orders 2 and 4),
+   nonnegative depths around a dry island with the bound (negative without),
+   ratio bounds kept on a near-vacuum carrier under every ``RatioBounds``
+   (left without), a ratio reference at rest kept under global bounds, and
+   the frozen linearizations on a bounded grid.
 ``test_mapped_references.cpp``
    The geometric carrier (``ExtrusionOptions::geometric_carrier``) and
    reference states on mapped grids: on rectilinear grids the carrier

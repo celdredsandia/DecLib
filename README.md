@@ -234,7 +234,8 @@ Implemented and tested on CPU (OpenMP backend):
   low-order value: `FaceBound::Positive` with the reference `-b` is the
   hydrostatic reconstruction (nonnegative depths at a dry shore, a lake at
   rest kept), and finite bounds of a ratio reference keep the ratio in its
-  bounds with the clip starting from the reference's face ratio. On mapped
+  bounds with the clip starting from the reference's face ratio, on pencil
+  and block stencils alike. On mapped
   grids the geometric carrier (`ExtrusionOptions::geometric_carrier`)
   reconstructs physical densities and moves them with the physical flux, so
   a uniform density under a divergence-free flux is steady to round-off for
