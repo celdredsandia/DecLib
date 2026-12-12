@@ -25,6 +25,7 @@
 #include <petscvec.h>
 
 #include "declib/core/types.hpp"
+#include "declib/forms/boundary_condition.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/operators/bilinear_operator.hpp"
@@ -224,15 +225,32 @@ private:
  * compatibility needs at the half dual cells; antisymmetry holds on the
  * interior edges. W writes nothing on the extended boundary dual edges
  * (the wall tangential circulation).
+ *
+ * Open boundaries (GridMapping::twisted_on_primal()). The primal wall edges
+ * of the open faces carry flux, and W reads them like interior edges: the
+ * same cell-by-cell rule gives their columns, so W is antisymmetric on the
+ * interior and open edges together, and its rows on the closed wall edges
+ * of a corner cell read the open edges of that cell. The interior weights
+ * do not change. The rows that PV compatibility needs on the extended
+ * boundary dual edges (\f$\pm 1/2\f$ for each open edge at a boundary
+ * vertex) belong to the tangential circulation and are applied by
+ * TriskWallClosure::wall_circulation_tendency(). With these, PV
+ * compatibility holds on every dual cell, and mass, energy and total
+ * circulation change only by boundary fluxes (see TriskWallClosure).
  */
 class TriskW final : public LinearOperator {
 public:
     /**
      * @brief W from the twisted 1-forms of @p domain, with the R of @p weights.
-     * @throws TypeError as TriskR::create().
+     * @param open The open faces (BoundaryRegion::face() or
+     *        BoundaryRegion::all()), whose wall edges carry flux.
+     * @throws TypeError as TriskR::create(); for open faces on a periodic
+     *         axis or given by a label, and for open faces with
+     *         GridMapping::straight_on_primal() (not implemented yet).
      */
     [[nodiscard]] static std::shared_ptr<const TriskW> create(SpacePtr domain,
-                                                              TriskWeights weights = TriskWeights::Metric);
+                                                              TriskWeights weights = TriskWeights::Metric,
+                                                              std::vector<BoundaryRegion> open = {});
     ~TriskW() override;
 
     /// @brief Twisted 1-forms.
@@ -241,6 +259,8 @@ public:
     [[nodiscard]] const SpacePtr& range() const noexcept override { return range_; }
     /// @brief The weights of the R it is derived from.
     [[nodiscard]] TriskWeights weights() const noexcept { return weights_; }
+    /// @brief The open faces.
+    [[nodiscard]] const std::vector<BoundaryRegion>& open() const noexcept { return open_; }
     void apply(const Form& x, Form& y) const override;
     /// @brief The transpose, matrix-free like the action.
     void apply_transpose(const Form& y, Form& x) const override;
@@ -249,9 +269,10 @@ public:
     [[nodiscard]] std::string name() const override { return "trisk-w"; }
 
 private:
-    TriskW(SpacePtr domain, TriskWeights weights);
+    TriskW(SpacePtr domain, TriskWeights weights, std::vector<BoundaryRegion> open);
     SpacePtr domain_, range_;
     TriskWeights weights_;
+    std::vector<BoundaryRegion> open_;
     Mat mat_ = nullptr;
 };
 
@@ -360,6 +381,11 @@ struct TriskQOptions {
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.
     Real weno_epsilon = 1e-6;
+    /// The open faces (GridMapping::twisted_on_primal()): Q is built on
+    /// the W of TriskW::create() with these faces, so the fluxes through
+    /// their wall edges enter like interior fluxes, with the same
+    /// coefficients.
+    std::vector<BoundaryRegion> open;
 };
 
 /**
@@ -640,6 +666,11 @@ struct MassFluxRatioOptions {
     int weno_order = 5;
     /// The \f$\epsilon\f$ of the WENO smoothness weights.
     Real weno_epsilon = 1e-6;
+    /// The open faces (GridMapping::twisted_on_primal()): Q is built on
+    /// the W of TriskW::create() with these faces, so the fluxes through
+    /// their wall edges enter like interior fluxes, with the same
+    /// coefficients.
+    std::vector<BoundaryRegion> open;
 };
 
 /**
@@ -748,6 +779,30 @@ private:
  * \f$u_b\f$ tendency, energy, total circulation and PV compatibility
  * (\f$d u_t = R\, \partial_t \tilde h\f$ on the half and quarter cells)
  * are exact.
+ *
+ * **Open boundaries.** On the open faces (create()) the half dual edges
+ * that cross the walls carry a prognostic velocity and the primal wall
+ * edges a flux \f$\tilde F_w\f$ (TriskW and TriskQ with the same faces).
+ * There \f$B_w\f$ is boundary data, the port variable: prescribe it with
+ * Form::set_boundary_values() or set_radiation_bernoulli() before
+ * set_wall_bernoulli(), which keeps it. The tangential circulation gains the
+ * PV flux of the open edges: each open edge sends
+ * \f$-q_w F^{out}_w / 2\f$ into the vorticity of the dual cells of its two
+ * ends (the \f$\pm 1/2\f$ rows of W on the extended boundary dual
+ * edges), with \f$F^{out}_w\f$ the outward flux and \f$q_w\f$ the mean of
+ * the inflow data at the two ends where the flux enters, of \f$\tilde q\f$
+ * where it leaves. Then, exactly,
+ * - mass: \f$\partial_t \sum \tilde h = -\sum_w F^{out}_w\f$;
+ * - energy: \f$\partial_t E = -\sum_w B_w F^{out}_w\f$;
+ * - total circulation: \f$\partial_t \sum du = -\sum_w q_w F^{out}_w\f$;
+ * - PV compatibility on every dual cell (with \f$\tilde q \equiv 1\f$ and
+ *   inflow data 1).
+ *
+ * The radiation condition (Flather type) of set_radiation_bernoulli(),
+ * \f$B_w = g H + F^{out}_w / \lambda_w\f$ with
+ * \f$\lambda_w = |w| \sqrt{g H} / g\f$, makes the available energy
+ * \f$E - g H \sum \tilde h\f$ non-increasing:
+ * \f$\partial_t (E - g H M) = -\sum_w (F^{out}_w)^2 / \lambda_w\f$.
  */
 class TriskWallClosure final {
 public:
@@ -756,12 +811,16 @@ public:
      * @param star The Hodge star of the mass flux (MassFlux::star()), checked
      *        when given: zero wall-crossing velocities give zero wall flux
      *        only with a diagonal star.
+     * @param open The open faces (BoundaryRegion::face() or
+     *        BoundaryRegion::all()); the other walls are closed.
      * @throws TypeError unless @p velocity holds scalar straight 1-forms of a
      *         two-dimensional structured grid with GridMapping::twisted_on_primal()
-     *         and at least one bounded axis, and for a @p star that is not
-     *         diagonal (its rows on the wall edges read interior velocities).
+     *         and at least one bounded axis, for a @p star that is not
+     *         diagonal (its rows on the wall edges read interior velocities),
+     *         and for open faces on a periodic axis or given by a label.
      */
-    [[nodiscard]] static std::shared_ptr<const TriskWallClosure> create(SpacePtr velocity, const OpPtr& star = nullptr);
+    [[nodiscard]] static std::shared_ptr<const TriskWallClosure>
+    create(SpacePtr velocity, const OpPtr& star = nullptr, std::vector<BoundaryRegion> open = {});
     ~TriskWallClosure();
 
     /// @brief Straight 1-forms (velocities).
@@ -770,16 +829,45 @@ public:
     [[nodiscard]] const SpacePtr& bernoulli_space() const noexcept;
     /// @brief The boundary space of the velocities, where \f$u_b\f$ and its tendency live.
     [[nodiscard]] const SpacePtr& wall_circulation_space() const noexcept;
+    /// @brief The open faces.
+    [[nodiscard]] const std::vector<BoundaryRegion>& open() const noexcept;
     /**
      * @brief Writes \f$B_w\f$ into the natural data of @p B so that
-     *        \f$(Q\tilde F + dB)_e = 0\f$ on the wall-crossing edges; @p QF is
-     *        \f$Q(\tilde q)\tilde F\f$ (straight 1-form). Replaces any boundary data of @p B.
+     *        \f$(Q\tilde F + dB)_e = 0\f$ on the closed wall-crossing edges;
+     *        @p QF is \f$Q(\tilde q)\tilde F\f$ (straight 1-form). Replaces
+     *        the boundary data of @p B on the closed walls and keeps it on
+     *        the open edges (the data there).
      */
     void set_wall_bernoulli(const Form& QF, Form& B) const;
+    /**
+     * @brief Writes the radiation (Flather-type) Bernoulli values
+     *        \f$B_w = g H + F^{out}_w / \lambda_w\f$, \f$\lambda_w = |w| \sqrt{g H} / g\f$,
+     *        into the natural data of @p B on the open edges.
+     *
+     * @p F is the flux (twisted 1-form); @p gravity and @p depth are
+     * \f$g\f$ and the external depth \f$H\f$ of the state at rest outside.
+     * An outgoing long wave (\f$F^{out} = \sqrt{g H}\, \eta |w|\f$,
+     * \f$B = g (H + \eta)\f$) leaves without reflection at normal
+     * incidence, and the available energy cannot grow.
+     * @throws TypeError for forms of other types and unless both are positive.
+     */
+    void set_radiation_bernoulli(const Form& F, Real gravity, Real depth, Form& B) const;
     /// @brief \f$\partial_t u_b = -d_\partial B_w\f$ from the natural data of @p B, written into @p ub_t.
     void wall_circulation_tendency(const Form& B, Form& ub_t) const;
     /// @brief As above, returning a new form of wall_circulation_space().
     [[nodiscard]] Form wall_circulation_tendency(const Form& B) const;
+    /**
+     * @brief \f$\partial_t u_b\f$ with open edges: \f$-d_\partial B_w\f$
+     *        plus the PV flux of the open edges, written into @p ub_t.
+     *
+     * @p q is the potential vorticity (twisted 0-form), @p F the flux and
+     * @p q_in a twisted 0-form whose values at the boundary vertices are the
+     * inflow potential vorticity (the other values are not read). Without
+     * open faces this is wall_circulation_tendency(B, ub_t).
+     */
+    void wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in, Form& ub_t) const;
+    /// @brief As above, returning a new form of wall_circulation_space().
+    [[nodiscard]] Form wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in) const;
 
 private:
     explicit TriskWallClosure(std::shared_ptr<const detail::TriskWallClosureCore> core);

@@ -63,10 +63,12 @@ TriskCoo trisk_r_coo(const FormSpace& t2, const FormSpace& s2, bool metric)
     return out;
 }
 
-std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s1, bool metric)
+std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s1, bool metric,
+                                         const std::vector<BoundaryRegion>& open_regions)
 {
     require_scalar(t1, "TriskW");
     const TriskGrid g(t1, metric, "TriskW");
+    const OpenFaces open(g, open_regions, "TriskW");
     const stag::detail::GlobalIndex rg(s1.dm()), cg(t1.dm());
     std::vector<TriskWEntry> out;
     for (unsigned A = 1; A <= 2; ++A) {
@@ -90,9 +92,10 @@ std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s
                     for (int b = 0; b < 4; ++b) {
                         if (b == ka) continue;
                         const Cell& e = t.spokes[b];
-                        // Fluxes: dofs in the domain; under mapping I none through walls.
+                        // Fluxes: dofs in the domain; under mapping I none through
+                        // walls, except open ones.
                         if (!g.present(e)) continue;
-                        if (!g.mapping2() && g.wall_edge(e)) continue;
+                        if (!g.mapping2() && g.wall_edge(e) && !open.edge(g, e)) continue;
                         const Real v = w_column(t, R, b)[ka];
                         if (v == 0) continue;
                         out.push_back(TriskWEntry{a, e, ri, global(cg, g, e), v});
@@ -103,10 +106,10 @@ std::vector<TriskWEntry> trisk_w_entries(const FormSpace& t1, const FormSpace& s
     return out;
 }
 
-TriskCoo trisk_w_coo(const FormSpace& t1, const FormSpace& s1, bool metric)
+TriskCoo trisk_w_coo(const FormSpace& t1, const FormSpace& s1, bool metric, const std::vector<BoundaryRegion>& open)
 {
     TriskCoo out;
-    for (const TriskWEntry& e : trisk_w_entries(t1, s1, metric)) {
+    for (const TriskWEntry& e : trisk_w_entries(t1, s1, metric, open)) {
         out.ri.push_back(e.ri);
         out.ci.push_back(e.ci);
         out.v.push_back(e.v);
@@ -282,6 +285,16 @@ Vec trisk_cell_measures(const FormSpace& v2)
     DECLIB_PETSC(DMLocalToGlobal(dm, loc, INSERT_VALUES, out));
     DECLIB_PETSC(VecDestroy(&loc));
     return out;
+}
+
+void require_open_supported(const FormSpace& V, const std::vector<BoundaryRegion>& open, const char* who)
+{
+    if (open.empty()) return;
+    const TriskGrid g(V, false, who);
+    const OpenFaces faces(g, open, who);
+    if (faces.any() && g.mapping2())
+        throw TypeError(std::string(who) + ": open boundaries with GridMapping::straight_on_primal() are not "
+                                           "implemented yet");
 }
 
 Mat assemble_trisk(DM ydm, DM xdm, const TriskCoo& coo, MatType type)

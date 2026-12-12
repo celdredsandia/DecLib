@@ -216,6 +216,10 @@ TEST(Contract, TriskOperators)
                 const std::string ws = w == TriskWeights::Metric ? " metric" : " combinatorial";
                 check_linear_contract(TriskR::create(T2, w), label(2, m, periodic, "trisk R" + ws));
                 check_linear_contract(TriskW::create(T1, w), label(2, m, periodic, "trisk W" + ws));
+                // Open faces (twisted_on_primal on a bounded grid).
+                if (m.host(Orientation::Twisted) == Complex::Primal && !periodic)
+                    check_linear_contract(TriskW::create(T1, w, {BoundaryRegion::face(0, Side::High)}),
+                                          label(2, m, periodic, "trisk W open" + ws));
             }
             const Form u = test::random_form(S1);
             const Form y = test::random_form(T1);
@@ -281,6 +285,14 @@ TEST(Contract, TriskOperators)
                     else
                         test::check_multi_contract(Q->approximate_jacobian(q, Fq),
                                                    label(2, m, periodic, "trisk Q approximate Jacobian" + what));
+                    // Open faces (twisted_on_primal on a bounded grid).
+                    if (m.host(Orientation::Twisted) == Complex::Primal && !periodic && r == QWallRule::BoundaryData) {
+                        o.open = {BoundaryRegion::all()};
+                        const auto Qo = TriskQ::create(T1q, o);
+                        check_linear_contract(Qo->fix_left(q), label(2, m, periodic, "trisk Q open fix_left" + what));
+                        check_linear_contract(Qo->linearization(q, Fq),
+                                              label(2, m, periodic, "trisk Q open linearization" + what));
+                    }
                 }
             // The mass flux ratio (depth upwinding) and its mass derivative.
             const auto T2q = M3->space(2, Orientation::Twisted);

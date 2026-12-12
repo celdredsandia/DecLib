@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "declib/core/error.hpp"
+#include "declib/forms/boundary_condition.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/geometry/mapped_geometry.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -313,6 +314,44 @@ inline std::array<Real, 4> w_column(const TwistedCell& t, const std::array<Real,
         throw Error("TRiSK: R weights of a twisted cell do not sum to 1 (internal error)");
     return y;
 }
+
+// The open faces of the box (BoundaryRegion::face() or all()): the primal
+// wall edges in them carry flux under twisted_on_primal.
+class OpenFaces {
+public:
+    OpenFaces() = default;
+    OpenFaces(const TriskGrid& g, const std::vector<BoundaryRegion>& regions, const char* who)
+    {
+        for (const BoundaryRegion& r : regions) {
+            if (!r.label_name().empty())
+                throw TypeError(std::string(who) + ": open boundaries are faces of a structured grid, not labels");
+            if (r.is_all()) {
+                for (int a = 0; a < 2; ++a)
+                    if (!g.periodic(a)) open_[a][0] = open_[a][1] = true;
+                continue;
+            }
+            const int a = *r.axis();
+            if (a < 0 || a > 1) throw TypeError(std::string(who) + ": open face on an axis the grid does not have");
+            if (g.periodic(a)) throw TypeError(std::string(who) + ": open face on a periodic axis");
+            open_[a][r.side() == Side::High ? 1 : 0] = true;
+        }
+    }
+    [[nodiscard]] bool any() const noexcept
+    {
+        return open_[0][0] || open_[0][1] || open_[1][0] || open_[1][1];
+    }
+    [[nodiscard]] bool face(int axis, int side) const noexcept { return open_[axis][side]; }
+    // A primal wall edge in an open face (x-edges lie in the faces of axis 1).
+    [[nodiscard]] bool edge(const TriskGrid& g, const Cell& e) const
+    {
+        if (!g.wall_edge(e)) return false;
+        if (e.axes == 1u) return open_[1][e.j == 0 ? 0 : 1];
+        return open_[0][e.i == 0 ? 0 : 1];
+    }
+
+private:
+    bool open_[2][2] = {{false, false}, {false, false}};
+};
 
 inline PetscInt global(const stag::detail::GlobalIndex& gi, const TriskGrid& g, const Cell& c)
 {
