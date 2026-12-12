@@ -670,7 +670,7 @@ adds its results to `FINDINGS.md`:
    a fused kernel path if the measured cost asks for it, the docs
    comparison and recommendations, `TODO.md`; this file stays in the
    repository as a record (Chris, 2026-12-11). **Exact Jacobians and the
-   one-pass kernel done** (pull request to follow, stacked on the
+   one-pass kernel done** (pull request #127, stacked on the
    extrusion plan's step 8a, pull request #122): `derivative_in_form` and
    the exact Lie derivative Jacobian with offset references and with
    ratio references of an unbounded mixing ratio (limiters that read the
