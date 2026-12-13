@@ -830,8 +830,10 @@ class EigenSolver:
         they are the smallest (``-1`` for a Hodge Laplacian).
     prefix : str
         Options prefix of the ``EPS``.
-    tol, max_it
-        Tolerance and maximum number of restarts of the eigensolver.
+    tol : float
+        Tolerance of the eigensolver.
+    max_it : int
+        Maximum number of restarts of the eigensolver.
     complete_eigenspaces : bool
         Also return the further pairs as near the target as the last wanted one.
     check_multiplicity : bool
