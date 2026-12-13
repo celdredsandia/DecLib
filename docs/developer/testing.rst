@@ -878,6 +878,21 @@ machines with fewer cores.
    a block operator passed as an ``OpPtr`` (equal to the ``MultiOpPtr``
    solve) and a one-by-one block operator with a form right-hand side and
    preconditioner (equal to the plain solve), with the shape errors.
+``test_eigen_solver.cpp``
+   Eigenvalue problems (skipped without SLEPc, except the checks of the
+   problems): exact discrete spectra of the 0-form Laplacian
+   :math:`(d^T W_1 d, W_0)` with zero boundary values in 1D–3D (twofold and
+   threefold eigenvalues completed), on the periodic square (asking for two
+   gives the zero mode and all four copies of the next eigenvalue) and with
+   free ends in 1D; every pair's residual, :math:`B`-orthonormality and zero
+   essential values; the non-symmetric standard problem
+   :math:`W_0^{-1} d^T W_1 d` (refused as Hermitian, same spectrum as
+   non-Hermitian); complex eigenvalues :math:`\pm i` of
+   :math:`[0, G; -G, 0]` with the residual of the complex eigenvector; the
+   mixed pencil of 2-forms in 2D (essential flux and periodic) against the
+   exact spectrum and the primal pencil, with the flux part of the mixed
+   eigenvectors; a target inside the spectrum; and the errors (non-square
+   :math:`A`, :math:`B` on other spaces or all null, more pairs than values).
    Nonlinear problems and solvers: Newton for :math:`-\Delta u + u^3 = f`
    with essential conditions converges quadratically (residual history) in
    the exact, matrix-free exact and finite-difference modes, 1D–3D, both
@@ -1255,6 +1270,13 @@ composed operators with several outputs (blocks, sweeps, Taylor test,
 multi-forms, one-by-one block operators on forms, mixed sums and products,
 blocks and inverses of one-by-one block operators, shape errors) and
 problems that take either kind with a form or a multi-form right-hand side.
+
+``python/tests/test_eigen.py`` checks ``EigenProblem`` and ``EigenSolver``
+(skipped without SLEPc): the pencil :math:`(\star_0 \Delta, \star_0)` and the
+standard non-Hermitian problem :math:`\Delta` on the periodic square give the
+exact lowest eigenvalues with all copies, complex eigenvalues come back as
+complex numbers with both parts of the eigenvector, and mixed pencils and
+errors are detected.
 
 ``python/tests/test_solvers.py`` checks linear problems and solvers through
 the Python interface: Poisson with essential conditions at second order, the

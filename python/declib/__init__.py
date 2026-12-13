@@ -158,6 +158,10 @@ try:
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
     from declib.solvers import (
         AndersonOptions,
+        EigenProblem,
+        EigenProblemType,
+        EigenResult,
+        EigenSolver,
         JacobianMode,
         LinearProblem,
         LinearSolver,
@@ -274,6 +278,10 @@ __all__ = [
     "LieDerivative",
     "Linearization",
     "LinearOperator",
+    "EigenProblem",
+    "EigenProblemType",
+    "EigenResult",
+    "EigenSolver",
     "LinearProblem",
     "LinearSolver",
     "MetricStencil",

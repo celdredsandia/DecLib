@@ -289,6 +289,14 @@ struct PySolver {
     std::shared_ptr<LinearSolver> s;
 };
 
+struct PyEigenProblem {
+    EigenProblemPtr p;
+};
+
+struct PyEigenSolver {
+    std::shared_ptr<EigenSolver> s;
+};
+
 struct PyNlProblem {
     NonlinearProblemPtr p;
 };
@@ -331,6 +339,20 @@ py::dict nonlinear_result(const NonlinearSolveResult& r)
     d["linear_iterations"] = r.linear_iterations;
     d["residual_norm"] = r.residual_norm;
     d["rejected_steps"] = r.rejected_steps;
+    return d;
+}
+
+py::dict eigen_result(const EigenResult& r)
+{
+    py::dict d;
+    d["eigenvalues"] = r.eigenvalues;
+    d["imaginary"] = r.imaginary;
+    d["size"] = r.size;
+    d["solver_size"] = r.solver_size;
+    d["converged"] = r.converged;
+    d["iterations"] = r.iterations;
+    d["attempts"] = r.attempts;
+    d["mixed"] = r.mixed;
     return d;
 }
 
@@ -2435,6 +2457,58 @@ PYBIND11_MODULE(_core, m)
             return solve_result(S.s->solve_transpose(*b.p, *x.p));
         });
     m.def("schur_complement", [](const PyMultiOp& A) { return PyOp{schur_complement(A.p)}; });
+
+    py::class_<PyEigenProblem>(m, "EigenProblem")
+        .def_static("create",
+                    [](const PyOp& A, std::optional<PyOp> B, bool hermitian) {
+                        return PyEigenProblem{EigenProblem::create(
+                            A.p, B ? B->p : OpPtr{},
+                            hermitian ? EigenProblemType::Hermitian : EigenProblemType::NonHermitian)};
+                    })
+        .def_static("create_multi",
+                    [](const PyMultiOp& A, std::optional<PyMultiOp> B, bool hermitian) {
+                        return PyEigenProblem{EigenProblem::create(
+                            A.p, B ? OpPtr(B->p) : OpPtr{},
+                            hermitian ? EigenProblemType::Hermitian : EigenProblemType::NonHermitian)};
+                    })
+        .def("hermitian", [](const PyEigenProblem& P) { return P.p->hermitian(); })
+        .def("is_single", [](const PyEigenProblem& P) { return P.p->is_single(); })
+        .def("is_mixed", [](const PyEigenProblem& P) { return P.p->is_mixed(); })
+        .def("constraint_components", [](const PyEigenProblem& P) { return P.p->constraint_components(); })
+        .def("space", [](const PyEigenProblem& P) { return PyMultiSpace{P.p->space()}; });
+
+    py::class_<PyEigenSolver>(m, "EigenSolver")
+        .def(py::init([](const py::object& comm, PetscInt count, Real target, const std::string& prefix, Real tol,
+                         PetscInt max_it, bool complete_eigenspaces, bool check_multiplicity, int max_attempts,
+                         Real multiplicity_tol, bool check_symmetry, bool throw_if_not_converged,
+                         bool essential_conditions) {
+            EigenSolverOptions o;
+            o.count = count;
+            o.target = target;
+            o.prefix = prefix;
+            o.tol = tol;
+            o.max_it = max_it;
+            o.complete_eigenspaces = complete_eigenspaces;
+            o.check_multiplicity = check_multiplicity;
+            o.max_attempts = max_attempts;
+            o.multiplicity_tol = multiplicity_tol;
+            o.check_symmetry = check_symmetry;
+            o.throw_if_not_converged = throw_if_not_converged;
+            o.essential_conditions = essential_conditions;
+            return PyEigenSolver{std::make_shared<EigenSolver>(as_comm(comm), o)};
+        }))
+        .def_static("available", &EigenSolver::available)
+        .def("set_problem", [](PyEigenSolver& S, const PyEigenProblem& P) { S.s->set_problem(P.p); })
+        .def("solve", [](PyEigenSolver& S) { return eigen_result(S.s->solve()); })
+        .def("result", [](const PyEigenSolver& S) { return eigen_result(S.s->result()); })
+        .def("eigenvector",
+             [](const PyEigenSolver& S, std::size_t i, PyForm& re, std::optional<PyForm> im) {
+                 S.s->eigenvector(i, *re.p, im ? im->p.get() : nullptr);
+             })
+        .def("eigenvector_multi",
+             [](const PyEigenSolver& S, std::size_t i, PyMultiForm& re, std::optional<PyMultiForm> im) {
+                 S.s->eigenvector(i, *re.p, im ? im->p.get() : nullptr);
+             });
 
     py::class_<PyNlProblem>(m, "NonlinearProblem")
         .def_static("from_composed", [](const PyComposed& F, const PyMultiForm& b) {

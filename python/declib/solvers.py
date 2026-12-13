@@ -710,3 +710,205 @@ class NonlinearSolver:
             raise RuntimeError("NonlinearSolver.solve: no problem set")
         r = self._impl.solve_multi(x._impl) if isinstance(x, MultiForm) else self._impl.solve(x._impl)
         return NonlinearSolveResult(**r)
+
+
+class EigenProblemType(enum.Enum):
+    """Whether an eigenvalue problem is symmetric; see :cpp:enum:`declib::EigenProblemType`."""
+
+    HERMITIAN = "hermitian"
+    """Symmetric :math:`A` and :math:`B`, with :math:`B` positive (semi-)definite, so real eigenvalues."""
+    NON_HERMITIAN = "non_hermitian"
+    """Any other problem, with complex eigenvalues in conjugate pairs."""
+
+
+class EigenProblem:
+    """An eigenvalue problem :math:`A x = \\lambda x` or :math:`A x = \\lambda B x`: what to solve, not how.
+
+    Mirror of :cpp:class:`declib::EigenProblem`. ``A`` and ``B`` are
+    operators on forms or block :class:`~declib.operators.MultiOperator`
+    instances with the same domain, and ranges of the same sizes as the
+    domain. Essential conditions of the domain spaces are homogeneous: the
+    solver restricts both matrices to the free values. When ``B`` vanishes on
+    some components (:attr:`constraint_components`, as the flux of a mixed
+    Hodge Laplacian), the solver works on the other components, where the
+    pencil's infinite eigenvalues never appear.
+
+    Parameters
+    ----------
+    A : LinearOperator or MultiOperator
+        The operator.
+    B : LinearOperator or MultiOperator, optional
+        The mass operator; ``None`` for a standard problem.
+    type : EigenProblemType
+        :attr:`EigenProblemType.HERMITIAN` (the default) or
+        :attr:`EigenProblemType.NON_HERMITIAN`.
+    """
+
+    def __init__(self, A, B=None, type: EigenProblemType = EigenProblemType.HERMITIAN):
+        hermitian = EigenProblemType(type) is EigenProblemType.HERMITIAN
+        self._refs = (A, B)
+        if isinstance(A, MultiOperator) or isinstance(B, MultiOperator):
+            A_m = A if isinstance(A, MultiOperator) else MultiOperator([[A]])
+            B_m = None if B is None else (B if isinstance(B, MultiOperator) else MultiOperator([[B]]))
+            self._impl = _core.EigenProblem.create_multi(A_m._impl, None if B_m is None else B_m._impl, hermitian)
+            self._space = A_m.domains
+            self._single = False
+        else:
+            self._impl = _core.EigenProblem.create(_operator_impl(A), None if B is None else _operator_impl(B),
+                                                   hermitian)
+            self._space = MultiFormSpace([A.domain])
+            self._single = True
+        self._type = EigenProblemType(type)
+
+    @property
+    def space(self) -> MultiFormSpace:
+        """The space of the eigenvectors (one component for a problem on forms)."""
+        return self._space
+
+    @property
+    def is_single(self) -> bool:
+        """True when ``A`` acts on forms: eigenvectors are :class:`~declib.forms.Form` instances."""
+        return self._single
+
+    @property
+    def type(self) -> EigenProblemType:
+        """The type given to the constructor."""
+        return self._type
+
+    @property
+    def constraint_components(self) -> list[int]:
+        """The components on which ``B`` vanishes (empty for a standard problem or a definite ``B``)."""
+        return list(self._impl.constraint_components())
+
+    @property
+    def is_mixed(self) -> bool:
+        """True when :attr:`constraint_components` is not empty."""
+        return self._impl.is_mixed()
+
+
+@dataclasses.dataclass(frozen=True)
+class EigenResult:
+    """What an eigensolve found; see :cpp:struct:`declib::EigenResult`."""
+
+    eigenvalues: list
+    """Real parts, nearest the target first (increasing when the target is below the spectrum)."""
+    imaginary: list
+    """Imaginary parts (zero for Hermitian problems)."""
+    size: int
+    """Free values of the problem (after the essential conditions)."""
+    solver_size: int
+    """Size of the problem SLEPc solved (the values where ``B`` is nonzero for a mixed pencil)."""
+    converged: int
+    """Converged pairs of the last solve."""
+    iterations: int
+    """Eigensolver iterations (restarts), over all solves."""
+    attempts: int
+    """Solves with growing numbers of pairs."""
+    mixed: bool
+    """True when the mixed-pencil route ran."""
+
+
+class EigenSolver:
+    """Solves :class:`EigenProblem` instances with a SLEPc ``EPS``.
+
+    Mirror of :cpp:class:`declib::EigenSolver`: the eigenpairs nearest
+    ``target``, by shift-and-invert with a direct factorization of
+    :math:`A - \\sigma B` (MUMPS when PETSc has it), configured from the
+    options database under ``prefix`` (the factorization under
+    ``<prefix>st_``). Eigenvectors of Hermitian problems are normalized in
+    the :math:`B` inner product. :meth:`available` tells whether DecLib++
+    was built with SLEPc.
+
+    Parameters
+    ----------
+    comm : mpi4py.MPI.Comm or petsc4py.PETSc.Comm, optional
+        The communicator of the problems; the default is ``PETSC_COMM_WORLD``.
+    count : int
+        Number of wanted eigenpairs.
+    target : float
+        The shift: the eigenvalues nearest it are wanted. Below the spectrum,
+        they are the smallest (``-1`` for a Hodge Laplacian).
+    prefix : str
+        Options prefix of the ``EPS``.
+    tol, max_it
+        Tolerance and maximum number of restarts of the eigensolver.
+    complete_eigenspaces : bool
+        Also return the further pairs as near the target as the last wanted one.
+    check_multiplicity : bool
+        For Hermitian problems, check with a deflated second solve that no
+        copy of a repeated eigenvalue was missed, and solve again with more
+        pairs if one was.
+    max_attempts : int
+        Solves with growing numbers of pairs.
+    multiplicity_tol : float
+        Relative distance under which two eigenvalues count as one.
+    check_symmetry : bool
+        Raise ``TypeError`` when a Hermitian problem's matrices are not symmetric.
+    throw_if_not_converged : bool
+        Raise ``RuntimeError`` when fewer than ``count`` pairs converge.
+    essential_conditions : bool
+        Restrict to the values that the essential conditions leave free.
+    """
+
+    def __init__(self, comm=None, count: int = 1, target: float = 0.0, prefix: str = "", tol: float = 1e-11,
+                 max_it: int = 1000, complete_eigenspaces: bool = True, check_multiplicity: bool = True,
+                 max_attempts: int = 4, multiplicity_tol: float = 1e-8, check_symmetry: bool = True,
+                 throw_if_not_converged: bool = True, essential_conditions: bool = True):
+        self._impl = _core.EigenSolver(comm, count, target, prefix, tol, max_it, complete_eigenspaces,
+                                       check_multiplicity, max_attempts, multiplicity_tol, check_symmetry,
+                                       throw_if_not_converged, essential_conditions)
+        self._problem = None
+
+    @staticmethod
+    def available() -> bool:
+        """True when DecLib++ was built with SLEPc."""
+        return _core.EigenSolver.available()
+
+    @property
+    def problem(self) -> EigenProblem | None:
+        """The problem; setting it assembles and restricts the matrices."""
+        return self._problem
+
+    @problem.setter
+    def problem(self, problem: EigenProblem) -> None:
+        self._impl.set_problem(problem._impl)
+        self._problem = problem
+
+    def solve(self) -> EigenResult:
+        """Find the wanted eigenpairs."""
+        if self._problem is None:
+            raise RuntimeError("EigenSolver.solve: no problem set")
+        return EigenResult(**self._impl.solve())
+
+    @property
+    def result(self) -> EigenResult:
+        """The result of the last :meth:`solve`."""
+        return EigenResult(**self._impl.result())
+
+    @property
+    def eigenvalues(self) -> list:
+        """The eigenvalues of the last :meth:`solve`: floats, or complex numbers when any has an imaginary part."""
+        r = self._impl.result()
+        if any(b != 0 for b in r["imaginary"]):
+            return [complex(a, b) for a, b in zip(r["eigenvalues"], r["imaginary"])]
+        return list(r["eigenvalues"])
+
+    def eigenvector(self, i: int, imaginary: bool = False):
+        """Eigenvector ``i``, zero on the values fixed by essential conditions.
+
+        A :class:`~declib.forms.Form` for a problem on forms, otherwise a
+        :class:`~declib.forms.MultiForm`; with ``imaginary``, the pair
+        ``(real part, imaginary part)``.
+        """
+        if self._problem is None:
+            raise RuntimeError("EigenSolver.eigenvector: no problem set")
+        space = self._problem.space
+        if self._problem.is_single:
+            re = space[0].zeros()
+            im = re.space.zeros() if imaginary else None
+            self._impl.eigenvector(i, re._impl, None if im is None else im._impl)
+        else:
+            re = space.zeros()
+            im = space.zeros() if imaginary else None
+            self._impl.eigenvector_multi(i, re._impl, None if im is None else im._impl)
+        return (re, im) if imaginary else re

@@ -1,5 +1,5 @@
-Linear and nonlinear problems
-=============================
+Linear, nonlinear and eigenvalue problems
+=========================================
 
 DecLib++ separates *what* to solve from *how*. A
 :cpp:class:`declib::LinearProblem` holds the data of :math:`A x = b`: the
@@ -10,7 +10,9 @@ with it. Several solvers can share a problem, and a solver can be given a new
 problem; both are cheap to keep for the length of a run. Nonlinear systems
 work the same way, with :cpp:class:`declib::NonlinearProblem` and
 :cpp:class:`declib::NonlinearSolver` on a PETSc ``SNES`` (see
-:ref:`nonlinear-problems`).
+:ref:`nonlinear-problems`), and eigenvalue problems with
+:cpp:class:`declib::EigenProblem` and :cpp:class:`declib::EigenSolver` on a
+SLEPc ``EPS`` (see :ref:`eigenvalue-problems`).
 
 .. contents::
    :local:
@@ -412,8 +414,8 @@ is the generalized problem :math:`d^T S\, d\, x = \lambda\, M x` with the
 sparse symmetric positive definite mass matrices :math:`S = D_S \star_{k+1}`
 and :math:`M = D_M \star_k` of the sparse direction: each assembled star
 with its rows multiplied by the signs of its diagonal entries (the pairing
-signs), which SLEPc solves with sparse matrices only (for example with a
-shift-and-invert spectral transformation).
+signs), which :cpp:class:`declib::EigenSolver` solves with sparse matrices
+only (see :ref:`eigenvalue-problems`).
 
 Nested field splits
 ~~~~~~~~~~~~~~~~~~~
@@ -688,3 +690,110 @@ from the linear operator :math:`A` (:math:`\sigma = 1`,
 :math:`\tau = \Delta t/2`); the energy changes by about :math:`10^{-15}`
 over 50 steps.
 
+
+.. _eigenvalue-problems:
+
+Eigenvalue problems
+-------------------
+
+:cpp:class:`declib::EigenProblem` holds :math:`A x = \lambda x` or
+:math:`A x = \lambda B x`, and :cpp:class:`declib::EigenSolver` finds the
+eigenpairs nearest a target :math:`\sigma` with a SLEPc ``EPS``. SLEPc is
+optional: PETSc configured with ``--download-slepc`` provides it, the CMake
+option ``DECLIB_ENABLE_SLEPC`` (``AUTO``, ``ON`` or ``OFF``) decides, and
+:cpp:func:`declib::EigenSolver::available` tells. Without it the problems
+still build, and the solver throws.
+
+.. code-block:: cpp
+
+   // The lowest eigenvalues of the 0-form Laplacian with zero boundary values.
+   auto V = M->space(0, Orientation::Straight)->with_essential({EssentialCondition{}});
+   OpPtr d = ExteriorDerivative::create(V);
+   auto problem = EigenProblem::create(transpose(d) * W1 * d, W0); // Hermitian by default
+   EigenSolver solver(PETSC_COMM_WORLD, {.count = 6, .target = -1});
+   solver.set_problem(problem);
+   const EigenResult& r = solver.solve();
+   Form x(V);
+   solver.eigenvector(0, x); // normalized in the W0 inner product
+
+.. code-block:: python
+
+   solver = dl.EigenSolver(count=6, target=-1)
+   solver.problem = dl.EigenProblem(s0 @ dl.hodge_laplacian(V0), s0)
+   solver.solve()
+   lam, x = solver.eigenvalues, solver.eigenvector(0)
+
+Here ``W0`` and ``W1`` are the inner-product weights (diagonal operators on
+the forms themselves); a pencil of an assembled star and the star applied
+to an operator, :math:`(\star_0 \Delta, \star_0)`, is the same problem.
+
+**The problem.** :math:`A` and :math:`B` are operators on forms or block
+operators with the same domain, whose ranges have the sizes of the domain
+component by component (a range may be a dual space). A problem is
+:cpp:enumerator:`declib::EigenProblemType::Hermitian` (the default:
+:math:`A` and :math:`B` symmetric, :math:`B` positive definite where it is
+not zero; the solver checks the symmetry) or
+:cpp:enumerator:`declib::EigenProblemType::NonHermitian`, whose eigenvalues
+come in complex conjugate pairs: ``EigenResult::imaginary`` holds the
+imaginary parts and ``eigenvector(i, re, &im)`` both parts of a vector.
+The Hodge Laplacian :math:`\star^{-1} d^\dagger \star d` itself is not
+symmetric where the weights vary; it can be solved as a non-Hermitian
+standard problem, or as the symmetric pencil above.
+
+**Essential conditions** of the domain spaces are homogeneous: the
+eigenvectors vanish on the constrained values. Both matrices are
+restricted to the free values (``MatCreateSubMatrix``), which, unlike
+zeroing rows and columns with a unit diagonal, adds no spurious
+eigenvalue.
+
+**Shift and invert.** The eigenvalues nearest the target are found by
+shift-and-invert (``STSINVERT``), with :math:`A - \sigma B` factored once:
+MUMPS (Cholesky for Hermitian problems, with a pivoting threshold
+``-mat_mumps_cntl_1 1e-6`` and workspace ``-mat_mumps_icntl_14 200``) when
+PETSc has it, else PETSc's LU on one rank and ``PCREDUNDANT`` on several.
+Options under ``<prefix>st_`` change the factorization, options under the
+prefix the eigensolver (``-eps_view``, ``-eps_type``). The target must not
+be an eigenvalue; for the Hodge Laplacian, whose spectrum is non-negative
+with harmonic forms at zero, ``-1`` gives the smallest eigenvalues, zero
+modes first. A target inside the spectrum gives the nearest eigenvalues on
+both sides. PETSc's own LU does not pivot, so without MUMPS
+:math:`A - \sigma B` also needs nonzero pivots (definite and symmetric
+quasi-definite matrices have them).
+
+**Repeated eigenvalues.** Krylov-Schur finds copies of an exactly repeated
+eigenvalue only through rounding errors, and box spectra have many. The
+solver asks SLEPc for :math:`2\,\mathrm{count} + 4` pairs, returns every
+copy of the last wanted eigenvalue (``complete_eigenspaces``), and for
+Hermitian problems checks the multiplicity (``check_multiplicity``): a
+second solve, with the eigenvectors found up to a cutoff in the gap above
+the wanted ones deflated, looks for one more below the cutoff, and if one
+is found the solve is repeated with twice as many pairs (up to
+``max_attempts`` solves). On a periodic square, asking for two eigenvalues
+returns the zero mode and all four copies of the first nonzero one.
+
+**Mixed pencils.** When :math:`B` vanishes on some components (every
+block in their rows and columns is null,
+:cpp:func:`declib::EigenProblem::constraint_components`), the pencil has
+infinite eigenvalues there. This is the mixed Hodge Laplacian, with
+:math:`\sigma = \delta u` as an unknown:
+
+.. math::
+
+   \begin{pmatrix} -W_{k-1} & D^T W_k \\ W_k D & D^T W_{k+1} D \end{pmatrix}
+   \begin{pmatrix} \sigma \\ u \end{pmatrix}
+   = \lambda \begin{pmatrix} 0 & 0 \\ 0 & W_k \end{pmatrix}
+   \begin{pmatrix} \sigma \\ u \end{pmatrix}.
+
+SLEPc's Lanczos in the semi-inner product of a singular :math:`B` can break
+down on vectors without a :math:`u` part, so the solver inverts by hand on
+the components :math:`u` where :math:`B` is nonzero:
+:math:`T y = [(A - \sigma B)^{-1} B y]_u` has the eigenvalues
+:math:`1/(\lambda - \sigma)` of the finite eigenvalues and no others. A
+Hermitian problem gives SLEPc the symmetric pencil
+:math:`(B_{uu} T, B_{uu})` (its solve with :math:`B_{uu}` takes the prefix
+``<prefix>mass_``: Jacobi when :math:`B_{uu}` is diagonal), a non-Hermitian
+one :math:`T` itself. The eigenvectors come back whole,
+:math:`x = (\lambda - \sigma)(A - \sigma B)^{-1} B y`, flux included, with
+the :math:`u` part normalized in the :math:`B_{uu}` inner product. With
+:math:`\sigma` below the spectrum, :math:`A - \sigma B` is symmetric
+quasi-definite, which the MUMPS defaults above are for.

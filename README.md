@@ -301,6 +301,13 @@ Implemented and tested on CPU (OpenMP backend):
   are not expressions of the library's operators (a function with optional
   exact and approximate linearizations) to the same nonlinear and linear
   problems.
+- Eigenvalue problems (`EigenProblem`, `EigenSolver`) on SLEPc `EPS`
+  (optional): the eigenpairs nearest a target by shift-and-invert, Hermitian
+  pencils and non-Hermitian problems with complex eigenvalues, essential
+  conditions by restriction to the free values, every copy of repeated
+  eigenvalues (checked by a deflated second solve), and mixed pencils whose
+  mass vanishes on some components (the mixed Hodge Laplacian) solved
+  without their infinite eigenvalues.
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in
@@ -437,13 +444,13 @@ Requirements: a C++20 compiler, CMake 3.24+, MPI, and PETSc 3.22 or later
 (tested with 3.22 and 3.26) configured with Kokkos and real scalars. For
 Python: Python 3.10+, petsc4py and pybind11.
 
-Build PETSc with Kokkos (HDF5 and petsc4py are optional):
+Build PETSc with Kokkos (HDF5, SLEPc and petsc4py are optional):
 
 ```bash
 ./configure --prefix=$HOME/petsc --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
     --with-debugging=0 --with-openmp=1 \
     --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
-    --download-hdf5=1 --with-petsc4py=1
+    --download-hdf5=1 --download-slepc=1 --with-petsc4py=1
 make && make install
 ```
 
