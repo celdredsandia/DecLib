@@ -35,7 +35,7 @@ node; only chains of pointwise operations are fused. The baseline in
 `tools/studies/stencil-dsl/` (`FINDINGS.md`) measures 30 to 60 times
 between a composed operator and the single generated-style kernel of the
 same expression, of which fusion alone is 3 to 6 times.
-`TODO-stencil-dsl.md` plans a stencil representation that operators are
+`plans/TODO-stencil-dsl.md` plans a stencil representation that operators are
 lowered to, a compiler that fuses, hoists and differentiates it (tangent,
 gather-form adjoint and second-order kernels, Jacobian assembly), and
 generated Kokkos kernels compiled at run time or ahead of time, with the
@@ -58,8 +58,8 @@ baseline:
   (`src/operators/linear_operator.cpp`) create a new form, and so a new
   PETSc vector, on every application; keep the temporaries.
 
-Done when: the plan's steps are merged and `TODO-stencil-dsl.md` is
-deleted; the three items above when `d` and the diagonal star reach
+Done when: the plan's steps are merged and `plans/TODO-stencil-dsl.md` is
+marked finished (it is kept); the three items above when `d` and the diagonal star reach
 within a factor of two of the generated-style kernels in the baseline.
 
 ## Wedge products involving twisted forms

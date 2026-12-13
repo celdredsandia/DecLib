@@ -9,8 +9,10 @@ the device the library runs on. It says what exists, what a measurement of
 today's cost shows, what related systems do and what to take from each, the
 design, the order of work, and the open questions (section N, each with a
 suggested default). Nothing is implemented yet except the baseline
-measurement in `tools/studies/stencil-dsl/`. When the work is done this file
-is deleted and its content lives in the docs.
+measurement in `tools/studies/stencil-dsl/`. This file is kept when the
+work is done (Chris, 2026-12-13): it stays in `plans/`, marked finished at
+the top, as the record of the design and its decisions; the docs describe
+what was built, and work still left moves to `TODO.md`.
 
 Scope, as requested: a language in the spirit of UFL and TSFC, compiled
 into an intermediate representation of loop nests and from there into
@@ -19,8 +21,8 @@ elimination of temporaries for `ComposedOperator`s, and which gives
 derivatives and adjoints of what it compiles (tangent, adjoint and
 second-order kernels, the pieces of PDE-constrained optimization). Devito
 and Bricks are related efforts; XLA and MLIR are to be assessed as parts of
-the toolchain. A separate plan (`TODO-differentiable-operators.md`, pull
-request #98) covers differentiation of operators and composed operators at
+the toolchain. A separate plan (`plans/TODO-differentiable-operators.md`,
+pull request #98) covers differentiation of operators and composed operators at
 the level of the expression graph and its use in time stepping; section H
 states the interface between the two.
 
@@ -294,7 +296,7 @@ called through `apply()` as now, and it ends a fusion group.
 | `boundary_projection`, essential masks | The identity on a region, zero elsewhere |
 | `InteriorProduct` with `ExtrusionScheme` on pencils (centered, upwind, WENO and TENO families, velocity orders 2 to 6, the product corrections, face bounds, mixing ratios), `InteriorProductAdjoint`, `LieDerivative`, `SkewLieDerivative` | Nonlinear rows: the upwind switch is a `select`, the reconstruction weights are shared subexpressions and the first candidates for buffering (section G.2), irregular wall layouts are tables, the epsilon scale is a reduction. The largest piece of work (step 5) |
 | Block and directional reconstructions | Opaque until the loop node of E.3 exists |
-| Galerkin, MGD, discrete geometric, metric-averaged, collocation and boundary stars | Opaque (assembled matrices). The matrix-free MGD kernels planned in `TODO-mgd-hodge-star.md` (step 4b) and the factored collocation kernels should be written in the stencil language when they are built, so they fuse |
+| Galerkin, MGD, discrete geometric, metric-averaged, collocation and boundary stars | Opaque (assembled matrices). The matrix-free MGD kernels planned in `plans/TODO-mgd-hodge-star.md` (step 4b) and the factored collocation kernels should be written in the stencil language when they are built, so they fuse |
 | `inverse()`, `LinearSolver`, `Trace` and boundary-space operators, `ProxyReconstruction`, Python callback operators | Opaque |
 
 Lowered operators keep their existing kernels: the node-by-node path stays
@@ -662,8 +664,8 @@ Each step is its own pull request, on Chris's go.
 8. **Backend studies.** The exporter to the xDSL `stencil` dialect and
    the comparison of I.3; optionally the JAX oracle of I.4; GPU
    measurements of the generated kernels when a device build exists
-   (`TODO.md`, "GPU verification"). Records the decisions and deletes
-   this file.
+   (`TODO.md`, "GPU verification"). Records the decisions, marks this
+   file finished at the top and keeps it in `plans/`.
 
 Steps 1 to 3 give compiled values and derivatives for graphs of d, ⋆ and
 pointwise operations (Hodge Laplacians, wave and diffusion operators,

@@ -1,4 +1,4 @@
-// Baseline for the stencil DSL plan (TODO-stencil-dsl.md): what a
+// Baseline for the stencil DSL plan (plans/TODO-stencil-dsl.md): what a
 // ComposedOperator costs today against the single kernel a compiler would
 // generate for the same expression. See FINDINGS.md.
 //
