@@ -4214,7 +4214,9 @@ parameter.
 :math:`e^{2u + 1} - u` the scaling, the shift, the exponential and the
 difference are one pass over the values, and its Jacobian a diagonal
 operator computed in one pass by forward-mode differentiation of the chain.
-A value read twice, an output, or a node with its own linearization rule
+A chain of linear combinations only runs on the coefficients, so it needs
+no cell measures and fuses on every geometry (an annulus too, where the
+diagonal Hodge star that gives pointwise values is refused). A value read twice, an output, or a node with its own linearization rule
 ends a chain, so the shared node and the rules keep their meaning;
 :cpp:func:`declib::ComposedOperator::num_nodes` counts the nodes evaluated.
 Intermediate forms are taken from a pool and returned as soon as their last

@@ -204,6 +204,8 @@ inline constexpr int fused_max_registers = 16;
 // A chain of built-in pointwise operations and linear combinations
 // evaluated by one kernel: out = m t(x_0 / m, ..., x_{L-1} / m), and the
 // diagonal partial derivatives d t / d x_k by forward-mode differentiation.
+// A chain of linear combinations only is evaluated on the coefficients
+// (m = 1): the same values, exactly the unfused sums, on every geometry.
 class FusedKernel {
 public:
     FusedKernel(SpacePtr space, std::vector<FusedInstruction> tape, int leaves, int registers, int result,
