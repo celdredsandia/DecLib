@@ -567,6 +567,43 @@ TEST(NonlinearMultiForm, FunctionsOnForms)
     EXPECT_LT(res.norm_max(), 1e-9 * std::max<Real>(1, f.norm_max()));
 }
 
+TEST(Nonlinear, FirstJacobianAtAGivenPoint)
+{
+    // A Jacobian that is not defined at the zero state: set_problem() assembles
+    // the first matrices at zero unless it is given a point.
+    const auto M = test::make_manifold(2, 8, true);
+    const auto V = M->space(0, Orientation::Straight);
+    const auto C = std::make_shared<const CubicReaction>(V);
+    const Form ustar = test::random_form(V);
+    const Form f = (*C)(ustar);
+    const auto F = NonlinearOperator::from_functions(
+        V, V, [C](const Form& x, Form& y) { C->apply(x, y); },
+        NonlinearOperator::FormJacobian([C](const Form& x) {
+            if (x.norm_max() == 0) throw Error("the Jacobian is not defined at zero");
+            return C->jacobian(x);
+        }),
+        {}, Structure::Nonlinear, "cubic away from zero");
+    auto problem = NonlinearProblem::create(F, f);
+    Form u = V->zeros();
+    u.fill(1);
+    {
+        NonlinearSolver solver(PETSC_COMM_WORLD, {.prefix = "fz_"});
+        EXPECT_THROW(solver.set_problem(problem), Error);
+    }
+    NonlinearSolver solver(PETSC_COMM_WORLD, {.prefix = "fp_", .rtol = 1e-12, .atol = 1e-14, .linear_rtol = 1e-12});
+    EXPECT_THROW(solver.set_problem(problem, V->dual_space()->zeros()), TypeError);
+    solver.set_problem(problem, u);
+    EXPECT_TRUE(solver.solve(u).converged);
+    EXPECT_LT(test::diff_max(u, ustar), 1e-7);
+    // The same through a multi-form point.
+    NonlinearSolver multi(PETSC_COMM_WORLD, {.prefix = "fm_", .rtol = 1e-12, .atol = 1e-14, .linear_rtol = 1e-12});
+    Form w = V->zeros();
+    w.fill(1);
+    multi.set_problem(problem, MultiForm::view_of(problem->domain(), w.global_vec()));
+    EXPECT_TRUE(multi.solve(w).converged);
+    EXPECT_LT(test::diff_max(w, ustar), 1e-7);
+}
+
 TEST(NonlinearMultiForm, MultiFormOperatorsTakeForms)
 {
     // An operator on one-component multi-forms acts on forms through views.

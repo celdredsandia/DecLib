@@ -2643,7 +2643,16 @@ PYBIND11_MODULE(_core, m)
             o.mat_type = mat_type;
             return PyNlSolver{std::make_shared<NonlinearSolver>(as_comm(comm), o)};
         }))
-        .def("set_problem", [](PyNlSolver& S, const PyNlProblem& P) { S.s->set_problem(P.p); })
+        .def(
+            "set_problem",
+            [](PyNlSolver& S, const PyNlProblem& P, py::object point) {
+                if (point.is_none()) S.s->set_problem(P.p);
+                else if (py::isinstance<PyMultiForm>(point)) S.s->set_problem(P.p, *point.cast<PyMultiForm&>().p);
+                else S.s->set_problem(P.p, *point.cast<PyForm&>().p);
+            },
+            py::arg("problem"), py::arg("point") = py::none(),
+            "Set the problem; the first Jacobian matrices are assembled at point (a Form or MultiForm of the "
+            "domain), or at zero when it is None.")
         .def("snes", [](const PyNlSolver& S) -> py::object {
             SNES snes = S.s->snes();
             if (!snes) return py::none();

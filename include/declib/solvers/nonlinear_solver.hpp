@@ -389,7 +389,19 @@ public:
     [[nodiscard]] const NonlinearSolverOptions& options() const noexcept { return options_; }
 
     /// @brief Set the problem: builds the Jacobian operators and matrices and configures the `SNES`.
+    ///
+    /// The matrices are first assembled at the zero state; every solve
+    /// refills them at its iterates. When the problem's Jacobian is not
+    /// defined at zero (a logarithm or a division by the state), give a
+    /// point where it is with the overloads below.
     void set_problem(NonlinearProblemPtr problem);
+
+    /// @brief Set the problem, assembling the first Jacobian matrices at @p point
+    ///        (a state of the problem's domain) instead of at zero.
+    void set_problem(NonlinearProblemPtr problem, const MultiForm& point);
+
+    /// @brief Set a single-form problem, assembling the first Jacobian matrices at @p point.
+    void set_problem(NonlinearProblemPtr problem, const Form& point);
 
     /// @brief The problem, or null.
     [[nodiscard]] const NonlinearProblemPtr& problem() const noexcept { return problem_; }
@@ -422,6 +434,7 @@ public:
 private:
     NonlinearSolveResult solve_impl(MultiForm& x, const std::vector<const Form*>& sources);
     void build();
+    void set_problem_at(NonlinearProblemPtr problem, Vec point);
     void configure_pc(bool select);
     void refill_schur();
     void copy_boundary_data(MultiForm& to) const;

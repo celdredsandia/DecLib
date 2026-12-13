@@ -776,7 +776,8 @@ machines with fewer cores.
    product's derivative in the vector field and of its pairing adjoint on
    the same held forms (against the operators built at the point, following
    new coefficients, no exact Jacobian, the approximate one in the applied
-   argument).
+   argument), and following fresh views of one work vector and of another
+   vector as a nonlinear solver hands them over (on several ranks too).
 ``test_composed.cpp``
    Operator expressions and composed operators: application against the
    hand composition; the structure analysis (constant, linear, affine,

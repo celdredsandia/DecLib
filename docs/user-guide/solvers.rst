@@ -491,6 +491,13 @@ solution.
    result = solver.solve(x)              # result.iterations, result.linear_iterations, ...
    solver.snes                           # the petsc4py.PETSc.SNES
 
+``set_problem()`` assembles the first Jacobian matrices at the zero state;
+every solve then refills them at its iterates. When the Jacobian is not
+defined at zero (a logarithm of the state, a division by a density), give a
+state where it is: ``solver.set_problem(problem, x0)`` in C++ (a ``Form`` or
+``MultiForm`` of the domain) and ``solver.set_problem(problem, x0)`` in
+Python.
+
 Python subclasses of :py:class:`~declib.operators.NonlinearOperator` and
 :py:class:`~declib.operators.LinearOperator` can be the operator; they are
 called back from C++ for every residual and Jacobian.

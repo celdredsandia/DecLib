@@ -690,7 +690,12 @@ class NonlinearSolver:
 
     @problem.setter
     def problem(self, problem: NonlinearProblem) -> None:
-        self._impl.set_problem(problem._impl)
+        self.set_problem(problem)
+
+    def set_problem(self, problem: NonlinearProblem, point: Form | MultiForm | None = None) -> None:
+        """Set the problem; the first Jacobian matrices are assembled at ``point`` (a state of the domain),
+        or at zero when it is ``None``. Give a point when the Jacobian is not defined at zero."""
+        self._impl.set_problem(problem._impl, None if point is None else point._impl)
         self._problem = problem
         self._domain[0] = problem.domain
 

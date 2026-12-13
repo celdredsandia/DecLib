@@ -323,6 +323,34 @@ TEST(Valuewise, DerivativeGraphs)
     (void)V2;
 }
 
+TEST(Valuewise, CustomFunctorsWithTheirDerivatives)
+{
+    // f(x) = x^3 as Kokkos functors, against the built-in power; with f'' the tangent graph is again
+    // differentiable exactly, without it the derivative's own derivative is unknown.
+    const auto M = grid(3);
+    const auto V1 = M->space(1, Orientation::Straight);
+    const auto f = KOKKOS_LAMBDA(Scalar x) { return x * x * x; };
+    const auto df = KOKKOS_LAMBDA(Scalar x) { return 3 * x * x; };
+    const auto d2f = KOKKOS_LAMBDA(Scalar x) { return 6 * x; };
+    const auto cube = PointwiseMap::on_values(V1, f, df, d2f, "cube");
+    const auto cube1 = PointwiseMap::on_values(V1, f, df, "cube");
+    EXPECT_TRUE(cube->is_on_values());
+    ASSERT_TRUE(cube->derivative_map());
+    EXPECT_FALSE(cube1->derivative_map());
+    const Expr u = Expr::argument(V1, "u");
+    const Form x = test::random_form(V1);
+    const auto G = ComposedOperator::create({(*cube)(u), valuewise::pow(u, 3.0)}, {u});
+    MultiForm y(G->ranges());
+    G->apply({&x}, y.pointers());
+    EXPECT_LT(rel_diff(y[0], y[1]), 1e-14);
+    test::check_nonlinear_contract(*cube, x, "cube");
+    check_sweeps({(*cube)(u)}, {u}, "cube");
+    const Expr du = Expr::argument(V1, "du");
+    check_sweeps({tangent((*cube)(u), {{u, du}})}, {u, du}, "cube tangent");
+    EXPECT_TRUE(ComposedOperator::create({tangent((*cube)(u), {{u, du}})}, {u, du})->has_exact_jacobian());
+    EXPECT_FALSE(ComposedOperator::create({tangent((*cube1)(u), {{u, du}})}, {u, du})->has_exact_jacobian());
+}
+
 TEST(Valuewise, ErrorsNameTheTypes)
 {
     const auto M = grid(2);
@@ -472,6 +500,52 @@ TEST(FrozenApply, AnOperatorOnHeldCoefficientsAsANode)
         EXPECT_LT(raw_diff(Jd[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
         test::check_linear_contract(J->block(0, 2), "frozen transport derivative", {.pairing = false});
     }
+}
+
+TEST(FrozenApply, FollowsFreshViewsOfTheSameOrOtherVectors)
+{
+    // A nonlinear solver hands the graph a new view of its work vectors at every evaluation; a new view can
+    // sit at a freed view's address with the same state, so the node must not take it for the old one (and
+    // all ranks must decide alike, or the ghost exchange of the held forms deadlocks).
+    const auto M = grid(2, true);
+    const auto XS = M->space(1, Orientation::Twisted), V = M->space(2, Orientation::Straight);
+    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5));
+    Form Xh = XS->zeros(), ah = V->zeros();
+    const OpPtr T = ip->approximate_jacobian_left(Xh, ah);
+    const Expr X = Expr::argument(XS, "X"), a = Expr::argument(V, "a"), w = Expr::argument(XS, "w");
+    const auto G = ComposedOperator::create({frozen_apply(T, {{&Xh, X}, {&ah, a}}, w)}, {X, a, w});
+    const Form a0 = test::random_form(V), w0 = test::random_form(XS);
+    std::vector<MultiForm> states;
+    std::vector<Form> expected;
+    for (int k = 0; k < 2; ++k) {
+        states.push_back(G->domains()->zeros());
+        const Form Xk = test::random_form(XS);
+        VecCopy(Xk.global_vec(), states.back()[0].global_vec());
+        VecCopy(a0.global_vec(), states.back()[1].global_vec());
+        VecCopy(w0.global_vec(), states.back()[2].global_vec());
+        expected.push_back((*ip->approximate_jacobian_left(Xk, a0))(w0));
+    }
+    Vec work;
+    VecDuplicate(states[0].global_vec(), &work);
+    for (int round = 0; round < 6; ++round) {
+        const int k = round % 2;
+        SCOPED_TRACE("round " + std::to_string(round));
+        MultiForm out = G->ranges()->zeros();
+        {
+            // The same work vector with new values, as in a finite-difference Jacobian product.
+            VecCopy(states[k].global_vec(), work);
+            const MultiForm view = MultiForm::view_of(G->domains(), work);
+            G->apply(view, out);
+        }
+        EXPECT_LT(raw_diff(out[0], expected[k]), 1e-13);
+        {
+            // Another vector.
+            const MultiForm view = MultiForm::view_of(G->domains(), states[1 - k].global_vec());
+            G->apply(view, out);
+        }
+        EXPECT_LT(raw_diff(out[0], expected[1 - k]), 1e-13);
+    }
+    VecDestroy(&work);
 }
 
 TEST(BilinearTranspose, WedgeInEitherArgument)

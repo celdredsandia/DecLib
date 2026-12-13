@@ -478,11 +478,13 @@ PointwiseMap::PointwiseMap(SpacePtr space, std::shared_ptr<const detail::Pointwi
 
 std::shared_ptr<const PointwiseMap> PointwiseMap::from_kernel(SpacePtr space,
                                                               std::shared_ptr<const detail::PointwiseKernel> kernel,
-                                                              std::string name, bool on_values)
+                                                              std::string name, bool on_values,
+                                                              std::shared_ptr<const PointwiseMap> derivative)
 {
     if (!kernel) throw Error("PointwiseMap::create: null kernel");
-    return std::shared_ptr<const PointwiseMap>(
-        new PointwiseMap(std::move(space), std::move(kernel), std::move(name), on_values));
+    auto* map = new PointwiseMap(std::move(space), std::move(kernel), std::move(name), on_values);
+    map->derivative_ = std::move(derivative);
+    return std::shared_ptr<const PointwiseMap>(map);
 }
 
 namespace {

@@ -719,6 +719,36 @@ def test_nonlinear_operator_from_functions_on_forms(exact):
         assert diff(y[0], f) < 1e-13
 
 
+def test_first_jacobian_at_a_given_point():
+    # A Jacobian that is not defined at zero: set_problem assembles the first matrices at the given point.
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    cube = dl.PointwiseMap.power(V, 3)
+
+    def apply(x, y):
+        L.apply(x, y)
+        y += cube(x)
+
+    def jacobian(x):
+        if x.norm("max") == 0:
+            raise ValueError("the Jacobian is not defined at zero")
+        return L + cube.jacobian(x)
+
+    F = dl.NonlinearOperator.from_functions(V, V, apply, jacobian=jacobian)
+    us = random_form(V, 3)
+    problem = dl.NonlinearProblem(F, F(us))
+    with pytest.raises(Exception):
+        dl.NonlinearSolver(prefix="pz_").problem = problem
+    solver = dl.NonlinearSolver(prefix="pp_", rtol=1e-12, atol=1e-14, linear_rtol=1e-12)
+    u = V.zeros()
+    u.fill(1.0)
+    solver.set_problem(problem, u)
+    assert solver.problem is problem
+    assert solver.solve(u).converged
+    assert diff(u, us) < 1e-7
+
+
 def test_safeguarded_anderson():
     # x - F(x) with F = h (L x + x + x^3) - b contracts slowly; Anderson converges.
     M = manifold(2, 8)
