@@ -857,6 +857,22 @@ Done when: WENO5 measures fifth order for every degree in
 - A rejected mix keeps its differences in the history; dropping the oldest
   ones after a rejection is untried.
 
+## Eigenvalue problems
+
+- `EigenSolver` refactors `A - σB` when the target or an operator
+  changes, and the primal route refactors at each of its (at most
+  `max_attempts`) solves, since every `EPS` builds its own `ST`; sharing one
+  factorization between them is untried.
+- Without MUMPS the default factorization (PETSc's LU, redundant on several
+  ranks) does not pivot and gathers the whole matrix on every rank: fine for
+  tests, not for large problems (`-st_pc_factor_mat_solver_type
+  superlu_dist` or an iterative `-st_ksp_type` with a tight tolerance are the
+  alternatives).
+- No Python access to the `EPS` (it would need slepc4py).
+- Only the nearest eigenvalues to a target; spectrum slicing (all
+  eigenvalues in an interval, `EPSKRYLOVSCHUR` with `-eps_interval`) and
+  polynomial or nonlinear eigenproblems are not wrapped.
+
 ## Checkpointing and plotting output
 
 `CheckpointFile` saves meshes and forms (single values and time series) to

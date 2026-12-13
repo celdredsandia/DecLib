@@ -34,13 +34,17 @@ Kokkos Kernels keeps the versions consistent:
        --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
        --with-debugging=0 --with-openmp=1 \
        --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
-       --download-hdf5=1 \
+       --download-hdf5=1 --download-slepc=1 \
        --with-petsc4py=1        # optional, for the Python bindings
    make && make install
 
 HDF5 is optional: without it DecLib++ builds and runs, but
 :cpp:class:`declib::CheckpointFile` (saving and loading meshes and forms, see
-:doc:`../user-guide/checkpointing`) throws when opened. Add
+:doc:`../user-guide/checkpointing`) throws when opened. SLEPc is optional
+too: without it :cpp:class:`declib::EigenSolver` (see
+:ref:`eigenvalue-problems`) throws. ``--download-mumps=1
+--download-scalapack=1`` (which need ``--with-fc``) give the eigensolver's
+default factorization; without MUMPS it uses PETSc's LU. Add
 ``--with-cuda=1`` or ``--with-hip=1`` for GPUs. Do not pass
 ``--with-cxx-dialect=20``: PETSc 3.22 builds Kokkos as C++17, which is
 compatible with DecLib++ compiled as C++20. Building petsc4py 3.22 needs
@@ -87,6 +91,11 @@ CMake options:
    * - ``DECLIB_ENABLE_HDF5``
      - AUTO
      - ``CheckpointFile``: AUTO uses HDF5 when PETSc has it, ON fails the
+       configuration without it, OFF leaves it out
+   * - ``DECLIB_ENABLE_SLEPC``
+     - AUTO
+     - ``EigenSolver``: AUTO uses SLEPc when ``pkg-config`` finds it (PETSc's
+       ``--download-slepc`` installs it next to PETSc), ON fails the
        configuration without it, OFF leaves it out
    * - ``DECLIB_MPIEXEC_PREFLAGS``
      - empty

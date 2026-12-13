@@ -86,6 +86,7 @@ add_executable(declib_tests
   test_schemes.cpp
   test_multi.cpp
   test_solvers.cpp
+  test_eigen_solver.cpp
   test_natural_conditions.cpp
   test_sbp_star.cpp
 )
