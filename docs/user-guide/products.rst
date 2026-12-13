@@ -4090,7 +4090,7 @@ pointwise: a value-wise product is always written as one.
    flux = vw.multiply(k, d0(a))
 
 Two operators complete such schemes. :cpp:func:`declib::layout_identity`
-(Python :func:`declib.layout_identity`) maps the coefficients of one space
+(Python :py:func:`declib.operators.layout_identity`) maps the coefficients of one space
 to another space with the same layout, :math:`y_i = x_i`: the dual faces
 and the primal edges of a straight-on-primal grid, for example, which a
 scheme may pair one to one. It is not a map of fields; it refuses spaces
