@@ -1,11 +1,13 @@
 #include "declib/operators/composed_functional.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "declib/core/error.hpp"
 #include "declib/operators/trace.hpp"
@@ -300,6 +302,28 @@ public:
     {
         DECLIB_PETSC(VecPointwiseMult(x.global_vec(), s_.v, y.global_vec()));
     }
+    // Entry (i, i) = s_i: the two spaces share their layout, so the matrix
+    // is diagonal even between a space and its dual.
+    Mat assemble(MatType type) const override
+    {
+        PetscInt lo, hi;
+        DECLIB_PETSC(VecGetOwnershipRange(s_.v, &lo, &hi));
+        std::vector<PetscInt> idx(static_cast<std::size_t>(hi - lo));
+        for (PetscInt i = lo; i < hi; ++i) idx[static_cast<std::size_t>(i - lo)] = i;
+        std::vector<PetscScalar> vals(idx.size());
+        const PetscScalar* s;
+        DECLIB_PETSC(VecGetArrayRead(s_.v, &s));
+        std::copy(s, s + vals.size(), vals.begin());
+        DECLIB_PETSC(VecRestoreArrayRead(s_.v, &s));
+        Mat A;
+        DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(s_.v)), &A));
+        DECLIB_PETSC(MatSetSizes(A, hi - lo, hi - lo, PETSC_DETERMINE, PETSC_DETERMINE));
+        DECLIB_PETSC(MatSetType(A, type));
+        DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(idx.size()), idx.data(), idx.data()));
+        DECLIB_PETSC(MatSetValuesCOO(A, vals.data(), INSERT_VALUES));
+        return A;
+    }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
     bool is_diagonal() const noexcept override { return d_->same_type_as(*r_); }
     std::string name() const override { return "pairing signs"; }
 
