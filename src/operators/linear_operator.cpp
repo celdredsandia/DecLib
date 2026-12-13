@@ -474,6 +474,79 @@ private:
     SpacePtr from_, to_;
 };
 
+// y_{c,r} = sum_k M_{rk} x_{c,k} on every cell; the values of a cell are contiguous (fiber-major per cell).
+class FiberMap final : public LinearOperator {
+public:
+    FiberMap(SpacePtr from, SpacePtr to, std::vector<Scalar> m, int rows, int cols)
+        : from_(std::move(from)), to_(std::move(to)), m_(std::move(m)), rows_(rows), cols_(cols)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return from_; }
+    const SpacePtr& range() const noexcept override { return to_; }
+    void apply(const Form& x, Form& y) const override { map(x.global_vec(), y.global_vec(), false); }
+    void apply_transpose(const Form& y, Form& x) const override { map(y.global_vec(), x.global_vec(), true); }
+    Mat assemble(MatType type) const override { return matrix(type, false); }
+    Mat assemble_transpose(MatType type) const override { return matrix(type, true); }
+    std::string name() const override { return "fiber map"; }
+
+private:
+    // M (or M^T): out has `r` values per cell, in has `k`.
+    Scalar entry(int r, int k, bool transposed) const
+    {
+        return transposed ? m_[static_cast<std::size_t>(k * cols_ + r)] : m_[static_cast<std::size_t>(r * cols_ + k)];
+    }
+    void map(Vec in, Vec out, bool transposed) const
+    {
+        const int ro = transposed ? cols_ : rows_, ri = transposed ? rows_ : cols_;
+        PetscInt n;
+        DECLIB_PETSC(VecGetLocalSize(out, &n));
+        const PetscScalar* a;
+        PetscScalar* b;
+        DECLIB_PETSC(VecGetArrayRead(in, &a));
+        DECLIB_PETSC(VecGetArrayWrite(out, &b));
+        const PetscInt cells = n / ro;
+        for (PetscInt c = 0; c < cells; ++c)
+            for (int r = 0; r < ro; ++r) {
+                PetscScalar v = 0;
+                for (int k = 0; k < ri; ++k) v += entry(r, k, transposed) * a[c * ri + k];
+                b[c * ro + r] = v;
+            }
+        DECLIB_PETSC(VecRestoreArrayWrite(out, &b));
+        DECLIB_PETSC(VecRestoreArrayRead(in, &a));
+    }
+    Mat matrix(MatType type, bool transposed) const
+    {
+        const int ro = transposed ? cols_ : rows_, ri = transposed ? rows_ : cols_;
+        const Form fo = (transposed ? from_ : to_)->zeros(), fi = (transposed ? to_ : from_)->zeros();
+        PetscInt lo, hi, li, hi_in;
+        DECLIB_PETSC(VecGetOwnershipRange(fo.global_vec(), &lo, &hi));
+        DECLIB_PETSC(VecGetOwnershipRange(fi.global_vec(), &li, &hi_in));
+        const PetscInt cells = (hi - lo) / ro;
+        std::vector<PetscInt> I, J;
+        std::vector<PetscScalar> V;
+        for (PetscInt c = 0; c < cells; ++c)
+            for (int r = 0; r < ro; ++r)
+                for (int k = 0; k < ri; ++k) {
+                    const Scalar e = entry(r, k, transposed);
+                    if (e == Scalar(0)) continue;
+                    I.push_back(lo + c * ro + r);
+                    J.push_back(li + c * ri + k);
+                    V.push_back(e);
+                }
+        Mat A;
+        DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(fo.global_vec())), &A));
+        DECLIB_PETSC(MatSetSizes(A, hi - lo, hi_in - li, PETSC_DETERMINE, PETSC_DETERMINE));
+        DECLIB_PETSC(MatSetType(A, type));
+        DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(I.size()), I.data(), J.data()));
+        DECLIB_PETSC(MatSetValuesCOO(A, V.data(), INSERT_VALUES));
+        return A;
+    }
+
+    SpacePtr from_, to_;
+    std::vector<Scalar> m_;
+    int rows_, cols_;
+};
+
 class Transposed final : public LinearOperator {
 public:
     explicit Transposed(OpPtr A) : A_(std::move(A)) {}
@@ -983,6 +1056,29 @@ OpPtr layout_identity(SpacePtr from, SpacePtr to)
                         " (" + std::to_string(to->global_size()) + " values, " + std::to_string(to->local_size()) +
                         " here) do not share a layout");
     return std::make_shared<const LayoutIdentity>(std::move(from), std::move(to));
+}
+
+OpPtr fiber_map(SpacePtr from, SpacePtr to, std::vector<Scalar> matrix)
+{
+    if (!from || !to) throw Error("fiber_map: null space");
+    const int cols = from->type().bundle.rank(), rows = to->type().bundle.rank();
+    if (matrix.size() != static_cast<std::size_t>(rows * cols))
+        throw TypeError("fiber_map: a map from fiber rank " + std::to_string(cols) + " to fiber rank " +
+                        std::to_string(rows) + " needs " + std::to_string(rows * cols) + " matrix entries, not " +
+                        std::to_string(matrix.size()));
+    // Every rank decides alike: a local mismatch on one rank fails on all.
+    int differ = from->local_size() / static_cast<std::size_t>(cols) != to->local_size() / static_cast<std::size_t>(rows)
+                     ? 1
+                     : 0;
+    {
+        const Form f = from->zeros();
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &differ, 1, MPI_INT, MPI_MAX,
+                                 PetscObjectComm(reinterpret_cast<PetscObject>(f.global_vec()))));
+    }
+    if (from->global_size() / cols != to->global_size() / rows || differ)
+        throw TypeError("fiber_map: a " + to_string(from->type()) + " and a " + to_string(to->type()) +
+                        " do not have the same cells");
+    return std::make_shared<const FiberMap>(std::move(from), std::move(to), std::move(matrix), rows, cols);
 }
 
 OpPtr transpose(OpPtr A)

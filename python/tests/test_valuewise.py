@@ -77,6 +77,23 @@ def test_layout_identity():
         dl.layout_identity(S1, M.space(0, dl.Orientation.STRAIGHT))
 
 
+def test_fiber_map():
+    M = manifold(2, 6, stencil_width=3)
+    H = M.space(2, dl.Orientation.TWISTED)
+    V = M.space(2, dl.Orientation.TWISTED, dl.Bundle.cotangent(2, dl.Orientation.STRAIGHT))
+    total = dl.fiber_map(V, H, [[1, 1]])
+    copy = dl.fiber_map(H, V, [[1], [1]])
+    rot = dl.fiber_map(V, V, [[0, 1], [-1, 0]])
+    x, h = random_form(V, 3), random_form(H, 4)
+    xs = x.to_numpy().reshape(-1, 2)
+    assert np.allclose(total(x).to_numpy(), xs.sum(axis=1), rtol=0, atol=1e-14)
+    assert np.array_equal(copy(h).to_numpy().reshape(-1, 2), np.repeat(h.to_numpy()[:, None], 2, axis=1))
+    assert np.array_equal(rot(x).to_numpy().reshape(-1, 2), np.stack([xs[:, 1], -xs[:, 0]], axis=1))
+    check_linear(total, 1e-14)
+    with pytest.raises(TypeError):
+        dl.fiber_map(V, H, [[1]])
+
+
 def test_bilinear_transposes():
     M = manifold(2, 6, stencil_width=3)
     S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)

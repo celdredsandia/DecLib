@@ -769,7 +769,14 @@ machines with fewer cores.
    :math:`\langle T(b, w), a\rangle = \langle w, B(a, b)\rangle`, the contract of their
    fixed-argument operators, :math:`L(x)^T D L(x) a` as a graph with its
    tangent and adjoint graphs) and the refusal of an operator that is not
-   linear in the transposed argument.
+   linear in the transposed argument. Fiber maps in 2D and 3D (the sum,
+   copy and rotation of momentum components against the coefficients, the
+   copy as the sum's transpose, the linear contract, a kinetic energy
+   graph, wrong sizes and cells refused). ``frozen_apply`` of an interior
+   product's derivative in the vector field and of its pairing adjoint on
+   the same held forms (against the operators built at the point, following
+   new coefficients, no exact Jacobian, the approximate one in the applied
+   argument).
 ``test_composed.cpp``
    Operator expressions and composed operators: application against the
    hand composition; the structure analysis (constant, linear, affine,
@@ -1296,7 +1303,7 @@ for binary operations), Python callables evaluated on the host,
 
 ``python/tests/test_valuewise.py`` checks the value-wise functions on every
 degree, value-wise maps and their Jacobians, graphs of value-wise nodes
-(with floats and forms mixed in), ``layout_identity`` and
+(with floats and forms mixed in), ``layout_identity``, ``fiber_map`` and
 ``transpose_left``/``transpose_right`` through the Python interface.
 
 ``python/tests/test_material.py`` checks the material star, the weighted
