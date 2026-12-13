@@ -15,22 +15,27 @@ namespace declib {
 
 namespace {
 
-// The coefficient forms of T and the values last copied into them (by Vec and its state), shared by the node
-// and its derivatives.
+// The coefficient forms of T and what was last copied into them, shared by the node and its derivatives: the
+// input's Vec and state, and the form's state after the copy (so a form written by anyone else is copied again).
 struct Coefficients {
+    struct Copied {
+        Vec from = nullptr;
+        PetscObjectState from_state = 0, to_state = 0;
+    };
     std::vector<Form*> forms;
-    std::vector<std::pair<Vec, PetscObjectState>> last;
+    std::vector<Copied> last;
 
-    // Copy the inputs into the forms, skipping those whose value is the one copied last.
+    // Copy the inputs into the forms, skipping those that already hold them.
     void refresh(const std::vector<const Form*>& x)
     {
         for (std::size_t i = 0; i < forms.size(); ++i) {
             Vec v = x[i]->global_vec();
             if (v == forms[i]->global_vec()) continue;
             const PetscObjectState s = x[i]->state();
-            if (last[i].first == v && last[i].second == s) continue;
+            Copied& c = last[i];
+            if (c.from == v && c.from_state == s && c.to_state == forms[i]->state()) continue;
             DECLIB_PETSC(VecCopy(v, forms[i]->global_vec()));
-            last[i] = {v, s};
+            c = {v, s, forms[i]->state()};
         }
     }
 };
@@ -123,7 +128,7 @@ Expr frozen_apply(OpPtr T, const std::vector<std::pair<Form*, Expr>>& coefficien
     for (const auto& [form, e] : coefficients) {
         if (!form) throw Error("frozen_apply: null coefficient form");
         c->forms.push_back(form);
-        c->last.emplace_back(nullptr, 0);
+        c->last.emplace_back();
         spaces.push_back(form->space_ptr());
         inputs.push_back(e);
     }

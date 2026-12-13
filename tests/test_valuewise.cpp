@@ -454,6 +454,11 @@ TEST(FrozenApply, AnOperatorOnHeldCoefficientsAsANode)
         MultiForm out1 = G->ranges()->zeros();
         G->apply(args, out1);
         EXPECT_LT(raw_diff(out1[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
+        // A held form written outside the graph is copied again before the next use.
+        VecSet(Xh.global_vec(), 0);
+        MultiForm out2 = G->ranges()->zeros();
+        G->apply(args, out2);
+        EXPECT_EQ(raw_diff(out2[0], out1[0]), 0);
         // Linear in w with derivative T; the coefficients are frozen: no exact Jacobian, and the approximate one
         // has T in the w block and nothing from X and a.
         EXPECT_THROW((void)G->jacobian(args), TypeError);

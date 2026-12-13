@@ -280,8 +280,9 @@ using NaryPtr = std::shared_ptr<const NaryOperator>;
  * coefficient expressions, then @p w. Before every use the node copies the
  * value of each coefficient expression into its form, so the graph
  * computes \f$T\f$ at its own coefficients, and several nodes on the same
- * forms (an operator and its pairing adjoint) agree. Do not share the forms
- * with anything else.
+ * forms (an operator and its pairing adjoint) agree. A copy is skipped
+ * while neither the input nor the form has changed since the last one, so
+ * code outside the graph may also write the forms (they are copied again).
  *
  * Linear in @p w, with derivative \f$T\f$ at the coefficients. The
  * coefficients are frozen: no exact derivative (Linearization::Exact names
