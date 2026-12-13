@@ -912,13 +912,14 @@ reads the files in Python with h5py only. Left:
 derivatives of every operator in tangent and adjoint mode, for the
 adjoints, tangent linear models and Hessian-vector products of
 GEMINA-DEC's time stepping. Derivative graphs (`tangent`, `adjoint`),
-composed functionals, bilinear transposes and the exact first derivatives
-of the reconstruction weights are in the library. Left, in the plan's
-order of work:
+composed functionals, bilinear transposes, the exact first derivatives
+of the reconstruction weights, the report of exactness
+(`DerivativeQuality`, `differentiability`, `derivative_quality`), the
+`Piecewise` linearization kind, the derivative operators of
+`ComposedOperator` and the checks `check_adjoint` and
+`check_second_derivative` in the contract tests are in the library. Left,
+in the plan's order of work:
 
-- a report of exactness with the values exact, piecewise (active branch),
-  approximate and none, the `Piecewise` linearization kind, and public
-  checks of adjoints and second derivatives in the contract tests;
 - second derivatives of nonlinear operators, `NaryOperator`s and the
   pointwise functions that have none;
 - the transport kernels: the frozen extrusion as a node with derivatives

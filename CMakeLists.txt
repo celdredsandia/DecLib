@@ -117,6 +117,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/pairing.cpp
     src/operators/proxy.cpp
     src/operators/pointwise.cpp
+    src/operators/checks.cpp
     src/operators/composed.cpp
     src/operators/composed_functional.cpp
     src/operators/frozen_apply.cpp

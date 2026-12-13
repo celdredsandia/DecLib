@@ -1003,6 +1003,39 @@ class BilinearOperator:
         """True when :math:`B(a, b)` is linear in :math:`b`."""
         return self._impl.is_linear_in_right()
 
+    def differentiability(self, argument: int, order: int = 1):
+        """The :class:`~declib.composed.DerivativeQuality` of the derivatives of order ``order`` in ``argument`` (0 or 1).
+
+        See :cpp:func:`declib::BilinearOperator::differentiability`.
+        """
+        from declib.composed import DerivativeQuality
+
+        return DerivativeQuality(self._impl.differentiability(argument, order))
+
+    @property
+    def has_piecewise_jacobian_left(self) -> bool:
+        """Whether :meth:`piecewise_jacobian_left` is available (exact, or the derivative of the active branch)."""
+        return self._impl.has_piecewise_jacobian_left()
+
+    @property
+    def has_piecewise_jacobian_right(self) -> bool:
+        """Whether :meth:`piecewise_jacobian_right` is available (exact, or the derivative of the active branch)."""
+        return self._impl.has_piecewise_jacobian_right()
+
+    def piecewise_jacobian_left(self, a: Form, b: Form) -> LinearOperator:
+        """The derivative in ``a`` at ``(a, b)``: exact where there is one, else that of the active branch.
+
+        See :cpp:func:`declib::BilinearOperator::piecewise_jacobian_left`.
+        """
+        return _Wrapped(self.left, self.range, self._impl.piecewise_jacobian_left(a._impl, b._impl))
+
+    def piecewise_jacobian_right(self, a: Form, b: Form) -> LinearOperator:
+        """The derivative in ``b`` at ``(a, b)``: exact where there is one, else that of the active branch.
+
+        See :cpp:func:`declib::BilinearOperator::piecewise_jacobian_right`.
+        """
+        return _Wrapped(self.right, self.range, self._impl.piecewise_jacobian_right(a._impl, b._impl))
+
     def _block_jacobian(self, a: Form, b: Form, approximate: bool) -> MultiOperator:
         impl = _core.bilinear_jacobian(self._impl, a._impl, b._impl, approximate)
         return MultiOperator._from_impl(MultiFormSpace._from_impl([self.left, self.right], impl.domains()),
@@ -2169,6 +2202,54 @@ class NonlinearOperator:
         See :cpp:func:`declib::NonlinearOperator::approximate_jacobian`.
         """
         return self.jacobian(x)
+
+    @property
+    def has_piecewise_jacobian(self) -> bool:
+        """Whether :meth:`piecewise_jacobian` is available: the exact Jacobian, or the derivative of the active branch.
+
+        Defaults to :attr:`has_exact_jacobian`. See :cpp:func:`declib::NonlinearOperator::has_piecewise_jacobian`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "has_piecewise_jacobian"):
+            return impl.has_piecewise_jacobian()
+        return self.has_exact_jacobian
+
+    def piecewise_jacobian(self, x: Form) -> LinearOperator:
+        """The exact Jacobian where there is one, else the derivative of the active branch (``kind="piecewise"``).
+
+        Raises ``TypeError`` when :attr:`has_piecewise_jacobian` is false. See
+        :cpp:func:`declib::NonlinearOperator::piecewise_jacobian`.
+        """
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "piecewise_jacobian"):
+            return _Wrapped(self.domain, self.range, impl.piecewise_jacobian(x._impl))
+        if not self.has_exact_jacobian:
+            raise TypeError(f"{type(self).__name__}: no exact Jacobian and no derivative of the active branch")
+        return self.jacobian(x)
+
+    def differentiability(self, order: int = 1):
+        """The :class:`~declib.composed.DerivativeQuality` of the derivatives of order ``order``.
+
+        Order 1 from :attr:`has_exact_jacobian`, :attr:`has_piecewise_jacobian` and
+        :attr:`has_approximate_jacobian`; higher orders exact for linear and affine operators, else none.
+        See :cpp:func:`declib::NonlinearOperator::differentiability`.
+        """
+        from declib.composed import DerivativeQuality, Structure
+
+        impl = getattr(self, "_impl", None)
+        if impl is not None and hasattr(impl, "differentiability"):
+            return DerivativeQuality(impl.differentiability(order))
+        if order <= 0:
+            return DerivativeQuality.EXACT
+        if order == 1:
+            if self.has_exact_jacobian:
+                return DerivativeQuality.EXACT
+            if self.has_piecewise_jacobian:
+                return DerivativeQuality.PIECEWISE
+            return DerivativeQuality.APPROXIMATE if self.has_approximate_jacobian else DerivativeQuality.NONE
+        if self.structure in (Structure.LINEAR, Structure.AFFINE, Structure.CONSTANT):
+            return DerivativeQuality.EXACT
+        return DerivativeQuality.NONE
 
     @property
     def has_approximate_jacobian(self) -> bool:

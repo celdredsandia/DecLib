@@ -21,7 +21,15 @@ machines with fewer cores.
    transpose of ``assemble``, ``transpose(A)``, ``assemble_into``, and the
    pairing adjoint and its own transpose; ``check_nonlinear_contract`` adds
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
-   ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
+   ``apply_jacobian_transpose``, ``check_adjoint``, the declared
+   differentiability against the Jacobians on offer (and the contract of the
+   active-branch Jacobian) and a Taylor test of exact Jacobians;
+   ``check_bilinear_contract`` checks a bilinear or partly nonlinear operator
+   at a point: both partial operators where it is linear, their agreement
+   with the action and with ``transpose_left`` and ``transpose_right``, and in
+   an argument it is nonlinear in the exact (with a Taylor test),
+   active-branch and approximate Jacobians and the declared
+   differentiability. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
    algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
    trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
@@ -821,6 +829,22 @@ machines with fewer cores.
    every scalar node against ``gradient``; scalars scaling forms (values,
    contract, Taylor test, structure); and a user ``NaryOperator`` (structure,
    contract, sweeps, type errors).
+``test_differentiability.cpp``
+   Differentiability: ``weakest`` and ``quality_of``; the qualities of
+   pointwise maps, of linear, multilinear, smooth and kinked graphs to orders
+   1–3 (only paths from the leaves count) and of functionals; the qualities
+   of interior products in each argument (upwind side, smooth switches, block
+   stencils, face bounds, domain-mean epsilon); the active-branch Jacobians
+   of sharp TENO, the MC limiter, MP5 and PPM in the form and of the upwind
+   side in the velocity (velocity orders 2 and 4) against Taylor tests at
+   smooth data, in 1D–3D, periodic and bounded, and as graph nodes
+   (``Exact`` refuses them, ``Piecewise`` agrees with them, ``check_adjoint``);
+   the Lie derivative's piecewise Jacobian (contract, Taylor test,
+   ``check_adjoint`` per kind, equal to the exact one for smooth schemes);
+   and the tangent, adjoint and second-order adjoint operators of a graph
+   with two outputs and a parameter against the sweeps, ``check_adjoint``,
+   ``check_second_derivative`` (Taylor remainders, symmetry), the weight
+   direction and a central difference in the parameter.
 ``test_boundary_nodes.cpp``
    Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
    Lie derivative (values against the operator applied to a form with the
@@ -1253,6 +1277,12 @@ through the Python interface: application, structure, ``as_linear`` against
 sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
+
+``python/tests/test_differentiability.py`` checks derivative qualities of
+graphs, pointwise maps, functionals, interior products and Lie
+derivatives, the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
+``check_adjoint``), and the derivative operators with ``check_adjoint`` and
+``check_second_derivative`` through the Python interface.
 
 ``python/tests/test_composed_functional.py`` checks scalar expressions and
 composed functionals through the Python interface: the leaves against the

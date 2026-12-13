@@ -104,6 +104,34 @@ OpPtr BilinearOperator::approximate_jacobian_right(const Form& a, const Form& /*
     return is_linear_in_right() ? fix_left(a) : nullptr;
 }
 
+OpPtr BilinearOperator::piecewise_jacobian_left(const Form& a, const Form& b) const
+{
+    if (!has_exact_jacobian_left())
+        throw TypeError(name() + "::piecewise_jacobian_left: no exact derivative and no derivative of the active "
+                                 "branch in the first argument");
+    return exact_jacobian_left(a, b);
+}
+
+OpPtr BilinearOperator::piecewise_jacobian_right(const Form& a, const Form& b) const
+{
+    if (!has_exact_jacobian_right())
+        throw TypeError(name() + "::piecewise_jacobian_right: no exact derivative and no derivative of the active "
+                                 "branch in the second argument");
+    return exact_jacobian_right(a, b);
+}
+
+DerivativeQuality BilinearOperator::differentiability(int argument, int order) const noexcept
+{
+    if (argument != 0 && argument != 1) return DerivativeQuality::None;
+    if (order <= 0) return DerivativeQuality::Exact;
+    if (order == 1)
+        return argument == 0 ? quality_of(has_exact_jacobian_left(), has_piecewise_jacobian_left(),
+                                          has_approximate_jacobian_left())
+                             : quality_of(has_exact_jacobian_right(), has_piecewise_jacobian_right(),
+                                          has_approximate_jacobian_right());
+    return is_linear_in_left() && is_linear_in_right() ? DerivativeQuality::Exact : DerivativeQuality::None;
+}
+
 namespace {
 
 void check_point(const BilinearOperator& B, const Form& a, const Form& b, const char* what)
@@ -141,6 +169,12 @@ MultiOpPtr BilinearOperator::approximate_jacobian(const Form& a, const Form& b) 
 {
     check_point(*this, a, b, "approximate_jacobian");
     return jacobian_blocks(*this, approximate_jacobian_left(a, b), approximate_jacobian_right(a, b));
+}
+
+MultiOpPtr BilinearOperator::piecewise_jacobian(const Form& a, const Form& b) const
+{
+    check_point(*this, a, b, "piecewise_jacobian");
+    return jacobian_blocks(*this, piecewise_jacobian_left(a, b), piecewise_jacobian_right(a, b));
 }
 
 std::string BilinearOperator::name() const { return "BilinearOperator"; }

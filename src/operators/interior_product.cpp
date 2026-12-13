@@ -1237,6 +1237,48 @@ OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) cons
     return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
 }
 
+bool InteriorProduct::has_piecewise_jacobian_right() const noexcept
+{
+    if (has_exact_jacobian_right()) return true;
+    if (limited_reference_ || (mixing_ratio_.carrier && !reference_.carrier)) return false;
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e || e->options().bound != FaceBound::None) return false;
+    // derivative_in_form() holds an epsilon scaled by the domain mean of the data fixed: not the derivative of
+    // any branch (MP5 and PPM read it in their WENO5 fallback next to walls and irregular cells).
+    const auto& o = e->options();
+    const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
+    return !(reads_epsilon && resolved_epsilon_scale(o.reconstruction, o.recon, o.stencil) == EpsilonScale::DomainMean);
+}
+
+OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha) const
+{
+    if (has_exact_jacobian_right()) return exact_jacobian_right(X, alpha);
+    if (!has_piecewise_jacobian_right())
+        throw TypeError(name() + "::piecewise_jacobian_right: no derivative of the active branch (face bounds, "
+                                 "limiters that read a reference state and mixing ratios are not supported)");
+    return derivative_in_form(X, alpha);
+}
+
+bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
+{
+    if (has_exact_jacobian_left()) return true;
+    if (reference_.form || mixing_ratio_.carrier) return false;
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e) return false;
+    const auto& o = e->options();
+    return o.upwind_switch == UpwindSwitch::Sign && o.bound == FaceBound::None &&
+           o.stencil == ExtrusionStencil::Pencil;
+}
+
+OpPtr InteriorProduct::piecewise_jacobian_left(const Form& X, const Form& alpha) const
+{
+    if (has_exact_jacobian_left()) return exact_jacobian_left(X, alpha);
+    if (!has_piecewise_jacobian_left())
+        throw TypeError(name() + "::piecewise_jacobian_left: the derivative in the vector field is only "
+                                 "approximate (smooth switch, face bound, block stencil, reference or mixing ratio)");
+    return approximate_jacobian_left(X, alpha);
+}
+
 OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alpha) const
 {
     if (scheme_->is_bilinear()) return fix_right(alpha);

@@ -275,6 +275,16 @@ Implemented and tested on CPU (OpenMP backend):
   pointwise nodes); operators of any number of inputs (`NaryOperator`);
   scalars scaling forms; gradients of composed functionals as expressions
   (`gradient_expression`), whose Jacobian is the Hessian.
+- Differentiability: every operator declares the quality of its
+  derivatives of each order (`DerivativeQuality`: exact, piecewise for the
+  active branch, approximate, none) and graphs report the weakest node
+  (`derivative_quality`); the `Piecewise` linearization kind takes the
+  active-branch derivative of piecewise-smooth schemes (sharp TENO,
+  limiters, MP5, PPM, THINC-BVD, the upwind side, abs/min/max);
+  `ComposedOperator` builds and keeps its tangent, adjoint and second-order
+  adjoint (vector-Hessian-vector) operators; `check_adjoint` and
+  `check_second_derivative` verify them, and the contract tests run them
+  for every operator.
 - Boundary data in graphs: nodes that put exterior values, natural data
   and essential values on a form (`with_exterior_values`,
   `with_boundary_values`, `with_natural_values`, `with_essential_values`),

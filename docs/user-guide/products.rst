@@ -4455,6 +4455,12 @@ second derivative is not available, so the Jacobian of a graph containing
 one is approximate). ``Linearization::Approximate`` uses each node's own
 rule and drops frozen nodes, as ``jacobian()`` does: the Picard adjoint of
 a WENO Lie derivative is ``adjoint(L(a), w, {a}, Linearization::Approximate)``.
+``Linearization::Piecewise`` takes the derivative of the active branch of
+piecewise-smooth nodes (sharp TENO, limiters, the upwind side). The quality
+of the derivatives of a graph, the tangent, adjoint and second-order adjoint
+operators that a :cpp:class:`declib::ComposedOperator` builds from these
+graphs, and the checks of adjoints and second derivatives are described in
+:ref:`differentiation`.
 
 .. code-block:: cpp
 

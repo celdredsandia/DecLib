@@ -43,6 +43,29 @@ inline Real mat_norm(Mat A)
     return r;
 }
 
+// Taylor test: |f(h) - f(0) - h d|_inf = O(h^2), the remainder dropping by about 4 when h halves (or
+// sitting at round-off for maps linear in h). f(h, out) evaluates at step h into out.
+inline void expect_taylor(const std::function<void(Real, Form&)>& f, const Form& d, Real step, const char* what)
+{
+    Form f0 = d.space_ptr()->zeros();
+    f(0, f0);
+    Real prev = -1;
+    int quadratic = 0;
+    for (Real h = step; h > step / 100; h /= 2) {
+        Form fp = d.space_ptr()->zeros();
+        f(h, fp);
+        fp.axpy(-1, f0).axpy(-h, d);
+        const Real r = fp.norm_max();
+        if (r < 1e-12 * std::max<Real>(1, f0.norm_max())) {
+            ++quadratic;
+        } else if (prev > 0 && prev / r > 3.5) {
+            ++quadratic;
+        }
+        prev = r;
+    }
+    EXPECT_GE(quadratic, 4) << what;
+}
+
 } // namespace detail
 
 // Action, shell, assembled matrix, matrix-free and assembled transposes,
@@ -159,28 +182,100 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
     F.apply_jacobian_transpose(x, w, jt2);
     EXPECT_LT(diff_max(jt, jt2), o.tol * std::max<Real>(1, jt.norm_max())) << "apply_jacobian_transpose";
 
-    if (!F.has_exact_jacobian()) return;
-    // |F(x + h v) - F(x) - h J v| = O(h^2): the remainder drops by about 4
-    // when h halves (or sits at round-off for operators linear in x).
-    Form f0 = F.range()->zeros();
-    F.apply(x, f0);
-    Real prev = -1;
-    int quadratic = 0;
-    for (Real h = o.taylor_step; h > o.taylor_step / 100; h /= 2) {
-        Form xp = x.copy();
-        xp.axpy(h, v);
-        Form fp = F.range()->zeros();
-        F.apply(xp, fp);
-        fp.axpy(-1, f0).axpy(-h, jv);
-        const Real r = fp.norm_max();
-        if (r < 1e-12 * std::max<Real>(1, f0.norm_max())) {
-            ++quadratic;
-        } else if (prev > 0 && prev / r > 3.5) {
-            ++quadratic;
-        }
-        prev = r;
+    // check_adjoint() is relative to |J v| |w| + |v| |J^T w|; with the floor of the other checks, for
+    // Jacobians that vanish up to round-off (the centered transport of an advected density).
+    const Real scale = jv.norm2() * w.norm2() + v.norm2() * jt.norm2();
+    EXPECT_LT(check_adjoint(*J, v, w) * scale, o.tol * std::max<Real>(1, scale)) << "check_adjoint";
+
+    // The declared quality agrees with the Jacobians on offer; the active-branch Jacobian keeps the contract.
+    const DerivativeQuality q = F.differentiability(1);
+    if (F.has_exact_jacobian()) {
+        EXPECT_TRUE(q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise) << to_string(q);
+    } else if (F.has_piecewise_jacobian()) {
+        EXPECT_EQ(q, DerivativeQuality::Piecewise) << to_string(q);
+        check_linear_contract(F.piecewise_jacobian(x), what + " piecewise Jacobian", o);
+    } else {
+        EXPECT_TRUE(q == DerivativeQuality::Approximate || q == DerivativeQuality::None) << to_string(q);
+        EXPECT_THROW((void)F.piecewise_jacobian(x), TypeError);
     }
-    EXPECT_GE(quadratic, 4) << "Taylor test";
+    EXPECT_EQ(F.differentiability(0), DerivativeQuality::Exact);
+
+    if (!F.has_exact_jacobian()) return;
+    // |F(x + h v) - F(x) - h J v| = O(h^2).
+    detail::expect_taylor(
+        [&](Real h, Form& out) {
+            Form xp = x.copy();
+            xp.axpy(h, v);
+            F.apply(xp, out);
+        },
+        jv, o.taylor_step, "Taylor test");
+}
+
+// A bilinear (or partly nonlinear) operator B(a, b) at (a, b): the partial operators fix_left(a) and
+// fix_right(b) where B is linear in the other argument, their agreement with the action and with the
+// partial transposes transpose_right(B) and transpose_left(B); in an argument B is nonlinear in, the
+// exact, active-branch and approximate Jacobians through check_linear_contract(), the declared
+// differentiability, and a Taylor test of the exact Jacobian.
+inline void check_bilinear_contract(const BilinearPtr& B, const Form& a, const Form& b, const std::string& what,
+                                    ContractOptions o = {})
+{
+    SCOPED_TRACE(what + " (" + B->name() + ")");
+    const Form c = (*B)(a, b);
+    const Real cs = std::max<Real>(1, c.norm_max());
+    const Form w = random_form(B->range());
+    if (B->is_linear_in_right()) {
+        const OpPtr L = B->fix_left(a);
+        check_linear_contract(L, what + " fix_left", o);
+        const Form c2 = (*L)(b);
+        EXPECT_LT(diff_max(c, c2), o.tol * cs) << "fix_left action";
+        Form z = B->right()->zeros();
+        L->apply_transpose(w, z);
+        const Form z2 = (*transpose_right(B))(a, w);
+        EXPECT_LT(diff_max(z, z2), o.tol * std::max<Real>(1, z.norm_max())) << "transpose_right";
+        EXPECT_LT(check_adjoint(*L, b, w), o.tol) << "check_adjoint fix_left";
+    }
+    if (B->is_linear_in_left()) {
+        const OpPtr R = B->fix_right(b);
+        check_linear_contract(R, what + " fix_right", o);
+        const Form c2 = (*R)(a);
+        EXPECT_LT(diff_max(c, c2), o.tol * cs) << "fix_right action";
+        Form z = B->left()->zeros();
+        R->apply_transpose(w, z);
+        const Form z2 = (*transpose_left(B))(b, w);
+        EXPECT_LT(diff_max(z, z2), o.tol * std::max<Real>(1, z.norm_max())) << "transpose_left";
+        EXPECT_LT(check_adjoint(*R, a, w), o.tol) << "check_adjoint fix_right";
+    }
+    for (int side = 0; side < 2; ++side) {
+        const bool left = side == 0;
+        const char* name = left ? " left" : " right";
+        const bool exact = left ? B->has_exact_jacobian_left() : B->has_exact_jacobian_right();
+        const bool piecewise = left ? B->has_piecewise_jacobian_left() : B->has_piecewise_jacobian_right();
+        const bool approximate = left ? B->has_approximate_jacobian_left() : B->has_approximate_jacobian_right();
+        EXPECT_EQ(B->differentiability(side, 1), quality_of(exact, piecewise, approximate)) << name;
+        if (left ? B->is_linear_in_left() : B->is_linear_in_right()) continue;
+        if (exact) {
+            const OpPtr J = left ? B->exact_jacobian_left(a, b) : B->exact_jacobian_right(a, b);
+            check_linear_contract(J, what + name + " Jacobian", o);
+            const Form v = random_form(left ? B->left() : B->right());
+            const Form jv = (*J)(v);
+            detail::expect_taylor(
+                [&](Real h, Form& out) {
+                    Form p = (left ? a : b).copy();
+                    p.axpy(h, v);
+                    B->apply(left ? p : a, left ? b : p, out);
+                },
+                jv, o.taylor_step, "Taylor test");
+        } else if (piecewise) {
+            check_linear_contract(left ? B->piecewise_jacobian_left(a, b) : B->piecewise_jacobian_right(a, b),
+                                  what + name + " piecewise Jacobian", o);
+        } else {
+            EXPECT_THROW((void)(left ? B->piecewise_jacobian_left(a, b) : B->piecewise_jacobian_right(a, b)),
+                         TypeError);
+        }
+        if (approximate)
+            check_linear_contract(left ? B->approximate_jacobian_left(a, b) : B->approximate_jacobian_right(a, b),
+                                  what + name + " approximate Jacobian", o);
+    }
 }
 
 // ---------------------------------------------------------------- block operators

@@ -295,6 +295,16 @@ public:
     [[nodiscard]] bool has_exact_gradient() const noexcept;
 
     /**
+     * @brief The quality of the derivatives of order @p order: the gradient for order 1, the Hessian for 2.
+     *
+     * Order 1 is ComposedOperator::derivative_quality() of forms(), and DerivativeQuality::Piecewise at best
+     * with max_of(), min_of(), max(), min() or abs() of scalars (the gradient of the branch they take). Order
+     * \f$k > 1\f$ is the weaker of order 1 and order \f$k - 1\f$ of the covector expressions
+     * (covector_expression()), as derivative_quality() of graphs.
+     */
+    [[nodiscard]] DerivativeQuality derivative_quality(int order = 1) const;
+
+    /**
      * @brief The coefficient covector \f$c_j\f$ as an expression of the
      *        arguments, in `domain(j)`.
      *

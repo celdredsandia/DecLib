@@ -1215,8 +1215,9 @@ public:
      * densities through the gradients of the indicators). The epsilon of the nonlinear weights is held fixed. For a
      * scheme with InteriorScheme::is_differentiable_in_form() this is the exact Jacobian (it is
      * exact_jacobian_right()); for the piecewise-smooth rules (sharp or adaptive TENO cutoff, limiters
-     * including the block limiters, MP clip, THINC-BVD, EpsilonScale::DomainMean) it is the derivative of the
-     * branch the data select (a generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
+     * including the block limiters, MP clip, THINC-BVD) it is the derivative of the
+     * branch the data select (a generalized Jacobian). An epsilon of EpsilonScale::DomainMean is held fixed,
+     * which leaves out the derivative of the domain mean (has_piecewise_jacobian_right() is then false). For schemes linear in the form it equals linearization(). Assembled,
      * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
      * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$ (of an
      * offset reference) or \f$\alpha - \sigma_{\mathrm{ref}}\rho\f$ (of a ratio reference with an unbounded
@@ -1234,6 +1235,27 @@ public:
     /// @brief derivative_in_form(X, alpha) (fix_left(X) for schemes linear in the form without a reference).
     ///        @throws TypeError if has_exact_jacobian_right() is false.
     [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
+    /**
+     * @brief True when derivative_in_form() is the exact derivative of the smooth schemes or the derivative
+     *        of the active branch of the piecewise-smooth ones (Linearization::Piecewise): no face bound, no
+     *        limiter that reads a reference state, no mixing ratio without a ratio reference, and no epsilon
+     *        of EpsilonScale::DomainMean (the WENO3 and WENO5 presets, and MP5 and PPM, whose fallback next to
+     *        walls and irregular cells reads it, unless ReconstructionOptions::epsilon_scale is Fixed).
+     */
+    [[nodiscard]] bool has_piecewise_jacobian_right() const noexcept override;
+    /// @brief exact_jacobian_right() where there is one, else derivative_in_form(X, alpha).
+    ///        @throws TypeError if has_piecewise_jacobian_right() is false.
+    [[nodiscard]] OpPtr piecewise_jacobian_right(const Form& X, const Form& alpha) const override;
+    /**
+     * @brief True for bilinear schemes, and for upwind-biased extrusion schemes on pencil stencils with the
+     *        UpwindSwitch::Sign switch, without a face bound, reference state or mixing ratio: the upwind side
+     *        is then constant away from \f$u = 0\f$ on each face, the reconstructed face values do not depend
+     *        on \f$X\f$ there, and approximate_jacobian_left() is the derivative of the active branch.
+     */
+    [[nodiscard]] bool has_piecewise_jacobian_left() const noexcept override;
+    /// @brief exact_jacobian_left() for bilinear schemes, else approximate_jacobian_left().
+    ///        @throws TypeError if has_piecewise_jacobian_left() is false.
+    [[nodiscard]] OpPtr piecewise_jacobian_left(const Form& X, const Form& alpha) const override;
 
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;

@@ -13,6 +13,7 @@
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/forms/multi_form.hpp"
+#include "declib/operators/derivative_quality.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "declib/operators/multi_operator.hpp"
 
@@ -24,13 +25,30 @@ class ComposedOperator;
 /**
  * @brief How a nonlinear map is linearized.
  *
- * See ComposedOperator::jacobian() and NonlinearOperator::approximate_jacobian().
+ * See ComposedOperator::jacobian(), tangent(), adjoint() and
+ * NonlinearOperator::approximate_jacobian(). As a kind of Jacobian,
+ * Exact and Piecewise apply to every node of a graph (a node that has no
+ * such derivative throws TypeError) and Approximate lets each node use
+ * its own rule (Expr::linearized()); as the rule of one node, each value
+ * names the derivative that node uses.
  */
 enum class Linearization {
     Exact,       ///< The true derivative.
     Approximate, ///< The operator's cheaper linearization (NonlinearOperator::approximate_jacobian(), BilinearOperator::approximate_jacobian_left() and approximate_jacobian_right()).
-    Frozen       ///< The derivative of the node is dropped: its inputs are treated as constants.
+    Frozen,      ///< The derivative of the node is dropped: its inputs are treated as constants.
+    /**
+     * The true derivative where the operator has one, else the derivative
+     * of its active branch (NonlinearOperator::piecewise_jacobian(),
+     * BilinearOperator::piecewise_jacobian_left() and
+     * piecewise_jacobian_right(), NaryOperator::piecewise_derivative()):
+     * for upwind switches, TENO cutoffs, limiters and the other rules that
+     * are smooth only between switching points (DerivativeQuality::Piecewise).
+     */
+    Piecewise
 };
+
+/// @brief The name of @p kind: `exact`, `approximate`, `frozen` or `piecewise`.
+[[nodiscard]] const char* to_string(Linearization kind) noexcept;
 
 /// @brief The structure of a map: found by analysing the graph of a composed operator, declared by other operators.
 enum class Structure {
@@ -155,6 +173,43 @@ public:
     [[nodiscard]] virtual MultiOpPtr approximate_jacobian(const MultiForm& x) const;
 
     /**
+     * @brief True when piecewise_jacobian() is available: the exact
+     *        derivative, or the derivative of the active branch for an
+     *        operator that is smooth only between switching points.
+     *
+     * The default is has_exact_jacobian(). Operators whose jacobian() is a
+     * Picard linearization but which can give the derivative of the active
+     * branch (a LieDerivative with a sharp TENO cutoff or a limiter) override it.
+     */
+    [[nodiscard]] virtual bool has_piecewise_jacobian() const noexcept { return has_exact_jacobian(); }
+
+    /**
+     * @brief The exact Jacobian where there is one, else the derivative of
+     *        the active branch at @p x (Linearization::Piecewise).
+     *
+     * Holds @p x by reference, like jacobian(). The default returns
+     * jacobian(@p x) when has_exact_jacobian().
+     * @throws TypeError when has_piecewise_jacobian() is false.
+     */
+    [[nodiscard]] virtual OpPtr piecewise_jacobian(const Form& x) const;
+
+    /// @brief piecewise_jacobian() as a block operator; the default wraps the form version.
+    [[nodiscard]] virtual MultiOpPtr piecewise_jacobian(const MultiForm& x) const;
+
+    /**
+     * @brief The quality of the derivative of order @p order.
+     *
+     * Order 0 is the operator itself (DerivativeQuality::Exact). The
+     * default gives quality_of(has_exact_jacobian(), has_piecewise_jacobian(),
+     * has_approximate_jacobian()) for order 1, and for higher orders
+     * DerivativeQuality::Exact when structure() declares a linear or affine
+     * map and DerivativeQuality::None otherwise (no second-derivative
+     * methods yet). PointwiseMap reports the kinks of \f$|x|\f$ and the
+     * derivatives of its built-in functions.
+     */
+    [[nodiscard]] virtual DerivativeQuality differentiability(int order = 1) const noexcept;
+
+    /**
      * @brief The structure of \f$F\f$ as its author declares it:
      *        Structure::Linear or Structure::Affine lets LinearProblem take
      *        it. The default is Structure::Nonlinear.
@@ -196,7 +251,8 @@ public:
 
     /**
      * @brief Taylor remainders on multi-forms, with jacobian() for
-     *        Linearization::Exact and approximate_jacobian() otherwise.
+     *        Linearization::Exact, piecewise_jacobian() for
+     *        Linearization::Piecewise and approximate_jacobian() otherwise.
      */
     [[nodiscard]] std::vector<Real> check_jacobian(const MultiForm& x, const MultiForm& v, Real h0 = 1e-2, int n = 6,
                                                    Linearization kind = Linearization::Exact) const;

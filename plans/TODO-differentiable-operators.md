@@ -22,6 +22,18 @@ written, a large part of it has landed on `main` through other work
 Jacobians of the reconstruction weights); section B lists it, and the
 order of work in section N covers only what is left.
 
+**Progress.** Step 1 (exactness and checks) is done: `DerivativeQuality`,
+`differentiability()` on every operator class, `derivative_quality()` of
+graphs and functionals, the `Piecewise` kind (interior products in the form
+and, with the sign switch on pencils, in the velocity; Lie derivatives
+including cut cells; abs, min, max), the derivative operators of
+`ComposedOperator`, `check_adjoint`, `check_second_derivative`,
+`check_bilinear_contract` and `docs/user-guide/differentiation.rst`. Found
+on the way: `derivative_in_form` holds a domain-mean epsilon fixed, which is
+not the derivative of any branch, so schemes with `EpsilonScale::DomainMean`
+(the WENO3/WENO5 presets, and the WENO5 fallback of MP5 and PPM next to
+walls) report `Approximate`, not `Piecewise`. Steps 2-6 are left.
+
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
 or multi-forms), so everything below holds for both without separate
@@ -650,7 +662,7 @@ Agreed with that plan:
 Each step is its own pull request on a new branch, run on Chris's go.
 Steps 2 to 5 are independent of each other.
 
-1. **Exactness and checks.** `DerivativeQuality`, `differentiability()`,
+1. **Exactness and checks** (done). `DerivativeQuality`, `differentiability()`,
    `derivative_quality()`, the `Piecewise` kind with the active-branch
    derivatives that exist (`derivative_in_form`, `abs`, `min`, `max`);
    `check_adjoint`, `check_second_derivative`, `check_bilinear_contract`
