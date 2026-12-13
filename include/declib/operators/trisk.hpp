@@ -585,6 +585,14 @@ public:
     [[nodiscard]] OpPtr jacobian(const Form& x) const override;
     void apply_jacobian(const Form& x, const Form& v, Form& y) const override;
     void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const override;
+    /// @brief True: \f$\tilde K\f$ is quadratic, with \f$D^2 \tilde K(x)[v_1, v_2] = J(v_2)\, v_1\f$ at every \f$x\f$.
+    [[nodiscard]] bool has_second_derivative() const noexcept override { return true; }
+    /// @brief DerivativeQuality::Exact at every order (the third derivative is zero).
+    [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
+    /// @brief \f$D^2 \tilde K[v_1, v_2] = J(v_2)\, v_1\f$, the Jacobian at @p v2 applied to @p v1.
+    void apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const override;
+    /// @brief \f$(D^2 \tilde K[v])^T w = J(v)^T w\f$.
+    void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const override;
     /// @brief `kinetic-energy`.
     [[nodiscard]] std::string name() const override { return "kinetic-energy"; }
 

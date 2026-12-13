@@ -179,6 +179,26 @@ public:
     /// @brief \f$(\alpha, \beta)\f$, reduced over all ranks.
     [[nodiscard]] Scalar operator()(const Form& alpha, const Form& beta) const;
 
+    /**
+     * @brief The Riesz representative \f$r\f$ in space() of a derivative:
+     *        \f$(r, u) = c \cdot u\f$ for every \f$u\f$ when @p c is a
+     *        coefficient covector in space() (ComposedFunctional::covector()),
+     *        \f$(r, u) = \langle u, c \rangle\f$ when @p c is a dual form in
+     *        `space()->dual_space()` (ComposedFunctional::gradient()).
+     *
+     * A solve with the mass matrix, \f$r = M^{-1} g\f$ with \f$g = s \circ c\f$
+     * for a covector (\f$s\f$ the signs of the TopologicalPairing) and
+     * \f$g = c\f$ for a dual form: the gradient of a functional in the
+     * \f$L^2\f$ metric of the forms, which steepest descent and
+     * quasi-Newton methods use. Pointwise for a diagonal star, a `KSP` solve
+     * (inverse(), built once and kept) otherwise.
+     * @throws TypeError if @p c is in neither space, or @p r not in space().
+     */
+    void riesz(const Form& c, Form& r) const;
+
+    /// @brief riesz() as a new form of space().
+    [[nodiscard]] Form riesz(const Form& c) const;
+
     ~InnerProduct();
     InnerProduct(const InnerProduct&) = delete;
     InnerProduct& operator=(const InnerProduct&) = delete;
@@ -189,7 +209,11 @@ private:
     SpacePtr space_;
     OpPtr mass_;
     Vec signs_ = nullptr;
+    mutable OpPtr inverse_mass_; // built on first use by riesz()
 };
+
+/// @brief The Riesz representative of @p c in @p inner_product (InnerProduct::riesz()).
+[[nodiscard]] Form riesz(const Form& c, const InnerProduct& inner_product);
 
 /**
  * @brief The topological pairing on the boundary,

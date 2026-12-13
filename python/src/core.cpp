@@ -374,7 +374,7 @@ PointwiseFunction pointwise_function(const std::string& s)
         {"sin", PointwiseFunction::Sin},   {"cos", PointwiseFunction::Cos},   {"tan", PointwiseFunction::Tan},
         {"asin", PointwiseFunction::Asin}, {"acos", PointwiseFunction::Acos}, {"atan", PointwiseFunction::Atan},
         {"sinh", PointwiseFunction::Sinh}, {"cosh", PointwiseFunction::Cosh}, {"tanh", PointwiseFunction::Tanh},
-        {"abs", PointwiseFunction::Abs}};
+        {"abs", PointwiseFunction::Abs},   {"sign", PointwiseFunction::Sign}, {"step", PointwiseFunction::Step}};
     const auto it = names.find(s);
     if (it == names.end()) throw py::value_error("unknown pointwise function '" + s + "'");
     return it->second;
@@ -653,6 +653,28 @@ public:
     {
         op_.attr("apply_jacobian_transpose")(in(x), in(w), out(z));
     }
+    // Second derivatives: the Python properties and methods (declib.NonlinearOperator gives the
+    // defaults: none, or zero for linear and affine structures).
+    bool has_second_derivative() const noexcept override
+    {
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr("has_second_derivative").cast<bool>();
+        } catch (...) {
+            return false;
+        }
+    }
+    void apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const override
+    {
+        op_.attr("apply_second_derivative")(in(x), in(v1), in(v2), out(y));
+    }
+    void apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const override
+    {
+        op_.attr("apply_second_derivative_transpose")(in(x), in(v), borrow_form(w, op_.attr("range")),
+                                                      borrow_form(z, op_.attr("domain")));
+    }
+    using NonlinearOperator::apply_second_derivative;
+    using NonlinearOperator::apply_second_derivative_transpose;
     std::string name() const override
     {
         return py::str(py::getattr(op_, "name", py::type::of(op_).attr("__name__"))).cast<std::string>();
@@ -665,6 +687,113 @@ private:
 
     py::object op_;
     SpacePtr domain_, range_;
+};
+
+// An NaryOperator implemented in Python (a declib.composed.NaryOperator subclass), so that it can
+// be a node of a composed operator. Inputs cross as lists of Python Forms that borrow the C++
+// forms. Without Python second-derivative methods (custom_second false), the C++ defaults apply.
+class PythonNary final : public NaryOperator {
+public:
+    PythonNary(py::object op, std::vector<SpacePtr> inputs, SpacePtr range, bool custom_second)
+        : op_(std::move(op)), inputs_(std::move(inputs)), range_(std::move(range)), custom_second_(custom_second)
+    {
+    }
+    ~PythonNary() override
+    {
+        py::gil_scoped_acquire gil;
+        op_ = py::object();
+    }
+    int num_inputs() const noexcept override { return static_cast<int>(inputs_.size()); }
+    const SpacePtr& input(int s) const override { return inputs_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        py::gil_scoped_acquire gil;
+        op_.attr("apply")(ins(x), out(y));
+    }
+    bool is_linear_in(int s) const noexcept override { return flag("is_linear_in", s, false); }
+    bool is_linear() const noexcept override
+    {
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr("is_linear").cast<bool>();
+        } catch (...) {
+            return false;
+        }
+    }
+    bool depends_on(int s) const noexcept override { return flag("depends_on", s, true); }
+    bool has_exact_derivative(int s) const noexcept override { return flag("has_exact_derivative", s, true); }
+    bool has_approximate_derivative(int s) const noexcept override
+    {
+        return flag("has_approximate_derivative", s, true);
+    }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        py::gil_scoped_acquire gil;
+        return python_linear(op_.attr("derivative")(s, ins(x)));
+    }
+    OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        py::gil_scoped_acquire gil;
+        return python_linear(op_.attr("approximate_derivative")(s, ins(x)));
+    }
+    bool has_second_derivative(int s, int t) const noexcept override
+    {
+        if (!custom_second_) return NaryOperator::has_second_derivative(s, t);
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr("has_second_derivative")(s, t).cast<bool>();
+        } catch (...) {
+            return false;
+        }
+    }
+    void apply_second_derivative(int s, int t, const std::vector<const Form*>& x, const Form& v, const Form& u,
+                                 Form& y) const override
+    {
+        if (!custom_second_) return NaryOperator::apply_second_derivative(s, t, x, v, u, y);
+        py::gil_scoped_acquire gil;
+        op_.attr("apply_second_derivative")(s, t, ins(x), in(v, s), in(u, t), out(y));
+    }
+    void apply_second_derivative_transpose(int s, int t, const std::vector<const Form*>& x, const Form& v,
+                                           const Form& w, Form& z) const override
+    {
+        if (!custom_second_) return NaryOperator::apply_second_derivative_transpose(s, t, x, v, w, z);
+        py::gil_scoped_acquire gil;
+        op_.attr("apply_second_derivative_transpose")(s, t, ins(x), in(v, s), out(const_cast<Form&>(w)),
+                                                      in(z, t));
+    }
+    std::string name() const override
+    {
+        py::gil_scoped_acquire gil;
+        return py::str(py::getattr(op_, "name", py::type::of(op_).attr("__name__"))).cast<std::string>();
+    }
+
+private:
+    py::object in(const Form& f, int s) const
+    {
+        return borrow_form(f, op_.attr("inputs")[py::int_(s)]);
+    }
+    py::list ins(const std::vector<const Form*>& x) const
+    {
+        py::list l;
+        for (std::size_t s = 0; s < x.size(); ++s) l.append(in(*x[s], static_cast<int>(s)));
+        return l;
+    }
+    py::object out(Form& f) const { return borrow_form(f, op_.attr("range")); }
+    bool flag(const char* method, int s, bool fallback) const noexcept
+    {
+        py::gil_scoped_acquire gil;
+        try {
+            return op_.attr(method)(s).cast<bool>();
+        } catch (...) {
+            return fallback;
+        }
+    }
+
+    py::object op_;
+    std::vector<SpacePtr> inputs_;
+    SpacePtr range_;
+    bool custom_second_;
 };
 
 std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real eps, int velocity_order,
@@ -1946,6 +2075,13 @@ PYBIND11_MODULE(_core, m)
         .def("apply_jacobian_transpose", [](const PyLie& L, const PyForm& a, const PyForm& w, PyForm& z) {
             L.p->apply_jacobian_transpose(*a.p, *w.p, *z.p);
         })
+        .def("has_second_derivative", [](const PyLie& L) { return L.p->has_second_derivative(); })
+        .def("apply_second_derivative", [](const PyLie& L, const PyForm& a, const PyForm& v1, const PyForm& v2,
+                                           PyForm& y) { L.p->apply_second_derivative(*a.p, *v1.p, *v2.p, *y.p); })
+        .def("apply_second_derivative_transpose", [](const PyLie& L, const PyForm& a, const PyForm& v, const PyForm& w,
+                                                     PyForm& z) {
+            L.p->apply_second_derivative_transpose(*a.p, *v.p, *w.p, *z.p);
+        })
         .def("name", [](const PyLie& L) { return L.p->name(); });
 
     py::class_<PyDensityWeight>(m, "DensityWeightedVelocity")
@@ -1992,6 +2128,13 @@ PYBIND11_MODULE(_core, m)
             F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p);
         })
         .def("derivative", [](const PyPointwise& F, const PyForm& x, PyForm& d) { F.p->derivative(*x.p, *d.p); })
+        .def("has_second_derivative", [](const PyPointwise& F) { return F.p->has_second_derivative(); })
+        .def("apply_second_derivative", [](const PyPointwise& F, const PyForm& x, const PyForm& v1, const PyForm& v2,
+                                           PyForm& y) { F.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p); })
+        .def("apply_second_derivative_transpose", [](const PyPointwise& F, const PyForm& x, const PyForm& v,
+                                                     const PyForm& w, PyForm& z) {
+            F.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p);
+        })
         .def("name", [](const PyPointwise& F) { return F.p->name(); });
     py::class_<PyPointwiseBinary>(m, "PointwiseBinaryMap")
         .def(py::init([](const PySpace& V, const std::string& op) {
@@ -2029,6 +2172,15 @@ PYBIND11_MODULE(_core, m)
         .def_static("python_nonlinear", [](const py::object& op, const PySpace& d, const PySpace& r, const PyExpr& x) {
             const auto F = std::make_shared<const PythonNonlinear>(op, d.p, r.p);
             return PyExpr{(*F)(x.e)};
+        })
+        .def_static("python_nary", [](const py::object& op, const std::vector<PySpace>& inputs, const PySpace& r,
+                                      bool custom_second, const std::vector<PyExpr>& x) {
+            std::vector<SpacePtr> in;
+            for (const auto& V : inputs) in.push_back(V.p);
+            const auto G = std::make_shared<const PythonNary>(op, std::move(in), r.p, custom_second);
+            std::vector<Expr> e;
+            for (const auto& xi : x) e.push_back(xi.e);
+            return PyExpr{(*G)(e)};
         })
         .def_static("combination", [](const std::vector<Scalar>& c, const std::vector<PyExpr>& x) {
             if (c.size() != x.size() || x.empty()) throw py::value_error("one coefficient per expression expected");
@@ -2137,6 +2289,22 @@ PYBIND11_MODULE(_core, m)
                                                   PyMultiForm& z, const std::string& kind) {
             G.p->apply_jacobian_transpose(*x.p, *w.p, *z.p, linearization(kind));
         })
+        .def("apply_second_derivative", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v1,
+                                           const PyMultiForm& v2, PyMultiForm& y, const std::string& kind) {
+            G.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p, linearization(kind));
+        })
+        .def("apply_second_derivative_transpose", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v,
+                                                     const PyMultiForm& w, PyMultiForm& z, const std::string& kind) {
+            G.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p, linearization(kind));
+        })
+        .def("apply_second_derivative_form", [](const PyComposed& G, const PyForm& x, const PyForm& v1, const PyForm& v2,
+                                                PyForm& y, const std::string& kind) {
+            G.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p, linearization(kind));
+        })
+        .def("apply_second_derivative_transpose_form", [](const PyComposed& G, const PyForm& x, const PyForm& v,
+                                                          const PyForm& w, PyForm& z, const std::string& kind) {
+            G.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p, linearization(kind));
+        })
         .def("as_multi_linear", [](const PyComposed& G) { return PyMultiOp{G.p->as_multi_linear()}; })
         .def("name", [](const PyComposed& G) { return G.p->name(); });
 
@@ -2232,6 +2400,36 @@ PYBIND11_MODULE(_core, m)
         .def("check_jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v, Real h0, int n,
                                         const std::string& kind) {
             return F.p->check_jacobian(*x.p, *v.p, h0, n, linearization(kind));
+        })
+        .def("has_second_derivative", [](const PyNonlinear& F) { return F.p->has_second_derivative(); })
+        .def("apply_second_derivative", [](const PyNonlinear& F, const PyForm& x, const PyForm& v1, const PyForm& v2,
+                                           PyForm& y) { F.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p); })
+        .def("apply_second_derivative_transpose", [](const PyNonlinear& F, const PyForm& x, const PyForm& v,
+                                                     const PyForm& w, PyForm& z) {
+            F.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p);
+        })
+        .def("apply_second_derivative_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v1,
+                                                 const PyMultiForm& v2, PyMultiForm& y) {
+            F.p->apply_second_derivative(*x.p, *v1.p, *v2.p, *y.p);
+        })
+        .def("apply_second_derivative_transpose_multi", [](const PyNonlinear& F, const PyMultiForm& x,
+                                                           const PyMultiForm& v, const PyMultiForm& w, PyMultiForm& z) {
+            F.p->apply_second_derivative_transpose(*x.p, *v.p, *w.p, *z.p);
+        })
+        .def("check_second_derivative", [](const PyNonlinear& F, const PyForm& x, const PyForm& v, const PyForm& u,
+                                           const PyForm& w, Real h0, int n, const std::string& kind) {
+            const auto r = check_second_derivative(*F.p, *x.p, *v.p, *u.p, *w.p, h0, n, linearization(kind));
+            return py::make_tuple(r.remainders, r.symmetry);
+        })
+        .def("check_second_derivative_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v,
+                                                 const PyMultiForm& u, const PyMultiForm& w, Real h0, int n,
+                                                 const std::string& kind) {
+            const auto r = check_second_derivative(*F.p, *x.p, *v.p, *u.p, *w.p, h0, n, linearization(kind));
+            return py::make_tuple(r.remainders, r.symmetry);
+        })
+        // A declib.NonlinearOperator subclass implemented in Python as a C++ operator (for the checks).
+        .def_static("from_python", [](const py::object& op, const PySpace& d, const PySpace& r) {
+            return PyNonlinear{std::make_shared<const PythonNonlinear>(op, d.p, r.p)};
         });
 
     // Multi-form spaces, multi-forms and block operators.
@@ -2440,6 +2638,22 @@ PYBIND11_MODULE(_core, m)
             std::vector<Form*> cp;
             for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
             return F.p->covector(form_ptrs(x), cp, linearization(kind));
+        })
+        .def("hessian_action", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
+                                  const std::vector<std::optional<PyForm>>& h, const std::string& kind) {
+            std::vector<Form*> hp;
+            for (const auto& f : h) hp.push_back(f ? f->p.get() : nullptr);
+            F.p->hessian_action(form_ptrs(x), form_ptrs(v), hp, linearization(kind));
+        })
+        .def("hessian_action_multi", [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v,
+                                        PyMultiForm& h, const std::string& kind) {
+            F.p->hessian_action(*x.p, *v.p, *h.p, linearization(kind));
+        })
+        .def("hessian_covector", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<PyForm>& v,
+                                    const std::vector<std::optional<PyForm>>& c, const std::string& kind) {
+            std::vector<Form*> cp;
+            for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
+            F.p->hessian_covector(form_ptrs(x), form_ptrs(v), cp, linearization(kind));
         })
         .def("has_exact_gradient", [](const PyFunctional& F) { return F.p->has_exact_gradient(); })
         .def("derivative_quality", [](const PyFunctional& F, int order) { return quality_name(F.p->derivative_quality(order)); })
@@ -2738,7 +2952,9 @@ PYBIND11_MODULE(_core, m)
             return std::const_pointer_cast<InnerProduct>(InnerProduct::create(s.p, hodge_options(sch)));
         }))
         .def("inner", [](const InnerProduct& I, const PyForm& a, const PyForm& b) { return I(*a.p, *b.p); })
-        .def("mass", [](const InnerProduct& I) { return PyOp{I.mass()}; });
+        .def("mass", [](const InnerProduct& I) { return PyOp{I.mass()}; })
+        .def("riesz", [](const InnerProduct& I, const PyForm& c) { return new_form(I.riesz(*c.p)); })
+        .def("riesz_into", [](const InnerProduct& I, const PyForm& c, PyForm& r) { I.riesz(*c.p, *r.p); });
     py::class_<BoundaryTopologicalPairing, std::shared_ptr<BoundaryTopologicalPairing>>(m, "BoundaryTopologicalPairing")
         .def(py::init([](const PySpace& s) {
             return std::const_pointer_cast<BoundaryTopologicalPairing>(BoundaryTopologicalPairing::create(s.p));

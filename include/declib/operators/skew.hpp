@@ -100,6 +100,15 @@ public:
     /// @brief The linear part (the same for every @p alpha, which is not held).
     [[nodiscard]] OpPtr jacobian(const Form& alpha) const override;
 
+    /// @brief True: the operator is affine, its second derivative is zero.
+    [[nodiscard]] bool has_second_derivative() const noexcept override { return true; }
+    /// @brief DerivativeQuality::Exact at every order.
+    [[nodiscard]] DerivativeQuality differentiability(int) const noexcept override { return DerivativeQuality::Exact; }
+    /// @brief Zero.
+    void apply_second_derivative(const Form& alpha, const Form& v1, const Form& v2, Form& y) const override;
+    /// @brief Zero.
+    void apply_second_derivative_transpose(const Form& alpha, const Form& v, const Form& w, Form& z) const override;
+
     /// @brief The linear part as an operator.
     [[nodiscard]] const OpPtr& linear() const noexcept { return linear_; }
 

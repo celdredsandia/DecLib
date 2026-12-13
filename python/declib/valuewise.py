@@ -47,6 +47,8 @@ __all__ = [
     "cosh",
     "tanh",
     "abs",
+    "sign",
+    "step",
     "pow",
     "multiply",
     "divide",
@@ -171,6 +173,16 @@ def tanh(x):
 def abs(x):  # noqa: A001 - mirrors declib::valuewise::abs
     """:math:`|x_i|` (derivative 1 at 0)."""
     return _unary("abs", x)
+
+
+def sign(x):
+    """1 where :math:`x_i \\ge 0`, -1 elsewhere: the derivative of :func:`abs` (its own derivative is 0)."""
+    return _unary("sign", x)
+
+
+def step(x):
+    """1 where :math:`x_i \\ge 0`, 0 elsewhere: the derivative of :math:`\\max(x_i, 0)` (its own derivative is 0)."""
+    return _unary("step", x)
 
 
 def pow(x, y):  # noqa: A001 - mirrors declib::valuewise::pow

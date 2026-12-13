@@ -55,13 +55,15 @@ __all__ = [
     "cosh",
     "tanh",
     "abs",
+    "sign",
+    "step",
     "pow",
     "atan2",
     "min",
     "max",
 ]
 
-_FUNCTIONS = ("exp", "log", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "abs")
+_FUNCTIONS = ("exp", "log", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "abs", "sign", "step")
 
 _OPERATIONS = ("add", "subtract", "multiply", "divide", "pow", "atan2", "min", "max")
 
@@ -112,7 +114,7 @@ class PointwiseMap(NonlinearOperator):
     f : str or callable
         A built-in function (``"exp"``, ``"log"``, ``"sqrt"``, ``"sin"``,
         ``"cos"``, ``"tan"``, ``"asin"``, ``"acos"``, ``"atan"``, ``"sinh"``,
-        ``"cosh"``, ``"tanh"`` or ``"abs"``), evaluated in C++, or
+        ``"cosh"``, ``"tanh"``, ``"abs"``, ``"sign"`` or ``"step"``), evaluated in C++, or
         a Python callable acting on NumPy arrays, evaluated on the host
         (slow; for prototyping).
     df : callable, optional
@@ -355,6 +357,16 @@ def tanh(x: Form) -> Form:
 def abs(x: Form) -> Form:  # noqa: A001 - mirrors declib::pointwise::abs
     """Absolute value (derivative 1 at 0)."""
     return _unary("abs", x)
+
+
+def sign(x: Form) -> Form:
+    """1 where :math:`x \\ge 0`, -1 elsewhere: the derivative of :func:`abs` (its own derivative is 0)."""
+    return _unary("sign", x)
+
+
+def step(x: Form) -> Form:
+    """1 where :math:`x \\ge 0`, 0 elsewhere: the derivative of :math:`\\max(x, 0)` (its own derivative is 0)."""
+    return _unary("step", x)
 
 
 def pow(x: Form | float, y: Form | float) -> Form:  # noqa: A001 - mirrors declib::pointwise::pow

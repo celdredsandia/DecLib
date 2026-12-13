@@ -106,4 +106,30 @@ struct SecondDerivativeCheck {
                                                             const Form& u, const Form& w, Real h0 = 1e-2, int n = 6,
                                                             Linearization kind = Linearization::Exact);
 
+/**
+ * @brief Taylor test and symmetry test of the second derivative of a
+ *        nonlinear operator @p F at @p x, along @p v and @p u, with weights @p w.
+ *
+ * \f$A(y) = DF(y)^T w\f$ is NonlinearOperator::apply_jacobian_transpose()
+ * (Linearization::Exact) or the transpose of
+ * NonlinearOperator::piecewise_jacobian() (Linearization::Piecewise), and
+ * \f$S(x; v)\f$ is NonlinearOperator::apply_second_derivative_transpose().
+ * SecondDerivativeCheck::symmetry is the larger of the symmetry test of
+ * \f$S\f$ and the dot-product test of
+ * NonlinearOperator::apply_second_derivative() against it,
+ * \f$|\langle D^2 F(x)[v, u], w \rangle - \langle S(x; v), u \rangle|\f$
+ * relative to \f$\|D^2 F(x)[v, u]\|\, \|w\| + \|S(x; v)\|\, \|u\|\f$.
+ * @p x, @p v and @p u are in the domains() of @p F, @p w in its ranges().
+ * @throws TypeError when @p F has no second derivative or no Jacobian of that kind.
+ */
+[[nodiscard]] SecondDerivativeCheck check_second_derivative(const NonlinearOperator& F, const MultiForm& x,
+                                                            const MultiForm& v, const MultiForm& u,
+                                                            const MultiForm& w, Real h0 = 1e-2, int n = 6,
+                                                            Linearization kind = Linearization::Exact);
+
+/// @brief check_second_derivative() of a nonlinear operator on forms.
+[[nodiscard]] SecondDerivativeCheck check_second_derivative(const NonlinearOperator& F, const Form& x, const Form& v,
+                                                            const Form& u, const Form& w, Real h0 = 1e-2, int n = 6,
+                                                            Linearization kind = Linearization::Exact);
+
 } // namespace declib

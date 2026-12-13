@@ -213,6 +213,11 @@ adjoints matter for future differentiability work, so:
   derivatives (`differentiability()`: exact, piecewise for the active
   branch of a piecewise-smooth map, approximate, none) and gives the
   active-branch derivative through `piecewise_jacobian()` where it has one.
+- A nonlinear operator (or `NaryOperator`) with second derivatives says so
+  through `has_second_derivative()` and provides both
+  `apply_second_derivative()` and `apply_second_derivative_transpose()`;
+  `check_nonlinear_contract` runs `check_second_derivative` on it and
+  checks that an operator without them refuses them.
 - Add every new operator to `tests/test_contract.cpp`
   (`check_linear_contract`, `check_nonlinear_contract`,
   `check_bilinear_contract`) in the pull request that adds it, and expose

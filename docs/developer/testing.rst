@@ -23,7 +23,10 @@ machines with fewer cores.
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose``, ``check_adjoint``, the declared
    differentiability against the Jacobians on offer (and the contract of the
-   active-branch Jacobian) and a Taylor test of exact Jacobians;
+   active-branch Jacobian), a Taylor test of exact Jacobians, and the second
+   derivatives: ``check_second_derivative`` (Taylor remainders and symmetry
+   against ``apply_second_derivative``) for an operator that declares them,
+   a refusal for one that does not;
    ``check_bilinear_contract`` checks a bilinear or partly nonlinear operator
    at a point: both partial operators where it is linear, their agreement
    with the action and with ``transpose_left`` and ``transpose_right``, and in
@@ -841,10 +844,18 @@ machines with fewer cores.
    (``Exact`` refuses them, ``Piecewise`` agrees with them, ``check_adjoint``);
    the Lie derivative's piecewise Jacobian (contract, Taylor test,
    ``check_adjoint`` per kind, equal to the exact one for smooth schemes);
-   and the tangent, adjoint and second-order adjoint operators of a graph
+   the tangent, adjoint and second-order adjoint operators of a graph
    with two outputs and a parameter against the sweeps, ``check_adjoint``,
    ``check_second_derivative`` (Taylor remainders, symmetry), the weight
-   direction and a central difference in the parameter.
+   direction and a central difference in the parameter; and second
+   derivatives: of every pointwise node (``abs``, ``min``, ``max`` with the
+   piecewise kind, ``atan2`` and powers of two forms exact, on 0-, 1- and
+   :math:`n`-forms, densities and values), of user ``NonlinearOperator``
+   and ``NaryOperator`` nodes with and without second-derivative methods,
+   of Lie derivatives and composed-graph operators as nodes, against
+   ``check_second_derivative`` and the transposes; and Hessian actions of
+   functionals against central differences of the gradient, with their
+   Riesz representatives.
 ``test_boundary_nodes.cpp``
    Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
    Lie derivative (values against the operator applied to a form with the
@@ -1281,8 +1292,11 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``python/tests/test_differentiability.py`` checks derivative qualities of
 graphs, pointwise maps, functionals, interior products and Lie
 derivatives, the ``Piecewise`` kind (Taylor test, Jacobians as nodes,
-``check_adjoint``), and the derivative operators with ``check_adjoint`` and
-``check_second_derivative`` through the Python interface.
+``check_adjoint``), the derivative operators with ``check_adjoint`` and
+``check_second_derivative``, second derivatives of pointwise nodes, of
+Python ``NonlinearOperator`` subclasses and of Python ``NaryOperator``
+nodes (with their own and with the default second derivatives), and
+Hessian actions with Riesz representatives through the Python interface.
 
 ``python/tests/test_composed_functional.py`` checks scalar expressions and
 composed functionals through the Python interface: the leaves against the

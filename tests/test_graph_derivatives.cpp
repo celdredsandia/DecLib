@@ -211,10 +211,17 @@ TEST(GraphDerivatives, SecondDerivativesOfExactNodes)
         EXPECT_TRUE(T->has_exact_jacobian()) << n;
         const auto rt = T->check_jacobian(x, test::random_form(V0));
         EXPECT_GT(rt[2] / rt[3], 3.5) << n;
-        // Nodes whose second derivative is not available: approximate only.
+        // abs has the second derivative of its branch (zero), accepted as exact like its first.
         const auto B = ComposedOperator::create(adjoint(pointwise::abs(f) * f, Expr::parameter(x), {f}).front(), {f});
-        EXPECT_FALSE(B->has_exact_jacobian());
-        EXPECT_NO_THROW((void)B->jacobian(x, Linearization::Approximate));
+        EXPECT_TRUE(B->has_exact_jacobian());
+        // Nodes whose second derivative is not available: approximate only.
+        const auto P = PointwiseMap::create(V0, PointwiseFunction::Exp);
+        const auto E = NonlinearOperator::from_functions(
+            V0, V0, [P](const Form& a, Form& b) { P->apply(a, b); }, [P](const Form& a) { return P->jacobian(a); });
+        EXPECT_FALSE(E->has_second_derivative());
+        const auto C = ComposedOperator::create(adjoint((*E)(f) * f, Expr::parameter(x), {f}).front(), {f});
+        EXPECT_FALSE(C->has_exact_jacobian());
+        EXPECT_NO_THROW((void)C->jacobian(x, Linearization::Approximate));
     }
 }
 

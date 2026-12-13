@@ -98,6 +98,15 @@ public:
         L_->impose_inflow(y);
     }
     OpPtr jacobian(const Form&) const override { return J_; }
+    // Affine: the inflow data are the exterior values of the input.
+    bool has_second_derivative() const noexcept override { return true; }
+    void apply_second_derivative(const Form&, const Form&, const Form&, Form& y) const override { y.fill(0); }
+    void apply_second_derivative_transpose(const Form&, const Form&, const Form&, Form& z) const override
+    {
+        z.fill(0);
+    }
+    using NonlinearOperator::apply_second_derivative;
+    using NonlinearOperator::apply_second_derivative_transpose;
     std::string name() const override { return "impose_inflow(" + L_->name() + ")"; }
 
 private:

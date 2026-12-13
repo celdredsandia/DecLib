@@ -680,6 +680,20 @@ void KineticEnergy::apply_jacobian_transpose(const Form& x, const Form& w, Form&
     }
 }
 
+DerivativeQuality KineticEnergy::differentiability(int) const noexcept { return DerivativeQuality::Exact; }
+
+void KineticEnergy::apply_second_derivative(const Form& x, const Form& v1, const Form& v2, Form& y) const
+{
+    detail::require_form(x, domain(), name(), "point");
+    apply_jacobian(v2, v1, y);
+}
+
+void KineticEnergy::apply_second_derivative_transpose(const Form& x, const Form& v, const Form& w, Form& z) const
+{
+    detail::require_form(x, domain(), name(), "point");
+    apply_jacobian_transpose(v, w, z);
+}
+
 OpPtr KineticEnergy::jacobian(const Form& x) const
 {
     detail::require_form(x, domain(), name(), "point");

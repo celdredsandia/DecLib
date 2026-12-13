@@ -271,8 +271,10 @@ Implemented and tested on CPU (OpenMP backend):
   reverse mode (one evaluation and one reverse sweep), as dual forms or
   coefficient covectors.
 - Derivative graphs (`tangent`, `adjoint`): derivatives of expressions as
-  expressions, differentiable again (exactly for linear, bilinear and
-  pointwise nodes); operators of any number of inputs (`NaryOperator`);
+  expressions, differentiable again (second derivatives of every
+  pointwise function, nonlinear operator and `NaryOperator` that declares
+  them, also when defined in Python); operators of any number of inputs
+  (`NaryOperator`);
   scalars scaling forms; gradients of composed functionals as expressions
   (`gradient_expression`), whose Jacobian is the Hessian.
 - Differentiability: every operator declares the quality of its
@@ -282,7 +284,9 @@ Implemented and tested on CPU (OpenMP backend):
   active-branch derivative of piecewise-smooth schemes (sharp TENO,
   limiters, MP5, PPM, THINC-BVD, the upwind side, abs/min/max);
   `ComposedOperator` builds and keeps its tangent, adjoint and second-order
-  adjoint (vector-Hessian-vector) operators; `check_adjoint` and
+  adjoint (vector-Hessian-vector) operators and applies second
+  derivatives; functionals give Hessian actions (`hessian_action`) and
+  inner products Riesz representatives (`riesz`); `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them
   for every operator.
 - Boundary data in graphs: nodes that put exterior values, natural data

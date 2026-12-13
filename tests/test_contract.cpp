@@ -1316,7 +1316,11 @@ TEST(Contract, PointwiseOperators)
                         VecShift(x.global_vec(), 1);
                         VecPointwiseMult(x.global_vec(), x.global_vec(), pointwise::cell_measures(V).global_vec());
                         test::check_nonlinear_contract(*PointwiseMap::create(V, PointwiseFunction::Log), x, L("log"));
-                        test::check_nonlinear_contract(*PointwiseMap::power(V, -1.5), x, L("pow"));
+                        // Half and corner cells of bounded dual grids have measures down to 1/8, where a
+                        // unit direction is a large relative step for the curvature of x^-1.5.
+                        test::ContractOptions small;
+                        small.taylor_step = 1e-3;
+                        test::check_nonlinear_contract(*PointwiseMap::power(V, -1.5), x, L("pow"), small);
                         const auto G = PointwiseBinaryMap::create(V, PointwiseBinary::Divide);
                         const Form y = pointwise::exp(x);
                         check_linear_contract(G->jacobian(0, x, y), L("divide partial 0"));
