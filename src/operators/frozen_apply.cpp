@@ -16,12 +16,14 @@ namespace declib {
 
 namespace {
 
-// What was last copied into a held form: the input's Vec and state, and the form's state after the copy (so a
-// form written by anyone else is copied again). Shared by every node on that form, so an operator and its
-// pairing adjoint on the same forms copy once per evaluation, and operators that cache work on the state of
-// their forms (reconstruction weights) keep it.
+// What was last copied into a held form: the input Vec's PETSc id and state, and the form's state after the
+// copy (so a form written by anyone else is copied again). Shared by every node on that form, so an operator
+// and its pairing adjoint on the same forms copy once per evaluation, and operators that cache work on the
+// state of their forms (reconstruction weights) keep it. The id and not the Vec's address: a solver hands
+// the graph fresh views of its work vectors, and a new view can sit at a freed one's address with the same
+// state.
 struct Copied {
-    Vec from = nullptr;
+    PetscObjectId from = 0;
     PetscObjectState from_state = 0, to_state = 0;
 };
 
@@ -35,17 +37,27 @@ std::unordered_map<const Form*, Copied>& copies()
 struct Coefficients {
     std::vector<Form*> forms;
 
-    // Copy the inputs into the forms, skipping those that already hold them.
+    // Copy the inputs into the forms, skipping those that already hold them. The ranks decide together:
+    // states are rank-local, and a form copied on one rank only would exchange its ghosts on that rank
+    // alone at its next read.
     void refresh(const std::vector<const Form*>& x) const
     {
+        if (forms.empty()) return;
+        std::vector<int> stale(forms.size(), 0);
+        std::vector<PetscObjectId> ids(forms.size(), 0);
         for (std::size_t i = 0; i < forms.size(); ++i) {
             Vec v = x[i]->global_vec();
             if (v == forms[i]->global_vec()) continue;
-            const PetscObjectState s = x[i]->state();
-            Copied& c = copies()[forms[i]];
-            if (c.from == v && c.from_state == s && c.to_state == forms[i]->state()) continue;
-            DECLIB_PETSC(VecCopy(v, forms[i]->global_vec()));
-            c = {v, s, forms[i]->state()};
+            DECLIB_PETSC(PetscObjectGetId(reinterpret_cast<PetscObject>(v), &ids[i]));
+            const Copied& c = copies()[forms[i]];
+            stale[i] = !(c.from == ids[i] && c.from_state == x[i]->state() && c.to_state == forms[i]->state());
+        }
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, stale.data(), static_cast<int>(stale.size()), MPI_INT, MPI_LOR,
+                                 PetscObjectComm(reinterpret_cast<PetscObject>(forms[0]->global_vec()))));
+        for (std::size_t i = 0; i < forms.size(); ++i) {
+            if (!stale[i]) continue;
+            DECLIB_PETSC(VecCopy(x[i]->global_vec(), forms[i]->global_vec()));
+            copies()[forms[i]] = {ids[i], x[i]->state(), forms[i]->state()};
         }
     }
 };
