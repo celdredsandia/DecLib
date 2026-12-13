@@ -67,6 +67,8 @@ __all__ = [
     "ScalarExpr",
     "Structure",
     "adjoint",
+    "boundary_inner",
+    "boundary_pair",
     "integral",
     "inner",
     "max_of",
@@ -74,6 +76,10 @@ __all__ = [
     "pair",
     "sum_of",
     "tangent",
+    "with_boundary_values",
+    "with_essential_values",
+    "with_exterior_values",
+    "with_natural_values",
 ]
 
 
@@ -629,6 +635,27 @@ def integral(a: Expr, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL)
     return ScalarExpr._make(_core.ScalarExpr.integral(a._impl, _hodge(scheme)), a._refs)
 
 
+def boundary_pair(a: Expr, b: Expr) -> ScalarExpr:
+    """:math:`\\langle a, b \\rangle_\\partial`, the boundary pairing.
+
+    ``a`` and ``b`` are forms of a boundary space and of its dual, or
+    primal-hosted forms of the domain, which enter through their trace.
+    Mirror of :cpp:func:`declib::boundary_pair`; raises ``TypeError`` for
+    dual-hosted domain forms (their boundary values are natural data, not
+    values of the graph) and spaces that are not dual on the boundary.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.boundary_pair(a._impl, b._impl), a._refs + b._refs)
+
+
+def boundary_inner(a: Expr, b: Expr, scheme: HodgeScheme | HodgeOptions = HodgeScheme.DIAGONAL) -> ScalarExpr:
+    """:math:`(a, b)_\\partial`, the boundary inner product with the boundary star ``scheme``.
+
+    The arguments as for :func:`boundary_pair`, both in the same boundary
+    space. Mirror of :cpp:func:`declib::boundary_inner`.
+    """
+    return ScalarExpr._make(_core.ScalarExpr.boundary_inner(a._impl, b._impl, _hodge(scheme)), a._refs + b._refs)
+
+
 def sum_of(a: Expr) -> ScalarExpr:
     """The sum of the coefficients of ``a`` on the domain's cells."""
     return ScalarExpr._make(_core.ScalarExpr.sum_of(a._impl), a._refs)
@@ -749,6 +776,47 @@ class ComposedFunctional(Functional):
         if isinstance(x, MultiForm):
             return self._impl.check_gradient_multi(x._impl, v._impl, h0, n)
         return self._impl.check_gradient(x._impl, v._impl, h0, n)
+
+
+def with_exterior_values(x: Expr, data: Expr) -> Expr:
+    """``x`` with the exterior values of ``data``, a form of the same type (usually a parameter).
+
+    Mirror of :cpp:func:`declib::with_exterior_values`: linear in ``x`` with
+    the identity as derivative; the data have no derivative, so a graph
+    whose data depend on an argument has no exact Jacobian.
+    """
+    return Expr._make(_core.expr_with_exterior_values(x._impl, data._impl), x.space, x._refs + data._refs)
+
+
+def with_boundary_values(x: Expr, g: Expr) -> Expr:
+    """``x`` (hosted on the dual complex) with the natural boundary data ``g``, a form of its boundary space.
+
+    Mirror of :cpp:func:`declib::with_boundary_values`: linear in ``x``; no
+    derivative in ``g``.
+    """
+    return Expr._make(_core.expr_with_boundary_values(x._impl, g._impl), x.space, x._refs + g._refs)
+
+
+def with_natural_values(x: Expr) -> Expr:
+    """``x`` with the natural boundary data that its space declares.
+
+    Mirror of :cpp:func:`declib::with_natural_values`; raises ``TypeError``
+    if the space declares none.
+    """
+    return Expr._make(_core.expr_with_natural_values(x._impl), x.space, x._refs)
+
+
+def with_essential_values(x: Expr, g: Expr | None = None, regions: Sequence | None = None) -> Expr:
+    """``x`` with its values on the primal boundary cells of ``regions`` taken from ``g``: :math:`P x + (I - P) g`.
+
+    Mirror of :cpp:func:`declib::with_essential_values`. Without
+    ``regions`` the regions of the essential conditions of the space of
+    ``x`` are used; without ``g`` too, the values those conditions
+    prescribe. Linear in ``x`` and ``g``.
+    """
+    impl = _core.expr_with_essential_values(x._impl, None if g is None else g._impl,
+                                            None if regions is None else [r._impl for r in regions])
+    return Expr._make(impl, x.space, x._refs + (() if g is None else g._refs))
 
 
 def tangent(outputs: Expr | Sequence[Expr], directions: Sequence[tuple[Expr, Expr]],

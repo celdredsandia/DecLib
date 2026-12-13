@@ -794,9 +794,7 @@ Done when: WENO5 measures fifth order for every degree in
 
 ## Scalar nodes and composed functionals
 
-- Boundary pairings (`BoundaryTopologicalPairing`, `BoundaryInnerProduct`)
-  are not scalar leaves yet; neither are the TRiSK energy pairings or the
-  cross pairing.
+- The TRiSK energy pairings and the cross pairing are not scalar leaves yet.
 - Second derivatives of nonlinear operators (`LieDerivative` with WENO,
   user `NonlinearOperator`s), of `abs`, `min`, `max`, `atan2` and powers of
   two forms are not available: the Jacobian of a derivative graph through
@@ -813,6 +811,25 @@ Done when: WENO5 measures fifth order for every degree in
 - Each gradient builds the linearizer of the form graph afresh (as
   `ComposedOperator::apply_jacobian_transpose` does); keeping one per
   functional and kind would save its allocations in optimization loops.
+
+## Boundary data in graphs
+
+- Boundary data are not degrees of freedom: `with_exterior_values` and
+  `with_boundary_values` have no derivative in their data, so a graph whose
+  data depend on an argument has only an approximate Jacobian (data
+  frozen). Derivatives in boundary data (boundary optimization, radiation
+  conditions read from the state) need the data's effect on each operator
+  as a linear map with a matrix-free transpose (the boundary lift), part of
+  the derivatives in parameters of the differentiable-operators plan.
+- The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are not
+  graph nodes yet: they write natural data that `d`, `TriskW` and `TriskQ`
+  read downstream. As nodes they become composites whose outputs are
+  coefficient forms (the Bernoulli gradient with the wall data, the wall
+  circulation tendency, with the open-edge PV flux), with per-wall
+  transposes. Wanted when a model uses them (the curl-form shallow water
+  plan of GEMINA-DEC).
+- `SkewLieDerivative` has no Python binding, so `impose_inflow` has no
+  Python mirror.
 
 ## Checkpointing and plotting output
 

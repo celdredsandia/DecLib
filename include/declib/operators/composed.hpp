@@ -193,6 +193,20 @@ public:
     /// @brief Whether \f$G\f$ is linear in input @p s for fixed other inputs. Default: false.
     [[nodiscard]] virtual bool is_linear_in(int s) const noexcept { return false; }
 
+    /**
+     * @brief Whether \f$G\f$ is linear in all its inputs together,
+     *        \f$G(x_0, \dots) = \sum_s A_s x_s\f$. Default: false.
+     *
+     * Such a node joins the structure of a graph as a sum (not a product)
+     * of its inputs, its tangent is the node itself applied to the tangents
+     * of its inputs, and its derivatives do not depend on the point, so
+     * derivative graphs of it can be differentiated again. Natural boundary
+     * data and exterior values that the node writes or reads are data and
+     * do not count: as everywhere in the library, its derivatives hold the
+     * linear part.
+     */
+    [[nodiscard]] virtual bool is_linear() const noexcept { return false; }
+
     /// @brief Whether \f$G\f$ reads input @p s (a false input has a zero derivative). Default: true.
     [[nodiscard]] virtual bool depends_on(int s) const noexcept { return true; }
 

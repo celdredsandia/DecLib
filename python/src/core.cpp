@@ -2225,6 +2225,16 @@ PYBIND11_MODULE(_core, m)
     });
 
     // Derivative graphs.
+    // Boundary data as nodes.
+    m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
+    m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
+    m.def("expr_with_natural_values", [](const PyExpr& x) { return PyExpr{with_natural_values(x.e)}; });
+    m.def("expr_with_essential_values", [](const PyExpr& x, const py::object& g, const py::object& regions) {
+        if (g.is_none()) return PyExpr{with_essential_values(x.e)};
+        const Expr& ge = g.cast<const PyExpr&>().e;
+        if (regions.is_none()) return PyExpr{with_essential_values(x.e, ge)};
+        return PyExpr{with_essential_values(x.e, ge, regions.cast<std::vector<BoundaryRegion>>())};
+    });
     m.def("expr_tangent", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& leaves,
                              const std::vector<PyExpr>& dirs, const std::string& kind) {
         if (leaves.size() != dirs.size()) throw py::value_error("one direction per leaf expected");
@@ -2255,6 +2265,10 @@ PYBIND11_MODULE(_core, m)
             return PyScalarExpr{inner(a.e, b.e, hodge_options(sch))};
         })
         .def_static("integral", [](const PyExpr& a, const py::dict& sch) { return PyScalarExpr{integral(a.e, hodge_options(sch))}; })
+        .def_static("boundary_pair", [](const PyExpr& a, const PyExpr& b) { return PyScalarExpr{boundary_pair(a.e, b.e)}; })
+        .def_static("boundary_inner", [](const PyExpr& a, const PyExpr& b, const py::dict& sch) {
+            return PyScalarExpr{boundary_inner(a.e, b.e, hodge_options(sch))};
+        })
         .def_static("sum_of", [](const PyExpr& a) { return PyScalarExpr{sum_of(a.e)}; })
         .def_static("max_of", [](const PyExpr& a) { return PyScalarExpr{max_of(a.e)}; })
         .def_static("min_of", [](const PyExpr& a) { return PyScalarExpr{min_of(a.e)}; })

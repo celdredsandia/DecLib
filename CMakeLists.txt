@@ -97,6 +97,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/pointwise.cpp
     src/operators/composed.cpp
     src/operators/composed_functional.cpp
+    src/operators/boundary_nodes.cpp
     src/operators/multi_operator.cpp
     src/operators/velocity_gradient.cpp
     src/operators/trace.cpp

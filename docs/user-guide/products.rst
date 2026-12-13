@@ -4381,6 +4381,53 @@ where every node has an exact second derivative.
    T = dl.ComposedOperator(dl.tangent(y, [(f, df)]), [f, df])
    A = dl.ComposedOperator(dl.adjoint(y, w, [f])[0], [f, w])
 
+Boundary data in graphs
+-----------------------
+
+Arguments and parameters carry their boundary data into a graph, but
+intermediate forms carry only what the operators write. The nodes of
+``declib/operators/boundary_nodes.hpp`` put data on a form inside the graph,
+so data that change in time are a parameter that the caller refills:
+
+- :cpp:func:`declib::with_exterior_values` ``(x, data)``: ``x`` with the
+  exterior values of ``data`` (inflow data that the extrusion interior
+  product and :cpp:class:`declib::LieDerivative` read on the upwind side);
+- :cpp:func:`declib::with_boundary_values` ``(x, g)``: a dual-hosted ``x``
+  with the natural data ``g``, a form of its boundary space;
+- :cpp:func:`declib::with_natural_values` ``(x)``: the data that the space
+  of ``x`` declares (:cpp:func:`declib::FormSpace::with_natural`);
+- :cpp:func:`declib::with_essential_values` ``(x, g)``: :math:`P x + (I - P) g`
+  with :math:`P` the :cpp:func:`declib::boundary_projection` of the essential
+  regions, and ``(x)`` with the values the conditions prescribe;
+- :cpp:func:`declib::impose_inflow` ``(L, alpha)``: the strong inflow
+  condition of a :cpp:class:`declib::SkewLieDerivative`, which reads the
+  exterior values of ``alpha``.
+
+Boundary data are data, not degrees of freedom: as for every operator, the
+derivatives hold the linear part. ``with_exterior_values`` and
+``with_boundary_values`` have the identity as derivative in ``x`` and none in
+the data, so a graph whose data depend on an argument has no exact Jacobian
+(``TypeError``) and the approximate one freezes the data. Essential values
+are owned values: ``with_essential_values`` is linear in ``x`` and ``g``.
+
+.. code-block:: cpp
+
+   Form data = V->zeros();
+   data.set_exterior_values(inflow_at_t);                 // refilled each step
+   Expr a = Expr::argument(V, "a");
+   Expr tendency = -(*L)(with_exterior_values(a, Expr::parameter(data, "inflow")));
+
+:cpp:func:`declib::boundary_pair` and :cpp:func:`declib::boundary_inner` are
+the boundary pairing and boundary inner product as scalar nodes, on forms of
+a boundary space or on primal-hosted forms through their trace (a
+:cpp:class:`declib::Trace` node); natural data of dual-hosted forms are not
+values of a graph, so those enter as forms of the boundary space.
+
+A :cpp:class:`declib::NaryOperator` that is linear in all its inputs together
+(``is_linear``) joins the structure analysis as a sum, its tangent is the node
+itself applied to the tangents of its inputs, and its derivative graphs can be
+differentiated again.
+
 Nonlinear operators and functionals
 -----------------------------------
 

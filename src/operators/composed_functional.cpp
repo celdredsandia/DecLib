@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "declib/core/error.hpp"
+#include "declib/operators/trace.hpp"
 #include "declib/forms/form_type.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/pairing.hpp"
@@ -26,7 +27,7 @@ struct ScalarNode {
     std::vector<Scalar> coeffs;  // combination
     std::vector<std::shared_ptr<const ScalarNode>> in;
     std::vector<Expr> forms;     // the forms a leaf reads
-    std::shared_ptr<const InnerProduct> ip;
+    OpPtr mass;                  // inner products: the mass matrix (the Hodge star)
     ScalarFn fn = ScalarFn::Exp;
     std::string name;
 };
@@ -141,7 +142,46 @@ ScalarExpr inner(const Expr& a, const Expr& b, const HodgeOptions& scheme)
         throw TypeError("inner: " + a.name() + " and " + b.name() + " are not in the same space");
     ScalarExpr s = leaf(ScalarKind::Inner, {a, b}, "(" + a.name() + ", " + b.name() + ")");
     auto n = std::make_shared<ScalarNode>(*s.node());
-    n->ip = InnerProduct::create(a.space(), scheme);
+    n->mass = InnerProduct::create(a.space(), scheme)->mass();
+    return ScalarExpr(std::shared_ptr<const ScalarNode>(std::move(n)));
+}
+
+namespace {
+
+// A form on the boundary: a boundary-space expression, or the trace of a
+// primal-hosted one.
+Expr on_boundary(const Expr& a, const char* who)
+{
+    require(a, who);
+    const SpacePtr& V = a.space();
+    if (V->is_boundary()) return a;
+    if (V->cells().complex != Complex::Primal)
+        throw TypeError(std::string(who) + ": " + a.name() + " (a " + to_string(V->type()) +
+                        ") is hosted on the dual complex; its boundary values are natural data, not values of the "
+                        "graph: pass a form of its boundary space");
+    return (*Trace::create(V))(a);
+}
+
+} // namespace
+
+ScalarExpr boundary_pair(const Expr& a, const Expr& b)
+{
+    const Expr ab = on_boundary(a, "boundary_pair");
+    const Expr bb = on_boundary(b, "boundary_pair");
+    if (!bb.space()->same_type_as(*ab.space()->dual_space()))
+        throw TypeError("boundary_pair: " + b.name() + " is not in the dual boundary space of " + a.name());
+    return leaf(ScalarKind::Pair, {ab, bb}, "<" + a.name() + ", " + b.name() + ">_boundary");
+}
+
+ScalarExpr boundary_inner(const Expr& a, const Expr& b, const HodgeOptions& scheme)
+{
+    const Expr ab = on_boundary(a, "boundary_inner");
+    const Expr bb = on_boundary(b, "boundary_inner");
+    if (!ab.space()->same_type_as(*bb.space()))
+        throw TypeError("boundary_inner: " + a.name() + " and " + b.name() + " are not in the same boundary space");
+    ScalarExpr s = leaf(ScalarKind::Inner, {ab, bb}, "(" + a.name() + ", " + b.name() + ")_boundary");
+    auto n = std::make_shared<ScalarNode>(*s.node());
+    n->mass = BoundaryInnerProduct::create(ab.space(), scheme)->mass();
     return ScalarExpr(std::shared_ptr<const ScalarNode>(std::move(n)));
 }
 
@@ -434,7 +474,7 @@ struct ComposedFunctional::Impl {
                 DECLIB_PETSC(VecDot(work[i]->global_vec(), y[lo[1]]->global_vec(), &r));
                 break;
             case ScalarKind::Inner:
-                n.ip->mass()->apply(*y[lo[1]], *mb[i]);
+                n.mass->apply(*y[lo[1]], *mb[i]);
                 DECLIB_PETSC(VecPointwiseMult(work[i]->global_vec(), leaf_space[i]->signs.v, y[lo[0]]->global_vec()));
                 DECLIB_PETSC(VecDot(work[i]->global_vec(), mb[i]->global_vec(), &r));
                 break;
@@ -508,7 +548,7 @@ struct ComposedFunctional::Impl {
                 DECLIB_PETSC(VecPointwiseMult(t, leaf_space[i]->signs.v, mb[i]->global_vec()));
                 DECLIB_PETSC(VecAXPY(w[lo[0]]->global_vec(), a, t));
                 DECLIB_PETSC(VecPointwiseMult(dual[i]->global_vec(), leaf_space[i]->signs.v, y[lo[0]]->global_vec()));
-                n.ip->mass()->apply_transpose(*dual[i], *work[i]);
+                n.mass->apply_transpose(*dual[i], *work[i]);
                 DECLIB_PETSC(VecAXPY(w[lo[1]]->global_vec(), a, work[i]->global_vec()));
                 break;
             }
@@ -774,7 +814,11 @@ std::vector<Real> taylor(const ComposedFunctional& F, const std::vector<const Fo
     for (auto& f : g) gp.push_back(&f);
     const Scalar f0 = F.value_and_gradient(x, gp);
     Scalar dv = 0;
-    for (std::size_t j = 0; j < m; ++j) dv += (*TopologicalPairing::create(F.domain(static_cast<int>(j))))(*v[j], g[j]);
+    for (std::size_t j = 0; j < m; ++j) {
+        const SpacePtr& V = F.domain(static_cast<int>(j));
+        dv += V->is_boundary() ? (*BoundaryTopologicalPairing::create(V))(*v[j], g[j])
+                               : (*TopologicalPairing::create(V))(*v[j], g[j]);
+    }
     std::vector<Real> r;
     Real h = h0;
     for (int i = 0; i < n; ++i, h /= 2) {
@@ -977,7 +1021,7 @@ Expr ComposedFunctional::covector_expression(int j, Linearization kind) const
         case ScalarKind::Inner: {
             const Expr& p = g.outs[static_cast<std::size_t>(lo[0])];
             const Expr& q = g.outs[static_cast<std::size_t>(lo[1])];
-            const OpPtr& M = n.ip->mass();
+            const OpPtr& M = n.mass;
             const SpacePtr& Vs = M->range();
             seed[static_cast<std::size_t>(lo[0])].push_back(scaled(a, (*sign_op(Vs, p.space(), g.leaf_space[i]))((*M)(q))));
             seed[static_cast<std::size_t>(lo[1])].push_back(
