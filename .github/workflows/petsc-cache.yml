@@ -4,9 +4,9 @@ name: PETSc cache
 # together with SLEPc (eigensolvers), MUMPS + ScaLAPACK (parallel direct
 # solver), hypre (algebraic multigrid), METIS/ParMETIS (orderings) and
 # parallel HDF5 (PETSc's HDF5 viewer, for field output), which
-# downstream codes such as HodgeLaplacianDEC need. It checks that DecLib++
-# builds and passes its tests against it, smoke-tests the extra packages, and
-# publishes the install as a tarball on the `petsc-cache` release. Cloud development
+# downstream codes such as GEMINA-DEC (its Hodge Laplacian eigen runs)
+# need. It checks that DecLib++ builds and passes its tests against it,
+# smoke-tests the extra packages, and publishes the install as a tarball on the `petsc-cache` release. Cloud development
 # sessions download it with tools/cloud-setup.sh instead of building PETSc
 # (about 40 minutes) every time.
 #
