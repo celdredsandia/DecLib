@@ -907,3 +907,32 @@ reads the files in Python with h5py only. Left:
   and keep reading versions 1 and 2 (both repeat the plane), in C++ and in
   `declib.post`. Done when: new files
   have no repeated plane and old files still load.
+
+## Differentiable operators
+
+`plans/TODO-differentiable-operators.md` plans first- and second-order
+derivatives of every operator in tangent and adjoint mode, for the
+adjoints, tangent linear models and Hessian-vector products of
+GEMINA-DEC's time stepping. Derivative graphs (`tangent`, `adjoint`),
+composed functionals, bilinear transposes and the exact first derivatives
+of the reconstruction weights are in the library. Left, in the plan's
+order of work:
+
+- a report of exactness with the values exact, piecewise (active branch),
+  approximate and none, the `Piecewise` linearization kind, and public
+  checks of adjoints and second derivatives in the contract tests;
+- second derivatives of nonlinear operators, `NaryOperator`s and the
+  pointwise functions that have none;
+- the transport kernels: the frozen extrusion as a node with derivatives
+  in its frozen point, a complete matrix-free derivative in the velocity,
+  second derivatives of the weights, and the schemes that still refuse a
+  derivative in the form;
+- natural boundary data, exterior values and essential data as
+  differentiable inputs;
+- material coefficients of the diagonal Hodge star and scalar parameters
+  (`GlobalSpace`) as inputs;
+- a worked inverse problem and a benchmark.
+
+Solvers are not differentiated and a solve is not a graph node: a model
+with a nested solve introduces an auxiliary variable and is written as a
+larger coupled system (the plan's section I).
