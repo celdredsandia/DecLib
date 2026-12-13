@@ -270,6 +270,33 @@ public:
 using NaryPtr = std::shared_ptr<const NaryOperator>;
 
 /**
+ * @brief The node \f$y = T[p_0, \dots, p_{k-1}]\, w\f$ of a linear operator
+ *        whose coefficients are forms it holds by reference.
+ *
+ * @p T reads the forms of @p coefficients (held by reference, like a
+ * frozen Jacobian such as
+ * BilinearOperator::approximate_jacobian_left() or
+ * LieDerivative::vector_field_jacobian()); the node's inputs are the
+ * coefficient expressions, then @p w. Before every use the node copies the
+ * value of each coefficient expression into its form, so the graph
+ * computes \f$T\f$ at its own coefficients, and several nodes on the same
+ * forms (an operator and its pairing adjoint) agree. A copy is skipped
+ * while neither the input nor the form has changed since the last one, so
+ * code outside the graph may also write the forms (they are copied again).
+ *
+ * Linear in @p w, with derivative \f$T\f$ at the coefficients. The
+ * coefficients are frozen: no exact derivative (Linearization::Exact names
+ * the node) and none in Linearization::Approximate (a Picard
+ * linearization in them). For schemes written as \f$T(u, q)\, w\f$ whose
+ * skew-symmetry needs both \f$T\f$ and \f$T^\dagger\f$ at the same
+ * coefficients.
+ * @throws TypeError if a coefficient expression is not in its form's space
+ *         or @p w not in the domain of @p T.
+ */
+[[nodiscard]] Expr frozen_apply(OpPtr T, const std::vector<std::pair<Form*, Expr>>& coefficients, const Expr& w,
+                                std::string name = {});
+
+/**
  * @brief The tangents \f$\dot y_i = \sum_l \partial G_i / \partial z_l\, \dot z_l\f$
  *        of @p outputs as expressions.
  *

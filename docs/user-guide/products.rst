@@ -4103,6 +4103,34 @@ of an operator that depends on the state, as in the symmetric form
 bilinear, so is :math:`T`, with exact partial derivatives; graphs
 differentiate it like any other bilinear node.
 
+Per-cell algebra of bundle-valued forms is a linear node too.
+:cpp:func:`declib::fiber_map` (Python :py:func:`declib.operators.fiber_map`)
+applies the same matrix to the fiber values of every cell,
+:math:`y_{c,r} = \sum_k M_{rk} x_{c,k}`, between two spaces with the same
+cells: a row of ones sums the components of a momentum density into a
+scalar density on the same cells, its transpose copies a scalar density to
+every component, and a constant square matrix rotates them (a Coriolis
+term). With value-wise products, the kinetic energy of shallow water,
+:math:`\tfrac12 \sum_c |m_c|^2 / h_c`, is one graph:
+
+.. code-block:: cpp
+
+   const OpPtr sum = fiber_map(Vm, Vh, {1, 1}), copy = fiber_map(Vh, Vm, {1, 1});
+   const ScalarExpr K = 0.5 * sum_of((*sum)(valuewise::divide(valuewise::multiply(m, m), (*copy)(h))));
+
+Schemes that freeze their upwinding or reconstruction weights at the state,
+:math:`T(u, q)\, w` with :math:`T` linear in :math:`w`, are written with
+:cpp:func:`declib::frozen_apply`. It takes an operator that reads forms it
+holds by reference (an ``approximate_jacobian_left()`` or a
+``vector_field_jacobian()``), the expressions of those coefficients, and
+:math:`w`. Before each use the node copies the coefficients into the forms,
+so :math:`T` and its pairing adjoint :math:`T^\dagger` built on the same
+forms are evaluated at the same coefficients in one graph, and a bracket
+written with them stays skew. The node is linear in :math:`w` with
+derivative :math:`T`; its coefficients have no derivative, so exact
+Jacobians name the node and approximate ones freeze them (a Picard
+linearization). Not in Python yet.
+
 .. _composed-operators:
 
 Composed operators

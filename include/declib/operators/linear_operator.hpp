@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <petscksp.h>
 #include <petscmat.h>
@@ -279,6 +280,25 @@ struct KSPOptions {
  * @throws TypeError if the global or the local sizes differ.
  */
 [[nodiscard]] OpPtr layout_identity(SpacePtr from, SpacePtr to);
+
+/**
+ * @brief The same linear map of fiber values on every cell,
+ *        \f$y_{c,r} = \sum_k M_{rk}\, x_{c,k}\f$, from @p from to @p to,
+ *        two spaces that number their cells alike.
+ *
+ * @p matrix is \f$M\f$ row by row, rank(to) rows of rank(from) entries
+ * (the fiber ranks of the bundles). It writes per-cell fiber algebra as
+ * graph nodes: the sum of the components of a vector-valued density
+ * (one row of ones, to a scalar density on the same cells), its transpose
+ * (a scalar copied to every component), and the rotation of a vector by
+ * a constant matrix (a Coriolis term). Not a map of the represented
+ * fields: the values are read as they are stored. Its transpose is
+ * the map of \f$M^T\f$ from @p to to @p from; it assembles to a block
+ * diagonal matrix.
+ * @throws TypeError if the matrix has the wrong size or the spaces have
+ *         different numbers of cells (globally or on some rank).
+ */
+[[nodiscard]] OpPtr fiber_map(SpacePtr from, SpacePtr to, std::vector<Scalar> matrix);
 
 /**
  * @brief The diagonal operator \f$y_i = d_i x_i\f$ on the space of @p d.

@@ -234,6 +234,19 @@ def layout_identity(source: FormSpace, target: FormSpace) -> LinearOperator:
     return _Wrapped(source, target, _core.layout_identity(source._impl, target._impl))
 
 
+def fiber_map(source: FormSpace, target: FormSpace, matrix: list) -> LinearOperator:
+    """The same linear map of fiber values on every cell, :math:`y_{c,r} = \\sum_k M_{rk} x_{c,k}`.
+
+    ``matrix`` is :math:`M`, rank(``target``) rows of rank(``source``) entries (a nested list, or a
+    flat one row by row), for two spaces with the same cells: the sum of the components of a
+    vector-valued density is ``fiber_map(vectors, scalars, [[1, 1]])`` in 2D, and its transpose copies a
+    scalar to every component. Its transpose is the map of :math:`M^T`. Raises ``TypeError`` for a
+    matrix of the wrong size or spaces with different cells. See :cpp:func:`declib::fiber_map`.
+    """
+    flat = [float(v) for row in matrix for v in (row if hasattr(row, "__iter__") else [row])]
+    return _Wrapped(source, target, _core.fiber_map(source._impl, target._impl, flat))
+
+
 def diagonal(d: Form) -> LinearOperator:
     """The diagonal operator :math:`y_i = d_i x_i` on the space of ``d``.
 

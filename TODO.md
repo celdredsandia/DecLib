@@ -827,6 +827,15 @@ Done when: WENO5 measures fifth order for every degree in
   it. That is one application per color, not per column, but still several
   dozen applications for a wedge; wedges could assemble it directly from
   their stencils.
+- `fiber_map`, like `layout_identity`, checks the numbers of cells, not
+  that the two spaces number them alike.
+- `frozen_apply` has no Python binding (its coefficient forms are held by
+  reference), and its coefficients have no derivative even where one
+  exists: the transport of a frozen-weight interior product is bilinear in
+  the vector field and the transported form, so its derivative in the form
+  at frozen weights would give implicit Lie–Poisson schemes a Newton
+  linearization instead of a Picard one. Its copy records live in a
+  process-wide map keyed by the held form's address and are never removed.
 
 ## Boundary data in graphs
 

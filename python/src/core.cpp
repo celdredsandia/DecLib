@@ -1456,6 +1456,9 @@ PYBIND11_MODULE(_core, m)
     m.def("transpose", [](const PyOp& A) { return PyOp{transpose(A.p)}; });
     m.def("identity", [](const PySpace& s) { return PyOp{identity(s.p)}; });
     m.def("layout_identity", [](const PySpace& from, const PySpace& to) { return PyOp{layout_identity(from.p, to.p)}; });
+    m.def("fiber_map", [](const PySpace& from, const PySpace& to, std::vector<Scalar> matrix) {
+        return PyOp{fiber_map(from.p, to.p, std::move(matrix))};
+    });
     m.def("inverse", [](const PyOp& A, Real rtol, const std::string& prefix) {
         return PyOp{inverse(A.p, KSPOptions{prefix, rtol, nullptr})};
     });

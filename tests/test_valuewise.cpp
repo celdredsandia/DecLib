@@ -357,6 +357,123 @@ TEST(LayoutIdentity, DualFacesAndPrimalEdges)
     EXPECT_THROW((void)layout_identity(nullptr, S1), Error);
 }
 
+TEST(FiberMap, SumCopyAndRotationOfFiberValues)
+{
+    for (int n = 2; n <= 3; ++n) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const auto M = grid(n, false);
+        const auto H = M->space(n, Orientation::Twisted);
+        const auto V = M->space(FormType{n, Orientation::Twisted, Bundle::cotangent(n, Orientation::Straight)});
+        const OpPtr sum = fiber_map(V, H, std::vector<Scalar>(static_cast<std::size_t>(n), 1));
+        const OpPtr copy = fiber_map(H, V, std::vector<Scalar>(static_cast<std::size_t>(n), 1));
+        // The rotation (a, b, ...) -> (b, -a, ...) of the first two components.
+        std::vector<Scalar> R(static_cast<std::size_t>(n * n), 0);
+        R[1] = 1;
+        R[static_cast<std::size_t>(n)] = -1;
+        for (int k = 2; k < n; ++k) R[static_cast<std::size_t>(k * n + k)] = 2;
+        const OpPtr rot = fiber_map(V, V, R);
+        const Form x = test::random_form(V), h = test::random_form(H);
+        const auto xs = owned(x), hs = owned(h), ys = owned((*sum)(x)), cs = owned((*copy)(h)), rs = owned((*rot)(x));
+        const std::size_t cells = hs.size();
+        ASSERT_EQ(xs.size(), cells * static_cast<std::size_t>(n));
+        Real err = 0;
+        for (std::size_t c = 0; c < cells; ++c) {
+            Scalar t = 0;
+            for (int k = 0; k < n; ++k) {
+                t += xs[c * n + k];
+                err = std::max(err, std::abs(cs[c * n + k] - hs[c]));
+            }
+            err = std::max(err, std::abs(ys[c] - t));
+            err = std::max(err, std::abs(rs[c * n] - xs[c * n + 1]));
+            err = std::max(err, std::abs(rs[c * n + 1] + xs[c * n]));
+            for (int k = 2; k < n; ++k) err = std::max(err, std::abs(rs[c * n + k] - 2 * xs[c * n + k]));
+        }
+        EXPECT_LT(global_max(err), 1e-14);
+        // The copy is the transpose of the sum.
+        EXPECT_EQ(raw_diff((*transpose(sum))(h), (*copy)(h)), 0);
+        test::check_linear_contract(sum, "fiber sum", {.pairing = false});
+        test::check_linear_contract(copy, "fiber copy", {.pairing = false});
+        test::check_linear_contract(rot, "fiber rotation", {.pairing = false});
+        // As graph nodes: K = 1/2 sum m.m / h, with its gradient against the formula.
+        const Expr m = Expr::argument(V, "m"), hh = Expr::argument(H, "h");
+        const auto G = ComposedOperator::create(
+            {(*sum)(valuewise::divide(valuewise::multiply(m, m), (*copy)(hh)))}, {m, hh});
+        const Form hp = positive_form(H);
+        MultiForm args = G->domains()->zeros();
+        VecCopy(x.global_vec(), args[0].global_vec());
+        VecCopy(hp.global_vec(), args[1].global_vec());
+        MultiForm kout = G->ranges()->zeros();
+        G->apply(args, kout);
+        const auto ks = owned(kout[0]), hps = owned(hp);
+        err = 0;
+        for (std::size_t c = 0; c < cells; ++c) {
+            Scalar t = 0;
+            for (int k = 0; k < n; ++k) t += xs[c * n + k] * xs[c * n + k] / hps[c];
+            err = std::max(err, std::abs(ks[c] - t) / std::abs(t));
+        }
+        EXPECT_LT(global_max(err), 1e-14);
+        // Wrong matrix sizes and spaces of other cells.
+        EXPECT_THROW((void)fiber_map(V, H, {1}), TypeError);
+        EXPECT_THROW((void)fiber_map(M->space(1, Orientation::Straight), H, {1}), TypeError);
+        EXPECT_THROW((void)fiber_map(nullptr, H, {1}), Error);
+    }
+}
+
+TEST(FrozenApply, AnOperatorOnHeldCoefficientsAsANode)
+{
+    // T(X, a) w = the derivative in X of the interior product i_X a at (X, a), held by reference.
+    for (int n = 2; n <= 3; ++n) {
+        SCOPED_TRACE(std::to_string(n) + "D");
+        const auto M = grid(n, true);
+        const auto XS = M->space(n - 1, Orientation::Twisted), V = M->space(n, Orientation::Straight);
+        const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::weno(5));
+        Form Xh = XS->zeros(), ah = V->zeros();
+        const OpPtr T = ip->approximate_jacobian_left(Xh, ah);
+        const OpPtr TT = T->pairing_adjoint();
+        const Expr X = Expr::argument(XS, "X"), a = Expr::argument(V, "a"), w = Expr::argument(XS, "w"),
+                   b = Expr::argument(T->range()->dual_space(), "b");
+        const Expr y = frozen_apply(T, {{&Xh, X}, {&ah, a}}, w, "transport");
+        const Expr z = frozen_apply(TT, {{&Xh, X}, {&ah, a}}, b);
+        const auto G = ComposedOperator::create({y, z}, {X, a, w, b});
+        MultiForm args = G->domains()->zeros();
+        const Form X0 = test::random_form(XS), a0 = test::random_form(V), w0 = test::random_form(XS),
+                   b0 = test::random_form(T->range()->dual_space());
+        VecCopy(X0.global_vec(), args[0].global_vec());
+        VecCopy(a0.global_vec(), args[1].global_vec());
+        VecCopy(w0.global_vec(), args[2].global_vec());
+        VecCopy(b0.global_vec(), args[3].global_vec());
+        MultiForm out = G->ranges()->zeros();
+        G->apply(args, out);
+        // The same as the operator built at (X0, a0) directly, and its pairing adjoint.
+        const OpPtr T0 = ip->approximate_jacobian_left(X0, a0);
+        EXPECT_LT(raw_diff(out[0], (*T0)(w0)), 1e-13);
+        EXPECT_LT(raw_diff(out[1], (*T0->pairing_adjoint())(b0)), 1e-13);
+        // At other coefficients the node follows them.
+        const Form X1 = test::random_form(XS);
+        VecCopy(X1.global_vec(), args[0].global_vec());
+        MultiForm out1 = G->ranges()->zeros();
+        G->apply(args, out1);
+        EXPECT_LT(raw_diff(out1[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
+        // A held form written outside the graph is copied again before the next use.
+        VecSet(Xh.global_vec(), 0);
+        MultiForm out2 = G->ranges()->zeros();
+        G->apply(args, out2);
+        EXPECT_EQ(raw_diff(out2[0], out1[0]), 0);
+        // Linear in w with derivative T; the coefficients are frozen: no exact Jacobian, and the approximate one
+        // has T in the w block and nothing from X and a.
+        EXPECT_THROW((void)G->jacobian(args), TypeError);
+        const auto J = G->jacobian(args, Linearization::Approximate);
+        MultiForm dir = G->domains()->zeros();
+        VecCopy(X0.global_vec(), dir[0].global_vec());
+        VecCopy(a0.global_vec(), dir[1].global_vec());
+        VecCopy(w0.global_vec(), dir[2].global_vec());
+        MultiForm Jd = J->ranges()->zeros();
+        J->apply(dir, Jd);
+        EXPECT_LT(raw_diff(Jd[0], (*ip->approximate_jacobian_left(X1, a0))(w0)), 1e-13);
+        test::check_linear_contract(J->block(0, 2), "frozen transport derivative", {.pairing = false});
+    }
+}
+
 TEST(BilinearTranspose, WedgeInEitherArgument)
 {
     for (int n = 2; n <= 3; ++n) {
