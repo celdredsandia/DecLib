@@ -4230,6 +4230,86 @@ including Python subclasses of ``LinearOperator`` and ``NonlinearOperator``
 (called back from C++ for their action, Jacobian and transposes), and the
 functions of ``declib.pointwise`` accept ``Expr`` arguments.
 
+Scalar expressions and composed functionals
+-------------------------------------------
+
+A :cpp:class:`declib::ScalarExpr` is a number computed from expressions:
+the scalar nodes of the graph. Its leaves reduce forms to numbers,
+
+.. list-table::
+   :header-rows: 1
+
+   * - Expression
+     - Value
+   * - ``pair(a, b)``
+     - :math:`\langle a, b \rangle`, the :cpp:class:`declib::TopologicalPairing`
+       (:math:`b` in the dual space of :math:`a`)
+   * - ``inner(a, b, scheme)``
+     - :math:`(a, b) = \langle a, M b \rangle`, the
+       :cpp:class:`declib::InnerProduct` of the Hodge star ``scheme``
+   * - ``integral(a)``
+     - :math:`\int_M a` of an :math:`n`-form, :math:`\int_M a \star 1` of a 0-form
+   * - ``sum_of(a)``, ``max_of(a)``, ``min_of(a)``
+     - sum, maximum and minimum of the coefficients
+
+each reading the cells of the domain as the topological pairing does (on a
+bounded grid the extended dual cells in the boundary do not count). Scalar
+expressions combine with ``+``, ``-``, ``*``, ``/``, numbers and the
+functions of ``declib::scalar`` (``exp``, ``log``, ``sqrt``, ``abs``,
+``pow``, ``tanh``, ``max``, ``min``); in Python with ``**``, ``abs()`` and
+the methods ``exp()``, ``log()``, ``sqrt()``, ``tanh()``, ``maximum()`` and
+``minimum()``.
+
+A :cpp:class:`declib::ComposedFunctional` is a
+:cpp:class:`declib::Functional` given by a scalar expression and its
+arguments. The forms its leaves read are the outputs of one composed
+operator, evaluated once; the gradient is reverse mode: the scalar sweep
+seeds a covector per leaf (:math:`s \circ b` and :math:`s \circ a` for
+:math:`\langle a, b \rangle`, :math:`s \circ M b` and
+:math:`M^T (s \circ a)` for :math:`(a, b)`, with :math:`s` the signs of
+the pairing), and one reverse sweep of the form graph pulls them back to
+every argument
+(:cpp:func:`declib::ComposedOperator::apply_and_pullback`). The gradient
+costs one evaluation and one reverse sweep, whatever the number of unknowns.
+
+There are two forms of it. ``covector`` gives the coefficient covectors
+:math:`c_j = \partial\mathcal{F} / \partial x_j`, with
+:math:`d\mathcal{F}[v] = \sum_j c_j \cdot v_j`, the form an optimizer that
+acts on coefficients uses. ``gradient`` gives the dual forms
+:math:`g_j = s \circ c_j` in ``domain(j)->dual_space()``, with
+:math:`d\mathcal{F}[v] = \sum_j \langle v_j, g_j \rangle` as for every
+functional; :math:`M^{-1} g_j` is the :math:`L^2` (Riesz) gradient. The
+gradient of :math:`\tfrac12 (u, u)` is :math:`M u`. ``value_and_gradient``
+returns both with one evaluation, and ``check_gradient`` gives the Taylor
+remainders :math:`|\mathcal{F}(x + h v) - \mathcal{F}(x) - h \langle v, g \rangle|`.
+The linearization kind is that of the composed operator: exact by default,
+``Linearization::Approximate`` for the nodes' own rules, so a frozen node
+(``Expr::frozen()``) gives the gradient with that node held fixed.
+Maxima and minima (of coefficients or of two scalars) give subgradients: the
+unit covector at the first coefficient that attains the extremum.
+
+.. code-block:: cpp
+
+   using namespace declib;
+   Expr u = Expr::argument(V1, "u");
+   Expr q = pointwise::exp((*d1)(u));
+   auto F = ComposedFunctional::create(0.5 * inner(u, u) + scalar::pow(integral(q), 2), {u});
+   Form g = V1->dual_space()->zeros();
+   Scalar e = F->value_and_gradient({&u0}, {&g});   // g = M u0 + ...
+   auto r = F->check_gradient(u0, v);               // falls by 4 per halving
+
+.. code-block:: python
+
+   u = dl.Expr.argument(V1, "u")
+   F = dl.ComposedFunctional(0.5 * dl.inner(u, u) + dl.integral(pw.exp(d1(u))) ** 2, [u])
+   g = V1.dual_space().zeros()
+   e = F.value_and_gradient(u0, g)
+
+A functional of several arguments takes one form per argument or a
+multi-form in ``domains()``, and its gradient goes to the multi-form space
+``domains()->dual_space()``. The constants of a functional (such as the
+weights of ``integral``) are built once, with the functional's expression.
+
 Nonlinear operators and functionals
 -----------------------------------
 

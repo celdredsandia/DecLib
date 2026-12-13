@@ -59,6 +59,7 @@ nitpick_ignore = [
     # Breathe does not emit namespace targets for qualified names.
     ("cpp:identifier", "declib"),
     ("cpp:identifier", "declib::pointwise"),
+    ("cpp:identifier", "declib::scalar"),
     ("cpp:identifier", "std"),
     ("cpp:identifier", "std::size_t"),
     ("cpp:identifier", "size_t"),

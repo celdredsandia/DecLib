@@ -971,6 +971,9 @@ public:
         for (Form* a : adj) pool_.give(a);
     }
 
+    // The value of output k after build().
+    [[nodiscard]] const Form* output(std::size_t k) const { return ws_.val[static_cast<std::size_t>(g_.outs[k])]; }
+
     // z = (d out_0 / d x)^T w for every argument with z[j].
     void vjp(const Form& w, const std::vector<Form*>& z)
     {
@@ -1602,6 +1605,69 @@ void ComposedOperator::apply_jacobian_transpose(const std::vector<const Form*>& 
     Linearizer lin(*impl_, kind);
     lin.build(x);
     lin.vjp(w, z);
+}
+
+void ComposedOperator::apply(const std::vector<const Form*>& x, const std::vector<Form*>& y) const
+{
+    check_arguments(*impl_, x);
+    if (y.size() != impl_->outs.size()) throw TypeError(name() + ": one form per output expected");
+    for (std::size_t i = 0; i < y.size(); ++i)
+        if (y[i] && !y[i]->space().same_type_as(*range(static_cast<int>(i))))
+            throw TypeError(name() + ": output " + std::to_string(i) + " is a " + to_string(y[i]->type()) +
+                            ", expected a " + to_string(range(static_cast<int>(i))->type()));
+    auto& ws = *static_cast<Workspace*>(impl_->ws.get());
+    ws.evaluate(*impl_, x);
+    for (std::size_t i = 0; i < y.size(); ++i)
+        if (y[i]) DECLIB_PETSC(VecCopy(ws.val[static_cast<std::size_t>(impl_->outs[i])]->global_vec(), y[i]->global_vec()));
+}
+
+namespace {
+void check_transpose_forms(const ComposedOperator& G, const std::vector<const Form*>& w, const std::vector<Form*>& z)
+{
+    if (z.size() != static_cast<std::size_t>(G.num_arguments()))
+        throw TypeError(G.name() + ": one output form per argument expected");
+    for (std::size_t j = 0; j < z.size(); ++j)
+        if (z[j] && !z[j]->space().same_type_as(*G.domain(static_cast<int>(j))))
+            throw TypeError(G.name() + ": form " + std::to_string(j) + " does not match argument " + std::to_string(j));
+    for (std::size_t i = 0; i < w.size(); ++i)
+        if (w[i] && !w[i]->space().same_type_as(*G.range(static_cast<int>(i))))
+            throw TypeError(G.name() + ": weight " + std::to_string(i) + " does not match output " + std::to_string(i));
+}
+} // namespace
+
+void ComposedOperator::apply_jacobian_transpose(const std::vector<const Form*>& x, const std::vector<const Form*>& w,
+                                                const std::vector<Form*>& z, Linearization kind) const
+{
+    check_arguments(*impl_, x);
+    if (w.size() != impl_->outs.size()) throw TypeError(name() + ": one weight per output expected");
+    check_transpose_forms(*this, w, z);
+    Linearizer lin(*impl_, kind);
+    lin.build(x);
+    lin.vjp(w, z);
+}
+
+void ComposedOperator::apply_and_pullback(
+    const std::vector<const Form*>& x,
+    const std::function<void(const std::vector<const Form*>& y, const std::vector<Form*>& w)>& seed,
+    const std::vector<Form*>& z, Linearization kind) const
+{
+    check_arguments(*impl_, x);
+    check_transpose_forms(*this, {}, z);
+    Linearizer lin(*impl_, kind);
+    lin.build(x);
+    const std::size_t m = impl_->outs.size();
+    std::vector<const Form*> y(m);
+    std::vector<Form> wf;
+    wf.reserve(m);
+    std::vector<Form*> w(m);
+    std::vector<const Form*> wc(m);
+    for (std::size_t i = 0; i < m; ++i) {
+        y[i] = lin.output(i);
+        wf.push_back(range(static_cast<int>(i))->zeros());
+    }
+    for (std::size_t i = 0; i < m; ++i) wc[i] = w[i] = &wf[i];
+    seed(y, w);
+    lin.vjp(wc, z);
 }
 
 void ComposedOperator::apply_jacobian_transpose(const Form& x, const Form& w, Form& z, Linearization kind) const

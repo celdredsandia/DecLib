@@ -253,6 +253,14 @@ struct PyComposed {
     ComposedPtr p;
 };
 
+struct PyScalarExpr {
+    ScalarExpr s;
+};
+
+struct PyFunctional {
+    ComposedFunctionalPtr p;
+};
+
 struct PyNonlinear {
     NonlinearPtr p;
 };
@@ -2215,6 +2223,76 @@ PYBIND11_MODULE(_core, m)
         for (const auto& x : args) a.push_back(x.e);
         return PyComposed{ComposedOperator::create(o, a, name)};
     });
+
+    // Scalar expressions and composed functionals.
+    py::class_<PyScalarExpr>(m, "ScalarExpr")
+        .def_static("constant", [](Scalar c) { return PyScalarExpr{ScalarExpr(c)}; })
+        .def_static("pair", [](const PyExpr& a, const PyExpr& b) { return PyScalarExpr{pair(a.e, b.e)}; })
+        .def_static("inner", [](const PyExpr& a, const PyExpr& b, const py::dict& sch) {
+            return PyScalarExpr{inner(a.e, b.e, hodge_options(sch))};
+        })
+        .def_static("integral", [](const PyExpr& a, const py::dict& sch) { return PyScalarExpr{integral(a.e, hodge_options(sch))}; })
+        .def_static("sum_of", [](const PyExpr& a) { return PyScalarExpr{sum_of(a.e)}; })
+        .def_static("max_of", [](const PyExpr& a) { return PyScalarExpr{max_of(a.e)}; })
+        .def_static("min_of", [](const PyExpr& a) { return PyScalarExpr{min_of(a.e)}; })
+        .def_static("combination", [](const std::vector<Scalar>& c, const std::vector<PyScalarExpr>& x, Scalar offset) {
+            if (c.size() != x.size() || x.empty()) throw py::value_error("one coefficient per expression expected");
+            ScalarExpr r = c[0] * x[0].s;
+            for (std::size_t i = 1; i < x.size(); ++i) r = r + c[i] * x[i].s;
+            return PyScalarExpr{offset == Scalar(0) ? r : r + offset};
+        })
+        .def_static("binary", [](const std::string& op, const PyScalarExpr& x, const PyScalarExpr& y) {
+            if (op == "multiply") return PyScalarExpr{x.s * y.s};
+            if (op == "divide") return PyScalarExpr{x.s / y.s};
+            if (op == "max") return PyScalarExpr{scalar::max(x.s, y.s)};
+            if (op == "min") return PyScalarExpr{scalar::min(x.s, y.s)};
+            throw py::value_error("unknown scalar operation " + op);
+        })
+        .def_static("unary", [](const std::string& f, const PyScalarExpr& x, Real p) {
+            if (f == "exp") return PyScalarExpr{scalar::exp(x.s)};
+            if (f == "log") return PyScalarExpr{scalar::log(x.s)};
+            if (f == "sqrt") return PyScalarExpr{scalar::sqrt(x.s)};
+            if (f == "abs") return PyScalarExpr{scalar::abs(x.s)};
+            if (f == "tanh") return PyScalarExpr{scalar::tanh(x.s)};
+            if (f == "pow") return PyScalarExpr{scalar::pow(x.s, p)};
+            throw py::value_error("unknown scalar function " + f);
+        })
+        .def("name", [](const PyScalarExpr& x) { return x.s.name(); })
+        .def("is_constant", [](const PyScalarExpr& x) { return x.s.is_constant(); });
+
+    py::class_<PyFunctional>(m, "ComposedFunctional")
+        .def(py::init([](const PyScalarExpr& e, const std::vector<PyExpr>& args, const std::string& name) {
+            std::vector<Expr> a;
+            for (const auto& x : args) a.push_back(x.e);
+            return PyFunctional{ComposedFunctional::create(e.s, a, name)};
+        }))
+        .def("num_arguments", [](const PyFunctional& F) { return F.p->num_arguments(); })
+        .def("domains", [](const PyFunctional& F) { return PyMultiSpace{F.p->domains()}; })
+        .def("value", [](const PyFunctional& F, const std::vector<PyForm>& x) { return F.p->value(form_ptrs(x)); })
+        .def("value_multi", [](const PyFunctional& F, const PyMultiForm& x) { return F.p->value(*x.p); })
+        .def("value_and_gradient", [](const PyFunctional& F, const std::vector<PyForm>& x,
+                                      const std::vector<std::optional<PyForm>>& g, const std::string& kind) {
+            std::vector<Form*> gp;
+            for (const auto& f : g) gp.push_back(f ? f->p.get() : nullptr);
+            return F.p->value_and_gradient(form_ptrs(x), gp, linearization(kind));
+        })
+        .def("value_and_gradient_multi", [](const PyFunctional& F, const PyMultiForm& x, PyMultiForm& g, const std::string& kind) {
+            return F.p->value_and_gradient(*x.p, *g.p, linearization(kind));
+        })
+        .def("covector", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<std::optional<PyForm>>& c,
+                            const std::string& kind) {
+            std::vector<Form*> cp;
+            for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
+            return F.p->covector(form_ptrs(x), cp, linearization(kind));
+        })
+        .def("has_exact_gradient", [](const PyFunctional& F) { return F.p->has_exact_gradient(); })
+        .def("check_gradient", [](const PyFunctional& F, const PyForm& x, const PyForm& v, Real h0, int n) {
+            return F.p->check_gradient(*x.p, *v.p, h0, n);
+        })
+        .def("check_gradient_multi", [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v, Real h0, int n) {
+            return F.p->check_gradient(*x.p, *v.p, h0, n);
+        })
+        .def("name", [](const PyFunctional& F) { return F.p->name(); });
 
     // Linear problems and solvers.
     py::class_<PyNullSpace>(m, "NullSpace")
