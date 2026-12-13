@@ -39,6 +39,7 @@ struct ExprNode {
     NonlinearPtr nonlinear;
     std::shared_ptr<const PointwiseBinaryMap> binary;
     PointwiseBinary binop = PointwiseBinary::Add;
+    bool on_values = false; // Pointwise: a value-wise operation (valuewise::)
     // Combination: sum of coeffs[i] * inputs[i]
     std::vector<Scalar> coeffs;
     // Fused: a chain of pointwise operations of the inputs, in one kernel
@@ -89,29 +90,67 @@ Expr combination(std::vector<Scalar> coeffs, std::vector<Expr> inputs, std::stri
     return make(std::move(n));
 }
 
-Expr binary(PointwiseBinary op, const Expr& a, const Expr& b, const char* name)
+Expr binary(PointwiseBinary op, const Expr& a, const Expr& b, const char* name, bool on_values = false)
 {
     require(a, name);
     require(b, name);
     if (!a.space()->same_type_as(*b.space()))
-        throw TypeError(std::string("pointwise ") + name + " of a " + to_string(a.space()->type()) + " and a " +
-                        to_string(b.space()->type()));
+        throw TypeError(std::string(on_values ? "value-wise " : "pointwise ") + name + " of a " +
+                        to_string(a.space()->type()) + " and a " + to_string(b.space()->type()));
     ExprNode n;
     n.kind = NodeKind::Pointwise;
     n.space = a.space();
-    n.binary = PointwiseBinaryMap::create(a.space(), op);
+    n.binary = on_values ? PointwiseBinaryMap::on_values(a.space(), op) : PointwiseBinaryMap::create(a.space(), op);
     n.binop = op;
+    n.on_values = on_values;
     n.inputs = {a.node(), b.node()};
-    n.name = name;
+    n.name = on_values ? std::string("valuewise::") + name : std::string(name);
     return make(std::move(n));
 }
 
 Expr unary(const Expr& x, PointwiseFunction f) { return (*PointwiseMap::create(require(x, "pointwise")->space, f))(x); }
 
+Expr unary_values(const Expr& x, PointwiseFunction f)
+{
+    return (*PointwiseMap::on_values(require(x, "values")->space, f))(x);
+}
+
 Expr constant_of(const SpacePtr& space, Scalar c)
 {
     return Expr::constant(pointwise::constant(space, c), std::to_string(c));
 }
+
+Expr values_constant_of(const SpacePtr& space, Scalar c)
+{
+    return Expr::constant(valuewise::constant(space, c), std::to_string(c));
+}
+
+// The arithmetic of derivative expressions: density-wise (pointwise::,
+// operators) for pointwise nodes, value-wise (valuewise::) for value-wise ones.
+struct Arith {
+    bool on_values = false;
+    [[nodiscard]] Expr mul(const Expr& a, const Expr& b) const
+    {
+        return on_values ? binary(PointwiseBinary::Multiply, a, b, "multiply", true) : a * b;
+    }
+    [[nodiscard]] Expr div(const Expr& a, const Expr& b) const
+    {
+        return on_values ? binary(PointwiseBinary::Divide, a, b, "divide", true) : a / b;
+    }
+    [[nodiscard]] Expr cst(const SpacePtr& V, Scalar c) const
+    {
+        return on_values ? values_constant_of(V, c) : constant_of(V, c);
+    }
+    [[nodiscard]] Expr fn(const Expr& x, PointwiseFunction f) const
+    {
+        return on_values ? unary_values(x, f) : unary(x, f);
+    }
+    [[nodiscard]] Expr pow(const Expr& x, Real p) const
+    {
+        const SpacePtr& V = require(x, "pow")->space;
+        return on_values ? (*PointwiseMap::power_on_values(V, p))(x) : (*PointwiseMap::power(V, p))(x);
+    }
+};
 
 } // namespace
 
@@ -264,6 +303,33 @@ Expr min(const Expr& x, const Expr& y) { return binary(PointwiseBinary::Min, x, 
 Expr max(const Expr& x, const Expr& y) { return binary(PointwiseBinary::Max, x, y, "max"); }
 } // namespace pointwise
 
+namespace valuewise {
+Expr exp(const Expr& x) { return unary_values(x, PointwiseFunction::Exp); }
+Expr log(const Expr& x) { return unary_values(x, PointwiseFunction::Log); }
+Expr sqrt(const Expr& x) { return unary_values(x, PointwiseFunction::Sqrt); }
+Expr sin(const Expr& x) { return unary_values(x, PointwiseFunction::Sin); }
+Expr cos(const Expr& x) { return unary_values(x, PointwiseFunction::Cos); }
+Expr tan(const Expr& x) { return unary_values(x, PointwiseFunction::Tan); }
+Expr asin(const Expr& x) { return unary_values(x, PointwiseFunction::Asin); }
+Expr acos(const Expr& x) { return unary_values(x, PointwiseFunction::Acos); }
+Expr atan(const Expr& x) { return unary_values(x, PointwiseFunction::Atan); }
+Expr sinh(const Expr& x) { return unary_values(x, PointwiseFunction::Sinh); }
+Expr cosh(const Expr& x) { return unary_values(x, PointwiseFunction::Cosh); }
+Expr tanh(const Expr& x) { return unary_values(x, PointwiseFunction::Tanh); }
+Expr abs(const Expr& x) { return unary_values(x, PointwiseFunction::Abs); }
+Expr pow(const Expr& x, Real p) { return Arith{true}.pow(x, p); }
+Expr pow(const Expr& x, const Expr& y) { return binary(PointwiseBinary::Power, x, y, "pow", true); }
+Expr multiply(const Expr& x, const Expr& y) { return binary(PointwiseBinary::Multiply, x, y, "multiply", true); }
+Expr divide(const Expr& x, const Expr& y) { return binary(PointwiseBinary::Divide, x, y, "divide", true); }
+Expr divide(Scalar c, const Expr& x) { return divide(values_constant_of(x.space(), c), x); }
+Expr atan2(const Expr& y, const Expr& x) { return binary(PointwiseBinary::Atan2, y, x, "atan2", true); }
+Expr min(const Expr& x, const Expr& y) { return binary(PointwiseBinary::Min, x, y, "min", true); }
+Expr min(const Expr& x, Scalar c) { return min(x, values_constant_of(x.space(), c)); }
+Expr max(const Expr& x, const Expr& y) { return binary(PointwiseBinary::Max, x, y, "max", true); }
+Expr max(const Expr& x, Scalar c) { return max(x, values_constant_of(x.space(), c)); }
+Expr plus(const Expr& x, Scalar c) { return x + values_constant_of(x.space(), c); }
+} // namespace valuewise
+
 // ---------------------------------------------------------------- graph
 
 namespace {
@@ -328,22 +394,33 @@ bool pointwise_space(const SpacePtr& V)
     return k == 0 || k == V->manifold().dimension();
 }
 
-// Whether a node can join a fused chain: a built-in pointwise operation or
-// a linear combination on a space with pointwise values, without a
-// linearization rule of its own.
-bool fusable(const ExprNode& n)
+// How a node joins a fused chain: a linear combination (any domain space;
+// of other degrees than 0 and n only inside a value-wise chain) fits every
+// chain; a built-in pointwise operation acts on
+// densities (0-forms and n-forms), a value-wise one on values (any degree),
+// and a chain holds one of the two kinds. Nodes with a linearization rule
+// of their own stay out.
+enum class FuseMode { None, Linear, Density, Values };
+
+FuseMode fuse_mode(const ExprNode& n)
 {
-    if (n.rule || !pointwise_space(n.space)) return false;
+    if (n.rule || !n.space || n.space->is_boundary()) return FuseMode::None;
     switch (n.kind) {
+    case NodeKind::Combination: return FuseMode::Linear;
     case NodeKind::Pointwise:
-    case NodeKind::Combination: return true;
+        if (n.on_values) return FuseMode::Values;
+        return pointwise_space(n.space) ? FuseMode::Density : FuseMode::None;
     case NodeKind::Nonlinear: {
         const auto* p = dynamic_cast<const PointwiseMap*>(n.nonlinear.get());
-        return p && p->builtin() != -1;
+        if (!p || p->builtin() == -1) return FuseMode::None;
+        if (p->is_on_values()) return FuseMode::Values;
+        return pointwise_space(n.space) ? FuseMode::Density : FuseMode::None;
     }
-    default: return false;
+    default: return FuseMode::None;
     }
 }
+
+bool fusable(const ExprNode& n) { return fuse_mode(n) != FuseMode::None; }
 
 // Replaces every chain of fusable nodes, whose inner nodes have one
 // consumer and are not outputs, by one Fused node: one kernel instead of a
@@ -393,14 +470,23 @@ private:
         return std::make_shared<const ExprNode>(std::move(copy));
     }
 
-    bool absorbed(const NodePtr& root, const NodePtr& c) const
+    struct Tape;
+
+    // Whether c joins the chain of root; a density or value-wise node fixes
+    // the kind of the chain.
+    bool absorbed(const NodePtr& root, const NodePtr& c, Tape& t) const
     {
-        if (!fusable(*c) || outputs_.count(c.get()) || !c->space->same_type_as(*root->space)) return false;
+        const FuseMode m = fuse_mode(*c);
+        if (m == FuseMode::None || outputs_.count(c.get()) || !c->space->same_type_as(*root->space)) return false;
+        if (m != FuseMode::Linear && t.mode != FuseMode::Linear && m != t.mode) return false;
         auto it = uses_.find(c.get());
-        return it != uses_.end() && it->second == 1;
+        if (it == uses_.end() || it->second != 1) return false;
+        if (m != FuseMode::Linear) t.mode = m;
+        return true;
     }
 
     struct Tape {
+        FuseMode mode = FuseMode::Linear;
         std::vector<detail::FusedInstruction> code;
         std::vector<const ExprNode*> leaves;
         std::vector<NodePtr> leaf_nodes;
@@ -429,7 +515,7 @@ private:
     int emit(const NodePtr& root, const NodePtr& n, bool is_root, Tape& t)
     {
         using I = detail::FusedInstruction;
-        if (!is_root && !absorbed(root, n)) {
+        if (!is_root && !absorbed(root, n, t)) {
             int k = 0;
             while (k < static_cast<int>(t.leaves.size()) && t.leaves[static_cast<std::size_t>(k)] != n.get()) ++k;
             if (k == static_cast<int>(t.leaves.size())) {
@@ -475,11 +561,14 @@ private:
     NodePtr fuse(const NodePtr& root)
     {
         Tape t;
+        t.mode = fuse_mode(*root);
         inner_ = 0;
         const int result = emit(root, root, true, t);
         if (inner_ < 2 || t.overflow || t.peak > detail::fused_max_registers ||
             static_cast<int>(t.leaves.size()) > detail::fused_max_leaves)
             return nullptr;
+        // Linear combinations of other degrees fuse only into value-wise chains.
+        if (t.mode == FuseMode::Linear && !pointwise_space(root->space)) return nullptr;
         ExprNode n;
         n.kind = NodeKind::Fused;
         n.space = root->space;
@@ -487,7 +576,7 @@ private:
         for (const auto& leaf : t.leaf_nodes) n.inputs.push_back(rewrite(leaf));
         n.fused = std::make_shared<const detail::FusedKernel>(root->space, std::move(t.code),
                                                               static_cast<int>(t.leaves.size()), t.peak, result,
-                                                              n.name);
+                                                              n.name, t.mode == FuseMode::Values);
         return std::make_shared<const ExprNode>(std::move(n));
     }
 
@@ -1975,26 +2064,29 @@ private:
 Expr pointwise_derivative(const PointwiseMap& f, const Expr& x, const Expr& y)
 {
     using F = PointwiseFunction;
+    const Arith a{f.is_on_values()};
+    const SpacePtr& V = x.space();
     if (f.builtin() == -2) {
         const Real p = f.exponent();
-        if (p == Real(1)) return constant_of(x.space(), 1);
+        if (p == Real(1)) return a.cst(V, 1);
         if (p == Real(2)) return 2.0 * x;
-        return p * pointwise::pow(x, p - 1);
+        return p * a.pow(x, p - 1);
     }
     if (f.builtin() < 0) return {};
+    auto one_minus_square = [&](const Expr& u) { return a.cst(V, 1) - a.mul(u, u); };
     switch (static_cast<F>(f.builtin())) {
     case F::Exp: return y;
-    case F::Log: return 1.0 / x;
-    case F::Sqrt: return 0.5 / y;
-    case F::Sin: return pointwise::cos(x);
-    case F::Cos: return -pointwise::sin(x);
-    case F::Tan: return 1.0 + y * y;
-    case F::Asin: return pointwise::pow(1.0 - x * x, -0.5);
-    case F::Acos: return -pointwise::pow(1.0 - x * x, -0.5);
-    case F::Atan: return 1.0 / (1.0 + x * x);
-    case F::Sinh: return pointwise::cosh(x);
-    case F::Cosh: return pointwise::sinh(x);
-    case F::Tanh: return 1.0 - y * y;
+    case F::Log: return a.div(a.cst(V, 1), x);
+    case F::Sqrt: return a.div(a.cst(V, 0.5), y);
+    case F::Sin: return a.fn(x, F::Cos);
+    case F::Cos: return -a.fn(x, F::Sin);
+    case F::Tan: return a.cst(V, 1) + a.mul(y, y);
+    case F::Asin: return a.pow(one_minus_square(x), -0.5);
+    case F::Acos: return -a.pow(one_minus_square(x), -0.5);
+    case F::Atan: return a.div(a.cst(V, 1), a.cst(V, 1) + a.mul(x, x));
+    case F::Sinh: return a.fn(x, F::Cosh);
+    case F::Cosh: return a.fn(x, F::Sinh);
+    case F::Tanh: return one_minus_square(y);
     case F::Abs: return {};
     }
     return {};
@@ -2010,19 +2102,21 @@ Expr local_term(const NodePtr& n, int s, bool exact, const Expr& v, bool transpo
     switch (n->kind) {
     case NodeKind::Linear: return transpose ? (*declib::transpose(n->linear))(v) : (*n->linear)(v);
     case NodeKind::Combination: return n->coeffs[su] * v;
-    case NodeKind::Pointwise:
+    case NodeKind::Pointwise: {
+        const Arith a{n->on_values};
         switch (n->binop) {
         case PointwiseBinary::Add: return v;
         case PointwiseBinary::Subtract: return s == 0 ? v : -v;
-        case PointwiseBinary::Multiply: return v * in(s == 0 ? 1 : 0);
-        case PointwiseBinary::Divide: return s == 0 ? v / in(1) : -((y / in(1)) * v);
+        case PointwiseBinary::Multiply: return a.mul(v, in(s == 0 ? 1 : 0));
+        case PointwiseBinary::Divide: return s == 0 ? a.div(v, in(1)) : -a.mul(a.div(y, in(1)), v);
         default: break;
         }
         break;
+    }
     case NodeKind::Nonlinear:
         if (exact)
             if (const auto* f = dynamic_cast<const PointwiseMap*>(n->nonlinear.get()))
-                if (Expr d = pointwise_derivative(*f, in(0), y)) return d * v;
+                if (Expr d = pointwise_derivative(*f, in(0), y)) return Arith{f->is_on_values()}.mul(d, v);
         break;
     case NodeKind::Bilinear:
         if (!transpose && exact && exactly_bilinear(*n)) return s == 0 ? (*n->bilinear)(v, in(1)) : (*n->bilinear)(in(0), v);

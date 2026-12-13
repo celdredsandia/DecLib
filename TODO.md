@@ -812,6 +812,22 @@ Done when: WENO5 measures fifth order for every degree in
   `ComposedOperator::apply_jacobian_transpose` does); keeping one per
   functional and kind would save its allocations in optimization loops.
 
+## Value-wise operations
+
+- Value-wise maps take the built-in functions only; a user functor on
+  values (`PointwiseMap::create` with `on_values`) and Python callables on
+  values are not offered yet.
+- `layout_identity` checks sizes, not geometry: two spaces of equal sizes
+  whose cells are numbered differently pass. A check that the cells
+  correspond (the dual face of each primal edge) would need the stag
+  layouts of both spaces.
+- The fixed-weight operator of a bilinear transpose (`transpose_left(B)
+  ->fix_right(w)`) assembles by coloring: its pattern comes from two
+  operators of B at positive probes, and one application per color fills
+  it. That is one application per color, not per column, but still several
+  dozen applications for a wedge; wedges could assemble it directly from
+  their stencils.
+
 ## Boundary data in graphs
 
 - Boundary data are not degrees of freedom: `with_exterior_values` and

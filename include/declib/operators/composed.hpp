@@ -42,6 +42,7 @@ struct ExprNode;
  * | `(*F)(x)` for a NonlinearOperator | \f$F(x)\f$ |
  * | `x + y`, `x - y`, `-x`, `2.0 * x`, `x / 2.0` | linear combinations (any degree) |
  * | `x * y`, `x / y`, `x + 1.0`, `pointwise::exp(x)`, ... | pointwise operations (0-forms and n-forms, see PointwiseMap) |
+ * | `valuewise::multiply(x, y)`, `valuewise::exp(x)`, ... | value-wise operations (any degree, see PointwiseMap::on_values()) |
  *
  * Every node knows the space of its value and checks the spaces of its
  * inputs when it is built, throwing TypeError there. Using the same Expr
@@ -156,6 +157,34 @@ namespace pointwise {
 [[nodiscard]] Expr min(const Expr& x, const Expr& y);   ///< Node \f$\min(x, y)\f$.
 [[nodiscard]] Expr max(const Expr& x, const Expr& y);   ///< Node \f$\max(x, y)\f$.
 } // namespace pointwise
+
+/// Value-wise nodes on forms of any degree (see PointwiseMap::on_values()).
+namespace valuewise {
+[[nodiscard]] Expr exp(const Expr& x);                     ///< Node \f$e^{x_i}\f$.
+[[nodiscard]] Expr log(const Expr& x);                     ///< Node \f$\log x_i\f$.
+[[nodiscard]] Expr sqrt(const Expr& x);                    ///< Node \f$\sqrt{x_i}\f$.
+[[nodiscard]] Expr sin(const Expr& x);                     ///< Node \f$\sin x_i\f$.
+[[nodiscard]] Expr cos(const Expr& x);                     ///< Node \f$\cos x_i\f$.
+[[nodiscard]] Expr tan(const Expr& x);                     ///< Node \f$\tan x_i\f$.
+[[nodiscard]] Expr asin(const Expr& x);                    ///< Node \f$\arcsin x_i\f$.
+[[nodiscard]] Expr acos(const Expr& x);                    ///< Node \f$\arccos x_i\f$.
+[[nodiscard]] Expr atan(const Expr& x);                    ///< Node \f$\arctan x_i\f$.
+[[nodiscard]] Expr sinh(const Expr& x);                    ///< Node \f$\sinh x_i\f$.
+[[nodiscard]] Expr cosh(const Expr& x);                    ///< Node \f$\cosh x_i\f$.
+[[nodiscard]] Expr tanh(const Expr& x);                    ///< Node \f$\tanh x_i\f$.
+[[nodiscard]] Expr abs(const Expr& x);                     ///< Node \f$|x_i|\f$.
+[[nodiscard]] Expr pow(const Expr& x, Real p);             ///< Node \f$x_i^p\f$.
+[[nodiscard]] Expr pow(const Expr& x, const Expr& y);      ///< Node \f$x_i^{y_i}\f$.
+[[nodiscard]] Expr multiply(const Expr& x, const Expr& y); ///< Node \f$x_i y_i\f$.
+[[nodiscard]] Expr divide(const Expr& x, const Expr& y);   ///< Node \f$x_i / y_i\f$.
+[[nodiscard]] Expr divide(Scalar c, const Expr& x);        ///< Node \f$c / x_i\f$.
+[[nodiscard]] Expr atan2(const Expr& y, const Expr& x);    ///< Node \f$\operatorname{atan2}(y_i, x_i)\f$.
+[[nodiscard]] Expr min(const Expr& x, const Expr& y);      ///< Node \f$\min(x_i, y_i)\f$.
+[[nodiscard]] Expr min(const Expr& x, Scalar c);           ///< Node \f$\min(x_i, c)\f$.
+[[nodiscard]] Expr max(const Expr& x, const Expr& y);      ///< Node \f$\max(x_i, y_i)\f$.
+[[nodiscard]] Expr max(const Expr& x, Scalar c);           ///< Node \f$\max(x_i, c)\f$.
+[[nodiscard]] Expr plus(const Expr& x, Scalar c);          ///< Node \f$x_i + c\f$.
+} // namespace valuewise
 
 /**
  * @brief An operator of several forms, \f$y = G(x_0, \dots, x_{m-1})\f$,

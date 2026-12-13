@@ -25,6 +25,7 @@ Package
    forms
    operators
    pointwise
+   valuewise
    composed
    solvers
    io

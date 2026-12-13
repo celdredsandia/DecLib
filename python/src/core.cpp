@@ -1433,6 +1433,7 @@ PYBIND11_MODULE(_core, m)
     m.def("scale", [](Scalar a, const PyOp& A) { return PyOp{a * A.p}; });
     m.def("transpose", [](const PyOp& A) { return PyOp{transpose(A.p)}; });
     m.def("identity", [](const PySpace& s) { return PyOp{identity(s.p)}; });
+    m.def("layout_identity", [](const PySpace& from, const PySpace& to) { return PyOp{layout_identity(from.p, to.p)}; });
     m.def("inverse", [](const PyOp& A, Real rtol, const std::string& prefix) {
         return PyOp{inverse(A.p, KSPOptions{prefix, rtol, nullptr})};
     });
@@ -1570,6 +1571,14 @@ PYBIND11_MODULE(_core, m)
             return new_form(as_interior(B).linearization_lift(*X.p, *a.p));
         })
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
+        .def("transpose_left", [](const PyBilinear& B) {
+            return PyBilinear{transpose_left(B.p), B.carrier, B.reference, B.reference_carrier, B.face_values};
+        })
+        .def("transpose_right", [](const PyBilinear& B) {
+            return PyBilinear{transpose_right(B.p), B.carrier, B.reference, B.reference_carrier, B.face_values};
+        })
+        .def("is_linear_in_left", [](const PyBilinear& B) { return B.p->is_linear_in_left(); })
+        .def("is_linear_in_right", [](const PyBilinear& B) { return B.p->is_linear_in_right(); })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
     m.def(
@@ -1910,6 +1919,7 @@ PYBIND11_MODULE(_core, m)
     m.def("diagonal", [](const PyForm& d) { return PyOp{diagonal(d.p->copy())}; });
     m.def("cell_measures", [](const PySpace& V) { return new_form(pointwise::cell_measures(V.p)); });
     m.def("pointwise_constant", [](const PySpace& V, Scalar c) { return new_form(pointwise::constant(V.p, c)); });
+    m.def("valuewise_constant", [](const PySpace& V, Scalar c) { return new_form(valuewise::constant(V.p, c)); });
     m.def("form_add", [](const PyForm& x, const PyForm& y) { return new_form(*x.p + *y.p); });
     m.def("form_subtract", [](const PyForm& x, const PyForm& y) { return new_form(*x.p - *y.p); });
     m.def("form_scale", [](Scalar a, const PyForm& x) { return new_form(a * *x.p); });
@@ -1919,6 +1929,13 @@ PYBIND11_MODULE(_core, m)
             return PyPointwise{PointwiseMap::create(V.p, pointwise_function(f))};
         }))
         .def_static("power", [](const PySpace& V, Real p) { return PyPointwise{PointwiseMap::power(V.p, p)}; })
+        .def_static("on_values", [](const PySpace& V, const std::string& f) {
+            return PyPointwise{PointwiseMap::on_values(V.p, pointwise_function(f))};
+        })
+        .def_static("power_on_values", [](const PySpace& V, Real p) {
+            return PyPointwise{PointwiseMap::power_on_values(V.p, p)};
+        })
+        .def("is_on_values", [](const PyPointwise& F) { return F.p->is_on_values(); })
         .def("apply", [](const PyPointwise& F, const PyForm& x, PyForm& y) { F.p->apply(*x.p, *y.p); })
         .def("jacobian", [](const PyPointwise& F, const PyForm& x) { return keep(F.p->jacobian(*x.p), {x.p}); })
         .def("apply_jacobian", [](const PyPointwise& F, const PyForm& x, const PyForm& v, PyForm& y) {
@@ -1933,6 +1950,10 @@ PYBIND11_MODULE(_core, m)
         .def(py::init([](const PySpace& V, const std::string& op) {
             return PyPointwiseBinary{PointwiseBinaryMap::create(V.p, pointwise_binary(op))};
         }))
+        .def_static("on_values", [](const PySpace& V, const std::string& op) {
+            return PyPointwiseBinary{PointwiseBinaryMap::on_values(V.p, pointwise_binary(op))};
+        })
+        .def("is_on_values", [](const PyPointwiseBinary& G) { return G.p->is_on_values(); })
         .def("apply", [](const PyPointwiseBinary& G, const PyForm& x, const PyForm& y, PyForm& z) {
             G.p->apply(*x.p, *y.p, *z.p);
         })
@@ -1984,6 +2005,23 @@ PYBIND11_MODULE(_core, m)
             case PointwiseBinary::Max: return PyExpr{pointwise::max(x.e, y.e)};
             case PointwiseBinary::Multiply: return PyExpr{x.e * y.e};
             case PointwiseBinary::Divide: return PyExpr{x.e / y.e};
+            case PointwiseBinary::Add: return PyExpr{x.e + y.e};
+            case PointwiseBinary::Subtract: return PyExpr{x.e - y.e};
+            }
+            throw py::value_error("unknown operation " + op);
+        })
+        .def_static("valuewise_unary", [](const std::string& f, const PyExpr& x) {
+            return PyExpr{(*PointwiseMap::on_values(x.e.space(), pointwise_function(f)))(x.e)};
+        })
+        .def_static("valuewise_power", [](const PyExpr& x, Real p) { return PyExpr{valuewise::pow(x.e, p)}; })
+        .def_static("valuewise_binary", [](const std::string& op, const PyExpr& x, const PyExpr& y) {
+            switch (pointwise_binary(op)) {
+            case PointwiseBinary::Power: return PyExpr{valuewise::pow(x.e, y.e)};
+            case PointwiseBinary::Atan2: return PyExpr{valuewise::atan2(x.e, y.e)};
+            case PointwiseBinary::Min: return PyExpr{valuewise::min(x.e, y.e)};
+            case PointwiseBinary::Max: return PyExpr{valuewise::max(x.e, y.e)};
+            case PointwiseBinary::Multiply: return PyExpr{valuewise::multiply(x.e, y.e)};
+            case PointwiseBinary::Divide: return PyExpr{valuewise::divide(x.e, y.e)};
             case PointwiseBinary::Add: return PyExpr{x.e + y.e};
             case PointwiseBinary::Subtract: return PyExpr{x.e - y.e};
             }

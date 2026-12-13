@@ -126,13 +126,16 @@ try:
         set_natural_values,
         identity,
         inverse,
+        layout_identity,
         lie_derivative,
         mass,
         reconstruct_proxy,
         star_reduction,
+        transpose_left,
+        transpose_right,
     )
     from declib.topology import Boundary, CellSet, StagTopology
-    from declib import pointwise, solvers
+    from declib import pointwise, solvers, valuewise
     from declib.composed import (
         ComposedFunctional,
         ComposedOperator,
@@ -325,6 +328,7 @@ __all__ = [
     "set_natural_values",
     "identity",
     "inverse",
+    "layout_identity",
     "lie_derivative",
     "mass",
     "pointwise",
@@ -332,4 +336,7 @@ __all__ = [
     "schur_complement",
     "solvers",
     "star_reduction",
+    "transpose_left",
+    "transpose_right",
+    "valuewise",
 ]

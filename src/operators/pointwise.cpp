@@ -180,8 +180,12 @@ const char* binary_name(PointwiseBinary op)
 
 // Checks that pointwise values make sense on V and returns its measures,
 // kept by the space (null for 0-forms).
-Vec measures_for(const SpacePtr& V, const std::string& who)
+Vec measures_for(const SpacePtr& V, const std::string& who, bool on_values = false)
 {
+    if (on_values) {
+        if (!V) throw Error(who + ": null space");
+        return nullptr;
+    }
     if (!V) throw Error(who + ": null space");
     if (V->is_boundary()) throw TypeError(who + ": acts on forms of the domain, got a space on the boundary");
     const int k = V->type().degree;
@@ -406,9 +410,9 @@ struct FusedFunctor {
 namespace detail {
 
 FusedKernel::FusedKernel(SpacePtr space, std::vector<FusedInstruction> tape, int leaves, int registers, int result,
-                         std::string name)
-    : space_(std::move(space)), tape_(std::move(tape)), leaves_(leaves), registers_(registers), result_(result),
-      name_(std::move(name))
+                         std::string name, bool on_values)
+    : space_(std::move(space)), on_values_(on_values), tape_(std::move(tape)), leaves_(leaves),
+      registers_(registers), result_(result), name_(std::move(name))
 {
     if (static_cast<int>(tape_.size()) > fused_max_instructions || leaves_ > fused_max_leaves ||
         registers_ > fused_max_registers)
@@ -420,7 +424,7 @@ FusedKernel::FusedKernel(SpacePtr space, std::vector<FusedInstruction> tape, int
     for (const auto& t : tape_)
         linear = linear && (t.op == FusedInstruction::Leaf || t.op == FusedInstruction::Scale ||
                             t.op == FusedInstruction::AddScaled);
-    measures_ = linear ? nullptr : measures_for(space_, "fused " + name_);
+    measures_ = linear ? nullptr : measures_for(space_, "fused " + name_, on_values_);
 }
 
 void FusedKernel::run(const std::vector<Vec>& leaves, Vec out, int which) const
@@ -465,21 +469,25 @@ void FusedKernel::run(const std::vector<Vec>& leaves, Vec out, int which) const
 
 // ---------------------------------------------------------------- PointwiseMap
 
-PointwiseMap::PointwiseMap(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name)
-    : space_(std::move(space)), kernel_(std::move(kernel)), name_(std::move(name))
+PointwiseMap::PointwiseMap(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name,
+                           bool on_values)
+    : values_(on_values), space_(std::move(space)), kernel_(std::move(kernel)), name_(std::move(name))
 {
-    measures_ = measures_for(space_, "PointwiseMap(" + name_ + ")");
+    measures_ = measures_for(space_, "PointwiseMap(" + name_ + ")", values_);
 }
 
 std::shared_ptr<const PointwiseMap> PointwiseMap::from_kernel(SpacePtr space,
                                                               std::shared_ptr<const detail::PointwiseKernel> kernel,
-                                                              std::string name)
+                                                              std::string name, bool on_values)
 {
     if (!kernel) throw Error("PointwiseMap::create: null kernel");
-    return std::shared_ptr<const PointwiseMap>(new PointwiseMap(std::move(space), std::move(kernel), std::move(name)));
+    return std::shared_ptr<const PointwiseMap>(
+        new PointwiseMap(std::move(space), std::move(kernel), std::move(name), on_values));
 }
 
-std::shared_ptr<const PointwiseMap> PointwiseMap::create(SpacePtr space, PointwiseFunction f)
+namespace {
+
+std::shared_ptr<const detail::PointwiseKernel> builtin_kernel(PointwiseFunction f)
 {
     std::shared_ptr<const detail::PointwiseKernel> k;
     switch (f) {
@@ -498,7 +506,22 @@ std::shared_ptr<const PointwiseMap> PointwiseMap::create(SpacePtr space, Pointwi
     case PointwiseFunction::Abs: k = unary<AbsF, AbsD>(); break;
     }
     if (!k) throw Error("PointwiseMap::create: unknown function");
-    std::shared_ptr<PointwiseMap> m(new PointwiseMap(std::move(space), std::move(k), function_name(f)));
+    return k;
+}
+
+} // namespace
+
+std::shared_ptr<const PointwiseMap> PointwiseMap::create(SpacePtr space, PointwiseFunction f)
+{
+    std::shared_ptr<PointwiseMap> m(new PointwiseMap(std::move(space), builtin_kernel(f), function_name(f), false));
+    m->builtin_ = static_cast<int>(f);
+    return m;
+}
+
+std::shared_ptr<const PointwiseMap> PointwiseMap::on_values(SpacePtr space, PointwiseFunction f)
+{
+    std::shared_ptr<PointwiseMap> m(
+        new PointwiseMap(std::move(space), builtin_kernel(f), std::string("valuewise::") + function_name(f), true));
     m->builtin_ = static_cast<int>(f);
     return m;
 }
@@ -506,7 +529,16 @@ std::shared_ptr<const PointwiseMap> PointwiseMap::create(SpacePtr space, Pointwi
 std::shared_ptr<const PointwiseMap> PointwiseMap::power(SpacePtr space, Real p)
 {
     std::shared_ptr<PointwiseMap> m(new PointwiseMap(std::move(space), unary<PowF, PowD>(PowF{p}, PowD{p}),
-                                                     "pow(" + std::to_string(p) + ")"));
+                                                     "pow(" + std::to_string(p) + ")", false));
+    m->builtin_ = -2;
+    m->exponent_ = p;
+    return m;
+}
+
+std::shared_ptr<const PointwiseMap> PointwiseMap::power_on_values(SpacePtr space, Real p)
+{
+    std::shared_ptr<PointwiseMap> m(new PointwiseMap(std::move(space), unary<PowF, PowD>(PowF{p}, PowD{p}),
+                                                     "valuewise::pow(" + std::to_string(p) + ")", true));
     m->builtin_ = -2;
     m->exponent_ = p;
     return m;
@@ -550,22 +582,24 @@ void PointwiseMap::apply_jacobian_transpose(const Form& x, const Form& w, Form& 
 // ---------------------------------------------------------------- PointwiseBinaryMap
 
 PointwiseBinaryMap::PointwiseBinaryMap(SpacePtr space, std::shared_ptr<const detail::PointwiseBinaryKernel> kernel,
-                                       std::string name)
-    : space_(std::move(space)), kernel_(std::move(kernel)), name_(std::move(name))
+                                       std::string name, bool on_values)
+    : space_(std::move(space)), values_(on_values), kernel_(std::move(kernel)), name_(std::move(name))
 {
-    measures_ = measures_for(space_, "PointwiseBinaryMap(" + name_ + ")");
+    measures_ = measures_for(space_, "PointwiseBinaryMap(" + name_ + ")", values_);
 }
 
 std::shared_ptr<const PointwiseBinaryMap>
 PointwiseBinaryMap::from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseBinaryKernel> kernel,
-                                std::string name)
+                                std::string name, bool on_values)
 {
     if (!kernel) throw Error("PointwiseBinaryMap::create: null kernel");
     return std::shared_ptr<const PointwiseBinaryMap>(
-        new PointwiseBinaryMap(std::move(space), std::move(kernel), std::move(name)));
+        new PointwiseBinaryMap(std::move(space), std::move(kernel), std::move(name), on_values));
 }
 
-std::shared_ptr<const PointwiseBinaryMap> PointwiseBinaryMap::create(SpacePtr space, PointwiseBinary op)
+namespace {
+
+std::shared_ptr<const detail::PointwiseBinaryKernel> builtin_binary_kernel(PointwiseBinary op)
 {
     std::shared_ptr<const detail::PointwiseBinaryKernel> k;
     switch (op) {
@@ -579,7 +613,19 @@ std::shared_ptr<const PointwiseBinaryMap> PointwiseBinaryMap::create(SpacePtr sp
     case PointwiseBinary::Max: k = binary<MaxG_, MaxA_, MaxB_>(); break;
     }
     if (!k) throw Error("PointwiseBinaryMap::create: unknown operation");
-    return from_kernel(std::move(space), std::move(k), binary_name(op));
+    return k;
+}
+
+} // namespace
+
+std::shared_ptr<const PointwiseBinaryMap> PointwiseBinaryMap::create(SpacePtr space, PointwiseBinary op)
+{
+    return from_kernel(std::move(space), builtin_binary_kernel(op), binary_name(op));
+}
+
+std::shared_ptr<const PointwiseBinaryMap> PointwiseBinaryMap::on_values(SpacePtr space, PointwiseBinary op)
+{
+    return from_kernel(std::move(space), builtin_binary_kernel(op), std::string("valuewise::") + binary_name(op), true);
 }
 
 void PointwiseBinaryMap::check(const Form& f, const char* what) const { require_space(space_, f, name_, what); }
@@ -680,6 +726,55 @@ Form max(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary:
 Form max(const Form& x, Scalar c) { return binary_of(x, constant(x.space_ptr(), c), PointwiseBinary::Max); }
 
 } // namespace pointwise
+
+namespace valuewise {
+
+Form constant(SpacePtr space, Scalar c)
+{
+    if (!space) throw Error("valuewise::constant: null space");
+    Form m = space->zeros();
+    m.fill(c);
+    return m;
+}
+
+namespace {
+
+Form unary_of(const Form& x, PointwiseFunction f) { return (*PointwiseMap::on_values(x.space_ptr(), f))(x); }
+
+Form binary_of(const Form& x, const Form& y, PointwiseBinary op)
+{
+    return (*PointwiseBinaryMap::on_values(x.space_ptr(), op))(x, y);
+}
+
+} // namespace
+
+Form exp(const Form& x) { return unary_of(x, PointwiseFunction::Exp); }
+Form log(const Form& x) { return unary_of(x, PointwiseFunction::Log); }
+Form sqrt(const Form& x) { return unary_of(x, PointwiseFunction::Sqrt); }
+Form sin(const Form& x) { return unary_of(x, PointwiseFunction::Sin); }
+Form cos(const Form& x) { return unary_of(x, PointwiseFunction::Cos); }
+Form tan(const Form& x) { return unary_of(x, PointwiseFunction::Tan); }
+Form asin(const Form& x) { return unary_of(x, PointwiseFunction::Asin); }
+Form acos(const Form& x) { return unary_of(x, PointwiseFunction::Acos); }
+Form atan(const Form& x) { return unary_of(x, PointwiseFunction::Atan); }
+Form sinh(const Form& x) { return unary_of(x, PointwiseFunction::Sinh); }
+Form cosh(const Form& x) { return unary_of(x, PointwiseFunction::Cosh); }
+Form tanh(const Form& x) { return unary_of(x, PointwiseFunction::Tanh); }
+Form abs(const Form& x) { return unary_of(x, PointwiseFunction::Abs); }
+
+Form pow(const Form& x, Real p) { return (*PointwiseMap::power_on_values(x.space_ptr(), p))(x); }
+Form pow(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary::Power); }
+Form multiply(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary::Multiply); }
+Form divide(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary::Divide); }
+Form divide(Scalar c, const Form& x) { return binary_of(constant(x.space_ptr(), c), x, PointwiseBinary::Divide); }
+Form atan2(const Form& y, const Form& x) { return binary_of(y, x, PointwiseBinary::Atan2); }
+Form min(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary::Min); }
+Form min(const Form& x, Scalar c) { return binary_of(x, constant(x.space_ptr(), c), PointwiseBinary::Min); }
+Form max(const Form& x, const Form& y) { return binary_of(x, y, PointwiseBinary::Max); }
+Form max(const Form& x, Scalar c) { return binary_of(x, constant(x.space_ptr(), c), PointwiseBinary::Max); }
+Form plus(const Form& x, Scalar c) { return binary_of(x, constant(x.space_ptr(), c), PointwiseBinary::Add); }
+
+} // namespace valuewise
 
 // ---------------------------------------------------------------- arithmetic
 

@@ -284,6 +284,27 @@ TEST(GraphDerivatives, GradientExpressionsOfEveryScalarNode)
     EXPECT_EQ(zc.norm_max(), 0);
 }
 
+TEST(GraphDerivatives, GradientExpressionsAssemble)
+{
+    // The Jacobian of a gradient expression assembles directly (the
+    // pairing signs are a diagonal matrix), and gives the matrix that
+    // probing it column by column gives.
+    const auto M = grid(2, false);
+    const auto V1 = M->space(1, Orientation::Straight);
+    const Expr u = Expr::argument(V1, "u");
+    const auto star = HodgeStar::create(V1);
+    const auto F = ComposedFunctional::create(0.5 * pair(u, (*star)(u)) + sum_of(valuewise::exp(u)), {u});
+    const auto G = ComposedOperator::create(F->gradient_expression(0), {u});
+    const Form x = test::random_form(V1);
+    MultiForm xm(G->domains());
+    set(xm[0], x);
+    const MultiOpPtr J = G->jacobian(xm);
+    Mat a = J->assemble(MATAIJ), b = J->LinearOperator::assemble(MATAIJ);
+    EXPECT_LT(test::mat_diff_norm(a, b) / std::max<Real>(1, test::detail::mat_norm(b)), 1e-13);
+    MatDestroy(&a);
+    MatDestroy(&b);
+}
+
 TEST(GraphDerivatives, ScalarsScaleForms)
 {
     for (const bool periodic : {true, false}) {

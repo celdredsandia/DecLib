@@ -444,6 +444,36 @@ private:
     SpacePtr space_;
 };
 
+class LayoutIdentity final : public LinearOperator {
+public:
+    LayoutIdentity(SpacePtr from, SpacePtr to) : from_(std::move(from)), to_(std::move(to)) {}
+    const SpacePtr& domain() const noexcept override { return from_; }
+    const SpacePtr& range() const noexcept override { return to_; }
+    void apply(const Form& x, Form& y) const override { DECLIB_PETSC(VecCopy(x.global_vec(), y.global_vec())); }
+    void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
+    Mat assemble(MatType type) const override
+    {
+        const Form f = to_->zeros();
+        PetscInt lo, hi;
+        DECLIB_PETSC(VecGetOwnershipRange(f.global_vec(), &lo, &hi));
+        std::vector<PetscInt> idx(static_cast<std::size_t>(hi - lo));
+        for (PetscInt i = lo; i < hi; ++i) idx[static_cast<std::size_t>(i - lo)] = i;
+        std::vector<PetscScalar> ones(idx.size(), 1);
+        Mat A;
+        DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(f.global_vec())), &A));
+        DECLIB_PETSC(MatSetSizes(A, hi - lo, hi - lo, PETSC_DETERMINE, PETSC_DETERMINE));
+        DECLIB_PETSC(MatSetType(A, type));
+        DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(idx.size()), idx.data(), idx.data()));
+        DECLIB_PETSC(MatSetValuesCOO(A, ones.data(), INSERT_VALUES));
+        return A;
+    }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
+    std::string name() const override { return "layout identity"; }
+
+private:
+    SpacePtr from_, to_;
+};
+
 class Transposed final : public LinearOperator {
 public:
     explicit Transposed(OpPtr A) : A_(std::move(A)) {}
@@ -935,6 +965,24 @@ OpPtr identity(SpacePtr space)
 {
     if (!space) throw Error("identity: null space");
     return std::make_shared<const Identity>(std::move(space));
+}
+
+OpPtr layout_identity(SpacePtr from, SpacePtr to)
+{
+    if (!from || !to) throw Error("layout_identity: null space");
+    // Every rank decides alike: a local mismatch on one rank fails on all.
+    int differ = from->local_size() != to->local_size() ? 1 : 0;
+    {
+        const Form f = from->zeros();
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &differ, 1, MPI_INT, MPI_MAX,
+                                 PetscObjectComm(reinterpret_cast<PetscObject>(f.global_vec()))));
+    }
+    if (from->global_size() != to->global_size() || differ)
+        throw TypeError("layout_identity: a " + to_string(from->type()) + " (" + std::to_string(from->global_size()) +
+                        " values, " + std::to_string(from->local_size()) + " here) and a " + to_string(to->type()) +
+                        " (" + std::to_string(to->global_size()) + " values, " + std::to_string(to->local_size()) +
+                        " here) do not share a layout");
+    return std::make_shared<const LayoutIdentity>(std::move(from), std::move(to));
 }
 
 OpPtr transpose(OpPtr A)

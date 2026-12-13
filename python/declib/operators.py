@@ -224,6 +224,16 @@ def identity(space: FormSpace | MultiFormSpace) -> LinearOperator | MultiOperato
     return _Wrapped(space, space, _core.identity(space._impl))
 
 
+def layout_identity(source: FormSpace, target: FormSpace) -> LinearOperator:
+    """The identity of coefficients from ``source`` to ``target``, two spaces with the same layout.
+
+    Identifies, for example, the dual faces and the primal edges of a staggered grid
+    (straight-on-primal): :math:`y_i = x_i`. Its transpose is ``layout_identity(target, source)``.
+    Raises ``TypeError`` when the layouts differ. See :cpp:func:`declib::layout_identity`.
+    """
+    return _Wrapped(source, target, _core.layout_identity(source._impl, target._impl))
+
+
 def diagonal(d: Form) -> LinearOperator:
     """The diagonal operator :math:`y_i = d_i x_i` on the space of ``d``.
 
@@ -970,10 +980,43 @@ class BilinearOperator:
         """
         return self._block_jacobian(a, b, True)
 
+    @property
+    def is_linear_in_left(self) -> bool:
+        """True when :math:`B(a, b)` is linear in :math:`a`."""
+        return self._impl.is_linear_in_left()
+
+    @property
+    def is_linear_in_right(self) -> bool:
+        """True when :math:`B(a, b)` is linear in :math:`b`."""
+        return self._impl.is_linear_in_right()
+
     def _block_jacobian(self, a: Form, b: Form, approximate: bool) -> MultiOperator:
         impl = _core.bilinear_jacobian(self._impl, a._impl, b._impl, approximate)
         return MultiOperator._from_impl(MultiFormSpace._from_impl([self.left, self.right], impl.domains()),
                                         MultiFormSpace._from_impl([self.range], impl.ranges()), impl)
+
+
+class _WrappedBilinear(BilinearOperator):
+    def __init__(self, left: FormSpace, right: FormSpace, range: FormSpace, impl, keep=()):
+        self.left, self.right, self.range, self._impl, self._keep = left, right, range, impl, keep
+
+
+def transpose_left(B: BilinearOperator) -> BilinearOperator:
+    """The transpose of ``B`` in its first argument: :math:`T(b, w) = B(\\cdot, b)^T w`.
+
+    A bilinear operator :math:`V \\times W \\to U` for :math:`B : U \\times V \\to W`; as an
+    expression node it applies the transpose of an operator that depends on the state. Raises
+    ``TypeError`` when ``B`` is not linear in its first argument. See :cpp:func:`declib::transpose_left`.
+    """
+    return _WrappedBilinear(B.right, B.range, B.left, B._impl.transpose_left(), (B,))
+
+
+def transpose_right(B: BilinearOperator) -> BilinearOperator:
+    """The transpose of ``B`` in its second argument: :math:`T(a, w) = B(a, \\cdot)^T w`.
+
+    See :func:`transpose_left` and :cpp:func:`declib::transpose_right`.
+    """
+    return _WrappedBilinear(B.left, B.range, B.right, B._impl.transpose_right(), (B,))
 
 
 class FiberProduct(enum.Enum):
