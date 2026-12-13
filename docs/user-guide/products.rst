@@ -4310,6 +4310,77 @@ multi-form in ``domains()``, and its gradient goes to the multi-form space
 ``domains()->dual_space()``. The constants of a functional (such as the
 weights of ``integral``) are built once, with the functional's expression.
 
+Derivative graphs
+-----------------
+
+Differentiation is also a transformation of the graph:
+:cpp:func:`declib::tangent` and :cpp:func:`declib::adjoint` return the
+derivatives of expressions as expressions, which can go into other graphs
+(a bracket with an adjoint term, the gradient of a functional inside a
+tendency) or be differentiated again.
+
+- ``tangent(outputs, {{z, zdot}, ...})`` gives
+  :math:`\sum_l \partial G_i / \partial z_l\, \dot z_l` for every output;
+  the leaves :math:`z_l` are arguments or parameters and the directions
+  any expressions in their spaces, usually new arguments.
+- ``adjoint(outputs, weights, leaves)`` gives
+  :math:`\bar z_l = \sum_i (\partial G_i / \partial z_l)^T w_i`, the
+  coefficient covectors of
+  :cpp:func:`declib::ComposedOperator::apply_jacobian_transpose`; a node
+  read twice gets the sum of its consumers' contributions.
+
+The result shares the nodes of the outputs, so a composed operator of
+``{G, tangent of G}`` evaluates each shared node once. Each node is replaced
+by its local derivative: a linear operator by itself or its transpose, a
+linear combination by its coefficients, an exactly bilinear operator by
+its partial applications, products, quotients and the built-in pointwise
+functions by pointwise expressions (:math:`(e^x)' = e^x`,
+:math:`(\sin x)' = \cos x`, ...), and every other node (nonlinear and
+WENO-type operators, ``abs``, ``min``, ``max``, ``atan2``, powers of two
+forms) by a node that applies its Jacobian or the Jacobian's transpose at
+the point. The derivative graphs are themselves differentiable: linear,
+bilinear and pointwise nodes to any order, the Jacobian nodes once (their
+second derivative is not available, so the Jacobian of a graph containing
+one is approximate). ``Linearization::Approximate`` uses each node's own
+rule and drops frozen nodes, as ``jacobian()`` does: the Picard adjoint of
+a WENO Lie derivative is ``adjoint(L(a), w, {a}, Linearization::Approximate)``.
+
+.. code-block:: cpp
+
+   Expr a = Expr::argument(V1, "a"), w = Expr::argument(V1, "w");
+   Expr y = (*L)(a) + pointwise::exp(f) * a;
+   Expr abar = adjoint(y, w, {a, f}, Linearization::Approximate)[0];
+   auto A = ComposedOperator::create(abar, {a, w});   // (a, w) -> DG(a)^T w
+
+**Operators of several inputs.** A :cpp:class:`declib::NaryOperator` is a
+node of any number of inputs: it gives ``apply``, its partial derivative
+per input as a linear operator, and which inputs it is linear in
+(``is_linear_in``) or reads at all (``depends_on``), from which the
+structure analysis multiplies degrees. The Jacobian nodes of the derivative
+graphs are NaryOperators.
+
+**Scalars scaling forms.** ``s * x`` with a :cpp:class:`declib::ScalarExpr`
+``s`` and an expression ``x`` is a node of the form graph whose inputs are
+the forms ``s`` reads and ``x``, with exact derivatives (``s`` times the
+identity in ``x``, rank-one operators in the forms). A constant ``s`` is a
+plain scaling.
+
+**Gradients as expressions.**
+:cpp:func:`declib::ComposedFunctional::covector_expression` and
+:cpp:func:`declib::ComposedFunctional::gradient_expression` are the
+reverse sweep of a functional as a graph: the scalar adjoints are scalar
+expressions, the covector of each leaf a form expression scaled by one,
+and the form graph is transposed by ``adjoint``. The Jacobian of the
+covector expression is the Hessian of the functional, exact and symmetric
+where every node has an exact second derivative.
+
+.. code-block:: python
+
+   F = dl.ComposedFunctional(0.5 * dl.inner(d0(f), d0(f)) + dl.integral(f * f) ** 2, [f])
+   H = dl.ComposedOperator(F.covector_expression(0), [f]).jacobian(x)   # the Hessian at x
+   T = dl.ComposedOperator(dl.tangent(y, [(f, df)]), [f, df])
+   A = dl.ComposedOperator(dl.adjoint(y, w, [f])[0], [f, w])
+
 Nonlinear operators and functionals
 -----------------------------------
 

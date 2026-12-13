@@ -140,12 +140,14 @@ try:
         Linearization,
         ScalarExpr,
         Structure,
+        adjoint,
         integral,
         inner,
         max_of,
         min_of,
         pair,
         sum_of,
+        tangent,
     )
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
     from declib.solvers import (
@@ -227,6 +229,8 @@ __all__ = [
     "sum_of",
     "max_of",
     "min_of",
+    "tangent",
+    "adjoint",
     "MaterialSeries",
     "Material",
     "MultiForm",

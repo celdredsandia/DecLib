@@ -780,6 +780,20 @@ machines with fewer cores.
    with ``Linearization::Approximate``; constant functionals and type errors;
    and the pointer interfaces of composed operators with several outputs
    (``apply``, ``apply_jacobian_transpose``, ``apply_and_pullback``).
+``test_graph_derivatives.cpp``
+   Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
+   against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
+   kind (built-in functions, arithmetic, binary pointwise operations, wedge
+   products, interior products, shared nodes) in 1D–3D with both grid
+   mappings, periodic and bounded; adjoints with respect to parameters, leaves
+   that are not read and type errors; WENO and frozen nodes with
+   ``Linearization::Approximate``; Taylor tests of the Jacobians of tangent
+   and adjoint graphs of exact nodes, and approximate-only Jacobians through
+   Jacobian nodes; the Hessian of a functional (the Jacobian of its covector
+   expression) symmetric and passing the Taylor test; gradient expressions of
+   every scalar node against ``gradient``; scalars scaling forms (values,
+   contract, Taylor test, structure); and a user ``NaryOperator`` (structure,
+   contract, sweeps, type errors).
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -1184,7 +1198,9 @@ frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 composed functionals through the Python interface: the leaves against the
 pairings, Taylor tests and the gradient of :math:`\tfrac12 (u, u)`,
 covectors, several arguments on multi-forms, constants, type errors, and
-parameters kept alive by the functional.
+parameters kept alive by the functional; tangent and adjoint graphs
+against the sweeps; gradient and covector expressions; scalars scaling
+forms.
 
 ``python/tests/test_limiter.py`` checks the bound-preserving limiters
 through the Python interface: scheme names and option errors, forward Euler

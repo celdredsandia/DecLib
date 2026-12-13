@@ -102,3 +102,46 @@ def test_constants_and_errors():
     P = dl.ComposedFunctional(dl.inner(f, dl.Expr.parameter(p)), [f])
     del p
     assert np.isfinite(P(random_form(V0, 3)))
+
+
+def test_tangent_and_adjoint_graphs_match_the_sweeps():
+    M = manifold(2, 8, dl.Boundary.NONE)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    f = dl.Expr.argument(V0, "f")
+    y = d0(pw.exp(f) * f + pw.sin(f))
+    G = dl.ComposedOperator(y, [f])
+    x = random_form(V0, 11)
+    v, w = random_form(V0, 12), random_form(V1, 13)
+    df, wy = dl.Expr.argument(V0, "df"), dl.Expr.argument(V1, "w")
+    T = dl.ComposedOperator(dl.tangent(y, [(f, df)]), [f, df])
+    A = dl.ComposedOperator(dl.adjoint(y, wy, [f])[0], [f, wy])
+    jv, jtw = V1.zeros(), V0.zeros()
+    G.apply_jacobian(x, v, jv)
+    G.apply_jacobian_transpose(x, w, jtw)
+    assert max_diff(T(x, v), jv) < 1e-12 * (1 + jv.norm("max"))
+    assert max_diff(A(x, w), jtw) < 1e-12 * (1 + jtw.norm("max"))
+
+
+def test_gradient_expression_and_scalar_scaling():
+    M = manifold(2, 8, dl.Boundary.NONE)
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    d0 = dl.ExteriorDerivative(V0)
+    f = dl.Expr.argument(V0, "f")
+    F = dl.ComposedFunctional(0.5 * dl.inner(d0(f), d0(f)) + dl.integral(f * f) ** 2, [f])
+    x = random_form(V0, 14)
+    g = V0.dual_space().zeros()
+    F.gradient(x, g)
+    Gx = dl.ComposedOperator(F.gradient_expression(0), [f])
+    assert max_diff(Gx(x), g) < 1e-12 * (1 + g.norm("max"))
+    c = V0.zeros()
+    F.covector(x, c)
+    C = dl.ComposedOperator(F.covector_expression(0), [f])
+    assert max_diff(C(x), c) < 1e-12 * (1 + c.norm("max"))
+    # A scalar scaling a form, from either side.
+    s = dl.integral(f * f)
+    S = dl.ComposedOperator(s * d0(f) + d0(f) * s, [f])
+    want = d0(x)
+    want *= 2 * dl.ComposedFunctional(s, [f])(x)
+    assert max_diff(S(x), want) < 1e-12 * (1 + want.norm("max"))

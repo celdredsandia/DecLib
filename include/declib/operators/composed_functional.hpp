@@ -139,6 +139,19 @@ private:
 /// @brief \f$c / x\f$.
 [[nodiscard]] ScalarExpr operator/(Scalar c, const ScalarExpr& x);
 
+/**
+ * @brief The form \f$s\, x\f$: a scalar expression scaling an operator expression.
+ *
+ * A node of the form graph whose inputs are the forms the leaves of @p s
+ * read and @p x. Its derivatives are exact: \f$s\f$ times the identity in
+ * \f$x\f$, and the rank-one operators \f$\delta y \mapsto (c \cdot \delta y)\, x\f$
+ * in the leaves' forms, with \f$c\f$ the coefficient covector of
+ * \f$s\f$. A constant @p s gives a linear combination node.
+ */
+[[nodiscard]] Expr operator*(const ScalarExpr& s, const Expr& x);
+/// @brief \f$s\, x\f$.
+[[nodiscard]] Expr operator*(const Expr& x, const ScalarExpr& s);
+
 /// @brief Functions of scalar expressions.
 namespace scalar {
 [[nodiscard]] ScalarExpr exp(const ScalarExpr& x);                 ///< \f$e^x\f$.
@@ -256,6 +269,25 @@ public:
 
     /// @brief True when every node that depends on an argument has an exact derivative.
     [[nodiscard]] bool has_exact_gradient() const noexcept;
+
+    /**
+     * @brief The coefficient covector \f$c_j\f$ as an expression of the
+     *        arguments, in `domain(j)`.
+     *
+     * The reverse sweep as a graph (adjoint()): the scalar adjoints are
+     * scalar expressions, each leaf's covector a form expression scaled by
+     * one, and the form graph's transpose is built node by node. Put it in
+     * another graph, or differentiate it again: the Jacobian of the
+     * gradient is the Hessian, exact where every node on the way has an
+     * exact second derivative (see tangent()).
+     */
+    [[nodiscard]] Expr covector_expression(int j, Linearization kind = Linearization::Exact) const;
+
+    /// @brief The gradient \f$g_j = s \circ c_j\f$ as an expression, in `domain(j)->dual_space()`.
+    [[nodiscard]] Expr gradient_expression(int j, Linearization kind = Linearization::Exact) const;
+
+    /// @brief The arguments, as given to create().
+    [[nodiscard]] const std::vector<Expr>& arguments() const noexcept;
 
     /// @brief The ComposedOperator whose outputs are the forms the leaves read (null when there are none).
     [[nodiscard]] const ComposedPtr& forms() const noexcept;
