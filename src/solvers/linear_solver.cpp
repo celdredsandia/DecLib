@@ -117,6 +117,9 @@ void LinearProblem::check_square() const
 LinearProblemPtr LinearProblem::create(OpPtr A, const Form& b)
 {
     if (!A) throw Error("LinearProblem: null operator");
+    if (!A->domain() || !A->range())
+        throw TypeError("LinearProblem: " + A->name() + " acts on several forms; pass a multi-form right-hand side");
+    if (dynamic_cast<const MultiOperator*>(A.get())) A = MultiOperator::from(std::move(A))->as_operator();
     if (!b.space().same_type_as(*A->range()))
         throw TypeError("LinearProblem: the right-hand side is a " + to_string(b.type()) + ", but " + A->name() +
                         " maps to " + to_string(A->range()->type()));
@@ -131,14 +134,15 @@ LinearProblemPtr LinearProblem::create(OpPtr A, const Form& b)
     return p;
 }
 
-LinearProblemPtr LinearProblem::create(MultiOpPtr A, const MultiForm& b)
+LinearProblemPtr LinearProblem::create(OpPtr Aop, const MultiForm& b)
 {
-    if (!A) throw Error("LinearProblem: null operator");
-    if (!b.space().same_type_as(*A->range()))
+    if (!Aop) throw Error("LinearProblem: null operator");
+    MultiOpPtr A = MultiOperator::from(std::move(Aop));
+    if (!b.space().same_type_as(*A->ranges()))
         throw TypeError("LinearProblem: the right-hand side does not belong to the range of " + A->name());
     LinearProblemPtr p(new LinearProblem);
-    p->domain_ = A->domain();
-    p->range_ = A->range();
+    p->domain_ = A->domains();
+    p->range_ = A->ranges();
     p->check_square();
     p->op_ = std::move(A);
     p->rhs_ = std::make_unique<MultiForm>(p->range_);
@@ -186,6 +190,44 @@ LinearProblemPtr LinearProblem::create(ComposedPtr G, const Form& b)
     return p;
 }
 
+LinearProblemPtr LinearProblem::create(NonlinearPtr G, const MultiForm& b)
+{
+    if (!G) throw Error("LinearProblem: null operator");
+    const Structure s = G->structure();
+    if (s != Structure::Linear && s != Structure::Affine)
+        throw TypeError("LinearProblem: " + G->name() + " is not declared linear or affine");
+    if (!G->has_exact_jacobian()) throw TypeError("LinearProblem: " + G->name() + " has no exact Jacobian");
+    LinearProblemPtr p(new LinearProblem);
+    p->domain_ = G->domains();
+    p->range_ = G->ranges();
+    p->check_square();
+    if (!b.space().same_type_as(*p->range_))
+        throw TypeError("LinearProblem: the right-hand side does not belong to the range of " + G->name());
+    // The Jacobian of a linear or affine map does not depend on the point.
+    p->zero_ = std::make_unique<MultiForm>(p->domain_);
+    p->op_ = G->jacobian(*p->zero_);
+    p->affine_ = s == Structure::Affine;
+    p->residual_ = std::move(G);
+    p->rhs_ = std::make_unique<MultiForm>(p->range_);
+    DECLIB_PETSC(VecCopy(const_cast<MultiForm&>(b).global_vec(), p->rhs_->global_vec()));
+    return p;
+}
+
+LinearProblemPtr LinearProblem::create(NonlinearPtr G, const Form& b)
+{
+    if (!G) throw Error("LinearProblem: null operator");
+    if (G->domains()->size() != 1 || G->ranges()->size() != 1)
+        throw TypeError("LinearProblem: " + G->name() + " acts on several forms; pass a multi-form right-hand side");
+    if (!b.space().same_type_as(*G->range()))
+        throw TypeError("LinearProblem: the right-hand side is a " + to_string(b.type()) + ", but " + G->name() +
+                        " maps to " + to_string(G->range()->type()));
+    MultiForm bm(G->ranges());
+    bm[0] = b.copy();
+    LinearProblemPtr p = create(std::move(G), bm);
+    p->single_ = true;
+    return p;
+}
+
 LinearProblemPtr LinearProblem::identity(SpacePtr space)
 {
     if (!space) throw Error("LinearProblem::identity: null space");
@@ -212,6 +254,10 @@ void LinearProblem::set_preconditioner(OpPtr P)
         precond_ = nullptr;
         return;
     }
+    if (dynamic_cast<const MultiOperator*>(P.get()) || !P->domain() || !P->range()) {
+        set_preconditioner(MultiOperator::from(std::move(P)));
+        return;
+    }
     if (domain_->size() != 1 || !P->domain()->same_type_as(*domain_->component(0)) ||
         !P->range()->same_type_as(*range_->component(0)))
         throw TypeError("LinearProblem::set_preconditioner: " + P->name() + " does not map between the problem's spaces");
@@ -220,7 +266,7 @@ void LinearProblem::set_preconditioner(OpPtr P)
 
 void LinearProblem::set_preconditioner(MultiOpPtr P)
 {
-    if (P && (!P->domain()->same_type_as(*domain_) || !P->range()->same_type_as(*range_)))
+    if (P && (!P->domains()->same_type_as(*domain_) || !P->ranges()->same_type_as(*range_)))
         throw TypeError("LinearProblem::set_preconditioner: " + P->name() + " does not map between the problem's spaces");
     precond_ = std::move(P);
 }
@@ -249,6 +295,8 @@ void LinearProblem::apply_full(const MultiForm& x, MultiForm& y) const
 {
     if (composed_)
         composed_->apply(x, y);
+    else if (affine_)
+        residual_->apply(x, y);
     else
         op_->apply(x, y);
 }
@@ -313,9 +361,9 @@ void LinearSolver::set_problem(LinearProblemPtr problem)
     }
 
     const bool automatic = options_.strategy == SolverStrategy::Auto;
-    if (problem_->is_identity_problem() || (automatic && !problem_->composed() && problem_->op()->is_identity()))
+    if (problem_->is_identity_problem() || (automatic && !problem_->has_constant_part() && problem_->op()->is_identity()))
         path_ = Path::Identity;
-    else if (automatic && !problem_->composed() && problem_->op()->is_diagonal())
+    else if (automatic && !problem_->has_constant_part() && problem_->op()->is_diagonal())
         path_ = Path::Diagonal;
     else
         path_ = Path::Krylov;
@@ -473,7 +521,7 @@ SolveResult LinearSolver::solve_impl(const MultiForm& b, MultiForm& x, const std
     // solution (and the natural values its spaces declare), and the constant
     // part of an affine composed operator.
     MultiForm r = b.copy();
-    bool lift = has_essential_ || has_natural_ || problem_->composed();
+    bool lift = has_essential_ || has_natural_ || problem_->has_constant_part();
     for (const Form* s : sources) lift = lift || (s && (s->has_boundary_values() || s->has_exterior_values()));
     if (lift) {
         MultiForm x0(W);

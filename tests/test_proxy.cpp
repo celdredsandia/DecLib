@@ -70,16 +70,40 @@ int components(const Case& c)
 
 // Max error of the reconstruction of the de Rham map of `field` against `field` at the targets.
 Real proxy_error(const Case& c, PetscInt N, bool periodic, Orientation o, ProxyLocation at, int rank,
-                 const FormFunction& field, test::AxisLayout layout = test::AxisLayout::UniformPrimal)
+                 const FormFunction& field, test::AxisLayout layout = test::AxisLayout::UniformPrimal, int order = 2)
 {
     auto M = test::make_manifold(c.n, N, periodic, GridMapping::straight_on_primal(), 1.0, PETSC_COMM_WORLD, 1, layout);
     auto V = M->space(c.k, o, rank == 1 ? Bundle::scalar() : Bundle::trivial(rank));
     Form w = V->from_function(field, c.kind, {8});
-    auto R = ProxyReconstruction::create(V, c.kind, at);
+    auto R = ProxyReconstruction::create(V, c.kind, at, order);
     Form p(R->range());
     R->apply(w, p);
     Form expect = R->range()->from_function(field, FieldKind::Components);
     return test::diff_max(p, expect);
+}
+
+// Tensor-product polynomial components of degree `deg` along every axis.
+FormFunction polynomial(int values, int deg)
+{
+    return [values, deg](std::span<const Real> x, std::span<Scalar> out) {
+        for (int b = 0; b < values; ++b) {
+            Real v = 1;
+            for (std::size_t a = 0; a < x.size(); ++a) {
+                Real q = 0, xp = 1;
+                for (int d = 0; d <= deg; ++d, xp *= x[a]) q += (0.5 + 0.1 * (b + 1) * (d + 1) - 0.05 * a) * xp;
+                v *= q;
+            }
+            out[static_cast<std::size_t>(b)] = v;
+        }
+    };
+}
+
+// Cells (per rank) for the MGD reconstruction tests: at least `N`, and enough on 4 ranks.
+PetscInt mgd_cells(int n, PetscInt N)
+{
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    return std::max<PetscInt>(N, n == 1 ? 2 * size : 4);
 }
 
 } // namespace
@@ -195,4 +219,87 @@ TEST(Proxy, AssembledMatrixMatchesApply)
     Form rt(V);
     R->apply_transpose(q, rt);
     EXPECT_NEAR(test::dot(y, q), test::dot(x, rt), 1e-10);
+}
+
+// The MGD reconstruction (order 4 and 6) reproduces tensor-product
+// polynomials of degree p - 1 = order - 2 along every axis (the degree its
+// edge functions reproduce) at both targets, for every reading, both hosts
+// and every bounded layout, up to the walls: the wall nodes of the dual
+// basis are extrapolated at degree p.
+TEST(MgdProxy, PolynomialsAreExact)
+{
+    for (int order : {4, 6})
+        for (test::AxisLayout layout : test::bounded_layouts)
+            for (const auto& c : cases())
+                for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                    for (ProxyLocation at : {ProxyLocation::Cells, ProxyLocation::Vertices}) {
+                        if (c.n == 3 && order == 6) continue; // cost
+                        const auto f = polynomial(components(c), order - 2);
+                        const Real e = proxy_error(c, mgd_cells(c.n, order + 1), false, o, at, 1, f, layout, order);
+                        EXPECT_LT(e, 1e-10) << "order " << order << " " << test::layout_label(layout) << " n=" << c.n
+                                            << " k=" << c.k << " twisted=" << (o == Orientation::Twisted)
+                                            << " vertices=" << (at == ProxyLocation::Vertices);
+                    }
+}
+
+// Rates of the MGD reconstruction of smooth fields: the order on periodic
+// grids; with walls, p + 1 = order for 0-forms and p for the others (edge
+// functions reproduce degree p - 1).
+TEST(MgdProxy, ConvergesAtTheOrder)
+{
+    for (int order : {4, 6})
+        for (bool periodic : {true, false})
+            for (const auto& c : cases())
+                for (Orientation o : {Orientation::Straight, Orientation::Twisted})
+                    for (ProxyLocation at : {ProxyLocation::Cells, ProxyLocation::Vertices}) {
+                        if (c.n == 3 && order == 6) continue; // cost
+                        const PetscInt N = c.n == 3 ? 8 : 16;
+                        const auto f = smooth(components(c));
+                        const Real e1 = proxy_error(c, N, periodic, o, at, 1, f, test::AxisLayout::UniformPrimal, order);
+                        const Real e2 =
+                            proxy_error(c, 2 * N, periodic, o, at, 1, f, test::AxisLayout::UniformPrimal, order);
+                        if (e1 < 1e-13) continue; // the targets are the form's own points
+                        const Real rate = std::log2(e1 / e2);
+                        // Periodic grids: the order everywhere (the stencils are centred on
+                        // the targets); walls: p + 1 for 0-forms, p for the others.
+                        const int expect = periodic || c.k == 0 ? order : order - 1;
+                        EXPECT_GT(rate, expect - 0.6)
+                            << "order " << order << (periodic ? " periodic" : " bounded") << " n=" << c.n
+                            << " k=" << c.k << " twisted=" << (o == Orientation::Twisted)
+                            << " vertices=" << (at == ProxyLocation::Vertices) << " errors " << e1 << " " << e2;
+                    }
+}
+
+// Assembled matrix, apply, transpose and the shorthand at order 4 (global
+// indices: the stencils reach past the ghost layers on several ranks), and
+// the errors.
+TEST(MgdProxy, AssemblyTransposeAndErrors)
+{
+    auto M = test::make_manifold(3, mgd_cells(3, 6), false);
+    for (auto o : {Orientation::Straight, Orientation::Twisted}) {
+        auto V = M->space(2, o);
+        auto R = ProxyReconstruction::create(V, FieldKind::NMinusOneForm, ProxyLocation::Vertices, 4);
+        EXPECT_EQ(R->order(), 4);
+        EXPECT_EQ(R->name(), "proxy_vertices4");
+        Form x = test::random_form(V);
+        Form y(R->range()), z(R->range());
+        R->apply(x, y);
+        Mat A = R->assemble(MATAIJ);
+        MatMult(A, x.global_vec(), z.global_vec());
+        MatDestroy(&A);
+        EXPECT_LT(test::diff_max(y, z), 1e-13 * (y.norm_max() + 1));
+        Form p = reconstruct_proxy(x, FieldKind::NMinusOneForm, ProxyLocation::Vertices, 4);
+        EXPECT_LT(test::diff_max(y, p), 1e-13 * (y.norm_max() + 1));
+        Form q = test::random_form(R->range());
+        Form rt(V);
+        R->apply_transpose(q, rt);
+        EXPECT_NEAR(test::dot(y, q), test::dot(x, rt), 1e-10 * (std::abs(test::dot(y, q)) + 1));
+    }
+    EXPECT_THROW(ProxyReconstruction::create(M->space(0, Orientation::Straight), FieldKind::Components,
+                                             ProxyLocation::Cells, 3),
+                 TypeError);
+    auto small = test::make_manifold(2, 4, true);
+    EXPECT_THROW(ProxyReconstruction::create(small->space(0, Orientation::Straight), FieldKind::Components,
+                                             ProxyLocation::Cells, 6),
+                 TypeError);
 }

@@ -187,9 +187,9 @@ TEST(MgdHodgeStar, Options)
     EXPECT_THROW((void)HodgeStar::create(test::make_manifold(2, 5, true)->space(0, Orientation::Straight),
                                          HodgeOptions::mgd(6)),
                  TypeError);
-    // The MGD boundary star is not implemented yet.
-    EXPECT_THROW((void)BoundaryHodgeStar::create(M->boundary_space(0, Orientation::Straight), HodgeOptions::mgd()),
-                 TypeError);
+    // The MGD boundary star (test_mgd_boundary.cpp) carries the order in its name.
+    EXPECT_EQ(BoundaryHodgeStar::create(M->boundary_space(0, Orientation::Straight), HodgeOptions::mgd())->name(),
+              "star_boundary0_galerkin4");
     // Barycentric dual vertices: the dual basis is refused at order 4, the primal one builds.
     const Perturbed pm{2, 0.06};
     const auto B = polynomial_manifold(2, {false, true, false}, pm.map(), [&](auto& o) {

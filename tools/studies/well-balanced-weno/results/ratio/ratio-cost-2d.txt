@@ -1,0 +1,8 @@
+# cost of i_V S, 2D, N = 64 (ratios to plain)
+recon                  plain [s]    mr       ratio    secant  
+centered               1.517e-03    0.00     2.00     1.99    
+upwind                 1.548e-03    1.00     2.02     2.03    
+weno3                  1.658e-03    1.66     2.02     2.01    
+weno5                  1.731e-03    1.68     2.04     2.02    
+weno:5:z:eps=1e-40     2.172e-03    1.75     2.02     2.02    
+teno:6                 2.363e-03    1.80     2.05     2.02    

@@ -8,6 +8,8 @@ namespace declib::detail {
 
 struct FormBoundaryWriter {
     static void mark(Form& f) { f.mark_boundary_values_set(); }
+    // The writer also wrote the cells beyond two or more walls (data of their own).
+    static void mark_with_corners(Form& f) { f.mark_boundary_values_set(true); }
 };
 
 } // namespace declib::detail

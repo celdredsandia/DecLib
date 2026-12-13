@@ -1,0 +1,8 @@
+# cost of i_V h, 1D, N = 400
+recon                  plain [s]    ref [s]      ratio 
+centered               2.519e-04    5.066e-04    2.01  
+upwind                 2.510e-04    5.234e-04    2.08  
+weno3                  2.797e-04    5.574e-04    1.99  
+weno5                  3.075e-04    5.612e-04    1.82  
+weno:5:z:eps=1e-40     3.461e-04    5.973e-04    1.73  
+teno:6                 3.967e-04    6.619e-04    1.67  

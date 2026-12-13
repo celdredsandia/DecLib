@@ -4,8 +4,10 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "declib/core/types.hpp"
@@ -18,26 +20,6 @@
 #include "declib/operators/nonlinear_operator.hpp"
 
 namespace declib {
-
-/**
- * @brief How a node of a composed operator is linearized.
- *
- * See ComposedOperator::jacobian().
- */
-enum class Linearization {
-    Exact,       ///< The true derivative.
-    Approximate, ///< The operator's cheaper linearization (NonlinearOperator::approximate_jacobian(), BilinearOperator::approximate_jacobian_left() and approximate_jacobian_right()).
-    Frozen       ///< The derivative of the node is dropped: its inputs are treated as constants.
-};
-
-/// @brief The structure of a composed operator, found by analysing its graph.
-enum class Structure {
-    Constant,  ///< Does not depend on any argument.
-    Linear,    ///< Linear in its arguments, with no constant part.
-    Affine,    ///< Linear plus a part that depends on no argument.
-    Bilinear,  ///< Two arguments, linear in each, every term depending on both.
-    Nonlinear  ///< Anything else.
-};
 
 /// @cond INTERNAL
 namespace detail {
@@ -60,6 +42,7 @@ struct ExprNode;
  * | `(*F)(x)` for a NonlinearOperator | \f$F(x)\f$ |
  * | `x + y`, `x - y`, `-x`, `2.0 * x`, `x / 2.0` | linear combinations (any degree) |
  * | `x * y`, `x / y`, `x + 1.0`, `pointwise::exp(x)`, ... | pointwise operations (0-forms and n-forms, see PointwiseMap) |
+ * | `valuewise::multiply(x, y)`, `valuewise::exp(x)`, ... | value-wise operations (any degree, see PointwiseMap::on_values()) |
  *
  * Every node knows the space of its value and checks the spaces of its
  * inputs when it is built, throwing TypeError there. Using the same Expr
@@ -174,6 +157,191 @@ namespace pointwise {
 [[nodiscard]] Expr min(const Expr& x, const Expr& y);   ///< Node \f$\min(x, y)\f$.
 [[nodiscard]] Expr max(const Expr& x, const Expr& y);   ///< Node \f$\max(x, y)\f$.
 } // namespace pointwise
+
+/// Value-wise nodes on forms of any degree (see PointwiseMap::on_values()).
+namespace valuewise {
+[[nodiscard]] Expr exp(const Expr& x);                     ///< Node \f$e^{x_i}\f$.
+[[nodiscard]] Expr log(const Expr& x);                     ///< Node \f$\log x_i\f$.
+[[nodiscard]] Expr sqrt(const Expr& x);                    ///< Node \f$\sqrt{x_i}\f$.
+[[nodiscard]] Expr sin(const Expr& x);                     ///< Node \f$\sin x_i\f$.
+[[nodiscard]] Expr cos(const Expr& x);                     ///< Node \f$\cos x_i\f$.
+[[nodiscard]] Expr tan(const Expr& x);                     ///< Node \f$\tan x_i\f$.
+[[nodiscard]] Expr asin(const Expr& x);                    ///< Node \f$\arcsin x_i\f$.
+[[nodiscard]] Expr acos(const Expr& x);                    ///< Node \f$\arccos x_i\f$.
+[[nodiscard]] Expr atan(const Expr& x);                    ///< Node \f$\arctan x_i\f$.
+[[nodiscard]] Expr sinh(const Expr& x);                    ///< Node \f$\sinh x_i\f$.
+[[nodiscard]] Expr cosh(const Expr& x);                    ///< Node \f$\cosh x_i\f$.
+[[nodiscard]] Expr tanh(const Expr& x);                    ///< Node \f$\tanh x_i\f$.
+[[nodiscard]] Expr abs(const Expr& x);                     ///< Node \f$|x_i|\f$.
+[[nodiscard]] Expr pow(const Expr& x, Real p);             ///< Node \f$x_i^p\f$.
+[[nodiscard]] Expr pow(const Expr& x, const Expr& y);      ///< Node \f$x_i^{y_i}\f$.
+[[nodiscard]] Expr multiply(const Expr& x, const Expr& y); ///< Node \f$x_i y_i\f$.
+[[nodiscard]] Expr divide(const Expr& x, const Expr& y);   ///< Node \f$x_i / y_i\f$.
+[[nodiscard]] Expr divide(Scalar c, const Expr& x);        ///< Node \f$c / x_i\f$.
+[[nodiscard]] Expr atan2(const Expr& y, const Expr& x);    ///< Node \f$\operatorname{atan2}(y_i, x_i)\f$.
+[[nodiscard]] Expr min(const Expr& x, const Expr& y);      ///< Node \f$\min(x_i, y_i)\f$.
+[[nodiscard]] Expr min(const Expr& x, Scalar c);           ///< Node \f$\min(x_i, c)\f$.
+[[nodiscard]] Expr max(const Expr& x, const Expr& y);      ///< Node \f$\max(x_i, y_i)\f$.
+[[nodiscard]] Expr max(const Expr& x, Scalar c);           ///< Node \f$\max(x_i, c)\f$.
+[[nodiscard]] Expr plus(const Expr& x, Scalar c);          ///< Node \f$x_i + c\f$.
+} // namespace valuewise
+
+/**
+ * @brief An operator of several forms, \f$y = G(x_0, \dots, x_{m-1})\f$,
+ *        as one node of an expression graph.
+ *
+ * Linear, bilinear and nonlinear operators are nodes of one or two inputs;
+ * an NaryOperator is a node of any number of inputs, called on a list of
+ * expressions. Subclasses give its action and, per input, its partial
+ * derivative at a point as a LinearOperator (held by reference to the
+ * point, like every Jacobian). The derivative nodes of tangent() and
+ * adjoint() are NaryOperators.
+ *
+ * **Structure.** is_linear_in() marks the inputs the operator is linear in
+ * for fixed other inputs and depends_on() the inputs it reads at all; a
+ * node that is linear in every input it depends on is multilinear, and
+ * ComposedOperator::structure() multiplies the degrees of those inputs.
+ * Any other dependence makes the node nonlinear.
+ */
+class NaryOperator : public std::enable_shared_from_this<NaryOperator> {
+public:
+    virtual ~NaryOperator() = default;
+
+    /// @brief Number of inputs.
+    [[nodiscard]] virtual int num_inputs() const noexcept = 0;
+
+    /// @brief Space of input @p s.
+    [[nodiscard]] virtual const SpacePtr& input(int s) const = 0;
+
+    /// @brief Space of the result.
+    [[nodiscard]] virtual const SpacePtr& range() const noexcept = 0;
+
+    /// @brief \f$y = G(x_0, \dots)\f$; @p x holds one form per input.
+    virtual void apply(const std::vector<const Form*>& x, Form& y) const = 0;
+
+    /// @brief Whether \f$G\f$ is linear in input @p s for fixed other inputs. Default: false.
+    [[nodiscard]] virtual bool is_linear_in(int s) const noexcept { return false; }
+
+    /**
+     * @brief Whether \f$G\f$ is linear in all its inputs together,
+     *        \f$G(x_0, \dots) = \sum_s A_s x_s\f$. Default: false.
+     *
+     * Such a node joins the structure of a graph as a sum (not a product)
+     * of its inputs, its tangent is the node itself applied to the tangents
+     * of its inputs, and its derivatives do not depend on the point, so
+     * derivative graphs of it can be differentiated again. Natural boundary
+     * data and exterior values that the node writes or reads are data and
+     * do not count: as everywhere in the library, its derivatives hold the
+     * linear part.
+     */
+    [[nodiscard]] virtual bool is_linear() const noexcept { return false; }
+
+    /// @brief Whether \f$G\f$ reads input @p s (a false input has a zero derivative). Default: true.
+    [[nodiscard]] virtual bool depends_on(int s) const noexcept { return true; }
+
+    /// @brief Whether derivative() is exact for input @p s. Default: true.
+    [[nodiscard]] virtual bool has_exact_derivative(int s) const noexcept { return true; }
+
+    /// @brief Whether approximate_derivative() gives an operator for input @p s (false: the input is frozen). Default: true.
+    [[nodiscard]] virtual bool has_approximate_derivative(int s) const noexcept { return true; }
+
+    /**
+     * @brief \f$\partial G / \partial x_s\f$ at @p x, from `input(s)` to
+     *        range(), holding @p x by reference.
+     *
+     * Its transpose must be matrix-free when its action is.
+     */
+    [[nodiscard]] virtual OpPtr derivative(int s, const std::vector<const Form*>& x) const = 0;
+
+    /// @brief A cheaper linearization for input @p s, used by Linearization::Approximate. Default: derivative().
+    [[nodiscard]] virtual OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const
+    {
+        return derivative(s, x);
+    }
+
+    /// @brief Name used in error messages.
+    [[nodiscard]] virtual std::string name() const { return "nary"; }
+
+    /// @brief The node \f$G(x_0, \dots)\f$. @throws TypeError for a wrong number or type of inputs.
+    [[nodiscard]] Expr operator()(const std::vector<Expr>& inputs) const;
+};
+
+/// @brief Shared pointer to an immutable NaryOperator.
+using NaryPtr = std::shared_ptr<const NaryOperator>;
+
+/**
+ * @brief The node \f$y = T[p_0, \dots, p_{k-1}]\, w\f$ of a linear operator
+ *        whose coefficients are forms it holds by reference.
+ *
+ * @p T reads the forms of @p coefficients (held by reference, like a
+ * frozen Jacobian such as
+ * BilinearOperator::approximate_jacobian_left() or
+ * LieDerivative::vector_field_jacobian()); the node's inputs are the
+ * coefficient expressions, then @p w. Before every use the node copies the
+ * value of each coefficient expression into its form, so the graph
+ * computes \f$T\f$ at its own coefficients, and several nodes on the same
+ * forms (an operator and its pairing adjoint) agree. A copy is skipped
+ * while neither the input nor the form has changed since the last one, so
+ * code outside the graph may also write the forms (they are copied again).
+ *
+ * Linear in @p w, with derivative \f$T\f$ at the coefficients. The
+ * coefficients are frozen: no exact derivative (Linearization::Exact names
+ * the node) and none in Linearization::Approximate (a Picard
+ * linearization in them). For schemes written as \f$T(u, q)\, w\f$ whose
+ * skew-symmetry needs both \f$T\f$ and \f$T^\dagger\f$ at the same
+ * coefficients.
+ * @throws TypeError if a coefficient expression is not in its form's space
+ *         or @p w not in the domain of @p T.
+ */
+[[nodiscard]] Expr frozen_apply(OpPtr T, const std::vector<std::pair<Form*, Expr>>& coefficients, const Expr& w,
+                                std::string name = {});
+
+/**
+ * @brief The tangents \f$\dot y_i = \sum_l \partial G_i / \partial z_l\, \dot z_l\f$
+ *        of @p outputs as expressions.
+ *
+ * Differentiation as a transformation of the graph: each entry of
+ * @p directions pairs a leaf \f$z_l\f$ (an argument or a parameter) with
+ * an expression \f$\dot z_l\f$ in its space, usually a new argument. The
+ * result shares the nodes of @p outputs, so a ComposedOperator of the
+ * outputs and their tangents evaluates them once. Every node of the
+ * result is again differentiable (linear and bilinear nodes, linear
+ * combinations and the arithmetic pointwise operations to any order; the
+ * derivatives of other nodes once, see NaryOperator). An output that
+ * depends on no leaf has a zero tangent (a constant).
+ *
+ * With Linearization::Exact a node without an exact derivative on the
+ * way throws TypeError naming it; Linearization::Approximate uses each
+ * node's own rule, as ComposedOperator::jacobian() does. A
+ * ComposedOperator of the tangents agrees with
+ * ComposedOperator::apply_jacobian() to round-off.
+ */
+[[nodiscard]] std::vector<Expr> tangent(const std::vector<Expr>& outputs,
+                                        const std::vector<std::pair<Expr, Expr>>& directions,
+                                        Linearization kind = Linearization::Exact);
+
+/// @brief tangent() of one output.
+[[nodiscard]] Expr tangent(const Expr& output, const std::vector<std::pair<Expr, Expr>>& directions,
+                           Linearization kind = Linearization::Exact);
+
+/**
+ * @brief The adjoints \f$\bar z_l = \sum_i (\partial G_i / \partial z_l)^T w_i\f$
+ *        with respect to @p leaves, as expressions.
+ *
+ * @p weights holds one expression per output, in its space (an empty
+ * Expr is zero); @p leaves are arguments or parameters. The covectors
+ * are coefficient vectors, as in ComposedOperator::apply_jacobian_transpose(),
+ * and a ComposedOperator of the adjoints agrees with it to round-off. The
+ * result shares the nodes of @p outputs; nodes read twice get the sum of
+ * their consumers' contributions, and a leaf that no output depends on
+ * gets zero (a constant). Exactness and @p kind as in tangent().
+ */
+[[nodiscard]] std::vector<Expr> adjoint(const std::vector<Expr>& outputs, const std::vector<Expr>& weights,
+                                        const std::vector<Expr>& leaves, Linearization kind = Linearization::Exact);
+
+/// @brief adjoint() of one output.
+[[nodiscard]] std::vector<Expr> adjoint(const Expr& output, const Expr& weight, const std::vector<Expr>& leaves,
+                                        Linearization kind = Linearization::Exact);
 
 class ComposedOperator;
 
@@ -322,6 +490,39 @@ public:
      *        assembly come from its Jacobian. @throws TypeError unless structure() is Linear.
      */
     [[nodiscard]] MultiOpPtr as_multi_linear() const;
+
+    /**
+     * @brief \f$y_i = G_i(x_0, x_1, \dots)\f$ for every output; @p x holds
+     *        one form per argument and @p y one per output (null entries
+     *        are skipped).
+     */
+    void apply(const std::vector<const Form*>& x, const std::vector<Form*>& y) const;
+
+    /**
+     * @brief \f$z_j = \sum_i (\partial G_i / \partial x_j)^T w_i\f$ for
+     *        every argument in one reverse sweep; @p w holds one form per
+     *        output (null entries are zero) and @p z one per argument (null
+     *        entries are skipped).
+     */
+    void apply_jacobian_transpose(const std::vector<const Form*>& x, const std::vector<const Form*>& w,
+                                  const std::vector<Form*>& z, Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The outputs and a reverse sweep seeded from them, with one
+     *        evaluation of the graph.
+     *
+     * Evaluates the outputs at @p x, calls @p seed with them and one form
+     * per output to fill with the weights \f$w_i\f$ (in the output spaces,
+     * zero on entry), then writes
+     * \f$z_j = \sum_i (\partial G_i / \partial x_j)^T w_i\f$ as
+     * apply_jacobian_transpose(). This is the reverse mode of a scalar
+     * function of the outputs (ComposedFunctional). The output forms
+     * passed to @p seed live until it returns.
+     */
+    void apply_and_pullback(
+        const std::vector<const Form*>& x,
+        const std::function<void(const std::vector<const Form*>& y, const std::vector<Form*>& w)>& seed,
+        const std::vector<Form*>& z, Linearization kind = Linearization::Exact) const;
 
     /// @brief \f$y = G(x)\f$ for a one-argument operator.
     void apply(const Form& x, Form& y) const;

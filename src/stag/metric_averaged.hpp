@@ -44,6 +44,13 @@ namespace declib::detail {
 Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex source, int k, int ncomp,
                          const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true);
 
+// kappa_AB = sqrt(g) det(g^{-1}[A, B]) at a point with Jacobian J (row
+// major, n x n) and the material w inside: null for none, a scalar w[0], or
+// with `tensor` the n x n matrix of the material acting on the proxy
+// `proxy` (J^{-1} K J^{-T} det J on 1-form proxies, J^T K J / det J on
+// fluxes, with the signs of the complementary axes).
+Real metric_kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy, unsigned A, unsigned B);
+
 // The positivity check of a symmetric matrix M (rows and columns in the same
 // numbering) after symmetric diagonal scaling S = D^{-1/2} M D^{-1/2},
 // D = |diag(M)|: the largest off-diagonal row sum of |S| (strict diagonal
@@ -55,6 +62,11 @@ struct Positivity {
     Real lambda_min = 1;
     bool estimated = false;
 };
+
+// The smallest eigenvalue of the symmetric S estimated by CG (Lanczos) from
+// a fixed right-hand side in the layout of `like`; 0 when CG finds S
+// indefinite. Collective.
+Real lanczos_lambda_min(Mat S, Vec like);
 
 // The smallest scaled eigenvalue accepted when diagonal dominance fails.
 inline constexpr Real positivity_floor = 1e-3;

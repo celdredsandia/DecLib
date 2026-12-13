@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bit>
+#include <string>
 #include <vector>
 
 #include "declib/core/error.hpp"
@@ -11,6 +12,8 @@
 #include "declib/stag/topology.hpp"
 #include "declib/stag/grid_mapped_geometry.hpp"
 #include "declib/stag/rectilinear_geometry.hpp"
+#include "stag/global_index.hpp"
+#include "stag/mgd_basis.hpp"
 #include "stag/moments.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
@@ -122,9 +125,11 @@ struct Term {
 
 } // namespace
 
-ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyLocation at)
-    : domain_(std::move(domain)), kind_(kind), at_(at)
+ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyLocation at, int order)
+    : domain_(std::move(domain)), kind_(kind), at_(at), order_(order)
 {
+    if (order != 2 && order != 4 && order != 6)
+        throw TypeError("ProxyReconstruction: the order is 2, 4 or 6, not " + std::to_string(order));
     detail::require_domain_space(*domain_, "ProxyReconstruction");
     const DiscreteManifold& M = domain_->manifold();
     if (M.topology().backend() != Backend::Stag)
@@ -220,6 +225,114 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
 
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> vals;
+    if (order > 2) {
+        // The MGD reconstruction evaluated at the targets, with global indices
+        // (its stencils reach past the ghost layers).
+        const int p = order - 1;
+        for (int a = 0; a < n; ++a)
+            if (N[a] < p + 1)
+                throw TypeError("ProxyReconstruction: order " + std::to_string(order) + " needs at least " +
+                                std::to_string(p + 1) + " cells along every axis, not " + std::to_string(N[a]));
+        if (!primal && M.geometry().dual_placement() == DualPlacement::Barycentric)
+            throw TypeError("ProxyReconstruction: order " + std::to_string(order) +
+                            " needs reference-centre dual vertices for a dual-hosted form (the dual basis lives on the "
+                            "reference dual boxes)");
+        std::array<sd::AxisBasis, 3> basis;
+        for (int a = 0; a < n; ++a) basis[static_cast<std::size_t>(a)] = sd::AxisBasis::make(G[a], !primal, p);
+        const sd::GlobalIndex gx(xdm), gy(ydm);
+        // Weights along axis a of the storage indices read at target index e,
+        // by nodal (extends false) or edge functions.
+        auto axis_terms = [&](int a, int e, bool extends) {
+            const sd::AxisBasis& B = basis[static_cast<std::size_t>(a)];
+            Real x = 0;
+            std::vector<int> pieces;
+            if (at == ProxyLocation::Cells) {
+                x = G[a].centre(e);
+                if (primal) pieces = {e};
+                else pieces = {e, e + 1}; // the centre is the node between dual intervals e and e + 1
+            } else {
+                x = G[a].vertex(e);
+                if (!primal) pieces = {e};
+                else if (B.periodic) pieces = {e - 1, e};
+                else if (e == 0) pieces = {0};
+                else if (e == B.M) pieces = {B.M - 1};
+                else pieces = {e - 1, e};
+            }
+            std::vector<Term> out;
+            auto put = [&](int storage_index, Real w) {
+                for (auto& t : out)
+                    if (t.p == storage_index) {
+                        t.w += w;
+                        return;
+                    }
+                out.push_back({storage_index, w});
+            };
+            Real phi[8], ed[8], wx[8];
+            for (const int s : pieces) {
+                const Real share = Real(1) / static_cast<Real>(pieces.size());
+                B.eval(s, x, phi, ed);
+                const int st = B.stencil_start(s);
+                if (extends) {
+                    for (int l = 0; l < p; ++l) put(B.edge_storage(st + l), share * ed[l]);
+                    continue;
+                }
+                for (int l = 0; l <= p; ++l) {
+                    const int t = st + l;
+                    if (!B.extended(t)) {
+                        put(B.node_storage(t), share * phi[l]);
+                        continue;
+                    }
+                    // A wall node of the dual basis: extrapolated from the inner nodes.
+                    const int first = B.wall_extrapolation(t, wx);
+                    for (int j = 0; j <= p; ++j) put(B.node_storage(first + j), share * phi[l] * wx[j]);
+                }
+            }
+            return out;
+        };
+        for (unsigned T = 0; T <= all; ++T) {
+            if (std::popcount(T) != storage) continue;
+            const unsigned A = primal ? T : stag::complement(T, n);
+            int comp = 0;
+            Real sign = 1;
+            if (kind == FieldKind::NMinusOneForm) {
+                comp = std::countr_zero(stag::complement(A, n));
+                sign = comp % 2 == 0 ? 1 : -1;
+            } else {
+                comp = basis_index(A, n);
+            }
+            for (int kk = box.lo[2]; kk < box.hi[2]; ++kk)
+                for (int jj = box.lo[1]; jj < box.hi[1]; ++jj)
+                    for (int ii = box.lo[0]; ii < box.hi[0]; ++ii) {
+                        const int tgt[3] = {ii, jj, kk};
+                        const std::size_t tpos =
+                            (static_cast<std::size_t>(kk - box.lo[2]) * (box.hi[1] - box.lo[1]) + (jj - box.lo[1])) *
+                                (box.hi[0] - box.lo[0]) +
+                            (ii - box.lo[0]);
+                        std::vector<Term> terms[3];
+                        for (int a = 0; a < 3; ++a)
+                            terms[a] = a < n ? axis_terms(a, tgt[a], (A >> a) & 1u) : std::vector<Term>{{0, 1}};
+                        for (const auto& tz : terms[2])
+                            for (const auto& ty : terms[1])
+                                for (const auto& tx : terms[0]) {
+                                    const Real coef = sign * tx.w * ty.w * tz.w;
+                                    if (coef == 0) continue;
+                                    for (int out = 0; out < m_; ++out) {
+                                        Real cf = coef;
+                                        if (mapped) cf *= piolas[tpos][static_cast<std::size_t>(out * m_ + comp)];
+                                        else if (out != comp) continue;
+                                        if (cf == 0) continue;
+                                        for (int c = 0; c < r; ++c) {
+                                            ri.push_back(gy(taxes, tgt[0], tgt[1], tgt[2], out * r + c));
+                                            ci.push_back(gx(T, tx.p, ty.p, tz.p, c));
+                                            vals.push_back(cf);
+                                        }
+                                    }
+                                }
+                    }
+        }
+        A_ = detail::assemble_coo_global(ydm, xdm, ri, ci, vals, MATAIJKOKKOS);
+        return;
+    }
     for (unsigned T = 0; T <= all; ++T) {
         if (std::popcount(T) != storage) continue;
         const unsigned A = primal ? T : stag::complement(T, n); // axes the integration cell spans
@@ -322,10 +435,11 @@ ProxyReconstruction::ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyL
 
 ProxyReconstruction::~ProxyReconstruction() { MatDestroy(&A_); }
 
-std::shared_ptr<const ProxyReconstruction> ProxyReconstruction::create(SpacePtr domain, FieldKind kind, ProxyLocation at)
+std::shared_ptr<const ProxyReconstruction> ProxyReconstruction::create(SpacePtr domain, FieldKind kind, ProxyLocation at,
+                                                                       int order)
 {
     if (!domain) throw Error("ProxyReconstruction::create: null space");
-    return std::shared_ptr<const ProxyReconstruction>(new ProxyReconstruction(std::move(domain), kind, at));
+    return std::shared_ptr<const ProxyReconstruction>(new ProxyReconstruction(std::move(domain), kind, at, order));
 }
 
 void ProxyReconstruction::apply(const Form& x, Form& y) const
@@ -349,12 +463,13 @@ Mat ProxyReconstruction::assemble(MatType type) const
 
 std::string ProxyReconstruction::name() const
 {
-    return std::string("proxy_") + (at_ == ProxyLocation::Cells ? "cells" : "vertices");
+    return std::string("proxy_") + (at_ == ProxyLocation::Cells ? "cells" : "vertices") +
+           (order_ > 2 ? std::to_string(order_) : std::string());
 }
 
-Form reconstruct_proxy(const Form& f, FieldKind kind, ProxyLocation at)
+Form reconstruct_proxy(const Form& f, FieldKind kind, ProxyLocation at, int order)
 {
-    const auto R = ProxyReconstruction::create(f.space_ptr(), kind, at);
+    const auto R = ProxyReconstruction::create(f.space_ptr(), kind, at, order);
     Form y(R->range());
     R->apply(f, y);
     return y;

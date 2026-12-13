@@ -45,13 +45,13 @@ upwind switch), which is exact away from :math:`X = 0` for upwind.
 .. code-block:: cpp
 
    MultiOpPtr J = w->jacobian(a, b);      // [w(., b)  w(a, .)]
-   MultiForm v(J->domain());              // (da, db)
+   MultiForm v(J->domains());             // (da, db)
    MultiForm dw = (*J)(v);                // w(da, b) + w(a, db)
 
 .. code-block:: python
 
    J = w.jacobian(a, b)
-   dw = J(J.domain.zeros())
+   dw = J(J.domains.zeros())
 
 Wedge product
 -------------
@@ -80,9 +80,9 @@ It is not graded commutative and converges at first order.
 ``CupProduct::Variant::Symmetrized`` averages it with the opposite-corner
 product, :math:`\tfrac12 (a \cup b + (-1)^{kl} b \cup a)`. That keeps the
 Leibniz rule, makes the product graded commutative and second-order accurate,
-and gives up associativity. Products of twisted with twisted forms are not
-designed yet; products of straight with twisted forms are described in
-:ref:`straight-twisted-products`.
+and gives up associativity. Products of straight with twisted forms are
+described in :ref:`straight-twisted-products`, products of two twisted forms
+in :ref:`twisted-twisted-products`.
 
 Bundle-valued forms combine their fibers with a
 :cpp:class:`declib::FiberProduct`: ``scalar``, ``scale`` (scalar times
@@ -202,6 +202,652 @@ prints every rate.
    ke = dl.Wedge(S1, T1, dl.AdjointCup())
    k = ke(u, F)
 
+.. _twisted-twisted-products:
+
+Products of twisted forms
+-------------------------
+
+:cpp:class:`declib::WhitneyCup` multiplies two twisted forms. Twisted forms
+live on one complex (the dual one with ``straight_on_primal``, the primal one
+with ``twisted_on_primal``), and their product is a straight form on the
+other complex, defined by the Whitney triple integral
+
+.. math::
+
+   \langle \tilde a \wedge \tilde b, \tilde c\rangle
+     = \sum_Q \int_Q W(\tilde a) \wedge W(\tilde b) \wedge W(\tilde c)
+
+for every twisted :math:`(n-k-l)`-form :math:`\tilde c` (topological pairing,
+straight form first). :math:`W` is the cubical Whitney (tensor-product)
+interpolation on the complex that hosts twisted forms and :math:`Q` runs over
+its top cells, each mapped to the unit cube. On a top cell every axis is
+spanned by exactly one of the three forms: that form contributes its cochain
+value, the other two contribute 1D hats, and
+
+.. math::
+
+   \int_0^1 \phi_p \phi_q = \tfrac13 \ (p = q), \qquad \tfrac16 \ (p \ne q),
+
+so every coefficient is a product of :math:`1/3` and :math:`1/6` over the
+axes, times the sign of :math:`dx^A \wedge dx^B \wedge dx^C`. In 2D the
+product of two twisted 0-forms weighs the vertices of each cell like the
+bilinear mass matrix, and :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x`
+gives each vertex a quarter of each of its cells for a twisted 2-form (the
+TRiSK :math:`R` with weights 1/4) and :math:`\pm 1/4` of each edge of a cell
+perpendicular to a given one for a twisted 1-form (the four-point C-grid
+average). The product reads no geometry at all, not even the positions of
+dual vertices, so it is the same on rectilinear and mapped geometries, and it
+satisfies exactly
+
+- the Leibniz rule
+  :math:`d(\tilde a \wedge \tilde b) = d\tilde a \wedge \tilde b + (-1)^k\, \tilde a \wedge d\tilde b`,
+- graded commutativity,
+  :math:`\tilde a \wedge \tilde b = (-1)^{kl}\, \tilde b \wedge \tilde a`,
+- the Frobenius identity
+  :math:`\langle \tilde a \wedge \tilde b, \tilde c\rangle = \langle \tilde a, \tilde b \wedge \tilde c\rangle`,
+
+and :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x` is a cochain map from
+twisted to straight forms. It is not associative.
+
+**Walls.**
+
+- With :cpp:func:`declib::GridMapping::straight_on_primal` the twisted forms
+  live on the dual complex, whose extended boundary cells are cells of the
+  Whitney complex like any other (the half cells at walls count as whole
+  cubes): the arguments' natural boundary data enter the product there. The
+  result lives on the primal complex, so the Leibniz rule holds with no extra
+  values when the boundary data of :math:`d\tilde a` and :math:`d\tilde b`
+  are the boundary derivatives of those of :math:`\tilde a` and
+  :math:`\tilde b`. Frobenius holds when only :math:`\tilde b` has boundary
+  data (the pairings leave the extended cells out). The rows next to walls
+  are not consistent: the hat of the first dual vertex covers three quarters
+  of its primal cell (half cells weighed as whole ones), so
+  :math:`\tilde 1 \wedge \tilde x` gives 3/4 of a constant 2-form there.
+- With :cpp:func:`declib::GridMapping::twisted_on_primal` the result lives
+  on the dual complex. With ``BoundaryValues::Trace`` (the default) it gets
+  natural boundary data: the same construction in each face, from the
+  arguments' values on the primal cells of the face. The Leibniz rule then
+  holds on every dual cell, box edges included, and Frobenius with the
+  domain pairing.
+
+**Accuracy.** Measured in 2D for every degree pair (max norm relative to the
+largest value, 16 → 32 cells): second order on periodic grids (rates
+1.84–1.92) and with ``twisted_on_primal`` on box and channel grids (1.84–1.92).
+With ``straight_on_primal`` the wall rows above keep the error from
+converging at walls. The test ``WhitneyCup.ConvergesToContinuousWedge``
+prints every rate.
+
+.. code-block:: cpp
+
+   auto M  = /* ... */;
+   auto T0 = M->space(0, Orientation::Twisted);
+   auto T2 = M->space(2, Orientation::Twisted);
+   auto R  = Wedge::create(T0, T2, WhitneyCup::create());
+   Form eta = (*R)(one, zeta);               // straight 2-form: 1~ ^ zeta~
+
+.. code-block:: python
+
+   R = dl.Wedge(T0, T2, dl.WhitneyCup())
+   eta = R(one, zeta)
+
+.. _trisk-operators:
+
+TRiSK operators
+---------------
+
+The operators of the TRiSK scheme for the rotating shallow water equations
+(Thuburn et al., J. Comput. Phys. 228, 2009; Ringler et al., J. Comput. Phys.
+229, 2010), on two-dimensional structured grids, in the notation of Eldred
+and Bauer (arXiv:2210.07476): the mass :math:`\tilde h` is a twisted 2-form,
+the velocity :math:`u` a straight 1-form (circulations along the edges), the
+mass flux :math:`\tilde F` a twisted 1-form and the absolute vorticity
+:math:`\eta = du + f` a straight 2-form. Both grid mappings work, on periodic
+and bounded axes, rectilinear and mapped geometries; write :math:`S` for the
+complex that hosts straight forms and :math:`T` for the other one.
+
+**Kites.** The metric weights all come from the kites
+:math:`|c \cap \tilde c|`, the parts of a primal 2-cell inside the dual
+2-cells of its four vertices: products of the 1D distances between vertices
+and dual vertices on rectilinear grids, :math:`\int \det J` over the
+reference sub-box on mapped ones. Walls cut the dual cells of boundary
+vertices to half and quarter cells, which keep their own kites.
+
+**R** (:cpp:class:`declib::TriskR`) maps twisted 2-forms to straight
+2-forms: each twisted 2-cell spreads its value over the straight 2-cells it
+overlaps, with weights :math:`R_{c,\tilde c} = |c \cap \tilde c| / |\tilde c|`
+(``TriskWeights::Metric``, the default) or one over the number of those
+cells (``TriskWeights::Combinatorial``, 1/4 inside, the operator
+:math:`\tilde 1 \wedge` of :cpp:class:`declib::WhitneyCup`). Its columns sum
+to 1, so :math:`\sum_c (R\tilde h)_c = \sum \tilde h`. With
+``twisted_on_primal`` and dual vertices at the cell centres the two weights
+agree.
+
+**W** (:cpp:class:`declib::TriskW`) maps twisted 1-forms (fluxes) to
+straight 1-forms. It is the unique operator on the TRiSK stencil (the edges
+of the two twisted cells next to an edge) with
+
+- potential vorticity compatibility,
+  :math:`d_S W \tilde F = R\, d_T \tilde F` on every straight 2-cell, so that
+  a constant potential vorticity stays constant;
+- antisymmetry in the topological pairing,
+  :math:`\langle W\tilde F, \tilde G\rangle = -\langle W\tilde G, \tilde F\rangle`,
+  so that the Coriolis term does no work.
+
+It is built cell by cell from R: for two edges :math:`e, e'` of a twisted
+cell, :math:`|W_{e,e'}| = |1/2 - \sum R_{v,\tilde c}|` over the straight
+2-cells :math:`v` passed going counter-clockwise from :math:`e` to
+:math:`e'`, with the signs of the incidences and the pairing. At walls the
+straight cells outside the domain count as corners of zero weight, which
+keeps both identities on the half and quarter cells. With combinatorial
+weights W is :math:`\tilde 1 \wedge` on twisted 1-forms; with metric weights
+on stretched or mapped grids the edge opposite to :math:`e` gets a nonzero
+weight too.
+
+**Walls.** With ``straight_on_primal`` the zero flux through the walls is
+natural (the extended dual boundary edges, not read) and every edge is
+dynamic: W is antisymmetric on all edges and PV compatibility holds on every
+primal cell. Its rows on the wall edges are nonzero, so total circulation
+needs the Kelvin rule of the Q operator at walls. With ``twisted_on_primal``
+the primal wall edges carry no flux (an essential condition): W ignores
+those columns, its rows on the half dual edges that cross the walls (where
+:math:`u = 0`) are what PV compatibility needs on the half dual cells, and
+antisymmetry holds on the interior edges. W writes nothing on the extended
+boundary dual edges, which hold the wall tangential circulation.
+
+**Phi and the kinetic energy.** :cpp:class:`declib::TriskPhi` multiplies a
+straight and a twisted 1-form into a twisted 2-form,
+
+.. math::
+
+   \mathrm{Phi}(u, \tilde y)_{\tilde c} = \sum_e \phi_{\tilde c,e}\, s_e\, u_e \tilde y_e,
+
+with :math:`s_e` the signs of the topological pairing and weights that sum to
+1 over the twisted cells of each edge, so
+:math:`\sum_{\tilde c} \mathrm{Phi}(u, \tilde y)_{\tilde c} = \langle u, \tilde y\rangle`.
+``PhiScheme::Combinatorial`` (the default) gives each of the two cells 1/2
+(the whole edge to the one cell next to a primal wall edge with
+``twisted_on_primal``) and equals the :cpp:class:`declib::AdjointCup`
+product; ``PhiScheme::Metric`` gives each cell its share of the diamond of
+the edge (half kites). :cpp:class:`declib::KineticEnergy` is
+:math:`\tilde K = \tfrac12 \mathrm{Phi}(u, \star u)`, non-negative cell by
+cell with the diagonal star, with :math:`\sum \tilde K = \tfrac12\langle u, \star u\rangle`
+and an exact Jacobian.
+
+**Mass flux.** :cpp:class:`declib::MassFlux` is the derivative of the
+kinetic energy :math:`\sum_{\tilde c} (\tilde h_{\tilde c}/|\tilde c|)\, \tilde K_{\tilde c}`
+in :math:`u`,
+
+.. math::
+
+   \tilde F = \tfrac12 \left(h_e \odot \star u + S \star^T S\, (h_e \odot u)\right),
+   \qquad h_e = \sum_{\tilde c} \phi_{\tilde c,e}\, \tilde h_{\tilde c} / |\tilde c|,
+
+with :math:`S` the pairing signs. For the diagonal star this is
+:math:`h_e \star u`. Because the flux comes from the same Phi as the kinetic
+energy, :math:`\tfrac{d}{d\epsilon} E(u + \epsilon v) = \langle v, \tilde F\rangle`
+holds to round-off for every Phi and every Hodge star (diagonal, Galerkin on
+mapped grids), which is what makes the shallow water energy conserved.
+``MassFlux::edge_depth`` returns :math:`h_e`.
+
+**Kinetic energies against the Hollingsworth instability.** In the
+vector-invariant form the derivatives of :math:`u` in :math:`dK` and in the
+vorticity flux cancel analytically but not discretely, which makes
+height-coordinate (non depth-weighted) models grow near the grid scale at
+small equivalent depths (Hollingsworth, Kållberg, Renner and Burridge, Q. J.
+R. Meteorol. Soc. 109, 1983; Bell, Peixoto and Thuburn, Q. J. R. Meteorol.
+Soc. 143, 2017). Three more ``PhiScheme`` values change the kinetic energy;
+:cpp:struct:`declib::PhiOptions` carries their parameters and converts from
+a ``PhiScheme``:
+
+- ``PhiScheme::Blended`` (Gassmann, Mon. Wea. Rev. 141, 2013; MPAS):
+  :math:`\tilde K = \alpha \tilde K_{\mathrm{cell}} + (1-\alpha) \hat R K_{\mathrm{vertex}}`
+  with ``blend`` :math:`\alpha` (3/4 by default, MPAS uses 0.625).
+  :math:`K_{\mathrm{vertex}}` is the kinetic energy of the straight 2-cells
+  (weights 1/2 over the straight 2-cells of each edge) and
+  :math:`\hat R_{\tilde c, v} = |v \cap \tilde c| / |v|` spreads it over
+  the twisted 2-cells by the kites. It is still a Phi (columns sum to 1), so
+  :cpp:class:`declib::TriskPhi` accepts it and
+  :math:`\sum \tilde K = \tfrac12\langle u, \star u\rangle`.
+- ``PhiScheme::Hollingsworth``:
+  :math:`\tilde K = (1-\beta)\, \tilde K(u) + \beta\, \tilde K(\bar u)` with the
+  combinatorial Phi, where :math:`\bar u_e` averages the two edges parallel
+  to :math:`e` one row away on either side across the flow,
+  :math:`\bar u_e = (\sqrt{\sigma_+}\, u_+ + \sqrt{\sigma_-}\, u_-) / (2\sqrt{\sigma_e})`
+  with :math:`\sigma` the diagonal star (a neighbour outside a wall is
+  replaced by :math:`e`). HKRB and NEMO use :math:`\beta = 1/3`, matched to
+  the vorticity averaging of the energy-enstrophy (EEN) scheme. The default
+  ``cross_weight`` :math:`\beta = 1/4` matches the energy-conserving
+  :cpp:class:`declib::TriskQ`, whose averaging of :math:`\hat q` across the
+  flow has the symbol :math:`\tfrac34 + \tfrac14\cos k\Delta`. Its energy
+  norm is not :math:`\tfrac12\langle u, \star u\rangle`: on a uniform grid
+  a transverse mode :math:`\cos(ky)\,dx` has
+  :math:`\sum \tilde K = (1 - \beta + \beta\cos^2 k\Delta)\, \tfrac12\langle u, \star u\rangle`.
+  It needs the diagonal star.
+- ``PhiScheme::Custom``: user ``terms`` :math:`(w_k, A_k)`,
+  :math:`\tilde K = \sum_k w_k \tilde K(A_k u)` with the combinatorial Phi,
+  :math:`w_k \ge 0` and :math:`A_k` maps of the straight 1-forms (null is
+  the identity).
+
+For the last two the mass flux is
+:math:`\tilde F = \sum_k w_k A_k^\dagger \tilde F_0(\tilde h, A_k u)`
+(:math:`A^\dagger` the pairing adjoint), still exactly the derivative of the
+kinetic energy, so the shallow water energy stays conserved;
+:cpp:class:`declib::TriskPhi` rejects them, and the edge depth (also that of
+:cpp:class:`declib::MassFluxRatio`) is the combinatorial one.
+
+Linear stability, measured (``tools/studies/trisk-hollingsworth/``): the
+height-coordinate equations :math:`\tilde h_t = -\tilde d \tilde F(\tilde h, u)`,
+:math:`u_t = -Q(q)\tilde F(H, u) - dB` with :math:`q = (du + f)/(RH)`,
+linearized about a uniform flow :math:`U` and depth :math:`H` on a periodic
+grid (both mappings, same numbers), largest growth rate in units of
+:math:`U/\Delta x`, energy-conserving Q:
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`c/U`, :math:`f\Delta x/U`
+     - Combinatorial
+     - Blended 0.75
+     - Blended 0.625
+     - HKRB (1/3)
+     - Hollingsworth (1/4)
+   * - 0.1, 0.5
+     - 0.22
+     - 0.13
+     - 0.069
+     - 0.093
+     - :math:`< 10^{-13}`
+   * - 1, 0.5
+     - 0.043
+     - 0.021
+     - 0.011
+     - 0.014
+     - :math:`< 10^{-13}`
+
+The default Hollingsworth energy is neutrally stable for every gravity wave
+speed, Coriolis parameter and flow angle tried; without rotation every
+energy is. With ``QScheme::Accurate`` the cell kinetic energy is already
+stable and every modified energy makes it unstable. The depth-weighted
+shallow water equations conserve energy and are stable with every energy.
+``tests/test_trisk_kinetic.cpp`` and ``python/tests/test_declib.py``
+(``test_trisk_hollingsworth_stability``) check these.
+
+.. code-block:: cpp
+
+   PhiOptions ke(PhiScheme::Hollingsworth);         // cross_weight 1/4
+   auto K = KineticEnergy::create(S1, ke);
+   auto F = MassFlux::create(S1, ke);              // the same energy
+   PhiOptions blend(PhiScheme::Blended);
+   blend.blend = 0.625;
+   auto Kb = KineticEnergy::create(S1, blend);
+
+.. code-block:: python
+
+   K = dl.KineticEnergy(S1, dl.PhiScheme.HOLLINGSWORTH)
+   F = dl.MassFlux(S1, dl.PhiScheme.HOLLINGSWORTH)
+   Kb = dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=0.625)
+
+**Potential vorticity.** :cpp:func:`declib::trisk_potential_vorticity` gives
+:math:`\tilde q = \eta / (R\tilde h)`, a twisted 0-form on the cells paired
+with the straight 2-cells, so that
+:math:`\sum_c \tilde q_c (R\tilde h)_c = \sum_c \eta_c`.
+
+**Q, the PV flux.** :cpp:class:`declib::TriskQ` gives the vorticity term
+:math:`Q(\tilde q)\tilde F` of :math:`u_t = -Q(\tilde q)\tilde F - d(\dots)`,
+a straight 1-form, from the potential vorticity :math:`\tilde q` (twisted
+0-form) and a flux. It lives on the stencil of W,
+
+.. math::
+
+   (Q(\tilde q)\tilde F)_e = \sum_{e'} W_{e,e'}\, c_{e,e'}\, \tilde F_{e'},
+
+with :math:`c_{e,e'} = (\hat q_e + \hat q_{e'})/2`
+(``QScheme::EnergyConserving``, the default: antisymmetric in the pairing
+for every :math:`\tilde q`, so the term does no work) or
+:math:`c_{e,e'} = \hat q_e` (``QScheme::Accurate``). The edge values
+:math:`\hat q_e` come from the two values of :math:`\tilde q` at the ends of
+the twisted edge across :math:`e`:
+
+- ``QEdgeReconstruction::Centered`` (the default): their mean; with
+  ``straight_on_primal`` a wall edge takes the value of its interior cell.
+- ``QEdgeReconstruction::Apvm``: the anticipated potential vorticity method,
+  :math:`\hat q_e = \bar q_e - \tau (v_e \partial_b \tilde q + w_e \partial_e \tilde q)`
+  with the scale-invariant :math:`\tau = c\,|e| / \sqrt{v_e^2 + w_e^2}`
+  (``apvm_c``, default 1/2). :math:`w_e = u_e/|e|` is the velocity along
+  :math:`e`, :math:`v_e = \pm (W\star u)_e / |e|` the TRiSK velocity across
+  it (the sign comes from the orientation of the edges and of the star);
+  :math:`\partial_b` differences :math:`\tilde q` across the edge (with the
+  boundary data at a wall-edge midpoint closing a half edge), :math:`\partial_e`
+  differences :math:`\tilde q` averaged to the two ends of :math:`e` (from
+  the cells around an interior vertex, from the boundary data of the wall
+  edges at a wall vertex). Linear in :math:`\tilde q`; exact for linear
+  data and a uniform flow; ``TriskQ::velocity_derivative`` is its exact
+  derivative in :math:`u`.
+- ``QEdgeReconstruction::Weno``: Jiang-Shu WENO of order 3 or 5
+  (``weno_order``, ``weno_epsilon``) along the line of values through the two
+  ends, upwinded by the sign of :math:`v_e`; with ``straight_on_primal`` the
+  boundary data at a wall-edge midpoint are the last point of a line. A line
+  that is too short drops to order 3, then to the centred value. It needs a
+  topology stencil width of 2 (order 3) or 3 (order 5). Not linear in
+  :math:`\tilde q`: ``TriskQ::linearization`` freezes the weights and the
+  upwind side (Picard). Measured on cell means of a smooth profile (max
+  norm, 32 to 128 cells): WENO5 4.7 to 5.3, WENO3 2.0 (the Jiang-Shu
+  weights lose an order at extrema).
+
+All three keep constants, so :math:`\tilde q = 1` (with boundary data 1)
+gives :math:`Q = W` and PV compatibility carries over.
+
+*Walls with* ``straight_on_primal``. The primal wall edges carry dynamic
+velocities and W has rows there, so the total circulation
+:math:`\sum_c (d_S Q\tilde F)_c` needs a rule. Pairs of a wall edge and an
+interior edge use the edge value of the interior edge, and pairs of two wall
+edges use ``QWallRule::BoundaryData`` (the default: the mean of the boundary
+data of :math:`\tilde q` at the two wall-edge midpoints, its natural data;
+exact total circulation when they are one constant per wall loop, the box
+or each wall of a channel), ``QWallRule::LoopMean`` (the mean of
+:math:`\hat q` over the wall loop: exact for any data, one reduction per
+evaluation) or ``QWallRule::Plain`` (no rule). All three keep antisymmetry
+and :math:`Q(1) = W`. With ``twisted_on_primal`` and on periodic grids the
+rule plays no part.
+
+``TriskQ::fix_left`` (:math:`\tilde F \mapsto Q(\tilde q)\tilde F`) is an
+assembled matrix, rebuilt when :math:`\tilde q` or the velocity change;
+``fix_right`` (Centered and APVM) and ``linearization`` are matrix-free
+with matrix-free transposes. The velocity that APVM and WENO read is held
+by reference; its derivative is not part of the bilinear structure, so
+composed operators leave it out of their Jacobians (``velocity_derivative``
+gives it for APVM; for WENO it is zero away from :math:`v_e = 0`).
+
+The tests check all of these identities on periodic, box and channel grids
+with every wall layout, a stretched box, a perturbed periodic map and an
+annulus sector, for both mappings and both weights (``tests/test_trisk.cpp``,
+``tests/test_trisk_q.cpp``).
+
+.. code-block:: cpp
+
+   auto S1 = M->space(1, Orientation::Straight);
+   auto T1 = M->space(1, Orientation::Twisted);
+   auto T2 = M->space(2, Orientation::Twisted);
+   auto R  = TriskR::create(T2);                    // metric weights
+   auto W  = TriskW::create(T1);
+   auto F  = MassFlux::create(S1);                  // combinatorial Phi, diagonal star
+   auto K  = KineticEnergy::create(S1);
+   Form flux = (*F)(h, u);                           // twisted 1-form
+   Form q    = trisk_potential_vorticity(eta, h, *R);
+   TriskQOptions qo;
+   qo.edge = QEdgeReconstruction::Apvm;
+   qo.velocity = &u;                                 // held by reference
+   auto Q    = TriskQ::create(T1, qo);
+   Form vort = (*Q)(q, flux);                        // straight 1-form
+
+.. code-block:: python
+
+   R, W = dl.TriskR(T2), dl.TriskW(T1)
+   F, K = dl.MassFlux(S1), dl.KineticEnergy(S1)
+   flux = F(h, u)
+   q = dl.trisk_potential_vorticity(eta, h, R)
+   Q = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM, velocity=u)
+   vort = Q(q, flux)
+
+**Upwinded mass flux.** :cpp:class:`declib::MassFluxRatio` is the depth
+part of the energy-conserving upwinding of Wimmer, Cotter and Bauer
+(J. Comput. Phys. 401, 2020, eqs. 2.3.8-2.3.9) in DEC form. Frozen at the
+mass and the flux, it is the diagonal map :math:`\tilde F \mapsto r \odot \tilde F`
+on twisted 1-forms with
+
+.. math::
+
+   r_e = \hat h_e / h_e,
+
+:math:`h_e` the edge depth of Phi (as in MassFlux) and :math:`\hat h_e` the
+density :math:`\tilde h / |\tilde c|` reconstructed at the twisted edge
+:math:`e` from the line of twisted 2-cells across it, upwinded by the sign
+of :math:`\tilde F_e` (the cell whose incidence with :math:`e` is :math:`+1`
+is upwind of a positive flux). ``DepthReconstruction::Centered`` (the
+default) gives :math:`r = 1`; ``Upwind`` takes the upwind cell (first
+order); ``Weno`` is Jiang-Shu WENO of order 3 or 5 (``weno_order``,
+``weno_epsilon``, topology stencil width 2 or 3). The shallow water
+equations with it are
+
+.. math::
+
+   \partial_t \tilde h = -\tilde d(r \odot \tilde F), \qquad
+   \partial_t u = -Q(\tilde q)\tilde F - r \odot dB,
+
+where ``pairing_adjoint()`` gives :math:`r` on the straight 1-forms. The
+same :math:`r` multiplies both terms, so
+:math:`\langle B, \tilde d(r\odot\tilde F)\rangle + \langle r \odot dB, \tilde F\rangle`
+vanishes by summation by parts and the energy is conserved for every
+reconstruction; mass stays exact. :math:`r = 1` on edges whose line reaches
+a cell cut by a wall (``straight_on_primal``), lies partly outside the
+domain or is too short (WENO5 drops to WENO3 first), so total circulation
+stays exact too. Potential vorticity compatibility is lost when
+:math:`r \ne 1` (:math:`d(r \odot dB) \ne 0`). ``ratio()`` returns
+:math:`r`; ``mass_derivative(G)`` is
+:math:`\delta\tilde h \mapsto G \odot \partial r/\partial\tilde h\,\delta\tilde h`
+(exact for Upwind, frozen weights for WENO), with a matrix-free transpose.
+Measured on a smooth density and flux (max norm, 64 to 128 cells, both
+mappings): :math:`r - 1` converges at 1.00 for Upwind and 1.98 to 1.99 for
+WENO3 and WENO5, where the centred :math:`h_e` limits it. Measures:
+:cpp:func:`declib::trisk_cell_measures` returns the :math:`|\tilde c|` that
+MassFlux and MassFluxRatio divide by.
+
+**Wall closure with** ``twisted_on_primal``. The half dual edges that cross
+the walls carry :math:`u = 0` (held, not evolved), and the extended boundary
+dual edges carry the wall circulation :math:`u_b` as the velocity's natural
+data, which the vorticity :math:`du` on the half and quarter dual cells
+reads. :cpp:class:`declib::TriskWallClosure` closes the equations:
+
+- ``set_wall_bernoulli(QF, B)`` writes the wall Bernoulli values
+  :math:`B_w` at the wall-edge midpoints into the natural data of
+  :math:`B` (a straight 0-form), chosen so that
+  :math:`(Q\tilde F + dB)_e = 0` on every wall-crossing edge: they are the
+  multipliers of the no-flux constraint;
+- ``wall_circulation_tendency(B)`` gives
+  :math:`\partial_t u_b = -d_\partial B_w`
+  (:cpp:class:`declib::BoundaryExteriorDerivative` of B's boundary values),
+  a form of the velocity's boundary space.
+
+Then :math:`d(\partial_t u) = R\,\partial_t\tilde h` on the half and quarter
+cells (with :math:`\partial_t u_b` as the natural data of :math:`\partial_t u`),
+so :math:`\tilde q = 1` stays 1; :math:`\sum u_b` around each wall loop and
+the total circulation are constant (the discrete Kelvin theorem), and the
+energy is exact because the flux through the walls vanishes. That last step
+needs the diagonal star (a Galerkin star couples the wall flux to interior
+velocities): ``TriskWallClosure::create(velocity, star)`` throws a
+``TypeError`` for a star that is not diagonal. Holding :math:`u_b = 0`
+instead (skipping ``wall_circulation_tendency``, the MPAS-style masking)
+keeps energy but loses PV compatibility next to the walls. With
+``straight_on_primal`` the walls take a QWallRule instead and need no
+closure.
+
+The tests check energy, mass, total circulation and :math:`\tilde q = 1` at
+round-off for both mappings, every wall rule and every depth reconstruction,
+the upwind side, the convergence of :math:`r`, and the mass derivative
+against finite differences (``tests/test_trisk_closure.cpp``).
+
+.. code-block:: cpp
+
+   MassFluxRatioOptions ro;
+   ro.reconstruction = DepthReconstruction::Weno;
+   auto r = MassFluxRatio::create(h, flux, ro);      // holds h and flux
+   Form ht = (*dT1)((*r)(flux));                     // then scale by -1
+   auto closure = TriskWallClosure::create(S1);      // twisted_on_primal, walls
+   closure->set_wall_bernoulli(QF, B);               // B_w into B's natural data
+   Form ubt = closure->wall_circulation_tendency(B);
+   Form ut  = (*r->pairing_adjoint())((*d0)(B));     // r dB; then add QF, scale by -1
+
+.. code-block:: python
+
+   r = dl.MassFluxRatio(h, flux, dl.DepthReconstruction.WENO)
+   ht = -dT1(r(flux))
+   closure = dl.TriskWallClosure(S1)
+   closure.set_wall_bernoulli(QF, B)
+   ubt = closure.wall_circulation_tendency(B)
+   ut = -(QF + r.pairing_adjoint()(d0(B)))
+
+**Open boundaries with** ``twisted_on_primal``. Faces listed as open (each
+a ``BoundaryRegion::face`` or ``BoundaryRegion::all``; periodic axes and
+labels throw a ``TypeError``) carry flux: the half dual edges that cross
+them hold a prognostic velocity and the primal wall edges a flux
+:math:`\tilde F_w`. Pass the same faces to ``TriskW::create(T1, weights,
+open)``, ``TriskQOptions::open`` and ``TriskWallClosure::create(S1, star,
+open)``. W reads the open wall edges like interior edges (Thuburn's cell
+rule over interior and open edges together); its rows on the closed wall
+edges of a corner cell read the open edges of that cell, and its rows on
+the extended boundary dual edges hold :math:`\pm 1/2` for each open edge at
+the boundary vertex. These weights are the unique local ones with
+:math:`W = -W^T` and exact budgets, and the interior weights do not change.
+
+On the open edges :math:`B_w` is boundary data, the port variable: set it
+in the natural data of :math:`B` (``Form::set_boundary_values``) or with
+``set_radiation_bernoulli(F, g, H, B)`` before ``set_wall_bernoulli``,
+which keeps it. The open form of ``wall_circulation_tendency(B, q, F,
+q_in)`` adds the PV flux of the open edges: each sends
+:math:`-q_w F^{out}_w / 2` into the vorticity of the dual cells of its two
+ends, where :math:`F^{out}_w` is the outward flux and :math:`q_w` the mean
+of the inflow data ``q_in`` at the two ends where the flux enters and of
+:math:`\tilde q` where it leaves. Then, exactly,
+
+.. math::
+
+   \partial_t \sum \tilde h = -\sum_w F^{out}_w, \qquad
+   \partial_t E = -\sum_w B_w F^{out}_w, \qquad
+   \partial_t \sum du = -\sum_w q_w F^{out}_w,
+
+and :math:`\tilde q = 1` stays 1 on every dual cell with inflow data 1.
+The radiation (Flather-type) condition
+:math:`B_w = gH + F^{out}_w / \lambda_w`, :math:`\lambda_w = |w|\sqrt{gH}/g`,
+lets an outgoing long wave leave without reflection at normal incidence and
+gives :math:`\partial_t (E - gH \sum \tilde h) = -\sum_w (F^{out}_w)^2 / \lambda_w \le 0`.
+In the study behind it (``tools/studies/trisk-open-boundaries``) a Kelvin
+wave leaving a channel leaves :math:`3 \cdot 10^{-5}` of its energy behind
+at 32 cells per unit length, and an obliquely incident hump reflects
+:math:`6 \cdot 10^{-4}`. ``tests/test_trisk_open.cpp`` checks the
+antisymmetry, the three budgets, PV compatibility and the radiation
+inequality on channels, boxes, corners, all-open boxes and stretched grids.
+
+.. code-block:: cpp
+
+   std::vector<BoundaryRegion> open{BoundaryRegion::face(0, Side::High)};
+   auto W = TriskW::create(T1, TriskWeights::Metric, open);
+   TriskQOptions qo;
+   qo.open = open;
+   auto Q = TriskQ::create(T1, qo);
+   auto closure = TriskWallClosure::create(S1, MF->star(), open);
+   closure->set_radiation_bernoulli(F, g, H, B);      // B_w on the open edges
+   closure->set_wall_bernoulli(QF, B);                // closed walls, keeps the open data
+   Form ubt = closure->wall_circulation_tendency(B, q, F, q_in);
+
+.. code-block:: python
+
+   open_ = [dl.BoundaryRegion.face(0, dl.Side.HIGH)]
+   W, Q = dl.TriskW(T1, open=open_), dl.TriskQ(T1, open=open_)
+   closure = dl.TriskWallClosure(S1, MF.star(), open=open_)
+   closure.set_radiation_bernoulli(F, g, H, B)
+   closure.set_wall_bernoulli(QF, B)
+   ubt = closure.wall_circulation_tendency(B, q, F, q_in)
+
+**Open boundaries with** ``straight_on_primal``. The depth lives on the
+dual cells of the primal vertices and every primal edge, the wall edges
+included, carries a dynamic velocity. The half (or quarter) dual cell of a
+boundary vertex :math:`v` on an open face :math:`f` exchanges mass through
+its extended boundary dual edge in :math:`f`, the *slot* :math:`(v, f)`,
+whose flux :math:`F_b` is natural data of :math:`\tilde F` (one value per
+slot; a vertex on two open faces has two). The twisted :math:`d` reads
+them, so :math:`\partial_t \tilde h = -d\tilde F` needs nothing more.
+``TriskW::create(T1, weights, open)`` and ``TriskQOptions::open`` read
+them through the slot columns
+
+.. math::
+
+   W_{e, (v, f)} = D_T[v, (v, f)]\; R_{c(e), v} / D_S[c(e), e]
+
+on the wall edges :math:`e` of :math:`f` at :math:`v`, with :math:`c(e)`
+the cell next to :math:`e`: the unique local weights that keep PV
+compatibility with the slot fluxes. The interior weights do not change.
+The slot columns act on natural data, so they are part of the action (an
+affine lift) and not of assembled matrices. In Q the slot column of row
+:math:`e` takes the boundary data :math:`q_e` of :math:`\tilde q` at the
+midpoint of :math:`e` as its coefficient.
+
+:cpp:class:`declib::TriskOpenBoundary` closes the equations:
+``set_open_pv(F, q_in, q)`` writes :math:`q_e` (the inflow data ``q_in``
+where the flux enters, the value of the cell next to :math:`e` where it
+leaves), ``set_radiation_flux(B, q, g, H, F)`` writes the slot fluxes of
+the radiation condition, and ``outward_flux``, ``energy_flux`` and
+``pv_flux`` give the boundary terms. With the boundary Bernoulli values
+:math:`B^*_b = B_v + \sum_e s_e (R_{c(e), v} / D_S[c(e), e])\, q_e \tilde F_e`
+(:math:`s_e` the sign of the topological pairing on :math:`e`) and :math:`\bar q_b = \sum_e R_{c(e), v}\, q_e`, exactly,
+
+.. math::
+
+   \partial_t \sum \tilde h = -\sum_b F_b, \qquad
+   \partial_t E = -\sum_b B^*_b F_b, \qquad
+   \partial_t \sum du = -\sum_b \bar q_b F_b,
+
+the last with ``QWallRule::LoopMean``, and :math:`\tilde q = 1` stays 1
+on every primal cell with boundary data 1. The radiation condition
+:math:`F_b = \lambda_b (B^*_b - gH)`, :math:`\lambda_b = |b|\sqrt{gH}/g`
+(:math:`|b|` half the length of the wall edges of :math:`f` at :math:`v`),
+gives :math:`\partial_t (E - gH \sum \tilde h) = -\sum_b F_b^2/\lambda_b \le 0`.
+:math:`B^*` reads :math:`q_e` and ``set_open_pv`` reads the sign of the
+slot fluxes, so a time step sets :math:`q_e` from a predicted flux (the
+flux of the previous stage, or a first ``set_radiation_flux`` with
+outflow data); any data keep the balance laws exact. In the study a Kelvin
+wave leaving a channel leaves :math:`8 \cdot 10^{-5}` of its energy behind
+at 32 cells per unit length, and an obliquely incident hump reflects
+:math:`2 \cdot 10^{-3}`. These local weights are first order at the open
+faces for a steady geostrophic flow, and next to any wall the
+``straight_on_primal`` momentum equation is O(1) inconsistent for a depth
+gradient normal to the wall (see ``TODO.md``); ``twisted_on_primal`` is
+the more accurate choice for open boundaries. The tests in
+``tests/test_trisk_open.cpp`` (``TriskOpenStraight``) check PV
+compatibility of W with the slot fluxes, the three budgets, :math:`\tilde
+q = 1` and the radiation identity on the same grids.
+
+.. code-block:: cpp
+
+   std::vector<BoundaryRegion> open{BoundaryRegion::face(0, Side::High)};
+   TriskQOptions qo;
+   qo.open = open;
+   qo.wall_rule = QWallRule::LoopMean;
+   auto Q = TriskQ::create(T1, qo);
+   auto ob = TriskOpenBoundary::create(T1, open);
+   Form F = (*MF)(h, u);
+   ob->set_open_pv(F_prev, q_in, q);                   // q_e from a predicted flux
+   ob->set_radiation_flux(B, q, g, H, F);              // slot fluxes into F
+   Form ht = (*dT1)(F);                                // then scale by -1
+   Form QF = (*Q)(q, F);                               // reads the slot fluxes
+
+.. code-block:: python
+
+   ob = dl.TriskOpenBoundary(T1, [dl.BoundaryRegion.face(0, dl.Side.HIGH)])
+   Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, open=ob.open)
+   F = MF(h, u)
+   ob.set_open_pv(F_prev, q_in, q)
+   ob.set_radiation_flux(B, q, g, H, F)
+   ht = -dT1(F)
+   ut = -(Q(q, F) + d0(B))
+
+**The shallow water equations.**
+:download:`examples/trisk_shallow_water.cpp <../../examples/trisk_shallow_water.cpp>`
+(and :download:`trisk_shallow_water.py <../../examples/trisk_shallow_water.py>`)
+put the pieces together, with :math:`B = (\tilde K + g\tilde h)/|\tilde c|`
+the derivative of :math:`E = \sum (\tilde h/|\tilde c|)\tilde K + \tfrac g2 \sum \tilde h^2/|\tilde c|`
+and classical RK4 in user code, on periodic grids and boxes with both
+mappings, every wall rule and the upwinded depth. Over 100 steps of a
+geostrophic adjustment on 16 by 16 cells the energy changes by
+:math:`1.6 \cdot 10^{-9}` (time-stepping error), mass and total
+circulation by round-off (:math:`8 \cdot 10^{-7}` circulation drift with
+``QWallRule::Plain``), and :math:`\tilde q = 1` stays 1 to
+:math:`4 \cdot 10^{-15}`.
+
+.. literalinclude:: ../../examples/trisk_shallow_water.cpp
+   :language: cpp
+   :start-at: // Tendencies; u carries
+   :end-before: Real sum(const Form& f)
+
 Interior product
 ----------------
 
@@ -240,7 +886,18 @@ reconstruction is the only free choice, made with
    * - ``Centered``
      - Average of the two neighbours. Bilinear, second order, no numerical
        dissipation; has an exact adjoint and gives energy-conserving
-       advection.
+       advection. ``ExtrusionOptions::centered_order`` 4 or 6
+       (``ExtrusionScheme::centered(velocity_order, order)``) uses the point
+       value at the face of the polynomial of the 4 or 6 cells around it,
+       :math:`(-a_{-1} + 7a_0 + 7a_1 - a_2)/12` and
+       :math:`(a_{-2} - 8a_{-1} + 37a_0 + 37a_1 - 8a_2 + a_3)/60` on uniform
+       cells (from the cell extents next to irregular ones); still bilinear.
+       Measured rates on smooth periodic data with the velocity order equal
+       to the order: 3.97 and 5.94 in 1D (32 → 64), 3.86 to 3.92 and 5.82 to
+       5.87 in 2D (16 → 32). Within one or two cells of a wall the order
+       drops to 4, then to the average of two cells, so with walls the
+       max-norm rate is that of order 2 (2.4 on every bounded layout).
+       Pencil stencils only; ``stencil_width`` ``order / 2``.
    * - ``Upwind``
      - The upwind cell, the basic scheme of the paper. First order. Linear
        in the form for a fixed velocity (the upwind side follows the sign of
@@ -256,16 +913,36 @@ reconstruction is the only free choice, made with
    * - ``WENO``
      - The WENO family: the order and the nonlinear weight rule come from
        ``ExtrusionOptions::recon`` (:cpp:struct:`declib::ReconstructionOptions`):
-       Jiang–Shu, mapped, Z or Z+ weights at orders 3 and 5, and the
+       Jiang–Shu, Z (the default) or Z+ weights at orders 3, 5 and 7, and the
        central-upwind WENO-CU6 at order 6, with the domain-mean or a fixed
-       :math:`\epsilon`. With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
-       ``WENO5`` to round-off. Pencil stencils only. See
+       :math:`\epsilon` (by default the one the rule keeps its order with).
+       With ``WenoWeights::JiangShu`` it gives the numbers of ``WENO3`` and
+       ``WENO5`` to round-off. Pencils, and orders 3 and 5 on block stencils. See
        `Reconstruction families`_.
    * - ``TENO``
      - Targeted ENO of orders 5, 6 and 8 (Fu, Hu and Adams): candidates that
        the smoothness sensor marks as crossing a discontinuity get weight
        zero, the others keep their linear weights. Sharp, smooth or adaptive
        cutoff. Pencil stencils only. See `TENO and WENO-CU6`_.
+   * - ``AdaptiveOrder``
+     - Adaptive-order WENO of order 5 (``ReconstructionOptions::adaptive``):
+       WENO-AO(5,3) and CWENO-Z. The polynomial on the whole stencil is one
+       candidate next to lower-degree ones, and its weight falls back to
+       theirs at a discontinuity. Pencil stencils only. See
+       `Adaptive order`_.
+   * - ``Limited``
+     - TVD (MUSCL) limited linear reconstruction: the upwind cell's value
+       plus a limited slope (``ReconstructionOptions::limiter``:
+       monotonized central, Koren, superbee). Second order, exact
+       for lines on every layout, no new extrema. On block stencils the
+       multi-dimensional Barth–Jespersen limiter. See `Limiters`_.
+   * - ``MP5``
+     - The fifth-order linear value clipped into the monotonicity-preserving
+       interval of Suresh and Huynh. Pencil stencils only. See `Limiters`_.
+   * - ``PPM``
+     - The piecewise parabolic method with the extremum-preserving limiter
+       of Colella and Sekora. Fourth order. Pencil stencils only. See
+       `Limiters`_.
 
 In the WENO weights, :math:`\epsilon_b = c\,\overline{(\Delta_b \hat\alpha)^2}`:
 the mean over the domain of the squared difference of neighbouring densities
@@ -305,11 +982,7 @@ reconstruction into parts that weight rules combine:
      * - ``JiangShu``
        - :math:`d_k / (\epsilon_b + \beta_k)^2`
        - Jiang and Shu (1996)
-     * - ``Mapped``
-       - the Jiang–Shu weights mapped by
-         :math:`g_k(\omega) = \omega (d_k + d_k^2 - 3 d_k \omega + \omega^2) / (d_k^2 + \omega (1 - 2 d_k))`
-       - Henrick, Aslam and Powers (2005)
-     * - ``Z``
+     * - ``Z`` (default)
        - :math:`d_k \bigl(1 + (\tau / (\beta_k + \epsilon_b))^p\bigr)`,
          :math:`p` = ``z_power`` (default 2)
        - Borges et al. (2008); order 3: Don and Borges (2013)
@@ -318,16 +991,27 @@ reconstruction into parts that weight rules combine:
          :math:`\lambda` = ``zplus_lambda``, by default :math:`N_b^{-2/3}`
        - Acker, Borges and Costa (2016)
 
-  with the global indicators :math:`\tau = |\beta_0 - \beta_1|` (order 3) and
-  :math:`\tau = |\beta_0 - \beta_2|` (order 5). The mapped, Z and Z+ rules
+  with the global indicators :math:`\tau = |\beta_0 - \beta_1|` (order 3),
+  :math:`\tau = |\beta_0 - \beta_2|` (order 5) and
+  :math:`\tau = |\beta_0 + 3\beta_1 - 3\beta_2 - \beta_3|` (order 7; Castro,
+  Costa and Don 2011). The Z and Z+ rules
   need every candidate: at a face next to a wall where some are dropped,
   the weights are Jiang and Shu's.
 - **Epsilon** (``ReconstructionOptions::epsilon_scale``):
-  ``EpsilonScale::DomainMean`` (default) is :math:`\epsilon_b` as above;
+  ``EpsilonScale::DomainMean`` is :math:`\epsilon_b` as above;
   ``EpsilonScale::Fixed`` is the constant ``fixed_epsilon`` (default
   :math:`10^{-40}`, as in the papers of the Z weights), which is not scale
   invariant but leaves the Z weights' :math:`\tau` alone to handle critical
-  points.
+  points. ``EpsilonScale::Auto`` (the default) picks per rule what the
+  reconstruction study measured best (:cpp:func:`declib::resolved_epsilon_scale`):
+  the fixed epsilon for the Z weights of orders 5 and 7, WENO-CU6, TENO and
+  the adaptive-order family, also on directional and sector candidates
+  (they keep their order at critical points with it and stop overshooting);
+  the domain mean for the Jiang–Shu and Z+ weights and order 3 (which drop
+  an order at critical points with the fixed one) and for the
+  multi-resolution weights of block stencils (where the fixed one clips
+  extrema). The presets ``WENO3`` and ``WENO5`` always take the domain mean
+  and Jiang and Shu's weights. See `Defaults`_.
 
 On uniform cells the face values, linear weights and indicators are the
 literal tables of the presets. On the irregular cells next to the walls of
@@ -335,7 +1019,7 @@ the dual-uniform and shifted layouts they come from the cell lengths
 (:cpp:enum:`declib::stag::AxisLayout`) and are computed once per axis and
 cell index when the operator is built, then read from a small device table.
 Stencils that would need a cell beyond the data fall back as the presets
-do (order 5 to order 3 to upwind). Face bounds, mixing ratios, smooth
+do (order 7 to 5 to 3 to upwind). Face bounds, mixing ratios, smooth
 upwind switches, velocity orders and inflow data apply to the family as to
 the presets, and the frozen linearization holds the weights fixed. The
 topology needs a ``stencil_width`` of :math:`r`. The family runs on pencil
@@ -348,7 +1032,9 @@ order 3 and 5 converge at rates 3.0 and 5.0 with every rule and the
 domain-mean epsilon; with a fixed :math:`\epsilon = 10^{-40}` WENO5-Z keeps
 5.0, WENO5-Z+ drops to about 4.1 and WENO3-Z to 2.0. Measured in 1D
 (``tools/studies/extrusion-reconstructions/``, ``FINDINGS.md`` section 2;
-200 cells, Jiang–Shu combination after one period, SSP-RK3 at CFL 0.4):
+200 cells, Jiang–Shu combination after one period, SSP-RK3 at CFL 0.4;
+the mapped weights, also measured there, were removed, see
+`Removed reconstructions`_):
 
 .. list-table::
    :header-rows: 1
@@ -364,11 +1050,6 @@ domain-mean epsilon; with a fixed :math:`\epsilon = 10^{-40}` WENO5-Z keeps
      - 0.69
      - 2.9e-2
      - 2.7 %
-   * - WENO5 mapped
-     - 4.8e-10
-     - 0.88
-     - 2.7e-2
-     - 5.3 %
    * - WENO5-Z
      - 4.8e-10
      - 0.88
@@ -408,26 +1089,26 @@ relation on 64 cells.)
 
    // Fifth-order WENO with Jiang-Shu weights through the family.
    auto s = ExtrusionScheme::weno(5, WenoWeights::JiangShu);
-   // The same through the options.
+   // The same through the options (Jiang-Shu takes the domain-mean epsilon).
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::WENO;
    o.recon.order = 5;
    o.recon.weights = WenoWeights::JiangShu;
    auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-weno5-jiang-shu"
-   // WENO5-Z with the papers' fixed epsilon.
+   // The family default: WENO5-Z with the papers' fixed epsilon.
    o.recon.weights = WenoWeights::Z;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;
-   auto z = ExtrusionScheme::create(o); // z->name() == "extrusion-weno5-z-eps1e-40"
+   auto z = ExtrusionScheme::create(o); // z->name() == "extrusion-weno5-z"
+   // WENO5-Z with the domain-mean epsilon instead.
+   o.recon.epsilon_scale = EpsilonScale::DomainMean;
+   auto d = ExtrusionScheme::create(o); // d->name() == "extrusion-weno5-z-dm"
 
 .. code-block:: python
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU))
    assert s.name == "extrusion-weno5-jiang-shu" and s.stencil_width == 3
-   z = dl.ExtrusionScheme(dl.Reconstruction.WENO,
-                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z,
-                                                         epsilon_scale=dl.EpsilonScale.FIXED))
-   assert z.name == "extrusion-weno5-z-eps1e-40"
+   z = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5))
+   assert z.name == "extrusion-weno5-z"  # the default: Z weights, fixed epsilon
 
 TENO and WENO-CU6
 ~~~~~~~~~~~~~~~~~
@@ -457,7 +1138,8 @@ the upwind cell, offsets counted downwind from it (0 is the upwind cell):
 
 The :math:`d_k` combine the candidates' face values into the face value of
 the polynomial on the whole stencil (orders 5, 6 and 8; the order-6 and
-order-8 stencils are central or central-biased). The smoothness indicators
+order-8 stencils are central or central-biased; TENO7 was removed, see
+`Removed reconstructions`_). The smoothness indicators
 are those of the family. TENO measures each candidate with
 
 .. math::
@@ -467,10 +1149,12 @@ are those of the family. TENO measures each candidate with
 
 :math:`C = 1`, :math:`q = 6` (``gamma_constant``, ``gamma_power``),
 :math:`\tau = |\beta_0 - \beta_2|` at order 5 and
-:math:`\tau = |\beta_{\rm big} - (\beta_0 + \beta_2 + 4 \beta_1)/6|` above,
+:math:`\tau = |\beta_{\rm big} - (\beta_0 + \beta_2 + 4 \beta_1)/6|` at
+orders 6 and 8,
 with :math:`\beta_{\rm big}` the indicator of the whole stencil, and
 switches each candidate with a cutoff :math:`C_T` (``teno_cutoff``; default
-:math:`10^{-5}`, :math:`10^{-7}`, :math:`10^{-8}` at orders 5, 6, 8):
+:math:`10^{-5}`, :math:`10^{-7}`, :math:`10^{-8}` at orders
+5, 6, 8):
 
 - ``TenoCutoff::Sharp``: :math:`\delta_k = 0` if :math:`\chi_k < C_T`,
   else 1 (Fu, Hu and Adams 2016);
@@ -498,9 +1182,12 @@ fixed.
 
 The domain-mean :math:`\epsilon_b` is too large for these schemes: next
 to a discontinuity it lets the sensor take the central candidates, and a
-step overshoots by 6 to 12 %. Use ``EpsilonScale::Fixed`` or a tiny
-``weno_epsilon`` (:math:`10^{-30}` times the domain mean gives the same
-numbers as :math:`10^{-40}` and stays scale invariant). Measured in 1D
+step overshoots by 6 to 12 %. ``EpsilonScale::Auto`` (the default) gives
+them ``EpsilonScale::Fixed``; a tiny ``weno_epsilon`` with the domain mean
+(:math:`10^{-30}` times the domain mean gives the same numbers as
+:math:`10^{-40}`) stays scale invariant. The adaptive cutoff's sensor takes
+the papers' unscaled :math:`\xi^2` with the fixed epsilon, so TENO-A is
+scale invariant only with the domain mean. Measured in 1D
 (``FINDINGS.md`` section 3; columns as in the table above, Jiang–Shu
 combination with :math:`\epsilon = 10^{-40}`, after 1 and 10 periods):
 
@@ -552,12 +1239,11 @@ by less than 1 %. With velocity order 6 the periodic rates are 5 (TENO5),
 
 .. code-block:: cpp
 
-   // TENO6 with the sharp cutoff and a fixed epsilon.
+   // TENO6 with the sharp cutoff (and the fixed epsilon, its default).
    ExtrusionScheme::Options o;
    o.reconstruction = Reconstruction::TENO;
    o.recon.order = 6;
-   o.recon.epsilon_scale = EpsilonScale::Fixed;
-   auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-teno6-eps1e-40"
+   auto t = ExtrusionScheme::create(o); // t->name() == "extrusion-teno6"
    // WENO-CU6 through the family.
    auto c = ExtrusionScheme::weno(6, WenoWeights::CentralUpwind); // "extrusion-weno6-central-upwind"
    // TENO5 with the smooth cutoff.
@@ -565,12 +1251,427 @@ by less than 1 %. With velocity order 6 the periodic rates are 5 (TENO5),
 
 .. code-block:: python
 
-   t = dl.ExtrusionScheme(dl.Reconstruction.TENO,
-                          recon=dl.ReconstructionOptions(6, epsilon_scale=dl.EpsilonScale.FIXED))
-   assert t.name == "extrusion-teno6-eps1e-40" and t.stencil_width == 3
+   t = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(6))
+   assert t.name == "extrusion-teno6" and t.stencil_width == 3
    c = dl.ExtrusionScheme(dl.Reconstruction.WENO,
                           recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
    assert c.name == "extrusion-weno6-central-upwind"
+
+Adaptive order
+~~~~~~~~~~~~~~
+
+``Reconstruction::AdaptiveOrder`` (order 5, ``ReconstructionOptions::adaptive``
+picks the scheme) reconstructs from the polynomial :math:`P_0` on the big
+stencil [-2, 2] and smaller candidates :math:`P_k` with positive linear
+weights :math:`\gamma_k` that sum to one, recombined as
+
+.. math::
+
+   \hat\alpha = \frac{\omega_0}{\gamma_0}\Bigl(P_0 - \sum_{k \ge 1} \gamma_k P_k\Bigr)
+               + \sum_{k \ge 1} \omega_k P_k,
+
+which is :math:`P_0` when :math:`\omega = \gamma` and falls back to the
+small candidates when :math:`\omega_0 \to 0`. The weights are
+:math:`\omega_k = \alpha_k / \sum_j \alpha_j` with :math:`\epsilon_b` as for
+the family:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 30 52
+
+   * - ``AdaptiveOrderScheme``
+     - Candidates, :math:`\gamma`
+     - :math:`\alpha_k`
+   * - ``WenoAO``
+     - [-2, 2]; [-2, 0], [-1, 1], [0, 2];
+       :math:`\gamma_0 = \gamma_{Hi}`, the central parabola
+       :math:`(1 - \gamma_{Hi})\gamma_{Lo}`, the outer ones half the rest;
+       :math:`\gamma_{Hi} = \gamma_{Lo} = 0.85`
+     - :math:`\gamma_k (1 + (\tau / (\beta_k + \epsilon_b))^2)`,
+       :math:`\tau` the mean of :math:`|\beta_0 - \beta_k|` (Balsara, Garain
+       and Shu 2016)
+   * - ``CentralWenoZ``
+     - the same, :math:`\gamma_{Hi} = 0.75`, :math:`\gamma_{Lo} = 0.5`
+       (parabolas 1:2:1)
+     - :math:`\gamma_k (1 + (\tau / (\beta_k + \epsilon_b))^p)`,
+       :math:`\tau = |\beta_{[-2,0]} - \beta_{[0,2]}|`, :math:`p` =
+       ``z_power`` (Cravero, Puppo, Semplice and Visconti 2017)
+
+``linear_weight_high`` and ``linear_weight_low`` replace
+:math:`\gamma_{Hi}` and :math:`\gamma_{Lo}`. The indicators are those of
+the family, summed over all derivatives of each polynomial. The family
+takes the fixed epsilon by default (``EpsilonScale::Auto``); WENO-ZQ and
+the one-dimensional multi-resolution WENO were removed (`Removed
+reconstructions`_). On the irregular cells of the
+dual-uniform and shifted layouts the polynomials and indicators come from
+the cell lengths, as for the family; where a cell of [-2, 2] is missing
+(next to a wall) they fall back to the family with Jiang–Shu weights of
+order 5. The stencil width is 3. ``ExtrusionScheme::adaptive_order(scheme, epsilon,
+velocity_order)`` builds them.
+
+WENO7 (``Reconstruction::WENO`` with ``order = 7``, every weight rule)
+needs a ``stencil_width`` of 4. Measured in 1D (``FINDINGS.md`` section 4;
+columns as in the TENO table, Jiang–Shu combination after 1 and 10
+periods; WENO-ZQ, MR-WENO and TENO7, measured there too, were removed):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 16 16 15 15 16
+
+   * - Scheme
+     - Critical-point error, 320 cells
+     - Dissipation-free up to :math:`kh`
+     - L1, 1 period
+     - L1, 10 periods
+     - Overshoot, 10 periods
+   * - WENO-AO, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.3e-2
+     - 4.1e-2
+     - 3.5 %
+   * - CWENO-Z, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.5e-2
+     - 4.7e-2
+     - none
+   * - WENO7-Z, :math:`\epsilon = 10^{-40}`
+     - 2.5e-13
+     - 1.18
+     - 1.9e-2
+     - 3.1e-2
+     - none
+   * - WENO5-Z, :math:`\epsilon = 10^{-40}`
+     - 4.8e-10
+     - 0.88
+     - 2.6e-2
+     - 4.4e-2
+     - 1.6 %
+
+With the domain-mean epsilon all of them overshoot by 4 to 7 %. On smooth
+periodic data with velocity order 6 the adaptive-order schemes converge at
+5 and WENO7 at 6 in 1D (the sixth-order product caps it) and
+6.5 to 7.9 in 2D and 3D; with a constant velocity WENO7 gives 7. Next to
+walls WENO7 gives :math:`i_X` 3.9 and :math:`L_X` 2.9 against WENO5's 3
+and 2 (1D, 128 to 512 cells).
+
+.. code-block:: cpp
+
+   // WENO-AO(5,3) (with the fixed epsilon, its default).
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::AdaptiveOrder;
+   o.recon.adaptive = AdaptiveOrderScheme::WenoAO;
+   auto a = ExtrusionScheme::create(o); // a->name() == "extrusion-weno-ao5"
+   // CWENO-Z through the factory.
+   auto c = ExtrusionScheme::adaptive_order(AdaptiveOrderScheme::CentralWenoZ); // "extrusion-cweno-z5"
+   // WENO7-Z.
+   auto z = ExtrusionScheme::weno(7, WenoWeights::Z); // "extrusion-weno7-z", stencil width 4
+
+.. code-block:: python
+
+   a = dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER,
+                          recon=dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO))
+   assert a.name == "extrusion-weno-ao5" and a.stencil_width == 3
+   z = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z))
+   assert z.name == "extrusion-weno7-z" and z.stencil_width == 4
+
+Limiters
+~~~~~~~~
+
+Three limited reconstructions, all on pencils, and a clip for the
+families. Their face values are built from the densities :math:`a_j` of
+the cells -2 to 2 of the upwind side (offsets counted downwind from the
+upwind cell) by selections (minmod, median, min, max) and products with
+frozen ratios, so each face value is a linear form in the densities whose
+coefficients are the frozen weights: the linearization applied to the
+form gives the operator, as for the WENO weights.
+
+- ``Reconstruction::Limited``: the TVD (MUSCL) limited linear
+  reconstruction :math:`\hat\alpha = a_0 + (x_f - x_0)\, s` with
+  :math:`s` the limited slope of the one-sided slopes
+  :math:`s_\pm` (centres from the cell extents on irregular cells), chosen
+  by ``ReconstructionOptions::limiter``:
+
+  .. list-table::
+     :header-rows: 1
+     :widths: 26 74
+
+     * - ``SlopeLimiter``
+       - :math:`s`
+     * - ``MonotonizedCentral`` (default)
+       - :math:`\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)`
+     * - ``Koren``
+       - :math:`\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)`
+         (the third-order upwind-biased slope where it is allowed)
+     * - ``Superbee``
+       - the larger in magnitude of :math:`\operatorname{minmod}(2 s_-, s_+)`
+         and :math:`\operatorname{minmod}(s_-, 2 s_+)`
+
+  (minmod is the smallest in magnitude of its arguments if they share a
+  sign, else 0; the minmod and van Leer limiters were removed, see
+  `Removed reconstructions`_.) Second order, exact for lines on every layout; next to a wall that
+  leaves one neighbour the slope is the one-sided slope towards the
+  other. Stencil width 2. ``ExtrusionScheme::limited(limiter,
+  velocity_order)`` builds it.
+  On ``ExtrusionStencil::Block`` the limited linear reconstruction is
+  multi-dimensional, with the gradient limiters of
+  ``ReconstructionOptions::block_limiter`` (see :ref:`limited linear blocks <limited-blocks>`).
+- ``Reconstruction::MP5`` (Suresh and Huynh 1997): the upwind quintic
+  :math:`(2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60`, kept if it lies
+  between :math:`a_0` and :math:`a_0 + \operatorname{minmod}(a_1 - a_0,
+  \alpha (a_0 - a_{-1}))`, else clipped into the interval built from the
+  curvatures :math:`d_j = a_{j-1} - 2a_j + a_{j+1}`, which keeps smooth
+  extrema; :math:`\alpha` = ``ReconstructionOptions::mp_alpha`` (4).
+  ``ExtrusionScheme::mp5(alpha, velocity_order)``.
+- ``Reconstruction::PPM``: the edge value of the piecewise parabolic method
+  with the extremum-preserving limiter of Colella and Sekora (2008), in
+  the form of McCorquodale and Colella (2011) with :math:`C = 1.25`:
+  fourth-order interface values limited where they leave the range of
+  their neighbours, then the parabola of the upwind cell scaled at local
+  extrema by the ratio of the limited to its own second difference, and
+  kept monotone elsewhere. ``ExtrusionScheme::ppm(velocity_order)``.
+- ``ReconstructionOptions::monotonicity_preserving`` (MP-WENO, Balsara and
+  Shu 2000): after any rule of ``WENO``, ``TENO`` or ``AdaptiveOrder``, the
+  face value is clipped into the MP5 interval; it keeps the rule's value
+  where it lies inside. The stencil width is at least 3.
+
+MP5, PPM and the clip need the five cells -2..2 on uniform cells; next to
+walls and on irregular cells MP5 and PPM fall back to ``WENO5`` over the
+usable substencils (and keep its orders there), and the clip leaves the
+family's value. ``FaceBound`` and ``MixingRatio`` (`Bound-preserving
+limiters`_) apply after every one of them. Measured (``FINDINGS.md``
+section 5; 1D Jiang–Shu combination at 200 cells and CFL 0.4, and the 2D
+solid-body rotation of LeVeque's slotted cylinder, cone and hump at 100 x
+100 cells for one revolution):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 14 15 15 16 16
+
+   * - Scheme
+     - Order (smooth, periodic)
+     - L1, 10 periods
+     - Overshoot, 10 periods
+     - 2D L1
+     - 2D range
+   * - Limited, MC
+     - 2
+     - 1.5e-1
+     - none
+     - 0.28
+     - [0, 0.99]
+   * - Limited, Koren
+     - 2
+     - 1.0e-1
+     - none
+     - 0.25
+     - [0, 0.99]
+   * - Limited, superbee
+     - 2
+     - 4.0e-2
+     - none
+     - 0.145
+     - [0, 1.000]
+   * - MP5
+     - 5
+     - 3.7e-2
+     - 0.02 %
+     - 0.116
+     - [-0.006, 1.07]
+   * - PPM
+     - 4
+     - 5.5e-2
+     - none
+     - 0.154
+     - [-0.006, 0.995]
+   * - WENO5-Z, domain-mean :math:`\epsilon`, with the MP clip
+     - 5
+     - 3.7e-2
+     - 0.02 %
+     - 0.132
+     - [-0.008, 1.04]
+   * - TENO6 with the MP clip, :math:`\epsilon = 10^{-40}`
+     - 6
+     - 3.0e-2
+     - 0.1 %
+     - 0.097
+     - [-0.11, 1.08]
+   * - WENO5 (Jiang–Shu), for comparison
+     - 5
+     - 5.4e-2
+     - 3.7 %
+     - 0.177
+     - [-0.011, 1.03]
+
+The TVD limiters are second order in the 2-norm; in the max norm the
+cells where they clip the slope near extrema move with the grid, so their
+rates scatter, and :math:`L_X` drops towards first order there. Every
+limiter treats the four-cell wave as a row of extrema and is as
+dissipative as upwind at :math:`kh = \pi/2`; superbee is anti-dissipative
+at long waves and steepens smooth profiles. The MP clip turns WENO5-Z or
+WENO-AO with the domain-mean epsilon into nearly bounded schemes with a
+lower error (the same numbers as MP5) and changes nothing after a fixed
+tiny epsilon, whose values already lie in the interval. In 2D the pencils
+are split by direction, so a face value inside its 1D interval no longer
+bounds the update: MP5, PPM and the clipped schemes undershoot by up to
+1 % (TENO6 by 11 %), and ``FaceBound::Positive`` removes that at a small
+cost. A density carried by another (``MixingRatio``) is bounded only with
+the mixing ratio, the TVD limiters included. For 0-forms
+(:math:`L_X f = i_X\, df`) the limiters act on :math:`df` and do not bound
+:math:`f`.
+
+.. code-block:: cpp
+
+   auto tvd = ExtrusionScheme::limited(SlopeLimiter::Superbee); // "extrusion-limited-superbee", width 2
+   auto mp5 = ExtrusionScheme::mp5();                           // "extrusion-mp5", width 3
+   auto ppm = ExtrusionScheme::ppm();                           // "extrusion-ppm"
+   // WENO5-Z on the domain-mean epsilon with the MP clip, positivity on top.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.order = 5;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.epsilon_scale = EpsilonScale::DomainMean;
+   o.recon.monotonicity_preserving = true;
+   o.bound = FaceBound::Positive;
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-mp-dm-positive"
+
+.. code-block:: python
+
+   tvd = dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
+                            recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.SUPERBEE))
+   assert tvd.name == "extrusion-limited-superbee" and tvd.stencil_width == 2
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, bound=dl.FaceBound.POSITIVE,
+                          recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, monotonicity_preserving=True,
+                                                         epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN))
+   assert s.name == "extrusion-weno5-z-mp-dm-positive"
+
+Boundary variation diminishing (THINC-BVD)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``ReconstructionOptions::bvd`` (Sun, Inaba and Xiao 2016; Deng, Shimizu
+and Xiao 2018) adds a second candidate after the rule of ``WENO`` (orders
+3, 5 and 6), ``TENO`` (orders 5 and 6), ``AdaptiveOrder``, ``Limited``,
+``MP5`` or ``PPM``: the THINC (hyperbolic tangent) reconstruction. Where
+the cells :math:`a_{-1}, a_0, a_1` around the upwind cell are strictly
+monotone, THINC fits
+
+.. math::
+
+   q(x) = q_{\min} + \frac{\Delta q}{2}\left(1 + \theta \tanh\big(\beta (x - x_d)\big)\right),
+   \qquad x \in [0, 1] \text{ across the cell},
+
+with :math:`q_{\min} = \min(a_{-1}, a_1)`, :math:`\Delta q = |a_1 - a_{-1}|`,
+:math:`\theta = \operatorname{sign}(a_1 - a_{-1})`, :math:`\beta` =
+``ReconstructionOptions::thinc_beta`` (1.6) and the jump position
+:math:`x_d` set by the cell average :math:`a_0`; elsewhere it gives
+:math:`a_0`. Its face value is a convex combination :math:`(1 - r)\,
+q_{\min} + r\, q_{\max}` of the two neighbours. Each cell then takes the
+candidate with the smaller total boundary variation
+
+.. math::
+
+   \mathrm{TBV}_i = |q^L_{i-1/2} - q^R_{i-1/2}| + |q^L_{i+1/2} - q^R_{i+1/2}|,
+
+with the face values of the cell and of both neighbours from the same
+candidate. The selection and :math:`r` are frozen in the linearization,
+so the linearization applied to the form gives the operator. The
+neighbours' face values read three cells either side of the upwind cell:
+the stencil width is at least 4, the rules that read three cells upwind
+(WENO7, TENO8) throw ``Error``, and BVD runs where the cells -3..3
+are uniform and inside the domain; next to walls and on irregular cells
+the rule's value stands. Pencil stencils only (``TypeError`` otherwise).
+``FaceBound``, ``MixingRatio`` and the MP clip of the family apply as
+before (the clip before the selection, the bounds after it).
+
+Where the rule is exact its boundary variation is zero, so THINC is never
+picked on lines, and on resolved smooth data the rule wins: BVD keeps the
+order of its base on every layout (``FINDINGS.md`` section 6). Measured
+(1D Jiang–Shu combination at 200 cells and CFL 0.4; 2D solid-body rotation
+of LeVeque's slotted cylinder, cone and hump at 100 x 100 cells):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 16 16 18 20
+
+   * - Base (L1 without -> with BVD)
+     - 1 period
+     - 10 periods
+     - 2D rotation
+     - 2D range with BVD
+   * - WENO3-Z
+     - 5.4e-2 -> 2.8e-2
+     - 1.1e-1 -> 4.9e-2
+     - 0.31 -> 0.101
+     - [-0.001, 1.000]
+   * - WENO5-Z, :math:`\epsilon = 10^{-40}`
+     - 2.6e-2 -> 1.6e-2
+     - 4.4e-2 -> 2.7e-2
+     - 0.152 -> 0.097
+     - [-0.0007, 1.06]
+   * - TENO6, :math:`\epsilon = 10^{-40}`
+     - 1.9e-2 -> 1.8e-2
+     - 3.0e-2 -> 3.0e-2
+     - 0.104 -> 0.100
+     - [-0.14, 1.16]
+   * - Limited, MC
+     - 5.5e-2 -> 3.8e-2
+     - 1.5e-1 -> 7.3e-2
+     - 0.28 -> 0.122
+     - [0, 1.000]
+   * - Limited, superbee
+     - 2.7e-2 -> 2.9e-2
+     - 4.0e-2 -> 4.1e-2
+     - 0.145 -> 0.105
+     - [0, 1.000]
+   * - MP5
+     - 2.2e-2 -> 1.5e-2
+     - 3.7e-2 -> 2.3e-2
+     - 0.116 -> 0.114
+     - [-0.0002, 1.04]
+   * - PPM
+     - 2.7e-2 -> 2.6e-2
+     - 5.5e-2 -> 4.9e-2
+     - 0.154 -> 0.146
+     - [-0.005, 1.006]
+
+BVD helps most where the base smears a discontinuity over several cells
+(WENO3-Z, WENO5-Z, MC, MP5); TENO6, WENO-CU6 and PPM already keep it
+within about two cells and change little at :math:`\beta = 1.6`. The
+gains depend on :math:`\beta` in a sharply non-monotone way (on the
+Jiang–Shu square wave, TENO6 gains 40 % at :math:`\beta = 2` and nothing
+at 1.8 or 2.2; MP5 gains at 1.4–1.6 only), and :math:`\beta = 2` gives
+18 % undershoots in 2D, so the default stays at 1.6. BVD does not cure a
+base that oscillates: after the domain-mean epsilon the THINC face values
+amplify the small wiggles a rule of order 5 or 6 leaves next to
+discontinuities (WENO5 with Jiang–Shu weights overshoots by 52 % after
+ten periods, against 3.5 % without BVD), so ``ExtrusionScheme::create``
+throws ``Error`` for BVD after such a rule on the domain-mean epsilon
+unless the MP clip runs first. Use the fixed epsilon (the default of the
+Z weights, TENO and WENO-CU6), the MP clip, or a limited reconstruction.
+Order 3 takes the domain mean and stays bounded with BVD (WENO3-Z above). On under-resolved smooth data (3D grids of 8–16 cells per
+wavelength) THINC can win the selection and raise the error of WENO3-Z
+2.5 times. With the TVD limiters the selection keeps the range to
+round-off.
+
+.. code-block:: cpp
+
+   // WENO5-Z (fixed epsilon, its default) and THINC-BVD.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.order = 5;
+   o.recon.weights = WenoWeights::Z;
+   o.recon.bvd = true;
+   auto s = ExtrusionScheme::create(o); // "extrusion-weno5-z-bvd", width 4
+   auto m = ExtrusionScheme::mp5()->options();
+   m.recon.bvd = true;                  // "extrusion-mp5-bvd"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, bvd=True))
+   assert s.name == "extrusion-weno5-z-bvd" and s.stencil_width == 4
+   m = dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(bvd=True))
+   assert m.name == "extrusion-mp5-bvd"
 
 Vector fields
 ~~~~~~~~~~~~~
@@ -921,8 +2022,11 @@ The four reconstructions on blocks:
    :math:`p_l = q_l / \gamma_{l,l} - \sum_{m<l} (\gamma_{m,l} / \gamma_{l,l}) p_m`,
    with linear weights :math:`\gamma_{m,l} \propto 10^{m-1}`. The
    smoothness indicators are
-   :math:`\beta_l = \sum_{1 \le |a| \le 2l} \int_C (D^a p_l)^2` over the
-   unit box around :math:`C` (index units). :math:`\beta_1` combines the
+   :math:`\beta_l = \sum_{1 \le |a| \le 2l} \int_C (D^a q_l)^2` over the
+   unit box around :math:`C` (index units); those of the :math:`p_l`
+   differ from :math:`\beta_1` by :math:`O(h^2)` relative on smooth data,
+   which moves the weights off the linear ones by as much and costs order
+   (3.7 instead of 5 on 1D 0-forms from 64 to 128 cells). :math:`\beta_1` combines the
    linear polynomials on the :math:`2^n` corner stencils
    :math:`\{C, C \pm e_a\}`. The nonlinear weights are
    :math:`\omega_l \propto \gamma_{l,L}(1 + \tau / (\beta_l + \epsilon))`,
@@ -947,6 +2051,62 @@ data the central candidate carries almost all of the weight, so the
 orders are those of ``Block``. Centered and Upwind are the same as for
 ``Block``.
 
+``ExtrusionStencil::Sector`` replaces the :math:`2n` one-sided blocks of
+``Directional`` with the :math:`2^n` sector (corner) blocks shifted by
+:math:`\pm L` along every axis, as in the finite-volume TENO of Ji, Fu et
+al. on unstructured meshes (arXiv:2105.02127): near the corner of a
+discontinuity one sector can lie in the smooth region where no axis-shifted
+block does. The cells read form the :math:`(4L+1)^n` cube around the
+upwind cell; widths and restrictions are those of ``Directional``.
+
+**Weight rules on blocks.** ``Reconstruction::WENO`` (order 3 or 5) and
+``Reconstruction::TENO`` (order 5) run on every block stencil, configured
+by ``ExtrusionOptions::recon`` as on the pencils:
+
+* ``WenoWeights::JiangShu`` is the published rule above (WENO3 and WENO5).
+* ``WenoWeights::Z`` on ``Block`` weights the nested candidates by
+  :math:`\gamma_{l,L}(1 + (\tau / (\beta_l + \epsilon))^p)` with
+  :math:`\tau` the mean of :math:`|\beta_L - \beta_l|`, unsquared (also
+  in :math:`\beta_1`), and :math:`p` = ``z_power``. On ``Directional`` and
+  ``Sector`` it gives :math:`\lambda_s (1 + (\tau / (\sigma_s +
+  \epsilon))^p)` with :math:`\tau` the mean of :math:`|\sigma_s -
+  \sigma_0|` over the one-sided candidates.
+* ``Reconstruction::TENO`` applies the TENO cutoff (``teno_cutoff``, sharp
+  or smooth, the smoothness measure :math:`(C + \tau/(\beta + \epsilon))^q`)
+  with the same :math:`\tau` to the nested candidates of ``Block``, always
+  keeping :math:`q_1`, and to the candidates of ``Directional`` and
+  ``Sector``, always keeping the smoothest.
+
+With ``EpsilonScale::Fixed`` these rules are homogeneous of degree 1 in the
+data (:math:`\tau / (\beta + \epsilon)` has degree 0), so a uniform ratio
+under global ratio bounds is transported exactly on every block stencil.
+By default (``EpsilonScale::Auto``) the rules take the domain mean on
+``Block`` (the fixed epsilon clips extrema there, see below) and the fixed
+epsilon on ``Directional`` and ``Sector``.
+Other weight rules, TENO above order 5, the MP clip and the adaptive cutoff
+raise ``TypeError`` on blocks.
+
+On smooth data every rule keeps the linear weights, so the orders are those
+of the Jiang-Shu blocks (above 4.4 for order 5 in 1D and 2D, 4 in 3D).
+In LeVeque's solid-body rotation of the slotted cylinder and swirling
+deformation (100 x 100 cells, one period, reconstruction study section 7b):
+
+* The block stencils overshoot by 15-17% with every rule on ``Directional``
+  and ``Sector``: the corner overshoot does not come from the choice of
+  candidates. TENO with the fixed epsilon on sectors halves the undershoot
+  (3.3-4.2% against 7-9%) and cuts the overshooting mixing :math:`l_o` of
+  correlated tracers 13 times.
+* Z and TENO with the fixed epsilon on ``Block`` stay in :math:`[0, 1]`
+  (mixing overshoot at round-off) but clip the extrema (maximum 0.91 to
+  0.93, :math:`L_1` error 11-34% larger than Jiang-Shu): with an epsilon
+  below every indicator, :math:`q_1` takes the weight wherever the
+  higher candidates curve. With the domain-mean epsilon they sit between
+  the two (overshoot 11-15%).
+* The pencils stay the most accurate (WENO5-Z with the fixed epsilon: rotation
+  :math:`L_1` 0.15 against 0.19 to 0.25 for the blocks, overshoot 0.8 to
+  5.5%). Bounded blocks need ``FaceBound::Positive`` and mixing ratios
+  (see below).
+
 At a wall, a block that would cross the wall is shifted inward, with one
 exception: along :math:`b`, the cells beyond the wall upstream of the face
 hold the exterior values and are read as inflow data, as for the pencils.
@@ -954,21 +2114,104 @@ Above velocity order 2, the fourth-order product average takes the
 derivatives of the density along :math:`\sigma` from the same polynomial.
 
 The weights are frozen in the linearizations exactly as for the pencils,
-so every operator, adjoint and Jacobian works with either stencil. Blocks
+so every operator, adjoint and Jacobian works with every stencil. Blocks
 run on the reference grid of a mapped geometry, like the pencils.
+
+**Limiters and switches on blocks.** ``FaceBound``, ``MixingRatio`` and a
+smooth ``UpwindSwitch`` act on the block stencils as on the pencils, with
+the face value and the product correction written over the block's cells:
+
+* ``FaceBound::Positive`` blends the face weights toward the upwind cell
+  by :math:`\theta` so that :math:`0 \le \hat a_f \le \kappa a_u`, and
+  scales the product correction
+  :math:`\sum_t k_t (u_{t+} - u_{t-})\, \partial_t \hat a` so that the face
+  value plus the correction per unit velocity stays in the same interval.
+* ``MixingRatio`` reconstructs the carrier on the same block first
+  (bounded likewise), then the form; its face ratio is clipped toward the
+  upwind ratio into the ratio interval, which reads the pencil cells
+  along :math:`b` (``RatioBounds``), and the ratio's part of the product
+  correction is scaled to keep the effective ratio inside it. Where the
+  face carrier is a small difference of large terms (beside a near-vacuum
+  cell whose block reaches dense cells, amplification
+  :math:`\sum_m |\lambda_m \rho_m| / \rho_f > 10^6`), the face takes the
+  upwind ratio, whose weights do not cancel.
+* A smooth switch blends the reconstructions from both cells beside the
+  face, :math:`\theta(u)` and :math:`1 - \theta(u)`; the velocity
+  linearization adds the slope term :math:`u\, \theta'(u)` times the
+  difference of the two one-sided face values.
+
+The bounds hold under SSP-RK3 at the CFL number of the pencils
+(``tests/test_block_limiters.cpp``: positivity near vacuum and the entropy
+bounds of a carried ratio, ``Block`` and ``Directional``, velocity orders 2
+to 6). A uniform ratio is transported exactly with local and relaxed ratio
+bounds; with global bounds by ``Directional`` and ``Sector``, and by
+``Block`` with the Z or TENO weights and a fixed epsilon: the published
+multi-resolution weights of ``Block`` are not scale invariant
+(:math:`\tau / (\beta + \epsilon)` is quadratic in the data), so
+:math:`c\rho` gets other weights than :math:`\rho`.
+
+.. _limited-blocks:
+
+**Limited linear blocks.** ``Reconstruction::Limited`` on
+``ExtrusionStencil::Block`` reconstructs the linear polynomial
+:math:`a_C + \nabla a \cdot x` in the index coordinates of the upwind cell
+:math:`C`: exact on :math:`C` and fitted in the least-squares sense to the
+other cells of the :math:`3^n` block (shifted inward at walls, with the
+exterior densities upstream as inflow data). The gradient is scaled by
+:math:`\phi = \min_v \phi_v` over the :math:`2^n` vertices :math:`x_v` of
+:math:`C`, with the increment :math:`\Delta_v = \nabla a \cdot (x_v - x_C)`
+and the bound :math:`\Delta^+_v = M_v - a_C` (or :math:`m_v - a_C` for a
+negative increment). ``ReconstructionOptions::block_limiter`` chooses
+:math:`\phi_v`; ``BlockLimiter::BarthJespersen`` (the default and only
+one, Barth and Jespersen 1989) takes :math:`\min(1, \Delta^+_v /
+\Delta_v)` with :math:`M_v, m_v` the extremes of the :math:`3^n` block.
+(Venkatakrishnan's limiter and MLP-u1 were removed, see `Removed
+reconstructions`_.)
+
+The face value is :math:`a_C + \phi\, \partial_b a\, \sigma/2`, and the
+product correction of velocity orders 4 and 6 takes
+:math:`\phi\, \partial_t a`. A vertex on a wall that shifted the block is
+left out of the minimum, so the gradient extrapolates there as the
+one-sided slopes of the pencils do. :math:`\phi` is frozen in the
+linearizations, and the reconstruction is homogeneous of degree 1 in the
+data, so a uniform ratio under global ratio bounds is transported exactly.
+Barth-Jespersen keeps every face value in the range of the block,
+reproduces linear data (:math:`\phi = 1`) and converges at second order on
+smooth data (2.0 to 2.2 in the 2-norm). Directional and sector candidates, and MP5 and PPM on blocks,
+raise ``TypeError``. Stencil width 2.
+
+In the 2D rotation and deformation of a density (100 x 100 cells, one
+period, reconstruction study section 7c) Barth-Jespersen keeps the
+densities in :math:`[0, 1]` without face bounds, at :math:`L_1` errors
+about 10% above the MC pencils (0.31 against 0.28). On a jittered vertex grid Barth-Jespersen blocks beat
+the MC pencils (0.56 against 0.66). In LeVeque's 3D deformation
+(:math:`32^3` cells) they stay bounded at 1.4 times the cost of the
+pencils, with :math:`L_1` 0.79 against 0.62 for MC pencils; WENO5 blocks
+cost 9 times the pencils there and overshoot by 26%.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::Limited;
+   o.stencil = ExtrusionStencil::Block;
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-limited-barth-jespersen-block"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK)
+   assert s.name == "extrusion-limited-barth-jespersen-block"
 
 The following raise ``TypeError`` with block stencils:
 
-* ``FaceBound`` and ``MixingRatio``;
-* a smooth ``UpwindSwitch``;
 * forms hosted on the dual complex of a grid with walls;
 * irregular layouts on a bounded axis;
 * bounded axes with fewer than :math:`2L + 1` cells.
 
-``Directional`` has the same restrictions. The stencil width is 3 for WENO5
-and 2 otherwise with ``Block``, and 5 for WENO5 and 3 for WENO3 with
-``Directional``, whose one-sided blocks reach :math:`2L` cells past the
-upwind cell (the velocity order can ask for more).
+``Directional`` and ``Sector`` have the same restrictions. The stencil
+width is 3 for WENO5 (and the order-5 families) and 2 otherwise with
+``Block``, and 5 for order 5 and 3 for order 3 with ``Directional`` and
+``Sector``, whose one-sided blocks reach :math:`2L` cells past the upwind
+cell (the velocity order can ask for more).
 
 Measured rates of :math:`i_X \alpha` with velocity order 6, periodic grids
 (``declib_interior_convergence ... block``):
@@ -1004,7 +2247,7 @@ periodic and on the open box. For a square advected diagonally, the face
 values of both block stencils overshoot the upwind range by 2 to 9% of the
 jump at the corners, where the pencils stay within 0.2%. The
 cost per face is that of the blocks: up to :math:`5^3 = 125` cells and 35
-coefficients for WENO5 in 3D (425 cells for ``Directional``), against 6
+coefficients for WENO5 in 3D (425 cells for ``Directional``, 729 for ``Sector``), against 6
 cells for a pencil.
 
 .. code-block:: cpp
@@ -1019,6 +2262,23 @@ cells for a pencil.
 
    s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=6, stencil=dl.ExtrusionStencil.BLOCK)
    ip = dl.InteriorProduct(X.space, V, s)
+
+TENO on sector candidates (with the fixed epsilon, its default there; on
+``Block`` the default is the domain mean):
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::TENO;
+   o.recon.order = 5;
+   o.stencil = ExtrusionStencil::Sector;
+   const auto s = ExtrusionScheme::create(o);   // "extrusion-teno5-sector"
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=dl.ExtrusionStencil.SECTOR,
+                          recon=dl.ReconstructionOptions(5))
+   assert s.name == "extrusion-teno5-sector"
 
 Curvilinear grids
 ~~~~~~~~~~~~~~~~~
@@ -1141,6 +2401,661 @@ degree-3 interpolants give the rates of the analytic map.
    ip = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, velocity_order=4))
    iXa = ip(X, alpha)
 
+Indicator space
+~~~~~~~~~~~~~~~
+
+On a mapped geometry the reconstructions read the reference densities
+:math:`\alpha_C / |C|_{\text{ref}}`, which carry the factor :math:`\det J`
+of the map. On analytic and smooth polynomial maps that factor is smooth;
+on a vertex grid (:cpp:class:`declib::stag::PolynomialGeometry` of degree 1)
+of an irregular mesh it jumps from cell to cell, and the smoothness
+indicators see a rough field where the physical one is smooth.
+:cpp:enum:`declib::IndicatorSpace` (``ExtrusionOptions::indicators``,
+``indicators=`` of :py:class:`~declib.operators.ExtrusionScheme`) picks the densities
+the nonlinear weights read:
+
+- ``Reference``: the reference densities.
+- ``Physical``: the physical densities :math:`\alpha_C / |C|_{\text{phys}}`
+  for the smoothness indicators, the WENO epsilon scale, the TENO cutoff,
+  the adaptive-order indicators and the indicators of the ``Block`` and
+  ``Directional`` stencils. The weights so found are applied to the
+  reference densities, so the face values, the face bounds and mixing
+  ratios, the frozen linearizations, the transposes and conservation are
+  those of the reference reconstruction. The epsilon gets the floor
+  :math:`(10^{-10} \max |\rho|)^2` over the stencil (and the indicators are
+  computed from densities shifted by the one next to the face), so a uniform
+  physical state gets the linear weights instead of weights of rounding noise.
+- ``Auto`` (the default): ``Physical`` on vertex grids, ``Reference`` on
+  every other geometry. Rectilinear grids and the centered and upwind
+  reconstructions are not affected.
+
+Limiter decisions (``Limited``, ``MP5``, ``PPM`` and the
+monotonicity-preserving clip) always read the reference densities: on a
+uniform physical state every slope ratio would be :math:`0/0`, and the
+limiters would fall to first order on the reference densities (the wavy map
+below loses two orders of magnitude that way).
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.indicators = IndicatorSpace::Physical;
+   auto ip = InteriorProduct::create(X.space_ptr(), V, ExtrusionScheme::create(o));
+
+.. code-block:: python
+
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=dl.IndicatorSpace.PHYSICAL)
+
+Measured (``tests/test_indicator_space.cpp``): on the smooth perturbed map
+both spaces give the same orders (WENO5 4.4 to 4.5 between 32 and 64 cells
+on pencils, blocks and directional stencils, physical errors up to 13%
+smaller on pencils; TENO6 identical). On a vertex grid with every vertex
+moved pseudo-randomly by up to a quarter cell, the distance of WENO5 to its
+linear scheme drops from 0.19 to 0.034 (pencils), from 3.6e-2 to 2.5e-5
+(``Block``) and from 2.9e-2 to 1.8e-5 (``Directional``) with physical
+indicators.
+
+In transport of a discontinuous density for one period (64 x 64 cells,
+CFL 0.4, velocity order 6; the reconstruction study's ``curvilinear`` mode
+in ``tests/extrusion_study.cpp``, section 7 of
+``tools/studies/extrusion-reconstructions/FINDINGS.md``), the two spaces
+agree to 0.3% on the annulus and on a wavy degree-2 map. On the jittered
+vertex grid physical indicators lower the L1 error of WENO5 from 0.65 to
+0.53 (WENO5-Z 0.66 to 0.53, TENO6 0.58 to 0.53), change nothing for
+``Directional`` (0.41, the best scheme there) and cost 7% for ``Block``
+(0.46 to 0.49).
+
+A uniform state is not kept on such grids by any upwind-biased
+reconstruction, whatever the indicator space: the reference densities of
+:math:`\rho = 1` are :math:`|C|_{\text{phys}} / |C|_{\text{ref}}`, which jump
+with the jitter, and after one period the densities range from about 0.5
+to 2.3 (centered stays within 1%). On the annulus the uniform state is
+kept to round-off, on the wavy map to :math:`2 \cdot 10^{-9}` to
+:math:`2 \cdot 10^{-6}` with reference indicators (WENO, TENO, MP5, PPM and
+the blocks; about :math:`2 \cdot 10^{-5}` with physical ones, which read the
+drift of the state; :math:`2 \cdot 10^{-2}` for upwind). Smooth maps or a
+centered reconstruction are the choice where uniform states matter on
+vertex grids; a free-stream preserving reconstruction is listed in
+``TODO.md``. For densities (:math:`n`-forms) carried by a divergence-free
+flux, the geometric carrier below keeps uniform states for every rule.
+
+Uniform states on mapped grids: the geometric carrier
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On the reference grid a uniform physical density :math:`c` has the reference
+densities :math:`c\,|c| / |\hat c| \approx c \det J`, which vary from cell to
+cell, while the flux conversion divides by :math:`\det J` at the face
+centre. The face value is therefore :math:`F` times :math:`c` times the
+ratio of the reconstructed :math:`\det J` to the one at the face, and
+:math:`d\, i_F \alpha` of a uniform :math:`\alpha` under a divergence-free
+:math:`F` is the reconstruction error of :math:`\det J`: second order for
+the centered rule, of the rule's order where the weights are linear, and
+:math:`O(1)` wherever the weights switch on the metric (on a degree-1
+"jittered" grid every upwind-biased rule loses the uniform state by 50 to
+200 percent).
+
+:cpp:member:`declib::ExtrusionOptions::geometric_carrier` (``geometric_carrier=True``
+in Python) treats the volume form as the carrier of the density: the scheme
+reconstructs the ratio of :math:`\alpha` to the cell integrals of 1, the
+physical density :math:`\sigma_c = \alpha_c / |c|` (exterior cells beyond
+walls too), and the carrier's face value is the :math:`\det J` the flux
+conversion divides by, so the face value is :math:`\hat\sigma_f` times the
+physical flux through the face: :math:`F` itself for a flux velocity, and
+:math:`\operatorname{adj} J\, X = \det J\, J^{-1} X` at the points of a vector
+velocity, integrated over the face with the velocity order. Every rule keeps
+a constant :math:`\sigma` exactly, so :math:`\alpha = c\,|c|` (``c`` times
+the de Rham map of 1) under a flux with :math:`dF = 0` is steady to
+round-off, and the face bound and ratio bounds act on the physical density.
+It applies to scalar :math:`n`-forms on mapped geometries; on rectilinear
+geometries and for lower degrees it changes nothing, and on forms with cut
+cells it is not implemented yet (``TypeError``). Supplied face values and
+limiters of an offset reference on a mapped geometry need it: their face
+values are physical densities.
+
+Measured in ``tests/well_balanced_study.cpp`` (mode ``uniform``, results in
+``tools/studies/well-balanced-weno/FINDINGS.md``): with the geometric
+carrier a uniform density under a divergence-free flux is kept to round-off
+(residuals 3e-16 to 7e-16) by every rule on a perturbed map, its degree-1
+interpolant and a terrain-following grid; without it the residual is a
+truncation error, 1e-2 (upwind) to 1e-4 (TENO6) on the terrain grid at 64
+cells. In transport of a smooth bump the carrier is 3 to 6 times more
+accurate for upwind, TENO6 and PPM (which otherwise treat the variation of
+det J as structure), 25 to 35 % for MC and MP5, and 5 to 20 % less accurate
+for WENO3/5. Turn it on for densities carried by a divergence-free flux on
+mapped grids; it costs nothing beyond a different table.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o = ExtrusionScheme::weno(5)->options();
+   o.geometric_carrier = true;
+   auto ip = InteriorProduct::create(F.space_ptr(), V, ExtrusionScheme::create(o));
+
+.. code-block:: python
+
+   ip = dl.InteriorProduct(F.space, V, dl.ExtrusionScheme(dl.Reconstruction.WENO5, geometric_carrier=True))
+
+Reference states
+~~~~~~~~~~~~~~~~
+
+A rest state of a model with gravity or bathymetry (a lake with a flat
+surface, a hydrostatic atmosphere) is steady exactly when, on every face,
+:math:`\sum_i D_{i,f}\, (dB_i)_f = 0`, with :math:`D_{i,f}` the face values
+of the densities that the interior product reconstructs and :math:`B_i` the
+derivatives of the Hamiltonian. That is the only place a reconstruction
+enters a rest state; the derivation, which states are balanced with any
+reconstruction, and the literature are on the theory page
+:doc:`../theory/well-balanced-reconstruction`. Two things follow:
+
+- **The cells must be a discrete equilibrium.** The de Rham map of a
+  continuous lake at rest, next to a bathymetry sampled at the cell
+  centres, misses :math:`\star h + b = H_0` by :math:`O(h^2)` for every
+  reconstruction, the centered one included. Set the centre values and
+  apply the star from 0-forms instead: ``h = (*HodgeStar::create(B))(H0 - b)``
+  with ``B`` the space of straight 0-forms.
+- **One density needs no reference.** For shallow water the condition is
+  :math:`dB = 0`, with no face value in it, so a lake at rest set that way
+  is steady to round-off for every reconstruction and any bathymetry
+  (measured below). So are isothermal rest states and uniform ratios (the
+  weights are scale invariant). Stratified states, where a ratio and its
+  conjugate both vary, need a reference in ratio form with the face ratio
+  the balance asks for (`Ratio references and supplied faces`_).
+
+A reference makes a reconstruction read the deviation from a stored state
+(:cpp:struct:`declib::ReferenceState`, passed to ``InteriorProduct::create``
+or as ``LieOptions::reference``). The face value of :math:`\alpha` becomes
+
+.. math::
+
+   \hat a_f = r_f + \sum_m \lambda_m(w)\, w_m, \qquad
+   w = \alpha - \alpha_{\mathrm{ref}},
+
+with the weights :math:`\lambda(w)` of the scheme's rule computed from the
+deviation (its WENO epsilon included) and :math:`r_f` the centered face
+value of the reference (``ReferenceFace::Centered``: the centered
+reconstruction of order ``ReferenceState::face_order``, 2 by default, the
+average of the two cells beside the face, with the scheme's velocity
+interpolation and product correction). That is
+
+.. math::
+
+   i_X \alpha = i_X^{\mathrm{scheme}}(\alpha - \alpha_{\mathrm{ref}})
+     + i_X^{\mathrm{centered}}\, \alpha_{\mathrm{ref}},
+
+two interior products, with the exterior values (inflow data) of the
+deviation those of :math:`\alpha` minus those of the reference. Measured
+in ``tests/test_well_balanced.cpp``:
+
+1. **Exact on the offset family:** every :math:`\alpha = \alpha_{\mathrm{ref}}
+   + c\,\mu`, :math:`\mu` of constant density along the reconstruction axes,
+   gets the centered face values from either upwind side (to round-off,
+   every rule, degree, grid mapping, orientation and grid kind, pencils
+   and blocks). One stored state, :math:`h_{\mathrm{ref}} = \star(H_0 - b)`,
+   balances every level of the lake.
+2. **Single valued:** at :math:`\alpha_{\mathrm{ref}} + \delta p` the face
+   values move from :math:`r_f` by exactly :math:`\delta` times their
+   response to :math:`p` (to :math:`10^{-7}` relative at
+   :math:`\delta = 10^{-6}`), so a perturbed rest state responds at
+   :math:`O(\delta)` whatever the rule.
+3. **Perturbation accurate:** a smooth deviation over a random reference
+   converges at the design order of WENO3 and WENO5 (rates 2.8 and 3.0,
+   4.9 and 5.0 between 32, 64 and 128 cells); without the reference the
+   error does not converge (the reference is rough at every resolution).
+
+The Lie derivative with a reference uses it in both terms, with
+:math:`d\alpha_{\mathrm{ref}}` (recomputed when the reference changes) as
+the reference of :math:`i_X\, d\alpha`, so :math:`L_X \alpha_{\mathrm{ref}}`
+is the centered Lie derivative of the reference for every scheme, and
+:math:`d L_X = L_X d`, :math:`L_X f = i_X df` and conservation of
+:math:`n`-forms hold as without a reference.
+
+With a reference the map :math:`\alpha \mapsto i_X \alpha` is affine.
+``is_linear_in_right()`` is false and ``fix_left`` throws;
+``linearization(X, alpha)`` is the linear part (the rule's weights frozen
+at the deviation), and ``linearization_lift(X, alpha)`` the rest, so that
+the two add up to ``apply``. For the centered and upwind rules the
+linear part is the operator without a reference, so the Lie derivative's
+``jacobian()`` stays exact (``has_exact_jacobian()`` does not change; its
+composed operator uses ``Linearization::Approximate``, which is that
+linear part). ``approximate_jacobian_left`` holds the total face values,
+reference included, so a momentum equation built from its pairing adjoint
+sees the same face values as the transport.
+
+**Order of the reference faces.** At rest the order of :math:`r_f` does
+not matter; in motion the reference is carried with these face values, so
+they cap the accuracy of a moving perturbation. ``face_order`` 4 or 6
+uses the centered reconstructions of those orders (the topology needs a
+``stencil_width`` of ``face_order / 2``; with ``ReferenceFace::Supplied``
+the order is not used). Measured on linear transport of a smooth density
+over a stored smooth reference with a variable velocity, against the exact
+solution (L1 rates 128 → 256 cells, ``FINDINGS.md`` section 3): face
+order 2 caps every rule at 2.0 (WENO5 error 300 times that without a
+reference at 256 cells); order 4 gives 4.9 for WENO5, 4.4 for TENO6 and
+4.1 for WENO7-Z; order 6 gives the errors without a reference to 3
+digits (5.0, 6.0 and 6.9). In ``tests/test_well_balanced.cpp`` the
+interior product of a WENO5 deviation converges at 2.0, 4.5 and 5.0 with
+offset and ratio references of face order 2, 4 and 6. Use ``face_order``
+6 (or at least the order of the rule) when a reference is installed for
+balance and the motion matters.
+
+Face bounds and ratio bounds with a reference are described under
+`Limiters with a reference`_ below. Not implemented yet: the Lie derivative with a
+reference on forms with cut cells or with the adjoint fiber term, and limiters with a reference on
+forms other than :math:`n`-forms or on forms with cut cells (all
+throw ``TypeError``). The reference is held by reference, without natural
+boundary data.
+
+Measured on shallow water in the velocity form
+(:math:`h_t = -d\, i_{\star u} h`, :math:`u_t = -d(g(\star h + b) + K)`,
+SSP-RK3; ``tests/well_balanced_study.cpp``, results in
+``tools/studies/well-balanced-weno/FINDINGS.md``):
+
+- lakes at rest set from the centre values stay at rest to round-off for
+  every rule, with and without a reference, 1D and 2D, over a smooth bump,
+  a step and a rough bottom; set by the de Rham map they have a residual of
+  :math:`O(h^2)` (3.8e-2, 9.9e-3, 2.5e-3 at 50, 100, 200 cells per unit
+  length) whatever the rule;
+- a smooth pulse of amplitude :math:`10^{-3}` over a step: L1 errors of
+  1.74e-2, 4.96e-3, 1.43e-3 (rate 1.8) at 50, 100, 200 cells without a
+  reference, 1.60e-2, 4.28e-3, 1.08e-3 (rate 2.0) with one; with a
+  reference every rule gives the same error, the second-order error of
+  the model;
+- as two interior products the reference costs 1.7 to 2.0 times the
+  plain apply; in one kernel pass (below) 1.00 to 1.11 times.
+
+**One kernel pass.** For an offset reference on scalar :math:`n`-forms on
+pencils (rectilinear grids, or mapped grids with the geometric carrier; no
+cut cells; supplied faces at velocity order 2) the interior product runs
+the kernel once over the deviation and adds the reference's face value
+:math:`r_f` on every face, the total :math:`\lambda \cdot w + r_f` then
+taking the product correction of velocity orders 4 and 6 as a whole. The
+face values are computed once and cached while the reference does not
+change (they do not depend on :math:`X`). It is the default
+(:cpp:member:`declib::ReferenceState::single_pass`); it agrees with the
+composition of two interior products to round-off in ``apply``, the
+linearization and its lift, the derivatives in :math:`X` and in the form,
+their transposes and their assembly (``tests/test_reference_jacobians.cpp``,
+1D to 3D, periodic and bounded, every rule, face orders 2 and 4, mapped
+grids), and costs 1.00 to 1.11 times the plain apply instead of 1.7 to 2.0
+(``FINDINGS.md`` section 6). Other reference states (lower degrees, bundles,
+block stencils, ratio references) use the composition; ``single_pass =
+false`` (Python ``reference_single_pass=False``) asks for it everywhere.
+
+.. code-block:: cpp
+
+   // h_ref = *(H0 - b): the depth of the lake at rest at the cell centres.
+   Form depth = B->zeros();
+   VecSet(depth.global_vec(), H0);
+   depth.axpy(-1, b);
+   const Form href = (*HodgeStar::create(B))(depth);
+   auto ip = InteriorProduct::create(V, H, ExtrusionScheme::weno(5), ReferenceState{&href});
+   LieOptions lo;
+   lo.reference.form = &href;
+   lo.reference.face_order = 6;   // sixth-order centered reference faces (stencil_width 3)
+   auto L = LieDerivative::create(flux, H, ExtrusionScheme::weno(5), lo);
+
+.. code-block:: python
+
+   href = dl.HodgeStar(B)(depth)
+   ip = dl.InteriorProduct(V, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href)
+   L = dl.LieDerivative(flux, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), reference=href,
+                        reference_face_order=6)
+   lift = ip.linearization_lift(flux, h)   # apply - linearization(flux, h)(h)
+   c6 = dl.ExtrusionScheme(dl.Reconstruction.CENTERED, velocity_order=6, centered_order=6)
+
+Ratio references and supplied faces
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A second density carried by the first (the buoyancy :math:`S = s h` of
+thermal shallow water, the entropy density :math:`S = \rho s` of a
+compressible atmosphere) is balanced at rest when, on every face,
+:math:`h_f\, dB_h + S_f\, dB_S = 0`: the face ratio :math:`S_f / h_f` must
+be the secant :math:`-dB_h / dB_S` of the state, whatever face density
+the scheme gives :math:`h`. A uniform ratio gets it from any rule; a
+stratified one gets it from no reconstruction of its cells (the residual
+is of second order whatever the rule, see the theory page). A *ratio
+reference* reconstructs the deviation of the density from the reference
+ratio times the live carrier and adds the reference's face ratio times
+the carrier's flux:
+
+.. math::
+
+   w_m = \alpha_m - \sigma_{\mathrm{ref},m}\, \rho_m, \qquad
+   i_X \alpha = \sigma_{\mathrm{ref},f}\; i_X^{\mathrm{scheme}} \rho
+     + i_X^{\mathrm{scheme}} w \quad \text{(face by face)},
+
+with :math:`\sigma_{\mathrm{ref}} = \alpha_{\mathrm{ref}} / \rho_{\mathrm{ref}}`
+cell by cell and :math:`\rho` the carrier of a
+:cpp:struct:`declib::MixingRatio`. It is set by
+``ReferenceState::carrier`` (:math:`\rho_{\mathrm{ref}}`) together with a
+``MixingRatio``, on twisted scalar :math:`n`-forms, with any extrusion rule
+(the centered one too) on pencils and blocks. The face ratio
+:math:`\sigma_{\mathrm{ref},f}` is the quotient of the centered face densities
+of :math:`\alpha_{\mathrm{ref}}` and :math:`\rho_{\mathrm{ref}}`
+(``ReferenceFace::Centered``) or read from a form
+(``ReferenceFace::Supplied``, ``ReferenceState::face_values``: a form in the
+range space whose value on each face is the number itself). Supplied faces
+work for offset references of :math:`n`-forms too: the reference's part is
+then :math:`r_f` times the centered transport of the unit density. Measured
+in ``tests/test_well_balanced.cpp``:
+
+- every :math:`\alpha = (\sigma_{\mathrm{ref}} + c)\rho`, for any positive
+  carrier and any :math:`c`, is transported as
+  :math:`\sigma_{\mathrm{ref},f} + c` times the scheme's flux of
+  :math:`\rho`, to round-off, with and without inflow data, 1D to 3D (on
+  blocks at :math:`c = 0` only: their multi-resolution weights are not
+  scale invariant);
+- supplied face values equal to the centered ones give the operator with
+  centered faces;
+- GEMINA-DEC's three thermal lakes at rest (uniform buoyancy over a
+  mountain; flat bottom with :math:`h^2 s` constant; uniform depth with the
+  buoyancy following the mountain) are balanced to round-off in the
+  collocated Lie–Poisson form: the first with every rule and no reference,
+  the second with a centered ratio reference (its centered face ratio
+  :math:`C/(h_L h_R)` is the secant) or the centered rule, the third with
+  supplied secant face ratios and any rule. Without them WENO loses the
+  second and every rule the third.
+
+With both bounds of the ``MixingRatio`` infinite the ratio is not limited
+(``ExtrusionOptions::ratio_bounds`` is not read, unlike a mixing ratio
+without a reference); a finite bound turns the limiter on, see
+`Limiters with a reference`_. The derivative of the offset in the
+carrier is left out of the linearizations, as the carrier's is with a
+mixing ratio. ``approximate_jacobian_left`` holds the face ratio times
+the carrier's frozen transport plus the frozen transport of the
+deviation, so the momentum term of a Lie–Poisson model sees the balanced
+face values. The cost is two passes of the rule: 2.0 times the plain
+apply and 1.2 times a limited mixing ratio, for every rule (2D, 64 by 64
+cells).
+
+Measured in the study (``tools/studies/well-balanced-weno/FINDINGS.md``,
+section 2): in a 1D velocity form of thermal shallow water over a bump,
+the lake with the buoyancy following the bottom moves at
+:math:`|u| \approx 2 \times 10^{-4}` after :math:`t = 0.5` for every
+rule without secant faces and stays at rest to round-off with them, from
+centre values or the de Rham map; a surface pulse of :math:`10^{-3}` on
+it has a 15 to 20 times smaller error with secant faces. Hydrostatic
+columns of an ideal gas with constant Brunt–Väisälä frequency or two
+lapse rates are balanced to round-off with secant faces (residuals
+:math:`10^{-7}` to :math:`10^{-4}` of the gravity term without, second
+order for the constant frequency and first order at the kink of the two
+lapse rates). The
+example ``examples/hydrostatic_balance.cpp`` (and ``.py``) shows both
+constructions of a discrete equilibrium: centre values with the inverse
+star, and a ratio reference with secant faces.
+
+**Mapped and terrain-following grids.** The balance condition is face by
+face, and on a mapped grid both densities' face values meet the same
+conversion of the velocity at each face, so the secant face ratios balance a
+rest state there too, with or without the geometric carrier (`Uniform
+states on mapped grids: the geometric carrier`_). Ratios do not depend on
+the measures, so ratio references (centered or supplied) mean the same
+thing on mapped grids; supplied face values of an offset reference are
+physical face densities and need the geometric carrier. Measured
+(``MappedReferences.AtmosphereAtRestOverAMountain``, the study's
+``mountain`` mode): the supplied secant face ratios balance a stably
+stratified atmosphere over a mountain on a terrain-following grid to
+round-off for every rule, with cells from centre values or the de Rham map
+and with or without the geometric carrier (both densities share each
+face's velocity conversion, so the face ratio does not see the map).
+Without the reference the residual is 1e-2 to 1e-3 of the gravity term and
+converges at first order from centre values.
+
+.. code-block:: cpp
+
+   // The secant face ratio -dB_h / dB_S of the rest state, in the range space of i_X on H.
+   auto iS = InteriorProduct::create(F, H, ExtrusionScheme::weno(5), MixingRatio{&h},
+                                     ReferenceState{&S_ref, ReferenceFace::Supplied, &h_ref, &secant});
+   LieOptions lo;
+   lo.mixing_ratio = MixingRatio{&h};
+   lo.reference = ReferenceState{&S_ref, ReferenceFace::Centered, &h_ref};
+   auto L = LieDerivative::create(flux, H, ExtrusionScheme::weno(5), lo);
+
+.. code-block:: python
+
+   iS = dl.InteriorProduct(F, H, dl.ExtrusionScheme(dl.Reconstruction.WENO5), carrier=h,
+                           reference=S_ref, reference_carrier=h_ref, reference_face_values=secant)
+
+Limiters with a reference
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The limiters of the extrusion blend a face value toward a low-order one,
+the upwind cell's value, which is not an equilibrium face value on a
+varying reference: an active limiter would undo the balance. With a
+reference they bound the face value of the total and blend toward a
+balanced low-order value (:math:`n`-forms on pencil and block stencils, without
+cut cells):
+
+- ``FaceBound::Positive`` with an offset reference. The low-order value is
+  the upwind deviation carried to the face,
+
+  .. math::
+
+     a_L = \min\big(\max(r_f + w_u, 0), \kappa\, a_u\big), \qquad
+     \hat a_f = a_L + \theta\, (r_f + \hat w_f - a_L),
+
+  with :math:`a_u = \alpha_u` the upwind total density and :math:`\theta`
+  the largest value in :math:`[0, 1]` that keeps :math:`\hat a_f` in
+  :math:`[0, \kappa\, a_u]`. With :math:`\alpha_{\mathrm{ref}} = -b` (a
+  lake over the bottom :math:`b`) this is the hydrostatic reconstruction
+  of Audusse et al. (SIAM J. Sci. Comput. 25, 2004),
+  :math:`h_L = \max(0, \eta_u - b_f)`. The positivity proof of the face
+  bound only uses :math:`0 \le \hat a_f \le \kappa\, a_u`, so it stands: a
+  forward Euler step under the CFL of the bound keeps the depth
+  nonnegative. At an equilibrium nothing is blended unless the clamp acts
+  (a face above the water), so a lake at rest has the face depths
+  :math:`\eta - b_f` wherever its stencil is wet and zero behind dry
+  cells. The upwind reconstruction is limited too, since :math:`r_f + w_u`
+  is not bounded by the upwind cell.
+- Bounds of a ratio reference (a finite ``MixingRatio::lower`` or
+  ``upper`` turns them on, with the ``RatioBounds`` of the scheme). The
+  bounds stay bounds of the ratio :math:`\sigma = \alpha / \rho` itself (the
+  deviation obeys no maximum principle). The clip toward the admissible
+  interval starts from the balanced ratio
+  :math:`\sigma_{\mathrm{ref},f} + (\sigma_u - \sigma_{\mathrm{ref},u})` where
+  that lies in it, from :math:`\sigma_u` otherwise; the interval always
+  holds :math:`\sigma_u`, so the proof of the mixing ratio stands. The
+  product correction of velocity orders 4 and 6 acts on the deviation of
+  the face ratios from :math:`\sigma_{\mathrm{ref},f}`, so every
+  :math:`(\sigma_{\mathrm{ref}} + c)\rho` is still carried as
+  :math:`\sigma_{\mathrm{ref},f} + c` times the carrier's flux where nothing
+  is clipped. ``FaceBound::Positive`` then bounds the carrier's face values
+  as without a reference; with both bounds infinite it throws
+  ``TypeError``.
+
+A limited face value is written as weights over the deviation plus a
+constant per face, frozen together and computed in one pass of the kernel
+(no second interior product, as for the unlimited offset reference
+above): ``linearization`` is the frozen weights,
+the constant goes to ``linearization_lift``, and
+``approximate_jacobian_left`` holds both, so applied to :math:`X` it gives
+:math:`i_X \alpha`. The Lie derivative's Jacobian is then approximate
+(``has_exact_jacobian()`` is false, for the upwind rule too). Where the
+limiter does not act the result is the composition of the unlimited
+reference to round-off.
+
+**Block stencils.** On ``Block``, ``Directional`` and ``Sector`` the same
+limiters run in the block kernel. The block face value
+:math:`a_0 = \lambda \cdot w + k_0` and its product terms
+:math:`a_t = \lambda_t \cdot w + k_t` (velocity order 4) get constants:
+for an offset reference :math:`k_0 = r_f` and :math:`k_t` the difference of
+the reference's face values at the neighbours along the product axis (the
+centered reference's correction), so that unlimited the face values are
+those of the composition; for a ratio reference the block's face ratio is
+clipped from the balanced base as above, and the ratio's part of the
+product correction acts on :math:`P_t(w) + \sigma_{\mathrm{ref},f}\,
+P_t(\rho)`. Measured in ``tests/test_block_reference_limiters.cpp``
+(every block rule: MR-WENO3 and WENO5, the limited linear block, upwind,
+and WENO5 on the directional and sector candidates): where the limiters do
+not act the face values are the composition to round-off at velocity
+orders 2 and 4; the depth around a dry island stays nonnegative over
+SSP-RK3 runs with the bound and goes negative without it; bounded ratio
+references keep the ratio in its bounds on a near-vacuum carrier under
+every ``RatioBounds`` while the unbounded one leaves them; a ratio
+reference at rest is kept under global bounds; and the frozen
+linearizations, their transposes and the lift reproduce the operator. The
+ratio family :math:`(\sigma_{\mathrm{ref}} + c)\rho` is still exact on
+``Block`` at :math:`c = 0` only (its weights are not scale invariant).
+In the study (``FINDINGS.md`` section 7: 2D transport for one period,
+pencils against ``Block``, ``Directional`` and ``Sector``) the bounded
+options keep the ratio in its bounds on every stencil and the bound keeps
+depths nonnegative around a dry island, where the reference without it
+makes the limited and upwind blocks negative too; local ratio bounds give
+the accuracy of the mixing ratio without a reference. The ratio bounds
+need the time step of their condition, which counts every outflow face
+(here 0.125 per axis in 2D): at 0.2 relaxed and global bounds were left
+on pencils and blocks alike.
+
+Measured in ``tests/test_reference_limiters.cpp``: with an island in a
+lake and a wave running toward it, the depth stays nonnegative over SSP-RK3
+runs in 1D and 2D with the bound and goes negative without it (upwind,
+WENO3, WENO5); the face depths of a lake at rest are :math:`\eta - b_f`
+to round-off where the stencil is wet; bounded ratio references keep the
+ratio in its bounds on a near-vacuum carrier under every
+``RatioBounds``, while the unbounded reference leaves them. A ratio
+reference at rest (:math:`\alpha = \sigma_{\mathrm{ref}}\rho`) stays exact
+under local bounds where the reference ratio is monotone and the flow
+stays away from the walls; at an extremum of the reference only global
+bounds keep it exactly (local ones stop a cell from exporting a ratio
+beyond its own, relaxed ones widen that by :math:`O(h^2)` only, relative
+differences 3e-3 and 4e-6 at 40 cells). At a wall the local bounds see one
+neighbour, so a monotone reference counts as an extremum in the cell next
+to it.
+
+Measured in the study (``tools/studies/well-balanced-weno/FINDINGS.md``,
+section 4): shallow water around a dry island (with a wet/dry switch of
+the momentum in the driver) keeps a lake at rest to 1e-13 for every rule
+and variant; a wave running up the island keeps nonnegative depths with
+the bound for every rule, with and without the reference, while without
+it every upwind-biased rule makes negative depths and WENO5 with an
+unbounded reference blows up. On linear transport of a ratio jump over a
+smooth reference ratio on a near-vacuum carrier, the unbounded reference
+leaves the bounds (by 0.6 for WENO3 at 100 cells), every bounded variant
+keeps them, and relaxed or global bounds keep the unbounded reference's
+accuracy (1% at 400 cells, 5 to 8% better than the mixing ratio without a
+reference); local bounds cost 2 to 11%.
+
+.. code-block:: cpp
+
+   // The lake over the bottom b: the reference -b, depths kept nonnegative.
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO5;
+   o.bound = FaceBound::Positive;
+   LieOptions lo;
+   lo.reference.form = &minus_b;
+   auto L = LieDerivative::create(flux, H, ExtrusionScheme::create(o), lo);
+   // A ratio reference with the ratio kept in [0, 2.5].
+   auto iS = InteriorProduct::create(F, H, ExtrusionScheme::create(o), MixingRatio{&rho, 0.0, 2.5},
+                                     ReferenceState{&S_ref, ReferenceFace::Centered, &rho_ref});
+
+.. code-block:: python
+
+   pos = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE)
+   L = dl.LieDerivative(flux, H, pos, reference=minus_b)
+   iS = dl.InteriorProduct(F, H, pos, carrier=rho, lower=0.0, upper=2.5, reference=S_ref,
+                           reference_carrier=rho_ref)
+
+Choosing a reference
+~~~~~~~~~~~~~~~~~~~~
+
+The well-balanced study (``tools/studies/well-balanced-weno/``,
+``FINDINGS.md``, driver ``tests/well_balanced_study.cpp``) ran every
+reference option on shallow water, thermal shallow water, hydrostatic
+columns, a near-dry shore, bounded ratios, mapped grids and block
+stencils. Its runs predate the defaults of `Defaults`_: "WENO5" there is
+Jiang–Shu with the domain-mean epsilon, and the Z weights with the fixed
+epsilon are named as such. Recommendations by situation:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 30 48
+
+   * - Situation
+     - Use
+     - Measured
+   * - Rest state with one density (lake at rest in the velocity form,
+       isothermal or isentropic column, uniform ratio)
+     - No reference; build the cells as a discrete equilibrium (centre
+       values and the star from 0-forms, `Reference states`_)
+     - Steady to round-off (:math:`10^{-13}` or less) for every rule with
+       or without a reference; the de Rham map of the continuous state is off by
+       :math:`O(h^2)` for every rule, the centered one included (3.8e-2,
+       9.9e-3, 2.5e-3 at 50, 100, 200 cells). An offset reference still
+       lowers the error of a pulse over a step or a rough bottom (by 25 %
+       at 200 cells), where the background's upwind face values are
+       :math:`O(1)` wrong at the bottom's edges.
+   * - Stratified rest state (thermal lakes with varying buoyancy,
+       hydrostatic atmospheres)
+     - Ratio reference with supplied secant face ratios
+       :math:`-dB_h / dB_S` (`Ratio references and supplied faces`_,
+       ``examples/hydrostatic_balance``)
+     - Round-off (:math:`10^{-14}` to :math:`10^{-17}`) for every rule and
+       resolution, from de Rham cells too except on isothermal columns;
+       a pulse over thermal lake c is 18 times more accurate at 200 cells.
+       A centered ratio reference leaves a second-order residual, the same
+       for every rule, and is worse than WENO5 alone on a stable column
+       (6.9e-6 against 2.0e-6 at 50 cells).
+   * - Perturbation moving over a smooth reference with a high-order rule
+     - ``ReferenceState::face_order`` 6, or at least the rule's order
+       (pencils)
+     - Face order 2 caps every rule at second order (1.2e-3 at 256 cells
+       for every rule, 300 times WENO5 without a reference); order 4
+       restores WENO5, order 6 gives the errors without a reference up to
+       WENO7-Z. The default stays 2.
+   * - Shore, near-dry or near-vacuum density
+     - ``FaceBound::Positive`` with the offset reference :math:`-b` (the
+       hydrostatic reconstruction)
+     - Depth nonnegative to round-off for every rule and stencil, lake at
+       rest kept to :math:`10^{-13}`. Without the bound every upwind-biased
+       rule goes negative, and a reference makes it worse: WENO5 with a
+       reference blows up on the 1D shore, and the limited and upwind
+       blocks go negative too.
+   * - Bounded ratio over a reference (tracer, entropy)
+     - A ratio reference with finite ``RatioBounds``: ``Local`` near a
+       vacuum edge of the carrier, ``Relaxed`` or ``Global`` elsewhere;
+       a time step within the bounds' condition
+       :math:`(1 + c)\, \kappa\, \Delta t \sum u^+ |f| \le |c|`
+     - Bounds kept to round-off on every stencil (the unbounded reference
+       leaves them by up to 115 next to a near-vacuum edge). Local bounds
+       match the mixing ratio's accuracy; relaxed and global bounds keep
+       the unbounded reference's accuracy (5 to 8 % better than the mixing
+       ratio in 1D, best with WENO5-Z and the fixed epsilon) and need the
+       time step: at 0.2 per axis in 2D they failed on pencils and blocks
+       alike, the condition allows 0.125.
+   * - Mapped or terrain-following grids
+     - ``ExtrusionOptions::geometric_carrier`` for scalar :math:`n`-forms
+       (needed by supplied offset faces and offset-reference bounds there)
+     - Uniform states kept to round-off by every rule and stencil (without
+       it up to 1e-2 on the terrain grid at 64 cells); transport 3 to 6
+       times more accurate for upwind, TENO6 and PPM, 5 to 20 % less for
+       WENO3 and WENO5. The secant ratio reference balances an atmosphere
+       at rest over a mountain to round-off with or without it.
+   * - Implicit time stepping
+     - A differentiable rule with an offset or unbounded ratio reference
+       and the exact Jacobian (`Exact Jacobians`_)
+     - Newton 2.3 to 8 iterations per step against Picard's 3.2 to 24.5
+       (Picard fails steps from CFL 4); the reference itself cuts Picard's
+       iterations by 10 to 39 %. Limiters that read the reference keep the
+       Picard Jacobian.
+   * - Block stencils
+     - The same options as on pencils (centered faces of order 2 only)
+     - Bounds and positivity as on pencils; ``Directional`` and
+       ``Sector`` within 1 to 4 % of ``Block`` with the WENO5 preset;
+       WENO5-Z with the fixed epsilon on ``Block`` is 19 % more accurate
+       with the reference at a dry shore.
+
+Cost: an offset reference on a scalar :math:`n`-form on pencils runs in
+one kernel pass (``ReferenceState::single_pass``, 1.00 to 1.11 times the
+plain apply); the other cases compose two interior products (1.7 to 2.1
+times), and a ratio reference costs 2.0 times the plain apply (1.2 times
+a limited mixing ratio).
+
+What a reference does not do: moving equilibria (moving water,
+geostrophic balance) involve the kinetic energy and potential vorticity
+operators and are not balanced by a reconstruction; partially dry cells
+(a shoreline inside a cell) are left to the model; forms with cut cells,
+the adjoint fiber term and limiters on degrees below :math:`n` keep the
+restrictions listed in ``TODO.md``.
+
 Exact adjoint
 ~~~~~~~~~~~~~
 
@@ -1156,6 +3071,457 @@ assembled matrix :math:`A` of :math:`\alpha \mapsto i_X \alpha`. Exact
 adjointness is what makes discrete Lie derivatives and Hamiltonian brackets
 conserve energy.
 
+Exact Jacobians
+~~~~~~~~~~~~~~~
+
+A nonlinear reconstruction gives each face density as
+:math:`F = \sum_m \lambda_m(v)\, v_m`, with :math:`v` the cell values of the
+pencil and :math:`\lambda` weights that depend on them. The Picard
+linearization (``InteriorProduct::linearization``) freezes
+:math:`\lambda`; the derivative in the form,
+:cpp:func:`declib::InteriorProduct::derivative_in_form`, also differentiates
+the weights:
+
+.. math::
+
+   \frac{\partial F}{\partial v_m} = \lambda_m + \sum_j v_j\, \frac{\partial \lambda_j}{\partial v_m}.
+
+The reconstruction kernels are templated on the number type and run once
+more on forward-mode dual numbers with one derivative per pencil slot, so the
+derivative is that of the code that computes :math:`F`, to round-off. It
+enters the same frozen-coefficient machinery as the Picard weights, so the
+derivative is matrix-free in both directions (its ``apply_transpose`` is a
+transposed kernel) and assembles in the same sparsity pattern.
+
+On block stencils (``Block``, ``Directional``, ``Sector``) a face density
+reads up to hundreds of cells, so the dual numbers carry instead the few
+inputs the nonlinear weights depend on: the smoothness indicators of the
+candidates (quadratic forms :math:`c^T H c` of the least-squares
+coefficients :math:`c = M v`), the corner slopes of Zhu and Shu's
+:math:`\beta_1`, and with physical indicators the density of the upwind
+cell in the epsilon floor. The derivative of the weights in those inputs is
+chained to the cells through their gradients
+(:math:`M^T (H + H^T) c` for an indicator), and
+:math:`\sum_l q_l\, \nabla W_l` is added to the frozen weights, for the
+face density and for its derivatives in the product terms. The limited
+blocks differentiate :math:`\phi` of the vertex that sets it (the bound
+minus :math:`v_C` over the increment), the derivative of the active branch.
+
+It is the exact Jacobian when the rule is differentiable in the form
+(:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`):
+
+- centered and upwind (linear);
+- on pencils without a face bound: every WENO weight rule (Jiang–Shu,
+  Z, Z+, central-upwind) and the adaptive-order rules with the fixed
+  epsilon, and TENO with ``TenoCutoff::Smooth`` and a fixed cutoff, without
+  the MP clip (the fixed epsilon is the default of the Z weights, WENO-CU6,
+  TENO and the adaptive-order family, so the family default WENO5-Z is
+  differentiable);
+- on block, directional and sector stencils without a face bound: WENO3 and
+  WENO5 with Jiang–Shu or Z weights and TENO5 with ``TenoCutoff::Smooth``,
+  all with the fixed epsilon (the default on directional and sector
+  candidates, not on ``Block``).
+
+The other rules get the derivative of their active branch and keep the
+Picard Jacobian: the domain-mean epsilon of the presets (its derivative
+adds a dense rank-one term), the sharp or adaptive TENO cutoffs, the TVD
+limiters, MP5, PPM, the MP clip, THINC-BVD and the block limiter (branch
+selections); a face bound, a mixing ratio (other than that of an unbounded
+ratio reference) or a limiter that reads a reference throws ``TypeError``
+in ``derivative_in_form``. The epsilon is a constant, and the absolute
+values in the Z rules' :math:`\tau` (and in the global indicator of every
+block rule, including :math:`\beta_1`) have kinks where two indicators
+cross, where the derivative is that of one side.
+
+:cpp:func:`declib::InteriorProduct::has_exact_jacobian_right` is true for
+differentiable schemes without a mixing ratio (an unbounded ratio reference
+is fine) and without a limiter that reads a reference, and
+``exact_jacobian_right(X, alpha)`` (used by ``BilinearOperator::jacobian()``
+and the composed operators) is then the derivative. So
+:cpp:class:`declib::LieDerivative` and every composed operator that contains
+such an interior product have exact Jacobians and adjoints, and Newton's
+method converges quadratically (see the implicit benchmark below). With a
+reference state the derivative is that of the deviation's reconstruction:
+at :math:`w = \alpha - \alpha_{\mathrm{ref}}` for an offset reference (one
+or two passes, centered or supplied faces, mapped grids) and at
+:math:`w = \alpha - \sigma_{\mathrm{ref}}\rho` for a ratio reference with
+an unbounded :cpp:struct:`declib::MixingRatio` (the carrier held fixed);
+the reference's own part does not depend on :math:`\alpha`. A limiter that
+reads the reference (``FaceBound`` with an offset reference, finite bounds
+of a ratio reference) keeps the Picard Jacobian, for the upwind rule too.
+The tests compare the derivative with Richardson-extrapolated central
+differences in 1D to 3D on pencils and blocks (:math:`10^{-7}`; the frozen
+weights miss by :math:`10^{-3}` to 1), check :math:`J(\alpha)\alpha =
+i_X\alpha` for the scale-invariant rules, and run the Taylor test of the
+operator contract.
+
+.. code-block:: cpp
+
+   ExtrusionScheme::Options o;
+   o.reconstruction = Reconstruction::WENO;
+   o.recon.weights = WenoWeights::Z;                 // fixed epsilon by default: differentiable
+   auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+   OpPtr D = ip->derivative_in_form(X, a);           // exact in the form
+   auto L = LieDerivative::create(X, V, ExtrusionScheme::create(o));
+   bool exact = L->has_exact_jacobian();             // true
+   OpPtr J = L->jacobian(a), P = L->approximate_jacobian(a); // exact, Picard
+
+.. code-block:: python
+
+   r = dl.ReconstructionOptions(5, dl.WenoWeights.Z)   # fixed epsilon by default
+   s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=r)
+   assert s.is_differentiable_in_form
+   D = dl.InteriorProduct(XS, V, s).derivative_in_form(X, a)
+   L = dl.LieDerivative(X, V, s)
+   J, P = L.jacobian(a), L.approximate_jacobian(a)   # exact, Picard
+
+**Implicit time stepping** (benchmark J.6 of the study, mode ``implicit``
+of ``tests/extrusion_study.cpp``). The 1D Jiang–Shu combination on 200
+cells, one period with the implicit midpoint rule, each step solved to a
+relative residual of :math:`10^{-10}` by defect correction with LU on the
+assembled Jacobian:
+
+.. list-table:: Mean nonlinear iterations per step (steps not converged in 30)
+   :header-rows: 1
+
+   * - scheme
+     - CFL 1, Picard
+     - CFL 1, Newton
+     - CFL 4, Picard
+     - CFL 4, Newton
+   * - WENO5 (domain-mean epsilon)
+     - 8.3 (0)
+     - n/a
+     - 11.7 (0)
+     - n/a
+   * - WENO5-JS, fixed :math:`\varepsilon = 10^{-6}`
+     - 13.7 (0)
+     - 4.0 (0)
+     - 28.1 (23)
+     - 9.9 (0)
+   * - WENO5-Z, fixed :math:`\varepsilon = 10^{-6}`
+     - 15.9 (1)
+     - 4.1 (0)
+     - 29.7 (47)
+     - 12.6 (0)
+   * - WENO-AO(5,3), fixed :math:`\varepsilon = 10^{-6}`
+     - 27.7 (142)
+     - 4.6 (0)
+     - 29.2 (44)
+     - 12.0 (2)
+   * - TENO6, smooth cutoff
+     - 28.7 (182)
+     - 18.5 (93)
+     - 30 (50)
+     - 28.1 (44)
+
+Newton with the exact Jacobian converges quadratically for the smooth WENO
+rules (3 to 4 iterations per step up to CFL 1, 2.5 to 4.5 times faster than
+Picard with the same epsilon), and converges almost every step at CFL 4 to
+16, where Picard stalls. The steep sigmoid of the smooth TENO cutoff makes
+its Jacobian change faster than Newton's steps, so it gains little. The
+domain-mean epsilon flattens the weights, so Picard converges with it in 7
+to 21 iterations at every CFL number. The study's ``FINDINGS.md``
+(section 8) has the whole table.
+
+On block stencils (mode ``implicit2d``: solid-body rotation of smooth
+cosine bells and of LeVeque's shapes on :math:`24^2` cells, same solver):
+
+.. list-table:: Mean nonlinear iterations per step on blocks (steps not converged)
+   :header-rows: 1
+
+   * - scheme
+     - bells CFL 1, Picard
+     - bells CFL 1, Newton
+     - LeVeque CFL 1, Picard
+     - LeVeque CFL 1, Newton
+     - LeVeque CFL 4, Picard
+     - LeVeque CFL 4, Newton
+   * - WENO5-Z, pencils
+     - 9.8 (0)
+     - 3.0 (0)
+     - 15.5 (3)
+     - 4.1 (0)
+     - 30 (27)
+     - 11.9 (0)
+   * - WENO5-Z, ``Block``
+     - 14.5 (0)
+     - 3.0 (0)
+     - 27.2 (47)
+     - 4.1 (0)
+     - 30 (27)
+     - 15.5 (4)
+   * - WENO5-JS, ``Directional``
+     - 8.2 (0)
+     - 2.9 (0)
+     - 11.1 (3)
+     - 3.5 (0)
+     - 17.6 (8)
+     - 5.6 (0)
+   * - WENO5-Z, ``Sector``
+     - 4.2 (4)
+     - 2.5 (1)
+     - 4.8 (3)
+     - 2.5 (0)
+     - 6.9 (3)
+     - 4.3 (1)
+
+Newton is as effective on the multi-resolution blocks as on pencils. The
+directional and sector candidates with Z weights stay close to their
+linear weights (the central weight is :math:`10^5`), so Picard converges in
+a few iterations there and Newton saves about a third. Smooth TENO5 blocks
+gain nothing, as on pencils (``FINDINGS.md`` section 8b).
+
+**Implicit time stepping with a reference** (mode ``implicit`` of
+``tests/well_balanced_study.cpp``, section 6 of the well-balanced study's
+``FINDINGS.md``). Transport of a perturbation over a stored reference
+(200 cells, implicit midpoint, a top hat or a smooth perturbation of size
+0.1, CFL 1 to 16): the exact Jacobian with a reference converges like the
+one without, Newton taking 2.3 to 8 iterations per step where Picard takes
+3.2 to 24.5 (and fails steps at CFL 4 and above) for WENO5-JS and WENO5-Z
+with :math:`\varepsilon = 10^{-6}`. The reference itself cuts Picard's
+iterations by 10 to 39% and Newton's by up to 21%, since the weights see
+the perturbation rather than the background. The presets with the
+domain-mean epsilon keep Picard at 2 to 5.5 iterations, with or without a
+reference.
+
+Choosing a reconstruction
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The comparison study (``tools/studies/extrusion-reconstructions/``,
+``FINDINGS.md``) ran every reconstruction on the benchmarks of the sections
+above. Recommendations by use, with the numbers behind them (the Z
+weights, TENO and WENO-CU6 named here take the fixed :math:`\epsilon` by
+default, see `Defaults`_):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 30 52
+
+   * - Use
+     - Recommended
+     - Evidence
+   * - Smooth flows, energy budgets
+     - ``Centered`` of order 2, 4 or 6 (with the same velocity order)
+     - No numerical dissipation, an exact adjoint and energy-conserving
+       advection; rates 3.97 and 5.94 in 1D. Oscillates at
+       discontinuities.
+   * - Smooth flows with some upwinding
+     - WENO5-Z with the fixed :math:`\epsilon`; TENO6 with a fixed tiny
+       :math:`\epsilon`
+     - Full order at critical points (WENO5-Z 4.8e-10, a third of
+       Jiang–Shu's error; TENO6 sixth order). TENO6 has no dissipation up
+       to :math:`kh = 1.77` (WENO5-Z 0.88, Jiang–Shu 0.69).
+   * - Discontinuous tracers in 1D and on pencils
+     - TENO6 or TENO8 with a fixed tiny :math:`\epsilon`; WENO7-Z with the
+       fixed :math:`\epsilon` where no overshoot is allowed
+     - Jiang–Shu combination, 10 periods, L1 / overshoot: TENO8 2.77e-2 /
+       0.6 %, TENO6 3.03e-2 / 0.08 %, WENO7-Z 3.09e-2 / none, MP5 3.67e-2 /
+       0.02 %, WENO5-Z 4.40e-2 / 1.6 %, WENO5 (Jiang–Shu) 5.44e-2 / 3.5 %.
+   * - Discontinuous tracers in 2D and 3D
+     - MP5, or WENO5-Z with the fixed :math:`\epsilon` and THINC-BVD; TENO6
+       with ``FaceBound::Positive``
+     - Solid-body rotation, L1: WENO5-Z + BVD 0.097, TENO6 0.104
+       (undershoot 14 % without a face bound), MP5 0.116, WENO7-Z 0.116,
+       superbee 0.145, WENO5-Z 0.152, WENO5 (Jiang–Shu) 0.177. Split
+       pencils are not bounded in 2D even with the MP clip.
+   * - Positive densities, bounded mixing ratios
+     - Any scheme with ``FaceBound::Positive`` for densities and
+       a :cpp:struct:`declib::MixingRatio` with bounds for ratios; PPM for the cleanest mixing;
+       TVD MC or superbee where no face bound is wanted
+     - The face bounds keep every scheme in range under the SSP CFL
+       condition at a few per cent in L1 (MP5 0.116 to 0.127). PPM has the
+       smallest real mixing without overshooting (:math:`l_r` 7.2e-5,
+       :math:`l_o` 0). 0-forms are not bounded by any limiter: carry them
+       as mixing ratios of a density.
+   * - Implicit time stepping
+     - A differentiable rule (``is_differentiable_in_form()``): WENO5-Z or
+       WENO7-Z with the fixed :math:`\epsilon` on pencils, the Z weights on
+       ``Directional`` and ``Sector`` blocks
+     - Implicit midpoint at CFL 1, mean Newton iterations per step 3–4
+       against 11–28 for Picard; on sector and directional blocks Picard
+       already needs only 3–7 with Z weights (8–18 with Jiang–Shu). MP5
+       diverges at CFL 2 with Picard; the smooth TENO cutoff gains nothing
+       from Newton.
+   * - Vertex grids of irregular meshes
+     - ``IndicatorSpace::Auto`` (the default); ``Directional`` blocks, or
+       Barth–Jespersen blocks for a bounded scheme
+     - Jittered grid, L1: directional 0.41, WENO5 block 0.46 (reference indicators), WENO5 with
+       physical indicators 0.53 (reference 0.65), Barth–Jespersen block
+       0.56, MC pencils 0.66. Every upwind-biased scheme loses the uniform
+       state there by O(1) (a free-stream preserving reconstruction is in
+       ``TODO.md``).
+
+**Cost** (benchmark J.8, mode ``cost`` of ``tests/extrusion_study.cpp``,
+``run_cost.sh``; one application of :math:`L_X` to a twisted
+:math:`n`-form on :math:`256^2` and :math:`48^3` periodic cells, one
+thread, relative to the ``WENO5`` preset, 43.6 ms in 2D and 109 ms in 3D):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 15 15 15 15
+
+   * - Scheme
+     - 2D apply
+     - 2D Picard Jacobian
+     - 2D exact Jacobian
+     - 3D apply
+   * - Upwind, centered (orders 2 to 6)
+     - 0.86–0.94
+     - 2.3–3.4
+     - 2.4–3.5
+     - 0.86–0.92
+   * - WENO3, WENO5, TVD limiters, MP5
+     - 0.90–1.00
+     - 2.4–3.3
+     - –
+     - 0.92–1.07
+   * - WENO5-Z, WENO7-Z, WENO-CU6, TENO5/6, WENO-AO, CWENO-Z, PPM
+     - 1.07–1.25
+     - 2.9–4.3
+     - 4.9–5.8
+     - 1.03–1.27
+   * - TENO8; WENO5-Z with the MP clip
+     - 1.47; 1.32
+     - 4.8; 4.0
+     - –
+     - 1.48; 1.31
+   * - WENO5-Z with THINC-BVD
+     - 2.52
+     - 6.0
+     - –
+     - 2.26
+   * - WENO5-Z with velocity order 6
+     - 4.27
+     - 14.6
+     - 19.2
+     - 10.9
+   * - Barth–Jespersen ``Block``
+     - 0.90
+     - 3.4
+     - –
+     - 2.33
+   * - WENO5(-Z) ``Block``
+     - 3.4–3.6
+     - 12.1–12.5
+     - 16.4
+     - 23.1–23.7
+   * - ``Directional``, ``Sector`` (order 5)
+     - 13.9–15.0
+     - 45–51
+     - 51–57
+     - not run
+
+Most of an application is independent of the reconstruction (the velocity
+averages, the face loops and :math:`d`): upwind costs 0.86–0.94 of WENO5,
+so among the pencil rules the choice is one of accuracy. An exact Jacobian
+costs 1.3 to 1.6 times the frozen one and saves most of the Picard
+iterations. What costs is velocity order 6, BVD, and the block stencils
+(``FINDINGS.md`` section 9.1).
+
+**Combining with a posteriori limiting.** The library has no time
+stepping, so a posteriori limiters such as MOOD or flux-corrected
+transport live in the user's stepper. Both fit the operator: the interior
+product gives the face fluxes :math:`i_X \alpha` and :math:`L_X \alpha =
+d\, i_X \alpha` (plus :math:`i_X d\alpha` for :math:`k < n`), so a stepper
+can evaluate a high-order candidate, flag the cells that break a bound or
+produce a non-finite value, and recompute the fluxes of their faces with a
+low-order :cpp:class:`declib::InteriorProduct` (upwind or a limited
+reconstruction) before applying :math:`d`; for FCT, blend the low- and
+high-order face fluxes with Zalesak's limiter in the same place.
+
+Defaults
+~~~~~~~~
+
+The study set the defaults of :cpp:struct:`declib::ReconstructionOptions`
+(``FINDINGS.md`` section 9.3):
+
+- ``weights`` is ``WenoWeights::Z``: with the fixed epsilon WENO5-Z keeps
+  order 5 at critical points with a third of Jiang–Shu's error and
+  overshoots 1.6 % after ten periods (Jiang–Shu 3.5 %), WENO7-Z does not
+  overshoot, and on directional and sector blocks the Z weights need 3 to
+  7 Picard iterations per implicit step where Jiang–Shu needs 8 to 18.
+- ``epsilon_scale`` is ``EpsilonScale::Auto``, which
+  :cpp:func:`declib::resolved_epsilon_scale` turns into the fixed
+  :math:`\epsilon = 10^{-40}` for the Z weights of orders 5 and 7,
+  WENO-CU6, TENO and the adaptive-order family (on directional and sector
+  candidates too), and into the domain mean for the Jiang–Shu and Z+
+  weights, order 3 and the multi-resolution weights of ``Block``. With
+  the fixed epsilon those rules keep their order, stop overshooting (TENO
+  and WENO-CU6 by 6 to 12 %, CWENO-Z entirely) and become differentiable
+  (`Exact Jacobians`_); with it the others lose an order at critical
+  points (Z+ 4.1, WENO3-Z 2.1) or clip extrema (``Block``, :math:`L_1`
+  11 to 34 % higher). Set ``EpsilonScale::DomainMean`` or
+  ``EpsilonScale::Fixed`` to choose; names show the epsilon where it
+  differs from the automatic choice (``-dm`` or ``-eps<epsilon>``).
+- THINC-BVD after a rule of order 5 or 6 on the domain-mean epsilon throws
+  ``Error`` unless the MP clip runs first (the THINC values amplify its
+  oscillations: 52 % overshoot after ten periods); order 3 stays bounded
+  with it.
+- Unchanged: ``ExtrusionOptions`` defaults to ``Centered``, the presets
+  ``WENO3`` and ``WENO5`` keep Jiang and Shu's weights and the domain mean,
+  ``Limited`` keeps the monotonized central limiter and Barth–Jespersen on
+  blocks.
+
+Removed reconstructions
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Six reconstructions that the study found dominated were removed (their
+measurements stay in ``FINDINGS.md``, section 9.2 has the full reasons):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 18 60
+
+   * - Removed
+     - Use instead
+     - Why
+   * - Mapped WENO weights (Henrick, Aslam and Powers)
+     - ``WenoWeights::Z``
+     - Same order and critical-point error as Z (4.8e-10), narrower
+       resolved band (:math:`kh` 0.98 against 1.08), more overshoot for
+       the same error (5.3 % against 4.4 % after one period; WENO5-Z with
+       the fixed epsilon 1.6 % after ten), slower Picard iterations (15–19
+       against 13–16 per implicit step), equal at order 3.
+   * - WENO-ZQ and the one-dimensional multi-resolution WENO
+       (``AdaptiveOrderScheme::WenoZQ``, ``MultiResolution``)
+     - WENO-AO, CWENO-Z or WENO5-Z
+     - Not scale invariant (their :math:`\tau` and :math:`\beta` enter at
+       different powers); overshoot 4.5–5.2 % after ten periods with either
+       epsilon (WENO5-Z 1.6 %, CWENO-Z none); erratic rates below 80 cells
+       and 3.6–5.8 in the 3D Lie derivative; the most grid-scale
+       dissipation of the order-5 rules. The multi-resolution weights of
+       ``Block`` are Zhu and Shu's block rule and stay.
+   * - TENO7
+     - TENO6, TENO8 or WENO7-Z
+     - After ten periods :math:`L_1` 3.25e-2 with 1.4 % overshoot and 3.1 %
+       undershoot, where TENO6 gives 3.03e-2 / 0.08 % and WENO7-Z 3.09e-2
+       without either; resolved band :math:`kh` 1.18 against 1.77 (TENO6);
+       no THINC-BVD.
+   * - Minmod and van Leer slope limiters
+     - ``SlopeLimiter::MonotonizedCentral`` (default), Koren or superbee
+     - The most diffusive TVD limiters at the same cost: ten-period
+       :math:`L_1` 2.69e-1 and 1.77e-1 against MC 1.48e-1 and superbee
+       3.99e-2; 2D rotation :math:`L_1` 0.49 and 0.33 (peak 0.77 and 0.93)
+       against MC 0.28, superbee 0.145; minmod mixes almost four times as much as MC.
+   * - Venkatakrishnan block limiter (and ``venkatakrishnan_k``)
+     - Barth–Jespersen
+     - More diffusive and not bounded: 2D rotation :math:`L_1` 0.388 with
+       a 2.2 % undershoot against 0.309 bounded; larger :math:`K` gives
+       8–12 % over- and undershoots; worse on mapped grids (jitter 0.598
+       against 0.564) and in 3D (0.891 against 0.790).
+   * - MLP-u1 block limiter (``BlockLimiter::MultiDimensional``)
+     - Barth–Jespersen
+     - Within 1–10 % of Barth–Jespersen and never better (rotation 0.310
+       against 0.309, jitter 0.622 against 0.564, 3D 0.793 against 0.790),
+       at 1.2 (2D) to 1.6 (3D) times its cost.
+
+The Z and TENO weights on ``Directional`` and ``Sector`` candidates and
+CWENO-Z were candidates too, and stay: the first converge in far fewer
+Picard iterations than Jiang–Shu there (TENO on sectors is the most
+accurate unbounded block scheme), CWENO-Z is the bounded order-5
+adaptive-order rule.
+
 Lie derivative
 --------------
 
@@ -1169,12 +3535,15 @@ exactly for every scheme: closed forms stay closed.
   centered, upwind, WENO3 and WENO5. With WENO the weights depend on the
   form, so :math:`\alpha \mapsto L_X \alpha` is a
   :cpp:class:`declib::NonlinearOperator` for a fixed :math:`X`. Its
-  ``jacobian(alpha)`` is the Picard linearization, the reconstruction frozen
-  at :math:`\alpha` (and at :math:`d\alpha` in the second term), built from
-  ``InteriorProduct::linearization``. Applied to :math:`\alpha` it gives
-  :math:`L_X \alpha` exactly. It is the exact Jacobian for centered and
-  upwind; for WENO it leaves out the derivative of the weights, so Newton's
-  method with it (:cpp:enumerator:`declib::JacobianMode::Approximate` in a
+  ``jacobian(alpha)`` is exact when the scheme is differentiable in the form
+  (`Exact Jacobians`_): centered, upwind, and the smooth rules with a fixed
+  epsilon. Otherwise it is the Picard linearization, the reconstruction
+  frozen at :math:`\alpha` (and at :math:`d\alpha` in the second term),
+  built from ``InteriorProduct::linearization``; applied to :math:`\alpha`
+  it gives :math:`L_X \alpha` exactly. ``approximate_jacobian(alpha)`` is
+  always the Picard linearization. The Picard linearization leaves out the
+  derivative of the weights, so Newton's method with it
+  (:cpp:enumerator:`declib::JacobianMode::Approximate` in a
   :cpp:class:`declib::NonlinearSolver`) converges like a Picard iteration;
   the default, Jacobian-free Newton–Krylov preconditioned with it, converges
   faster (:doc:`solvers`).
@@ -1675,6 +4044,109 @@ scalar are pointwise.
    # A Python function, evaluated on the host with NumPy (slow):
    cube = dl.PointwiseMap(V, lambda s: s**3, lambda s: 3 * s**2)
 
+Value-wise operations
+---------------------
+
+Some schemes weight their cochains one coefficient at a time on forms of
+other degrees: a temperature averaged to the edges divides the edge values
+of a flux, a conductivity per face multiplies the face values of a force, a
+mask switches off the edges on a wall. A coefficient of a :math:`k`-form
+for :math:`0 < k < n` is an integral over a :math:`k`-cell, not a point
+value, so such an operation is not a function of the represented field. It
+is still an operator on cochains, and as one it belongs in a graph
+(:ref:`composed operators <composed-operators>`) with its derivative.
+Value-wise operations provide it:
+
+.. math::
+
+   F(x)_i = f(x_i), \qquad z_i = g(x_i, y_i),
+
+on forms of any degree, on the domain or on a boundary, with no cell
+measures. They are :cpp:func:`declib::PointwiseMap::on_values`,
+:cpp:func:`declib::PointwiseMap::power_on_values` and
+:cpp:func:`declib::PointwiseBinaryMap::on_values`, the same built-in
+functions, kernels, Jacobians and conventions as the pointwise maps above,
+and the functions of ``declib::valuewise`` (Python
+:mod:`declib.valuewise`) on forms and on expressions: ``exp``, ``log``,
+``sqrt``, the trigonometric and hyperbolic functions, ``abs``,
+``pow(x, p)``, ``pow(x, y)``, ``multiply``, ``divide`` (also ``divide(c,
+x)``), ``atan2``, ``min``, ``max`` (also with a constant), ``plus(x, c)``
+and ``constant(space, c)``. On 0-forms they agree with the pointwise
+functions; on :math:`n`-forms they do not, since those act on densities.
+The arithmetic operators ``*`` and ``/`` of forms and expressions stay
+pointwise: a value-wise product is always written as one.
+
+A function that is not built in is given as Kokkos-callable functors,
+``PointwiseMap::on_values(space, f, df, name)`` in C++: the node's
+derivative is exact. With the second derivative,
+``on_values(space, f, df, d2f, name)``, the node's derivative is again a
+value-wise map, so composed operators differentiate it twice (the
+Jacobian of a gradient, as for an energy whose gradient is taken by the
+reverse sweep). A cold curve interpolated from a table, for example:
+
+.. code-block:: cpp
+
+   struct Cold { /* table */ KOKKOS_FUNCTION Real operator()(Real rho) const; };
+   auto e_cold = PointwiseMap::on_values(V, Cold{0}, Cold{1}, Cold{2}, "cold energy");
+
+.. code-block:: cpp
+
+   // Edge weights |star| C / T from a temperature averaged to the edges.
+   const Expr Tbar = (*wedge)(T, Expr::constant(valuewise::constant(V1, 1)));
+   const Expr k = valuewise::divide(Expr::constant(star_weights), valuewise::abs(Tbar));
+   const Expr flux = valuewise::multiply(k, (*d0)(a));
+
+.. code-block:: python
+
+   from declib import valuewise as vw
+   k = vw.divide(star_weights, vw.abs(Tbar))
+   flux = vw.multiply(k, d0(a))
+
+Two operators complete such schemes. :cpp:func:`declib::layout_identity`
+(Python :py:func:`declib.operators.layout_identity`) maps the coefficients of one space
+to another space with the same layout, :math:`y_i = x_i`: the dual faces
+and the primal edges of a straight-on-primal grid, for example, which a
+scheme may pair one to one. It is not a map of fields; it refuses spaces
+whose global or local sizes differ. :cpp:func:`declib::transpose_left` and
+:cpp:func:`declib::transpose_right` give the transpose of a bilinear
+operator in one argument as a bilinear operator,
+:math:`T(b, w) = B(\cdot, b)^T w`, so that a graph can apply the transpose
+of an operator that depends on the state, as in the symmetric form
+:math:`L(x)^T W L(x)\, a` of a dissipative bracket. When :math:`B` is
+bilinear, so is :math:`T`, with exact partial derivatives; graphs
+differentiate it like any other bilinear node.
+
+Per-cell algebra of bundle-valued forms is a linear node too.
+:cpp:func:`declib::fiber_map` (Python :py:func:`declib.operators.fiber_map`)
+applies the same matrix to the fiber values of every cell,
+:math:`y_{c,r} = \sum_k M_{rk} x_{c,k}`, between two spaces with the same
+cells: a row of ones sums the components of a momentum density into a
+scalar density on the same cells, its transpose copies a scalar density to
+every component, and a constant square matrix rotates them (a Coriolis
+term). With value-wise products, the kinetic energy of shallow water,
+:math:`\tfrac12 \sum_c |m_c|^2 / h_c`, is one graph:
+
+.. code-block:: cpp
+
+   const OpPtr sum = fiber_map(Vm, Vh, {1, 1}), copy = fiber_map(Vh, Vm, {1, 1});
+   const ScalarExpr K = 0.5 * sum_of((*sum)(valuewise::divide(valuewise::multiply(m, m), (*copy)(h))));
+
+Schemes that freeze their upwinding or reconstruction weights at the state,
+:math:`T(u, q)\, w` with :math:`T` linear in :math:`w`, are written with
+:cpp:func:`declib::frozen_apply`. It takes an operator that reads forms it
+holds by reference (an ``approximate_jacobian_left()`` or a
+``vector_field_jacobian()``), the expressions of those coefficients, and
+:math:`w`. Before each use the node copies the coefficients into the forms
+(skipped, on all ranks alike, when a form already holds the same input
+vector, by PETSc object id, at the same state), so :math:`T` and its pairing adjoint :math:`T^\dagger` built on the same
+forms are evaluated at the same coefficients in one graph, and a bracket
+written with them stays skew. The node is linear in :math:`w` with
+derivative :math:`T`; its coefficients have no derivative, so exact
+Jacobians name the node and approximate ones freeze them (a Picard
+linearization). Not in Python yet.
+
+.. _composed-operators:
+
 Composed operators
 ------------------
 
@@ -1699,6 +4171,8 @@ node instead of computing a form:
      - linear combinations (any degree)
    * - ``x * y``, ``x / y``, ``x + 1.0``, ``pointwise::exp(x)``, ``pow(x, p)``
      - pointwise operations (0-forms and :math:`n`-forms only)
+   * - ``valuewise::multiply(x, y)``, ``valuewise::exp(x)``, ...
+     - value-wise operations (any degree; see above)
 
 Spaces are checked when a node is built, which throws ``TypeError`` for a
 mismatch, so a composed operator that exists is well typed. Using the same
@@ -1845,7 +4319,13 @@ parameter.
 :math:`e^{2u + 1} - u` the scaling, the shift, the exponential and the
 difference are one pass over the values, and its Jacobian a diagonal
 operator computed in one pass by forward-mode differentiation of the chain.
-A value read twice, an output, or a node with its own linearization rule
+A chain of linear combinations only runs on the coefficients, so it needs
+no cell measures and fuses on every geometry (an annulus too, where the
+diagonal Hodge star that gives pointwise values is refused). Chains of
+value-wise operations fuse the same way on forms of any degree, with the
+linear combinations between them; a chain holds pointwise or value-wise
+operations, not both, and on :math:`n`-forms an expression that mixes them
+runs as consecutive chains. A value read twice, an output, or a node with its own linearization rule
 ends a chain, so the shared node and the rules keep their meaning;
 :cpp:func:`declib::ComposedOperator::num_nodes` counts the nodes evaluated.
 Intermediate forms are taken from a pool and returned as soon as their last
@@ -1860,6 +4340,204 @@ In Python every operator class builds nodes when called on an ``Expr``,
 including Python subclasses of ``LinearOperator`` and ``NonlinearOperator``
 (called back from C++ for their action, Jacobian and transposes), and the
 functions of ``declib.pointwise`` accept ``Expr`` arguments.
+
+Scalar expressions and composed functionals
+-------------------------------------------
+
+A :cpp:class:`declib::ScalarExpr` is a number computed from expressions:
+the scalar nodes of the graph. Its leaves reduce forms to numbers,
+
+.. list-table::
+   :header-rows: 1
+
+   * - Expression
+     - Value
+   * - ``pair(a, b)``
+     - :math:`\langle a, b \rangle`, the :cpp:class:`declib::TopologicalPairing`
+       (:math:`b` in the dual space of :math:`a`)
+   * - ``inner(a, b, scheme)``
+     - :math:`(a, b) = \langle a, M b \rangle`, the
+       :cpp:class:`declib::InnerProduct` of the Hodge star ``scheme``
+   * - ``integral(a)``
+     - :math:`\int_M a` of an :math:`n`-form, :math:`\int_M a \star 1` of a 0-form
+   * - ``sum_of(a)``, ``max_of(a)``, ``min_of(a)``
+     - sum, maximum and minimum of the coefficients
+
+each reading the cells of the domain as the topological pairing does (on a
+bounded grid the extended dual cells in the boundary do not count). Scalar
+expressions combine with ``+``, ``-``, ``*``, ``/``, numbers and the
+functions of ``declib::scalar`` (``exp``, ``log``, ``sqrt``, ``abs``,
+``pow``, ``tanh``, ``max``, ``min``); in Python with ``**``, ``abs()`` and
+the methods ``exp()``, ``log()``, ``sqrt()``, ``tanh()``, ``maximum()`` and
+``minimum()``.
+
+A :cpp:class:`declib::ComposedFunctional` is a
+:cpp:class:`declib::Functional` given by a scalar expression and its
+arguments. The forms its leaves read are the outputs of one composed
+operator, evaluated once; the gradient is reverse mode: the scalar sweep
+seeds a covector per leaf (:math:`s \circ b` and :math:`s \circ a` for
+:math:`\langle a, b \rangle`, :math:`s \circ M b` and
+:math:`M^T (s \circ a)` for :math:`(a, b)`, with :math:`s` the signs of
+the pairing), and one reverse sweep of the form graph pulls them back to
+every argument
+(:cpp:func:`declib::ComposedOperator::apply_and_pullback`). The gradient
+costs one evaluation and one reverse sweep, whatever the number of unknowns.
+
+There are two forms of it. ``covector`` gives the coefficient covectors
+:math:`c_j = \partial\mathcal{F} / \partial x_j`, with
+:math:`d\mathcal{F}[v] = \sum_j c_j \cdot v_j`, the form an optimizer that
+acts on coefficients uses. ``gradient`` gives the dual forms
+:math:`g_j = s \circ c_j` in ``domain(j)->dual_space()``, with
+:math:`d\mathcal{F}[v] = \sum_j \langle v_j, g_j \rangle` as for every
+functional; :math:`M^{-1} g_j` is the :math:`L^2` (Riesz) gradient. The
+gradient of :math:`\tfrac12 (u, u)` is :math:`M u`. ``value_and_gradient``
+returns both with one evaluation, and ``check_gradient`` gives the Taylor
+remainders :math:`|\mathcal{F}(x + h v) - \mathcal{F}(x) - h \langle v, g \rangle|`.
+The linearization kind is that of the composed operator: exact by default,
+``Linearization::Approximate`` for the nodes' own rules, so a frozen node
+(``Expr::frozen()``) gives the gradient with that node held fixed.
+Maxima and minima (of coefficients or of two scalars) give subgradients: the
+unit covector at the first coefficient that attains the extremum.
+
+.. code-block:: cpp
+
+   using namespace declib;
+   Expr u = Expr::argument(V1, "u");
+   Expr q = pointwise::exp((*d1)(u));
+   auto F = ComposedFunctional::create(0.5 * inner(u, u) + scalar::pow(integral(q), 2), {u});
+   Form g = V1->dual_space()->zeros();
+   Scalar e = F->value_and_gradient({&u0}, {&g});   // g = M u0 + ...
+   auto r = F->check_gradient(u0, v);               // falls by 4 per halving
+
+.. code-block:: python
+
+   u = dl.Expr.argument(V1, "u")
+   F = dl.ComposedFunctional(0.5 * dl.inner(u, u) + dl.integral(pw.exp(d1(u))) ** 2, [u])
+   g = V1.dual_space().zeros()
+   e = F.value_and_gradient(u0, g)
+
+A functional of several arguments takes one form per argument or a
+multi-form in ``domains()``, and its gradient goes to the multi-form space
+``domains()->dual_space()``. The constants of a functional (such as the
+weights of ``integral``) are built once, with the functional's expression.
+
+Derivative graphs
+-----------------
+
+Differentiation is also a transformation of the graph:
+:cpp:func:`declib::tangent` and :cpp:func:`declib::adjoint` return the
+derivatives of expressions as expressions, which can go into other graphs
+(a bracket with an adjoint term, the gradient of a functional inside a
+tendency) or be differentiated again.
+
+- ``tangent(outputs, {{z, zdot}, ...})`` gives
+  :math:`\sum_l \partial G_i / \partial z_l\, \dot z_l` for every output;
+  the leaves :math:`z_l` are arguments or parameters and the directions
+  any expressions in their spaces, usually new arguments.
+- ``adjoint(outputs, weights, leaves)`` gives
+  :math:`\bar z_l = \sum_i (\partial G_i / \partial z_l)^T w_i`, the
+  coefficient covectors of
+  :cpp:func:`declib::ComposedOperator::apply_jacobian_transpose`; a node
+  read twice gets the sum of its consumers' contributions.
+
+The result shares the nodes of the outputs, so a composed operator of
+``{G, tangent of G}`` evaluates each shared node once. Each node is replaced
+by its local derivative: a linear operator by itself or its transpose, a
+linear combination by its coefficients, an exactly bilinear operator by
+its partial applications, products, quotients and the built-in pointwise
+functions by pointwise expressions (:math:`(e^x)' = e^x`,
+:math:`(\sin x)' = \cos x`, ...), and every other node (nonlinear and
+WENO-type operators, ``abs``, ``min``, ``max``, ``atan2``, powers of two
+forms) by a node that applies its Jacobian or the Jacobian's transpose at
+the point. The derivative graphs are themselves differentiable: linear,
+bilinear and pointwise nodes to any order, the Jacobian nodes once (their
+second derivative is not available, so the Jacobian of a graph containing
+one is approximate). ``Linearization::Approximate`` uses each node's own
+rule and drops frozen nodes, as ``jacobian()`` does: the Picard adjoint of
+a WENO Lie derivative is ``adjoint(L(a), w, {a}, Linearization::Approximate)``.
+
+.. code-block:: cpp
+
+   Expr a = Expr::argument(V1, "a"), w = Expr::argument(V1, "w");
+   Expr y = (*L)(a) + pointwise::exp(f) * a;
+   Expr abar = adjoint(y, w, {a, f}, Linearization::Approximate)[0];
+   auto A = ComposedOperator::create(abar, {a, w});   // (a, w) -> DG(a)^T w
+
+**Operators of several inputs.** A :cpp:class:`declib::NaryOperator` is a
+node of any number of inputs: it gives ``apply``, its partial derivative
+per input as a linear operator, and which inputs it is linear in
+(``is_linear_in``) or reads at all (``depends_on``), from which the
+structure analysis multiplies degrees. The Jacobian nodes of the derivative
+graphs are NaryOperators.
+
+**Scalars scaling forms.** ``s * x`` with a :cpp:class:`declib::ScalarExpr`
+``s`` and an expression ``x`` is a node of the form graph whose inputs are
+the forms ``s`` reads and ``x``, with exact derivatives (``s`` times the
+identity in ``x``, rank-one operators in the forms). A constant ``s`` is a
+plain scaling.
+
+**Gradients as expressions.**
+:cpp:func:`declib::ComposedFunctional::covector_expression` and
+:cpp:func:`declib::ComposedFunctional::gradient_expression` are the
+reverse sweep of a functional as a graph: the scalar adjoints are scalar
+expressions, the covector of each leaf a form expression scaled by one,
+and the form graph is transposed by ``adjoint``. The Jacobian of the
+covector expression is the Hessian of the functional, exact and symmetric
+where every node has an exact second derivative.
+
+.. code-block:: python
+
+   F = dl.ComposedFunctional(0.5 * dl.inner(d0(f), d0(f)) + dl.integral(f * f) ** 2, [f])
+   H = dl.ComposedOperator(F.covector_expression(0), [f]).jacobian(x)   # the Hessian at x
+   T = dl.ComposedOperator(dl.tangent(y, [(f, df)]), [f, df])
+   A = dl.ComposedOperator(dl.adjoint(y, w, [f])[0], [f, w])
+
+Boundary data in graphs
+-----------------------
+
+Arguments and parameters carry their boundary data into a graph, but
+intermediate forms carry only what the operators write. The nodes of
+``declib/operators/boundary_nodes.hpp`` put data on a form inside the graph,
+so data that change in time are a parameter that the caller refills:
+
+- :cpp:func:`declib::with_exterior_values` ``(x, data)``: ``x`` with the
+  exterior values of ``data`` (inflow data that the extrusion interior
+  product and :cpp:class:`declib::LieDerivative` read on the upwind side);
+- :cpp:func:`declib::with_boundary_values` ``(x, g)``: a dual-hosted ``x``
+  with the natural data ``g``, a form of its boundary space;
+- :cpp:func:`declib::with_natural_values` ``(x)``: the data that the space
+  of ``x`` declares (:cpp:func:`declib::FormSpace::with_natural`);
+- :cpp:func:`declib::with_essential_values` ``(x, g)``: :math:`P x + (I - P) g`
+  with :math:`P` the :cpp:func:`declib::boundary_projection` of the essential
+  regions, and ``(x)`` with the values the conditions prescribe;
+- :cpp:func:`declib::impose_inflow` ``(L, alpha)``: the strong inflow
+  condition of a :cpp:class:`declib::SkewLieDerivative`, which reads the
+  exterior values of ``alpha``.
+
+Boundary data are data, not degrees of freedom: as for every operator, the
+derivatives hold the linear part. ``with_exterior_values`` and
+``with_boundary_values`` have the identity as derivative in ``x`` and none in
+the data, so a graph whose data depend on an argument has no exact Jacobian
+(``TypeError``) and the approximate one freezes the data. Essential values
+are owned values: ``with_essential_values`` is linear in ``x`` and ``g``.
+
+.. code-block:: cpp
+
+   Form data = V->zeros();
+   data.set_exterior_values(inflow_at_t);                 // refilled each step
+   Expr a = Expr::argument(V, "a");
+   Expr tendency = -(*L)(with_exterior_values(a, Expr::parameter(data, "inflow")));
+
+:cpp:func:`declib::boundary_pair` and :cpp:func:`declib::boundary_inner` are
+the boundary pairing and boundary inner product as scalar nodes, on forms of
+a boundary space or on primal-hosted forms through their trace (a
+:cpp:class:`declib::Trace` node); natural data of dual-hosted forms are not
+values of a graph, so those enter as forms of the boundary space.
+
+A :cpp:class:`declib::NaryOperator` that is linear in all its inputs together
+(``is_linear``) joins the structure analysis as a sum, its tangent is the node
+itself applied to the tangents of its inputs, and its derivative graphs can be
+differentiated again.
 
 Nonlinear operators and functionals
 -----------------------------------
@@ -1877,8 +4555,8 @@ Subclass :cpp:class:`declib::NonlinearOperator` with ``apply`` and
 - the Jacobian and its adjoint assembled, through ``jacobian(x)->assemble()``
   and ``jacobian(x)->assemble_transpose()``;
 - :cpp:func:`declib::NonlinearOperator::has_exact_jacobian`, false when
-  ``jacobian`` is an approximation (the Picard linearization of a WENO
-  :cpp:class:`declib::LieDerivative`), and
+  ``jacobian`` is an approximation (the Picard linearization of a
+  :cpp:class:`declib::LieDerivative` with the WENO presets), and
   :cpp:func:`declib::NonlinearOperator::approximate_jacobian`, a cheaper
   linearization for preconditioning (by default ``jacobian`` itself). The
   adjoint of an approximate Jacobian is the adjoint of the approximation.

@@ -1,6 +1,7 @@
 #include "declib/operators/derived.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "declib/core/error.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
@@ -118,6 +119,42 @@ OpPtr fiber_term(const Form& X, const SpacePtr& space, const char* who)
 
 } // namespace
 
+namespace {
+
+// The linear part of a star that writes the natural data of its result (the
+// forward cross-paired collocation star): inside a composition the next
+// operator would read those data, a channel that apply_transpose() and
+// assemble() do not have. Intermediate forms of the compositions below carry
+// zero natural data, as with every other star; data enter as explicit terms.
+class WithoutNaturalData final : public LinearOperator {
+public:
+    explicit WithoutNaturalData(OpPtr op) : op_(std::move(op)) {}
+    const SpacePtr& domain() const noexcept override { return op_->domain(); }
+    const SpacePtr& range() const noexcept override { return op_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        op_->apply(x, y);
+        y.clear_boundary_values();
+    }
+    void apply_transpose(const Form& y, Form& x) const override { op_->apply_transpose(y, x); }
+    Mat assemble(MatType type) const override { return op_->assemble(type); }
+    PetscObjectState cache_key() const override { return op_->cache_key(); }
+    std::string name() const override { return op_->name(); }
+
+private:
+    OpPtr op_;
+};
+
+OpPtr linear_part(const OpPtr& star, const HodgeOptions& options)
+{
+    const bool writes = options.scheme == HodgeScheme::Collocation &&
+                        options.collocation_variant == CollocationVariant::CrossPaired &&
+                        star->domain()->cells().complex == Complex::Primal;
+    return writes ? std::make_shared<const WithoutNaturalData>(star) : star;
+}
+
+} // namespace
+
 OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOptions& scheme)
 {
     if (!space) throw Error("codifferential: null space");
@@ -129,9 +166,10 @@ OpPtr codifferential(SpacePtr space, const MaterialSet& materials, const HodgeOp
     const HodgeOptions stars = detail::codifferential_options(*space, scheme);
     const OpPtr s1 = HodgeStar::create(space, stars, materials[k]);
     const OpPtr d = derivative(s1->range());
-    const OpPtr s2 = HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr);
+    const OpPtr s2 =
+        linear_part(HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr), stars);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
-    return sign * (s2 * (d * s1));
+    return sign * (s2 * (d * linear_part(s1, stars)));
 }
 
 OpPtr codifferential(SpacePtr space, const HodgeOptions& scheme)
@@ -204,9 +242,10 @@ Expr codifferential_with(const Expr& x, const MaterialSet& materials, const Hodg
     if (k < 1) throw TypeError("codifferential: needs a k-form with k >= 1");
     const MaterialPtr lower = materials[k - 1];
     const HodgeOptions stars = detail::codifferential_options(*space, scheme);
-    const OpPtr s1 = HodgeStar::create(space, stars, materials[k]);
+    const OpPtr s1 = linear_part(HodgeStar::create(space, stars, materials[k]), stars);
     const OpPtr d = derivative(s1->range());
-    const OpPtr s2 = HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr);
+    const OpPtr s2 =
+        linear_part(HodgeStar::create(d->range(), stars, lower ? lower->reciprocal() : nullptr), stars);
     const Scalar sign = ((n * (k + 1) + 1) % 2 == 0) ? Scalar(1) : Scalar(-1);
     Expr inner = (*d)((*s1)(x));
     if (Expr c = data_term(d, star_data, "d lift(tr *u)", scheme)) inner = inner + c;
@@ -488,13 +527,23 @@ public:
         d_->apply(t_, y);
         if (needs_boundary_fluxes(alpha)) ik_->kernel()->add_boundary_fluxes(*X_, alpha, t_, y);
     }
-    // (d + closure) i_X^(alpha): the reconstruction frozen at alpha.
+    // (d + closure) times the derivative of i_X in alpha (exact where the
+    // scheme has one, else the reconstruction frozen at alpha).
     OpPtr jacobian(const Form& alpha) const override
     {
-        const OpPtr lin = ik_->linearization(*X_, alpha);
+        // derivative_in_form(), not exact_jacobian_right(): like linearization() it
+        // reads the exterior values and traces of alpha, which set how the cut cells
+        // are read (for schemes linear in the form it is linearization()).
+        const OpPtr lin = ik_->has_exact_jacobian_right() ? ik_->derivative_in_form(*X_, alpha)
+                                                          : ik_->linearization(*X_, alpha);
         return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * lin;
     }
-    bool has_exact_jacobian() const noexcept override { return ik_->scheme().is_linear_in_form(); }
+    // The reconstruction frozen at alpha (Picard).
+    OpPtr approximate_jacobian(const Form& alpha) const override
+    {
+        return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->linearization(*X_, alpha);
+    }
+    bool has_exact_jacobian() const noexcept override { return ik_->has_exact_jacobian_right(); }
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
@@ -550,10 +599,15 @@ private:
 class DualInteriorJacobian final : public LinearOperator {
 public:
     DualInteriorJacobian(const Form& X, const Form& alpha, NonlinearPtr dnode,
-                         const std::shared_ptr<const InteriorProduct>& ik1)
+                         const std::shared_ptr<const InteriorProduct>& ik1, bool picard)
         : X_(&X), alpha_(&alpha), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
     {
-        op_ = ik1->linearization(X, da_) * dnode_->jacobian(alpha);
+        // The exact derivative in the form where the scheme has one (unless
+        // picard), else the frozen reconstruction.
+        // derivative_in_form() reads the exterior values of d alpha like linearization().
+        op_ = (!picard && ik1->has_exact_jacobian_right() ? ik1->derivative_in_form(X, da_)
+                                                          : ik1->linearization(X, da_)) *
+              dnode_->jacobian(alpha);
     }
     const SpacePtr& domain() const noexcept override { return op_->domain(); }
     const SpacePtr& range() const noexcept override { return op_->range(); }
@@ -615,9 +669,14 @@ public:
     }
     OpPtr jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_);
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, false);
     }
-    bool has_exact_jacobian() const noexcept override { return ik1_->scheme().is_linear_in_form(); }
+    // The reconstruction frozen at d alpha (Picard).
+    OpPtr approximate_jacobian(const Form& alpha) const override
+    {
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
+    }
+    bool has_exact_jacobian() const noexcept override { return ik1_->has_exact_jacobian_right(); }
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:
@@ -1804,21 +1863,25 @@ private:
 // reconstruction frozen at (X, alpha); refreshes d alpha when alpha changes.
 class LieVectorFieldJacobian final : public LinearOperator {
 public:
+    // With a reference state @p ref, @p dref is d of it (kept up to date by the caller).
     LieVectorFieldJacobian(const Form& X, const Form& alpha, const std::shared_ptr<const InteriorScheme>& scheme,
-                           LieFiber fiber, const MixingRatio& mixing_ratio = {})
+                           LieFiber fiber, const MixingRatio& mixing_ratio = {}, ReferenceState ref = {},
+                           const Form* dref = nullptr)
         : alpha_(&alpha), domain_(X.space_ptr()), range_(alpha.space_ptr())
     {
         const int n = range_->manifold().dimension();
         const int k = range_->type().degree;
         OpPtr transport;
         if (k >= 1) {
-            const auto ik = InteriorProduct::create(domain_, range_, scheme, mixing_ratio);
+            const auto ik = InteriorProduct::create(domain_, range_, scheme, mixing_ratio, ref);
             transport = derivative(ik->range()) * ik->approximate_jacobian_left(X, alpha);
         }
         if (k < n) {
             d_ = derivative(range_);
             da_ = std::make_unique<Form>(d_->range()->zeros());
-            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme);
+            ReferenceState dref_state{dref};
+            dref_state.face_order = ref.face_order;
+            const auto ik1 = InteriorProduct::create(domain_, d_->range(), scheme, dref_state);
             const OpPtr t = ik1->approximate_jacobian_left(X, *da_);
             transport = transport ? transport + t : t;
         }
@@ -1884,6 +1947,11 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // With a density the operator transports by the velocity F / rho_bar,
     // a form of its own that check() refreshes.
     // With an advected density it is a node of the graph, in alpha.
+    if (options_.reference.form && k < n) {
+        // d alpha_ref, the reference of the i_X d alpha term; check() refreshes it.
+        dref_ = std::make_shared<Form>(derivative(space_)->range()->zeros());
+        refresh_reference();
+    }
     if (options_.density || options_.advected_density) {
         weight_ = DensityWeightedVelocity::create(
             X.space_ptr(), options_.advected_density ? space_ : options_.density->space_ptr(), options_.density_order);
@@ -1900,26 +1968,34 @@ LieDerivative::LieDerivative(const Form& X, SpacePtr space, std::shared_ptr<cons
     // Dual-hosted forms on a grid with a non-periodic axis close their cut
     // cells with nodes of their own (DualFluxDivergence, DualDerivative).
     const bool cut = has_cut_cells(*space_);
+    // approximate_jacobian() is the Picard linearization also where the
+    // interior products have an exact derivative: their nodes carry the
+    // approximate rule (Linearization::Exact ignores it).
+    const bool picard = !scheme_->is_linear_in_form();
+    auto rule = [picard](const Expr& e) { return picard ? e.linearized(Linearization::Approximate) : e; };
     Expr L;
     std::shared_ptr<const AdjointFiberData> adjoint;
     if (k >= 1) {
-        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio);
+        const auto ik = InteriorProduct::create(U.space_ptr(), space_, scheme_, options_.mixing_ratio,
+                                                options_.reference);
         const OpPtr d = derivative(ik->range());
         if (cut)
-            L = (*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha);
+            L = rule((*std::make_shared<const DualFluxDivergence>(U, space_, ik, d))(alpha));
         else
-            L = (*d)((*ik)(x, alpha));
+            L = (*d)(rule((*ik)(x, alpha)));
         if (options_.fiber == LieFiber::Adjoint) adjoint = std::make_shared<const AdjointFiberData>(U, space_, ik, d);
     }
     if (k < n) {
         const OpPtr d = derivative(space_);
-        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_);
+        ReferenceState dref_state{dref_.get(), options_.reference.face};
+        dref_state.face_order = options_.reference.face_order;
+        const auto ik1 = InteriorProduct::create(U.space_ptr(), d->range(), scheme_, dref_state);
         Expr t;
         if (cut)
-            t = (*std::make_shared<const DualInteriorDerivative>(
-                U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha);
+            t = rule((*std::make_shared<const DualInteriorDerivative>(
+                U, ik1, std::make_shared<const DualDerivative>(U, ik1->kernel(), d)))(alpha));
         else
-            t = (*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha));
+            t = rule((*ik1)(x, (*std::make_shared<const DerivativeWithExterior>(d))(alpha)));
         L = L ? L + t : t;
         needs_derivative_ = true;
     }
@@ -1964,6 +2040,31 @@ std::shared_ptr<const LieDerivative> LieDerivative::create(const Form& X, SpaceP
     if (options.mixing_ratio.carrier && (options.density || options.advected_density))
         throw TypeError("LieDerivative: a mixing ratio transports by the carrier's mass flux; it cannot be combined "
                         "with a density");
+    if (const Form* ref = options.reference.form) {
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
+        if (!e) throw TypeError("LieDerivative: a reference state needs an ExtrusionScheme, not " + scheme->name());
+        if (e->options().bound != FaceBound::None && space->type().degree != n)
+            throw TypeError("LieDerivative: a FaceBound with a reference state is for n-forms only, not " +
+                            to_string(space->type()));
+        if (!ref->space().same_type_as(*space) || &ref->space().manifold() != &space->manifold())
+            throw TypeError("LieDerivative: the reference state must be in the space of the form, " +
+                            to_string(space->type()));
+        if (ref->has_boundary_values())
+            throw TypeError("LieDerivative: a reference state with natural boundary data is not supported");
+        if (options.fiber == LieFiber::Adjoint)
+            throw TypeError("LieDerivative: the adjoint fiber term with a reference state is not implemented yet");
+        if (options.mixing_ratio.carrier && !options.reference.carrier)
+            throw TypeError("LieDerivative: a mixing ratio with an offset reference is not supported; set "
+                            "ReferenceState::carrier for a ratio reference");
+        if (options.reference.carrier && !options.mixing_ratio.carrier)
+            throw TypeError("LieDerivative: a ratio reference (ReferenceState::carrier) needs LieOptions::mixing_ratio");
+        if (options.reference.face == ReferenceFace::Supplied && space->type().degree != n)
+            throw TypeError("LieDerivative: supplied reference face values are for n-forms only, not " +
+                            to_string(space->type()));
+        if (has_cut_cells(*space))
+            throw TypeError("LieDerivative: a reference state on forms hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) is not implemented yet");
+    }
     if (options.advected_density) {
         const FormType& t = space->type();
         if (options.density)
@@ -1998,9 +2099,21 @@ const SpacePtr& LieDerivative::domain() const noexcept { return space_; }
 
 const SpacePtr& LieDerivative::range() const noexcept { return space_; }
 
+void LieDerivative::refresh_reference() const
+{
+    if (!dref_) return;
+    const Form& ref = *options_.reference.form;
+    const PetscObjectState s = ref.state();
+    if (s == dref_seen_) return;
+    derivative(space_)->apply(ref, *dref_);
+    derive_exterior(ref, *dref_);
+    dref_seen_ = s;
+}
+
 void LieDerivative::check(const Form& alpha) const
 {
     refresh_velocity();
+    refresh_reference();
     if (!alpha.space().same_type_as(*space_))
         throw TypeError(name() + ": the form does not match the space " + to_string(space_->type()));
     check_exterior(alpha, *scheme_, needs_derivative_, name());
@@ -2016,9 +2129,21 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
 
 bool LieDerivative::has_exact_jacobian() const noexcept
 {
-    // With an advected density the velocity depends on alpha, and i_X alpha
-    // is linear in X for the centered reconstruction only.
-    return options_.advected_density ? scheme_->is_bilinear() : scheme_->is_linear_in_form();
+    // A limiter that reads a reference state limits the upwind
+    // reconstruction too, and has no exact derivative.
+    if (options_.reference.form) {
+        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+        const MixingRatio& mr = options_.mixing_ratio;
+        const bool limited = options_.reference.carrier
+                                 ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
+                                 : e && e->options().bound != FaceBound::None;
+        if (limited) return false;
+    }
+    // The graph's: with an advected density the velocity depends on alpha,
+    // and i_X alpha is linear in X for the centered reconstruction only; the
+    // interior products need their exact derivative in the form
+    // (InteriorProduct::has_exact_jacobian_right()).
+    return G_->has_exact_jacobian();
 }
 
 Linearization LieDerivative::kind() const noexcept
@@ -2030,6 +2155,12 @@ OpPtr LieDerivative::jacobian(const Form& alpha) const
 {
     check(alpha);
     return G_->jacobian(alpha, kind());
+}
+
+OpPtr LieDerivative::approximate_jacobian(const Form& alpha) const
+{
+    check(alpha);
+    return G_->jacobian(alpha, Linearization::Approximate);
 }
 
 void LieDerivative::apply_jacobian(const Form& alpha, const Form& v, Form& y) const
@@ -2053,7 +2184,8 @@ OpPtr LieDerivative::vector_field_jacobian(const Form& alpha) const
     if (has_cut_cells(*space_))
         throw TypeError("LieDerivative::vector_field_jacobian: forms hosted on the dual complex of a grid with a "
                         "non-periodic axis (cut cells) are not supported");
-    return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio);
+    return std::make_shared<const LieVectorFieldJacobian>(*X_, alpha, scheme_, options_.fiber, options_.mixing_ratio,
+                                                          options_.reference, dref_.get());
 }
 
 const ComposedOperator& LieDerivative::composed() const noexcept { return *G_; }
@@ -2067,6 +2199,7 @@ std::string LieDerivative::name() const
     if ((options_.density || options_.advected_density) && options_.density_order != 2)
         s += ", rho_bar order " + std::to_string(options_.density_order);
     if (options_.mixing_ratio.carrier) s += ", mixing ratio";
+    if (options_.reference.form) s += options_.reference.carrier ? ", ratio reference" : ", reference";
     return s + ")";
 }
 

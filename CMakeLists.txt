@@ -10,6 +10,9 @@ option(DECLIB_BUILD_DOCS "Build the Sphinx/Doxygen documentation" OFF)
 set(DECLIB_ENABLE_HDF5 AUTO CACHE STRING
     "HDF5 checkpointing (CheckpointFile): AUTO uses it when PETSc has HDF5, ON requires it, OFF disables it")
 set_property(CACHE DECLIB_ENABLE_HDF5 PROPERTY STRINGS AUTO ON OFF)
+set(DECLIB_ENABLE_SLEPC AUTO CACHE STRING
+    "SLEPc eigensolvers (EigenSolver): AUTO uses SLEPc when pkg-config finds it, ON requires it, OFF disables it")
+set_property(CACHE DECLIB_ENABLE_SLEPC PROPERTY STRINGS AUTO ON OFF)
 
 if(DECLIB_BUILD_LIBRARY)
   set(CMAKE_CXX_STANDARD 20)
@@ -68,6 +71,25 @@ if(DECLIB_BUILD_LIBRARY)
   endif()
   message(STATUS "DecLib++ HDF5 checkpointing: ${DECLIB_HAVE_HDF5}")
 
+  # SLEPc for EigenSolver, through pkg-config like PETSc (PETSc's
+  # --download-slepc installs slepc.pc next to petsc.pc). It is linked by
+  # path, so that consumers of a static DecLib++ need no SLEPc target.
+  set(DECLIB_HAVE_SLEPC OFF)
+  if(NOT DECLIB_ENABLE_SLEPC STREQUAL "OFF")
+    pkg_check_modules(SLEPc QUIET SLEPc)
+    if(SLEPc_FOUND)
+      find_library(DECLIB_SLEPC_LIBRARY NAMES slepc HINTS ${SLEPc_LIBRARY_DIRS} NO_DEFAULT_PATH)
+      if(DECLIB_SLEPC_LIBRARY)
+        set(DECLIB_HAVE_SLEPC ON)
+      endif()
+    endif()
+    if(DECLIB_ENABLE_SLEPC STREQUAL "ON" AND NOT DECLIB_HAVE_SLEPC)
+      message(FATAL_ERROR "DECLIB_ENABLE_SLEPC=ON, but pkg-config found no SLEPc; configure PETSc with "
+                          "--download-slepc or add SLEPc's lib/pkgconfig to PKG_CONFIG_PATH")
+    endif()
+  endif()
+  message(STATUS "DecLib++ SLEPc eigensolvers: ${DECLIB_HAVE_SLEPC}")
+
   add_library(declib
     src/core.cpp
     src/detail/petsc.cpp
@@ -96,13 +118,21 @@ if(DECLIB_BUILD_LIBRARY)
     src/operators/proxy.cpp
     src/operators/pointwise.cpp
     src/operators/composed.cpp
+    src/operators/composed_functional.cpp
+    src/operators/frozen_apply.cpp
+    src/operators/boundary_nodes.cpp
     src/operators/multi_operator.cpp
     src/operators/velocity_gradient.cpp
     src/operators/trace.cpp
+    src/operators/trisk.cpp
+    src/operators/trisk_q.cpp
+    src/operators/trisk_closure.cpp
+    src/operators/trisk_open.cpp
     src/operators/wedge.cpp
     src/solvers/common.cpp
     src/solvers/linear_solver.cpp
     src/solvers/nonlinear_solver.cpp
+    src/solvers/eigen_solver.cpp
     src/stag/boundary.cpp
     src/stag/cup.cpp
     src/stag/form_space.cpp
@@ -119,6 +149,7 @@ if(DECLIB_BUILD_LIBRARY)
     src/stag/metric_averaged.cpp
     src/stag/boundary_star.cpp
     src/stag/topology.cpp
+    src/stag/trisk.cpp
     src/stag/analytic_geometry.cpp
     src/stag/grid_mapped_geometry.cpp
     src/stag/polynomial_geometry.cpp
@@ -133,6 +164,11 @@ if(DECLIB_BUILD_LIBRARY)
   if(DECLIB_HAVE_HDF5)
     target_compile_definitions(declib PRIVATE DECLIB_HAVE_HDF5=1)
     target_link_libraries(declib PRIVATE ${DECLIB_HDF5_LIBRARY})
+  endif()
+  if(DECLIB_HAVE_SLEPC)
+    target_compile_definitions(declib PRIVATE DECLIB_HAVE_SLEPC=1)
+    target_include_directories(declib PRIVATE ${SLEPc_INCLUDE_DIRS})
+    target_link_libraries(declib PRIVATE ${DECLIB_SLEPC_LIBRARY})
   endif()
 
   # Installation and the CMake package: find_package(DecLib) gives

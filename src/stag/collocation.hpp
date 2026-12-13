@@ -1,7 +1,12 @@
 // Internal: the collocation Hodge star (HodgeScheme::Collocation) on
-// structured grids: the mass matrix by quadrature at the staggered points
-// and the one-dimensional deconvolutions of its cross pairing.
+// structured grids: the mass matrix by quadrature at the staggered points,
+// the cross-paired star between cell integrals and its cross pairing, on
+// periodic and bounded axes.
 #pragma once
+
+#include <memory>
+#include <utility>
+#include <vector>
 
 #include <petscdmstag.h>
 #include <petscmat.h>
@@ -10,58 +15,147 @@
 #include "declib/geometry/geometry.hpp"
 #include "declib/geometry/material.hpp"
 #include "declib/operators/hodge_star.hpp"
-#include "stag/stencil.hpp"
+#include "stag/galerkin.hpp"
 
 namespace declib::detail {
 
 // Throws TypeError unless the collocation star of `order` can be built on
 // `geometry` with the layout of `dm`: orders 4 and 6, a rectilinear or
 // structured mapped geometry with reference-centre dual vertices, every
-// axis periodic (bounded axes are not implemented yet) with at least
-// `order` cells, and a topology stencil width that holds the deconvolution
-// (order / 2 - 1).
-void check_collocation(DM dm, const Geometry& geometry, int order, MetricStencil stencil, const Material* material);
+// periodic axis with at least `order` cells and every bounded axis with the
+// UniformPrimal or UniformDual layout and at least the number of cells of
+// its wall tables (collocation_tables.hpp: 10 at order 4, 14 and 19 at
+// order 6). Materials of every kind are accepted (a tensor whose reading
+// does not apply throws in material_proxy()).
+void check_collocation(DM dm, const Geometry& geometry, int order);
 
-// Assembled mass-form collocation star from primal k-forms (dofs in the
-// layout of `xdm`) to the (n-k)-forms on the dual cells of the same primal
-// strata (rows in the layout of `ydm`), with `ncomp` fiber components:
+// The pieces of the collocation star between primal k-forms (dofs in the
+// layout of `xdm`) and the dual (n-k)-forms on the dual cells of the same
+// primal strata (layout of `ydm`), with `ncomp` fiber components.
 //
-//   (star a)_i = s_i sum_j M_ij a_j ,   M = G^T H T G ,
+// For cells spanning the axes A the construction runs on the points of the
+// cells: along an axis of A the points of S (the cell centres and, on a
+// bounded axis, the two walls), along the others the vertices. With the
+// one-dimensional operators of collocation_tables.hpp and the Sbp tables
+// (S from edge integrals to point values, its dual factor S~ from dual edge
+// integrals to vertex values, the norms Hc and Hn, on a periodic axis S =
+// S~ = D and Hc = Hn = 1):
 //
-// where, for cells spanning the axes A, G = prod_{a in A} D_a / h_a turns
-// cell integrals into the values of the component A at the points of the
-// cells (the deconvolution D of collocation_tables.hpp along each axis the
-// cell spans), H = prod_a h_a is the quadrature weight of a point and T is
-// the point stencil of kappa_AB = sqrt(g) det(g^{-1}[A, B]) (with a scalar
-// material inside), read at points through grid_jacobian():
+//   G  = prod_{a in A} S_a / h_a          cochain to point values
+//   T                                      the metric point stencil (below)
+//   H  = prod_{a in A} Hc_a h_a  prod_{b not in A} Hn_b h_b
+//   M  = G^T H T G                         mass matrix
+//   star = prod_{b not in A} h_b S~_b^{-1}  T G      (cross-paired)
+//   P^T  = G^T H prod_{b not in A} S~_b / h_b         so that P^T star = M.
 //
-//   T_AA = kappa_AA at the component's own points,
-//   T_AB = (kappa_AB(x_A) I + I kappa_AB(x_B)) / 2   (MetricStencil::Averaged),
+// T holds kappa_AB = sqrt(g) det(g^{-1}[A, B]) (with the material inside:
+// a scalar multiplies it, a tensor acts on the proxy `proxy`, see
+// metric_kappa()), read at the points through grid_jacobian(). With E_A
+// bringing every component to the points of component A (its own untouched,
+// the others by the interpolation I between vertices and points along the
+// two axes in which the components differ) and m the number of components:
 //
-// with I the midpoint interpolation along the two axes in which A and B
-// differ. On rectilinear geometries and orthogonal maps T is diagonal and M
-// is the Sbp high-order star. s_i = complement_sign of the cell axes (the
-// sign of the diagonal star); with `row_signs` false the result is the
-// symmetric matrix M.
+//   Averaged    T_AA = kappa_AA at the component's own points,
+//               T_AB = (kappa_AB(x_A) I + I kappa_AB(x_B)) / 2;
+//   Collocated  T = (1/m) sum_A E_A^T kappa(x_A) E_A   (in the H-adjoint);
+//   Split       T = diag(s)/m + (1/m) sum_A E_A^T kappa_r(x_A) E_A, with
+//               s_A = 1/(kappa^{-1})_AA and kappa_r = kappa - diag(s)/m.
 //
-// Rows are those this rank owns and columns are global indices, so the
-// stencil may reach beyond the ghost layers. Collective. Throws TypeError
-// as check_collocation(), and when M of the Averaged stencil on a map that
-// is not orthogonal fails the positivity check of the metric-averaged star.
+// H T is symmetric because the interpolations are adjoint in the norms
+// (Hc Ixc = (Hn Icx)^T); the last two are positive definite on every valid
+// map (kappa_r is positive semidefinite since kappa^{-1} <= m diag(kappa^{-1})).
+//
+// The points of S on the walls are the extended dual boundary cells of the
+// dual form: the cross-paired star writes its values there as the natural
+// boundary data of its result, and the points on the edges and corners of
+// the box into the cells beyond those walls of the local vector; P^T reads
+// the same values.
+//
+// G, T and the S~ pieces are assembled with global COO indices, rows owned
+// by this rank, and held as Kokkos matrices; M = G^T (H T) G and R = T G
+// are applied factored (one product each), never assembled except by
+// mass(). The positivity check runs on the factored M (diagonal dominance
+// of |G|^T |H T| |G|, else a Lanczos estimate). Collective.
+// Throws TypeError as check_collocation(), and when M of the Averaged
+// stencil with cross terms fails the positivity check of the metric-averaged
+// star.
+class CollocationOperators {
+public:
+    // MassOnly (or the Mass bit): the factored mass matrix; Forward: the
+    // forward cross-paired star; Pairing: the cross pairing.
+    enum Parts : unsigned { MassOnly = 0, Forward = 1, Pairing = 2, Mass = 4 };
+    // Whether these operators hold every part of `parts`.
+    [[nodiscard]] bool has(unsigned parts) const noexcept
+    {
+        const unsigned want = parts == MassOnly ? Mass : parts;
+        return (parts_ & want) == want;
+    }
+
+    CollocationOperators(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
+                         const Material* material, GalerkinProxy proxy, unsigned parts);
+    ~CollocationOperators();
+    CollocationOperators(const CollocationOperators&) = delete;
+    CollocationOperators& operator=(const CollocationOperators&) = delete;
+
+    // The mass-form star: s M (rows in the layout of ydm, columns of xdm,
+    // s = complement_sign of the cell axes, the sign of the diagonal star),
+    // or the symmetric M without `row_signs`, assembled by MatPtAP on each
+    // call. The caller owns it.
+    [[nodiscard]] Mat mass(MatType type, bool row_signs) const;
+    // y = s M x (or M x, or the transpose M s y), factored: G, then H T, then
+    // G^T, without assembling M (2 to 25 times faster in 3D, the most for
+    // 2-forms at order 6). x and y global vectors of xdm / ydm.
+    void mass_apply(Vec x, Vec y, bool row_signs, bool transpose) const;
+    // The diagonal of s M (or M) into d (a global vector).
+    void mass_diagonal(Vec d, bool row_signs) const;
+
+    // y = s star x (Parts::Forward): x and y global vectors; the values on
+    // the extended dual boundary cells go to the ghosted local vector
+    // `ylocal` of y (no ghost exchange) unless it is null.
+    void forward(Vec x, Vec y, Vec ylocal) const;
+    // x = (s star)^T y on the owned values (the natural data are outputs).
+    void forward_transpose(Vec y, Vec x) const;
+
+    // The cross pairing P (Parts::Pairing), rows in the layout of ydm and
+    // columns of xdm: (P x)_i pairs with the dual cochain value y_i. The
+    // caller owns it.
+    [[nodiscard]] Mat pairing(MatType type) const;
+    // P^T, rows in the layout of xdm and columns of ydm.
+    [[nodiscard]] Mat pairing_transpose(MatType type) const;
+    // The wall columns of P^T: P^T y gains these entries applied to the
+    // ghosted local vector of y (rows: global indices of the layout of xdm).
+    [[nodiscard]] const GalerkinBoundary& pairing_boundary() const noexcept { return boundary_; }
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+    unsigned parts_ = 0;
+    Mat pairing_ = nullptr;
+    GalerkinBoundary boundary_;
+};
+
+// The assembled mass-form collocation star s M of CollocationOperators
+// (or M without `row_signs`).
 Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
-                     const Material* material, MatType type, bool row_signs = true);
+                     const Material* material, GalerkinProxy proxy, MatType type, bool row_signs = true);
 
-// The deconvolution D_a along `axis` on forms stored on the primal
-// ks-cells: (D v)(c) = sum_o D[o] v(c + o e_a) on every stratum and
-// component, between any two layouts with dofs on those strata. Symmetric
-// on a periodic axis.
-StencilOp collocation_deconvolution(int n, int ks, int ncomp, int axis, int order);
-
-// The cross pairing of the collocation star, assembled: the tensor product
-// over all axes of the deconvolution D on forms stored on the primal
-// ks-cells, rows in the layout of `rdm` and columns of `cdm` (global
-// indices). On periodic axes D^T = D, so it is P and P^T at once.
-// Collective. Throws TypeError as check_collocation().
-Mat collocation_pairing(DM rdm, DM cdm, const Geometry& geometry, int ks, int ncomp, int order, MatType type);
+// The mass matrix of the collocation star on one boundary face (normal
+// axis nb, low or high wall) for primal boundary kc-cells: the
+// (n-1)-dimensional construction on the face grid with the surface metric,
+// kappa = sqrt(det g_F) det(g_F^{-1})_AB of the tangential axes, read at the
+// face points through grid_jacobian(), and the metric stencil `stencil`.
+// The cells of the face are numbered locally (`cells`: axes and index in
+// the domain grid) and `rows` holds M_F row by row. The whole face is built
+// on every rank that calls it.
+struct FaceCell {
+    unsigned axes = 0;
+    int p[3] = {0, 0, 0};
+};
+struct FaceMass {
+    std::vector<FaceCell> cells;
+    std::vector<std::vector<std::pair<int, Real>>> rows;
+};
+FaceMass collocation_face_mass(const Geometry& geometry, int nb, bool high, int kc, int order, MetricStencil stencil);
 
 } // namespace declib::detail

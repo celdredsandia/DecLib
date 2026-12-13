@@ -17,6 +17,7 @@ namespace declib {
 
 namespace detail {
 class InteriorKernel;
+class ReferenceFaces;
 } // namespace detail
 
 /// @brief How the advecting vector field \f$X\f$ of an interior product is held.
@@ -78,13 +79,37 @@ public:
      */
     [[nodiscard]] virtual bool is_linear_in_form() const noexcept { return is_bilinear(); }
 
+    /**
+     * @brief True if \f$\alpha \mapsto i_X \alpha\f$ is continuously differentiable (almost everywhere) for
+     *        every fixed \f$X\f$, with its derivative available: InteriorProduct::derivative_in_form() is then
+     *        the exact Jacobian in the form.
+     *
+     * Schemes linear in the form are. The default is is_linear_in_form().
+     */
+    [[nodiscard]] virtual bool is_differentiable_in_form() const noexcept { return is_linear_in_form(); }
+
     /// @brief Halo width in cells that the scheme reads, see stag::Topology::Options::stencil_width.
     [[nodiscard]] virtual int stencil_width() const noexcept { return 1; }
 };
 
 /// @brief How the extrusion interior product reconstructs a form at the faces it sweeps.
 enum class Reconstruction {
-    Centered, ///< Average of the two neighbouring cells: bilinear, second order, non-dissipative.
+    /**
+     * @brief Centered interpolation of the cell densities: bilinear and non-dissipative, of order
+     *        ExtrusionOptions::centered_order.
+     *
+     * Order 2 is the average of the two neighbouring cells. Orders 4 and 6
+     * are the point value at the face of the polynomial matching the
+     * averages of the 4 or 6 cells around it, \f$(-a_{-1} + 7a_0 + 7a_1 -
+     * a_2)/12\f$ and \f$(a_{-2} - 8a_{-1} + 37a_0 + 37a_1 - 8a_2 +
+     * a_3)/60\f$ on uniform cells (offsets from the left neighbour of the
+     * face), from the cell extents next to irregular cells
+     * (stag::AxisLayout). Where those cells are not all inside the domain
+     * (faces within 1 or 2 cells of a wall) the order drops to 4, then to the
+     * average of the two cells, which reads exterior data at a boundary face.
+     * Pencil stencils only above order 2.
+     */
+    Centered,
     Upwind,   ///< The upwind cell: first order, the basic scheme of Mullen et al.
     WENO3,    ///< Third-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
     WENO5,    ///< Fifth-order WENO from the upwind side (Jiang and Shu weights, \f$\epsilon \propto h^2\f$).
@@ -106,7 +131,9 @@ enum class Reconstruction {
      * linear weights renormalized), and without the fully upwind candidate
      * the family of the next lower order is used, down to the upwind cell.
      * With WenoWeights::JiangShu, orders 3 and 5 give the numbers of WENO3
-     * and WENO5 to round-off. Order 6 is WENO-CU6
+     * and WENO5 to round-off. Order 7 is WENO7 (Balsara and Shu, J. Comput.
+     * Phys. 160, 2000), four candidates of four cells, with every weight
+     * rule but WenoWeights::CentralUpwind. Order 6 is WENO-CU6
      * (WenoWeights::CentralUpwind), whose candidates include a downwind
      * one. Pencil stencils only.
      */
@@ -114,10 +141,13 @@ enum class Reconstruction {
     /**
      * @brief Targeted ENO (Fu, Hu and Adams, J. Comput. Phys. 305, 2016), configured by ExtrusionOptions::recon.
      *
-     * Orders 5, 6 and 8 on pencil stencils. With offsets counted downwind
+     * Orders 5, 6 and 8 on pencil stencils (TENO5 also on the block
+     * stencils). With offsets counted downwind
      * from the upwind cell, the candidates are the three-cell polynomials on
      * -2..0, -1..1 and 0..2 (TENO5); TENO6 adds 0..3, TENO8 also -3..0 and
-     * 0..4, so TENO6 and TENO8 read downwind cells (central-biased). The
+     * 0..4, so TENO6 and TENO8 read downwind cells (central-biased). (TENO7,
+     * the TENO weights on the four candidates of WENO7, was removed: less
+     * accurate than TENO6 and not bounded, `FINDINGS.md` section 9.2.) The
      * smoothness measures \f$\gamma_k = (C + \tau / (\beta_k + \epsilon))^q\f$,
      * normalized to \f$\chi_k = \gamma_k / \sum_j \gamma_j\f$, decide which
      * candidates survive: \f$\delta_k = 0\f$ if \f$\chi_k < C_T\f$ and 1
@@ -136,7 +166,150 @@ enum class Reconstruction {
      * (irregular cells), the face falls back to the WENO family with Jiang
      * and Shu weights (order 5, order 7 for TENO8, then lower).
      */
-    TENO
+    TENO,
+    /**
+     * @brief Adaptive-order WENO, configured by ExtrusionOptions::recon (AdaptiveOrder).
+     *
+     * Order 5 on pencil stencils. A polynomial \f$P_0\f$ of the five cells
+     * -2..2 around the upwind cell (offsets counted downwind) and smaller
+     * candidates \f$P_k\f$ with positive linear weights \f$\gamma_k\f$
+     * chosen freely (summing to 1) are recombined as
+     * \f[ \frac{\omega_0}{\gamma_0}\Bigl(P_0 - \sum_{k \ge 1} \gamma_k P_k\Bigr)
+     *     + \sum_{k \ge 1} \omega_k P_k, \f]
+     * which is \f$P_0\f$ (fifth order) when the nonlinear weights
+     * \f$\omega\f$ equal the linear ones, and a combination of the small
+     * candidates (order 3) at a discontinuity.
+     * The linear weights do not depend on the cells, so no negative linear
+     * weights arise on irregular cells (stag::AxisLayout): the polynomials
+     * and indicators come from the cell extents. Where the five cells would
+     * reach beyond a wall on the downwind side, the face falls back to the
+     * WENO family with Jiang and Shu weights (order 5, then lower).
+     */
+    AdaptiveOrder,
+    /**
+     * @brief TVD (MUSCL) limited linear reconstruction with the slope limiter ReconstructionOptions::limiter.
+     *
+     * \f$\hat a_f = a_0 + (x_f - x_0)\, s\f$ with \f$x_j\f$ the centres of
+     * the upwind cell (offset 0) and its neighbours (offsets -1 and 1,
+     * counted downwind), \f$x_f\f$ the face, and \f$s\f$ the limited slope
+     * from \f$s_- = (a_0 - a_{-1}) / (x_0 - x_{-1})\f$ and
+     * \f$s_+ = (a_1 - a_0) / (x_1 - x_0)\f$ (SlopeLimiter). Second order and
+     * exact for linear data, also on irregular cells (stag::AxisLayout),
+     * where the centres come from the cell extents. Where one neighbour lies
+     * beyond a wall the slope is the one-sided slope towards the other (the
+     * linear extrapolation, as the WENO3 candidate that remains there).
+     *
+     * On ExtrusionStencil::Block the reconstruction is multi-dimensional:
+     * the linear polynomial \f$a_C + \nabla a \cdot x\f$ in the index
+     * coordinates of the upwind cell \f$C\f$, exact on \f$C\f$ and fitted in
+     * the least-squares sense to the other cells of the \f$3^n\f$ block,
+     * with its gradient limited by the factor of ReconstructionOptions::block_limiter
+     * (BlockLimiter). Not on Directional or Sector (TypeError).
+     */
+    Limited,
+    /**
+     * @brief MP5 of Suresh and Huynh (J. Comput. Phys. 136, 1997): the fifth-order linear face value
+     *        clipped into the monotonicity-preserving interval.
+     *
+     * With offsets counted downwind from the upwind cell, the linear value
+     * \f$f = (2a_{-2} - 13a_{-1} + 47a_0 + 27a_1 - 3a_2)/60\f$ is kept when it
+     * lies between \f$a_0\f$ and
+     * \f$a_0 + \operatorname{minmod}(a_1 - a_0, \alpha (a_0 - a_{-1}))\f$
+     * (\f$\alpha\f$ = ReconstructionOptions::mp_alpha), else clipped into
+     * \f$[f^{min}, f^{max}]\f$, built from the curvatures
+     * \f$d_j = a_{j-1} - 2a_j + a_{j+1}\f$ so that smooth extrema keep their
+     * accuracy. Where -2..2 is not available (walls) and on irregular cells
+     * the face falls back to Reconstruction::WENO5 over the usable
+     * substencils. Pencil stencils only.
+     */
+    MP5,
+    /**
+     * @brief The edge value of the piecewise parabolic method (Colella and Woodward, J. Comput. Phys. 54, 1984)
+     *        with the extremum-preserving limiter of Colella and Sekora (J. Comput. Phys. 227, 2008).
+     *
+     * The interface values
+     * \f$a_{j+1/2} = \tfrac{7}{12}(a_j + a_{j+1}) - \tfrac{1}{12}(a_{j-1} + a_{j+2})\f$
+     * are limited where they leave the range of their neighbours, then the
+     * parabola of the upwind cell is limited: at a local extremum its
+     * deviation from \f$a_0\f$ is scaled by \f$D^2_{lim} / D^2\f$ (the smallest
+     * of its own and 1.25 times the neighbouring second differences, if all
+     * share a sign, else zero), elsewhere it is kept monotone in the cell. The
+     * face value is the parabola's edge at the face (the form of McCorquodale
+     * and Colella, Commun. Appl. Math. Comput. Sci. 6, 2011). Fourth order at
+     * the faces on smooth data, extrema included. Where -2..2 is not available
+     * (walls) and on irregular cells the face falls back to
+     * Reconstruction::WENO5 over the usable substencils. Pencil stencils only.
+     */
+    PPM
+};
+
+/**
+ * @brief The slope limiter of Reconstruction::Limited.
+ *
+ * In terms of the one-sided slopes \f$s_-\f$ and \f$s_+\f$ (see
+ * Reconstruction::Limited), with \f$\operatorname{minmod}\f$ the argument of
+ * smallest magnitude if all share a sign and 0 otherwise. Every limiter
+ * gives \f$s = s_- = s_+\f$ on linear data. (Minmod and van Leer were
+ * removed: MC, Koren and superbee were more accurate on every benchmark of
+ * the reconstruction study, `FINDINGS.md` section 9.2.)
+ */
+enum class SlopeLimiter {
+    MonotonizedCentral, ///< \f$\operatorname{minmod}(2 s_-, (s_- + s_+)/2, 2 s_+)\f$ (van Leer's MC).
+    /// \f$\operatorname{minmod}(2 s_+, (s_- + 2 s_+)/3, 2 s_-)\f$ (Koren): the third-order
+    /// \f$\kappa = 1/3\f$ scheme where it is not limited, on uniform cells.
+    Koren,
+    /// The larger in magnitude of \f$\operatorname{minmod}(2 s_-, s_+)\f$ and \f$\operatorname{minmod}(s_-, 2 s_+)\f$
+    /// (Roe): the most compressive.
+    Superbee
+};
+
+/**
+ * @brief The gradient limiter of Reconstruction::Limited on ExtrusionStencil::Block.
+ *
+ * The gradient \f$\nabla a\f$ of the linear least-squares polynomial of the
+ * \f$3^n\f$ block around the upwind cell \f$C\f$ is scaled by
+ * \f$\phi = \min_v \phi_v \in [0, 1]\f$ over the \f$2^n\f$ vertices
+ * \f$x_v\f$ of \f$C\f$, with the increments
+ * \f$\Delta_v = \nabla a \cdot (x_v - x_C)\f$ and the bound
+ * \f$\Delta^+_v = M_v - a_C\f$ for \f$\Delta_v > 0\f$, \f$m_v - a_C\f$
+ * for \f$\Delta_v < 0\f$. The densities read are the reference ones.
+ * The limiter keeps \f$\phi = 1\f$ on linear data away from extrema.
+ * (Venkatakrishnan's limiter and the multi-dimensional limiting process
+ * MLP-u1 were removed: Venkatakrishnan's was more diffusive and left the
+ * bounds, MLP gave Barth and Jespersen's results at a higher cost,
+ * `FINDINGS.md` section 9.2.)
+ */
+enum class BlockLimiter {
+    /// Barth and Jespersen (AIAA paper 89-0366, 1989): \f$\phi_v = \min(1, \Delta^+_v / \Delta_v)\f$ with
+    /// \f$M_v, m_v\f$ the largest and smallest densities of the \f$3^n\f$ block. Face values stay in the
+    /// range of the block.
+    BarthJespersen
+};
+
+/**
+ * @brief The scheme of Reconstruction::AdaptiveOrder.
+ *
+ * \f$\beta_k\f$ are Jiang and Shu's smoothness indicators of the
+ * candidates over the upwind cell, \f$\epsilon\f$ as in
+ * ExtrusionOptions::weno_epsilon (or ReconstructionOptions::fixed_epsilon),
+ * and \f$\omega_k = \alpha_k / \sum_j \alpha_j\f$. (WENO-ZQ and the
+ * one-dimensional multi-resolution WENO were removed: their weights are not
+ * scale invariant and overshot with either epsilon, `FINDINGS.md` section
+ * 9.2; the multi-resolution weights of ExtrusionStencil::Block stay.)
+ */
+enum class AdaptiveOrderScheme {
+    /// WENO-AO(5,3) (Balsara, Garain and Shu, J. Comput. Phys. 326, 2016): the parabolas on -2..0, -1..1, 0..2,
+    /// \f$\gamma_0 = \gamma_{Hi}\f$, \f$\gamma_{-1..1} = (1 - \gamma_{Hi}) \gamma_{Lo}\f$, the outer ones
+    /// \f$(1 - \gamma_{Hi})(1 - \gamma_{Lo}) / 2\f$ (\f$\gamma_{Hi} = \gamma_{Lo} = 0.85\f$ by default);
+    /// \f$\alpha_k = \gamma_k (1 + (\tau / (\beta_k + \epsilon))^2)\f$ with \f$\tau\f$ the mean of
+    /// \f$|\beta_0 - \beta_k|\f$ over the parabolas and \f$\beta_0\f$ the indicator of \f$P_0\f$.
+    WenoAO,
+    /// CWENO-Z (Cravero, Puppo, Semplice and Visconti, Comput. Fluids 156, 2017): the same candidates,
+    /// \f$\gamma_{Hi} = 0.75\f$ and \f$\gamma_{Lo} = 0.5\f$ by default (parabola weights 1:2:1),
+    /// \f$\alpha_k = \gamma_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with \f$\tau = |\beta_{-2..0} -
+    /// \beta_{0..2}|\f$, \f$p\f$ = ReconstructionOptions::z_power and \f$\beta_0\f$ the indicator of
+    /// \f$P_0\f$.
+    CentralWenoZ
 };
 
 /**
@@ -147,17 +320,15 @@ enum class Reconstruction {
  * ExtrusionOptions::weno_epsilon (or ReconstructionOptions::fixed_epsilon),
  * the weights are \f$\omega_k = \alpha_k / \sum_j \alpha_j\f$. The Z rules
  * use the global indicator \f$\tau_3 = |\beta_0 - \beta_1|\f$ (order 3),
- * \f$\tau_5 = |\beta_0 - \beta_2|\f$ (order 5). Mapped, Z and ZPlus need
+ * \f$\tau_5 = |\beta_0 - \beta_2|\f$ (order 5). Z and ZPlus need
  * every candidate: at a face next to a wall where some are dropped, the
- * weights are Jiang and Shu's.
+ * weights are Jiang and Shu's. (The mapped weights of Henrick, Aslam and
+ * Powers were removed: Z had the same accuracy with less overshoot,
+ * `FINDINGS.md` section 9.2.)
  */
 enum class WenoWeights {
     /// \f$\alpha_k = d_k / (\epsilon + \beta_k)^2\f$ (Jiang and Shu, J. Comput. Phys. 126, 1996).
     JiangShu,
-    /// The Jiang-Shu weights mapped by
-    /// \f$g_k(\omega) = \omega (d_k + d_k^2 - 3 d_k \omega + \omega^2) / (d_k^2 + \omega (1 - 2 d_k))\f$
-    /// (Henrick, Aslam and Powers, J. Comput. Phys. 207, 2005), which keeps the order at critical points.
-    Mapped,
     /// \f$\alpha_k = d_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with \f$p\f$ =
     /// ReconstructionOptions::z_power (Borges, Carmona, Costa and Don, J. Comput. Phys. 227, 2008; order 3:
     /// Don and Borges, J. Comput. Phys. 250, 2013).
@@ -185,26 +356,43 @@ enum class TenoCutoff {
     Smooth
 };
 
-/// @brief How the WENO family scales its \f$\epsilon\f$ (Reconstruction::WENO).
+/// @brief How the reconstruction families scale their \f$\epsilon\f$ (Reconstruction::WENO, TENO and
+///        AdaptiveOrder).
 enum class EpsilonScale {
     /// ExtrusionOptions::weno_epsilon times the domain mean of the squared differences of neighbouring densities
     /// along the axis: scale and shift invariant, of order \f$h^2\f$ on smooth data (the presets' choice).
     DomainMean,
-    /// The constant ReconstructionOptions::fixed_epsilon, as in the papers of the Z weights; not scale invariant.
-    Fixed
+    /// The constant ReconstructionOptions::fixed_epsilon, as in the papers of the Z weights; with the tiny
+    /// default \f$10^{-40}\f$ the Z, TENO and adaptive-order weights stay invariant under scaling down to that
+    /// size.
+    Fixed,
+    /**
+     * The default: the scale the reconstruction study measured best for the rule (resolved_epsilon_scale()).
+     * Fixed for the rules that keep their order at critical points with it (WenoWeights::Z of order 5 and 7,
+     * WenoWeights::CentralUpwind, Reconstruction::TENO and Reconstruction::AdaptiveOrder, also on the
+     * ExtrusionStencil::Directional and Sector candidates); DomainMean for WenoWeights::JiangShu and ZPlus,
+     * for every rule of order 3 (WENO3-Z drops to second order at critical points with a fixed epsilon) and
+     * on ExtrusionStencil::Block (a fixed epsilon makes the multi-resolution blocks clip smooth extrema).
+     */
+    Auto
 };
 
-/// @brief Options of the reconstruction families (Reconstruction::WENO and Reconstruction::TENO).
+/// @brief Options of the reconstruction families (Reconstruction::WENO, Reconstruction::TENO and
+///        Reconstruction::AdaptiveOrder) and of the limited reconstructions (Reconstruction::Limited,
+///        Reconstruction::MP5, Reconstruction::PPM).
 struct ReconstructionOptions {
-    /// Design order: 3, 5 or 6 (WenoWeights::CentralUpwind) for Reconstruction::WENO; 5, 6 or 8 for
-    /// Reconstruction::TENO.
+    /// Design order: 3, 5, 7 or 6 (WenoWeights::CentralUpwind) for Reconstruction::WENO; 5, 6 or 8 for
+    /// Reconstruction::TENO; 5 for Reconstruction::AdaptiveOrder.
     int order = 5;
-    WenoWeights weights = WenoWeights::JiangShu;  ///< The nonlinear weight rule.
-    Real z_power = 2;                             ///< Exponent \f$p > 0\f$ of WenoWeights::Z.
+    /// The nonlinear weight rule of Reconstruction::WENO. Reconstruction::TENO and AdaptiveOrder have their
+    /// own weights and accept only the default here (or JiangShu).
+    WenoWeights weights = WenoWeights::Z;
+    /// Exponent \f$p > 0\f$ of WenoWeights::Z and AdaptiveOrderScheme::CentralWenoZ.
+    Real z_power = 2;
     /// \f$\lambda \ge 0\f$ of WenoWeights::ZPlus; 0 (default) gives \f$N_b^{-2/3}\f$ with \f$N_b\f$ the
     /// number of cells along the reconstruction axis (Acker et al.'s \f$\Delta x^{2/3}\f$ on a unit length).
     Real zplus_lambda = 0;
-    EpsilonScale epsilon_scale = EpsilonScale::DomainMean;  ///< How \f$\epsilon\f$ is scaled.
+    EpsilonScale epsilon_scale = EpsilonScale::Auto;  ///< How \f$\epsilon\f$ is scaled.
     Real fixed_epsilon = 1e-40;  ///< \f$\epsilon > 0\f$ of EpsilonScale::Fixed.
     /// \f$C \ge 0\f$ of the smoothness measure \f$(C + \tau / (\beta_k + \epsilon))^q\f$ of Reconstruction::TENO
     /// and WenoWeights::CentralUpwind; 0 (default) gives the published value (1 for TENO, 20 for WENO-CU6).
@@ -219,12 +407,61 @@ struct ReconstructionOptions {
     /// TENO-A (Fu, Hu and Adams): \f$C_T = 10^{-\lfloor 10.5 - 3.5 (1 - g(m)) \rfloor}\f$ from a local scale-separation
     /// sensor (\f$g(m) = (1 - m)^4 (1 + 4m)\f$, \f$m = 1 - \min(1, \eta / C_r)\f$, \f$C_r\f$ = 0.25 for order 5
     /// and 0.23 above, \f$\eta\f$ the smallest of the sensors
-    /// \f$(|2 \Delta_+ \Delta_-| + e) / (\Delta_+^2 + \Delta_-^2 + e)\f$ over the cells -1 .. 1, or -1 .. 2 above order 5,
+    /// \f$(|2 \Delta_+ \Delta_-| + e) / (\Delta_+^2 + \Delta_-^2 + e)\f$ over the cells -1 .. 1 (order 5) or -1 .. 2
+    /// (orders 6 and 8),
     /// with \f$e = 0.9 C_r / (1 - 0.9 C_r)\, 10^{-6}\f$ times the scale of EpsilonScale::DomainMean, so that it
     /// stays scale invariant). \f$C_T\f$ then ranges from \f$10^{-7}\f$ near discontinuities to \f$10^{-10}\f$ in
     /// smooth regions; excludes ReconstructionOptions::teno_cutoff. Piecewise constant in the data, so not
     /// differentiable even with TenoCutoff::Smooth.
     bool adaptive_cutoff = false;
+    /// The scheme of Reconstruction::AdaptiveOrder.
+    AdaptiveOrderScheme adaptive = AdaptiveOrderScheme::WenoAO;
+    /// The linear weight \f$\gamma_{Hi}\f$ of the big stencil of Reconstruction::AdaptiveOrder, in \f$(0, 1)\f$;
+    /// 0 (default) gives the published value (0.85 WenoAO, 0.75 CentralWenoZ).
+    Real linear_weight_high = 0;
+    /// The share \f$\gamma_{Lo}\f$ of the central parabola in the weight of the parabolas (WenoAO and
+    /// CentralWenoZ), in \f$(0, 1)\f$; 0 (default) gives 0.85 (WenoAO) and 0.5 (CentralWenoZ).
+    Real linear_weight_low = 0;
+    /// The slope limiter of Reconstruction::Limited on pencil stencils.
+    SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral;
+    /// The gradient limiter of Reconstruction::Limited on ExtrusionStencil::Block.
+    BlockLimiter block_limiter = BlockLimiter::BarthJespersen;
+    /// MP-WENO (Balsara and Shu, J. Comput. Phys. 160, 2000): after the rule of Reconstruction::WENO, TENO or
+    /// AdaptiveOrder, clip the face value into the monotonicity-preserving interval of Reconstruction::MP5 (on
+    /// uniform cells where -2..2 is available; elsewhere the rule's value stands).
+    bool monotonicity_preserving = false;
+    /// \f$\alpha > 0\f$ of the monotonicity-preserving interval (Reconstruction::MP5 and
+    /// ReconstructionOptions::monotonicity_preserving); 4 is Suresh and Huynh's value.
+    Real mp_alpha = 4;
+    /**
+     * @brief THINC-BVD (Sun, Inaba and Xiao, J. Comput. Phys. 322, 2016; Deng, Shimizu and Xiao,
+     *        J. Comput. Phys. 371, 2018) after the rule of Reconstruction::WENO (orders 3, 5 and 6),
+     *        TENO (orders 5 and 6), AdaptiveOrder, Limited, MP5 or PPM.
+     *
+     * At each face the upwind cell takes its face value either from the rule
+     * or from the THINC (hyperbolic tangent) reconstruction of steepness
+     * ReconstructionOptions::thinc_beta, whichever gives the cell the smaller
+     * total boundary variation \f$|q^L - q^R|\f$ summed over its two faces
+     * (the values of the neighbours from the same scheme). THINC reproduces a
+     * jump within a cell of a monotone region and is the upwind value
+     * elsewhere. The selection reads the cells -3..3 of the upwind side
+     * (stencil width 4) and runs on uniform cells away from walls; next to
+     * walls and on irregular cells the rule's value stands. Pencil stencils
+     * only. The weights of the selected value are frozen in the
+     * linearizations. After the domain-mean epsilon the THINC values
+     * amplify the small oscillations a rule of order 5 or 6 leaves next to
+     * discontinuities (WENO5 overshoots by 52 % after ten periods of the
+     * Jiang-Shu test), so such a rule needs EpsilonScale::Fixed (the default
+     * EpsilonScale::Auto resolves to it for Z, WENO-CU6, TENO and the
+     * adaptive-order family) or the MP clip; order 3 and the limited
+     * reconstructions take it as they are. Throws Error with other
+     * reconstructions, with rules that read three cells upwind (WENO7, TENO8)
+     * and with a rule of order 5 or 6 on the domain-mean epsilon without the
+     * MP clip; TypeError on block stencils.
+     */
+    bool bvd = false;
+    /// The THINC steepness \f$\beta > 0\f$ of ReconstructionOptions::bvd (1.6, Sun, Inaba and Xiao's value).
+    Real thinc_beta = Real(1.6);
 };
 
 /**
@@ -253,13 +490,30 @@ enum class ExtrusionStencil {
      * of the upwind cell, and WENO3 and WENO5 the multi-resolution WENO
      * combination of \f$\{q_1, q_2\}\f$ and \f$\{q_1, q_2, q_3\}\f$
      * on the upwind cell (Zhu and Shu, J. Comput. Phys. 375, 2018), whose
-     * smoothness indicators take every mixed derivative of the candidates.
+     * smoothness indicators take every mixed derivative of \f$q_2\f$ and
+     * \f$q_3\f$.
+     * Reconstruction::WENO of order 3 or 5 with WenoWeights::Z replaces
+     * their rule by the scale-invariant
+     * \f$\gamma_k (1 + (\tau / (\beta_k + \epsilon))^p)\f$ with
+     * \f$\tau\f$ the mean of \f$|\beta_K - \beta_k|\f$, unsquared (also in
+     * \f$\beta_1\f$), and Reconstruction::TENO of order 5 applies the TENO
+     * cutoff (ReconstructionOptions::teno_cutoff, sharp or smooth) to the
+     * three nested candidates, keeping \f$q_1\f$; WenoWeights::JiangShu
+     * with order 3 or 5 is WENO3 or WENO5. On Directional and Sector the
+     * same options turn the weights into
+     * \f$\lambda_s (1 + (\tau / (\sigma_s + \epsilon))^p)\f$ (Z) or the
+     * TENO cutoff over the candidates (the smoothest kept), \f$\tau\f$ the
+     * mean of \f$|\sigma_s - \sigma_0|\f$ over the one-sided blocks.
      * Blocks that would cross a wall are shifted inward. Above velocity
      * order 2 the fourth-order product correction takes the derivatives of
      * the density along \f$\sigma\f$ from the same polynomial.
      *
-     * Not supported (TypeError): FaceBound, MixingRatio, a smooth
-     * UpwindSwitch, forms hosted on the dual complex of a grid with walls,
+     * FaceBound and MixingRatio act on the face value and the upwind cell
+     * of the block as on pencils (the face weights blended toward the upwind
+     * cell, the product correction scaled; the ratio interval from the
+     * cells along b). A smooth UpwindSwitch blends the blocks of both sides.
+     *
+     * Not supported (TypeError): forms hosted on the dual complex of a grid with walls,
      * irregular layouts (stag::AxisLayout other than UniformPrimal on a
      * bounded axis), and bounded axes with fewer than 5 cells (WENO5) or 3.
      */
@@ -278,7 +532,65 @@ enum class ExtrusionStencil {
      * blocks reach \f$2L\f$ cells past the upwind cell, so the stencil width
      * is 3 for WENO3 and 5 for WENO5. Same restrictions as Block.
      */
-    Directional
+    Directional,
+    /**
+     * @brief Directional blocks with sector (corner-block) candidates.
+     *
+     * As Directional, with the \f$2^n\f$ sector blocks shifted by
+     * \f$\pm L\f$ along every axis (clamped at walls) in place of the
+     * \f$2n\f$ axis-shifted ones, as in the finite-volume TENO of Ji, Fu
+     * et al. (arXiv:2105.02127, J. Comput. Phys. 2021): near a corner of a discontinuity one
+     * sector lies inside the smooth region. The cells read form the
+     * \f$(4L + 1)^n\f$ cube around the upwind cell; same stencil widths and
+     * restrictions as Directional.
+     */
+    Sector
+};
+
+/**
+ * @brief The epsilon scale a reconstruction family uses: ReconstructionOptions::epsilon_scale, or for
+ *        EpsilonScale::Auto the scale it stands for (see there).
+ *
+ * EpsilonScale::Fixed for Reconstruction::WENO with WenoWeights::Z of order 5 or 7 or WenoWeights::CentralUpwind,
+ * for Reconstruction::TENO and Reconstruction::AdaptiveOrder, except on ExtrusionStencil::Block and at order 3;
+ * EpsilonScale::DomainMean otherwise (also for the presets and the reconstructions without an epsilon).
+ */
+[[nodiscard]] EpsilonScale resolved_epsilon_scale(Reconstruction reconstruction, const ReconstructionOptions& options,
+                                                  ExtrusionStencil stencil = ExtrusionStencil::Pencil) noexcept;
+
+/**
+ * @brief The densities the nonlinear parts of a reconstruction read on a mapped geometry.
+ *
+ * Every reconstruction runs on the reference grid, on reference densities
+ * \f$\alpha_C / |C|_{\text{ref}}\f$ (see InteriorProduct). The reference
+ * density of a smooth physical field carries the factor \f$\det J\f$ of
+ * the map: smooth on analytic and smooth polynomial maps, but on vertex
+ * grids (degree-1 polynomial coordinates) it jumps from cell to cell, which
+ * can make smoothness indicators see a rough field where the physical one
+ * is smooth. With Physical, the smoothness indicators, the WENO epsilon
+ * scale, the TENO cutoff and the indicators of the adaptive-order rules
+ * and of the block and directional stencils read the physical densities
+ * \f$\alpha_C / |C|_{\text{phys}}\f$, while the face values are still
+ * reconstructed from (and the face bounds and mixing ratios still act on)
+ * the reference densities. The epsilon gets the floor
+ * \f$(10^{-10} \max |\alpha_C / |C|_{\text{phys}}|)^2\f$ over the stencil,
+ * so a uniform physical state (whose indicators are rounding noise) gets
+ * the linear weights. The weights
+ * are those of the physical densities applied to the reference ones, so
+ * the frozen linearizations, transposes and conservation are unchanged;
+ * exterior data beyond a wall take the ratio
+ * \f$|C|_{\text{ref}} / |C|_{\text{phys}}\f$ of the nearest cell inside.
+ * Limiter decisions (Reconstruction::Limited, MP5, PPM and the
+ * monotonicity-preserving clip) always read the reference densities: with
+ * physical ones, a uniform state makes every slope ratio 0/0 and the limiters
+ * fall to first order on the reference densities. No effect on rectilinear
+ * geometries or on the centered, upwind, limited, MP5 and PPM reconstructions.
+ */
+enum class IndicatorSpace {
+    /// Physical on vertex grids (stag::PolynomialGeometry of degree 1), Reference on every other geometry.
+    Auto,
+    Reference,  ///< The reference densities the reconstruction reads.
+    Physical    ///< The physical densities (reference density times \f$|C|_{\text{ref}} / |C|_{\text{phys}}\f$).
 };
 
 /**
@@ -371,6 +683,9 @@ struct ExtrusionOptions {
      * so the weights still switch off the stencils that cross it. It does
      * not change when the form is scaled or shifted. Larger \f$c\f$ reaches
      * the design order on coarser grids and lets more oscillation through.
+     * Used by the WENO3 and WENO5 presets and by the families where
+     * ReconstructionOptions::epsilon_scale is (or EpsilonScale::Auto resolves
+     * to) EpsilonScale::DomainMean; ignored with EpsilonScale::Fixed.
      */
     Real weno_epsilon = 1;
     /**
@@ -385,6 +700,13 @@ struct ExtrusionOptions {
      * to lower orders.
      */
     int velocity_order = 2;
+    /**
+     * @brief Order of Reconstruction::Centered: 2, 4 or 6 (2 for every other reconstruction).
+     *
+     * For a centered scheme of one order throughout, set velocity_order to
+     * the same value.
+     */
+    int centered_order = 2;
     /**
      * @brief The upwind switch of the upwind and WENO reconstructions.
      *
@@ -411,8 +733,35 @@ struct ExtrusionOptions {
     Real ratio_relaxation = 0.5;
     /// @brief The cells the reconstruction reads: one-dimensional rows or multi-dimensional blocks.
     ExtrusionStencil stencil = ExtrusionStencil::Pencil;
+    /// @brief The densities the indicators read on mapped geometries (see IndicatorSpace).
+    IndicatorSpace indicators = IndicatorSpace::Auto;
     /// @brief Order and parameters of the reconstruction families (Reconstruction::WENO and Reconstruction::TENO).
     ReconstructionOptions recon = {};
+    /**
+     * @brief The geometric carrier: on a mapped geometry, reconstruct physical densities and move them with the
+     *        physical flux (scalar \f$n\f$-forms).
+     *
+     * By default the extrusion runs on the reference grid: it reconstructs the reference densities
+     * \f$\alpha_c / |\hat c|\f$ and moves them with the reference velocity \f$J^{-1} X\f$ (a flux \f$F\f$ divided
+     * by \f$\det J\f$ at the face centre). A uniform physical density \f$c\f$ then has reference densities
+     * \f$c\,|c| / |\hat c|\f$ that vary with \f$\det J\f$, and its face values differ from \f$c \det J_f\f$ by
+     * the reconstruction error of \f$\det J\f$: on a jittered grid every upwind-biased rule loses the uniform
+     * state by \f$O(1)\f$. With the geometric carrier the scheme reconstructs the ratio of \f$\alpha\f$ to the
+     * volume form, the physical density \f$\sigma_c = \alpha_c / |c|\f$ (\f$|c|\f$ the cell integral of 1, the
+     * de Rham map of the unit density, exterior cells beyond walls too), and the carrier's face value is the
+     * \f$\det J\f$ the flux conversion divides by: the face value is \f$\hat\sigma_f\f$ times the physical flux
+     * through the face, the flux itself for a flux velocity and \f$\operatorname{adj} J\, X = \det J\,
+     * J^{-1} X\f$ integrated over the face for a vector velocity. Every reconstruction keeps a uniform
+     * \f$\sigma\f$ exactly, so \f$\alpha = c\, |c|\f$ under a discretely divergence-free flux
+     * (\f$d F = 0\f$) is steady to round-off for every rule, and limiters and bounds act on the physical
+     * density. The formal order is that of the rule on a smooth map, as without it.
+     *
+     * Changes nothing on rectilinear geometries or for forms of degree below \f$n\f$ (they keep the reference
+     * path). On forms hosted on the dual complex of a grid with a non-periodic axis (cut cells) it is not
+     * implemented yet (InteriorProduct::create throws TypeError). Supplied face values of an offset reference
+     * and limiters with an offset reference on a mapped geometry need it (they are physical face densities).
+     */
+    bool geometric_carrier = false;
 };
 
 /**
@@ -444,6 +793,128 @@ struct MixingRatio {
     const Form* carrier = nullptr;                               ///< The density \f$\rho\f$, or null (no mixing ratio).
     Real lower = -std::numeric_limits<Real>::infinity();         ///< Global lower bound of \f$\sigma\f$.
     Real upper = std::numeric_limits<Real>::infinity();          ///< Global upper bound of \f$\sigma\f$.
+};
+
+/// @brief How the face values of a reference state are obtained (see ReferenceState). Never upwind-biased.
+enum class ReferenceFace {
+    /// The centered reconstruction of the reference's cell densities (Reconstruction::Centered on pencils) of
+    /// order ReferenceState::face_order (the average of the two cells beside the face for order 2), with the
+    /// same velocity interpolation and product correction as the scheme. Single valued whatever the upwind side. For a ratio reference the face ratio is the quotient
+    /// of the centered face densities of ReferenceState::form and ReferenceState::carrier.
+    Centered,
+    /// Read from ReferenceState::face_values, one number per face: the face density \f$r_f\f$ of an offset
+    /// reference, or the face ratio \f$\sigma_{\mathrm{ref},f}\f$ of a ratio reference. For \f$n\f$-forms
+    /// only (other degrees have several swept axes per target). Use it for face values a discrete
+    /// equilibrium asks for, such as the secant ratio \f$-\delta B_\rho / \delta B_S\f$ of a stratified rest
+    /// state, which no reconstruction of the cell values gives.
+    Supplied
+};
+
+/**
+ * @brief A reference (equilibrium) state whose deviation an extrusion reconstruction reads.
+ *
+ * **Offset reference** (ReferenceState::carrier null). With a reference \f$\alpha_{\mathrm{ref}}\f$ the face
+ * density of \f$\alpha\f$ is
+ * \f[
+ *   \hat a_f = r_f + \sum_m \lambda_m(w)\, w_m, \qquad w = \alpha - \alpha_{\mathrm{ref}},
+ * \f]
+ * with \f$\lambda(w)\f$ the weights of the scheme's reconstruction computed from the deviation (its WENO
+ * scale included) and \f$r_f\f$ the face density of the reference (ReferenceFace). Without limiters this is
+ * \f$i_X \alpha = i_X^{\mathrm{scheme}}(\alpha - \alpha_{\mathrm{ref}}) + i_X^{\mathrm{centered}}\,
+ * \alpha_{\mathrm{ref}}\f$, and the exterior values of the deviation (inflow data) are those of
+ * \f$\alpha\f$ minus those of the reference (zero where the reference has none). So:
+ *
+ * - every \f$\alpha = \alpha_{\mathrm{ref}} + c\,\mu\f$, with \f$\mu\f$ a form of constant density along the
+ *   reconstruction axes (density 1 in every cell for \f$n\f$-forms) and \f$c\f$ any number, has the face
+ *   densities \f$r_f + c\f$ exactly, from either upwind side: one stored state balances every member of
+ *   that family (every level of a lake at rest with \f$\alpha_{\mathrm{ref}}\f$ the depth below a flat
+ *   surface);
+ * - at \f$\alpha = \alpha_{\mathrm{ref}} + \delta p\f$ the face densities differ from \f$r_f\f$ by exactly
+ *   \f$\delta\f$ times those of \f$p\f$ (the weights are scale invariant), so a rest state perturbed by
+ *   \f$\delta\f$ moves by \f$O(\delta)\f$ whatever the scheme;
+ * - the nonlinear weights see the deviation only, so a smooth perturbation of a rough reference keeps the
+ *   scheme's order.
+ *
+ * With ReferenceFace::Supplied the reference's part is \f$r_f\f$ times the transport of the unit density
+ * (\f$i_X^{\mathrm{centered}} \mu\f$): the face value times the velocity interpolated to the face.
+ *
+ * **Ratio reference** (ReferenceState::carrier set, with a MixingRatio of carrier \f$\rho\f$; twisted scalar
+ * \f$n\f$-forms). The reference is the ratio \f$\sigma_{\mathrm{ref}} = \alpha_{\mathrm{ref}} /
+ * \rho_{\mathrm{ref}}\f$ (cell by cell) with the face ratio \f$\sigma_{\mathrm{ref},f}\f$ (ReferenceFace),
+ * and
+ * \f[
+ *   w_m = \alpha_m - \sigma_{\mathrm{ref},m}\, \rho_m, \qquad
+ *   i_X \alpha = \sigma_{\mathrm{ref},f}\, i_X^{\mathrm{scheme}} \rho + i_X^{\mathrm{scheme}} w
+ * \f]
+ * face by face: the face ratio is \f$s_f = \sigma_{\mathrm{ref},f} + \hat w_f / \hat\rho_f\f$, with
+ * \f$\hat\rho_f\f$ the carrier's face density from the same scheme. The offset \f$\sigma_{\mathrm{ref}}\rho\f$
+ * follows the live carrier. Every \f$\alpha = (\sigma_{\mathrm{ref}} + c)\rho\f$ is transported as
+ * \f$(\sigma_{\mathrm{ref},f} + c)\f$ times the carrier's flux, for any carrier and any \f$c\f$ (exactly for the
+ * linear reconstructions and the scale-invariant WENO weights; the deviation is zero at \f$c = 0\f$ for every
+ * rule). A rest state of a model whose balance asks for a face ratio (a stratified atmosphere, the buoyancy of
+ * thermal shallow water) is balanced when that ratio is \f$\sigma_{\mathrm{ref},f}\f$, whatever face densities
+ * the scheme gives the carrier. With both bounds of the MixingRatio infinite the ratio is not limited
+ * (ExtrusionOptions::ratio_bounds is not read; unlike a mixing ratio without a reference, so that the default
+ * keeps the scheme's order). The exterior values of \f$w\f$ are those of \f$\alpha\f$
+ * minus \f$\sigma_{\mathrm{ref}}\rho\f$ from the exterior values of the three other forms, which must then
+ * have them.
+ *
+ * **Limiters with a reference** (\f$n\f$-forms on pencil and block stencils, without cut cells). The limiters
+ * bound the face values of the total, not of the deviation, and their low-order values are balanced:
+ *
+ * - FaceBound::Positive with an offset reference: the low-order value is the upwind deviation carried to the
+ *   face, \f$a_L = r_f + w_u\f$, clamped into \f$[0, \kappa\, a_u]\f$ (\f$a_u = \alpha_u\f$ the upwind
+ *   total density), and the face value \f$r_f + \hat w_f\f$ is blended toward it by the largest
+ *   \f$\theta \in [0, 1]\f$ that keeps it in that interval. With \f$\alpha_{\mathrm{ref}} = -b\f$ (a lake
+ *   over the bottom \f$b\f$) this is the hydrostatic reconstruction of Audusse et al. (SIAM J. Sci. Comput.,
+ *   2004), \f$h_L = \max(0, \eta_u - b_f)\f$. The positivity proof of FaceBound only uses
+ *   \f$0 \le \hat a_f \le \kappa\, a_u\f$, so it stands; at an equilibrium nothing is blended unless the clamp
+ *   acts (a face above the water). The upwind reconstruction is limited too, since \f$r_f + w_u\f$ need not
+ *   lie in the bounds.
+ * - Bounds of a ratio reference (a finite MixingRatio::lower or MixingRatio::upper turns them on, with the
+ *   RatioBounds of the scheme): the bounds stay bounds of the ratio \f$\sigma = \alpha / \rho\f$ itself (the
+ *   deviation obeys no maximum principle). The clip toward the admissible interval starts from the balanced
+ *   ratio \f$\sigma_{\mathrm{ref},f} + (\sigma_u - \sigma_{\mathrm{ref},u})\f$ where that lies in it, from the
+ *   upwind ratio \f$\sigma_u\f$ otherwise; the interval always holds \f$\sigma_u\f$, so the proof of the
+ *   mixing ratio stands. Local bounds keep a rest state where the reference ratio is monotone along the axis
+ *   and its face value lies between its neighbours (true for centered faces of order 2 and for the secant);
+ *   at an extremum of the reference use RatioBounds::Relaxed or RatioBounds::Global. FaceBound::Positive then
+ *   bounds the carrier's face values, as without a reference.
+ *
+ * A limited face value is written as weights over the deviation plus a constant per face, both frozen
+ * together: the linearization is the frozen weights (the linear part), the constant goes into the lift, and
+ * the derivative in the vector field (InteriorProduct::approximate_jacobian_left) carries both. The two
+ * parts are then computed in one pass, and with velocity order 6 the product correction stays fourth order
+ * (as with every limiter). On block stencils (Block, Directional, Sector) the block's face value and its
+ * product terms get the same constants: the reference's face value and, for an offset reference, the
+ * difference of its face values at the neighbours along each product axis (its centered correction); for a
+ * ratio reference the reference's face ratio times the carrier's terms.
+ *
+ * The structure the extrusion keeps for any face values (\f$d L_X = L_X d\f$, conservation of
+ * \f$n\f$-forms, \f$L_X f = i_X df\f$) is kept. A reference is useful where a rest state is balanced by
+ * its face values; see the user guide (well-balanced reconstruction) for which states need one.
+ */
+struct ReferenceState {
+    /// \f$\alpha_{\mathrm{ref}}\f$, a form in the space of \f$\alpha\f$ without natural boundary data, held
+    /// by reference and read at its current value; null for no reference.
+    const Form* form = nullptr;
+    ReferenceFace face = ReferenceFace::Centered; ///< How the face values of the reference are obtained.
+    /// \f$\rho_{\mathrm{ref}}\f$ of a ratio reference, in the space of \f$\alpha\f$ and positive in every cell
+    /// (and on the faces with ReferenceFace::Centered), held by reference; null for an offset reference.
+    const Form* carrier = nullptr;
+    /// The face values with ReferenceFace::Supplied: a form in the range space of the interior product
+    /// (twisted scalar \f$(n-1)\f$-forms) used as an array, its value on each face being the number \f$r_f\f$
+    /// or \f$\sigma_{\mathrm{ref},f}\f$ itself (not multiplied by the measure of the face). Held by reference.
+    const Form* face_values = nullptr;
+    /// Order of the centered face values with ReferenceFace::Centered: 2, 4 or 6 (see Reconstruction::Centered).
+    /// At rest the order does not matter; in motion the reference is carried with these face values, so they
+    /// cap the order of a smooth perturbation. The topology's stencil width must hold face_order / 2 cells.
+    int face_order = 2;
+    /// With an offset reference on scalar \f$n\f$-forms on pencils (rectilinear grids, or a mapped geometry with
+    /// ExtrusionOptions::geometric_carrier, no cut cells): one pass of the kernel over the deviation that adds the
+    /// reference's face values, cached while the reference does not change, instead of a second interior product
+    /// of the reference. The two agree to round-off; false keeps the two-pass composition (for comparisons).
+    bool single_pass = true;
 };
 
 /**
@@ -491,8 +962,8 @@ public:
     /// @brief A scheme with @p options.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> create(Options options);
 
-    /// @brief Shorthand for the centered reconstruction.
-    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> centered(int velocity_order = 2);
+    /// @brief Shorthand for the centered reconstruction of order @p order (2, 4 or 6, see Reconstruction::Centered).
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> centered(int velocity_order = 2, int order = 2);
 
     /// @brief Shorthand for the first-order upwind reconstruction.
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> upwind(int velocity_order = 2);
@@ -501,36 +972,79 @@ public:
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order = 5, Real epsilon = 1,
                                                                      int velocity_order = 2);
 
-    /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3 or 5 with the weight rule @p weights
-    ///        (default parameters), or order 6 with WenoWeights::CentralUpwind.
+    /// @brief Shorthand for the WENO family (Reconstruction::WENO) of order 3, 5 or 7 with the weight rule
+    ///        @p weights (default parameters, EpsilonScale::Auto), or order 6 with WenoWeights::CentralUpwind;
+    ///        @p epsilon is ExtrusionOptions::weno_epsilon (used where the scale resolves to the domain mean).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> weno(int order, WenoWeights weights, Real epsilon = 1,
                                                                      int velocity_order = 2);
 
     /// @brief Shorthand for Reconstruction::TENO of order 5, 6 or 8 with the cutoff @p cutoff (published
-    ///        parameters).
+    ///        parameters, EpsilonScale::Auto, which is the fixed epsilon for TENO; @p epsilon, the domain-mean
+    ///        coefficient, then has no effect).
     [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> teno(int order = 5,
                                                                      TenoCutoff cutoff = TenoCutoff::Sharp,
                                                                      Real epsilon = 1, int velocity_order = 2);
+
+    /// @brief Shorthand for Reconstruction::AdaptiveOrder with the scheme @p scheme (published parameters,
+    ///        EpsilonScale::Auto, which is the fixed epsilon for these schemes; @p epsilon, the domain-mean
+    ///        coefficient, then has no effect).
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> adaptive_order(
+        AdaptiveOrderScheme scheme = AdaptiveOrderScheme::WenoAO, Real epsilon = 1, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::Limited with the slope limiter @p limiter.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> limited(
+        SlopeLimiter limiter = SlopeLimiter::MonotonizedCentral, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::MP5 with \f$\alpha\f$ = @p alpha.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> mp5(Real alpha = 4, int velocity_order = 2);
+    /// @brief Shorthand for Reconstruction::PPM.
+    [[nodiscard]] static std::shared_ptr<const ExtrusionScheme> ppm(int velocity_order = 2);
 
     /// @brief The options in use.
     [[nodiscard]] const Options& options() const noexcept { return options_; }
 
     /**
-     * @brief `extrusion-centered`, `extrusion-upwind`, `extrusion-weno3`,
+     * @brief `extrusion-centered` (`extrusion-centered4` and `extrusion-centered6` for orders 4 and 6),
+     *        `extrusion-upwind`, `extrusion-weno3`,
      *        `extrusion-weno5`, or for the WENO family `extrusion-weno<order>-<weights>`
-     *        (`jiang-shu`, `mapped`, `z`, `z-plus`, `central-upwind`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
+     *        (`jiang-shu`, `z`, `z-plus`, `central-upwind`; `z` gains `-p<p>` for \f$p \ne 2\f$, `z-plus`
      *        `-lambda<lambda>` for a set \f$\lambda\f$), for TENO `extrusion-teno<order>` (then `-smooth`,
-     *        `-s<s>` for a steepness other than 4, `-adaptive`, `-ct<C_T>` for a set cutoff), `-c<C>` and
-     *        `-q<q>` for set smoothness-measure parameters, and `-eps<epsilon>` for
-     *        EpsilonScale::Fixed, with `-u4` or `-u6` appended for a velocity order above 2,
-     *        `-tanh` or `-algebraic` for a smooth upwind switch, and `-block` or `-directional` for
-     *        block stencils.
+     *        `-s<s>` for a steepness other than 4, `-adaptive`, `-ct<C_T>` for a set cutoff), for the
+     *        adaptive-order family `extrusion-weno-ao5` or `extrusion-cweno-z5` (then `-p<p>` for
+     *        \f$p \ne 2\f$, `-hi<gamma_Hi>` and `-lo<gamma_Lo>` for set
+     *        linear weights), `-c<C>` and
+     *        `-q<q>` for set smoothness-measure parameters, `-mp` for the MP clip (then `-alpha<alpha>` for
+     *        \f$\alpha \ne 4\f$), and `-eps<epsilon>` or `-dm` where the epsilon differs from the
+     *        rule's automatic choice (resolved_epsilon_scale() with EpsilonScale::Auto and the default
+     *        `fixed_epsilon`): `-eps<epsilon>` for EpsilonScale::Fixed where the rule would take the
+     *        domain mean or with another `fixed_epsilon`, `-dm` for EpsilonScale::DomainMean where the rule
+     *        would take the fixed epsilon (so `extrusion-weno5-z` has the fixed \f$10^{-40}\f$ and
+     *        `extrusion-weno5-jiang-shu` the domain mean); `extrusion-limited-<limiter>`
+     *        (`mc`, `koren`, `superbee`; on blocks `barth-jespersen`), `extrusion-mp5` (then `-alpha<alpha>`) or
+     *        `extrusion-ppm`; with `-u4` or `-u6` appended for a velocity order above 2,
+     *        `-tanh` or `-algebraic` for a smooth upwind switch, `-block` or `-directional` for
+     *        block stencils, and `-geometric` for the geometric carrier.
      */
     [[nodiscard]] std::string name() const override;
     [[nodiscard]] bool supports(VectorRepresentation x, const FormType& form,
                                 const GridMapping& mapping) const override;
     [[nodiscard]] bool is_bilinear() const noexcept override;
     [[nodiscard]] bool is_linear_in_form() const noexcept override;
+    /**
+     * @brief True for the reconstructions whose face densities are differentiable functions of the cell
+     *        densities, without a face bound: centered, upwind, and the families Reconstruction::WENO (every
+     *        weight rule), Reconstruction::TENO with TenoCutoff::Smooth (without
+     *        ReconstructionOptions::adaptive_cutoff) and Reconstruction::AdaptiveOrder, all with
+     *        EpsilonScale::Fixed and without the MP clip or THINC-BVD; on pencils and on the block stencils
+     *        (ExtrusionStencil::Block, Directional, Sector) alike.
+     *
+     * The absolute values in the global indicators \f$\tau\f$ of the Z-type rules are differentiable away from
+     * a set of measure zero, like the upwind side in \f$X\f$. Not differentiable: the WENO3 and WENO5
+     * presets and EpsilonScale::DomainMean (the epsilon depends on the densities of the whole axis; its
+     * derivative, a dense rank-one term, is left out), the sharp and adaptive TENO cutoffs, the limiters
+     * (Reconstruction::Limited on pencils and blocks with every BlockLimiter, MP5, PPM, the MP clip), THINC-BVD
+     * (a selection) and face bounds. InteriorProduct::derivative_in_form() still gives the derivative of the
+     * branch the data select for all of them but the face bounds.
+     */
+    [[nodiscard]] bool is_differentiable_in_form() const noexcept override;
     [[nodiscard]] int stencil_width() const noexcept override;
 
 private:
@@ -584,8 +1098,49 @@ public:
     create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
            MixingRatio mixing_ratio);
 
+    /**
+     * @brief Build \f$i_X\f$ whose reconstruction reads the deviation from a reference state (see ReferenceState).
+     *
+     * With a reference the map \f$\alpha \mapsto i_X \alpha\f$ is affine: is_linear_in_right() is false,
+     * fix_left() throws, linearization() is its linear part (the weights frozen at the deviation) and
+     * linearization_lift() the rest.
+     *
+     * @throws TypeError if @p scheme is not an ExtrusionScheme, if it has a FaceBound on forms other than
+     *         \f$n\f$-forms or on forms with cut cells (limiters with a reference, see ReferenceState), if the
+     *         reference is not in @p form_space or has natural boundary data, or if
+     *         ReferenceState::carrier is set (a ratio reference needs the overload with a MixingRatio); and for
+     *         the face values as the overload with a MixingRatio. A null ReferenceState::form gives the operator
+     *         without a reference.
+     */
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+           ReferenceState reference);
+
+    /**
+     * @brief Build $i_X$ with a mixing ratio and a reference state: a ratio reference when
+     *        ReferenceState::carrier is set (see ReferenceState).
+     *
+     * A null carrier of @p mixing_ratio gives the overload with a reference only, a null ReferenceState::form
+     * the overload with a mixing ratio only. With both, any ExtrusionScheme (the centered one too) on pencils or
+     * blocks; with a finite bound of the ratio (limited, see ReferenceState) an upwind-biased one.
+     *
+     * @throws TypeError as the two overloads, and if ReferenceState::carrier is set without a mixing ratio or
+     *         is not in @p form_space, if a mixing ratio comes with an offset reference, if the bounds of the
+     *         mixing ratio are finite with the centered reconstruction, on block stencils or with cut cells, if
+     *         the scheme has a FaceBound while both bounds are infinite (it bounds the carrier's face values,
+     *         which only matters with bounds of the ratio), or for
+     *         ReferenceFace::Supplied on degrees other than $n$, without face values, with face values not
+     *         in range(), or on forms with cut cells; and for face values given with ReferenceFace::Centered.
+     */
+    [[nodiscard]] static std::shared_ptr<const InteriorProduct>
+    create(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
+           MixingRatio mixing_ratio, ReferenceState reference);
+
     /// @brief The mixing-ratio reconstruction (a null carrier without one).
     [[nodiscard]] const MixingRatio& mixing_ratio() const noexcept;
+
+    /// @brief The reference state (a null form without one).
+    [[nodiscard]] const ReferenceState& reference() const noexcept;
 
     /// @brief How the vector field is represented.
     [[nodiscard]] VectorRepresentation representation() const noexcept;
@@ -610,11 +1165,13 @@ public:
      * changes. With the upwind reconstruction the upwind side follows the
      * sign of @p X.
      * @throws TypeError if the scheme is not linear in the form
-     *         (InteriorScheme::is_linear_in_form()), that is for WENO.
+     *         (InteriorScheme::is_linear_in_form()), that is for WENO, or with a
+     *         reference state (the map is then affine; use linearization()).
      */
     [[nodiscard]] OpPtr fix_left(const Form& X) const override;
 
-    /// @brief The operator \f$X \mapsto i_X \alpha\f$. @throws TypeError if the scheme is not bilinear.
+    /// @brief The operator \f$X \mapsto i_X \alpha\f$, including the reference's part with a reference state.
+    ///        @throws TypeError if the scheme is not bilinear.
     [[nodiscard]] OpPtr fix_right(const Form& alpha) const override;
 
     /**
@@ -627,15 +1184,63 @@ public:
      * linearization used in implicit solvers, and its pairing_adjoint() is
      * the exact adjoint of that linearization. Holds both forms by
      * reference.
+     *
+     * With a reference state it is the linear part of the affine map: the
+     * scheme's reconstruction with its weights frozen at
+     * \f$(X, \alpha - \alpha_{\mathrm{ref}})\f$, and applied to \f$\alpha\f$ it gives
+     * `apply(X, alpha)` minus linearization_lift(). It follows later changes of
+     * \f$\alpha\f$ and of the reference.
      */
     [[nodiscard]] OpPtr linearization(const Form& X, const Form& alpha) const;
+
+    /**
+     * @brief `apply(X, alpha)` minus `linearization(X, alpha)` applied to \f$\alpha\f$: the constant part of
+     *        the frozen affine map \f$\beta \mapsto i_X \beta\f$, for Picard iterations.
+     *
+     * With a reference state it is \f$i_X^{\mathrm{centered}} \alpha_{\mathrm{ref}}\f$ minus the frozen
+     * reconstruction of \f$\alpha_{\mathrm{ref}}\f$, plus the contribution of the exterior values; without
+     * one, the contribution of the exterior values of \f$\alpha\f$ (zero without them). A form in range().
+     */
+    [[nodiscard]] Form linearization_lift(const Form& X, const Form& alpha) const;
+
+    /**
+     * @brief The derivative \f$\beta \mapsto \partial_\alpha (i_X \alpha)\, \beta\f$ at \f$(X, \alpha)\f$
+     *        in the form, with \f$X\f$ fixed.
+     *
+     * Each face density \f$\hat\alpha_f = \sum_m \lambda_m(a)\, a_m\f$ (cell densities \f$a\f$)
+     * contributes \f$\sum_m (\lambda_m + \sum_j a_j\, \partial \lambda_j / \partial a_m)\, \beta_m\f$:
+     * the weights of linearization() plus the derivative of the weights, computed by forward-mode
+     * differentiation of the reconstruction (on block stencils, of the nonlinear weights in their few inputs,
+     * the indicators of the candidates and the slopes of Zhu and Shu's \f$\beta_1\f$, chained to the cell
+     * densities through the gradients of the indicators). The epsilon of the nonlinear weights is held fixed. For a
+     * scheme with InteriorScheme::is_differentiable_in_form() this is the exact Jacobian (it is
+     * exact_jacobian_right()); for the piecewise-smooth rules (sharp or adaptive TENO cutoff, limiters
+     * including the block limiters, MP clip, THINC-BVD, EpsilonScale::DomainMean) it is the derivative of the
+     * branch the data select (a generalized Jacobian). For schemes linear in the form it equals linearization(). Assembled,
+     * matrix-free and transposed like linearization() (the transpose by the same scatter kernels). With a
+     * reference state it is the derivative at the deviation \f$\alpha - \alpha_{\mathrm{ref}}\f$ (of an
+     * offset reference) or \f$\alpha - \sigma_{\mathrm{ref}}\rho\f$ (of a ratio reference with an unbounded
+     * MixingRatio, the carrier held fixed); the reference's own part does not depend on \f$\alpha\f$. Holds
+     * both forms by reference and follows their changes.
+     * @throws TypeError for face bounds, mixing ratios without a ratio reference and limiters that read a
+     *         reference state (not implemented yet).
+     */
+    [[nodiscard]] OpPtr derivative_in_form(const Form& X, const Form& alpha) const;
+
+    /// @brief True if the scheme is differentiable in the form (InteriorScheme::is_differentiable_in_form()),
+    ///        no mixing ratio is set (a ratio reference with an unbounded MixingRatio is fine) and no limiter
+    ///        reads a reference state: exact_jacobian_right() is then derivative_in_form().
+    [[nodiscard]] bool has_exact_jacobian_right() const noexcept override;
+    /// @brief derivative_in_form(X, alpha) (fix_left(X) for schemes linear in the form without a reference).
+    ///        @throws TypeError if has_exact_jacobian_right() is false.
+    [[nodiscard]] OpPtr exact_jacobian_right(const Form& X, const Form& alpha) const override;
 
     /// @brief The discretization in use.
     [[nodiscard]] const InteriorScheme& scheme() const noexcept;
 
     /// @brief True for bilinear schemes (centered): linear in \f$X\f$.
     [[nodiscard]] bool is_linear_in_left() const noexcept override;
-    /// @brief True for schemes linear in the form (centered, upwind).
+    /// @brief True for schemes linear in the form (centered, upwind) without a reference state.
     [[nodiscard]] bool is_linear_in_right() const noexcept override;
     /// @brief The Picard linearization(a, b) (fix_left(a) for schemes linear in the form).
     [[nodiscard]] OpPtr approximate_jacobian_right(const Form& a, const Form& b) const override;
@@ -649,7 +1254,9 @@ public:
      * product term of velocity interpolation of order 4 or 6), so that for
      * the upwind reconstruction it is exact away from \f$X = 0\f$; for WENO it
      * leaves out the derivative of the weights. Holds both forms by
-     * reference; an assembled matrix, rebuilt when either changes.
+     * reference; an assembled matrix, rebuilt when either changes. With a
+     * reference state the face densities held are those of the reference
+     * plus the frozen reconstruction of the deviation, as in apply().
      */
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& X, const Form& alpha) const override;
     /// @brief True: every scheme has a Picard linearization in the form.
@@ -665,7 +1272,7 @@ public:
 
 private:
     InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-                    MixingRatio mixing_ratio);
+                    MixingRatio mixing_ratio, ReferenceState reference = {});
 
     SpacePtr vector_space_;
     SpacePtr form_space_;
@@ -674,6 +1281,18 @@ private:
     VectorRepresentation representation_ = VectorRepresentation::Flux;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     MixingRatio mixing_ratio_;
+    ReferenceState reference_;
+    // With a reference: the centered pencil kernel of its face values, and scratch forms for apply().
+    std::shared_ptr<const detail::InteriorKernel> reference_kernel_;
+    mutable std::unique_ptr<Form> deviation_, shift_;
+    // With a ratio reference, supplied faces or a limiter with a reference: the reference's face values (one
+    // number per face), and the unit density whose transport the supplied offset multiplies.
+    std::shared_ptr<const detail::ReferenceFaces> faces_;
+    // True if a limiter reads the reference (FaceBound with an offset reference, bounds of a ratio reference).
+    bool limited_reference_ = false;
+    // True if kernel_ reads the reference and one pass over the deviation gives the whole result: with a limiter
+    // that reads it, or ReferenceState::single_pass for an offset reference.
+    bool kernel_reference_ = false;
 
 public:
     /// @cond INTERNAL

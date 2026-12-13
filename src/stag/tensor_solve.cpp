@@ -4,6 +4,7 @@
 #include "stag/tensor_solve.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <utility>
@@ -203,21 +204,77 @@ void AxisFactor::solve(Real* x, std::ptrdiff_t stride, bool transpose, Real* w) 
     for (int i = 0; i < n; ++i) x[i * stride] = w[i];
 }
 
+namespace {
+
+// Coordinates of this rank in the DMStag rank grid, from its first owned
+// element and the ownership ranges.
+std::array<int, 3> rank_coords(DM dm, int n)
+{
+    PetscInt x[3] = {0, 0, 0};
+    DECLIB_PETSC(DMStagGetCorners(dm, &x[0], &x[1], &x[2], nullptr, nullptr, nullptr, nullptr, nullptr, nullptr));
+    const PetscInt* l[3] = {nullptr, nullptr, nullptr};
+    DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &l[0], n > 1 ? &l[1] : nullptr, n > 2 ? &l[2] : nullptr));
+    PetscInt r[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &r[0], n > 1 ? &r[1] : nullptr, n > 2 ? &r[2] : nullptr));
+    std::array<int, 3> c{0, 0, 0};
+    for (int a = 0; a < n; ++a) {
+        PetscInt s = 0;
+        while (c[a] < r[a] && s < x[a]) s += l[a][c[a]++];
+        if (s != x[a]) throw Error("TensorSolve: cannot place the rank in the rank grid");
+    }
+    return c;
+}
+
+} // namespace
+
 TensorSolve::TensorSolve(SpacePtr rows, SpacePtr cols, std::vector<TensorBlock> blocks, std::string name)
     : rows_(std::move(rows)), cols_(std::move(cols)), blocks_(std::move(blocks)), name_(std::move(name))
 {
-    if (!tensor_solvable(*rows_) || !tensor_solvable(*cols_))
-        throw Error("TensorSolve: every axis must lie on one rank");
     const int n = rows_->manifold().dimension();
-    for (const TensorBlock& b : blocks_) {
+    dim_ = n;
+    DM dm = rows_->dm();
+    PetscInt r[3] = {1, 1, 1};
+    DECLIB_PETSC(DMStagGetNumRanks(dm, &r[0], n > 1 ? &r[1] : nullptr, n > 2 ? &r[2] : nullptr));
+    const auto c = rank_coords(dm, n);
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
+    for (int a = 0; a < n; ++a) {
+        if (r[a] == 1) continue;
+        // One communicator per grid line along a: the ranks that share the
+        // coordinates of the other axes, ordered along a.
+        int color = 0;
+        for (int b = n - 1; b >= 0; --b)
+            if (b != a) color = color * static_cast<int>(r[b]) + c[b];
+        if (MPI_Comm_split(comm, color, c[a], &line_[a]) != MPI_SUCCESS) throw Error("TensorSolve: MPI_Comm_split failed");
+    }
+    extents_.resize(blocks_.size());
+    for (std::size_t bi = 0; bi < blocks_.size(); ++bi) {
+        const TensorBlock& b = blocks_[bi];
         const auto rb = stag::detail::owned_cells(rows_->dm(), b.axes);
         const auto cb = stag::detail::owned_cells(cols_->dm(), b.axes);
         for (int a = 0; a < n; ++a) {
-            const int m = b.factor[static_cast<std::size_t>(a)] ? b.factor[static_cast<std::size_t>(a)]->size() : -1;
-            if (m != rb.hi[a] - rb.lo[a] || m != cb.hi[a] - cb.lo[a])
-                throw Error("TensorSolve: a 1D factor does not match the grid");
+            const int e = rb.hi[a] - rb.lo[a];
+            if (e != cb.hi[a] - cb.lo[a]) throw Error("TensorSolve: the two spaces split a stratum differently");
+            std::vector<int>& ext = extents_[bi][static_cast<std::size_t>(a)];
+            if (line_[a] == MPI_COMM_NULL) {
+                ext.assign(1, e);
+            } else {
+                int size = 1;
+                MPI_Comm_size(line_[a], &size);
+                ext.resize(static_cast<std::size_t>(size));
+                MPI_Allgather(&e, 1, MPI_INT, ext.data(), 1, MPI_INT, line_[a]);
+            }
+            int total = 0;
+            for (const int v : ext) total += v;
+            const auto& f = b.factor[static_cast<std::size_t>(a)];
+            if (!f || f->size() != total) throw Error("TensorSolve: a 1D factor does not match the grid");
         }
     }
+}
+
+TensorSolve::~TensorSolve()
+{
+    for (MPI_Comm& l : line_)
+        if (l != MPI_COMM_NULL) MPI_Comm_free(&l);
 }
 
 void TensorSolve::apply(const Form& x, Form& y) const
@@ -227,6 +284,68 @@ void TensorSolve::apply(const Form& x, Form& y) const
 }
 
 void TensorSolve::apply_transpose(const Form& y, Form& x) const { solve(y, x, true); }
+
+void TensorSolve::solve_split(std::vector<Real>& buf, const int e[3], int a, const AxisFactor& f,
+                              const std::vector<int>& ext, bool transpose) const
+{
+    MPI_Comm comm = line_[static_cast<std::size_t>(a)];
+    const int R = static_cast<int>(ext.size());
+    int me = 0;
+    MPI_Comm_rank(comm, &me);
+    std::size_t inner = 1, outer = 1;
+    for (int b = 0; b < a; ++b) inner *= static_cast<std::size_t>(e[b]);
+    for (int b = a + 1; b < dim_; ++b) outer *= static_cast<std::size_t>(e[b]);
+    const std::size_t len = static_cast<std::size_t>(e[a]), T = inner * outer;
+    // Transverse point t = i + inner * o goes to rank q of the line when
+    // t lies in [T q / R, T (q + 1) / R).
+    auto first = [&](int q) { return T * static_cast<std::size_t>(q) / static_cast<std::size_t>(R); };
+    const std::size_t mine = first(me + 1) - first(me);
+    const int N = f.size();
+    std::vector<int> scount(static_cast<std::size_t>(R)), sdisp(static_cast<std::size_t>(R)),
+        rcount(static_cast<std::size_t>(R)), rdisp(static_cast<std::size_t>(R)), off(static_cast<std::size_t>(R));
+    int so = 0, ro = 0, oo = 0;
+    for (int q = 0; q < R; ++q) {
+        const auto qs = static_cast<std::size_t>(q);
+        scount[qs] = static_cast<int>((first(q + 1) - first(q)) * len);
+        sdisp[qs] = so;
+        so += scount[qs];
+        rcount[qs] = static_cast<int>(mine) * ext[qs];
+        rdisp[qs] = ro;
+        ro += rcount[qs];
+        off[qs] = oo;
+        oo += ext[qs];
+    }
+    std::vector<Real> send(static_cast<std::size_t>(so)), recv(static_cast<std::size_t>(ro));
+    auto at = [&](std::size_t t, std::size_t l) -> Real& {
+        return buf[(t / inner) * len * inner + l * inner + t % inner];
+    };
+    std::size_t pos = 0;
+    for (std::size_t t = 0; t < T; ++t)
+        for (std::size_t l = 0; l < len; ++l) send[pos++] = at(t, l);
+    MPI_Alltoallv(send.data(), scount.data(), sdisp.data(), MPIU_REAL, recv.data(), rcount.data(), rdisp.data(),
+                  MPIU_REAL, comm);
+    std::vector<Real> pencil(static_cast<std::size_t>(N)), work(static_cast<std::size_t>(N));
+    for (std::size_t tl = 0; tl < mine; ++tl) {
+        for (int p = 0; p < R; ++p) {
+            const auto ps = static_cast<std::size_t>(p);
+            for (int l = 0; l < ext[ps]; ++l)
+                pencil[static_cast<std::size_t>(off[ps] + l)] =
+                    recv[static_cast<std::size_t>(rdisp[ps]) + tl * static_cast<std::size_t>(ext[ps]) + static_cast<std::size_t>(l)];
+        }
+        f.solve(pencil.data(), 1, transpose, work.data());
+        for (int p = 0; p < R; ++p) {
+            const auto ps = static_cast<std::size_t>(p);
+            for (int l = 0; l < ext[ps]; ++l)
+                recv[static_cast<std::size_t>(rdisp[ps]) + tl * static_cast<std::size_t>(ext[ps]) + static_cast<std::size_t>(l)] =
+                    pencil[static_cast<std::size_t>(off[ps] + l)];
+        }
+    }
+    MPI_Alltoallv(recv.data(), rcount.data(), rdisp.data(), MPIU_REAL, send.data(), scount.data(), sdisp.data(),
+                  MPIU_REAL, comm);
+    pos = 0;
+    for (std::size_t t = 0; t < T; ++t)
+        for (std::size_t l = 0; l < len; ++l) at(t, l) = send[pos++];
+}
 
 void TensorSolve::solve(const Form& x, Form& y, bool transpose) const
 {
@@ -246,7 +365,8 @@ void TensorSolve::solve(const Form& x, Form& y, bool transpose) const
     DECLIB_PETSC(VecGetArrayRead(xl, &xa));
     DECLIB_PETSC(VecGetArray(yl, &ya));
     std::vector<Real> buf, work;
-    for (const TensorBlock& b : blocks_) {
+    for (std::size_t bi = 0; bi < blocks_.size(); ++bi) {
+        const TensorBlock& b = blocks_[bi];
         const int si = stag::detail::stratum_index(b.axes, n);
         const auto box = stag::detail::owned_cells(in.dm(), b.axes);
         const auto obox = stag::detail::owned_cells(out.dm(), b.axes);
@@ -266,10 +386,14 @@ void TensorSolve::solve(const Form& x, Form& y, bool transpose) const
             for (int a = 0; a < n; ++a) {
                 const AxisFactor& f = *b.factor[static_cast<std::size_t>(a)];
                 const std::size_t len = static_cast<std::size_t>(e[a]);
-                const std::size_t inner = static_cast<std::size_t>(stride), outer = sz / (len * inner);
-                for (std::size_t o = 0; o < outer; ++o)
-                    for (std::size_t i = 0; i < inner; ++i)
-                        f.solve(&buf[o * len * inner + i], stride, transpose, work.data());
+                if (line_[static_cast<std::size_t>(a)] != MPI_COMM_NULL) {
+                    solve_split(buf, e, a, f, extents_[bi][static_cast<std::size_t>(a)], transpose);
+                } else {
+                    const std::size_t inner = static_cast<std::size_t>(stride), outer = sz / (len * inner);
+                    for (std::size_t o = 0; o < outer; ++o)
+                        for (std::size_t i = 0; i < inner; ++i)
+                            f.solve(&buf[o * len * inner + i], stride, transpose, work.data());
+                }
                 stride *= static_cast<std::ptrdiff_t>(len);
             }
             pos = 0;

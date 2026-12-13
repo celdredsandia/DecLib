@@ -12,7 +12,7 @@ Interfaces that are declared but not implemented throw when they are built:
 are diagonal along the grid lines, materials on boundary Hodge stars, the
 diagonal star on non-orthogonal mapped geometries,
 `CovariantExteriorDerivative` with a connection whose transport is not the
-identity, wedge products of two twisted forms, and `Backend::Plex` spaces.
+identity, and `Backend::Plex` spaces.
 
 ## GPU verification
 
@@ -64,12 +64,99 @@ within a factor of two of the generated-style kernels in the baseline.
 
 ## Wedge products involving twisted forms
 
-The straight ∧ straight cup product (with trace values on the dual complex)
-and the straight ∧ twisted product `AdjointCup` exist. The plan in
-`TODO-trisk-cup-products.md` continues with twisted ∧ twisted products
-(Whitney triple forms), the TRiSK operators (R, W derived from R, Q, Phi)
-with wall closures that keep energy, total circulation and PV compatibility,
-and kinetic energies that avoid the Hollingsworth instability.
+The straight ∧ straight cup product (with trace values on the dual complex),
+the straight ∧ twisted product `AdjointCup` and the twisted ∧ twisted
+product `WhitneyCup` exist, and so do the TRiSK operators R, W (derived from
+R), Phi, `KineticEnergy`, `MassFlux`, the PV helper, the PV flux `TriskQ`,
+the upwinded mass flux `MassFluxRatio`, the wall closure `TriskWallClosure`
+of `twisted_on_primal` and the shallow water example
+`examples/trisk_shallow_water`, and the kinetic energies against the
+Hollingsworth instability (`PhiScheme::Blended`, `Hollingsworth`,
+`Custom`), and open boundaries for both mappings (the plan
+`plans/TODO-trisk-cup-products.md` is finished): the study
+(`tools/studies/trisk-open-boundaries/`) shows exact balance laws with
+explicit boundary weights of W and energy-stable radiation conditions;
+`twisted_on_primal` takes open faces in `TriskW`, `TriskQOptions::open` and
+`TriskWallClosure` (`set_radiation_bernoulli`, the open
+`wall_circulation_tendency`), `straight_on_primal` the slot fluxes (natural
+data of F̃, read by W and Q) and `TriskOpenBoundary` (boundary Bernoulli
+value, inflow PV, radiation).
+
+Found in the open-boundary study:
+
+- Not measured: open boundaries on mapped grids (the boundary weights are
+  combinatorial and should carry over), the upwinded mass flux ratio on
+  open edges (ĥ from inflow data), the Hollingsworth cross average next to
+  open edges.
+- With `straight_on_primal`, the momentum equation next to a wall is
+  O(1) inconsistent for a depth gradient normal to the wall: a steady
+  geostrophic channel flow has |u_t| = f U / 4 on the edges leaving the
+  wall, at every resolution, in closed and open channels alike. The half
+  dual cell's mean depth sits a quarter cell inside the wall, so `d B`
+  along those edges sees 3/4 of the depth difference. `twisted_on_primal`
+  is first order there. A fix has to keep the energy identity (B is the
+  derivative of the energy in h); not designed.
+- Flather-type conditions reflect obliquely incident waves (2e-3 to 6e-4
+  of the energy of a hump at 20 cells per unit length); higher-order
+  absorbing conditions are not studied.
+
+Found while adding the Hollingsworth kinetic energies:
+
+- The linear stability study covers uniform periodic grids only. Whether
+  the cross weight 1/4 that makes the energy-conserving TriskQ neutrally
+  stable stays stable on stretched or mapped grids and next to walls (the
+  cross average replaces a missing neighbour by the edge itself) is not
+  measured.
+- The HKRB cross average needs the diagonal Hodge star (it scales by the
+  star weights); a Galerkin-star version would need another symmetric
+  scaling.
+- `PhiScheme::Custom` takes terms of mapped velocities, not per-cell
+  quadratic forms `M_c`; the sum rule `Σ M_c = ⋆` is not checked for user
+  terms.
+- Only the energy-conserving Q has a matched kinetic energy. Q^PE / Q^DBL
+  (below) would need their own cross weights.
+
+Found while adding `MassFluxRatio`, `TriskWallClosure` and the example:
+
+- The example checks the conserved quantities only. The comparisons of the
+  plan (F.5) against reference solutions with walls (a coastal Kelvin wave
+  in a channel, a steady geostrophic basin state) and a steepening-wave run
+  comparing centred and upwinded depths are not written yet.
+- `MassFluxRatio` reconstructs the depth with its own upwind and Jiang-Shu
+  WENO3/WENO5 along the line of twisted 2-cells (as TriskQ does), not with
+  the reconstructions of `src/stag/interior.*`: no TENO, limiters,
+  `FaceBound::Positive` or exact WENO derivative (`mass_derivative` freezes
+  the weights). It reconstructs in index space, so on stretched or mapped
+  grids the WENO depth is not the higher-order face value.
+- The ratio is 1 on edges whose stencil reaches a wall-cut cell
+  (`straight_on_primal`), which keeps Kelvin exact but leaves the depth
+  centred next to walls; an extended cut-cell face density would upwind
+  there too.
+- `TriskWallClosure` needs a Hodge star that keeps the wall flux zero when
+  the wall-crossing velocities are zero (the diagonal star); with a Galerkin
+  star on a non-orthogonal map the wall flux would need its own constraint.
+- Shallow water tendencies are user code (example and tests); there is no
+  composed operator or Jacobian for the whole system yet (MassFluxRatio is
+  frozen at the state, its derivative in h is `mass_derivative`, in F zero
+  away from sign changes).
+
+Found while adding `TriskQ`:
+
+- The potential-enstrophy (Q^PE) and doubly conserving (Q^DBL) coefficients
+  are not implemented.
+- `TriskQ` is a `BilinearOperator` of (q, F); the velocity that APVM and
+  WENO read is held by reference, so composed operators leave its
+  derivative out of their Jacobians. `TriskQ::velocity_derivative` gives it
+  for APVM (for WENO it is zero away from `v_e = 0`); a three-argument
+  operator, or an Expr node with a velocity argument, would make Jacobians of
+  shallow water tendencies exact with APVM.
+- The WENO edge values use their own Jiang-Shu WENO3/WENO5 in index space,
+  not the reconstruction framework of `src/stag/interior.*` (whose kernels
+  are tied to the extrusion geometry), so the WENO variants, epsilon scaling
+  and TENO of `ReconstructionOptions` are not available for Q yet; exact
+  Jacobians in the WENO weights neither.
+- APVM on non-orthogonal maps adds the two along-direction terms only (the
+  twisted edge and the edge are not perpendicular there).
 
 Found while adding `AdjointCup`:
 
@@ -85,6 +172,18 @@ Found while adding `AdjointCup`:
   argument in the wall rows could recover second order, at the price of a
   boundary term in Frobenius. The plain variant throws on grids with walls
   (inconsistent wall rows).
+
+Found while adding `WhitneyCup`:
+
+- With `straight_on_primal` the rows next to walls are not consistent: the
+  Whitney complex counts the half dual cells at walls as whole cubes, so the
+  hat of the first dual vertex covers three quarters of its primal cell
+  (`1 ∧ x` gives 3/4 of a constant 2-form there, 9/16 in box corners).
+  Merging the hats of extended vertices into their interior neighbours (as
+  the MGD dual basis does at order 2) would make the rows consistent, but
+  the test forms would then no longer commute with d, so the Leibniz rule
+  would likely go; the TRiSK `Metric` R of the plan weighs half cells by
+  their measure instead.
 
 Done when: the agreed schemes are implemented as `WedgeScheme`s, with tests
 of the identities each one claims (Leibniz rule, graded commutativity,
@@ -105,58 +204,104 @@ piecewise-uniform cell matrices, with zero-sum face corrections) works on
 the same geometries, and so does `HodgeScheme::MetricAveraged` (the
 Toy–Nair metric conversion generalized to every degree: a point stencil
 with four-point averaged cross terms).
-`TODO-mgd-hodge-star.md` plans Galerkin stars of order 4 and 6 from the
-mimetic Galerkin difference basis (the Whitney star is its order-2 member),
-on rectilinear and mapped geometries, high order up to walls: the mass
-matrix by default, and a cross-paired variant that keeps cell integrals on
+Galerkin stars of order 4 and 6 from the mimetic Galerkin difference
+(MGD) basis (the Whitney star is its order-2 member) work on rectilinear
+and mapped geometries, high order up to walls: the mass matrix
+(`HodgeOptions::mgd()`, `HodgeStar::mass()`) by default, and the
+cross-paired variant (`GalerkinVariant::CrossPaired`,
+`HodgeStar::cross_pairing()`, `CrossPairing`) that keeps cell integrals on
 both grids and is symmetric in its own pairing, with a solve in each
-direction. Chris's decisions are in its section J. Steps 1 to 3 are done:
-the MGD mass-matrix star of order 4 and 6 (`HodgeOptions::mgd()`), with
-`HodgeStar::mass()`; CG coordinates of degree 4 and 5 (with
-`AnalyticGeometry` `checkpoint_degree`); and the cross-paired variant
-(`GalerkinVariant::CrossPaired`, `HodgeStar::cross_pairing()`,
-`CrossPairing`). Step 4 is split in three: 4a (done) assembles each
-nonzero once (per-row sums, tensor-product rows on rectilinear grids
-without a material, sum-factorized cell integrals elsewhere) and solves
-exactly with tensor-product matrices where every axis is on one rank (the
-Mass inverse on rectilinear grids, the cross pairing everywhere); 4b is
-the Kokkos kernel of the sum-factorized cell integrals and the
-matrix-free application of `M` where the stencil width allows; 4c the
-distributed tensor-product solves (several ranks per axis, now GMRES or
-CG with Jacobi). Still open with them: the 1D factors of the reference
-grid as preconditioner of the Mass inverse on mapped grids (CG with
-Jacobi now, 0.3 s per application for 1-forms at order 4 on a curved
-16^3 grid), and the MGD boundary star and reconstruction (step 5).
+direction; CG coordinates of degree 4 and 5 (with `AnalyticGeometry`
+`checkpoint_degree`); each nonzero assembled once (per-row sums,
+tensor-product rows on rectilinear grids without a material,
+sum-factorized cell integrals in a coloured Kokkos kernel elsewhere); the
+opt-in matrix-free `M` (`HodgeOptions::matrix_free`; assembled by
+default); exact tensor-product solves (the Mass inverse on rectilinear
+grids, the cross pairing everywhere), also on grids split between ranks;
+the MGD boundary star (`BoundaryHodgeStar` with MGD options, the mass form
+for both variants); and the MGD `ProxyReconstruction` (`order` 4 or 6).
+The plan `plans/TODO-mgd-hodge-star.md` (complete) records Chris's decisions
+(its section J) and what each step built and measured.
+Open:
+- Order 8 (MGD degree 7): likely too expensive for actual use; can be
+  added if needed (the tables and kernels take `p` up to 5 now).
+- A cross-paired boundary star (`P_F^{-T} M_F` on each face): the dual
+  basis of a face reads natural data at its ends (box edges and corners),
+  which boundary spaces do not hold; the boundary star gives the mass form
+  for both variants, so the dual-hosted boundary cochains are
+  basis-weighted integrals, not cell integrals.
+- The MGD proxy next to walls is order `p` for forms of degree 1 and up
+  (the edge functions reproduce degree `p - 1`), `p + 1` for 0-forms.
+- Primal-hosted problems with essential data in the nested cross-paired
+  form are first order; the documented route is the block form multiplied
+  by `P^T` (the Mass finite element system).
+- The Kokkos kernels have run only on the OpenMP and Serial backends (no
+  GPU in CI); the metric factors are host callbacks evaluated serially
+  (they dominate the matrix-free build); the matrix-free apply costs 5 to
+  7 times the assembled product on CPUs (order 6, 3D); the assembled
+  order-6 3D build is bound by the memory traffic of its dense rows (about
+  3 300 nonzeros per row for 1-forms).
+- The 1D factors of the reference grid as preconditioner of the Mass
+  inverse on mapped grids (CG with Jacobi now, 0.3 s per application for
+  1-forms at order 4 on a curved 16^3 grid).
 - Cross-paired star at order 2 on bounded grids: its codifferential is
   the finite element adjoint up to the walls (natural-data dual wall
   functions in the cross pairing and in the dual mass matrix), but the
   rows of the star next to the walls stay first order (the wall rows of
   the Whitney cross pairing).
 
-`TODO-cross-paired-collocation-star.md` plans a second family of order 4
-and 6 for rectilinear and mapped geometries, the high-order form of the
-metric-averaged star: the mass matrix is a quadrature at the staggered
-points (the `Sbp` star on rectilinear grids and orthogonal maps), and a
-metric-free pairing built from the deconvolution stencils turns it into a
-star between cell integrals that is symmetric in that pairing. Chris's
-decisions are in its section J; the study is in
-`tools/studies/cross-paired-collocation/`. Steps 1 and 2 are done: the
-study in three dimensions, at order 6 and with walls, and the star on
-periodic axes (`HodgeOptions::collocation()`, `CollocationVariant`,
-`MetricStencil::Averaged`, scalar materials, `HodgeStar::mass()` and
-`cross_pairing()`, `CrossPairing::create(space, options)`, the
-codifferential as `M^{-1} d^T M`). Its remaining steps: walls (both uniform
-layouts, natural data, the wall tables printed by
-`tools/generate_sbp_star.py --collocation-walls`); `MetricStencil::Collocated`
-and tensor materials; the boundary star and the fast paths.
-- The collocation mass matrix is assembled as a sparse triple product
-  (`MatPtAP` of the point stencil with the deconvolution) on the host and
-  applied as an assembled matrix; the forward cross-paired star applies it
-  and then the pairing polynomial (12 or 13 sweeps per axis, one ghost
-  exchange each). The factored matrix-free kernels (the point stencil
-  between two deconvolution sweeps, several polynomial sweeps per exchange)
-  belong to the fast paths. In 3D at order 6 the 2-form matrix has 1881
-  entries per row on a map that is not orthogonal.
+The collocation star (`HodgeScheme::Collocation`, orders 4 and 6, plan
+completed, kept as `plans/TODO-cross-paired-collocation-star.md`) is the high-order form of the metric-averaged star:
+the mass matrix is a quadrature at the staggered points (the `Sbp` star on
+rectilinear grids and orthogonal maps), and a metric-free pairing built
+from the deconvolution stencils turns it into a star between cell
+integrals that is symmetric in that pairing. The study is in
+`tools/studies/cross-paired-collocation/`. Chris's decisions (2026-12-09
+and 2026-12-10): a scheme of its own with `CrossPaired` (default) and
+`Mass` variants; metric stencils `Averaged` (default, positivity check),
+`Collocated` and `Split`; fixed Chebyshev polynomials for the pairing
+solves on periodic and bounded axes (not Krylov solves, not banded LU);
+the 4/2 and 6/3 summation-by-parts closures at walls (full order at walls
+stays with the MGD stars); metric on the primal side only; orders 4 and 6;
+the forward star writes the natural data of its result and the
+codifferential is `M^{-1} d^T M`; scalar and tensor materials. Open:
+- The collocation boundary star is the mass form for both variants. The
+  cross-paired face star (`S~^{-1} T G` along the face's tangential axes,
+  cell integrals on the boundary dual cells) has values at the ends of a
+  bounded face (the box edges and corners), and boundary form spaces have
+  no slot for them; on faces whose tangential axes are periodic it would
+  be square. Chris decided (2026-12-11): the mass form only; the
+  cross-paired face star would first need natural data on the box edges
+  of boundary spaces.
+- The collocation operators are assembled on the host in global COO
+  indices on an extended point space (`G`, `T`, `S~` per axis and
+  stratum) and held as Kokkos matrices; `M = G^T (H T) G` and `R = T G`
+  are applied as sparse products, never assembled. Still to do: the
+  Chebyshev terms of the forward star (12 to 34 per dual axis, one
+  `MatMult` and one ghost exchange each on a sub-vector) as sweeps along
+  grid lines, several terms per exchange, and with the pencil swaps of
+  the distributed MGD tensor solves (PR #103 and its follow-up) on
+  distributed axes; the dual-sourced stars solve with `M` by CG with
+  Jacobi (about 20 iterations on the wavy map), where the tensor-product
+  `M` of the reference grid would be a better preconditioner (the same
+  open item as the MGD mass inverse on maps); the assembly loops
+  themselves (0.4 to 1.9 s in 3D at 24 cells) are host code.
+- Collocation star with walls: the edge and corner values of the natural
+  data (written by the forward star, read by the pairing) are not seen by
+  `Form::boundary_values()` or the boundary form space, and only
+  `set_boundary_values(region, omega, kind, options)` fills them for an
+  argument; the plain overloads, `NaturalCondition::value` and
+  `set_natural_values` derive them from the faces, as for every dual form
+  (rate 2.2 to 2.5 instead of 3 at order 6). The
+  nested codifferential `star^{-1} d~ star` of primal-hosted forms differs
+  from `M^{-1} d^T M` by a boundary term in the natural data the star
+  writes; `codifferential()` uses the latter (no-flux conditions).
+  `codifferential()` and `hodge_laplacian()` drop the data the forward star
+  writes into their intermediate forms (zero data, consistent transposes);
+  user compositions such as `d~ star` read them, which `apply_transpose()`
+  and `assemble()` do not track.
+  `UniformDual` at order 6 needs 19 cells per bounded axis and is
+  pre-asymptotic below about 50 in 1D.
 
 - Galerkin, discrete geometric and metric-averaged stars: assembled once
   on the host from batched map and Jacobian calls; the precomputed device metric data (with
@@ -247,10 +392,9 @@ and tensor materials; the boundary star and the fast paths.
   versions are second order (study of 2026-12-09: on a stretched periodic
   1D grid the exact non-symmetric form gives 4.0 and 6.0, its symmetric part
   and the `w^{1/2} D D w^{1/2}` split 2.0, the SBP form 4.0 and 6.0).
-  The collocation star (`HodgeScheme::Collocation`) covers scalar
-  materials and the non-orthogonal maps on periodic axes, with a cross
-  pairing that gives the dual side cell integrals;
-  `TODO-cross-paired-collocation-star.md` plans its walls.
+  The collocation star (`HodgeScheme::Collocation`) covers scalar and
+  tensor materials and the non-orthogonal maps, periodic or with walls, with a
+  cross pairing that gives the dual side cell integrals.
 - `star_reduction` on mapped geometries runs only for the `Sbp` case on an
   orthogonal map; the other schemes (the star of the de Rham map of the
   Hodge dual) would work on any map but are not enabled there yet.
@@ -328,7 +472,7 @@ closed form, `AnalyticGeometry::separable` builds stretched rectilinear
 grids with exact measures, saved vertex planes and rectilinear XDMF meshes,
 and the `Sbp` high-order star runs on orthogonal maps with the Lamé
 coefficients in its norms. High-order Galerkin stars on curvilinear grids
-are `TODO-mgd-hodge-star.md` (orders 4 and 6 of the Galerkin star are in).
+are the MGD stars above (orders 4 and 6 of the Galerkin star).
 
 Decisions recorded from the curvilinear plan (Chris, 2026-12-07 to
 2026-12-09): the Galerkin, discrete geometric and metric-averaged stars
@@ -351,10 +495,9 @@ stars target general orthogonal maps (Lamé coefficients varying across
 axes).
 Still to do on mapped geometries:
 
-- high-order stars on maps that are not orthogonal with walls (`Sbp` runs
-  on orthogonal maps, the collocation star on any map with periodic axes;
-  see Non-diagonal Hodge stars and
-  `TODO-cross-paired-collocation-star.md`);
+- high-order stars on maps that are not orthogonal with walls: the
+  collocation star covers them (orders 4 and 6, wall rows 2 and 3), with
+  tensor materials and a boundary star;
 - materials on boundary Hodge stars (every scheme): `BoundaryHodgeStar`
   takes no material; on orthogonal maps the diagonal boundary star would
   average over the boundary diamonds like the domain star;
@@ -365,13 +508,29 @@ Still to do on mapped geometries:
 - a separable mesh reloads like any analytic mesh (with its map, or as the
   degree-2 interpolant without it); its saved vertex planes would allow a
   separable reload with interpolated axis maps;
-- block stencils (`Block` and `Directional`) with face bounds, mixing
-  ratios, smooth upwind switches, dual-hosted forms on grids with walls
-  (cut cells) and irregular layouts (they throw `TypeError` for these);
-  directional candidates on sectors (corner blocks) instead of the 2n
-  axis-shifted blocks, which would keep a square's corners closer to the
-  upwind range (the block stencils overshoot by 2 to 9% of the jump there,
-  pencils by under 0.2%);
+- block stencils (`Block` and `Directional`) with dual-hosted forms on
+  grids with walls (cut cells) and irregular layouts (they throw
+  `TypeError` for these); the corner overshoot of the block stencils (15
+  to 17% of the jump in the 2D rotation and deformation, pencils 1-5%)
+  with every candidate set and weight rule (`Block`, `Directional`,
+  `Sector`; Jiang-Shu, Z, TENO; reconstruction study section 7b): the
+  fixed-epsilon Z and TENO multi-resolution blocks are bounded but clip
+  smooth extrema (L1 11-34% worse), and the limited linear blocks
+  (Barth-Jespersen) are bounded but second order and more diffusive
+  than the TVD pencils on Cartesian grids (section 7c), so a block rule that
+  is both sharp and nearly bounded is open (a hierarchical TENO test that
+  does not fall back to `q_1` at extrema, or a limited quadratic block);
+- uniform states on vertex grids of irregular meshes: the reference
+  densities of `rho = 1` are `|C|_phys / |C|_ref`, which jump with the
+  jitter, and every upwind-biased reconstruction (upwind, limiters, WENO,
+  TENO, blocks; `IndicatorSpace` cannot help) loses the uniform state by
+  O(1) (densities 0.5 to 2.3 after one swirl period on a quarter-cell
+  jittered grid; centered within 1%; reconstruction study section 7.4). A
+  free-stream preserving variant would reconstruct the physical densities
+  `alpha_C / |C|_phys` and multiply the face value by the physical flux
+  cochain, which is exact for a uniform state when `X` is discretely
+  divergence free; it changes what is reconstructed (physical instead of
+  reference averages) and needs its own frozen linearization;
 - the velocity gradient at walls of mapped (and rectilinear) grids: its
   largest error, from the one-sided differences of the proxy at the walls,
   converges at 1.5 to 1.7 on the annulus between 32 and 64 cells (1.8 on
@@ -467,33 +626,101 @@ simplicial meshes.
 
 ## Interior product refinements
 
-`TODO-extrusion-reconstructions.md` plans a broad comparison of
-non-oscillatory, high-resolution reconstructions for the extrusion (other
-WENO weights, TENO, adaptive-order and multi-resolution WENO, limiters,
-BVD, on pencil and block stencils) on rectilinear and curvilinear grids,
-with the sixth-order product correction and the exact Jacobians of the
-differentiable rules below; its decisions are in its section N. Its
-framework is in (`ReconstructionOptions`, `Reconstruction::WENO`, eight
-pencil slots, precomputed irregular-cell tables, weight-rule hooks on
-blocks, the study driver `tests/extrusion_study.cpp` and the baseline in
-`tools/studies/extrusion-reconstructions/`), and so are the mapped, Z and
-Z+ weights with a fixed-epsilon option (step 2), and TENO5, TENO6, TENO8
-(sharp, smooth and adaptive cutoffs), WENO-CU6 and the sixth-order product
-correction on pencils (step 3); the remaining steps add adaptive-order and
-multi-resolution WENO, limiters, BVD and the block and Jacobian work. Two
-choices of step 3 to confirm against the papers: tau_8 of TENO8 is taken
-as tau_6 (|beta_big - (beta_up + beta_down + 4 beta_cen)/6|) with the big
-stencil's indicator, and the default cutoffs of TENO6 and TENO8 are 1e-7
-and 1e-8 (only TENO5's 1e-5 and the TENO-A constants were checked).
-TENO and WENO-CU6 overshoot by 6-12 % with the domain-mean epsilon and
-need a fixed or tiny one (FINDINGS.md section 3); their defaults stay
-with the family's until step 9. TENO8 falls back to WENO7 next to walls,
-where its errors are small but its rates on coarse open boxes are erratic
-(3D k = 3: 6.9 then 1.0); look at it before keeping TENO8. The local scale-invariant weights of Don, Li, Van Dao
-and Wang (2022) listed in the plan's D.1 are not in: their local scale
-needs the paper, and the obvious local analogue of the domain-mean epsilon
-(stencil-local squared differences) would grow with the jump at a
-discontinuity and switch the weights off there.
+`plans/TODO-extrusion-reconstructions.md` (complete, kept as the record)
+compared non-oscillatory, high-resolution reconstructions for the
+extrusion on pencil and block stencils, rectilinear and curvilinear
+grids: the WENO family (Jiang–Shu, Z, Z+ weights, orders 3 to 7,
+WENO-CU6), TENO5, TENO6, TENO8, WENO-AO(5,3) and CWENO-Z, the TVD, MP5 and
+PPM limiters and the MP clip, THINC-BVD, the block rules and limiters, the
+sixth-order product and the exact Jacobians. Its conclusions are in the
+docs ("Choosing a reconstruction", "Defaults", "Removed reconstructions")
+and in `tools/studies/extrusion-reconstructions/FINDINGS.md` section 9:
+the family defaults to Z weights with the epsilon chosen per rule
+(`EpsilonScale::Auto`), BVD after an order-5 rule on the domain-mean
+epsilon throws, and the mapped weights, WENO-ZQ and the 1D multi-resolution
+WENO, TENO7, the minmod and van Leer limiters and the Venkatakrishnan and
+MLP block limiters were removed. Left open:
+
+- Performance: one application of the Lie derivative costs nearly the
+  same with every pencil rule (upwind 0.86-0.94 of WENO5, FINDINGS.md
+  section 9.1), so most of it is outside the reconstruction (velocity
+  averaging, the face loops, the exterior derivative): profile and speed
+  up that part. Velocity order 6 (3-11 times WENO5), BVD (2.3-2.5 times)
+  and the block stencils (multi-resolution 23 times in 3D, directional and
+  sector 14-15 times in 2D) are the expensive options.
+- BVD choices to confirm: the cell-wise boundary variation of Sun, Inaba
+  and Xiao (2016) with one THINC steepness (no P_n T_m multi-stage
+  selection of Deng et al. 2018); BVD runs only where the cells -3..3 are
+  uniform and inside the domain, the rule's value stands elsewhere (walls,
+  irregular cells), and rules that read three cells upwind (WENO7, TENO8)
+  throw, as the neighbours' face values would need a fifth halo layer and
+  a ninth pencil slot.
+- Limiter choices to confirm: next to a wall that leaves one neighbour the
+  TVD slope is the one-sided slope (linear extrapolation, as the remaining
+  WENO3 candidate); MP5 and PPM fall back to WENO5 (Jiang–Shu, usable
+  substencils) wherever their five cells are not all uniform and usable
+  (walls, irregular cells), and the MP clip after the families is skipped
+  there; PPM uses C = 1.25 of McCorquodale and Colella.
+- Choices to confirm against the papers: CWENO-Z takes gamma_Hi = 0.75
+  with parabolas 1:2:1 and beta_0 of the big stencil's polynomial; tau_8 of
+  TENO8 is taken as tau_6 (|beta_big - (beta_up + beta_down + 4
+  beta_cen)/6|) with the big stencil's indicator, and the default cutoffs
+  of TENO6 and TENO8 are 1e-7 and 1e-8 (only TENO5's 1e-5 and the TENO-A
+  constants were checked).
+- TENO8 falls back to WENO7 next to walls, where its errors are small but
+  its rates on coarse open boxes are erratic (3D k = 3: 6.9 then 1.0); on
+  finer 1D grids the WENO7 fallback settles at i_X 3.9 and L_X 2.9 (WENO5:
+  3 and 2), so these are pre-asymptotic (FINDINGS.md section 4.4).
+- With the fixed epsilon the sensor of the adaptive TENO cutoff takes the
+  papers' unscaled xi^2, so TENO-A is scale invariant only with the
+  domain-mean epsilon.
+- The local scale-invariant weights of Don, Li, Van Dao and Wang (2022)
+  listed in the plan's D.1 are not in: their local scale needs the paper,
+  and the obvious local analogue of the domain-mean epsilon
+  (stencil-local squared differences) would grow with the jump at a
+  discontinuity and switch the weights off there.
+
+`plans/TODO-well-balanced-weno.md` (finished, kept as a record) added
+well-balanced reconstructions: a reference (equilibrium) state whose
+deviation the nonlinear rules reconstruct (`ReferenceState`, offset and
+ratio forms, centered faces of order 2, 4 or 6 and supplied faces),
+limiters that read the reference (`FaceBound::Positive`, bounded ratio
+references; pencils and blocks), the geometric carrier for uniform states
+on mapped grids, exact Jacobians and a one-pass kernel, the study in
+`tools/studies/well-balanced-weno/` and the recommendations in the user
+guide ("Choosing a reference"). Open:
+
+- limiters with a reference on degrees below `n` and on forms with cut
+  cells; supplied faces, the geometric carrier and Lie derivatives with a
+  reference on forms with cut cells (dual-hosted `n`-forms with walls) or
+  with the adjoint fiber term;
+- partially dry cells (a shore inside a cell: the face rule keeps
+  positivity and the lake at rest, not the sub-cell shoreline; the study's
+  wet/dry momentum switch lives in its driver);
+- moving equilibria (moving water, geostrophic balance), which involve the
+  kinetic energy and potential vorticity operators, and references for the
+  TRiSK operators (WENO `Q`, a reconstructed mass flux);
+- a ratio reference with infinite bounds is not limited (unlike a plain
+  mixing ratio, so the default keeps the rule's order); local ratio bounds
+  see one neighbour at a wall, so a monotone reference ratio counts as an
+  extremum next to it;
+- the single kernel pass for ratio references (their composition costs 2.0
+  times the plain apply; a fused path needs the carrier's face value in
+  the kernel without the local ratio clip of the mixing ratio), and exact
+  Jacobians through limiters that read a reference (the derivative of the
+  active branch);
+- the geometric carrier on block stencils is not measured; a moving
+  (time-dependent) Euler test is not in the study; the study's runs predate
+  the extrusion defaults of `EpsilonScale::Auto` and the Z weights ("WENO5"
+  in `FINDINGS.md` is Jiang–Shu with the domain-mean epsilon);
+- the multi-resolution weights of the block stencils are not scale
+  invariant (`tau / (beta + eps)` has degree 2), so on blocks only the
+  reference itself, not its ratio family, is exact; the centered
+  reconstructions of order 4 and 6 run on pencils only (block stencils
+  throw) and drop to the average of two cells within one or two cells of a
+  wall (symmetric stencils only; no one-sided closure).
+
+Other interior product items:
 
 - With velocity order 4 the product u^b α̂_b is averaged to fourth order,
   which caps WENO5 at fourth order asymptotically for k ≥ 2; velocity order
@@ -507,10 +734,13 @@ discontinuity and switch the weights off there.
 - The Lie derivative of a top-degree form, d i_X α, converges more slowly
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
-- The Jacobian of `LieDerivative` with WENO is the Picard linearization
-  (weights frozen). The exact Jacobian, with the derivative of the WENO
-  weights, is not implemented yet; it would give Newton's method quadratic
-  convergence in implicit WENO advection.
+- Exact Jacobians (`InteriorProduct::derivative_in_form`) cover the pencil
+  and block rules. Still Picard: face bounds and the mixing ratio (the
+  active-branch derivative of the limiter), the adjoint fiber term of
+  `LieDerivative` (`fiber = Adjoint` with a nonlinear scheme), and the
+  domain-mean epsilon, also the scale of Venkatakrishnan's block limiter
+  (its derivative is a dense rank-one term, which a matrix-free Jacobian
+  could add).
 
 - `LieDerivative::vector_field_jacobian()` (the frozen derivative in the
   vector field, for Lie–Poisson brackets) is not defined with a density or
@@ -577,6 +807,115 @@ discontinuity and switch the weights off there.
 Done when: WENO5 measures fifth order for every degree in
 `declib_interior_convergence` on grids up to 128 cells (64 in 3D).
 
+## Operators on forms and multi-forms
+
+- An operator from `NonlinearOperator::from_functions` without
+  linearizations is solved by Jacobian-free Newton–Krylov with `PCNONE`. A
+  stacked system of implicit Runge–Kutta stages could be preconditioned by
+  the stage-diagonal blocks of a per-stage linearization; no helper builds
+  that yet.
+- The form methods of an operator on one-component multi-forms act on views,
+  which carry no boundary data or exterior values; such operators that need
+  them override the form methods too.
+- `LinearOperator` and `MultiOperator` are one kind, but the free functions
+  on `MultiOpPtr` (`transpose`, `block_diag`, `identity` of a
+  `MultiFormSpace`, `apply_essential`) and the `MultiOpPtr` overloads of the
+  problems remain beside the `OpPtr` ones; they could fold into the `OpPtr`
+  versions once no caller needs the `MultiOpPtr` return type.
+- `NonlinearOperator::jacobian` still returns a `MultiOpPtr`; with the merge
+  it could return an `OpPtr` (a one-by-one block operator is a linear
+  operator on forms already).
+
+## Scalar nodes and composed functionals
+
+- The TRiSK energy pairings and the cross pairing are not scalar leaves yet.
+- Second derivatives of nonlinear operators (`LieDerivative` with WENO,
+  user `NonlinearOperator`s), of `abs`, `min`, `max`, `atan2` and powers of
+  two forms are not available: the Jacobian of a derivative graph through
+  them is approximate (those terms dropped). `NonlinearOperator` needs
+  second-derivative methods for them (differentiable-operators plan,
+  section E).
+- `NaryOperator` has no Python subclass adapter yet; Python reaches it
+  through the derivative graphs and scalar scaling only.
+- `tangent` and `adjoint` rebuild a Jacobian node's local Jacobian at every
+  application; caching it per point would save work for operators whose
+  Jacobian is costly to form.
+- `integral` takes scalar 0-forms and n-forms only; bundle-valued forms are
+  integrated component by component by the caller.
+- Each gradient builds the linearizer of the form graph afresh (as
+  `ComposedOperator::apply_jacobian_transpose` does); keeping one per
+  functional and kind would save its allocations in optimization loops.
+
+## Value-wise operations
+
+- Value-wise maps take the built-in functions only; a user functor on
+  values (`PointwiseMap::create` with `on_values`) and Python callables on
+  values are not offered yet.
+- `layout_identity` checks sizes, not geometry: two spaces of equal sizes
+  whose cells are numbered differently pass. A check that the cells
+  correspond (the dual face of each primal edge) would need the stag
+  layouts of both spaces.
+- The fixed-weight operator of a bilinear transpose (`transpose_left(B)
+  ->fix_right(w)`) assembles by coloring: its pattern comes from two
+  operators of B at positive probes, and one application per color fills
+  it. That is one application per color, not per column, but still several
+  dozen applications for a wedge; wedges could assemble it directly from
+  their stencils.
+- `fiber_map`, like `layout_identity`, checks the numbers of cells, not
+  that the two spaces number them alike.
+- `frozen_apply` has no Python binding (its coefficient forms are held by
+  reference), and its coefficients have no derivative even where one
+  exists: the transport of a frozen-weight interior product is bilinear in
+  the vector field and the transported form, so its derivative in the form
+  at frozen weights would give implicit Lie–Poisson schemes a Newton
+  linearization instead of a Picard one. Its copy records live in a
+  process-wide map keyed by the held form's address and are never removed.
+
+## Boundary data in graphs
+
+- Boundary data are not degrees of freedom: `with_exterior_values` and
+  `with_boundary_values` have no derivative in their data, so a graph whose
+  data depend on an argument has only an approximate Jacobian (data
+  frozen). Derivatives in boundary data (boundary optimization, radiation
+  conditions read from the state) need the data's effect on each operator
+  as a linear map with a matrix-free transpose (the boundary lift), part of
+  the derivatives in parameters of the differentiable-operators plan.
+- The TRiSK closures (`TriskWallClosure`, `TriskOpenBoundary`) are not
+  graph nodes yet: they write natural data that `d`, `TriskW` and `TriskQ`
+  read downstream. As nodes they become composites whose outputs are
+  coefficient forms (the Bernoulli gradient with the wall data, the wall
+  circulation tendency, with the open-edge PV flux), with per-wall
+  transposes. Wanted when a model uses them (the curl-form shallow water
+  plan of GEMINA-DEC).
+- `SkewLieDerivative` has no Python binding, so `impose_inflow` has no
+  Python mirror.
+
+## Safeguarded Anderson iteration
+
+- The work vectors (two per difference kept, plus five) are allocated at
+  every solve; a solver that runs once per time step would keep them.
+- No restart and a fixed depth: PETSc's Anderson restarts on stagnation
+  (`-snes_ngmres_restart_type difference`); the energy-conserving step of
+  GEMINA-DEC did not need it, other maps may.
+- A rejected mix keeps its differences in the history; dropping the oldest
+  ones after a rejection is untried.
+
+## Eigenvalue problems
+
+- `EigenSolver` refactors `A - σB` when the target or an operator
+  changes, and the primal route refactors at each of its (at most
+  `max_attempts`) solves, since every `EPS` builds its own `ST`; sharing one
+  factorization between them is untried.
+- Without MUMPS the default factorization (PETSc's LU, redundant on several
+  ranks) does not pivot and gathers the whole matrix on every rank: fine for
+  tests, not for large problems (`-st_pc_factor_mat_solver_type
+  superlu_dist` or an iterative `-st_ksp_type` with a tight tolerance are the
+  alternatives).
+- No Python access to the `EPS` (it would need slepc4py).
+- Only the nearest eigenvalues to a target; spectrum slicing (all
+  eigenvalues in an interval, `EPSKRYLOVSCHUR` with `-eps_interval`) and
+  polynomial or nonlinear eigenproblems are not wrapped.
+
 ## Checkpointing and plotting output
 
 `CheckpointFile` saves meshes and forms (single values and time series) to
@@ -600,13 +939,3 @@ reads the files in Python with h5py only. Left:
   and keep reading versions 1 and 2 (both repeat the plane), in C++ and in
   `declib.post`. Done when: new files
   have no repeated plane and old files still load.
-
-## Open questions for Chris
-
-- **`weno_epsilon` default.** It is 1 now. Changing it to 0.1 reduces the
-  WENO5 overshoot at a step from about 1% to about 0.3%, but WENO3 then
-  needs grids roughly twice as fine to reach third order. The
-  reconstruction study (`tools/studies/extrusion-reconstructions/FINDINGS.md`
-  sections 1.3 and 2) measured every weight rule at 1, 0.1 and a fixed
-  1e-40: WENO5-Z and Z+ do best with the fixed epsilon, WENO3 rules need the
-  scaled one. Step 9 of the plan proposes the defaults.

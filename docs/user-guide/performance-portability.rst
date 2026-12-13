@@ -23,11 +23,14 @@ apply that. It prints one line per run::
 
 Options: ``-dim`` (1, 2 or 3; PETSc option names ignore case, so the
 dimension is not ``-n``), ``-N`` cells per axis, ``-k`` form degree,
-``-order``, ``-scheme`` (``galerkin``, ``highorder`` or ``diagonal``),
-``-variant`` (``mass`` or ``cross`` for the Galerkin star), ``-geom``
+``-order``, ``-scheme`` (``galerkin``, ``highorder``, ``diagonal`` or
+``collocation``), ``-variant`` (``mass`` or ``cross`` for the Galerkin and
+collocation stars), ``-stencil`` (``averaged``, ``collocated`` or ``split``
+for the collocation star), ``-geom``
 (``rect`` for a rectilinear box, ``wavy`` for the smooth non-orthogonal map
-:math:`x = \xi + 0.05 \prod_a \sin(2\pi\xi_a)`), ``-periodic`` and
-``-reps``. Time a release build (``-DCMAKE_BUILD_TYPE=Release``).
+:math:`x = \xi + 0.05 \prod_a \sin(2\pi\xi_a)`), ``-periodic``,
+``-mf 1`` (``HodgeOptions::matrix_free``, with ghost layers ``order + 1``
+wide) and ``-reps``. Time a release build (``-DCMAKE_BUILD_TYPE=Release``).
 
 Galerkin (Whitney and MGD) stars on the host
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -41,11 +44,13 @@ the stars themselves):
   of 1D band matrices; only cells with natural data at walls are
   integrated.
 * On mapped grids, the cell integrals are sum-factorized axis by axis.
-* On one rank with the default ``inverse_solver``, the inverse of the mass
-  matrix (rectilinear grids without a material) and the cross pairing of
-  the cross-paired star (every geometry) are solved exactly, one 1D band
-  LU per grid line. Elsewhere, and whenever an ``inverse_solver`` option
-  is set, the solves are Krylov solves.
+* With the default ``inverse_solver``, the inverse of the mass matrix
+  (rectilinear grids without a material) and the cross pairing of the
+  cross-paired star (every geometry) are solved exactly, one 1D band LU
+  per grid line. Along an axis split between ranks, the ranks of each
+  grid line swap their pieces with one all-to-all before the line solves
+  and one after. Elsewhere, and whenever an ``inverse_solver`` option is
+  set, the solves are Krylov solves.
 
 Times on one core (Xeon, 2.1 GHz), straight primal 1-forms, before these
 paths and after; "inverse" is the star from the dual side, which solves
@@ -114,5 +119,195 @@ the CG solve on the tridiagonal Whitney matrix is a little faster). On
 mapped grids the inverse of the mass matrix is still a CG solve with
 Jacobi preconditioning.
 
-.. todo:: Add a table of tested backends, device timings and the
-   distributed tensor-product solves.
+Galerkin cell integrals as Kokkos kernels
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On mapped grids and with materials the sum-factorized cell integrals run
+in a Kokkos kernel (one team per cell). The metric and material factors
+are evaluated on the host per quadrature point, since geometries and
+materials are host callbacks, then copied to the kernel. Cells are
+coloured so that no two cells of a launch add to the same matrix row: the
+kernel needs no atomics, and writes the local matrix of a cell row by row.
+Only cells with natural data at walls (functions that are not dofs) are
+still integrated on the host, and only for those columns.
+
+``HodgeOptions::matrix_free`` (off by default, see :doc:`linear-operators`)
+keeps the factors per point and applies the mass matrix by the same
+sum-factorized integration instead of storing it. The assembled order-6
+mass matrix of 3D 1-forms holds about 3 300 nonzeros per row, so the
+matrix-free star builds much faster; but its application costs more flops
+than the sparse product, and its inverse is a CG solve on the matrix-free
+operator. Times for straight primal 1-forms on the ``wavy`` map, Release
+build (Xeon, 2.1 GHz), assembled / matrix-free:
+
+.. list-table:: Wavy map, 1 OpenMP thread / 4 OpenMP threads
+   :header-rows: 1
+
+   * - Star
+     - Threads
+     - Build
+     - Apply
+     - Inverse apply
+   * - 2D 128 x 128, order 6
+     - 1
+     - 3.9 s / 0.82 s
+     - 12 ms / 55 ms
+     - 0.46 s / 2.5 s
+   * - 2D 128 x 128, order 6
+     - 4
+     - 2.0 s / 0.68 s
+     - 3.6 ms / 30 ms
+     - 0.08 s / 1.3 s
+   * - 3D 16 x 16 x 16, order 4
+     - 1
+     - 4.7 s / 1.5 s
+     - 13 ms / 79 ms
+     - 0.51 s / 3.1 s
+   * - 3D 16 x 16 x 16, order 4
+     - 4
+     - 2.9 s / 1.5 s
+     - 3.1 ms / 36 ms
+     - 0.09 s / 1.5 s
+   * - 3D 16 x 16 x 16, order 6
+     - 1
+     - 27 s / 3.0 s
+     - 50 ms / 0.19-0.26 s
+     - 3.7 s / 21-25 s
+   * - 3D 16 x 16 x 16, order 6
+     - 4
+     - 13 s / 3.3 s
+     - 13 ms / 94 ms
+     - 1.2 s / 8.6 s
+
+Before the kernel (host loop, 1 thread) the 3D builds took 4.6 s (order 4)
+and 39 s (order 6) on the same machine. Building the assembled order-6
+matrix is limited by memory traffic (about 480 MB of COO entries at
+:math:`16^3`), so it gains from threads less than the flops suggest; the
+matrix-free build is dominated by the host evaluation of the metric
+factors and does not gain from threads. Pick ``matrix_free`` when memory
+is short or the star is applied only a few times per build (a geometry
+that changes every step); keep the default otherwise.
+
+Exact solves on several ranks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On a grid split between ranks, the exact tensor-product solves swap
+pencils along each split axis: the ranks of one grid line send each other
+their pieces (``MPI_Alltoallv`` in a communicator per grid line), solve
+whole lines for a share of the transverse points, and send the results
+back. Times on 4 ranks (one core each, Release build, straight primal
+1-forms), exact / Krylov (``-krylov 1``: CG or GMRES with Jacobi):
+
+.. list-table:: 4 MPI ranks
+   :header-rows: 1
+
+   * - Star
+     - Inverse build
+     - Inverse apply
+     - Apply
+   * - MGD Mass, order 4, 2D 128 x 128
+     - 1 ms / 37 ms
+     - 0.7 ms / 8.5 ms
+     -
+   * - MGD Mass, order 6, 2D 128 x 128
+     - 4 ms / 128 ms
+     - 1.3 ms / 36 ms
+     -
+   * - MGD Mass, order 4, 3D 24 x 24 x 24
+     - 2 ms / 422 ms
+     - 1.5 ms / 96 ms
+     -
+   * - MGD CrossPaired, order 4, 2D 128 x 128, wavy map
+     - 0.27 s / 0.42 s
+     - 21 ms / 26 ms
+     - 1.4 ms / 16 ms
+
+For the cross-paired star on the map, the forward direction solves with
+the cross pairing :math:`P` (exact), the inverse direction with the mass
+matrix of the map (CG with Jacobi either way).
+
+Collocation stars
+~~~~~~~~~~~~~~~~~
+
+The collocation star (:ref:`collocation-hodge-star`) is assembled from
+sparse pieces with global indices: :math:`G` (cochains to point values),
+the point stencil :math:`T` and the norms :math:`H`. It takes these paths:
+
+* :math:`M = G^T (H T) G` and the forward operator :math:`R = T G` are
+  applied as sparse products, never assembled (``assemble()`` builds
+  :math:`M` on request). In 3D the products hold 3 to 25 entries per row in
+  :math:`G` and 33 to 73 in :math:`H T`, against 77 to 1881 in :math:`M`.
+* The pieces are Kokkos matrices (``MATAIJKOKKOS``), so the products run
+  on the device of the build.
+* The positivity check of ``MetricStencil::Averaged`` bounds the scaled
+  row sums by those of :math:`|G|^T |H T| |G|` and, where that bound
+  exceeds 1, estimates the smallest eigenvalue by Lanczos on the products
+  (the same estimate as on the assembled matrix).
+* The solve with :math:`M` (the dual-sourced stars) is CG with Jacobi from
+  the diagonal of :math:`M`, computed from the factors.
+* A star and the Mass star it holds read the metric once, and stars built
+  for the same spaces, options and material share their pieces while one
+  of them is alive (the inverse of a star built next to it costs nothing to
+  build).
+
+Times on one core, the ``wavy`` map with periodic axes, before these paths
+and after (the forward star kept alive while its inverse is built, so the
+``Mass`` inverse shares its pieces; built alone it costs about the forward
+build):
+
+.. list-table:: Collocation stars, straight primal forms
+   :header-rows: 1
+
+   * - Star
+     - Build
+     - Apply
+     - Inverse build
+     - Inverse apply
+   * - 2D 128 x 128, 1-forms, ``CrossPaired``, order 4
+     - 0.35 s / 0.14 s
+     - 2.5 ms / 2.5 ms
+     - 0.33 s / 0.05 s
+     - 18.8 ms / 15.4 ms
+   * - 2D 128 x 128, 1-forms, ``CrossPaired``, order 6
+     - 1.18 s / 0.32 s
+     - 4.6 ms / 3.7 ms
+     - 1.24 s / 0.11 s
+     - 42.8 ms / 23.5 ms
+   * - 3D 24 x 24 x 24, 1-forms, ``CrossPaired``, order 4
+     - 1.19 s / 0.46 s
+     - 6.3 ms / 7.4 ms
+     - 1.22 s / 0.18 s
+     - 59.9 ms / 31.1 ms
+   * - 3D, 1-forms, ``CrossPaired``, order 6
+     - 4.98 s / 0.87 s
+     - 14.0 ms / 10.0 ms
+     - 6.07 s / 0.80 s
+     - 256 ms / 69 ms
+   * - 3D, 2-forms, ``CrossPaired``, order 4
+     - 9.89 s / 0.57 s
+     - 10.2 ms / 4.0 ms
+     - 10.4 s / 0.16 s
+     - 513 ms / 43 ms
+   * - 3D, 2-forms, ``CrossPaired``, order 6
+     - 146 s / 1.79 s
+     - 42.3 ms / 9.3 ms
+     - 147 s / 0.84 s
+     - 2.98 s / 0.10 s
+   * - 3D, 1-forms, ``Mass``, order 6
+     - 2.58 s / 0.91 s
+     - 11.9 ms / 2.2 ms
+     - 2.50 s / 0.002 s
+     - 195 ms / 53 ms
+   * - 3D, 2-forms, ``Mass``, order 6
+     - 75.4 s / 1.70 s
+     - 116 ms / 3.1 ms
+     - 74.6 s / 0.002 s
+     - 2.89 s / 0.09 s
+
+The forward ``CrossPaired`` star spends most of its time in the Chebyshev
+terms of the pairing solve (one product with :math:`\tilde S` per term
+along each dual axis, 12 to 34 terms); running them along grid lines, and
+on distributed axes with the pencil exchanges of the distributed tensor
+solves, is listed in ``TODO.md``.
+
+.. todo:: Add a table of tested backends and device timings.

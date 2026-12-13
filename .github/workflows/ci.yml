@@ -55,9 +55,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/petsc
-          key: petsc-${{ env.PETSC_VERSION }}-kokkos-hdf5-openmp-py${{ env.PYTHON_VERSION }}-${{ runner.os }}-v2
+          key: petsc-${{ env.PETSC_VERSION }}-kokkos-hdf5-slepc-openmp-py${{ env.PYTHON_VERSION }}-${{ runner.os }}-v3
 
-      - name: Build PETSc with Kokkos and petsc4py
+      - name: Build PETSc with Kokkos, SLEPc and petsc4py
         if: steps.petsc-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/petsc-src"
@@ -69,7 +69,7 @@ jobs:
             --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
             --with-debugging=0 COPTFLAGS=-O2 CXXOPTFLAGS=-O2 \
             --with-openmp=1 --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
-            --download-hdf5=1 \
+            --download-hdf5=1 --download-slepc=1 \
             --with-shared-libraries=1 --with-x=0 --with-petsc4py=1
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-ci all
           make PETSC_DIR="$PWD" PETSC_ARCH=arch-ci install
@@ -82,7 +82,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
             -DDECLIB_BUILD_PYTHON=ON -DPython_EXECUTABLE="$(which python)" \
-            -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe -DDECLIB_ENABLE_HDF5=ON
+            -DDECLIB_MPIEXEC_PREFLAGS=--oversubscribe -DDECLIB_ENABLE_HDF5=ON -DDECLIB_ENABLE_SLEPC=ON
 
       - name: Build
         run: cmake --build build -j

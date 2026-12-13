@@ -133,10 +133,11 @@ CrossPairing::CrossPairing(SpacePtr space, const HodgeOptions& options) : left_(
     const bool primal_left = left_->cells().complex == Complex::Primal;
     const SpacePtr& primal = primal_left ? left_ : right_;
     const SpacePtr& dual = primal_left ? right_ : left_;
-    const int k = primal->type().degree;
-    const int order = options.effective_order();
-    matrix_ = std::make_shared<const detail::CollocationPairing>(primal, dual, k, order, false);
-    transpose_ = std::make_shared<const detail::CollocationPairing>(dual, primal, k, order, false);
+    auto ops = detail::collocation_operators(primal, dual, options, nullptr, detail::CollocationOperators::Pairing);
+    if (ops->pairing_boundary().any) boundary_ = std::make_shared<const detail::GalerkinBoundary>(ops->pairing_boundary());
+    const std::string tag = std::to_string(options.effective_order());
+    matrix_ = std::make_shared<const detail::CollocationMatrix>(primal, dual, ops, false, "colloc" + tag + "_cross");
+    transpose_ = std::make_shared<const detail::CollocationMatrix>(dual, primal, ops, true, "colloc" + tag + "_crossT");
     signs_ = TopologicalPairing::signs(*left_);
 }
 

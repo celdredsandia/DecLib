@@ -23,12 +23,18 @@ machines with fewer cores.
    the Jacobian and approximate Jacobian, ``apply_jacobian``,
    ``apply_jacobian_transpose`` and a Taylor test of exact Jacobians. It runs
    over every operator: d, stars, mass, Laplacians, codifferentials, the
-   algebra, covariant d, Krylov inverses, trace, projections, boundary stars
-   and d, proxies, both cup products and the straight × twisted products
-   (either order) frozen on either side, every interior
+   algebra, covariant d, Krylov inverses, the matrix-free Galerkin star,
+   trace, projections, boundary stars and d, proxies, both cup products, the straight × twisted products
+   (either order) and the Whitney product of twisted forms frozen on either
+   side, the TRiSK R and W (both weights), Phi and the mass flux frozen on
+   either side and the kinetic energy (diagonal and Galerkin stars), the
+   TRiSK Q frozen on the flux, linearized in the potential vorticity, its
+   APVM velocity derivative and its (approximate) Jacobian for every edge
+   reconstruction and wall rule, every interior
    product scheme frozen on either side and linearized, the limited
    (positive and mixing-ratio) linearizations, the block-stencil schemes
-   (periodic, with walls and on a curved map), and the Lie
+   (periodic, with walls and on a curved map), the interior products and
+   Lie derivatives with a reference state, and the Lie
    derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
    periodic and bounded grids. It also checks that the frozen interior
    product transposes without its cached matrix, that ``assemble_into``
@@ -196,13 +202,65 @@ machines with fewer cores.
    :math:`d`; dual-hosted Poisson rates on the bounded layouts and maps;
    and the block form of the metric-side Poisson operator equal to the
    finite element system of the mass matrices.
+``test_mgd_fast_paths.cpp``
+   The fast paths of the Galerkin stars: the Kronecker-product rows on
+   rectilinear grids against the cell loop (orders 2, 4, 6, 1D to 3D,
+   periodic and bounded); the exact tensor-product solves against the
+   Krylov solves (1D to 3D) and the 1D band factor solves; the solves on
+   grids split between ranks against the Kronecker matrix assembled with
+   global indices (random banded factors, periodic and bounded, unequal
+   cell counts); whether the solves need messages; and the matrix-free star (``HodgeOptions::matrix_free``) against
+   the assembled one (forward, transpose, ``assemble()`` and the inverse,
+   orders 2, 4 and 6, both hosts, every degree, rectilinear boxes, a
+   periodic map and the annulus with a material), with its ``TypeError``
+   cases (ghost layers too narrow, other schemes).
+``test_mgd_boundary.cpp``
+   The boundary star of the Galerkin scheme in the MGD basis: the degree-1
+   basis against the Whitney boundary star entry by entry (2D and 3D, every
+   degree); symmetric, positive, ``apply`` equal to ``assemble``, the
+   transpose and :math:`\star_\partial\star_\partial = \pm 1` at orders 4
+   and 6 on a bent map with walls and a box periodic along one axis; the
+   perimeter (exact) and the boundary energy of a smooth function on
+   curved sides and the face energies of the unit cube in every degree
+   converging at order 4 and 6; and the ``TypeError`` cases.
+``test_collocation_boundary.cpp``
+   The boundary star of the collocation scheme: equal to the ``Sbp``
+   boundary star entry by entry without cross terms (rectilinear grids and
+   orthogonal maps with walls, both uniform layouts, orders 4 and 6, 2D and
+   3D, every degree); on a bent map with walls, for every metric stencil,
+   symmetric, ``apply`` equal to ``assemble``, positive,
+   the transpose, and :math:`\star_\partial\star_\partial = \pm 1`; the
+   perimeter and the boundary energy of a smooth function converging to
+   their Gauss quadratures at the order (both layouts, orders 4 and 6).
+``test_collocation_metric.cpp``
+   The metric stencils and tensor materials of the collocation star:
+   ``MetricStencil::Collocated`` and ``MetricStencil::Split`` with
+   :math:`\star\star = \pm 1`, the transpose, the cross pairing turning the
+   star into the mass matrix (symmetric, positive), ``mass()`` against the
+   ``Mass`` star and a matrix different from ``Averaged`` with two or more
+   components, on the perturbed map with periodic axes and with walls (1D–3D,
+   both mappings and orientations); positive mass matrices (Lanczos estimate)
+   and :math:`\star\star = \pm 1` on the strong shear where ``Averaged`` is
+   refused; the rates of all three stencils for 2D 1-forms in both directions
+   (periodic at the order, walls at 2 and 3) and of :math:`(\Delta + 1)u = f`;
+   every stencil and both variants with the pulled-back tensor of an affine
+   map equal to the star of its image (periodic and walls, both orientations
+   and readings); smooth full and diagonal tensors at the order; the factored
+   mass matrix (``mass_apply``, its transpose, with and without the row signs,
+   and its diagonal) equal to the assembled one for every stencil and degree,
+   periodic and with walls. A disabled
+   test (``CollocationMetric.DISABLED_Rates3D``, run with
+   ``--gtest_also_run_disabled_tests``) prints the 3D rates of the docs, and
+   another (``CollocationMetric.DISABLED_CompareWithMgd``) the comparison
+   with the MGD cross-paired star on the theory page (error, rate, entries
+   per row, build and apply times).
 ``test_collocation_star.cpp``
    The collocation star (``HodgeScheme::Collocation``) of orders 4 and 6 on
-   periodic grids: the option defaults and names; the type errors (orders,
-   ``sparse_from`` dual, ``MetricStencil::Collocated``, tensor materials,
-   non-periodic axes, too few cells, the stencil width, barycentric dual
-   vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
-   other options, the boundary star); the ``Mass`` variant equal to
+   periodic grids and with walls: the option defaults and names; the type
+   errors (orders, ``sparse_from`` dual, a tensor material on 0-forms,
+   the shifted layouts, too few cells on periodic and
+   bounded axes (10, 14, 19), barycentric dual vertices, ``assemble()`` of the cross-paired star, ``CrossPairing`` with
+   other options, the boundary star on a short axis); the ``Mass`` variant equal to
    ``HighOrderVariant::Sbp`` entry by entry on rectilinear grids and on an
    orthogonal periodic map (1D–3D, both mappings and orientations, every
    degree); for both variants :math:`\star\star = \pm 1` and the
@@ -224,8 +282,24 @@ machines with fewer cores.
    the Hodge Laplacian of every degree and of :math:`(\Delta + 1)u = f`
    solved matrix free, with the cross-paired stars at the order on both
    complexes and the ``Mass`` variant at the order on primal-hosted forms
-   and 2 on dual-hosted ones. The Python tests add the Maxwell eigenvalues
-   of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the order.
+   and 2 on dual-hosted ones. With walls: the shipped wall tables (positive
+   norms; interpolations adjoint in the norms with a norm-weighted block of
+   norm 1; polynomial degrees of :math:`S`, :math:`\tilde S` and both
+   interpolations, ``order - 1`` inside and ``order / 2 - 1`` at the walls;
+   the summation-by-parts identity of the pairing; the Chebyshev
+   polynomial of :math:`\tilde S` and its transpose reaching round-off);
+   ``Mass`` equal to ``Sbp`` on rectilinear boxes and an orthogonal map
+   that keeps the walls, both layouts; the identities above on rectilinear
+   boxes and the perturbed unit cube (1D–3D), with the natural data the
+   star writes on faces, edges and corners, :math:`\star\star = \pm 1`
+   from the primal side and the same pairing from the dual side; the
+   pairing commuting with :math:`d` for dual forms without natural data;
+   the rates of the star in both directions and of its natural data (2 and
+   3); the corner data of ``set_boundary_values(..., options)`` against
+   zero corners; Neumann Helmholtz problems of 0-forms (3 and 4) and
+   1-forms (2 and 3) in 1D and 2D. The Python tests add the Maxwell
+   eigenvalues of :math:`d^T M_2 d\,u = \lambda M_1 u` in 2D at the
+   order, a bounded box and a 1D rate with walls.
 ``test_discrete_geometric_star.cpp``
    The discrete geometric Hodge star: it builds on non-orthogonal maps; the
    patch test (a uniform field's de Rham map is mapped exactly to the de
@@ -288,13 +362,20 @@ machines with fewer cores.
    both mappings and orientations, every degree and every grid kind
    (periodic and the four bounded layouts, with inflow data), with a smooth
    switch and velocity order 4, a face bound, and mixing ratios; every
-   weight rule (Jiang–Shu, mapped, Z, Z+, with the domain-mean or a fixed
+   weight rule (Jiang–Shu, Z, Z+, with the domain-mean or a fixed
    epsilon) reproduces quadratics (order 5) and linear forms (order 3) with
    inflow data on every bounded layout in 1D–3D, is scale invariant with
    the domain-mean epsilon, and converges at order on periodic data; the
    linear and nonlinear operator contracts of the linearizations and Lie
    derivatives of every rule; names, stencil widths, and the errors for
-   unsupported orders, parameters, block stencils and narrow halos.
+   unsupported orders, parameters, block stencils and narrow halos; the
+   defaults (Z weights, ``EpsilonScale::Auto``):
+   :cpp:func:`declib::resolved_epsilon_scale` for every family, order and
+   stencil, names that show the epsilon only where it differs from the
+   automatic one, the automatic scale giving bit-identical results to the
+   scale it stands for, the presets keeping Jiang and Shu's weights, and
+   THINC-BVD refused after an order-5 or order-6 rule on the domain-mean
+   epsilon without the MP clip.
 ``test_teno.cpp``
    TENO5, TENO6, TENO8 (sharp, smooth and adaptive cutoffs) and WENO-CU6:
    they reproduce quadratics with inflow data on every bounded layout in
@@ -305,6 +386,141 @@ machines with fewer cores.
    nonlinear operator contracts of their linearizations and Lie
    derivatives, and of the centered scheme at velocity order 6; names,
    stencil widths, and the errors for unsupported orders and options.
+``test_well_balanced.cpp``
+   Reference states of the extrusion reconstructions
+   (:cpp:struct:`declib::ReferenceState`): a null reference changes nothing;
+   at :math:`\alpha_{\mathrm{ref}} + c\mu` every rule (upwind, WENO3, WENO5,
+   WENO5-Z, TENO6, block WENO5) gives the centered interior product, with
+   inflow data of the same family, in 1D–3D on both mappings and
+   orientations and every grid kind; the response to a perturbation
+   :math:`\delta p` is :math:`\delta` times that to :math:`p`; a smooth
+   deviation over a random reference converges at orders 3 and 5;
+   linearization plus lift equals the action, the derivative in the vector
+   field applied to it gives the action, and both keep the linear contract;
+   the Lie derivative at the reference is the centered one, with
+   :math:`d L = L d`, :math:`L f = i\, df` and conservation; its Jacobian is
+   the linear part (exact for centered and upwind), follows a changed
+   reference and keeps the nonlinear contract; and the construction errors.
+   Ratio references and supplied faces: :math:`(\sigma_{\mathrm{ref}} + c)\rho`
+   is transported as :math:`\sigma_{\mathrm{ref},f} + c` times the scheme's
+   flux of the carrier (every rule, 1D–3D, with inflow data; blocks at
+   :math:`c = 0`); supplied face values equal to the centered ones give the
+   centered-face operator, and arbitrary ones scale the transport of the
+   unit density or of the carrier; linearization plus lift, the derivative
+   in the vector field, a changed reference and carrier, the contracts, the
+   Lie derivative as :math:`d\, i_X` with conservation; the construction
+   errors; and GEMINA-DEC's three thermal lakes at rest in the collocated
+   Lie–Poisson form, balanced to round-off with the documented reference
+   (and not without it). Centered reference faces of order 2, 4 and 6
+   (``ReferenceState::face_order``): a WENO5 deviation moving over a smooth
+   offset or ratio reference converges at 2, 4.5 and 5 (rates printed), and
+   the construction errors (unsupported orders, narrow halos, an order with
+   supplied faces).
+``test_reference_limiters.cpp``
+   Limiters with a reference state: where the limiter does not act (a deep
+   lake, wide global ratio bounds) the limited operator equals the
+   composition of the unlimited reference to round-off, at velocity orders
+   2 and 4 (product correction included); a wave running toward a dry
+   island keeps a nonnegative depth over SSP-RK3 runs in 1D and 2D with
+   ``FaceBound::Positive`` and the reference :math:`-b` (upwind, WENO3,
+   WENO5), and goes negative without the bound; the face depths of a lake at
+   rest are :math:`\eta - b_f` where the stencil is wet and zero behind dry
+   cells (hydrostatic reconstruction); a bounded ratio reference keeps the
+   carrier nonnegative and the ratio in its bounds on a near-vacuum carrier
+   under every ``RatioBounds`` (the unbounded one does not); a ratio
+   reference at rest stays exact under every ``RatioBounds`` for a monotone
+   reference ratio away from walls, under global bounds only at extrema
+   (local and relaxed differences printed); the frozen linearizations
+   (derivative in the vector field reproducing the action, its exact
+   transpose, linearization plus lift, assembly and transposes); and the
+   construction errors (degrees other than :math:`n`, cut cells).
+   ``test_contract.cpp`` (``Contract.ReferenceStates``) holds the operator
+   contracts of these limiters, with centered and supplied faces.
+``test_block_reference_limiters.cpp``
+   The same limiters on block stencils (MR-WENO3/5, the limited linear
+   block and upwind on ``Block``, WENO5 on ``Directional`` and ``Sector``,
+   2D): the composition where they do not act (velocity orders 2 and 4),
+   nonnegative depths around a dry island with the bound (negative without),
+   ratio bounds kept on a near-vacuum carrier under every ``RatioBounds``
+   (left without), a ratio reference at rest kept under global bounds, and
+   the frozen linearizations on a bounded grid.
+``test_mapped_references.cpp``
+   The geometric carrier (``ExtrusionOptions::geometric_carrier``) and
+   reference states on mapped grids: on rectilinear grids the carrier
+   changes no bit; on a perturbed periodic map, its degree-1 interpolant and
+   a terrain-following box with walls (1D to 3D, both grid mappings) a
+   uniform density under a divergence-free flux :math:`d\psi` is steady to
+   round-off for nine rules with and without the positive bound (the
+   reference path loses it); a vector velocity carries the physical flux;
+   supplied, centered and limited offset references at
+   :math:`\alpha_{\mathrm{ref}} + c` give :math:`(r_f + c)` times the
+   physical flux; a stable atmosphere at rest over a mountain on the
+   terrain-following grid is balanced to round-off by secant faces with and
+   without the carrier (not without them); and the construction errors.
+   ``test_contract.cpp`` (``Contract.GeometricCarrier``) holds the operator
+   contracts with the carrier.
+``test_reference_jacobians.cpp``
+   Offset references in one kernel pass (``ReferenceState::single_pass``)
+   against the two-pass composition: ``apply``, the linearization and its
+   lift and transpose, the derivative in :math:`X` (matrix-free, transposed
+   and assembled), ``fix_right`` and the exact Jacobian agree to
+   :math:`10^{-12}` for nine rules, velocity orders 2 and 4, centered faces
+   of order 2 and 4 and supplied faces, forms of every degree in 1D to 3D on
+   periodic and bounded grids (both grid mappings and orientations; the
+   combinations outside the single pass use the composition on both sides),
+   and on a perturbed and a terrain-following map with the geometric
+   carrier, flux and vector velocities. Exact Jacobians with a reference
+   against Richardson-extrapolated central differences (offset references
+   in one and two passes, supplied faces, ratio references with an
+   unbounded mixing ratio, mapped grids), the Lie derivative's Taylor test
+   with offset references of degree 1 and 2 and a ratio reference, and the
+   limiters that read a reference keeping the Picard Jacobian.
+``test_centered_orders.cpp``
+   Centered reconstructions of order 4 and 6
+   (``ExtrusionOptions::centered_order``): the face weights
+   :math:`(-1, 7, 7, -1)/12` and :math:`(1, -8, 37, 37, -8, 1)/60` on a
+   periodic grid, rates of 4 and 6 on smooth periodic data in 1D and 2D for
+   every degree (printed), at least second order with walls on every
+   bounded layout (printed), names, stencil widths and the construction
+   errors (other orders, other reconstructions, block stencils, narrow
+   halos). Their frozen operators are in ``Contract.InteriorProducts``.
+``test_adaptive_order.cpp``
+   The adaptive-order family (WENO-AO(5,3), CWENO-Z) and WENO7 with every
+   weight rule: they reproduce the polynomials of their candidates
+   (quadratics, cubics) with inflow data on every bounded layout in 1D–3D,
+   are scale invariant with the domain-mean epsilon, the order-5 schemes
+   converge at 5 and the order-7 ones at 6 on periodic data with velocity
+   order 6 (WENO7 at 7 with a constant velocity); the multi-resolution
+   indicators of block stencils keep order 5 on 1D 0-forms; the linear and nonlinear operator
+   contracts of their linearizations and Lie derivatives; names, stencil
+   widths, and the errors for unsupported orders and options (TENO7 and
+   foreign weights included).
+``test_slope_limiters.cpp``
+   The limited reconstructions on pencils (the TVD limited linear
+   reconstruction with the monotonized central, Koren and superbee
+   limiters, MP5, PPM, and the MP clip after the WENO, TENO and
+   adaptive-order families): they reproduce lines with inflow data on every
+   bounded layout in 1D–3D (one-sided slopes at walls, the WENO5 fallback
+   of MP5 and PPM), converge at 2 (TVD, 2-norm), 5 (MP5, MP clip), 6 (TENO6
+   with the clip) and 4 (PPM) on periodic data, keep the cell averages of an
+   advected step in range to round-off (TVD) or within a bound per scheme
+   (MP5, PPM, MP clip), keep positivity and mixing-ratio bounds under
+   SSP-RK3 with ``FaceBound::Positive`` and ``MixingRatio``; the frozen
+   linearization applied to the form gives the operator; the linear and
+   nonlinear operator contracts on every grid kind; names, stencil widths
+   and the errors for unsupported options and stencils.
+``test_bvd.cpp``
+   THINC-BVD after the WENO, TENO, adaptive-order and limited
+   reconstructions: lines stay exact with inflow data on every bounded
+   layout in 1D–3D (THINC is never picked where the rule is exact, the
+   rule stands next to walls and on irregular cells), the base orders hold
+   on smooth periodic data (3, 5, 6, 2 in the 2-norm, 4), an advected step
+   is sharper than with the base alone with the overshoot bound of each
+   base, positivity and mixing-ratio bounds hold under SSP-RK3, the frozen
+   linearization reproduces the operator (also on steps, where THINC is
+   picked), the linear and nonlinear contracts on every grid kind, names,
+   stencil widths and the errors for unsupported rules, stencils and
+   halos.
 ``test_block_stencils.cpp``
    Block stencils of the extrusion interior product
    (:cpp:enumerator:`declib::ExtrusionStencil::Block`): the least-squares
@@ -320,7 +536,92 @@ machines with fewer cores.
    (:cpp:enumerator:`declib::ExtrusionStencil::Directional`) at the orders
    of the blocks, and every stencil keeping face values near the range of
    the upwind values for a square advected diagonally; and the
-   ``TypeError`` cases.
+   ``TypeError`` cases (the face bounds and smooth switches build).
+``test_block_limiters.cpp``
+   Face bounds, mixing ratios and smooth upwind switches on the block and
+   directional stencils: SSPRK3 runs of a 2D near-vacuum step keep the
+   densities nonnegative with ``FaceBound::Positive`` (velocity orders 2,
+   4 and 6) and the entropy bounds of a carried ratio with every
+   ``RatioBounds``, where the unlimited blocks break them; a uniform ratio
+   transported exactly (local and relaxed bounds; global bounds on the
+   directional stencil, the multi-resolution weights not being scale
+   invariant, which a test records); the unclipped mixing ratio equal to
+   the form's own reconstruction; the carrier transported as its own
+   mixing ratio getting the carrier's fluxes next to vacuum (pencils,
+   blocks, directional; velocity orders 2 and 4); the frozen linearizations in the form and
+   the vector field against the action, their matrices and transposes; and
+   smooth switches keeping the orders (WENO3 above 2.6, WENO5 above 4.4 for
+   a velocity changing sign), smooth in the velocity at :math:`u = 0`, with
+   their linearizations and the Lie derivative's contracts.
+``test_block_weights.cpp``
+   Weight rules on the block stencils (``Block``, ``Directional`` and
+   ``Sector``): names, stencil widths and the rules that throw (Z+
+   weights, orders other than 3 and 5, TENO above order 5, the MP clip,
+   the adaptive cutoff, the adaptive-order family); the Jiang-Shu family
+   equal to the WENO3 and WENO5 presets; Z and TENO above order 4.4 on
+   periodic grids in 1D and 2D (WENO3-Z above 2.6) and above 2.5 for the
+   Lie derivative on an open box with inflow data; homogeneity of degree 1
+   in the form with the fixed epsilon (factors :math:`10^{-6}` to
+   :math:`10^5`); a uniform ratio under global ratio bounds near vacuum;
+   the frozen linearizations against the action in 1D to 3D, periodic and
+   bounded, with the contracts of the linearizations and of the Lie
+   derivative; face values near the upwind range for a square; and the
+   sector candidates converging in 3D.
+``test_limited_blocks.cpp``
+   The limited linear reconstruction on blocks
+   (:cpp:enum:`declib::BlockLimiter`: Barth-Jespersen): names and validation (no directional or sector candidates, no MP5
+   or PPM on blocks, the pencil and block limiter options each on their own
+   stencil); linear data reproduced on open boxes with inflow data in 1D
+   to 3D; second order on smooth data (above 1.8 in the 2-norm, 1D and 2D);
+   face values of a square inside the upwind range in 2D and 3D; homogeneity of degree 1
+   and a uniform ratio under global ratio bounds near vacuum; the frozen
+   linearizations against the action in 1D to 3D, periodic and bounded,
+   velocity orders 2 and 4, with the contracts of the linearizations and of
+   the Lie derivative.
+``test_exact_jacobians.cpp``
+   Exact Jacobians of the extrusion reconstructions in the form
+   (:cpp:func:`declib::InteriorProduct::derivative_in_form`): which schemes
+   are differentiable
+   (:cpp:func:`declib::InteriorScheme::is_differentiable_in_form`); the
+   derivative of every differentiable pencil rule against
+   Richardson-extrapolated central differences (to :math:`10^{-7}`) in 1D to
+   3D, periodic and bounded with irregular wall cells, straight and twisted
+   forms of every degree, velocity orders 2 to 6, smooth upwind switches and
+   a reference state; Euler's identity :math:`J(\alpha)\alpha = i_X\alpha`
+   for the scale-invariant rules, also the piecewise-smooth ones (derivative
+   of the active branch); the contract of the composed Lie derivative with
+   its Taylor test (Jiang-Shu weights of orders 3 and 5, whose derivative
+   has no kinks), periodic and bounded; and the errors (face bounds, mixing ratios).
+``test_exact_jacobians_blocks.cpp``
+   Exact Jacobians on block stencils (``Block``, ``Directional``,
+   ``Sector``): which block schemes are differentiable (the block limiters
+   are not); the derivative of every differentiable block rule (multi-resolution
+   WENO3/WENO5 with Jiang-Shu and Z weights, smooth TENO5) against
+   Richardson-extrapolated central differences (to :math:`10^{-7}`) in 1D to
+   3D, periodic and bounded; velocity order 4 (product terms), smooth upwind
+   switches and inflow data; physical indicators on a smooth map (the
+   epsilon floor differentiated); the Barth-Jespersen limiter against
+   central differences (active branch);
+   Euler's identity :math:`J(\alpha)\alpha = i_X\alpha` for the
+   scale-invariant rules, sharp TENO and the limiters; the derivative's
+   operator contract and the composed Lie derivative's Taylor test
+   (directional Jiang-Shu weights); and the errors.
+``test_indicator_space.cpp``
+   :cpp:enum:`declib::IndicatorSpace` on mapped geometries: names and the
+   default (physical indicators on degree-1 vertex grids only, the
+   reference ones on analytic maps, no effect on rectilinear grids, for
+   pencil, block and directional stencils); physical indicators keeping the
+   orders on the smooth perturbed map (WENO5 above 4 on every stencil,
+   TENO6 within 0.1 of the reference indicators); the frozen
+   linearizations reproducing the action and their contracts, periodic and
+   with walls, for WENO5, WENO5-Z with the MP clip, TENO6 and the block
+   stencils, and the Lie derivative's contract; on a jittered vertex grid
+   the weights of the physical indicators staying nearer the linear ones
+   (less than half the distance of the reference indicators'); a uniform
+   physical state on a degree-2 map getting the linear weights (WENO5,
+   WENO5-Z and TENO6 with a fixed tiny epsilon, block, directional; within
+   1e-9); and the limited, MP5 and PPM reconstructions reading the
+   reference densities whatever the indicator space.
 ``test_curvilinear_extrusion.cpp``
    The extrusion interior product and the Lie derivative on structured
    mapped geometries (run on the reference grid): the identity map gives
@@ -451,6 +752,32 @@ machines with fewer cores.
    following later changes of :math:`x`, partial derivatives of every binary
    operation against central differences); ``diagonal()``; and type errors
    for other degrees, boundary spaces and mismatched types.
+``test_valuewise.cpp``
+   Value-wise maps: every function and operation against the scalar
+   function of the coefficients on every degree 0–n, 1D–3D, both
+   orientations, agreeing with the pointwise maps on 0-forms; the nonlinear
+   operator contract of the maps and the partial derivatives of binary
+   ones; fused chains on 1- and 2-forms against unfused ones (values,
+   Jacobian blocks, multi-operator contract), bilinear structure of
+   products, linear chains of those degrees left unfused; n-form
+   expressions mixing pointwise and value-wise chains; tangent and
+   adjoint graphs (and tangents of tangents) of every function against
+   the composed sweeps, with Taylor tests; type errors. The layout
+   identity between dual faces and primal edges (exact copy, linear
+   contract both ways, as a node, mismatched layouts refused). Bilinear
+   transposes of a wedge in either argument (the coefficient identity
+   :math:`\langle T(b, w), a\rangle = \langle w, B(a, b)\rangle`, the contract of their
+   fixed-argument operators, :math:`L(x)^T D L(x) a` as a graph with its
+   tangent and adjoint graphs) and the refusal of an operator that is not
+   linear in the transposed argument. Fiber maps in 2D and 3D (the sum,
+   copy and rotation of momentum components against the coefficients, the
+   copy as the sum's transpose, the linear contract, a kinetic energy
+   graph, wrong sizes and cells refused). ``frozen_apply`` of an interior
+   product's derivative in the vector field and of its pairing adjoint on
+   the same held forms (against the operators built at the point, following
+   new coefficients, no exact Jacobian, the approximate one in the applied
+   argument), and following fresh views of one work vector and of another
+   vector as a nonlinear solver hands them over (on several ranks too).
 ``test_composed.cpp``
    Operator expressions and composed operators: application against the
    hand composition; the structure analysis (constant, linear, affine,
@@ -463,7 +790,50 @@ machines with fewer cores.
    ``InteriorProduct::linearization``; frozen nodes; partial derivatives of
    two arguments, one reverse sweep for both, zero partials and Jacobians
    following the point; the Lie derivative's Jacobian against its terms and
-   :math:`d L_X = L_X d`; and the type errors.
+   :math:`d L_X = L_X d`; fused chains of linear combinations of 0- and
+   2-forms on an annulus against the sums one vector at a time; and the type errors.
+``test_composed_functional.cpp``
+   Scalar expressions and composed functionals: ``pair``, ``inner``,
+   ``integral`` (of 0- and :math:`n`-forms), ``sum_of``, ``max_of`` and
+   ``min_of`` against the pairings and coefficient sums on periodic and
+   bounded grids (extended dual cells left out); for every degree and
+   orientation in 1D–3D with both grid mappings, periodic and bounded, the
+   gradient of :math:`\tfrac12 (u, u)` against :math:`M u`, a Taylor test, and
+   the integral of the de Rham map of 1 against the volume; Taylor tests of gradients
+   through exterior derivatives, pointwise chains and scalar functions; the
+   gradient of :math:`\tfrac12 (u, u)` against :math:`M u` and against the
+   coefficient covector; several arguments with shared leaves, null gradient
+   entries and unread arguments; unit subgradients of extrema; frozen nodes
+   with ``Linearization::Approximate``; constant functionals and type errors;
+   and the pointer interfaces of composed operators with several outputs
+   (``apply``, ``apply_jacobian_transpose``, ``apply_and_pullback``).
+``test_graph_derivatives.cpp``
+   Derivative graphs: the composed operators of ``tangent`` and ``adjoint``
+   against ``apply_jacobian`` and ``apply_jacobian_transpose`` for every node
+   kind (built-in functions, arithmetic, binary pointwise operations, wedge
+   products, interior products, shared nodes) in 1D–3D with both grid
+   mappings, periodic and bounded; adjoints with respect to parameters, leaves
+   that are not read and type errors; WENO and frozen nodes with
+   ``Linearization::Approximate``; Taylor tests of the Jacobians of tangent
+   and adjoint graphs of exact nodes, and approximate-only Jacobians through
+   Jacobian nodes; the Hessian of a functional (the Jacobian of its covector
+   expression) symmetric and passing the Taylor test; gradient expressions of
+   every scalar node against ``gradient``; scalars scaling forms (values,
+   contract, Taylor test, structure); and a user ``NaryOperator`` (structure,
+   contract, sweeps, type errors).
+``test_boundary_nodes.cpp``
+   Boundary data as graph nodes: ``with_exterior_values`` feeding an upwind
+   Lie derivative (values against the operator applied to a form with the
+   data, Jacobian the operator's, contract, and no exact Jacobian when the
+   data depend on an argument) in 1D–3D; ``with_boundary_values`` and
+   ``with_natural_values`` feeding the dual exterior derivative for every
+   degree, 1D–3D and both mappings (values, structure, contract, zero second
+   derivative); ``with_essential_values`` against :math:`P x + (I - P) g` and
+   ``set_essential_values`` (block contract of the Jacobian); strong inflow
+   as a node against ``impose_inflow`` with its ``diag(1 - m)`` derivative;
+   ``boundary_pair`` and ``boundary_inner`` against the boundary pairings in
+   2D and 3D with gradient Taylor tests; and a ``NaryOperator`` linear in all
+   inputs (structure, second derivatives); type errors throughout.
 ``test_multi.cpp``
    Multi-form spaces and block operators: components as zero-copy views of
    the monolithic vector (writes in both directions, cached norms and ghost
@@ -479,8 +849,14 @@ machines with fewer cores.
    blocks against the single-output partials, one forward and one reverse
    sweep against the blocks, a Taylor test, Jacobians following the point,
    approximate WENO Jacobians, ``as_multi_linear`` against the block
-   algebra in 1D–3D); and ``BilinearOperator::jacobian`` and
-   ``approximate_jacobian`` for wedges and interior products.
+   algebra in 1D–3D); ``BilinearOperator::jacobian`` and
+   ``approximate_jacobian`` for wedges and interior products; and
+   ``LinearOperator`` and ``MultiOperator`` as one kind: an operator on
+   forms on one-component multi-forms and as its own only block, a
+   one-by-one block operator on forms through an ``OpPtr``, a block
+   operator with no single domain, ``MultiOperator::from``, mixed sums and
+   products through the ``OpPtr`` algebra, the inverse of a one-by-one
+   block operator, and the shape errors.
 ``test_natural_conditions.cpp``
    Boundary data of the Hodge Laplacian declared on spaces: validation of
    ``with_natural`` and of ``EssentialCondition::codifferential_value``
@@ -525,7 +901,25 @@ machines with fewer cores.
    (one outer iteration, agreement with the eliminated system and with a
    monolithic solve) in 1D–3D and both mappings; identity and diagonal
    problems solved without a ``KSP``; the matrix following a frozen form;
-   linear and affine composed operators; and divergence and type errors.
+   linear and affine composed operators; divergence and type errors; and
+   a block operator passed as an ``OpPtr`` (equal to the ``MultiOpPtr``
+   solve) and a one-by-one block operator with a form right-hand side and
+   preconditioner (equal to the plain solve), with the shape errors.
+``test_eigen_solver.cpp``
+   Eigenvalue problems (skipped without SLEPc, except the checks of the
+   problems): exact discrete spectra of the 0-form Laplacian
+   :math:`(d^T W_1 d, W_0)` with zero boundary values in 1D–3D (twofold and
+   threefold eigenvalues completed), on the periodic square (asking for two
+   gives the zero mode and all four copies of the next eigenvalue) and with
+   free ends in 1D; every pair's residual, :math:`B`-orthonormality and zero
+   essential values; the non-symmetric standard problem
+   :math:`W_0^{-1} d^T W_1 d` (refused as Hermitian, same spectrum as
+   non-Hermitian); complex eigenvalues :math:`\pm i` of
+   :math:`[0, G; -G, 0]` with the residual of the complex eigenvector; the
+   mixed pencil of 2-forms in 2D (essential flux and periodic) against the
+   exact spectrum and the primal pencil, with the flux part of the mixed
+   eigenvectors; a target inside the spectrum; and the errors (non-square
+   :math:`A`, :math:`B` on other spaces or all null, more pairs than values).
    Nonlinear problems and solvers: Newton for :math:`-\Delta u + u^3 = f`
    with essential conditions converges quadratically (residual history) in
    the exact, matrix-free exact and finite-difference modes, 1D–3D, both
@@ -620,6 +1014,94 @@ machines with fewer cores.
    product on the dual complex with its trace boundary values, on every
    bounded layout in 2D and 3D with random boundary data (box edges and
    vertices included).
+``test_whitney_cup.cpp``
+   Products of two twisted forms (``WhitneyCup``) on periodic, box and
+   channel grids in 1D–3D with both mappings: the exact Leibniz rule with
+   random boundary data on the arguments (also on every bounded layout in 2D
+   and 3D), graded commutativity (boundary data included), the Frobenius
+   identity, the cochain map :math:`\tilde x \mapsto \tilde 1 \wedge \tilde x`
+   (commutes with d; the TRiSK R and C-grid average weights in 2D),
+   convergence rates for every degree pair in 2D, fixed-argument assembly,
+   the ``BoundaryValues`` policy and validation.
+``test_trisk.cpp``
+   TRiSK operators in 2D with both mappings, on periodic grids, box and
+   channel grids with every wall layout, a stretched box, a perturbed
+   periodic map and an annulus sector: R keeps mass and (metric weights)
+   spreads cell areas to cell areas, metric and combinatorial R agree with
+   dual vertices at the cell centres, PV compatibility
+   :math:`d_S W \tilde F = R\, d_T \tilde F` and antisymmetry of W,
+   combinatorial R and W against :math:`\tilde 1 \wedge` of
+   ``WhitneyCup``, combinatorial Phi against ``AdjointCup``, Phi integrating
+   to the pairing, the kinetic energy (non-negative, its sum, exact
+   Jacobian), the mass flux as the derivative of the kinetic energy for the
+   diagonal and Galerkin stars, constant depths, the PV helper and
+   validation, for the combinatorial, metric and blended Phi.
+``test_trisk_q.cpp``
+   The TRiSK PV flux Q on the same grids (stencil width 3): every scheme,
+   wall rule and edge reconstruction gives :math:`Q(1) = W` and keeps
+   constant edge values, the energy-conserving coefficients are
+   antisymmetric in the pairing (the accurate ones are not), the total
+   circulation with ``straight_on_primal`` walls is exact under the
+   boundary-data rule (constant data per wall loop) and the loop mean, and
+   not under the plain coefficients; centred and APVM edge values are exact
+   for linear data and a uniform flow, WENO3 / WENO5 edge values converge
+   at order 2 / 5 (max norm), fix_left, fix_right and linearization agree
+   with the action (also after the fixed form changes), the APVM velocity
+   derivative against finite differences, and validation.
+``test_trisk_closure.cpp``
+   The upwinded mass flux, the ``twisted_on_primal`` wall closure and the
+   shallow water equations built from the TRiSK operators, on the grids of
+   ``test_trisk_q.cpp``: the centred ratio is 1 and every rule keeps a
+   uniform density, upwind takes the density the flux comes from (three
+   density levels, both flow directions), the ratio converges to 1 at order
+   1 (upwind) / 2 (WENO), the straight ratio is its pairing adjoint, the
+   assembled diagonal matches, the mass derivative agrees with its
+   transpose and with finite differences (upwind); the shallow water
+   tendencies conserve energy and mass for every wall rule and depth
+   reconstruction, keep the total circulation (not under the plain wall
+   rule) and the wall-crossing velocities at zero, and keep
+   :math:`\tilde q = 1` (``d u_t = R h_t`` on half and quarter cells); the
+   closure's wall Bernoulli values cancel :math:`Q\tilde F + dB` on the
+   wall-crossing edges only, and validation.
+``test_trisk_open.cpp``
+   Open boundaries with ``twisted_on_primal`` on a channel open at both
+   ends, a box open on one face, a box with an open corner, a box open
+   everywhere, a periodic channel open at both ends and a stretched box
+   with an open corner: W and Q are antisymmetric on interior and open
+   edges together; the shallow water tendencies change mass, energy and
+   total circulation only by the boundary fluxes (Bernoulli port data and
+   PV flux of the open edges; linear PV on uniform boxes, constant PV and
+   inflow data elsewhere), keep :math:`\tilde q = 1` with inflow data 1,
+   and the radiation condition makes the available energy decrease by
+   exactly :math:`\sum (F^{out})^2/\lambda`; validation (labels, periodic
+   faces, bad gravity or depth, kept open data). ``TriskOpenStraight``
+   does the same for ``straight_on_primal`` with the slot fluxes of
+   ``TriskOpenBoundary``: W keeps PV compatibility with the slot fluxes
+   (and is the closed W without them), ``Q(1) = W`` also through
+   ``fix_left`` and ``fix_right``, mass, energy and total circulation
+   (loop mean) change exactly by ``outward_flux``, ``energy_flux`` and
+   ``pv_flux``, :math:`\tilde q = 1` stays 1, the radiation fluxes
+   dissipate the available energy with inflow PV from ``set_open_pv``,
+   and validation.
+``test_trisk_kinetic.cpp``
+   The TRiSK kinetic energies against the Hollingsworth instability, on
+   periodic, box, channel and stretched grids and a perturbed periodic map
+   (Galerkin star there), both mappings: the blended energy is linear in
+   its blend (1 gives the combinatorial one), a uniform flow on a uniform
+   grid has :math:`K = \tfrac12 |U|^2 |c|` for every scheme, the
+   Hollingsworth cross average runs across the flow (a mode
+   :math:`\cos(2\pi y / 4\Delta)\,dx` keeps :math:`1-\beta` of its energy)
+   and its energy norm has the symbol :math:`1-\beta+\beta\cos^2 k\Delta`,
+   Custom is the weighted sum of mapped energies; every scheme is
+   non-negative and quadratic with an exact Jacobian and transpose, its
+   mass flux is the derivative of the kinetic energy (diagonal and Galerkin
+   stars) with consistent fixed-argument transposes, a constant depth
+   gives :math:`h_0 \star u` for a uniform flow, and validation. The linear
+   stability check is in ``python/tests/test_declib.py``
+   (``test_trisk_hollingsworth_stability``: dense Jacobian of the
+   linearized height-coordinate equations; the combinatorial energy grows,
+   cross weight 1/4 is neutral to round-off, HKRB's 1/3 and the blended
+   energy only slow the growth).
 ``test_boundary.cpp``
    Natural boundary data: Stokes with boundary terms on every dual cell in
    1D–3D, independent faces, copies and ghost exchanges, the boundary lift,
@@ -630,7 +1112,22 @@ machines with fewer cores.
    coefficients between solves (and a new step size, which rebuilds the
    Jacobian), the problem's Jacobian and type checks (shift operators,
    preconditioner spaces), a Taylor test of the Jacobian, and functional
-   gradients.
+   gradients. Operators on forms and multi-forms: operators on forms
+   acting on one-component multi-forms (and a multi-form problem built from
+   one), operators from functions on forms (with and without a Jacobian, and
+   as a linear problem), one-component multi-form operators acting on forms,
+   an operator that overrides no action (an error, not a recursion);
+   operators from functions on multi-forms: Newton with the exact Jacobian
+   in 1D–3D (the same iterations as the composed operator), Jacobian-free
+   Newton–Krylov preconditioned with a Picard operator and with no
+   linearization (``PCNONE``), a shifted stage equation, linear problems
+   from linear and affine maps, Taylor remainders (second order for the
+   derivative, first for Picard), and the type errors. The safeguarded
+   Anderson iteration: a slowly contracting fixed-point map in 1D–3D that
+   200 plain steps do not solve and Anderson(5) does, uniform weights that
+   change nothing, a step check that rejects every mix (the plain iterates
+   exactly, each rejection counted), a bounding check, the final plain step,
+   and invalid options.
 ``test_advection.cpp``
    Acceptance tests for the bilinear operators: the split advection operator is skew in the
    energy inner product, implicit midpoint conserves energy to round-off on
@@ -645,7 +1142,12 @@ machines with fewer cores.
    convergence on periodic grids and at least first order with boundaries
    (every layout), exact cell values for multilinear fields with boundaries
    (every layout), and ``apply``, ``assemble``, ``reconstruct_proxy`` and the transpose
-   agreeing.
+   agreeing. The ``MgdProxy`` tests cover orders 4 and 6 (MGD basis):
+   polynomials of degree ``order - 2`` reproduced exactly on every bounded
+   layout (1D to 3D, every degree, cells and vertices), the convergence
+   rates (the full order on periodic grids, :math:`p + 1` for 0-forms and
+   :math:`p` otherwise next to walls), assembly and transpose, and the
+   ``TypeError`` cases.
 ``test_checkpoint.cpp``
    ``CheckpointFile`` (skipped when DecLib++ is built without HDF5): the
    stratum DMDAs against ``DMStagVecSplitToDMDA`` (same layout and values,
@@ -683,9 +1185,26 @@ machines with fewer cores.
    face-value errors and rates at critical points (Henrick, Aslam and
    Powers), the approximate dispersion relation (Pirozzoli), and the
    Jiang–Shu combination (L1 and max errors, over- and undershoot, total
-   variation increase, profiles). ``tools/studies/extrusion-reconstructions/``
-   holds the script that runs it with ``declib_interior_convergence`` on an
+   variation increase, profiles), 2D and 3D transport, curvilinear grids,
+   implicit time stepping, and the cost of one application and of the
+   Jacobians (mode ``cost``). ``tools/studies/extrusion-reconstructions/``
+   holds the scripts that run it with ``declib_interior_convergence`` on an
    optimized build, the results, the figures and ``FINDINGS.md``.
+
+``well_balanced_study.cpp``
+   Not a test: ``build/tests/declib_well_balanced_study`` runs shallow water
+   in the velocity form over a bump, a step and a rough bottom (1D and 2D,
+   its own SSP-RK3 loop) with every reconstruction, without and with a
+   reference state: lakes at rest from centre values and from the de Rham
+   map, smooth and top-hat pulses against a fine grid, and the cost of the
+   reference; thermal shallow water (GEMINA-DEC's lakes in a 1D velocity form
+   and in the 2D collocated Lie–Poisson form, a surface pulse) and
+   hydrostatic columns of an ideal gas, with the plain scheme, a mixing
+   ratio, and ratio references with centered and secant faces; and linear
+   transport of a smooth density over a stored reference with centered
+   reference faces of order 2, 4 and 6 against the exact solution.
+   ``tools/studies/well-balanced-weno/`` holds the scripts, the results and
+   ``FINDINGS.md``.
 
 ``package/``
    Not GoogleTest: the CTest tests ``declib_package_install`` and
@@ -735,11 +1254,37 @@ sweep, exact and approximate Jacobians (Taylor tests, ``check_jacobian``),
 frozen nodes, and Lie derivatives, Python callables and Python subclasses of
 ``LinearOperator`` and ``NonlinearOperator`` as nodes.
 
+``python/tests/test_composed_functional.py`` checks scalar expressions and
+composed functionals through the Python interface: the leaves against the
+pairings, Taylor tests and the gradient of :math:`\tfrac12 (u, u)`,
+covectors, several arguments on multi-forms, constants, type errors, and
+parameters kept alive by the functional; tangent and adjoint graphs
+against the sweeps; gradient and covector expressions; scalars scaling
+forms.
+
 ``python/tests/test_limiter.py`` checks the bound-preserving limiters
 through the Python interface: scheme names and option errors, forward Euler
 steps that keep positivity and the ratio bounds for every ``RatioBounds``,
 exact transport of a uniform ratio, and the contract of the frozen
 linearization and of the mixing-ratio Lie derivative.
+
+``python/tests/test_well_balanced.py`` checks reference states through the
+Python interface: the offset family is exact for upwind, WENO3 and WENO5,
+linearization plus ``linearization_lift`` equals the action, the Lie
+derivative at the reference is the centered one, its Jacobian is affine or
+keeps the nonlinear contract, and the construction errors; ratio references
+(the ratio family, supplied faces equal to centered ones, the Lie
+derivative) and supplied offset faces; centered reconstructions of order
+4 and 6 (names, stencil widths, contract, rates) and reference faces of
+order 4 and 6.
+
+``python/tests/test_exact_jacobians.py`` checks the exact Jacobians through
+the Python interface: ``is_differentiable_in_form`` of the schemes,
+``derivative_in_form`` against extrapolated central differences in 1D and
+2D, periodic and bounded, on pencils and the three block stencils, its
+difference from the Picard linearization, the errors (face bounds) and the
+active-branch derivative of the limited blocks, and the contract (with the Taylor test) of Lie derivatives with
+fixed-epsilon WENO5, whose ``approximate_jacobian`` stays Picard.
 
 ``python/tests/test_multi.py`` checks multi-form spaces, multi-forms and
 block operators through the Python interface: component views and
@@ -747,7 +1292,18 @@ assignment, the block operator contract (shell, ``MATNEST`` and monolithic
 assembly, transposes, pairing adjoint) in 1D–3D, block algebra,
 ``block_diag`` and ``identity``, essential conditions on a mixed system,
 composed operators with several outputs (blocks, sweeps, Taylor test,
-``as_multi_linear``) and bilinear Jacobians.
+``as_multi_linear``), bilinear Jacobians, ``LinearOperator`` and
+``MultiOperator`` as one kind (operators on forms on one-component
+multi-forms, one-by-one block operators on forms, mixed sums and products,
+blocks and inverses of one-by-one block operators, shape errors) and
+problems that take either kind with a form or a multi-form right-hand side.
+
+``python/tests/test_eigen.py`` checks ``EigenProblem`` and ``EigenSolver``
+(skipped without SLEPc): the pencil :math:`(\star_0 \Delta, \star_0)` and the
+standard non-Hermitian problem :math:`\Delta` on the periodic square give the
+exact lowest eigenvalues with all copies, complex eigenvalues come back as
+complex numbers with both parts of the eigenvector, and mixed pencils and
+errors are detected.
 
 ``python/tests/test_solvers.py`` checks linear problems and solvers through
 the Python interface: Poisson with essential conditions at second order, the
@@ -758,12 +1314,20 @@ affine composed operator and divergence reporting; and nonlinear problems:
 Newton with a Python ``NonlinearOperator`` and backward Euler steps, a
 composed problem with essential conditions in every Jacobian mode, WENO5
 advection (Jacobian-free Newton–Krylov against Picard), a coupled block
-system with a field split, and divergence reporting.
+system with a field split, and divergence reporting; and
+``NonlinearOperator.from_functions`` on multi-forms (exact Jacobian, Picard
+preconditioner, no linearization with ``PCNONE``) and on forms, and an
+affine one as a linear problem.
 
 ``python/tests/test_pointwise.py`` checks the pointwise functions, the
 ``Form`` arithmetic operators, Jacobians (Taylor test, central differences
 for binary operations), Python callables evaluated on the host,
 ``diagonal`` and the type errors through the Python interface.
+
+``python/tests/test_valuewise.py`` checks the value-wise functions on every
+degree, value-wise maps and their Jacobians, graphs of value-wise nodes
+(with floats and forms mixed in), ``layout_identity``, ``fiber_map`` and
+``transpose_left``/``transpose_right`` through the Python interface.
 
 ``python/tests/test_material.py`` checks the material star, the weighted
 operators and coefficients read from checkpoints through the Python

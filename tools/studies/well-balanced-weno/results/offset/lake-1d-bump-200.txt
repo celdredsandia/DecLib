@@ -1,0 +1,24 @@
+# lake at rest, 1D, N = 200, bump bathymetry, T = 0.50
+recon                  cells    |u_t|      |u|(T)     |eta|(T)  
+centered               centre   1.78e-15   2.55e-14   3.06e-14  
+centered               deRham   2.51e-03   3.71e-04   1.19e-04  
+upwind                 centre   1.78e-15   2.33e-14   3.06e-14  
+upwind                 deRham   2.51e-03   3.69e-04   1.18e-04  
+upwind+ref             centre   1.78e-15   2.55e-14   3.06e-14  
+upwind+ref             deRham   2.51e-03   3.71e-04   1.19e-04  
+weno3                  centre   1.78e-15   2.46e-14   3.11e-14  
+weno3                  deRham   2.51e-03   3.71e-04   1.19e-04  
+weno3+ref              centre   1.78e-15   2.55e-14   3.06e-14  
+weno3+ref              deRham   2.51e-03   3.71e-04   1.19e-04  
+weno5                  centre   1.78e-15   2.69e-14   3.11e-14  
+weno5                  deRham   2.51e-03   3.71e-04   1.19e-04  
+weno5+ref              centre   1.78e-15   2.55e-14   3.06e-14  
+weno5+ref              deRham   2.51e-03   3.71e-04   1.19e-04  
+weno:5:z:eps=1e-40     centre   1.78e-15   2.31e-14   3.03e-14  
+weno:5:z:eps=1e-40     deRham   2.51e-03   3.71e-04   1.19e-04  
+weno:5:z:eps=1e-40+ref centre   1.78e-15   2.55e-14   3.06e-14  
+weno:5:z:eps=1e-40+ref deRham   2.51e-03   3.71e-04   1.19e-04  
+teno:6                 centre   1.78e-15   2.26e-14   3.03e-14  
+teno:6                 deRham   2.51e-03   3.71e-04   1.19e-04  
+teno:6+ref             centre   1.78e-15   2.55e-14   3.06e-14  
+teno:6+ref             deRham   2.51e-03   3.71e-04   1.19e-04  

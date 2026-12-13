@@ -1,0 +1,24 @@
+# lake at rest, 1D, N = 50, rough bathymetry, T = 0.50
+recon                  cells    |u_t|      |u|(T)     |eta|(T)  
+centered               centre   0.00e+00   9.82e-16   4.44e-16  
+centered               deRham   1.12e-13   1.01e-14   1.20e-14  
+upwind                 centre   0.00e+00   9.63e-15   4.00e-15  
+upwind                 deRham   1.12e-13   1.05e-14   1.12e-14  
+upwind+ref             centre   0.00e+00   9.82e-16   4.44e-16  
+upwind+ref             deRham   1.12e-13   1.01e-14   1.20e-14  
+weno3                  centre   0.00e+00   1.02e-14   4.00e-15  
+weno3                  deRham   1.12e-13   1.01e-14   1.15e-14  
+weno3+ref              centre   0.00e+00   9.82e-16   4.44e-16  
+weno3+ref              deRham   1.12e-13   1.01e-14   1.20e-14  
+weno5                  centre   0.00e+00   6.95e-15   4.00e-15  
+weno5                  deRham   1.12e-13   9.52e-15   1.11e-14  
+weno5+ref              centre   0.00e+00   9.82e-16   4.44e-16  
+weno5+ref              deRham   1.12e-13   1.01e-14   1.20e-14  
+weno:5:z:eps=1e-40     centre   0.00e+00   9.71e-15   4.44e-15  
+weno:5:z:eps=1e-40     deRham   1.12e-13   1.17e-14   1.20e-14  
+weno:5:z:eps=1e-40+ref centre   0.00e+00   9.82e-16   4.44e-16  
+weno:5:z:eps=1e-40+ref deRham   1.12e-13   1.01e-14   1.20e-14  
+teno:6                 centre   0.00e+00   6.57e-15   3.11e-15  
+teno:6                 deRham   1.12e-13   1.06e-14   1.12e-14  
+teno:6+ref             centre   0.00e+00   9.82e-16   4.44e-16  
+teno:6+ref             deRham   1.12e-13   1.01e-14   1.20e-14  

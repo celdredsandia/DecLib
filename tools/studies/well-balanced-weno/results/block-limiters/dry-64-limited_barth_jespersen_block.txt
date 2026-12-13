@@ -1,0 +1,6 @@
+# dry island, 2D, N = 64, one period
+recon                                    min h       L1 h       
+limited:barth_jespersen/block            0.00e+00    1.843e-02  
+limited:barth_jespersen/block+pos        0.00e+00    1.843e-02  
+limited:barth_jespersen/block+ref        -5.58e-02   1.827e-02  
+limited:barth_jespersen/block+ref+pos    0.00e+00    1.803e-02  

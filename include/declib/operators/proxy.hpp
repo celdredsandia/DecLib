@@ -75,19 +75,41 @@ enum class ProxyLocation {
  * maps are reproduced exactly; with barycentric dual vertices the targets
  * of ProxyLocation::Cells stay at the reference-centre images.
  *
+ * **Order 4 and 6** (`order` 4 or 6). Each component is instead the
+ * mimetic Galerkin difference reconstruction of the cochain (the basis of
+ * the Galerkin Hodge star of that order, HodgeOptions::mgd()) evaluated
+ * at the target point: per axis, the
+ * nodal functions of degree \f$p = \text{order} - 1\f$ along axes the cells
+ * do not extend along and the edge functions (degree \f$p - 1\f$) along
+ * the others, on the complex that hosts the form, with stencils shifted
+ * inward next to walls. Where the target sits on a breakpoint of the
+ * functions, the two adjacent pieces are averaged. The extended boundary
+ * cells of a dual basis (its wall nodes) are not read: their values are
+ * extrapolated from the inner nodes at degree \f$p\f$, so no natural data
+ * are needed. The Piola maps of mapped geometries are the same. The
+ * values converge at order \f$p + 1\f$ along axes read by nodal functions
+ * and \f$p\f$ along axes read by edge functions (which reproduce
+ * polynomials of degree \f$p - 1\f$), up to the walls. Needs at least
+ * \f$p + 1\f$ cells along every axis; a dual-hosted form needs
+ * reference-centre dual vertices (DualPlacement::ReferenceCentre), as the
+ * star does.
+ *
  * Its matrix is assembled once at creation; apply() is a matrix-vector
  * product. Rectilinear and structured mapped geometries are supported.
  */
 class ProxyReconstruction final : public LinearOperator {
 public:
     /**
-     * @brief Reconstruct forms of @p domain read as @p kind at @p at.
+     * @brief Reconstruct forms of @p domain read as @p kind at @p at, with
+     *        the averaging scheme (@p order 2) or the MGD basis (4 or 6).
      * @throws TypeError if @p kind does not fit the degree (see above), for
-     *         a boundary space, or for a geometry other than a rectilinear or
-     *         structured mapped one.
+     *         a boundary space, for a geometry other than a rectilinear or
+     *         structured mapped one, for an @p order other than 2, 4 or 6,
+     *         and at order 4 or 6 for fewer than order cells along an axis
+     *         or a dual-hosted form on barycentric dual vertices.
      */
     [[nodiscard]] static std::shared_ptr<const ProxyReconstruction>
-    create(SpacePtr domain, FieldKind kind, ProxyLocation at = ProxyLocation::Cells);
+    create(SpacePtr domain, FieldKind kind, ProxyLocation at = ProxyLocation::Cells, int order = 2);
 
     ~ProxyReconstruction() override;
     ProxyReconstruction(const ProxyReconstruction&) = delete;
@@ -102,6 +124,9 @@ public:
     /// @brief Number of components per fiber value, \f$m\f$.
     [[nodiscard]] int components() const noexcept { return m_; }
 
+    /// @brief Order of the reconstruction: 2 (averaging) or 4 and 6 (MGD basis).
+    [[nodiscard]] int order() const noexcept { return order_; }
+
     [[nodiscard]] const SpacePtr& domain() const noexcept override { return domain_; }
     [[nodiscard]] const SpacePtr& range() const noexcept override { return range_; }
     void apply(const Form& x, Form& y) const override;
@@ -110,11 +135,12 @@ public:
     [[nodiscard]] std::string name() const override;
 
 private:
-    ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyLocation at);
+    ProxyReconstruction(SpacePtr domain, FieldKind kind, ProxyLocation at, int order);
 
     SpacePtr domain_, range_;
     FieldKind kind_;
     ProxyLocation at_;
+    int order_ = 2;
     int m_ = 1;
     Mat A_ = nullptr;
 };
@@ -122,8 +148,9 @@ private:
 /**
  * @brief The proxy of @p f read as @p kind at @p at, as a new form.
  *
- * Shorthand for `ProxyReconstruction::create(f.space_ptr(), kind, at)` applied to @p f.
+ * Shorthand for `ProxyReconstruction::create(f.space_ptr(), kind, at, order)` applied to @p f.
  */
-[[nodiscard]] Form reconstruct_proxy(const Form& f, FieldKind kind, ProxyLocation at = ProxyLocation::Cells);
+[[nodiscard]] Form reconstruct_proxy(const Form& f, FieldKind kind, ProxyLocation at = ProxyLocation::Cells,
+                                     int order = 2);
 
 } // namespace declib

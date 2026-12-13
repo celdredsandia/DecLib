@@ -121,7 +121,9 @@ make_box_manifold(int n, std::array<PetscInt, 3> cells, std::array<Real, 3> leng
 
 // A form with random values in [-1, 1]. Every call draws from a new seed
 // (and every rank from its own), so two forms made on one space differ and
-// checks such as <a, A b> = <b, A a> compare two different numbers.
+// checks such as <a, A b> = <b, A a> compare two different numbers. The
+// seeds restart in every test, so a test draws the same values alone, in a
+// filtered run or in the whole suite, whatever the other tests draw.
 inline Form random_form(const SpacePtr& space)
 {
     Form f = space->zeros();
@@ -129,6 +131,12 @@ inline Form random_form(const SpacePtr& space)
     PetscRandomCreate(PETSC_COMM_WORLD, &rnd);
     PetscRandomSetInterval(rnd, -1, 1);
     static unsigned long calls = 0;
+    static const ::testing::TestInfo* test = nullptr;
+    const ::testing::TestInfo* now = ::testing::UnitTest::GetInstance()->current_test_info();
+    if (now != test) {
+        test = now;
+        calls = 0;
+    }
     int rank = 0;
     MPI_Comm_rank(PETSC_COMM_WORLD, &rank);
     PetscRandomSetSeed(rnd, 0x9e3779b9UL + 7919UL * (++calls) + 104729UL * static_cast<unsigned long>(rank));

@@ -1,13 +1,17 @@
 // Tests of the fast paths of the Galerkin (Whitney and MGD) Hodge stars:
 // the tensor-product assembly on rectilinear grids against the cell loop
-// of a mapped geometry with the identity map, and the exact tensor-product
-// solves (Mass inverse, cross pairing) against the Krylov solves.
+// of a mapped geometry with the identity map, the exact tensor-product
+// solves (Mass inverse, cross pairing) against the Krylov solves, also on
+// grids split between ranks, and the matrix-free star.
+#include <bit>
 #include <cmath>
 #include <string>
 
 #include "common.hpp"
 #include "mapped_common.hpp"
 #include "mgd_common.hpp"
+#include "declib/stag/detail/layout.hpp"
+#include "stag/global_index.hpp"
 #include "stag/tensor_solve.hpp"
 
 using namespace declib;
@@ -96,19 +100,21 @@ TEST(MgdFastPaths, TensorAssemblyMatchesCellLoop)
                 }
 }
 
-// The exact tensor-product solves (one rank, default inverse solver)
-// against Krylov solves (selected by any inverse_solver option): the
-// inverse direction of the Mass star on rectilinear grids, and both
-// directions of the cross-paired star with the metric on either side, on
-// rectilinear and mapped grids (the cross pairing is metric free).
+// The exact tensor-product solves (default inverse solver; on several
+// ranks the pencils are swapped along split axes) against Krylov solves
+// (selected by any inverse_solver option): the inverse direction of the
+// Mass star on rectilinear grids, and both directions of the cross-paired
+// star with the metric on either side, on rectilinear and mapped grids
+// (the cross pairing is metric free); 3D at orders 2 and 4 on boxes.
 TEST(MgdFastPaths, ExactTensorSolvesMatchKrylov)
 {
     const auto list = cases();
     for (int order : {2, 4, 6})
         for (std::size_t ci : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{5}})
-            for (int n = 1; n <= 2; ++n)
+            for (int n = 1; n <= 3; ++n)
                 for (auto variant : {GalerkinVariant::Mass, GalerkinVariant::CrossPaired})
                     for (Complex metric : {Complex::Primal, Complex::Dual}) {
+                        if (n == 3 && (order == 6 || ci > 1)) continue; // cost
                         const auto M = list[ci].make(n, GridMapping::straight_on_primal(), std::max(order, 4));
                         for (int k = 0; k <= n; ++k)
                             for (auto o : {Orientation::Straight, Orientation::Twisted}) {
@@ -137,9 +143,105 @@ TEST(MgdFastPaths, ExactTensorSolvesMatchKrylov)
                     }
 }
 
-// The exact solves need every axis on one rank: true on one rank in every
-// dimension (DMStag leaves the rank counts of missing axes unset), false
-// once an axis is split.
+// The matrix-free Galerkin star (HodgeOptions::matrix_free) against the
+// assembled one: both directions, the transpose, the natural-data columns,
+// assembly, a material; orders 2, 4 and 6 on rectilinear and mapped grids,
+// periodic and bounded, primal and dual sources, every degree.
+TEST(MgdFastPaths, MatrixFreeMatchesAssembled)
+{
+    int size = 1;
+    MPI_Comm_size(PETSC_COMM_WORLD, &size);
+    for (int order : {2, 4, 6})
+        for (int n = 1; n <= 3; ++n)
+            for (int geo = 0; geo < 4; ++geo)
+                for (auto m : {GridMapping::straight_on_primal(), GridMapping::twisted_on_primal()}) {
+                    if (n == 3 && (order == 6 || geo == 2 || (order == 4 && geo != 0))) continue; // cost
+                    if (geo == 3 && n == 1) continue;
+                    const int sw = order + 1;
+                    // Every rank holds at least sw cells along each axis.
+                    const PetscInt N = std::max<PetscInt>(order + 2, (n == 1 ? size : (size > 1 ? 2 : 1)) * sw);
+                    std::shared_ptr<const DiscreteManifold> M;
+                    const bool periodic = geo == 0 || geo == 2;
+                    if (geo < 2)
+                        M = test::make_box_manifold(n, {N, N + 1, N}, {1.3, 0.8, 1.1},
+                                                    {periodic, periodic, periodic}, m, sw);
+                    else if (geo == 2)
+                        M = analytic_manifold(n, {true, true, true}, [&](auto& o) {
+                            const Perturbed pm{n, 0.06};
+                            o.map = pm.map();
+                            o.jacobian = pm.jacobian();
+                        }, {N, N, N}, m, sw);
+                    else
+                        M = analytic_manifold(n, {false, false, false}, [&](auto& o) {
+                            annulus(n, o);
+                            o.map = polar(n);
+                        }, {N, N, N}, m, sw);
+                    const Complex host = m == GridMapping::straight_on_primal() ? Complex::Primal : Complex::Dual;
+                    for (int k = 0; k <= n; ++k)
+                        for (bool with_material : {false, true}) {
+                            if (with_material && (k != 0 || geo != 3)) continue;
+                            const std::string what = "order " + std::to_string(order) + " n=" + std::to_string(n) +
+                                                     " geometry " + std::to_string(geo) +
+                                                     (host == Complex::Primal ? " primal" : " dual") +
+                                                     " k=" + std::to_string(k) + (with_material ? " material" : "");
+                            HodgeOptions h = HodgeOptions::mgd(order);
+                            for (auto& sf : h.sparse_from) sf = host;
+                            h.inverse_solver.rtol = 1e-14;
+                            HodgeOptions hf = h;
+                            hf.matrix_free = true;
+                            MaterialPtr w;
+                            if (with_material)
+                                w = Material::from_function(M->geometry().shared_from_this(),
+                                                            [](std::span<const Real> x, std::span<Real> v) {
+                                                                v[0] = 1.5 + 0.5 * std::sin(3 * x[0]);
+                                                            });
+                            const auto V = M->space(k, Orientation::Straight);
+                            const auto A = HodgeStar::create(V, h, w), F = HodgeStar::create(V, hf, w);
+                            const FormFunction g = [](std::span<const Real> x, std::span<Scalar> v) {
+                                for (auto& e : v) e = std::cos(x[0] + 2 * x[x.size() - 1]);
+                            };
+                            Form x = V->from_function(g, test::components_kind(*V));
+                            if (!periodic && host == Complex::Dual)
+                                x.set_boundary_values(BoundaryRegion::all(), g, test::components_kind(*V), Quadrature{6});
+                            const Form ya = (*A)(x), yf = (*F)(x);
+                            EXPECT_LT(test::diff_max(ya, yf), 1e-12 * ya.norm_max()) << what;
+                            const Form r = test::random_form(A->range());
+                            Form ta = V->zeros(), tf = V->zeros();
+                            A->apply_transpose(r, ta);
+                            F->apply_transpose(r, tf);
+                            EXPECT_LT(test::diff_max(ta, tf), 1e-12 * ta.norm_max()) << what;
+                            Mat Ma = A->assemble(MATAIJ), Mf = F->assemble(MATAIJ);
+                            EXPECT_LT(mat_diff(Ma, Mf), 1e-14) << what;
+                            MatDestroy(&Ma);
+                            MatDestroy(&Mf);
+                            // The inverse direction (CG on the kernel unless the exact
+                            // tensor solve applies).
+                            if (n == 3) continue; // cost
+                            const MaterialPtr wr = w ? w->reciprocal() : nullptr;
+                            const auto Ai = HodgeStar::create(A->range(), h, wr), Fi = HodgeStar::create(A->range(), hf, wr);
+                            const Form za = (*Ai)(ya), zf = (*Fi)(ya);
+                            EXPECT_LT(test::diff_max(za, zf), 1e-9 * za.norm_max()) << what;
+                        }
+                }
+}
+
+// The matrix-free star needs ghost layers that cover the basis functions
+// of the owned cells (here periodic images), and the Galerkin scheme.
+TEST(MgdFastPaths, MatrixFreeErrors)
+{
+    const auto M = test::make_box_manifold(2, {12, 12, 1}, {1, 1, 1}, {true, true, true},
+                                           GridMapping::straight_on_primal(), 1);
+    HodgeOptions h = HodgeOptions::mgd(4);
+    h.matrix_free = true;
+    EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), h), TypeError);
+    HodgeOptions d = HodgeOptions::high_order(4);
+    d.matrix_free = true;
+    EXPECT_THROW((void)HodgeStar::create(M->space(1, Orientation::Straight), d), TypeError);
+}
+
+// tensor_solvable (the tensor solves need no messages): true on one rank
+// in every dimension (DMStag leaves the rank counts of missing axes
+// unset), false once an axis is split.
 TEST(MgdFastPaths, TensorSolvableOnOneRank)
 {
     const auto list = cases();
@@ -200,4 +302,109 @@ TEST(MgdFastPaths, AxisFactorSolves)
                                               << " transpose=" << transpose;
                     }
                 }
+}
+
+// The tensor-product solve on grids split between ranks (pencils swapped
+// along the lines of split axes): with random banded 1D factors (wrapped
+// on periodic axes), A x = b for x the solve of b, also transposed, where
+// A is the Kronecker product assembled with global indices. 1D to 3D,
+// periodic and bounded, unequal cell counts per axis, 0- and 1-forms.
+TEST(MgdFastPaths, DistributedTensorSolve)
+{
+    for (int n = 1; n <= 3; ++n)
+        for (bool periodic : {true, false})
+            for (int k : {0, 1}) {
+                const std::array<PetscInt, 3> cells{9, 8, 7};
+                const auto M = test::make_box_manifold(n, cells, {1, 1, 1}, {periodic, periodic, periodic});
+                const auto V = M->space(k, Orientation::Straight);
+                const unsigned all = (1u << n) - 1u;
+                unsigned seed = 17u * n + (periodic ? 5u : 0u) + 3u * k;
+                auto rnd = [&] {
+                    seed = seed * 1103515245u + 12345u;
+                    return static_cast<Real>((seed >> 8) % 2001) / 1000 - 1;
+                };
+                // Row-major 1D factors per axis and kind (0: edges, 1: vertices).
+                std::vector<Real> a1[3][2];
+                int sz[3][2] = {};
+                std::shared_ptr<const detail::AxisFactor> f[3][2];
+                for (int a = 0; a < n; ++a)
+                    for (int v = 0; v < 2; ++v) {
+                        const int m = static_cast<int>(cells[static_cast<std::size_t>(a)]) + (v && !periodic ? 1 : 0);
+                        sz[a][v] = m;
+                        std::vector<Real>& A = a1[a][v];
+                        A.assign(static_cast<std::size_t>(m * m), 0);
+                        for (int i = 0; i < m; ++i)
+                            for (int d = -2; d <= 1; ++d) {
+                                int j = i + d;
+                                if (j < 0 || j >= m) {
+                                    if (!periodic) continue;
+                                    j = (j + m) % m;
+                                }
+                                A[static_cast<std::size_t>(i * m + j)] += d == 0 ? 5 + rnd() : rnd();
+                            }
+                        f[a][v] = std::make_shared<const detail::AxisFactor>(m, A);
+                    }
+                std::vector<detail::TensorBlock> blocks;
+                for (unsigned S = 0; S <= all; ++S) {
+                    if (std::popcount(S) != k) continue;
+                    detail::TensorBlock b;
+                    b.axes = S;
+                    b.scale = 1.7;
+                    for (int a = 0; a < n; ++a) b.factor[static_cast<std::size_t>(a)] = f[a][((S >> a) & 1u) ? 0 : 1];
+                    blocks.push_back(b);
+                }
+                const detail::TensorSolve T(V, V, blocks, "test_solve");
+                // A = scale * kron(A_a), assembled with global indices.
+                const stag::detail::GlobalIndex gi(V->dm());
+                std::vector<PetscInt> ri, ci;
+                std::vector<PetscScalar> vals;
+                for (const auto& b : blocks) {
+                    const auto box = stag::detail::owned_cells(V->dm(), b.axes);
+                    int m[3] = {1, 1, 1}, v[3] = {0, 0, 0};
+                    for (int a = 0; a < n; ++a) {
+                        v[a] = ((b.axes >> a) & 1u) ? 0 : 1;
+                        m[a] = sz[a][v[a]];
+                    }
+                    auto e1 = [&](int a, int i, int j) {
+                        return a < n ? a1[a][v[a]][static_cast<std::size_t>(i * m[a] + j)] : Real(i == j);
+                    };
+                    for (int r2 = box.lo[2]; r2 < (n > 2 ? box.hi[2] : 1); ++r2)
+                        for (int r1 = box.lo[1]; r1 < (n > 1 ? box.hi[1] : 1); ++r1)
+                            for (int r0 = box.lo[0]; r0 < box.hi[0]; ++r0)
+                                for (int c2 = 0; c2 < m[2]; ++c2)
+                                    for (int c1 = 0; c1 < m[1]; ++c1)
+                                        for (int c0 = 0; c0 < m[0]; ++c0) {
+                                            const Real w = b.scale * e1(0, r0, c0) * e1(1, r1, c1) * e1(2, r2, c2);
+                                            if (w == 0) continue;
+                                            ri.push_back(gi(b.axes, r0, r1, r2, 0));
+                                            ci.push_back(gi(b.axes, c0, c1, c2, 0));
+                                            vals.push_back(w);
+                                        }
+                }
+                Mat A;
+                PetscInt nl = 0;
+                VecGetLocalSize(V->zeros().global_vec(), &nl);
+                MatCreate(PETSC_COMM_WORLD, &A);
+                MatSetSizes(A, nl, nl, PETSC_DETERMINE, PETSC_DETERMINE);
+                MatSetType(A, MATAIJ);
+                MatSetPreallocationCOO(A, static_cast<PetscCount>(ri.size()), ri.data(), ci.data());
+                MatSetValuesCOO(A, vals.data(), INSERT_VALUES);
+                const std::string what = "n=" + std::to_string(n) + (periodic ? " periodic" : " bounded") +
+                                         " k=" + std::to_string(k);
+                const Form rhs = test::random_form(V);
+                for (bool transpose : {false, true}) {
+                    Form x = V->zeros(), r = V->zeros();
+                    if (transpose)
+                        T.apply_transpose(rhs, x);
+                    else
+                        T.apply(rhs, x);
+                    if (transpose)
+                        MatMultTranspose(A, x.global_vec(), r.global_vec());
+                    else
+                        MatMult(A, x.global_vec(), r.global_vec());
+                    VecAXPY(r.global_vec(), -1, rhs.global_vec());
+                    EXPECT_LT(r.norm_max(), 1e-12 * rhs.norm_max()) << what << (transpose ? " transpose" : "");
+                }
+                MatDestroy(&A);
+            }
 }

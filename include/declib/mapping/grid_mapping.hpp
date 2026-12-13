@@ -19,9 +19,14 @@ namespace declib {
  *
  * - straight_on_primal(): the usual DEC convention. Potentials and
  *   circulations live on the primal grid, fluxes and densities on the dual.
- * - twisted_on_primal(): the finite-volume and TRiSK convention. Mass is a
+ * - twisted_on_primal(): the finite-volume convention. Mass is a
  *   twisted \f$n\f$-form on primal cells and vorticity lives on dual
  *   vertices.
+ *
+ * The TRiSK operators (TriskR, TriskW, MassFlux) work with both: walls go
+ * through the mass points with straight_on_primal() (half dual cells hold
+ * the mass next to them) and through the normal-velocity points with
+ * twisted_on_primal().
  *
  * Under either mapping a straight \f$k\f$-form and a twisted
  * \f$(n-k)\f$-form are stored on the same primal cells, so a diagonal Hodge

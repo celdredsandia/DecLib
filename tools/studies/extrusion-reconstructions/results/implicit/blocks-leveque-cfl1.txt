@@ -1,0 +1,25 @@
+# implicit midpoint, 2D rotation, LeVeque, N = 24, CFL 0.997 (107 steps), tolerance 1e-10
+recon                              jac       iters   max     failed  L1         min        max        time[s] 
+weno:5:z:eps=1e-6                  Picard    15.53   30      3       5.345e-01  -2.397e-03 7.228e-01  16.09   
+weno:5:z:eps=1e-6                  Newton    4.14    7       0       5.345e-01  -2.397e-03 7.228e-01  4.55    
+weno:5:z:eps=1e-6                  Newton+LS 4.14    7       0       5.345e-01  -2.397e-03 7.228e-01  4.68    
+weno:5:z:eps=1e-6/block            Picard    27.21   30      47      7.070e-01  -7.228e-04 5.877e-01  67.06   
+weno:5:z:eps=1e-6/block            Newton    4.10    5       0       7.070e-01  -7.228e-04 5.877e-01  11.29   
+weno:5:z:eps=1e-6/block            Newton+LS 4.10    5       0       7.070e-01  -7.228e-04 5.877e-01  10.91   
+weno:3:jiang_shu:eps=1e-6/block    Picard    7.84    30      9       8.049e-01  -3.490e-02 7.601e-01  8.17    
+weno:3:jiang_shu:eps=1e-6/block    Newton    4.03    30      3       8.050e-01  -3.483e-02 7.612e-01  4.62    
+weno:3:jiang_shu:eps=1e-6/block    Newton+LS 3.38    11      0       8.049e-01  -3.496e-02 7.602e-01  3.84    
+teno:5:smooth:eps=1e-6/block       Picard    29.95   30      106     6.860e-01  -1.675e-03 5.969e-01  74.59   
+teno:5:smooth:eps=1e-6/block       Newton    29.65   30      103     6.914e-01  -2.081e-03 5.943e-01  81.87   
+teno:5:smooth:eps=1e-6/block       Newton+LS 24.98   30      67      6.895e-01  -2.373e-03 5.941e-01  88.89   
+weno:5:jiang_shu:eps=1e-6/directional Picard    11.13   30      3       6.627e-01  -5.729e-02 8.981e-01  63.80   
+weno:5:jiang_shu:eps=1e-6/directional Newton    3.51    14      0       6.627e-01  -5.729e-02 8.981e-01  22.05   
+weno:5:jiang_shu:eps=1e-6/directional Newton+LS 3.96    30      2       6.623e-01  -5.722e-02 8.973e-01  27.46   
+weno:5:z:eps=1e-6/directional      Picard    3.93    30      3       6.693e-01  -6.479e-02 9.012e-01  23.62   
+weno:5:z:eps=1e-6/directional      Newton    2.31    9       0       6.693e-01  -6.479e-02 9.012e-01  14.33   
+weno:5:z:eps=1e-6/directional      Newton+LS 2.53    30      1       6.693e-01  -6.481e-02 9.012e-01  17.85   
+weno:5:z:eps=1e-6/sector           Picard    4.81    30      3       6.669e-01  -6.308e-02 9.003e-01  30.29   
+weno:5:z:eps=1e-6/sector           Newton    2.48    11      0       6.668e-01  -6.327e-02 9.000e-01  17.24   
+weno:5:z:eps=1e-6/sector           Newton+LS 2.70    30      1       6.667e-01  -6.329e-02 8.997e-01  20.00   
+limited:barth_jespersen/block      Picard    15.28   19      0       7.754e-01  1.689e-04  6.134e-01  15.49   
+limited:barth_jespersen/block      Newton    (no exact Jacobian)

@@ -534,8 +534,19 @@ it is diagonal, and loses nothing. Maps that are not orthogonal throw too, and s
 polynomial geometries (never orthogonal): their off-diagonal metric terms
 are the cross terms of the collocation star
 (:ref:`collocation-hodge-star`), whose ``Mass`` variant is this star on
-rectilinear grids and orthogonal maps and whose ``CrossPaired`` variant
-turns it into a star between cell integrals (periodic axes only so far).
+rectilinear grids and orthogonal maps, walls included. Use that scheme for
+maps that are not orthogonal and for materials (scalar or tensor), which
+this variant does not take.
+
+**The cross-paired reading.** The star is a mass matrix :math:`M = P^T S`
+with :math:`P` the metric-free pairing of the point maps (:math:`S` along
+the axes a cell spans, the norms and :math:`\tilde S` along the others).
+:math:`S = P^{-T} M` maps cell integrals to dual cell integrals at the
+order of the stencils, and :math:`M` applied to cell integrals gives the
+norm-weighted values described above, :math:`P^T` applied to dual cell
+integrals. The collocation star's ``CrossPaired`` variant is that
+:math:`S`, with the pairing as :cpp:class:`declib::CrossPairing`; see
+:doc:`../theory/hodge-star-constructions`.
 
 **Accuracy.** Measured on bounded grids (``tests/test_sbp_star.cpp``, max
 norm, relative errors, two grids from 16 or 18 cells per axis):
@@ -671,14 +682,32 @@ indefinite in general); the inverse direction is
 :math:`(-1)^{k(n-k)} M^{-1} D`: it flips the signs and solves with
 :math:`M` by CG with Jacobi (``HodgeOptions::inverse_solver``, relative
 tolerance :math:`10^{-12}`; ``KSPOptions::ksp_type`` and ``pc_type``
-choose others). On a rectilinear geometry without a material, with every
-axis on one rank and the default ``inverse_solver``, :math:`M` is the
-tensor product of 1D matrices on each stratum, and the solve is exact
-instead: one LU solve of a 1D matrix per grid line and axis (any
-``inverse_solver`` option selects the Krylov solve). ``assemble()`` on it
+choose others). On a rectilinear geometry without a material, with the
+default ``inverse_solver``, :math:`M` is the tensor product of 1D
+matrices on each stratum, and the solve is exact instead: one LU solve of
+a 1D matrix per grid line and axis (any ``inverse_solver`` option selects
+the Krylov solve). Along an axis split between ranks, the ranks of each
+grid line first exchange their pieces, so that each holds whole lines for
+a share of the transverse points, and send the solutions back. ``assemble()`` on it
 throws ``TypeError``. With the barycentric dual placement the dual-sourced
 direction still integrates over the images of the reference dual boxes, an
 :math:`O(h^2)` change of the dual cells.
+
+**Matrix-free mass matrix.** With ``HodgeOptions::matrix_free`` (default
+``false``) the star does not store :math:`DM`: each application integrates
+the cells again with a Kokkos kernel (interpolate the source to the
+quadrature points axis by axis, apply the metric and material factors kept
+per point, integrate back against the test functions). It builds several
+times faster and holds far less memory, but each application costs about
+5 to 7 times the flops of the assembled product, and the inverse direction
+is always a CG solve with Jacobi preconditioning (the diagonal of
+:math:`M` is computed by the same kernel), unless the exact tensor-product
+solve of rectilinear grids applies. ``assemble()`` still assembles. The
+ghost layers of the topology must hold the basis functions of the cells a
+rank owns: a stencil width of ``order + 1`` is enough, a narrower one
+throws ``TypeError`` when a function would reach past it. Other schemes
+throw ``TypeError`` with ``matrix_free``. Timings are in
+:doc:`performance-portability`.
 
 **Quadrature.** ``HodgeOptions::quadrature_points`` Gauss points per axis on
 each piece of a cell (0: the default; for the basis of degree :math:`p`,
@@ -841,8 +870,7 @@ times.
 (dual-sourced directions) throws ``TypeError`` at orders 4 and 6: it lives
 on the images of the reference dual boxes, an :math:`O(h^2)` change of the
 dual cells; the same holds for the cross-paired variant below, which uses
-the dual basis in both directions. The MGD boundary star is not
-implemented yet.
+the dual basis in both directions.
 
 **Geometry.** The stars integrate on the mapped geometry as it is, so a
 problem posed on that geometry (data from fields evaluated at its points)
@@ -909,6 +937,43 @@ and at every wall, with condition numbers independent of the grid size.
    s0 = dl.HodgeStar(M.space(0, dl.Orientation.STRAIGHT), h)
    DM = dl.HodgeStar(s0.range, h).mass()
 
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with MGD options
+is, on each boundary face :math:`F`, the MGD mass matrix of :math:`F` as an
+:math:`(n-1)`-dimensional grid of its own: tensor products of the 1D edge
+functions along the tangential axes the boundary cell spans and of the
+nodal functions along the others, integrated against the surface metric
+:math:`g_F = J_F^T J_F` (:math:`\sqrt{\det g_F}` for 0-forms,
+:math:`g_F^{-1}\sqrt{\det g_F}` for 1-forms on 2D faces,
+:math:`1/\sqrt{\det g_F}` for the top degree) with
+``HodgeOptions::quadrature_points`` Gauss points per axis (default
+:math:`p + 1`). It is summed over the faces a cell lies in, sparse,
+symmetric and positive definite from primal-hosted boundary forms in every
+degree, the top one included (in 1D the diagonal ratio of the measures),
+and the dual-hosted direction is its inverse (CG with Jacobi). The wall
+closure of the domain basis applies along the tangential axes (no ghost
+dofs, shifted stencils), so every tangential axis needs :math:`p + 1`
+cells. Both variants give this mass form. At degree 1 it is the Galerkin
+(Whitney) boundary star entry by entry. Measured in
+``tests/test_mgd_boundary.cpp``: on a 2D map with curved sides the perimeter
+:math:`\langle 1, \star_\partial 1\rangle_\partial` is exact to
+round-off and the boundary energy of the de Rham map of a smooth function
+converges to the surface integral at 3.5 to 3.9 (order 4, 48 to 192 cells)
+and 6.1 (order 6, 32 to 64); on the faces of the unit cube the energies of
+0-, 1- and 2-forms converge at 3.4 to 3.7 (order 4, 16 to 32 cells; 3.8 to
+4 from 64) and 6.1 (order 6, 12 to 24).
+
+.. code-block:: cpp
+
+   auto B = BoundaryHodgeStar::create(M->boundary_space(1, Orientation::Straight), HodgeOptions::mgd(4));
+
+.. code-block:: python
+
+   B = dl.BoundaryHodgeStar(M.boundary_space(1, dl.Orientation.STRAIGHT), dl.HodgeOptions.mgd(4))
+
+**Proxies.** ``ProxyReconstruction::create(space, kind, at, order)`` with
+order 4 or 6 evaluates the cochain in the same MGD basis (see
+:doc:`checkpointing`).
+
 .. _mgd-cross-paired-star:
 
 Cross-paired MGD star
@@ -960,9 +1025,8 @@ grid is not the order-2 ``Mass`` star there). Each direction takes a
 solve: the inverse ``Mass`` direction as above (exact on rectilinear grids,
 CG otherwise), and :math:`P`, the tensor product of the 1D cross matrices
 on each stratum on every grid, by exact 1D LU solves along the grid lines
-when every axis is on one rank and ``HodgeOptions::inverse_solver`` is the
-default, else by GMRES with Jacobi on the assembled :math:`P`
-(distributed tensor-product solves are listed in ``TODO.md``). ``assemble()`` throws ``TypeError``; the sparse pieces are
+(also on several ranks per axis) when ``HodgeOptions::inverse_solver`` is
+the default, else by GMRES with Jacobi on the assembled :math:`P`. ``assemble()`` throws ``TypeError``; the sparse pieces are
 ``mass()`` (the ``Mass`` star of the metric side, sparse from it) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space of the pair to
 the dual-hosted one, assemblable).
@@ -1389,8 +1453,8 @@ mapped geometries, orthogonal or not, at order 4 or 6, and comes in two
 variants: a star between cell integrals on both complexes (``CrossPaired``,
 the default) and its mass matrix (``Mass``), which on rectilinear grids and
 orthogonal maps is the summation-by-parts star (:ref:`sbp-hodge-star`).
-**Non-periodic axes are not implemented yet** and throw ``TypeError``;
-everything below is for periodic axes.
+The definition below is written for periodic axes; walls follow in
+:ref:`the walls paragraph <collocation-walls>`.
 
 **Definition.** A primal :math:`k`-cell spanning the axes :math:`A` has a
 point: its centre along the axes of :math:`A` and its vertex along the
@@ -1434,6 +1498,32 @@ multiply" and "multiply, then interpolate", which makes :math:`T` and
 :math:`M` symmetric). Degrees 0 and :math:`n` have no cross terms, and
 :math:`M_0` is diagonal.
 
+Two other **metric stencils** are positive definite by construction. With
+:math:`E_A` the map that brings all :math:`m` components to the points of
+component :math:`A` (its own untouched, the others by :math:`I_{AB}`):
+
+.. math::
+
+   \text{Collocated:}\quad H T = \frac1m \sum_A E_A^T H_A\, \kappa(x_A)\, E_A,
+   \qquad
+   \text{Split:}\quad \kappa = \tfrac1m \operatorname{diag}(s) + \kappa_r,\;
+   s_A = 1/(\kappa^{-1})_{AA},
+
+where ``Split`` applies the diagonal part at each component's own points (as
+``Averaged`` does) and the rest :math:`\kappa_r` as ``Collocated`` does.
+Each term of ``Collocated`` is positive semidefinite, since :math:`\kappa`
+is positive definite at every point, and the terms share no null vector;
+:math:`\kappa_r` is positive semidefinite because
+:math:`\kappa^{-1} \le m \operatorname{diag}(\kappa^{-1})`. The library
+assembles each row of both from the rows of the interpolations, using that
+they are adjoint in the norms (:math:`H_A I_{AB} = (H_B I_{BA})^T`). Both
+interpolate the diagonal blocks too, also on rectilinear grids, where they
+are no longer the summation-by-parts star; ``Collocated`` damps the
+highest grid modes (on a Cartesian grid the smallest eigenvalue of
+:math:`T` is :math:`1/m`), ``Split`` much less. They have the same
+stencil, so their matrices have the entries per row of ``Averaged`` with
+cross terms.
+
 .. figure:: figures/collocation-stencil.svg
    :alt: The points of the two components of a 1-form in 2D, the deconvolution along an edge and the 16 points of a cross term.
 
@@ -1466,12 +1556,14 @@ signs of the diagonal star:
      - :math:`s\,M`, sparse (assemblable)
      - :math:`(-1)^{k(n-k)} M^{-1} s`, CG with :math:`M`
 
-The **pairing solve** is not a Krylov iteration: the symbol of :math:`D`
-lies in :math:`[1, 7/6]` (order 4) or :math:`[1, 149/120]` (order 6), so
-:math:`D^{-1}` along each axis is a fixed Chebyshev polynomial in :math:`D`
-that reaches round-off in 12 (order 4) or 13 (order 6) terms, applied
-matrix free. The star is exactly linear and its transpose is the same
-sweep. The CG solves use ``HodgeOptions::inverse_solver``, as for the
+The **pairing solve** is not a Krylov iteration. The forward star applies
+:math:`T G` (the values of :math:`\star\alpha` at the points) and then
+:math:`h_b D_b^{-1}` along each axis :math:`b` the dual cells span, which is
+:math:`s P^{-T} M`; the symbol of :math:`D` lies in :math:`[1, 7/6]` (order
+4) or :math:`[1, 149/120]` (order 6), so :math:`D^{-1}` is a fixed Chebyshev
+polynomial in :math:`D` that reaches round-off in 12 (order 4) or 13
+(order 6) terms. The star is exactly linear and its transpose is the same
+polynomial. The CG solves use ``HodgeOptions::inverse_solver``, as for the
 Galerkin star. ``assemble()`` of the ``CrossPaired`` star throws
 ``TypeError``; its sparse pieces are ``mass()`` (the ``Mass`` star) and
 ``cross_pairing()`` (:math:`P`, from the primal-hosted space to the
@@ -1515,34 +1607,140 @@ valid map. With cross terms, ``Averaged`` is positive definite on moderately
 skewed grids but not by construction, so ``HodgeStar::create()`` runs the
 check of the metric-averaged star on :math:`M` (strict diagonal dominance of
 the scaled matrix, else a Lanczos estimate of its smallest eigenvalue above
-:math:`10^{-3}`) and throws ``TypeError`` when it fails; the Galerkin star
-(``HodgeOptions::mgd``) builds on such grids. The margin is wide: a shear
+:math:`10^{-3}`) and throws ``TypeError`` when it fails, pointing to the other two stencils. The margin is wide: a shear
 whose slope swings between :math:`\pm 2\pi a` along the grid (8 cells per
 axis) builds at :math:`a = 0.3` (grid lines 28 degrees apart) and is refused
 from :math:`a` between 0.8 and 1 in 2D and from :math:`a = 0.4` in 3D; finer
 grids tolerate more.
-``MetricStencil::Collocated``, positive definite on every valid map, is not
-implemented yet and throws.
+``MetricStencil::Collocated`` and ``MetricStencil::Split`` need no check:
+on the shear with :math:`a = 1.5` (2D) and :math:`a = 1` (3D), where
+``Averaged`` is refused, their scaled mass matrices have smallest
+eigenvalues near :math:`9 \cdot 10^{-3}` and :math:`8 \cdot 10^{-4}`.
 
 **Geometries and sizes.** Rectilinear geometries and every structured mapped
 geometry with reference-centre dual vertices (barycentric dual vertices
 throw: the dual cells must be the images of the reference dual boxes).
 Polynomial geometries of degree 2 and above keep the order; degree 1 gives
 order 2, since its cells are second-order approximations. Every axis needs
-at least ``order`` cells and the topology a stencil width of
-``order / 2 - 1`` (1 or 2) for the pairing sweeps; the assembled matrices
-use global indices and need no wider ghost layers. Entries per row of
+at least ``order`` cells (walls: see below); all pieces are assembled with
+global indices, so a stencil width of 1 is enough at both orders. Entries per row of
 :math:`M` on a map that is not orthogonal, order 4 (order 6): 41 (109) for
 2D 1-forms, 77 (209) for 3D 1-forms, 385 (1881) for 3D 2-forms; without
-cross terms 5 (9) per spanned axis as a tensor product.
+cross terms 5 (9) per spanned axis as a tensor product. The stars never
+store :math:`M`: they apply it as the three sparse products
+:math:`G^T (H T) G` (3 to 25 entries per row in :math:`G`, 33 to 73 in
+:math:`H T` in 3D), which is 2 to 25 times faster than the assembled
+matrix; ``assemble()`` and ``mass()->assemble()`` build it on request
+(:doc:`performance-portability`).
 
 **Materials.** A scalar coefficient multiplies :math:`\kappa` at the points
 (a piecewise-constant one, :cpp:func:`declib::Material::from_cells`, as the
 mean of the primal cells that meet at the point); the inverse direction
-inverts the star of the reciprocal material. A smooth coefficient keeps the
-order. Tensor materials are not implemented yet and throw.
+inverts the star of the reciprocal material. Diagonal and full tensors act on
+the proxy of their reading as for the metric-averaged star,
+:math:`\kappa = J^{-1} K J^{-T} \det J` on 1-form proxies and
+:math:`J^T K J/\det J` on fluxes (a diagonal tensor along the grid lines on
+an orthogonal map), and add cross terms on every geometry when they are
+full. On the reference box with the pulled-back tensor of an affine map
+every stencil and both variants reproduce the star of the image to
+round-off (``tests/test_collocation_metric.cpp``). Smooth coefficients keep
+the order.
 
-**Accuracy** (``tests/test_collocation_star.cpp`` and the Python tests, max
+.. _collocation-walls:
+
+**Walls.** A non-periodic axis needs the ``UniformPrimal`` or
+``UniformDual`` layout (the shifted layouts have no wall tables and throw)
+and at least 10 cells at order 4, 14 (``UniformPrimal``) or 19
+(``UniformDual``) at order 6, where the wall blocks of the two ends stop
+overlapping. Along it the points of a component that spans the axis are the
+cell centres and the two walls, and every piece takes the wall rows of the
+summation-by-parts tables of :ref:`sbp-hodge-star` (interior order 4 or 6,
+walls 2 or 3):
+
+- :math:`D/h` becomes :math:`S/h`, cell integrals to the values at the
+  centres and the walls, with its norm :math:`H_c` in :math:`H`; along the
+  axes a component does not span, :math:`H` holds the vertex norm
+  :math:`H_n`. Without cross terms :math:`M = G^T H T G` is then the ``Sbp``
+  star, so ``Mass`` equals ``HighOrderVariant::Sbp`` with walls too.
+- The midpoint interpolations get wall rows of degree 1 (order 4) or 2
+  (order 6) that are adjoint in the norms, :math:`H_c I_{xc} = (H_n
+  I_{cx})^T`, which keeps :math:`H T` symmetric, and whose norm-weighted
+  block has norm 1 (other choices made ``Averaged`` indefinite at walls).
+- The pairing solve along a dual axis uses the dual map :math:`\tilde S`
+  (dual cell integrals over :math:`h` to the vertex values, its own wall
+  rows), inverted by a fixed Chebyshev polynomial on an interval that holds
+  its spectrum at every length: 26 or 27 terms on ``UniformPrimal`` and 25 or
+  34 on ``UniformDual`` (orders 4, 6), fixed by the tables, so the star is
+  still exactly linear. The cross pairing becomes
+  :math:`P^T = \prod_{a \in A} S_a^T H_{c,a} \prod_{b \notin A} H_{n,b} \tilde S_b`
+  (:doc:`pairings`).
+
+**Natural data.** The values of :math:`\star\alpha` at the wall points
+are not dual cochain values: the forward star writes them as the natural
+boundary data of its result (:doc:`boundary-conditions`), on the extended
+boundary dual cells, and on the cells beyond two or more walls (the edges
+and corners of the box) where its point grid has points too; these do not
+appear in ``boundary_values()``, but copies and boundary lifts carry them.
+The dual-sourced direction :math:`\pm M^{-1} P^T s` reads them, so
+:math:`\star\star = \pm 1` from the primal side and
+:math:`\langle \alpha, \star\beta \rangle_P = \alpha^T M \beta` exactly.
+From the dual side the star is a left inverse only: the forward star has one
+dimension per wall point less than the dual cochains with their data, and
+:math:`\star\star\tilde\beta` differs from :math:`\pm\tilde\beta` by a
+form the pairing does not see. Data for an argument (a Neumann flux, say)
+come from ``Form::set_boundary_values(region, omega, kind, options)``, which
+for this scheme is the de Rham map on the boundary dual cells plus the
+values on the edge and corner cells; the plain overload derives those from
+the faces (:ref:`corner values <dual-boundary-corner-values>`), which costs the order at the
+corners at order 6. The pairing commutes with :math:`d` up
+to a boundary term that holds the wall values of the dual form, so the
+codifferential ``M^{-1} d^T M`` of primal-hosted forms (natural conditions:
+no flux) is the nested :math:`\star^{-1}\tilde d\star` only for zero
+natural data of :math:`\star\beta`; ``codifferential()`` builds the
+former, as on periodic axes. Inside ``codifferential()`` and
+``hodge_laplacian()`` (the nested form on dual-hosted spaces) the data the
+forward star writes into an intermediate form are dropped, so the next
+:math:`\tilde d` reads zero there, as with every other star, and the
+compositions keep consistent transposes; a composition you build yourself,
+such as :math:`\tilde d \star`, reads them, which ``apply_transpose()``
+does not see.
+
+Measured with walls on the perturbed unit square
+:math:`x = \xi + 0.04 \prod_b \sin 2\pi\xi_b\,(1, \dots, 1)` (which
+keeps the walls and has cross terms up to them; max norm, relative
+errors, both layouts):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 24 24
+
+   * - Problem
+     - order 4
+     - order 6
+   * - Star of the de Rham map, every degree, both directions (from the dual complex with the data of the scheme), 1D and 2D (32 to 64 and 48 to 96 cells)
+     - 1.87-2.40
+     - 2.38-3.18
+   * - Natural data written by the star against the de Rham map on the boundary dual cells
+     - 2.15-2.91
+     - 2.58-3.14
+   * - Same star from dual 0-forms in 2D with the corner values derived from the faces (plain ``set_boundary_values``)
+     - 1.84-2.14
+     - 2.23-2.46
+   * - :math:`(\Delta + 1) u = f`, 0-forms with zero normal derivative, 2D (32 to 64 and 48 to 96 cells)
+     - 2.93, 3.02
+     - 3.74, 4.05
+   * - Same for the 1-forms :math:`u = d\phi` (zero normal component), 2D
+     - 1.95, 1.96
+     - 2.79, 3.04
+   * - The same two problems in 1D (48 to 96 and 96 to 192 cells): 0-forms, 1-forms
+     - 3.97-4.04, 2.90-2.93
+     - 3.83-3.95, 2.85-2.95
+
+The wall rows bound the max-norm rates by 2 and 3 for the star, one more
+for 0-form problems; in 1D order 4 reaches 4 and 3, as order 6 does.
+``UniformDual`` at order 6 is pre-asymptotic below about 50 cells in 1D.
+
+**Accuracy** on periodic axes (``tests/test_collocation_star.cpp`` and the Python tests, max
 norm, relative errors, on the periodic map
 :math:`x = \xi + 0.04 \prod_b \sin 2\pi\xi_b\,(1, \dots, 1)`, which is not
 orthogonal; 16 to 32 cells per axis at order 4 and 24 to 48 at order 6
@@ -1560,7 +1758,7 @@ unless noted):
      - 5.76-5.94
    * - Same in 3D (12 to 24 cells, pre-asymptotic)
      - 3.55-3.93
-     - not run
+     - 5.30 (1-forms, ``DISABLED_Rates3D``)
    * - Same with a smooth scalar material, 1D and 2D
      - 3.63-3.96
      - 5.70-5.93
@@ -1582,6 +1780,102 @@ unless noted):
    * - Maxwell eigenvalue :math:`4\pi^2` of :math:`d^T M_2 d\, u = \lambda M_1 u` in 2D (8 to 16 to 32 and 10 to 20 to 40 cells)
      - 3.89, 3.98
      - 5.80, 5.95
+
+The three metric stencils side by side (``tests/test_collocation_metric.cpp``,
+2D 1-forms, both directions, the same map; errors at the finer grid, then
+the rate; 3D from its ``DISABLED_Rates3D`` test, 12 to 24 cells):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 22 22 22
+
+   * - Problem
+     - ``Averaged``
+     - ``Collocated``
+     - ``Split``
+   * - Star, periodic, order 4
+     - 1.4-1.7e-4, 3.85-3.86
+     - 2.7-2.8e-4, 3.89-3.92
+     - 1.6-1.8e-4, 3.86-3.93
+   * - Star, periodic, order 6
+     - 7.9-8.1e-7, 5.76-5.88
+     - 1.1-1.2e-6, 5.83
+     - 6.8-7.1e-7, 5.84-5.88
+   * - Star with walls, order 4 (16 to 32 cells)
+     - 0.8-1.0e-2, 1.99-2.18
+     - 1.0-2.4e-2, 1.86-1.95
+     - 0.5-1.1e-2, 1.71-2.03
+   * - Star with walls, order 6 (24 to 48 cells)
+     - 1.2-2.2e-3, 2.83-2.85
+     - 1.0-1.3e-3, 2.96-3.11
+     - 0.9-1.7e-3, 2.89-2.92
+   * - Star with a smooth full tensor, periodic, order 4 / order 6 (16 to 32 and 32 to 64 cells)
+     - 2.1e-4, 3.61 / 2.9e-7, 5.85
+     - 2.5e-4, 3.85 / 2.4e-7, 5.93
+     - 1.6e-4, 3.79 / 2.6e-7, 5.72
+   * - :math:`(\Delta + 1) u = f`, periodic, order 4 / order 6
+     - see above
+     - 4.5e-4, 3.95 / 1.2e-6, 5.83
+     - 3.0e-4, 3.97 / 6.8e-7, 5.87
+   * - 3D star, periodic, order 4: 1-forms, 2-forms
+     - 4.9e-4, 3.77; 6.7e-4, 3.74
+     - 1.0e-3, 3.82; 1.1e-3, 3.56
+     - 7.6e-4, 3.83; 7.5e-4, 3.67
+   * - 3D star, periodic, order 6, 1-forms
+     - 5.1e-5, 5.30
+     - 8.3e-5, 5.50
+     - 6.7e-5, 5.49
+   * - 3D star with walls, order 4: 1-forms, 2-forms
+     - 1.3e-2, 1.93; 1.5e-2, 1.99
+     - 2.3e-2, 1.84; 1.8e-2, 2.00
+     - 1.6e-2, 1.73; 1.1e-2, 2.17
+
+``Split`` matches ``Averaged`` (within about a third either way) and
+``Collocated`` is about twice as large on periodic grids, from its damping;
+at walls the three are close. ``Averaged`` stays the default: it is the
+summation-by-parts star without cross terms and the smallest stencil.
+
+**Boundary star.** :cpp:class:`declib::BoundaryHodgeStar` with collocation
+options is, on each boundary face :math:`F`, the mass form
+:math:`G_F^T H_F T_F G_F` of the star above with :math:`F` as an
+:math:`(n-1)`-dimensional grid of its own: the maps :math:`S` of the tables
+along the tangential axes the boundary cell spans, the vertex norm along the
+others, and the coefficients :math:`\kappa = \sqrt{g_F}\,(g_F^{-1})^{(k)}`
+of the surface metric :math:`g_F = J_F^T J_F` at the staggered points of the
+face, joined by the metric stencil of the options. It is summed over the
+faces a cell lies in, sparse, symmetric and positive definite from
+primal-hosted boundary forms, and the dual-hosted direction is its inverse
+(CG with Jacobi). In 1D it is the diagonal ratio of the measures. Both
+variants give this mass form, so its dual cochains are pairing-weighted
+values, the natural data the ``Mass`` variant reads. Without cross terms it
+equals the ``Sbp`` boundary star entry by entry
+(``tests/test_collocation_boundary.cpp``, rectilinear grids and orthogonal
+maps, both layouts, 2D and 3D). On a 2D map with curved sides the perimeter
+:math:`\langle 1, \star_\partial 1\rangle_\partial` and the boundary energy
+of the de Rham map of a smooth function converge to their Gauss quadratures
+at
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Layout, order
+     - Perimeter
+     - Energy
+   * - ``UniformPrimal``, 4
+     - 4.97
+     - 4.43
+   * - ``UniformPrimal``, 6
+     - 6.76
+     - 6.03
+   * - ``UniformDual``, 4
+     - 4.72
+     - 6.14
+   * - ``UniformDual``, 6
+     - 6.79
+     - 5.77
+
+(the three stencils agree in 2D, where a face carries one component).
 
 .. code-block:: cpp
 
@@ -1877,6 +2171,63 @@ or algebraic multigrid on the whole system), with the same action.
 transposes of block operators are block operators;
 :cpp:func:`declib::block_diag` and ``identity(W)`` build the common ones.
 
+.. _one-kind-of-linear-operator:
+
+One kind of linear operator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+:cpp:class:`declib::MultiOperator` derives from
+:cpp:class:`declib::LinearOperator`: a block operator *is* a linear
+operator, and every linear operator acts on multi-forms. The interface
+that both share:
+
+* ``domains()`` and ``ranges()`` are the multi-form spaces; an operator on
+  forms has one component, the product of ``domain()`` and ``range()``.
+* ``domain()`` and ``range()`` are the form spaces of a one-component
+  operator and null for a block operator with several components.
+* ``rows()``, ``cols()`` and ``block(i, j)``: an operator on forms is its
+  own only block.
+* ``apply`` and ``apply_transpose`` on multi-forms; an operator on forms
+  takes one-component multi-forms (views of the same vector), and a
+  one-by-one block operator takes forms.
+
+So an ``OpPtr`` may hold either kind. Products, sums, differences, scalar
+multiples and transposes of ``OpPtr`` values that involve a block operator
+(or an operator with no single domain) are block operators, with operators
+on forms taken as one-by-one blocks; ``MultiOperator::from(A)`` gives the
+block view of any ``OpPtr``. :cpp:func:`declib::inverse` of a one-by-one
+block operator is the inverse of its block; a larger block operator has no
+inverse operator, solve with a :cpp:class:`declib::LinearSolver`. Default
+arguments follow the static type: ``assemble()`` on a ``MultiOpPtr`` gives
+a ``MATNEST``, on an ``OpPtr`` a monolithic ``MATAIJKOKKOS``; pass the type
+to be explicit. The
+problems (see :doc:`solvers`) take either kind with a form or a multi-form
+right-hand side, as long as the shapes agree.
+
+In Python, :class:`~declib.operators.MultiOperator` is a subclass of
+:class:`~declib.operators.LinearOperator` with the same rules: ``A.domains`` and
+``A.ranges`` are the :class:`~declib.forms.MultiFormSpace` objects,
+``A.domain`` and ``A.range`` are the form spaces of a one-component
+operator (``None`` otherwise), and ``L @ A``, ``L + A`` and ``A - L`` mix
+both kinds.
+
+.. code-block:: cpp
+
+   OpPtr L = hodge_laplacian(V);
+   MultiForm x(L->domains());                 // one component
+   MultiForm y = (*L)(x);                     // L on the component
+   OpPtr A = MultiOperator::create({{L}});    // a block operator as an OpPtr
+   Form z = (*A)(x[0]);                       // one-by-one: acts on forms
+   OpPtr B = A + L;                           // a block operator
+
+.. code-block:: python
+
+   L = dl.hodge_laplacian(V)
+   y = L(L.domains.zeros())                   # a MultiForm
+   A = dl.MultiOperator([[L]])
+   z = A(V.zeros())                           # a Form
+   B = A + L                                  # a MultiOperator
+
 The mixed form of the Hodge Laplacian on :math:`(k-1)`-forms
 :math:`\sigma` and :math:`k`-forms :math:`u`, as a saddle-point system:
 
@@ -1887,7 +2238,7 @@ The mixed form of the Hodge Laplacian on :math:`(k-1)`-forms
    auto s0 = HodgeStar::create(V0), s1 = HodgeStar::create(d->range());
    auto A  = MultiOperator::create({{s0, d->pairing_adjoint() * s1},
                                     {s1 * d, nullptr}});
-   MultiForm x(A->domain());
+   MultiForm x(A->domains());
    x["1"] = u0.copy();                                     // copy a form into a component
    MultiForm y = (*A)(x);
    Mat nest = A->assemble();                               // MATNEST
@@ -1898,7 +2249,7 @@ The mixed form of the Hodge Laplacian on :math:`(k-1)`-forms
    d = dl.ExteriorDerivative(V0)
    s0, s1 = dl.HodgeStar(V0), dl.HodgeStar(d.range)
    A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]])
-   x = A.domain.zeros()
+   x = A.domains.zeros()
    x[1] = u0
    y = A(x)
    nest, mono = A.assemble(), A.assemble("aijkokkos")

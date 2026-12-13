@@ -50,6 +50,7 @@ forms, on top of:
    :caption: Theory
 
    theory/hodge-star-constructions
+   theory/well-balanced-reconstruction
 
 .. toctree::
    :maxdepth: 2
