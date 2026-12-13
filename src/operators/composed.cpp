@@ -2072,7 +2072,7 @@ Expr pointwise_derivative(const PointwiseMap& f, const Expr& x, const Expr& y)
         if (p == Real(2)) return 2.0 * x;
         return p * a.pow(x, p - 1);
     }
-    if (f.builtin() < 0) return {};
+    if (f.builtin() < 0) return f.derivative_map() ? (*f.derivative_map())(x) : Expr{};
     auto one_minus_square = [&](const Expr& u) { return a.cst(V, 1) - a.mul(u, u); };
     switch (static_cast<F>(f.builtin())) {
     case F::Exp: return y;

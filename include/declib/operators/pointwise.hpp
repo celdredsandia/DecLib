@@ -305,11 +305,48 @@ public:
                            std::move(name));
     }
 
+    /**
+     * @brief The function @p f, with derivative @p df, of the values of a form of any degree:
+     *        \f$F(x)_i = f(x_i)\f$ (as on_values() of a built-in function).
+     *
+     * Both must be callable in Kokkos kernels. In a composed operator the
+     * derivative of this node is exact, but the derivative of that derivative
+     * is not known: give f'' with the overload below for exact Jacobians of
+     * gradients.
+     */
+    template <class F, class DF>
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> on_values(SpacePtr space, F f, DF df,
+                                                                       std::string name = "pointwise")
+    {
+        return from_kernel(std::move(space),
+                           std::make_shared<const detail::UnaryKernel<F, DF>>(std::move(f), std::move(df)),
+                           std::move(name), true);
+    }
+
+    /**
+     * @brief The same with the second derivative @p d2f: the derivative of
+     *        the node is then the value-wise map (f', f''), so composed
+     *        operators differentiate the node twice exactly.
+     */
+    template <class F, class DF, class D2F>
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> on_values(SpacePtr space, F f, DF df, D2F d2f,
+                                                                       std::string name)
+    {
+        auto derivative = from_kernel(space, std::make_shared<const detail::UnaryKernel<DF, D2F>>(df, std::move(d2f)),
+                                      name + "'", true);
+        return from_kernel(std::move(space),
+                           std::make_shared<const detail::UnaryKernel<F, DF>>(std::move(f), std::move(df)),
+                           std::move(name), true, std::move(derivative));
+    }
+
     /// @cond INTERNAL
     [[nodiscard]] static std::shared_ptr<const PointwiseMap>
     from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name,
-                bool on_values = false);
+                bool on_values = false, std::shared_ptr<const PointwiseMap> derivative = nullptr);
     /// @endcond
+
+    /// @brief The value-wise map of f' given with f'' (the second on_values() overload), else null.
+    [[nodiscard]] const std::shared_ptr<const PointwiseMap>& derivative_map() const noexcept { return derivative_; }
 
     [[nodiscard]] const SpacePtr& domain() const noexcept override { return space_; }
     [[nodiscard]] const SpacePtr& range() const noexcept override { return space_; }
@@ -353,6 +390,7 @@ private:
     Vec measures_ = nullptr; // kept by space_; null for 0-forms
     std::shared_ptr<const detail::PointwiseKernel> kernel_;
     std::string name_;
+    std::shared_ptr<const PointwiseMap> derivative_;
 };
 
 /**
