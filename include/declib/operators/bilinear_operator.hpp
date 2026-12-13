@@ -10,6 +10,7 @@
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/operators/derivative_quality.hpp"
 #include "declib/operators/linear_operator.hpp"
 
 namespace declib {
@@ -140,6 +141,51 @@ public:
     [[nodiscard]] virtual bool has_approximate_jacobian_right() const noexcept { return is_linear_in_right(); }
 
     /**
+     * @brief True when piecewise_jacobian_left() is available: the exact
+     *        derivative with respect to \f$a\f$, or the derivative of the
+     *        active branch for an operator smooth only between switching
+     *        points. The default is has_exact_jacobian_left().
+     */
+    [[nodiscard]] virtual bool has_piecewise_jacobian_left() const noexcept { return has_exact_jacobian_left(); }
+
+    /// @brief As has_piecewise_jacobian_left(), for \f$b\f$; the default is has_exact_jacobian_right().
+    [[nodiscard]] virtual bool has_piecewise_jacobian_right() const noexcept { return has_exact_jacobian_right(); }
+
+    /**
+     * @brief The exact derivative with respect to \f$a\f$ where there is one,
+     *        else the derivative of the active branch at \f$(a, b)\f$
+     *        (Linearization::Piecewise).
+     *
+     * The default is exact_jacobian_left(). InteriorProduct gives the
+     * derivative in the vector field with the upwind side frozen for a
+     * sharp switch. Holds its arguments by reference.
+     * @throws TypeError if has_piecewise_jacobian_left() is false.
+     */
+    [[nodiscard]] virtual OpPtr piecewise_jacobian_left(const Form& a, const Form& b) const;
+
+    /**
+     * @brief As piecewise_jacobian_left(), for \f$b\f$: exact_jacobian_right() by
+     *        default; InteriorProduct::derivative_in_form() for the
+     *        piecewise-smooth reconstructions.
+     * @throws TypeError if has_piecewise_jacobian_right() is false.
+     */
+    [[nodiscard]] virtual OpPtr piecewise_jacobian_right(const Form& a, const Form& b) const;
+
+    /**
+     * @brief The quality of the derivative of order @p order with respect
+     *        to argument @p argument (0 for \f$a\f$, 1 for \f$b\f$).
+     *
+     * Order 0 is DerivativeQuality::Exact. Order 1 is
+     * quality_of(has_exact_jacobian_left(), has_piecewise_jacobian_left(),
+     * has_approximate_jacobian_left()) for \f$a\f$, and likewise for
+     * \f$b\f$. Higher orders: DerivativeQuality::Exact for an operator linear
+     * in both arguments (its derivatives are the partial applications and
+     * the partial transposes, to any order), DerivativeQuality::None otherwise.
+     * An argument other than 0 or 1 gives DerivativeQuality::None.
+     */
+    [[nodiscard]] virtual DerivativeQuality differentiability(int argument, int order = 1) const noexcept;
+
+    /**
      * @brief The Jacobian of \f$(a, b) \mapsto B(a, b)\f$ at \f$(a, b)\f$ as a
      *        1x2 block operator \f$[\,\partial_a B \;\; \partial_b B\,]\f$.
      *
@@ -161,6 +207,14 @@ public:
      * jacobian(). Holds @p a and @p b by reference.
      */
     [[nodiscard]] std::shared_ptr<const MultiOperator> approximate_jacobian(const Form& a, const Form& b) const;
+
+    /**
+     * @brief The 1x2 block operator [piecewise_jacobian_left(a, b),
+     *        piecewise_jacobian_right(a, b)]: the Jacobian of
+     *        Linearization::Piecewise. Same spaces as jacobian().
+     * @throws TypeError when either piecewise derivative is not available.
+     */
+    [[nodiscard]] std::shared_ptr<const MultiOperator> piecewise_jacobian(const Form& a, const Form& b) const;
 
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;

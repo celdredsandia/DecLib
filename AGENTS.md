@@ -209,9 +209,14 @@ adjoints matter for future differentiability work, so:
   matrix.
 - A nonlinear operator whose `jacobian` is not exact says so through
   `has_exact_jacobian()`; its adjoints are those of the approximation.
+- A nonlinear or bilinear operator declares the quality of its
+  derivatives (`differentiability()`: exact, piecewise for the active
+  branch of a piecewise-smooth map, approximate, none) and gives the
+  active-branch derivative through `piecewise_jacobian()` where it has one.
 - Add every new operator to `tests/test_contract.cpp`
-  (`check_linear_contract`, `check_nonlinear_contract`) in the pull request
-  that adds it, and expose the same methods in Python.
+  (`check_linear_contract`, `check_nonlinear_contract`,
+  `check_bilinear_contract`) in the pull request that adds it, and expose
+  the same methods in Python.
 
 ## Tests
 

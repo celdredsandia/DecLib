@@ -544,6 +544,13 @@ public:
         return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->linearization(*X_, alpha);
     }
     bool has_exact_jacobian() const noexcept override { return ik_->has_exact_jacobian_right(); }
+    bool has_piecewise_jacobian() const noexcept override { return ik_->has_piecewise_jacobian_right(); }
+    // The derivative of the active branch of i_X in alpha.
+    OpPtr piecewise_jacobian(const Form& alpha) const override
+    {
+        if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
+        return (needs_boundary_fluxes(alpha) ? d_ + closure_ : d_) * ik_->derivative_in_form(*X_, alpha);
+    }
     std::string name() const override { return "d i_X (cut cells)"; }
 
 private:
@@ -598,16 +605,14 @@ private:
 // reference and recomputes d alpha when either changes.
 class DualInteriorJacobian final : public LinearOperator {
 public:
+    // derivative: the derivative of i_X in the form (derivative_in_form(), exact or of the active branch),
+    // else the frozen reconstruction (Picard).
     DualInteriorJacobian(const Form& X, const Form& alpha, NonlinearPtr dnode,
-                         const std::shared_ptr<const InteriorProduct>& ik1, bool picard)
+                         const std::shared_ptr<const InteriorProduct>& ik1, bool derivative)
         : X_(&X), alpha_(&alpha), dnode_(std::move(dnode)), da_(dnode_->range()->zeros())
     {
-        // The exact derivative in the form where the scheme has one (unless
-        // picard), else the frozen reconstruction.
         // derivative_in_form() reads the exterior values of d alpha like linearization().
-        op_ = (!picard && ik1->has_exact_jacobian_right() ? ik1->derivative_in_form(X, da_)
-                                                          : ik1->linearization(X, da_)) *
-              dnode_->jacobian(alpha);
+        op_ = (derivative ? ik1->derivative_in_form(X, da_) : ik1->linearization(X, da_)) * dnode_->jacobian(alpha);
     }
     const SpacePtr& domain() const noexcept override { return op_->domain(); }
     const SpacePtr& range() const noexcept override { return op_->range(); }
@@ -669,14 +674,21 @@ public:
     }
     OpPtr jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, false);
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_,
+                                                            ik1_->has_exact_jacobian_right());
     }
     // The reconstruction frozen at d alpha (Picard).
     OpPtr approximate_jacobian(const Form& alpha) const override
     {
-        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, false);
     }
     bool has_exact_jacobian() const noexcept override { return ik1_->has_exact_jacobian_right(); }
+    bool has_piecewise_jacobian() const noexcept override { return ik1_->has_piecewise_jacobian_right(); }
+    OpPtr piecewise_jacobian(const Form& alpha) const override
+    {
+        if (!has_piecewise_jacobian()) return NonlinearOperator::piecewise_jacobian(alpha);
+        return std::make_shared<const DualInteriorJacobian>(*X_, alpha, dnode_, ik1_, true);
+    }
     std::string name() const override { return "i_X d (cut cells)"; }
 
 private:
@@ -2127,18 +2139,49 @@ void LieDerivative::apply(const Form& alpha, Form& y) const
     G_->apply(alpha, y);
 }
 
-bool LieDerivative::has_exact_jacobian() const noexcept
+bool LieDerivative::limited_by_reference() const noexcept
 {
     // A limiter that reads a reference state limits the upwind
     // reconstruction too, and has no exact derivative.
-    if (options_.reference.form) {
-        const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
-        const MixingRatio& mr = options_.mixing_ratio;
-        const bool limited = options_.reference.carrier
-                                 ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
-                                 : e && e->options().bound != FaceBound::None;
-        if (limited) return false;
+    if (!options_.reference.form) return false;
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    const MixingRatio& mr = options_.mixing_ratio;
+    return options_.reference.carrier ? std::isfinite(double(mr.lower)) || std::isfinite(double(mr.upper))
+                                      : e && e->options().bound != FaceBound::None;
+}
+
+bool LieDerivative::has_piecewise_jacobian() const noexcept
+{
+    if (limited_by_reference()) return false;
+    const DerivativeQuality q = differentiability(1);
+    return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
+}
+
+OpPtr LieDerivative::piecewise_jacobian(const Form& alpha) const
+{
+    check(alpha);
+    if (has_exact_jacobian()) return G_->jacobian(alpha, Linearization::Exact);
+    if (!has_piecewise_jacobian())
+        throw TypeError(name() + "::piecewise_jacobian: no derivative of the active branch (a limiter reads the "
+                                 "reference state, or an interior product has none)");
+    return G_->jacobian(alpha, Linearization::Piecewise);
+}
+
+DerivativeQuality LieDerivative::differentiability(int order) const noexcept
+{
+    if (order <= 0) return DerivativeQuality::Exact;
+    DerivativeQuality q = DerivativeQuality::None;
+    try {
+        q = G_->derivative_quality(order);
+    } catch (...) {
+        return DerivativeQuality::None;
     }
+    return limited_by_reference() ? weakest(q, DerivativeQuality::Approximate) : q;
+}
+
+bool LieDerivative::has_exact_jacobian() const noexcept
+{
+    if (limited_by_reference()) return false;
     // The graph's: with an advected density the velocity depends on alpha,
     // and i_X alpha is linear in X for the centered reconstruction only; the
     // interior products need their exact derivative in the form

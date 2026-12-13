@@ -83,6 +83,7 @@ add_executable(declib_tests
   test_composed_functional.cpp
   test_boundary_nodes.cpp
   test_graph_derivatives.cpp
+  test_differentiability.cpp
   test_schemes.cpp
   test_multi.cpp
   test_solvers.cpp

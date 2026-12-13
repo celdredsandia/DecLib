@@ -362,6 +362,18 @@ public:
     void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const override;
 
     /**
+     * @brief The quality of the derivatives of order @p order.
+     *
+     * Order 1: DerivativeQuality::Piecewise for PointwiseFunction::Abs (the
+     * derivative of the branch it takes, 1 at 0), DerivativeQuality::Exact
+     * otherwise. Higher orders: DerivativeQuality::Exact for the other
+     * built-in functions and power(), whose derivatives are again built-in
+     * maps; for a custom map the quality of order - 1 of derivative_map(),
+     * DerivativeQuality::None without one, and for Abs.
+     */
+    [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
+
+    /**
      * @brief The diagonal of the Jacobian at @p x: \f$d_i = f'(x_i)\f$ or
      *        \f$f'(x_i / |\sigma_i|)\f$, written into @p d (a form of the same space).
      */

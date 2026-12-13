@@ -591,6 +591,16 @@ public:
     /// @brief The Picard linearization at @p alpha (reconstruction frozen at @p alpha), also when jacobian() is
     ///        exact: the cheaper operator for Picard iterations and preconditioners. Holds @p alpha by reference.
     [[nodiscard]] OpPtr approximate_jacobian(const Form& alpha) const override;
+    /// @brief True when the graph has exact or active-branch derivatives (ComposedOperator::derivative_quality()
+    ///        Exact or Piecewise) and no limiter reads a reference state: the piecewise-smooth schemes (sharp
+    ///        TENO, limiters, MP5, PPM, THINC-BVD) through InteriorProduct::derivative_in_form().
+    [[nodiscard]] bool has_piecewise_jacobian() const noexcept override;
+    /// @brief jacobian() with Linearization::Piecewise: the derivative of the active branch. Holds @p alpha by
+    ///        reference. @throws TypeError if has_piecewise_jacobian() is false.
+    [[nodiscard]] OpPtr piecewise_jacobian(const Form& alpha) const override;
+    /// @brief The graph's ComposedOperator::derivative_quality(), DerivativeQuality::Approximate at best when a
+    ///        limiter reads a reference state.
+    [[nodiscard]] DerivativeQuality differentiability(int order = 1) const noexcept override;
 
     /// @brief \f$J(\alpha) v\f$ by a forward sweep of composed().
     void apply_jacobian(const Form& alpha, const Form& v, Form& y) const override;
@@ -650,6 +660,7 @@ private:
     void refresh_velocity() const;
     void refresh_reference() const;
     [[nodiscard]] Linearization kind() const noexcept;
+    [[nodiscard]] bool limited_by_reference() const noexcept;
 
     const Form* X_;
     LieOptions options_;

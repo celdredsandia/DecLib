@@ -820,6 +820,31 @@ Scalar ComposedFunctional::covector(const std::vector<const Form*>& x, const std
 
 bool ComposedFunctional::has_exact_gradient() const noexcept { return impl_->exact; }
 
+DerivativeQuality ComposedFunctional::derivative_quality(int order) const
+{
+    const Impl& g = *impl_;
+    if (order <= 0) return DerivativeQuality::Exact;
+    DerivativeQuality q = g.op ? g.op->derivative_quality(1) : DerivativeQuality::Exact;
+    for (const NodePtr& n : g.order) {
+        const bool kink = n->kind == ScalarKind::Max || n->kind == ScalarKind::Min ||
+                          n->kind == ScalarKind::Larger || n->kind == ScalarKind::Smaller ||
+                          (n->kind == ScalarKind::Unary &&
+                           (n->fn == ScalarFn::Abs || n->fn == ScalarFn::Sign || n->fn == ScalarFn::Step));
+        if (kink) q = weakest(q, DerivativeQuality::Piecewise);
+    }
+    if (order == 1 || q == DerivativeQuality::None || !g.op) return q;
+    const Linearization kind = q == DerivativeQuality::Exact       ? Linearization::Exact
+                               : q == DerivativeQuality::Piecewise ? Linearization::Piecewise
+                                                                   : Linearization::Approximate;
+    try {
+        std::vector<Expr> c;
+        for (int j = 0; j < num_arguments(); ++j) c.push_back(covector_expression(j, kind));
+        return weakest(q, declib::derivative_quality(c, g.arguments, order - 1));
+    } catch (const TypeError&) {
+        return DerivativeQuality::None;
+    }
+}
+
 const ComposedPtr& ComposedFunctional::forms() const noexcept { return impl_->op; }
 
 namespace {

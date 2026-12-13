@@ -63,11 +63,15 @@ __all__ = [
     "Expr",
     "ComposedOperator",
     "ComposedFunctional",
+    "DerivativeQuality",
     "Linearization",
     "ScalarExpr",
     "Structure",
     "adjoint",
     "boundary_inner",
+    "check_adjoint",
+    "check_second_derivative",
+    "derivative_quality",
     "boundary_pair",
     "integral",
     "inner",
@@ -92,6 +96,22 @@ class Linearization(enum.Enum):
     """The operator's cheaper linearization (for example the frozen WENO weights)."""
     FROZEN = "frozen"
     """The derivative of the node is dropped in approximate Jacobians."""
+    PIECEWISE = "piecewise"
+    """The true derivative where a node has one, else the derivative of the active branch of a
+    piecewise-smooth node (abs, min, max, limiters, sharp TENO); ``TypeError`` where neither exists."""
+
+
+class DerivativeQuality(enum.Enum):
+    """How good a derivative is; mirror of :cpp:enum:`declib::DerivativeQuality`, ordered from best to worst."""
+
+    EXACT = "exact"
+    """The true derivative."""
+    PIECEWISE = "piecewise"
+    """The derivative of the active branch of a piecewise-smooth map (exact away from its switches)."""
+    APPROXIMATE = "approximate"
+    """An approximation (frozen weights, a dropped term)."""
+    NONE = "none"
+    """No derivative of this order."""
 
 
 class Structure(enum.Enum):
@@ -300,8 +320,84 @@ class ComposedOperator:
         self.range = self.ranges[0]
         """Space of the (first) output."""
         self._outputs = outputs
+        self._arguments = list(arguments)
         self._domain_space = None
         self._range_space = None
+        self._derived = {}
+
+    @classmethod
+    def _derived_from(cls, G: ComposedOperator, impl, domains, ranges) -> ComposedOperator:
+        out = cls.__new__(cls)
+        out._impl, out.domains, out.ranges = impl, tuple(domains), tuple(ranges)
+        out.range = out.ranges[0]
+        out._outputs, out._arguments, out._parent = [], [], G
+        out._domain_space = out._range_space = None
+        out._derived = {}
+        return out
+
+    @property
+    def output_expressions(self) -> list[Expr]:
+        """The outputs as expressions; see :cpp:func:`declib::ComposedOperator::output_expressions`."""
+        return list(self._outputs)
+
+    @property
+    def argument_expressions(self) -> list[Expr]:
+        """The arguments as expressions; see :cpp:func:`declib::ComposedOperator::argument_expressions`."""
+        return list(self._arguments)
+
+    def derivative_quality(self, order: int = 1) -> DerivativeQuality:
+        """The quality of the derivatives of order ``order`` with respect to the arguments.
+
+        The weakest node on the paths from the arguments to the outputs; order 2 and above from the
+        derivative graphs. See :cpp:func:`declib::ComposedOperator::derivative_quality`.
+        """
+        return DerivativeQuality(self._impl.derivative_quality(order))
+
+    def _derived_operator(self, which: int, leaves, kind: Linearization) -> ComposedOperator:
+        leaves = list(self._arguments if leaves is None else leaves)
+        key = (which, kind, tuple(id(l) for l in leaves))
+        if key not in self._derived:
+            impl = self._impl.derived_operator(which, [l._impl for l in leaves], kind.value)
+            spaces = [l.space for l in leaves]
+            if which == 0:
+                domains, ranges = list(self.domains) + spaces, self.ranges
+            elif which == 1:
+                domains, ranges = list(self.domains) + list(self.ranges), spaces
+            else:
+                domains = list(self.domains) + spaces + 2 * list(self.ranges)
+                ranges = spaces
+            self._derived[key] = (leaves, ComposedOperator._derived_from(self, impl, domains, ranges))
+        return self._derived[key][1]
+
+    def tangent_operator(self, leaves: Sequence[Expr] | None = None,
+                         kind: Linearization = Linearization.EXACT) -> ComposedOperator:
+        """The tangent operator :math:`(x, \\dot z) \\mapsto \\sum_l \\partial G_i / \\partial z_l\\, \\dot z_l`.
+
+        Its arguments are those of this operator followed by one direction per leaf (default: the
+        arguments); its outputs are the tangents of the outputs. Kept for later calls. See
+        :cpp:func:`declib::ComposedOperator::tangent_operator`.
+        """
+        return self._derived_operator(0, leaves, kind)
+
+    def adjoint_operator(self, leaves: Sequence[Expr] | None = None,
+                         kind: Linearization = Linearization.EXACT) -> ComposedOperator:
+        """The adjoint operator :math:`(x, w) \\mapsto \\sum_i (\\partial G_i / \\partial z_l)^T w_i`.
+
+        Its arguments are those of this operator followed by one weight per output; its outputs are one
+        coefficient covector per leaf (default: the arguments). See
+        :cpp:func:`declib::ComposedOperator::adjoint_operator`.
+        """
+        return self._derived_operator(1, leaves, kind)
+
+    def second_order_adjoint_operator(self, leaves: Sequence[Expr] | None = None,
+                                      kind: Linearization = Linearization.EXACT) -> ComposedOperator:
+        """The second-order adjoint :math:`(x, \\dot z, w, \\dot w) \\mapsto DG^T \\dot w + (D^2 G[\\dot z])^T w`.
+
+        Its arguments are those of this operator, one direction per leaf, one weight per output and one
+        direction of each weight; its outputs are one covector per leaf. With :math:`\\dot w = 0` it is the
+        vector-Hessian-vector product. See :cpp:func:`declib::ComposedOperator::second_order_adjoint_operator`.
+        """
+        return self._derived_operator(2, leaves, kind)
 
     @property
     def num_outputs(self) -> int:
@@ -724,6 +820,13 @@ class ComposedFunctional(Functional):
         """Whether every node that depends on an argument has an exact derivative."""
         return self._impl.has_exact_gradient()
 
+    def derivative_quality(self, order: int = 1) -> DerivativeQuality:
+        """The quality of the gradient (order 1) or of the Hessian (order 2).
+
+        See :cpp:func:`declib::ComposedFunctional::derivative_quality`.
+        """
+        return DerivativeQuality(self._impl.derivative_quality(order))
+
     def covector_expression(self, j: int = 0, kind: Linearization = Linearization.EXACT) -> Expr:
         """The coefficient covector :math:`c_j` as an expression of the arguments, in ``domains[j]``.
 
@@ -851,3 +954,64 @@ def adjoint(outputs: Expr | Sequence[Expr], weights: Expr | Sequence[Expr | None
     impl = _core.expr_adjoint([o._impl for o in outs], [None if w is None else w._impl for w in ws],
                               [l._impl for l in leaves], kind.value)
     return [Expr._make(e, l.space, refs) for e, l in zip(impl, leaves)]
+
+
+def derivative_quality(outputs: Expr | Sequence[Expr], leaves: Sequence[Expr], order: int = 1) -> DerivativeQuality:
+    """The quality of the derivatives of order ``order`` of ``outputs`` with respect to ``leaves``.
+
+    Mirror of :cpp:func:`declib::derivative_quality`: the weakest node on the paths from the leaves
+    (arguments or parameters) to the outputs.
+    """
+    outs = [outputs] if isinstance(outputs, Expr) else list(outputs)
+    return DerivativeQuality(_core.expr_derivative_quality([o._impl for o in outs], [l._impl for l in leaves], order))
+
+
+def _as_multi(space, x):
+    from declib.forms import MultiForm
+
+    if isinstance(x, MultiForm):
+        return x
+    xs = [x] if isinstance(x, Form) else list(x)
+    m = MultiForm(space)
+    for i, f in enumerate(xs):
+        m[i] = f
+    return m
+
+
+def check_adjoint(A, *args, kind: Linearization = Linearization.EXACT) -> float:
+    """The dot-product test of a transpose or of the derivative graphs.
+
+    ``check_adjoint(A, v, w)`` for a :class:`~declib.operators.LinearOperator` or
+    :class:`~declib.operators.MultiOperator` gives
+    :math:`|\\langle A v, w\\rangle - \\langle v, A^T w\\rangle| / (\\|A v\\|\\,\\|w\\| + \\|v\\|\\,\\|A^T w\\|)`;
+    ``check_adjoint(G, x, v, w, kind=...)`` for a :class:`ComposedOperator` compares its
+    :meth:`~ComposedOperator.tangent_operator` with its :meth:`~ComposedOperator.adjoint_operator` at
+    ``x``. Forms, lists of forms or multi-forms. Round-off for correct adjoints. See
+    :cpp:func:`declib::check_adjoint`.
+    """
+    from declib.operators import MultiOperator
+
+    if isinstance(A, ComposedOperator):
+        x, v, w = args
+        return A._impl.check_adjoint(_as_multi(A.domain_space, x)._impl, _as_multi(A.domain_space, v)._impl,
+                                     _as_multi(A.range_space, w)._impl, kind.value)
+    v, w = args
+    if isinstance(A, MultiOperator):
+        return _core.check_adjoint_multi(A._impl, v._impl, w._impl)
+    return _core.check_adjoint_linear(A._impl, v._impl, w._impl)
+
+
+def check_second_derivative(G: ComposedOperator, x, v, u, w, h0: float = 1e-2, n: int = 6,
+                            kind: Linearization = Linearization.EXACT) -> tuple[list[float], float]:
+    """Taylor test and symmetry test of the second-order adjoint product of ``G`` at ``x``.
+
+    Returns ``(remainders, symmetry)``: the remainders
+    :math:`|A(x + h v) - A(x) - h\\, S(x; v)|_\\infty` with :math:`A = DG^T w` and
+    :math:`S = (D^2 G[v])^T w`, which fall by about 4 per halving of :math:`h = h_0 2^{-i}`, and the
+    relative difference of :math:`\\langle S(x; v), u\\rangle` and :math:`\\langle S(x; u), v\\rangle`
+    (round-off). See :cpp:func:`declib::check_second_derivative`.
+    """
+    D, R = G.domain_space, G.range_space
+    r, sym = G._impl.check_second_derivative(_as_multi(D, x)._impl, _as_multi(D, v)._impl, _as_multi(D, u)._impl,
+                                             _as_multi(R, w)._impl, h0, n, kind.value)
+    return list(r), sym

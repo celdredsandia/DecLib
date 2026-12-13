@@ -38,6 +38,7 @@ forms, on top of:
    user-guide/linear-operators
    user-guide/pairings
    user-guide/products
+   user-guide/differentiation
    user-guide/boundary-conditions
    user-guide/solvers
    user-guide/checkpointing

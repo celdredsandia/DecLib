@@ -37,6 +37,8 @@
 #include "declib/operators/pointwise.hpp"
 #include "declib/operators/composed.hpp"
 #include "declib/operators/composed_functional.hpp"
+#include "declib/operators/checks.hpp"
+#include "declib/operators/derivative_quality.hpp"
 #include "declib/operators/boundary_nodes.hpp"
 #include "declib/operators/multi_operator.hpp"
 #include "declib/operators/proxy.hpp"

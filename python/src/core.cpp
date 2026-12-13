@@ -473,8 +473,11 @@ Linearization linearization(const std::string& s)
     if (s == "exact") return Linearization::Exact;
     if (s == "approximate") return Linearization::Approximate;
     if (s == "frozen") return Linearization::Frozen;
+    if (s == "piecewise") return Linearization::Piecewise;
     throw py::value_error("unknown linearization " + s);
 }
+
+std::string quality_name(DerivativeQuality q) { return to_string(q); }
 
 std::string structure_name(Structure s)
 {
@@ -1604,6 +1607,19 @@ PYBIND11_MODULE(_core, m)
         })
         .def("is_linear_in_left", [](const PyBilinear& B) { return B.p->is_linear_in_left(); })
         .def("is_linear_in_right", [](const PyBilinear& B) { return B.p->is_linear_in_right(); })
+        .def("differentiability", [](const PyBilinear& B, int argument, int order) {
+            return quality_name(B.p->differentiability(argument, order));
+        })
+        .def("has_piecewise_jacobian_left", [](const PyBilinear& B) { return B.p->has_piecewise_jacobian_left(); })
+        .def("has_piecewise_jacobian_right", [](const PyBilinear& B) { return B.p->has_piecewise_jacobian_right(); })
+        .def("piecewise_jacobian_left", [](const PyBilinear& B, const PyForm& a, const PyForm& b) {
+            return keep(B.p->piecewise_jacobian_left(*a.p, *b.p),
+                        {a.p, b.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
+        .def("piecewise_jacobian_right", [](const PyBilinear& B, const PyForm& a, const PyForm& b) {
+            return keep(B.p->piecewise_jacobian_right(*a.p, *b.p),
+                        {a.p, b.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
     m.def(
@@ -1919,6 +1935,11 @@ PYBIND11_MODULE(_core, m)
         .def("vector_field_jacobian",
              [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
+        .def("has_piecewise_jacobian", [](const PyLie& L) { return L.p->has_piecewise_jacobian(); })
+        .def("piecewise_jacobian", [](const PyLie& L, const PyForm& a) {
+            return keep(L.p->piecewise_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values});
+        })
+        .def("differentiability", [](const PyLie& L, int order) { return quality_name(L.p->differentiability(order)); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);
         })
@@ -1961,6 +1982,7 @@ PYBIND11_MODULE(_core, m)
             return PyPointwise{PointwiseMap::power_on_values(V.p, p)};
         })
         .def("is_on_values", [](const PyPointwise& F) { return F.p->is_on_values(); })
+        .def("differentiability", [](const PyPointwise& F, int order) { return quality_name(F.p->differentiability(order)); })
         .def("apply", [](const PyPointwise& F, const PyForm& x, PyForm& y) { F.p->apply(*x.p, *y.p); })
         .def("jacobian", [](const PyPointwise& F, const PyForm& x) { return keep(F.p->jacobian(*x.p), {x.p}); })
         .def("apply_jacobian", [](const PyPointwise& F, const PyForm& x, const PyForm& v, PyForm& y) {
@@ -2079,6 +2101,23 @@ PYBIND11_MODULE(_core, m)
         .def("structure", [](const PyComposed& G) { return structure_name(G.p->structure()); })
         .def("num_nodes", [](const PyComposed& G) { return G.p->num_nodes(); })
         .def("has_exact_jacobian", [](const PyComposed& G) { return G.p->has_exact_jacobian(); })
+        .def("derivative_quality", [](const PyComposed& G, int order) { return quality_name(G.p->derivative_quality(order)); })
+        .def("derived_operator", [](const PyComposed& G, int which, const std::vector<PyExpr>& leaves, const std::string& kind) {
+            std::vector<Expr> l;
+            for (const auto& x : leaves) l.push_back(x.e);
+            const Linearization k = linearization(kind);
+            return PyComposed{which == 0   ? G.p->tangent_operator(l, k)
+                              : which == 1 ? G.p->adjoint_operator(l, k)
+                                           : G.p->second_order_adjoint_operator(l, k)};
+        })
+        .def("check_adjoint", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v, const PyMultiForm& w,
+                                 const std::string& kind) { return check_adjoint(*G.p, *x.p, *v.p, *w.p, linearization(kind)); })
+        .def("check_second_derivative", [](const PyComposed& G, const PyMultiForm& x, const PyMultiForm& v,
+                                           const PyMultiForm& u, const PyMultiForm& w, Real h0, int n,
+                                           const std::string& kind) {
+            const auto r = check_second_derivative(*G.p, *x.p, *v.p, *u.p, *w.p, h0, n, linearization(kind));
+            return py::make_tuple(r.remainders, r.symmetry);
+        })
         .def("as_linear", [](const PyComposed& G) { return PyOp{G.p->as_linear()}; })
         .def("as_bilinear", [](const PyComposed& G) { return PyBilinear{G.p->as_bilinear()}; })
         .def("as_nonlinear", [](const PyComposed& G) { return PyNonlinear{G.p->as_nonlinear()}; })
@@ -2108,6 +2147,11 @@ PYBIND11_MODULE(_core, m)
             return keep(F.p->approximate_jacobian(*x.p), {x.p});
         })
         .def("has_exact_jacobian", [](const PyNonlinear& F) { return F.p->has_exact_jacobian(); })
+        .def("has_piecewise_jacobian", [](const PyNonlinear& F) { return F.p->has_piecewise_jacobian(); })
+        .def("piecewise_jacobian", [](const PyNonlinear& F, const PyForm& x) {
+            return keep(F.p->piecewise_jacobian(*x.p), {x.p});
+        })
+        .def("differentiability", [](const PyNonlinear& F, int order) { return quality_name(F.p->differentiability(order)); })
         .def("apply_jacobian", [](const PyNonlinear& F, const PyForm& x, const PyForm& v, PyForm& y) {
             F.p->apply_jacobian(*x.p, *v.p, *y.p);
         })
@@ -2289,6 +2333,16 @@ PYBIND11_MODULE(_core, m)
     });
 
     // Derivative graphs.
+    m.def("expr_derivative_quality", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& leaves, int order) {
+        std::vector<Expr> o, l;
+        for (const auto& x : outs) o.push_back(x.e);
+        for (const auto& x : leaves) l.push_back(x.e);
+        return quality_name(derivative_quality(o, l, order));
+    });
+    m.def("check_adjoint_linear", [](const PyOp& A, const PyForm& v, const PyForm& w) { return check_adjoint(*A.p, *v.p, *w.p); });
+    m.def("check_adjoint_multi", [](const PyMultiOp& A, const PyMultiForm& v, const PyMultiForm& w) {
+        return check_adjoint(*A.p, *v.p, *w.p);
+    });
     // Boundary data as nodes.
     m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
     m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
@@ -2388,6 +2442,7 @@ PYBIND11_MODULE(_core, m)
             return F.p->covector(form_ptrs(x), cp, linearization(kind));
         })
         .def("has_exact_gradient", [](const PyFunctional& F) { return F.p->has_exact_gradient(); })
+        .def("derivative_quality", [](const PyFunctional& F, int order) { return quality_name(F.p->derivative_quality(order)); })
         .def("covector_expression", [](const PyFunctional& F, int j, const std::string& kind) {
             return PyExpr{F.p->covector_expression(j, linearization(kind))};
         })

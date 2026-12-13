@@ -149,8 +149,7 @@ TEST(Contract, WedgeProducts)
                         const Form b = test::random_form(Vl);
                         const std::string what = label(n, GridMapping::straight_on_primal(), periodic,
                                                        "wedge " + std::to_string(k) + "," + std::to_string(l));
-                        check_linear_contract(w->fix_left(a), what + " fix_left");
-                        check_linear_contract(w->fix_right(b), what + " fix_right");
+                        test::check_bilinear_contract(w, a, b, what);
                         test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
                     }
         }
@@ -175,8 +174,7 @@ TEST(Contract, AdjointCupProducts)
                                 label(n, m, periodic,
                                       std::string(twisted_first ? "twisted ^ straight " : "straight ^ twisted ") +
                                           std::to_string(k) + "," + std::to_string(l));
-                            check_linear_contract(w->fix_left(a), what + " fix_left");
-                            check_linear_contract(w->fix_right(b), what + " fix_right");
+                            test::check_bilinear_contract(w, a, b, what);
                             test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
                         }
             }
@@ -197,8 +195,7 @@ TEST(Contract, WhitneyCupProducts)
                         const Form b = test::random_form(Vl);
                         const std::string what =
                             label(n, m, periodic, "whitney cup " + std::to_string(k) + "," + std::to_string(l));
-                        check_linear_contract(w->fix_left(a), what + " fix_left");
-                        check_linear_contract(w->fix_right(b), what + " fix_right");
+                        test::check_bilinear_contract(w, a, b, what);
                         test::check_multi_contract(w->jacobian(a, b), what + " Jacobian");
                     }
             }
@@ -237,8 +234,7 @@ TEST(Contract, TriskOperators)
                 const bool product = p.scheme != PhiScheme::Hollingsworth && p.scheme != PhiScheme::Custom;
                 if (product) {
                     const auto Phi = TriskPhi::create(S1, p);
-                    check_linear_contract(Phi->fix_left(u), label(2, m, periodic, "trisk Phi fix_left" + ps));
-                    check_linear_contract(Phi->fix_right(y), label(2, m, periodic, "trisk Phi fix_right" + ps));
+                    test::check_bilinear_contract(Phi, u, y, label(2, m, periodic, "trisk Phi" + ps));
                 }
                 for (bool galerkin : {false, true}) {
                     if (galerkin && p.scheme == PhiScheme::Hollingsworth) continue; // needs the diagonal star
@@ -247,8 +243,7 @@ TEST(Contract, TriskOperators)
                     test::check_nonlinear_contract(*KineticEnergy::create(S1, p, star), u,
                                                    label(2, m, periodic, "kinetic energy" + what));
                     const auto F = MassFlux::create(S1, p, star);
-                    check_linear_contract(F->fix_left(h), label(2, m, periodic, "mass flux fix_left" + what));
-                    check_linear_contract(F->fix_right(u), label(2, m, periodic, "mass flux fix_right" + what));
+                    test::check_bilinear_contract(F, h, u, label(2, m, periodic, "mass flux" + what));
                     test::check_multi_contract(F->jacobian(h, u), label(2, m, periodic, "mass flux Jacobian" + what));
                 }
             }
@@ -276,7 +271,7 @@ TEST(Contract, TriskOperators)
                                               : e == QEdgeReconstruction::Apvm   ? " apvm"
                                                                                  : " weno");
                     const auto Q = TriskQ::create(T1q, o);
-                    check_linear_contract(Q->fix_left(q), label(2, m, periodic, "trisk Q fix_left" + what));
+                    test::check_bilinear_contract(Q, q, Fq, label(2, m, periodic, "trisk Q" + what));
                     check_linear_contract(Q->linearization(q, Fq), label(2, m, periodic, "trisk Q linearization" + what));
                     if (e == QEdgeReconstruction::Apvm)
                         check_linear_contract(Q->velocity_derivative(q, Fq),
@@ -338,22 +333,23 @@ TEST(Contract, InteriorProducts)
                                 label(n, m, periodic, (flux ? "flux " : "vector ") + kname("i_X on ", k, o));
                             for (int vo : {2, 4}) {
                                 const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::centered(vo));
-                                check_linear_contract(ip->fix_left(X), base + " centered fix_left");
-                                check_linear_contract(ip->fix_right(a), base + " centered fix_right");
+                                test::check_bilinear_contract(ip, X, a, base + " centered");
                                 const auto up = InteriorProduct::create(XS, V, ExtrusionScheme::upwind(vo));
-                                check_linear_contract(up->fix_left(X), base + " upwind fix_left");
+                                test::check_bilinear_contract(up, X, a, base + " upwind");
                             }
                             // Centered reconstructions of order 4 and 6 (velocity order 4: a stencil width of 3).
                             for (int co : {4, 6}) {
                                 const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::centered(4, co));
-                                const std::string c = " centered" + std::to_string(co);
-                                check_linear_contract(ip->fix_left(X), base + c + " fix_left");
-                                check_linear_contract(ip->fix_right(a), base + c + " fix_right");
+                                test::check_bilinear_contract(ip, X, a, base + " centered" + std::to_string(co));
                             }
                             for (int order : {3, 5}) {
                                 const auto weno = InteriorProduct::create(XS, V, ExtrusionScheme::weno(order));
                                 check_linear_contract(weno->linearization(X, a),
                                                       base + " weno" + std::to_string(order) + " linearization");
+                                // The Z-type weights have kinks that larger random steps straddle.
+                                test::ContractOptions tz;
+                                tz.taylor_step = 1e-4;
+                                test::check_bilinear_contract(weno, X, a, base + " weno" + std::to_string(order), tz);
                             }
                         }
                 }
@@ -400,11 +396,9 @@ TEST(Contract, BlockInteriorProducts)
                                                      label(n, m, periodic, (flux ? "flux " : "vector ") +
                                                                                kname("i_X on ", k, o));
                             const auto c = InteriorProduct::create(XS, V, with_block(Reconstruction::Centered, 4));
-                            check_linear_contract(c->fix_left(X), base + " centered fix_left");
-                            check_linear_contract(c->fix_right(a), base + " centered fix_right");
-                            check_linear_contract(
-                                InteriorProduct::create(XS, V, with_block(Reconstruction::Upwind, 2))->fix_left(X),
-                                base + " upwind fix_left");
+                            test::check_bilinear_contract(c, X, a, base + " centered");
+                            test::check_bilinear_contract(InteriorProduct::create(XS, V, with_block(Reconstruction::Upwind, 2)),
+                                                          X, a, base + " upwind");
                             for (Reconstruction r : {Reconstruction::WENO3, Reconstruction::WENO5})
                                 check_linear_contract(InteriorProduct::create(XS, V, with_block(r, 4))->linearization(X, a),
                                                       base + " weno linearization");
@@ -1359,8 +1353,7 @@ TEST(Contract, ComposedOperators)
                         const auto bil = ComposedOperator::create((*d)((*ce)(Xa, a)) - a * 0.5, {Xa, a});
                         EXPECT_EQ(bil->structure(), Structure::Nonlinear);
                         const auto bi = ComposedOperator::create((*d)((*ce)(Xa, a)), {Xa, a})->as_bilinear();
-                        check_linear_contract(bi->fix_left(Xf), L(kname("d i_X fix_left on ", k, o)));
-                        check_linear_contract(bi->fix_right(af), L(kname("d i_X fix_right on ", k, o)));
+                        test::check_bilinear_contract(bi, Xf, af, L(kname("d i_X on ", k, o)));
                         const std::vector<const Form*> x{&Xf, &af};
                         check_linear_contract(bil->jacobian(x, 0), L(kname("d i_X - a/2 partial X on ", k, o)));
                         check_linear_contract(bil->jacobian(x, 1), L(kname("d i_X - a/2 partial a on ", k, o)));
@@ -1390,6 +1383,19 @@ TEST(Contract, ComposedOperators)
                 const Expr ff = (*w00)(f, f);
                 const auto G = ComposedOperator::create(pointwise::log(ff) * f + ff / f, {f});
                 test::check_nonlinear_contract(*G->as_nonlinear(), x, L("pointwise and wedge"));
+                // Derivative graphs: tangent against adjoint, and the second-order adjoint.
+                {
+                    SCOPED_TRACE(L("pointwise and wedge derivative graphs"));
+                    const Form v = test::random_form(V0), u = test::random_form(V0), w = test::random_form(V0);
+                    EXPECT_EQ(G->derivative_quality(2), DerivativeQuality::Exact);
+                    EXPECT_LT(check_adjoint(*G, x, v, w), 1e-12);
+                    const auto r = check_second_derivative(*G, x, v, u, w, 1e-2, 6);
+                    EXPECT_LT(r.symmetry, 1e-12);
+                    int quadratic = 0;
+                    for (std::size_t i = 1; i < r.remainders.size(); ++i)
+                        if (r.remainders[i - 1] / r.remainders[i] > 3.5) ++quadratic;
+                    EXPECT_GE(quadratic, 4);
+                }
             }
 }
 

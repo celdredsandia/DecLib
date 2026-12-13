@@ -576,6 +576,16 @@ void PointwiseMap::apply_jacobian(const Form& x, const Form& v, Form& y) const
     DECLIB_PETSC(VecPointwiseMult(y.global_vec(), d.global_vec(), v.global_vec()));
 }
 
+DerivativeQuality PointwiseMap::differentiability(int order) const noexcept
+{
+    const bool abs = builtin_ == static_cast<int>(PointwiseFunction::Abs);
+    if (order <= 0) return DerivativeQuality::Exact;
+    if (order == 1) return abs ? DerivativeQuality::Piecewise : DerivativeQuality::Exact;
+    if (abs) return DerivativeQuality::None;
+    if (builtin_ >= 0 || builtin_ == -2) return DerivativeQuality::Exact;
+    return derivative_ ? derivative_->differentiability(order - 1) : DerivativeQuality::None;
+}
+
 void PointwiseMap::apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const
 {
     apply_jacobian(x, w, z);

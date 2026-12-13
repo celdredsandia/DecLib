@@ -16,6 +16,7 @@ namespace {
 thread_local const void* active_space = nullptr;
 thread_local const void* active_apply = nullptr;
 thread_local const void* active_jacobian = nullptr;
+thread_local const void* active_piecewise = nullptr;
 
 class Reentry {
 public:
@@ -183,7 +184,25 @@ public:
         require_one(*this, domains(), "approximate_jacobian");
         return G_->jacobian(x, Linearization::Approximate);
     }
+    MultiOpPtr piecewise_jacobian(const MultiForm& x) const override
+    {
+        return G_->jacobian(x, Linearization::Piecewise);
+    }
+    OpPtr piecewise_jacobian(const Form& x) const override
+    {
+        require_one(*this, domains(), "piecewise_jacobian");
+        return G_->jacobian(x, Linearization::Piecewise);
+    }
     bool has_exact_jacobian() const noexcept override { return G_->has_exact_jacobian(); }
+    bool has_piecewise_jacobian() const noexcept override
+    {
+        const DerivativeQuality q = G_->derivative_quality(1);
+        return q == DerivativeQuality::Exact || q == DerivativeQuality::Piecewise;
+    }
+    DerivativeQuality differentiability(int order) const noexcept override
+    {
+        return order <= 0 ? DerivativeQuality::Exact : G_->derivative_quality(order);
+    }
     Structure structure() const noexcept override { return G_->structure(); }
     void apply_jacobian(const MultiForm& x, const MultiForm& v, MultiForm& y) const override
     {
@@ -309,6 +328,39 @@ MultiOpPtr NonlinearOperator::approximate_jacobian(const MultiForm& x) const
     return MultiOperator::create({{approximate_jacobian(x[0])}}, domains(), ranges());
 }
 
+OpPtr NonlinearOperator::piecewise_jacobian(const Form& x) const
+{
+    if (has_exact_jacobian()) return jacobian(x);
+    if (!has_piecewise_jacobian())
+        throw TypeError(name() + ": no exact Jacobian and no derivative of the active branch "
+                                 "(Linearization::Piecewise); use approximate_jacobian()");
+    Reentry guard(active_piecewise, this, "piecewise_jacobian()");
+    const auto& D = domains();
+    require_one(*this, D, "piecewise_jacobian");
+    auto v = std::make_shared<MultiForm>(view(D, x));
+    return single_block(v, piecewise_jacobian(*v));
+}
+
+MultiOpPtr NonlinearOperator::piecewise_jacobian(const MultiForm& x) const
+{
+    if (has_exact_jacobian()) return jacobian(x);
+    if (!has_piecewise_jacobian())
+        throw TypeError(name() + ": no exact Jacobian and no derivative of the active branch "
+                                 "(Linearization::Piecewise); use approximate_jacobian()");
+    Reentry guard(active_piecewise, this, "piecewise_jacobian()");
+    require_one(*this, domains(), "piecewise_jacobian");
+    return MultiOperator::create({{piecewise_jacobian(x[0])}}, domains(), ranges());
+}
+
+DerivativeQuality NonlinearOperator::differentiability(int order) const noexcept
+{
+    if (order <= 0) return DerivativeQuality::Exact;
+    if (order == 1) return quality_of(has_exact_jacobian(), has_piecewise_jacobian(), has_approximate_jacobian());
+    const Structure s = structure();
+    if (s == Structure::Linear || s == Structure::Affine || s == Structure::Constant) return DerivativeQuality::Exact;
+    return DerivativeQuality::None;
+}
+
 void NonlinearOperator::apply_jacobian(const Form& x, const Form& v, Form& y) const { jacobian(x)->apply(v, y); }
 
 void NonlinearOperator::apply_jacobian(const MultiForm& x, const MultiForm& v, MultiForm& y) const
@@ -357,7 +409,10 @@ std::vector<Real> NonlinearOperator::check_jacobian(const MultiForm& x, const Mu
                         name());
     const MultiForm fx = (*this)(x);
     MultiForm Jv(ranges());
-    (kind == Linearization::Exact ? jacobian(x) : approximate_jacobian(x))->apply(v, Jv);
+    (kind == Linearization::Exact       ? jacobian(x)
+     : kind == Linearization::Piecewise ? piecewise_jacobian(x)
+                                        : approximate_jacobian(x))
+        ->apply(v, Jv);
     std::vector<Real> out;
     MultiForm xh(domains()), fh(ranges());
     Real h = h0;
@@ -406,5 +461,27 @@ std::shared_ptr<const NonlinearOperator> NonlinearOperator::from_composed(std::s
 }
 
 std::string Functional::name() const { return "Functional"; }
+
+const char* to_string(Linearization kind) noexcept
+{
+    switch (kind) {
+    case Linearization::Exact: return "exact";
+    case Linearization::Approximate: return "approximate";
+    case Linearization::Frozen: return "frozen";
+    case Linearization::Piecewise: return "piecewise";
+    }
+    return "unknown";
+}
+
+const char* to_string(DerivativeQuality q) noexcept
+{
+    switch (q) {
+    case DerivativeQuality::Exact: return "exact";
+    case DerivativeQuality::Piecewise: return "piecewise";
+    case DerivativeQuality::Approximate: return "approximate";
+    case DerivativeQuality::None: return "none";
+    }
+    return "unknown";
+}
 
 } // namespace declib

@@ -259,6 +259,33 @@ public:
         return derivative(s, x);
     }
 
+    /// @brief Whether piecewise_derivative() is available for input @p s (exact, or the derivative of the
+    ///        active branch). Default: has_exact_derivative().
+    [[nodiscard]] virtual bool has_piecewise_derivative(int s) const noexcept { return has_exact_derivative(s); }
+
+    /**
+     * @brief The exact derivative for input @p s where there is one, else
+     *        the derivative of the active branch (Linearization::Piecewise).
+     *
+     * Default: derivative() when has_exact_derivative().
+     * @throws TypeError when has_piecewise_derivative() is false.
+     */
+    [[nodiscard]] virtual OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const;
+
+    /**
+     * @brief The quality of the derivative of order @p order with respect
+     *        to input @p s.
+     *
+     * Order 0 is DerivativeQuality::Exact, and so is every order for an
+     * input the node does not read. Order 1: quality_of(has_exact_derivative(),
+     * has_piecewise_derivative(), has_approximate_derivative()), except that
+     * an input whose derivative the approximation drops counts as
+     * DerivativeQuality::Approximate. Higher orders: DerivativeQuality::Exact
+     * for a node linear in all its inputs together (is_linear()),
+     * DerivativeQuality::None otherwise.
+     */
+    [[nodiscard]] virtual DerivativeQuality differentiability(int s, int order = 1) const noexcept;
+
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const { return "nary"; }
 
@@ -311,7 +338,9 @@ using NaryPtr = std::shared_ptr<const NaryOperator>;
  * depends on no leaf has a zero tangent (a constant).
  *
  * With Linearization::Exact a node without an exact derivative on the
- * way throws TypeError naming it; Linearization::Approximate uses each
+ * way throws TypeError naming it; Linearization::Piecewise takes the
+ * derivative of the active branch of a node without one and throws only
+ * for a node with neither; Linearization::Approximate uses each
  * node's own rule, as ComposedOperator::jacobian() does. A
  * ComposedOperator of the tangents agrees with
  * ComposedOperator::apply_jacobian() to round-off.
@@ -342,6 +371,28 @@ using NaryPtr = std::shared_ptr<const NaryOperator>;
 /// @brief adjoint() of one output.
 [[nodiscard]] std::vector<Expr> adjoint(const Expr& output, const Expr& weight, const std::vector<Expr>& leaves,
                                         Linearization kind = Linearization::Exact);
+
+/**
+ * @brief The quality of the derivatives of order @p order of @p outputs
+ *        with respect to @p leaves (arguments or parameters): the weakest
+ *        node on the paths from the leaves to the outputs.
+ *
+ * Order 1 asks every node that depends on a leaf for the quality of its
+ * derivative in each input that does (NonlinearOperator::differentiability(),
+ * BilinearOperator::differentiability(), NaryOperator::differentiability(),
+ * PointwiseMap::differentiability(); DerivativeQuality::Piecewise for the
+ * kinks of \f$|x|\f$, \f$\min\f$ and \f$\max\f$, which
+ * Linearization::Exact accepts as the derivative of the branch they take).
+ * Order \f$k > 1\f$ is the weaker of order 1 and order \f$k - 1\f$ of the
+ * adjoint graph (adjoint() with new weights, with the best kind order 1
+ * allows), so it reports what the derivative graphs give: the second
+ * derivatives that are missing (nonlinear operators, abs, min, max, atan2
+ * and powers of two forms) make it DerivativeQuality::Approximate, the
+ * terms the approximate Jacobian of the derivative graph drops.
+ * Order 0 is DerivativeQuality::Exact.
+ */
+[[nodiscard]] DerivativeQuality derivative_quality(const std::vector<Expr>& outputs, const std::vector<Expr>& leaves,
+                                                   int order = 1);
 
 class ComposedOperator;
 
@@ -472,7 +523,8 @@ public:
      * assembles block by block from the operator algebra. Follows later
      * changes of @p x and of the parameters.
      * @throws TypeError with Linearization::Exact if a node on the way has
-     *         no exact derivative.
+     *         no exact derivative, with Linearization::Piecewise if one has
+     *         neither an exact nor an active-branch derivative.
      */
     [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
 
@@ -582,6 +634,75 @@ public:
 
     /// @brief True when every node that depends on an argument has an exact derivative.
     [[nodiscard]] bool has_exact_jacobian() const noexcept;
+
+    /**
+     * @brief The quality of the derivatives of order @p order with respect
+     *        to the arguments: derivative_quality() of the outputs and the
+     *        arguments, computed once per order.
+     *
+     * Order 1 is DerivativeQuality::Exact when has_exact_jacobian() and the
+     * graph has no kink of \f$|x|\f$, \f$\min\f$ or \f$\max\f$,
+     * DerivativeQuality::Piecewise when jacobian() with
+     * Linearization::Piecewise succeeds.
+     */
+    [[nodiscard]] DerivativeQuality derivative_quality(int order = 1) const;
+
+    /**
+     * @brief The outputs as expressions (the graph as built, before
+     *        pointwise chains are fused), to differentiate it or use it in
+     *        another graph.
+     */
+    [[nodiscard]] const std::vector<Expr>& output_expressions() const noexcept;
+
+    /// @brief The arguments as expressions (Expr::argument() leaves), in order.
+    [[nodiscard]] const std::vector<Expr>& argument_expressions() const noexcept;
+
+    /**
+     * @brief The tangent operator
+     *        \f$(x, \dot z) \mapsto \sum_l \partial G_i / \partial z_l\, \dot z_l\f$
+     *        with respect to @p leaves (arguments or parameters; empty: the
+     *        arguments), built from tangent() and kept for later calls.
+     *
+     * Its arguments are those of this operator followed by one direction per
+     * leaf (in the leaf's space); its outputs are the tangents of the
+     * outputs. It agrees with apply_jacobian() to round-off.
+     * @throws TypeError as tangent().
+     */
+    [[nodiscard]] ComposedPtr tangent_operator(const std::vector<Expr>& leaves = {},
+                                               Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The adjoint operator
+     *        \f$(x, w) \mapsto \sum_i (\partial G_i / \partial z_l)^T w_i\f$
+     *        with respect to @p leaves (empty: the arguments), built from
+     *        adjoint() and kept for later calls.
+     *
+     * Its arguments are those of this operator followed by one weight per
+     * output (in the output's space); its outputs are one coefficient
+     * covector per leaf. It agrees with apply_jacobian_transpose() to round-off.
+     * @throws TypeError as adjoint().
+     */
+    [[nodiscard]] ComposedPtr adjoint_operator(const std::vector<Expr>& leaves = {},
+                                               Linearization kind = Linearization::Exact) const;
+
+    /**
+     * @brief The second-order adjoint operator
+     *        \f$(x, \dot z, w, \dot w) \mapsto DG^T \dot w + (D^2 G[\dot z])^T w\f$
+     *        with respect to @p leaves (empty: the arguments): the tangent of
+     *        adjoint_operator() along the directions of the leaves and of the
+     *        weights, kept for later calls.
+     *
+     * Its arguments are those of this operator, one direction per leaf, one
+     * weight per output, and one direction of each weight; its outputs are
+     * one covector per leaf. With \f$\dot w = 0\f$ it is the
+     * vector-Hessian-vector product \f$(D^2 G[\dot z])^T w\f$, whose blocks
+     * are the products \f$F_{UU}\f$, \f$F_{UP}\f$, \f$F_{PU}\f$,
+     * \f$F_{PP}\f$ of PETSc's TSSetRHSHessianProduct().
+     * @throws TypeError as tangent() and adjoint() (for instance under
+     *         Linearization::Exact when a node has no second derivative).
+     */
+    [[nodiscard]] ComposedPtr second_order_adjoint_operator(const std::vector<Expr>& leaves = {},
+                                                            Linearization kind = Linearization::Exact) const;
 
     /**
      * @brief The operator as a LinearOperator.
