@@ -4123,8 +4123,9 @@ Schemes that freeze their upwinding or reconstruction weights at the state,
 :cpp:func:`declib::frozen_apply`. It takes an operator that reads forms it
 holds by reference (an ``approximate_jacobian_left()`` or a
 ``vector_field_jacobian()``), the expressions of those coefficients, and
-:math:`w`. Before each use the node copies the coefficients into the forms,
-so :math:`T` and its pairing adjoint :math:`T^\dagger` built on the same
+:math:`w`. Before each use the node copies the coefficients into the forms
+(skipped, on all ranks alike, when a form already holds the same input
+vector, by PETSc object id, at the same state), so :math:`T` and its pairing adjoint :math:`T^\dagger` built on the same
 forms are evaluated at the same coefficients in one graph, and a bracket
 written with them stays skew. The node is linear in :math:`w` with
 derivative :math:`T`; its coefficients have no derivative, so exact
