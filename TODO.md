@@ -731,10 +731,12 @@ Other interior product items:
   keeps the scheme's order on the half cells (for example one-sided
   stencils on the cut cells) is left. At outflow faces WENO3 falls back to second-order
   extrapolation and WENO5 to its third-order substencil; one-sided stencils
-  of full order would lift the consistency there. AdvectionModelDEC
-  measures the effect on an open box: a translated sine reaches L2 order 3.5
-  and L-infinity order 3 with WENO5 for 1- and 2-forms (an O(h^3) error in
-  the outflow strip), and 2.3 to 2.5 in L-infinity with WENO3.
+  of full order would lift the consistency there. GEMINA-DEC's verification
+  report measures the effect on an open box (`advection-inflow-2d`, the study
+  AdvectionModelDEC ran before it moved there): from 64 to 128 cells a
+  translated sine reaches L2 order 3.4 and L-infinity order 3 with WENO5 for
+  1- and 2-forms (an O(h^3) error in the outflow strip), and about 2.8 in
+  L-infinity with WENO3.
 - `SkewLieDerivative` (the energy-conserving split form with SAT or strong
   inflow) supports only primal-hosted 0-forms on non-periodic grids. For
   k-forms whose cells extend along an axis, extrapolating the exterior

@@ -89,9 +89,9 @@ tools/test-summary.sh build                     # tests run/passed/skipped insid
   system packages, a venv in `/opt/venv` and the prebuilt PETSc + Kokkos +
   petsc4py from the `petsc-cache` release into `/opt/petsc`
   (`PETSC_PREFIX=/opt/petsc`, Python 3.13). The cache also carries SLEPc,
-  MUMPS/ScaLAPACK, METIS/ParMETIS, hypre and HDF5 for downstream codes (DecLib++
-  itself does not use them). It also installs the plotting packages of
-  `python/requirements-post.txt` (h5py, matplotlib, pyvista) and the system
+  MUMPS/ScaLAPACK, METIS/ParMETIS, hypre and HDF5 for downstream codes such
+  as GEMINA-DEC (DecLib++ itself does not use them). It also installs the
+  plotting packages of `python/requirements-post.txt` (h5py, matplotlib, pyvista) and the system
   libraries pyvista needs to render off screen (`libegl1`, `libosmesa6`)
   plus `ffmpeg`; CI installs the same list, keeping the wheels in its pip
   cache. The `.github/workflows/petsc-cache.yml` workflow
