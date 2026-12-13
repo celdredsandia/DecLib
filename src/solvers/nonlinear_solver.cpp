@@ -444,6 +444,27 @@ KSP NonlinearSolver::ksp() const
 
 void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
 {
+    set_problem_at(std::move(problem), nullptr);
+}
+
+void NonlinearSolver::set_problem(NonlinearProblemPtr problem, const MultiForm& point)
+{
+    if (!problem) throw Error("NonlinearSolver::set_problem: null problem");
+    if (!point.space().same_type_as(*problem->domain()))
+        throw TypeError("NonlinearSolver::set_problem: the point does not belong to the problem's domain");
+    set_problem_at(std::move(problem), point.global_vec());
+}
+
+void NonlinearSolver::set_problem(NonlinearProblemPtr problem, const Form& point)
+{
+    if (!problem) throw Error("NonlinearSolver::set_problem: null problem");
+    if (!problem->is_single() || !point.space().same_type_as(*problem->domain()->component(0)))
+        throw TypeError("NonlinearSolver::set_problem: the point does not belong to the problem's domain");
+    set_problem_at(std::move(problem), point.global_vec());
+}
+
+void NonlinearSolver::set_problem_at(NonlinearProblemPtr problem, Vec point)
+{
     if (!problem) throw Error("NonlinearSolver::set_problem: null problem");
     SNESDestroy(&snes_);
     MatDestroy(&amat_);
@@ -457,6 +478,7 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     problem_ = std::move(problem);
     const auto& W = problem_->domain();
     point_ = std::make_unique<MultiForm>(W);
+    if (point) DECLIB_PETSC(VecCopy(point, point_->global_vec()));
 
     has_essential_ = false;
     has_natural_ = has_natural_values(*W);
