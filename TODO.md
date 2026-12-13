@@ -822,8 +822,11 @@ Done when: WENO5 measures fifth order for every degree in
   correspond (the dual face of each primal edge) would need the stag
   layouts of both spaces.
 - The fixed-weight operator of a bilinear transpose (`transpose_left(B)
-  ->fix_right(w)`) assembles through the generic column-by-column path;
-  wedges could assemble it from their stencils.
+  ->fix_right(w)`) assembles by coloring: its pattern comes from two
+  operators of B at positive probes, and one application per color fills
+  it. That is one application per color, not per column, but still several
+  dozen applications for a wedge; wedges could assemble it directly from
+  their stencils.
 
 ## Boundary data in graphs
 

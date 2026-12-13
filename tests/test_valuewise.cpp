@@ -385,6 +385,21 @@ TEST(BilinearTranspose, WedgeInEitherArgument)
         test::check_linear_contract(TR->fix_left(a), "transpose_right fix_left", {.pairing = false});
         test::check_linear_contract(TR->fix_right(w), "transpose_right fix_right", {.pairing = false});
         EXPECT_LT(rel_diff((*TL->fix_right(w))(b), L), 1e-14);
+        // The fixed-weight operators assemble by coloring, and follow later changes of the weight.
+        for (const BilinearPtr& T : {TL, TR}) {
+            Form wv = test::random_form(W->range());
+            const OpPtr F = T->fix_right(wv);
+            for (int pass = 0; pass < 2; ++pass) {
+                Mat A = F->assemble();
+                const Form p = test::random_form(F->domain());
+                Form y = F->range()->zeros(), ya = F->range()->zeros();
+                F->apply(p, y);
+                MatMult(A, p.global_vec(), ya.global_vec());
+                EXPECT_LT(rel_diff(ya, y), 1e-13) << "pass " << pass;
+                MatDestroy(&A);
+                wv.axpy(0.5, test::random_form(W->range()));
+            }
+        }
         // L(x)^T D L(x) a as a graph: bilinear nodes, their derivatives and adjoints.
         const Expr x = Expr::argument(S1, "x"), s = Expr::argument(S0, "s");
         const Expr f = (*W)(s, x);
