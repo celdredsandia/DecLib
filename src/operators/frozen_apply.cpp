@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -15,24 +16,33 @@ namespace declib {
 
 namespace {
 
-// The coefficient forms of T and what was last copied into them, shared by the node and its derivatives: the
-// input's Vec and state, and the form's state after the copy (so a form written by anyone else is copied again).
+// What was last copied into a held form: the input's Vec and state, and the form's state after the copy (so a
+// form written by anyone else is copied again). Shared by every node on that form, so an operator and its
+// pairing adjoint on the same forms copy once per evaluation, and operators that cache work on the state of
+// their forms (reconstruction weights) keep it.
+struct Copied {
+    Vec from = nullptr;
+    PetscObjectState from_state = 0, to_state = 0;
+};
+
+std::unordered_map<const Form*, Copied>& copies()
+{
+    static std::unordered_map<const Form*, Copied> map;
+    return map;
+}
+
+// The coefficient forms of T, shared by the node and its derivatives.
 struct Coefficients {
-    struct Copied {
-        Vec from = nullptr;
-        PetscObjectState from_state = 0, to_state = 0;
-    };
     std::vector<Form*> forms;
-    std::vector<Copied> last;
 
     // Copy the inputs into the forms, skipping those that already hold them.
-    void refresh(const std::vector<const Form*>& x)
+    void refresh(const std::vector<const Form*>& x) const
     {
         for (std::size_t i = 0; i < forms.size(); ++i) {
             Vec v = x[i]->global_vec();
             if (v == forms[i]->global_vec()) continue;
             const PetscObjectState s = x[i]->state();
-            Copied& c = last[i];
+            Copied& c = copies()[forms[i]];
             if (c.from == v && c.from_state == s && c.to_state == forms[i]->state()) continue;
             DECLIB_PETSC(VecCopy(v, forms[i]->global_vec()));
             c = {v, s, forms[i]->state()};
@@ -128,7 +138,6 @@ Expr frozen_apply(OpPtr T, const std::vector<std::pair<Form*, Expr>>& coefficien
     for (const auto& [form, e] : coefficients) {
         if (!form) throw Error("frozen_apply: null coefficient form");
         c->forms.push_back(form);
-        c->last.emplace_back();
         spaces.push_back(form->space_ptr());
         inputs.push_back(e);
     }
