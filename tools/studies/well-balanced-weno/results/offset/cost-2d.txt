@@ -1,0 +1,8 @@
+# cost of i_V h, 2D, N = 64
+recon                  plain [s]    ref [s]      ratio 
+centered               3.622e-03    7.435e-03    2.05  
+upwind                 3.906e-03    9.908e-03    2.54  
+weno3                  4.027e-03    1.317e-02    3.27  
+weno5                  7.257e-03    1.348e-02    1.86  
+weno:5:z:eps=1e-40     8.133e-03    1.440e-02    1.77  
+teno:6                 9.273e-03    1.213e-02    1.31  

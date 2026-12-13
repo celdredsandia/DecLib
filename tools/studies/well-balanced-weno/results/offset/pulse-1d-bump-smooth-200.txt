@@ -1,0 +1,12 @@
+# perturbed lake (smooth), 1D, N = 200, bump bathymetry, eps = 1.0e-03, t = 0.20, fine grid x8
+recon                  L1/eps       Linf/eps     TV/TVfine 
+upwind                 1.522e-03    1.191e-02    1.000     
+upwind+ref             1.073e-03    1.168e-02    0.999     
+weno3                  1.092e-03    1.198e-02    1.000     
+weno3+ref              1.073e-03    1.169e-02    0.999     
+weno5                  1.083e-03    1.197e-02    1.000     
+weno5+ref              1.073e-03    1.166e-02    0.999     
+weno:5:z:eps=1e-40     1.081e-03    1.195e-02    1.000     
+weno:5:z:eps=1e-40+ref 1.073e-03    1.166e-02    0.999     
+teno:6                 1.083e-03    1.197e-02    1.000     
+teno:6+ref             1.073e-03    1.166e-02    0.999     

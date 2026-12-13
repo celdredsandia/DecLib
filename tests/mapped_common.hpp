@@ -204,4 +204,58 @@ inline FormFunction smooth_form_derivative(int n, int k)
     };
 }
 
+// A terrain-following map of the box [0, L_0] x ... x [0, H] (the last axis
+// vertical, periodic along the others): x_a = xi_a horizontally and
+// z = eta + b(x) (1 - eta / H) with the smooth periodic mountain
+// b = h0 exp(-(sin(pi (x_0 - c) / L_0) / w)^2) (and the same factor along x_1
+// in 3D). Coordinate lines follow the ground at eta = 0 and flatten to the lid
+// at eta = H (Gal-Chen and Somerville).
+struct Terrain {
+    int n;
+    Real h0 = 0.25;
+    Real w = 0.15;
+    std::array<Real, 3> L{1, 1, 1}; // L[n - 1] = H
+
+    Real height() const { return L[n - 1]; }
+    // b and its derivatives along the horizontal axes.
+    void bottom(const Real* xi, Real& b, Real* db) const
+    {
+        b = h0;
+        Real f[2] = {1, 1}, df[2] = {0, 0};
+        for (int a = 0; a + 1 < n; ++a) {
+            const Real s = std::sin(test::pi * (xi[a] - Real(0.5) * L[a]) / L[a]);
+            const Real c = std::cos(test::pi * (xi[a] - Real(0.5) * L[a]) / L[a]);
+            f[a] = std::exp(-(s / w) * (s / w));
+            df[a] = f[a] * (-2 * s / (w * w)) * c * test::pi / L[a];
+        }
+        for (int a = 0; a + 1 < n; ++a) b *= f[a];
+        for (int a = 0; a + 1 < n; ++a) db[a] = h0 * df[a] * (n == 3 ? f[1 - a] : Real(1));
+    }
+    MapFunction map() const
+    {
+        const Terrain self = *this;
+        return per_point(n, [self](const Real* xi, Real* x) {
+            Real b, db[2];
+            self.bottom(xi, b, db);
+            for (int a = 0; a + 1 < self.n; ++a) x[a] = xi[a];
+            const Real eta = xi[self.n - 1];
+            x[self.n - 1] = eta + b * (1 - eta / self.height());
+        }, n);
+    }
+    MapFunction jacobian() const
+    {
+        const Terrain self = *this;
+        const int nn = n;
+        return per_point(n, [self, nn](const Real* xi, Real* J) {
+            Real b, db[2];
+            self.bottom(xi, b, db);
+            for (int i = 0; i < nn * nn; ++i) J[i] = 0;
+            for (int a = 0; a + 1 < nn; ++a) J[a * nn + a] = 1;
+            const Real eta = xi[nn - 1], f = 1 - eta / self.height();
+            for (int a = 0; a + 1 < nn; ++a) J[(nn - 1) * nn + a] = db[a] * f;
+            J[(nn - 1) * nn + nn - 1] = 1 - b / self.height();
+        }, n * n);
+    }
+};
+
 } // namespace declib::test::mapped

@@ -76,6 +76,32 @@ public:
     [[nodiscard]] virtual bool is_linear_in_right() const noexcept { return true; }
 
     /**
+     * @brief True when the exact derivative with respect to \f$a\f$ is available
+     *        (exact_jacobian_left()); the default is is_linear_in_left().
+     *
+     * An operator that is nonlinear but differentiable in \f$a\f$ overrides it
+     * together with exact_jacobian_left(). Composed operators use it for
+     * their exact Jacobians.
+     */
+    [[nodiscard]] virtual bool has_exact_jacobian_left() const noexcept { return is_linear_in_left(); }
+
+    /// @brief As has_exact_jacobian_left(), for \f$b\f$ (exact_jacobian_right()); the default is is_linear_in_right().
+    [[nodiscard]] virtual bool has_exact_jacobian_right() const noexcept { return is_linear_in_right(); }
+
+    /**
+     * @brief The exact derivative \f$\delta a \mapsto \partial_a B(a, b)\, \delta a\f$ at \f$(a, b)\f$.
+     *
+     * The default is fix_right(b) when is_linear_in_left(). Holds its
+     * arguments by reference.
+     * @throws TypeError if has_exact_jacobian_left() is false.
+     */
+    [[nodiscard]] virtual OpPtr exact_jacobian_left(const Form& a, const Form& b) const;
+
+    /// @brief As exact_jacobian_left(), for \f$b\f$: fix_left(a) by default. @throws TypeError if
+    ///        has_exact_jacobian_right() is false.
+    [[nodiscard]] virtual OpPtr exact_jacobian_right(const Form& a, const Form& b) const;
+
+    /**
      * @brief An approximate derivative with respect to \f$a\f$ at \f$(a, b)\f$,
      *        or null when the approximation drops it (treats \f$a\f$ as constant).
      *
@@ -119,10 +145,11 @@ public:
      *
      * The domain is the multi-form space \f$U \times V\f$ (components
      * "left" and "right"), the range is \f$W\f$ (one component). The blocks
-     * are fix_right(b) and fix_left(a). Throws TypeError when the operator
-     * is not linear in one of its arguments (is_linear_in_left(),
-     * is_linear_in_right()); approximate_jacobian() covers that case. Holds
-     * @p a and @p b by reference.
+     * are exact_jacobian_left(a, b) and exact_jacobian_right(a, b) (fix_right(b)
+     * and fix_left(a) for a bilinear operator). Throws TypeError when an
+     * exact derivative is not available (has_exact_jacobian_left(),
+     * has_exact_jacobian_right()); approximate_jacobian() covers that case.
+     * Holds @p a and @p b by reference.
      */
     [[nodiscard]] std::shared_ptr<const MultiOperator> jacobian(const Form& a, const Form& b) const;
 
@@ -141,5 +168,30 @@ public:
 
 /// @brief Shared pointer to an immutable BilinearOperator.
 using BilinearPtr = std::shared_ptr<const BilinearOperator>;
+
+/**
+ * @brief The transpose of @p B in its first argument: the operator
+ *        \f$T(b, w) = B(\cdot, b)^T w\f$, \f$V \times W \to U\f$ for
+ *        \f$B : U \times V \to W\f$.
+ *
+ * The adjoint of \f$a \mapsto B(a, b)\f$ applied to @p w, as an operator
+ * of both: in an expression graph (Expr) it is the node that applies the
+ * transpose of an operator that depends on the state, as in
+ * \f$L(x)^T W L(x) a\f$. Linear in \f$w\f$; linear in \f$b\f$ when
+ * @p B is bilinear, and then fix_left() and fix_right() are exact (the
+ * latter's transpose is \f$z \mapsto B(z, \cdot)^T w\f$). Coefficient
+ * vectors, as LinearOperator::apply_transpose().
+ * @throws TypeError if @p B is not linear in its first argument.
+ */
+[[nodiscard]] BilinearPtr transpose_left(BilinearPtr B);
+
+/**
+ * @brief The transpose of @p B in its second argument:
+ *        \f$T(a, w) = B(a, \cdot)^T w\f$, \f$U \times W \to V\f$.
+ *
+ * As transpose_left() with the arguments exchanged.
+ * @throws TypeError if @p B is not linear in its second argument.
+ */
+[[nodiscard]] BilinearPtr transpose_right(BilinearPtr B);
 
 } // namespace declib

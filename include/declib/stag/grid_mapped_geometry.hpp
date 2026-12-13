@@ -155,6 +155,8 @@ public:
     void de_rham(const FormFunction& omega, Form& out, Quadrature quad = {}) const override;
     void de_rham_boundary(const FormFunction& omega, const BoundaryRegion& region, Form& out,
                           Quadrature quad = {}) const override;
+    void de_rham_boundary_corners(const FormFunction& omega, const BoundaryRegion& region, Form& out,
+                                  Quadrature quad = {}) const override;
     /**
      * @brief Evaluates a 0-form at physical points.
      *

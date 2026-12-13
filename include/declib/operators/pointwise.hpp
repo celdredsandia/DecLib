@@ -1,6 +1,7 @@
 /**
  * @file pointwise.hpp
- * @brief Pointwise algebra and special functions on 0-forms and n-forms.
+ * @brief Pointwise algebra and special functions on 0-forms and n-forms, and
+ *        value-wise ones on forms of any degree.
  */
 #pragma once
 
@@ -204,10 +205,14 @@ inline constexpr int fused_max_registers = 16;
 // A chain of built-in pointwise operations and linear combinations
 // evaluated by one kernel: out = m t(x_0 / m, ..., x_{L-1} / m), and the
 // diagonal partial derivatives d t / d x_k by forward-mode differentiation.
+// A chain of linear combinations only is evaluated on the coefficients
+// (m = 1): the same values, exactly the unfused sums, on every geometry.
 class FusedKernel {
 public:
+    // on_values: the chain acts on the values (m = 1) on any space, see
+    // PointwiseMap::on_values().
     FusedKernel(SpacePtr space, std::vector<FusedInstruction> tape, int leaves, int registers, int result,
-                std::string name);
+                std::string name, bool on_values = false);
     // which < 0: the value; which = k: the derivative with respect to leaf k.
     void run(const std::vector<Vec>& leaves, Vec out, int which) const;
     [[nodiscard]] int leaves() const noexcept { return leaves_; }
@@ -215,10 +220,12 @@ public:
     [[nodiscard]] const std::vector<FusedInstruction>& tape() const noexcept { return tape_; }
     [[nodiscard]] const std::string& name() const noexcept { return name_; }
     [[nodiscard]] int result() const noexcept { return result_; }
+    [[nodiscard]] bool on_values() const noexcept { return on_values_; }
 
 private:
     SpacePtr space_;
     Vec measures_ = nullptr; // kept by space_; null for 0-forms
+    bool on_values_ = false;
     std::vector<FusedInstruction> tape_;
     int leaves_, registers_, result_;
     std::string name_;
@@ -252,6 +259,16 @@ private:
  * callable in Kokkos kernels (`KOKKOS_LAMBDA` or a struct with a
  * `KOKKOS_INLINE_FUNCTION` call operator), the function and its derivative.
  *
+ * **Value-wise maps.** on_values() and power_on_values() make the map
+ * \f$F(x)_i = f(x_i)\f$ on the coefficients of a form of any degree, on
+ * the domain or on a boundary: no cell measures, no degree check. A
+ * coefficient of a k-form for \f$0 < k < n\f$ is an integral over a
+ * k-cell, not a point value, so such a map is not a function of the
+ * represented field: it is the algebra of a scheme that weights its
+ * cochains one value at a time (a temperature averaged to edges, a
+ * conductivity per face), written as operators so that the scheme can be
+ * a graph (Expr). The functions of the ``valuewise`` namespace build them.
+ *
  * @code
  * auto F = PointwiseMap::create(V, PointwiseFunction::Exp);
  * Form y = (*F)(x);                  // exp of the values (or densities) of x
@@ -268,6 +285,12 @@ public:
     /// @brief \f$x \mapsto x^p\f$ on @p space; its derivative is \f$p x^{p-1}\f$.
     [[nodiscard]] static std::shared_ptr<const PointwiseMap> power(SpacePtr space, Real p);
 
+    /// @brief The built-in function @p f of the values of a form of any degree: \f$F(x)_i = f(x_i)\f$.
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> on_values(SpacePtr space, PointwiseFunction f);
+
+    /// @brief \f$x_i \mapsto x_i^p\f$ on the values of a form of any degree.
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> power_on_values(SpacePtr space, Real p);
+
     /**
      * @brief The function @p f, with derivative @p df, on @p space.
      *
@@ -282,10 +305,48 @@ public:
                            std::move(name));
     }
 
+    /**
+     * @brief The function @p f, with derivative @p df, of the values of a form of any degree:
+     *        \f$F(x)_i = f(x_i)\f$ (as on_values() of a built-in function).
+     *
+     * Both must be callable in Kokkos kernels. In a composed operator the
+     * derivative of this node is exact, but the derivative of that derivative
+     * is not known: give f'' with the overload below for exact Jacobians of
+     * gradients.
+     */
+    template <class F, class DF>
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> on_values(SpacePtr space, F f, DF df,
+                                                                       std::string name = "pointwise")
+    {
+        return from_kernel(std::move(space),
+                           std::make_shared<const detail::UnaryKernel<F, DF>>(std::move(f), std::move(df)),
+                           std::move(name), true);
+    }
+
+    /**
+     * @brief The same with the second derivative @p d2f: the derivative of
+     *        the node is then the value-wise map (f', f''), so composed
+     *        operators differentiate the node twice exactly.
+     */
+    template <class F, class DF, class D2F>
+    [[nodiscard]] static std::shared_ptr<const PointwiseMap> on_values(SpacePtr space, F f, DF df, D2F d2f,
+                                                                       std::string name)
+    {
+        auto derivative = from_kernel(space, std::make_shared<const detail::UnaryKernel<DF, D2F>>(df, std::move(d2f)),
+                                      name + "'", true);
+        return from_kernel(std::move(space),
+                           std::make_shared<const detail::UnaryKernel<F, DF>>(std::move(f), std::move(df)),
+                           std::move(name), true, std::move(derivative));
+    }
+
     /// @cond INTERNAL
     [[nodiscard]] static std::shared_ptr<const PointwiseMap>
-    from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name);
+    from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name,
+                bool on_values = false, std::shared_ptr<const PointwiseMap> derivative = nullptr);
     /// @endcond
+
+    /// @brief The value-wise map of f' given with f'' (the second on_values() overload), else null.
+    [[nodiscard]] const std::shared_ptr<const PointwiseMap>& derivative_map() const noexcept { return derivative_; }
 
     [[nodiscard]] const SpacePtr& domain() const noexcept override { return space_; }
     [[nodiscard]] const SpacePtr& range() const noexcept override { return space_; }
@@ -308,6 +369,9 @@ public:
 
     [[nodiscard]] std::string name() const override { return name_; }
 
+    /// @brief True for a value-wise map (on_values(), power_on_values()): no cell measures, any degree.
+    [[nodiscard]] bool is_on_values() const noexcept { return values_; }
+
     /// @cond INTERNAL
     // The built-in function (PointwiseFunction), -2 for power(), -1 for a
     // custom functor; composed operators fuse built-in maps into one kernel.
@@ -316,14 +380,17 @@ public:
     /// @endcond
 
 private:
-    PointwiseMap(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name);
+    PointwiseMap(SpacePtr space, std::shared_ptr<const detail::PointwiseKernel> kernel, std::string name,
+                 bool on_values);
 
     int builtin_ = -1;
+    bool values_ = false;
     Real exponent_ = 0;
     SpacePtr space_;
     Vec measures_ = nullptr; // kept by space_; null for 0-forms
     std::shared_ptr<const detail::PointwiseKernel> kernel_;
     std::string name_;
+    std::shared_ptr<const PointwiseMap> derivative_;
 };
 
 /**
@@ -332,7 +399,8 @@ private:
  *        \f$z_i = |\sigma_i|\, g(x_i / |\sigma_i|, y_i / |\sigma_i|)\f$ on n-forms.
  *
  * The forms it accepts, and the treatment of boundary data, are those of
- * PointwiseMap. jacobian(argument, x, y) is the diagonal partial derivative
+ * PointwiseMap; on_values() makes the value-wise operation
+ * \f$z_i = g(x_i, y_i)\f$ on forms of any degree. jacobian(argument, x, y) is the diagonal partial derivative
  * with respect to one argument (\f$g_a\f$ or \f$g_b\f$ at the values or
  * densities); both are exact. They hold @p x and @p y by reference.
  */
@@ -340,6 +408,9 @@ class PointwiseBinaryMap : public std::enable_shared_from_this<PointwiseBinaryMa
 public:
     /// @brief A built-in operation on @p space.
     [[nodiscard]] static std::shared_ptr<const PointwiseBinaryMap> create(SpacePtr space, PointwiseBinary op);
+
+    /// @brief The built-in operation @p op of the values of forms of any degree: \f$z_i = g(x_i, y_i)\f$.
+    [[nodiscard]] static std::shared_ptr<const PointwiseBinaryMap> on_values(SpacePtr space, PointwiseBinary op);
 
     /**
      * @brief The operation @p g, with partial derivatives @p ga and @p gb, on @p space.
@@ -359,7 +430,8 @@ public:
 
     /// @cond INTERNAL
     [[nodiscard]] static std::shared_ptr<const PointwiseBinaryMap>
-    from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseBinaryKernel> kernel, std::string name);
+    from_kernel(SpacePtr space, std::shared_ptr<const detail::PointwiseBinaryKernel> kernel, std::string name,
+                bool on_values = false);
     /// @endcond
 
     /// @brief The space of both arguments and of the result.
@@ -383,13 +455,17 @@ public:
     /// @brief Name used in error messages.
     [[nodiscard]] const std::string& name() const noexcept { return name_; }
 
+    /// @brief True for a value-wise operation (on_values()).
+    [[nodiscard]] bool is_on_values() const noexcept { return values_; }
+
 private:
     PointwiseBinaryMap(SpacePtr space, std::shared_ptr<const detail::PointwiseBinaryKernel> kernel,
-                       std::string name);
+                       std::string name, bool on_values);
     void check(const Form& f, const char* what) const;
 
     SpacePtr space_;
     Vec measures_ = nullptr; // kept by space_; null for 0-forms
+    bool values_ = false;
     std::shared_ptr<const detail::PointwiseBinaryKernel> kernel_;
     std::string name_;
 };
@@ -434,6 +510,49 @@ namespace pointwise {
 [[nodiscard]] Form max(const Form& x, Scalar c);      ///< Pointwise maximum with a constant.
 
 } // namespace pointwise
+
+/**
+ * @brief Value-wise functions of forms of any degree.
+ *
+ * Each function acts on the coefficients one at a time, \f$y_i = f(x_i)\f$
+ * or \f$z_i = g(x_i, y_i)\f$, and returns a new form of the space of its
+ * (first) argument, of any degree, on the domain or on a boundary: see
+ * PointwiseMap::on_values(). On 0-forms they agree with the ``pointwise``
+ * functions; on n-forms they do not (those act on densities). The Expr
+ * overloads build graph nodes (see Expr).
+ */
+namespace valuewise {
+
+/// @brief The form with the value @p c in every coefficient (ones() scaled by @p c).
+[[nodiscard]] Form constant(SpacePtr space, Scalar c);
+
+[[nodiscard]] Form exp(const Form& x);  ///< \f$e^{x_i}\f$.
+[[nodiscard]] Form log(const Form& x);  ///< \f$\log x_i\f$.
+[[nodiscard]] Form sqrt(const Form& x); ///< \f$\sqrt{x_i}\f$.
+[[nodiscard]] Form sin(const Form& x);  ///< \f$\sin x_i\f$.
+[[nodiscard]] Form cos(const Form& x);  ///< \f$\cos x_i\f$.
+[[nodiscard]] Form tan(const Form& x);  ///< \f$\tan x_i\f$.
+[[nodiscard]] Form asin(const Form& x); ///< \f$\arcsin x_i\f$.
+[[nodiscard]] Form acos(const Form& x); ///< \f$\arccos x_i\f$.
+[[nodiscard]] Form atan(const Form& x); ///< \f$\arctan x_i\f$.
+[[nodiscard]] Form sinh(const Form& x); ///< \f$\sinh x_i\f$.
+[[nodiscard]] Form cosh(const Form& x); ///< \f$\cosh x_i\f$.
+[[nodiscard]] Form tanh(const Form& x); ///< \f$\tanh x_i\f$.
+[[nodiscard]] Form abs(const Form& x);  ///< \f$|x_i|\f$.
+
+[[nodiscard]] Form pow(const Form& x, Real p);              ///< \f$x_i^p\f$.
+[[nodiscard]] Form pow(const Form& x, const Form& y);       ///< \f$x_i^{y_i}\f$.
+[[nodiscard]] Form multiply(const Form& x, const Form& y);  ///< \f$x_i y_i\f$.
+[[nodiscard]] Form divide(const Form& x, const Form& y);    ///< \f$x_i / y_i\f$.
+[[nodiscard]] Form divide(Scalar c, const Form& x);         ///< \f$c / x_i\f$.
+[[nodiscard]] Form atan2(const Form& y, const Form& x);     ///< \f$\operatorname{atan2}(y_i, x_i)\f$.
+[[nodiscard]] Form min(const Form& x, const Form& y);       ///< \f$\min(x_i, y_i)\f$.
+[[nodiscard]] Form min(const Form& x, Scalar c);            ///< \f$\min(x_i, c)\f$.
+[[nodiscard]] Form max(const Form& x, const Form& y);       ///< \f$\max(x_i, y_i)\f$.
+[[nodiscard]] Form max(const Form& x, Scalar c);            ///< \f$\max(x_i, c)\f$.
+[[nodiscard]] Form plus(const Form& x, Scalar c);           ///< \f$x_i + c\f$.
+
+} // namespace valuewise
 
 // Arithmetic on forms. Sums, differences, negation and multiples by a
 // scalar are the vector operations of cochains and accept forms of any

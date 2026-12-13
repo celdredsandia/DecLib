@@ -92,6 +92,57 @@ def test_frozen_products(n):
                 w = dl.Wedge(left, right, dl.AdjointCup())
                 check_linear(w.fix_left(random_form(left, 8)))
                 check_linear(w.fix_right(random_form(right, 9)))
+            Tk = M.space(k, dl.Orientation.TWISTED)
+            w = dl.Wedge(Tk, Tl, dl.WhitneyCup())
+            check_linear(w.fix_left(random_form(Tk, 10)))
+            check_linear(w.fix_right(random_form(Tl, 11)))
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_operators(mapping, boundary):
+    M = manifold(2, 6, boundary=boundary, mapping=mapping)
+    S1, T1, T2 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(2, dl.Orientation.TWISTED))
+    for w in dl.TriskWeights:
+        check_linear(dl.TriskR(T2, w))
+        check_linear(dl.TriskW(T1, w))
+        if boundary == dl.Boundary.GHOSTED:
+            check_linear(dl.TriskW(T1, w, open=[dl.BoundaryRegion.all()]))
+            q = random_form(M.space(0, dl.Orientation.TWISTED), 7)
+            check_linear(dl.TriskQ(T1, weights=w, open=[dl.BoundaryRegion.all()]).fix_left(q))
+    u, y, h = random_form(S1, 4), random_form(T1, 5), random_form(T2, 6)
+    terms = [(0.5, None), (0.25, dl.TriskW(T1) @ dl.HodgeStar(S1))]
+    for p in dl.PhiScheme:
+        if p not in (dl.PhiScheme.HOLLINGSWORTH, dl.PhiScheme.CUSTOM):
+            Phi = dl.TriskPhi(S1, p)
+            check_linear(Phi.fix_left(u))
+            check_linear(Phi.fix_right(y))
+        t = terms if p == dl.PhiScheme.CUSTOM else None
+        F = dl.MassFlux(S1, p, terms=t)
+        check_linear(F.fix_left(h))
+        check_linear(F.fix_right(u))
+        K = dl.KineticEnergy(S1, p, terms=t)
+        check_linear(K.jacobian(u))
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M3 = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    T1q, T0q, S1q = (M3.space(1, dl.Orientation.TWISTED), M3.space(0, dl.Orientation.TWISTED),
+                     M3.space(1, dl.Orientation.STRAIGHT))
+    vel, q, Fq = random_form(S1q, 7), random_form(T0q, 8), random_form(T1q, 9)
+    for edge in dl.QEdgeReconstruction:
+        Q = dl.TriskQ(T1q, edge=edge, velocity=vel)
+        check_linear(Q.fix_left(q))
+        check_linear(Q.linearization(q, Fq))
+        if edge == dl.QEdgeReconstruction.APVM:
+            check_linear(Q.velocity_derivative(q, Fq))
+    T2q = M3.space(2, dl.Orientation.TWISTED)
+    hq = dl.trisk_cell_measures(T2q)
+    hq.vec.scale(1.5)
+    for rec in dl.DepthReconstruction:
+        r = dl.MassFluxRatio(hq, Fq, rec)
+        check_linear(r)
+        check_linear(r.pairing_adjoint())
+        check_linear(r.mass_derivative(Fq))
 
 
 def test_is_identity():

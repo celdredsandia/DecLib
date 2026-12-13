@@ -1,0 +1,541 @@
+n   k  X      recon          u  | i_X alpha: errors, rates     | L_X alpha: errors, rates    
+1   0  flux   limited:minmod 2  | -                            | 1.7e-03  1.99  2.00         
+1   0  flux   limited:minmod 4  | -                            | 1.8e-03  2.06  2.04         
+1   0  flux   limited:minmod 6  | -                            | 1.8e-03  2.06  2.04         
+1   0  flux   limited:van_leer 2  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:van_leer 4  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:van_leer 6  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:mc     2  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:mc     4  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:mc     6  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:koren  2  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:koren  4  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:koren  6  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:superbee 2  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:superbee 4  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   limited:superbee 6  | -                            | 1.4e-03  1.98  1.99         
+1   0  flux   mp5            2  | -                            | 4.2e-04  1.95  1.98         
+1   0  flux   mp5            4  | -                            | 1.4e-05  1.32  2.42         
+1   0  flux   mp5            6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  flux   ppm            2  | -                            | 4.2e-04  1.96  1.98         
+1   0  flux   ppm            4  | -                            | 1.4e-05  1.32  2.42         
+1   0  flux   ppm            6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  flux   weno:5:z:mp    2  | -                            | 4.2e-04  1.95  1.98         
+1   0  flux   weno:5:z:mp    4  | -                            | 1.4e-05  1.32  2.42         
+1   0  flux   weno:5:z:mp    6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  flux   teno:6:mp      2  | -                            | 4.2e-04  1.96  1.98         
+1   0  flux   teno:6:mp      4  | -                            | 1.4e-05  1.32  2.42         
+1   0  flux   teno:6:mp      6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  flux   weno5          2  | -                            | 4.2e-04  1.95  1.98         
+1   0  flux   weno5          4  | -                            | 1.4e-05  1.32  2.42         
+1   0  flux   weno5          6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector limited:minmod 2  | -                            | 1.8e-03  2.06  2.04         
+1   0  vector limited:minmod 4  | -                            | 1.8e-03  2.06  2.04         
+1   0  vector limited:minmod 6  | -                            | 1.8e-03  2.06  2.04         
+1   0  vector limited:van_leer 2  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:van_leer 4  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:van_leer 6  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:mc     2  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:mc     4  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:mc     6  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:koren  2  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:koren  4  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:koren  6  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:superbee 2  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:superbee 4  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector limited:superbee 6  | -                            | 1.4e-03  1.98  1.99         
+1   0  vector mp5            2  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector mp5            4  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector mp5            6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector ppm            2  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector ppm            4  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector ppm            6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector weno:5:z:mp    2  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector weno:5:z:mp    4  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector weno:5:z:mp    6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector teno:6:mp      2  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector teno:6:mp      4  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector teno:6:mp      6  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector weno5          2  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector weno5          4  | -                            | 1.4e-05 -0.49  2.42         
+1   0  vector weno5          6  | -                            | 1.4e-05 -0.49  2.42         
+1   1  flux   limited:minmod 2  | 7.2e-04  1.95  1.98          | 1.5e-02  0.94  0.89         
+1   1  flux   limited:minmod 4  | 7.1e-04  1.82  1.92          | 1.4e-02  0.84  0.84         
+1   1  flux   limited:minmod 6  | 7.1e-04  1.82  1.92          | 1.4e-02  0.84  0.84         
+1   1  flux   limited:van_leer 2  | 4.9e-04  1.94  1.87          | 1.4e-02  0.91  0.81         
+1   1  flux   limited:van_leer 4  | 6.2e-04  1.80  1.79          | 1.3e-02  0.79  0.76         
+1   1  flux   limited:van_leer 6  | 6.2e-04  1.80  1.80          | 1.3e-02  0.79  0.76         
+1   1  flux   limited:mc     2  | 4.8e-04  1.89  1.80          | 1.3e-02  0.88  0.77         
+1   1  flux   limited:mc     4  | 6.2e-04  1.80  1.79          | 1.3e-02  0.76  0.71         
+1   1  flux   limited:mc     6  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  flux   limited:koren  2  | 4.8e-04  1.89  1.80          | 1.3e-02  0.88  0.77         
+1   1  flux   limited:koren  4  | 6.2e-04  1.80  1.79          | 1.3e-02  0.76  0.71         
+1   1  flux   limited:koren  6  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  flux   limited:superbee 2  | 5.2e-04  1.91  1.92          | 1.5e-02  0.80  0.83         
+1   1  flux   limited:superbee 4  | 7.8e-04  1.91  1.96          | 1.5e-02  0.86  0.87         
+1   1  flux   limited:superbee 6  | 7.8e-04  1.92  1.96          | 1.5e-02  0.86  0.87         
+1   1  flux   mp5            2  | 3.3e-04  1.95  1.98          | 5.7e-04  2.13  2.09         
+1   1  flux   mp5            4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   mp5            6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   ppm            2  | 3.3e-04  1.95  1.98          | 5.7e-04  2.13  2.09         
+1   1  flux   ppm            4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   ppm            6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   weno:5:z:mp    2  | 3.3e-04  1.95  1.98          | 5.7e-04  2.13  2.09         
+1   1  flux   weno:5:z:mp    4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   weno:5:z:mp    6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   teno:6:mp      2  | 3.3e-04  1.95  1.98          | 5.7e-04  2.13  2.09         
+1   1  flux   teno:6:mp      4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   teno:6:mp      6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   weno5          2  | 3.3e-04  1.95  1.98          | 5.7e-04  2.13  2.09         
+1   1  flux   weno5          4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  flux   weno5          6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector limited:minmod 2  | 7.1e-04  1.82  1.92          | 1.4e-02  0.84  0.84         
+1   1  vector limited:minmod 4  | 7.1e-04  1.82  1.92          | 1.4e-02  0.84  0.84         
+1   1  vector limited:minmod 6  | 7.1e-04  1.82  1.92          | 1.4e-02  0.84  0.84         
+1   1  vector limited:van_leer 2  | 6.2e-04  1.80  1.80          | 1.3e-02  0.79  0.76         
+1   1  vector limited:van_leer 4  | 6.2e-04  1.80  1.80          | 1.3e-02  0.79  0.76         
+1   1  vector limited:van_leer 6  | 6.2e-04  1.80  1.80          | 1.3e-02  0.79  0.76         
+1   1  vector limited:mc     2  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  vector limited:mc     4  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  vector limited:mc     6  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  vector limited:koren  2  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  vector limited:koren  4  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  vector limited:koren  6  | 6.2e-04  1.80  1.80          | 1.3e-02  0.75  0.71         
+1   1  vector limited:superbee 2  | 7.8e-04  1.92  1.96          | 1.5e-02  0.86  0.87         
+1   1  vector limited:superbee 4  | 7.8e-04  1.92  1.96          | 1.5e-02  0.86  0.87         
+1   1  vector limited:superbee 6  | 7.8e-04  1.92  1.96          | 1.5e-02  0.86  0.87         
+1   1  vector mp5            2  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector mp5            4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector mp5            6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector ppm            2  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector ppm            4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector ppm            6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector weno:5:z:mp    2  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector weno:5:z:mp    4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector weno:5:z:mp    6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector teno:6:mp      2  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector teno:6:mp      4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector teno:6:mp      6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector weno5          2  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector weno5          4  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+1   1  vector weno5          6  | 4.7e-05  2.95  2.98          | 7.4e-04  1.91  1.95         
+2   0  flux   limited:minmod 2  | -                            | 1.2e-02  2.43  2.06         
+2   0  flux   limited:minmod 4  | -                            | 1.3e-02  2.45  2.04         
+2   0  flux   limited:minmod 6  | -                            | 1.3e-02  2.46  2.04         
+2   0  flux   limited:van_leer 2  | -                            | 1.1e-02  2.44  2.25         
+2   0  flux   limited:van_leer 4  | -                            | 1.1e-02  2.45  2.25         
+2   0  flux   limited:van_leer 6  | -                            | 1.1e-02  2.46  2.25         
+2   0  flux   limited:mc     2  | -                            | 1.1e-02  2.44  2.25         
+2   0  flux   limited:mc     4  | -                            | 1.1e-02  2.45  2.25         
+2   0  flux   limited:mc     6  | -                            | 1.1e-02  2.46  2.25         
+2   0  flux   limited:koren  2  | -                            | 1.1e-02  2.44  2.24         
+2   0  flux   limited:koren  4  | -                            | 1.1e-02  2.45  2.24         
+2   0  flux   limited:koren  6  | -                            | 1.1e-02  2.46  2.25         
+2   0  flux   limited:superbee 2  | -                            | 1.1e-02  2.44  2.20         
+2   0  flux   limited:superbee 4  | -                            | 1.1e-02  2.46  2.19         
+2   0  flux   limited:superbee 6  | -                            | 1.1e-02  2.46  2.19         
+2   0  flux   mp5            2  | -                            | 4.3e-03  1.44  2.57         
+2   0  flux   mp5            4  | -                            | 3.9e-03  1.44  2.63         
+2   0  flux   mp5            6  | -                            | 3.9e-03  1.44  2.63         
+2   0  flux   ppm            2  | -                            | 4.3e-03  1.44  2.57         
+2   0  flux   ppm            4  | -                            | 3.9e-03  1.51  2.63         
+2   0  flux   ppm            6  | -                            | 3.9e-03  1.52  2.63         
+2   0  flux   weno:5:z:mp    2  | -                            | 4.3e-03  1.45  2.57         
+2   0  flux   weno:5:z:mp    4  | -                            | 3.9e-03  1.44  2.63         
+2   0  flux   weno:5:z:mp    6  | -                            | 3.9e-03  1.44  2.63         
+2   0  flux   teno:6:mp      2  | -                            | 4.3e-03  1.45  2.57         
+2   0  flux   teno:6:mp      4  | -                            | 3.9e-03  1.45  2.63         
+2   0  flux   teno:6:mp      6  | -                            | 3.9e-03  1.44  2.63         
+2   0  flux   weno5          2  | -                            | 4.3e-03  1.44  2.57         
+2   0  flux   weno5          4  | -                            | 3.9e-03  1.44  2.63         
+2   0  flux   weno5          6  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector limited:minmod 2  | -                            | 1.3e-02  2.46  2.04         
+2   0  vector limited:minmod 4  | -                            | 1.3e-02  2.46  2.04         
+2   0  vector limited:minmod 6  | -                            | 1.3e-02  2.46  2.04         
+2   0  vector limited:van_leer 2  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:van_leer 4  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:van_leer 6  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:mc     2  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:mc     4  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:mc     6  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:koren  2  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:koren  4  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:koren  6  | -                            | 1.1e-02  2.46  2.25         
+2   0  vector limited:superbee 2  | -                            | 1.1e-02  2.46  2.19         
+2   0  vector limited:superbee 4  | -                            | 1.1e-02  2.46  2.19         
+2   0  vector limited:superbee 6  | -                            | 1.1e-02  2.46  2.19         
+2   0  vector mp5            2  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector mp5            4  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector mp5            6  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector ppm            2  | -                            | 3.9e-03  1.52  2.63         
+2   0  vector ppm            4  | -                            | 3.9e-03  1.52  2.63         
+2   0  vector ppm            6  | -                            | 3.9e-03  1.52  2.63         
+2   0  vector weno:5:z:mp    2  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector weno:5:z:mp    4  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector weno:5:z:mp    6  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector teno:6:mp      2  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector teno:6:mp      4  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector teno:6:mp      6  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector weno5          2  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector weno5          4  | -                            | 3.9e-03  1.44  2.63         
+2   0  vector weno5          6  | -                            | 3.9e-03  1.44  2.63         
+2   1  flux   limited:minmod 2  | 1.5e-02  1.76  1.87          | 7.1e-02  0.63  2.01         
+2   1  flux   limited:minmod 4  | 1.5e-02  1.81  1.97          | 7.2e-02  0.67  2.07         
+2   1  flux   limited:minmod 6  | 1.5e-02  1.81  1.97          | 7.2e-02  0.68  2.07         
+2   1  flux   limited:van_leer 2  | 1.4e-02  1.76  2.01          | 6.3e-02  0.39  2.19         
+2   1  flux   limited:van_leer 4  | 1.6e-02  1.80  2.02          | 6.4e-02  0.46  2.25         
+2   1  flux   limited:van_leer 6  | 1.6e-02  1.81  2.02          | 6.4e-02  0.46  2.25         
+2   1  flux   limited:mc     2  | 1.4e-02  1.78  2.02          | 6.4e-02  0.25  2.17         
+2   1  flux   limited:mc     4  | 1.6e-02  1.82  2.02          | 7.0e-02  0.32  2.11         
+2   1  flux   limited:mc     6  | 1.6e-02  1.82  2.02          | 7.0e-02  0.33  2.11         
+2   1  flux   limited:koren  2  | 1.4e-02  1.78  2.02          | 6.3e-02  0.38  2.17         
+2   1  flux   limited:koren  4  | 1.5e-02  1.82  2.02          | 7.0e-02  0.45  2.11         
+2   1  flux   limited:koren  6  | 1.5e-02  1.82  2.02          | 7.0e-02  0.45  2.11         
+2   1  flux   limited:superbee 2  | 1.5e-02  1.79  2.01          | 6.5e-02  0.01  2.15         
+2   1  flux   limited:superbee 4  | 1.6e-02  1.82  2.02          | 7.1e-02  0.09  2.10         
+2   1  flux   limited:superbee 6  | 1.6e-02  1.83  2.02          | 7.1e-02  0.10  2.10         
+2   1  flux   mp5            2  | 1.9e-03  3.28  1.59          | 1.3e-02  2.01  0.91         
+2   1  flux   mp5            4  | 6.5e-04  4.74  2.13          | 7.0e-03  2.53  1.72         
+2   1  flux   mp5            6  | 6.5e-04  4.74  2.15          | 6.9e-03  2.54  1.73         
+2   1  flux   ppm            2  | 1.9e-03  3.28  1.59          | 1.3e-02  2.01  0.91         
+2   1  flux   ppm            4  | 6.6e-04  4.85  2.02          | 7.0e-03  2.53  1.72         
+2   1  flux   ppm            6  | 6.5e-04  4.86  2.04          | 6.9e-03  2.54  1.73         
+2   1  flux   weno:5:z:mp    2  | 1.9e-03  3.46  1.43          | 1.3e-02  2.01  0.91         
+2   1  flux   weno:5:z:mp    4  | 6.5e-04  4.74  2.13          | 7.0e-03  2.52  1.72         
+2   1  flux   weno:5:z:mp    6  | 6.5e-04  4.74  2.15          | 6.9e-03  2.54  1.73         
+2   1  flux   teno:6:mp      2  | 1.9e-03  3.46  1.43          | 1.3e-02  2.01  0.91         
+2   1  flux   teno:6:mp      4  | 6.5e-04  4.75  2.12          | 7.0e-03  2.52  1.72         
+2   1  flux   teno:6:mp      6  | 6.5e-04  4.76  2.14          | 6.9e-03  2.54  1.73         
+2   1  flux   weno5          2  | 1.9e-03  3.28  1.59          | 1.3e-02  2.01  0.91         
+2   1  flux   weno5          4  | 6.5e-04  4.74  2.13          | 7.0e-03  2.53  1.72         
+2   1  flux   weno5          6  | 6.5e-04  4.75  2.15          | 6.9e-03  2.54  1.73         
+2   1  vector limited:minmod 2  | 1.5e-02  1.81  1.97          | 7.1e-02  0.67  2.08         
+2   1  vector limited:minmod 4  | 1.5e-02  1.81  1.97          | 7.2e-02  0.68  2.07         
+2   1  vector limited:minmod 6  | 1.5e-02  1.81  1.97          | 7.2e-02  0.68  2.07         
+2   1  vector limited:van_leer 2  | 1.6e-02  1.81  2.02          | 6.4e-02  0.46  2.25         
+2   1  vector limited:van_leer 4  | 1.6e-02  1.81  2.02          | 6.4e-02  0.46  2.25         
+2   1  vector limited:van_leer 6  | 1.6e-02  1.81  2.02          | 6.4e-02  0.46  2.25         
+2   1  vector limited:mc     2  | 1.6e-02  1.83  2.02          | 7.0e-02  0.32  2.10         
+2   1  vector limited:mc     4  | 1.6e-02  1.83  2.02          | 7.0e-02  0.33  2.11         
+2   1  vector limited:mc     6  | 1.6e-02  1.83  2.02          | 7.0e-02  0.33  2.11         
+2   1  vector limited:koren  2  | 1.5e-02  1.82  2.02          | 7.0e-02  0.45  2.11         
+2   1  vector limited:koren  4  | 1.5e-02  1.82  2.02          | 7.0e-02  0.45  2.11         
+2   1  vector limited:koren  6  | 1.5e-02  1.82  2.02          | 7.0e-02  0.46  2.11         
+2   1  vector limited:superbee 2  | 1.6e-02  1.83  2.02          | 7.1e-02  0.09  2.10         
+2   1  vector limited:superbee 4  | 1.6e-02  1.83  2.02          | 7.1e-02  0.10  2.10         
+2   1  vector limited:superbee 6  | 1.6e-02  1.83  2.02          | 7.1e-02  0.10  2.10         
+2   1  vector mp5            2  | 6.5e-04  4.74  2.15          | 7.0e-03  2.48  1.76         
+2   1  vector mp5            4  | 6.5e-04  4.74  2.15          | 6.9e-03  2.54  1.73         
+2   1  vector mp5            6  | 6.5e-04  4.74  2.15          | 6.9e-03  2.54  1.73         
+2   1  vector ppm            2  | 6.5e-04  4.86  2.04          | 7.0e-03  2.48  1.76         
+2   1  vector ppm            4  | 6.5e-04  4.86  2.04          | 6.9e-03  2.54  1.73         
+2   1  vector ppm            6  | 6.5e-04  4.86  2.04          | 6.9e-03  2.54  1.73         
+2   1  vector weno:5:z:mp    2  | 6.5e-04  4.74  2.15          | 7.0e-03  2.48  1.76         
+2   1  vector weno:5:z:mp    4  | 6.5e-04  4.74  2.15          | 6.9e-03  2.54  1.73         
+2   1  vector weno:5:z:mp    6  | 6.5e-04  4.74  2.15          | 6.9e-03  2.54  1.73         
+2   1  vector teno:6:mp      2  | 6.5e-04  4.76  2.14          | 7.0e-03  2.48  1.76         
+2   1  vector teno:6:mp      4  | 6.5e-04  4.76  2.14          | 6.9e-03  2.54  1.73         
+2   1  vector teno:6:mp      6  | 6.5e-04  4.76  2.14          | 6.9e-03  2.54  1.73         
+2   1  vector weno5          2  | 6.5e-04  4.75  2.15          | 7.0e-03  2.48  1.76         
+2   1  vector weno5          4  | 6.5e-04  4.75  2.15          | 6.9e-03  2.54  1.73         
+2   1  vector weno5          6  | 6.5e-04  4.75  2.15          | 6.9e-03  2.54  1.73         
+2   2  flux   limited:minmod 2  | 1.9e-02  1.96  1.79          | 1.7e-01  0.89  1.11         
+2   2  flux   limited:minmod 4  | 2.2e-02  1.81  1.82          | 1.8e-01  0.90  0.96         
+2   2  flux   limited:minmod 6  | 2.2e-02  1.81  1.82          | 1.8e-01  0.89  0.96         
+2   2  flux   limited:van_leer 2  | 1.9e-02  1.96  1.79          | 1.2e-01  1.08  1.19         
+2   2  flux   limited:van_leer 4  | 2.2e-02  1.81  1.82          | 1.3e-01  1.10  1.00         
+2   2  flux   limited:van_leer 6  | 2.2e-02  1.81  1.82          | 1.3e-01  1.10  1.00         
+2   2  flux   limited:mc     2  | 1.9e-02  1.96  1.79          | 1.1e-01  1.33  1.01         
+2   2  flux   limited:mc     4  | 2.2e-02  1.81  1.82          | 1.2e-01  1.13  1.02         
+2   2  flux   limited:mc     6  | 2.2e-02  1.81  1.82          | 1.2e-01  1.12  1.02         
+2   2  flux   limited:koren  2  | 1.9e-02  1.96  1.79          | 1.3e-01  1.20  0.94         
+2   2  flux   limited:koren  4  | 2.2e-02  1.81  1.82          | 1.3e-01  0.99  0.97         
+2   2  flux   limited:koren  6  | 2.2e-02  1.81  1.82          | 1.3e-01  0.99  0.97         
+2   2  flux   limited:superbee 2  | 1.9e-02  1.96  1.79          | 9.6e-02  1.33  1.19         
+2   2  flux   limited:superbee 4  | 2.2e-02  1.81  1.82          | 9.7e-02  1.37  1.07         
+2   2  flux   limited:superbee 6  | 2.2e-02  1.81  1.82          | 9.7e-02  1.37  1.07         
+2   2  flux   mp5            2  | 2.8e-03  3.59  2.18          | 9.7e-03  2.56  2.11         
+2   2  flux   mp5            4  | 1.7e-03  3.25  3.52          | 1.0e-02  2.26  2.58         
+2   2  flux   mp5            6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  flux   ppm            2  | 2.8e-03  3.59  2.18          | 9.7e-03  2.56  2.11         
+2   2  flux   ppm            4  | 1.7e-03  3.25  3.52          | 1.0e-02  2.26  2.58         
+2   2  flux   ppm            6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  flux   weno:5:z:mp    2  | 2.8e-03  3.59  2.18          | 9.7e-03  2.56  2.11         
+2   2  flux   weno:5:z:mp    4  | 1.7e-03  3.25  3.52          | 1.0e-02  2.26  2.58         
+2   2  flux   weno:5:z:mp    6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  flux   teno:6:mp      2  | 2.8e-03  3.59  2.18          | 9.7e-03  2.56  2.11         
+2   2  flux   teno:6:mp      4  | 1.7e-03  3.25  3.52          | 1.0e-02  2.26  2.58         
+2   2  flux   teno:6:mp      6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  flux   weno5          2  | 2.8e-03  3.59  2.18          | 9.7e-03  2.56  2.11         
+2   2  flux   weno5          4  | 1.7e-03  3.25  3.52          | 1.0e-02  2.26  2.58         
+2   2  flux   weno5          6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector limited:minmod 2  | 2.1e-02  1.81  1.81          | 1.7e-01  0.90  0.97         
+2   2  vector limited:minmod 4  | 2.2e-02  1.81  1.82          | 1.8e-01  0.89  0.96         
+2   2  vector limited:minmod 6  | 2.2e-02  1.81  1.82          | 1.8e-01  0.89  0.96         
+2   2  vector limited:van_leer 2  | 2.1e-02  1.81  1.81          | 1.3e-01  1.10  1.00         
+2   2  vector limited:van_leer 4  | 2.2e-02  1.81  1.82          | 1.3e-01  1.10  1.00         
+2   2  vector limited:van_leer 6  | 2.2e-02  1.81  1.82          | 1.3e-01  1.10  1.00         
+2   2  vector limited:mc     2  | 2.1e-02  1.81  1.81          | 1.2e-01  1.14  1.02         
+2   2  vector limited:mc     4  | 2.2e-02  1.81  1.82          | 1.2e-01  1.12  1.02         
+2   2  vector limited:mc     6  | 2.2e-02  1.81  1.82          | 1.2e-01  1.12  1.02         
+2   2  vector limited:koren  2  | 2.1e-02  1.81  1.81          | 1.3e-01  1.00  0.96         
+2   2  vector limited:koren  4  | 2.2e-02  1.81  1.82          | 1.3e-01  0.99  0.97         
+2   2  vector limited:koren  6  | 2.2e-02  1.81  1.82          | 1.3e-01  0.99  0.97         
+2   2  vector limited:superbee 2  | 2.1e-02  1.81  1.81          | 9.7e-02  1.37  1.07         
+2   2  vector limited:superbee 4  | 2.2e-02  1.81  1.82          | 9.7e-02  1.37  1.07         
+2   2  vector limited:superbee 6  | 2.2e-02  1.81  1.82          | 9.7e-02  1.37  1.07         
+2   2  vector mp5            2  | 1.4e-03  3.31  3.74          | 1.0e-02  2.26  2.58         
+2   2  vector mp5            4  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector mp5            6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector ppm            2  | 1.4e-03  3.31  3.74          | 1.0e-02  2.26  2.58         
+2   2  vector ppm            4  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector ppm            6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector weno:5:z:mp    2  | 1.4e-03  3.31  3.74          | 1.0e-02  2.26  2.58         
+2   2  vector weno:5:z:mp    4  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector weno:5:z:mp    6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector teno:6:mp      2  | 1.4e-03  3.31  3.74          | 1.0e-02  2.26  2.58         
+2   2  vector teno:6:mp      4  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector teno:6:mp      6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector weno5          2  | 1.4e-03  3.31  3.74          | 1.0e-02  2.26  2.58         
+2   2  vector weno5          4  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+2   2  vector weno5          6  | 1.8e-03  3.26  3.53          | 1.0e-02  2.27  2.58         
+3   0  flux   limited:minmod 2  | -                            | 5.0e-02  1.96  2.43         
+3   0  flux   limited:minmod 4  | -                            | 5.2e-02  2.04  2.44         
+3   0  flux   limited:minmod 6  | -                            | 5.2e-02  2.06  2.44         
+3   0  flux   limited:van_leer 2  | -                            | 4.9e-02  1.95  2.44         
+3   0  flux   limited:van_leer 4  | -                            | 5.0e-02  2.03  2.45         
+3   0  flux   limited:van_leer 6  | -                            | 5.0e-02  2.05  2.45         
+3   0  flux   limited:mc     2  | -                            | 4.9e-02  1.90  2.44         
+3   0  flux   limited:mc     4  | -                            | 5.0e-02  1.99  2.45         
+3   0  flux   limited:mc     6  | -                            | 5.0e-02  2.01  2.45         
+3   0  flux   limited:koren  2  | -                            | 4.8e-02  1.91  2.44         
+3   0  flux   limited:koren  4  | -                            | 5.0e-02  2.00  2.46         
+3   0  flux   limited:koren  6  | -                            | 5.0e-02  2.02  2.46         
+3   0  flux   limited:superbee 2  | -                            | 4.8e-02  1.93  2.44         
+3   0  flux   limited:superbee 4  | -                            | 4.9e-02  2.01  2.46         
+3   0  flux   limited:superbee 6  | -                            | 4.9e-02  2.03  2.46         
+3   0  flux   mp5            2  | -                            | 2.4e-02  3.32  1.43         
+3   0  flux   mp5            4  | -                            | 2.3e-02  3.56  1.44         
+3   0  flux   mp5            6  | -                            | 2.3e-02  3.59  1.44         
+3   0  flux   ppm            2  | -                            | 2.4e-02  3.32  1.43         
+3   0  flux   ppm            4  | -                            | 2.3e-02  3.44  1.56         
+3   0  flux   ppm            6  | -                            | 2.3e-02  3.46  1.56         
+3   0  flux   weno:5:z:mp    2  | -                            | 2.4e-02  3.31  1.43         
+3   0  flux   weno:5:z:mp    4  | -                            | 2.3e-02  3.55  1.44         
+3   0  flux   weno:5:z:mp    6  | -                            | 2.3e-02  3.58  1.44         
+3   0  flux   teno:6:mp      2  | -                            | 2.4e-02  3.32  1.43         
+3   0  flux   teno:6:mp      4  | -                            | 2.3e-02  3.55  1.44         
+3   0  flux   teno:6:mp      6  | -                            | 2.3e-02  3.58  1.44         
+3   0  flux   weno5          2  | -                            | 2.4e-02  3.33  1.42         
+3   0  flux   weno5          4  | -                            | 2.3e-02  3.56  1.44         
+3   0  flux   weno5          6  | -                            | 2.3e-02  3.59  1.43         
+3   0  vector limited:minmod 2  | -                            | 5.2e-02  2.06  2.44         
+3   0  vector limited:minmod 4  | -                            | 5.2e-02  2.06  2.44         
+3   0  vector limited:minmod 6  | -                            | 5.2e-02  2.06  2.44         
+3   0  vector limited:van_leer 2  | -                            | 5.0e-02  2.05  2.45         
+3   0  vector limited:van_leer 4  | -                            | 5.0e-02  2.05  2.45         
+3   0  vector limited:van_leer 6  | -                            | 5.0e-02  2.05  2.45         
+3   0  vector limited:mc     2  | -                            | 5.0e-02  2.01  2.45         
+3   0  vector limited:mc     4  | -                            | 5.0e-02  2.01  2.45         
+3   0  vector limited:mc     6  | -                            | 5.0e-02  2.01  2.45         
+3   0  vector limited:koren  2  | -                            | 5.0e-02  2.02  2.46         
+3   0  vector limited:koren  4  | -                            | 5.0e-02  2.02  2.46         
+3   0  vector limited:koren  6  | -                            | 5.0e-02  2.02  2.46         
+3   0  vector limited:superbee 2  | -                            | 4.9e-02  2.03  2.46         
+3   0  vector limited:superbee 4  | -                            | 4.9e-02  2.03  2.46         
+3   0  vector limited:superbee 6  | -                            | 4.9e-02  2.03  2.46         
+3   0  vector mp5            2  | -                            | 2.3e-02  3.59  1.44         
+3   0  vector mp5            4  | -                            | 2.3e-02  3.59  1.44         
+3   0  vector mp5            6  | -                            | 2.3e-02  3.59  1.44         
+3   0  vector ppm            2  | -                            | 2.3e-02  3.47  1.56         
+3   0  vector ppm            4  | -                            | 2.3e-02  3.47  1.56         
+3   0  vector ppm            6  | -                            | 2.3e-02  3.47  1.56         
+3   0  vector weno:5:z:mp    2  | -                            | 2.3e-02  3.58  1.44         
+3   0  vector weno:5:z:mp    4  | -                            | 2.3e-02  3.58  1.44         
+3   0  vector weno:5:z:mp    6  | -                            | 2.3e-02  3.58  1.44         
+3   0  vector teno:6:mp      2  | -                            | 2.3e-02  3.58  1.44         
+3   0  vector teno:6:mp      4  | -                            | 2.3e-02  3.58  1.44         
+3   0  vector teno:6:mp      6  | -                            | 2.3e-02  3.58  1.44         
+3   0  vector weno5          2  | -                            | 2.3e-02  3.59  1.43         
+3   0  vector weno5          4  | -                            | 2.3e-02  3.59  1.43         
+3   0  vector weno5          6  | -                            | 2.3e-02  3.59  1.43         
+3   1  flux   limited:minmod 2  | 5.3e-02  0.88  1.81          | 2.3e-01  1.26  0.71         
+3   1  flux   limited:minmod 4  | 5.8e-02  1.05  1.85          | 2.4e-01  1.17  0.74         
+3   1  flux   limited:minmod 6  | 5.8e-02  1.09  1.85          | 2.4e-01  1.17  0.74         
+3   1  flux   limited:van_leer 2  | 5.4e-02  0.90  1.82          | 2.3e-01  1.49  0.48         
+3   1  flux   limited:van_leer 4  | 5.9e-02  1.07  1.86          | 2.4e-01  1.39  0.53         
+3   1  flux   limited:van_leer 6  | 5.9e-02  1.11  1.87          | 2.4e-01  1.39  0.53         
+3   1  flux   limited:mc     2  | 5.4e-02  0.93  1.82          | 2.3e-01  1.64  0.34         
+3   1  flux   limited:mc     4  | 5.9e-02  1.09  1.86          | 2.4e-01  1.53  0.39         
+3   1  flux   limited:mc     6  | 5.9e-02  1.13  1.87          | 2.4e-01  1.52  0.39         
+3   1  flux   limited:koren  2  | 5.3e-02  0.91  1.82          | 2.3e-01  1.54  0.46         
+3   1  flux   limited:koren  4  | 5.8e-02  1.08  1.87          | 2.4e-01  1.45  0.50         
+3   1  flux   limited:koren  6  | 5.8e-02  1.12  1.87          | 2.4e-01  1.45  0.50         
+3   1  flux   limited:superbee 2  | 5.5e-02  0.97  1.85          | 2.3e-01  1.55  0.43         
+3   1  flux   limited:superbee 4  | 6.0e-02  1.12  1.89          | 2.4e-01  1.53  0.39         
+3   1  flux   limited:superbee 6  | 6.0e-02  1.15  1.90          | 2.4e-01  1.53  0.39         
+3   1  flux   mp5            2  | 5.8e-03  3.56  3.19          | 2.0e-02  2.65  2.48         
+3   1  flux   mp5            4  | 2.5e-03  3.36  4.87          | 1.7e-02  2.54  2.97         
+3   1  flux   mp5            6  | 2.5e-03  3.38  4.88          | 1.7e-02  2.55  2.98         
+3   1  flux   ppm            2  | 5.8e-03  3.56  3.18          | 2.0e-02  2.65  2.48         
+3   1  flux   ppm            4  | 2.3e-03  3.36  4.96          | 1.7e-02  2.54  2.97         
+3   1  flux   ppm            6  | 2.4e-03  3.38  4.97          | 1.8e-02  2.55  2.98         
+3   1  flux   weno:5:z:mp    2  | 5.2e-03  3.57  3.34          | 1.7e-02  2.54  2.75         
+3   1  flux   weno:5:z:mp    4  | 2.5e-03  3.36  4.88          | 1.7e-02  2.46  2.98         
+3   1  flux   weno:5:z:mp    6  | 2.5e-03  3.38  4.89          | 1.7e-02  2.47  2.98         
+3   1  flux   teno:6:mp      2  | 5.2e-03  3.57  3.34          | 1.7e-02  2.53  2.77         
+3   1  flux   teno:6:mp      4  | 2.5e-03  3.36  4.89          | 1.7e-02  2.45  2.98         
+3   1  flux   teno:6:mp      6  | 2.5e-03  3.38  4.90          | 1.7e-02  2.47  2.98         
+3   1  flux   weno5          2  | 5.8e-03  3.56  3.19          | 2.0e-02  2.65  2.47         
+3   1  flux   weno5          4  | 2.5e-03  3.36  4.88          | 1.7e-02  2.54  2.97         
+3   1  flux   weno5          6  | 2.5e-03  3.38  4.88          | 1.7e-02  2.55  2.98         
+3   1  vector limited:minmod 2  | 5.8e-02  1.10  1.86          | 2.4e-01  1.15  0.75         
+3   1  vector limited:minmod 4  | 5.8e-02  1.10  1.86          | 2.4e-01  1.17  0.74         
+3   1  vector limited:minmod 6  | 5.8e-02  1.10  1.86          | 2.4e-01  1.17  0.74         
+3   1  vector limited:van_leer 2  | 5.9e-02  1.11  1.87          | 2.4e-01  1.37  0.53         
+3   1  vector limited:van_leer 4  | 5.9e-02  1.11  1.87          | 2.4e-01  1.38  0.53         
+3   1  vector limited:van_leer 6  | 5.9e-02  1.11  1.87          | 2.4e-01  1.39  0.53         
+3   1  vector limited:mc     2  | 5.9e-02  1.13  1.87          | 2.4e-01  1.50  0.40         
+3   1  vector limited:mc     4  | 5.9e-02  1.13  1.87          | 2.4e-01  1.52  0.39         
+3   1  vector limited:mc     6  | 5.9e-02  1.13  1.87          | 2.4e-01  1.52  0.39         
+3   1  vector limited:koren  2  | 5.8e-02  1.12  1.87          | 2.4e-01  1.42  0.51         
+3   1  vector limited:koren  4  | 5.8e-02  1.12  1.87          | 2.4e-01  1.44  0.50         
+3   1  vector limited:koren  6  | 5.8e-02  1.12  1.87          | 2.4e-01  1.45  0.50         
+3   1  vector limited:superbee 2  | 6.0e-02  1.16  1.90          | 2.4e-01  1.53  0.37         
+3   1  vector limited:superbee 4  | 6.0e-02  1.16  1.90          | 2.4e-01  1.53  0.39         
+3   1  vector limited:superbee 6  | 6.0e-02  1.16  1.90          | 2.4e-01  1.53  0.39         
+3   1  vector mp5            2  | 2.5e-03  3.38  4.88          | 1.7e-02  2.63  2.99         
+3   1  vector mp5            4  | 2.5e-03  3.38  4.88          | 1.7e-02  2.56  2.97         
+3   1  vector mp5            6  | 2.5e-03  3.38  4.88          | 1.7e-02  2.56  2.98         
+3   1  vector ppm            2  | 2.4e-03  3.38  4.97          | 1.7e-02  2.63  2.98         
+3   1  vector ppm            4  | 2.4e-03  3.38  4.97          | 1.7e-02  2.56  2.97         
+3   1  vector ppm            6  | 2.4e-03  3.38  4.97          | 1.8e-02  2.56  2.98         
+3   1  vector weno:5:z:mp    2  | 2.5e-03  3.38  4.89          | 1.7e-02  2.58  2.99         
+3   1  vector weno:5:z:mp    4  | 2.5e-03  3.38  4.89          | 1.7e-02  2.48  2.98         
+3   1  vector weno:5:z:mp    6  | 2.5e-03  3.38  4.89          | 1.7e-02  2.48  2.98         
+3   1  vector teno:6:mp      2  | 2.5e-03  3.38  4.90          | 1.7e-02  2.57  2.99         
+3   1  vector teno:6:mp      4  | 2.5e-03  3.38  4.90          | 1.7e-02  2.48  2.98         
+3   1  vector teno:6:mp      6  | 2.5e-03  3.38  4.90          | 1.7e-02  2.47  2.98         
+3   1  vector weno5          2  | 2.5e-03  3.38  4.88          | 1.7e-02  2.63  2.99         
+3   1  vector weno5          4  | 2.5e-03  3.38  4.88          | 1.7e-02  2.56  2.97         
+3   1  vector weno5          6  | 2.5e-03  3.38  4.88          | 1.7e-02  2.56  2.98         
+3   2  flux   limited:minmod 2  | 4.5e-02  1.64  2.08          | 1.9e-01  1.20  1.13         
+3   2  flux   limited:minmod 4  | 5.0e-02  1.76  2.01          | 1.8e-01  1.24  1.14         
+3   2  flux   limited:minmod 6  | 5.1e-02  1.78  2.01          | 1.8e-01  1.24  1.14         
+3   2  flux   limited:van_leer 2  | 4.3e-02  1.64  2.14          | 1.5e-01  1.29  1.32         
+3   2  flux   limited:van_leer 4  | 4.8e-02  1.76  2.07          | 1.4e-01  1.34  1.33         
+3   2  flux   limited:van_leer 6  | 4.9e-02  1.78  2.07          | 1.4e-01  1.35  1.33         
+3   2  flux   limited:mc     2  | 4.3e-02  1.64  2.15          | 1.2e-01  1.33  1.54         
+3   2  flux   limited:mc     4  | 4.8e-02  1.76  2.10          | 1.3e-01  1.39  1.37         
+3   2  flux   limited:mc     6  | 4.8e-02  1.78  2.10          | 1.3e-01  1.41  1.37         
+3   2  flux   limited:koren  2  | 4.2e-02  1.64  2.17          | 1.3e-01  1.39  1.39         
+3   2  flux   limited:koren  4  | 4.7e-02  1.76  2.12          | 1.4e-01  1.45  1.23         
+3   2  flux   limited:koren  6  | 4.7e-02  1.78  2.12          | 1.4e-01  1.45  1.22         
+3   2  flux   limited:superbee 2  | 4.2e-02  1.64  2.18          | 1.2e-01  1.22  1.54         
+3   2  flux   limited:superbee 4  | 4.7e-02  1.76  2.12          | 1.2e-01  1.33  1.48         
+3   2  flux   limited:superbee 6  | 4.7e-02  1.78  2.12          | 1.2e-01  1.36  1.48         
+3   2  flux   mp5            2  | 1.4e-02  2.41  2.77          | 4.0e-02  2.12  2.03         
+3   2  flux   mp5            4  | 1.2e-02  2.40  3.21          | 3.7e-02  2.07  2.31         
+3   2  flux   mp5            6  | 1.2e-02  2.42  3.23          | 3.7e-02  2.09  2.32         
+3   2  flux   ppm            2  | 1.4e-02  2.41  2.77          | 4.0e-02  2.12  2.03         
+3   2  flux   ppm            4  | 1.2e-02  2.41  3.21          | 3.7e-02  2.07  2.31         
+3   2  flux   ppm            6  | 1.2e-02  2.43  3.22          | 3.7e-02  2.09  2.32         
+3   2  flux   weno:5:z:mp    2  | 1.4e-02  2.41  2.77          | 4.0e-02  2.07  2.03         
+3   2  flux   weno:5:z:mp    4  | 1.2e-02  2.40  3.21          | 3.7e-02  2.04  2.31         
+3   2  flux   weno:5:z:mp    6  | 1.2e-02  2.42  3.23          | 3.7e-02  2.05  2.32         
+3   2  flux   teno:6:mp      2  | 1.4e-02  2.41  2.77          | 4.0e-02  2.06  2.03         
+3   2  flux   teno:6:mp      4  | 1.2e-02  2.40  3.21          | 3.7e-02  2.02  2.31         
+3   2  flux   teno:6:mp      6  | 1.2e-02  2.42  3.23          | 3.7e-02  2.04  2.32         
+3   2  flux   weno5          2  | 1.4e-02  2.41  2.77          | 4.0e-02  2.12  2.03         
+3   2  flux   weno5          4  | 1.2e-02  2.40  3.21          | 3.7e-02  2.07  2.31         
+3   2  flux   weno5          6  | 1.2e-02  2.42  3.23          | 3.7e-02  2.09  2.32         
+3   2  vector limited:minmod 2  | 5.0e-02  1.75  2.00          | 1.8e-01  1.26  1.14         
+3   2  vector limited:minmod 4  | 5.1e-02  1.78  2.01          | 1.8e-01  1.25  1.14         
+3   2  vector limited:minmod 6  | 5.1e-02  1.79  2.01          | 1.8e-01  1.25  1.14         
+3   2  vector limited:van_leer 2  | 4.8e-02  1.75  2.05          | 1.4e-01  1.37  1.34         
+3   2  vector limited:van_leer 4  | 4.9e-02  1.78  2.07          | 1.4e-01  1.35  1.33         
+3   2  vector limited:van_leer 6  | 4.9e-02  1.79  2.07          | 1.4e-01  1.35  1.33         
+3   2  vector limited:mc     2  | 4.7e-02  1.75  2.08          | 1.3e-01  1.41  1.38         
+3   2  vector limited:mc     4  | 4.8e-02  1.78  2.10          | 1.3e-01  1.41  1.37         
+3   2  vector limited:mc     6  | 4.8e-02  1.79  2.10          | 1.3e-01  1.41  1.37         
+3   2  vector limited:koren  2  | 4.7e-02  1.75  2.10          | 1.4e-01  1.47  1.23         
+3   2  vector limited:koren  4  | 4.7e-02  1.78  2.12          | 1.4e-01  1.45  1.22         
+3   2  vector limited:koren  6  | 4.7e-02  1.79  2.12          | 1.4e-01  1.45  1.22         
+3   2  vector limited:superbee 2  | 4.7e-02  1.75  2.10          | 1.2e-01  1.33  1.48         
+3   2  vector limited:superbee 4  | 4.7e-02  1.78  2.12          | 1.2e-01  1.36  1.48         
+3   2  vector limited:superbee 6  | 4.7e-02  1.79  2.12          | 1.2e-01  1.36  1.48         
+3   2  vector mp5            2  | 1.3e-02  2.37  3.19          | 3.6e-02  2.07  2.35         
+3   2  vector mp5            4  | 1.2e-02  2.42  3.23          | 3.7e-02  2.09  2.32         
+3   2  vector mp5            6  | 1.2e-02  2.43  3.23          | 3.7e-02  2.09  2.32         
+3   2  vector ppm            2  | 1.3e-02  2.37  3.19          | 3.6e-02  2.07  2.35         
+3   2  vector ppm            4  | 1.2e-02  2.42  3.22          | 3.7e-02  2.09  2.32         
+3   2  vector ppm            6  | 1.2e-02  2.43  3.23          | 3.7e-02  2.09  2.32         
+3   2  vector weno:5:z:mp    2  | 1.3e-02  2.37  3.19          | 3.6e-02  2.04  2.35         
+3   2  vector weno:5:z:mp    4  | 1.2e-02  2.42  3.23          | 3.7e-02  2.05  2.32         
+3   2  vector weno:5:z:mp    6  | 1.2e-02  2.43  3.23          | 3.7e-02  2.06  2.32         
+3   2  vector teno:6:mp      2  | 1.3e-02  2.37  3.19          | 3.6e-02  2.02  2.35         
+3   2  vector teno:6:mp      4  | 1.2e-02  2.42  3.23          | 3.7e-02  2.04  2.32         
+3   2  vector teno:6:mp      6  | 1.2e-02  2.43  3.23          | 3.7e-02  2.04  2.32         
+3   2  vector weno5          2  | 1.3e-02  2.37  3.19          | 3.6e-02  2.07  2.35         
+3   2  vector weno5          4  | 1.2e-02  2.42  3.23          | 3.7e-02  2.09  2.32         
+3   2  vector weno5          6  | 1.2e-02  2.43  3.23          | 3.7e-02  2.09  2.32         
+3   3  flux   limited:minmod 2  | 4.6e-02  1.77  2.13          | 2.8e-01  0.78  0.92         
+3   3  flux   limited:minmod 4  | 5.2e-02  1.74  1.99          | 2.7e-01  0.83  0.92         
+3   3  flux   limited:minmod 6  | 5.2e-02  1.74  1.99          | 2.7e-01  0.84  0.91         
+3   3  flux   limited:van_leer 2  | 4.6e-02  1.77  2.13          | 2.2e-01  0.89  1.09         
+3   3  flux   limited:van_leer 4  | 5.2e-02  1.74  1.99          | 2.1e-01  1.04  1.04         
+3   3  flux   limited:van_leer 6  | 5.2e-02  1.74  1.99          | 2.1e-01  1.06  1.04         
+3   3  flux   limited:mc     2  | 4.6e-02  1.77  2.13          | 1.8e-01  0.96  1.31         
+3   3  flux   limited:mc     4  | 5.2e-02  1.74  1.99          | 1.9e-01  1.14  1.11         
+3   3  flux   limited:mc     6  | 5.2e-02  1.74  1.99          | 1.9e-01  1.16  1.11         
+3   3  flux   limited:koren  2  | 4.6e-02  1.77  2.13          | 2.0e-01  0.92  1.14         
+3   3  flux   limited:koren  4  | 5.2e-02  1.74  1.99          | 2.1e-01  1.09  0.95         
+3   3  flux   limited:koren  6  | 5.2e-02  1.74  1.99          | 2.1e-01  1.11  0.95         
+3   3  flux   limited:superbee 2  | 4.6e-02  1.77  2.13          | 2.0e-01  1.01  1.11         
+3   3  flux   limited:superbee 4  | 5.2e-02  1.74  1.99          | 2.0e-01  1.19  0.96         
+3   3  flux   limited:superbee 6  | 5.2e-02  1.74  1.99          | 2.0e-01  1.20  0.96         
+3   3  flux   mp5            2  | 1.1e-02  2.51  3.45          | 3.9e-02  1.59  2.37         
+3   3  flux   mp5            4  | 1.4e-02  2.41  3.43          | 4.6e-02  1.52  2.33         
+3   3  flux   mp5            6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  flux   ppm            2  | 1.1e-02  2.51  3.45          | 3.9e-02  1.59  2.37         
+3   3  flux   ppm            4  | 1.4e-02  2.41  3.43          | 4.6e-02  1.52  2.33         
+3   3  flux   ppm            6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  flux   weno:5:z:mp    2  | 1.1e-02  2.51  3.45          | 3.9e-02  1.59  2.37         
+3   3  flux   weno:5:z:mp    4  | 1.4e-02  2.41  3.43          | 4.6e-02  1.51  2.33         
+3   3  flux   weno:5:z:mp    6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  flux   teno:6:mp      2  | 1.1e-02  2.51  3.45          | 3.9e-02  1.59  2.37         
+3   3  flux   teno:6:mp      4  | 1.4e-02  2.41  3.43          | 4.6e-02  1.51  2.33         
+3   3  flux   teno:6:mp      6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.53  2.34         
+3   3  flux   weno5          2  | 1.1e-02  2.51  3.45          | 3.9e-02  1.59  2.37         
+3   3  flux   weno5          4  | 1.4e-02  2.41  3.43          | 4.6e-02  1.52  2.33         
+3   3  flux   weno5          6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector limited:minmod 2  | 5.1e-02  1.74  2.00          | 2.7e-01  0.83  0.91         
+3   3  vector limited:minmod 4  | 5.2e-02  1.74  1.99          | 2.7e-01  0.84  0.91         
+3   3  vector limited:minmod 6  | 5.2e-02  1.74  1.99          | 2.7e-01  0.84  0.91         
+3   3  vector limited:van_leer 2  | 5.1e-02  1.74  2.00          | 2.1e-01  1.02  1.06         
+3   3  vector limited:van_leer 4  | 5.2e-02  1.74  1.99          | 2.1e-01  1.06  1.04         
+3   3  vector limited:van_leer 6  | 5.2e-02  1.74  1.99          | 2.1e-01  1.06  1.03         
+3   3  vector limited:mc     2  | 5.1e-02  1.74  2.00          | 1.9e-01  1.12  1.12         
+3   3  vector limited:mc     4  | 5.2e-02  1.74  1.99          | 1.9e-01  1.16  1.11         
+3   3  vector limited:mc     6  | 5.2e-02  1.74  1.99          | 1.9e-01  1.16  1.11         
+3   3  vector limited:koren  2  | 5.1e-02  1.74  2.00          | 2.1e-01  1.07  0.97         
+3   3  vector limited:koren  4  | 5.2e-02  1.74  1.99          | 2.1e-01  1.11  0.95         
+3   3  vector limited:koren  6  | 5.2e-02  1.74  1.99          | 2.1e-01  1.11  0.95         
+3   3  vector limited:superbee 2  | 5.1e-02  1.74  2.00          | 2.0e-01  1.17  0.97         
+3   3  vector limited:superbee 4  | 5.2e-02  1.74  1.99          | 2.0e-01  1.20  0.96         
+3   3  vector limited:superbee 6  | 5.2e-02  1.74  1.99          | 2.0e-01  1.21  0.96         
+3   3  vector mp5            2  | 1.3e-02  2.43  3.47          | 4.6e-02  1.53  2.33         
+3   3  vector mp5            4  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector mp5            6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector ppm            2  | 1.3e-02  2.43  3.47          | 4.6e-02  1.53  2.32         
+3   3  vector ppm            4  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector ppm            6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector weno:5:z:mp    2  | 1.3e-02  2.43  3.47          | 4.6e-02  1.52  2.32         
+3   3  vector weno:5:z:mp    4  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector weno:5:z:mp    6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector teno:6:mp      2  | 1.3e-02  2.43  3.47          | 4.6e-02  1.52  2.32         
+3   3  vector teno:6:mp      4  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector teno:6:mp      6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector weno5          2  | 1.3e-02  2.43  3.47          | 4.6e-02  1.53  2.33         
+3   3  vector weno5          4  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         
+3   3  vector weno5          6  | 1.4e-02  2.44  3.44          | 4.6e-02  1.54  2.34         

@@ -202,11 +202,13 @@ void de_rham_on_grid(const Topology<Dim>& topo, const std::array<AxisGrid, Dim>&
     DECLIB_PETSC(DMRestoreLocalVector(dm, &loc));
 }
 
-// Geometry::de_rham_boundary on the extended dual boundary cells of `region`.
+// Geometry::de_rham_boundary on the extended dual boundary cells of `region`
+// or, with `corners`, Geometry::de_rham_boundary_corners: the cells beyond two
+// or more walls (edges and corners of the box) next to those of `region`.
 template <int Dim, class Integ>
 void de_rham_boundary_on_grid(const Topology<Dim>& topo, const std::array<AxisGrid, Dim>& axes_,
                               const FormFunction& omega, const BoundaryRegion& region, Form& out, Quadrature quad,
-                              const Integ& integ, const char* who)
+                              const Integ& integ, const char* who, bool corners = false)
 {
     const auto* space = dynamic_cast<const stag::FormSpace<Dim>*>(&out.space());
     if (!space) throw TypeError(std::string(who) + "::de_rham_boundary: form is not on a structured grid of this dimension");
@@ -243,6 +245,64 @@ void de_rham_boundary_on_grid(const Topology<Dim>& topo, const std::array<AxisGr
     PetscScalar* a;
     DECLIB_PETSC(VecGetArray(loc, &a));
     std::vector<Scalar> acc(static_cast<std::size_t>(r));
+    if (corners) {
+        // Every set W of two or more bounded axes of the stratum with a side
+        // per axis; the set must hold a face of the region.
+        for (const auto& s : space->strata()) {
+            unsigned bounded = 0;
+            for (int ax = 0; ax < Dim; ++ax)
+                if (((s.axes >> ax) & 1u) && !topo.periodic(ax)) bounded |= 1u << ax;
+            const int si = detail::stratum_index(s.axes, Dim);
+            const unsigned cell_axes = complement(s.axes, Dim);
+            const int b = basis_index(cell_axes, Dim);
+            for (unsigned W = 1; W < (1u << Dim); ++W) {
+                if ((W & ~bounded) != 0 || std::popcount(W) < 2) continue;
+                for (unsigned high = 0; high < (1u << Dim); ++high) {
+                    if ((high & ~W) != 0) continue;
+                    bool in_region = false;
+                    for (const auto& [nb, side] : faces)
+                        in_region = in_region ||
+                                    (((W >> nb) & 1u) && (((high >> nb) & 1u) != 0) == (side == Side::High));
+                    if (!in_region) continue;
+                    auto box = detail::owned_cells(dm, s.axes);
+                    bool here = true;
+                    for (int ax = 0; ax < Dim; ++ax) {
+                        if (!((W >> ax) & 1u)) continue;
+                        const int nn = static_cast<int>(topo.options().cells[ax]);
+                        if ((high >> ax) & 1u) {
+                            here = here && box.hi[ax] == nn;
+                            box.lo[ax] = nn;
+                            box.hi[ax] = nn + 1;
+                        } else {
+                            here = here && box.lo[ax] == 0;
+                            box.lo[ax] = -1;
+                            box.hi[ax] = 0;
+                        }
+                    }
+                    if (!here) continue;
+                    for (int k = box.lo[2]; k < box.hi[2]; ++k)
+                        for (int j = box.lo[1]; j < box.hi[1]; ++j)
+                            for (int i = box.lo[0]; i < box.hi[0]; ++i) {
+                                const int idx[3] = {i, j, k};
+                                double lo[3], hi[3];
+                                for (int ax = 0; ax < Dim; ++ax) {
+                                    const AxisGrid& g = axes_[ax];
+                                    if ((W >> ax) & 1u) {
+                                        lo[ax] = hi[ax] = ((high >> ax) & 1u) ? g.high() : g.low();
+                                    } else {
+                                        const bool extends = (cell_axes >> ax) & 1u;
+                                        cell_extent(g, idx[ax], extends, Complex::Dual, lo[ax], hi[ax]);
+                                        if (extends) clip_to_domain(g, lo[ax], hi[ax]);
+                                    }
+                                }
+                                integ(omega, cell_axes, Complex::Dual, b, r, nbasis, lo, hi, qx, qw, acc.data());
+                                for (int c = 0; c < r; ++c) a[layout.index(i, j, k, slots.s[si][c])] = acc[c];
+                            }
+                }
+            }
+        }
+        faces.clear();
+    }
     for (const auto& [nb, side] : faces) {
         const int nn = static_cast<int>(topo.options().cells[nb]);
         for (const auto& s : space->strata()) {

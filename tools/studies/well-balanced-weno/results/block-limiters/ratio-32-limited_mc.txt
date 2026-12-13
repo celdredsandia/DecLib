@@ -1,0 +1,7 @@
+# bounded ratio, 2D, N = 32, one period
+recon                                    option       excursion   L1 s        L1 sigma   
+limited:mc                               mr           0.00e+00    6.148e-02   4.948e-02  
+limited:mc                               ref          1.20e+02    6.137e-02   2.742e+01  
+limited:mc                               ref-local    0.00e+00    6.142e-02   5.155e-02  
+limited:mc                               ref-relaxed  0.00e+00    6.170e-02   7.656e-02  
+limited:mc                               ref-global   0.00e+00    6.177e-02   8.499e-02  

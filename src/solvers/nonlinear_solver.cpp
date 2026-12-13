@@ -1,5 +1,6 @@
 #include "declib/solvers/nonlinear_solver.hpp"
 
+#include <cmath>
 #include <utility>
 
 #include "declib/core/error.hpp"
@@ -17,6 +18,19 @@ PetscErrorCode snes_residual(SNES, Vec x, Vec f, void* p)
     PetscFunctionBeginUser;
     try {
         static_cast<declib::NonlinearSolver*>(p)->evaluate_residual(x, f);
+    } catch (const std::exception& e) {
+        SETERRQ(PETSC_COMM_SELF, PETSC_ERR_LIB, "%s", e.what());
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode anderson_solve(SNES snes, Vec x)
+{
+    PetscFunctionBeginUser;
+    void* p = nullptr;
+    PetscCall(SNESShellGetContext(snes, &p));
+    try {
+        static_cast<declib::NonlinearSolver*>(p)->anderson(x);
     } catch (const std::exception& e) {
         SETERRQ(PETSC_COMM_SELF, PETSC_ERR_LIB, "%s", e.what());
     }
@@ -135,7 +149,7 @@ public:
         J_->apply(x, y);
         y.scale(c_->tau);
         if (S_) {
-            MultiForm t(range());
+            MultiForm t(ranges());
             S_->apply(x, t);
             y.axpy(c_->sigma, t);
         }
@@ -145,7 +159,7 @@ public:
         J_->apply_transpose(y, x);
         x.scale(c_->tau);
         if (S_) {
-            MultiForm t(domain());
+            MultiForm t(domains());
             S_->apply_transpose(y, t);
             x.axpy(c_->sigma, t);
         }
@@ -155,7 +169,7 @@ public:
 private:
     ShiftedJacobian(std::vector<std::vector<OpPtr>> blocks, std::shared_ptr<const Coefficients> c, MultiOpPtr J,
                     MultiOpPtr S)
-        : MultiOperator(std::move(blocks), J->domain(), J->range()), c_(std::move(c)), J_(std::move(J)),
+        : MultiOperator(std::move(blocks), J->domains(), J->ranges()), c_(std::move(c)), J_(std::move(J)),
           S_(std::move(S))
     {
     }
@@ -169,7 +183,7 @@ private:
 
 NonlinearProblem::~NonlinearProblem() = default;
 
-NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const MultiForm& b)
+NonlinearProblemPtr NonlinearProblem::create(NonlinearPtr F, const MultiForm& b)
 {
     if (!F) throw Error("NonlinearProblem: null operator");
     const auto& D = F->domains();
@@ -178,11 +192,23 @@ NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const MultiForm& b)
         throw TypeError("NonlinearProblem: " + F->name() + " is not square (" + std::to_string(R->global_size()) +
                         " x " + std::to_string(D->global_size()) + ", or different partitions)");
     if (!b.space().same_type_as(*R))
-        throw TypeError("NonlinearProblem: the right-hand side does not belong to the outputs of " + F->name());
+        throw TypeError("NonlinearProblem: the right-hand side does not belong to the range of " + F->name());
     NonlinearProblemPtr p(new NonlinearProblem);
-    p->F_ = std::move(F);
+    p->domain_ = D;
+    p->range_ = R;
+    p->G_ = std::move(F);
     p->rhs_ = std::make_unique<MultiForm>(R);
     DECLIB_PETSC(VecCopy(const_cast<MultiForm&>(b).global_vec(), p->rhs_->global_vec()));
+    return p;
+}
+
+NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const MultiForm& b)
+{
+    if (!F) throw Error("NonlinearProblem: null operator");
+    if (!b.space().same_type_as(*F->ranges()))
+        throw TypeError("NonlinearProblem: the right-hand side does not belong to the outputs of " + F->name());
+    NonlinearProblemPtr p = create(NonlinearOperator::from_composed(F), b);
+    p->F_ = std::move(F);
     return p;
 }
 
@@ -204,6 +230,16 @@ NonlinearProblemPtr NonlinearProblem::create(ComposedPtr F, const Form& b)
 NonlinearProblemPtr NonlinearProblem::create(NonlinearPtr F, const Form& b)
 {
     if (!F) throw Error("NonlinearProblem: null operator");
+    if (!F->has_approximate_jacobian()) {
+        // Nothing to linearize: the operator itself, on one-component multi-forms.
+        if (!F->domain() || !b.space().same_type_as(*F->range()))
+            throw TypeError("NonlinearProblem: the right-hand side does not belong to the range of " + F->name());
+        MultiForm bm(F->ranges());
+        bm[0] = b.copy();
+        NonlinearProblemPtr p = create(std::move(F), bm);
+        p->single_ = true;
+        return p;
+    }
     const Expr x = Expr::argument(F->domain(), "x");
     return create(ComposedOperator::create((*F)(x), {x}, F->name()), b);
 }
@@ -211,6 +247,9 @@ NonlinearProblemPtr NonlinearProblem::create(NonlinearPtr F, const Form& b)
 NonlinearProblemPtr NonlinearProblem::create(OpPtr A, const Form& b)
 {
     if (!A) throw Error("NonlinearProblem: null operator");
+    if (!A->domain() || !A->range())
+        throw TypeError("NonlinearProblem: " + A->name() + " acts on several forms; pass a multi-form right-hand side");
+    if (dynamic_cast<const MultiOperator*>(A.get())) A = MultiOperator::from(std::move(A))->as_operator();
     const Expr x = Expr::argument(A->domain(), "x");
     return create(ComposedOperator::create((*A)(x), {x}, A->name()), b);
 }
@@ -219,7 +258,7 @@ void NonlinearProblem::set_coefficients(Scalar sigma, Scalar tau)
 {
     if (sigma != Scalar(0) && !S_ && !domain()->same_type_as(*range()))
         throw TypeError("NonlinearProblem::set_coefficients: a non-zero sigma needs a shift operator, or the domain "
-                        "and range of " + F_->name() + " to have the same type");
+                        "and range of " + G_->name() + " to have the same type");
     // The Jacobians read the coefficients; only a shift term that appears
     // or disappears changes their structure.
     if ((sigma == Scalar(0)) != (coeffs_->sigma == Scalar(0))) ++version_;
@@ -234,6 +273,10 @@ void NonlinearProblem::set_shift_operator(OpPtr S)
         set_shift_operator(MultiOpPtr{});
         return;
     }
+    if (dynamic_cast<const MultiOperator*>(S.get()) || !S->domain() || !S->range()) {
+        set_shift_operator(MultiOperator::from(std::move(S)));
+        return;
+    }
     if (domain()->size() != 1)
         throw TypeError("NonlinearProblem::set_shift_operator: the problem is a block system; pass a MultiOperator");
     set_shift_operator(MultiOperator::create({{std::move(S)}}, domain(), range()));
@@ -241,7 +284,7 @@ void NonlinearProblem::set_shift_operator(OpPtr S)
 
 void NonlinearProblem::set_shift_operator(MultiOpPtr S)
 {
-    if (S && (!S->domain()->same_type_as(*domain()) || !S->range()->same_type_as(*range())))
+    if (S && (!S->domains()->same_type_as(*domain()) || !S->ranges()->same_type_as(*range())))
         throw TypeError("NonlinearProblem::set_shift_operator: " + S->name() + " does not map the domain to the range");
     if (!S && coeffs_->sigma != Scalar(0) && !domain()->same_type_as(*range()))
         throw TypeError("NonlinearProblem::set_shift_operator: sigma is not zero and the domain and range differ");
@@ -251,8 +294,10 @@ void NonlinearProblem::set_shift_operator(MultiOpPtr S)
 
 void NonlinearProblem::set_jacobian(JacobianMode mode)
 {
-    if ((mode == JacobianMode::Exact || mode == JacobianMode::ExactMatrixFree) && !F_->has_exact_jacobian())
-        throw TypeError("NonlinearProblem::set_jacobian: " + F_->name() + " has no exact Jacobian");
+    if ((mode == JacobianMode::Exact || mode == JacobianMode::ExactMatrixFree) && !G_->has_exact_jacobian())
+        throw TypeError("NonlinearProblem::set_jacobian: " + G_->name() + " has no exact Jacobian");
+    if (mode == JacobianMode::Approximate && !G_->has_approximate_jacobian())
+        throw TypeError("NonlinearProblem::set_jacobian: " + G_->name() + " has no linearization");
     mode_ = mode;
     ++version_;
 }
@@ -260,13 +305,17 @@ void NonlinearProblem::set_jacobian(JacobianMode mode)
 JacobianMode NonlinearProblem::resolved_jacobian_mode() const noexcept
 {
     if (mode_ != JacobianMode::Auto) return mode_;
-    return F_->has_exact_jacobian() ? JacobianMode::Exact : JacobianMode::FiniteDifference;
+    return G_->has_exact_jacobian() ? JacobianMode::Exact : JacobianMode::FiniteDifference;
 }
 
 void NonlinearProblem::set_preconditioner(OpPtr P)
 {
     if (!P) {
         set_preconditioner(MultiOpPtr{});
+        return;
+    }
+    if (dynamic_cast<const MultiOperator*>(P.get()) || !P->domain() || !P->range()) {
+        set_preconditioner(MultiOperator::from(std::move(P)));
         return;
     }
     if (domain()->size() != 1)
@@ -278,7 +327,7 @@ void NonlinearProblem::set_preconditioner(OpPtr P)
 
 void NonlinearProblem::set_preconditioner(MultiOpPtr P)
 {
-    if (P && (!P->domain()->same_type_as(*domain()) || !P->range()->same_type_as(*range())))
+    if (P && (!P->domains()->same_type_as(*domain()) || !P->ranges()->same_type_as(*range())))
         throw TypeError("NonlinearProblem::set_preconditioner: " + P->name() + " does not map between the problem's spaces");
     precond_ = std::move(P);
     if (precond_) precond_builder_ = nullptr;
@@ -329,7 +378,7 @@ void NonlinearProblem::set_null_space(NullSpace kernel, NullSpace transpose_kern
 void NonlinearProblem::residual(const MultiForm& x, MultiForm& r) const
 {
     const Scalar sigma = coeffs_->sigma, tau = coeffs_->tau;
-    F_->apply(x, r);
+    G_->apply(x, r);
     if (tau != Scalar(1)) r.scale(tau);
     if (sigma != Scalar(0)) {
         if (S_) {
@@ -348,13 +397,27 @@ MultiOpPtr NonlinearProblem::jacobian(const MultiForm& x, Linearization kind) co
     // The coefficients are read when the operator is used.
     MultiOpPtr S;
     if (coeffs_->sigma != Scalar(0)) S = S_ ? S_ : declib::identity(domain());
-    return ShiftedJacobian::make(coeffs_, F_->jacobian(x, kind), std::move(S));
+    return ShiftedJacobian::make(coeffs_, kind == Linearization::Exact ? G_->jacobian(x) : G_->approximate_jacobian(x), std::move(S));
 }
 
 // ---------------------------------------------------------------- NonlinearSolver
 
+namespace {
+
+// Jacobian-free Newton-Krylov with nothing to assemble for the preconditioner.
+bool without_preconditioner_matrix(const NonlinearProblem& p)
+{
+    return p.resolved_jacobian_mode() == JacobianMode::FiniteDifference && !p.preconditioner() &&
+           !p.preconditioner_builder() && !p.residual_operator()->has_approximate_jacobian();
+}
+
+} // namespace
+
 NonlinearSolver::NonlinearSolver(MPI_Comm comm, NonlinearSolverOptions options) : comm_(comm), options_(std::move(options))
 {
+    const AndersonOptions& a = options_.anderson;
+    if (a.depth < 0 || a.delay < 0 || !(a.damping > 0))
+        throw TypeError("NonlinearSolver: Anderson needs depth >= 0, delay >= 0 and damping > 0");
 }
 
 NonlinearSolver::~NonlinearSolver()
@@ -381,6 +444,27 @@ KSP NonlinearSolver::ksp() const
 
 void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
 {
+    set_problem_at(std::move(problem), nullptr);
+}
+
+void NonlinearSolver::set_problem(NonlinearProblemPtr problem, const MultiForm& point)
+{
+    if (!problem) throw Error("NonlinearSolver::set_problem: null problem");
+    if (!point.space().same_type_as(*problem->domain()))
+        throw TypeError("NonlinearSolver::set_problem: the point does not belong to the problem's domain");
+    set_problem_at(std::move(problem), point.global_vec());
+}
+
+void NonlinearSolver::set_problem(NonlinearProblemPtr problem, const Form& point)
+{
+    if (!problem) throw Error("NonlinearSolver::set_problem: null problem");
+    if (!problem->is_single() || !point.space().same_type_as(*problem->domain()->component(0)))
+        throw TypeError("NonlinearSolver::set_problem: the point does not belong to the problem's domain");
+    set_problem_at(std::move(problem), point.global_vec());
+}
+
+void NonlinearSolver::set_problem_at(NonlinearProblemPtr problem, Vec point)
+{
     if (!problem) throw Error("NonlinearSolver::set_problem: null problem");
     SNESDestroy(&snes_);
     MatDestroy(&amat_);
@@ -394,6 +478,7 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     problem_ = std::move(problem);
     const auto& W = problem_->domain();
     point_ = std::make_unique<MultiForm>(W);
+    if (point) DECLIB_PETSC(VecCopy(point, point_->global_vec()));
 
     has_essential_ = false;
     has_natural_ = has_natural_values(*W);
@@ -423,14 +508,153 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     if (options_.linear_rtol > 0) DECLIB_PETSC(KSPSetTolerances(k, options_.linear_rtol, PETSC_DEFAULT, PETSC_DEFAULT, PETSC_DEFAULT));
     PC pc;
     DECLIB_PETSC(KSPGetPC(k, &pc));
-    if (!problem_->is_single() && W->size() > 1) set_field_splits(pc, *W, options_.field_splits);
-    build();
+    const bool unpreconditioned = without_preconditioner_matrix(*problem_);
+    if (unpreconditioned) DECLIB_PETSC(PCSetType(pc, PCNONE));
+    else if (!problem_->is_single() && W->size() > 1) set_field_splits(pc, *W, options_.field_splits);
+    const bool anderson = options_.anderson.depth > 0;
+    // The Anderson iteration needs no Jacobian.
+    if (anderson)
+        version_ = problem_->version();
+    else
+        build();
     // Nested splits need the outer split set up, which happens in the
     // first linear solve.
-    if (!problem_->is_single() && has_nested_splits(*W, options_.field_splits))
+    if (!unpreconditioned && !problem_->is_single() && has_nested_splits(*W, options_.field_splits))
         DECLIB_PETSC(KSPSetPreSolve(k, ksp_pre_solve, this));
     DECLIB_PETSC(SNESSetFromOptions(snes_));
+    if (anderson) {
+        DECLIB_PETSC(SNESSetType(snes_, SNESSHELL));
+        DECLIB_PETSC(SNESShellSetContext(snes_, this));
+        DECLIB_PETSC(SNESShellSetSolve(snes_, anderson_solve));
+    }
     configured_ = true;
+}
+
+void NonlinearSolver::anderson(Vec X)
+{
+    const AndersonOptions& o = options_.anderson;
+    const auto m = static_cast<std::size_t>(o.depth);
+    const Real beta = o.damping;
+    const auto& W = problem_->domain();
+    PetscInt max_it = 0;
+    DECLIB_PETSC(SNESGetTolerances(snes_, nullptr, nullptr, nullptr, &max_it, nullptr));
+
+    // Work vectors: residual, previous iterate and residual, plain step,
+    // Gram-Schmidt columns, and the ring of the last m differences.
+    struct Vecs {
+        std::vector<Vec> v;
+        ~Vecs()
+        {
+            for (Vec& x : v) VecDestroy(&x);
+        }
+        Vec make(Vec like)
+        {
+            Vec x;
+            DECLIB_PETSC(VecDuplicate(like, &x));
+            v.push_back(x);
+            return x;
+        }
+    } vecs;
+    Vec F = vecs.make(X), Xold = vecs.make(X), Fold = vecs.make(X), XM = vecs.make(X), T = vecs.make(X);
+    std::vector<Vec> dX(m), dF(m), Q(m);
+    for (std::size_t j = 0; j < m; ++j) {
+        dX[j] = vecs.make(X);
+        dF[j] = vecs.make(X);
+        Q[j] = vecs.make(X);
+    }
+    Vec w = o.weights ? o.weights->global_vec() : nullptr;
+    const auto wdot = [&](Vec a, Vec b) {
+        PetscScalar r;
+        if (w) {
+            DECLIB_PETSC(VecPointwiseMult(T, w, a));
+            DECLIB_PETSC(VecDot(T, b, &r));
+        } else {
+            DECLIB_PETSC(VecDot(a, b, &r));
+        }
+        return PetscRealPart(r);
+    };
+    // order[0] is the newest difference.
+    std::vector<std::size_t> order;
+    rejected_ = 0;
+
+    SNESConvergedReason reason = SNES_CONVERGED_ITERATING;
+    DECLIB_PETSC(SNESSetConvergedReason(snes_, reason));
+    DECLIB_PETSC(SNESSetIterationNumber(snes_, 0));
+    DECLIB_PETSC(SNESComputeFunction(snes_, X, F));
+    Real fnorm = 0, xnorm = 0, snorm = 0;
+    DECLIB_PETSC(VecNorm(F, NORM_2, &fnorm));
+    DECLIB_PETSC(SNESSetFunctionNorm(snes_, fnorm));
+    DECLIB_PETSC(SNESMonitor(snes_, 0, fnorm));
+    DECLIB_PETSC(SNESConverged(snes_, 0, 0, 0, fnorm));
+    DECLIB_PETSC(SNESGetConvergedReason(snes_, &reason));
+    for (PetscInt k = 1; k <= max_it && reason == SNES_CONVERGED_ITERATING; ++k) {
+        DECLIB_PETSC(VecWAXPY(XM, -beta, F, X));
+        DECLIB_PETSC(VecCopy(X, Xold));
+        DECLIB_PETSC(VecCopy(F, Fold));
+        DECLIB_PETSC(VecCopy(XM, X));
+        if (!order.empty() && k > o.delay) {
+            // gamma = argmin |F - sum_j gamma_j dF_j|_w by modified Gram-Schmidt, newest first.
+            std::vector<std::size_t> col;
+            std::vector<std::vector<Real>> R(order.size(), std::vector<Real>(order.size(), 0));
+            std::vector<Real> rhs;
+            Real largest = 0;
+            for (std::size_t jj : order) {
+                const std::size_t c = col.size();
+                DECLIB_PETSC(VecCopy(dF[jj], Q[c]));
+                for (std::size_t i = 0; i < c; ++i) {
+                    R[i][c] = wdot(Q[i], Q[c]);
+                    DECLIB_PETSC(VecAXPY(Q[c], -R[i][c], Q[i]));
+                }
+                const Real d = std::sqrt(std::max(wdot(Q[c], Q[c]), Real(0)));
+                if (!std::isfinite(d)) {
+                    col.clear();
+                    break;
+                }
+                largest = std::max(largest, d);
+                if (!(d > 1e-10 * largest)) continue;
+                DECLIB_PETSC(VecScale(Q[c], 1 / d));
+                R[c][c] = d;
+                rhs.push_back(wdot(Q[c], Fold));
+                col.push_back(jj);
+            }
+            if (!col.empty()) {
+                std::vector<Real> gamma(col.size());
+                for (std::size_t c = col.size(); c-- > 0;) {
+                    Real v = rhs[c];
+                    for (std::size_t i = c + 1; i < col.size(); ++i) v -= R[c][i] * gamma[i];
+                    gamma[c] = v / R[c][c];
+                }
+                for (std::size_t c = 0; c < col.size(); ++c) {
+                    DECLIB_PETSC(VecAXPY(X, -gamma[c], dX[col[c]]));
+                    DECLIB_PETSC(VecAXPY(X, beta * gamma[c], dF[col[c]]));
+                }
+                if (o.admissible && !o.admissible(MultiForm::view_of(W, X))) {
+                    ++rejected_;
+                    DECLIB_PETSC(VecCopy(XM, X));
+                }
+            }
+        }
+        DECLIB_PETSC(VecWAXPY(T, -1, Xold, X));
+        DECLIB_PETSC(VecNorm(T, NORM_2, &snorm));
+        DECLIB_PETSC(SNESComputeFunction(snes_, X, F));
+        DECLIB_PETSC(VecNorm(F, NORM_2, &fnorm));
+        DECLIB_PETSC(VecNorm(X, NORM_2, &xnorm));
+        // The newest difference replaces the oldest.
+        if (m > 0) {
+            const std::size_t slot = order.size() < m ? order.size() : order.back();
+            if (order.size() == m) order.pop_back();
+            order.insert(order.begin(), slot);
+            DECLIB_PETSC(VecWAXPY(dX[slot], -1, Xold, X));
+            DECLIB_PETSC(VecWAXPY(dF[slot], -1, Fold, F));
+        }
+        DECLIB_PETSC(SNESSetIterationNumber(snes_, k));
+        DECLIB_PETSC(SNESSetFunctionNorm(snes_, fnorm));
+        DECLIB_PETSC(SNESMonitor(snes_, k, fnorm));
+        DECLIB_PETSC(SNESConverged(snes_, k, xnorm, snorm, fnorm));
+        DECLIB_PETSC(SNESGetConvergedReason(snes_, &reason));
+    }
+    if (reason == SNES_CONVERGED_ITERATING) DECLIB_PETSC(SNESSetConvergedReason(snes_, SNES_DIVERGED_MAX_IT));
+    else if (reason > 0 && o.finish_with_update) DECLIB_PETSC(VecAXPY(X, -beta, F));
 }
 
 void NonlinearSolver::before_linear_solve(KSP k)
@@ -500,12 +724,13 @@ void NonlinearSolver::build()
     } else if (builder) {
         // Built at the linearization point, so it follows the iterate.
         jac_p_ = builder(*point_);
-        if (!jac_p_ || !jac_p_->domain()->same_type_as(*problem_->domain()) ||
-            !jac_p_->range()->same_type_as(*problem_->range()))
+        if (!jac_p_ || !jac_p_->domains()->same_type_as(*problem_->domain()) ||
+            !jac_p_->ranges()->same_type_as(*problem_->range()))
             throw TypeError("NonlinearSolver: the preconditioner builder returned an operator that does not map "
                             "between the problem's spaces");
         pmat_ = assembled(jac_p_);
-    } else if (mode == JacobianMode::Exact || mode == JacobianMode::Approximate) {
+    } else if (mode == JacobianMode::Exact || mode == JacobianMode::Approximate ||
+               without_preconditioner_matrix(*problem_)) {
         pmat_ = amat_;
         reference(pmat_);
     } else {
@@ -597,7 +822,12 @@ NonlinearSolveResult NonlinearSolver::solve_impl(MultiForm& x, const std::vector
     if (!problem_) throw Error("NonlinearSolver::solve: no problem set");
     if (!x.space().same_type_as(*problem_->domain()))
         throw TypeError("NonlinearSolver::solve: the solution does not belong to the problem's domain");
-    if (problem_->version() != version_) build();
+    if (problem_->version() != version_) {
+        if (options_.anderson.depth > 0)
+            version_ = problem_->version();
+        else
+            build();
+    }
     const auto& W = problem_->domain();
     sources_ = sources;
     copy_boundary_data(*point_);
@@ -617,6 +847,7 @@ NonlinearSolveResult NonlinearSolver::solve_impl(MultiForm& x, const std::vector
     DECLIB_PETSC(SNESGetFunctionNorm(snes_, &r.residual_norm));
     r.reason = static_cast<int>(reason);
     r.converged = reason > 0;
+    r.rejected_steps = options_.anderson.depth > 0 ? rejected_ : 0;
     // The iteration reproduces the prescribed values only to round-off.
     if (has_essential_) set_essential_values(*W, x);
     if (has_natural_) set_natural_values(*W, x);

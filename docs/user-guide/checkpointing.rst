@@ -174,6 +174,23 @@ reference grid and the result is mapped with the Piola map of the reading
 (see :doc:`structured-grids`). The operator is linear and assemblable; its
 transpose maps point values back to cochains.
 
+**Orders 4 and 6.** The last argument, ``order`` (default 2), set to 4 or 6
+evaluates the cochain in the mimetic Galerkin difference (MGD) basis of
+degree :math:`p = \text{order} - 1` that the Galerkin star of that order
+uses (see :ref:`mgd-hodge-star`) in place of the Whitney forms: a tensor
+product of the 1D nodal functions (axes the cell does not span) and edge
+functions (axes it spans), evaluated at the target point, with the two
+pieces averaged where the point sits on a breakpoint. Next to walls the
+shifted stencils of the basis apply and the extended dual wall nodes are
+extrapolated at degree :math:`p`, so no natural data are needed. It is
+exact for polynomials of degree :math:`p - 1`, needs :math:`p + 1` cells
+along each bounded axis, and throws ``TypeError`` for dual-hosted forms
+with barycentric dual cells. Measured in ``tests/test_proxy.cpp`` (max norm):
+the full order on periodic grids (3.8 to 4.0, 5.9 to 6.0); next to walls
+about :math:`p + 1` for 0-forms (3.5 to 4.5, 6.1 to 6.4) and :math:`p` for
+the other degrees (2.9 to 3.9, 4.8 to 5.9), as the edge functions reproduce
+degree :math:`p - 1` only.
+
 .. code-block:: cpp
 
    auto R = ProxyReconstruction::create(V1, FieldKind::OneForm);   // at the cells
@@ -187,6 +204,7 @@ transpose maps point values back to cochains.
 
    u_cells = ProxyReconstruction(V1, FieldKind.ONE_FORM)(u)
    F_vertices = reconstruct_proxy(F, FieldKind.N_MINUS_ONE_FORM, ProxyLocation.VERTICES)
+   u4 = reconstruct_proxy(u, FieldKind.ONE_FORM, ProxyLocation.CELLS, order=4)   # MGD basis
 
 Proxies are ordinary forms: save them with ``CheckpointFile::save`` like any
 other.

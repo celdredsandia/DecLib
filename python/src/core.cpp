@@ -126,10 +126,13 @@ HodgeOptions hodge_options(const py::dict& d)
             o.metric_stencil = MetricStencil::Averaged;
         else if (c == "collocated")
             o.metric_stencil = MetricStencil::Collocated;
+        else if (c == "split")
+            o.metric_stencil = MetricStencil::Split;
         else
             throw py::value_error("unknown metric stencil " + c);
     }
     if (d.contains("quadrature_points")) o.quadrature_points = d["quadrature_points"].cast<int>();
+    if (d.contains("matrix_free")) o.matrix_free = d["matrix_free"].cast<bool>();
     if (d.contains("inverse_rtol")) o.inverse_solver.rtol = d["inverse_rtol"].cast<Real>();
     if (d.contains("inverse_prefix")) o.inverse_solver.prefix = d["inverse_prefix"].cast<std::string>();
     return o;
@@ -206,7 +209,10 @@ struct PyOp {
 
 struct PyBilinear {
     std::shared_ptr<const BilinearOperator> p;
-    std::shared_ptr<Form> carrier; // the carrier of a mixing-ratio interior product, or null
+    std::shared_ptr<Form> carrier;   // the carrier of a mixing-ratio interior product, or null
+    std::shared_ptr<Form> reference; // the reference state of an interior product, or null
+    std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
+    std::shared_ptr<Form> face_values;       // supplied reference face values, or null
 };
 
 struct PyCheckpoint {
@@ -222,6 +228,9 @@ struct PyLie {
     std::shared_ptr<Form> X;
     std::shared_ptr<Form> density; // or null
     std::shared_ptr<Form> carrier; // the carrier of a mixing ratio, or null
+    std::shared_ptr<Form> reference; // the reference state, or null
+    std::shared_ptr<Form> reference_carrier; // the carrier of a ratio reference, or null
+    std::shared_ptr<Form> face_values;       // supplied reference face values, or null
 };
 
 struct PyDensityWeight {
@@ -242,6 +251,14 @@ struct PyExpr {
 
 struct PyComposed {
     ComposedPtr p;
+};
+
+struct PyScalarExpr {
+    ScalarExpr s;
+};
+
+struct PyFunctional {
+    ComposedFunctionalPtr p;
 };
 
 struct PyNonlinear {
@@ -270,6 +287,14 @@ struct PyProblem {
 
 struct PySolver {
     std::shared_ptr<LinearSolver> s;
+};
+
+struct PyEigenProblem {
+    EigenProblemPtr p;
+};
+
+struct PyEigenSolver {
+    std::shared_ptr<EigenSolver> s;
 };
 
 struct PyNlProblem {
@@ -313,6 +338,21 @@ py::dict nonlinear_result(const NonlinearSolveResult& r)
     d["iterations"] = r.iterations;
     d["linear_iterations"] = r.linear_iterations;
     d["residual_norm"] = r.residual_norm;
+    d["rejected_steps"] = r.rejected_steps;
+    return d;
+}
+
+py::dict eigen_result(const EigenResult& r)
+{
+    py::dict d;
+    d["eigenvalues"] = r.eigenvalues;
+    d["imaginary"] = r.imaginary;
+    d["size"] = r.size;
+    d["solver_size"] = r.solver_size;
+    d["converged"] = r.converged;
+    d["iterations"] = r.iterations;
+    d["attempts"] = r.attempts;
+    d["mixed"] = r.mixed;
     return d;
 }
 
@@ -390,7 +430,7 @@ PyOp keep(OpPtr op, std::vector<std::shared_ptr<Form>> forms)
 class KeepAliveMulti final : public MultiOperator {
 public:
     KeepAliveMulti(MultiOpPtr op, std::vector<std::shared_ptr<Form>> keep)
-        : MultiOperator(wrap_blocks(*op, keep), op->domain(), op->range()), op_(std::move(op)), keep_(std::move(keep))
+        : MultiOperator(wrap_blocks(*op, keep), op->domains(), op->ranges()), op_(std::move(op)), keep_(std::move(keep))
     {
     }
     void apply(const MultiForm& x, MultiForm& y) const override { op_->apply(x, y); }
@@ -446,6 +486,16 @@ std::string structure_name(Structure s)
     case Structure::Nonlinear: return "nonlinear";
     }
     return "nonlinear";
+}
+
+Structure structure_value(const std::string& s)
+{
+    if (s == "constant") return Structure::Constant;
+    if (s == "linear") return Structure::Linear;
+    if (s == "affine") return Structure::Affine;
+    if (s == "bilinear") return Structure::Bilinear;
+    if (s == "nonlinear") return Structure::Nonlinear;
+    throw py::value_error("unknown structure " + s);
 }
 
 std::vector<const Form*> form_ptrs(const std::vector<PyForm>& x)
@@ -618,9 +668,11 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
                                                       const std::string& sw = "sign", Real width = 0,
                                                       const std::string& bound = "none", Real kappa = 2,
                                                       const std::string& ratio = "local", Real band = 1,
-                                                      Real relaxation = 0.5, const std::string& stencil = "pencil")
+                                                      Real relaxation = 0.5, const std::string& stencil = "pencil",
+                                                      bool geometric = false)
 {
     ExtrusionScheme::Options o;
+    o.geometric_carrier = geometric;
     if (bound == "none") o.bound = FaceBound::None;
     else if (bound == "positive") o.bound = FaceBound::Positive;
     else throw py::value_error("unknown face bound " + bound);
@@ -633,29 +685,39 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     o.ratio_relaxation = relaxation;
     o.weno_epsilon = eps;
     o.velocity_order = velocity_order;
-    if (s == "centered") o.reconstruction = Reconstruction::Centered;
+    if (s == "centered" || s == "centered4" || s == "centered6") {
+        o.reconstruction = Reconstruction::Centered;
+        if (s != "centered") o.centered_order = s.back() - '0';
+    }
     else if (s == "upwind") o.reconstruction = Reconstruction::Upwind;
     else if (s == "weno3") o.reconstruction = Reconstruction::WENO3;
     else if (s == "weno5") o.reconstruction = Reconstruction::WENO5;
-    else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0) {
-        // "weno:<order>:<weights>[:<option>...]" (the WENO family) or "teno:<order>[:<option>...]",
-        // options p=, lambda=, c=, q=, ct=, s=, smooth, adaptive and eps= (EpsilonScale::Fixed).
+    else if (s.rfind("weno:", 0) == 0 || s.rfind("teno:", 0) == 0 || s.rfind("ao:", 0) == 0) {
+        // "weno:<order>:<weights>[:<option>...]" (the WENO family), "teno:<order>[:<option>...]" or
+        // "ao:<scheme>[:<option>...]" (the adaptive-order family: weno_ao, cweno_z), options p=, lambda=, c=, q=,
+        // ct=, s=, smooth, adaptive, hi=, lo=, mp, alpha=, bvd, beta=, eps= (EpsilonScale::Fixed) and dm
+        // (EpsilonScale::DomainMean); without eps= or dm, EpsilonScale::Auto.
         std::vector<std::string> parts;
         for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
             next = s.find(':', at);
             if (next == std::string::npos) next = s.size();
             parts.push_back(s.substr(at, next - at));
         }
-        const bool teno = parts[0] == "teno";
-        if (parts.size() < (teno ? 2u : 3u)) throw py::value_error("bad reconstruction family spec " + s);
-        o.reconstruction = teno ? Reconstruction::TENO : Reconstruction::WENO;
-        o.recon.order = std::stoi(parts[1]);
+        const bool teno = parts[0] == "teno", ao = parts[0] == "ao";
+        if (parts.size() < (teno || ao ? 2u : 3u)) throw py::value_error("bad reconstruction family spec " + s);
+        o.reconstruction = teno ? Reconstruction::TENO : ao ? Reconstruction::AdaptiveOrder : Reconstruction::WENO;
         std::size_t first = 2;
-        if (!teno) {
+        if (ao) {
+            const std::string& a = parts[1];
+            if (a == "weno_ao") o.recon.adaptive = AdaptiveOrderScheme::WenoAO;
+            else if (a == "cweno_z") o.recon.adaptive = AdaptiveOrderScheme::CentralWenoZ;
+            else throw py::value_error("unknown adaptive-order scheme " + a);
+        }
+        else o.recon.order = std::stoi(parts[1]);
+        if (!teno && !ao) {
             first = 3;
             const std::string& w = parts[2];
             if (w == "jiang_shu") o.recon.weights = WenoWeights::JiangShu;
-            else if (w == "mapped") o.recon.weights = WenoWeights::Mapped;
             else if (w == "z") o.recon.weights = WenoWeights::Z;
             else if (w == "z_plus") o.recon.weights = WenoWeights::ZPlus;
             else if (w == "central_upwind") o.recon.weights = WenoWeights::CentralUpwind;
@@ -673,11 +735,47 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
             else if (key == "s") o.recon.teno_steepness = value;
             else if (key == "smooth") o.recon.teno_cutoff_kind = TenoCutoff::Smooth;
             else if (key == "adaptive") o.recon.adaptive_cutoff = true;
+            else if (key == "hi") o.recon.linear_weight_high = value;
+            else if (key == "lo") o.recon.linear_weight_low = value;
+            else if (key == "mp") o.recon.monotonicity_preserving = true;
+            else if (key == "alpha") o.recon.mp_alpha = value;
+            else if (key == "bvd") o.recon.bvd = true;
+            else if (key == "beta") o.recon.thinc_beta = value;
             else if (key == "eps") {
                 o.recon.epsilon_scale = EpsilonScale::Fixed;
                 o.recon.fixed_epsilon = value;
             }
+            else if (key == "dm") o.recon.epsilon_scale = EpsilonScale::DomainMean;
             else throw py::value_error("unknown reconstruction family option " + parts[i]);
+        }
+    }
+    else if (s.rfind("limited:", 0) == 0 || s == "mp5" || s.rfind("mp5:", 0) == 0 || s == "ppm" || s.rfind("ppm:", 0) == 0) {
+        // "limited:<limiter>" (mc, koren, superbee; on blocks barth_jespersen), "mp5[:alpha=<alpha>]" or "ppm",
+        // each with ":bvd" and ":beta=<beta>".
+        std::vector<std::string> parts;
+        for (std::size_t at = 0, next; at <= s.size(); at = next + 1) {
+            next = s.find(':', at);
+            if (next == std::string::npos) next = s.size();
+            parts.push_back(s.substr(at, next - at));
+        }
+        std::size_t first = 1;
+        if (parts[0] == "limited") {
+            first = 2;
+            if (parts.size() < 2) throw py::value_error("bad limited reconstruction spec " + s);
+            const std::string& l = parts[1];
+            o.reconstruction = Reconstruction::Limited;
+            if (l == "mc") o.recon.limiter = SlopeLimiter::MonotonizedCentral;
+            else if (l == "koren") o.recon.limiter = SlopeLimiter::Koren;
+            else if (l == "superbee") o.recon.limiter = SlopeLimiter::Superbee;
+            else if (l == "barth_jespersen") o.recon.block_limiter = BlockLimiter::BarthJespersen;
+            else throw py::value_error("unknown slope limiter " + l);
+        }
+        else o.reconstruction = parts[0] == "mp5" ? Reconstruction::MP5 : Reconstruction::PPM;
+        for (std::size_t i = first; i < parts.size(); ++i) {
+            if (parts[i].rfind("alpha=", 0) == 0) o.recon.mp_alpha = std::stod(parts[i].substr(6));
+            else if (parts[i] == "bvd") o.recon.bvd = true;
+            else if (parts[i].rfind("beta=", 0) == 0) o.recon.thinc_beta = std::stod(parts[i].substr(5));
+            else throw py::value_error("unknown limited reconstruction option " + parts[i]);
         }
     }
     else throw py::value_error("unknown reconstruction " + s);
@@ -686,10 +784,19 @@ std::shared_ptr<const InteriorScheme> interior_scheme(const std::string& s, Real
     else if (sw == "algebraic") o.upwind_switch = UpwindSwitch::Algebraic;
     else throw py::value_error("unknown upwind switch " + sw);
     o.switch_width = width;
-    if (stencil == "pencil") o.stencil = ExtrusionStencil::Pencil;
-    else if (stencil == "block") o.stencil = ExtrusionStencil::Block;
-    else if (stencil == "directional") o.stencil = ExtrusionStencil::Directional;
-    else throw py::value_error("unknown extrusion stencil " + stencil);
+    // "<stencil>[/<indicator space>]"
+    const auto slash = stencil.find('/');
+    const std::string st = stencil.substr(0, slash);
+    const std::string ind = slash == std::string::npos ? "auto" : stencil.substr(slash + 1);
+    if (st == "pencil") o.stencil = ExtrusionStencil::Pencil;
+    else if (st == "block") o.stencil = ExtrusionStencil::Block;
+    else if (st == "directional") o.stencil = ExtrusionStencil::Directional;
+    else if (st == "sector") o.stencil = ExtrusionStencil::Sector;
+    else throw py::value_error("unknown extrusion stencil " + st);
+    if (ind == "auto") o.indicators = IndicatorSpace::Auto;
+    else if (ind == "reference") o.indicators = IndicatorSpace::Reference;
+    else if (ind == "physical") o.indicators = IndicatorSpace::Physical;
+    else throw py::value_error("unknown indicator space " + ind);
     return ExtrusionScheme::create(o);
 }
 
@@ -1348,6 +1455,10 @@ PYBIND11_MODULE(_core, m)
     m.def("scale", [](Scalar a, const PyOp& A) { return PyOp{a * A.p}; });
     m.def("transpose", [](const PyOp& A) { return PyOp{transpose(A.p)}; });
     m.def("identity", [](const PySpace& s) { return PyOp{identity(s.p)}; });
+    m.def("layout_identity", [](const PySpace& from, const PySpace& to) { return PyOp{layout_identity(from.p, to.p)}; });
+    m.def("fiber_map", [](const PySpace& from, const PySpace& to, std::vector<Scalar> matrix) {
+        return PyOp{fiber_map(from.p, to.p, std::move(matrix))};
+    });
     m.def("inverse", [](const PyOp& A, Real rtol, const std::string& prefix) {
         return PyOp{inverse(A.p, KSPOptions{prefix, rtol, nullptr})};
     });
@@ -1468,31 +1579,63 @@ PYBIND11_MODULE(_core, m)
 
     py::class_<PyBilinear>(m, "BilinearOperator")
         .def("apply", [](const PyBilinear& B, const PyForm& a, const PyForm& b, PyForm& c) { B.p->apply(*a.p, *b.p, *c.p); })
-        .def("fix_left", [](const PyBilinear& B, const PyForm& a) { return keep(B.p->fix_left(*a.p), {a.p}); })
-        .def("fix_right", [](const PyBilinear& B, const PyForm& b) { return keep(B.p->fix_right(*b.p), {b.p}); })
+        .def("fix_left", [](const PyBilinear& B, const PyForm& a) {
+            return keep(B.p->fix_left(*a.p), {a.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
+        .def("fix_right", [](const PyBilinear& B, const PyForm& b) {
+            return keep(B.p->fix_right(*b.p), {b.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
         .def("linearization", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
-            return keep(as_interior(B).linearization(*X.p, *a.p), {X.p, a.p, B.carrier});
+            return keep(as_interior(B).linearization(*X.p, *a.p),
+                        {X.p, a.p, B.carrier, B.reference, B.reference_carrier, B.face_values});
+        })
+        .def("derivative_in_form", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
+            return keep(as_interior(B).derivative_in_form(*X.p, *a.p), {X.p, a.p, B.carrier, B.reference});
+        })
+        .def("linearization_lift", [](const PyBilinear& B, const PyForm& X, const PyForm& a) {
+            return new_form(as_interior(B).linearization_lift(*X.p, *a.p));
         })
         .def("adjoint", [](const PyBilinear& B) { return PyBilinear{as_interior(B).adjoint()}; })
+        .def("transpose_left", [](const PyBilinear& B) {
+            return PyBilinear{transpose_left(B.p), B.carrier, B.reference, B.reference_carrier, B.face_values};
+        })
+        .def("transpose_right", [](const PyBilinear& B) {
+            return PyBilinear{transpose_right(B.p), B.carrier, B.reference, B.reference_carrier, B.face_values};
+        })
+        .def("is_linear_in_left", [](const PyBilinear& B) { return B.p->is_linear_in_left(); })
+        .def("is_linear_in_right", [](const PyBilinear& B) { return B.p->is_linear_in_right(); })
         .def("name", [](const PyBilinear& B) { return B.p->name(); });
 
     m.def(
         "InteriorProduct",
         [](const PySpace& X, const PySpace& V, const std::string& recon, Real eps, int vorder, const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-           const std::string& stencil, const PyForm* carrier, Real lower, Real upper) {
-            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil);
-            if (!carrier) return PyBilinear{InteriorProduct::create(X.p, V.p, scheme)};
-            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, MixingRatio{carrier->p.get(), lower, upper}),
-                              carrier->p};
+           const std::string& stencil, bool geometric, const PyForm* carrier, Real lower, Real upper, const PyForm* reference,
+           const PyForm* reference_carrier, const PyForm* face_values, int face_order, bool single_pass) {
+            const auto scheme = interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric);
+            const auto ptr = [](const PyForm* f) { return f ? f->p : std::shared_ptr<Form>(); };
+            ReferenceState rs;
+            rs.form = reference ? reference->p.get() : nullptr;
+            rs.carrier = reference_carrier ? reference_carrier->p.get() : nullptr;
+            rs.face_values = face_values ? face_values->p.get() : nullptr;
+            rs.face = face_values ? ReferenceFace::Supplied : ReferenceFace::Centered;
+            rs.face_order = face_order;
+            rs.single_pass = single_pass;
+            if (!reference && (reference_carrier || face_values || face_order != 2))
+                throw TypeError("InteriorProduct: reference_carrier, reference_face_values and reference_face_order need a reference");
+            const MixingRatio mr{carrier ? carrier->p.get() : nullptr, lower, upper};
+            return PyBilinear{InteriorProduct::create(X.p, V.p, scheme, mr, rs), ptr(carrier), ptr(reference),
+                              ptr(reference_carrier), ptr(face_values)};
         },
         py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
         py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"), py::arg("relax"),
-        py::arg("stencil"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-        py::arg("upper") = std::numeric_limits<Real>::infinity());
+        py::arg("stencil"), py::arg("geometric"), py::arg("carrier") = nullptr, py::arg("lower") = -std::numeric_limits<Real>::infinity(),
+        py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
+        py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
+        py::arg("single_pass") = true);
     m.def("interior_representation", [](const PyBilinear& B) {
         return as_interior(B).representation() == VectorRepresentation::Flux ? "flux" : "vector";
     });
-    // scheme: "cup" or "adjoint-cup"; boundary: "trace" or "none".
+    // scheme: "cup", "adjoint-cup" or "whitney-cup"; boundary: "trace" or "none".
     m.def("Wedge", [](const PySpace& a, const PySpace& b, const std::string& scheme, bool symmetrized,
                       const std::string& boundary, const std::string& fiber) {
         const auto v = symmetrized ? CupProduct::Variant::Symmetrized : CupProduct::Variant::Plain;
@@ -1508,22 +1651,236 @@ PYBIND11_MODULE(_core, m)
             s = CupProduct::create(v, bv);
         else if (scheme == "adjoint-cup")
             s = AdjointCup::create(v, bv);
+        else if (scheme == "whitney-cup")
+            s = WhitneyCup::create(bv);
         else
             throw TypeError("unknown wedge scheme '" + scheme + "'");
         return PyBilinear{Wedge::create(a.p, b.p, s, fiber_product(fiber))};
     });
+    // TRiSK operators (2D); weights and Phi schemes "combinatorial" or "metric".
+    auto trisk_weights = [](const std::string& w) {
+        if (w == "combinatorial") return TriskWeights::Combinatorial;
+        if (w == "metric") return TriskWeights::Metric;
+        throw TypeError("unknown TRiSK weights '" + w + "'");
+    };
+    // Phi schemes: "combinatorial", "metric", "blended", "hollingsworth" or
+    // "custom" with its blend and the terms as (weight, operator or None).
+    auto phi_scheme = [](const std::string& p, Real blend = 0.75, const py::object& terms = py::none(),
+                         Real cross_weight = 0.25) {
+        PhiOptions o;
+        if (p == "combinatorial")
+            o.scheme = PhiScheme::Combinatorial;
+        else if (p == "metric")
+            o.scheme = PhiScheme::Metric;
+        else if (p == "blended")
+            o.scheme = PhiScheme::Blended;
+        else if (p == "hollingsworth")
+            o.scheme = PhiScheme::Hollingsworth;
+        else if (p == "custom")
+            o.scheme = PhiScheme::Custom;
+        else
+            throw TypeError("unknown Phi scheme '" + p + "'");
+        o.blend = blend;
+        o.cross_weight = cross_weight;
+        if (!terms.is_none())
+            for (const auto& item : terms.cast<py::list>()) {
+                const auto t = item.cast<py::tuple>();
+                KineticEnergyTerm term;
+                term.weight = t[0].cast<Real>();
+                if (!t[1].is_none()) term.map = t[1].cast<const PyOp&>().p;
+                o.terms.push_back(term);
+            }
+        return o;
+    };
+    m.def("TriskR", [trisk_weights](const PySpace& s, const std::string& w) {
+        return PyOp{TriskR::create(s.p, trisk_weights(w))};
+    });
+    m.def(
+        "TriskW",
+        [trisk_weights](const PySpace& s, const std::string& w, const std::vector<BoundaryRegion>& open) {
+            return PyOp{TriskW::create(s.p, trisk_weights(w), open)};
+        },
+        py::arg("space"), py::arg("weights"), py::arg("open") = std::vector<BoundaryRegion>{});
+    m.def(
+        "TriskPhi",
+        [phi_scheme](const PySpace& s, const std::string& p, Real blend) {
+            return PyBilinear{TriskPhi::create(s.p, phi_scheme(p, blend))};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("blend") = 0.75);
+    m.def(
+        "KineticEnergy",
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star, Real blend, const py::object& terms,
+                     Real cross_weight) {
+            return PyNonlinear{KineticEnergy::create(s.p, phi_scheme(p, blend, terms, cross_weight), star ? star->p : nullptr)};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr, py::arg("blend") = 0.75,
+        py::arg("terms") = py::none(), py::arg("cross_weight") = 0.25);
+    m.def(
+        "MassFlux",
+        [phi_scheme](const PySpace& s, const std::string& p, const PyOp* star, Real blend, const py::object& terms,
+                     Real cross_weight) {
+            return PyBilinear{MassFlux::create(s.p, phi_scheme(p, blend, terms, cross_weight), star ? star->p : nullptr)};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("star") = nullptr, py::arg("blend") = 0.75,
+        py::arg("terms") = py::none(), py::arg("cross_weight") = 0.25);
+    // TriskQ; keeps the velocity alive (the carrier slot of PyBilinear).
+    m.def(
+        "TriskQ",
+        [trisk_weights](const PySpace& s, const std::string& scheme, const std::string& rule, const std::string& edge,
+                        const std::string& w, const PyForm* velocity, const PyOp* star, Real apvm_c, int weno_order,
+                        Real weno_epsilon, const std::vector<BoundaryRegion>& open) {
+            TriskQOptions o;
+            if (scheme == "energy-conserving")
+                o.scheme = QScheme::EnergyConserving;
+            else if (scheme == "accurate")
+                o.scheme = QScheme::Accurate;
+            else
+                throw TypeError("unknown Q scheme '" + scheme + "'");
+            if (rule == "boundary-data")
+                o.wall_rule = QWallRule::BoundaryData;
+            else if (rule == "loop-mean")
+                o.wall_rule = QWallRule::LoopMean;
+            else if (rule == "plain")
+                o.wall_rule = QWallRule::Plain;
+            else
+                throw TypeError("unknown Q wall rule '" + rule + "'");
+            if (edge == "centered")
+                o.edge = QEdgeReconstruction::Centered;
+            else if (edge == "apvm")
+                o.edge = QEdgeReconstruction::Apvm;
+            else if (edge == "weno")
+                o.edge = QEdgeReconstruction::Weno;
+            else
+                throw TypeError("unknown Q edge reconstruction '" + edge + "'");
+            o.weights = trisk_weights(w);
+            o.velocity = velocity ? velocity->p.get() : nullptr;
+            o.star = star ? star->p : nullptr;
+            o.apvm_c = apvm_c;
+            o.weno_order = weno_order;
+            o.weno_epsilon = weno_epsilon;
+            o.open = open;
+            return PyBilinear{TriskQ::create(s.p, o), velocity ? velocity->p : nullptr};
+        },
+        py::arg("space"), py::arg("scheme"), py::arg("wall_rule"), py::arg("edge"), py::arg("weights"),
+        py::arg("velocity") = nullptr, py::arg("star") = nullptr, py::arg("apvm_c") = 0.5, py::arg("weno_order") = 5,
+        py::arg("weno_epsilon") = 1e-6, py::arg("open") = std::vector<BoundaryRegion>{});
+    auto as_trisk_q = [](const PyBilinear& B) -> const TriskQ& {
+        const auto* q = dynamic_cast<const TriskQ*>(B.p.get());
+        if (!q) throw TypeError(B.p->name() + " is not a TriskQ");
+        return *q;
+    };
+    m.def("trisk_q_edge_values", [as_trisk_q](const PyBilinear& B, const PyForm& q, PyForm& qe) {
+        as_trisk_q(B).edge_values(*q.p, *qe.p);
+    });
+    m.def("trisk_q_linearization", [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) {
+        return keep(as_trisk_q(B).linearization(*q.p, *F.p), {q.p, F.p, B.carrier});
+    });
+    m.def("trisk_q_velocity_derivative",
+          [as_trisk_q](const PyBilinear& B, const PyForm& q, const PyForm& F) -> std::optional<PyOp> {
+              OpPtr d = as_trisk_q(B).velocity_derivative(*q.p, *F.p);
+              if (!d) return std::nullopt;
+              return keep(std::move(d), {q.p, F.p, B.carrier});
+          });
+    m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
+        dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
+    });
+    m.def("trisk_cell_measures", [](const PySpace& s, PyForm& out) {
+        const Form mm = trisk_cell_measures(s.p);
+        VecCopy(mm.global_vec(), out.p->global_vec());
+    });
+    // The mass flux ratio; the handle keeps h and F alive (held by reference).
+    struct PyRatio {
+        std::shared_ptr<const MassFluxRatio> p;
+        std::shared_ptr<Form> h, F;
+    };
+    py::class_<PyRatio>(m, "MassFluxRatioHandle")
+        .def("op", [](const PyRatio& r) { return keep(r.p, {r.h, r.F}); })
+        .def("pairing_adjoint", [](const PyRatio& r) { return keep(r.p->pairing_adjoint(), {r.h, r.F}); })
+        .def("ratio", [](const PyRatio& r, PyForm& out) { r.p->ratio(*out.p); })
+        .def("mass_derivative",
+             [](const PyRatio& r, const PyForm& G) { return keep(r.p->mass_derivative(*G.p), {r.h, r.F, G.p}); });
+    m.def("MassFluxRatio", [phi_scheme](const PyForm& h, const PyForm& F, const std::string& rec, const std::string& phi,
+                                        int weno_order, Real weno_epsilon, Real blend) {
+        MassFluxRatioOptions o;
+        if (rec == "centered")
+            o.reconstruction = DepthReconstruction::Centered;
+        else if (rec == "upwind")
+            o.reconstruction = DepthReconstruction::Upwind;
+        else if (rec == "weno")
+            o.reconstruction = DepthReconstruction::Weno;
+        else
+            throw TypeError("unknown depth reconstruction '" + rec + "'");
+        o.phi = phi_scheme(phi, blend);
+        o.weno_order = weno_order;
+        o.weno_epsilon = weno_epsilon;
+        return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
+    });
+    struct PyWallClosure {
+        std::shared_ptr<const TriskWallClosure> p;
+    };
+    py::class_<PyWallClosure>(m, "TriskWallClosure")
+        .def(py::init([](const PySpace& s, const PyOp* star, const std::vector<BoundaryRegion>& open) {
+                 return PyWallClosure{TriskWallClosure::create(s.p, star ? star->p : nullptr, open)};
+             }),
+             py::arg("velocity"), py::arg("star") = nullptr, py::arg("open") = std::vector<BoundaryRegion>{})
+        .def("set_wall_bernoulli", [](const PyWallClosure& c, const PyForm& QF, PyForm& B) {
+            c.p->set_wall_bernoulli(*QF.p, *B.p);
+        })
+        .def("set_radiation_bernoulli", [](const PyWallClosure& c, const PyForm& F, Real g, Real H, PyForm& B) {
+            c.p->set_radiation_bernoulli(*F.p, g, H, *B.p);
+        })
+        .def(
+            "wall_circulation_tendency",
+            [](const PyWallClosure& c, const PyForm& B, PyForm& out, const PyForm* q, const PyForm* F,
+               const PyForm* q_in) {
+                if (!q && !F && !q_in) {
+                    c.p->wall_circulation_tendency(*B.p, *out.p);
+                    return;
+                }
+                if (!q || !F || !q_in)
+                    throw TypeError("TriskWallClosure: the open-edge PV flux needs q, F and q_in together");
+                c.p->wall_circulation_tendency(*B.p, *q->p, *F->p, *q_in->p, *out.p);
+            },
+            py::arg("B"), py::arg("out"), py::arg("q") = nullptr, py::arg("F") = nullptr, py::arg("q_in") = nullptr);
+    struct PyOpenBoundary {
+        std::shared_ptr<const TriskOpenBoundary> p;
+    };
+    py::class_<PyOpenBoundary>(m, "TriskOpenBoundary")
+        .def(py::init([trisk_weights](const PySpace& s, const std::vector<BoundaryRegion>& open,
+                                      const std::string& weights) {
+                 return PyOpenBoundary{TriskOpenBoundary::create(s.p, open, trisk_weights(weights))};
+             }),
+             py::arg("fluxes"), py::arg("open"), py::arg("weights") = std::string("metric"))
+        .def("set_open_pv", [](const PyOpenBoundary& c, const PyForm& F, const PyForm& q_in, PyForm& q) {
+            c.p->set_open_pv(*F.p, *q_in.p, *q.p);
+        })
+        .def("set_radiation_flux", [](const PyOpenBoundary& c, const PyForm& B, const PyForm& q, Real g, Real H,
+                                      PyForm& F) { c.p->set_radiation_flux(*B.p, *q.p, g, H, *F.p); })
+        .def("outward_flux", [](const PyOpenBoundary& c, const PyForm& F) { return c.p->outward_flux(*F.p); })
+        .def("energy_flux", [](const PyOpenBoundary& c, const PyForm& B, const PyForm& q, const PyForm& F) {
+            return c.p->energy_flux(*B.p, *q.p, *F.p);
+        })
+        .def("pv_flux", [](const PyOpenBoundary& c, const PyForm& q, const PyForm& F) {
+            return c.p->pv_flux(*q.p, *F.p);
+        });
+    m.def("trisk_potential_vorticity", [](const PyForm& eta, const PyForm& h, const PyOp& R, PyForm& q) {
+        const auto* r = dynamic_cast<const TriskR*>(R.p.get());
+        if (!r) throw TypeError("trisk_potential_vorticity: R must be a TriskR");
+        trisk_potential_vorticity(*eta.p, *h.p, *r, *q.p);
+    });
     m.def("lie_derivative", [](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                                const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax,
-                               const std::string& stencil) {
-        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil)), {X.p});
+                               const std::string& stencil, bool geometric) {
+        return keep(lie_derivative(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric)), {X.p});
     });
     // The Lie derivative for any scheme; keeps X (and the density) alive, and each Jacobian keeps X and alpha.
     py::class_<PyLie>(m, "LieDerivative")
         .def(py::init([](const PyForm& X, const PySpace& V, const std::string& recon, Real eps, int vorder,
                          const std::string& sw, Real width, const std::string& bound, Real kappa, const std::string& ratio, Real band, Real relax, const std::string& stencil,
-                         const std::string& fiber,
+                         bool geometric, const std::string& fiber,
                          const PyForm* density, bool advected, int order, const PyForm* carrier, Real lower,
-                         Real upper) {
+                         Real upper, const PyForm* reference, const PyForm* reference_carrier,
+                         const PyForm* face_values, int face_order, bool single_pass) {
             LieOptions o;
             o.fiber = lie_fiber(fiber);
             std::shared_ptr<Form> rho = density ? density->p : nullptr;
@@ -1532,22 +1889,35 @@ PYBIND11_MODULE(_core, m)
             o.density_order = order;
             std::shared_ptr<Form> car = carrier ? carrier->p : nullptr;
             o.mixing_ratio = MixingRatio{car.get(), lower, upper};
-            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil), o), X.p,
-                         rho, car};
+            std::shared_ptr<Form> ref = reference ? reference->p : nullptr;
+            o.reference.form = ref.get();
+            std::shared_ptr<Form> rcar = reference_carrier ? reference_carrier->p : nullptr;
+            std::shared_ptr<Form> faces = face_values ? face_values->p : nullptr;
+            if (!ref && (rcar || faces || face_order != 2))
+                throw TypeError("LieDerivative: reference_carrier, reference_face_values and reference_face_order need a reference");
+            o.reference.carrier = rcar.get();
+            o.reference.face_values = faces.get();
+            o.reference.face = faces ? ReferenceFace::Supplied : ReferenceFace::Centered;
+            o.reference.face_order = face_order;
+            o.reference.single_pass = single_pass;
+            return PyLie{LieDerivative::create(*X.p, V.p, interior_scheme(recon, eps, vorder, sw, width, bound, kappa, ratio, band, relax, stencil, geometric), o), X.p,
+                         rho, car, ref, rcar, faces};
         }),
              py::arg("X"), py::arg("V"), py::arg("recon"), py::arg("eps"), py::arg("vorder"), py::arg("sw"),
              py::arg("width"), py::arg("bound"), py::arg("kappa"), py::arg("ratio"), py::arg("band"),
-             py::arg("relax"), py::arg("stencil"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
+             py::arg("relax"), py::arg("stencil"), py::arg("geometric"), py::arg("fiber"), py::arg("density") = nullptr, py::arg("advected") = false,
              py::arg("order") = 2, py::arg("carrier") = nullptr,
              py::arg("lower") = -std::numeric_limits<Real>::infinity(),
-             py::arg("upper") = std::numeric_limits<Real>::infinity())
+             py::arg("upper") = std::numeric_limits<Real>::infinity(), py::arg("reference") = nullptr,
+             py::arg("reference_carrier") = nullptr, py::arg("face_values") = nullptr, py::arg("face_order") = 2,
+             py::arg("single_pass") = true)
         .def("velocity", [](const PyLie& L) { return new_form(L.p->velocity().copy()); })
         .def("apply", [](const PyLie& L, const PyForm& a, PyForm& y) { L.p->apply(*a.p, *y.p); })
-        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier}); })
+        .def("jacobian", [](const PyLie& L, const PyForm& a) { return keep(L.p->jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("approximate_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->approximate_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("vector_field_jacobian",
-             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier}); })
+             [](const PyLie& L, const PyForm& a) { return keep(L.p->vector_field_jacobian(*a.p), {L.X, a.p, L.carrier, L.reference, L.reference_carrier, L.face_values}); })
         .def("has_exact_jacobian", [](const PyLie& L) { return L.p->has_exact_jacobian(); })
         .def("apply_jacobian", [](const PyLie& L, const PyForm& a, const PyForm& v, PyForm& y) {
             L.p->apply_jacobian(*a.p, *v.p, *y.p);
@@ -1574,6 +1944,7 @@ PYBIND11_MODULE(_core, m)
     m.def("diagonal", [](const PyForm& d) { return PyOp{diagonal(d.p->copy())}; });
     m.def("cell_measures", [](const PySpace& V) { return new_form(pointwise::cell_measures(V.p)); });
     m.def("pointwise_constant", [](const PySpace& V, Scalar c) { return new_form(pointwise::constant(V.p, c)); });
+    m.def("valuewise_constant", [](const PySpace& V, Scalar c) { return new_form(valuewise::constant(V.p, c)); });
     m.def("form_add", [](const PyForm& x, const PyForm& y) { return new_form(*x.p + *y.p); });
     m.def("form_subtract", [](const PyForm& x, const PyForm& y) { return new_form(*x.p - *y.p); });
     m.def("form_scale", [](Scalar a, const PyForm& x) { return new_form(a * *x.p); });
@@ -1583,6 +1954,13 @@ PYBIND11_MODULE(_core, m)
             return PyPointwise{PointwiseMap::create(V.p, pointwise_function(f))};
         }))
         .def_static("power", [](const PySpace& V, Real p) { return PyPointwise{PointwiseMap::power(V.p, p)}; })
+        .def_static("on_values", [](const PySpace& V, const std::string& f) {
+            return PyPointwise{PointwiseMap::on_values(V.p, pointwise_function(f))};
+        })
+        .def_static("power_on_values", [](const PySpace& V, Real p) {
+            return PyPointwise{PointwiseMap::power_on_values(V.p, p)};
+        })
+        .def("is_on_values", [](const PyPointwise& F) { return F.p->is_on_values(); })
         .def("apply", [](const PyPointwise& F, const PyForm& x, PyForm& y) { F.p->apply(*x.p, *y.p); })
         .def("jacobian", [](const PyPointwise& F, const PyForm& x) { return keep(F.p->jacobian(*x.p), {x.p}); })
         .def("apply_jacobian", [](const PyPointwise& F, const PyForm& x, const PyForm& v, PyForm& y) {
@@ -1597,6 +1975,10 @@ PYBIND11_MODULE(_core, m)
         .def(py::init([](const PySpace& V, const std::string& op) {
             return PyPointwiseBinary{PointwiseBinaryMap::create(V.p, pointwise_binary(op))};
         }))
+        .def_static("on_values", [](const PySpace& V, const std::string& op) {
+            return PyPointwiseBinary{PointwiseBinaryMap::on_values(V.p, pointwise_binary(op))};
+        })
+        .def("is_on_values", [](const PyPointwiseBinary& G) { return G.p->is_on_values(); })
         .def("apply", [](const PyPointwiseBinary& G, const PyForm& x, const PyForm& y, PyForm& z) {
             G.p->apply(*x.p, *y.p, *z.p);
         })
@@ -1648,6 +2030,23 @@ PYBIND11_MODULE(_core, m)
             case PointwiseBinary::Max: return PyExpr{pointwise::max(x.e, y.e)};
             case PointwiseBinary::Multiply: return PyExpr{x.e * y.e};
             case PointwiseBinary::Divide: return PyExpr{x.e / y.e};
+            case PointwiseBinary::Add: return PyExpr{x.e + y.e};
+            case PointwiseBinary::Subtract: return PyExpr{x.e - y.e};
+            }
+            throw py::value_error("unknown operation " + op);
+        })
+        .def_static("valuewise_unary", [](const std::string& f, const PyExpr& x) {
+            return PyExpr{(*PointwiseMap::on_values(x.e.space(), pointwise_function(f)))(x.e)};
+        })
+        .def_static("valuewise_power", [](const PyExpr& x, Real p) { return PyExpr{valuewise::pow(x.e, p)}; })
+        .def_static("valuewise_binary", [](const std::string& op, const PyExpr& x, const PyExpr& y) {
+            switch (pointwise_binary(op)) {
+            case PointwiseBinary::Power: return PyExpr{valuewise::pow(x.e, y.e)};
+            case PointwiseBinary::Atan2: return PyExpr{valuewise::atan2(x.e, y.e)};
+            case PointwiseBinary::Min: return PyExpr{valuewise::min(x.e, y.e)};
+            case PointwiseBinary::Max: return PyExpr{valuewise::max(x.e, y.e)};
+            case PointwiseBinary::Multiply: return PyExpr{valuewise::multiply(x.e, y.e)};
+            case PointwiseBinary::Divide: return PyExpr{valuewise::divide(x.e, y.e)};
             case PointwiseBinary::Add: return PyExpr{x.e + y.e};
             case PointwiseBinary::Subtract: return PyExpr{x.e - y.e};
             }
@@ -1715,7 +2114,81 @@ PYBIND11_MODULE(_core, m)
         .def("apply_jacobian_transpose", [](const PyNonlinear& F, const PyForm& x, const PyForm& w, PyForm& z) {
             F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p);
         })
-        .def("name", [](const PyNonlinear& F) { return F.p->name(); });
+        .def("name", [](const PyNonlinear& F) { return F.p->name(); })
+        // Operators given by Python callables, on forms or on multi-forms: apply(x, y) writes y;
+        // jacobian(x) and approximate(x) return a linearization holding x by reference. The
+        // forms and multi-forms passed are borrowed handles.
+        .def_static("from_functions", [](const PySpace& D, const PySpace& R, const py::object& apply,
+                                         const py::object& jacobian, const py::object& approximate,
+                                         const std::string& structure, const std::string& name) {
+            auto borrow = [](const Form& x) { return PyForm{std::shared_ptr<Form>(const_cast<Form*>(&x), [](Form*) {})}; };
+            auto fa = std::make_shared<PyCallable>(apply);
+            NonlinearOperator::FormFunction a = [fa, borrow](const Form& x, Form& y) {
+                py::gil_scoped_acquire gil;
+                fa->f(borrow(x), borrow(y));
+            };
+            auto lin = [&](const py::object& f) -> NonlinearOperator::FormJacobian {
+                if (f.is_none()) return {};
+                auto fj = std::make_shared<PyCallable>(f);
+                return [fj, borrow](const Form& x) -> OpPtr {
+                    py::gil_scoped_acquire gil;
+                    return python_linear(fj->f(borrow(x)));
+                };
+            };
+            return PyNonlinear{NonlinearOperator::from_functions(D.p, R.p, std::move(a), lin(jacobian),
+                                                                 lin(approximate), structure_value(structure), name)};
+        })
+        .def_static("from_multi_functions", [](const PyMultiSpace& D, const PyMultiSpace& R, const py::object& apply,
+                                               const py::object& jacobian, const py::object& approximate,
+                                               const std::string& structure, const std::string& name) {
+            auto borrow = [](const MultiForm& x) {
+                return PyMultiForm{std::shared_ptr<MultiForm>(const_cast<MultiForm*>(&x), [](MultiForm*) {})};
+            };
+            auto fa = std::make_shared<PyCallable>(apply);
+            NonlinearOperator::MultiFormFunction a = [fa, borrow](const MultiForm& x, MultiForm& y) {
+                py::gil_scoped_acquire gil;
+                fa->f(borrow(x), borrow(y));
+            };
+            auto lin = [&](const py::object& f) -> NonlinearOperator::MultiFormJacobian {
+                if (f.is_none()) return {};
+                auto fj = std::make_shared<PyCallable>(f);
+                return [fj, borrow, W = D.p, Rg = R.p](const MultiForm& x) -> MultiOpPtr {
+                    py::gil_scoped_acquire gil;
+                    return python_multi(fj->f(borrow(x)), W, Rg);
+                };
+            };
+            return PyNonlinear{NonlinearOperator::from_functions(D.p, R.p, std::move(a), lin(jacobian),
+                                                                 lin(approximate), structure_value(structure), name)};
+        })
+        .def_static("from_composed", [](const PyComposed& G) { return PyNonlinear{NonlinearOperator::from_composed(G.p)}; })
+        .def("domain", [](const PyNonlinear& F) -> py::object {
+            const auto& V = F.p->domain();
+            return V ? py::cast(PySpace{V}) : py::none();
+        })
+        .def("range", [](const PyNonlinear& F) -> py::object {
+            const auto& V = F.p->range();
+            return V ? py::cast(PySpace{V}) : py::none();
+        })
+        .def("domains", [](const PyNonlinear& F) { return PyMultiSpace{F.p->domains()}; })
+        .def("ranges", [](const PyNonlinear& F) { return PyMultiSpace{F.p->ranges()}; })
+        .def("apply_multi", [](const PyNonlinear& F, const PyMultiForm& x, PyMultiForm& y) { F.p->apply(*x.p, *y.p); })
+        .def("jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const std::string& kind) {
+            return keep(kind == "exact" ? F.p->jacobian(*x.p) : F.p->approximate_jacobian(*x.p), {multi_ref(x)});
+        })
+        .def("apply_jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v, PyMultiForm& y) {
+            F.p->apply_jacobian(*x.p, *v.p, *y.p);
+        })
+        .def("apply_jacobian_transpose_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& w,
+                                                  PyMultiForm& z) { F.p->apply_jacobian_transpose(*x.p, *w.p, *z.p); })
+        .def("has_approximate_jacobian", [](const PyNonlinear& F) { return F.p->has_approximate_jacobian(); })
+        .def("structure", [](const PyNonlinear& F) { return structure_name(F.p->structure()); })
+        .def("check_jacobian", [](const PyNonlinear& F, const PyForm& x, const PyForm& v, Real h0, int n) {
+            return F.p->check_jacobian(*x.p, *v.p, h0, n);
+        })
+        .def("check_jacobian_multi", [](const PyNonlinear& F, const PyMultiForm& x, const PyMultiForm& v, Real h0, int n,
+                                        const std::string& kind) {
+            return F.p->check_jacobian(*x.p, *v.p, h0, n, linearization(kind));
+        });
 
     // Multi-form spaces, multi-forms and block operators.
     py::class_<PyMultiSpace>(m, "MultiFormSpace")
@@ -1767,8 +2240,8 @@ PYBIND11_MODULE(_core, m)
                          std::optional<PyMultiSpace> range) {
             return PyMultiOp{MultiOperator::create(op_blocks(blocks), domain ? domain->p : nullptr, range ? range->p : nullptr)};
         }), py::arg("blocks"), py::arg("domain") = py::none(), py::arg("range") = py::none())
-        .def("domain", [](const PyMultiOp& A) { return PyMultiSpace{A.p->domain()}; })
-        .def("range", [](const PyMultiOp& A) { return PyMultiSpace{A.p->range()}; })
+        .def("domains", [](const PyMultiOp& A) { return PyMultiSpace{A.p->domains()}; })
+        .def("ranges", [](const PyMultiOp& A) { return PyMultiSpace{A.p->ranges()}; })
         .def("rows", [](const PyMultiOp& A) { return A.p->rows(); })
         .def("cols", [](const PyMultiOp& A) { return A.p->cols(); })
         .def("block", [](const PyMultiOp& A, std::size_t i, std::size_t j) -> std::optional<PyOp> {
@@ -1778,7 +2251,7 @@ PYBIND11_MODULE(_core, m)
         })
         .def("apply", [](const PyMultiOp& A, const PyMultiForm& x, PyMultiForm& y) { A.p->apply(*x.p, *y.p); })
         .def("apply_transpose", [](const PyMultiOp& A, const PyMultiForm& y, PyMultiForm& x) { A.p->apply_transpose(*y.p, *x.p); })
-        .def("pairing_adjoint", [](const PyMultiOp& A) { return PyMultiOp{A.p->pairing_adjoint()}; })
+        .def("pairing_adjoint", [](const PyMultiOp& A) { return PyMultiOp{MultiOperator::from(A.p->pairing_adjoint())}; })
         .def("shell", [](const PyMultiOp& A) { return wrap_owned(A.p->shell()); })
         .def("assemble", [](const PyMultiOp& A, const std::string& type) { return wrap_owned(A.p->assemble(type.c_str())); },
              py::arg("type") = std::string(MATNEST))
@@ -1789,6 +2262,7 @@ PYBIND11_MODULE(_core, m)
         .def("is_diagonal", [](const PyMultiOp& A) { return A.p->is_diagonal(); })
         .def("is_identity", [](const PyMultiOp& A) { return A.p->is_identity(); })
         .def("as_operator", [](const PyMultiOp& A) { return PyOp{A.p->as_operator()}; })
+        .def("symbolic_products", [](const PyMultiOp& A) { return A.p->symbolic_products(); })
         .def("name", [](const PyMultiOp& A) { return A.p->name(); });
     m.def("multi_compose", [](const PyMultiOp& A, const PyMultiOp& B) { return PyMultiOp{A.p * B.p}; });
     m.def("multi_add", [](const PyMultiOp& A, const PyMultiOp& B) { return PyMultiOp{A.p + B.p}; });
@@ -1805,7 +2279,7 @@ PYBIND11_MODULE(_core, m)
         apply_essential(*W.p, as_mat(A), *x.p, *b.p);
     });
     m.def("bilinear_jacobian", [](const PyBilinear& B, const PyForm& a, const PyForm& b, bool approximate) {
-        return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p});
+        return keep(approximate ? B.p->approximate_jacobian(*a.p, *b.p) : B.p->jacobian(*a.p, *b.p), {a.p, b.p, B.carrier});
     });
     m.def("composed_multi", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& args, const std::string& name) {
         std::vector<Expr> o, a;
@@ -1813,6 +2287,120 @@ PYBIND11_MODULE(_core, m)
         for (const auto& x : args) a.push_back(x.e);
         return PyComposed{ComposedOperator::create(o, a, name)};
     });
+
+    // Derivative graphs.
+    // Boundary data as nodes.
+    m.def("expr_with_exterior_values", [](const PyExpr& x, const PyExpr& d) { return PyExpr{with_exterior_values(x.e, d.e)}; });
+    m.def("expr_with_boundary_values", [](const PyExpr& x, const PyExpr& g) { return PyExpr{with_boundary_values(x.e, g.e)}; });
+    m.def("expr_with_natural_values", [](const PyExpr& x) { return PyExpr{with_natural_values(x.e)}; });
+    m.def("expr_with_essential_values", [](const PyExpr& x, const py::object& g, const py::object& regions) {
+        if (g.is_none()) return PyExpr{with_essential_values(x.e)};
+        const Expr& ge = g.cast<const PyExpr&>().e;
+        if (regions.is_none()) return PyExpr{with_essential_values(x.e, ge)};
+        return PyExpr{with_essential_values(x.e, ge, regions.cast<std::vector<BoundaryRegion>>())};
+    });
+    m.def("expr_tangent", [](const std::vector<PyExpr>& outs, const std::vector<PyExpr>& leaves,
+                             const std::vector<PyExpr>& dirs, const std::string& kind) {
+        if (leaves.size() != dirs.size()) throw py::value_error("one direction per leaf expected");
+        std::vector<Expr> o;
+        std::vector<std::pair<Expr, Expr>> d;
+        for (const auto& x : outs) o.push_back(x.e);
+        for (std::size_t i = 0; i < leaves.size(); ++i) d.emplace_back(leaves[i].e, dirs[i].e);
+        std::vector<PyExpr> r;
+        for (auto& e : tangent(o, d, linearization(kind))) r.push_back(PyExpr{std::move(e)});
+        return r;
+    });
+    m.def("expr_adjoint", [](const std::vector<PyExpr>& outs, const std::vector<std::optional<PyExpr>>& weights,
+                             const std::vector<PyExpr>& leaves, const std::string& kind) {
+        std::vector<Expr> o, w, l;
+        for (const auto& x : outs) o.push_back(x.e);
+        for (const auto& x : weights) w.push_back(x ? x->e : Expr());
+        for (const auto& x : leaves) l.push_back(x.e);
+        std::vector<PyExpr> r;
+        for (auto& e : adjoint(o, w, l, linearization(kind))) r.push_back(PyExpr{std::move(e)});
+        return r;
+    });
+
+    // Scalar expressions and composed functionals.
+    py::class_<PyScalarExpr>(m, "ScalarExpr")
+        .def_static("constant", [](Scalar c) { return PyScalarExpr{ScalarExpr(c)}; })
+        .def_static("pair", [](const PyExpr& a, const PyExpr& b) { return PyScalarExpr{pair(a.e, b.e)}; })
+        .def_static("inner", [](const PyExpr& a, const PyExpr& b, const py::dict& sch) {
+            return PyScalarExpr{inner(a.e, b.e, hodge_options(sch))};
+        })
+        .def_static("integral", [](const PyExpr& a, const py::dict& sch) { return PyScalarExpr{integral(a.e, hodge_options(sch))}; })
+        .def_static("boundary_pair", [](const PyExpr& a, const PyExpr& b) { return PyScalarExpr{boundary_pair(a.e, b.e)}; })
+        .def_static("boundary_inner", [](const PyExpr& a, const PyExpr& b, const py::dict& sch) {
+            return PyScalarExpr{boundary_inner(a.e, b.e, hodge_options(sch))};
+        })
+        .def_static("sum_of", [](const PyExpr& a) { return PyScalarExpr{sum_of(a.e)}; })
+        .def_static("max_of", [](const PyExpr& a) { return PyScalarExpr{max_of(a.e)}; })
+        .def_static("min_of", [](const PyExpr& a) { return PyScalarExpr{min_of(a.e)}; })
+        .def_static("combination", [](const std::vector<Scalar>& c, const std::vector<PyScalarExpr>& x, Scalar offset) {
+            if (c.size() != x.size() || x.empty()) throw py::value_error("one coefficient per expression expected");
+            ScalarExpr r = c[0] * x[0].s;
+            for (std::size_t i = 1; i < x.size(); ++i) r = r + c[i] * x[i].s;
+            return PyScalarExpr{offset == Scalar(0) ? r : r + offset};
+        })
+        .def_static("binary", [](const std::string& op, const PyScalarExpr& x, const PyScalarExpr& y) {
+            if (op == "multiply") return PyScalarExpr{x.s * y.s};
+            if (op == "divide") return PyScalarExpr{x.s / y.s};
+            if (op == "max") return PyScalarExpr{scalar::max(x.s, y.s)};
+            if (op == "min") return PyScalarExpr{scalar::min(x.s, y.s)};
+            throw py::value_error("unknown scalar operation " + op);
+        })
+        .def_static("unary", [](const std::string& f, const PyScalarExpr& x, Real p) {
+            if (f == "exp") return PyScalarExpr{scalar::exp(x.s)};
+            if (f == "log") return PyScalarExpr{scalar::log(x.s)};
+            if (f == "sqrt") return PyScalarExpr{scalar::sqrt(x.s)};
+            if (f == "abs") return PyScalarExpr{scalar::abs(x.s)};
+            if (f == "tanh") return PyScalarExpr{scalar::tanh(x.s)};
+            if (f == "pow") return PyScalarExpr{scalar::pow(x.s, p)};
+            throw py::value_error("unknown scalar function " + f);
+        })
+        .def_static("scale", [](const PyScalarExpr& a, const PyExpr& x) { return PyExpr{a.s * x.e}; })
+        .def("name", [](const PyScalarExpr& x) { return x.s.name(); })
+        .def("is_constant", [](const PyScalarExpr& x) { return x.s.is_constant(); });
+
+    py::class_<PyFunctional>(m, "ComposedFunctional")
+        .def(py::init([](const PyScalarExpr& e, const std::vector<PyExpr>& args, const std::string& name) {
+            std::vector<Expr> a;
+            for (const auto& x : args) a.push_back(x.e);
+            return PyFunctional{ComposedFunctional::create(e.s, a, name)};
+        }))
+        .def("num_arguments", [](const PyFunctional& F) { return F.p->num_arguments(); })
+        .def("domains", [](const PyFunctional& F) { return PyMultiSpace{F.p->domains()}; })
+        .def("value", [](const PyFunctional& F, const std::vector<PyForm>& x) { return F.p->value(form_ptrs(x)); })
+        .def("value_multi", [](const PyFunctional& F, const PyMultiForm& x) { return F.p->value(*x.p); })
+        .def("value_and_gradient", [](const PyFunctional& F, const std::vector<PyForm>& x,
+                                      const std::vector<std::optional<PyForm>>& g, const std::string& kind) {
+            std::vector<Form*> gp;
+            for (const auto& f : g) gp.push_back(f ? f->p.get() : nullptr);
+            return F.p->value_and_gradient(form_ptrs(x), gp, linearization(kind));
+        })
+        .def("value_and_gradient_multi", [](const PyFunctional& F, const PyMultiForm& x, PyMultiForm& g, const std::string& kind) {
+            return F.p->value_and_gradient(*x.p, *g.p, linearization(kind));
+        })
+        .def("covector", [](const PyFunctional& F, const std::vector<PyForm>& x, const std::vector<std::optional<PyForm>>& c,
+                            const std::string& kind) {
+            std::vector<Form*> cp;
+            for (const auto& f : c) cp.push_back(f ? f->p.get() : nullptr);
+            return F.p->covector(form_ptrs(x), cp, linearization(kind));
+        })
+        .def("has_exact_gradient", [](const PyFunctional& F) { return F.p->has_exact_gradient(); })
+        .def("covector_expression", [](const PyFunctional& F, int j, const std::string& kind) {
+            return PyExpr{F.p->covector_expression(j, linearization(kind))};
+        })
+        .def("gradient_expression", [](const PyFunctional& F, int j, const std::string& kind) {
+            return PyExpr{F.p->gradient_expression(j, linearization(kind))};
+        })
+        .def("check_gradient", [](const PyFunctional& F, const PyForm& x, const PyForm& v, Real h0, int n) {
+            return F.p->check_gradient(*x.p, *v.p, h0, n);
+        })
+        .def("check_gradient_multi", [](const PyFunctional& F, const PyMultiForm& x, const PyMultiForm& v, Real h0, int n) {
+            return F.p->check_gradient(*x.p, *v.p, h0, n);
+        })
+        .def("name", [](const PyFunctional& F) { return F.p->name(); });
 
     // Linear problems and solvers.
     py::class_<PyNullSpace>(m, "NullSpace")
@@ -1848,6 +2436,12 @@ PYBIND11_MODULE(_core, m)
             return PyProblem{LinearProblem::create(G.p, *b.p)};
         })
         .def_static("from_composed_single", [](const PyComposed& G, const PyForm& b) {
+            return PyProblem{LinearProblem::create(G.p, *b.p)};
+        })
+        .def_static("from_nonlinear", [](const PyNonlinear& G, const PyMultiForm& b) {
+            return PyProblem{LinearProblem::create(G.p, *b.p)};
+        })
+        .def_static("from_nonlinear_single", [](const PyNonlinear& G, const PyForm& b) {
             return PyProblem{LinearProblem::create(G.p, *b.p)};
         })
         .def_static("identity", [](const PySpace& s) { return PyProblem{LinearProblem::identity(s.p)}; })
@@ -1905,11 +2499,69 @@ PYBIND11_MODULE(_core, m)
         });
     m.def("schur_complement", [](const PyMultiOp& A) { return PyOp{schur_complement(A.p)}; });
 
+    py::class_<PyEigenProblem>(m, "EigenProblem")
+        .def_static("create",
+                    [](const PyOp& A, std::optional<PyOp> B, bool hermitian) {
+                        return PyEigenProblem{EigenProblem::create(
+                            A.p, B ? B->p : OpPtr{},
+                            hermitian ? EigenProblemType::Hermitian : EigenProblemType::NonHermitian)};
+                    })
+        .def_static("create_multi",
+                    [](const PyMultiOp& A, std::optional<PyMultiOp> B, bool hermitian) {
+                        return PyEigenProblem{EigenProblem::create(
+                            A.p, B ? OpPtr(B->p) : OpPtr{},
+                            hermitian ? EigenProblemType::Hermitian : EigenProblemType::NonHermitian)};
+                    })
+        .def("hermitian", [](const PyEigenProblem& P) { return P.p->hermitian(); })
+        .def("is_single", [](const PyEigenProblem& P) { return P.p->is_single(); })
+        .def("is_mixed", [](const PyEigenProblem& P) { return P.p->is_mixed(); })
+        .def("constraint_components", [](const PyEigenProblem& P) { return P.p->constraint_components(); })
+        .def("space", [](const PyEigenProblem& P) { return PyMultiSpace{P.p->space()}; });
+
+    py::class_<PyEigenSolver>(m, "EigenSolver")
+        .def(py::init([](const py::object& comm, PetscInt count, Real target, const std::string& prefix, Real tol,
+                         PetscInt max_it, bool complete_eigenspaces, bool check_multiplicity, int max_attempts,
+                         Real multiplicity_tol, bool check_symmetry, bool throw_if_not_converged,
+                         bool essential_conditions) {
+            EigenSolverOptions o;
+            o.count = count;
+            o.target = target;
+            o.prefix = prefix;
+            o.tol = tol;
+            o.max_it = max_it;
+            o.complete_eigenspaces = complete_eigenspaces;
+            o.check_multiplicity = check_multiplicity;
+            o.max_attempts = max_attempts;
+            o.multiplicity_tol = multiplicity_tol;
+            o.check_symmetry = check_symmetry;
+            o.throw_if_not_converged = throw_if_not_converged;
+            o.essential_conditions = essential_conditions;
+            return PyEigenSolver{std::make_shared<EigenSolver>(as_comm(comm), o)};
+        }))
+        .def_static("available", &EigenSolver::available)
+        .def("set_problem", [](PyEigenSolver& S, const PyEigenProblem& P) { S.s->set_problem(P.p); })
+        .def("solve", [](PyEigenSolver& S) { return eigen_result(S.s->solve()); })
+        .def("result", [](const PyEigenSolver& S) { return eigen_result(S.s->result()); })
+        .def("eigenvector",
+             [](const PyEigenSolver& S, std::size_t i, PyForm& re, std::optional<PyForm> im) {
+                 S.s->eigenvector(i, *re.p, im ? im->p.get() : nullptr);
+             })
+        .def("eigenvector_multi",
+             [](const PyEigenSolver& S, std::size_t i, PyMultiForm& re, std::optional<PyMultiForm> im) {
+                 S.s->eigenvector(i, *re.p, im ? im->p.get() : nullptr);
+             });
+
     py::class_<PyNlProblem>(m, "NonlinearProblem")
         .def_static("from_composed", [](const PyComposed& F, const PyMultiForm& b) {
             return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
         })
         .def_static("from_composed_single", [](const PyComposed& F, const PyForm& b) {
+            return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
+        })
+        .def_static("from_nonlinear", [](const PyNonlinear& F, const PyMultiForm& b) {
+            return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
+        })
+        .def_static("from_nonlinear_single", [](const PyNonlinear& F, const PyForm& b) {
             return PyNlProblem{NonlinearProblem::create(F.p, *b.p)};
         })
         .def("rhs", [](const PyNlProblem& P) { return PyMultiForm{std::shared_ptr<MultiForm>(P.p, &P.p->rhs())}; })
@@ -1962,9 +2614,24 @@ PYBIND11_MODULE(_core, m)
     py::class_<PyNlSolver>(m, "NonlinearSolver")
         .def(py::init([](const py::object& comm, const std::string& prefix, Real rtol, Real atol, Real stol, PetscInt max_it,
                          Real linear_rtol, bool throw_on_divergence, bool essential_conditions, const std::string& mat_type,
-                         const std::vector<std::vector<std::string>>& field_splits) {
+                         const std::vector<std::vector<std::string>>& field_splits, int anderson_depth,
+                         Real anderson_damping, int anderson_delay, bool anderson_finish, const py::object& anderson_weights,
+                         const py::object& anderson_admissible) {
             NonlinearSolverOptions o;
             o.field_splits = field_splits;
+            o.anderson.depth = anderson_depth;
+            o.anderson.damping = anderson_damping;
+            o.anderson.delay = anderson_delay;
+            o.anderson.finish_with_update = anderson_finish;
+            if (!anderson_weights.is_none()) o.anderson.weights = anderson_weights.cast<const PyMultiForm&>().p;
+            if (!anderson_admissible.is_none()) {
+                auto f = std::make_shared<PyCallable>(anderson_admissible);
+                o.anderson.admissible = [f](const MultiForm& x) {
+                    py::gil_scoped_acquire gil;
+                    auto view = std::make_shared<MultiForm>(MultiForm::view_of(x.space_ptr(), x.global_vec()));
+                    return f->f(PyMultiForm{view}).cast<bool>();
+                };
+            }
             o.prefix = prefix;
             o.rtol = rtol;
             o.atol = atol;
@@ -1976,7 +2643,16 @@ PYBIND11_MODULE(_core, m)
             o.mat_type = mat_type;
             return PyNlSolver{std::make_shared<NonlinearSolver>(as_comm(comm), o)};
         }))
-        .def("set_problem", [](PyNlSolver& S, const PyNlProblem& P) { S.s->set_problem(P.p); })
+        .def(
+            "set_problem",
+            [](PyNlSolver& S, const PyNlProblem& P, py::object point) {
+                if (point.is_none()) S.s->set_problem(P.p);
+                else if (py::isinstance<PyMultiForm>(point)) S.s->set_problem(P.p, *point.cast<PyMultiForm&>().p);
+                else S.s->set_problem(P.p, *point.cast<PyForm&>().p);
+            },
+            py::arg("problem"), py::arg("point") = py::none(),
+            "Set the problem; the first Jacobian matrices are assembled at point (a Form or MultiForm of the "
+            "domain), or at zero when it is None.")
         .def("snes", [](const PyNlSolver& S) -> py::object {
             SNES snes = S.s->snes();
             if (!snes) return py::none();
@@ -2025,11 +2701,15 @@ PYBIND11_MODULE(_core, m)
     m.def("Trace", [](const PySpace& s) { return PyOp{Trace::create(s.p)}; });
     m.def("BoundaryExteriorDerivative", [](const PySpace& s) { return PyOp{BoundaryExteriorDerivative::create(s.p)}; });
 
-    m.def("ProxyReconstruction", [](const PySpace& s, const std::string& kind, const std::string& at) {
-        if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
-        return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
-                                                at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices)};
-    });
+    m.def(
+        "ProxyReconstruction",
+        [](const PySpace& s, const std::string& kind, const std::string& at, int order) {
+            if (at != "cells" && at != "vertices") throw py::value_error("unknown proxy location " + at);
+            return PyOp{ProxyReconstruction::create(s.p, field_kind_or_components(kind),
+                                                    at == "cells" ? ProxyLocation::Cells : ProxyLocation::Vertices,
+                                                    order)};
+        },
+        py::arg("domain"), py::arg("kind"), py::arg("at"), py::arg("order") = 2);
 
     m.def("VelocityGradient", [](const PySpace& xs, const PySpace& target) {
         return PyOp{VelocityGradient::create(xs.p, target.p)};

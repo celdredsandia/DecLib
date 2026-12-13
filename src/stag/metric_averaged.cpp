@@ -83,10 +83,12 @@ struct Entry {
     bool diag = false;
 };
 
+} // namespace
+
 // kappa_AB: sqrt(g) det(g^{-1}[A, B]) with the material inside (a scalar
 // multiplies it; a diagonal tensor acts on the physical proxy of the
 // source forms, as in galerkin_star()).
-Real kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy, unsigned A, unsigned B)
+Real metric_kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy, unsigned A, unsigned B)
 {
     const unsigned all = (1u << n) - 1u;
     const Real adet = std::abs(stag::detail::minor_det(J, n, all, all));
@@ -121,7 +123,46 @@ Real kappa(const Real* J, int n, const Real* w, bool tensor, GalerkinProxy proxy
     return w ? k * w[0] : k;
 }
 
-} // namespace
+Real lanczos_lambda_min(Mat S, Vec like)
+{
+    MPI_Comm comm;
+    DECLIB_PETSC(PetscObjectGetComm(reinterpret_cast<PetscObject>(S), &comm));
+    KSP ksp;
+    PC pc;
+    DECLIB_PETSC(KSPCreate(comm, &ksp));
+    DECLIB_PETSC(KSPSetOperators(ksp, S, S));
+    DECLIB_PETSC(KSPSetType(ksp, KSPCG));
+    DECLIB_PETSC(KSPGetPC(ksp, &pc));
+    DECLIB_PETSC(PCSetType(pc, PCNONE));
+    DECLIB_PETSC(KSPSetComputeEigenvalues(ksp, PETSC_TRUE));
+    DECLIB_PETSC(KSPSetTolerances(ksp, 1e-10, PETSC_DEFAULT, PETSC_DEFAULT, 300));
+    // A deterministic right-hand side with components of every frequency.
+    Vec b, x;
+    DECLIB_PETSC(VecDuplicate(like, &b));
+    DECLIB_PETSC(VecDuplicate(like, &x));
+    PetscInt b0 = 0, b1 = 0;
+    DECLIB_PETSC(VecGetOwnershipRange(b, &b0, &b1));
+    PetscScalar* bv;
+    DECLIB_PETSC(VecGetArray(b, &bv));
+    for (PetscInt i = b0; i < b1; ++i) {
+        const double t = std::sin(12.9898 * static_cast<double>(i) + 1.0) * 43758.5453;
+        bv[i - b0] = static_cast<PetscScalar>(t - std::floor(t) - 0.5);
+    }
+    DECLIB_PETSC(VecRestoreArray(b, &bv));
+    DECLIB_PETSC(KSPSolve(ksp, b, x));
+    KSPConvergedReason reason;
+    DECLIB_PETSC(KSPGetConvergedReason(ksp, &reason));
+    Real lambda = 0;
+    if (reason != KSP_DIVERGED_INDEFINITE_MAT) {
+        PetscReal emax = 0, emin = 0;
+        DECLIB_PETSC(KSPComputeExtremeSingularValues(ksp, &emax, &emin));
+        lambda = emin;
+    }
+    VecDestroy(&b);
+    VecDestroy(&x);
+    KSPDestroy(&ksp);
+    return lambda;
+}
 
 Positivity check_positivity(Mat M)
 {
@@ -156,41 +197,7 @@ Positivity check_positivity(Mat M)
     out.row_sum = worst;
     if (!(worst < 1)) {
         out.estimated = true;
-        KSP ksp;
-        PC pc;
-        DECLIB_PETSC(KSPCreate(comm, &ksp));
-        DECLIB_PETSC(KSPSetOperators(ksp, S, S));
-        DECLIB_PETSC(KSPSetType(ksp, KSPCG));
-        DECLIB_PETSC(KSPGetPC(ksp, &pc));
-        DECLIB_PETSC(PCSetType(pc, PCNONE));
-        DECLIB_PETSC(KSPSetComputeEigenvalues(ksp, PETSC_TRUE));
-        DECLIB_PETSC(KSPSetTolerances(ksp, 1e-10, PETSC_DEFAULT, PETSC_DEFAULT, 300));
-        // A deterministic right-hand side with components of every frequency.
-        Vec b, x;
-        DECLIB_PETSC(VecDuplicate(l, &b));
-        DECLIB_PETSC(VecDuplicate(l, &x));
-        PetscInt b0 = 0, b1 = 0;
-        DECLIB_PETSC(VecGetOwnershipRange(b, &b0, &b1));
-        PetscScalar* bv;
-        DECLIB_PETSC(VecGetArray(b, &bv));
-        for (PetscInt i = b0; i < b1; ++i) {
-            const double t = std::sin(12.9898 * static_cast<double>(i) + 1.0) * 43758.5453;
-            bv[i - b0] = static_cast<PetscScalar>(t - std::floor(t) - 0.5);
-        }
-        DECLIB_PETSC(VecRestoreArray(b, &bv));
-        DECLIB_PETSC(KSPSolve(ksp, b, x));
-        KSPConvergedReason reason;
-        DECLIB_PETSC(KSPGetConvergedReason(ksp, &reason));
-        if (reason == KSP_DIVERGED_INDEFINITE_MAT) {
-            out.lambda_min = 0;
-        } else {
-            PetscReal emax = 0, emin = 0;
-            DECLIB_PETSC(KSPComputeExtremeSingularValues(ksp, &emax, &emin));
-            out.lambda_min = emin;
-        }
-        VecDestroy(&b);
-        VecDestroy(&x);
-        KSPDestroy(&ksp);
+        out.lambda_min = lanczos_lambda_min(S, l);
     }
     VecDestroy(&l);
     VecDestroy(&r);
@@ -397,7 +404,7 @@ Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex sourc
         if (mapped) {
             if (!pts.empty()) mapped->map(pts, x);
         } else {
-            x = pts;
+            x.assign(pts.begin(), pts.end());
         }
         std::vector<Real> w(nm);
         for (std::size_t b = 0; b < nb; ++b) {
@@ -424,7 +431,7 @@ Mat metric_averaged_star(DM xdm, DM ydm, const Geometry& geometry, Complex sourc
         const std::size_t b = static_cast<std::size_t>(e.box);
         const Real* Jb = &J[b * n * n];
         const Real* wb = material ? &mat[b * static_cast<std::size_t>(nmat)] : nullptr;
-        Real v = e.coef * kappa(Jb, n, wb, tensor, proxy, e.A, e.B);
+        Real v = e.coef * metric_kappa(Jb, n, wb, tensor, proxy, e.A, e.B);
         if (e.diag)
             v *= stag::detail::volume_element(Jb, n, e.A) / stag::detail::volume_element(Jb, n, all & ~e.A);
         if (v == 0) continue;

@@ -1,0 +1,7 @@
+# 2D rotation, density, N = 100, CFL 0.400 (1111 SSP-RK3 steps)
+recon                        L1         L2         Linf       min        max       
+weno5/block                  2.090e-01  2.323e-01  6.488e-01  -8.484e-02 1.168e+00 
+weno:5:z:eps=1e-40/block     2.458e-01  2.836e-01  7.918e-01  1.510e-10  9.265e-01 
+teno:5:eps=1e-40/block       2.314e-01  2.820e-01  7.907e-01  -5.968e-09 9.344e-01 
+weno:5:z/block               2.136e-01  2.430e-01  6.708e-01  -5.932e-02 1.127e+00 
+teno:5/block                 2.114e-01  2.372e-01  6.552e-01  -7.410e-02 1.149e+00 

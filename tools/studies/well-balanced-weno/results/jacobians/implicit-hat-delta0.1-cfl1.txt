@@ -1,0 +1,16 @@
+# implicit midpoint over a stored reference, 1D, top-hat perturbation, N = 200, T = 1.00, delta = 1.0e-01, CFL 1.00 (300 steps)
+recon                      ref   jac     iters   max   failed L1/delta    time[s] 
+weno:5:jiang_shu:eps=1e-6  no    Picard  6.42    18    0      3.595e-02   0.76    
+weno:5:jiang_shu:eps=1e-6  no    Newton  2.80    4     0      3.595e-02   0.39    
+weno:5:jiang_shu:eps=1e-6  yes   Picard  5.75    18    0      3.650e-02   0.78    
+weno:5:jiang_shu:eps=1e-6  yes   Newton  2.68    4     0      3.650e-02   0.42    
+weno:5:z:eps=1e-6          no    Picard  5.71    23    0      3.678e-02   0.91    
+weno:5:z:eps=1e-6          no    Newton  2.61    5     0      3.678e-02   0.58    
+weno:5:z:eps=1e-6          yes   Picard  5.05    24    0      3.702e-02   0.94    
+weno:5:z:eps=1e-6          yes   Newton  2.40    5     0      3.702e-02   0.55    
+teno:6:smooth:eps=1e-6     no    Picard  28.03   40    159    6.292e-02   3.72    
+teno:6:smooth:eps=1e-6     no    Newton  7.28    40    21     6.312e-02   1.36    
+teno:6:smooth:eps=1e-6     yes   Picard  27.25   40    155    6.940e-02   3.27    
+teno:6:smooth:eps=1e-6     yes   Newton  5.84    40    11     7.153e-02   0.96    
+weno5                      no    Picard  3.92    13    0      3.683e-02   0.40    
+weno5                      yes   Picard  3.97    14    0      3.676e-02   0.42    

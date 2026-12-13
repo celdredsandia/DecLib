@@ -1,0 +1,1035 @@
+/**
+ * @file trisk.hpp
+ * @brief TRiSK operators on two-dimensional structured grids: R, W, Q,
+ *        Phi, the kinetic energy, the mass flux with its depth upwinding,
+ *        and the wall closure of GridMapping::twisted_on_primal().
+ *
+ * The operators of the TRiSK scheme (Thuburn et al. 2009, Ringler et al.
+ * 2010) in the notation of Eldred and Bauer (arXiv:2210.07476): the mass
+ * \f$\tilde h\f$ is a twisted 2-form, the velocity \f$u\f$ a straight 1-form
+ * (circulations), the mass flux \f$\tilde F\f$ a twisted 1-form and the
+ * absolute vorticity \f$\eta = du + f\f$ a straight 2-form. Write \f$S_k\f$
+ * for the cells that host straight \f$k\f$-forms and \f$T_k\f$ for those
+ * that host twisted ones (GridMapping): with GridMapping::straight_on_primal()
+ * \f$S\f$ is the primal complex and \f$T\f$ the dual one, with
+ * GridMapping::twisted_on_primal() the other way round. Both are supported,
+ * on periodic and bounded axes (walls), rectilinear and mapped geometries.
+ */
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <petscmat.h>
+#include <petscvec.h>
+
+#include "declib/core/types.hpp"
+#include "declib/forms/boundary_condition.hpp"
+#include "declib/forms/form.hpp"
+#include "declib/forms/form_space.hpp"
+#include "declib/operators/bilinear_operator.hpp"
+#include "declib/operators/linear_operator.hpp"
+#include "declib/operators/nonlinear_operator.hpp"
+
+namespace declib {
+
+namespace detail {
+class TriskPhiCore;
+struct KineticTerms;
+class TriskQCore;
+class MassFluxRatioCore;
+class MassFluxRatioCache;
+class TriskWallClosureCore;
+class TriskOpenBoundaryCore;
+} // namespace detail
+
+/**
+ * @brief Weights of the TRiSK maps R and W.
+ *
+ * Both read the *kites*, the intersections \f$|c \cap \tilde c|\f$ of a
+ * primal 2-cell and a dual 2-cell (a quarter of a primal cell on a
+ * rectilinear grid with dual vertices at the cell centres).
+ */
+enum class TriskWeights {
+    /// Every kite counts as 1: \f$R = 1/[\text{corners}]\f$ (1/4 on interior
+    /// cells), the operators \f$\tilde 1 \wedge\f$ of WhitneyCup.
+    Combinatorial,
+    /// Kite areas: \f$R_{c, \tilde c} = |c \cap \tilde c| / |\tilde c|\f$
+    /// (the default). Equal to Combinatorial with
+    /// GridMapping::twisted_on_primal() where the dual vertices sit at the
+    /// cell centres; they differ on stretched, dual-uniform and shifted
+    /// layouts and on mapped geometries.
+    Metric
+};
+
+/**
+ * @brief The kinetic energy of the TRiSK scheme: the weights
+ *        \f$\phi_{\tilde c, e}\f$ of the product Phi, and the variants
+ *        that control the Hollingsworth instability.
+ *
+ * Combinatorial, Metric and Blended are weights of Phi, so that
+ * \f$\tilde K = \tfrac12 \mathrm{Phi}(u, \star u)\f$. Hollingsworth and
+ * Custom are sums of such energies of linear maps of the velocity,
+ * \f$\tilde K = \sum_k w_k\, \tfrac12 \mathrm{Phi}(A_k u, \star A_k u)\f$
+ * with the combinatorial Phi (PhiOptions); KineticEnergy and MassFlux
+ * accept every scheme, TriskPhi the first three.
+ */
+enum class PhiScheme {
+    /// \f$\phi = 1/2\f$ (1 on a wall edge with GridMapping::twisted_on_primal(),
+    /// which lies in one twisted cell): the AdjointCup product of a straight
+    /// and a twisted 1-form, the default.
+    Combinatorial,
+    /// The share of the diamond of edge \f$e\f$ (the quadrilateral through
+    /// its two vertices and the two cell centres next to it) inside each
+    /// twisted cell, from the kite areas: each half kite next to \f$e\f$
+    /// counts.
+    Metric,
+    /// Gassmann's blended kinetic energy (Mon. Wea. Rev. 2013; also MPAS):
+    /// \f$\tilde K = \alpha \tilde K_{\mathrm{cell}} + (1 - \alpha) \hat R K_{\mathrm{vertex}}\f$,
+    /// \f$\alpha\f$ = PhiOptions::blend. \f$K_{\mathrm{vertex}}\f$ is the
+    /// kinetic energy of the straight 2-cells (combinatorial weights 1/2
+    /// over the straight 2-cells of each edge) and \f$\hat R\f$ spreads it
+    /// over the twisted 2-cells by area, \f$\hat R_{\tilde c, v} = |v \cap \tilde c| / |v|\f$
+    /// (the kites). Still a Phi: its weights sum to 1 over each edge, so
+    /// \f$\sum \tilde K = \tfrac12 \langle u, \star u\rangle\f$.
+    Blended,
+    /// The modified kinetic energy of Hollingsworth, Kållberg, Renner and
+    /// Burridge (Q. J. R. Meteorol. Soc. 109, 1983) with the combinatorial
+    /// Phi: \f$\tilde K = (1 - \beta) \tilde K(u) + \beta \tilde K(\bar u)\f$,
+    /// \f$\beta\f$ = PhiOptions::cross_weight, where \f$\bar u_e\f$
+    /// averages the two edges parallel to \f$e\f$ one row away on either
+    /// side across the flow
+    /// (\f$\bar u_e = (\sqrt{\sigma_+} u_+ + \sqrt{\sigma_-} u_-) / (2\sqrt{\sigma_e})\f$
+    /// with \f$\sigma\f$ the diagonal star; a missing neighbour at a wall
+    /// is replaced by \f$e\f$ itself). HKRB (and NEMO's `dynkeg`) use
+    /// \f$\beta = 1/3\f$, matched to the vorticity averaging of the
+    /// energy-enstrophy (EEN) scheme; \f$\beta = 1/4\f$, the default,
+    /// matches the energy-conserving TriskQ (whose vorticity averaging
+    /// across the flow has the symbol \f$\tfrac34 + \tfrac14 \cos k\Delta\f$)
+    /// and makes the height-coordinate equations linearized about a
+    /// uniform flow neutrally stable. Needs the diagonal Hodge star. Its
+    /// energy norm is not \f$\tfrac12 \langle u, \star u\rangle\f$: on a
+    /// uniform grid the sum carries the cross terms \f$u_{j-1} u_{j+1}\f$
+    /// (symbol \f$1 - \beta + \beta \cos^2 k\Delta\f$).
+    Hollingsworth,
+    /// User terms \f$\sum_k w_k \tilde K(A_k u)\f$ (PhiOptions::terms), with
+    /// the combinatorial Phi.
+    Custom
+};
+
+/**
+ * @brief One term \f$w\, \tilde K(A u)\f$ of a PhiScheme::Custom kinetic energy.
+ */
+struct KineticEnergyTerm {
+    /// The weight \f$w \ge 0\f$.
+    Real weight = 1;
+    /// The linear map \f$A\f$ from straight 1-forms to straight 1-forms;
+    /// null is the identity.
+    OpPtr map;
+};
+
+/**
+ * @brief The kinetic energy scheme with its parameters.
+ *
+ * Converts implicitly from a PhiScheme (with the default parameters).
+ */
+struct PhiOptions {
+    /// The scheme.
+    PhiScheme scheme = PhiScheme::Combinatorial;
+    /// \f$\alpha\f$ of PhiScheme::Blended, in [0, 1] (Gassmann's 3/4 by
+    /// default; MPAS uses 0.625; 1 gives Combinatorial).
+    Real blend = 0.75;
+    /// \f$\beta\f$ of PhiScheme::Hollingsworth, in [0, 1]: 1/4 (stable with
+    /// the energy-conserving TriskQ) by default, 1/3 for HKRB's weights.
+    Real cross_weight = 0.25;
+    /// The terms of PhiScheme::Custom (at least one).
+    std::vector<KineticEnergyTerm> terms;
+
+    PhiOptions() = default;
+    /// @brief The scheme @p s with the default parameters.
+    PhiOptions(PhiScheme s) : scheme(s) {} // NOLINT(google-explicit-constructor)
+};
+
+/**
+ * @brief TRiSK R: twisted 2-forms to straight 2-forms,
+ *        \f$(R \tilde h)_c = \sum_{\tilde c} R_{c, \tilde c} \tilde h_{\tilde c}\f$.
+ *
+ * Each twisted 2-cell \f$\tilde c\f$ spreads its value over the straight
+ * 2-cells \f$c\f$ it overlaps with weights
+ * \f$|c \cap \tilde c| / |\tilde c|\f$ (TriskWeights::Metric) or one over
+ * their number (TriskWeights::Combinatorial). With walls, half and quarter
+ * dual cells take part with their own kites. The columns sum to 1, so mass
+ * is kept: \f$\sum_c (R \tilde h)_c = \sum_{\tilde c} \tilde h_{\tilde c}\f$.
+ * Assembled on the host (global COO indices) and applied as a matrix.
+ */
+class TriskR final : public LinearOperator {
+public:
+    /**
+     * @brief R from the twisted 2-forms of @p domain.
+     * @throws TypeError unless @p domain holds scalar twisted 2-forms on a
+     *         two-dimensional structured grid, and for TriskWeights::Metric on
+     *         a mapped geometry with DualPlacement::Barycentric.
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskR> create(SpacePtr domain,
+                                                              TriskWeights weights = TriskWeights::Metric);
+    ~TriskR() override;
+
+    /// @brief Twisted 2-forms.
+    [[nodiscard]] const SpacePtr& domain() const noexcept override { return domain_; }
+    /// @brief Straight 2-forms.
+    [[nodiscard]] const SpacePtr& range() const noexcept override { return range_; }
+    /// @brief The weights it was built with.
+    [[nodiscard]] TriskWeights weights() const noexcept { return weights_; }
+    void apply(const Form& x, Form& y) const override;
+    /// @brief The transpose, matrix-free like the action.
+    void apply_transpose(const Form& y, Form& x) const override;
+    [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    /// @brief `trisk-r`.
+    [[nodiscard]] std::string name() const override { return "trisk-r"; }
+
+private:
+    TriskR(SpacePtr domain, TriskWeights weights);
+    SpacePtr domain_, range_;
+    TriskWeights weights_;
+    Mat mat_ = nullptr;
+};
+
+/**
+ * @brief TRiSK W: twisted 1-forms (fluxes) to straight 1-forms, derived from R.
+ *
+ * The unique operator on the TRiSK stencil (the edges of the two twisted
+ * cells next to an edge) with
+ * - PV compatibility, \f$d_S W \tilde F = R\, d_T \tilde F\f$ on every
+ *   straight 2-cell, half and quarter cells at walls included, so that the
+ *   vorticity tendency of \f$-W\tilde F\f$ is \f$R\f$ of the mass
+ *   tendency \f$-d_T \tilde F\f$;
+ * - antisymmetry in the duality pairing,
+ *   \f$\langle W \tilde F, \tilde G\rangle = -\langle W \tilde G, \tilde F\rangle\f$,
+ *   so that it does no work.
+ *
+ * Built cell by cell with the rule of Thuburn et al. (2009): for edges
+ * \f$e, e'\f$ of a twisted cell \f$\tilde c\f$,
+ * \f$|W_{e, e'}| = |1/2 - \sum R_{v, \tilde c}|\f$ over the straight
+ * 2-cells \f$v\f$ passed going counter-clockwise from \f$e\f$ to \f$e'\f$,
+ * with the signs of the incidences and of the pairing. At walls the
+ * straight cells outside the domain count as corners of zero weight.
+ * With TriskWeights::Combinatorial it equals \f$\tilde 1 \wedge\f$ of
+ * WhitneyCup on twisted 1-forms.
+ *
+ * Walls. With GridMapping::straight_on_primal() every edge is dynamic:
+ * the flux through the extended dual boundary edges of closed walls is
+ * zero (natural data, not read) and W is antisymmetric on all edges. With
+ * GridMapping::twisted_on_primal() the primal wall edges carry no flux: W
+ * ignores those columns, and its rows on the dual edges that cross the
+ * walls (where \f$u = 0\f$ is an essential condition) are what PV
+ * compatibility needs at the half dual cells; antisymmetry holds on the
+ * interior edges. W writes nothing on the extended boundary dual edges
+ * (the wall tangential circulation).
+ *
+ * Open boundaries (GridMapping::twisted_on_primal()). The primal wall edges
+ * of the open faces carry flux, and W reads them like interior edges: the
+ * same cell-by-cell rule gives their columns, so W is antisymmetric on the
+ * interior and open edges together, and its rows on the closed wall edges
+ * of a corner cell read the open edges of that cell. The interior weights
+ * do not change. The rows that PV compatibility needs on the extended
+ * boundary dual edges (\f$\pm 1/2\f$ for each open edge at a boundary
+ * vertex) belong to the tangential circulation and are applied by
+ * TriskWallClosure::wall_circulation_tendency(). With these, PV
+ * compatibility holds on every dual cell, and mass, energy and total
+ * circulation change only by boundary fluxes (see TriskWallClosure).
+ *
+ * Open boundaries (GridMapping::straight_on_primal()). The extended
+ * boundary dual edges of the open faces carry the boundary fluxes as the
+ * natural data of \f$\tilde F\f$ (one slot per boundary vertex and open
+ * face), and W reads them on the wall edges of each face at the vertex
+ * with the weights of TriskOpenBoundary. The action includes them (an
+ * affine lift); assemble() holds the interior weights, which do not
+ * change. PV compatibility then holds with the slot fluxes.
+ */
+class TriskW final : public LinearOperator {
+public:
+    /**
+     * @brief W from the twisted 1-forms of @p domain, with the R of @p weights.
+     * @param open The open faces (BoundaryRegion::face() or
+     *        BoundaryRegion::all()), whose wall edges carry flux.
+     * @throws TypeError as TriskR::create(); for open faces on a periodic
+     *         axis or given by a label.
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskW> create(SpacePtr domain,
+                                                              TriskWeights weights = TriskWeights::Metric,
+                                                              std::vector<BoundaryRegion> open = {});
+    ~TriskW() override;
+
+    /// @brief Twisted 1-forms.
+    [[nodiscard]] const SpacePtr& domain() const noexcept override { return domain_; }
+    /// @brief Straight 1-forms.
+    [[nodiscard]] const SpacePtr& range() const noexcept override { return range_; }
+    /// @brief The weights of the R it is derived from.
+    [[nodiscard]] TriskWeights weights() const noexcept { return weights_; }
+    /// @brief The open faces.
+    [[nodiscard]] const std::vector<BoundaryRegion>& open() const noexcept { return open_; }
+    void apply(const Form& x, Form& y) const override;
+    /// @brief The transpose, matrix-free like the action.
+    void apply_transpose(const Form& y, Form& x) const override;
+    [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    /// @brief `trisk-w`.
+    [[nodiscard]] std::string name() const override { return "trisk-w"; }
+
+private:
+    TriskW(SpacePtr domain, TriskWeights weights, std::vector<BoundaryRegion> open);
+    SpacePtr domain_, range_;
+    TriskWeights weights_;
+    std::vector<BoundaryRegion> open_;
+    Mat mat_ = nullptr;
+    // straight_on_primal with open faces: the slot columns (local indices).
+    std::vector<int> slot_row_, slot_col_;
+    std::vector<Real> slot_w_;
+    bool slots_ = false;
+};
+
+/**
+ * @brief The coefficients of the TRiSK PV flux Q on the stencil of W.
+ *
+ * Potential-enstrophy and doubly conserving variants are listed in TODO.md.
+ */
+enum class QScheme {
+    /// \f$Q_{e, e'} = W_{e, e'} (\hat q_e + \hat q_{e'}) / 2\f$: antisymmetric
+    /// in the pairing for every \f$\tilde q\f$, so the Coriolis and vorticity
+    /// term does no work (the default).
+    EnergyConserving,
+    /// \f$Q_{e, e'} = \hat q_e W_{e, e'}\f$: not antisymmetric.
+    Accurate
+};
+
+/**
+ * @brief The pairs of wall edges of Q with GridMapping::straight_on_primal().
+ *
+ * With that mapping the primal edges along a wall carry dynamic velocities,
+ * and the total circulation (the sum of the absolute vorticity) changes by
+ * the Q flux along the walls. Pairs of one wall edge and one interior edge
+ * use the edge value of the interior edge under each rule but Plain;
+ * pairs of two wall edges use the rule below. The edges of one wall loop
+ * are those around the box (both axes bounded) or along one wall of a
+ * channel. Ignored with GridMapping::twisted_on_primal() and on periodic
+ * grids.
+ */
+enum class QWallRule {
+    /// The mean of the boundary data of \f$\tilde q\f$ at the wall-edge
+    /// midpoints (its natural data) on the two edges (the default). The
+    /// total circulation is exact when the boundary data are one constant
+    /// per wall loop; varying data are allowed and make it drift.
+    BoundaryData,
+    /// The mean of the edge values \f$\hat q\f$ over the wall loop: total
+    /// circulation exact for any data, not local along a wall (one
+    /// reduction per evaluation).
+    LoopMean,
+    /// The plain coefficients everywhere: no wall rule, total circulation
+    /// not conserved.
+    Plain
+};
+
+/**
+ * @brief How the edge values \f$\hat q_e\f$ of Q come from \f$\tilde q\f$.
+ *
+ * \f$\tilde q\f$ lives on the cells \f$T_0\f$ paired with the straight
+ * 2-cells. The twisted edge \f$\tilde e\f$ that crosses edge \f$e\f$ joins
+ * two of them (its ends); its direction is called \f$b\f$ below.
+ */
+enum class QEdgeReconstruction {
+    /// The mean of \f$\tilde q\f$ at the two ends of \f$\tilde e\f$
+    /// (the default). With GridMapping::straight_on_primal() a wall edge
+    /// takes the value of its interior cell.
+    Centered,
+    /// The anticipated potential vorticity method (Sadourny and Basdevant
+    /// 1985, as in Ringler et al. 2010): \f$\hat q_e = \bar q_e - \tau\,
+    /// (v_e \partial_b \tilde q + w_e \partial_e \tilde q)\f$ with
+    /// \f$\tau = c |e| / \sqrt{v_e^2 + w_e^2}\f$ (Chen, Gunzburger and Ringler
+    /// 2011). \f$w_e = u_e / |e|\f$ is the velocity along \f$e\f$ and
+    /// \f$v_e = \pm (W \star u)_e / |e|\f$ the TRiSK velocity along
+    /// \f$b\f$; \f$\partial_b \tilde q\f$ is the difference across
+    /// \f$\tilde e\f$ over its length (the boundary data at a wall-edge
+    /// midpoint close a half edge), \f$\partial_e \tilde q\f$ the difference
+    /// of \f$\tilde q\f$ averaged to the two ends of \f$e\f$ over \f$|e|\f$
+    /// (from the cells around an interior vertex, and from the boundary data
+    /// of the wall edges at a wall vertex with GridMapping::straight_on_primal();
+    /// left out where an end of \f$e\f$ lies outside the domain). The sign
+    /// of \f$v_e\f$ follows from the orientations of the edges and of the
+    /// star. Exact for linear \f$\tilde q\f$ and a uniform flow. Linear in
+    /// \f$\tilde q\f$ for a given velocity; constants are kept. On
+    /// non-orthogonal maps \f$b\f$ and \f$e\f$ are not perpendicular and
+    /// the two terms are the along-direction parts only.
+    Apvm,
+    /// One-dimensional WENO face reconstruction (Jiang and Shu, order 3 or
+    /// 5) of \f$\tilde q\f$ to the edge along the line of cells through
+    /// the ends of \f$\tilde e\f$, upwinded by the sign of \f$v_e\f$. With
+    /// GridMapping::straight_on_primal() the boundary data at a wall-edge
+    /// midpoint are the last point of a line, and wall edges take the value
+    /// of their interior cell. Where a line is too short the order drops to
+    /// 3, then to Centered. Keeps constants; not linear in \f$\tilde q\f$.
+    Weno
+};
+
+/// @brief Options of TriskQ.
+struct TriskQOptions {
+    /// The coefficients.
+    QScheme scheme = QScheme::EnergyConserving;
+    /// The rule for pairs of wall edges.
+    QWallRule wall_rule = QWallRule::BoundaryData;
+    /// The edge values of \f$\tilde q\f$.
+    QEdgeReconstruction edge = QEdgeReconstruction::Centered;
+    /// The weights of the W that Q is built on.
+    TriskWeights weights = TriskWeights::Metric;
+    /// The velocity \f$u\f$ (straight 1-form) that QEdgeReconstruction::Apvm
+    /// and QEdgeReconstruction::Weno read, held by reference: it must
+    /// outlive the operator, and updating it updates Q.
+    const Form* velocity = nullptr;
+    /// The Hodge star from straight to twisted 1-forms in \f$v_e\f$; null
+    /// means `HodgeStar::create()` of the straight 1-forms.
+    OpPtr star;
+    /// The constant \f$c\f$ of the APVM time scale.
+    Real apvm_c = 0.5;
+    /// The WENO order, 3 or 5.
+    int weno_order = 5;
+    /// The \f$\epsilon\f$ of the WENO smoothness weights.
+    Real weno_epsilon = 1e-6;
+    /// The open faces: Q is built on the W of TriskW::create() with these
+    /// faces. With GridMapping::twisted_on_primal() the fluxes through their
+    /// wall edges enter like interior fluxes, with the same coefficients.
+    /// With GridMapping::straight_on_primal() the action reads the slot
+    /// fluxes (the natural data of \f$\tilde F\f$) with the boundary data
+    /// of \f$\tilde q\f$ at the midpoint of the row's wall edge as the
+    /// coefficient (see TriskOpenBoundary); matrices hold the rest.
+    std::vector<BoundaryRegion> open;
+};
+
+/**
+ * @brief The TRiSK PV flux \f$Q(\tilde q) \tilde F\f$, a straight 1-form,
+ *        of the potential vorticity \f$\tilde q\f$ (twisted 0-form) and a
+ *        flux \f$\tilde F\f$ (twisted 1-form).
+ *
+ * \f$(Q(\tilde q) \tilde F)_e = \sum_{e'} W_{e, e'}\, c_{e, e'}\, \tilde F_{e'}\f$
+ * on the stencil of TriskW, with the coefficients \f$c\f$ of QScheme from
+ * the edge values \f$\hat q\f$ of QEdgeReconstruction and the wall rule
+ * of QWallRule. A uniform \f$\tilde q = 1\f$ (with boundary data 1) gives
+ * \f$Q = W\f$, so PV compatibility carries over. In the shallow water
+ * equations \f$u_t = -Q(\tilde q) \tilde F - d(\ldots)\f$.
+ *
+ * - QScheme::EnergyConserving is antisymmetric in the pairing for every
+ *   \f$\tilde q\f$ and every edge reconstruction, wall rules included.
+ * - With GridMapping::straight_on_primal() and walls, the total
+ *   circulation \f$\sum_c (d_S Q \tilde F)_c\f$ is zero under
+ *   QWallRule::BoundaryData (boundary data constant on each wall loop) and
+ *   QWallRule::LoopMean.
+ *
+ * Linear in \f$\tilde F\f$ (fix_left() is an assembled matrix, rebuilt
+ * when \f$\tilde q\f$ or the velocity change). Linear in \f$\tilde q\f$
+ * for Centered and Apvm, where fix_right() is exact and reads the boundary
+ * data of its argument; with Weno, linearization() freezes the WENO weights.
+ * The derivative in the velocity is not part of the bilinear structure:
+ * velocity_derivative() gives it for Apvm.
+ */
+class TriskQ final : public BilinearOperator {
+public:
+    /**
+     * @brief Q for the twisted 1-forms (fluxes) of @p fluxes.
+     * @throws TypeError unless @p fluxes holds scalar twisted 1-forms on a
+     *         two-dimensional structured grid; as TriskR::create() for
+     *         TriskWeights::Metric; without a velocity for Apvm and Weno, for
+     *         a velocity or star of other spaces, for a WENO order other than
+     *         3 and 5, and for Weno when the grid's stencil width is below 2
+     *         (order 3) or 3 (order 5).
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskQ> create(SpacePtr fluxes, const TriskQOptions& options = {});
+    ~TriskQ() override;
+
+    /// @brief Twisted 0-forms (the potential vorticity).
+    [[nodiscard]] const SpacePtr& left() const noexcept override;
+    /// @brief Twisted 1-forms (the flux).
+    [[nodiscard]] const SpacePtr& right() const noexcept override;
+    /// @brief Straight 1-forms.
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
+    /// @brief The options it was built with.
+    [[nodiscard]] const TriskQOptions& options() const noexcept;
+    void apply(const Form& a, const Form& b, Form& c) const override;
+    /// @brief \f$\tilde F \mapsto Q(\tilde q) \tilde F\f$, an assembled matrix.
+    [[nodiscard]] OpPtr fix_left(const Form& a) const override;
+    /// @brief \f$\tilde q \mapsto Q(\tilde q) \tilde F\f$. @throws TypeError for Weno (use linearization()).
+    [[nodiscard]] OpPtr fix_right(const Form& b) const override;
+    /// @brief False for Weno.
+    [[nodiscard]] bool is_linear_in_left() const noexcept override;
+    /**
+     * @brief \f$\tilde p \mapsto Q(\tilde p) \tilde F\f$ with the WENO
+     *        weights and upwind sides frozen at @p q: fix_right() for
+     *        Centered and Apvm.
+     *
+     * Applied to @p q itself it gives `apply(q, F)`. Holds both forms by
+     * reference.
+     */
+    [[nodiscard]] OpPtr linearization(const Form& q, const Form& F) const;
+    /// @brief linearization(a, b).
+    [[nodiscard]] OpPtr approximate_jacobian_left(const Form& a, const Form& b) const override;
+    /// @brief True: every edge reconstruction has linearization().
+    [[nodiscard]] bool has_approximate_jacobian_left() const noexcept override { return true; }
+    /**
+     * @brief The derivative of \f$Q(\tilde q) \tilde F\f$ in the velocity,
+     *        \f$\delta u \mapsto \partial_u (Q(\tilde q) \tilde F)\, \delta u\f$,
+     *        at the current velocity, or null where it is zero: Centered does
+     *        not read the velocity, and Weno reads only its sign.
+     *
+     * For Apvm it is exact away from edges where \f$v_e = w_e = 0\f$ (taken
+     * as zero there). Holds both forms and the velocity by reference.
+     */
+    [[nodiscard]] OpPtr velocity_derivative(const Form& q, const Form& F) const;
+    /**
+     * @brief The edge values \f$\hat q\f$ of @p q, one per edge, written in
+     *        the layout of the straight 1-forms (range()).
+     */
+    void edge_values(const Form& q, Form& qe) const;
+    /// @brief `trisk-q`.
+    [[nodiscard]] std::string name() const override { return "trisk-q"; }
+
+private:
+    explicit TriskQ(std::shared_ptr<const detail::TriskQCore> core);
+    std::shared_ptr<const detail::TriskQCore> core_;
+};
+
+/**
+ * @brief The TRiSK kinetic energy product Phi of a straight and a twisted
+ *        1-form, a twisted 2-form:
+ *        \f$\mathrm{Phi}(u, \tilde y)_{\tilde c} = \sum_e \phi_{\tilde c, e}\, s_e\, u_e \tilde y_e\f$.
+ *
+ * \f$s_e\f$ are the signs of the TopologicalPairing, so that
+ * \f$s_e u_e \tilde y_e\f$ is the pairing on edge \f$e\f$. The weights of
+ * each edge sum to 1 over the twisted cells, hence
+ * \f$\sum_{\tilde c} \mathrm{Phi}(u, \tilde y)_{\tilde c} = \langle u, \tilde y\rangle\f$
+ * exactly. With PhiScheme::Combinatorial it equals the AdjointCup product
+ * (symmetrized variant) on periodic grids. Bilinear; the fixed-argument
+ * operators have matrix-free transposes.
+ */
+class TriskPhi final : public BilinearOperator {
+public:
+    /**
+     * @brief Phi for the straight 1-forms of @p left.
+     * @throws TypeError unless @p left holds scalar straight 1-forms on a
+     *         two-dimensional structured grid; as TriskR::create() for
+     *         PhiScheme::Metric and PhiScheme::Blended; for
+     *         PhiScheme::Hollingsworth and PhiScheme::Custom (sums of energies
+     *         of mapped velocities, not one product: use KineticEnergy and
+     *         MassFlux), and for a blend outside [0, 1].
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskPhi> create(SpacePtr left,
+                                                                const PhiOptions& scheme = PhiScheme::Combinatorial);
+    ~TriskPhi() override;
+
+    /// @brief Straight 1-forms.
+    [[nodiscard]] const SpacePtr& left() const noexcept override;
+    /// @brief Twisted 1-forms.
+    [[nodiscard]] const SpacePtr& right() const noexcept override;
+    /// @brief Twisted 2-forms.
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
+    /// @brief The weights.
+    [[nodiscard]] PhiScheme scheme() const noexcept;
+    void apply(const Form& a, const Form& b, Form& c) const override;
+    [[nodiscard]] OpPtr fix_left(const Form& a) const override;
+    [[nodiscard]] OpPtr fix_right(const Form& b) const override;
+    /// @brief `trisk-phi`.
+    [[nodiscard]] std::string name() const override { return "trisk-phi"; }
+
+private:
+    explicit TriskPhi(std::shared_ptr<const detail::TriskPhiCore> core);
+    std::shared_ptr<const detail::TriskPhiCore> core_;
+};
+
+/**
+ * @brief The TRiSK kinetic energy \f$\tilde K = \tfrac12 \mathrm{Phi}(u, \star u)\f$,
+ *        a twisted 2-form, of a straight 1-form \f$u\f$.
+ *
+ * With the diagonal Hodge star \f$\tilde K \ge 0\f$ cell by cell, and
+ * \f$\sum_{\tilde c} \tilde K_{\tilde c} = \tfrac12 \langle u, \star u\rangle\f$
+ * exactly (not for PhiScheme::Hollingsworth, whose energy norm smooths
+ * across the flow). The Jacobian is exact,
+ * \f$J v = \tfrac12 \mathrm{Phi}(v, \star u) + \tfrac12 \mathrm{Phi}(u, \star v)\f$,
+ * with a matrix-free transpose; for PhiScheme::Hollingsworth and
+ * PhiScheme::Custom, \f$\tilde K = \sum_k w_k \tilde K_0(A_k u)\f$ and
+ * \f$J = \sum_k w_k J_0(A_k u) A_k\f$. The energy of the shallow water equations
+ * is \f$\sum_{\tilde c} (\tilde h_{\tilde c} / |\tilde c|)\, \tilde K_{\tilde c}\f$
+ * plus the potential energy; its derivative in \f$u\f$ is MassFlux.
+ */
+class KineticEnergy final : public NonlinearOperator {
+public:
+    /**
+     * @brief The kinetic energy of the straight 1-forms of @p domain.
+     * @param star A Hodge star from @p domain to the twisted 1-forms; null
+     *        means `HodgeStar::create(domain)`.
+     * @throws TypeError unless @p domain holds scalar straight 1-forms on a
+     *         two-dimensional structured grid; as TriskR::create() for
+     *         PhiScheme::Metric and PhiScheme::Blended; for a @p star with
+     *         other spaces; for PhiScheme::Hollingsworth with a star that is
+     *         not diagonal; for PhiScheme::Custom without terms, with a
+     *         negative weight or a map that is not from and to the straight
+     *         1-forms, and for a blend or cross weight outside [0, 1].
+     */
+    [[nodiscard]] static std::shared_ptr<const KineticEnergy>
+    create(SpacePtr domain, const PhiOptions& scheme = PhiScheme::Combinatorial, OpPtr star = nullptr);
+
+    /// @brief Straight 1-forms.
+    [[nodiscard]] const SpacePtr& domain() const noexcept override;
+    /// @brief Twisted 2-forms.
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
+    /// @brief The Hodge star it uses.
+    [[nodiscard]] const OpPtr& star() const noexcept { return star_; }
+    /// @brief The scheme.
+    [[nodiscard]] PhiScheme scheme() const noexcept;
+    void apply(const Form& x, Form& y) const override;
+    [[nodiscard]] OpPtr jacobian(const Form& x) const override;
+    void apply_jacobian(const Form& x, const Form& v, Form& y) const override;
+    void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const override;
+    /// @brief `kinetic-energy`.
+    [[nodiscard]] std::string name() const override { return "kinetic-energy"; }
+
+private:
+    KineticEnergy(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
+                  std::shared_ptr<const detail::KineticTerms> terms);
+    std::shared_ptr<const detail::TriskPhiCore> core_;
+    OpPtr star_;
+    std::shared_ptr<const detail::KineticTerms> terms_; // null: one term, the identity
+};
+
+/**
+ * @brief The TRiSK mass flux
+ *        \f$\tilde F = \tfrac12 \left(h_e \odot \star u + \star^\sharp (h_e \odot u)\right)\f$,
+ *        a twisted 1-form, of the mass \f$\tilde h\f$ (twisted 2-form) and
+ *        the velocity \f$u\f$ (straight 1-form).
+ *
+ * \f$h_e = \sum_{\tilde c} \phi_{\tilde c, e}\, \tilde h_{\tilde c} / |\tilde c|\f$
+ * is the edge depth of Phi (edge_depth()) and
+ * \f$\star^\sharp = S \star^T S\f$ with \f$S\f$ the pairing signs, so that
+ * \f$\tilde F\f$ is the derivative of the kinetic energy in \f$u\f$:
+ * \f$\tfrac{d}{d\epsilon} \sum_{\tilde c} (\tilde h_{\tilde c}/|\tilde c|)\,
+ * \tilde K(u + \epsilon v)_{\tilde c} = \langle v, \tilde F\rangle\f$
+ * exactly, for every Hodge star. For the diagonal star
+ * \f$\tilde F = h_e \odot \star u\f$, and a constant depth \f$h_0\f$ gives
+ * \f$h_0 \star u\f$. For PhiScheme::Hollingsworth and PhiScheme::Custom
+ * \f$\tilde F = \sum_k w_k A_k^\dagger \tilde F_0(\tilde h, A_k u)\f$
+ * (\f$A_k^\dagger\f$ the pairing adjoint), still exactly the derivative of
+ * the kinetic energy. Bilinear (linear in each argument); the
+ * fixed-argument operators have matrix-free transposes.
+ */
+class MassFlux final : public BilinearOperator {
+public:
+    /**
+     * @brief The mass flux for the straight 1-forms (velocities) of @p velocity.
+     * @param star As in KineticEnergy::create().
+     * @throws TypeError as KineticEnergy::create().
+     */
+    [[nodiscard]] static std::shared_ptr<const MassFlux>
+    create(SpacePtr velocity, const PhiOptions& scheme = PhiScheme::Combinatorial, OpPtr star = nullptr);
+
+    /// @brief Twisted 2-forms (the mass).
+    [[nodiscard]] const SpacePtr& left() const noexcept override;
+    /// @brief Straight 1-forms (the velocity).
+    [[nodiscard]] const SpacePtr& right() const noexcept override;
+    /// @brief Twisted 1-forms (the flux).
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
+    /// @brief The Hodge star it uses.
+    [[nodiscard]] const OpPtr& star() const noexcept { return star_; }
+    /// @brief The scheme.
+    [[nodiscard]] PhiScheme scheme() const noexcept;
+    void apply(const Form& a, const Form& b, Form& c) const override;
+    [[nodiscard]] OpPtr fix_left(const Form& a) const override;
+    [[nodiscard]] OpPtr fix_right(const Form& b) const override;
+    /**
+     * @brief The edge depth \f$h_e\f$ of @p h, one value per edge, written
+     *        in the layout of the twisted 1-forms (range()): that of the
+     *        Phi weights (the combinatorial ones for PhiScheme::Hollingsworth
+     *        and PhiScheme::Custom).
+     */
+    void edge_depth(const Form& h, Form& he) const;
+    /// @brief `mass-flux`.
+    [[nodiscard]] std::string name() const override { return "mass-flux"; }
+
+private:
+    MassFlux(std::shared_ptr<const detail::TriskPhiCore> core, OpPtr star,
+             std::shared_ptr<const detail::KineticTerms> terms);
+    std::shared_ptr<const detail::TriskPhiCore> core_;
+    OpPtr star_;
+    std::shared_ptr<const detail::KineticTerms> terms_; // null: one term, the identity
+    std::shared_ptr<const MassFlux> base_;              // the one-term flux, when terms_ is set
+};
+
+/**
+ * @brief How MassFluxRatio reconstructs the depth \f$\hat h_e\f$ at a twisted edge.
+ */
+enum class DepthReconstruction {
+    /// \f$r = 1\f$: the unmodified mass flux (the default).
+    Centered,
+    /// The density of the twisted 2-cell upwind of the edge (first order).
+    Upwind,
+    /// Jiang-Shu WENO (order 3 or 5) of the densities along the line of
+    /// twisted 2-cells across the edge, upwinded by the sign of the flux.
+    Weno
+};
+
+/// @brief Options of MassFluxRatio.
+struct MassFluxRatioOptions {
+    /// The reconstruction of \f$\hat h_e\f$.
+    DepthReconstruction reconstruction = DepthReconstruction::Centered;
+    /// The Phi whose edge depth \f$h_e\f$ is the denominator (that of the MassFlux in use).
+    PhiOptions phi = PhiScheme::Combinatorial;
+    /// The WENO order, 3 or 5.
+    int weno_order = 5;
+    /// The \f$\epsilon\f$ of the WENO smoothness weights.
+    Real weno_epsilon = 1e-6;
+    /// The open faces (GridMapping::twisted_on_primal()): Q is built on
+    /// the W of TriskW::create() with these faces, so the fluxes through
+    /// their wall edges enter like interior fluxes, with the same
+    /// coefficients.
+    std::vector<BoundaryRegion> open;
+};
+
+/**
+ * @brief The depth upwinding of the TRiSK mass flux: the diagonal map
+ *        \f$\tilde G \mapsto r \odot \tilde G\f$ on twisted 1-forms, with
+ *        \f$r_e = \hat h_e / h_e\f$ frozen at a mass \f$\tilde h\f$ and a
+ *        flux \f$\tilde F\f$.
+ *
+ * The DEC form of the depth part of the energy-conserving upwinding of
+ * Wimmer, Cotter and Bauer (J. Comput. Phys. 401, 2020):
+ * \f[
+ *   \partial_t \tilde h = -\tilde d (r \odot \tilde F), \qquad
+ *   \partial_t u = -Q(\tilde q) \tilde F - r \odot d B .
+ * \f]
+ * \f$\hat h_e\f$ is the density \f$\tilde h_{\tilde c} / |\tilde c|\f$
+ * reconstructed at the twisted edge \f$e\f$ (DepthReconstruction) on the
+ * side the flux comes from (the twisted 2-cell with incidence \f$+1\f$ when
+ * \f$\tilde F_e \ge 0\f$), and \f$h_e\f$ the edge depth of Phi (MassFlux::edge_depth()).
+ * pairing_adjoint() is the same diagonal map on straight 1-forms, the
+ * factor of the gradient term, so the two use the same \f$r\f$ and the
+ * energy stays exact for every reconstruction:
+ * \f$\langle r \odot \tilde F, dB\rangle\f$ appears in both tendencies with
+ * opposite signs. Mass stays exact; PV compatibility holds only for
+ * \f$r = 1\f$.
+ *
+ * Walls: \f$r = 1\f$ on edges whose stencil reaches a twisted 2-cell cut by
+ * a wall (the half and quarter dual cells of GridMapping::straight_on_primal(),
+ * whose densities sit off their centres) or runs out of cells; WENO5 first
+ * falls back to WENO3. In particular \f$r = 1\f$ on the edges next to the
+ * walls, so the Kelvin rules (QWallRule, TriskWallClosure) keep the total
+ * circulation exact for every reconstruction.
+ *
+ * Holds \f$\tilde h\f$ and \f$\tilde F\f$ by reference; \f$r\f$ is
+ * recomputed when either changes. \f$r\f$ depends on \f$\tilde F\f$ only
+ * through its signs (zero derivative away from \f$\tilde F_e = 0\f$);
+ * mass_derivative() is its derivative in \f$\tilde h\f$.
+ */
+class MassFluxRatio final : public LinearOperator {
+public:
+    /**
+     * @brief The ratio at the mass @p h (twisted 2-form) and the flux @p F (twisted 1-form).
+     * @throws TypeError unless @p h and @p F are scalar twisted 2- and 1-forms
+     *         of one two-dimensional structured grid; as TriskR::create() for
+     *         PhiScheme::Metric; for a WENO order other than 3 and 5, and for
+     *         Weno when the grid's stencil width is below 2 (order 3) or 3 (order 5).
+     */
+    [[nodiscard]] static std::shared_ptr<const MassFluxRatio> create(const Form& h, const Form& F,
+                                                                     const MassFluxRatioOptions& options = {});
+    ~MassFluxRatio() override;
+
+    /// @brief Twisted 1-forms.
+    [[nodiscard]] const SpacePtr& domain() const noexcept override;
+    /// @brief Twisted 1-forms.
+    [[nodiscard]] const SpacePtr& range() const noexcept override;
+    /// @brief The options it was built with.
+    [[nodiscard]] const MassFluxRatioOptions& options() const noexcept;
+    void apply(const Form& x, Form& y) const override;
+    /// @brief The same diagonal map.
+    void apply_transpose(const Form& y, Form& x) const override;
+    [[nodiscard]] Mat assemble(MatType type = MATAIJKOKKOS) const override;
+    /// @brief \f$\tilde G \mapsto r \odot \tilde G\f$ on straight 1-forms (the gradient factor).
+    [[nodiscard]] OpPtr pairing_adjoint() const override;
+    [[nodiscard]] bool is_diagonal() const noexcept override { return true; }
+    /// @brief \f$r\f$ at the current \f$\tilde h, \tilde F\f$, written into @p r (twisted 1-form layout).
+    void ratio(Form& r) const;
+    /**
+     * @brief \f$\delta \tilde h \mapsto (\partial_{\tilde h} r\, \delta \tilde h) \odot \tilde G\f$,
+     *        twisted 2-forms to twisted 1-forms, with the upwind sides and
+     *        WENO weights frozen: exact for Centered (zero) and Upwind.
+     *
+     * Holds @p G by reference; matrix-free, with a matrix-free transpose.
+     */
+    [[nodiscard]] OpPtr mass_derivative(const Form& G) const;
+    /// @brief `mass-flux-ratio`.
+    [[nodiscard]] std::string name() const override { return "mass-flux-ratio"; }
+
+protected:
+    [[nodiscard]] PetscObjectState cache_key() const override;
+
+private:
+    MassFluxRatio(std::shared_ptr<const detail::MassFluxRatioCore> core, const Form& h, const Form& F);
+    std::shared_ptr<const detail::MassFluxRatioCore> core_;
+    std::shared_ptr<const detail::MassFluxRatioCache> cache_;
+    const Form* h_;
+    const Form* F_;
+};
+
+/**
+ * @brief The TRiSK wall closure of GridMapping::twisted_on_primal():
+ *        wall Bernoulli values and the wall circulation.
+ *
+ * With that mapping the primal wall edges carry no flux: \f$u = 0\f$ on
+ * the half dual edges that cross the walls is an essential condition.
+ * The tangential circulation \f$u_b\f$ along the walls lives on the
+ * extended boundary dual edges, as the velocity's natural data
+ * (Form::set_boundary_values()), and enters the vorticity \f$du\f$ of the
+ * half and quarter dual cells. The closure (Eldred and Bauer's TRiSK with
+ * walls through the mass points) is
+ * - the wall Bernoulli values \f$B_w\f$ at the wall-edge midpoints (the
+ *   natural data of \f$B\f$), the multipliers of the no-flux condition:
+ *   \f$(Q \tilde F + dB)_e = 0\f$ on every wall-crossing edge;
+ * - \f$\partial_t u_b = -d_\partial B_w\f$ (BoundaryExteriorDerivative of
+ *   \f$B\f$'s boundary values), so \f$\sum u_b\f$ around each wall is constant.
+ *
+ * With \f$u_t = -Q \tilde F - dB\f$ (\f$B\f$ carrying \f$B_w\f$) and this
+ * \f$u_b\f$ tendency, energy, total circulation and PV compatibility
+ * (\f$d u_t = R\, \partial_t \tilde h\f$ on the half and quarter cells)
+ * are exact.
+ *
+ * **Open boundaries.** On the open faces (create()) the half dual edges
+ * that cross the walls carry a prognostic velocity and the primal wall
+ * edges a flux \f$\tilde F_w\f$ (TriskW and TriskQ with the same faces).
+ * There \f$B_w\f$ is boundary data, the port variable: prescribe it with
+ * Form::set_boundary_values() or set_radiation_bernoulli() before
+ * set_wall_bernoulli(), which keeps it. The tangential circulation gains the
+ * PV flux of the open edges: each open edge sends
+ * \f$-q_w F^{out}_w / 2\f$ into the vorticity of the dual cells of its two
+ * ends (the \f$\pm 1/2\f$ rows of W on the extended boundary dual
+ * edges), with \f$F^{out}_w\f$ the outward flux and \f$q_w\f$ the mean of
+ * the inflow data at the two ends where the flux enters, of \f$\tilde q\f$
+ * where it leaves. Then, exactly,
+ * - mass: \f$\partial_t \sum \tilde h = -\sum_w F^{out}_w\f$;
+ * - energy: \f$\partial_t E = -\sum_w B_w F^{out}_w\f$;
+ * - total circulation: \f$\partial_t \sum du = -\sum_w q_w F^{out}_w\f$;
+ * - PV compatibility on every dual cell (with \f$\tilde q \equiv 1\f$ and
+ *   inflow data 1).
+ *
+ * The radiation condition (Flather type) of set_radiation_bernoulli(),
+ * \f$B_w = g H + F^{out}_w / \lambda_w\f$ with
+ * \f$\lambda_w = |w| \sqrt{g H} / g\f$, makes the available energy
+ * \f$E - g H \sum \tilde h\f$ non-increasing:
+ * \f$\partial_t (E - g H M) = -\sum_w (F^{out}_w)^2 / \lambda_w\f$.
+ */
+class TriskWallClosure final {
+public:
+    /**
+     * @brief The closure for the straight 1-forms (velocities) of @p velocity.
+     * @param star The Hodge star of the mass flux (MassFlux::star()), checked
+     *        when given: zero wall-crossing velocities give zero wall flux
+     *        only with a diagonal star.
+     * @param open The open faces (BoundaryRegion::face() or
+     *        BoundaryRegion::all()); the other walls are closed.
+     * @throws TypeError unless @p velocity holds scalar straight 1-forms of a
+     *         two-dimensional structured grid with GridMapping::twisted_on_primal()
+     *         and at least one bounded axis, for a @p star that is not
+     *         diagonal (its rows on the wall edges read interior velocities),
+     *         and for open faces on a periodic axis or given by a label.
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskWallClosure>
+    create(SpacePtr velocity, const OpPtr& star = nullptr, std::vector<BoundaryRegion> open = {});
+    ~TriskWallClosure();
+
+    /// @brief Straight 1-forms (velocities).
+    [[nodiscard]] const SpacePtr& velocity_space() const noexcept;
+    /// @brief Straight 0-forms (the Bernoulli function \f$B\f$).
+    [[nodiscard]] const SpacePtr& bernoulli_space() const noexcept;
+    /// @brief The boundary space of the velocities, where \f$u_b\f$ and its tendency live.
+    [[nodiscard]] const SpacePtr& wall_circulation_space() const noexcept;
+    /// @brief The open faces.
+    [[nodiscard]] const std::vector<BoundaryRegion>& open() const noexcept;
+    /**
+     * @brief Writes \f$B_w\f$ into the natural data of @p B so that
+     *        \f$(Q\tilde F + dB)_e = 0\f$ on the closed wall-crossing edges;
+     *        @p QF is \f$Q(\tilde q)\tilde F\f$ (straight 1-form). Replaces
+     *        the boundary data of @p B on the closed walls and keeps it on
+     *        the open edges (the data there).
+     */
+    void set_wall_bernoulli(const Form& QF, Form& B) const;
+    /**
+     * @brief Writes the radiation (Flather-type) Bernoulli values
+     *        \f$B_w = g H + F^{out}_w / \lambda_w\f$, \f$\lambda_w = |w| \sqrt{g H} / g\f$,
+     *        into the natural data of @p B on the open edges.
+     *
+     * @p F is the flux (twisted 1-form); @p gravity and @p depth are
+     * \f$g\f$ and the external depth \f$H\f$ of the state at rest outside.
+     * An outgoing long wave (\f$F^{out} = \sqrt{g H}\, \eta |w|\f$,
+     * \f$B = g (H + \eta)\f$) leaves without reflection at normal
+     * incidence, and the available energy cannot grow.
+     * @throws TypeError for forms of other types and unless both are positive.
+     */
+    void set_radiation_bernoulli(const Form& F, Real gravity, Real depth, Form& B) const;
+    /// @brief \f$\partial_t u_b = -d_\partial B_w\f$ from the natural data of @p B, written into @p ub_t.
+    void wall_circulation_tendency(const Form& B, Form& ub_t) const;
+    /// @brief As above, returning a new form of wall_circulation_space().
+    [[nodiscard]] Form wall_circulation_tendency(const Form& B) const;
+    /**
+     * @brief \f$\partial_t u_b\f$ with open edges: \f$-d_\partial B_w\f$
+     *        plus the PV flux of the open edges, written into @p ub_t.
+     *
+     * @p q is the potential vorticity (twisted 0-form), @p F the flux and
+     * @p q_in a twisted 0-form whose values at the boundary vertices are the
+     * inflow potential vorticity (the other values are not read). Without
+     * open faces this is wall_circulation_tendency(B, ub_t).
+     */
+    void wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in, Form& ub_t) const;
+    /// @brief As above, returning a new form of wall_circulation_space().
+    [[nodiscard]] Form wall_circulation_tendency(const Form& B, const Form& q, const Form& F, const Form& q_in) const;
+
+private:
+    explicit TriskWallClosure(std::shared_ptr<const detail::TriskWallClosureCore> core);
+    std::shared_ptr<const detail::TriskWallClosureCore> core_;
+};
+
+/**
+ * @brief Open boundaries of the TRiSK shallow water equations with
+ *        GridMapping::straight_on_primal(): the boundary flux slots, the
+ *        boundary Bernoulli value, the inflow potential vorticity and the
+ *        radiation condition.
+ *
+ * With this mapping the depth \f$\tilde h\f$ lives on the dual cells of
+ * the primal vertices and the flux \f$\tilde F\f$ on the dual edges; the
+ * velocities on the primal wall edges are dynamic. A half (or quarter) dual
+ * cell of a boundary vertex \f$v\f$ on an open face \f$f\f$ exchanges mass
+ * through its extended boundary dual edge in \f$f\f$, the *slot*
+ * \f$(v, f)\f$: the natural data of \f$\tilde F\f$
+ * (Form::set_boundary_values() or set_radiation_flux()), one value per
+ * slot, two at a vertex on two open faces. The twisted exterior derivative
+ * reads them, so \f$\tilde h_t = -d \tilde F\f$ needs nothing more, and
+ * TriskW and TriskQ with the same open faces (TriskW::create(),
+ * TriskQOptions::open) read them through the slot columns
+ * \f[ W_{e, (v, f)} = D_T[v, (v, f)]\; R_{c(e), v} / D_S[c(e), e] \f]
+ * on the wall edges \f$e\f$ of \f$f\f$ at \f$v\f$ (\f$c(e)\f$ the cell next
+ * to \f$e\f$): the unique local weights that keep PV compatibility,
+ * \f$d_S W \tilde F = R\, d_T \tilde F\f$ with the slot fluxes. The
+ * interior weights do not change. These columns act on natural data, so
+ * they are part of the action (an affine lift) and not of assembled
+ * matrices. In Q the slot column of row \f$e\f$ takes the boundary data of
+ * \f$\tilde q\f$ at the midpoint of \f$e\f$ as its coefficient
+ * \f$q_e\f$, which set_open_pv() writes (inflow data where the flux enters,
+ * the potential vorticity of the cell next to \f$e\f$ where it leaves).
+ *
+ * With the outward slot fluxes \f$F_b\f$ and
+ * \f$B^*_b = B_v + \sum_e s_e (R_{c(e), v} / D_S[c(e), e])\, q_e \tilde F_e\f$
+ * (\f$s_e\f$ the sign of the topological pairing on \f$e\f$), exactly,
+ * - mass: \f$\partial_t \sum \tilde h = -\sum_b F_b\f$ (outward_flux());
+ * - energy: \f$\partial_t E = -\sum_b B^*_b F_b\f$ (energy_flux());
+ * - total circulation (QWallRule::LoopMean):
+ *   \f$\partial_t \sum d u = -\sum_b \bar q_b F_b\f$ with
+ *   \f$\bar q_b = \sum_e R_{c(e), v}\, q_e\f$ (pv_flux());
+ * - PV compatibility on every primal cell (with \f$\tilde q \equiv 1\f$ and
+ *   boundary data 1).
+ *
+ * The radiation condition (Flather type) of set_radiation_flux(),
+ * \f$F_b = \lambda_b (B^*_b - g H)\f$ with
+ * \f$\lambda_b = |b| \sqrt{g H} / g\f$ (\f$|b|\f$ the length of the slot,
+ * half the wall edges at \f$v\f$ in \f$f\f$), makes the available energy
+ * \f$E - g H \sum \tilde h\f$ non-increasing:
+ * \f$\partial_t (E - g H M) = -\sum_b F_b^2 / \lambda_b\f$.
+ * \f$B^*\f$ reads the boundary data of \f$\tilde q\f$ and set_open_pv()
+ * reads the sign of the slot fluxes, so a time step sets the data of
+ * \f$\tilde q\f$ from a predicted flux (for example the flux of the
+ * previous stage, or set_radiation_flux() with outflow data first); any
+ * data keep the balance laws exact. With GridMapping::twisted_on_primal()
+ * use TriskWallClosure instead.
+ */
+class TriskOpenBoundary final {
+public:
+    /**
+     * @brief The open faces of the fluxes (twisted 1-forms) of @p fluxes.
+     * @param open The open faces (BoundaryRegion::face() or
+     *        BoundaryRegion::all()).
+     * @param weights The weights of the R that W and Q use.
+     * @throws TypeError unless @p fluxes holds scalar twisted 1-forms of a
+     *         two-dimensional structured grid with
+     *         GridMapping::straight_on_primal(), and for open faces on a
+     *         periodic axis or given by a label.
+     */
+    [[nodiscard]] static std::shared_ptr<const TriskOpenBoundary>
+    create(SpacePtr fluxes, std::vector<BoundaryRegion> open, TriskWeights weights = TriskWeights::Metric);
+    ~TriskOpenBoundary();
+
+    /// @brief Twisted 1-forms (fluxes).
+    [[nodiscard]] const SpacePtr& flux_space() const noexcept;
+    /// @brief Twisted 0-forms (potential vorticity).
+    [[nodiscard]] const SpacePtr& pv_space() const noexcept;
+    /// @brief Straight 0-forms (the Bernoulli function).
+    [[nodiscard]] const SpacePtr& bernoulli_space() const noexcept;
+    /// @brief The open faces.
+    [[nodiscard]] const std::vector<BoundaryRegion>& open() const noexcept;
+    /**
+     * @brief Writes the boundary data of @p q on the open wall edges: the
+     *        boundary data of @p q_in where the flux enters, the value of
+     *        the cell next to the edge where it leaves.
+     *
+     * The direction is the sign of the sum of the outward slot fluxes of
+     * @p F (its natural data) at the two ends of the edge. The data on the
+     * closed walls are kept.
+     * @throws TypeError for forms of other types.
+     */
+    void set_open_pv(const Form& F, const Form& q_in, Form& q) const;
+    /**
+     * @brief Writes the radiation (Flather-type) slot fluxes
+     *        \f$F_b = \lambda_b (B^*_b - g H)\f$ into the natural data of
+     *        @p F, from its owned values, the Bernoulli function @p B and
+     *        the boundary data of @p q.
+     *
+     * An outgoing long wave (\f$F_b = |b| \sqrt{g H}\, \eta\f$,
+     * \f$B = g (H + \eta)\f$) leaves without reflection at normal
+     * incidence, and the available energy cannot grow.
+     * @throws TypeError for forms of other types and unless @p gravity and
+     *         @p depth are positive.
+     */
+    void set_radiation_flux(const Form& B, const Form& q, Real gravity, Real depth, Form& F) const;
+    /// @brief \f$\sum_b F_b\f$, the outward slot fluxes of @p F (collective).
+    [[nodiscard]] Real outward_flux(const Form& F) const;
+    /// @brief \f$\sum_b B^*_b F_b\f$ (collective).
+    [[nodiscard]] Real energy_flux(const Form& B, const Form& q, const Form& F) const;
+    /// @brief \f$\sum_b \bar q_b F_b\f$ (collective).
+    [[nodiscard]] Real pv_flux(const Form& q, const Form& F) const;
+
+private:
+    explicit TriskOpenBoundary(std::shared_ptr<const detail::TriskOpenBoundaryCore> core);
+    std::shared_ptr<const detail::TriskOpenBoundaryCore> core_;
+};
+
+/**
+ * @brief The measures \f$|\tilde c|\f$ of the twisted 2-cells, one value
+ *        per cell in the layout of the twisted 2-forms of @p space.
+ *
+ * The measures that MassFlux, MassFluxRatio and the kinetic energy divide
+ * by (\f$h_e = \mathrm{Phi}^T(\tilde h / |\tilde c|)\f$), read from the
+ * geometry (also on non-orthogonal maps, and with the half and quarter
+ * cells at walls). Use them for the depth \f$\tilde h / |\tilde c|\f$ in
+ * the energy and the Bernoulli function of the shallow water equations, so
+ * that MassFlux is exactly the derivative of the energy.
+ * @throws TypeError unless @p space holds scalar twisted 2-forms on a
+ *         two-dimensional structured grid.
+ */
+[[nodiscard]] Form trisk_cell_measures(const SpacePtr& space);
+
+/**
+ * @brief The potential vorticity \f$\tilde q = \eta / (R \tilde h)\f$, a
+ *        twisted 0-form, value by value on the straight 2-cells.
+ *
+ * @p eta is the absolute vorticity (straight 2-form), @p h the mass
+ * (twisted 2-form, the domain of @p R) and @p q a twisted 0-form, which
+ * lives on the cells paired with the straight 2-cells. Then
+ * \f$\sum_c \tilde q_c (R \tilde h)_c = \sum_c \eta_c\f$ (mass-weighted PV
+ * is total absolute vorticity).
+ * @throws TypeError on forms of other types.
+ */
+void trisk_potential_vorticity(const Form& eta, const Form& h, const TriskR& R, Form& q);
+
+/// @brief As above, returning a new twisted 0-form.
+[[nodiscard]] Form trisk_potential_vorticity(const Form& eta, const Form& h, const TriskR& R);
+
+} // namespace declib

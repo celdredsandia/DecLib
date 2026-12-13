@@ -67,18 +67,28 @@ Implemented and tested on CPU (OpenMP backend):
   complexes: one basis per grid joined by the metric-free cross pairing
   (`HodgeStar::cross_pairing()`, `CrossPairing`), a solve in each
   direction, symmetric in the cross pairing, sparse blocks for mixed
-  systems (`examples/mgd_cross_paired_poisson`).
+  systems (`examples/mgd_cross_paired_poisson`). The cell integrals run in a Kokkos kernel; `HodgeOptions::matrix_free`
+  applies the mass matrix without storing it. The boundary star and the
+  proxy reconstruction (`ProxyReconstruction`, `order` 4 or 6) use the
+  same MGD basis.
 - Collocation Hodge star (`HodgeScheme::Collocation`,
   `HodgeOptions::collocation()`) of order 4 and 6 on rectilinear and mapped
-  geometries with periodic axes, orthogonal or not: the high-order form of
+  geometries, orthogonal or not: the high-order form of
   the metric-averaged star, a point stencil of the metric between
   deconvolutions. Its mass matrix is the summation-by-parts star on
   rectilinear grids and orthogonal maps (`CollocationVariant::Mass`), and a
   metric-free pairing of deconvolutions, inverted by a fixed polynomial,
   turns it into a star between cell integrals on both complexes that is
-  symmetric in that pairing (`CollocationVariant::CrossPaired`); scalar
-  materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
-  eigenvalues on skewed periodic maps. Walls are not implemented yet.
+  symmetric in that pairing (`CollocationVariant::CrossPaired`); three
+  metric stencils (`MetricStencil::Averaged` with a positivity check,
+  `Collocated` and `Split`, positive definite on every valid map); scalar,
+  diagonal and full tensor materials; orders 4 and 6 for the stars, the Hodge Laplacian and Maxwell
+  eigenvalues on skewed periodic maps. Walls on both uniform layouts: the
+  summation-by-parts closures (wall rows of order 2 and 3, Neumann problems
+  3/4 for 0-forms and 2/3 for 1-forms), with the forward star writing the
+  natural data of its result, edges and corners of the box included. A
+  boundary star (face mass matrices with the surface metric) and a
+  comparison with the MGD stars on the theory page.
 - Discrete geometric Hodge star (`HodgeScheme::DiscreteGeometric`) on
   rectilinear and mapped geometries: Codecasa–Specogna–Trevisan
   piecewise-uniform cell matrices (with a 2D version), symmetric positive
@@ -126,16 +136,52 @@ Implemented and tested on CPU (OpenMP backend):
   Leibniz rule; plain or symmetrized), with scalar, dot and cross fiber
   products for bundle-valued forms, and the product of straight and twisted
   forms as its pairing adjoint (`AdjointCup`: exact Frobenius identity,
-  Leibniz rule and graded commutativity, the TRiSK kinetic energy product);
-  dual-hosted results carry trace values on the extended boundary cells.
-- The extrusion interior product of Mullen et al. (2011) with centered,
-  upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
-  `ReconstructionOptions` (order 3 or 5; Jiang–Shu, mapped, Z and Z+ weights,
-  domain-mean or fixed epsilon; precomputed tables on irregular wall cells),
-  WENO-CU6, TENO5, TENO6 and TENO8 with sharp, smooth or adaptive cutoffs, its
+  Leibniz rule and graded commutativity, the TRiSK kinetic energy product),
+  and the product of two twisted forms from Whitney triple forms
+  (`WhitneyCup`: exact Leibniz, Frobenius and graded commutativity; the
+  TRiSK R and C-grid average as `1 ∧ x`); dual-hosted results carry trace
+  values on the extended boundary cells.
+- TRiSK operators on 2D structured grids (either grid mapping, walls,
+  rectilinear and mapped geometries): `TriskR` (combinatorial or metric
+  weights, mass preserving), `TriskW` derived from R (exact PV compatibility
+  and antisymmetry, half and quarter cells at walls), the kinetic energy
+  product `TriskPhi`, `KineticEnergy` and the energy-consistent `MassFlux`
+  for every Hodge star (also Gassmann's blended energy, the Hollingsworth
+  energy with its cross weight matched to `TriskQ`, which is neutrally
+  stable about uniform flows, and user sums of mapped energies), the
+  potential vorticity helper, and the PV flux
+  `TriskQ` (energy-conserving or accurate coefficients; centred, APVM or
+  WENO edge values; Kelvin wall rules that keep total circulation), the
+  energy-conserving upwinded mass flux `MassFluxRatio` (upwind or WENO
+  depth), the wall closure `TriskWallClosure` of `twisted_on_primal` (wall
+  Bernoulli values and wall circulation: energy, total circulation and PV
+  compatibility exact), open boundaries with either mapping (open faces in
+  `TriskW`, `TriskQ` and the closure with `twisted_on_primal`: Bernoulli
+  port data and the PV flux of the open edges; boundary flux slots and
+  `TriskOpenBoundary` with `straight_on_primal`; energy-stable
+  Flather-type radiation conditions; mass, energy and circulation change
+  only by boundary fluxes, PV compatibility exact), and a shallow water
+  example.
+- The extrusion interior product of Mullen et al. (2011) with centered
+  (order 2, 4 or 6, bilinear), upwind, WENO3 and WENO5 reconstructions, a WENO family configured by
+  `ReconstructionOptions` (order 3, 5 or 7; Z (default), Jiang–Shu and Z+ weights,
+  domain-mean or fixed epsilon, by default the one each rule keeps its order
+  with; precomputed tables on irregular wall cells),
+  WENO-CU6, TENO5, TENO6 and TENO8 with sharp, smooth or adaptive cutoffs, the
+  adaptive-order WENO-AO(5,3) and CWENO-Z,
+  limiters (TVD limited linear with MC, Koren and superbee
+  slopes, MP5, extremum-preserving PPM, and the monotonicity-preserving clip
+  after any WENO, TENO or adaptive-order rule), THINC-BVD (the face values
+  of the THINC function where they give the smaller boundary variation)
+  after any of those rules up to order 6, recommendations by use from a
+  comparison study (`tools/studies/extrusion-reconstructions/`), its
   exact pairing adjoint, and the
   Lie derivative by Cartan's formula with every reconstruction
-  (`LieDerivative`, nonlinear for WENO with a Picard Jacobian;
+  (`LieDerivative`, nonlinear for WENO, with the exact Jacobian for the
+  differentiable rules on pencils and block stencils (fixed epsilon,
+  smooth TENO cutoff; forward-mode differentiation of the reconstruction,
+  `InteriorProduct::derivative_in_form`) and the Picard linearization
+  otherwise;
   `lie_derivative` as a linear operator for centered and upwind). The vector field is a flux (a twisted
   (n−1)-form) or a straight vector-valued 0-form, interpolated at order 2, 4
   or 6 (order 6 with a sixth-order product on pencils without face bounds), so WENO3 and WENO5
@@ -143,7 +189,10 @@ Implemented and tested on CPU (OpenMP backend):
   read rows of cells along each swept axis (pencils) or multi-dimensional
   blocks (`ExtrusionStencil::Block`: least-squares polynomials on 3^n and
   5^n cells with the multi-resolution WENO of Zhu and Shu, or with the
-  directional candidates of Dumbser and Käser). Bundle-valued
+  directional candidates of Dumbser and Käser, or with sector (corner-block)
+  candidates; Jiang–Shu, Z and TENO weights on all three; limited linear
+  blocks with the Barth–Jespersen limiter; face bounds,
+  mixing ratios and smooth upwind switches work on them). Bundle-valued
   forms are advected componentwise (trivial bundles) or with the
   velocity-gradient term of the tangent and cotangent bundles
   (`VelocityGradient`). On mapped geometries the extrusion runs on the
@@ -152,7 +201,9 @@ Implemented and tested on CPU (OpenMP backend):
   and tangent/cotangent-bundle forms (`VelocityGradient` by the chain rule
   with `J⁻¹`), with the rates of the rectilinear grids on smooth maps and
   on vertex (degree-1) grids, where the velocity conversions read a smooth
-  grid Jacobian (sixth-order differences of the map); the
+  grid Jacobian (sixth-order differences of the map) and the nonlinear
+  weights read the physical densities (`IndicatorSpace`, also selectable
+  on any map); the
   fourth-order face density of `DensityWeightedVelocity` corrects its cell
   densities for the variation of `det J` and stays fourth order.
 - Bound-preserving limiters of the upwind-biased reconstructions of
@@ -163,11 +214,49 @@ Implemented and tested on CPU (OpenMP backend):
   invariant domain of compressible Euler in mass and entropy density) under
   a CFL condition; time-step free, frozen with the WENO weights, exact
   adjoints.
+- Reference states for the extrusion reconstructions (`ReferenceState`,
+  `LieOptions::reference`): every rule reconstructs the deviation from a
+  stored equilibrium and the reference adds its centered face values, so the
+  states `alpha_ref + c mu` get single-valued centered face values from
+  either upwind side and a smooth perturbation of a rough background keeps
+  the rule's order; affine linearizations with their lift. Lakes at rest set
+  from centre values are steady to round-off with or without one
+  (`docs/theory/well-balanced-reconstruction.md`). Ratio references
+  (`ReferenceState::carrier` with a `MixingRatio`) transport a carried
+  density with the reference's face ratio times the carrier's flux, and
+  supplied face values (`ReferenceFace::Supplied`) give the secant ratio a
+  stratified rest state asks for: thermal shallow water lakes and
+  hydrostatic columns of any stratification are balanced to round-off
+  (`examples/hydrostatic_balance`). Centered reference faces of order 4 and
+  6 (`ReferenceState::face_order`) carry the reference in motion at the
+  rule's order (order 2 caps a moving perturbation at second order).
+  Limiters with a reference bound the total and blend toward a balanced
+  low-order value: `FaceBound::Positive` with the reference `-b` is the
+  hydrostatic reconstruction (nonnegative depths at a dry shore, a lake at
+  rest kept), and finite bounds of a ratio reference keep the ratio in its
+  bounds with the clip starting from the reference's face ratio, on pencil
+  and block stencils alike. On mapped
+  grids the geometric carrier (`ExtrusionOptions::geometric_carrier`)
+  reconstructs physical densities and moves them with the physical flux, so
+  a uniform density under a divergence-free flux is steady to round-off for
+  every rule (also on jittered degree-1 grids), and secant face ratios
+  balance a stratified atmosphere at rest over a mountain on a
+  terrain-following grid. An offset reference on scalar `n`-forms runs in
+  one kernel pass (`ReferenceState::single_pass`: the cost of the plain
+  rule), and the differentiable rules keep their exact Jacobians with
+  offset references and unbounded ratio references. The user guide's
+  "Choosing a reference" gives the measured recommendations by situation.
 - Pointwise algebra and special functions on 0-forms (values) and n-forms
   (densities): `+ - * /`, powers, `exp`, `log`, `sqrt`, trigonometric and
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
   functors (`PointwiseMap`, `PointwiseBinaryMap`, `declib::pointwise`), with
   exact diagonal Jacobians.
+- Value-wise operations on forms of any degree (`declib::valuewise`,
+  `PointwiseMap::on_values`): the same functions of the coefficients, for
+  schemes that weight cochains one value at a time, fused and
+  differentiated in graphs like pointwise ones; `layout_identity` between
+  spaces of one layout and the transposes of bilinear operators in one
+  argument (`transpose_left`, `transpose_right`) as graph nodes.
 - Composed operators (`Expr`, `ComposedOperator`): any expression of
   linear, bilinear and nonlinear operators, linear combinations and
   pointwise operations, with its structure found from the graph (linear,
@@ -176,10 +265,27 @@ Implemented and tested on CPU (OpenMP backend):
   nodes) by forward sweeps, reverse sweeps (adjoints) and assembled from
   the algebra. `LieDerivative` is one. Operators may have several
   outputs, with block Jacobians.
+- Composed functionals (`ScalarExpr`, `ComposedFunctional`): scalar nodes
+  (`pair`, `inner`, `integral`, `sum_of`, `max_of`, `min_of`, scalar
+  arithmetic and functions) over composed operators, with gradients by
+  reverse mode (one evaluation and one reverse sweep), as dual forms or
+  coefficient covectors.
+- Derivative graphs (`tangent`, `adjoint`): derivatives of expressions as
+  expressions, differentiable again (exactly for linear, bilinear and
+  pointwise nodes); operators of any number of inputs (`NaryOperator`);
+  scalars scaling forms; gradients of composed functionals as expressions
+  (`gradient_expression`), whose Jacobian is the Hessian.
+- Boundary data in graphs: nodes that put exterior values, natural data
+  and essential values on a form (`with_exterior_values`,
+  `with_boundary_values`, `with_natural_values`, `with_essential_values`),
+  strong inflow (`impose_inflow`), and boundary pairings as scalar nodes
+  (`boundary_pair`, `boundary_inner`), so data that change in time are
+  parameters of the graph.
 - Mixed systems: products of form spaces (`MultiFormSpace`) whose elements
   (`MultiForm`) keep all components in one monolithic vector with
-  zero-copy component views, block operators (`MultiOperator`) with the
-  full operator contract, assembled as `MATNEST` or as one monolithic
+  zero-copy component views, block operators (`MultiOperator`, a kind of
+  `LinearOperator`: either acts on forms or multi-forms and they mix in
+  the operator algebra) with the full operator contract, assembled as `MATNEST` or as one monolithic
   matrix, essential conditions on mixed systems, and block Jacobians of
   bilinear operators (`BilinearOperator::jacobian`).
 - Linear problems and solvers (`LinearProblem`, `LinearSolver`,
@@ -190,12 +296,24 @@ Implemented and tested on CPU (OpenMP backend):
   preconditioner, matrices refilled only when the operator changes, and no
   `KSP` for identity and diagonal problems (explicit time stepping).
 - Nonlinear problems and solvers (`NonlinearProblem`, `NonlinearSolver`) on
-  PETSc `SNES`: residuals σ S x + τ F(x) − b with coefficients, shift
+  PETSc `SNES` (or a safeguarded Anderson iteration whose step check can
+  reject a mixed iterate): residuals σ S x + τ F(x) − b with coefficients, shift
   operator and right-hand side that change between solves (implicit time
   steps), exact, matrix-free exact, Jacobian-free Newton–Krylov or
   approximate (Picard) Jacobians chosen automatically, essential conditions
   held fixed, natural boundary data read by every residual, and block
-  systems with field splits.
+  systems with field splits. `NonlinearOperator` takes forms or
+  multi-forms, and `NonlinearOperator::from_functions` gives residuals that
+  are not expressions of the library's operators (a function with optional
+  exact and approximate linearizations) to the same nonlinear and linear
+  problems.
+- Eigenvalue problems (`EigenProblem`, `EigenSolver`) on SLEPc `EPS`
+  (optional): the eigenpairs nearest a target by shift-and-invert, Hermitian
+  pencils and non-Hermitian problems with complex eigenvalues, essential
+  conditions by restriction to the free values, every copy of repeated
+  eigenvalues (checked by a deflated second solve), and mixed pencils whose
+  mass vanishes on some components (the mixed Hodge Laplacian) solved
+  without their infinite eigenvalues.
 - Inflow data on non-periodic grids: exterior values of a form
   (`set_exterior_values`, the de Rham map outside the domain), read by the
   interior product on the upwind side of faces and by `LieDerivative` in
@@ -248,9 +366,8 @@ on both grid mappings, periodic or with essential conditions, and the test suite
 Energy-conserving advection built from the interior product and its adjoint
 conserves the discrete energy to round-off (relative drift about 1e-14).
 
-Not yet implemented: GPU verification, wedge products of two twisted
-forms, connections with non-identity transport, and unstructured grids on
-`DMPlex`.
+Not yet implemented: GPU verification, connections with non-identity
+transport, and unstructured grids on `DMPlex`.
 [`TODO.md`](TODO.md) lists the remaining work.
 
 ## Example
@@ -333,13 +450,13 @@ Requirements: a C++20 compiler, CMake 3.24+, MPI, and PETSc 3.22 or later
 (tested with 3.22 and 3.26) configured with Kokkos and real scalars. For
 Python: Python 3.10+, petsc4py and pybind11.
 
-Build PETSc with Kokkos (HDF5 and petsc4py are optional):
+Build PETSc with Kokkos (HDF5, SLEPc and petsc4py are optional):
 
 ```bash
 ./configure --prefix=$HOME/petsc --with-cc=mpicc --with-cxx=mpicxx --with-fc=0 \
     --with-debugging=0 --with-openmp=1 \
     --with-kokkos=1 --download-kokkos=1 --download-kokkos-kernels=1 \
-    --download-hdf5=1 --with-petsc4py=1
+    --download-hdf5=1 --download-slepc=1 --with-petsc4py=1
 make && make install
 ```
 

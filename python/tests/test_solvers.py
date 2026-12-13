@@ -128,8 +128,8 @@ def test_mixed_poisson_with_an_exact_schur_complement(mapping):
     W = dl.MultiFormSpace([Vs, d.range], ["sigma", "u"])
     A = dl.MultiOperator([[s0, d.pairing_adjoint() @ s1], [s1 @ d, None]], W)
     S = -1.0 * (A.block(1, 0) @ dl.inverse(A.block(0, 0)) @ A.block(0, 1))
-    b = A.range.zeros()
-    b[1] = random_form(A.range[1], 3)
+    b = A.ranges.zeros()
+    b[1] = random_form(A.ranges[1], 3)
     problem = dl.LinearProblem(A, b)
     problem.set_schur_preconditioner(S)
     opts = PETSc.Options()
@@ -394,10 +394,10 @@ def test_transpose_solve_of_a_block_system():
     I = dl.identity(V)
     A = dl.MultiOperator([[L + I, 0.5 * I], [None, L + 2.0 * I]])
     solver = dl.LinearSolver(rtol=1e-12)
-    solver.problem = dl.LinearProblem(A, A.range.zeros())
-    b = A.range.zeros()
+    solver.problem = dl.LinearProblem(A, A.ranges.zeros())
+    b = A.ranges.zeros()
     b[0], b[1] = random_form(V, 4), random_form(V, 5)
-    x = A.domain.zeros()
+    x = A.domains.zeros()
     assert solver.solve_transpose(x, b).converged
     At = A.T
     res = At(x)
@@ -448,18 +448,18 @@ def test_schur_complement_helper():
     A, _ = mixed_poisson(dl.GridMapping.straight_on_primal())
     S = dl.schur_complement(A)
     want = -1.0 * (A.block(1, 0) @ dl.inverse(A.block(0, 0)) @ A.block(0, 1))
-    u = random_form(A.domain[1], 9)
+    u = random_form(A.domains[1], 9)
     assert diff(S(u), want(u)) < 1e-12 * want(u).norm("max")
-    assert S.domain.same_type_as(A.domain[1]) and S.range.same_type_as(A.range[1])
+    assert S.domain.same_type_as(A.domains[1]) and S.range.same_type_as(A.ranges[1])
     # A first diagonal block that is not diagonal has no exact Schur complement.
-    B = dl.MultiOperator([[A.block(0, 0) @ dl.hodge_laplacian(A.domain[0]), A.block(0, 1)], [A.block(1, 0), None]])
+    B = dl.MultiOperator([[A.block(0, 0) @ dl.hodge_laplacian(A.domains[0]), A.block(0, 1)], [A.block(1, 0), None]])
     with pytest.raises(TypeError):
         dl.schur_complement(B)
 
 
 def test_nonlinear_schur_preconditioner_follows_the_iterate():
     A, s1 = mixed_poisson(dl.GridMapping.straight_on_primal())
-    W = A.domain
+    W = A.domains
     s, u = dl.Expr.argument(W[0], "sigma"), dl.Expr.argument(W[1], "u")
     F = dl.ComposedOperator([A.block(0, 0)(s) + A.block(0, 1)(u), A.block(1, 0)(s) - 0.5 * s1(u * u * u)], [s, u])
     xs = F.domain_space.zeros()
@@ -597,3 +597,188 @@ def test_natural_conditions_on_the_space():
     assert terms.derivative_of_codifferential is not None and terms.codifferential_of_derivative is not None
     s = dl.codifferential(dl.Expr.argument(M.space(2, dl.Orientation.STRAIGHT)))
     assert s.space.type.degree == 1
+
+
+def coupled(V):
+    u, v = dl.Expr.argument(V, "u"), dl.Expr.argument(V, "v")
+    return dl.ComposedOperator([dl.hodge_laplacian(V)(u) + u + v, v - u * u * u], [u, v])
+
+
+@pytest.mark.parametrize("linearization", ["exact", "picard", "none"])
+def test_nonlinear_operator_from_functions_on_multi_forms(linearization):
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    F = coupled(V)
+    picard = dl.MultiOperator([[dl.hodge_laplacian(V) + dl.identity(V), dl.identity(V)], [None, dl.identity(V)]])
+    calls = []
+
+    def apply(x, y):
+        calls.append(1)
+        F.apply(x, y)
+
+    G = dl.NonlinearOperator.from_functions(
+        F.domain_space, F.range_space, apply,
+        jacobian=(lambda x: F.jacobian(x)) if linearization == "exact" else None,
+        approximate=(lambda x: picard) if linearization == "picard" else None,
+        name="coupled")
+    assert G.has_exact_jacobian == (linearization == "exact")
+    assert G.has_approximate_jacobian == (linearization != "none")
+    assert G.structure == dl.Structure.NONLINEAR and G.name == "coupled"
+    xs = F.domain_space.zeros()
+    xs[0] = random_form(V, 1)
+    xs[1] = random_form(V, 2)
+    b = G(xs)
+    problem = dl.NonlinearProblem(G, b)
+    exact = linearization == "exact"
+    solver = dl.NonlinearSolver(rtol=1e-12 if exact else 1e-10, atol=1e-13 if exact else 1e-11,
+                                linear_rtol=1e-12 if exact else 1e-6)
+    solver.problem = problem
+    if linearization == "none":
+        assert solver.ksp.getPC().getType() == "none"
+    x = F.domain_space.zeros()
+    assert solver.solve(x).converged
+    assert calls
+    d = x.copy()
+    d -= xs
+    assert d.norm("max") < 1e-7
+    if exact:
+        v = F.domain_space.zeros()
+        v[0] = random_form(V, 7)
+        v[1] = random_form(V, 8)
+        r = G.check_jacobian(xs, v, h0=1e-3, n=3)
+        assert math.log2(r[1] / r[2]) == pytest.approx(2.0, abs=0.1)
+    elif linearization == "none":
+        with pytest.raises(TypeError):
+            G.jacobian(xs)
+    else:  # without an exact Jacobian, jacobian() is the linearization it has
+        assert G.jacobian(xs).rows == 2
+
+
+def test_nonlinear_operator_as_a_linear_problem():
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    A = dl.MultiOperator([[dl.hodge_laplacian(V) + dl.identity(V), dl.identity(V)], [None, dl.identity(V)]])
+    c = A.ranges.zeros()
+    c[0] = random_form(V, 3)
+    c[1] = random_form(V, 4)
+
+    def apply(x, y):
+        A.apply(x, y)
+        y -= c
+
+    G = dl.NonlinearOperator.from_functions(A.domains, A.ranges, apply, jacobian=lambda x: A,
+                                            structure=dl.Structure.AFFINE)
+    b = A.ranges.zeros()
+    b[0] = random_form(V, 5)
+    b[1] = random_form(V, 6)
+    solver = dl.LinearSolver(rtol=1e-12)
+    solver.problem = dl.LinearProblem(G, b)
+    x = A.domains.zeros()
+    solver.solve(x)
+    r = G(x)
+    r -= b
+    assert r.norm("max") < 1e-9 * max(1.0, b.norm("max"))
+    with pytest.raises(TypeError):
+        dl.LinearProblem(dl.NonlinearOperator.from_functions(A.domains, A.ranges, apply), b)
+    with pytest.raises(TypeError):
+        dl.LinearProblem(G, b[0])
+    C = dl.NonlinearOperator.from_composed(coupled(V))
+    assert C.has_exact_jacobian and C.structure == dl.Structure.NONLINEAR
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_nonlinear_operator_from_functions_on_forms(exact):
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    cube = dl.PointwiseMap.power(V, 3)
+
+    def apply(x, y):
+        L.apply(x, y)
+        y += cube(x)
+
+    F = dl.NonlinearOperator.from_functions(V, V, apply,
+                                            jacobian=(lambda x: L + cube.jacobian(x)) if exact else None)
+    assert F.domain is V and F.has_exact_jacobian == exact and F.has_approximate_jacobian == exact
+    us = random_form(V, 3)
+    f = F(us)
+    problem = dl.NonlinearProblem(F, f)
+    solver = dl.NonlinearSolver(rtol=1e-12 if exact else 1e-10, atol=1e-14 if exact else 1e-12,
+                                linear_rtol=1e-12 if exact else 1e-6)
+    solver.problem = problem
+    u = V.zeros()
+    u.fill(1.0)
+    assert solver.solve(u).converged
+    assert diff(u, us) < 1e-7
+    # The same operator on one-component multi-forms.
+    x = dl.MultiFormSpace([V]).zeros()
+    x[0] = us
+    if exact:
+        y = x.space.zeros()
+        F.apply(x, y)
+        assert diff(y[0], f) < 1e-13
+
+
+def test_first_jacobian_at_a_given_point():
+    # A Jacobian that is not defined at zero: set_problem assembles the first matrices at the given point.
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    cube = dl.PointwiseMap.power(V, 3)
+
+    def apply(x, y):
+        L.apply(x, y)
+        y += cube(x)
+
+    def jacobian(x):
+        if x.norm("max") == 0:
+            raise ValueError("the Jacobian is not defined at zero")
+        return L + cube.jacobian(x)
+
+    F = dl.NonlinearOperator.from_functions(V, V, apply, jacobian=jacobian)
+    us = random_form(V, 3)
+    problem = dl.NonlinearProblem(F, F(us))
+    with pytest.raises(Exception):
+        dl.NonlinearSolver(prefix="pz_").problem = problem
+    solver = dl.NonlinearSolver(prefix="pp_", rtol=1e-12, atol=1e-14, linear_rtol=1e-12)
+    u = V.zeros()
+    u.fill(1.0)
+    solver.set_problem(problem, u)
+    assert solver.problem is problem
+    assert solver.solve(u).converged
+    assert diff(u, us) < 1e-7
+
+
+def test_safeguarded_anderson():
+    # x - F(x) with F = h (L x + x + x^3) - b contracts slowly; Anderson converges.
+    M = manifold(2, 8)
+    V = M.space(0, dl.Orientation.STRAIGHT)
+    L = dl.hodge_laplacian(V)
+    x = dl.Expr.argument(V, "x")
+    h = 1.0 / 600
+    F = dl.ComposedOperator(h * (L(x) + x + x * x * x), [x])
+    ustar = V.from_function(lambda *c: 0.5 * math.sin(2 * math.pi * c[0]) + 0.2)
+    problem = dl.NonlinearProblem(F, F(ustar))
+
+    def solve(anderson, max_it=400):
+        solver = dl.NonlinearSolver(rtol=1e-10, atol=1e-13, stol=0.0, max_it=max_it, throw_on_divergence=False,
+                                    anderson=anderson)
+        solver.problem = problem
+        u = V.zeros()
+        return solver.solve(u), u
+
+    plain, _ = solve(dl.AndersonOptions(depth=1, delay=1000), 200)
+    assert not plain.converged
+    r, u = solve(dl.AndersonOptions(depth=5))
+    assert r.converged and r.iterations < 200 and r.rejected_steps == 0
+    d = u.copy()
+    d -= ustar
+    assert d.norm("max") < 1e-6
+    seen = []
+
+    def check(xm):
+        seen.append(xm[0].norm("max"))
+        return False
+
+    r, _ = solve(dl.AndersonOptions(depth=3, delay=2, admissible=check), 30)
+    assert r.rejected_steps == len(seen) == 28

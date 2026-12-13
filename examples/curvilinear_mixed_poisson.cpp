@@ -70,7 +70,7 @@ Result solve(PetscInt N)
         u_exact(x, v);
         v[0] *= 2 * M_PI * M_PI;
     });
-    MultiForm b(A->range());
+    MultiForm b(A->ranges());
     b[1] = (*s1)(f);
     b[1].scale(-1); // d^dagger s1 u = s0 delta u, so s1 d sigma = -s1 f gives -lap u = f
 

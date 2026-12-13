@@ -360,7 +360,8 @@ measure, the same split that ``set_boundary_values(g)`` uses. A value on a
 box vertex in 3D comes from the three box-edge segments around it (their
 mean for 0-forms, the smallest values consistent with the three faces for
 1-forms). These cells are not data of their own: they follow from the
-boundary data on the faces.
+boundary data on the faces, except where the collocation star writes them
+(below).
 
 Their values
 are zero unless they are set with :cpp:func:`declib::Form::set_boundary_values`,
@@ -402,6 +403,27 @@ dual-hosted ``Sbp`` problem, set them on the solution form before solving,
 and give the right-hand side with :cpp:func:`declib::star_reduction`. With
 de Rham data an ``Sbp`` 1-form problem is wrong by :math:`O(1)` and a
 dual-hosted 0-form problem first order.
+
+The collocation star (:ref:`collocation-hodge-star`) collocates the
+continuum star at points that include the walls. Its forward direction, from
+primal-hosted forms, **writes the natural data of its result**: the values
+at the wall points, which are the de Rham map of :math:`\star\alpha` on the
+boundary dual cells to the order, and the values on the cells beyond two or
+more walls, the edges and corners of the box (dual 0-forms in 2D, for
+example, have a point at each corner). Those edge and corner cells lie in the
+same ghost layer as the values derived from the faces above, but here they
+are data of their own: the form records that, so ``copy()``,
+``copy_boundary_values_from`` and ``boundary_lift`` carry them instead of
+deriving them again, ``clear_boundary_values`` zeroes them, and setting
+boundary data with the plain overloads derives them from the faces again.
+``boundary_values()`` does not gather them. The dual-sourced direction and the
+cross pairing read all of these values, which keeps
+:math:`\star\star = \pm 1` from the primal side and the star symmetric in
+its pairing. For data of an argument, ``set_boundary_values(region, omega,
+kind, options)`` with the collocation options writes the de Rham map and the
+edge and corner values (:cpp:func:`declib::Geometry::de_rham_boundary_corners`);
+with the plain overload the corners hold the values derived from the faces,
+which costs the order at order 6 (rate 2.2 to 2.5 instead of 3).
 
 Boundary data can also be given as a form on the boundary. The boundary
 form space of a dual-hosted space (:cpp:func:`declib::FormSpace::boundary_space`)
@@ -450,9 +472,11 @@ matrices.
 
 Products give their dual-hosted results boundary data of their own
 (``BoundaryValues::Trace``, the default of the wedge schemes): the cup
-product on the dual complex evaluates its formula on the extended cells, and
-the straight × twisted product uses the boundary pairing of traces. This
-keeps the Leibniz rule exact next to walls; see :ref:`straight-twisted-products`
+product on the dual complex evaluates its formula on the extended cells, the
+straight × twisted product uses the boundary pairing of traces, and the
+product of two twisted forms evaluates its Whitney construction in each face
+from the arguments' values there. This keeps the Leibniz rule exact next to
+walls; see :ref:`straight-twisted-products`, :ref:`twisted-twisted-products`
 and the wedge product section of :doc:`products`.
 
 Degrees of freedom on the dual complex

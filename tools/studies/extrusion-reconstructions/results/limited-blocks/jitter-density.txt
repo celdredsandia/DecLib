@@ -1,0 +1,9 @@
+# curvilinear jitter, density, N = 64, CFL 0.40
+recon                                L1         L2         Linf       min        max       
+upwind                               1.000e+00  6.749e-01  7.721e-01  3.219e-31  8.285e-01 
+limited:mc                           6.548e-01  5.421e-01  1.022e+00  0.000e+00  1.119e+00 
+limited:superbee                     5.703e-01  5.099e-01  1.072e+00  0.000e+00  1.209e+00 
+limited:barth_jespersen/block        5.644e-01  4.982e-01  1.022e+00  2.262e-40  1.162e+00 
+limited:venkatakrishnan/block        5.980e-01  5.089e-01  1.020e+00  -2.163e-02 1.152e+00 
+limited:mlp/block                    6.216e-01  5.268e-01  9.925e-01  2.193e-40  1.127e+00 
+weno5/block/pos                      4.790e-01  4.553e-01  1.058e+00  -5.811e-22 1.224e+00 

@@ -19,6 +19,10 @@ struct ContractOptions {
     Real tol = 1e-11;      ///< Relative tolerance of the agreement checks.
     bool pairing = true;   ///< Check the pairing adjoint too.
     bool assembled = true; ///< The operator can be assembled (false for Krylov inverses).
+    /// First step h of the Taylor test of exact Jacobians (then halved six times). Smaller for operators
+    /// that are smooth only between kinks (the |.| in the tau of the Z-type WENO weights), which larger
+    /// random steps straddle.
+    Real taylor_step = 1e-2;
 };
 
 namespace detail {
@@ -162,7 +166,7 @@ inline void check_nonlinear_contract(const NonlinearOperator& F, const Form& x, 
     F.apply(x, f0);
     Real prev = -1;
     int quadratic = 0;
-    for (Real h = 1e-2; h > 1e-4; h /= 2) {
+    for (Real h = o.taylor_step; h > o.taylor_step / 100; h /= 2) {
         Form xp = x.copy();
         xp.axpy(h, v);
         Form fp = F.range()->zeros();
@@ -220,11 +224,11 @@ inline Real mat_action_diff(Mat M, const MultiForm& x, const MultiForm& y, bool 
 inline void check_multi_contract(const MultiOpPtr& A, const std::string& what, ContractOptions o = {})
 {
     SCOPED_TRACE(what + " (" + A->name() + ")");
-    const MultiForm x = random_multi(A->domain());
-    const MultiForm w = random_multi(A->range());
+    const MultiForm x = random_multi(A->domains());
+    const MultiForm w = random_multi(A->ranges());
     const MultiForm y = (*A)(x);
     const Real ys = std::max<Real>(1, y.norm_max());
-    MultiForm z(A->domain());
+    MultiForm z(A->domains());
     A->apply_transpose(w, z);
     const Real zs = std::max<Real>(1, z.norm_max());
     EXPECT_NEAR(y.dot(w), x.dot(z), o.tol * std::max<Real>(1, y.norm2() * w.norm2() + x.norm2() * z.norm2()))
@@ -253,11 +257,11 @@ inline void check_multi_contract(const MultiOpPtr& A, const std::string& what, C
     }
 
     if (o.pairing) {
-        const MultiOpPtr Ad = A->pairing_adjoint();
-        const MultiForm beta = random_multi(A->range()->dual_space());
+        const MultiOpPtr Ad = MultiOperator::from(A->pairing_adjoint());
+        const MultiForm beta = random_multi(A->ranges()->dual_space());
         const MultiForm ad = (*Ad)(beta);
-        const Scalar lhs = multi_pair(A->range(), y, beta);
-        const Scalar rhs = multi_pair(A->domain(), x, ad);
+        const Scalar lhs = multi_pair(A->ranges(), y, beta);
+        const Scalar rhs = multi_pair(A->domains(), x, ad);
         EXPECT_NEAR(lhs, rhs, o.tol * std::max<Real>(1, y.norm2() * beta.norm2() + x.norm2() * ad.norm2()))
             << "pairing adjoint";
     }

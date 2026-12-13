@@ -80,6 +80,23 @@ def _operator_impl(A: LinearOperator):
     return impl if impl is not None else _core.python_operator(A)
 
 
+def _set_operator(problem, P, single_setter, multi_setter, what: str) -> None:
+    """Pass ``P`` to the single-form or the block setter of a problem's core object.
+
+    A one-by-one :class:`~declib.operators.MultiOperator` stands for its
+    block on a single-form problem, and an operator on forms is a
+    one-by-one block on a multi-form problem.
+    """
+    if P is None or not isinstance(P, MultiOperator):
+        single_setter(None if P is None else _operator_impl(P))
+    elif not problem.is_single:
+        multi_setter(P._impl)
+    elif P.rows == 1 and P.cols == 1:
+        single_setter(P.as_operator()._impl)
+    else:
+        raise TypeError(f"{what}: {P.name} acts on several components; the problem has one")
+
+
 class LinearProblem:
     """The data of a linear system :math:`A x = b`: what to solve, not how.
 
@@ -92,9 +109,16 @@ class LinearProblem:
 
     Parameters
     ----------
-    A : LinearOperator, MultiOperator or ComposedOperator
-        The operator: one form, a block system, or a linear or affine
-        composed operator.
+    A : LinearOperator, MultiOperator, ComposedOperator or NonlinearOperator
+        The operator: a :class:`~declib.operators.LinearOperator` on forms
+        or a block :class:`~declib.operators.MultiOperator` (either one
+        with a :class:`~declib.forms.Form` or a
+        :class:`~declib.forms.MultiForm` right-hand side, when the shapes
+        agree), a linear or affine
+        composed operator, or a :class:`~declib.operators.NonlinearOperator`
+        from :meth:`~declib.operators.NonlinearOperator.from_functions`
+        declared linear or affine (its exact Jacobian is the matrix; the
+        constant part of an affine one moves to the right-hand side).
     b : Form or MultiForm
         The right-hand side, in the range of ``A``; copied (see :attr:`rhs`).
         A composed operator takes a :class:`~declib.forms.Form` when it has
@@ -104,20 +128,34 @@ class LinearProblem:
 
     def __init__(self, A, b: Form | MultiForm):
         from declib.composed import ComposedOperator
+        from declib.operators import _CoreNonlinear
 
         self._refs = (A,)
-        if isinstance(A, ComposedOperator):
+        if isinstance(A, _CoreNonlinear):
+            if isinstance(b, MultiForm):
+                self._set(_core.LinearProblem.from_nonlinear(A._impl, b._impl),
+                          A.domains if A._multi else MultiFormSpace([A.domain]),
+                          A.ranges if A._multi else MultiFormSpace([A.range]), False)
+            else:
+                self._set(_core.LinearProblem.from_nonlinear_single(A._impl, b._impl), MultiFormSpace([A.domain]),
+                          MultiFormSpace([A.range]), True)
+        elif isinstance(A, ComposedOperator):
             if isinstance(b, MultiForm):
                 impl = _core.LinearProblem.from_composed(A._impl, b._impl)
                 self._set(impl, A.domain_space, A.range_space, False)
             else:
                 impl = _core.LinearProblem.from_composed_single(A._impl, b._impl)
                 self._set(impl, MultiFormSpace([A.domains[0]]), MultiFormSpace([A.range]), True)
-        elif isinstance(A, MultiOperator):
-            self._set(_core.LinearProblem.from_multi(A._impl, b._impl), A.domain, A.range, False)
         elif isinstance(b, MultiForm):
-            raise TypeError("LinearProblem: a LinearOperator takes a Form right-hand side")
+            A = MultiOperator._of(A)
+            self._refs += (A,)
+            self._set(_core.LinearProblem.from_multi(A._impl, b._impl), A.domains, A.ranges, False)
         else:
+            if isinstance(A, MultiOperator):
+                if A.rows != 1 or A.cols != 1:
+                    raise TypeError(f"LinearProblem: {A.name} acts on several components; pass a MultiForm right-hand side")
+                A = A.as_operator()
+                self._refs += (A,)
             impl = _core.LinearProblem.from_operator(_operator_impl(A), b._impl)
             self._set(impl, MultiFormSpace([A.domain]), MultiFormSpace([A.range]), True)
 
@@ -168,10 +206,8 @@ class LinearProblem:
         Needed with ``matrix_free=True`` for anything but ``-pc_type none``.
         """
         self._refs += (P,)
-        if isinstance(P, MultiOperator):
-            self._impl.set_preconditioner_multi(P._impl)
-        else:
-            self._impl.set_preconditioner(_operator_impl(P))
+        _set_operator(self, P, self._impl.set_preconditioner, self._impl.set_preconditioner_multi,
+                      "LinearProblem.set_preconditioner")
 
     def set_null_space(self, kernel: NullSpace, transpose: NullSpace | None = None) -> None:
         """The kernel of :math:`A` and, for a non-symmetric :math:`A`, the kernel of :math:`A^T`.
@@ -210,7 +246,7 @@ def schur_complement(A: MultiOperator) -> LinearOperator:
     """
     from declib.operators import _Wrapped
 
-    return _Wrapped(A.domain[1], A.range[1], _core.schur_complement(A._impl))
+    return _Wrapped(A.domains[1], A.ranges[1], _core.schur_complement(A._impl))
 
 
 def _splits(field_splits) -> list[list[str]]:
@@ -373,7 +409,9 @@ class NonlinearProblem:
     ----------
     F : ComposedOperator, NonlinearOperator or LinearOperator
         The operator; Python subclasses of :class:`~declib.operators.NonlinearOperator`
-        and :class:`~declib.operators.LinearOperator` work (called back from C++).
+        and :class:`~declib.operators.LinearOperator` work (called back from C++),
+        and :meth:`~declib.operators.NonlinearOperator.from_functions` gives
+        a map on forms or multi-forms by its action.
     b : Form or MultiForm
         The right-hand side, copied (see :attr:`rhs`): a
         :class:`~declib.forms.MultiForm` of the outputs of a composed
@@ -383,14 +421,29 @@ class NonlinearProblem:
 
     def __init__(self, F, b: Form | MultiForm):
         from declib.composed import ComposedOperator, Expr
+        from declib.operators import _CoreNonlinear
 
         self._refs = [F]
+        if isinstance(F, _CoreNonlinear):
+            self.op = F
+            if isinstance(b, MultiForm):
+                self._impl = _core.NonlinearProblem.from_nonlinear(F._impl, b._impl)
+                self.is_single = False
+            else:
+                self._impl = _core.NonlinearProblem.from_nonlinear_single(F._impl, b._impl)
+                self.is_single = True
+            comps_d = F.domains.components if F._multi else (F.domain,)
+            comps_r = F.ranges.components if F._multi else (F.range,)
+            self.domain = MultiFormSpace._from_impl(comps_d, self._impl.domain())
+            self.range = MultiFormSpace._from_impl(comps_r, self._impl.range())
+            self._rhs = None
+            return
         if not isinstance(F, ComposedOperator):
             x = Expr.argument(F.domain, "x")
             F = ComposedOperator(F(x), [x], getattr(F, "name", type(F).__name__))
             self._refs.append(F)
         self.op = F
-        """The operator as a :class:`~declib.composed.ComposedOperator`."""
+        """The operator as a :class:`~declib.composed.ComposedOperator`, or the operator from :meth:`~declib.operators.NonlinearOperator.from_functions` given."""
         if isinstance(b, MultiForm):
             self._impl = _core.NonlinearProblem.from_composed(F._impl, b._impl)
             self.is_single = False
@@ -428,10 +481,8 @@ class NonlinearProblem:
     def set_shift_operator(self, S: LinearOperator | MultiOperator | None) -> None:
         """The shift operator :math:`S` (``None``: the identity), mapping the domain to the range."""
         self._refs.append(S)
-        if isinstance(S, MultiOperator):
-            self._impl.set_shift_operator_multi(S._impl)
-        else:
-            self._impl.set_shift_operator(None if S is None else _operator_impl(S))
+        _set_operator(self, S, self._impl.set_shift_operator, self._impl.set_shift_operator_multi,
+                      "NonlinearProblem.set_shift_operator")
 
     @property
     def jacobian_mode(self) -> JacobianMode:
@@ -450,10 +501,8 @@ class NonlinearProblem:
     def set_preconditioner(self, P: LinearOperator | MultiOperator | None) -> None:
         """A linear operator assembled as ``Pmat`` in place of the Jacobian (it does not follow the iterate)."""
         self._refs.append(P)
-        if isinstance(P, MultiOperator):
-            self._impl.set_preconditioner_multi(P._impl)
-        else:
-            self._impl.set_preconditioner(None if P is None else _operator_impl(P))
+        _set_operator(self, P, self._impl.set_preconditioner, self._impl.set_preconditioner_multi,
+                      "NonlinearProblem.set_preconditioner")
 
     def set_null_space(self, kernel: NullSpace, transpose: NullSpace | None = None) -> None:
         """The kernel of the Jacobian and of its transpose, as :meth:`LinearProblem.set_null_space`."""
@@ -550,6 +599,35 @@ class NonlinearSolveResult:
     """Krylov iterations over all of them."""
     residual_norm: float
     """Final residual norm."""
+    rejected_steps: int = 0
+    """Anderson mixes that the step check rejected (:attr:`AndersonOptions.admissible`)."""
+
+
+@dataclasses.dataclass
+class AndersonOptions:
+    """The safeguarded Anderson iteration of :class:`NonlinearSolver`; mirror of :cpp:struct:`declib::AndersonOptions`.
+
+    Type-II Anderson mixing of the plain steps :math:`x - \\beta F(x)` over
+    the last ``depth`` differences, in the least-squares norm with diagonal
+    ``weights``. ``admissible(x)`` sees each mixed iterate (a
+    :class:`~declib.forms.MultiForm` view, valid during the call) before the
+    residual is evaluated there; a rejected mix is replaced by the plain
+    step. With ``finish_with_update`` the solution is the plain step of the
+    last iterate.
+    """
+
+    depth: int = 0
+    """Differences kept; 0 leaves the ``SNES`` to PETSc."""
+    damping: float = 1.0
+    """:math:`\\beta`."""
+    delay: int = 0
+    """Plain steps before the first mix."""
+    finish_with_update: bool = False
+    """End with a plain step from the last iterate."""
+    weights: MultiForm | None = None
+    """Diagonal weights of the least-squares norm, read at every step (``None``: Euclidean)."""
+    admissible: object = None
+    """The step check, ``admissible(x) -> bool`` (``None``: every mix is kept)."""
 
 
 class NonlinearSolver:
@@ -582,13 +660,27 @@ class NonlinearSolver:
         Matrix type, as for :class:`LinearSolver`.
     field_splits : list of list of str, optional
         Groups of components for the field split, as for :class:`LinearSolver`.
+    anderson : AndersonOptions, optional
+        With a positive depth, the safeguarded Anderson iteration instead of
+        the ``SNES`` type.
     """
 
     def __init__(self, comm=None, prefix: str = "", rtol: float = 1e-8, atol: float = 1e-50, stol: float = 1e-8,
                  max_it: int = 50, linear_rtol: float = 0.0, throw_on_divergence: bool = True,
-                 essential_conditions: bool = True, mat_type: str = "", field_splits=None):
+                 essential_conditions: bool = True, mat_type: str = "", field_splits=None,
+                 anderson: AndersonOptions | None = None):
+        a = anderson or AndersonOptions()
+        self._anderson = a
+        # The step check needs the problem's domain; a holder, not self, so the extension holds no cycle.
+        self._domain = domain = [None]
+        check = None
+        if a.admissible is not None:
+            def check(impl):
+                return bool(a.admissible(MultiForm._from_impl(domain[0], impl)))
         self._impl = _core.NonlinearSolver(comm, prefix, rtol, atol, stol, max_it, linear_rtol, throw_on_divergence,
-                                           essential_conditions, mat_type, _splits(field_splits))
+                                           essential_conditions, mat_type, _splits(field_splits), a.depth, a.damping,
+                                           a.delay, a.finish_with_update,
+                                           None if a.weights is None else a.weights._impl, check)
         self._problem = None
 
     @property
@@ -598,8 +690,14 @@ class NonlinearSolver:
 
     @problem.setter
     def problem(self, problem: NonlinearProblem) -> None:
-        self._impl.set_problem(problem._impl)
+        self.set_problem(problem)
+
+    def set_problem(self, problem: NonlinearProblem, point: Form | MultiForm | None = None) -> None:
+        """Set the problem; the first Jacobian matrices are assembled at ``point`` (a state of the domain),
+        or at zero when it is ``None``. Give a point when the Jacobian is not defined at zero."""
+        self._impl.set_problem(problem._impl, None if point is None else point._impl)
         self._problem = problem
+        self._domain[0] = problem.domain
 
     @property
     def snes(self):
@@ -617,3 +715,207 @@ class NonlinearSolver:
             raise RuntimeError("NonlinearSolver.solve: no problem set")
         r = self._impl.solve_multi(x._impl) if isinstance(x, MultiForm) else self._impl.solve(x._impl)
         return NonlinearSolveResult(**r)
+
+
+class EigenProblemType(enum.Enum):
+    """Whether an eigenvalue problem is symmetric; see :cpp:enum:`declib::EigenProblemType`."""
+
+    HERMITIAN = "hermitian"
+    """Symmetric :math:`A` and :math:`B`, with :math:`B` positive (semi-)definite, so real eigenvalues."""
+    NON_HERMITIAN = "non_hermitian"
+    """Any other problem, with complex eigenvalues in conjugate pairs."""
+
+
+class EigenProblem:
+    """An eigenvalue problem :math:`A x = \\lambda x` or :math:`A x = \\lambda B x`: what to solve, not how.
+
+    Mirror of :cpp:class:`declib::EigenProblem`. ``A`` and ``B`` are
+    operators on forms or block :class:`~declib.operators.MultiOperator`
+    instances with the same domain, and ranges of the same sizes as the
+    domain. Essential conditions of the domain spaces are homogeneous: the
+    solver restricts both matrices to the free values. When ``B`` vanishes on
+    some components (:attr:`constraint_components`, as the flux of a mixed
+    Hodge Laplacian), the solver works on the other components, where the
+    pencil's infinite eigenvalues never appear.
+
+    Parameters
+    ----------
+    A : LinearOperator or MultiOperator
+        The operator.
+    B : LinearOperator or MultiOperator, optional
+        The mass operator; ``None`` for a standard problem.
+    type : EigenProblemType
+        :attr:`EigenProblemType.HERMITIAN` (the default) or
+        :attr:`EigenProblemType.NON_HERMITIAN`.
+    """
+
+    def __init__(self, A, B=None, type: EigenProblemType = EigenProblemType.HERMITIAN):
+        hermitian = EigenProblemType(type) is EigenProblemType.HERMITIAN
+        self._refs = (A, B)
+        if isinstance(A, MultiOperator) or isinstance(B, MultiOperator):
+            A_m = A if isinstance(A, MultiOperator) else MultiOperator([[A]])
+            B_m = None if B is None else (B if isinstance(B, MultiOperator) else MultiOperator([[B]]))
+            self._impl = _core.EigenProblem.create_multi(A_m._impl, None if B_m is None else B_m._impl, hermitian)
+            self._space = A_m.domains
+            self._single = False
+        else:
+            self._impl = _core.EigenProblem.create(_operator_impl(A), None if B is None else _operator_impl(B),
+                                                   hermitian)
+            self._space = MultiFormSpace([A.domain])
+            self._single = True
+        self._type = EigenProblemType(type)
+
+    @property
+    def space(self) -> MultiFormSpace:
+        """The space of the eigenvectors (one component for a problem on forms)."""
+        return self._space
+
+    @property
+    def is_single(self) -> bool:
+        """True when ``A`` acts on forms: eigenvectors are :class:`~declib.forms.Form` instances."""
+        return self._single
+
+    @property
+    def type(self) -> EigenProblemType:
+        """The type given to the constructor."""
+        return self._type
+
+    @property
+    def constraint_components(self) -> list[int]:
+        """The components on which ``B`` vanishes (empty for a standard problem or a definite ``B``)."""
+        return list(self._impl.constraint_components())
+
+    @property
+    def is_mixed(self) -> bool:
+        """True when :attr:`constraint_components` is not empty."""
+        return self._impl.is_mixed()
+
+
+@dataclasses.dataclass(frozen=True)
+class EigenResult:
+    """What an eigensolve found; see :cpp:struct:`declib::EigenResult`."""
+
+    eigenvalues: list
+    """Real parts, nearest the target first (increasing when the target is below the spectrum)."""
+    imaginary: list
+    """Imaginary parts (zero for Hermitian problems)."""
+    size: int
+    """Free values of the problem (after the essential conditions)."""
+    solver_size: int
+    """Size of the problem SLEPc solved (the values where ``B`` is nonzero for a mixed pencil)."""
+    converged: int
+    """Converged pairs of the last solve."""
+    iterations: int
+    """Eigensolver iterations (restarts), over all solves."""
+    attempts: int
+    """Solves with growing numbers of pairs."""
+    mixed: bool
+    """True when the mixed-pencil route ran."""
+
+
+class EigenSolver:
+    """Solves :class:`EigenProblem` instances with a SLEPc ``EPS``.
+
+    Mirror of :cpp:class:`declib::EigenSolver`: the eigenpairs nearest
+    ``target``, by shift-and-invert with a direct factorization of
+    :math:`A - \\sigma B` (MUMPS when PETSc has it), configured from the
+    options database under ``prefix`` (the factorization under
+    ``<prefix>st_``). Eigenvectors of Hermitian problems are normalized in
+    the :math:`B` inner product. :meth:`available` tells whether DecLib++
+    was built with SLEPc.
+
+    Parameters
+    ----------
+    comm : mpi4py.MPI.Comm or petsc4py.PETSc.Comm, optional
+        The communicator of the problems; the default is ``PETSC_COMM_WORLD``.
+    count : int
+        Number of wanted eigenpairs.
+    target : float
+        The shift: the eigenvalues nearest it are wanted. Below the spectrum,
+        they are the smallest (``-1`` for a Hodge Laplacian).
+    prefix : str
+        Options prefix of the ``EPS``.
+    tol : float
+        Tolerance of the eigensolver.
+    max_it : int
+        Maximum number of restarts of the eigensolver.
+    complete_eigenspaces : bool
+        Also return the further pairs as near the target as the last wanted one.
+    check_multiplicity : bool
+        For Hermitian problems, check with a deflated second solve that no
+        copy of a repeated eigenvalue was missed, and solve again with more
+        pairs if one was.
+    max_attempts : int
+        Solves with growing numbers of pairs.
+    multiplicity_tol : float
+        Relative distance under which two eigenvalues count as one.
+    check_symmetry : bool
+        Raise ``TypeError`` when a Hermitian problem's matrices are not symmetric.
+    throw_if_not_converged : bool
+        Raise ``RuntimeError`` when fewer than ``count`` pairs converge.
+    essential_conditions : bool
+        Restrict to the values that the essential conditions leave free.
+    """
+
+    def __init__(self, comm=None, count: int = 1, target: float = 0.0, prefix: str = "", tol: float = 1e-11,
+                 max_it: int = 1000, complete_eigenspaces: bool = True, check_multiplicity: bool = True,
+                 max_attempts: int = 4, multiplicity_tol: float = 1e-8, check_symmetry: bool = True,
+                 throw_if_not_converged: bool = True, essential_conditions: bool = True):
+        self._impl = _core.EigenSolver(comm, count, target, prefix, tol, max_it, complete_eigenspaces,
+                                       check_multiplicity, max_attempts, multiplicity_tol, check_symmetry,
+                                       throw_if_not_converged, essential_conditions)
+        self._problem = None
+
+    @staticmethod
+    def available() -> bool:
+        """True when DecLib++ was built with SLEPc."""
+        return _core.EigenSolver.available()
+
+    @property
+    def problem(self) -> EigenProblem | None:
+        """The problem; setting it assembles and restricts the matrices."""
+        return self._problem
+
+    @problem.setter
+    def problem(self, problem: EigenProblem) -> None:
+        self._impl.set_problem(problem._impl)
+        self._problem = problem
+
+    def solve(self) -> EigenResult:
+        """Find the wanted eigenpairs."""
+        if self._problem is None:
+            raise RuntimeError("EigenSolver.solve: no problem set")
+        return EigenResult(**self._impl.solve())
+
+    @property
+    def result(self) -> EigenResult:
+        """The result of the last :meth:`solve`."""
+        return EigenResult(**self._impl.result())
+
+    @property
+    def eigenvalues(self) -> list:
+        """The eigenvalues of the last :meth:`solve`: floats, or complex numbers when any has an imaginary part."""
+        r = self._impl.result()
+        if any(b != 0 for b in r["imaginary"]):
+            return [complex(a, b) for a, b in zip(r["eigenvalues"], r["imaginary"])]
+        return list(r["eigenvalues"])
+
+    def eigenvector(self, i: int, imaginary: bool = False):
+        """Eigenvector ``i``, zero on the values fixed by essential conditions.
+
+        A :class:`~declib.forms.Form` for a problem on forms, otherwise a
+        :class:`~declib.forms.MultiForm`; with ``imaginary``, the pair
+        ``(real part, imaginary part)``.
+        """
+        if self._problem is None:
+            raise RuntimeError("EigenSolver.eigenvector: no problem set")
+        space = self._problem.space
+        if self._problem.is_single:
+            re = space[0].zeros()
+            im = re.space.zeros() if imaginary else None
+            self._impl.eigenvector(i, re._impl, None if im is None else im._impl)
+        else:
+            re = space.zeros()
+            im = space.zeros() if imaginary else None
+            self._impl.eigenvector_multi(i, re._impl, None if im is None else im._impl)
+        return (re, im) if imaginary else re

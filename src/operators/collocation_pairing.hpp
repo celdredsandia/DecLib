@@ -1,7 +1,8 @@
-// Internal: the cross pairing of the collocation Hodge star and its
-// polynomial inverse, as linear operators.
+// Internal: the cross-paired collocation star and its cross pairing as
+// linear operators.
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -10,98 +11,194 @@
 #include "declib/forms/form_space.hpp"
 #include "declib/manifold/discrete_manifold.hpp"
 #include "declib/operators/linear_operator.hpp"
+#include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
+#include "forms/boundary_writer.hpp"
 #include "stag/collocation.hpp"
-#include "stag/collocation_tables.hpp"
 
 namespace declib::detail {
 
-// On forms stored on the primal ks-cells (the layout of `domain` and of
-// `range`, two spaces on the same strata): the cross pairing
-// P = prod_a D_a of the collocation star, one deconvolution sweep per axis,
-// or with `inverse` the fixed polynomial prod_a q(D_a) that equals P^{-1} to
-// round-off: per axis the Chebyshev iteration for D z = b on the interval of
-// the symbol of D, with the number of terms of collocation_tables.hpp, so
-// the operator is exactly linear and symmetric. Matrix free (Kokkos stencil
-// sweeps); on periodic axes D is symmetric, so the transpose is the same
-// operator between the swapped spaces.
-class CollocationPairing final : public LinearOperator {
+// The pieces of the collocation star between the primal k-forms of
+// `primal` and the dual forms of `dual`. Operators built for the same
+// layouts, geometry, degree, order, stencil and material are shared while
+// alive (a star and the Mass star it holds, a star and its inverse), when
+// they hold every part asked for. The caller keeps `material` alive as long
+// as the operators.
+inline std::shared_ptr<const CollocationOperators> collocation_operators(const SpacePtr& primal, const SpacePtr& dual,
+                                                                         const HodgeOptions& o,
+                                                                         const Material* material, unsigned parts)
+{
+    struct Key {
+        DM x, y;
+        const Geometry* g;
+        int k, ncomp, order;
+        MetricStencil stencil;
+        const Material* material;
+        bool operator==(const Key&) const = default;
+    };
+    struct Entry {
+        Key key;
+        std::weak_ptr<const CollocationOperators> ops;
+    };
+    static std::vector<Entry> cache;
+    const FormType& t = primal->type();
+    const Geometry& geometry = primal->manifold().geometry();
+    const Key key{primal->dm(), dual->dm(), &geometry, t.degree, t.bundle.rank(), o.effective_order(),
+                  o.metric_stencil, material};
+    std::erase_if(cache, [](const Entry& e) { return e.ops.expired(); });
+    for (const auto& e : cache)
+        if (e.key == key)
+            if (auto ops = e.ops.lock(); ops && ops->has(parts)) return ops;
+    const GalerkinProxy proxy =
+        material_proxy(t.degree, t.orientation == Orientation::Straight, primal->manifold().dimension(), material);
+    auto ops = std::make_shared<const CollocationOperators>(primal->dm(), dual->dm(), geometry, t.degree,
+                                                            t.bundle.rank(), o.effective_order(), o.metric_stencil,
+                                                            material, proxy, parts);
+    cache.push_back({key, ops});
+    return ops;
+}
+
+// The mass-form collocation star s M (with `row_signs`, from the primal
+// forms of `domain` to the dual forms of `range`) or the plain M, applied
+// factored (CollocationOperators::mass_apply) and assembled on request.
+class CollocationMass final : public LinearOperator {
 public:
-    CollocationPairing(SpacePtr domain, SpacePtr range, int ks, int order, bool inverse)
-        : domain_(std::move(domain)), range_(std::move(range)), ks_(ks), order_(order), inverse_(inverse),
-          stencils_(collocation_stencils(order))
+    // `material`: kept alive with the operators (the cache of
+    // collocation_operators() keys on its address).
+    CollocationMass(SpacePtr domain, SpacePtr range, std::shared_ptr<const CollocationOperators> ops, bool row_signs,
+                    std::string name, MaterialPtr material = nullptr)
+        : domain_(std::move(domain)), range_(std::move(range)), ops_(std::move(ops)), row_signs_(row_signs),
+          name_(std::move(name)), material_(std::move(material))
     {
-        const DiscreteManifold& M = domain_->manifold();
-        check_collocation(domain_->dm(), M.geometry(), order, MetricStencil::Averaged, nullptr);
-        const int n = M.dimension();
-        for (int a = 0; a < n; ++a)
-            sweeps_.push_back(collocation_deconvolution(n, ks, domain_->type().bundle.rank(), a, order));
     }
     const SpacePtr& domain() const noexcept override { return domain_; }
     const SpacePtr& range() const noexcept override { return range_; }
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
-        run(x.global_vec(), y.global_vec());
+        ops_->mass_apply(x.global_vec(), y.global_vec(), row_signs_, false);
     }
-    void apply_transpose(const Form& y, Form& x) const override { run(y.global_vec(), x.global_vec()); }
-    Mat assemble(MatType type) const override
+    void apply_transpose(const Form& y, Form& x) const override
     {
-        if (inverse_)
-            throw TypeError(name() + " is the inverse of the cross pairing (a dense matrix) and cannot be assembled");
-        return collocation_pairing(range_->dm(), domain_->dm(), domain_->manifold().geometry(), ks_,
-                                   domain_->type().bundle.rank(), order_, type);
+        ops_->mass_apply(y.global_vec(), x.global_vec(), row_signs_, true);
     }
-    std::string name() const override
+    Mat assemble(MatType type) const override { return ops_->mass(type, row_signs_); }
+    std::string name() const override { return name_; }
+    // Its diagonal, as a diagonal operator between the same spaces (the
+    // Jacobi preconditioner of a solve with it).
+    [[nodiscard]] OpPtr diagonal_part() const
     {
-        return std::string("colloc_cross") + std::to_string(order_) + "_" + std::to_string(ks_) +
-               (inverse_ ? "_inv" : "");
+        Form d = range_->zeros();
+        ops_->mass_diagonal(d.global_vec(), row_signs_);
+        return std::make_shared<const Diag>(domain_, range_, std::move(d));
     }
 
 private:
-    // out = P in or its polynomial inverse; both vectors have the layout of the spaces.
-    void run(Vec in, Vec out) const
-    {
-        Form z = range_->zeros(), t = range_->zeros();
-        DECLIB_PETSC(VecCopy(in, z.global_vec()));
-        if (!inverse_) {
-            for (const StencilOp& D : sweeps_) {
-                D.apply(z, t);
-                DECLIB_PETSC(VecCopy(t.global_vec(), z.global_vec()));
-            }
-            DECLIB_PETSC(VecCopy(z.global_vec(), out));
-            return;
+    class Diag final : public LinearOperator {
+    public:
+        Diag(SpacePtr domain, SpacePtr range, Form d) : domain_(std::move(domain)), range_(std::move(range)), d_(std::move(d))
+        {
         }
-        // Chebyshev iteration for D s = z from s = 0, with a fixed number of terms.
-        const Real theta = Real(0.5) * (stencils_.symbol_max + stencils_.symbol_min);
-        const Real delta = Real(0.5) * (stencils_.symbol_max - stencils_.symbol_min);
-        const Real sigma = theta / delta;
-        Form s = range_->zeros(), d = range_->zeros();
-        for (const StencilOp& D : sweeps_) {
-            // z holds the residual, s the solution, d the direction.
-            DECLIB_PETSC(VecSet(s.global_vec(), 0));
-            DECLIB_PETSC(VecCopy(z.global_vec(), d.global_vec()));
-            DECLIB_PETSC(VecScale(d.global_vec(), 1 / theta));
-            Real rho = 1 / sigma;
-            for (int i = 0; i < stencils_.chebyshev_terms; ++i) {
-                DECLIB_PETSC(VecAXPY(s.global_vec(), 1, d.global_vec()));
-                if (i + 1 == stencils_.chebyshev_terms) break;
-                D.apply(d, t);
-                DECLIB_PETSC(VecAXPY(z.global_vec(), -1, t.global_vec()));
-                const Real next = 1 / (2 * sigma - rho);
-                DECLIB_PETSC(VecAXPBY(d.global_vec(), 2 * next / delta, next * rho, z.global_vec()));
-                rho = next;
-            }
-            DECLIB_PETSC(VecCopy(s.global_vec(), z.global_vec()));
+        const SpacePtr& domain() const noexcept override { return domain_; }
+        const SpacePtr& range() const noexcept override { return range_; }
+        void apply(const Form& x, Form& y) const override
+        {
+            DECLIB_PETSC(VecPointwiseMult(y.global_vec(), d_.global_vec(), x.global_vec()));
         }
-        DECLIB_PETSC(VecCopy(z.global_vec(), out));
-    }
+        void apply_transpose(const Form& y, Form& x) const override
+        {
+            DECLIB_PETSC(VecPointwiseMult(x.global_vec(), d_.global_vec(), y.global_vec()));
+        }
+        Mat assemble(MatType type) const override { return assemble_diagonal(d_.global_vec(), type); }
+        bool is_diagonal() const noexcept override { return true; }
+        std::string name() const override { return "diag"; }
 
+    private:
+        SpacePtr domain_, range_;
+        Form d_;
+    };
     SpacePtr domain_, range_;
-    int ks_, order_;
-    bool inverse_;
-    CollocationStencils stencils_;
-    std::vector<StencilOp> sweeps_;
+    std::shared_ptr<const CollocationOperators> ops_;
+    bool row_signs_;
+    std::string name_;
+    MaterialPtr material_;
+};
+
+// The cross-paired collocation star from primal k-forms to dual (n-k)-forms,
+// y = s prod_{b not in A} h_b S~_b^{-1} T G x (CollocationOperators): one
+// sparse product, then a fixed Chebyshev polynomial in S~ along each axis
+// the dual cells span. It writes the values at the wall points as the
+// natural boundary data of y. The transpose acts on the owned values.
+class CollocationForward final : public LinearOperator {
+public:
+    CollocationForward(SpacePtr domain, SpacePtr range, std::shared_ptr<const CollocationOperators> ops,
+                       std::string name)
+        : domain_(std::move(domain)), range_(std::move(range)), ops_(std::move(ops)), name_(std::move(name))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        // The data on the extended boundary cells go to the ghosted local
+        // vector, where the ghost exchange after the new owned values keeps
+        // them.
+        Vec l = y.local_vec();
+        ops_->forward(x.global_vec(), y.global_vec(), l);
+        FormBoundaryWriter::mark_with_corners(y);
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        ops_->forward_transpose(y.global_vec(), x.global_vec());
+    }
+    Mat assemble(MatType) const override
+    {
+        throw TypeError(name_ + " is a cross-paired star (a solve along the dual cells) and cannot be assembled");
+    }
+    std::string name() const override { return name_; }
+
+private:
+    SpacePtr domain_, range_;
+    std::shared_ptr<const CollocationOperators> ops_;
+    std::string name_;
+};
+
+// The cross pairing P (primal k-forms to the layout of the dual forms) or
+// P^T (dual forms to the layout of the primal ones), assembled.
+class CollocationMatrix final : public LinearOperator {
+public:
+    CollocationMatrix(SpacePtr domain, SpacePtr range, std::shared_ptr<const CollocationOperators> ops, bool transpose,
+                      std::string name)
+        : domain_(std::move(domain)), range_(std::move(range)), ops_(std::move(ops)), transpose_(transpose),
+          name_(std::move(name))
+    {
+        A_ = assemble(MATAIJKOKKOS);
+    }
+    ~CollocationMatrix() override { MatDestroy(&A_); }
+    const SpacePtr& domain() const noexcept override { return domain_; }
+    const SpacePtr& range() const noexcept override { return range_; }
+    void apply(const Form& x, Form& y) const override
+    {
+        check_args(x, y);
+        DECLIB_PETSC(MatMult(A_, x.global_vec(), y.global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        DECLIB_PETSC(MatMultTranspose(A_, y.global_vec(), x.global_vec()));
+    }
+    Mat assemble(MatType type) const override
+    {
+        return transpose_ ? ops_->pairing_transpose(type) : ops_->pairing(type);
+    }
+    std::string name() const override { return name_; }
+
+private:
+    SpacePtr domain_, range_;
+    std::shared_ptr<const CollocationOperators> ops_;
+    bool transpose_;
+    std::string name_;
+    Mat A_ = nullptr;
 };
 
 } // namespace declib::detail

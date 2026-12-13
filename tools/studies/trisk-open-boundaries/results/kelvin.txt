@@ -1,0 +1,42 @@
+Kelvin wave (a = 0.01 H, Rossby radius Ly/4) leaving a 2 x 1 channel, t = 3:
+available energy E_a(t)/E_a(0); max|eta|/a at t = 3; worst relative energy-budget
+residual and worst dE_a/dt (relative, must be <= 0) over all steps
+cells per unit length 16
+  mapping II closed    E_a: 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000
+                        final 1.00e+00  max|eta|/a 3.19e-01  budget 8.9e-17  max dE_a/dt +8.8e-17  (W setup 0.1 s)
+  mapping II radiation E_a: 1.000 1.000 1.000 1.000 1.000 0.957 0.142 0.005 0.002 0.001 0.001 0.001 0.001
+                        final 8.49e-04  max|eta|/a 1.12e-02  budget 7.4e-17  max dE_a/dt +2.3e-17  (W setup 0.1 s)
+  mapping I  closed    E_a: 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000
+                        final 1.00e+00  max|eta|/a 3.37e-01  budget 1.8e-16  max dE_a/dt +1.7e-16  (W setup 0.1 s)
+  mapping I  radiation E_a: 1.000 1.000 1.000 1.000 1.000 0.970 0.191 0.003 0.001 0.000 0.000 0.000 0.000
+                        final 3.77e-04  max|eta|/a 7.89e-03  budget 2.4e-16  max dE_a/dt +6.8e-17  (W setup 0.1 s)
+cells per unit length 32
+  mapping II closed    E_a: 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000
+                        final 1.00e+00  max|eta|/a 4.08e-01  budget 1.2e-16  max dE_a/dt +1.2e-16  (W setup 1.6 s)
+  mapping II radiation E_a: 1.000 1.000 1.000 1.000 1.000 0.970 0.082 0.000 0.000 0.000 0.000 0.000 0.000
+                        final 7.59e-05  max|eta|/a 2.95e-03  budget 4.0e-16  max dE_a/dt +7.1e-17  (W setup 1.4 s)
+  mapping I  closed    E_a: 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000 1.000
+                        final 1.00e+00  max|eta|/a 4.13e-01  budget 3.9e-16  max dE_a/dt +2.0e-16  (W setup 1.5 s)
+  mapping I  radiation E_a: 1.000 1.000 1.000 1.000 1.000 0.974 0.093 0.000 0.000 0.000 0.000 0.000 0.000
+                        final 3.25e-05  max|eta|/a 2.44e-03  budget 4.8e-16  max dE_a/dt -4.0e-17  (W setup 1.7 s)
+
+Gaussian hump (f = 0) in the open unit box against a closed 2 x 2 box, t = 1.2:
+available energy in the unit box (mapping II: dual cells of its interior vertices) / E_a(0)
+cells per unit length 10
+  mapping II radiation 1.0000 0.9968 0.8575 0.4485 0.1616 0.0560 0.0306  budget 2.0e-16  max dE_a/dt -1.0e-12  max|eta|/a 7.48e-02
+  mapping II closed    1.0000 0.9968 0.8643 0.6158 0.6085 0.5962 0.7342  budget 6.3e-17  max dE_a/dt +4.7e-17
+  mapping II reference 1.0000 0.9968 0.8571 0.4459 0.1482 0.0374 0.0143  budget 8.9e-17  max dE_a/dt +5.4e-17  max|eta|/a 5.00e-02
+  mapping II reflected energy (open minus reference, fraction of E_a(0)): +1.63e-02
+  mapping I  radiation 1.0000 0.9971 0.9370 0.5688 0.2503 0.0749 0.0427  budget 1.2e-16  max dE_a/dt +0.0e+00  max|eta|/a 4.47e-02
+  mapping I  closed    1.0000 0.9972 0.9945 0.9919 0.9893 0.9867 0.9842  budget 9.1e-17  max dE_a/dt +9.1e-17
+  mapping I  reference 1.0000 0.9971 0.9390 0.5780 0.2670 0.0714 0.0384  budget 1.3e-16  max dE_a/dt +4.0e-17  max|eta|/a 4.44e-02
+  mapping I  reflected energy (open minus reference, fraction of E_a(0)): +4.34e-03
+cells per unit length 20
+  mapping II radiation 1.0000 0.9997 0.8873 0.3114 0.0333 0.0050 0.0032  budget 1.5e-16  max dE_a/dt -1.5e-17  max|eta|/a 1.77e-02
+  mapping II closed    1.0000 0.9997 0.9137 0.7482 0.8437 0.8621 0.9008  budget 1.0e-16  max dE_a/dt +4.0e-17
+  mapping II reference 1.0000 0.9997 0.8871 0.3128 0.0350 0.0036 0.0012  budget 5.0e-17  max dE_a/dt +4.9e-17  max|eta|/a 7.99e-03
+  mapping II reflected energy (open minus reference, fraction of E_a(0)): +2.05e-03
+  mapping I  radiation 1.0000 0.9997 0.9364 0.3906 0.0480 0.0037 0.0020  budget 1.0e-16  max dE_a/dt +1.8e-17  max|eta|/a 1.37e-02
+  mapping I  closed    1.0000 0.9997 0.9995 0.9992 0.9990 0.9987 0.9985  budget 5.5e-17  max dE_a/dt +3.2e-17
+  mapping I  reference 1.0000 0.9997 0.9370 0.3956 0.0559 0.0046 0.0014  budget 7.7e-17  max dE_a/dt +6.8e-17  max|eta|/a 7.72e-03
+  mapping I  reflected energy (open minus reference, fraction of E_a(0)): +6.00e-04

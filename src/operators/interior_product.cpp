@@ -1,6 +1,7 @@
 #include "declib/operators/interior_product.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include "declib/core/error.hpp"
@@ -8,8 +9,27 @@
 #include "detail/petsc.hpp"
 #include "stag/interior.hpp"
 #include "detail/spaces.hpp"
+#include "declib/stag/grid_mapped_geometry.hpp"
 
 namespace declib {
+
+EpsilonScale resolved_epsilon_scale(Reconstruction reconstruction, const ReconstructionOptions& options,
+                                    ExtrusionStencil stencil) noexcept
+{
+    if (options.epsilon_scale != EpsilonScale::Auto) return options.epsilon_scale;
+    // Where the study measured the fixed epsilon best (FINDINGS.md sections 2-4, 7b, 9): the rules that keep
+    // their order at critical points with it, on pencils and on the directional and sector candidates.
+    if (stencil == ExtrusionStencil::Block || options.order == 3) return EpsilonScale::DomainMean;
+    switch (reconstruction) {
+    case Reconstruction::WENO:
+        return options.weights == WenoWeights::Z || options.weights == WenoWeights::CentralUpwind
+                   ? EpsilonScale::Fixed
+                   : EpsilonScale::DomainMean;
+    case Reconstruction::TENO:
+    case Reconstruction::AdaptiveOrder: return EpsilonScale::Fixed;
+    default: return EpsilonScale::DomainMean;
+    }
+}
 
 namespace {
 
@@ -17,6 +37,11 @@ int recon_kind(const InteriorScheme& s)
 {
     const auto* e = dynamic_cast<const ExtrusionScheme*>(&s);
     if (!e) throw TypeError("interior product: unknown scheme " + s.name());
+    // On block stencils the WENO and TENO families run the block levels of
+    // their order (the weight rule picks Z or TENO, weight_params()).
+    if (e->options().stencil != ExtrusionStencil::Pencil &&
+        (e->options().reconstruction == Reconstruction::WENO || e->options().reconstruction == Reconstruction::TENO))
+        return e->options().recon.order == 3 ? detail::ReconWeno3 : detail::ReconWeno5;
     switch (e->options().reconstruction) {
     case Reconstruction::Centered: return detail::ReconCentered;
     case Reconstruction::Upwind: return detail::ReconUpwind;
@@ -24,29 +49,64 @@ int recon_kind(const InteriorScheme& s)
     case Reconstruction::WENO5: return detail::ReconWeno5;
     case Reconstruction::WENO: return detail::ReconWeno;
     case Reconstruction::TENO: return detail::ReconTeno;
+    case Reconstruction::AdaptiveOrder: return detail::ReconAdaptive;
+    case Reconstruction::Limited: return detail::ReconLimited;
+    case Reconstruction::MP5: return detail::ReconMP5;
+    case Reconstruction::PPM: return detail::ReconPPM;
     }
     return detail::ReconCentered;
 }
 
 // True for the families that read ReconstructionOptions.
-bool is_family(Reconstruction r) { return r == Reconstruction::WENO || r == Reconstruction::TENO; }
+bool is_family(Reconstruction r)
+{
+    return r == Reconstruction::WENO || r == Reconstruction::TENO || r == Reconstruction::AdaptiveOrder;
+}
+
+// True for the limited reconstructions (TVD, MP5, PPM).
+bool is_limited(Reconstruction r)
+{
+    return r == Reconstruction::Limited || r == Reconstruction::MP5 || r == Reconstruction::PPM;
+}
+
+int slope_limiter(SlopeLimiter l)
+{
+    switch (l) {
+    case SlopeLimiter::MonotonizedCentral: return detail::SlopeMC;
+    case SlopeLimiter::Koren: return detail::SlopeKoren;
+    case SlopeLimiter::Superbee: return detail::SlopeSuperbee;
+    }
+    return detail::SlopeMC;
+}
 
 // The published C_T of TENO by order.
 Real teno_default_cutoff(int order) { return order == 5 ? 1e-5 : order == 6 ? 1e-7 : 1e-8; }
 
-detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r)
+// The published linear weights gamma_Hi and gamma_Lo of the adaptive-order schemes.
+Real ao_default_high(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.75; }
+Real ao_default_low(AdaptiveOrderScheme a) { return a == AdaptiveOrderScheme::WenoAO ? 0.85 : 0.5; }
+
+detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOptions& r,
+                                   IndicatorSpace indicators = IndicatorSpace::Auto,
+                                   ExtrusionStencil stencil = ExtrusionStencil::Pencil)
 {
     detail::WeightParams w;
-    switch (r.weights) {
+    switch (indicators) {
+    case IndicatorSpace::Auto: w.indicators = detail::IndicatorAuto; break;
+    case IndicatorSpace::Reference: w.indicators = detail::IndicatorReference; break;
+    case IndicatorSpace::Physical: w.indicators = detail::IndicatorPhysical; break;
+    }
+    // The presets (WENO3, WENO5, the WENO5 fallback of MP5 and PPM) keep Jiang and Shu's weights whatever
+    // ReconstructionOptions::weights says; the candidate-set and adaptive-order rules have their own.
+    switch (kind == Reconstruction::WENO ? r.weights : WenoWeights::JiangShu) {
     case WenoWeights::JiangShu: w.rule = detail::WeightsJiangShu; break;
-    case WenoWeights::Mapped: w.rule = detail::WeightsMapped; break;
     case WenoWeights::Z: w.rule = detail::WeightsZ; break;
     case WenoWeights::ZPlus: w.rule = detail::WeightsZPlus; break;
     case WenoWeights::CentralUpwind: w.rule = detail::WeightsJiangShu; break;
     }
     w.z_power = r.z_power;
     w.zplus_lambda = r.zplus_lambda;
-    w.eps_fixed = r.epsilon_scale == EpsilonScale::Fixed ? 1 : 0;
+    w.eps_fixed = resolved_epsilon_scale(kind, r, stencil) == EpsilonScale::Fixed ? 1 : 0;
     if (kind == Reconstruction::WENO && r.weights == WenoWeights::CentralUpwind) {
         w.cset = detail::CandCU6;
         w.gam_c = r.gamma_constant > 0 ? r.gamma_constant : Real(20);
@@ -61,6 +121,24 @@ detail::WeightParams weight_params(Reconstruction kind, const ReconstructionOpti
         w.teno_s = r.teno_steepness;
         w.teno_adaptive = r.adaptive_cutoff ? 1 : 0;
     }
+    if (kind == Reconstruction::AdaptiveOrder) {
+        switch (r.adaptive) {
+        case AdaptiveOrderScheme::WenoAO: w.ao = detail::AoWenoAO; break;
+        case AdaptiveOrderScheme::CentralWenoZ: w.ao = detail::AoCWenoZ; break;
+        }
+        w.ao_hi = r.linear_weight_high > 0 ? r.linear_weight_high : ao_default_high(r.adaptive);
+        w.ao_lo = r.linear_weight_low > 0 ? r.linear_weight_low : ao_default_low(r.adaptive);
+    }
+    if (stencil != ExtrusionStencil::Pencil && kind == Reconstruction::TENO) {
+        // The TENO cutoff over the block candidates: no candidate-set tables.
+        w.cset = detail::CandNone;
+        w.rule = detail::WeightsTeno;
+    }
+    w.limiter = slope_limiter(r.limiter);
+    w.mp = is_family(kind) && r.monotonicity_preserving ? 1 : 0;
+    w.mp_alpha = r.mp_alpha;
+    w.bvd = r.bvd ? 1 : 0;
+    w.thinc_beta = r.thinc_beta;
     return w;
 }
 
@@ -72,45 +150,266 @@ std::string name_number(Real x)
     return buf;
 }
 
+// True if a mixing ratio has a finite bound.
+bool bounded(const MixingRatio& m)
+{
+    return std::isfinite(double(m.lower)) || std::isfinite(double(m.upper));
+}
+
+// The offset sigma_ref rho of a ratio reference, sigma_ref = ref / ref_carrier cell by cell, into o (owned
+// values; values of one cell, so their quotient is the quotient of the densities).
+void ratio_offset(const Form& ref, const Form& ref_carrier, const Form& carrier, Vec o)
+{
+    DECLIB_PETSC(VecPointwiseDivide(o, ref.global_vec(), ref_carrier.global_vec()));
+    DECLIB_PETSC(VecPointwiseMult(o, o, carrier.global_vec()));
+}
+
+// w = alpha - alpha_ref (the deviation from a reference state), or with a ratio reference (ref_carrier and
+// carrier set) w = alpha - (alpha_ref / rho_ref) rho: owned values, exterior values (those of alpha minus
+// those of the offset) and the natural boundary data of alpha.
+void deviation_into(const Form& alpha, const Form& ref, Form& w, const Form* ref_carrier = nullptr,
+                    const Form* carrier = nullptr)
+{
+    if (ref.has_boundary_values())
+        throw Error("InteriorProduct: a reference state with natural boundary data is not supported");
+    if (!ref_carrier) {
+        DECLIB_PETSC(VecWAXPY(w.global_vec(), -1, ref.global_vec(), alpha.global_vec()));
+        if (alpha.has_exterior_values() || ref.has_exterior_values()) {
+            Vec e = w.exterior_vec_mut();
+            if (alpha.has_exterior_values())
+                DECLIB_PETSC(VecCopy(alpha.exterior_vec(), e));
+            else
+                DECLIB_PETSC(VecSet(e, 0));
+            if (ref.has_exterior_values()) DECLIB_PETSC(VecAXPY(e, -1, ref.exterior_vec()));
+        } else {
+            w.clear_exterior_values();
+        }
+    } else {
+        ratio_offset(ref, *ref_carrier, *carrier, w.global_vec());
+        DECLIB_PETSC(VecAYPX(w.global_vec(), -1, alpha.global_vec()));
+        const int set = int(alpha.has_exterior_values()) + int(ref.has_exterior_values()) +
+                        int(ref_carrier->has_exterior_values()) + int(carrier->has_exterior_values());
+        if (set == 0) {
+            w.clear_exterior_values();
+        } else if (set < 4) {
+            throw Error("InteriorProduct: with a ratio reference, exterior values (inflow data) are read when the "
+                        "form, its carrier, the reference and the reference's carrier all have them");
+        } else {
+            // Exterior values are laid out like the ghosted local vector; cells inside the domain hold zeros
+            // there, so guard the quotient.
+            Vec e = w.exterior_vec_mut();
+            const PetscInt m = [&] {
+                PetscInt sz = 0;
+                DECLIB_PETSC(VecGetLocalSize(e, &sz));
+                return sz;
+            }();
+            const PetscScalar *a = nullptr, *r = nullptr, *rc = nullptr, *c = nullptr;
+            PetscScalar* out = nullptr;
+            DECLIB_PETSC(VecGetArrayRead(alpha.exterior_vec(), &a));
+            DECLIB_PETSC(VecGetArrayRead(ref.exterior_vec(), &r));
+            DECLIB_PETSC(VecGetArrayRead(ref_carrier->exterior_vec(), &rc));
+            DECLIB_PETSC(VecGetArrayRead(carrier->exterior_vec(), &c));
+            DECLIB_PETSC(VecGetArray(e, &out));
+            for (PetscInt i = 0; i < m; ++i) out[i] = a[i] - (rc[i] != PetscScalar(0) ? r[i] / rc[i] * c[i] : 0);
+            DECLIB_PETSC(VecRestoreArray(e, &out));
+            DECLIB_PETSC(VecRestoreArrayRead(carrier->exterior_vec(), &c));
+            DECLIB_PETSC(VecRestoreArrayRead(ref_carrier->exterior_vec(), &rc));
+            DECLIB_PETSC(VecRestoreArrayRead(ref.exterior_vec(), &r));
+            DECLIB_PETSC(VecRestoreArrayRead(alpha.exterior_vec(), &a));
+        }
+    }
+    w.copy_boundary_values_from(alpha);
+}
+
+// The deviation of a form held by reference from a reference state, as a
+// form of its own (stable address), recomputed when any input changes.
+class Deviation {
+public:
+    Deviation(const Form& alpha, const ReferenceState& ref, const Form* carrier = nullptr)
+        : alpha_(&alpha), ref_(ref.form), ref_carrier_(ref.carrier), carrier_(ref.carrier ? carrier : nullptr),
+          w_(alpha.space_ptr()->zeros())
+    {
+    }
+    // The deviation, brought up to date.
+    const Form& get() const
+    {
+        PetscObjectState s = alpha_->state() + ref_->state();
+        if (ref_carrier_) s += ref_carrier_->state() + carrier_->state();
+        if (s != seen_) {
+            deviation_into(*alpha_, *ref_, w_, ref_carrier_, carrier_);
+            seen_ = s;
+        }
+        return w_;
+    }
+    // The form that holds it (not refreshed).
+    const Form& form() const noexcept { return w_; }
+
+private:
+    const Form* alpha_;
+    const Form* ref_;
+    const Form* ref_carrier_;
+    const Form* carrier_;
+    mutable Form w_;
+    mutable PetscObjectState seen_ = -1;
+};
+
+} // namespace
+
+namespace detail {
+
+// The face values of a ratio reference or of supplied faces, one number per face (a form in the range of the
+// interior product used as an array), brought up to date on use: the supplied form itself, or for a centered
+// ratio reference the quotient of the centered face densities of the reference and its carrier, computed
+// with a unit flux. Also the unit density (with exterior values) whose transport a supplied offset scales.
+// With `offset_faces` (a limiter that reads a centered offset reference) the face densities r_f of the
+// reference: the quotient of its centered transport by that of the unit density, both with a unit flux.
+class ReferenceFaces {
+public:
+    ReferenceFaces(const ReferenceState& ref, const SpacePtr& form_space, const SpacePtr& range,
+                   bool offset_faces = false, bool geometric = false)
+        : ref_(ref)
+    {
+        if (ref.face == ReferenceFace::Centered && (ref.carrier || offset_faces)) {
+            // u^b = 1 / |f| on every face: the face densities, scaled by one number per face.
+            kernel_ = std::make_shared<InteriorKernel>(make_interior_kernel(
+                *range, *form_space, *range, VelocityFlux, ReconCentered, Real(1), 2, UpwindSign, Real(0), 0,
+                ref.face_order, WeightParams{}, geometric));
+            unit_flux_ = std::make_unique<Form>(range->zeros());
+            unit_flux_->fill(1);
+            num_ = std::make_unique<Form>(range->zeros());
+            ratio_ = std::make_unique<Form>(range->zeros());
+        }
+        if ((ref.face == ReferenceFace::Supplied || offset_faces) && !ref.carrier) {
+            const FormFunction one = [](std::span<const Real>, std::span<Scalar> v) {
+                for (auto& x : v) x = 1;
+            };
+            unit_ = std::make_unique<Form>(form_space->from_function(one, FieldKind::Components));
+            bool open = false;
+            {
+                DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+                DECLIB_PETSC(DMStagGetBoundaryTypes(form_space->dm(), &bt[0], &bt[1], &bt[2]));
+                for (int a = 0; a < form_space->manifold().dimension(); ++a)
+                    if (bt[a] != DM_BOUNDARY_PERIODIC) open = true;
+            }
+            if (open) unit_->set_exterior_values(one, FieldKind::Components);
+        }
+    }
+    // The face values.
+    const Form& get() const
+    {
+        if (!kernel_) return *ref_.face_values;
+        const PetscObjectState s = ref_.form->state() + (ref_.carrier ? ref_.carrier->state() : 0);
+        if (s != seen_) {
+            kernel_->apply(*unit_flux_, *ref_.form, *num_);
+            kernel_->apply(*unit_flux_, ref_.carrier ? *ref_.carrier : *unit_, *ratio_);
+            DECLIB_PETSC(VecPointwiseDivide(ratio_->global_vec(), num_->global_vec(), ratio_->global_vec()));
+            seen_ = s;
+        }
+        return *ratio_;
+    }
+    // The unit density of a supplied offset (null otherwise).
+    const Form* unit() const noexcept { return unit_.get(); }
+
+private:
+    ReferenceState ref_;
+    std::shared_ptr<const InteriorKernel> kernel_;
+    std::unique_ptr<Form> unit_flux_, num_, ratio_, unit_;
+    mutable PetscObjectState seen_ = -1;
+};
+
+} // namespace detail
+
+namespace {
+
+// y = f (.) A x: an operator scaled face by face by the face values of a reference.
+class FaceScaledOp final : public LinearOperator {
+public:
+    FaceScaledOp(OpPtr inner, std::shared_ptr<const detail::ReferenceFaces> faces)
+        : inner_(std::move(inner)), faces_(std::move(faces))
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return inner_->domain(); }
+    const SpacePtr& range() const noexcept override { return inner_->range(); }
+    void apply(const Form& x, Form& y) const override
+    {
+        inner_->apply(x, y);
+        DECLIB_PETSC(VecPointwiseMult(y.global_vec(), y.global_vec(), faces_->get().global_vec()));
+    }
+    void apply_transpose(const Form& y, Form& x) const override
+    {
+        Form t = y.copy();
+        DECLIB_PETSC(VecPointwiseMult(t.global_vec(), t.global_vec(), faces_->get().global_vec()));
+        inner_->apply_transpose(t, x);
+    }
+    Mat assemble(MatType type) const override
+    {
+        Mat A = inner_->assemble(type);
+        DECLIB_PETSC(MatDiagonalScale(A, faces_->get().global_vec(), nullptr));
+        return A;
+    }
+    PetscObjectState cache_key() const override { return inner_->cache_key() + faces_->get().state(); }
+    std::string name() const override { return "face-scaled " + inner_->name(); }
+
+private:
+    OpPtr inner_;
+    std::shared_ptr<const detail::ReferenceFaces> faces_;
+};
+
 // alpha -> i_X alpha with X fixed (bilinear schemes), or with the
 // reconstruction frozen at (X, alpha_ref) (any scheme).
 class InFormOp final : public LinearOperator {
 public:
     // `layout`, if given, is the form the operator linearizes at: when it has
     // exterior values, cut dual cells are read as whole cells (as with the
-    // data, which only shift the result).
+    // data, which only shift the result). With `dev` (a reference state),
+    // alpha_ref and layout are its deviation form, refreshed before use.
+    // With `derivative`, the derivative in the form at alpha_ref instead of
+    // the frozen reconstruction (InteriorProduct::derivative_in_form()).
     InFormOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-             const Form& X, const Form* alpha_ref, const Form* layout = nullptr)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout)
+             const Form& X, const Form* alpha_ref, const Form* layout = nullptr,
+             std::shared_ptr<const Deviation> dev = nullptr, bool derivative = false)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), X_(&X), ref_(alpha_ref), layout_(layout),
+          dev_(std::move(dev)), derivative_(derivative)
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->right(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
     void apply(const Form& x, Form& y) const override
     {
+        sync();
         if (!ref_)
             kernel_->apply(*X_, x, y, true, false, exterior_layout());
         else
-            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout());
+            kernel_->apply_frozen(*X_, ref_, x, y, exterior_layout(), derivative_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
-        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout());
+        sync();
+        kernel_->apply_transpose_in_form(*X_, ref_, y, x, exterior_layout(), nullptr, derivative_);
     }
     Mat assemble(MatType type) const override
     {
-        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout());
+        sync();
+        return kernel_->assemble_in_form(*X_, ref_, type, exterior_layout(), derivative_);
     }
-    std::string name() const override { return ref_ ? "linearized i_X" : "i_X"; }
+    std::string name() const override
+    {
+        return derivative_ ? "derivative of i_X in the form" : ref_ ? "linearized i_X" : "i_X";
+    }
 
 protected:
     PetscObjectState cache_key() const override
     {
+        sync();
         const Form* car = kernel_->carrier();
         return X_->state() + (ref_ ? ref_->state() : 0) + (layout_ ? layout_->state() : 0) + (car ? car->state() : 0);
     }
 
 private:
+    void sync() const
+    {
+        if (dev_) (void)dev_->get();
+    }
     bool exterior_layout() const { return layout_ && layout_->has_exterior_values(); }
 
     std::shared_ptr<const InteriorProduct> ip_;
@@ -118,42 +417,64 @@ private:
     const Form* X_;
     const Form* ref_;
     const Form* layout_;
+    std::shared_ptr<const Deviation> dev_;
+    bool derivative_;
 };
 
 // X -> i_X alpha with alpha fixed (bilinear schemes).
 class InVectorOp final : public LinearOperator {
 public:
+    // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
     InVectorOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-               const Form& alpha)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), alpha_(&alpha)
+               const Form& alpha, std::shared_ptr<const Deviation> dev = nullptr)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), alpha_(&alpha), dev_(std::move(dev))
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->left(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
-    void apply(const Form& x, Form& y) const override { kernel_->apply(x, *alpha_, y, false, true); }
+    void apply(const Form& x, Form& y) const override
+    {
+        sync();
+        kernel_->apply(x, *alpha_, y, false, true);
+    }
     void apply_transpose(const Form& y, Form& x) const override
     {
+        sync();
         kernel_->apply_transpose_in_vector(*alpha_, y, x);
     }
-    Mat assemble(MatType type) const override { return kernel_->assemble_in_vector(*alpha_, type); }
+    Mat assemble(MatType type) const override
+    {
+        sync();
+        return kernel_->assemble_in_vector(*alpha_, type);
+    }
     std::string name() const override { return "i_(.) alpha"; }
 
 protected:
-    PetscObjectState cache_key() const override { return alpha_->state(); }
+    PetscObjectState cache_key() const override
+    {
+        sync();
+        return alpha_->state();
+    }
 
 private:
+    void sync() const
+    {
+        if (dev_) (void)dev_->get();
+    }
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form* alpha_;
+    std::shared_ptr<const Deviation> dev_;
 };
 
 // X -> i_X alpha with the upwind side and the WENO weights frozen at
 // (Xdir, alpha), as an assembled matrix that follows Xdir and alpha.
 class FrozenInVectorOp final : public LinearOperator {
 public:
+    // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
     FrozenInVectorOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-                     const Form& Xdir, const Form& alpha)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), Xdir_(&Xdir), alpha_(&alpha)
+                     const Form& Xdir, const Form& alpha, std::shared_ptr<const Deviation> dev = nullptr)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), Xdir_(&Xdir), alpha_(&alpha), dev_(std::move(dev))
     {
     }
     ~FrozenInVectorOp() override { MatDestroy(&A_); }
@@ -171,12 +492,17 @@ public:
     }
     // Assembled in the requested type rather than converted: some PETSc
     // versions cannot multiply a matrix converted to a Kokkos type.
-    Mat assemble(MatType type) const override { return kernel_->assemble_in_vector(*alpha_, type, Xdir_); }
+    Mat assemble(MatType type) const override
+    {
+        if (dev_) (void)dev_->get();
+        return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
+    }
     std::string name() const override { return "i_(.) alpha (frozen)"; }
 
 private:
     Mat matrix() const
     {
+        if (dev_) (void)dev_->get();
         const Form* car = kernel_->carrier();
         const PetscObjectState s = Xdir_->state() + alpha_->state() + (car ? car->state() : 0);
         if (!A_ || s != seen_) {
@@ -190,6 +516,7 @@ private:
     std::shared_ptr<const InteriorProduct> ip_;
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form *Xdir_, *alpha_;
+    std::shared_ptr<const Deviation> dev_;
     mutable Mat A_ = nullptr;
     mutable PetscObjectState seen_ = -1;
 };
@@ -238,10 +565,16 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (options.weno_epsilon <= 0) throw Error("ExtrusionScheme: weno_epsilon must be positive");
     if (options.velocity_order != 2 && options.velocity_order != 4 && options.velocity_order != 6)
         throw Error("ExtrusionScheme: velocity_order must be 2, 4 or 6");
+    if (options.centered_order != 2 && options.centered_order != 4 && options.centered_order != 6)
+        throw Error("ExtrusionScheme: centered_order must be 2, 4 or 6");
+    if (options.centered_order != 2 && options.reconstruction != Reconstruction::Centered)
+        throw Error("ExtrusionScheme: centered_order applies to the centered reconstruction only");
+    if (options.centered_order != 2 && options.stencil != ExtrusionStencil::Pencil)
+        throw TypeError("ExtrusionScheme: centered reconstructions of order 4 and 6 run on pencil stencils only");
     if (options.upwind_switch != UpwindSwitch::Sign && !(options.switch_width > 0))
         throw Error("ExtrusionScheme: a smooth upwind switch needs a positive switch_width");
     if (options.bound != FaceBound::None && options.reconstruction == Reconstruction::Centered)
-        throw TypeError("ExtrusionScheme: a face bound needs an upwind-biased reconstruction (upwind, WENO3 or WENO5); "
+        throw TypeError("ExtrusionScheme: a face bound needs an upwind-biased reconstruction (any but the centered one); "
                         "the centered one cannot keep it");
     if (!(options.bound_kappa >= 1)) throw Error("ExtrusionScheme: bound_kappa must be at least 1");
     if (!(options.ratio_band > 0)) throw Error("ExtrusionScheme: ratio_band must be positive");
@@ -249,51 +582,110 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::create(Options options)
     if (is_family(options.reconstruction)) {
         const ReconstructionOptions& r = options.recon;
         const bool weno = options.reconstruction == Reconstruction::WENO;
+        const bool teno = options.reconstruction == Reconstruction::TENO;
+        const bool ao = options.reconstruction == Reconstruction::AdaptiveOrder;
         const bool cu6 = weno && r.weights == WenoWeights::CentralUpwind;
-        if (weno && r.order != 3 && r.order != 5 && r.order != 6)
-            throw Error("ExtrusionScheme: the WENO family has orders 3, 5 and 6");
+        const bool cwenoz = ao && r.adaptive == AdaptiveOrderScheme::CentralWenoZ;
+        if (weno && r.order != 3 && r.order != 5 && r.order != 6 && r.order != 7)
+            throw Error("ExtrusionScheme: the WENO family has orders 3, 5, 6 and 7");
         if (weno && (r.order == 6) != cu6)
             throw Error("ExtrusionScheme: order 6 of the WENO family is WENO-CU6 (WenoWeights::CentralUpwind), "
                         "which has order 6 only");
-        if (!weno && r.order != 5 && r.order != 6 && r.order != 8)
+        if (teno && r.order != 5 && r.order != 6 && r.order != 8)
             throw Error("ExtrusionScheme: TENO has orders 5, 6 and 8");
-        if (options.stencil != ExtrusionStencil::Pencil)
-            throw TypeError("ExtrusionScheme: the reconstruction families run on pencil stencils only");
-        if (!weno && r.weights != WenoWeights::JiangShu)
-            throw Error("ExtrusionScheme: TENO has its own weights; leave ReconstructionOptions::weights at JiangShu");
+        if (ao && r.order != 5) throw Error("ExtrusionScheme: the adaptive-order family has order 5");
+        if (options.stencil != ExtrusionStencil::Pencil) {
+            // On blocks: WENO of order 3 or 5 with the Jiang-Shu (published block rule) or Z weights, and TENO
+            // of order 5 (the cutoff over the block candidates).
+            const bool block_weno = weno && (r.order == 3 || r.order == 5) &&
+                                    (r.weights == WenoWeights::JiangShu || r.weights == WenoWeights::Z);
+            const bool block_teno = teno && r.order == 5;
+            if (!block_weno && !block_teno)
+                throw TypeError("ExtrusionScheme: on block stencils the families have WENO of order 3 or 5 with "
+                                "WenoWeights::JiangShu or Z, and TENO of order 5");
+            if (r.monotonicity_preserving)
+                throw TypeError("ExtrusionScheme: the MP clip runs on pencil stencils only");
+            if (r.adaptive_cutoff)
+                throw TypeError("ExtrusionScheme: the adaptive TENO cutoff runs on pencil stencils only");
+        }
+        if (!weno && r.weights != WenoWeights::Z && r.weights != WenoWeights::JiangShu)
+            throw Error("ExtrusionScheme: TENO and the adaptive-order family have their own weights; leave "
+                        "ReconstructionOptions::weights at its default");
         if (!(r.z_power > 0)) throw Error("ExtrusionScheme: z_power must be positive");
-        if (r.z_power != 2 && !(weno && r.weights == WenoWeights::Z))
-            throw Error("ExtrusionScheme: z_power applies to WenoWeights::Z only");
+        if (r.z_power != 2 && !(weno && r.weights == WenoWeights::Z) && !cwenoz)
+            throw Error("ExtrusionScheme: z_power applies to WenoWeights::Z and AdaptiveOrderScheme::CentralWenoZ only");
         if (!(r.zplus_lambda >= 0)) throw Error("ExtrusionScheme: zplus_lambda must not be negative");
         if (r.zplus_lambda != 0 && !(weno && r.weights == WenoWeights::ZPlus))
             throw Error("ExtrusionScheme: zplus_lambda applies to WenoWeights::ZPlus only");
         if (!(r.fixed_epsilon > 0)) throw Error("ExtrusionScheme: fixed_epsilon must be positive");
         if (!(r.gamma_constant >= 0)) throw Error("ExtrusionScheme: gamma_constant must not be negative");
         if (!(r.gamma_power >= 0)) throw Error("ExtrusionScheme: gamma_power must not be negative");
-        if ((r.gamma_constant != 0 || r.gamma_power != 0) && weno && !cu6)
+        if ((r.gamma_constant != 0 || r.gamma_power != 0) && ((weno && !cu6) || ao))
             throw Error("ExtrusionScheme: gamma_constant and gamma_power apply to TENO and WENO-CU6 only");
         if (!(r.teno_cutoff >= 0 && r.teno_cutoff < 1)) throw Error("ExtrusionScheme: teno_cutoff must be in [0, 1)");
         if (!(r.teno_steepness > 0)) throw Error("ExtrusionScheme: teno_steepness must be positive");
-        if (weno && (r.teno_cutoff != 0 || r.teno_cutoff_kind != TenoCutoff::Sharp || r.teno_steepness != 4 ||
-                     r.adaptive_cutoff))
+        if (!teno && (r.teno_cutoff != 0 || r.teno_cutoff_kind != TenoCutoff::Sharp || r.teno_steepness != 4 ||
+                      r.adaptive_cutoff))
             throw Error("ExtrusionScheme: the TENO cutoff options apply to Reconstruction::TENO only");
         if (r.teno_steepness != 4 && r.teno_cutoff_kind != TenoCutoff::Smooth)
             throw Error("ExtrusionScheme: teno_steepness applies to TenoCutoff::Smooth only");
         if (r.adaptive_cutoff && r.teno_cutoff != 0)
             throw Error("ExtrusionScheme: an adaptive cutoff sets C_T itself; leave teno_cutoff at 0");
+        if (!(r.linear_weight_high >= 0 && r.linear_weight_high < 1))
+            throw Error("ExtrusionScheme: linear_weight_high must be in [0, 1)");
+        if (!(r.linear_weight_low >= 0 && r.linear_weight_low < 1))
+            throw Error("ExtrusionScheme: linear_weight_low must be in [0, 1)");
+        if (r.adaptive != AdaptiveOrderScheme::WenoAO && !ao)
+            throw Error("ExtrusionScheme: ReconstructionOptions::adaptive applies to Reconstruction::AdaptiveOrder only");
+        if (r.linear_weight_high != 0 && !ao)
+            throw Error("ExtrusionScheme: linear_weight_high applies to Reconstruction::AdaptiveOrder only");
+        if (r.linear_weight_low != 0 && !(ao && (r.adaptive == AdaptiveOrderScheme::WenoAO || cwenoz)))
+            throw Error("ExtrusionScheme: linear_weight_low applies to AdaptiveOrderScheme::WenoAO and CentralWenoZ only");
     }
-    if (options.stencil != ExtrusionStencil::Pencil) {
-        if (options.bound != FaceBound::None)
-            throw TypeError("ExtrusionScheme: block stencils do not support face bounds");
-        if (options.upwind_switch != UpwindSwitch::Sign && options.reconstruction != Reconstruction::Centered)
-            throw TypeError("ExtrusionScheme: block stencils need the sign upwind switch");
+    {
+        const ReconstructionOptions& r = options.recon;
+        const Reconstruction k = options.reconstruction;
+        if (r.limiter != SlopeLimiter::MonotonizedCentral && k != Reconstruction::Limited)
+            throw Error("ExtrusionScheme: ReconstructionOptions::limiter applies to Reconstruction::Limited only");
+        if (r.monotonicity_preserving && !is_family(k))
+            throw Error("ExtrusionScheme: monotonicity_preserving applies to the WENO, TENO and adaptive-order "
+                        "families (Reconstruction::MP5 has it built in)");
+        if (!(r.mp_alpha > 0)) throw Error("ExtrusionScheme: mp_alpha must be positive");
+        if (r.mp_alpha != 4 && !(k == Reconstruction::MP5 || (is_family(k) && r.monotonicity_preserving)))
+            throw Error("ExtrusionScheme: mp_alpha applies to Reconstruction::MP5 and the MP clip only");
+        const bool block_limited = k == Reconstruction::Limited && options.stencil == ExtrusionStencil::Block;
+        if (is_limited(k) && options.stencil != ExtrusionStencil::Pencil && !block_limited)
+            throw TypeError("ExtrusionScheme: MP5 and PPM run on pencil stencils, Reconstruction::Limited on pencils "
+                            "and on ExtrusionStencil::Block");
+        if (block_limited && r.limiter != SlopeLimiter::MonotonizedCentral)
+            throw Error("ExtrusionScheme: ReconstructionOptions::limiter applies to pencils; on blocks "
+                        "ReconstructionOptions::block_limiter chooses the limiter");
+        if (r.block_limiter != BlockLimiter::BarthJespersen && !block_limited)
+            throw Error("ExtrusionScheme: ReconstructionOptions::block_limiter applies to Reconstruction::Limited on "
+                        "ExtrusionStencil::Block only");
+        if (r.bvd && !(is_family(k) || is_limited(k)))
+            throw Error("ExtrusionScheme: bvd applies to the WENO, TENO and adaptive-order families and the limited "
+                        "reconstructions");
+        if (r.bvd && ((k == Reconstruction::WENO && r.order > 6) || (k == Reconstruction::TENO && r.order > 6)))
+            throw Error("ExtrusionScheme: bvd needs a rule that reads at most two cells upwind (WENO up to order 6, "
+                        "TENO5, TENO6)");
+        if (!(r.thinc_beta > 0)) throw Error("ExtrusionScheme: thinc_beta must be positive");
+        if (r.thinc_beta != Real(1.6) && !r.bvd) throw Error("ExtrusionScheme: thinc_beta applies to bvd only");
+        if (r.bvd && options.stencil != ExtrusionStencil::Pencil)
+            throw TypeError("ExtrusionScheme: bvd runs on pencil stencils only");
+        if (r.bvd && is_family(k) && r.order >= 5 && !r.monotonicity_preserving &&
+            resolved_epsilon_scale(k, r, options.stencil) == EpsilonScale::DomainMean)
+            throw Error("ExtrusionScheme: bvd after a rule of order 5 or 6 needs EpsilonScale::Fixed or the MP clip "
+                        "(the THINC values amplify the oscillations the domain-mean epsilon leaves next to "
+                        "discontinuities)");
     }
     return std::shared_ptr<const ExtrusionScheme>(new ExtrusionScheme(options));
 }
 
-std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::centered(int velocity_order)
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::centered(int velocity_order, int order)
 {
-    return create({.reconstruction = Reconstruction::Centered, .velocity_order = velocity_order});
+    return create(
+        {.reconstruction = Reconstruction::Centered, .velocity_order = velocity_order, .centered_order = order});
 }
 
 std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::upwind(int velocity_order)
@@ -331,11 +723,51 @@ std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::teno(int order, TenoCuto
     return create(o);
 }
 
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::adaptive_order(AdaptiveOrderScheme scheme, Real epsilon,
+                                                                      int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::AdaptiveOrder;
+    o.weno_epsilon = epsilon;
+    o.velocity_order = velocity_order;
+    o.recon.adaptive = scheme;
+    return create(o);
+}
+
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::limited(SlopeLimiter limiter, int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::Limited;
+    o.velocity_order = velocity_order;
+    o.recon.limiter = limiter;
+    return create(o);
+}
+
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::mp5(Real alpha, int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::MP5;
+    o.velocity_order = velocity_order;
+    o.recon.mp_alpha = alpha;
+    return create(o);
+}
+
+std::shared_ptr<const ExtrusionScheme> ExtrusionScheme::ppm(int velocity_order)
+{
+    Options o;
+    o.reconstruction = Reconstruction::PPM;
+    o.velocity_order = velocity_order;
+    return create(o);
+}
+
 std::string ExtrusionScheme::name() const
 {
     std::string s = "extrusion";
     switch (options_.reconstruction) {
-    case Reconstruction::Centered: s += "-centered"; break;
+    case Reconstruction::Centered:
+        s += "-centered";
+        if (options_.centered_order != 2) s += std::to_string(options_.centered_order);
+        break;
     case Reconstruction::Upwind: s += "-upwind"; break;
     case Reconstruction::WENO3: s += "-weno3"; break;
     case Reconstruction::WENO5: s += "-weno5"; break;
@@ -343,7 +775,6 @@ std::string ExtrusionScheme::name() const
         s += "-weno" + std::to_string(options_.recon.order);
         switch (options_.recon.weights) {
         case WenoWeights::JiangShu: s += "-jiang-shu"; break;
-        case WenoWeights::Mapped: s += "-mapped"; break;
         case WenoWeights::Z: s += "-z"; break;
         case WenoWeights::ZPlus: s += "-z-plus"; break;
         case WenoWeights::CentralUpwind: s += "-central-upwind"; break;
@@ -358,12 +789,45 @@ std::string ExtrusionScheme::name() const
         if (options_.recon.adaptive_cutoff) s += "-adaptive";
         if (options_.recon.teno_cutoff != 0) s += "-ct" + name_number(options_.recon.teno_cutoff);
         break;
+    case Reconstruction::AdaptiveOrder:
+        switch (options_.recon.adaptive) {
+        case AdaptiveOrderScheme::WenoAO: s += "-weno-ao5"; break;
+        case AdaptiveOrderScheme::CentralWenoZ: s += "-cweno-z5"; break;
+        }
+        if (options_.recon.z_power != 2) s += "-p" + name_number(options_.recon.z_power);
+        if (options_.recon.linear_weight_high != 0) s += "-hi" + name_number(options_.recon.linear_weight_high);
+        if (options_.recon.linear_weight_low != 0) s += "-lo" + name_number(options_.recon.linear_weight_low);
+        break;
+    case Reconstruction::Limited:
+        if (options_.stencil != ExtrusionStencil::Pencil) {
+            s += "-limited-barth-jespersen";
+            break;
+        }
+        switch (options_.recon.limiter) {
+        case SlopeLimiter::MonotonizedCentral: s += "-limited-mc"; break;
+        case SlopeLimiter::Koren: s += "-limited-koren"; break;
+        case SlopeLimiter::Superbee: s += "-limited-superbee"; break;
+        }
+        break;
+    case Reconstruction::MP5: s += "-mp5"; break;
+    case Reconstruction::PPM: s += "-ppm"; break;
     }
+    if (is_family(options_.reconstruction) && options_.recon.monotonicity_preserving) s += "-mp";
+    if (options_.recon.mp_alpha != 4) s += "-alpha" + name_number(options_.recon.mp_alpha);
+    if (options_.recon.bvd) s += "-bvd";
+    if (options_.recon.thinc_beta != Real(1.6)) s += "-beta" + name_number(options_.recon.thinc_beta);
     if (is_family(options_.reconstruction)) {
         if (options_.recon.gamma_constant != 0) s += "-c" + name_number(options_.recon.gamma_constant);
         if (options_.recon.gamma_power != 0) s += "-q" + name_number(options_.recon.gamma_power);
-        if (options_.recon.epsilon_scale == EpsilonScale::Fixed)
+        // The epsilon appears when it differs from the rule's automatic choice (EpsilonScale::Auto with the
+        // default fixed_epsilon), so a scheme has one name however its epsilon was asked for.
+        ReconstructionOptions automatic = options_.recon;
+        automatic.epsilon_scale = EpsilonScale::Auto;
+        const EpsilonScale want = resolved_epsilon_scale(options_.reconstruction, automatic, options_.stencil);
+        const EpsilonScale got = resolved_epsilon_scale(options_.reconstruction, options_.recon, options_.stencil);
+        if (got == EpsilonScale::Fixed && (want != EpsilonScale::Fixed || options_.recon.fixed_epsilon != Real(1e-40)))
             s += "-eps" + name_number(options_.recon.fixed_epsilon);
+        if (got == EpsilonScale::DomainMean && want == EpsilonScale::Fixed) s += "-dm";
     }
     if (options_.velocity_order != 2) s += "-u" + std::to_string(options_.velocity_order);
     if (options_.reconstruction != Reconstruction::Centered) {
@@ -375,6 +839,10 @@ std::string ExtrusionScheme::name() const
     if (options_.ratio_bounds == RatioBounds::Relaxed) s += "-ratio-relaxed";
     if (options_.stencil == ExtrusionStencil::Block) s += "-block";
     if (options_.stencil == ExtrusionStencil::Directional) s += "-directional";
+    if (options_.stencil == ExtrusionStencil::Sector) s += "-sector";
+    if (options_.indicators == IndicatorSpace::Reference) s += "-reference-indicators";
+    if (options_.indicators == IndicatorSpace::Physical) s += "-physical-indicators";
+    if (options_.geometric_carrier) s += "-geometric";
     return s;
 }
 
@@ -390,21 +858,46 @@ bool ExtrusionScheme::is_linear_in_form() const noexcept
     return options_.reconstruction == Reconstruction::Centered || options_.reconstruction == Reconstruction::Upwind;
 }
 
+bool ExtrusionScheme::is_differentiable_in_form() const noexcept
+{
+    const auto& o = options_;
+    if (is_linear_in_form()) return true;
+    if (o.bound != FaceBound::None) return false;
+    if (!is_family(o.reconstruction)) return false; // presets (domain-mean scale) and limiters
+    const auto& r = o.recon;
+    // The MP clip and the THINC-BVD selection pick branches.
+    if (resolved_epsilon_scale(o.reconstruction, r, o.stencil) != EpsilonScale::Fixed || r.monotonicity_preserving ||
+        r.bvd)
+        return false;
+    if (o.reconstruction == Reconstruction::TENO)
+        return r.teno_cutoff_kind == TenoCutoff::Smooth && !r.adaptive_cutoff;
+    return true;
+}
+
 int ExtrusionScheme::stencil_width() const noexcept
 {
     int recon = 1;
+    if (options_.reconstruction == Reconstruction::Centered) recon = options_.centered_order / 2;
     if (options_.reconstruction == Reconstruction::WENO3) recon = 2;
     if (options_.reconstruction == Reconstruction::WENO5) recon = 3;
     if (options_.reconstruction == Reconstruction::WENO) recon = (options_.recon.order + 1) / 2;
     if (options_.reconstruction == Reconstruction::WENO && options_.recon.order == 6) recon = 3; // -2..3
-    if (options_.reconstruction == Reconstruction::TENO) recon = options_.recon.order == 8 ? 4 : 3;
+    if (options_.reconstruction == Reconstruction::TENO) recon = options_.recon.order >= 7 ? 4 : 3;
+    if (options_.reconstruction == Reconstruction::AdaptiveOrder) recon = 3;
+    if (options_.reconstruction == Reconstruction::Limited) recon = 2;
+    if (options_.reconstruction == Reconstruction::MP5 || options_.reconstruction == Reconstruction::PPM) recon = 3;
+    if (is_family(options_.reconstruction) && options_.recon.monotonicity_preserving) recon = std::max(recon, 3);
+    if (options_.recon.bvd) recon = std::max(recon, 4); // the neighbours' face values read -3..3
     // Blocks reach the cell beside the target plus 1 (2 for WENO5) along every axis; the one-sided
     // blocks of the directional candidates twice as far.
-    if (options_.stencil == ExtrusionStencil::Block) recon = options_.reconstruction == Reconstruction::WENO5 ? 3 : 2;
-    if (options_.stencil == ExtrusionStencil::Directional) {
-        recon = 2;
-        if (options_.reconstruction == Reconstruction::WENO3) recon = 3;
-        if (options_.reconstruction == Reconstruction::WENO5) recon = 5;
+    if (options_.stencil != ExtrusionStencil::Pencil) {
+        // The block level: 2 for WENO5 and the order-5 families, 1 for WENO3 and order 3.
+        const Reconstruction k = options_.reconstruction;
+        const int L = k == Reconstruction::WENO5 || (is_family(k) && options_.recon.order == 5) ? 2
+                      : k == Reconstruction::WENO3 || (is_family(k) && options_.recon.order == 3) ? 1
+                                                                                                 : 0;
+        if (options_.stencil == ExtrusionStencil::Block) recon = L == 2 ? 3 : 2;
+        else recon = L == 2 ? 5 : L == 1 ? 3 : 2;
     }
     // The velocity stencils reach order / 2 cells; above order 2 the product
     // correction also reads them at the neighbouring targets.
@@ -415,9 +908,9 @@ int ExtrusionScheme::stencil_width() const noexcept
 // ---------------------------------------------------------------- interior product
 
 InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std::shared_ptr<const InteriorScheme> scheme,
-                                 MixingRatio mixing_ratio)
+                                 MixingRatio mixing_ratio, ReferenceState reference)
     : vector_space_(std::move(vector_space)), form_space_(std::move(form_space)), scheme_(std::move(scheme)),
-      mixing_ratio_(mixing_ratio)
+      mixing_ratio_(mixing_ratio), reference_(reference)
 {
     const DiscreteManifold& M = form_space_->manifold();
     if (&vector_space_->manifold() != &M) throw TypeError("InteriorProduct: spaces on different manifolds");
@@ -435,20 +928,38 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
                         std::to_string(scheme_->stencil_width()) + "; create the topology with a wider stencil_width");
     range_ = M.space(FormType{t.degree - 1, t.orientation, t.bundle});
     const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (e && e->options().geometric_carrier && t.degree == n && stag::reference_geometry(M.geometry()) &&
+        form_space_->cells().complex != Complex::Primal) {
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(form_space_->dm(), &bt[0], &bt[1], &bt[2]));
+        for (int a = 0; a < n; ++a)
+            if (bt[a] != DM_BOUNDARY_PERIODIC)
+                throw TypeError("InteriorProduct: the geometric carrier on forms hosted on the dual complex of a grid "
+                                "with a non-periodic axis (cut cells) is not implemented yet");
+    }
     const int velocity = rep == VectorRepresentation::Flux ? detail::VelocityFlux : detail::VelocityVector;
     auto kernel = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
         *vector_space_, *form_space_, *range_, velocity, recon_kind(*scheme_),
         !e ? Real(1)
-        : is_family(e->options().reconstruction) && e->options().recon.epsilon_scale == EpsilonScale::Fixed
+        : is_family(e->options().reconstruction) &&
+                resolved_epsilon_scale(e->options().reconstruction, e->options().recon, e->options().stencil) ==
+                    EpsilonScale::Fixed
             ? e->options().recon.fixed_epsilon
             : e->options().weno_epsilon,
         e ? e->options().velocity_order : 2, e ? upwind_switch_kind(e->options().upwind_switch) : detail::UpwindSign,
         e ? e->options().switch_width : Real(0),
         !e || e->options().stencil == ExtrusionStencil::Pencil      ? 0
-        : e->options().stencil == ExtrusionStencil::Block ? 1
-                                                            : 2,
-        e ? e->options().recon.order : 0,
-        e ? weight_params(e->options().reconstruction, e->options().recon) : detail::WeightParams{}));
+        : e->options().stencil == ExtrusionStencil::Block       ? 1
+        : e->options().stencil == ExtrusionStencil::Directional ? 2
+                                                                  : 3,
+        !e                                                       ? 0
+        : e->options().reconstruction == Reconstruction::Centered ? e->options().centered_order
+                                                                   : e->options().recon.order,
+        e ? weight_params(e->options().reconstruction, e->options().recon, e->options().indicators,
+                          e->options().stencil)
+          : detail::WeightParams{},
+        e && e->options().geometric_carrier));
+    const bool geometric = e && e->options().geometric_carrier;
     if (e) {
         const ExtrusionOptions& o = e->options();
         detail::IxLimiter lim;
@@ -463,10 +974,54 @@ InteriorProduct::InteriorProduct(SpacePtr vector_space, SpacePtr form_space, std
         lim.hi = mixing_ratio_.upper;
         lim.c = o.ratio_band;
         lim.relax = o.ratio_relaxation;
-        lim.carrier = mixing_ratio_.carrier;
+        // Limiters with a reference read it in the kernel: FaceBound with an offset reference, finite bounds of
+        // a ratio reference. Otherwise a ratio reference reads the carrier itself (two passes of the plain
+        // scheme), not through the limiter.
+        limited_reference_ = reference_.form && (reference_.carrier ? bounded(mixing_ratio_) : o.bound != FaceBound::None);
+        lim.carrier = reference_.carrier && !limited_reference_ ? nullptr : mixing_ratio_.carrier;
         kernel->set_limiter(lim);
     }
+    // An offset reference in one pass: the kernel adds the reference's face values (one per face: n-forms) to
+    // the reconstruction of the deviation. The face values are densities in the kernel's measures, so on a
+    // mapped geometry only with the geometric carrier (physical densities on both sides).
+    const bool mapped = stag::reference_geometry(M.geometry()) != nullptr;
+    bool cut = false;
+    if (form_space_->cells().complex != Complex::Primal) {
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(form_space_->dm(), &bt[0], &bt[1], &bt[2]));
+        for (int a = 0; a < n; ++a) cut = cut || bt[a] != DM_BOUNDARY_PERIODIC;
+    }
+    const bool single_pass = e && reference_.form && !reference_.carrier && reference_.single_pass &&
+                             e->options().stencil == ExtrusionStencil::Pencil && t.degree == n &&
+                             t.bundle.kind() == BundleKind::Scalar && !cut && (!mapped || geometric) &&
+                             // Supplied faces scale the transport of the unit density face by face, after the
+                             // product correction of velocity orders above 2: keep that composition.
+                             (reference_.face == ReferenceFace::Centered || e->options().velocity_order == 2);
+    kernel_reference_ = limited_reference_ || single_pass;
+    if (kernel_reference_) {
+        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, !reference_.carrier,
+                                                                geometric);
+        detail::IxReference r;
+        r.kind = reference_.carrier ? detail::RefRatio : detail::RefOffset;
+        r.form = reference_.form;
+        r.carrier = reference_.carrier;
+        r.faces = [f = faces_]() -> const Form& { return f->get(); };
+        kernel->set_reference(std::move(r));
+        kernel_ = std::move(kernel);
+        return;
+    }
     kernel_ = std::move(kernel);
+    if (reference_.form && !reference_.carrier) {
+        // The reference's face values: the centered reconstruction on pencils, with the scheme's velocity
+        // interpolation, so that both parts sum to one set of face values (with supplied faces, the transport
+        // of the unit density, scaled by them).
+        reference_kernel_ = std::make_shared<detail::InteriorKernel>(detail::make_interior_kernel(
+            *vector_space_, *form_space_, *range_, velocity, detail::ReconCentered, Real(1),
+            e ? e->options().velocity_order : 2, detail::UpwindSign, Real(0), 0, reference_.face_order,
+            detail::WeightParams{}, geometric));
+    }
+    if (reference_.form && (reference_.carrier || reference_.face == ReferenceFace::Supplied))
+        faces_ = std::make_shared<const detail::ReferenceFaces>(reference_, form_space_, range_, false, geometric);
 }
 
 std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
@@ -503,7 +1058,7 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
                             to_string(t));
         const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
         if (!e || e->options().reconstruction == Reconstruction::Centered)
-            throw TypeError("InteriorProduct: a mixing ratio needs an upwind or WENO ExtrusionScheme");
+            throw TypeError("InteriorProduct: a mixing ratio needs an upwind-biased ExtrusionScheme (any but the centered one)");
         if (!(mixing_ratio.lower <= mixing_ratio.upper))
             throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
     }
@@ -511,23 +1066,200 @@ std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_s
         new InteriorProduct(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio));
 }
 
+std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
+                                                               std::shared_ptr<const InteriorScheme> scheme,
+                                                               ReferenceState reference)
+{
+    if (reference.form && reference.carrier)
+        throw TypeError("InteriorProduct: a ratio reference (ReferenceState::carrier) needs a MixingRatio; use the "
+                        "overload with both");
+    return create(std::move(vector_space), std::move(form_space), std::move(scheme), MixingRatio{}, reference);
+}
+
+std::shared_ptr<const InteriorProduct> InteriorProduct::create(SpacePtr vector_space, SpacePtr form_space,
+                                                               std::shared_ptr<const InteriorScheme> scheme,
+                                                               MixingRatio mixing_ratio, ReferenceState reference)
+{
+    if (!vector_space || !form_space || !scheme) throw Error("InteriorProduct: null argument");
+    if (!reference.form)
+        return create(std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio);
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme.get());
+    if (!e) throw TypeError("InteriorProduct: a reference state needs an ExtrusionScheme, not " + scheme->name());
+    const auto in_space = [&](const Form& f) {
+        return f.space().same_type_as(*form_space) && &f.space().manifold() == &form_space->manifold();
+    };
+    if (!in_space(*reference.form))
+        throw TypeError("InteriorProduct: the reference state must be in the space of the form, " +
+                        to_string(form_space->type()));
+    if (reference.form->has_boundary_values())
+        throw TypeError("InteriorProduct: a reference state with natural boundary data is not supported");
+    const FormType& t = form_space->type();
+    const int n = form_space->manifold().dimension();
+    bool open = false;
+    {
+        DMBoundaryType bt[3] = {DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC, DM_BOUNDARY_PERIODIC};
+        DECLIB_PETSC(DMStagGetBoundaryTypes(form_space->dm(), &bt[0], &bt[1], &bt[2]));
+        for (int a = 0; a < n; ++a)
+            if (bt[a] != DM_BOUNDARY_PERIODIC) open = true;
+    }
+    const bool cut = form_space->cells().complex != Complex::Primal && open;
+    if (reference.carrier) {
+        if (!mixing_ratio.carrier)
+            throw TypeError("InteriorProduct: a ratio reference (ReferenceState::carrier) needs a MixingRatio");
+        if (!in_space(*reference.carrier))
+            throw TypeError("InteriorProduct: the carrier of a ratio reference must be in the space of the form, " +
+                            to_string(t));
+        if (reference.carrier->has_boundary_values())
+            throw TypeError("InteriorProduct: a reference carrier with natural boundary data is not supported");
+        if (bounded(mixing_ratio)) {
+            if (e->options().reconstruction == Reconstruction::Centered)
+                throw TypeError("InteriorProduct: bounds of a ratio reference need an upwind-biased reconstruction "
+                                "(any but the centered one)");
+            if (!(mixing_ratio.lower <= mixing_ratio.upper))
+                throw Error("InteriorProduct: the bounds of a mixing ratio must satisfy lower <= upper");
+        } else if (e->options().bound != FaceBound::None) {
+            throw TypeError("InteriorProduct: with a ratio reference a FaceBound bounds the carrier's face values, "
+                            "which only matters with bounds of the ratio; set MixingRatio::lower or upper (lower = 0 "
+                            "keeps the form nonnegative) or leave the FaceBound out");
+        }
+        // The checks of a mixing ratio other than its scheme (any ExtrusionScheme here, the centered one too).
+        if (t.degree != n || t.orientation != Orientation::Twisted || t.bundle.kind() != BundleKind::Scalar)
+            throw TypeError("InteriorProduct: a mixing ratio needs twisted scalar n-forms, not " + to_string(t));
+        if (cut)
+            throw TypeError("InteriorProduct: a mixing ratio of forms hosted on the dual complex of a grid with a "
+                            "non-periodic axis (cut cells) is not supported");
+        if (!in_space(*mixing_ratio.carrier))
+            throw TypeError("InteriorProduct: the carrier of a mixing ratio must be in the space of the form, " +
+                            to_string(t));
+    } else if (mixing_ratio.carrier) {
+        throw TypeError("InteriorProduct: a mixing ratio with an offset reference is not supported; set "
+                        "ReferenceState::carrier for a ratio reference");
+    } else if (e->options().bound != FaceBound::None) {
+        // FaceBound with an offset reference: the limiter reads the reference's face values, one per face.
+        if (t.degree != n)
+            throw TypeError("InteriorProduct: a FaceBound with a reference state is for n-forms only, not " +
+                            to_string(t));
+    }
+    if (!reference.carrier && e->options().bound != FaceBound::None && !e->options().geometric_carrier &&
+        stag::reference_geometry(form_space->manifold().geometry()))
+        throw TypeError("InteriorProduct: a FaceBound with an offset reference on a mapped geometry bounds physical "
+                        "densities; it needs ExtrusionOptions::geometric_carrier");
+    if ((reference.carrier ? bounded(mixing_ratio) : e->options().bound != FaceBound::None) && cut)
+        throw TypeError("InteriorProduct: limiters with a reference state on forms hosted on the dual complex of a "
+                        "grid with a non-periodic axis (cut cells) are not implemented yet");
+    if (reference.face == ReferenceFace::Supplied) {
+        if (t.degree != n)
+            throw TypeError("InteriorProduct: supplied reference face values are for n-forms only, not " +
+                            to_string(t) + "; use ReferenceFace::Centered");
+        if (!reference.face_values)
+            throw TypeError("InteriorProduct: ReferenceFace::Supplied needs ReferenceState::face_values");
+        const SpacePtr range = form_space->manifold().space(FormType{t.degree - 1, t.orientation, t.bundle});
+        if (!reference.face_values->space().same_type_as(*range) ||
+            &reference.face_values->space().manifold() != &form_space->manifold())
+            throw TypeError("InteriorProduct: the supplied face values must be in the range space, " +
+                            to_string(range->type()));
+        if (cut)
+            throw TypeError("InteriorProduct: supplied reference face values on forms hosted on the dual complex of "
+                            "a grid with a non-periodic axis (cut cells) are not implemented yet");
+        if (!reference.carrier && stag::reference_geometry(form_space->manifold().geometry()) &&
+            !e->options().geometric_carrier)
+            throw TypeError("InteriorProduct: supplied face values of an offset reference on a mapped geometry are "
+                            "physical face densities; they need ExtrusionOptions::geometric_carrier");
+    } else if (reference.face_values) {
+        throw TypeError("InteriorProduct: face values are read with ReferenceFace::Supplied only");
+    }
+    if (reference.face_order != 2 && reference.face_order != 4 && reference.face_order != 6)
+        throw TypeError("InteriorProduct: the reference face order must be 2, 4 or 6");
+    if (reference.face_order != 2 && reference.face == ReferenceFace::Supplied)
+        throw TypeError("InteriorProduct: ReferenceState::face_order applies to ReferenceFace::Centered only");
+    if (form_space->manifold().topology().stencil_width() < reference.face_order / 2)
+        throw TypeError("InteriorProduct: centered reference faces of order " + std::to_string(reference.face_order) +
+                        " need a stencil width of at least " + std::to_string(reference.face_order / 2) +
+                        "; create the topology with a wider stencil_width");
+    return std::shared_ptr<const InteriorProduct>(new InteriorProduct(
+        std::move(vector_space), std::move(form_space), std::move(scheme), mixing_ratio, reference));
+}
+
 const MixingRatio& InteriorProduct::mixing_ratio() const noexcept { return mixing_ratio_; }
+
+const ReferenceState& InteriorProduct::reference() const noexcept { return reference_; }
 
 VectorRepresentation InteriorProduct::representation() const noexcept { return representation_; }
 
 bool InteriorProduct::is_linear_in_left() const noexcept { return scheme_->is_bilinear(); }
 
-bool InteriorProduct::is_linear_in_right() const noexcept { return scheme_->is_linear_in_form(); }
+bool InteriorProduct::is_linear_in_right() const noexcept
+{
+    return scheme_->is_linear_in_form() && !reference_.form;
+}
 
 OpPtr InteriorProduct::approximate_jacobian_right(const Form& a, const Form& b) const { return linearization(a, b); }
+
+bool InteriorProduct::has_exact_jacobian_right() const noexcept
+{
+    // A limiter that reads the reference limits the upwind reconstruction too.
+    if (limited_reference_) return false;
+    // A mixing ratio limits the face ratio; with an unbounded ratio reference the deviation is reconstructed
+    // on its own (the carrier's part does not depend on the form).
+    return scheme_->is_linear_in_form() ||
+           (scheme_->is_differentiable_in_form() && (!mixing_ratio_.carrier || reference_.carrier));
+}
+
+OpPtr InteriorProduct::exact_jacobian_right(const Form& X, const Form& alpha) const
+{
+    if (!has_exact_jacobian_right())
+        throw TypeError(name() + "::exact_jacobian_right: the scheme is not differentiable in the form; use "
+                                 "derivative_in_form() for the derivative of the active branch, or linearization()");
+    if (is_linear_in_right()) return fix_left(X);
+    return derivative_in_form(X, alpha);
+}
+
+OpPtr InteriorProduct::derivative_in_form(const Form& X, const Form& alpha) const
+{
+    require(X, vector_space_, name(), "vector field");
+    require(alpha, form_space_, name(), "form");
+    if (scheme_->is_linear_in_form()) return linearization(X, alpha);
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e) throw TypeError(name() + "::derivative_in_form: needs an extrusion scheme");
+    if (e->options().bound != FaceBound::None)
+        throw TypeError(name() + "::derivative_in_form: face bounds are not supported");
+    if (limited_reference_)
+        throw TypeError(name() + "::derivative_in_form: limiters that read a reference state are not supported");
+    if (mixing_ratio_.carrier && !reference_.carrier)
+        throw TypeError(name() + "::derivative_in_form: mixing ratios are not supported (a ratio reference with an "
+                                 "unbounded MixingRatio is)");
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (reference_.form) {
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+        const Form* w = &dev->form();
+        return std::make_shared<const InFormOp>(self, kernel_, X, w, w, dev, true);
+    }
+    return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha, nullptr, true);
+}
 
 OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alpha) const
 {
     if (scheme_->is_bilinear()) return fix_right(alpha);
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
-    return std::make_shared<const FrozenInVectorOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
-                                                    kernel_, X, alpha);
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (!reference_.form) return std::make_shared<const FrozenInVectorOp>(self, kernel_, X, alpha);
+    // The frozen reconstruction of the deviation plus the reference's part: the centered transport of the
+    // reference, the supplied face values times that of the unit density, or the face ratio times the
+    // carrier's frozen transport. With a limiter that reads the reference the frozen face values hold both.
+    auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+    const OpPtr frozen = std::make_shared<const FrozenInVectorOp>(self, kernel_, X, dev->form(), dev);
+    if (kernel_reference_) return frozen;
+    OpPtr ref;
+    if (reference_.carrier)
+        ref = std::make_shared<const FaceScaledOp>(
+            std::make_shared<const FrozenInVectorOp>(self, kernel_, X, *mixing_ratio_.carrier), faces_);
+    else if (faces_)
+        ref = std::make_shared<const FaceScaledOp>(
+            std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit()), faces_);
+    else
+        ref = std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
+    return frozen + ref;
 }
 
 const InteriorScheme& InteriorProduct::scheme() const noexcept { return *scheme_; }
@@ -540,15 +1272,41 @@ void InteriorProduct::apply(const Form& X, const Form& alpha, Form& out) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     require(out, range_, name(), "output");
-    kernel_->apply(X, alpha, out);
+    if (!reference_.form) {
+        kernel_->apply(X, alpha, out);
+        return;
+    }
+    if (!deviation_) {
+        deviation_ = std::make_unique<Form>(form_space_->zeros());
+        shift_ = std::make_unique<Form>(range_->zeros());
+    }
+    deviation_into(alpha, *reference_.form, *deviation_, reference_.carrier, mixing_ratio_.carrier);
+    kernel_->apply(X, *deviation_, out);
+    if (kernel_reference_) return;
+    if (reference_.carrier)
+        kernel_->apply(X, *mixing_ratio_.carrier, *shift_);
+    else
+        reference_kernel_->apply(X, faces_ ? *faces_->unit() : *reference_.form, *shift_);
+    if (faces_) DECLIB_PETSC(VecPointwiseMult(shift_->global_vec(), shift_->global_vec(), faces_->get().global_vec()));
+    out.axpy(1, *shift_);
 }
 
-std::string InteriorProduct::name() const { return "InteriorProduct(" + scheme_->name() + ")"; }
+std::string InteriorProduct::name() const
+{
+    std::string s = "InteriorProduct(" + scheme_->name();
+    if (mixing_ratio_.carrier) s += ", mixing ratio";
+    if (reference_.form) s += reference_.carrier ? ", ratio reference" : ", reference";
+    if (reference_.form && reference_.face == ReferenceFace::Supplied) s += " (supplied faces)";
+    if (reference_.form && reference_.face_order != 2) s += " (faces of order " + std::to_string(reference_.face_order) + ")";
+    return s + ")";
+}
 
 OpPtr InteriorProduct::fix_left(const Form& X) const
 {
     if (!scheme_->is_linear_in_form())
         throw TypeError(name() + ": the scheme is not linear in the form; use linearization(X, alpha)");
+    if (reference_.form)
+        throw TypeError(name() + ": with a reference state the map is affine in the form; use linearization(X, alpha)");
     require(X, vector_space_, name(), "vector field");
     return std::make_shared<const InFormOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
                                             kernel_, X, nullptr);
@@ -558,8 +1316,28 @@ OpPtr InteriorProduct::fix_right(const Form& alpha) const
 {
     if (!scheme_->is_bilinear()) throw TypeError(name() + ": the scheme is not linear in the vector field");
     require(alpha, form_space_, name(), "form");
-    return std::make_shared<const InVectorOp>(std::static_pointer_cast<const InteriorProduct>(shared_from_this()),
-                                              kernel_, alpha);
+    auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (kernel_reference_) {
+        // The kernel adds the reference's face values to those of the deviation.
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev);
+    }
+    if (!reference_.form) return std::make_shared<const InVectorOp>(self, kernel_, alpha);
+    if (!faces_) {
+        // The deviation's part plus the reference's centered transport (with its own face order).
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+        return std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev) +
+               std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
+    }
+    // The centered scheme with a ratio reference or supplied faces: the deviation's part plus the face values
+    // times the transport of the carrier (ratio) or of the unit density (supplied offset).
+    auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+    const OpPtr w = std::make_shared<const InVectorOp>(self, kernel_, dev->form(), dev);
+    const OpPtr ref = std::make_shared<const FaceScaledOp>(
+        reference_.carrier ? std::make_shared<const InVectorOp>(self, kernel_, *mixing_ratio_.carrier)
+                           : std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit()),
+        faces_);
+    return w + ref;
 }
 
 OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
@@ -567,8 +1345,26 @@ OpPtr InteriorProduct::linearization(const Form& X, const Form& alpha) const
     require(X, vector_space_, name(), "vector field");
     require(alpha, form_space_, name(), "form");
     auto self = std::static_pointer_cast<const InteriorProduct>(shared_from_this());
+    if (reference_.form) {
+        auto dev = std::make_shared<const Deviation>(alpha, reference_, mixing_ratio_.carrier);
+        const Form* w = &dev->form();
+        // A limiter that reads the reference makes even the upwind reconstruction nonlinear. A kernel that reads
+        // it adds its face values in a plain apply, so the linear part is the frozen one there too.
+        const bool linear = scheme_->is_linear_in_form() && !kernel_reference_;
+        return std::make_shared<const InFormOp>(self, kernel_, X, linear ? nullptr : w, w, dev);
+    }
     if (scheme_->is_linear_in_form()) return std::make_shared<const InFormOp>(self, kernel_, X, nullptr, &alpha);
     return std::make_shared<const InFormOp>(self, kernel_, X, &alpha, &alpha);
+}
+
+Form InteriorProduct::linearization_lift(const Form& X, const Form& alpha) const
+{
+    Form out = range_->zeros();
+    apply(X, alpha, out);
+    Form lin = range_->zeros();
+    linearization(X, alpha)->apply(alpha, lin);
+    out.axpy(-1, lin);
+    return out;
 }
 
 std::shared_ptr<const InteriorProductAdjoint> InteriorProduct::adjoint() const

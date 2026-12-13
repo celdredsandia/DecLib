@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -11,33 +12,97 @@
 #include "declib/core/types.hpp"
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
+#include "declib/forms/multi_form.hpp"
 #include "declib/operators/linear_operator.hpp"
+#include "declib/operators/multi_operator.hpp"
 
 namespace declib {
 
 class Expr;
+class ComposedOperator;
 
 /**
- * @brief A differentiable nonlinear map \f$F : V \to W\f$.
+ * @brief How a nonlinear map is linearized.
  *
- * Examples: potential vorticity \f$q = \star(du + f)/\star h\f$, or a Hodge
- * star whose coefficients depend on the solution.
+ * See ComposedOperator::jacobian() and NonlinearOperator::approximate_jacobian().
+ */
+enum class Linearization {
+    Exact,       ///< The true derivative.
+    Approximate, ///< The operator's cheaper linearization (NonlinearOperator::approximate_jacobian(), BilinearOperator::approximate_jacobian_left() and approximate_jacobian_right()).
+    Frozen       ///< The derivative of the node is dropped: its inputs are treated as constants.
+};
+
+/// @brief The structure of a map: found by analysing the graph of a composed operator, declared by other operators.
+enum class Structure {
+    Constant,  ///< Does not depend on any argument.
+    Linear,    ///< Linear in its arguments, with no constant part.
+    Affine,    ///< Linear plus a part that depends on no argument.
+    Bilinear,  ///< Two arguments, linear in each, every term depending on both.
+    Nonlinear  ///< Anything else.
+};
+
+/**
+ * @brief A differentiable nonlinear map \f$F : V \to W\f$ between forms,
+ *        or \f$F : V_0 \times \dots \times V_{m-1} \to W_0 \times \dots
+ *        \times W_{k-1}\f$ between multi-forms.
+ *
+ * Examples: potential vorticity \f$q = \star(du + f)/\star h\f$, a Hodge
+ * star whose coefficients depend on the solution, the tendency of a model
+ * on its whole state, the stacked stage equations of an implicit
+ * Runge–Kutta method.
+ *
+ * Every operator takes both kinds of argument, as LinearProblem and
+ * NonlinearProblem do: an operator on forms is the one-component case of
+ * the multi-form interface (domains(), ranges(), apply(), jacobian() and
+ * approximate_jacobian() on MultiForm%s), and an operator on multi-forms
+ * with one component takes forms. A subclass overrides one of the two
+ * sets:
+ *
+ * - on forms: domain(), range(), apply(const Form&, Form&) and
+ *   jacobian(const Form&) (with approximate_jacobian(const Form&) when it
+ *   has a cheaper one); the multi-form methods wrap them;
+ * - on multi-forms: domains(), ranges(), apply(const MultiForm&, MultiForm&)
+ *   and jacobian(const MultiForm&) (and approximate_jacobian(const MultiForm&)).
+ *   The form methods then act on views of one-component multi-forms, which
+ *   carry no boundary data; override them too where that matters.
+ *
+ * from_functions() builds an operator from functions, without a subclass,
+ * with optional linearizations: one without an exact Jacobian
+ * (has_exact_jacobian() false) is solved by Jacobian-free Newton–Krylov,
+ * preconditioned with its approximate linearization when it has one
+ * (has_approximate_jacobian()). A linear or affine map declares it with
+ * structure(), so that LinearProblem takes it.
  */
 class NonlinearOperator : public std::enable_shared_from_this<NonlinearOperator> {
 public:
     virtual ~NonlinearOperator() = default;
 
-    /// @brief Space of inputs.
-    [[nodiscard]] virtual const SpacePtr& domain() const noexcept = 0;
+    /// @brief Space of inputs; for an operator on multi-forms, the one component of domains() (null for several).
+    [[nodiscard]] virtual const SpacePtr& domain() const;
 
-    /// @brief Space of outputs.
-    [[nodiscard]] virtual const SpacePtr& range() const noexcept = 0;
+    /// @brief Space of outputs; for an operator on multi-forms, the one component of ranges() (null for several).
+    [[nodiscard]] virtual const SpacePtr& range() const;
 
-    /// @brief \f$y = F(x)\f$.
-    virtual void apply(const Form& x, Form& y) const = 0;
+    /// @brief Space of inputs as a multi-form space; for an operator on forms, the product of domain() alone.
+    [[nodiscard]] virtual const MultiSpacePtr& domains() const;
+
+    /// @brief Space of outputs as a multi-form space; for an operator on forms, the product of range() alone.
+    [[nodiscard]] virtual const MultiSpacePtr& ranges() const;
+
+    /**
+     * @brief \f$y = F(x)\f$.
+     * @throws TypeError for an operator on several forms.
+     */
+    virtual void apply(const Form& x, Form& y) const;
+
+    /// @brief \f$y = F(x)\f$ on multi-forms of domains() and ranges(); @p y must not share memory with @p x.
+    virtual void apply(const MultiForm& x, MultiForm& y) const;
 
     /// @brief \f$F(x)\f$ as a new form of range().
     [[nodiscard]] Form operator()(const Form& x) const;
+
+    /// @brief \f$F(x)\f$ as a new multi-form of ranges().
+    [[nodiscard]] MultiForm operator()(const MultiForm& x) const;
 
     /// @brief The expression node \f$F(x)\f$ (see Expr, ComposedOperator); Expr is declared with ComposedOperator.
     [[nodiscard]] Expr operator()(const Expr& x) const;
@@ -46,19 +111,36 @@ public:
      * @brief The linearization \f$DF(x)\f$.
      *
      * Holds @p x by reference, so it follows later updates of @p x.
+     * @throws TypeError for an operator without one (has_exact_jacobian()
+     *         false and no approximate linearization) or on several forms.
      */
-    [[nodiscard]] virtual OpPtr jacobian(const Form& x) const = 0;
+    [[nodiscard]] virtual OpPtr jacobian(const Form& x) const;
+
+    /**
+     * @brief The linearization \f$DF(x)\f$ as a block operator, holding @p x by reference.
+     * @throws TypeError when the operator has none.
+     */
+    [[nodiscard]] virtual MultiOpPtr jacobian(const MultiForm& x) const;
 
     /**
      * @brief True when jacobian() is the exact derivative \f$DF(x)\f$.
      *
      * False for operators whose jacobian() is an approximation, such as
      * the Picard linearization of a LieDerivative with a WENO
-     * reconstruction. Solvers use it to choose between Newton's method with
+     * reconstruction, and for operators from from_functions() without an
+     * exact Jacobian. Solvers use it to choose between Newton's method with
      * the assembled Jacobian and a Jacobian-free method preconditioned with
-     * it. The default is true.
+     * the approximate one. The default is true.
      */
     [[nodiscard]] virtual bool has_exact_jacobian() const noexcept { return true; }
+
+    /**
+     * @brief True when approximate_jacobian() is available. The default is
+     *        true; false for operators from from_functions() without any
+     *        linearization, which solvers treat by Jacobian-free
+     *        Newton–Krylov with no preconditioner matrix.
+     */
+    [[nodiscard]] virtual bool has_approximate_jacobian() const noexcept { return true; }
 
     /**
      * @brief A cheaper linearization at @p x, for preconditioning.
@@ -69,6 +151,16 @@ public:
      */
     [[nodiscard]] virtual OpPtr approximate_jacobian(const Form& x) const;
 
+    /// @brief The cheaper linearization as a block operator; the default wraps the form version.
+    [[nodiscard]] virtual MultiOpPtr approximate_jacobian(const MultiForm& x) const;
+
+    /**
+     * @brief The structure of \f$F\f$ as its author declares it:
+     *        Structure::Linear or Structure::Affine lets LinearProblem take
+     *        it. The default is Structure::Nonlinear.
+     */
+    [[nodiscard]] virtual Structure structure() const noexcept { return Structure::Nonlinear; }
+
     /**
      * @brief The Jacobian-vector product \f$y = DF(x)\, v\f$.
      *
@@ -76,6 +168,9 @@ public:
      * product is cheaper than building the linearization.
      */
     virtual void apply_jacobian(const Form& x, const Form& v, Form& y) const;
+
+    /// @brief \f$y = DF(x)\, v\f$ on multi-forms.
+    virtual void apply_jacobian(const MultiForm& x, const MultiForm& v, MultiForm& y) const;
 
     /**
      * @brief The vector-Jacobian product \f$z = DF(x)^T w\f$, the
@@ -87,6 +182,9 @@ public:
      */
     virtual void apply_jacobian_transpose(const Form& x, const Form& w, Form& z) const;
 
+    /// @brief \f$z = DF(x)^T w\f$ on multi-forms (algebraic transpose).
+    virtual void apply_jacobian_transpose(const MultiForm& x, const MultiForm& w, MultiForm& z) const;
+
     /**
      * @brief Taylor remainders \f$|F(x + h v) - F(x) - h\, DF(x) v|_\infty\f$
      *        for \f$h = h_0 2^{-i}\f$, \f$i < n\f$, with apply_jacobian().
@@ -96,8 +194,65 @@ public:
      */
     [[nodiscard]] std::vector<Real> check_jacobian(const Form& x, const Form& v, Real h0 = 1e-2, int n = 6) const;
 
+    /**
+     * @brief Taylor remainders on multi-forms, with jacobian() for
+     *        Linearization::Exact and approximate_jacobian() otherwise.
+     */
+    [[nodiscard]] std::vector<Real> check_jacobian(const MultiForm& x, const MultiForm& v, Real h0 = 1e-2, int n = 6,
+                                                   Linearization kind = Linearization::Exact) const;
+
     /// @brief Name used in error messages.
     [[nodiscard]] virtual std::string name() const;
+
+    /// @brief The action on forms, as from_functions() takes it.
+    using FormFunction = std::function<void(const Form& x, Form& y)>;
+    /// @brief A linearization on forms at a point (held by reference), as from_functions() takes it.
+    using FormJacobian = std::function<OpPtr(const Form& x)>;
+    /// @brief The action on multi-forms, as from_functions() takes it.
+    using MultiFormFunction = std::function<void(const MultiForm& x, MultiForm& y)>;
+    /// @brief A linearization on multi-forms at a point (held by reference), as from_functions() takes it.
+    using MultiFormJacobian = std::function<MultiOpPtr(const MultiForm& x)>;
+
+    /**
+     * @brief The operator on forms with action @p apply and linearizations
+     *        @p jacobian (exact) and @p approximate (cheaper), either of
+     *        which may be empty.
+     *
+     * With only @p jacobian, it serves as the approximate linearization too;
+     * with only @p approximate, has_exact_jacobian() is false; with neither,
+     * has_approximate_jacobian() is false too. @p structure is the declared
+     * structure (see structure()).
+     * @throws Error for null spaces or an empty @p apply.
+     */
+    [[nodiscard]] static std::shared_ptr<const NonlinearOperator>
+    from_functions(SpacePtr domain, SpacePtr range, FormFunction apply, FormJacobian jacobian = {},
+                   FormJacobian approximate = {}, Structure structure = Structure::Nonlinear,
+                   std::string name = "NonlinearOperator");
+
+    /// @brief As from_functions() on forms, for an operator on multi-forms.
+    [[nodiscard]] static std::shared_ptr<const NonlinearOperator>
+    from_functions(MultiSpacePtr domains, MultiSpacePtr ranges, MultiFormFunction apply, MultiFormJacobian jacobian = {},
+                   MultiFormJacobian approximate = {}, Structure structure = Structure::Nonlinear,
+                   std::string name = "NonlinearOperator");
+
+    /**
+     * @brief @p G as an operator on the multi-forms of its arguments and
+     *        outputs: its action, ComposedOperator::jacobian() (exact and
+     *        approximate) and ComposedOperator::structure().
+     */
+    [[nodiscard]] static std::shared_ptr<const NonlinearOperator>
+    from_composed(std::shared_ptr<const ComposedOperator> G);
+
+protected:
+    /**
+     * @brief The single block of @p J (a linearization of a one-component
+     *        operator at @p view), kept alive with @p view: how the form
+     *        methods of an operator on multi-forms return linearizations.
+     */
+    [[nodiscard]] static OpPtr single_block(std::shared_ptr<MultiForm> view, MultiOpPtr J);
+
+private:
+    mutable MultiSpacePtr domains_, ranges_; // the products of domain() and range(), built on first use
 };
 
 /// @brief Shared pointer to an immutable NonlinearOperator.

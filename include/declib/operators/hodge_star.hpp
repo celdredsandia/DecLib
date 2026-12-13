@@ -169,23 +169,44 @@ enum class HodgeScheme {
      * integrals of \f$\star\alpha\f$ over the dual cells to the order,
      * and the star is symmetric positive definite in that pairing
      * (CrossPairing), \f$\langle \alpha, \star\beta \rangle_P =
-     * \alpha^T M \beta\f$. \f$P^{-1}\f$ is applied along each axis by a
-     * fixed Chebyshev polynomial in \f$D\f$ that reaches round-off (12
-     * terms at order 4, 13 at order 6), so the star is exactly linear.
+     * \alpha^T M \beta\f$. The star applies \f$T G\f$ and then, along
+     * each axis the dual cells span, \f$h D^{-1}\f$ by a fixed Chebyshev
+     * polynomial in \f$D\f$ that reaches round-off (12 terms at order 4,
+     * 13 at order 6), so it is exactly linear.
      * CollocationVariant::Mass is the star \f$s M\f$ itself, whose range
      * side holds norm-weighted values; on rectilinear geometries and
-     * orthogonal maps it is HighOrderVariant::Sbp.
+     * orthogonal maps it is HighOrderVariant::Sbp (with MetricStencil::Averaged).
      *
      * The metric is on the primal side: the primal-sourced direction is
      * the one above and the dual-sourced one its inverse times
      * \f$(-1)^{k(n-k)}\f$, a CG solve with \f$M\f$
      * (HodgeOptions::sparse_from set to Complex::Dual throws TypeError).
      * Stars of 0-forms have a diagonal \f$M\f$. Scalar materials
-     * multiply \f$\kappa\f$ at the points (a piecewise-constant one as
-     * the mean of the primal \f$n\f$-cells that meet at the point);
-     * tensor materials and non-periodic axes are not implemented yet. Every
-     * axis needs at least `order` cells and a topology stencil width of
-     * `order / 2 - 1`; the dual vertices must be the reference centres.
+     * multiply \f$\kappa\f$ at the points; diagonal and full tensors act
+     * on the proxy of their reading as in HodgeScheme::MetricAveraged
+     * (\f$J^{-1} K J^{-T} \det J\f$ on 1-form proxies,
+     * \f$J^T K J / \det J\f$ on fluxes; a diagonal tensor along the grid
+     * lines on an orthogonal map). A piecewise-constant material is read as
+     * the mean of the primal \f$n\f$-cells that meet at the point. The
+     * dual vertices must be the reference centres.
+     *
+     * Walls: non-periodic axes need the UniformPrimal or UniformDual
+     * layout and at least 10 cells at order 4, 14 (UniformPrimal) or 19
+     * (UniformDual) at order 6; periodic axes need `order` cells. Along a
+     * bounded axis the points include the two walls, \f$D\f$ becomes the
+     * map \f$S\f$ of the summation-by-parts tables (cell integrals to the
+     * centres and the walls) with its norm \f$H_c\f$, the vertex norm
+     * \f$H_n\f$ enters \f$H\f$ along the other axes, the midpoint
+     * interpolations get wall rows adjoint in these norms, and the pairing
+     * solve uses the dual map \f$\tilde S\f$ (a Chebyshev polynomial of
+     * 25 to 34 terms). The forward star writes the values at the wall
+     * points as the natural boundary data of its result, also on the
+     * cells beyond two or more walls (edges and corners of the box), and
+     * the dual-sourced direction reads them: \f$\star\star = \pm 1\f$
+     * from the primal side and the star stays symmetric in the cross
+     * pairing. Natural data of an argument come from
+     * Form::set_boundary_values(region, omega, kind, options, quad). The
+     * wall rows are of order 2 (order 4) and 3 (order 6).
      * A polynomial geometry of degree 1 limits the star to second order
      * (its cells are second-order approximations); degree 2 and above keep
      * the order.
@@ -294,7 +315,7 @@ enum class CollocationVariant {
      * sparse from the primal complex, its inverse a CG solve. Its dual
      * cochains are norm-weighted values (\f$P^T\f$ applied to dual cell
      * integrals), not cell integrals. On rectilinear geometries and
-     * orthogonal maps it is HighOrderVariant::Sbp.
+     * orthogonal maps it is HighOrderVariant::Sbp (with MetricStencil::Averaged).
      */
     Mass
 };
@@ -316,8 +337,26 @@ enum class MetricStencil {
      * eigenvalue) and throws TypeError when it fails.
      */
     Averaged,
-    /// Every component interpolated to common points; positive definite on every valid map. Not implemented yet.
-    Collocated
+    /**
+     * \f$T = \frac1m \sum_A E_A^T \kappa(x_A) E_A\f$ (in the adjoint of
+     * the quadrature norms), where \f$E_A\f$ brings all \f$m\f$
+     * components to the points of component \f$A\f$ (its own untouched,
+     * the others by the midpoint interpolation). Each term is positive
+     * semidefinite and they have no common null vector, so the star is
+     * positive definite on every valid map, with no check. Its diagonal
+     * blocks are interpolated too (also on rectilinear geometries), and it
+     * damps the highest grid modes: on a Cartesian grid the smallest
+     * eigenvalue of \f$T\f$ is \f$1/m\f$.
+     */
+    Collocated,
+    /**
+     * \f$\kappa = \mathrm{diag}(s)/m + \kappa_r\f$ with
+     * \f$s_A = 1/(\kappa^{-1})_{AA}\f$: the diagonal part at each
+     * component's own points as in Averaged, the rest
+     * \f$\kappa_r\f$ (positive semidefinite) as in Collocated. Positive
+     * definite on every valid map, with less damping than Collocated.
+     */
+    Split
 };
 
 /**
@@ -371,6 +410,23 @@ struct HodgeOptions {
      */
     int quadrature_points = 0;
     /**
+     * HodgeScheme::Galerkin only: apply the mass matrix without assembling
+     * it. A Kokkos kernel integrates each cell by sum factorization from
+     * the metric and material factors stored at its quadrature points
+     * (built once). The sparse direction applies it (and its transpose);
+     * the inverse direction runs CG on it, preconditioned by Jacobi with
+     * its diagonal, unless the exact tensor-product solve applies (see
+     * inverse_solver) or KSPOptions::preconditioner is set. assemble()
+     * still assembles the matrix. Off by default: the kernel skips the
+     * assembly, which dominates the build at orders 4 and 6, but costs
+     * several times the arithmetic of a sparse matrix-vector product per
+     * application on CPUs, and on curved grids its stored point data can
+     * exceed the matrix. The topology's ghost layers must cover the basis
+     * functions of the cells each rank owns: a stencil width of the order
+     * plus one is enough (TypeError otherwise).
+     */
+    bool matrix_free = false;
+    /**
      * Krylov solver of the inverse direction of a non-diagonal pair
      * (HodgeScheme::HighOrder, HodgeScheme::Galerkin,
      * HodgeScheme::DiscreteGeometric, HodgeScheme::MetricAveraged or
@@ -381,10 +437,11 @@ struct HodgeOptions {
      * pairing signs and solve with their symmetric positive definite matrix
      * by CG with Jacobi, unless KSPOptions::ksp_type or KSPOptions::pc_type
      * say otherwise. Left at its default, the Galerkin scheme solves
-     * exactly where its matrices are tensor products and every axis lies
-     * on one rank: the mass matrix on a rectilinear geometry without a
-     * material, and the cross pairing of GalerkinVariant::CrossPaired on
-     * every geometry (one LU solve of a 1D matrix per grid line and axis);
+     * exactly where its matrices are tensor products: the mass matrix on a
+     * rectilinear geometry without a material, and the cross pairing of
+     * GalerkinVariant::CrossPaired on every geometry (one LU solve of a 1D
+     * matrix per grid line and axis; along an axis split between ranks the
+     * ranks of a grid line exchange their pieces of the lines first);
      * setting any field (also KSPOptions::prefix) selects the Krylov solve.
      */
     KSPOptions inverse_solver = default_inverse_solver();
@@ -564,13 +621,15 @@ public:
      *         width below `order / 2 - 1`; for HodgeScheme::Collocation
      *         with an order other than 4 or 6, a geometry other than a
      *         rectilinear or structured mapped one, DualPlacement::Barycentric,
-     *         a non-periodic axis or MetricStencil::Collocated (not
-     *         implemented yet), a tensor material (not implemented yet), an
-     *         axis of fewer than `order` cells, a topology stencil width
-     *         below `order / 2 - 1`, HodgeOptions::sparse_from set to
+     *         a tensor material whose reading does not apply to the
+     *         degree (as for the other schemes), a periodic axis of fewer than
+     *         `order` cells, a non-periodic axis with a shifted layout or
+     *         fewer cells than its wall tables need (10; 14 or 19), a
+     *         topology stencil width of 0 with walls, HodgeOptions::sparse_from set to
      *         Complex::Dual, and when the mass matrix of
      *         MetricStencil::Averaged fails the positivity check (a too
-     *         skewed grid).
+     *         skewed grid; MetricStencil::Collocated and
+     *         MetricStencil::Split need no check).
      */
     [[nodiscard]] static std::shared_ptr<const HodgeStar> create(SpacePtr domain, HodgeOptions options = {},
                                                                  MaterialPtr material = nullptr);
@@ -683,6 +742,8 @@ private:
     std::shared_ptr<const detail::StencilOp> stencil_;
     std::shared_ptr<const detail::HighOrderStar> high_; // the sparse high-order star
     Mat galerkin_ = nullptr;                            // the sparse Galerkin star (MATAIJKOKKOS)
+    OpPtr galerkin_mf_;                                 // the same, matrix free (HodgeOptions::matrix_free)
+    OpPtr collocation_;                                 // the mass-form collocation star, applied factored
     // Columns of the sparse Galerkin star that read natural data: of this
     // star (sparse direction), or of the sparse star of the range without
     // its row signs (inverse direction, applied to the data of the result).
@@ -767,6 +828,35 @@ private:
  * coordinate surface). It is the star whose dual cochains are the
  * natural data of the variant (Form::set_boundary_values with HodgeOptions).
  *
+ * **MGD stars.** HodgeScheme::Galerkin of order 4 or 6 (HodgeOptions::mgd)
+ * gives, on each face \f$F\f$, the mimetic Galerkin difference mass matrix
+ * of degree \f$p = \text{order} - 1\f$ of \f$F\f$ as an
+ * \f$(n-1)\f$-dimensional grid: tensor products of the 1D edge functions
+ * along the tangential axes the boundary cell spans and of the nodal
+ * functions along the others, integrated against the surface metric
+ * \f$g_F\f$ with HodgeOptions::quadrature_points Gauss points per axis.
+ * It is sparse, symmetric and positive definite from primal-hosted forms in
+ * every degree, the top one included (except in 1D, where it is the
+ * diagonal ratio), and needs \f$p + 1\f$ cells along every tangential
+ * axis. Both variants (GalerkinVariant) give this mass form. On a smooth
+ * curved face the energy of the de Rham map converges at order 4 or 6.
+ *
+ * **Collocation stars.** HodgeScheme::Collocation gives, on each face
+ * \f$F\f$, the mass form \f$G_F^T H_F T_F G_F\f$ of the domain collocation
+ * star with \f$F\f$ as an \f$(n-1)\f$-dimensional grid of its own: the
+ * maps \f$S\f$ of the tables along the tangential axes the boundary cell
+ * spans, the vertex norm along the others, and the coefficients
+ * \f$\kappa = \sqrt{g_F}\,(g_F^{-1})^{(k)}\f$ of the surface metric at the
+ * staggered points of the face, joined by the metric stencil of the options
+ * (Averaged, Collocated or Split). It is summed over the faces a cell lies
+ * in, and is sparse, symmetric and positive definite from primal-hosted
+ * forms on every map (Averaged with the positivity check of the domain
+ * star). In 1D it is the diagonal ratio above. Without cross terms
+ * (rectilinear grids, orthogonal maps) it equals the Sbp boundary star
+ * entry by entry. Both variants (CollocationVariant) give this mass form.
+ * On a smooth curved face the energy \f$\langle \alpha, \star_\partial
+ * \alpha\rangle_\partial\f$ of the de Rham map converges at order 4 or 6.
+ *
  * The opposite direction is \f$(-1)^{k(n-1-k)} M_\partial^{-1}\f$, applied
  * by CG with Jacobi (HodgeOptions::inverse_solver); it is not assembled.
  * HodgeOptions::sparse_from does not apply to the boundary (the primal side
@@ -786,8 +876,8 @@ public:
      * @param domain A boundary space of \f$k\f$-forms hosted on either complex,
      *        or a domain space, in which case its boundary_space() is used.
      * @param options Discretization: HodgeScheme::Diagonal, Galerkin,
-     *        DiscreteGeometric, MetricAveraged, or HighOrder with
-     *        HighOrderVariant::Sbp (a HodgeScheme converts). The Sbp
+     *        (order 2, 4 or 6), DiscreteGeometric, MetricAveraged, HighOrder with
+     *        HighOrderVariant::Sbp, or Collocation (a HodgeScheme converts). The Sbp
      *        boundary star is, on each face, the domain Sbp star of the face
      *        as an \f$(n-1)\f$-dimensional grid (the edge factor along the
      *        axes the boundary cell spans, the vertex factor along the other
@@ -798,9 +888,10 @@ public:
      * @return Operator with range the boundary space of degree \f$n-1-k\f$,
      *         opposite orientation and the same bundle.
      * @throws TypeError for \f$n\f$-forms, the Pam and Full high-order
-     *         variants, the Sbp variant on a shifted layout or a short axis, the
-     *         Galerkin scheme of order 4 or 6 (the MGD basis on the
-     *         boundary is not implemented yet), the
+     *         variants, the Sbp variant or the Collocation scheme on a shifted
+     *         layout or a short axis, the
+     *         Galerkin scheme of an order other than 2, 4 and 6 or with
+     *         fewer than order cells along a tangential axis, the
      *         Diagonal scheme on a non-orthogonal geometry, another scheme
      *         on a geometry without a structured reference grid, or a
      *         topology without extended dual boundary cells.

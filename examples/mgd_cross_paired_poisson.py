@@ -78,7 +78,7 @@ def solve(N):
     A = dl.MultiOperator([[M1, d.pairing_adjoint() @ M2], [M2 @ d, None]], W)
 
     f = d.range.from_function(lambda x, y: 2 * math.pi**2 * u_exact(x, y))
-    b = A.range.zeros()
+    b = A.ranges.zeros()
     rhs = M2(f)
     rhs *= -1.0
     b[1] = rhs

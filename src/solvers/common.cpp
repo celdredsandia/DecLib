@@ -136,9 +136,9 @@ Mat assemble_op(const MultiOperator& A, const std::string& type)
         // and PETSc would otherwise give it host vectors.
         bool changed = false;
         for (std::size_t i = 0; i < std::min(A.rows(), A.cols()); ++i) {
-            if (A.block(i, i) || A.domain()->component(i)->local_size() != A.range()->component(i)->local_size())
+            if (A.block(i, i) || A.domains()->component(i)->local_size() != A.ranges()->component(i)->local_size())
                 continue;
-            Mat Z = diagonal(A.domain()->component(i)->zeros())->assemble(MATAIJKOKKOS);
+            Mat Z = diagonal(A.domains()->component(i)->zeros())->assemble(MATAIJKOKKOS);
             DECLIB_PETSC(MatNestSetSubMat(M, static_cast<PetscInt>(i), static_cast<PetscInt>(i), Z));
             DECLIB_PETSC(MatDestroy(&Z));
             changed = true;

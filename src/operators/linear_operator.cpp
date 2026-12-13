@@ -7,6 +7,7 @@
 
 #include "declib/core/error.hpp"
 #include "declib/forms/form_type.hpp"
+#include "declib/operators/multi_operator.hpp"
 #include "declib/operators/pairing.hpp"
 #include "detail/diagonal.hpp"
 #include "detail/petsc.hpp"
@@ -443,6 +444,109 @@ private:
     SpacePtr space_;
 };
 
+class LayoutIdentity final : public LinearOperator {
+public:
+    LayoutIdentity(SpacePtr from, SpacePtr to) : from_(std::move(from)), to_(std::move(to)) {}
+    const SpacePtr& domain() const noexcept override { return from_; }
+    const SpacePtr& range() const noexcept override { return to_; }
+    void apply(const Form& x, Form& y) const override { DECLIB_PETSC(VecCopy(x.global_vec(), y.global_vec())); }
+    void apply_transpose(const Form& y, Form& x) const override { apply(y, x); }
+    Mat assemble(MatType type) const override
+    {
+        const Form f = to_->zeros();
+        PetscInt lo, hi;
+        DECLIB_PETSC(VecGetOwnershipRange(f.global_vec(), &lo, &hi));
+        std::vector<PetscInt> idx(static_cast<std::size_t>(hi - lo));
+        for (PetscInt i = lo; i < hi; ++i) idx[static_cast<std::size_t>(i - lo)] = i;
+        std::vector<PetscScalar> ones(idx.size(), 1);
+        Mat A;
+        DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(f.global_vec())), &A));
+        DECLIB_PETSC(MatSetSizes(A, hi - lo, hi - lo, PETSC_DETERMINE, PETSC_DETERMINE));
+        DECLIB_PETSC(MatSetType(A, type));
+        DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(idx.size()), idx.data(), idx.data()));
+        DECLIB_PETSC(MatSetValuesCOO(A, ones.data(), INSERT_VALUES));
+        return A;
+    }
+    Mat assemble_transpose(MatType type) const override { return assemble(type); }
+    std::string name() const override { return "layout identity"; }
+
+private:
+    SpacePtr from_, to_;
+};
+
+// y_{c,r} = sum_k M_{rk} x_{c,k} on every cell; the values of a cell are contiguous (fiber-major per cell).
+class FiberMap final : public LinearOperator {
+public:
+    FiberMap(SpacePtr from, SpacePtr to, std::vector<Scalar> m, int rows, int cols)
+        : from_(std::move(from)), to_(std::move(to)), m_(std::move(m)), rows_(rows), cols_(cols)
+    {
+    }
+    const SpacePtr& domain() const noexcept override { return from_; }
+    const SpacePtr& range() const noexcept override { return to_; }
+    void apply(const Form& x, Form& y) const override { map(x.global_vec(), y.global_vec(), false); }
+    void apply_transpose(const Form& y, Form& x) const override { map(y.global_vec(), x.global_vec(), true); }
+    Mat assemble(MatType type) const override { return matrix(type, false); }
+    Mat assemble_transpose(MatType type) const override { return matrix(type, true); }
+    std::string name() const override { return "fiber map"; }
+
+private:
+    // M (or M^T): out has `r` values per cell, in has `k`.
+    Scalar entry(int r, int k, bool transposed) const
+    {
+        return transposed ? m_[static_cast<std::size_t>(k * cols_ + r)] : m_[static_cast<std::size_t>(r * cols_ + k)];
+    }
+    void map(Vec in, Vec out, bool transposed) const
+    {
+        const int ro = transposed ? cols_ : rows_, ri = transposed ? rows_ : cols_;
+        PetscInt n;
+        DECLIB_PETSC(VecGetLocalSize(out, &n));
+        const PetscScalar* a;
+        PetscScalar* b;
+        DECLIB_PETSC(VecGetArrayRead(in, &a));
+        DECLIB_PETSC(VecGetArrayWrite(out, &b));
+        const PetscInt cells = n / ro;
+        for (PetscInt c = 0; c < cells; ++c)
+            for (int r = 0; r < ro; ++r) {
+                PetscScalar v = 0;
+                for (int k = 0; k < ri; ++k) v += entry(r, k, transposed) * a[c * ri + k];
+                b[c * ro + r] = v;
+            }
+        DECLIB_PETSC(VecRestoreArrayWrite(out, &b));
+        DECLIB_PETSC(VecRestoreArrayRead(in, &a));
+    }
+    Mat matrix(MatType type, bool transposed) const
+    {
+        const int ro = transposed ? cols_ : rows_, ri = transposed ? rows_ : cols_;
+        const Form fo = (transposed ? from_ : to_)->zeros(), fi = (transposed ? to_ : from_)->zeros();
+        PetscInt lo, hi, li, hi_in;
+        DECLIB_PETSC(VecGetOwnershipRange(fo.global_vec(), &lo, &hi));
+        DECLIB_PETSC(VecGetOwnershipRange(fi.global_vec(), &li, &hi_in));
+        const PetscInt cells = (hi - lo) / ro;
+        std::vector<PetscInt> I, J;
+        std::vector<PetscScalar> V;
+        for (PetscInt c = 0; c < cells; ++c)
+            for (int r = 0; r < ro; ++r)
+                for (int k = 0; k < ri; ++k) {
+                    const Scalar e = entry(r, k, transposed);
+                    if (e == Scalar(0)) continue;
+                    I.push_back(lo + c * ro + r);
+                    J.push_back(li + c * ri + k);
+                    V.push_back(e);
+                }
+        Mat A;
+        DECLIB_PETSC(MatCreate(PetscObjectComm(reinterpret_cast<PetscObject>(fo.global_vec())), &A));
+        DECLIB_PETSC(MatSetSizes(A, hi - lo, hi_in - li, PETSC_DETERMINE, PETSC_DETERMINE));
+        DECLIB_PETSC(MatSetType(A, type));
+        DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(I.size()), I.data(), J.data()));
+        DECLIB_PETSC(MatSetValuesCOO(A, V.data(), INSERT_VALUES));
+        return A;
+    }
+
+    SpacePtr from_, to_;
+    std::vector<Scalar> m_;
+    int rows_, cols_;
+};
+
 class Transposed final : public LinearOperator {
 public:
     explicit Transposed(OpPtr A) : A_(std::move(A)) {}
@@ -613,6 +717,124 @@ private:
 
 LinearOperator::~LinearOperator() { MatDestroy(&cached_); }
 
+namespace {
+
+// The defaults of the form and multi-form methods call each other; an
+// operator that overrides neither would recurse. Each default marks the
+// operator while it runs and fails when it is entered again.
+thread_local const void* active_space = nullptr;
+thread_local const void* active_apply = nullptr;
+
+class Reentry {
+public:
+    Reentry(const void*& slot, const LinearOperator* op, const char* what) : slot_(slot), prev_(slot)
+    {
+        if (slot == op)
+            throw Error("LinearOperator " + op->name() + ": override " + what + " for forms or for multi-forms");
+        slot_ = op;
+    }
+    ~Reentry() { slot_ = prev_; }
+    Reentry(const Reentry&) = delete;
+    Reentry& operator=(const Reentry&) = delete;
+
+private:
+    const void*& slot_;
+    const void* prev_;
+};
+
+const SpacePtr& no_space()
+{
+    static const SpacePtr none;
+    return none;
+}
+
+void require_one(const LinearOperator& op, const char* what)
+{
+    if (op.rows() != 1 || op.cols() != 1)
+        throw TypeError(std::string("LinearOperator::") + what + ": " + op.name() + " acts on multi-forms of " +
+                        std::to_string(op.cols()) + " components; pass multi-forms");
+}
+
+MultiForm view(const MultiSpacePtr& W, const Form& x) { return MultiForm::view_of(W, x.global_vec()); }
+
+// A block operator, or an operator that acts on several forms.
+bool is_block(const OpPtr& A) { return dynamic_cast<const MultiOperator*>(A.get()) || !A->domain() || !A->range(); }
+
+} // namespace
+
+const SpacePtr& LinearOperator::domain() const
+{
+    Reentry guard(active_space, this, "domain()");
+    const auto& D = domains();
+    return D->size() == 1 ? D->component(0) : no_space();
+}
+
+const SpacePtr& LinearOperator::range() const
+{
+    Reentry guard(active_space, this, "range()");
+    const auto& R = ranges();
+    return R->size() == 1 ? R->component(0) : no_space();
+}
+
+const MultiSpacePtr& LinearOperator::domains() const
+{
+    if (!domains_) {
+        Reentry guard(active_space, this, "domains()");
+        domains_ = MultiFormSpace::create({domain()});
+    }
+    return domains_;
+}
+
+const MultiSpacePtr& LinearOperator::ranges() const
+{
+    if (!ranges_) {
+        Reentry guard(active_space, this, "ranges()");
+        ranges_ = MultiFormSpace::create({range()});
+    }
+    return ranges_;
+}
+
+OpPtr LinearOperator::block(std::size_t i, std::size_t j) const
+{
+    if (i != 0 || j != 0)
+        throw Error(name() + ": no block (" + std::to_string(i) + ", " + std::to_string(j) + ")");
+    // Itself, shared when it is owned by a shared pointer.
+    if (auto self = weak_from_this().lock()) return self;
+    return OpPtr(OpPtr(), this);
+}
+
+void LinearOperator::apply(const Form& x, Form& y) const
+{
+    Reentry guard(active_apply, this, "apply()");
+    require_one(*this, "apply");
+    MultiForm yv = view(ranges(), y);
+    apply(view(domains(), x), yv);
+}
+
+void LinearOperator::apply(const MultiForm& x, MultiForm& y) const
+{
+    Reentry guard(active_apply, this, "apply()");
+    require_one(*this, "apply");
+    if (!x.space().same_type_as(*domains()) || !y.space().same_type_as(*ranges()))
+        throw TypeError(name() + ": multi-forms do not match the domain and range");
+    apply(x[0], y[0]);
+}
+
+void LinearOperator::apply_transpose(const MultiForm& y, MultiForm& x) const
+{
+    require_one(*this, "apply_transpose");
+    if (!x.space().same_type_as(*domains()) || !y.space().same_type_as(*ranges()))
+        throw TypeError(name() + ": multi-forms do not match the domain and range");
+    apply_transpose(y[0], x[0]);
+}
+
+MultiForm LinearOperator::operator()(const MultiForm& x) const
+{
+    MultiForm y(ranges());
+    apply(x, y);
+    return y;
+}
+
 void LinearOperator::apply_add(const Form& x, Form& y, Scalar a) const
 {
     Form t = range()->zeros();
@@ -627,6 +849,7 @@ void LinearOperator::apply_transpose(const Form& y, Form& x) const
 
 Form LinearOperator::operator()(const Form& x) const
 {
+    require_one(*this, "operator()");
     Form y = range()->zeros();
     check_args(x, y);
     apply(x, y);
@@ -725,30 +948,40 @@ void LinearOperator::check_args(const Form& x, const Form& y) const
 OpPtr operator*(OpPtr A, OpPtr B)
 {
     if (!A || !B) throw Error("operator*: null operator");
+    if (is_block(A) || is_block(B)) return MultiOperator::from(std::move(A)) * MultiOperator::from(std::move(B));
     return std::make_shared<const Compose>(std::move(A), std::move(B));
 }
 
 OpPtr operator+(OpPtr A, OpPtr B)
 {
     if (!A || !B) throw Error("operator+: null operator");
+    if (is_block(A) || is_block(B)) return MultiOperator::from(std::move(A)) + MultiOperator::from(std::move(B));
     return std::make_shared<const Combination>(Scalar(1), std::move(A), Scalar(1), std::move(B));
 }
 
 OpPtr operator-(OpPtr A, OpPtr B)
 {
     if (!A || !B) throw Error("operator-: null operator");
+    if (is_block(A) || is_block(B)) return MultiOperator::from(std::move(A)) - MultiOperator::from(std::move(B));
     return std::make_shared<const Combination>(Scalar(1), std::move(A), Scalar(-1), std::move(B));
 }
 
 OpPtr operator*(Scalar a, OpPtr A)
 {
     if (!A) throw Error("operator*: null operator");
+    if (is_block(A)) return a * MultiOperator::from(std::move(A));
     return std::make_shared<const Scaled>(a, std::move(A));
 }
 
 OpPtr inverse(OpPtr A, KSPOptions options)
 {
     if (!A) throw Error("inverse: null operator");
+    if (is_block(A)) {
+        const MultiOpPtr M = MultiOperator::from(std::move(A));
+        if (M->rows() != 1 || M->cols() != 1)
+            throw TypeError("inverse: " + M->name() + " is a block operator; solve with a LinearSolver");
+        return inverse(M->as_operator(), std::move(options));
+    }
     return std::make_shared<const Inverse>(std::move(A), std::move(options));
 }
 
@@ -807,9 +1040,51 @@ OpPtr identity(SpacePtr space)
     return std::make_shared<const Identity>(std::move(space));
 }
 
+OpPtr layout_identity(SpacePtr from, SpacePtr to)
+{
+    if (!from || !to) throw Error("layout_identity: null space");
+    // Every rank decides alike: a local mismatch on one rank fails on all.
+    int differ = from->local_size() != to->local_size() ? 1 : 0;
+    {
+        const Form f = from->zeros();
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &differ, 1, MPI_INT, MPI_MAX,
+                                 PetscObjectComm(reinterpret_cast<PetscObject>(f.global_vec()))));
+    }
+    if (from->global_size() != to->global_size() || differ)
+        throw TypeError("layout_identity: a " + to_string(from->type()) + " (" + std::to_string(from->global_size()) +
+                        " values, " + std::to_string(from->local_size()) + " here) and a " + to_string(to->type()) +
+                        " (" + std::to_string(to->global_size()) + " values, " + std::to_string(to->local_size()) +
+                        " here) do not share a layout");
+    return std::make_shared<const LayoutIdentity>(std::move(from), std::move(to));
+}
+
+OpPtr fiber_map(SpacePtr from, SpacePtr to, std::vector<Scalar> matrix)
+{
+    if (!from || !to) throw Error("fiber_map: null space");
+    const int cols = from->type().bundle.rank(), rows = to->type().bundle.rank();
+    if (matrix.size() != static_cast<std::size_t>(rows * cols))
+        throw TypeError("fiber_map: a map from fiber rank " + std::to_string(cols) + " to fiber rank " +
+                        std::to_string(rows) + " needs " + std::to_string(rows * cols) + " matrix entries, not " +
+                        std::to_string(matrix.size()));
+    // Every rank decides alike: a local mismatch on one rank fails on all.
+    int differ = from->local_size() / static_cast<std::size_t>(cols) != to->local_size() / static_cast<std::size_t>(rows)
+                     ? 1
+                     : 0;
+    {
+        const Form f = from->zeros();
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &differ, 1, MPI_INT, MPI_MAX,
+                                 PetscObjectComm(reinterpret_cast<PetscObject>(f.global_vec()))));
+    }
+    if (from->global_size() / cols != to->global_size() / rows || differ)
+        throw TypeError("fiber_map: a " + to_string(from->type()) + " and a " + to_string(to->type()) +
+                        " do not have the same cells");
+    return std::make_shared<const FiberMap>(std::move(from), std::move(to), std::move(matrix), rows, cols);
+}
+
 OpPtr transpose(OpPtr A)
 {
     if (!A) throw Error("transpose: null operator");
+    if (is_block(A)) return transpose(MultiOperator::from(std::move(A)));
     return std::make_shared<const Transposed>(std::move(A));
 }
 

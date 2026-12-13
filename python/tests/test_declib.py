@@ -304,6 +304,429 @@ def test_adjoint_cup_frobenius_and_leibniz(mapping, boundary):
             dl.Wedge(S1, T1, none)
 
 
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_whitney_cup_identities(mapping, boundary):
+    M = manifold(2, 5, boundary=boundary, mapping=mapping)
+    T0, T1 = M.space(0, dl.Orientation.TWISTED), M.space(1, dl.Orientation.TWISTED)
+    s = dl.WhitneyCup()
+    assert s.name == "whitney-cup" and s.exact_frobenius and s.exact_leibniz
+    w = dl.Wedge(T1, T1, s)
+    assert w.range.type.orientation == dl.Orientation.STRAIGHT and w.range.type.degree == 2
+    a, b, c = random_form(T0, 1), random_form(T1, 2), random_form(T1, 3)
+    # <a ^ b, c> = <a, b ^ c>
+    wab = dl.Wedge(T0, T1, s)
+    lhs = dl.TopologicalPairing(wab.range)(wab(a, b), c)
+    rhs = dl.TopologicalPairing(T0)(a, w(b, c))
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(rhs))
+    # d(a ^ b) = da ^ b + a ^ db
+    left = dl.ExteriorDerivative(wab.range)(wab(a, b))
+    da, db = dl.ExteriorDerivative(T0)(a), dl.ExteriorDerivative(T1)(b)
+    right = dl.Wedge(T1, T1, s)(da, b)
+    right.axpy(1.0, dl.Wedge(T0, db.space, s)(a, db))
+    left -= right
+    assert left.norm("max") < 1e-12
+    # graded commutativity: c ^ b = -b ^ c for two 1-forms
+    cb = w(c, b)
+    cb.axpy(1.0, w(b, c))
+    assert cb.norm("max") < 1e-12
+    dl.Wedge(T1, T1, dl.WhitneyCup(boundary_values=dl.BoundaryValues.NONE))(b, c)
+    with pytest.raises(TypeError):
+        dl.Wedge(M.space(1, dl.Orientation.STRAIGHT), T1, s)
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_identities(mapping, boundary):
+    M = manifold(2, 6, boundary=boundary, mapping=mapping)
+    S1, T1, T2 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(2, dl.Orientation.TWISTED))
+    R, W = dl.TriskR(T2), dl.TriskW(T1)
+    assert R.range.type.orientation == dl.Orientation.STRAIGHT and W.range.type.degree == 1
+    # PV compatibility d W F = R d F; with twisted_on_primal the walls carry no flux.
+    F = random_form(T1, 1)
+    if mapping == dl.GridMapping.twisted_on_primal() and boundary == dl.Boundary.GHOSTED:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        F.vec.setValues(idx, np.zeros(len(idx)))
+        F.vec.assemble()
+    left = dl.ExteriorDerivative(S1)(W(F))
+    left -= R(dl.ExteriorDerivative(T1)(F))
+    assert left.norm("max") < 1e-12
+    # W is antisymmetric in the pairing.
+    assert abs(dl.TopologicalPairing(S1)(W(F), F)) < 1e-12
+    # The mass flux is the derivative of the kinetic energy.
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    h, u, v = random_form(T2, 2), random_form(S1, 3), random_form(S1, 4)
+    he = MF.edge_depth(h)
+    assert he.space.type == T1.type
+    depth = T2.zeros()
+    depth.vec.pointwiseDivide(h.vec, _measures(T2).vec)
+    lhs = depth.vec.dot(K.jacobian(u)(v).vec)
+    rhs = dl.TopologicalPairing(S1)(v, MF(h, u))
+    assert abs(lhs - rhs) < 1e-12 * (1 + abs(lhs))
+    # Phi integrates to the pairing, and q = 1 when eta = R h.
+    phi = dl.TriskPhi(S1)
+    assert abs(phi(u, F).vec.sum() - dl.TopologicalPairing(S1)(u, F)) < 1e-12
+    hp = _measures(T2)
+    q = dl.trisk_potential_vorticity(R(hp), hp, R)
+    q.vec.shift(-1.0)
+    assert q.norm("max") < 1e-13
+    with pytest.raises(TypeError):
+        dl.TriskR(S1)
+    with pytest.raises(TypeError):
+        dl.TriskW(M.space(1, dl.Orientation.STRAIGHT))
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_kinetic_energy_variants(mapping, boundary):
+    M = manifold(2, 6, boundary=boundary, mapping=mapping)
+    S1, T1, T2 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(2, dl.Orientation.TWISTED))
+    A = dl.TriskW(T1) @ dl.HodgeStar(S1)
+    terms = [(0.5, None), (0.25, A)]
+    h, u, v = random_form(T2, 2), random_form(S1, 3), random_form(S1, 4)
+    depth = T2.zeros()
+    depth.vec.pointwiseDivide(h.vec, _measures(T2).vec)
+    for p in (dl.PhiScheme.BLENDED, dl.PhiScheme.HOLLINGSWORTH, dl.PhiScheme.CUSTOM):
+        t = terms if p == dl.PhiScheme.CUSTOM else None
+        K, MF = dl.KineticEnergy(S1, p, terms=t), dl.MassFlux(S1, p, terms=t)
+        assert K(u).vec.min()[1] > -1e-15
+        lhs = depth.vec.dot(K.jacobian(u)(v).vec)
+        rhs = dl.TopologicalPairing(S1)(v, MF(h, u))
+        assert abs(lhs - rhs) < 1e-11 * (1 + abs(lhs))
+    # Custom is the weighted sum of the energies of the mapped velocities.
+    K0 = dl.KineticEnergy(S1)
+    expect = 0.5 * K0(u)
+    expect += 0.25 * K0(A(u))
+    diff = dl.KineticEnergy(S1, dl.PhiScheme.CUSTOM, terms=terms)(u)
+    diff -= expect
+    assert diff.norm("max") < 1e-13
+    # The blend is linear: alpha = 1 is the combinatorial Phi.
+    diff = dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=1.0)(u)
+    diff -= K0(u)
+    assert diff.norm("max") < 1e-14
+    blended = dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=0.25)(u)
+    assert abs(blended.vec.sum() - 0.5 * dl.TopologicalPairing(S1)(u, dl.HodgeStar(S1)(u))) < 1e-12
+    # A constant depth has ratio 1 with the blended edge depth.
+    hc = _measures(T2)
+    hc.vec.scale(2.0)
+    F = dl.MassFlux(S1, dl.PhiScheme.BLENDED, blend=0.5)(hc, u)
+    ratio = dl.MassFluxRatio(hc, F, dl.DepthReconstruction.UPWIND, phi=dl.PhiScheme.BLENDED, blend=0.5).ratio()
+    ratio.vec.shift(-1.0)
+    assert ratio.norm("max") < 1e-13
+    with pytest.raises(TypeError):
+        dl.TriskPhi(S1, dl.PhiScheme.HOLLINGSWORTH)
+    with pytest.raises(TypeError):
+        dl.KineticEnergy(S1, dl.PhiScheme.CUSTOM)
+    with pytest.raises(TypeError):
+        dl.KineticEnergy(S1, dl.PhiScheme.BLENDED, blend=2.0)
+    with pytest.raises(TypeError):
+        dl.MassFlux(S1, dl.PhiScheme.HOLLINGSWORTH, star=dl.HodgeStar(S1, dl.HodgeOptions.galerkin()))
+
+
+def _hollingsworth_growth(mapping, K, MF, Q, c, f0, angle, N=6):
+    """max Re(lambda) dx / U of the height-coordinate shallow water equations
+    linearized about the uniform flow U = 1 at ``angle`` on a periodic N x N
+    grid: h_t = -d~ F(h, u), u_t = -Q(q) F(H, u) - d0 B, q = (d u + f) / (R H),
+    B = (K(u) + g h) / |c|, gravity wave speed c, f in units of U / dx. The
+    tendencies are linear in h and quadratic in u, so central differences
+    give the Jacobian exactly."""
+    topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    K, MF, Q = K(S1), MF(S1), Q(T1)
+    R, d0, d1, dt1 = dl.TriskR(T2), dl.ExteriorDerivative(S0), dl.ExteriorDerivative(S1), dl.ExteriorDerivative(T1)
+    meas = dl.trisk_cell_measures(T2)
+    g = c * c
+    f = S2.from_function(lambda x, y: f0 * N)
+    u0 = S1.from_function(lambda x, y: (math.cos(angle), math.sin(angle)), kind=dl.FieldKind.ONE_FORM)
+
+    def tendency(h, u):
+        q = dl.trisk_potential_vorticity(d1(u) + f, meas, R)
+        kg = K(u)
+        kg.axpy(g, h)
+        B = S0.zeros()
+        B.vec.pointwiseDivide(kg.vec, meas.vec)
+        ut = -(Q(q, MF(meas, u)) + d0(B))
+        return np.concatenate([-dt1(MF(h, u)).vec.getArray(), ut.vec.getArray()])
+
+    nh, nu = meas.vec.getSize(), u0.vec.getSize()
+    J = np.zeros((nh + nu, nh + nu))
+    for j in range(nh + nu):
+        col = []
+        for s in (1.0, -1.0):
+            h, u = meas.copy(), u0.copy()
+            v, i = (h.vec, j) if j < nh else (u.vec, j - nh)
+            v.setValue(i, v.getValue(i) + s * 1e-3)
+            v.assemble()
+            col.append(tendency(h, u))
+        J[:, j] = (col[0] - col[1]) / 2e-3
+    return np.linalg.eigvals(J).real.max() / N
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+def test_trisk_hollingsworth_stability(mapping):
+    # Bell, Peixoto and Thuburn (2017): with the non depth-weighted vorticity
+    # flux, the energy-conserving Q grows near the grid scale with the cell
+    # kinetic energy; the Hollingsworth energy with cross weight 1/4 (matched
+    # to the vorticity averaging of Q) is neutrally stable, HKRB's 1/3 and the
+    # blended energy only slow the growth.
+    H, C = dl.PhiScheme.HOLLINGSWORTH, dl.PhiScheme.COMBINATORIAL
+    ec, acc = dl.QScheme.ENERGY_CONSERVING, dl.QScheme.ACCURATE
+
+    def energy(scheme, **kw):
+        return (lambda S1: dl.KineticEnergy(S1, scheme, **kw)), (lambda S1: dl.MassFlux(S1, scheme, **kw))
+
+    def q(scheme):
+        return lambda T1: dl.TriskQ(T1, scheme)
+
+    for c, f0, angle in ((0.1, 0.5, 0.0), (1.0, 0.5, 0.3)):
+        comb = _hollingsworth_growth(mapping, *energy(C), q(ec), c, f0, angle)
+        assert comb > 1e-2
+        assert abs(_hollingsworth_growth(mapping, *energy(H), q(ec), c, f0, angle)) < 1e-10
+        hkrb = _hollingsworth_growth(mapping, *energy(H, cross_weight=1 / 3), q(ec), c, f0, angle)
+        assert 1e-3 < hkrb < comb
+        blended = _hollingsworth_growth(mapping, *energy(dl.PhiScheme.BLENDED), q(ec), c, f0, angle)
+        assert 1e-3 < blended < comb
+        # The accurate Q (q_e W) is stable with the cell kinetic energy.
+        assert abs(_hollingsworth_growth(mapping, *energy(C), q(acc), c, f0, angle)) < 1e-10
+    # Without rotation every kinetic energy is neutral.
+    assert abs(_hollingsworth_growth(mapping, *energy(C), q(ec), 0.1, 0.0, 0.0)) < 1e-10
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_q(mapping, boundary):
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S1, T1, T0 = (M.space(1, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.TWISTED),
+                  M.space(0, dl.Orientation.TWISTED))
+    F, G, u = random_form(T1, 1), random_form(T1, 2), random_form(S1, 3)
+    if mapping == dl.GridMapping.twisted_on_primal() and boundary == dl.Boundary.GHOSTED:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        for f in (F, G):
+            f.vec.setValues(idx, np.zeros(len(idx)))
+            f.vec.assemble()
+    one = T0.zeros()
+    one.vec.set(1.0)
+    if mapping == dl.GridMapping.straight_on_primal() and boundary == dl.Boundary.GHOSTED:
+        one.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    W = dl.TriskW(T1)
+    pairing = dl.TopologicalPairing(S1)
+    q = random_form(T0, 4)
+    for edge in dl.QEdgeReconstruction:
+        Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, edge=edge, velocity=u)
+        # Q(1) = W and antisymmetry.
+        diff = Q(one, F)
+        diff -= W(F)
+        assert diff.norm("max") < 1e-12
+        assert abs(pairing(Q(q, F), G) + pairing(Q(q, G), F)) < 1e-12
+        assert Q.edge_values(one).space.type == S1.type
+        assert (Q.linearization(q, F)(q) - Q(q, F)).norm("max") < 1e-13
+        d = Q.velocity_derivative(q, F)
+        assert (d is None) == (edge != dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM)
+    with pytest.raises(TypeError):
+        dl.TriskQ(S1)
+
+
+def _swe_tendency(M, h, u, f, rec, closure=None):
+    """The TRiSK shallow water tendencies (h_t, u_t, du_b/dt) with a depth reconstruction."""
+    S0, S1 = M.space(0, dl.Orientation.STRAIGHT), M.space(1, dl.Orientation.STRAIGHT)
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    R, Q = dl.TriskR(T2), dl.TriskQ(T1)
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    meas = dl.trisk_cell_measures(T2)
+    eta = dl.ExteriorDerivative(S1)(u)
+    eta += f
+    q = dl.trisk_potential_vorticity(eta, h, R)
+    if M.mapping == dl.GridMapping.straight_on_primal() and closure is not None:
+        q.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    F = MF(h, u)
+    kg = K(u)
+    kg.axpy(1.0, h)
+    B = S0.zeros()
+    B.vec.pointwiseDivide(kg.vec, meas.vec)
+    QF = Q(q, F)
+    r = dl.MassFluxRatio(h, F, rec)
+    ht = -dl.ExteriorDerivative(T1)(r(F))
+    ubt = None
+    if isinstance(closure, dl.TriskWallClosure):
+        closure.set_wall_bernoulli(QF, B)
+        ubt = closure.wall_circulation_tendency(B)
+    ut = -(QF + r.pairing_adjoint()(dl.ExteriorDerivative(S0)(B)))
+    return ht, ut, ubt, B, F
+
+
+@pytest.mark.parametrize("mapping", MAPPINGS)
+@pytest.mark.parametrize("boundary", [dl.Boundary.PERIODIC, dl.Boundary.GHOSTED])
+def test_trisk_shallow_water_energy_and_ratio(mapping, boundary):
+    topo = dl.StagTopology((8, 8), boundary=boundary, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), mapping)
+    S1, S2 = M.space(1, dl.Orientation.STRAIGHT), M.space(2, dl.Orientation.STRAIGHT)
+    T1, T2 = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    walls = boundary == dl.Boundary.GHOSTED
+    m1 = mapping == dl.GridMapping.twisted_on_primal()
+    meas = dl.trisk_cell_measures(T2)
+    h = random_form(T2, 1)
+    h.vec.scale(0.2)
+    h.vec.shift(1.0)
+    h.vec.pointwiseMult(h.vec, meas.vec)
+    u = random_form(S1, 2)
+    closure = None
+    if walls and m1:
+        idx = T1.boundary_indices(dl.BoundaryRegion.all()).getIndices()
+        u.vec.setValues(idx, np.zeros(len(idx)))
+        u.vec.assemble()
+        closure = dl.TriskWallClosure(S1)
+        u.set_boundary_values(random_form(S1.boundary_space(), 3))
+        with pytest.raises(TypeError):
+            dl.TriskWallClosure(T1)
+        with pytest.raises(TypeError):
+            dl.TriskWallClosure(S1, dl.HodgeStar(S1, dl.HodgeOptions.galerkin()))
+    elif walls:
+        closure = True  # boundary q
+    f = random_form(S2, 4)
+    pairing = dl.TopologicalPairing(S1)
+    for rec in dl.DepthReconstruction:
+        ht, ut, ubt, B, F = _swe_tendency(M, h, u, f, rec, closure)
+        dE = B.vec.dot(ht.vec) + pairing(ut, F)
+        assert abs(dE) < 1e-11
+        assert abs(ht.vec.sum()) < 1e-12
+        r = dl.MassFluxRatio(h, F, rec)
+        if rec == dl.DepthReconstruction.CENTERED:
+            assert (r.ratio() - T1.zeros().fill(1.0)).norm("max") < 1e-14
+        D = r.mass_derivative(F)
+        assert D.domain.type == T2.type
+        if ubt is not None:
+            assert ubt.space.type == S1.boundary_space().type
+
+
+def test_trisk_open_boundaries():
+    """twisted_on_primal with an open face: mass, energy and PV compatibility with radiation data."""
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), dl.GridMapping.twisted_on_primal())
+    S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
+    T0, T1, T2 = (M.space(k, dl.Orientation.TWISTED) for k in range(3))
+    right = dl.BoundaryRegion.face(0, dl.Side.HIGH)
+    closure = dl.TriskWallClosure(S1, open=[right])
+    assert len(closure.open) == 1
+    R, Q, W = dl.TriskR(T2), dl.TriskQ(T1, open=[right]), dl.TriskW(T1, open=[right])
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    meas = dl.trisk_cell_measures(T2)
+    h = random_form(T2, 1)
+    h.vec.scale(0.2)
+    h.vec.shift(1.0)
+    h.vec.pointwiseMult(h.vec, meas.vec)
+    u = random_form(S1, 2)
+    for face in (dl.BoundaryRegion.face(0, dl.Side.LOW), dl.BoundaryRegion.face(1, dl.Side.LOW),
+                 dl.BoundaryRegion.face(1, dl.Side.HIGH)):
+        idx = T1.boundary_indices(face).getIndices()
+        u.vec.setValues(idx, np.zeros(len(idx)))
+    u.vec.assemble()
+    u.set_boundary_values(random_form(S1.boundary_space(), 3))
+    # f with q = 1 everywhere.
+    d1 = dl.ExteriorDerivative(S1)
+    f = R(h)
+    f -= d1(u)
+    eta = d1(u)
+    eta += f
+    q = dl.trisk_potential_vorticity(eta, h, R)
+    one = T0.zeros().fill(1.0)
+    assert (q - one).norm("max") < 1e-12
+    F = MF(h, u)
+    kg = K(u)
+    kg.axpy(1.3, h)
+    B = S0.zeros()
+    B.vec.pointwiseDivide(kg.vec, meas.vec)
+    QF = Q(q, F)
+    assert (QF - W(F)).norm("max") < 1e-13
+    closure.set_radiation_bernoulli(F, 1.3, 0.9, B)
+    closure.set_wall_bernoulli(QF, B)
+    ht = -dl.ExteriorDerivative(T1)(F)
+    ut = -(QF + dl.ExteriorDerivative(S0)(B))
+    ubt = closure.wall_circulation_tendency(B, q, F, one)
+    # Radiation: d/dt (E - g H M) <= 0.
+    dEa = B.vec.dot(ht.vec) + dl.TopologicalPairing(S1)(ut, F) - 1.3 * 0.9 * ht.vec.sum()
+    assert dEa < -1e-6
+    # PV compatibility on every dual cell (closed wall-crossing velocities held at zero).
+    for face in (dl.BoundaryRegion.face(0, dl.Side.LOW), dl.BoundaryRegion.face(1, dl.Side.LOW),
+                 dl.BoundaryRegion.face(1, dl.Side.HIGH)):
+        idx = T1.boundary_indices(face).getIndices()
+        ut.vec.setValues(idx, np.zeros(len(idx)))
+    ut.vec.assemble()
+    ut.set_boundary_values(ubt)
+    assert (d1(ut) - R(ht)).norm("max") < 1e-11
+    with pytest.raises(TypeError):
+        closure.wall_circulation_tendency(B, q)
+    with pytest.raises(TypeError):
+        dl.TriskW(M.space(1, dl.Orientation.TWISTED), open=[dl.BoundaryRegion.face(2, dl.Side.LOW)])
+
+
+def test_trisk_open_boundaries_straight_on_primal():
+    """straight_on_primal with an open face: slot fluxes, radiation, mass, energy and PV compatibility."""
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo), dl.GridMapping.straight_on_primal())
+    S0, S1, S2 = (M.space(k, dl.Orientation.STRAIGHT) for k in range(3))
+    T0, T1, T2 = (M.space(k, dl.Orientation.TWISTED) for k in range(3))
+    right = dl.BoundaryRegion.face(0, dl.Side.HIGH)
+    ob = dl.TriskOpenBoundary(T1, [right])
+    assert len(ob.open) == 1 and ob.pv_space.type == T0.type
+    R, W = dl.TriskR(T2), dl.TriskW(T1, open=[right])
+    Q = dl.TriskQ(T1, wall_rule=dl.QWallRule.LOOP_MEAN, open=[right])
+    K, MF = dl.KineticEnergy(S1), dl.MassFlux(S1)
+    meas = dl.trisk_cell_measures(T2)
+    h = random_form(T2, 1)
+    h.vec.scale(0.2)
+    h.vec.shift(1.0)
+    h.vec.pointwiseMult(h.vec, meas.vec)
+    u = random_form(S1, 2)
+    d1 = dl.ExteriorDerivative(S1)
+    f = R(h)
+    f -= d1(u)
+    eta = d1(u)
+    eta += f
+    q = dl.trisk_potential_vorticity(eta, h, R)
+    q.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 1.0)
+    kg = K(u)
+    kg.axpy(1.3, h)
+    B = S0.zeros()
+    B.vec.pointwiseDivide(kg.vec, meas.vec)
+    F = MF(h, u)
+    ob.set_radiation_flux(B, q, 1.3, 0.9, F)
+    assert abs(ob.outward_flux(F)) > 1e-6
+    # PV compatibility of W with the slot fluxes, and Q(1) = W.
+    assert (d1(W(F)) - R(dl.ExteriorDerivative(T1)(F))).norm("max") < 1e-12
+    QF = Q(q, F)
+    assert (QF - W(F)).norm("max") < 1e-13
+    ht = -dl.ExteriorDerivative(T1)(F)
+    ut = -(QF + dl.ExteriorDerivative(S0)(B))
+    assert abs(ht.vec.sum() + ob.outward_flux(F)) < 1e-12
+    dE = B.vec.dot(ht.vec) + dl.TopologicalPairing(S1)(ut, F)
+    assert abs(dE + ob.energy_flux(B, q, F)) < 1e-11
+    assert dE - 1.3 * 0.9 * ht.vec.sum() < -1e-6
+    assert abs(d1(ut).vec.sum() + ob.pv_flux(q, F)) < 1e-11
+    assert (d1(ut) - R(ht)).norm("max") < 1e-11
+    q_in = T0.zeros()
+    q_in.set_boundary_values(dl.BoundaryRegion.all(), lambda x, y: 2.0)
+    ob.set_open_pv(F, q_in, q)
+    with pytest.raises(TypeError):
+        ob.set_radiation_flux(B, q, -1.0, 1.0, F)
+    with pytest.raises(TypeError):
+        dl.TriskOpenBoundary(M.space(1, dl.Orientation.STRAIGHT), [right])
+
+
+def _measures(V):
+    """The measures of the n-cells of an n-form space (diagonal star of the constant 0-form 1)."""
+    P = dl.HodgeStar(V).range
+    one = P.zeros()
+    one.vec.set(1.0)
+    return dl.HodgeStar(P)(one)
+
+
 def test_interior_product_adjoint_and_fixed_arguments():
     M = manifold(2, 6)
     X = random_form(M.space(1, dl.Orientation.TWISTED), 3)
@@ -360,18 +783,56 @@ def test_weno_family(order):
         c -= dl.InteriorProduct(X.space, V, preset)(X, a)
         assert c.norm("max") < 1e-12
     with pytest.raises(ValueError):
-        dl.ReconstructionOptions(7)
+        dl.ReconstructionOptions(9)
+    # On blocks the family has the Jiang-Shu and Z rules (orders 3 and 5) only.
     with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=dl.ExtrusionStencil.BLOCK)
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z_PLUS),
+                           stencil=dl.ExtrusionStencil.BLOCK)
 
 
-@pytest.mark.parametrize("weights", ["MAPPED", "Z", "Z_PLUS"])
+def test_automatic_epsilon():
+    # EpsilonScale.AUTO (the default) mirrors declib::resolved_epsilon_scale: the fixed epsilon for Z of
+    # order 5 and 7, WENO-CU6, TENO and the adaptive-order family (also on directional and sector
+    # candidates), the domain mean for Jiang-Shu, Z+, order 3, blocks and the presets.
+    R, W, E, S = dl.Reconstruction, dl.WenoWeights, dl.EpsilonScale, dl.ExtrusionStencil
+    o = dl.ReconstructionOptions()
+    assert o.weights == W.Z and o.epsilon_scale == E.AUTO
+    assert o.resolved_epsilon_scale(R.WENO) == E.FIXED
+    assert dl.ReconstructionOptions(7).resolved_epsilon_scale(R.WENO) == E.FIXED
+    assert dl.ReconstructionOptions(6, W.CENTRAL_UPWIND).resolved_epsilon_scale(R.WENO) == E.FIXED
+    assert dl.ReconstructionOptions(5, W.JIANG_SHU).resolved_epsilon_scale(R.WENO) == E.DOMAIN_MEAN
+    assert dl.ReconstructionOptions(5, W.Z_PLUS).resolved_epsilon_scale(R.WENO) == E.DOMAIN_MEAN
+    assert dl.ReconstructionOptions(3).resolved_epsilon_scale(R.WENO) == E.DOMAIN_MEAN
+    assert o.resolved_epsilon_scale(R.TENO) == E.FIXED
+    assert o.resolved_epsilon_scale(R.ADAPTIVE_ORDER) == E.FIXED
+    assert o.resolved_epsilon_scale(R.WENO, S.BLOCK) == E.DOMAIN_MEAN
+    assert o.resolved_epsilon_scale(R.WENO, S.DIRECTIONAL) == E.FIXED
+    assert o.resolved_epsilon_scale(R.TENO, S.SECTOR) == E.FIXED
+    assert o.resolved_epsilon_scale(R.WENO5) == E.DOMAIN_MEAN
+    assert dl.ReconstructionOptions(5, epsilon_scale=E.DOMAIN_MEAN).resolved_epsilon_scale(R.TENO) == E.DOMAIN_MEAN
+    # Names show the epsilon where it differs from the automatic one (as the C++ names).
+    for recon, name in ((dl.ReconstructionOptions(), "extrusion-weno5-z"),
+                        (dl.ReconstructionOptions(epsilon_scale=E.DOMAIN_MEAN), "extrusion-weno5-z-dm"),
+                        (dl.ReconstructionOptions(fixed_epsilon=1e-30), "extrusion-weno5-z-eps1e-30"),
+                        (dl.ReconstructionOptions(5, W.JIANG_SHU, epsilon_scale=E.FIXED),
+                         "extrusion-weno5-jiang-shu-eps1e-40"),
+                        (dl.ReconstructionOptions(5, W.JIANG_SHU), "extrusion-weno5-jiang-shu")):
+        s = dl.ExtrusionScheme(R.WENO, recon=recon)
+        assert s.name == name
+    assert dl.ExtrusionScheme(R.WENO, recon=dl.ReconstructionOptions()).is_differentiable_in_form
+    assert not dl.ExtrusionScheme(R.WENO, recon=dl.ReconstructionOptions(
+        epsilon_scale=E.DOMAIN_MEAN)).is_differentiable_in_form
+
+
+@pytest.mark.parametrize("weights", ["Z", "Z_PLUS"])
 def test_weno_weight_rules(weights):
     # The weight rules reproduce linear data with inflow values from the same function, keep the
-    # scale invariance of the domain-mean epsilon, and carry their parameters into the name.
+    # scale invariance of the domain-mean epsilon, and carry their parameters into the name (Z
+    # takes the fixed epsilon by default, so its domain mean is named).
     w = getattr(dl.WenoWeights, weights)
-    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, w))
-    assert s.name == "extrusion-weno5-" + w.value.replace("_", "-")
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
+                           recon=dl.ReconstructionOptions(5, w, epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN))
+    assert s.name == "extrusion-weno5-" + w.value.replace("_", "-") + ("-dm" if w == dl.WenoWeights.Z else "")
     topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
     M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
     XS = M.space(0, dl.Orientation.TWISTED)
@@ -404,18 +865,21 @@ def test_weno_weight_rules(weights):
 def test_teno_and_cu6(variant):
     # TENO and WENO-CU6 reproduce quadratics with inflow values from the same function (falling
     # back to the WENO family near the walls), keep the scale invariance of the domain-mean
-    # epsilon, carry their options into the name and the stencil width, and check them.
+    # epsilon, carry their options into the name and the stencil width, and check them. (Their
+    # default is the fixed epsilon, so the domain mean is named.)
+    dm = dl.EpsilonScale.DOMAIN_MEAN
     if variant == "cu6":
         s = dl.ExtrusionScheme(dl.Reconstruction.WENO,
-                               recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND))
-        name, width = "extrusion-weno6-central-upwind", 3
+                               recon=dl.ReconstructionOptions(6, dl.WenoWeights.CENTRAL_UPWIND, epsilon_scale=dm))
+        name, width = "extrusion-weno6-central-upwind-dm", 3
     else:
         order = int(variant[4])
         r = dl.ReconstructionOptions(order, teno_cutoff_kind=dl.TenoCutoff.SMOOTH if "smooth" in variant
-                                     else dl.TenoCutoff.SHARP, adaptive_cutoff="adaptive" in variant)
+                                     else dl.TenoCutoff.SHARP, adaptive_cutoff="adaptive" in variant,
+                                     epsilon_scale=dm)
         s = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r)
         name = f"extrusion-teno{order}" + ("-smooth" if "smooth" in variant else "") + (
-            "-adaptive" if "adaptive" in variant else "")
+            "-adaptive" if "adaptive" in variant else "") + "-dm"
         width = 4 if order == 8 else 3
     assert s.name == name
     assert s.stencil_width == width
@@ -451,14 +915,193 @@ def test_teno_and_cu6(variant):
         dl.ExtrusionScheme(dl.Reconstruction.WENO,
                            recon=dl.ReconstructionOptions(5, teno_cutoff_kind=dl.TenoCutoff.SMOOTH))
     r = dl.ReconstructionOptions(8, teno_cutoff=1e-6, gamma_power=4.0, epsilon_scale=dl.EpsilonScale.FIXED)
-    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4-eps1e-40"
+    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-ct1e-06-q4"
+    r = dl.ReconstructionOptions(8, fixed_epsilon=1e-30)
+    assert dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=r).name == "extrusion-teno8-eps1e-30"
+    # TENO7 was removed (FINDINGS.md section 9.2), and TENO has its own weights.
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(7))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z_PLUS))
 
 
-@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL"])
+@pytest.mark.parametrize("variant", ["weno_ao", "cweno_z", "weno7_z"])
+def test_adaptive_order(variant):
+    # The adaptive-order family (WENO-AO, CWENO-Z) and WENO7 reproduce the polynomials of their
+    # candidates with inflow values from the same function (falling back to the WENO family near
+    # the walls), carry their options into the name and the stencil width, and check them.
+    if variant == "weno7_z":
+        family = dl.Reconstruction.WENO
+        r = dl.ReconstructionOptions(7, dl.WenoWeights.Z)
+        name, width, degree = "extrusion-weno7-z", 4, 3
+    else:
+        family = dl.Reconstruction.ADAPTIVE_ORDER
+        scheme = dl.AdaptiveOrderScheme(variant)
+        r = dl.ReconstructionOptions(5, adaptive=scheme)
+        name = {"weno_ao": "extrusion-weno-ao5", "cweno_z": "extrusion-cweno-z5"}[variant]
+        width, degree = 3, 2
+    s = dl.ExtrusionScheme(family, recon=r)
+    assert s.name == name
+    assert s.stencil_width == width
+    f = [lambda x: 0.3, lambda x: 0.3 + 2.0 * x, lambda x: 0.3 + 2.0 * x - x * x,
+         lambda x: 0.3 + 2.0 * x - x * x + 0.5 * x ** 3][degree]
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    if family == dl.Reconstruction.ADAPTIVE_ORDER:
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(family, recon=dl.ReconstructionOptions(7, adaptive=scheme))
+        with pytest.raises(ValueError):
+            dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, adaptive=scheme)
+                               if scheme != dl.AdaptiveOrderScheme.WENO_AO
+                               else dl.ReconstructionOptions(5, linear_weight_high=0.9))
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(5, linear_weight_high=1.0)
+    hi = dl.ReconstructionOptions(5, adaptive=dl.AdaptiveOrderScheme.WENO_AO, linear_weight_high=0.9,
+                                  linear_weight_low=0.8)
+    assert dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER, recon=hi).name == "extrusion-weno-ao5-hi0.9-lo0.8"
+    with pytest.raises(ValueError):  # own weights: only the default (or Jiang-Shu)
+        dl.ExtrusionScheme(dl.Reconstruction.ADAPTIVE_ORDER,
+                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z_PLUS))
+
+
+@pytest.mark.parametrize("variant", ["mc", "koren", "superbee", "mp5", "ppm", "weno5_mp"])
+def test_limited_reconstructions(variant):
+    # The TVD limiters, MP5, PPM and the MP clip after a family reproduce lines with inflow values
+    # from the same line (one-sided slopes and the WENO5 fallback next to the walls), carry their
+    # options into the name and the stencil width, and check them.
+    if variant == "mp5":
+        s, name, width = dl.ExtrusionScheme(dl.Reconstruction.MP5), "extrusion-mp5", 3
+    elif variant == "ppm":
+        s, name, width = dl.ExtrusionScheme(dl.Reconstruction.PPM), "extrusion-ppm", 3
+    elif variant == "weno5_mp":
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+            5, dl.WenoWeights.Z, monotonicity_preserving=True))
+        name, width = "extrusion-weno5-z-mp", 3
+    else:
+        s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED,
+                               recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter(variant)))
+        name, width = "extrusion-limited-" + variant.replace("_", "-"), 2
+    assert s.name == name
+    assert s.stencil_width == width
+    f = lambda x: 0.3 + 2.0 * x
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(monotonicity_preserving=True))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.PPM, recon=dl.ReconstructionOptions(mp_alpha=2.0))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(limiter=dl.SlopeLimiter.SUPERBEE))
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(mp_alpha=0.0)
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.MP5, stencil=dl.ExtrusionStencil.BLOCK)
+    assert dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(mp_alpha=2.0)).name == \
+        "extrusion-mp5-alpha2"
+
+
+@pytest.mark.parametrize("variant", ["weno5_z", "teno6", "mc", "mp5", "ppm"])
+def test_bvd(variant):
+    # THINC-BVD after a family or a limited reconstruction: the name and the stencil width (4), lines
+    # with inflow values from the same line stay exact (the rule stands next to walls and THINC is
+    # never picked where the rule is exact), the frozen linearization reproduces apply on a step
+    # (where THINC is picked), and the options are checked.
+    opts = dict(bvd=True, thinc_beta=2.0)
+    if variant == "weno5_z":
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, **opts))
+        name = "extrusion-weno5-z-bvd-beta2"
+    elif variant == "teno6":
+        s = dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(6, **opts))
+        name = "extrusion-teno6-bvd-beta2"
+    elif variant == "mc":
+        s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, recon=dl.ReconstructionOptions(**opts))
+        name = "extrusion-limited-mc-bvd-beta2"
+    elif variant == "mp5":
+        s = dl.ExtrusionScheme(dl.Reconstruction.MP5, recon=dl.ReconstructionOptions(mp_alpha=2.0, **opts))
+        name = "extrusion-mp5-alpha2-bvd-beta2"
+    else:
+        s = dl.ExtrusionScheme(dl.Reconstruction.PPM, recon=dl.ReconstructionOptions(**opts))
+        name = "extrusion-ppm-bvd-beta2"
+    assert s.name == name
+    assert s.stencil_width == 4
+    f = lambda x: 0.3 + 2.0 * x
+    topo = dl.StagTopology((24,), boundary=dl.Boundary.GHOSTED, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    X.set_exterior_values(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.STRAIGHT)
+    a = V.from_function(f, order=6)
+    a.set_exterior_values(f, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    got = ip(X, a)
+    want = ip.range.from_function(lambda x: 0.7 * f(x), order=6)
+    got -= want
+    assert got.norm("max") < 1e-10
+    topo = dl.StagTopology((32,), boundary=dl.Boundary.PERIODIC, stencil_width=4)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    XS = M.space(0, dl.Orientation.TWISTED)
+    X = XS.from_function(lambda x: 0.7)
+    V = M.space(1, dl.Orientation.TWISTED)
+    a = V.from_function(lambda x: 1.0 if 0.3 < x < 0.62 else 0.1, order=6)
+    ip = dl.InteriorProduct(XS, V, s)
+    c = ip(X, a)
+    d = ip.linearization(X, a)(a)
+    d -= c
+    assert d.norm("max") < 1e-12
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(thinc_beta=0.0, bvd=True)
+    with pytest.raises(ValueError):
+        dl.ReconstructionOptions(thinc_beta=2.0)
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO5, recon=dl.ReconstructionOptions(bvd=True))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(7, dl.WenoWeights.Z, bvd=True))
+    # Order 5 and up on the domain-mean epsilon blows up with BVD unless the MP clip runs first;
+    # order 3 (which takes the domain mean) is fine.
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU,
+                                                                                  bvd=True))
+    with pytest.raises(ValueError):
+        dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(
+            5, epsilon_scale=dl.EpsilonScale.DOMAIN_MEAN, bvd=True))
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(
+        5, dl.WenoWeights.JIANG_SHU, bvd=True, monotonicity_preserving=True)).name == \
+        "extrusion-weno5-jiang-shu-mp-bvd"
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=dl.ReconstructionOptions(3, bvd=True)).name == \
+        "extrusion-weno3-z-bvd"
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.MP5, stencil=dl.ExtrusionStencil.BLOCK,
+                           recon=dl.ReconstructionOptions(bvd=True))
+
+
+@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL", "SECTOR"])
 def test_block_stencils(stencil):
     # Multi-dimensional blocks with multi-resolution WENO, or with the directional candidates of
-    # Dumbser and Kaeser: same order as the pencils on smooth data, the frozen linearization
-    # reproduces apply, and the unsupported options raise TypeError.
+    # Dumbser and Kaeser, or with the sector candidates: same order as the pencils on smooth data, the frozen linearization
+    # reproduces apply, and the limiters build.
     st = getattr(dl.ExtrusionStencil, stencil)
     s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, stencil=st)
     width = 3 if stencil == "BLOCK" else 5
@@ -484,9 +1127,95 @@ def test_block_stencils(stencil):
         c -= want
         errors.append(c.norm("max") / want.norm("max"))
     assert math.log2(errors[0] / errors[1]) > 4.5
-    with pytest.raises(TypeError):
-        dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=st)
+    # Face bounds, mixing ratios and smooth switches act on blocks as on pencils.
+    b = dl.ExtrusionScheme(dl.Reconstruction.WENO5, bound=dl.FaceBound.POSITIVE, stencil=st)
+    assert b.name == "extrusion-weno5-positive-" + stencil.lower()
+    t = dl.ExtrusionScheme(dl.Reconstruction.WENO5, upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.1, stencil=st)
+    assert t.name == "extrusion-weno5-tanh-" + stencil.lower()
+    V2 = M.space(2, dl.Orientation.TWISTED)
+    rho = V2.from_function(lambda x, y: 1.0 + 0.5 * math.sin(2 * math.pi * x), order=4)
+    s2 = rho.copy()
+    s2 *= 3.0
+    Xf = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
+                                                             kind=dl.FieldKind.N_MINUS_ONE_FORM)
+    lr, ls = V2.zeros(), V2.zeros()
+    dl.LieDerivative(Xf, V2, b).apply(rho, lr)
+    dl.LieDerivative(Xf, V2, b, carrier=rho, lower=0.0, upper=10.0).apply(s2, ls)
+    ls.axpy(-3.0, lr)
+    assert ls.norm("max") < 1e-12 * lr.norm("max")
 
+
+
+@pytest.mark.parametrize("stencil", ["BLOCK", "DIRECTIONAL", "SECTOR"])
+def test_block_weight_rules(stencil):
+    # Z weights and the TENO cutoff on block stencils: with the fixed epsilon of the papers the
+    # product is homogeneous of degree 1 in the form, and the frozen linearization reproduces apply.
+    st = getattr(dl.ExtrusionStencil, stencil)
+    z = dl.ExtrusionScheme(dl.Reconstruction.WENO, stencil=st,
+                           recon=dl.ReconstructionOptions(5, dl.WenoWeights.Z, epsilon_scale=dl.EpsilonScale.FIXED))
+    t = dl.ExtrusionScheme(dl.Reconstruction.TENO, stencil=st,
+                           recon=dl.ReconstructionOptions(5, epsilon_scale=dl.EpsilonScale.FIXED))
+    # The fixed epsilon is the automatic one on directional and sector candidates, not on blocks.
+    eps = "eps1e-40-" if stencil == "BLOCK" else ""
+    assert z.name == "extrusion-weno5-z-" + eps + stencil.lower()
+    assert t.name == "extrusion-teno5-" + eps + stencil.lower()
+    topo = dl.StagTopology((16, 16), boundary=dl.Boundary.PERIODIC, stencil_width=5)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0 - y, 0.5 + x],
+                                                             dl.FieldKind.N_MINUS_ONE_FORM)
+    V = M.space(2, dl.Orientation.TWISTED)
+    a = V.from_function(lambda x, y: 1.0 if (x - 0.4) ** 2 + (y - 0.5) ** 2 < 0.06 else 0.0, order=4)
+    for s in (z, t):
+        ip = dl.InteriorProduct(X.space, V, s)
+        c = ip(X, a)
+        b = a.copy()
+        b *= 1e4
+        d = ip(X, b)
+        d.axpy(-1e4, c)
+        assert d.norm("max") < 1e-12 * 1e4 * c.norm("max")
+        e = ip.linearization(X, a)(a)
+        e -= c
+        assert e.norm("max") < 1e-11
+    for order in (6, 8):
+        with pytest.raises(TypeError):
+            dl.ExtrusionScheme(dl.Reconstruction.TENO, recon=dl.ReconstructionOptions(order), stencil=st)
+
+
+@pytest.mark.parametrize("limiter", ["BARTH_JESPERSEN"])
+def test_limited_blocks(limiter):
+    # The limited linear reconstruction on blocks: second order on smooth data, face values of a square in
+    # the upwind range, the frozen linearization reproduces apply. (The Venkatakrishnan and MLP block
+    # limiters were removed: FINDINGS.md section 9.2.)
+    lim = getattr(dl.BlockLimiter, limiter)
+    s = dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.BLOCK,
+                           recon=dl.ReconstructionOptions(block_limiter=lim))
+    assert s.name == "extrusion-limited-" + lim.value.replace("_", "-") + "-block" and s.stencil_width == 2
+    errors = []
+    for N in (32, 64):
+        topo = dl.StagTopology((N, N), boundary=dl.Boundary.PERIODIC, stencil_width=2)
+        M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(lambda x, y: [1.0, 0.5],
+                                                                 dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.STRAIGHT)
+        a = V.from_function(lambda x, y: math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y), order=8)
+        ip = dl.InteriorProduct(X.space, V, s)
+        c = ip(X, a)
+        d = ip.linearization(X, a)(a)
+        d -= c
+        assert d.norm("max") < 1e-11
+        want = ip.range.from_function(
+            lambda x, y: [-0.5 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y),
+                          1.0 * math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)], order=8,
+            kind=dl.FieldKind.ONE_FORM)
+        c -= want
+        errors.append(c.norm("2") / want.norm("2"))
+    assert math.log2(errors[0] / errors[1]) > 1.8
+    sq = V.from_function(lambda x, y: 1.0 if 0.3 < x < 0.7 and 0.25 < y < 0.65 else 0.0, order=2)
+    f = ip(X, sq)
+    up = dl.InteriorProduct(X.space, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND))(X, sq)
+    assert f.norm("max") <= up.norm("max") * (1 + 1e-12)
+    with pytest.raises(TypeError):
+        dl.ExtrusionScheme(dl.Reconstruction.LIMITED, stencil=dl.ExtrusionStencil.DIRECTIONAL)
 
 def test_vector_field_representations():
     topo = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=4)
@@ -765,6 +1494,28 @@ def test_proxy_reconstruction():
     assert np.allclose(q.to_numpy().reshape(-1, 2), [1.5, -0.5], atol=1e-13)
     with pytest.raises(TypeError):
         dl.ProxyReconstruction(V1, dl.FieldKind.COMPONENTS)
+
+
+def test_mgd_proxy_reconstruction():
+    # Orders 4 and 6 reconstruct in the MGD basis: exact for polynomials of degree order - 2.
+    topo = dl.StagTopology((10, 10), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    V0 = M.space(0, dl.Orientation.STRAIGHT)
+    V1 = M.space(1, dl.Orientation.STRAIGHT)
+    for order, f in ((4, lambda x, y: x * x - 2 * x * y + 0.5), (6, lambda x, y: x**4 - x * y**3 + y)):
+        R = dl.ProxyReconstruction(V0, dl.FieldKind.COMPONENTS, dl.ProxyLocation.CELLS, order)
+        assert R.order == order
+        p = R(V0.from_function(f, order=10))
+        exact = R.range.from_function(f, order=10)
+        p -= exact
+        assert p.norm("max") < 1e-11
+        u = V1.from_vector_field(lambda x, y: (x * y, x - y * y), kind=dl.FieldKind.ONE_FORM, order=10)
+        q = dl.reconstruct_proxy(u, dl.FieldKind.ONE_FORM, dl.ProxyLocation.VERTICES, order=order)
+        values = q.to_numpy().reshape(-1, 2)
+        for a, c in enumerate((lambda x, y: x * y, lambda x, y: x - y * y)):
+            assert np.allclose(values[:, a], V0.from_function(c, order=10).to_numpy(), atol=1e-11)
+    with pytest.raises(TypeError):
+        dl.ProxyReconstruction(V0, dl.FieldKind.COMPONENTS, dl.ProxyLocation.CELLS, 3)
 
 
 @needs_hdf5
@@ -1246,6 +1997,26 @@ def test_mgd_hodge_star():
     assert math.log2(error(16) / error(32)) > 3.5
 
 
+def test_mgd_matrix_free():
+    # The matrix-free mass star applies the same matrix as the assembled one.
+    m, jac = _perturbed()
+    topo = dl.StagTopology((10, 10), boundary=dl.Boundary.PERIODIC, stencil_width=5)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, m, jacobian=jac))
+    h = dl.HodgeOptions.mgd(4)
+    hf = dl.HodgeOptions.mgd(4)
+    hf.matrix_free = True
+    for k in range(3):
+        V = M.space(k, dl.Orientation.STRAIGHT)
+        a, f = dl.HodgeStar(V, h), dl.HodgeStar(V, hf)
+        x = random_form(V)
+        d = f(x)
+        d -= a(x)
+        assert d.norm("max") < 1e-12 * a(x).norm("max")
+    with pytest.raises(TypeError):
+        dl.HodgeStar(M.space(1, dl.Orientation.STRAIGHT),
+                     dl.HodgeOptions(dl.HodgeScheme.HIGH_ORDER, matrix_free=True))
+
+
 def test_mgd_cross_paired_star():
     h = dl.HodgeOptions.mgd(4, dl.GalerkinVariant.CROSS_PAIRED)
     h.inverse_rtol = 1e-14
@@ -1350,20 +2121,50 @@ def test_collocation_star():
         with pytest.raises(TypeError):
             dl.HodgeStar(V, hm).cross_pairing()
     V = M.space(1, dl.Orientation.STRAIGHT)
-    # Orders 4 and 6 only, the metric on the primal complex, no collocated stencil yet.
+    # Orders 4 and 6 only, the metric on the primal complex.
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions.collocation(2))
-    with pytest.raises(TypeError):
-        dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 < 2
+    dl.HodgeStar(V, dl.HodgeOptions.collocation(6))  # stencil width 1 is enough
+    with pytest.raises(TypeError):  # fewer than `order` cells on a periodic axis
+        t5 = dl.StagTopology((5, 8), boundary=dl.Boundary.PERIODIC)
+        dl.HodgeStar(dl.DiscreteManifold(t5, dl.RectilinearGeometry(t5)).space(1, dl.Orientation.STRAIGHT),
+                     dl.HodgeOptions.collocation(6))
     with pytest.raises(TypeError):
         dl.HodgeStar(V, dl.HodgeOptions(dl.HodgeScheme.COLLOCATION, sparse_from=(None, dl.Complex.DUAL, None, None)))
+    # The other metric stencils: star star = -1 on 1-forms, symmetric and
+    # positive in the cross pairing, and another matrix than Averaged.
+    x, b = random_form(V), random_form(V, 3)
+    for st in (dl.MetricStencil.COLLOCATED, dl.MetricStencil.SPLIT):
+        hs = dl.HodgeOptions.collocation(4, stencil=st)
+        hs.inverse_rtol = 1e-14
+        assert hs.metric_stencil == st
+        s = dl.HodgeStar(V, hs)
+        y = dl.HodgeStar(s.range, hs)(s(x))
+        y.axpy(1.0, x)
+        assert y.norm("max") < 1e-9
+        P = dl.CrossPairing(V, hs)
+        assert P(x, s(b)) == pytest.approx(P(b, s(x)), rel=1e-9, abs=1e-12)
+        assert P(x, s(x)) > 0
+        d = s(x)
+        d -= dl.HodgeStar(V, h)(x)
+        assert d.norm("max") > 1e-6
+    # Walls: at least 10 cells at order 4 (UniformPrimal); the star writes
+    # the natural data of its result (also on the corners), so star star = 1
+    # and the pairing stays symmetric.
+    tb = dl.StagTopology((10, 11), boundary=dl.Boundary.GHOSTED)
+    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb, lengths=(1.3, 0.8)))
     with pytest.raises(TypeError):
-        dl.HodgeStar(V, dl.HodgeOptions.collocation(4, stencil=dl.MetricStencil.COLLOCATED))
-    # Non-periodic axes are not implemented yet.
-    tb = dl.StagTopology((12, 12), boundary=dl.Boundary.GHOSTED, stencil_width=2)
-    B = dl.DiscreteManifold(tb, dl.RectilinearGeometry(tb))
-    with pytest.raises(TypeError):
-        dl.HodgeStar(B.space(1, dl.Orientation.STRAIGHT), h)
+        tc = dl.StagTopology((9, 11), boundary=dl.Boundary.GHOSTED)
+        dl.HodgeStar(dl.DiscreteManifold(tc, dl.RectilinearGeometry(tc)).space(1, dl.Orientation.STRAIGHT), h)
+    for k in range(3):
+        V = B.space(k, dl.Orientation.STRAIGHT)
+        s = dl.HodgeStar(V, h)
+        x, b = random_form(V), random_form(V, 3)
+        y = dl.HodgeStar(s.range, h)(s(x))
+        y.axpy(-(-1) ** (k * (2 - k)), x)
+        assert y.norm("max") < 1e-9
+        P = dl.CrossPairing(V, h)
+        assert P(x, s(b)) == pytest.approx(P(b, s(x)), rel=1e-9, abs=1e-12)
     # On a rectilinear grid the Mass variant is the SBP star.
     tr = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC, stencil_width=2)
     R = dl.DiscreteManifold(tr, dl.RectilinearGeometry(tr, lengths=(1.3, 0.8)))
@@ -1389,6 +2190,56 @@ def test_collocation_star():
     for o in dl.Orientation:
         assert math.log2(error(16, o, 4) / error(32, o, 4)) > 3.6
         assert math.log2(error(24, o, 6) / error(48, o, 6)) > 5.5
+
+    # With walls: the summation-by-parts wall rows are of order 2 (order 4),
+    # from the dual complex with the natural data of the scheme.
+    def walled_error(N, o):
+        t1 = dl.StagTopology((N,), boundary=dl.Boundary.GHOSTED)
+        g1 = dl.AnalyticGeometry(t1, lambda xi: xi + 0.04 * np.sin(2 * math.pi * xi))
+        V = dl.DiscreteManifold(t1, g1).space(0, o)
+        f = lambda x: math.exp(math.sin(2 * math.pi * x))
+        x = V.from_function(f, order=12)
+        if V.complex == dl.Complex.DUAL:
+            x.set_boundary_values(dl.BoundaryRegion.all(), f, order=12, scheme=h)
+        s = dl.HodgeStar(V, h)
+        y = s(x)
+        want = s.range.from_function(f, order=12)
+        y -= want
+        return y.norm("max") / want.norm("max")
+
+    for o in dl.Orientation:
+        assert math.log2(walled_error(32, o) / walled_error(64, o)) > 1.7
+
+
+def test_collocation_boundary_star():
+    # The collocation boundary star: equal to the SBP one on a rectilinear grid, sparse,
+    # symmetric and positive on a non-orthogonal map with walls, star star = +-1.
+    topo = dl.StagTopology((12, 10), boundary=dl.Boundary.GHOSTED, stencil_width=3)
+    M = dl.DiscreteManifold(topo, dl.RectilinearGeometry(topo))
+    for k in range(2):
+        B = M.boundary_space(k, dl.Orientation.STRAIGHT)
+        A = dl.BoundaryHodgeStar(B, dl.HodgeOptions.collocation(4)).assemble()
+        S = dl.BoundaryHodgeStar(B, dl.HodgeOptions.high_order(4, dl.HighOrderVariant.SBP)).assemble()
+        A.axpy(-1.0, S)
+        assert A.norm() < 1e-12 * S.norm()
+
+    def bent(xi):
+        return np.stack([xi[:, 0] + 0.08 * np.sin(np.pi * xi[:, 1]), xi[:, 1] + 0.12 * np.sin(np.pi * xi[:, 0])], axis=1)
+
+    W = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, bent))
+    for st in dl.MetricStencil:
+        h = dl.HodgeOptions.collocation(4, stencil=st)
+        for k in range(2):
+            B = W.boundary_space(k, dl.Orientation.STRAIGHT)
+            S = dl.BoundaryHodgeStar(B, h)
+            assert not S.is_diagonal
+            A = S.assemble()
+            assert (A - A.transpose()).norm() < 1e-12 * A.norm()
+            x = random_form(B, 5)
+            assert dl.BoundaryTopologicalPairing(B)(x, S(x)) > 0
+            y = dl.BoundaryHodgeStar(S.range, h)(S(x))
+            y.axpy(-(-1) ** (k * (1 - k)), x)
+            assert y.norm("max") < 1e-8
 
 
 def test_collocation_maxwell_eigenvalues():
@@ -1461,6 +2312,38 @@ def test_grid_jacobian():
         v = np.stack(np.meshgrid(np.arange(N) / N, np.arange(N) / N), axis=-1).reshape(-1, 2)
         errors.append(np.abs(g1.grid_jacobian(v) - jac(v)).max())
     assert np.log2(errors[0] / errors[1]) > 4.5
+
+
+def test_indicator_space():
+    # On a vertex grid the default reads the physical densities, on an analytic map the reference ones.
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO5).indicators == dl.IndicatorSpace.AUTO
+    assert dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=dl.IndicatorSpace.PHYSICAL,
+                              stencil=dl.ExtrusionStencil.BLOCK).name == \
+        "extrusion-weno5-block-physical-indicators"
+    m, jac = _perturbed(0.1)
+    topo = dl.StagTopology((12, 12), boundary=dl.Boundary.PERIODIC, stencil_width=3)
+
+    def run(M, ind):
+        X = M.space(1, dl.Orientation.TWISTED).from_vector_field(
+            lambda x, y: [1.0 + 0.3 * math.sin(2 * math.pi * y), 0.5], kind=dl.FieldKind.N_MINUS_ONE_FORM)
+        V = M.space(2, dl.Orientation.TWISTED)
+        a = V.from_function(lambda x, y: math.exp(math.sin(2 * math.pi * x) * math.cos(2 * math.pi * y)), order=4)
+        s = dl.ExtrusionScheme(dl.Reconstruction.WENO5, indicators=ind)
+        return dl.InteriorProduct(X.space, V, s)(X, a)
+
+    def diff(a, b):
+        d = a.copy()
+        d -= b
+        return d.norm("max") / b.norm("max")
+
+    for geom, same, other in ((dl.PolynomialGeometry(topo, map=m, degree=1), dl.IndicatorSpace.PHYSICAL,
+                               dl.IndicatorSpace.REFERENCE),
+                              (dl.AnalyticGeometry(topo, m, jacobian=jac), dl.IndicatorSpace.REFERENCE,
+                               dl.IndicatorSpace.PHYSICAL)):
+        M = dl.DiscreteManifold(topo, geom)
+        auto = run(M, dl.IndicatorSpace.AUTO)
+        assert diff(auto, run(M, same)) < 1e-14
+        assert diff(auto, run(M, other)) > 1e-12
 
 
 def test_curvilinear_velocity_gradient():
@@ -1918,6 +2801,46 @@ def test_full_tensor_material():
         dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), dl.HodgeScheme.DIAGONAL, w)
     with pytest.raises(TypeError):
         dl.Material.from_function(R.geometry, lambda x, y: (1.0, 0.0, 1.0, 2.0), components=4)
+    # The collocation star, every metric stencil and both variants, on a periodic grid.
+    tp = dl.StagTopology((8, 8), boundary=dl.Boundary.PERIODIC)
+    R = dl.DiscreteManifold(tp, dl.AnalyticGeometry(tp, lambda xi: xi, orthogonal=True))
+    X = dl.DiscreteManifold(tp, dl.AnalyticGeometry(tp, lambda xi: xi @ A.T,
+                                                   jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    w = dl.Material.from_function(R.geometry, lambda x, y: (K[0, 0], K[0, 1], K[1, 1]), components=3)
+    for st in dl.MetricStencil:
+        for v in dl.CollocationVariant:
+            h = dl.HodgeOptions.collocation(4, v, st)
+            sx = dl.HodgeStar(X.space(1, dl.Orientation.STRAIGHT), h)
+            sr = dl.HodgeStar(R.space(1, dl.Orientation.STRAIGHT), h, w)
+            a = random_form(sx.domain)
+            ar = sr.domain.zeros()
+            ar.vec.setArray(a.vec.getArray())
+            yx, yr = sx(a), sr(ar)
+            assert np.max(np.abs(yx.vec.getArray() - yr.vec.getArray())) < 1e-10 * yx.norm("max")
+
+
+def test_mgd_boundary_hodge_star():
+    # The MGD boundary star (orders 4 and 6) is symmetric positive definite and inverts with its dual star.
+    A = np.array([[1.0, 0.3], [0.1, 0.9]])
+    topo = dl.StagTopology((8, 8), boundary=dl.Boundary.GHOSTED)
+    M = dl.DiscreteManifold(topo, dl.AnalyticGeometry(topo, lambda xi: xi @ A.T,
+                                                      jacobian=lambda xi: np.repeat(A[None], xi.shape[0], axis=0)))
+    for order in (4, 6):
+        h = dl.HodgeOptions.mgd(order)
+        for k in range(2):
+            B = M.boundary_space(k, dl.Orientation.STRAIGHT)
+            S = dl.BoundaryHodgeStar(B, h)
+            T = dl.BoundaryHodgeStar(S.range, h)
+            a = random_form(B)
+            y = T(S(a))
+            y.axpy(-1.0, a)
+            assert y.norm("max") < 1e-7 * a.norm("max")
+            I = dl.BoundaryInnerProduct(B, h)
+            b = random_form(B, 3)
+            assert I(a, b) == pytest.approx(I(b, a), rel=1e-10)
+            assert I(a, a) > 0
+    with pytest.raises(TypeError):
+        dl.BoundaryHodgeStar(M.boundary_space(0, dl.Orientation.STRAIGHT), dl.HodgeOptions.galerkin(order=8))
 
 
 def test_curved_boundary_hodge_star():

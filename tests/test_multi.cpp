@@ -188,7 +188,7 @@ TEST(Multi, BlockAlgebra)
     const auto M = test::make_manifold(2, 4, false);
     const auto A = mixed_laplacian(M, 1, Orientation::Straight);
     const auto At = transpose(A);
-    const MultiForm x = test::random_multi(A->domain());
+    const MultiForm x = test::random_multi(A->domains());
     // Products, sums and scalings act like their definitions.
     const MultiForm ax = (*A)(x);
     const MultiForm p = (*(At * A))(x);
@@ -198,12 +198,12 @@ TEST(Multi, BlockAlgebra)
     want.scale(2);
     EXPECT_LT(test::multi_diff_max(s, want), 1e-12 * std::max<Real>(1, want.norm_max()));
     // Identity, block diagonals and one-by-one operators.
-    const auto I = identity(A->domain());
+    const auto I = identity(A->domains());
     EXPECT_TRUE(I->is_identity());
     EXPECT_TRUE(I->is_diagonal());
     EXPECT_FALSE(A->is_diagonal());
     EXPECT_EQ(test::multi_diff_max((*I)(x), x), 0);
-    const auto D = block_diag({HodgeStar::create(A->domain()->component(0)), HodgeStar::create(A->domain()->component(1))});
+    const auto D = block_diag({HodgeStar::create(A->domains()->component(0)), HodgeStar::create(A->domains()->component(1))});
     EXPECT_TRUE(D->is_diagonal());
     EXPECT_FALSE(D->is_identity());
     test::check_multi_contract(D, "block diagonal");
@@ -216,7 +216,7 @@ TEST(Multi, BlockAlgebra)
     const auto W = MultiFormSpace::create({d->range(), M->space(2, Orientation::Twisted)});
     const auto Z = MultiOperator::create({{d}, {nullptr}}, {}, W);
     test::check_multi_contract(Z, "zero row");
-    const MultiForm z = (*Z)(test::random_multi(Z->domain()));
+    const MultiForm z = (*Z)(test::random_multi(Z->domains()));
     EXPECT_EQ(z[1].norm_max(), 0);
     // Mismatched blocks.
     EXPECT_THROW((void)MultiOperator::create({{d, d}, {d}}), TypeError);
@@ -383,7 +383,7 @@ TEST(Multi, ComposedOperatorsWithSeveralOutputs)
     // One forward and one reverse sweep agree with the blocks.
     const MultiOpPtr B = MultiOperator::create({{J->block(0, 0), nullptr}, {J->block(1, 0), J->block(1, 1)},
                                                 {nullptr, J->block(2, 1)}},
-                                               J->domain(), J->range());
+                                               J->domains(), J->ranges());
     const MultiForm v = test::random_multi(G->domains());
     MultiForm jv(G->ranges());
     G->apply_jacobian(x, v, jv);
@@ -483,7 +483,7 @@ TEST(Multi, LinearComposedOperatorsAsBlockOperators)
             SCOPED_TRACE("n = " + std::to_string(n) + (periodic ? " periodic" : " bounded"));
             const auto M = test::make_manifold(n, 4, periodic);
             const auto A = mixed_laplacian(M, 1, Orientation::Straight);
-            const auto V = A->domain()->component(0), U = A->domain()->component(1);
+            const auto V = A->domains()->component(0), U = A->domains()->component(1);
             const Expr s = Expr::argument(V, "s"), q = Expr::argument(U, "q");
             const auto s0 = HodgeStar::create(V);
             const auto d = ExteriorDerivative::create(V);
@@ -492,7 +492,7 @@ TEST(Multi, LinearComposedOperatorsAsBlockOperators)
                                                     {s, q});
             ASSERT_EQ(G->structure(), Structure::Linear);
             const MultiOpPtr L = G->as_multi_linear();
-            const MultiForm x = test::random_multi(L->domain());
+            const MultiForm x = test::random_multi(L->domains());
             EXPECT_LT(multi_rel_diff((*L)(x), (*A)(x)), 1e-12);
             EXPECT_EQ(L->block(1, 1), nullptr);
             Mat a = L->assemble(MATAIJKOKKOS), b = A->assemble(MATAIJKOKKOS);
@@ -518,12 +518,12 @@ TEST(Multi, BilinearJacobians)
     const MultiOpPtr J = w->jacobian(a, b);
     ASSERT_EQ(J->rows(), 1u);
     ASSERT_EQ(J->cols(), 2u);
-    EXPECT_EQ(J->domain()->name(0), "left");
-    EXPECT_EQ(J->domain()->name(1), "right");
+    EXPECT_EQ(J->domains()->name(0), "left");
+    EXPECT_EQ(J->domains()->name(1), "right");
     EXPECT_LT(op_rel_diff(J->block(0, 0), w->fix_right(b)), 1e-14);
     EXPECT_LT(op_rel_diff(J->block(0, 1), w->fix_left(a)), 1e-14);
     // Exact for a bilinear map: B(a + da, b + db) - B(a, b) - B(da, db) = J (da, db).
-    const MultiForm v = test::random_multi(J->domain());
+    const MultiForm v = test::random_multi(J->domains());
     Form r = (*w)(a + v[0], b + v[1]);
     r.axpy(-1, (*w)(a, b));
     r.axpy(-1, (*w)(v[0], v[1]));
@@ -568,4 +568,66 @@ TEST(Multi, FormSpacesConvertToOneComponentSpaces)
     EXPECT_EQ(test::diff_max((*A)(x)[0], (*L)(x[0])), 0);
     const NullSpace N = NullSpace::constants(MultiSpacePtr(V), 0);
     EXPECT_EQ(N.size(), 1u);
+}
+
+TEST(Multi, LinearOperatorsAndBlockOperatorsAreOneKind)
+{
+    const auto M = test::make_manifold(2, 4, true);
+    const auto V0 = M->space(0, Orientation::Straight);
+    const auto d = ExteriorDerivative::create(V0);
+    const OpPtr L = hodge_laplacian(V0);
+    // A single-form operator acts on one-component multi-forms and is its own
+    // only block.
+    EXPECT_EQ(L->rows(), 1u);
+    EXPECT_EQ(L->cols(), 1u);
+    EXPECT_TRUE(L->domains()->component(0)->same_type_as(*V0));
+    EXPECT_EQ(L->block(0, 0), L);
+    EXPECT_THROW((void)L->block(0, 1), Error);
+    MultiForm x(V0);
+    x[0] = test::random_form(V0);
+    EXPECT_EQ(test::diff_max((*L)(x)[0], (*L)(x[0])), 0);
+    MultiForm y(d->range());
+    y[0] = test::random_form(d->range());
+    MultiForm dty(V0);
+    d->apply_transpose(y, dty);
+    Form want(V0);
+    d->apply_transpose(y[0], want);
+    EXPECT_EQ(test::diff_max(dty[0], want), 0);
+    // A block operator is a LinearOperator: a one-by-one block acts on forms,
+    // a larger one has no single domain.
+    const MultiOpPtr one = MultiOperator::create({{L}});
+    const OpPtr as_op = one;
+    EXPECT_TRUE(as_op->domain()->same_type_as(*V0));
+    EXPECT_EQ(test::diff_max((*as_op)(x[0]), (*L)(x[0])), 0);
+    EXPECT_EQ(as_op->block(0, 0), L);
+    const MultiOpPtr A = mixed_laplacian(M, 1, Orientation::Straight);
+    const OpPtr Aop = A;
+    EXPECT_FALSE(Aop->domain());
+    EXPECT_FALSE(Aop->range());
+    EXPECT_EQ(Aop->rows(), 2u);
+    EXPECT_THROW((void)(*Aop)(x[0]), TypeError);
+    EXPECT_EQ(MultiOperator::from(Aop), A);
+    // from() wraps a single-form operator as a one-by-one block.
+    const MultiOpPtr wrapped = MultiOperator::from(L);
+    EXPECT_EQ(wrapped->block(0, 0), L);
+    EXPECT_EQ(wrapped->as_operator(), L);
+    // Mixed algebra: block operators combine with single-form operators through
+    // the OpPtr operators, and one-by-one results act like the single-form ones.
+    const OpPtr sum = as_op + L;
+    Form twice = (*L)(x[0]);
+    twice.scale(2);
+    EXPECT_LT(test::diff_max((*sum)(x[0]), twice), 1e-12 * std::max<Real>(1, twice.norm_max()));
+    const OpPtr prod = transpose(OpPtr(A)) * OpPtr(A);
+    const MultiForm z = test::random_multi(A->domains());
+    const MultiForm pz = (*prod)(z);
+    const MultiForm want_pz = (*transpose(A))((*A)(z));
+    EXPECT_LT(test::multi_diff_max(pz, want_pz), 1e-12 * std::max<Real>(1, want_pz.norm_max()));
+    EXPECT_THROW((void)(Aop * L), TypeError);
+    // The inverse of a one-by-one block is the inverse of its block; a larger
+    // block operator has none.
+    const OpPtr star = HodgeStar::create(V0);
+    const OpPtr inv = inverse(OpPtr(MultiOperator::create({{star}})));
+    const Form sx = (*star)(x[0]);
+    EXPECT_LT(test::diff_max((*inv)(sx), x[0]), 1e-10 * std::max<Real>(1, x[0].norm_max()));
+    EXPECT_THROW((void)inverse(Aop), TypeError);
 }

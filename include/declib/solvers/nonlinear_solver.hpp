@@ -47,15 +47,21 @@ using NonlinearProblemPtr = std::shared_ptr<NonlinearProblem>;
  *
  * \f$F\f$ is a ComposedOperator (any expression of linear, bilinear and
  * nonlinear operators, with one or several arguments and outputs), a
- * NonlinearOperator or a LinearOperator; \f$S\f$ is the identity unless
+ * NonlinearOperator on forms or on multi-forms (such as one given by its
+ * action with NonlinearOperator::from_functions(): the tendency of a model,
+ * a stack of stage equations) or a LinearOperator; \f$S\f$ is the identity unless
  * set_shift_operator() gives another linear operator (a mass matrix, for
  * implicit Runge–Kutta stages of \f$M u' = G(u)\f$). The coefficients
  * \f$\sigma\f$, \f$\tau\f$ and the right-hand side \f$b\f$ may change
  * between solves, so one problem serves every step of a time integrator.
  *
  * The Jacobian is \f$\sigma S + \tau\, DF(x)\f$, exact or approximate
- * (ComposedOperator::jacobian()); set_jacobian() chooses how the solver
- * uses it.
+ * (NonlinearOperator::jacobian() and approximate_jacobian(),
+ * ComposedOperator::jacobian()); set_jacobian() chooses how the solver uses
+ * it. A NonlinearOperator without any linearization
+ * (NonlinearOperator::has_approximate_jacobian() false) is solved by Jacobian-free Newton–Krylov with
+ * no preconditioner matrix (`PCNONE` by default), unless
+ * set_preconditioner() or set_preconditioner_builder() gives one.
  *
  * Boundary conditions come from the spaces and forms, as for LinearProblem:
  * the essential conditions of the domain spaces fix those values of the
@@ -75,7 +81,14 @@ public:
     /// @brief As create(ComposedPtr, const MultiForm&) for an operator of one argument and one output.
     [[nodiscard]] static NonlinearProblemPtr create(ComposedPtr F, const Form& b);
 
-    /// @brief \f$F(x) = b\f$ for a nonlinear operator. @throws TypeError as create(ComposedPtr, const Form&).
+    /**
+     * @brief \f$F(x) = b\f$ for a nonlinear operator, on multi-forms of
+     *        `F->domains()` and `F->ranges()` (one component for an operator on forms).
+     * @throws TypeError if @p b is not in `F->ranges()` or the system is not square.
+     */
+    [[nodiscard]] static NonlinearProblemPtr create(NonlinearPtr F, const MultiForm& b);
+
+    /// @brief \f$F(x) = b\f$ for a nonlinear operator on forms. @throws TypeError as create(ComposedPtr, const Form&).
     [[nodiscard]] static NonlinearProblemPtr create(NonlinearPtr F, const Form& b);
 
     /// @brief \f$A x = b\f$ for a linear operator (with a shift, an implicit step of a linear equation). @throws TypeError as create(ComposedPtr, const Form&).
@@ -92,13 +105,21 @@ public:
     [[nodiscard]] const MultiForm& rhs() const noexcept { return *rhs_; }
 
     /// @brief The space of the solution.
-    [[nodiscard]] const MultiSpacePtr& domain() const noexcept { return F_->domains(); }
+    [[nodiscard]] const MultiSpacePtr& domain() const noexcept { return domain_; }
 
     /// @brief The space of the residual.
-    [[nodiscard]] const MultiSpacePtr& range() const noexcept { return F_->ranges(); }
+    [[nodiscard]] const MultiSpacePtr& range() const noexcept { return range_; }
 
-    /// @brief The operator \f$F\f$ (NonlinearOperator and LinearOperator problems hold it as a ComposedOperator).
+    /**
+     * @brief The operator \f$F\f$ as a ComposedOperator (problems on forms
+     *        hold NonlinearOperator%s and LinearOperator%s as one), or null
+     *        for a NonlinearOperator problem on multi-forms or without
+     *        linearizations.
+     */
     [[nodiscard]] const ComposedPtr& op() const noexcept { return F_; }
+
+    /// @brief The operator \f$F\f$ as a NonlinearOperator on multi-forms, for every problem.
+    [[nodiscard]] const NonlinearPtr& residual_operator() const noexcept { return G_; }
 
     /// @brief True when the problem was built on single forms (its solution is a Form).
     [[nodiscard]] bool is_single() const noexcept { return single_; }
@@ -138,7 +159,8 @@ public:
     /**
      * @brief How the solver uses the Jacobian.
      * @throws TypeError for JacobianMode::Exact or JacobianMode::ExactMatrixFree
-     *         when \f$F\f$ has no exact Jacobian.
+     *         when \f$F\f$ has no exact Jacobian, and for
+     *         JacobianMode::Approximate when it has no linearization.
      */
     void set_jacobian(JacobianMode mode);
 
@@ -227,7 +249,8 @@ public:
     /**
      * @brief The Jacobian \f$\sigma S + \tau\, DF(x)\f$ at @p x (held by
      *        reference, so it follows later changes of @p x).
-     * @throws TypeError with Linearization::Exact if \f$F\f$ has no exact Jacobian.
+     * @throws TypeError with Linearization::Exact if \f$F\f$ has no exact
+     *         Jacobian, and with the other kinds if it has no linearization.
      */
     [[nodiscard]] MultiOpPtr jacobian(const MultiForm& x, Linearization kind = Linearization::Exact) const;
 
@@ -250,6 +273,8 @@ private:
     NonlinearProblem() : coeffs_(std::make_shared<Coefficients>()) {}
 
     ComposedPtr F_;
+    NonlinearPtr G_;
+    MultiSpacePtr domain_, range_;
     MultiOpPtr S_, precond_;
     PreconditionerBuilder precond_builder_;
     SchurBuilder schur_;
@@ -259,6 +284,51 @@ private:
     JacobianMode mode_ = JacobianMode::Auto;
     std::size_t version_ = 0;
     bool single_ = false;
+};
+
+/**
+ * @brief The safeguarded Anderson iteration of NonlinearSolver (NonlinearSolverOptions::anderson).
+ *
+ * For a residual \f$F(x) = x - G(x)\f$ of a fixed-point map \f$G\f$ (any
+ * residual works, the plain step being \f$x - \beta F(x)\f$), the type-II
+ * Anderson step over the last @ref depth differences
+ * \f$\Delta F_j = F_{j+1} - F_j\f$, \f$\Delta x_j = x_{j+1} - x_j\f$ is
+ * \f[
+ *   x_{k+1} = x_k - \beta F_k - \sum_j \gamma_j (\Delta x_j - \beta \Delta F_j),
+ *   \qquad \gamma = \arg\min \Big\| F_k - \sum_j \gamma_j \Delta F_j \Big\|_w ,
+ * \f]
+ * with the least-squares problem solved by modified Gram–Schmidt on the
+ * differences, newest first, dropping a nearly dependent (older) column
+ * (relative tolerance \f$10^{-10}\f$). The step check @ref admissible sees
+ * each mixed iterate before the residual is evaluated there; a rejected
+ * mix is replaced by the plain step \f$x_k - \beta F_k\f$
+ * (NonlinearSolveResult::rejected_steps counts them), so that a map whose
+ * outputs stay in a domain (bounds, positivity) is never evaluated outside
+ * it. PETSc's `SNESANDERSON` offers no such hook: neither line-search
+ * checks nor `SNESSetUpdate` reach its mixed iterate.
+ *
+ * Convergence is the `SNES` convergence test (tolerances, or one set with
+ * `SNESSetConvergenceTest()`) on the residual norm and the step length;
+ * the iteration runs on a `SNESSHELL`, so `-snes_monitor` works and
+ * `-snes_type` does not apply.
+ */
+struct AndersonOptions {
+    int depth = 0;   ///< Differences kept (\f$m\f$); 0 leaves the `SNES` to PETSc (Newton by default).
+    Real damping = 1; ///< \f$\beta\f$.
+    int delay = 0;   ///< Plain steps before the first mix.
+    /**
+     * @brief End with a plain step: on convergence the solution is
+     *        \f$x_k - \beta F_k\f$ of the last iterate, not the iterate itself.
+     *
+     * For maps whose outputs carry properties their inputs need not have
+     * (a limited sweep conserves and keeps bounds for any input), so the
+     * result is always an output.
+     */
+    bool finish_with_update = false;
+    /// @brief Diagonal weights \f$w\f$ of the least-squares norm, read at every step (null: Euclidean).
+    std::shared_ptr<const MultiForm> weights;
+    /// @brief The step check: false rejects a mixed iterate (null: every mix is kept).
+    std::function<bool(const MultiForm& x)> admissible;
 };
 
 /// @brief Options of a NonlinearSolver.
@@ -273,6 +343,7 @@ struct NonlinearSolverOptions {
     bool essential_conditions = true;   ///< Impose the essential conditions of the domain spaces.
     std::string mat_type;               ///< Matrix type, as LinearSolverOptions::mat_type.
     std::vector<std::vector<std::string>> field_splits; ///< Component groups of the field splits, as LinearSolverOptions::field_splits.
+    AndersonOptions anderson;           ///< With a positive depth, the safeguarded Anderson iteration instead of the `SNES` type.
 };
 
 /// @brief What a nonlinear solve did.
@@ -282,6 +353,7 @@ struct NonlinearSolveResult {
     PetscInt iterations = 0;        ///< Newton (or Picard) iterations.
     PetscInt linear_iterations = 0; ///< Krylov iterations over all of them.
     Real residual_norm = 0;         ///< Final residual norm.
+    PetscInt rejected_steps = 0;    ///< Anderson mixes that the step check rejected (AndersonOptions::admissible).
 };
 
 /**
@@ -317,7 +389,19 @@ public:
     [[nodiscard]] const NonlinearSolverOptions& options() const noexcept { return options_; }
 
     /// @brief Set the problem: builds the Jacobian operators and matrices and configures the `SNES`.
+    ///
+    /// The matrices are first assembled at the zero state; every solve
+    /// refills them at its iterates. When the problem's Jacobian is not
+    /// defined at zero (a logarithm or a division by the state), give a
+    /// point where it is with the overloads below.
     void set_problem(NonlinearProblemPtr problem);
+
+    /// @brief Set the problem, assembling the first Jacobian matrices at @p point
+    ///        (a state of the problem's domain) instead of at zero.
+    void set_problem(NonlinearProblemPtr problem, const MultiForm& point);
+
+    /// @brief Set a single-form problem, assembling the first Jacobian matrices at @p point.
+    void set_problem(NonlinearProblemPtr problem, const Form& point);
 
     /// @brief The problem, or null.
     [[nodiscard]] const NonlinearProblemPtr& problem() const noexcept { return problem_; }
@@ -344,11 +428,13 @@ public:
     void evaluate_residual(Vec x, Vec f);
     void evaluate_jacobian(Vec x, Mat A, Mat P);
     void before_linear_solve(KSP ksp);
+    void anderson(Vec x);
     /// @endcond
 
 private:
     NonlinearSolveResult solve_impl(MultiForm& x, const std::vector<const Form*>& sources);
     void build();
+    void set_problem_at(NonlinearProblemPtr problem, Vec point);
     void configure_pc(bool select);
     void refill_schur();
     void copy_boundary_data(MultiForm& to) const;
@@ -370,6 +456,7 @@ private:
     bool has_essential_ = false;
     bool has_natural_ = false; // a domain component declares natural values (set_natural_values())
     bool fd_ = false;
+    PetscInt rejected_ = 0; // Anderson mixes rejected by the step check in the last solve
     IS essential_ = nullptr;
 };
 

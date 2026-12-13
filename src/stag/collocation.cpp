@@ -3,14 +3,16 @@
 
 #include "stag/collocation.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <optional>
+#include <map>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "declib/core/error.hpp"
@@ -22,16 +24,18 @@
 #include "declib/stag/rectilinear_geometry.hpp"
 #include "detail/petsc.hpp"
 #include "stag/collocation_tables.hpp"
-#include "stag/galerkin.hpp"
 #include "stag/global_index.hpp"
+#include "stag/hodge_sbp_tables.hpp"
 #include "stag/metric_averaged.hpp"
 #include "stag/small_matrix.hpp"
+#include "stag/stencil.hpp"
 
 namespace declib::detail {
 
 namespace {
 
 using stag::AxisGrid;
+using Rows = std::vector<std::vector<std::pair<int, Real>>>;
 
 // The reference axes of a rectilinear or structured mapped geometry, and
 // the map when there is one.
@@ -57,43 +61,422 @@ Reference reference_of(const Geometry& geometry)
 
 int wrapped(int i, int N) { return ((i % N) + N) % N; }
 
-// The staggered points at which the stencil reads the metric: the points of
-// the cells of each stratum (cell centres along the axes of the stratum,
-// vertices along the others), numbered as they are first met.
-class Points {
-public:
-    Points(int n, const std::array<AxisGrid, 3>& axes) : n_(n), axes_(axes) {}
+// The one-dimensional operators of an axis, in wall units: S (edge
+// integrals to the values at the points), S~ (dual edge integrals to the
+// values at the vertices), the interpolations between vertices and points,
+// the norms and the Chebyshev iteration for S~. On a bounded axis the
+// points are the low wall, the N cell centres and the high wall (point j
+// sits at the extended cell j - 1); on a periodic axis the N cell centres.
+struct Axis {
+    int N = 1;
+    bool periodic = true;
+    Real h = 1;
+    int np = 1; // points
+    int nv = 1; // vertices
+    std::vector<Real> xp, xv;
+    std::vector<Real> hc, hn;
+    Rows S;   // per point: (edge, weight)
+    Rows St;  // per vertex: (vertex, weight)
+    Rows Ixc; // per point: (vertex, weight)
+    Rows Icx; // per vertex: (point, weight)
+    Real lo = 1, hi = 1;
+    int terms = 0;
+    [[nodiscard]] int point_cell(int j) const { return periodic ? j : j - 1; }
+    [[nodiscard]] bool wall(int j) const { return !periodic && (j == 0 || j == np - 1); }
+};
 
-    int add(unsigned A, const int* idx)
+Rows band_rows(const CollocationBand& b, int nr, int nc)
+{
+    Rows r(static_cast<std::size_t>(nr));
+    for (int j = 0; j < nr; ++j) {
+        auto& row = r[static_cast<std::size_t>(j)];
+        if (j < b.rows) {
+            for (int i = 0; i < b.cols; ++i)
+                if (const Real w = PetscRealPart(b.wall[j * b.cols + i]); w != 0) row.emplace_back(i, w);
+        } else if (nr - 1 - j < b.rows) { // the mirror image of the low wall
+            const int jj = nr - 1 - j;
+            for (int i = 0; i < b.cols; ++i)
+                if (const Real w = PetscRealPart(b.wall[jj * b.cols + i]); w != 0) row.emplace_back(nc - 1 - i, w);
+        } else {
+            for (int o = -b.radius; o <= b.radius; ++o) {
+                const Real w = PetscRealPart(b.interior[o + b.radius]);
+                if (w != 0 && j + o >= 0 && j + o < nc) row.emplace_back(j + o, w);
+            }
+        }
+    }
+    return r;
+}
+
+Axis make_axis(const AxisGrid& g, int order)
+{
+    Axis ax;
+    ax.N = g.N;
+    ax.periodic = g.periodic;
+    ax.h = g.h;
+    const int N = g.N;
+    if (g.periodic) {
+        const CollocationStencils st = collocation_stencils(order);
+        ax.np = ax.nv = N;
+        ax.hc.assign(static_cast<std::size_t>(N), 1);
+        ax.hn.assign(static_cast<std::size_t>(N), 1);
+        ax.S.resize(static_cast<std::size_t>(N));
+        ax.Ixc.resize(static_cast<std::size_t>(N));
+        ax.Icx.resize(static_cast<std::size_t>(N));
+        for (int j = 0; j < N; ++j) {
+            ax.xp.push_back(g.centre(j));
+            ax.xv.push_back(g.vertex(j));
+            for (int o = -st.radius; o <= st.radius; ++o)
+                ax.S[static_cast<std::size_t>(j)].emplace_back(wrapped(j + o, N),
+                                                               PetscRealPart(st.deconvolution[o + st.radius]));
+            // The centre of cell j lies between vertices j and j + 1; vertex j between centres j - 1 and j.
+            for (int m = 0; m < 2 * st.reach; ++m) {
+                const Real w = PetscRealPart(st.interpolation[m]);
+                ax.Ixc[static_cast<std::size_t>(j)].emplace_back(wrapped(j - (st.reach - 1) + m, N), w);
+                ax.Icx[static_cast<std::size_t>(j)].emplace_back(wrapped(j - st.reach + m, N), w);
+            }
+        }
+        ax.St = ax.S;
+        ax.lo = st.symbol_min;
+        ax.hi = st.symbol_max;
+        ax.terms = st.chebyshev_terms;
+        return ax;
+    }
+    const SbpTable sb = sbp_table(g.layout, order);
+    const CollocationWalls cw = collocation_walls(g.layout, order);
+    ax.np = N + 2;
+    ax.nv = N + 1;
+    for (int j = 0; j < N + 2; ++j) {
+        ax.xp.push_back(j == 0 ? g.vertex(0) : j == N + 1 ? g.vertex(N) : g.centre(j - 1));
+        ax.hc.push_back(PetscRealPart(j < sb.hc_rows           ? sb.hc[j]
+                                      : N + 1 - j < sb.hc_rows ? sb.hc[N + 1 - j]
+                                                               : Scalar(1)));
+    }
+    for (int i = 0; i <= N; ++i) {
+        ax.xv.push_back(g.vertex(i));
+        ax.hn.push_back(PetscRealPart(i < sb.vertex_rows       ? sb.vertex[i]
+                                      : N - i < sb.vertex_rows ? sb.vertex[N - i]
+                                                               : Scalar(1)));
+    }
+    ax.S.resize(static_cast<std::size_t>(N + 2));
+    const int Rs = sb.smap_radius;
+    for (int j = 0; j < N + 2; ++j) {
+        auto& row = ax.S[static_cast<std::size_t>(j)];
+        if (j < sb.smap_rows) {
+            for (int i = 0; i < sb.smap_cols; ++i)
+                if (const Real w = PetscRealPart(sb.smap[j * sb.smap_cols + i]); w != 0) row.emplace_back(i, w);
+        } else if (N + 1 - j < sb.smap_rows) { // the mirror image of the low wall
+            const int jj = N + 1 - j;
+            for (int i = 0; i < sb.smap_cols; ++i)
+                if (const Real w = PetscRealPart(sb.smap[jj * sb.smap_cols + i]); w != 0) row.emplace_back(N - 1 - i, w);
+        } else {
+            for (int o = -Rs; o <= Rs; ++o)
+                if (const Real w = PetscRealPart(sb.smap_interior[o + Rs]); w != 0) row.emplace_back(j - 1 + o, w);
+        }
+    }
+    ax.St = band_rows(cw.dual, N + 1, N + 1);
+    ax.Ixc = band_rows(cw.to_points, N + 2, N + 1);
+    ax.Icx = band_rows(cw.to_vertices, N + 1, N + 2);
+    ax.lo = cw.dual_min;
+    ax.hi = cw.dual_max;
+    ax.terms = cw.dual_terms;
+    return ax;
+}
+
+// Global indices of the points of the construction: for each stratum A of
+// k-cells, the points of S along the axes of A and the vertices along the
+// others (q[a] the point or vertex number of axis a), with `ncomp`
+// components each. A point belongs to the rank that owns the DMStag cell it
+// sits at (a wall point to the rank of the first or last cell); on each rank
+// the strata follow one another, each a box in k, j, i order with the
+// components innermost.
+class PointIndex {
+public:
+    PointIndex(DM dm, int n, int ncomp, const std::vector<unsigned>& masks, const std::array<Axis, 3>& ax)
+        : n_(n), ncomp_(ncomp), masks_(masks)
     {
-        std::uint64_t key = A;
-        int w[3] = {0, 0, 0};
-        for (int a = n_ - 1; a >= 0; --a) {
-            w[a] = wrapped(idx[a], axes_[a].N);
-            key = key * static_cast<std::uint64_t>(axes_[a].N) + static_cast<std::uint64_t>(w[a]);
+        PetscInt r[3] = {1, 1, 1};
+        DECLIB_PETSC(DMStagGetNumRanks(dm, &r[0], &r[1], &r[2]));
+        const PetscInt* l[3] = {nullptr, nullptr, nullptr};
+        DECLIB_PETSC(DMStagGetOwnershipRanges(dm, &l[0], &l[1], &l[2]));
+        for (int a = 0; a < 3; ++a) {
+            const bool used = a < n;
+            ranks_[a] = used ? static_cast<int>(r[a]) : 1;
+            N_[a] = used ? ax[static_cast<std::size_t>(a)].N : 1;
+            periodic_[a] = !used || ax[static_cast<std::size_t>(a)].periodic;
+            start_[a].assign(static_cast<std::size_t>(ranks_[a] + 1), 0);
+            for (int q = 0; q < ranks_[a]; ++q)
+                start_[a][static_cast<std::size_t>(q + 1)] = start_[a][static_cast<std::size_t>(q)] +
+                                                              (used ? static_cast<int>(l[a][q]) : 1);
         }
-        const auto [it, fresh] = index_.try_emplace(key, static_cast<int>(strata.size()));
-        if (fresh) {
-            strata.push_back(A);
-            for (int a = 0; a < 3; ++a) cells.push_back(w[a]);
+        MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(dm));
+        PetscMPIInt rank = 0;
+        DECLIB_PETSC(MPI_Comm_rank(comm, &rank));
+        rank_ = static_cast<int>(rank);
+        const int nranks = ranks_[0] * ranks_[1] * ranks_[2];
+        const std::size_t ms = masks_.size() + 1;
+        soff_.assign(static_cast<std::size_t>(nranks) * ms, 0);
+        offset_.assign(static_cast<std::size_t>(nranks + 1), 0);
+        for (int q = 0; q < nranks; ++q) {
+            const int rr[3] = {q % ranks_[0], (q / ranks_[0]) % ranks_[1], q / (ranks_[0] * ranks_[1])};
+            for (std::size_t s = 0; s < masks_.size(); ++s)
+                soff_[static_cast<std::size_t>(q) * ms + s + 1] =
+                    soff_[static_cast<std::size_t>(q) * ms + s] + rank_box(rr, masks_[s]).size() * ncomp_;
+            offset_[static_cast<std::size_t>(q + 1)] =
+                offset_[static_cast<std::size_t>(q)] + soff_[static_cast<std::size_t>(q) * ms + masks_.size()];
         }
-        return it->second;
+        me_[0] = rank_ % ranks_[0];
+        me_[1] = (rank_ / ranks_[0]) % ranks_[1];
+        me_[2] = rank_ / (ranks_[0] * ranks_[1]);
     }
 
-    [[nodiscard]] std::size_t size() const { return strata.size(); }
+    [[nodiscard]] PetscInt local_size() const
+    {
+        return offset_[static_cast<std::size_t>(rank_ + 1)] - offset_[static_cast<std::size_t>(rank_)];
+    }
+    [[nodiscard]] PetscInt rstart() const { return offset_[static_cast<std::size_t>(rank_)]; }
 
-    std::vector<unsigned> strata; // axes of the cell of each point
-    std::vector<int> cells;       // its element index, 3 per point
+    // The points of stratum A this rank owns.
+    [[nodiscard]] stag::detail::Box box(unsigned A) const { return rank_box(me_, A); }
+    // Local offset of the first point of stratum A, and the number of entries.
+    [[nodiscard]] PetscInt stratum_begin(unsigned A) const
+    {
+        return soff_[static_cast<std::size_t>(rank_) * (masks_.size() + 1) + slot(A)];
+    }
+    [[nodiscard]] PetscInt stratum_size(unsigned A) const
+    {
+        const std::size_t base = static_cast<std::size_t>(rank_) * (masks_.size() + 1) + slot(A);
+        return soff_[base + 1] - soff_[base];
+    }
+
+    // Global index of component c of point q of stratum A (wrapped on periodic axes).
+    [[nodiscard]] PetscInt operator()(unsigned A, const int* q, int c) const
+    {
+        int r[3] = {0, 0, 0};
+        for (int a = 0; a < n_; ++a) {
+            const bool in = (A >> a) & 1u;
+            int e = q[a];
+            if (!periodic_[a]) e = in ? std::clamp(q[a] - 1, 0, N_[a] - 1) : std::min(q[a], N_[a] - 1);
+            const auto& s = start_[a];
+            r[a] = static_cast<int>(std::upper_bound(s.begin(), s.end(), e) - s.begin()) - 1;
+        }
+        const int rank = r[0] + ranks_[0] * (r[1] + ranks_[1] * r[2]);
+        const stag::detail::Box b = rank_box(r, A);
+        long lin = 0;
+        for (int a = 2; a >= 0; --a) lin = lin * (b.hi[a] - b.lo[a]) + (a < n_ ? q[a] - b.lo[a] : 0);
+        return offset_[static_cast<std::size_t>(rank)] +
+               soff_[static_cast<std::size_t>(rank) * (masks_.size() + 1) + slot(A)] + lin * ncomp_ + c;
+    }
 
 private:
-    int n_;
-    std::array<AxisGrid, 3> axes_;
-    std::unordered_map<std::uint64_t, int> index_;
+    [[nodiscard]] std::size_t slot(unsigned A) const
+    {
+        return static_cast<std::size_t>(std::find(masks_.begin(), masks_.end(), A) - masks_.begin());
+    }
+
+    [[nodiscard]] stag::detail::Box rank_box(const int* r, unsigned A) const
+    {
+        stag::detail::Box b;
+        for (int a = 0; a < n_; ++a) {
+            const int s = start_[a][static_cast<std::size_t>(r[a])], e = start_[a][static_cast<std::size_t>(r[a] + 1)];
+            const bool in = (A >> a) & 1u;
+            if (periodic_[a]) {
+                b.lo[a] = s;
+                b.hi[a] = e;
+            } else if (in) {
+                b.lo[a] = s == 0 ? 0 : s + 1;
+                b.hi[a] = e == N_[a] ? N_[a] + 2 : e + 1;
+            } else {
+                b.lo[a] = s;
+                b.hi[a] = e == N_[a] ? N_[a] + 1 : e;
+            }
+        }
+        return b;
+    }
+
+    int n_, ncomp_;
+    std::vector<unsigned> masks_;
+    int ranks_[3] = {1, 1, 1};
+    int N_[3] = {1, 1, 1};
+    bool periodic_[3] = {true, true, true};
+    std::array<std::vector<int>, 3> start_;
+    int rank_ = 0;
+    int me_[3] = {0, 0, 0};
+    std::vector<PetscInt> soff_;
+    std::vector<PetscInt> offset_;
 };
+
+Mat coo_matrix(MPI_Comm comm, PetscInt rows, PetscInt cols, std::vector<PetscInt>& ri, std::vector<PetscInt>& ci,
+               std::vector<PetscScalar>& v, MatType type)
+{
+    Mat A;
+    DECLIB_PETSC(MatCreate(comm, &A));
+    DECLIB_PETSC(MatSetSizes(A, rows, cols, PETSC_DETERMINE, PETSC_DETERMINE));
+    DECLIB_PETSC(MatSetType(A, type));
+    DECLIB_PETSC(MatSetPreallocationCOO(A, static_cast<PetscCount>(v.size()), ri.data(), ci.data()));
+    DECLIB_PETSC(MatSetValuesCOO(A, v.data(), INSERT_VALUES));
+    return A;
+}
+
+// The owned rows of A, re-emitted with global COO indices between two DMStag layouts.
+Mat reemit(Mat A, DM rdm, DM cdm, MatType type)
+{
+    PetscInt r0 = 0, r1 = 0;
+    DECLIB_PETSC(MatGetOwnershipRange(A, &r0, &r1));
+    std::vector<PetscInt> ri, ci;
+    std::vector<PetscScalar> vals;
+    for (PetscInt row = r0; row < r1; ++row) {
+        PetscInt nc = 0;
+        const PetscInt* cols = nullptr;
+        const PetscScalar* v = nullptr;
+        DECLIB_PETSC(MatGetRow(A, row, &nc, &cols, &v));
+        for (PetscInt j = 0; j < nc; ++j) {
+            if (v[j] == PetscScalar(0)) continue;
+            ri.push_back(row);
+            ci.push_back(cols[j]);
+            vals.push_back(v[j]);
+        }
+        DECLIB_PETSC(MatRestoreRow(A, row, &nc, &cols, &v));
+    }
+    return assemble_coo_global(rdm, cdm, ri, ci, vals, type);
+}
+
+// d_i = sum_p A_pi B_pi over all rows p (A and B with the same row and
+// column layouts, sorted rows): column sums of the entrywise product,
+// accumulated across ranks into d (layout of the columns).
+void column_sums_of_product(Mat A, Mat B, Vec d)
+{
+    DECLIB_PETSC(VecSet(d, 0));
+    PetscInt r0 = 0, r1 = 0;
+    DECLIB_PETSC(MatGetOwnershipRange(A, &r0, &r1));
+    std::vector<PetscInt> idx;
+    std::vector<PetscScalar> val;
+    for (PetscInt row = r0; row < r1; ++row) {
+        PetscInt na = 0, nb = 0;
+        const PetscInt *ca = nullptr, *cb = nullptr;
+        const PetscScalar *va = nullptr, *vb = nullptr;
+        DECLIB_PETSC(MatGetRow(A, row, &na, &ca, &va));
+        std::vector<PetscInt> cols(ca, ca + na);
+        std::vector<PetscScalar> vals(va, va + na);
+        PetscInt keep = na; // MatRestoreRow zeroes the count
+        DECLIB_PETSC(MatRestoreRow(A, row, &keep, &ca, &va));
+        DECLIB_PETSC(MatGetRow(B, row, &nb, &cb, &vb));
+        for (PetscInt i = 0, j = 0; i < na && j < nb;) {
+            if (cols[static_cast<std::size_t>(i)] < cb[j]) {
+                ++i;
+            } else if (cb[j] < cols[static_cast<std::size_t>(i)]) {
+                ++j;
+            } else {
+                idx.push_back(cb[j]);
+                val.push_back(vals[static_cast<std::size_t>(i)] * vb[j]);
+                ++i;
+                ++j;
+            }
+        }
+        DECLIB_PETSC(MatRestoreRow(B, row, &nb, &cb, &vb));
+    }
+    DECLIB_PETSC(VecSetValues(d, static_cast<PetscInt>(idx.size()), idx.data(), val.data(), ADD_VALUES));
+    DECLIB_PETSC(VecAssemblyBegin(d));
+    DECLIB_PETSC(VecAssemblyEnd(d));
+}
+
+// The positivity check of check_positivity() on M = G^T (H T) G without
+// assembling M: the scaled off-diagonal row sums are bounded by those of
+// |G|^T |H T| |G| (diagonal dominance below 1 proves positivity), and
+// otherwise the smallest eigenvalue of the scaled M is estimated by Lanczos
+// (CG) on the factored product.
+Positivity check_positivity_factored(Mat G, Mat HT, Mat absG, Mat absHT, Vec diag)
+{
+    Positivity out;
+    Vec l, t, u, v;
+    DECLIB_PETSC(VecDuplicate(diag, &l));
+    DECLIB_PETSC(VecCopy(diag, l));
+    DECLIB_PETSC(VecAbs(l));
+    DECLIB_PETSC(VecSqrtAbs(l));
+    DECLIB_PETSC(VecReciprocal(l));
+    DECLIB_PETSC(MatCreateVecs(G, nullptr, &t));
+    DECLIB_PETSC(VecDuplicate(t, &u));
+    DECLIB_PETSC(VecDuplicate(l, &v));
+    DECLIB_PETSC(MatMult(absG, l, t));
+    DECLIB_PETSC(MatMult(absHT, t, u));
+    DECLIB_PETSC(MatMultTranspose(absG, u, v));
+    DECLIB_PETSC(VecPointwiseMult(v, v, l));
+    DECLIB_PETSC(VecShift(v, -1)); // the scaled diagonal is 1
+    PetscReal worst = 0;
+    DECLIB_PETSC(VecMax(v, nullptr, &worst));
+    out.row_sum = worst;
+    if (!(worst < 1)) {
+        out.estimated = true;
+        struct Ctx {
+            Mat G, HT;
+            Vec l, t, u, s;
+        } ctx{G, HT, l, t, u, nullptr};
+        DECLIB_PETSC(VecDuplicate(l, &ctx.s));
+        PetscInt m = 0, N = 0;
+        DECLIB_PETSC(VecGetLocalSize(l, &m));
+        DECLIB_PETSC(VecGetSize(l, &N));
+        MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(G));
+        Mat S;
+        DECLIB_PETSC(MatCreateShell(comm, m, m, N, N, &ctx, &S));
+        auto mult = [](Mat A, Vec x, Vec y) -> PetscErrorCode {
+            Ctx* c = nullptr;
+            PetscCall(MatShellGetContext(A, &c));
+            PetscCall(VecPointwiseMult(c->s, c->l, x));
+            PetscCall(MatMult(c->G, c->s, c->t));
+            PetscCall(MatMult(c->HT, c->t, c->u));
+            PetscCall(MatMultTranspose(c->G, c->u, y));
+            PetscCall(VecPointwiseMult(y, y, c->l));
+            return PETSC_SUCCESS;
+        };
+        DECLIB_PETSC(MatShellSetOperation(S, MATOP_MULT, reinterpret_cast<void (*)(void)>(+mult)));
+        DECLIB_PETSC(MatShellSetVecType(S, VECSTANDARD));
+        out.lambda_min = lanczos_lambda_min(S, l);
+        MatDestroy(&S);
+        VecDestroy(&ctx.s);
+    }
+    VecDestroy(&l);
+    VecDestroy(&t);
+    VecDestroy(&u);
+    VecDestroy(&v);
+    return out;
+}
+
+// Chebyshev iteration of `terms` terms for S z = v (or S^T z = v) on the
+// interval [lo, hi], from z = 0; z overwrites v.
+void chebyshev(Mat S, Vec v, Real lo, Real hi, int terms, bool transpose)
+{
+    const Real theta = Real(0.5) * (hi + lo), delta = Real(0.5) * (hi - lo), sigma = theta / delta;
+    Vec z, s, d, t;
+    DECLIB_PETSC(VecDuplicate(v, &z));
+    DECLIB_PETSC(VecDuplicate(v, &s));
+    DECLIB_PETSC(VecDuplicate(v, &d));
+    DECLIB_PETSC(VecDuplicate(v, &t));
+    DECLIB_PETSC(VecCopy(v, z));
+    DECLIB_PETSC(VecSet(s, 0));
+    DECLIB_PETSC(VecCopy(z, d));
+    DECLIB_PETSC(VecScale(d, 1 / theta));
+    Real rho = 1 / sigma;
+    for (int i = 0; i < terms; ++i) {
+        DECLIB_PETSC(VecAXPY(s, 1, d));
+        if (i + 1 == terms) break;
+        if (transpose)
+            DECLIB_PETSC(MatMultTranspose(S, d, t));
+        else
+            DECLIB_PETSC(MatMult(S, d, t));
+        DECLIB_PETSC(VecAXPY(z, -1, t));
+        const Real next = 1 / (2 * sigma - rho);
+        DECLIB_PETSC(VecAXPBY(d, 2 * next / delta, next * rho, z));
+        rho = next;
+    }
+    DECLIB_PETSC(VecCopy(s, v));
+    VecDestroy(&z);
+    VecDestroy(&s);
+    VecDestroy(&d);
+    VecDestroy(&t);
+}
 
 } // namespace
 
-void check_collocation(DM dm, const Geometry& geometry, int order, MetricStencil stencil, const Material* material)
+void check_collocation(DM dm, const Geometry& geometry, int order)
 {
     if (order == 2)
         throw TypeError("HodgeStar: the collocation scheme has orders 4 and 6; its second-order form is "
@@ -105,109 +488,183 @@ void check_collocation(DM dm, const Geometry& geometry, int order, MetricStencil
     if (geometry.dual_placement() == DualPlacement::Barycentric)
         throw TypeError("HodgeStar: the collocation scheme needs reference-centre dual vertices (its dual cells are "
                         "the images of the reference dual boxes)");
-    if (stencil == MetricStencil::Collocated)
-        throw TypeError("HodgeStar: MetricStencil::Collocated is not implemented yet");
-    if (material && material->is_tensor())
-        throw TypeError("HodgeStar: the collocation scheme does not support tensor materials yet (use a scalar "
-                        "coefficient)");
     for (int a = 0; a < n; ++a) {
         const AxisGrid& g = ref.axes[static_cast<std::size_t>(a)];
-        if (!g.periodic)
-            throw TypeError("HodgeStar: the collocation scheme is not implemented yet on non-periodic axes");
-        if (g.N < order)
+        if (g.periodic) {
+            if (g.N < order)
+                throw TypeError("HodgeStar: the collocation scheme of order " + std::to_string(order) +
+                                " needs at least " + std::to_string(order) + " cells along a periodic axis, not " +
+                                std::to_string(g.N));
+            continue;
+        }
+        const CollocationWalls cw = collocation_walls(g.layout, order);
+        if (!cw.dual.wall)
+            throw TypeError("HodgeStar: the collocation scheme on a bounded axis needs the UniformPrimal or "
+                            "UniformDual layout (it has no wall tables for the shifted layouts)");
+        if (g.N < cw.min_cells)
             throw TypeError("HodgeStar: the collocation scheme of order " + std::to_string(order) +
-                            " needs at least " + std::to_string(order) + " cells along every axis, not " +
-                            std::to_string(g.N));
+                            " on this layout needs at least " + std::to_string(cw.min_cells) +
+                            " cells along a bounded axis, not " + std::to_string(g.N));
+        // The natural data of its dual forms sit on the extended boundary
+        // cells, one ghost layer outside the domain.
+        PetscInt sw = 0;
+        DECLIB_PETSC(DMStagGetStencilWidth(dm, &sw));
+        if (sw < 1)
+            throw TypeError("HodgeStar: the collocation scheme on a bounded axis needs a topology stencil width of at "
+                            "least 1 (the natural boundary data of its dual forms)");
     }
-    PetscInt sw = 0;
-    DECLIB_PETSC(DMStagGetStencilWidth(dm, &sw));
-    if (sw < order / 2 - 1)
-        throw TypeError("HodgeStar: the collocation scheme of order " + std::to_string(order) +
-                        " needs a topology stencil width of at least " + std::to_string(order / 2 - 1) + ", not " +
-                        std::to_string(sw));
 }
 
-Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
-                     const Material* material, MatType type, bool row_signs)
-{
-    check_collocation(xdm, geometry, order, stencil, material);
-    const Reference ref = reference_of(geometry);
-    const auto& G = ref.axes;
-    const int n = geometry.topology().dimension();
-    const unsigned all = (1u << n) - 1u;
-    const CollocationStencils st = collocation_stencils(order);
-    const int R = st.radius, reach = st.reach;
-    // Cross terms only where the metric has them.
-    const bool cross = ref.mapped && !geometry.is_orthogonal() && k > 0 && k < n;
-    const bool pwc = material && material->is_piecewise_constant();
+struct CollocationOperators::Impl {
+    DM xdm = nullptr, ydm = nullptr;
+    int n = 1, k = 0, ncomp = 1, order = 4;
+    std::array<Axis, 3> ax;
+    std::vector<unsigned> masks;
+    std::unique_ptr<PointIndex> E;
+    Mat G = nullptr;  // points <- cochains
+    Mat T = nullptr;  // the point stencil
+    Mat HT = nullptr; // H T (the mass matrix is G^T (H T) G, applied factored)
+    Vec diag = nullptr;  // the diagonal of G^T H T G (no signs), layout of xdm
+    Vec signs = nullptr; // the row signs of the star, layout of xdm
+    mutable Vec wg = nullptr, wt = nullptr; // work vectors on the points
+    bool forward = false; // the forward star: R = T G, applied factored
+    struct Solve {
+        int axis = 0;
+        Mat S = nullptr; // S~ along the axis on the points of the stratum
+    };
+    struct Stratum {
+        unsigned A = 0;
+        IS is = nullptr;
+        std::vector<Solve> solves;
+    };
+    std::vector<Stratum> strata;
+    // Owned points copied to y: interior points to the global vector, wall
+    // points (faces, edges and corners of the box) to the cells outside the
+    // domain in the local vector.
+    std::vector<PetscInt> int_e, int_y, face_e, face_y;
+    std::vector<Scalar> int_s, face_s;
 
-    std::vector<unsigned> masks; // the strata of k-cells; a component is its position here
+    ~Impl()
+    {
+        MatDestroy(&G);
+        MatDestroy(&T);
+        MatDestroy(&HT);
+        VecDestroy(&diag);
+        VecDestroy(&signs);
+        VecDestroy(&wg);
+        VecDestroy(&wt);
+        for (auto& s : strata) {
+            ISDestroy(&s.is);
+            for (auto& v : s.solves) MatDestroy(&v.S);
+        }
+    }
+};
+
+CollocationOperators::CollocationOperators(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order,
+                                           MetricStencil stencil, const Material* material, GalerkinProxy proxy,
+                                           unsigned parts)
+    : impl_(std::make_unique<Impl>()), parts_((parts == MassOnly ? Mass : parts))
+{
+    check_collocation(xdm, geometry, order);
+    Impl& I = *impl_;
+    I.xdm = xdm;
+    I.ydm = ydm;
+    I.k = k;
+    I.ncomp = ncomp;
+    I.order = order;
+    const Reference ref = reference_of(geometry);
+    const int n = geometry.topology().dimension();
+    I.n = n;
+    const unsigned all = (1u << n) - 1u;
+    for (int a = 0; a < n; ++a)
+        I.ax[static_cast<std::size_t>(a)] = make_axis(ref.axes[static_cast<std::size_t>(a)], order);
+    const auto& ax = I.ax;
+    // Off-diagonal blocks: where the metric or a full tensor has cross terms
+    // (Averaged), always between two or more components (Collocated, Split:
+    // their diagonal blocks are interpolated too).
+    const bool tensor = material && material->is_tensor();
+    if (tensor && proxy == GalerkinProxy::None) throw Error("CollocationOperators: a tensor material needs a proxy");
+    const bool full = tensor && material->is_full_tensor();
+    const bool averaged = stencil == MetricStencil::Averaged;
+    const bool cross = k > 0 && k < n && (!averaged || (ref.mapped && !geometry.is_orthogonal()) || full);
+    const bool pwc = material && material->is_piecewise_constant();
+    // The pieces each part needs: the metric (kappa, T) for the mass matrix
+    // and the forward star; the cross pairing reads G and the norms only.
+    const bool need_mass = parts == MassOnly || (parts & Mass);
+    const bool need_metric = need_mass || (parts & Forward);
     int comp_of[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     for (unsigned A = 0; A <= all; ++A)
         if (std::popcount(A) == k) {
-            comp_of[A] = static_cast<int>(masks.size());
-            masks.push_back(A);
+            comp_of[A] = static_cast<int>(I.masks.size());
+            I.masks.push_back(A);
         }
+    const auto& masks = I.masks;
     const int m = static_cast<int>(masks.size());
-    Real volume = 1;
-    for (int a = 0; a < n; ++a) volume *= G[static_cast<std::size_t>(a)].h;
+    const auto um = static_cast<std::size_t>(m);
+    const auto un = static_cast<std::size_t>(n);
+    I.E = std::make_unique<PointIndex>(xdm, n, ncomp, masks, ax);
+    const PointIndex& E = *I.E;
+    MPI_Comm comm = PetscObjectComm(reinterpret_cast<PetscObject>(xdm));
 
-    // The interpolation of component B to a point of component A: the
-    // offsets of the cells of B it reads along the axis p that A spans and B
-    // does not (vertices around the centre) and the axis q that B spans and
-    // A does not (centres around the vertex), with the product weights.
-    struct Neighbour {
-        int off[3];
-        Real weight;
+    auto count = [&](unsigned A, int a) {
+        const Axis& g = ax[static_cast<std::size_t>(a)];
+        return ((A >> a) & 1u) ? g.np : g.nv;
     };
-    auto make_neighbours = [&](unsigned A, unsigned B) {
-        const int p = std::countr_zero(A & ~B), q = std::countr_zero(B & ~A);
-        std::vector<Neighbour> out;
-        for (int mp = 0; mp < 2 * reach; ++mp)
-            for (int mq = 0; mq < 2 * reach; ++mq) {
-                Neighbour nb{{0, 0, 0}, PetscRealPart(st.interpolation[mp]) * PetscRealPart(st.interpolation[mq])};
-                nb.off[p] = mp - (reach - 1);
-                nb.off[q] = mq - reach;
-                out.push_back(nb);
+    auto for_box = [&](const stag::detail::Box& b, auto&& fn) {
+        int q[3] = {0, 0, 0};
+        for (q[2] = b.lo[2]; q[2] < b.hi[2]; ++q[2])
+            for (q[1] = b.lo[1]; q[1] < b.hi[1]; ++q[1])
+                for (q[0] = b.lo[0]; q[0] < b.hi[0]; ++q[0]) fn(q);
+    };
+
+    // The interpolation of component B to the points of component A: along
+    // the axis p that A spans and B does not (vertices to a point) and the
+    // axis r that B spans and A does not (points to a vertex).
+    auto for_neighbours = [&](unsigned A, unsigned B, const int* q, auto&& fn) {
+        const int p = std::countr_zero(A & ~B), r = std::countr_zero(B & ~A);
+        const auto& lp = ax[static_cast<std::size_t>(p)].Ixc[static_cast<std::size_t>(q[p])];
+        const auto& lr = ax[static_cast<std::size_t>(r)].Icx[static_cast<std::size_t>(q[r])];
+        for (const auto& [v, wv] : lp)
+            for (const auto& [pt, wp] : lr) {
+                int j[3] = {q[0], q[1], q[2]};
+                j[p] = v;
+                j[r] = pt;
+                fn(j, wv * wp);
             }
-        return out;
     };
-    std::vector<Neighbour> table[8][8];
-    if (cross)
-        for (const unsigned A : masks)
-            for (const unsigned B : masks)
-                if (A != B) table[A][B] = make_neighbours(A, B);
-    auto neighbours = [&](unsigned A, unsigned B) -> const std::vector<Neighbour>& { return table[A][B]; };
 
-    // Pass 1: the points the owned rows read.
-    Points points(n, G);
-    for (const unsigned A : masks) {
-        const auto own = stag::detail::owned_cells(ydm, A);
-        int idx[3] = {0, 0, 0};
-        for (idx[2] = own.lo[2]; idx[2] < own.hi[2]; ++idx[2])
-            for (idx[1] = own.lo[1]; idx[1] < own.hi[1]; ++idx[1])
-                for (idx[0] = own.lo[0]; idx[0] < own.hi[0]; ++idx[0]) {
-                    points.add(A, idx);
-                    if (!cross) continue;
-                    for (const unsigned B : masks) {
-                        if (B == A) continue;
-                        for (const Neighbour& nb : neighbours(A, B)) {
-                            const int j[3] = {idx[0] + nb.off[0], idx[1] + nb.off[1], idx[2] + nb.off[2]};
-                            points.add(B, j);
-                        }
-                    }
-                }
-    }
+    // Pass 1: the points at which the owned rows read the metric.
+    std::unordered_map<std::uint64_t, int> point_id;
+    std::vector<unsigned> pstrata;
+    std::vector<int> pq;
+    auto add_point = [&](unsigned A, const int* q) {
+        std::uint64_t key = A;
+        for (int a = n - 1; a >= 0; --a)
+            key = key * static_cast<std::uint64_t>(count(A, a)) + static_cast<std::uint64_t>(q[a]);
+        key = key * 8u + A;
+        const auto [it, fresh] = point_id.try_emplace(key, static_cast<int>(pstrata.size()));
+        if (fresh) {
+            pstrata.push_back(A);
+            for (int a = 0; a < 3; ++a) pq.push_back(q[a]);
+        }
+        return it->second;
+    };
+    for (const unsigned A : masks)
+        for_box(E.box(A), [&](const int* q) {
+            add_point(A, q);
+            if (!cross || !need_metric) return;
+            for (const unsigned B : masks)
+                if (B != A) for_neighbours(A, B, q, [&](const int* j, Real) { add_point(B, j); });
+        });
 
     // kappa at the points: sqrt(g) times the k-th compound of g^{-1}, with the material inside.
-    const std::size_t np = points.size();
-    const auto un = static_cast<std::size_t>(n);
+    const std::size_t np = need_metric ? pstrata.size() : 0;
     std::vector<Real> xi(np * un), J(np * un * un, 0);
     for (std::size_t p = 0; p < np; ++p)
         for (int a = 0; a < n; ++a) {
-            const AxisGrid& g = G[static_cast<std::size_t>(a)];
-            const int i = points.cells[p * 3 + static_cast<std::size_t>(a)];
-            xi[p * un + static_cast<std::size_t>(a)] = (points.strata[p] >> a) & 1u ? g.centre(i) : g.vertex(i);
+            const Axis& g = ax[static_cast<std::size_t>(a)];
+            const auto qa = static_cast<std::size_t>(pq[p * 3 + static_cast<std::size_t>(a)]);
+            xi[p * un + static_cast<std::size_t>(a)] = ((pstrata[p] >> a) & 1u) ? g.xp[qa] : g.xv[qa];
         }
     if (ref.mapped) {
         if (np) stag::grid_jacobian(*ref.mapped, xi, J);
@@ -215,10 +672,13 @@ Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp,
         for (std::size_t p = 0; p < np; ++p)
             for (std::size_t a = 0; a < un; ++a) J[p * un * un + a * un + a] = 1;
     }
-    std::vector<Real> weight(np, 1);
+    // The material at the points (n x n matrix, or the scalar in its first
+    // entry): a smooth coefficient at the point; a piecewise-constant one as
+    // the mean of the primal n-cells that meet there.
+    const std::size_t nmat = un * un;
+    std::vector<Real> wmat;
     if (material) {
-        // A smooth coefficient at the point; a piecewise-constant one as the
-        // mean of the primal n-cells that meet there.
+        wmat.assign(np * nmat, 0);
         std::vector<Real> pts, x;
         std::vector<std::size_t> first(np + 1, 0);
         for (std::size_t p = 0; p < np; ++p) {
@@ -227,18 +687,31 @@ Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp,
                 first[p + 1] = first[p] + 1;
                 continue;
             }
-            const unsigned across = all & ~points.strata[p];
-            const int count = 1 << std::popcount(across);
-            for (int s = 0; s < count; ++s) {
-                int bit = 0;
-                for (int a = 0; a < n; ++a) {
-                    const AxisGrid& g = G[static_cast<std::size_t>(a)];
-                    int i = points.cells[p * 3 + static_cast<std::size_t>(a)];
-                    if ((across >> a) & 1u) i = wrapped(i - ((s >> bit++) & 1), g.N);
-                    pts.push_back(g.centre(i));
+            std::vector<std::vector<int>> cells(un);
+            for (int a = 0; a < n; ++a) {
+                const Axis& g = ax[static_cast<std::size_t>(a)];
+                const int q = pq[p * 3 + static_cast<std::size_t>(a)];
+                auto& c = cells[static_cast<std::size_t>(a)];
+                if ((pstrata[p] >> a) & 1u) { // a point of S: a cell centre or a wall
+                    c.push_back(g.wall(q) ? (q == 0 ? 0 : g.N - 1) : g.point_cell(q));
+                } else if (g.periodic) {
+                    c = {wrapped(q - 1, g.N), q};
+                } else {
+                    if (q > 0) c.push_back(q - 1);
+                    if (q < g.N) c.push_back(q);
                 }
             }
-            first[p + 1] = first[p] + static_cast<std::size_t>(count);
+            std::size_t total = 1;
+            for (const auto& c : cells) total *= c.size();
+            for (std::size_t s = 0; s < total; ++s) {
+                std::size_t r = s;
+                for (int a = 0; a < n; ++a) {
+                    const auto& c = cells[static_cast<std::size_t>(a)];
+                    pts.push_back(ref.axes[static_cast<std::size_t>(a)].centre(c[r % c.size()]));
+                    r /= c.size();
+                }
+            }
+            first[p + 1] = first[p] + total;
         }
         x.assign(pts.size(), 0);
         if (ref.mapped) {
@@ -246,207 +719,792 @@ Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp,
         } else {
             x = pts;
         }
-        std::vector<Real> K(un * un);
+        std::vector<Real> K(nmat);
+        const bool frame = ref.mapped && geometry.is_orthogonal() && n > 1 && tensor && !full;
         for (std::size_t p = 0; p < np; ++p) {
-            Real sum = 0;
+            Real* wp = &wmat[p * nmat];
             for (std::size_t s = first[p]; s < first[p + 1]; ++s) {
                 material->matrix_at(std::span<const Real>(&x[s * un], un), K);
-                sum += K[0];
+                for (std::size_t e = 0; e < nmat; ++e) wp[e] += K[e];
             }
-            weight[p] = sum / static_cast<Real>(first[p + 1] - first[p]);
+            const auto cnt = static_cast<Real>(first[p + 1] - first[p]);
+            for (std::size_t e = 0; e < nmat; ++e) wp[e] /= cnt;
+            // On an orthogonal map the components of a diagonal tensor act along the grid lines.
+            if (frame) stag::detail::rotate_to_grid_frame(&J[p * nmat], n, wp);
         }
     }
-    const auto um = static_cast<std::size_t>(m);
     std::vector<Real> kappa(np * um * um);
     for (std::size_t p = 0; p < np; ++p) {
         const Real* Jp = &J[p * un * un];
-        const Real adet = std::abs(stag::detail::minor_det(Jp, n, all, all));
-        Real Ji[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, gi[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-        if (!stag::detail::inverse_jacobian(Jp, n, Ji, false))
-            throw Error("HodgeStar: the map of the geometry is singular at a metric point");
-        for (int a = 0; a < n; ++a)
-            for (int b = 0; b < n; ++b) {
-                Real s = 0;
-                for (int c = 0; c < n; ++c) s += Ji[a * n + c] * Ji[b * n + c];
-                gi[a * n + b] = s;
-            }
+        const Real* wp = material ? &wmat[p * nmat] : nullptr;
         for (int a = 0; a < m; ++a)
             for (int b = 0; b < m; ++b)
                 kappa[(p * um + static_cast<std::size_t>(a)) * um + static_cast<std::size_t>(b)] =
-                    stag::detail::minor_det(gi, n, masks[static_cast<std::size_t>(a)],
-                                            masks[static_cast<std::size_t>(b)]) *
-                    adet * weight[p];
+                    metric_kappa(Jp, n, wp, tensor, proxy, masks[static_cast<std::size_t>(a)],
+                                 masks[static_cast<std::size_t>(b)]);
+    }
+    // Split: the diagonal part s_A / m at each component's own point, and
+    // the rest kappa_r = kappa - diag(s)/m collocated.
+    std::vector<Real> sdiag;
+    if (stencil == MetricStencil::Split && cross) {
+        sdiag.assign(np * um, 0);
+        for (std::size_t p = 0; p < np; ++p) {
+            Real* kp = &kappa[p * um * um];
+            Real inv[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+            if (!stag::detail::inverse_jacobian(kp, m, inv, false))
+                throw Error("HodgeStar: the metric of the collocation star is singular at a point");
+            for (int a = 0; a < m; ++a) {
+                const Real sa = 1 / inv[a * m + a];
+                sdiag[p * um + static_cast<std::size_t>(a)] = sa;
+                kp[a * m + a] -= sa / static_cast<Real>(m);
+            }
+        }
     }
 
-    // Pass 2: G (cell integrals to point values) and H T (the weighted point
-    // stencil), rows owned by this rank, in global indices.
-    const stag::detail::GlobalIndex gx(xdm), gy(ydm);
-    std::vector<PetscInt> gr, gc, tr, tc;
-    std::vector<PetscScalar> gv, tv;
-    for (const unsigned A : masks) {
-        const int ia = comp_of[A];
-        // The tensor-product deconvolution along the axes of A.
-        std::vector<Neighbour> deconv{{{0, 0, 0}, Real(1)}};
+    // The quadrature weight H of a point, and its element index along each axis.
+    auto norm_weight = [&](unsigned A, const int* q) {
+        Real w = 1;
         for (int a = 0; a < n; ++a) {
-            if (!((A >> a) & 1u)) continue;
-            std::vector<Neighbour> next;
-            for (const Neighbour& d : deconv)
-                for (int o = -R; o <= R; ++o) {
-                    Neighbour e = d;
-                    e.off[a] = o;
-                    e.weight *= PetscRealPart(st.deconvolution[o + R]) / G[static_cast<std::size_t>(a)].h;
-                    next.push_back(e);
-                }
-            deconv = std::move(next);
+            const Axis& g = ax[static_cast<std::size_t>(a)];
+            const auto qa = static_cast<std::size_t>(q[a]);
+            w *= (((A >> a) & 1u) ? g.hc[qa] : g.hn[qa]) * g.h;
         }
-        const auto own = stag::detail::owned_cells(ydm, A);
-        int idx[3] = {0, 0, 0};
-        auto index = [&](const stag::detail::GlobalIndex& gi, unsigned S, const int* j, int c) {
-            int w[3] = {0, 0, 0};
-            for (int a = 0; a < n; ++a) w[a] = wrapped(j[a], G[static_cast<std::size_t>(a)].N);
-            return gi(S, w[0], w[1], w[2], c);
-        };
-        for (idx[2] = own.lo[2]; idx[2] < own.hi[2]; ++idx[2])
-            for (idx[1] = own.lo[1]; idx[1] < own.hi[1]; ++idx[1])
-                for (idx[0] = own.lo[0]; idx[0] < own.hi[0]; ++idx[0]) {
-                    const auto p = static_cast<std::size_t>(points.add(A, idx));
-                    const Real* kp = &kappa[p * um * um];
-                    for (int c = 0; c < ncomp; ++c) {
-                        const PetscInt row = index(gy, A, idx, c);
-                        for (const Neighbour& d : deconv) {
-                            const int j[3] = {idx[0] + d.off[0], idx[1] + d.off[1], idx[2] + d.off[2]};
-                            gr.push_back(row);
-                            gc.push_back(index(gx, A, j, c));
-                            gv.push_back(d.weight);
+        return w;
+    };
+    auto walls = [&](unsigned A, const int* q) {
+        unsigned w = 0;
+        for (int a = 0; a < n; ++a)
+            if (((A >> a) & 1u) && ax[static_cast<std::size_t>(a)].wall(q[a])) w |= 1u << a;
+        return w;
+    };
+    auto element = [&](unsigned A, const int* q, int* e) {
+        for (int a = 0; a < 3; ++a)
+            e[a] = a < n && ((A >> a) & 1u) ? ax[static_cast<std::size_t>(a)].point_cell(q[a]) : (a < n ? q[a] : 0);
+    };
+
+    // Pass 2: G (cochains to point values) and T (the point stencil), owned rows.
+    const stag::detail::GlobalIndex gx(xdm);
+    const PetscInt nE = E.local_size();
+    PetscInt nx = 0;
+    {
+        Vec v;
+        DECLIB_PETSC(DMGetGlobalVector(xdm, &v));
+        DECLIB_PETSC(VecGetLocalSize(v, &nx));
+        DECLIB_PETSC(DMRestoreGlobalVector(xdm, &v));
+    }
+    // |G| and |T| for the diagonal-dominance bound of the positivity check.
+    const bool check = need_mass && cross && averaged;
+    Mat absG = nullptr, absT = nullptr;
+    {
+        std::vector<PetscInt> gr, gc, tr, tc;
+        std::vector<PetscScalar> gv, tv;
+        for (const unsigned A : masks) {
+            const int ia = comp_of[A];
+            for_box(E.box(A), [&](const int* q) {
+                // The tensor product of the rows of S along the axes of A.
+                std::vector<std::pair<std::array<int, 3>, Real>> cols{{{q[0], q[1], q[2]}, Real(1)}};
+                for (int a = 0; a < n; ++a) {
+                    if (!((A >> a) & 1u)) continue;
+                    const Axis& g = ax[static_cast<std::size_t>(a)];
+                    std::vector<std::pair<std::array<int, 3>, Real>> next;
+                    for (const auto& [e, w] : cols)
+                        for (const auto& [i, s] : g.S[static_cast<std::size_t>(q[a])]) {
+                            auto f = e;
+                            f[static_cast<std::size_t>(a)] = i;
+                            next.emplace_back(f, w * s / g.h);
                         }
+                    cols = std::move(next);
+                }
+                for (int c = 0; c < ncomp; ++c) {
+                    const PetscInt row = E(A, q, c);
+                    for (const auto& [e, w] : cols) {
+                        gr.push_back(row);
+                        gc.push_back(gx(A, e[0], e[1], e[2], c));
+                        gv.push_back(w);
+                    }
+                }
+                if (!need_metric) return;
+                const auto p = static_cast<std::size_t>(add_point(A, q));
+                const Real* kp = &kappa[p * um * um];
+                for (int c = 0; c < ncomp; ++c) {
+                    const PetscInt row = E(A, q, c);
+                    // The own-point term: kappa_AA (Averaged, or a single
+                    // component), s_A / m (Split); Collocated has none.
+                    Real d = 0;
+                    if (averaged || !cross)
+                        d = kp[ia * m + ia];
+                    else if (stencil == MetricStencil::Split)
+                        d = sdiag[p * um + static_cast<std::size_t>(ia)] / static_cast<Real>(m);
+                    if (d != 0) {
                         tr.push_back(row);
                         tc.push_back(row);
-                        tv.push_back(volume * kp[ia * m + ia]);
-                    }
-                    if (!cross) continue;
-                    for (const unsigned B : masks) {
-                        if (B == A) continue;
-                        const int ib = comp_of[B];
-                        for (const Neighbour& nb : neighbours(A, B)) {
-                            const int j[3] = {idx[0] + nb.off[0], idx[1] + nb.off[1], idx[2] + nb.off[2]};
-                            const auto q = static_cast<std::size_t>(points.add(B, j));
-                            const Real v = volume * nb.weight * Real(0.5) *
-                                           (kp[ia * m + ib] + kappa[q * um * um + static_cast<std::size_t>(ia * m + ib)]);
-                            for (int c = 0; c < ncomp; ++c) {
-                                tr.push_back(index(gy, A, idx, c));
-                                tc.push_back(index(gy, B, j, c));
-                                tv.push_back(v);
-                            }
-                        }
+                        tv.push_back(d);
                     }
                 }
-    }
-    Mat Gm = assemble_coo_global(ydm, xdm, gr, gc, gv, MATAIJ);
-    Mat Tm = assemble_coo_global(ydm, ydm, tr, tc, tv, MATAIJ);
-    Mat M;
-    DECLIB_PETSC(MatPtAP(Tm, Gm, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &M));
-    MatDestroy(&Gm);
-    MatDestroy(&Tm);
-
-    if (cross && stencil == MetricStencil::Averaged) {
-        const Positivity pos = check_positivity(M);
-        if (pos.estimated && !(pos.lambda_min > positivity_floor)) {
-            MatDestroy(&M);
-            throw TypeError("HodgeStar: the collocation star of " + std::to_string(k) +
-                            "-forms with MetricStencil::Averaged is not positive definite on this grid (scaled "
-                            "off-diagonal row sum " +
-                            std::to_string(pos.row_sum) + ", estimated smallest scaled eigenvalue " +
-                            std::to_string(pos.lambda_min) +
-                            "): the grid is too skewed; use the Galerkin scheme (HodgeOptions::mgd)");
-        }
-    }
-
-    // The star in the requested type, with the row signs.
-    Vec signs = nullptr;
-    if (row_signs) {
-        DECLIB_PETSC(MatCreateVecs(M, nullptr, &signs));
-        galerkin_row_signs(ydm, Complex::Primal, k, ncomp, signs);
-        DECLIB_PETSC(MatDiagonalScale(M, signs, nullptr));
-        VecDestroy(&signs);
-    }
-    PetscInt r0 = 0, r1 = 0;
-    DECLIB_PETSC(MatGetOwnershipRange(M, &r0, &r1));
-    std::vector<PetscInt> ri, ci;
-    std::vector<PetscScalar> vals;
-    for (PetscInt row = r0; row < r1; ++row) {
-        PetscInt nc = 0;
-        const PetscInt* cols = nullptr;
-        const PetscScalar* v = nullptr;
-        DECLIB_PETSC(MatGetRow(M, row, &nc, &cols, &v));
-        for (PetscInt j = 0; j < nc; ++j) {
-            if (v[j] == PetscScalar(0)) continue;
-            ri.push_back(row);
-            ci.push_back(cols[j]);
-            vals.push_back(v[j]);
-        }
-        DECLIB_PETSC(MatRestoreRow(M, row, &nc, &cols, &v));
-    }
-    MatDestroy(&M);
-    return assemble_coo_global(ydm, xdm, ri, ci, vals, type);
-}
-
-Mat collocation_pairing(DM rdm, DM cdm, const Geometry& geometry, int ks, int ncomp, int order, MatType type)
-{
-    check_collocation(cdm, geometry, order, MetricStencil::Averaged, nullptr);
-    const Reference ref = reference_of(geometry);
-    const int n = geometry.topology().dimension();
-    const CollocationStencils st = collocation_stencils(order);
-    const int R = st.radius, w = 2 * R + 1;
-    const stag::detail::GlobalIndex gr(rdm), gc(cdm);
-    std::vector<PetscInt> ri, ci;
-    std::vector<PetscScalar> vals;
-    int total = 1;
-    for (int a = 0; a < n; ++a) total *= w;
-    for (unsigned T = 0; T < (1u << n); ++T) {
-        if (std::popcount(T) != ks) continue;
-        const auto own = stag::detail::owned_cells(rdm, T);
-        int idx[3] = {0, 0, 0};
-        for (idx[2] = own.lo[2]; idx[2] < own.hi[2]; ++idx[2])
-            for (idx[1] = own.lo[1]; idx[1] < own.hi[1]; ++idx[1])
-                for (idx[0] = own.lo[0]; idx[0] < own.hi[0]; ++idx[0])
-                    for (int e = 0; e < total; ++e) {
-                        int j[3] = {idx[0], idx[1], idx[2]}, r = e;
-                        Scalar v = 1;
-                        for (int a = 0; a < n; ++a) {
-                            const int o = r % w - R;
-                            r /= w;
-                            v *= st.deconvolution[o + R];
-                            j[a] = wrapped(idx[a] + o, ref.axes[static_cast<std::size_t>(a)].N);
+                if (!cross) return;
+                if (!averaged) {
+                    // Row (A, q) of (1/m) sum_C E_C^T kappa(x_C) E_C in the
+                    // H-adjoint: E_C^T brings point values of C back to the
+                    // points of A (H_A(q) w^{CA}_{jq} = H_C(j) w^{AC}_{qj}).
+                    const Real inv_m = Real(1) / static_cast<Real>(m);
+                    auto collocate = [&](unsigned C, const int* j, Real w1) {
+                        const auto pc = static_cast<std::size_t>(add_point(C, j));
+                        const Real* kc = &kappa[pc * um * um];
+                        for (const unsigned B : masks) {
+                            const int ib = comp_of[B];
+                            const Real kab = kc[ia * m + ib] * inv_m;
+                            auto put = [&](const int* l, Real w2) {
+                                const Real v = w1 * w2 * kab;
+                                if (v == 0) return;
+                                for (int c = 0; c < ncomp; ++c) {
+                                    tr.push_back(E(A, q, c));
+                                    tc.push_back(E(B, l, c));
+                                    tv.push_back(v);
+                                }
+                            };
+                            if (B == C)
+                                put(j, 1);
+                            else
+                                for_neighbours(C, B, j, put);
                         }
+                    };
+                    for (const unsigned C : masks) {
+                        if (C == A)
+                            collocate(C, q, 1);
+                        else
+                            for_neighbours(A, C, q, [&](const int* j, Real w) { collocate(C, j, w); });
+                    }
+                    return;
+                }
+                for (const unsigned B : masks) {
+                    if (B == A) continue;
+                    const int ib = comp_of[B];
+                    for_neighbours(A, B, q, [&](const int* j, Real w) {
+                        const auto pb = static_cast<std::size_t>(add_point(B, j));
+                        const Real v = w * Real(0.5) *
+                                       (kp[ia * m + ib] + kappa[pb * um * um + static_cast<std::size_t>(ia * m + ib)]);
                         for (int c = 0; c < ncomp; ++c) {
-                            ri.push_back(gr(T, idx[0], idx[1], idx[2], c));
-                            ci.push_back(gc(T, j[0], j[1], j[2], c));
-                            vals.push_back(v);
+                            tr.push_back(E(A, q, c));
+                            tc.push_back(E(B, j, c));
+                            tv.push_back(v);
+                        }
+                    });
+                }
+            });
+        }
+        if (check) {
+            // MatSetPreallocationCOO may modify the index arrays: use copies.
+            std::vector<PetscInt> gr2 = gr, gc2 = gc, tr2 = tr, tc2 = tc;
+            std::vector<PetscScalar> ga(gv.size()), ta(tv.size());
+            for (std::size_t i = 0; i < gv.size(); ++i) ga[i] = std::abs(gv[i]);
+            for (std::size_t i = 0; i < tv.size(); ++i) ta[i] = std::abs(tv[i]);
+            absG = coo_matrix(comm, nE, nx, gr2, gc2, ga, MATAIJ);
+            absT = coo_matrix(comm, nE, nE, tr2, tc2, ta, MATAIJ);
+        }
+        I.G = coo_matrix(comm, nE, nx, gr, gc, gv, MATAIJ);
+        I.T = coo_matrix(comm, nE, nE, tr, tc, tv, MATAIJ);
+        PetscInt r0 = 0;
+        DECLIB_PETSC(MatGetOwnershipRange(I.G, &r0, nullptr));
+        if (r0 != E.rstart()) throw Error("HodgeStar: the collocation points are not numbered in rank order");
+    }
+
+    // The mass matrix M = G^T (H T) G, kept factored: H T and G, with the
+    // diagonal of M for Jacobi. It is assembled (MatPtAP) only for the
+    // positivity check of Averaged with cross terms and on request (mass()).
+    if (need_mass) {
+        Vec Hv;
+        DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &Hv));
+        {
+            PetscScalar* h;
+            DECLIB_PETSC(VecGetArray(Hv, &h));
+            for (const unsigned A : masks)
+                for_box(E.box(A), [&](const int* q) {
+                    for (int c = 0; c < ncomp; ++c) h[E(A, q, c) - E.rstart()] = norm_weight(A, q);
+                });
+            DECLIB_PETSC(VecRestoreArray(Hv, &h));
+        }
+        DECLIB_PETSC(MatDuplicate(I.T, MAT_COPY_VALUES, &I.HT));
+        DECLIB_PETSC(MatDiagonalScale(I.HT, Hv, nullptr));
+        DECLIB_PETSC(MatCreateVecs(I.G, &I.diag, nullptr));
+        // diag(M)_i = sum_p G_pi (H T G)_pi: column sums of the entrywise
+        // product, accumulated across ranks.
+        {
+            Mat W;
+            DECLIB_PETSC(MatMatMult(I.HT, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &W));
+            column_sums_of_product(I.G, W, I.diag);
+            MatDestroy(&W);
+        }
+        if (check) {
+            DECLIB_PETSC(MatDiagonalScale(absT, Hv, nullptr));
+            const Positivity pos = check_positivity_factored(I.G, I.HT, absG, absT, I.diag);
+            MatDestroy(&absG);
+            MatDestroy(&absT);
+            if (pos.estimated && !(pos.lambda_min > positivity_floor))
+                throw TypeError("HodgeStar: the collocation star of " + std::to_string(k) +
+                                "-forms with MetricStencil::Averaged is not positive definite on this grid (scaled "
+                                "off-diagonal row sum at most " +
+                                std::to_string(pos.row_sum) + ", estimated smallest scaled eigenvalue " +
+                                std::to_string(pos.lambda_min) +
+                                "): the grid is too skewed; use MetricStencil::Collocated or MetricStencil::Split, "
+                                "which are positive definite on every valid map");
+        }
+        VecDestroy(&Hv);
+        DECLIB_PETSC(MatCreateVecs(I.G, &I.signs, nullptr));
+        galerkin_row_signs(I.ydm, Complex::Primal, I.k, I.ncomp, I.signs);
+        DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &I.wg));
+        DECLIB_PETSC(VecDuplicate(I.wg, &I.wt));
+    }
+
+    const stag::detail::GlobalIndex gy(ydm);
+    const auto yl = stag::detail::local_layout(ydm);
+    const auto ys = stag::detail::slots_of(ydm, n);
+    PetscInt y0 = 0;
+    {
+        Vec v;
+        DECLIB_PETSC(DMGetGlobalVector(ydm, &v));
+        DECLIB_PETSC(VecGetOwnershipRange(v, &y0, nullptr));
+        DECLIB_PETSC(DMRestoreGlobalVector(ydm, &v));
+    }
+
+    if (parts & Forward) {
+        I.forward = true; // R = T G, applied factored
+        // S~ along each axis, on the points of the strata that do not span it.
+        for (int b = 0; b < n; ++b) {
+            const Axis& g = ax[static_cast<std::size_t>(b)];
+            std::vector<PetscInt> sr, sc;
+            std::vector<PetscScalar> sv;
+            for (const unsigned A : masks) {
+                if ((A >> b) & 1u) continue;
+                for_box(E.box(A), [&](const int* q) {
+                    for (const auto& [v, w] : g.St[static_cast<std::size_t>(q[b])]) {
+                        int j[3] = {q[0], q[1], q[2]};
+                        j[b] = v;
+                        for (int c = 0; c < ncomp; ++c) {
+                            sr.push_back(E(A, q, c));
+                            sc.push_back(E(A, j, c));
+                            sv.push_back(w);
                         }
                     }
+                });
+            }
+            Mat Sb = coo_matrix(comm, nE, nE, sr, sc, sv, MATAIJ);
+            for (const unsigned A : masks) {
+                if ((A >> b) & 1u) continue;
+                auto it = std::find_if(I.strata.begin(), I.strata.end(),
+                                       [&](const Impl::Stratum& s) { return s.A == A; });
+                if (it == I.strata.end()) {
+                    Impl::Stratum s;
+                    s.A = A;
+                    DECLIB_PETSC(ISCreateStride(comm, E.stratum_size(A), E.rstart() + E.stratum_begin(A), 1, &s.is));
+                    I.strata.push_back(s);
+                    it = I.strata.end() - 1;
+                }
+                Impl::Solve sol;
+                sol.axis = b;
+                DECLIB_PETSC(MatCreateSubMatrix(Sb, it->is, it->is, MAT_INITIAL_MATRIX, &sol.S));
+                it->solves.push_back(sol);
+            }
+            MatDestroy(&Sb);
+        }
+        // Where the owned points go in y.
+        for (const unsigned A : masks) {
+            const Scalar sign = stag::complement_sign(A, n);
+            const int si = stag::detail::stratum_index(A, n);
+            for_box(E.box(A), [&](const int* q) {
+                const unsigned w = walls(A, q);
+                int e[3];
+                element(A, q, e);
+                for (int c = 0; c < ncomp; ++c) {
+                    const PetscInt le = E(A, q, c) - E.rstart();
+                    if (w == 0) {
+                        I.int_e.push_back(le);
+                        I.int_y.push_back(gy(A, e[0], e[1], e[2], c) - y0);
+                        I.int_s.push_back(sign);
+                    } else {
+                        I.face_e.push_back(le);
+                        I.face_y.push_back(yl.index(e[0], e[1], e[2], ys.s[si][c]));
+                        I.face_s.push_back(sign);
+                    }
+                }
+            });
+        }
     }
-    return assemble_coo_global(rdm, cdm, ri, ci, vals, type);
+
+    if (parts & Pairing) {
+        // HS = H prod_{b not in A} S~_b / h_b.
+        std::vector<PetscInt> hr, hcol;
+        std::vector<PetscScalar> hv;
+        for (const unsigned A : masks)
+            for_box(E.box(A), [&](const int* q) {
+                std::vector<std::pair<std::array<int, 3>, Real>> cols{{{q[0], q[1], q[2]}, norm_weight(A, q)}};
+                for (int b = 0; b < n; ++b) {
+                    if ((A >> b) & 1u) continue;
+                    const Axis& g = ax[static_cast<std::size_t>(b)];
+                    std::vector<std::pair<std::array<int, 3>, Real>> next;
+                    for (const auto& [e, w] : cols)
+                        for (const auto& [v, s] : g.St[static_cast<std::size_t>(q[b])]) {
+                            auto f = e;
+                            f[static_cast<std::size_t>(b)] = v;
+                            next.emplace_back(f, w * s / g.h);
+                        }
+                    cols = std::move(next);
+                }
+                for (int c = 0; c < ncomp; ++c) {
+                    const PetscInt row = E(A, q, c);
+                    for (const auto& [e, v] : cols) {
+                        hr.push_back(row);
+                        hcol.push_back(E(A, e.data(), c));
+                        hv.push_back(v);
+                    }
+                }
+            });
+        Mat HS = coo_matrix(comm, nE, nE, hr, hcol, hv, MATAIJ);
+        Mat Pf;
+        DECLIB_PETSC(MatTransposeMatMult(HS, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &Pf));
+        MatDestroy(&HS);
+        // P = (G^T HS)^T: its interior rows pair with the dual cochain
+        // values, its wall rows (faces, edges and corners of the box) with
+        // the natural data.
+        std::vector<PetscInt> pr, pc;
+        std::vector<PetscScalar> pv;
+        for (const unsigned A : masks) {
+            const int si = stag::detail::stratum_index(A, n);
+            for_box(E.box(A), [&](const int* q) {
+                const unsigned w = walls(A, q);
+                int e[3];
+                element(A, q, e);
+                for (int c = 0; c < ncomp; ++c) {
+                    const PetscInt row = E(A, q, c);
+                    PetscInt nc = 0;
+                    const PetscInt* cols = nullptr;
+                    const PetscScalar* v = nullptr;
+                    DECLIB_PETSC(MatGetRow(Pf, row, &nc, &cols, &v));
+                    for (PetscInt t = 0; t < nc; ++t) {
+                        if (v[t] == PetscScalar(0)) continue;
+                        if (w == 0) {
+                            pr.push_back(gy(A, e[0], e[1], e[2], c));
+                            pc.push_back(cols[t]);
+                            pv.push_back(v[t]);
+                        } else {
+                            boundary_.rows.push_back(cols[t]);
+                            boundary_.cols.push_back(yl.index(e[0], e[1], e[2], ys.s[si][c]));
+                            boundary_.vals.push_back(v[t]);
+                        }
+                    }
+                    DECLIB_PETSC(MatRestoreRow(Pf, row, &nc, &cols, &v));
+                }
+            });
+        }
+        MatDestroy(&Pf);
+        pairing_ = assemble_coo_global(ydm, xdm, pr, pc, pv, MATAIJ);
+        int any = boundary_.vals.empty() ? 0 : 1;
+        DECLIB_PETSC(MPI_Allreduce(MPI_IN_PLACE, &any, 1, MPI_INT, MPI_MAX, comm));
+        boundary_.any = any != 0;
+    }
+    // The factors applied by mass_apply() and forward(), as Kokkos matrices.
+    auto to_kokkos = [](Mat& A) {
+        if (A) DECLIB_PETSC(MatConvert(A, MATAIJKOKKOS, MAT_INPLACE_MATRIX, &A));
+    };
+    to_kokkos(I.G);
+    to_kokkos(I.T);
+    to_kokkos(I.HT);
+    for (auto& st : I.strata)
+        for (auto& sol : st.solves) to_kokkos(sol.S);
+    // Vectors of the points (left) and of the cochains (right) to match.
+    auto to_kokkos_vec = [&](Vec& v, bool points) {
+        if (!v) return;
+        Vec w;
+        DECLIB_PETSC(points ? MatCreateVecs(I.G, nullptr, &w) : MatCreateVecs(I.G, &w, nullptr));
+        DECLIB_PETSC(VecCopy(v, w));
+        VecDestroy(&v);
+        v = w;
+    };
+    to_kokkos_vec(I.wg, true);
+    to_kokkos_vec(I.wt, true);
+    to_kokkos_vec(I.diag, false);
+    to_kokkos_vec(I.signs, false);
 }
 
-StencilOp collocation_deconvolution(int n, int ks, int ncomp, int axis, int order)
+CollocationOperators::~CollocationOperators()
 {
-    const CollocationStencils st = collocation_stencils(order);
-    StencilOp op;
-    op.dim = n;
-    op.ncomp = ncomp;
-    for (unsigned T = 0; T < (1u << n); ++T) {
-        if (std::popcount(T) != ks) continue;
-        StencilRow row;
-        row.dst_axes = T;
-        row.dst = stag::detail::stratum_index(T, n);
-        for (int o = -st.radius; o <= st.radius; ++o) {
-            StencilTerm t{row.dst, {0, 0, 0}, st.deconvolution[o + st.radius]};
-            t.off[axis] = o;
-            row.terms.push_back(t);
-        }
-        op.rows.push_back(std::move(row));
+    MatDestroy(&pairing_);
+}
+
+Mat CollocationOperators::mass(MatType type, bool row_signs) const
+{
+    const Impl& I = *impl_;
+    if (!I.HT) throw Error("CollocationOperators: the mass matrix was not built");
+    Mat M;
+    DECLIB_PETSC(MatPtAP(I.HT, I.G, MAT_INITIAL_MATRIX, PETSC_DEFAULT, &M));
+    if (row_signs) DECLIB_PETSC(MatDiagonalScale(M, I.signs, nullptr));
+    Mat out = reemit(M, I.ydm, I.xdm, type);
+    MatDestroy(&M);
+    return out;
+}
+
+void CollocationOperators::mass_apply(Vec x, Vec y, bool row_signs, bool transpose) const
+{
+    const Impl& I = *impl_;
+    if (!I.HT) throw Error("CollocationOperators: the mass matrix was not built");
+    // M is symmetric: (s M)^T y = M (s y).
+    if (row_signs && transpose) {
+        DECLIB_PETSC(VecPointwiseMult(y, I.signs, x));
+        DECLIB_PETSC(MatMult(I.G, y, I.wg));
+    } else {
+        DECLIB_PETSC(MatMult(I.G, x, I.wg));
     }
-    return op;
+    DECLIB_PETSC(MatMult(I.HT, I.wg, I.wt));
+    DECLIB_PETSC(MatMultTranspose(I.G, I.wt, y));
+    if (row_signs && !transpose) DECLIB_PETSC(VecPointwiseMult(y, I.signs, y));
+}
+
+void CollocationOperators::mass_diagonal(Vec d, bool row_signs) const
+{
+    const Impl& I = *impl_;
+    if (!I.HT) throw Error("CollocationOperators: the mass matrix was not built");
+    if (row_signs)
+        DECLIB_PETSC(VecPointwiseMult(d, I.signs, I.diag));
+    else
+        DECLIB_PETSC(VecCopy(I.diag, d));
+}
+
+void CollocationOperators::forward(Vec x, Vec y, Vec ylocal) const
+{
+    const Impl& I = *impl_;
+    if (!I.forward) throw Error("CollocationOperators: the forward star was not built");
+    Vec e, g;
+    DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &e));
+    DECLIB_PETSC(VecDuplicate(e, &g));
+    DECLIB_PETSC(MatMult(I.G, x, g));
+    DECLIB_PETSC(MatMult(I.T, g, e));
+    VecDestroy(&g);
+    for (const auto& s : I.strata) {
+        Vec v;
+        DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
+        for (const auto& sol : s.solves) {
+            const Axis& g = I.ax[static_cast<std::size_t>(sol.axis)];
+            chebyshev(sol.S, v, g.lo, g.hi, g.terms, false);
+            DECLIB_PETSC(VecScale(v, g.h));
+        }
+        DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
+    }
+    const PetscScalar* ea;
+    PetscScalar* ya;
+    DECLIB_PETSC(VecGetArrayRead(e, &ea));
+    DECLIB_PETSC(VecGetArray(y, &ya));
+    for (std::size_t t = 0; t < I.int_e.size(); ++t) ya[I.int_y[t]] = I.int_s[t] * ea[I.int_e[t]];
+    DECLIB_PETSC(VecRestoreArray(y, &ya));
+    if (ylocal) {
+        PetscScalar* la;
+        DECLIB_PETSC(VecGetArray(ylocal, &la));
+        for (std::size_t t = 0; t < I.face_e.size(); ++t) la[I.face_y[t]] = I.face_s[t] * ea[I.face_e[t]];
+        DECLIB_PETSC(VecRestoreArray(ylocal, &la));
+    }
+    DECLIB_PETSC(VecRestoreArrayRead(e, &ea));
+    VecDestroy(&e);
+}
+
+void CollocationOperators::forward_transpose(Vec y, Vec x) const
+{
+    const Impl& I = *impl_;
+    if (!I.forward) throw Error("CollocationOperators: the forward star was not built");
+    Vec e;
+    DECLIB_PETSC(MatCreateVecs(I.G, nullptr, &e));
+    DECLIB_PETSC(VecSet(e, 0));
+    {
+        PetscScalar* ea;
+        const PetscScalar* ya;
+        DECLIB_PETSC(VecGetArray(e, &ea));
+        DECLIB_PETSC(VecGetArrayRead(y, &ya));
+        for (std::size_t t = 0; t < I.int_e.size(); ++t) ea[I.int_e[t]] = I.int_s[t] * ya[I.int_y[t]];
+        DECLIB_PETSC(VecRestoreArrayRead(y, &ya));
+        DECLIB_PETSC(VecRestoreArray(e, &ea));
+    }
+    for (const auto& s : I.strata) {
+        Vec v;
+        DECLIB_PETSC(VecGetSubVector(e, s.is, &v));
+        for (const auto& sol : s.solves) {
+            const Axis& g = I.ax[static_cast<std::size_t>(sol.axis)];
+            chebyshev(sol.S, v, g.lo, g.hi, g.terms, true);
+            DECLIB_PETSC(VecScale(v, g.h));
+        }
+        DECLIB_PETSC(VecRestoreSubVector(e, s.is, &v));
+    }
+    {
+        Vec g;
+        DECLIB_PETSC(VecDuplicate(e, &g));
+        DECLIB_PETSC(MatMultTranspose(I.T, e, g));
+        DECLIB_PETSC(MatMultTranspose(I.G, g, x));
+        VecDestroy(&g);
+    }
+    VecDestroy(&e);
+}
+
+Mat CollocationOperators::pairing(MatType type) const
+{
+    if (!pairing_) throw Error("CollocationOperators: the cross pairing was not built");
+    return reemit(pairing_, impl_->ydm, impl_->xdm, type);
+}
+
+Mat CollocationOperators::pairing_transpose(MatType type) const
+{
+    if (!pairing_) throw Error("CollocationOperators: the cross pairing was not built");
+    Mat Pt;
+    DECLIB_PETSC(MatTranspose(pairing_, MAT_INITIAL_MATRIX, &Pt));
+    Mat out = reemit(Pt, impl_->xdm, impl_->ydm, type);
+    MatDestroy(&Pt);
+    return out;
+}
+
+FaceMass collocation_face_mass(const Geometry& geometry, int nb, bool high, int kc, int order, MetricStencil stencil)
+{
+    const Reference ref = reference_of(geometry);
+    const int n = geometry.topology().dimension();
+    const int m = n - 1;
+    int t[2] = {0, 0};
+    for (int a = 0, j = 0; a < n; ++a)
+        if (a != nb) t[j++] = a;
+    std::array<Axis, 2> ax;
+    for (int j = 0; j < m; ++j) ax[static_cast<std::size_t>(j)] = make_axis(ref.axes[static_cast<std::size_t>(t[j])], order);
+    const AxisGrid& gn = ref.axes[static_cast<std::size_t>(nb)];
+    const Real wall = gn.vertex(high ? gn.N : 0);
+    const unsigned all = (1u << m) - 1u;
+
+    // Components: the kc-subsets of the m tangential axes (bit j: axis t[j]).
+    std::vector<unsigned> masks;
+    int comp_of[4] = {-1, -1, -1, -1};
+    for (unsigned A = 0; A <= all; ++A)
+        if (std::popcount(A) == kc) {
+            comp_of[A] = static_cast<int>(masks.size());
+            masks.push_back(A);
+        }
+    const int mc = static_cast<int>(masks.size());
+    const auto umc = static_cast<std::size_t>(mc);
+
+    // Points of component A: points of S along its axes, vertices along the
+    // others; cells: edges along its axes, vertices along the others.
+    auto pdim = [&](unsigned A, int j) {
+        const Axis& g = ax[static_cast<std::size_t>(j)];
+        return ((A >> j) & 1u) ? g.np : g.nv;
+    };
+    auto cdim = [&](unsigned A, int j) {
+        const Axis& g = ax[static_cast<std::size_t>(j)];
+        return ((A >> j) & 1u) ? g.N : g.nv;
+    };
+    std::vector<int> poff(umc + 1, 0), coff(umc + 1, 0);
+    for (int c = 0; c < mc; ++c) {
+        int np = 1, nc = 1;
+        for (int j = 0; j < m; ++j) {
+            np *= pdim(masks[static_cast<std::size_t>(c)], j);
+            nc *= cdim(masks[static_cast<std::size_t>(c)], j);
+        }
+        poff[static_cast<std::size_t>(c) + 1] = poff[static_cast<std::size_t>(c)] + np;
+        coff[static_cast<std::size_t>(c) + 1] = coff[static_cast<std::size_t>(c)] + nc;
+    }
+    auto pid = [&](unsigned A, const int* q) {
+        const int c = comp_of[A];
+        int i = 0;
+        for (int j = m - 1; j >= 0; --j) i = i * pdim(A, j) + q[j];
+        return poff[static_cast<std::size_t>(c)] + i;
+    };
+    auto cid = [&](unsigned A, const int* e) {
+        const int c = comp_of[A];
+        int i = 0;
+        for (int j = m - 1; j >= 0; --j) i = i * cdim(A, j) + e[j];
+        return coff[static_cast<std::size_t>(c)] + i;
+    };
+    auto for_points = [&](unsigned A, auto&& fn) {
+        int q[2] = {0, 0};
+        const int n1 = m == 2 ? pdim(A, 1) : 1;
+        for (q[1] = 0; q[1] < n1; ++q[1])
+            for (q[0] = 0; q[0] < pdim(A, 0); ++q[0]) fn(q);
+    };
+
+    FaceMass out;
+    out.cells.resize(static_cast<std::size_t>(coff[umc]));
+    for (const unsigned A : masks) {
+        int e[2] = {0, 0};
+        const int n1 = m == 2 ? cdim(A, 1) : 1;
+        for (e[1] = 0; e[1] < n1; ++e[1])
+            for (e[0] = 0; e[0] < cdim(A, 0); ++e[0]) {
+                FaceCell& c = out.cells[static_cast<std::size_t>(cid(A, e))];
+                c.axes = 0;
+                c.p[0] = c.p[1] = c.p[2] = 0;
+                c.p[nb] = high ? gn.N : 0;
+                for (int j = 0; j < m; ++j) {
+                    if ((A >> j) & 1u) c.axes |= 1u << t[j];
+                    c.p[t[j]] = e[j];
+                }
+            }
+    }
+
+    // kappa at every point: sqrt(det g_F) times the kc-th compound of g_F^{-1},
+    // g_F the metric of the tangential axes.
+    const int npts = poff[umc];
+    std::vector<Real> xi(static_cast<std::size_t>(npts * n)), J(static_cast<std::size_t>(npts * n * n), 0);
+    for (const unsigned A : masks)
+        for_points(A, [&](const int* q) {
+            Real* x = &xi[static_cast<std::size_t>(pid(A, q) * n)];
+            x[nb] = wall;
+            for (int j = 0; j < m; ++j) {
+                const Axis& g = ax[static_cast<std::size_t>(j)];
+                x[t[j]] = ((A >> j) & 1u) ? g.xp[static_cast<std::size_t>(q[j])] : g.xv[static_cast<std::size_t>(q[j])];
+            }
+        });
+    if (ref.mapped) {
+        if (npts) stag::grid_jacobian(*ref.mapped, xi, J);
+    } else {
+        for (int p = 0; p < npts; ++p)
+            for (int a = 0; a < n; ++a) J[static_cast<std::size_t>(p * n * n + a * n + a)] = 1;
+    }
+    std::vector<Real> kappa(static_cast<std::size_t>(npts) * umc * umc), sdiag;
+    const bool cross = mc > 1;
+    const bool averaged = stencil == MetricStencil::Averaged;
+    if (stencil == MetricStencil::Split && cross) sdiag.assign(static_cast<std::size_t>(npts) * umc, 0);
+    for (int p = 0; p < npts; ++p) {
+        const Real* Jp = &J[static_cast<std::size_t>(p * n * n)];
+        Real g[4] = {0, 0, 0, 0}, gi[4] = {0, 0, 0, 0};
+        for (int s = 0; s < m; ++s)
+            for (int u = 0; u < m; ++u) {
+                Real v = 0;
+                for (int i = 0; i < n; ++i) v += Jp[i * n + t[s]] * Jp[i * n + t[u]];
+                g[s * m + u] = v;
+            }
+        const Real det = m == 1 ? g[0] : g[0] * g[3] - g[1] * g[2];
+        if (!(det > 0)) throw Error("BoundaryHodgeStar: the map is singular on a boundary face");
+        if (m == 1) {
+            gi[0] = 1 / g[0];
+        } else {
+            gi[0] = g[3] / det;
+            gi[1] = -g[1] / det;
+            gi[2] = -g[2] / det;
+            gi[3] = g[0] / det;
+        }
+        Real* kp = &kappa[static_cast<std::size_t>(p) * umc * umc];
+        for (int a = 0; a < mc; ++a)
+            for (int b = 0; b < mc; ++b)
+                kp[a * mc + b] = std::sqrt(det) * stag::detail::minor_det(gi, m, masks[static_cast<std::size_t>(a)],
+                                                                          masks[static_cast<std::size_t>(b)]);
+        if (!sdiag.empty()) {
+            Real inv[4] = {0, 0, 0, 0};
+            if (!stag::detail::inverse_jacobian(kp, mc, inv, false))
+                throw Error("BoundaryHodgeStar: the surface metric is singular at a point");
+            for (int a = 0; a < mc; ++a) {
+                const Real sa = 1 / inv[a * mc + a];
+                sdiag[static_cast<std::size_t>(p) * umc + static_cast<std::size_t>(a)] = sa;
+                kp[a * mc + a] -= sa / static_cast<Real>(mc);
+            }
+        }
+    }
+
+    // Interpolation of component B to the points of component A (m = 2:
+    // along the axis A spans, vertices to points; along the other, points to
+    // vertices).
+    auto for_neighbours = [&](unsigned A, unsigned B, const int* q, auto&& fn) {
+        const int pa = std::countr_zero(A & ~B), ra = std::countr_zero(B & ~A);
+        const auto& lp = ax[static_cast<std::size_t>(pa)].Ixc[static_cast<std::size_t>(q[pa])];
+        const auto& lr = ax[static_cast<std::size_t>(ra)].Icx[static_cast<std::size_t>(q[ra])];
+        for (const auto& [v, wv] : lp)
+            for (const auto& [pt, wp] : lr) {
+                int j[2] = {q[0], q[1]};
+                j[pa] = v;
+                j[ra] = pt;
+                fn(j, wv * wp);
+            }
+    };
+    // G row of a point: (cell, weight).
+    auto grow = [&](unsigned A, const int* q) {
+        std::vector<std::pair<int, Real>> cols;
+        std::vector<std::pair<std::array<int, 2>, Real>> cur{{{q[0], q[1]}, Real(1)}};
+        for (int j = 0; j < m; ++j) {
+            if (!((A >> j) & 1u)) continue;
+            const Axis& g = ax[static_cast<std::size_t>(j)];
+            std::vector<std::pair<std::array<int, 2>, Real>> next;
+            for (const auto& [e, w] : cur)
+                for (const auto& [i, sv] : g.S[static_cast<std::size_t>(q[j])]) {
+                    auto f = e;
+                    f[static_cast<std::size_t>(j)] = i;
+                    next.emplace_back(f, w * sv / g.h);
+                }
+            cur = std::move(next);
+        }
+        for (const auto& [e, w] : cur) cols.emplace_back(cid(A, e.data()), w);
+        return cols;
+    };
+    auto hweight = [&](unsigned A, const int* q) {
+        Real w = 1;
+        for (int j = 0; j < m; ++j) {
+            const Axis& g = ax[static_cast<std::size_t>(j)];
+            const auto qj = static_cast<std::size_t>(q[j]);
+            w *= (((A >> j) & 1u) ? g.hc[qj] : g.hn[qj]) * g.h;
+        }
+        return w;
+    };
+
+    // M = G^T H T G, row by row of T.
+    std::vector<std::map<int, Real>> M(static_cast<std::size_t>(coff[umc]));
+    for (const unsigned A : masks) {
+        const int ia = comp_of[A];
+        for_points(A, [&](const int* q) {
+            const int pa = pid(A, q);
+            const Real* kp = &kappa[static_cast<std::size_t>(pa) * umc * umc];
+            std::map<int, Real> tg; // (T G) row of the point
+            auto addp = [&](unsigned B, const int* l, Real v) {
+                if (v == 0) return;
+                for (const auto& [c, w] : grow(B, l)) tg[c] += v * w;
+            };
+            Real d = 0;
+            if (averaged || !cross)
+                d = kp[ia * mc + ia];
+            else if (!sdiag.empty())
+                d = sdiag[static_cast<std::size_t>(pa) * umc + static_cast<std::size_t>(ia)] / static_cast<Real>(mc);
+            addp(A, q, d);
+            if (cross && averaged) {
+                for (const unsigned B : masks) {
+                    if (B == A) continue;
+                    const int ib = comp_of[B];
+                    for_neighbours(A, B, q, [&](const int* j, Real w) {
+                        const Real* kb = &kappa[static_cast<std::size_t>(pid(B, j)) * umc * umc];
+                        addp(B, j, w * Real(0.5) * (kp[ia * mc + ib] + kb[ia * mc + ib]));
+                    });
+                }
+            } else if (cross) {
+                const Real inv_m = Real(1) / static_cast<Real>(mc);
+                auto collocate = [&](unsigned C, const int* j, Real w1) {
+                    const Real* kc_ = &kappa[static_cast<std::size_t>(pid(C, j)) * umc * umc];
+                    for (const unsigned B : masks) {
+                        const Real kab = kc_[ia * mc + comp_of[B]] * inv_m * w1;
+                        if (B == C)
+                            addp(B, j, kab);
+                        else
+                            for_neighbours(C, B, j, [&](const int* l, Real w2) { addp(B, l, kab * w2); });
+                    }
+                };
+                for (const unsigned C : masks) {
+                    if (C == A)
+                        collocate(C, q, 1);
+                    else
+                        for_neighbours(A, C, q, [&](const int* j, Real w) { collocate(C, j, w); });
+                }
+            }
+            const Real h = hweight(A, q);
+            for (const auto& [r, gw] : grow(A, q))
+                for (const auto& [c, v] : tg) M[static_cast<std::size_t>(r)][c] += gw * h * v;
+        });
+    }
+    out.rows.resize(M.size());
+    for (std::size_t r = 0; r < M.size(); ++r)
+        for (const auto& [c, v] : M[r])
+            if (v != 0) out.rows[r].emplace_back(c, v);
+    return out;
+}
+
+Mat collocation_star(DM xdm, DM ydm, const Geometry& geometry, int k, int ncomp, int order, MetricStencil stencil,
+                     const Material* material, GalerkinProxy proxy, MatType type, bool row_signs)
+{
+    const CollocationOperators ops(xdm, ydm, geometry, k, ncomp, order, stencil, material, proxy,
+                                   CollocationOperators::MassOnly);
+    return ops.mass(type, row_signs);
 }
 
 } // namespace declib::detail

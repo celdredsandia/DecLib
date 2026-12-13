@@ -59,6 +59,8 @@ nitpick_ignore = [
     # Breathe does not emit namespace targets for qualified names.
     ("cpp:identifier", "declib"),
     ("cpp:identifier", "declib::pointwise"),
+    ("cpp:identifier", "declib::scalar"),
+    ("cpp:identifier", "declib::valuewise"),
     ("cpp:identifier", "std"),
     ("cpp:identifier", "std::size_t"),
     ("cpp:identifier", "size_t"),
@@ -161,6 +163,7 @@ napoleon_type_aliases = {
     "MultiOperator": ":class:`~declib.operators.MultiOperator`",
     "ComposedOperator": ":class:`~declib.composed.ComposedOperator`",
     "SolverStrategy": ":class:`~declib.solvers.SolverStrategy`",
+    "Structure": ":class:`~declib.composed.Structure`",
     "NonlinearOperator": ":class:`~declib.operators.NonlinearOperator`",
 }
 

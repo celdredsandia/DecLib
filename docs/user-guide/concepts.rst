@@ -126,7 +126,9 @@ KSP and SNES see one vector. Assigning a form to a component copies it in.
 
 Linear maps between multi-form spaces are block operators,
 :cpp:class:`declib::MultiOperator`, whose block :math:`(i, j)` is a linear
-operator from component :math:`j` to component :math:`i`. They assemble as
+operator from component :math:`j` to component :math:`i`. A block operator
+is a :cpp:class:`declib::LinearOperator`, and any linear operator acts on
+one-component multi-forms (see :ref:`one-kind-of-linear-operator`). They assemble as
 ``MATNEST`` (the default, what ``PCFIELDSPLIT`` wants) or as one monolithic
 matrix. :cpp:func:`declib::MultiFormSpace::global_is` gives the index set
 of each component, for field splits. The Jacobians of operators with several
