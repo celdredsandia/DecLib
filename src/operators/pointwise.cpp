@@ -413,7 +413,14 @@ FusedKernel::FusedKernel(SpacePtr space, std::vector<FusedInstruction> tape, int
     if (static_cast<int>(tape_.size()) > fused_max_instructions || leaves_ > fused_max_leaves ||
         registers_ > fused_max_registers)
         throw Error("FusedKernel: the chain is too long to fuse");
-    measures_ = measures_for(space_, "fused " + name_);
+    // A linear combination is the same on coefficients as on values
+    // (m t(x / m) = t(x)), so it needs no cell measures: it fuses on every
+    // geometry, and gives exactly the unfused sums.
+    bool linear = true;
+    for (const auto& t : tape_)
+        linear = linear && (t.op == FusedInstruction::Leaf || t.op == FusedInstruction::Scale ||
+                            t.op == FusedInstruction::AddScaled);
+    measures_ = linear ? nullptr : measures_for(space_, "fused " + name_);
 }
 
 void FusedKernel::run(const std::vector<Vec>& leaves, Vec out, int which) const

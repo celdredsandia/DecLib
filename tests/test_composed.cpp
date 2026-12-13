@@ -1,5 +1,6 @@
 // Operator expressions (Expr) and composed operators.
 #include "operator_contract.hpp"
+#include "mapped_common.hpp"
 
 using namespace declib;
 
@@ -403,6 +404,36 @@ TEST(Composed, PointwiseChainsAreFused)
             const auto t = H->check_jacobian(positive_density(V), positive_density(V));
             EXPECT_GT(t[2] / t[3], 3.5);
         }
+}
+
+TEST(Composed, LinearChainsFuseOnEveryGeometry)
+{
+    // On an annulus the cells have no diagonal Hodge star, so pointwise
+    // values of n-forms are not available; a chain of linear combinations
+    // needs none and fuses there too, giving the unfused sums.
+    const auto M = test::mapped::analytic_manifold(2, {false, false, false}, [](auto& o) {
+        o.map = test::mapped::polar(2);
+        test::mapped::annulus(2, o);
+    }, {12, 12, 1}, GridMapping::straight_on_primal(), 3);
+    ASSERT_FALSE(M->geometry().is_orthogonal());
+    for (int k : {0, 2}) {
+        SCOPED_TRACE(std::to_string(k) + "-forms");
+        const auto V = M->space(k, k == 2 ? Orientation::Twisted : Orientation::Straight);
+        const Expr u = Expr::argument(V, "u"), v = Expr::argument(V, "v"), w = Expr::argument(V, "w");
+        const auto G = ComposedOperator::create(((u + v) - 2.0 * w) + 0.5 * u, {u, v, w});
+        EXPECT_EQ(G->num_nodes(), 4u); // u, v, w and one fused node
+        EXPECT_EQ(G->structure(), Structure::Linear);
+        const Form a = test::random_form(V), b = test::random_form(V), c = test::random_form(V);
+        Form y = V->zeros();
+        G->apply(std::vector<const Form*>{&a, &b, &c}, y);
+        // The same operations in the same order, one vector at a time.
+        Form want = a.copy();
+        want.axpy(1, b);
+        want.axpy(-2, c);
+        want.axpy(0.5, a);
+        EXPECT_LE(test::diff_max(y, want), 1e-15 * want.norm_max());
+        test::check_multi_contract(G->as_multi_linear(), "fused linear chain");
+    }
 }
 
 TEST(Composed, FusedChainsKeepTheStructure)

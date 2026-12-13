@@ -764,7 +764,8 @@ machines with fewer cores.
    ``InteriorProduct::linearization``; frozen nodes; partial derivatives of
    two arguments, one reverse sweep for both, zero partials and Jacobians
    following the point; the Lie derivative's Jacobian against its terms and
-   :math:`d L_X = L_X d`; and the type errors.
+   :math:`d L_X = L_X d`; fused chains of linear combinations of 0- and
+   2-forms on an annulus against the sums one vector at a time; and the type errors.
 ``test_composed_functional.cpp``
    Scalar expressions and composed functionals: ``pair``, ``inner``,
    ``integral`` (of 0- and :math:`n`-forms), ``sum_of``, ``max_of`` and
