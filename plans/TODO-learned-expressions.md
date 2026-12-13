@@ -36,7 +36,8 @@ model components) is planned in `plans/TODO-data-driven-components.md` of
 that repository.
 
 Section N holds the open questions, each with a recommendation. When the
-work is done this file is deleted and `TODO.md` keeps what remains.
+work is done this file stays in `plans/`, marked finished at the top, and
+`TODO.md` keeps what remains.
 
 Contents
 
@@ -1040,7 +1041,8 @@ Each step is its own pull request on a new branch, run on Chris's go.
 9. **Restriction between nested grids.** `Restriction` (L.2) with its
    contract tests, its Python mirror and its section in the user guide.
 10. **Wrap-up.** The documentation page completed, examples, the
-    `README.md` status, remaining items in `TODO.md`, this file deleted.
+    `README.md` status, remaining items in `TODO.md`, this file kept in
+    `plans/` and marked finished at the top.
 
 Steps 2 and 3 are independent of each other. Step 4 needs 3; steps 5 and
 6 need 3 (and 4 for their libtorch tests); step 7 needs 4; step 8 needs
