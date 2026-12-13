@@ -1,5 +1,6 @@
 #include "declib/solvers/nonlinear_solver.hpp"
 
+#include <cmath>
 #include <utility>
 
 #include "declib/core/error.hpp"
@@ -17,6 +18,19 @@ PetscErrorCode snes_residual(SNES, Vec x, Vec f, void* p)
     PetscFunctionBeginUser;
     try {
         static_cast<declib::NonlinearSolver*>(p)->evaluate_residual(x, f);
+    } catch (const std::exception& e) {
+        SETERRQ(PETSC_COMM_SELF, PETSC_ERR_LIB, "%s", e.what());
+    }
+    PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode anderson_solve(SNES snes, Vec x)
+{
+    PetscFunctionBeginUser;
+    void* p = nullptr;
+    PetscCall(SNESShellGetContext(snes, &p));
+    try {
+        static_cast<declib::NonlinearSolver*>(p)->anderson(x);
     } catch (const std::exception& e) {
         SETERRQ(PETSC_COMM_SELF, PETSC_ERR_LIB, "%s", e.what());
     }
@@ -401,6 +415,9 @@ bool without_preconditioner_matrix(const NonlinearProblem& p)
 
 NonlinearSolver::NonlinearSolver(MPI_Comm comm, NonlinearSolverOptions options) : comm_(comm), options_(std::move(options))
 {
+    const AndersonOptions& a = options_.anderson;
+    if (a.depth < 0 || a.delay < 0 || !(a.damping > 0))
+        throw TypeError("NonlinearSolver: Anderson needs depth >= 0, delay >= 0 and damping > 0");
 }
 
 NonlinearSolver::~NonlinearSolver()
@@ -472,13 +489,150 @@ void NonlinearSolver::set_problem(NonlinearProblemPtr problem)
     const bool unpreconditioned = without_preconditioner_matrix(*problem_);
     if (unpreconditioned) DECLIB_PETSC(PCSetType(pc, PCNONE));
     else if (!problem_->is_single() && W->size() > 1) set_field_splits(pc, *W, options_.field_splits);
-    build();
+    const bool anderson = options_.anderson.depth > 0;
+    // The Anderson iteration needs no Jacobian.
+    if (anderson)
+        version_ = problem_->version();
+    else
+        build();
     // Nested splits need the outer split set up, which happens in the
     // first linear solve.
     if (!unpreconditioned && !problem_->is_single() && has_nested_splits(*W, options_.field_splits))
         DECLIB_PETSC(KSPSetPreSolve(k, ksp_pre_solve, this));
     DECLIB_PETSC(SNESSetFromOptions(snes_));
+    if (anderson) {
+        DECLIB_PETSC(SNESSetType(snes_, SNESSHELL));
+        DECLIB_PETSC(SNESShellSetContext(snes_, this));
+        DECLIB_PETSC(SNESShellSetSolve(snes_, anderson_solve));
+    }
     configured_ = true;
+}
+
+void NonlinearSolver::anderson(Vec X)
+{
+    const AndersonOptions& o = options_.anderson;
+    const auto m = static_cast<std::size_t>(o.depth);
+    const Real beta = o.damping;
+    const auto& W = problem_->domain();
+    PetscInt max_it = 0;
+    DECLIB_PETSC(SNESGetTolerances(snes_, nullptr, nullptr, nullptr, &max_it, nullptr));
+
+    // Work vectors: residual, previous iterate and residual, plain step,
+    // Gram-Schmidt columns, and the ring of the last m differences.
+    struct Vecs {
+        std::vector<Vec> v;
+        ~Vecs()
+        {
+            for (Vec& x : v) VecDestroy(&x);
+        }
+        Vec make(Vec like)
+        {
+            Vec x;
+            DECLIB_PETSC(VecDuplicate(like, &x));
+            v.push_back(x);
+            return x;
+        }
+    } vecs;
+    Vec F = vecs.make(X), Xold = vecs.make(X), Fold = vecs.make(X), XM = vecs.make(X), T = vecs.make(X);
+    std::vector<Vec> dX(m), dF(m), Q(m);
+    for (std::size_t j = 0; j < m; ++j) {
+        dX[j] = vecs.make(X);
+        dF[j] = vecs.make(X);
+        Q[j] = vecs.make(X);
+    }
+    Vec w = o.weights ? o.weights->global_vec() : nullptr;
+    const auto wdot = [&](Vec a, Vec b) {
+        PetscScalar r;
+        if (w) {
+            DECLIB_PETSC(VecPointwiseMult(T, w, a));
+            DECLIB_PETSC(VecDot(T, b, &r));
+        } else {
+            DECLIB_PETSC(VecDot(a, b, &r));
+        }
+        return PetscRealPart(r);
+    };
+    // order[0] is the newest difference.
+    std::vector<std::size_t> order;
+    rejected_ = 0;
+
+    SNESConvergedReason reason = SNES_CONVERGED_ITERATING;
+    DECLIB_PETSC(SNESSetConvergedReason(snes_, reason));
+    DECLIB_PETSC(SNESSetIterationNumber(snes_, 0));
+    DECLIB_PETSC(SNESComputeFunction(snes_, X, F));
+    Real fnorm = 0, xnorm = 0, snorm = 0;
+    DECLIB_PETSC(VecNorm(F, NORM_2, &fnorm));
+    DECLIB_PETSC(SNESSetFunctionNorm(snes_, fnorm));
+    DECLIB_PETSC(SNESMonitor(snes_, 0, fnorm));
+    DECLIB_PETSC(SNESConverged(snes_, 0, 0, 0, fnorm));
+    DECLIB_PETSC(SNESGetConvergedReason(snes_, &reason));
+    for (PetscInt k = 1; k <= max_it && reason == SNES_CONVERGED_ITERATING; ++k) {
+        DECLIB_PETSC(VecWAXPY(XM, -beta, F, X));
+        DECLIB_PETSC(VecCopy(X, Xold));
+        DECLIB_PETSC(VecCopy(F, Fold));
+        DECLIB_PETSC(VecCopy(XM, X));
+        if (!order.empty() && k > o.delay) {
+            // gamma = argmin |F - sum_j gamma_j dF_j|_w by modified Gram-Schmidt, newest first.
+            std::vector<std::size_t> col;
+            std::vector<std::vector<Real>> R(order.size(), std::vector<Real>(order.size(), 0));
+            std::vector<Real> rhs;
+            Real largest = 0;
+            for (std::size_t jj : order) {
+                const std::size_t c = col.size();
+                DECLIB_PETSC(VecCopy(dF[jj], Q[c]));
+                for (std::size_t i = 0; i < c; ++i) {
+                    R[i][c] = wdot(Q[i], Q[c]);
+                    DECLIB_PETSC(VecAXPY(Q[c], -R[i][c], Q[i]));
+                }
+                const Real d = std::sqrt(std::max(wdot(Q[c], Q[c]), Real(0)));
+                if (!std::isfinite(d)) {
+                    col.clear();
+                    break;
+                }
+                largest = std::max(largest, d);
+                if (!(d > 1e-10 * largest)) continue;
+                DECLIB_PETSC(VecScale(Q[c], 1 / d));
+                R[c][c] = d;
+                rhs.push_back(wdot(Q[c], Fold));
+                col.push_back(jj);
+            }
+            if (!col.empty()) {
+                std::vector<Real> gamma(col.size());
+                for (std::size_t c = col.size(); c-- > 0;) {
+                    Real v = rhs[c];
+                    for (std::size_t i = c + 1; i < col.size(); ++i) v -= R[c][i] * gamma[i];
+                    gamma[c] = v / R[c][c];
+                }
+                for (std::size_t c = 0; c < col.size(); ++c) {
+                    DECLIB_PETSC(VecAXPY(X, -gamma[c], dX[col[c]]));
+                    DECLIB_PETSC(VecAXPY(X, beta * gamma[c], dF[col[c]]));
+                }
+                if (o.admissible && !o.admissible(MultiForm::view_of(W, X))) {
+                    ++rejected_;
+                    DECLIB_PETSC(VecCopy(XM, X));
+                }
+            }
+        }
+        DECLIB_PETSC(VecWAXPY(T, -1, Xold, X));
+        DECLIB_PETSC(VecNorm(T, NORM_2, &snorm));
+        DECLIB_PETSC(SNESComputeFunction(snes_, X, F));
+        DECLIB_PETSC(VecNorm(F, NORM_2, &fnorm));
+        DECLIB_PETSC(VecNorm(X, NORM_2, &xnorm));
+        // The newest difference replaces the oldest.
+        if (m > 0) {
+            const std::size_t slot = order.size() < m ? order.size() : order.back();
+            if (order.size() == m) order.pop_back();
+            order.insert(order.begin(), slot);
+            DECLIB_PETSC(VecWAXPY(dX[slot], -1, Xold, X));
+            DECLIB_PETSC(VecWAXPY(dF[slot], -1, Fold, F));
+        }
+        DECLIB_PETSC(SNESSetIterationNumber(snes_, k));
+        DECLIB_PETSC(SNESSetFunctionNorm(snes_, fnorm));
+        DECLIB_PETSC(SNESMonitor(snes_, k, fnorm));
+        DECLIB_PETSC(SNESConverged(snes_, k, xnorm, snorm, fnorm));
+        DECLIB_PETSC(SNESGetConvergedReason(snes_, &reason));
+    }
+    if (reason == SNES_CONVERGED_ITERATING) DECLIB_PETSC(SNESSetConvergedReason(snes_, SNES_DIVERGED_MAX_IT));
+    else if (reason > 0 && o.finish_with_update) DECLIB_PETSC(VecAXPY(X, -beta, F));
 }
 
 void NonlinearSolver::before_linear_solve(KSP k)
@@ -646,7 +800,12 @@ NonlinearSolveResult NonlinearSolver::solve_impl(MultiForm& x, const std::vector
     if (!problem_) throw Error("NonlinearSolver::solve: no problem set");
     if (!x.space().same_type_as(*problem_->domain()))
         throw TypeError("NonlinearSolver::solve: the solution does not belong to the problem's domain");
-    if (problem_->version() != version_) build();
+    if (problem_->version() != version_) {
+        if (options_.anderson.depth > 0)
+            version_ = problem_->version();
+        else
+            build();
+    }
     const auto& W = problem_->domain();
     sources_ = sources;
     copy_boundary_data(*point_);
@@ -666,6 +825,7 @@ NonlinearSolveResult NonlinearSolver::solve_impl(MultiForm& x, const std::vector
     DECLIB_PETSC(SNESGetFunctionNorm(snes_, &r.residual_norm));
     r.reason = static_cast<int>(reason);
     r.converged = reason > 0;
+    r.rejected_steps = options_.anderson.depth > 0 ? rejected_ : 0;
     // The iteration reproduces the prescribed values only to round-off.
     if (has_essential_) set_essential_values(*W, x);
     if (has_natural_) set_natural_values(*W, x);

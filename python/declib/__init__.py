@@ -157,6 +157,7 @@ try:
     )
     from declib.pointwise import PointwiseBinaryMap, PointwiseMap
     from declib.solvers import (
+        AndersonOptions,
         JacobianMode,
         LinearProblem,
         LinearSolver,
@@ -279,6 +280,7 @@ __all__ = [
     "NonlinearOperator",
     "NonlinearProblem",
     "NonlinearSolveResult",
+    "AndersonOptions",
     "NonlinearSolver",
     "NullSpace",
     "Orientation",

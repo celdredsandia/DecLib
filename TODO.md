@@ -831,6 +831,16 @@ Done when: WENO5 measures fifth order for every degree in
 - `SkewLieDerivative` has no Python binding, so `impose_inflow` has no
   Python mirror.
 
+## Safeguarded Anderson iteration
+
+- The work vectors (two per difference kept, plus five) are allocated at
+  every solve; a solver that runs once per time step would keep them.
+- No restart and a fixed depth: PETSc's Anderson restarts on stagnation
+  (`-snes_ngmres_restart_type difference`); the energy-conserving step of
+  GEMINA-DEC did not need it, other maps may.
+- A rejected mix keeps its differences in the history; dropping the oldest
+  ones after a rejection is untried.
+
 ## Checkpointing and plotting output
 
 `CheckpointFile` saves meshes and forms (single values and time series) to

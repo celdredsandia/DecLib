@@ -330,6 +330,7 @@ py::dict nonlinear_result(const NonlinearSolveResult& r)
     d["iterations"] = r.iterations;
     d["linear_iterations"] = r.linear_iterations;
     d["residual_norm"] = r.residual_norm;
+    d["rejected_steps"] = r.rejected_steps;
     return d;
 }
 
@@ -2498,9 +2499,24 @@ PYBIND11_MODULE(_core, m)
     py::class_<PyNlSolver>(m, "NonlinearSolver")
         .def(py::init([](const py::object& comm, const std::string& prefix, Real rtol, Real atol, Real stol, PetscInt max_it,
                          Real linear_rtol, bool throw_on_divergence, bool essential_conditions, const std::string& mat_type,
-                         const std::vector<std::vector<std::string>>& field_splits) {
+                         const std::vector<std::vector<std::string>>& field_splits, int anderson_depth,
+                         Real anderson_damping, int anderson_delay, bool anderson_finish, const py::object& anderson_weights,
+                         const py::object& anderson_admissible) {
             NonlinearSolverOptions o;
             o.field_splits = field_splits;
+            o.anderson.depth = anderson_depth;
+            o.anderson.damping = anderson_damping;
+            o.anderson.delay = anderson_delay;
+            o.anderson.finish_with_update = anderson_finish;
+            if (!anderson_weights.is_none()) o.anderson.weights = anderson_weights.cast<const PyMultiForm&>().p;
+            if (!anderson_admissible.is_none()) {
+                auto f = std::make_shared<PyCallable>(anderson_admissible);
+                o.anderson.admissible = [f](const MultiForm& x) {
+                    py::gil_scoped_acquire gil;
+                    auto view = std::make_shared<MultiForm>(MultiForm::view_of(x.space_ptr(), x.global_vec()));
+                    return f->f(PyMultiForm{view}).cast<bool>();
+                };
+            }
             o.prefix = prefix;
             o.rtol = rtol;
             o.atol = atol;

@@ -290,7 +290,8 @@ Implemented and tested on CPU (OpenMP backend):
   preconditioner, matrices refilled only when the operator changes, and no
   `KSP` for identity and diagonal problems (explicit time stepping).
 - Nonlinear problems and solvers (`NonlinearProblem`, `NonlinearSolver`) on
-  PETSc `SNES`: residuals σ S x + τ F(x) − b with coefficients, shift
+  PETSc `SNES` (or a safeguarded Anderson iteration whose step check can
+  reject a mixed iterate): residuals σ S x + τ F(x) − b with coefficients, shift
   operator and right-hand side that change between solves (implicit time
   steps), exact, matrix-free exact, Jacobian-free Newton–Krylov or
   approximate (Picard) Jacobians chosen automatically, essential conditions

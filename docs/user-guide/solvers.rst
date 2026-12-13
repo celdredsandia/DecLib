@@ -649,6 +649,32 @@ step.
 
    problem->set_schur_preconditioner(schur_complement);
 
+Safeguarded Anderson iteration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a residual :math:`F(x) = x - G(x)` of a fixed-point map :math:`G` (a
+limited sweep, a Picard step), ``NonlinearSolverOptions::anderson`` with a
+positive ``depth`` replaces the ``SNES`` type by type-II Anderson mixing of
+the plain steps :math:`x - \beta F(x)` over the last ``depth`` differences,
+in the least-squares norm of diagonal ``weights``. Its step check
+``admissible`` sees each mixed iterate before the residual is evaluated
+there and may reject it, which puts the plain step in its place
+(:cpp:member:`declib::NonlinearSolveResult::rejected_steps` counts them):
+a map whose outputs stay in a domain (positive densities, an entropy bound)
+is never evaluated outside it. ``delay`` runs plain steps first, and
+``finish_with_update`` returns the plain step of the last iterate, an output
+of the map. PETSc's ``SNESANDERSON`` has no such hook (it uses no line
+search, and ``SNESSetUpdate`` cannot change its iterate), so the iteration
+runs on a ``SNESSHELL``: the convergence test and ``-snes_monitor`` apply,
+``-snes_type`` does not, and no Jacobian is built.
+
+.. code-block:: cpp
+
+   NonlinearSolverOptions o{.rtol = 1e-10, .max_it = 200};
+   o.anderson = {.depth = 3, .delay = 2, .finish_with_update = true, .weights = w,
+                 .admissible = [&](const MultiForm& x) { return in_bounds(x); }};
+   NonlinearSolver solver(PETSC_COMM_WORLD, o);
+
 Examples
 ~~~~~~~~
 

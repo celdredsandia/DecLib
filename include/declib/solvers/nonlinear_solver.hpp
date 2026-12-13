@@ -286,6 +286,51 @@ private:
     bool single_ = false;
 };
 
+/**
+ * @brief The safeguarded Anderson iteration of NonlinearSolver (NonlinearSolverOptions::anderson).
+ *
+ * For a residual \f$F(x) = x - G(x)\f$ of a fixed-point map \f$G\f$ (any
+ * residual works, the plain step being \f$x - \beta F(x)\f$), the type-II
+ * Anderson step over the last @ref depth differences
+ * \f$\Delta F_j = F_{j+1} - F_j\f$, \f$\Delta x_j = x_{j+1} - x_j\f$ is
+ * \f[
+ *   x_{k+1} = x_k - \beta F_k - \sum_j \gamma_j (\Delta x_j - \beta \Delta F_j),
+ *   \qquad \gamma = \arg\min \Big\| F_k - \sum_j \gamma_j \Delta F_j \Big\|_w ,
+ * \f]
+ * with the least-squares problem solved by modified Gram–Schmidt on the
+ * differences, newest first, dropping a nearly dependent (older) column
+ * (relative tolerance \f$10^{-10}\f$). The step check @ref admissible sees
+ * each mixed iterate before the residual is evaluated there; a rejected
+ * mix is replaced by the plain step \f$x_k - \beta F_k\f$
+ * (NonlinearSolveResult::rejected_steps counts them), so that a map whose
+ * outputs stay in a domain (bounds, positivity) is never evaluated outside
+ * it. PETSc's `SNESANDERSON` offers no such hook: neither line-search
+ * checks nor `SNESSetUpdate` reach its mixed iterate.
+ *
+ * Convergence is the `SNES` convergence test (tolerances, or one set with
+ * `SNESSetConvergenceTest()`) on the residual norm and the step length;
+ * the iteration runs on a `SNESSHELL`, so `-snes_monitor` works and
+ * `-snes_type` does not apply.
+ */
+struct AndersonOptions {
+    int depth = 0;   ///< Differences kept (\f$m\f$); 0 leaves the `SNES` to PETSc (Newton by default).
+    Real damping = 1; ///< \f$\beta\f$.
+    int delay = 0;   ///< Plain steps before the first mix.
+    /**
+     * @brief End with a plain step: on convergence the solution is
+     *        \f$x_k - \beta F_k\f$ of the last iterate, not the iterate itself.
+     *
+     * For maps whose outputs carry properties their inputs need not have
+     * (a limited sweep conserves and keeps bounds for any input), so the
+     * result is always an output.
+     */
+    bool finish_with_update = false;
+    /// @brief Diagonal weights \f$w\f$ of the least-squares norm, read at every step (null: Euclidean).
+    std::shared_ptr<const MultiForm> weights;
+    /// @brief The step check: false rejects a mixed iterate (null: every mix is kept).
+    std::function<bool(const MultiForm& x)> admissible;
+};
+
 /// @brief Options of a NonlinearSolver.
 struct NonlinearSolverOptions {
     std::string prefix;                 ///< Options prefix of the `SNES` (its `KSP` and `-<prefix>declib_mat_type` share it).
@@ -298,6 +343,7 @@ struct NonlinearSolverOptions {
     bool essential_conditions = true;   ///< Impose the essential conditions of the domain spaces.
     std::string mat_type;               ///< Matrix type, as LinearSolverOptions::mat_type.
     std::vector<std::vector<std::string>> field_splits; ///< Component groups of the field splits, as LinearSolverOptions::field_splits.
+    AndersonOptions anderson;           ///< With a positive depth, the safeguarded Anderson iteration instead of the `SNES` type.
 };
 
 /// @brief What a nonlinear solve did.
@@ -307,6 +353,7 @@ struct NonlinearSolveResult {
     PetscInt iterations = 0;        ///< Newton (or Picard) iterations.
     PetscInt linear_iterations = 0; ///< Krylov iterations over all of them.
     Real residual_norm = 0;         ///< Final residual norm.
+    PetscInt rejected_steps = 0;    ///< Anderson mixes that the step check rejected (AndersonOptions::admissible).
 };
 
 /**
@@ -369,6 +416,7 @@ public:
     void evaluate_residual(Vec x, Vec f);
     void evaluate_jacobian(Vec x, Mat A, Mat P);
     void before_linear_solve(KSP ksp);
+    void anderson(Vec x);
     /// @endcond
 
 private:
@@ -395,6 +443,7 @@ private:
     bool has_essential_ = false;
     bool has_natural_ = false; // a domain component declares natural values (set_natural_values())
     bool fd_ = false;
+    PetscInt rejected_ = 0; // Anderson mixes rejected by the step check in the last solve
     IS essential_ = nullptr;
 };
 
