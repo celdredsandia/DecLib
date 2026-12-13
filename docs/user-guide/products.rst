@@ -4076,6 +4076,19 @@ functions; on :math:`n`-forms they do not, since those act on densities.
 The arithmetic operators ``*`` and ``/`` of forms and expressions stay
 pointwise: a value-wise product is always written as one.
 
+A function that is not built in is given as Kokkos-callable functors,
+``PointwiseMap::on_values(space, f, df, name)`` in C++: the node's
+derivative is exact. With the second derivative,
+``on_values(space, f, df, d2f, name)``, the node's derivative is again a
+value-wise map, so composed operators differentiate it twice (the
+Jacobian of a gradient, as for an energy whose gradient is taken by the
+reverse sweep). A cold curve interpolated from a table, for example:
+
+.. code-block:: cpp
+
+   struct Cold { /* table */ KOKKOS_FUNCTION Real operator()(Real rho) const; };
+   auto e_cold = PointwiseMap::on_values(V, Cold{0}, Cold{1}, Cold{2}, "cold energy");
+
 .. code-block:: cpp
 
    // Edge weights |star| C / T from a temperature averaged to the edges.
