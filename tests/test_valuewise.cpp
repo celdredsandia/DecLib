@@ -323,6 +323,34 @@ TEST(Valuewise, DerivativeGraphs)
     (void)V2;
 }
 
+TEST(Valuewise, CustomFunctorsWithTheirDerivatives)
+{
+    // f(x) = x^3 as Kokkos functors, against the built-in power; with f'' the tangent graph is again
+    // differentiable exactly, without it the derivative's own derivative is unknown.
+    const auto M = grid(3);
+    const auto V1 = M->space(1, Orientation::Straight);
+    const auto f = KOKKOS_LAMBDA(Scalar x) { return x * x * x; };
+    const auto df = KOKKOS_LAMBDA(Scalar x) { return 3 * x * x; };
+    const auto d2f = KOKKOS_LAMBDA(Scalar x) { return 6 * x; };
+    const auto cube = PointwiseMap::on_values(V1, f, df, d2f, "cube");
+    const auto cube1 = PointwiseMap::on_values(V1, f, df, "cube");
+    EXPECT_TRUE(cube->is_on_values());
+    ASSERT_TRUE(cube->derivative_map());
+    EXPECT_FALSE(cube1->derivative_map());
+    const Expr u = Expr::argument(V1, "u");
+    const Form x = test::random_form(V1);
+    const auto G = ComposedOperator::create({(*cube)(u), valuewise::pow(u, 3.0)}, {u});
+    MultiForm y(G->ranges());
+    G->apply({&x}, y.pointers());
+    EXPECT_LT(rel_diff(y[0], y[1]), 1e-14);
+    test::check_nonlinear_contract(*cube, x, "cube");
+    check_sweeps({(*cube)(u)}, {u}, "cube");
+    const Expr du = Expr::argument(V1, "du");
+    check_sweeps({tangent((*cube)(u), {{u, du}})}, {u, du}, "cube tangent");
+    EXPECT_TRUE(ComposedOperator::create({tangent((*cube)(u), {{u, du}})}, {u, du})->has_exact_jacobian());
+    EXPECT_FALSE(ComposedOperator::create({tangent((*cube1)(u), {{u, du}})}, {u, du})->has_exact_jacobian());
+}
+
 TEST(Valuewise, ErrorsNameTheTypes)
 {
     const auto M = grid(2);
