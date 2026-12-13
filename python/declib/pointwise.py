@@ -140,6 +140,33 @@ class PointwiseMap(NonlinearOperator):
         out._f = out._df = None
         return out
 
+    @classmethod
+    def on_values(cls, space: FormSpace, f: str) -> PointwiseMap:
+        """The built-in function ``f`` of the values of a form of any degree: :math:`F(x)_i = f(x_i)`.
+
+        No cell measures and no degree check; see :cpp:func:`declib::PointwiseMap::on_values` and
+        :mod:`declib.valuewise`.
+        """
+        out = cls.__new__(cls)
+        out.domain = out.range = space
+        out._impl = _core.PointwiseMap.on_values(space._impl, f)
+        out._f = out._df = None
+        return out
+
+    @classmethod
+    def power_on_values(cls, space: FormSpace, p: float) -> PointwiseMap:
+        """:math:`x_i \\mapsto x_i^p` on the values of a form of any degree."""
+        out = cls.__new__(cls)
+        out.domain = out.range = space
+        out._impl = _core.PointwiseMap.power_on_values(space._impl, float(p))
+        out._f = out._df = None
+        return out
+
+    @property
+    def is_on_values(self) -> bool:
+        """True for a value-wise map (:meth:`on_values`, :meth:`power_on_values`)."""
+        return self._impl is not None and self._impl.is_on_values()
+
     @property
     def name(self) -> str:
         """Name used in error messages."""
@@ -205,6 +232,22 @@ class PointwiseBinaryMap:
     def __init__(self, space: FormSpace, op: str):
         self.space = space
         self._impl = _core.PointwiseBinaryMap(space._impl, op)
+
+    @classmethod
+    def on_values(cls, space: FormSpace, op: str) -> PointwiseBinaryMap:
+        """The built-in operation ``op`` of the values of forms of any degree: :math:`z_i = g(x_i, y_i)`.
+
+        See :cpp:func:`declib::PointwiseBinaryMap::on_values` and :mod:`declib.valuewise`.
+        """
+        out = cls.__new__(cls)
+        out.space = space
+        out._impl = _core.PointwiseBinaryMap.on_values(space._impl, op)
+        return out
+
+    @property
+    def is_on_values(self) -> bool:
+        """True for a value-wise operation (:meth:`on_values`)."""
+        return self._impl.is_on_values()
 
     @property
     def name(self) -> str:

@@ -251,6 +251,12 @@ Implemented and tested on CPU (OpenMP backend):
   hyperbolic functions, `abs`, `atan2`, `min`, `max` and user Kokkos
   functors (`PointwiseMap`, `PointwiseBinaryMap`, `declib::pointwise`), with
   exact diagonal Jacobians.
+- Value-wise operations on forms of any degree (`declib::valuewise`,
+  `PointwiseMap::on_values`): the same functions of the coefficients, for
+  schemes that weight cochains one value at a time, fused and
+  differentiated in graphs like pointwise ones; `layout_identity` between
+  spaces of one layout and the transposes of bilinear operators in one
+  argument (`transpose_left`, `transpose_right`) as graph nodes.
 - Composed operators (`Expr`, `ComposedOperator`): any expression of
   linear, bilinear and nonlinear operators, linear combinations and
   pointwise operations, with its structure found from the graph (linear,

@@ -267,6 +267,20 @@ struct KSPOptions {
 [[nodiscard]] OpPtr identity(SpacePtr space);
 
 /**
+ * @brief The identity of coefficients from @p from to @p to, two spaces
+ *        with the same layout: \f$y_i = x_i\f$.
+ *
+ * Identifies the values of two spaces that number their cells alike, such
+ * as the dual faces and the primal edges of a staggered grid whose dual
+ * complex is the cell-centred one (Yee), so that a scheme that pairs them
+ * one to one can be written as a graph (Expr). Not a map of the
+ * represented fields. Its transpose is layout_identity(to, from), and it
+ * assembles to the identity matrix.
+ * @throws TypeError if the global or the local sizes differ.
+ */
+[[nodiscard]] OpPtr layout_identity(SpacePtr from, SpacePtr to);
+
+/**
  * @brief The diagonal operator \f$y_i = d_i x_i\f$ on the space of @p d.
  *
  * Holds @p d (pass a copy() to keep using the form). Its own transpose,

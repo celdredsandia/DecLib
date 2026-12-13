@@ -752,6 +752,24 @@ machines with fewer cores.
    following later changes of :math:`x`, partial derivatives of every binary
    operation against central differences); ``diagonal()``; and type errors
    for other degrees, boundary spaces and mismatched types.
+``test_valuewise.cpp``
+   Value-wise maps: every function and operation against the scalar
+   function of the coefficients on every degree 0–n, 1D–3D, both
+   orientations, agreeing with the pointwise maps on 0-forms; the nonlinear
+   operator contract of the maps and the partial derivatives of binary
+   ones; fused chains on 1- and 2-forms against unfused ones (values,
+   Jacobian blocks, multi-operator contract), bilinear structure of
+   products, linear chains of those degrees left unfused; n-form
+   expressions mixing pointwise and value-wise chains; tangent and
+   adjoint graphs (and tangents of tangents) of every function against
+   the composed sweeps, with Taylor tests; type errors. The layout
+   identity between dual faces and primal edges (exact copy, linear
+   contract both ways, as a node, mismatched layouts refused). Bilinear
+   transposes of a wedge in either argument (the coefficient identity
+   :math:`\langle T(b, w), a\rangle = \langle w, B(a, b)\rangle`, the contract of their
+   fixed-argument operators, :math:`L(x)^T D L(x) a` as a graph with its
+   tangent and adjoint graphs) and the refusal of an operator that is not
+   linear in the transposed argument.
 ``test_composed.cpp``
    Operator expressions and composed operators: application against the
    hand composition; the structure analysis (constant, linear, affine,
@@ -1275,6 +1293,11 @@ affine one as a linear problem.
 ``Form`` arithmetic operators, Jacobians (Taylor test, central differences
 for binary operations), Python callables evaluated on the host,
 ``diagonal`` and the type errors through the Python interface.
+
+``python/tests/test_valuewise.py`` checks the value-wise functions on every
+degree, value-wise maps and their Jacobians, graphs of value-wise nodes
+(with floats and forms mixed in), ``layout_identity`` and
+``transpose_left``/``transpose_right`` through the Python interface.
 
 ``python/tests/test_material.py`` checks the material star, the weighted
 operators and coefficients read from checkpoints through the Python

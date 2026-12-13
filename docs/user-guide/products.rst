@@ -4044,6 +4044,67 @@ scalar are pointwise.
    # A Python function, evaluated on the host with NumPy (slow):
    cube = dl.PointwiseMap(V, lambda s: s**3, lambda s: 3 * s**2)
 
+Value-wise operations
+---------------------
+
+Some schemes weight their cochains one coefficient at a time on forms of
+other degrees: a temperature averaged to the edges divides the edge values
+of a flux, a conductivity per face multiplies the face values of a force, a
+mask switches off the edges on a wall. A coefficient of a :math:`k`-form
+for :math:`0 < k < n` is an integral over a :math:`k`-cell, not a point
+value, so such an operation is not a function of the represented field. It
+is still an operator on cochains, and as one it belongs in a graph
+(:ref:`composed operators <composed-operators>`) with its derivative.
+Value-wise operations provide it:
+
+.. math::
+
+   F(x)_i = f(x_i), \qquad z_i = g(x_i, y_i),
+
+on forms of any degree, on the domain or on a boundary, with no cell
+measures. They are :cpp:func:`declib::PointwiseMap::on_values`,
+:cpp:func:`declib::PointwiseMap::power_on_values` and
+:cpp:func:`declib::PointwiseBinaryMap::on_values`, the same built-in
+functions, kernels, Jacobians and conventions as the pointwise maps above,
+and the functions of ``declib::valuewise`` (Python
+:mod:`declib.valuewise`) on forms and on expressions: ``exp``, ``log``,
+``sqrt``, the trigonometric and hyperbolic functions, ``abs``,
+``pow(x, p)``, ``pow(x, y)``, ``multiply``, ``divide`` (also ``divide(c,
+x)``), ``atan2``, ``min``, ``max`` (also with a constant), ``plus(x, c)``
+and ``constant(space, c)``. On 0-forms they agree with the pointwise
+functions; on :math:`n`-forms they do not, since those act on densities.
+The arithmetic operators ``*`` and ``/`` of forms and expressions stay
+pointwise: a value-wise product is always written as one.
+
+.. code-block:: cpp
+
+   // Edge weights |star| C / T from a temperature averaged to the edges.
+   const Expr Tbar = (*wedge)(T, Expr::constant(valuewise::constant(V1, 1)));
+   const Expr k = valuewise::divide(Expr::constant(star_weights), valuewise::abs(Tbar));
+   const Expr flux = valuewise::multiply(k, (*d0)(a));
+
+.. code-block:: python
+
+   from declib import valuewise as vw
+   k = vw.divide(star_weights, vw.abs(Tbar))
+   flux = vw.multiply(k, d0(a))
+
+Two operators complete such schemes. :cpp:func:`declib::layout_identity`
+(Python :func:`declib.layout_identity`) maps the coefficients of one space
+to another space with the same layout, :math:`y_i = x_i`: the dual faces
+and the primal edges of a straight-on-primal grid, for example, which a
+scheme may pair one to one. It is not a map of fields; it refuses spaces
+whose global or local sizes differ. :cpp:func:`declib::transpose_left` and
+:cpp:func:`declib::transpose_right` give the transpose of a bilinear
+operator in one argument as a bilinear operator,
+:math:`T(b, w) = B(\cdot, b)^T w`, so that a graph can apply the transpose
+of an operator that depends on the state, as in the symmetric form
+:math:`L(x)^T W L(x)\, a` of a dissipative bracket. When :math:`B` is
+bilinear, so is :math:`T`, with exact partial derivatives; graphs
+differentiate it like any other bilinear node.
+
+.. _composed-operators:
+
 Composed operators
 ------------------
 
@@ -4068,6 +4129,8 @@ node instead of computing a form:
      - linear combinations (any degree)
    * - ``x * y``, ``x / y``, ``x + 1.0``, ``pointwise::exp(x)``, ``pow(x, p)``
      - pointwise operations (0-forms and :math:`n`-forms only)
+   * - ``valuewise::multiply(x, y)``, ``valuewise::exp(x)``, ...
+     - value-wise operations (any degree; see above)
 
 Spaces are checked when a node is built, which throws ``TypeError`` for a
 mismatch, so a composed operator that exists is well typed. Using the same
@@ -4216,7 +4279,11 @@ difference are one pass over the values, and its Jacobian a diagonal
 operator computed in one pass by forward-mode differentiation of the chain.
 A chain of linear combinations only runs on the coefficients, so it needs
 no cell measures and fuses on every geometry (an annulus too, where the
-diagonal Hodge star that gives pointwise values is refused). A value read twice, an output, or a node with its own linearization rule
+diagonal Hodge star that gives pointwise values is refused). Chains of
+value-wise operations fuse the same way on forms of any degree, with the
+linear combinations between them; a chain holds pointwise or value-wise
+operations, not both, and on :math:`n`-forms an expression that mixes them
+runs as consecutive chains. A value read twice, an output, or a node with its own linearization rule
 ends a chain, so the shared node and the rules keep their meaning;
 :cpp:func:`declib::ComposedOperator::num_nodes` counts the nodes evaluated.
 Intermediate forms are taken from a pool and returned as soon as their last

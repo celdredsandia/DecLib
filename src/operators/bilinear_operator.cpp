@@ -140,4 +140,88 @@ MultiOpPtr BilinearOperator::approximate_jacobian(const Form& a, const Form& b) 
 
 std::string BilinearOperator::name() const { return "BilinearOperator"; }
 
+namespace {
+
+// T(p, w) = B(., p)^T w (first) or B(p, .)^T w (second).
+class TransposedBilinear final : public BilinearOperator {
+public:
+    TransposedBilinear(BilinearPtr B, bool first) : B_(std::move(B)), first_(first) {}
+    const SpacePtr& left() const noexcept override { return first_ ? B_->right() : B_->left(); }
+    const SpacePtr& right() const noexcept override { return B_->range(); }
+    const SpacePtr& range() const noexcept override { return first_ ? B_->left() : B_->right(); }
+    void apply(const Form& p, const Form& w, Form& out) const override { fixed(p)->apply_transpose(w, out); }
+    OpPtr fix_left(const Form& p) const override { return transpose(fixed(p)); }
+    OpPtr fix_right(const Form& w) const override;
+    bool is_linear_in_left() const noexcept override
+    {
+        return first_ ? B_->is_linear_in_right() : B_->is_linear_in_left();
+    }
+    bool is_linear_in_right() const noexcept override { return true; }
+    std::string name() const override { return B_->name() + (first_ ? "^T(left)" : "^T(right)"); }
+
+    // The operator whose transpose T(p, .) is.
+    OpPtr fixed(const Form& p) const { return first_ ? B_->fix_right(p) : B_->fix_left(p); }
+    // The operator z -> B(z, .) (first) or B(., z) (second), whose transpose
+    // applied to w is the transpose of p -> T(p, w) at z.
+    OpPtr other(const Form& z) const { return first_ ? B_->fix_left(z) : B_->fix_right(z); }
+    const BilinearPtr& base() const noexcept { return B_; }
+    bool first() const noexcept { return first_; }
+
+private:
+    BilinearPtr B_;
+    bool first_;
+};
+
+// p -> T(p, w), w held by reference.
+class TransposedFixedWeight final : public LinearOperator {
+public:
+    TransposedFixedWeight(std::shared_ptr<const TransposedBilinear> T, const Form& w) : T_(std::move(T)), w_(&w)
+    {
+        if (!w.space().same_type_as(*T_->right()))
+            throw TypeError(T_->name() + ": fixed argument is a " + to_string(w.type()) + ", expected a " +
+                            to_string(T_->right()->type()));
+    }
+    const SpacePtr& domain() const noexcept override { return T_->left(); }
+    const SpacePtr& range() const noexcept override { return T_->range(); }
+    void apply(const Form& p, Form& y) const override { T_->apply(p, *w_, y); }
+    void apply_transpose(const Form& z, Form& x) const override
+    {
+        if (!T_->is_linear_in_left())
+            throw TypeError(T_->name() + "::fix_right: not linear in the first argument, no transpose");
+        T_->other(z)->apply_transpose(*w_, x);
+    }
+    std::string name() const override { return T_->name() + "(., fixed)"; }
+
+protected:
+    PetscObjectState cache_key() const override { return w_->state(); }
+
+private:
+    std::shared_ptr<const TransposedBilinear> T_;
+    const Form* w_;
+};
+
+OpPtr TransposedBilinear::fix_right(const Form& w) const
+{
+    return std::make_shared<const TransposedFixedWeight>(
+        std::static_pointer_cast<const TransposedBilinear>(shared_from_this()), w);
+}
+
+} // namespace
+
+BilinearPtr transpose_left(BilinearPtr B)
+{
+    if (!B) throw Error("transpose_left: null operator");
+    if (!B->is_linear_in_left())
+        throw TypeError("transpose_left: " + B->name() + " is not linear in its first argument");
+    return std::make_shared<const TransposedBilinear>(std::move(B), true);
+}
+
+BilinearPtr transpose_right(BilinearPtr B)
+{
+    if (!B) throw Error("transpose_right: null operator");
+    if (!B->is_linear_in_right())
+        throw TypeError("transpose_right: " + B->name() + " is not linear in its second argument");
+    return std::make_shared<const TransposedBilinear>(std::move(B), false);
+}
+
 } // namespace declib

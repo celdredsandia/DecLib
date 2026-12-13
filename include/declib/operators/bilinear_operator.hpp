@@ -169,4 +169,29 @@ public:
 /// @brief Shared pointer to an immutable BilinearOperator.
 using BilinearPtr = std::shared_ptr<const BilinearOperator>;
 
+/**
+ * @brief The transpose of @p B in its first argument: the operator
+ *        \f$T(b, w) = B(\cdot, b)^T w\f$, \f$V \times W \to U\f$ for
+ *        \f$B : U \times V \to W\f$.
+ *
+ * The adjoint of \f$a \mapsto B(a, b)\f$ applied to @p w, as an operator
+ * of both: in an expression graph (Expr) it is the node that applies the
+ * transpose of an operator that depends on the state, as in
+ * \f$L(x)^T W L(x) a\f$. Linear in \f$w\f$; linear in \f$b\f$ when
+ * @p B is bilinear, and then fix_left() and fix_right() are exact (the
+ * latter's transpose is \f$z \mapsto B(z, \cdot)^T w\f$). Coefficient
+ * vectors, as LinearOperator::apply_transpose().
+ * @throws TypeError if @p B is not linear in its first argument.
+ */
+[[nodiscard]] BilinearPtr transpose_left(BilinearPtr B);
+
+/**
+ * @brief The transpose of @p B in its second argument:
+ *        \f$T(a, w) = B(a, \cdot)^T w\f$, \f$U \times W \to V\f$.
+ *
+ * As transpose_left() with the arguments exchanged.
+ * @throws TypeError if @p B is not linear in its second argument.
+ */
+[[nodiscard]] BilinearPtr transpose_right(BilinearPtr B);
+
 } // namespace declib
