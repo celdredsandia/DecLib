@@ -1169,20 +1169,20 @@ public:
      *
      * Derivatives: exact in \f$w\f$, \f$\beta\f$ (and the weight
      * \f$y\f$ of the transposes); in \f$\omega\f$ the derivative of the
-     * weights (forward-mode, on pencil stencils), exact for the
-     * differentiable rules and of the active branch for the
-     * piecewise-smooth ones, none with an epsilon of
-     * EpsilonScale::DomainMean or on block stencils; in \f$s\f$ on pencils
-     * zero, the derivative of the active branch, with the sign switch, and
-     * with a smooth switch the exact derivative
+     * weights (forward-mode, on pencil, block, directional and sector
+     * stencils), exact for the differentiable rules and of the active
+     * branch for the piecewise-smooth ones, none with an epsilon of
+     * EpsilonScale::DomainMean; in \f$s\f$ zero, the derivative of the
+     * active branch, with the sign switch, and with a smooth switch on
+     * pencils the exact derivative
      * \f$\sum_r c_r(w)\, \theta'(u_r)\, (\lambda^L_r - \lambda^R_r)\cdot\beta_r\,
      * \partial_s u_r\f$ over the targets \f$r\f$ of the product correction
      * (\f$c_r\f$ the velocity coefficient of target \f$r\f$, \f$u_r\f$ its
      * side velocity, \f$\lambda^{L,R}_r\f$ the weights of the two sides), none
-     * on block stencils. Linearization::Approximate drops the
-     * derivatives in \f$s\f$ and \f$\omega\f$ (Picard). Second
-     * derivatives: every pair but \f$(\omega, \omega)\f$, and under a
-     * smooth switch but \f$(s, s)\f$ and \f$(s, \omega)\f$.
+     * with a smooth switch on block stencils. Linearization::Approximate drops
+     * the derivatives in \f$s\f$ and \f$\omega\f$ (Picard). Second
+     * derivatives: every pair whose first derivatives exist (the second
+     * derivative of the weights in \f$(\omega, \omega)\f$).
      *
      * frozen_apply() of linearization(), of approximate_jacobian_left() with
      * the sign switch and of their pairing adjoints lowers to these nodes, so
@@ -1314,8 +1314,8 @@ public:
     ///        @throws TypeError if has_exact_jacobian_left() is false.
     [[nodiscard]] OpPtr exact_jacobian_left(const Form& X, const Form& alpha) const override;
     /**
-     * @brief True where has_exact_jacobian_left() is, and for upwind-biased extrusion schemes on pencil
-     *        stencils with the UpwindSwitch::Sign switch, without a face bound, reference state or mixing
+     * @brief True where has_exact_jacobian_left() is, and for upwind-biased extrusion schemes on any
+     *        stencil with the UpwindSwitch::Sign switch, without a face bound, reference state or mixing
      *        ratio: the upwind side is then constant away from \f$u = 0\f$ on each face, the reconstructed
      *        face values do not depend on \f$X\f$ there, and approximate_jacobian_left() is the derivative of
      *        the active branch.
@@ -1330,7 +1330,7 @@ public:
      *        needs: \f$i_X \alpha = E(X, \alpha; X, \alpha)\f$ (frozen_extrusion()), so the second
      *        derivatives of the interior product are sums of those of \f$E\f$.
      *
-     * In \f$(\alpha, \alpha)\f$ they need the second derivative of the weights (pencil stencils, a rule
+     * In \f$(\alpha, \alpha)\f$ they need the second derivative of the weights (a rule
      * differentiable in the form or piecewise smooth, no epsilon of EpsilonScale::DomainMean); in pairs with
      * \f$X\f$, the derivative in the upwind side (the sign switch, piecewise constant, or a smooth switch on
      * pencils). Never with a face bound, reference state or mixing ratio.

@@ -504,3 +504,35 @@ def test_second_derivatives_of_the_weights():
     L = dl.LieDerivative(X, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=fixed(5)))
     assert L.has_second_derivative
     assert L.differentiability(2) == Q.EXACT
+
+
+@pytest.mark.parametrize("stencil", [dl.ExtrusionStencil.BLOCK, dl.ExtrusionStencil.DIRECTIONAL])
+def test_weight_derivatives_on_block_stencils(stencil):
+    # Block and directional candidates: the second derivative of the weights in (alpha, alpha) against the
+    # first derivative of the active branch, its second-order adjoint, and the declared qualities. (Jiang-Shu
+    # weights: the Z weights' tau has kinks that steps can straddle.)
+    recon = dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.FIXED,
+                                     fixed_epsilon=1e-2)
+    s = dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon, stencil=stencil)
+    M = manifold(2, 12, stencil_width=s.stencil_width)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    ip = dl.InteriorProduct(XS, V, s)
+    assert ip.differentiability(1, 2) == Q.PIECEWISE  # the sign switch
+    assert all(ip.has_second_derivative(a, b) for a in (0, 1) for b in (0, 1))
+    X, a = positive_form(XS, 1), smooth_form(V, 2)
+    v, u, w = random_form(V, 3), random_form(V, 4), random_form(ip.range, 5)
+    y = ip.apply_second_derivative(1, 1, X, a, v, u)
+    rem = []
+    for h in (1e-3, 2.5e-4, 6.25e-5):
+        p = a.copy()
+        p.vec.axpy(h, v.vec)
+        d = ip.piecewise_jacobian_right(X, p)(u)
+        d -= ip.piecewise_jacobian_right(X, a)(u)
+        d.vec.axpy(-h, y.vec)
+        rem.append(d.norm("max"))
+    assert rem[1] < rem[0] / 12 and rem[2] < rem[1] / 12
+    z = ip.apply_second_derivative_transpose(1, 1, X, a, v, w)
+    assert abs(y.vec.dot(w.vec) - z.vec.dot(u.vec)) < 1e-11 * (1 + y.norm("max") * w.norm("max"))
+    assert ip.differentiability(1) == Q.EXACT and ip.differentiability(0) == Q.PIECEWISE
+    e = dl.Expr.argument(V, "alpha")
+    assert dl.ComposedOperator(ip(dl.Expr.parameter(X), e), [e]).derivative_quality(2) == Q.EXACT

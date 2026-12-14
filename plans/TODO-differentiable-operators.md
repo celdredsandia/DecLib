@@ -109,7 +109,20 @@ vector field or form with exterior values, until step 4 makes exterior
 values inputs), while `(alpha, alpha)` is the Hessian with the exterior
 values as data; and the weight derivatives in `omega` on block,
 directional and sector stencils (first and second) are a separate pull
-request after this one. Steps 3c on blocks, 3d and 4-6 are left.
+request after this one.
+
+3c on blocks is done: the block, directional and sector weights are
+functions of a few inputs (indicators, quadratic forms of the candidates'
+coefficients; slopes and the density of the cell, linear), so the kernel
+differentiates them by forward mode over forward mode in those inputs and
+chains to the densities through the inputs' gradients and Hessians (the
+Barth-Jespersen block limiter through its factor at the active vertex).
+The node's derivative in `omega` and every second derivative run on all
+stencils; with the sign switch the side is piecewise constant on blocks too
+(`piecewise_jacobian_left()` of the interior product and the node's
+derivative in `s`). Left: the derivative in `s` of a smooth switch on
+blocks (the block correction reads the switch at the face only). Steps 3d
+and 4-6 are left.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -754,7 +767,7 @@ Steps 2 to 5 are independent of each other.
    `frozen_apply` coefficients through it (3a, done); the complete, matrix-free
    velocity derivative (interior product, `TriskQ`, `MassFluxRatio`; 3b, done); the
    second-order dual type and second derivatives of the weights (3c, done on
-   pencils; blocks next); the
+   every stencil); the
    active-branch derivatives of face bounds, mixing ratios and limiters
    with a reference.
 4. **Boundary data and essential data as inputs.** Data parts of tangents

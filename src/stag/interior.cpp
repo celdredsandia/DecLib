@@ -2825,6 +2825,105 @@ KOKKOS_INLINE_FUNCTION void block_quad_gradient(const Scalar* H, const Scalar* c
     }
 }
 
+// a^T (H + H^T) b for coefficient vectors a, b of length m.
+KOKKOS_INLINE_FUNCTION Scalar block_quad_form(const Scalar* H, const Scalar* a, const Scalar* b, int m)
+{
+    Scalar s = 0;
+    for (int i = 0; i < m; ++i)
+        for (int j = 0; j < m; ++j) s += a[i] * (H[i * m + j] + H[j * m + i]) * b[j];
+    return s;
+}
+
+// The weight derivatives of the block reconstructions (IxGrid::derivative 2
+// to 6, the pencils' recon_weight_derivative(), recon_weight_second_derivative()
+// and recon_hessian()). The face density and its derivatives along the
+// product axes (the outputs phi: 0 the face, 1 + t the axis t) are sums
+// sum_l W_l(x(v)) Q_l(v) of candidates Q_l linear in the densities v,
+// weighted by functions W_l of a few inputs x (indicators: quadratic forms
+// of linear maps of v; slopes and densities: linear in v). With fields
+// z = v (0), w (the contracted form, 1) and o (the direction, 2):
+// - cand(l, z, out): the values Q_l(z) of candidate l for each output,
+//   times the outputs' weights (wf, wd);
+// - spread(l, s): adds s times the weights of candidate l to the outputs;
+// - gdot(i, z): grad x_i . z;
+// - sgrad(i, c): adds c[phi] grad x_i to output phi;
+// - shess(i, z, c): adds c[phi] (Hess x_i) z to output phi;
+// - hbil(i, z1, z2): z1^T (Hess x_i) z2;
+// - weights(x, W): the weights of the nl candidates at the inputs x.
+// The weights are differentiated by forward mode over forward mode in the
+// inputs (BlockDual2: the inner part along o, or w for mode 3), chained to
+// v through the gradients and Hessians of the inputs:
+// - 2: out = sum_l Q_l(w) grad W_l;
+// - 3: out = sum_l (grad W_l . w) (weights of Q_l);
+// - 4: out = sum_l Q_l(w) (Hess W_l) o;
+// - 5: out = sum_l (o^T (Hess W_l) w) (weights of Q_l);
+// - 6: out = (Hess f) o of the face density f = sum_l W_l Q_l(v):
+//   sum_l [Q_l(v) (Hess W_l) o + Q_l(o) grad W_l + (grad W_l . o) (weights of Q_l)].
+// with grad W_l = sum_i dW_l/dx_i grad x_i and
+// (Hess W_l) o = sum_ij d2W_l/dx_i dx_j (grad x_j . o) grad x_i + sum_i dW_l/dx_i (Hess x_i) o.
+using BlockDual2 = Dual2<block_dual_n>;
+inline constexpr int block_cand_max = 15;
+
+template <class Cand, class Spread, class Dot, class Grad, class Hess, class Bil, class Weights>
+KOKKOS_INLINE_FUNCTION void block_weight_modes(const IxGrid& g, int nphi, int nl, int ni, const Scalar* x, Cand&& cand,
+                                               Spread&& spread, Dot&& gdot, Grad&& sgrad, Hess&& shess, Bil&& hbil,
+                                               Weights&& weights)
+{
+    const int mode = g.derivative;
+    const int dirf = mode >= 4 ? 2 : (mode == 3 ? 1 : -1);
+    BlockDual2 xi[block_dual_n];
+    for (int i = 0; i < ni; ++i) {
+        Dual<1> y(x[i]);
+        if (dirf >= 0) y.d[0] = gdot(i, dirf);
+        xi[i] = BlockDual2::input(y, i);
+    }
+    BlockDual2 W[block_cand_max];
+    weights(xi, W);
+    if (mode == 3) {
+        for (int l = 0; l < nl; ++l) spread(l, W[l].v.d[0]);
+        return;
+    }
+    if (mode == 5) {
+        Scalar gw[block_dual_n], hb[block_dual_n];
+        for (int i = 0; i < ni; ++i) {
+            gw[i] = gdot(i, 1);
+            hb[i] = hbil(i, 2, 1);
+        }
+        for (int l = 0; l < nl; ++l) {
+            Scalar s = 0;
+            for (int i = 0; i < ni; ++i) s += W[l].d[i].d[0] * gw[i] + W[l].d[i].v * hb[i];
+            spread(l, s);
+        }
+        return;
+    }
+    // Modes 2, 4 and 6: the gradients (and Hessians along o) of the inputs,
+    // weighted per output.
+    const int cf = mode == 6 ? 0 : 1;
+    Scalar cq[block_cand_max][3] = {}, co[block_cand_max][3] = {};
+    for (int l = 0; l < nl; ++l) {
+        cand(l, cf, cq[l]);
+        if (mode == 6) cand(l, 2, co[l]);
+    }
+    for (int i = 0; i < ni; ++i) {
+        Scalar G[3] = {0, 0, 0}, H[3] = {0, 0, 0};
+        for (int l = 0; l < nl; ++l)
+            for (int ph = 0; ph < nphi; ++ph) {
+                const Scalar d1 = W[l].d[i].v;
+                if (mode == 2) {
+                    G[ph] += cq[l][ph] * d1;
+                    continue;
+                }
+                G[ph] += cq[l][ph] * W[l].d[i].d[0];
+                H[ph] += cq[l][ph] * d1;
+                if (mode == 6) G[ph] += co[l][ph] * d1;
+            }
+        sgrad(i, G);
+        if (mode != 2) shess(i, 2, H);
+    }
+    if (mode == 6)
+        for (int l = 0; l < nl; ++l) spread(l, W[l].v.d[0]);
+}
+
 // The limited linear reconstruction on the 3^n block (ReconLimited on
 // ExtrusionStencil::Block): the linear polynomial p(x) = v_C + G . x in the
 // index coordinates centred at the cell C at jC, exact on C and fitted in
@@ -2940,7 +3039,8 @@ KOKKOS_INLINE_FUNCTION int block_side_limited(const IxGrid& g, const IxDir& d, i
     // of its bound and the derivatives of phi in the bound's distance dp and
     // in the increment D (zero where phi is 1 or clipped at 0).
     int pv = -1, pcell = mc;
-    Scalar pdp = 0, pdD = 0;
+    Scalar pdp = 0, pdD = 0, pdp0 = 0, pD0 = 0;
+    bool pact = false;
     for (int v = 0; v < (1 << g.n); ++v) {
         Scalar D = 0;
         for (int a = 0; a < g.n; ++a) D += G[a] * Scalar(((v >> a) & 1) ? 0.5 : -0.5);
@@ -2962,6 +3062,9 @@ KOKKOS_INLINE_FUNCTION int block_side_limited(const IxGrid& g, const IxDir& d, i
             pv = v;
             pcell = D > Scalar(0) ? iM : im;
             pdp = pdD = 0;
+            pdp0 = dp;
+            pD0 = D;
+            pact = f > Scalar(0);
             if (f > Scalar(0)) {
                 const Dual<2> fd = limiter(Dual<2>::input(dp, 0), Dual<2>::input(D, 1));
                 pdp = fd.d[0];
@@ -2969,6 +3072,78 @@ KOKKOS_INLINE_FUNCTION int block_side_limited(const IxGrid& g, const IxDir& d, i
             }
         }
         phi = Kokkos::min(phi, fc);
+    }
+    if (g.derivative >= 2) {
+        // The weight derivatives (block_weight_modes()): one candidate, the slope term G(v) . (the face
+        // offset, the product axes), weighted by phi(dp, D) of the active vertex; both inputs are linear in
+        // v. Fixed where no vertex limits (phi 1) or phi is clipped at 0.
+        if (pv < 0 || !pact) return mc;
+        auto field = [&](int z, int m) {
+            if (z == 0) return P.v[m];
+            if (P.aidx[m] < 0) return Scalar(0);
+            return P.ainv[m] * (z == 1 ? g.wform : g.wdir)[P.aidx[m]];
+        };
+        // The slope term's weights of cell q (minus their sum at C) per output.
+        auto coefs = [&](int q, Scalar* c) {
+            c[0] = wf * Scalar(0.5) * Scalar(sigma) * weight(d.b, q);
+            for (int t = 0; t < P.nax; ++t) c[1 + t] = Scalar(2) * wd * weight(P.pax[t], q);
+        };
+        auto add = [&](int m, const Scalar* c, Scalar x) {
+            P.lam[m] += c[0] * x;
+            for (int t = 0; t < P.nax; ++t) P.dlam[t][m] += c[1 + t] * x;
+        };
+        auto cand = [&](int, int z, Scalar* out) {
+            out[0] = out[1] = out[2] = 0;
+            const Scalar zc = field(z, mc);
+            for (int q = 0; q < cells; ++q) {
+                if (!ok[q] || q == qc) continue;
+                Scalar c[3];
+                coefs(q, c);
+                const Scalar x = field(z, base + q) - zc;
+                for (int ph = 0; ph <= P.nax; ++ph) out[ph] += c[ph] * x;
+            }
+        };
+        auto spread = [&](int, Scalar sv) {
+            if (sv == Scalar(0)) return;
+            for (int q = 0; q < cells; ++q) {
+                if (!ok[q] || q == qc) continue;
+                Scalar c[3];
+                coefs(q, c);
+                add(base + q, c, sv);
+                add(mc, c, -sv);
+            }
+        };
+        // D's weight of cell q: the slope weights at the active vertex.
+        auto xq = [&](int q) {
+            Scalar x = 0;
+            for (int a = 0; a < g.n; ++a) x += weight(a, q) * Scalar(((pv >> a) & 1) ? 0.5 : -0.5);
+            return x;
+        };
+        auto linear = [&](int i, auto&& f) {
+            if (i == 0) {
+                f(pcell, Scalar(1));
+                f(mc, Scalar(-1));
+                return;
+            }
+            for (int q = 0; q < cells; ++q) {
+                if (!ok[q] || q == qc) continue;
+                const Scalar x = xq(q);
+                f(base + q, x);
+                f(mc, -x);
+            }
+        };
+        auto gdot = [&](int i, int z) {
+            Scalar sv = 0;
+            linear(i, [&](int m, Scalar x) { sv += x * field(z, m); });
+            return sv;
+        };
+        auto sgrad = [&](int i, const Scalar* c) { linear(i, [&](int m, Scalar x) { add(m, c, x); }); };
+        auto shess = [](int, int, const Scalar*) {};
+        auto hbil = [](int, int, int) { return Scalar(0); };
+        const Scalar xin[2] = {pdp0, pD0};
+        auto weights = [&](const BlockDual2* x, BlockDual2* Wo) { Wo[0] = ad::min(BlockDual2(1), x[0] / x[1]); };
+        block_weight_modes(g, 1 + P.nax, 1, 2, xin, cand, spread, gdot, sgrad, shess, hbil, weights);
+        return mc;
     }
     // Spread: face value v_C + phi G_b sigma / 2, twice the derivative phi G_t.
     const Scalar hf = wf * phi * Scalar(0.5) * Scalar(sigma);
@@ -2984,7 +3159,7 @@ KOKKOS_INLINE_FUNCTION int block_side_limited(const IxGrid& g, const IxDir& d, i
             P.dlam[t][mc] -= wt;
         }
     }
-    if (g.derivative && pv >= 0) {
+    if (g.derivative == 1 && pv >= 0) {
         // The derivative of phi in v (the branch of the active vertex):
         // pdp grad dp + pdD grad D with dp the bound minus v_C and D = G . x_v,
         // times the slope terms of the face density and its derivatives.
@@ -3102,25 +3277,28 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
     Scalar W[3] = {0, 0, 0}, Wd[3] = {0, 0, 0};
     BlockSlopes S;
     BlockDual WD[3];
+    // The inputs of the weights (beta_2, beta_3, the density of C and the epsilon before its floor).
+    Scalar b2 = 0, b3 = 0, vc = 0;
+    const Scalar eps0 = eps;
+    const int K = mode == BlockWeno5 ? 3 : 2;
+    if (g.derivative >= 2 && (mode == BlockUpwind || mode == BlockLinear)) return mc; // fixed weights
     if (mode == BlockUpwind) {
         W[0] = 1;
         Wd[1] = 1;
     } else if (mode == BlockLinear) {
         W[1] = Wd[1] = 1;
     } else {
-        const Scalar vc = val(mc);
-        const Scalar eps0 = eps;
+        vc = val(mc);
         if (g.ind) eps = indicator_floor(eps, Kokkos::abs(vc));
         block_slopes(g, range, jC, mc, at, val, S);
         // beta_2 and beta_3 measure q_2 and q_3: the indicators of the hierarchical p_2 and p_3
         // differ from beta_1 by O(h^2) relative on smooth data, which lets the weights leave the
         // linear ones at O(h^2) (order 3.7 instead of 5 on 1D 0-forms, 64 to 128 cells).
-        const Scalar b2 = block_quad(g.blk + g.blk_h1, c2, nc1);
-        const Scalar b3 = mode == BlockWeno5 ? block_quad(g.blk + g.blk_h2, c3, nc2) : Scalar(0);
-        const int K = mode == BlockWeno5 ? 3 : 2;
+        b2 = block_quad(g.blk + g.blk_h1, c2, nc1);
+        b3 = mode == BlockWeno5 ? block_quad(g.blk + g.blk_h2, c3, nc2) : Scalar(0);
         mr_block_combination(g, K, S.sl, S.ns, b2, b3, eps, W);
         for (int l = 0; l < 3; ++l) Wd[l] = W[l];
-        if (g.derivative) {
+        if (g.derivative == 1) {
             // The weights as functions of beta_2, beta_3, the slopes of beta_1 and the
             // density of C (the epsilon floor of physical indicators).
             BlockDual sl[3][2];
@@ -3131,14 +3309,148 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
             mr_block_combination(g, K, sl, S.ns, BlockDual::input(b2, 0), BlockDual::input(b3, 1), e, WD);
         }
     }
-    // Spread over the cells.
-    P.lam[mc] += wf * W[0];
     const int ncf = mode == BlockWeno5 ? nc2 : nc1;
     Scalar ef[ix_block_coef], ed[2][ix_block_coef];
     for (int i = 0; i < ncf; ++i) {
         ef[i] = block_functional(g, i, d.b, sigma, d.t_span, -1);
         for (int t = 0; t < P.nax; ++t) ed[t][i] = Scalar(2) * block_functional(g, i, d.b, sigma, d.t_span, P.pax[t]);
     }
+    // d val(m) / d v(m): the ratio of the physical indicators.
+    auto ratio = [&](int m) { return g.ind ? (P.aidx[m] >= 0 ? indicator_ratio(g, P.aidx[m]) : rc) : Scalar(1); };
+    if (g.derivative >= 2) {
+        // The weight derivatives (block_weight_modes()): candidates q_1 = v_C, q_2 (cells idx1, map M1) and
+        // q_3 (cells base + q, map M2); inputs beta_2, beta_3 (quadratic), the slopes of beta_1 and the
+        // density of C (linear).
+        auto field = [&](int z, int m) {
+            if (z == 0) return P.v[m];
+            if (P.aidx[m] < 0) return Scalar(0);
+            return P.ainv[m] * (z == 1 ? g.wform : g.wdir)[P.aidx[m]];
+        };
+        const int nl = M2 ? 3 : 2;
+        auto cell_of = [&](int l, int q) { return l == 1 ? idx1[q] : base + q; };
+        auto cand = [&](int l, int z, Scalar* out) {
+            out[0] = out[1] = out[2] = 0;
+            if (l == 0) {
+                out[0] = wf * field(z, mc);
+                return;
+            }
+            const Scalar* M = l == 1 ? M1 : M2;
+            const int nc = l == 1 ? nc1 : nc2, ncell = l == 1 ? ncell1 : ncell2;
+            for (int q = 0; q < ncell; ++q) {
+                const Scalar x = field(z, cell_of(l, q));
+                if (x == Scalar(0)) continue;
+                for (int i = 0; i < nc; ++i) {
+                    const Scalar mq = M[i * ncell + q] * x;
+                    out[0] += wf * ef[i] * mq;
+                    for (int t = 0; t < P.nax; ++t) out[1 + t] += wd * ed[t][i] * mq;
+                }
+            }
+        };
+        auto spread = [&](int l, Scalar sv) {
+            if (sv == Scalar(0)) return;
+            if (l == 0) {
+                P.lam[mc] += wf * sv;
+                return;
+            }
+            const Scalar* M = l == 1 ? M1 : M2;
+            const int nc = l == 1 ? nc1 : nc2, ncell = l == 1 ? ncell1 : ncell2;
+            for (int q = 0; q < ncell; ++q) {
+                Scalar f = 0, dd[2] = {0, 0};
+                for (int i = 0; i < nc; ++i) {
+                    const Scalar mq = M[i * ncell + q];
+                    f += ef[i] * mq;
+                    for (int t = 0; t < P.nax; ++t) dd[t] += ed[t][i] * mq;
+                }
+                const int m = cell_of(l, q);
+                P.lam[m] += wf * sv * f;
+                for (int t = 0; t < P.nax; ++t) P.dlam[t][m] += wd * sv * dd[t];
+            }
+        };
+        auto add = [&](int m, const Scalar* c, Scalar x) {
+            P.lam[m] += c[0] * x;
+            for (int t = 0; t < P.nax; ++t) P.dlam[t][m] += c[1 + t] * x;
+        };
+        // The quadratic inputs 0 (beta_2) and 1 (beta_3): coefficients of a field.
+        auto quad_coefs = [&](int i, int z, Scalar* cz) {
+            const Scalar* M = i == 0 ? M1 : M2;
+            const int nc = i == 0 ? nc1 : nc2, ncell = i == 0 ? ncell1 : ncell2;
+            for (int j = 0; j < nc; ++j) {
+                Scalar sv = 0;
+                for (int q = 0; q < ncell; ++q) {
+                    const int m = cell_of(i + 1, q);
+                    sv += M[j * ncell + q] * ratio(m) * field(z, m);
+                }
+                cz[j] = sv;
+            }
+        };
+        auto quad = [&](int i) { return i == 0 || (i == 1 && M2); };
+        auto H = [&](int i) { return g.blk + (i == 0 ? g.blk_h1 : g.blk_h2); };
+        auto ncq = [&](int i) { return i == 0 ? nc1 : nc2; };
+        // The linear inputs: slope k along a (2 + 2 a + k) and the density of C (8).
+        auto linear = [&](int i, auto&& f) {
+            if (i == 8) {
+                if (g.ind) f(mc, ratio(mc));
+                return;
+            }
+            const int a = (i - 2) / 2, k = (i - 2) % 2;
+            if (a >= g.n || k >= S.ns[a] || (k == 0 && S.sgn[a][0] == 0)) return;
+            const Scalar sg = Scalar(S.sgn[a][k]);
+            f(S.cell[a][k], sg * ratio(S.cell[a][k]));
+            f(mc, -sg * ratio(mc));
+        };
+        auto gdot = [&](int i, int z) {
+            if (quad(i)) {
+                Scalar cz[ix_block_coef];
+                quad_coefs(i, z, cz);
+                return block_quad_form(H(i), cz, i == 0 ? c2 : c3, ncq(i));
+            }
+            if (i < 2) return Scalar(0);
+            Scalar sv = 0;
+            linear(i, [&](int m, Scalar x) { sv += x * field(z, m); });
+            return sv;
+        };
+        auto sgrad = [&](int i, const Scalar* c) {
+            if (quad(i)) {
+                block_quad_gradient(H(i), i == 0 ? c2 : c3, ncq(i), i == 0 ? M1 : M2, i == 0 ? ncell1 : ncell2,
+                                    [&](int q, Scalar x) {
+                                        const int m = cell_of(i + 1, q);
+                                        add(m, c, x * ratio(m));
+                                    });
+                return;
+            }
+            if (i >= 2) linear(i, [&](int m, Scalar x) { add(m, c, x); });
+        };
+        auto shess = [&](int i, int z, const Scalar* c) {
+            if (!quad(i)) return;
+            Scalar cz[ix_block_coef];
+            quad_coefs(i, z, cz);
+            block_quad_gradient(H(i), cz, ncq(i), i == 0 ? M1 : M2, i == 0 ? ncell1 : ncell2, [&](int q, Scalar x) {
+                const int m = cell_of(i + 1, q);
+                add(m, c, x * ratio(m));
+            });
+        };
+        auto hbil = [&](int i, int z1, int z2) {
+            if (!quad(i)) return Scalar(0);
+            Scalar a1[ix_block_coef], a2[ix_block_coef];
+            quad_coefs(i, z1, a1);
+            quad_coefs(i, z2, a2);
+            return block_quad_form(H(i), a1, a2, ncq(i));
+        };
+        Scalar xin[9] = {b2, b3, 0, 0, 0, 0, 0, 0, vc};
+        for (int a = 0; a < 3; ++a)
+            for (int k = 0; k < 2; ++k) xin[2 + 2 * a + k] = S.sl[a][k];
+        auto weights = [&](const BlockDual2* x, BlockDual2* Wo) {
+            BlockDual2 sl[3][2];
+            for (int a = 0; a < 3; ++a)
+                for (int k = 0; k < 2; ++k) sl[a][k] = x[2 + 2 * a + k];
+            const BlockDual2 e = g.ind ? indicator_floor(BlockDual2(eps0), ad::abs(x[8])) : BlockDual2(eps);
+            mr_block_combination(g, K, sl, S.ns, x[0], x[1], e, Wo);
+        };
+        block_weight_modes(g, 1 + P.nax, nl, 9, xin, cand, spread, gdot, sgrad, shess, hbil, weights);
+        return mc;
+    }
+    // Spread over the cells.
+    P.lam[mc] += wf * W[0];
     if (W[1] != Scalar(0) || Wd[1] != Scalar(0))
         for (int q = 0; q < ncell1; ++q) {
             Scalar f = 0, dd[2] = {0, 0};
@@ -3161,7 +3473,7 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
             P.lam[base + q] += wf * W[2] * f;
             for (int t = 0; t < P.nax; ++t) P.dlam[t][base + q] += wd * Wd[2] * dd[t];
         }
-    if (g.derivative && mode != BlockUpwind && mode != BlockLinear) {
+    if (g.derivative == 1 && mode != BlockUpwind && mode != BlockLinear) {
         // The derivative of the face density sum_l W_l(v) q_l(v) (and of its
         // derivatives) in v: the weights above plus sum_l q_l grad W_l, with
         // grad W_l = sum_k dW_l/dx_k grad x_k through the inputs x of the
@@ -3186,8 +3498,6 @@ KOKKOS_INLINE_FUNCTION int block_side(const IxGrid& g, const IxDir& d, int c, co
                 gl[k] += wf * fl[l] * WD[l].d[k];
                 for (int t = 0; t < P.nax; ++t) gd[t][k] += wd * dl[t][l] * WD[l].d[k];
             }
-        // d val(m) / d v(m): the ratio of the physical indicators.
-        auto ratio = [&](int m) { return g.ind ? (P.aidx[m] >= 0 ? indicator_ratio(g, P.aidx[m]) : rc) : Scalar(1); };
         auto add = [&](int m, int k, Scalar x) {
             P.lam[m] += gl[k] * x;
             for (int t = 0; t < P.nax; ++t) P.dlam[t][m] += gd[t][k] * x;
@@ -3361,6 +3671,112 @@ KOKKOS_INLINE_FUNCTION int block_side_directional(const IxGrid& g, const IxDir& 
         ind[s] = block_quad(H, cs, nc);
     }
     dk_block_weights(g, ns, ind, eps, omega);
+    if (g.derivative >= 2) {
+        // The weight derivatives (block_weight_modes()): the candidates s with their maps M_s on the cells of
+        // their shifts; inputs the indicators sigma_s (quadratic) and the density of C (linear, the epsilon
+        // floor of physical indicators).
+        auto field = [&](int z, int m) {
+            if (z == 0) return P.v[m];
+            if (P.aidx[m] < 0) return Scalar(0);
+            return P.ainv[m] * (z == 1 ? g.wform : g.wdir)[P.aidx[m]];
+        };
+        auto ratio = [&](int m) {
+            return g.ind ? (P.aidx[m] >= 0 ? indicator_ratio(g, P.aidx[m]) : rcd) : Scalar(1);
+        };
+        auto map_of = [&](int s) {
+            return g.blk + g.blk_off[(emask * 3 + L) * ix_block_codes + block_code_dev(shifts[s], g.n)];
+        };
+        auto cell_at = [&](int s, int q) {
+            int o[3] = {0, 0, 0}, rest = q;
+            for (int a = 0; a < g.n; ++a) {
+                o[a] = shifts[s][a] - L + rest % w;
+                rest /= w;
+            }
+            return cell_of(o);
+        };
+        auto add = [&](int m, const Scalar* c, Scalar x) {
+            P.lam[m] += c[0] * x;
+            for (int t = 0; t < P.nax; ++t) P.dlam[t][m] += c[1 + t] * x;
+        };
+        auto cand = [&](int s, int z, Scalar* out) {
+            out[0] = out[1] = out[2] = 0;
+            const Scalar* M = map_of(s);
+            for (int q = 0; q < ncell; ++q) {
+                const Scalar x = field(z, cell_at(s, q));
+                if (x == Scalar(0)) continue;
+                for (int i = 0; i < nc; ++i) {
+                    const Scalar mq = M[i * ncell + q] * x;
+                    out[0] += wf * ef[i] * mq;
+                    for (int t = 0; t < P.nax; ++t) out[1 + t] += wd * ed[t][i] * mq;
+                }
+            }
+        };
+        auto spread = [&](int s, Scalar sv) {
+            if (sv == Scalar(0)) return;
+            const Scalar* M = map_of(s);
+            for (int q = 0; q < ncell; ++q) {
+                Scalar c[3] = {0, 0, 0};
+                for (int i = 0; i < nc; ++i) {
+                    const Scalar mq = M[i * ncell + q];
+                    c[0] += wf * ef[i] * mq;
+                    for (int t = 0; t < P.nax; ++t) c[1 + t] += wd * ed[t][i] * mq;
+                }
+                add(cell_at(s, q), c, sv);
+            }
+        };
+        auto quad_coefs = [&](int s, int z, Scalar* cz) {
+            const Scalar* M = map_of(s);
+            for (int j = 0; j < nc; ++j) cz[j] = 0;
+            for (int q = 0; q < ncell; ++q) {
+                const int m = cell_at(s, q);
+                const Scalar x = ratio(m) * field(z, m);
+                if (x == Scalar(0)) continue;
+                for (int j = 0; j < nc; ++j) cz[j] += M[j * ncell + q] * x;
+            }
+        };
+        auto gdot = [&](int i, int z) {
+            if (i == ns) return g.ind ? field(z, mcd) : Scalar(0);
+            Scalar cz[ix_block_coef];
+            quad_coefs(i, z, cz);
+            return block_quad_form(H, cz, coef[i], nc);
+        };
+        auto scatter = [&](int s, const Scalar* cs, const Scalar* c) {
+            block_quad_gradient(H, cs, nc, map_of(s), ncell, [&](int q, Scalar x) {
+                const int m = cell_at(s, q);
+                add(m, c, x * ratio(m));
+            });
+        };
+        auto sgrad = [&](int i, const Scalar* c) {
+            if (i == ns) {
+                if (g.ind) add(mcd, c, Scalar(1));
+                return;
+            }
+            scatter(i, coef[i], c);
+        };
+        auto shess = [&](int i, int z, const Scalar* c) {
+            if (i == ns) return;
+            Scalar cz[ix_block_coef];
+            quad_coefs(i, z, cz);
+            scatter(i, cz, c);
+        };
+        auto hbil = [&](int i, int z1, int z2) {
+            if (i == ns) return Scalar(0);
+            Scalar a1[ix_block_coef], a2[ix_block_coef];
+            quad_coefs(i, z1, a1);
+            quad_coefs(i, z2, a2);
+            return block_quad_form(H, a1, a2, nc);
+        };
+        Scalar xin[block_dual_n] = {};
+        for (int s = 0; s < ns; ++s) xin[s] = ind[s];
+        xin[ns] = P.v[mcd];
+        auto weights = [&](const BlockDual2* x, BlockDual2* Wo) {
+            const BlockDual2 e = g.ind ? indicator_floor(BlockDual2(eps0), ad::abs(x[ns] * BlockDual2(rcd)))
+                                       : BlockDual2(eps);
+            dk_block_weights(g, ns, x, e, Wo);
+        };
+        block_weight_modes(g, 1 + P.nax, ns, ns + 1, xin, cand, spread, gdot, sgrad, shess, hbil, weights);
+        return mcd;
+    }
     const bool deriv = g.derivative != 0;
     BlockDual od[15];
     if (deriv) {
@@ -3864,9 +4280,9 @@ struct WeightsAccess {
                             "or mixing ratios");
         g.derivative = w.mode;
         if (w.mode < 2) return;
-        if (g.block || reference || (!w.with && w.mode != 6))
-            throw TypeError("interior product: the derivative of the reconstruction weights needs pencil stencils, "
-                            "no reference state and a form to contract with");
+        if (reference || (!w.with && w.mode != 6))
+            throw TypeError("interior product: the derivative of the reconstruction weights needs no reference "
+                            "state and a form to contract with");
         if (w.mode >= 4 && !w.dir)
             throw TypeError("interior product: the second derivative of the reconstruction weights needs a direction");
         if (w.with) v = w.with->local_vec();

@@ -78,8 +78,8 @@ Linear and multilinear graphs and the smooth pointwise functions
 to any order; :math:`|x|`, :math:`\min` and :math:`\max` are piecewise to
 any order. A node that only applies a Jacobian at the point and has no
 second derivative (a nonlinear operator that declares none, an interior
-product with an epsilon scaled by the domain mean of the data or on block
-stencils) makes the second order approximate, since the Jacobian of that
+product with an epsilon scaled by the domain mean of the data or with a
+smooth upwind switch on block stencils) makes the second order approximate, since the Jacobian of that
 node is not available (see `Second derivatives`_).
 
 .. code-block:: cpp
@@ -140,7 +140,7 @@ operators:
   the active branch.
 - **Interior products in the velocity**
   (:cpp:func:`declib::InteriorProduct::piecewise_jacobian_left`): with the
-  ``UpwindSwitch::Sign`` switch on pencil stencils, without a face bound,
+  ``UpwindSwitch::Sign`` switch on any stencil, without a face bound,
   reference state or mixing ratio, the upwind side is constant away from
   :math:`u = 0` and the face values do not depend on the velocity there, so
   the frozen derivative ``approximate_jacobian_left()`` is the derivative of
@@ -352,11 +352,17 @@ Derivatives, in each node:
 - in :math:`\omega`: the derivative of the weights by forward-mode
   differentiation of the reconstruction, contracted with the transported
   form (exact for the differentiable rules, of the active branch for the
-  piecewise-smooth ones; on pencil stencils, and not with an epsilon scaled
-  by the domain mean of the data, which is held fixed); zero for the
-  centered and upwind reconstructions;
+  piecewise-smooth ones; not with an epsilon scaled by the domain mean of
+  the data, which is held fixed); zero for the centered and upwind
+  reconstructions. On block, directional and sector stencils the weights
+  are functions of a few inputs (the indicators, quadratic forms of the
+  candidates' coefficients; slopes and the density of the cell, linear), so
+  forward mode runs over those inputs and the chain rule through their
+  gradients and Hessians gives the same contractions; the Barth-Jespersen
+  block limiter differentiates its factor :math:`\phi` at the vertex that
+  sets it;
 - in :math:`s`: zero, the derivative of the active branch with the sign
-  switch on pencils; with a smooth switch on pencils the exact derivative
+  switch on any stencil; with a smooth switch on pencils the exact derivative
 
   .. math::
 
@@ -366,8 +372,9 @@ Derivatives, in each node:
   over the targets :math:`r` of the product correction, with :math:`c_r`
   the velocity coefficient of target :math:`r`, :math:`u_r` the side
   velocity it reads from :math:`s` and :math:`\lambda^{L,R}_r` the weights
-  of its two sides (matrix-free, with matrix-free transposes); none on
-  block stencils; zero for the centered reconstruction, which reads no side;
+  of its two sides (matrix-free, with matrix-free transposes); none with a
+  smooth switch on block stencils; zero for the centered reconstruction,
+  which reads no side;
 - second derivatives: every pair. In :math:`(\omega, \omega)` the second
   derivative of the weights, by forward-mode differentiation over
   forward-mode differentiation of the reconstruction (a ``Dual`` whose
@@ -415,9 +422,11 @@ exterior values included (the second derivative of
 ``derivative_in_form()``). So interior-product nodes of graphs and Lie
 derivatives with nonlinear reconstructions (their cut-cell nodes on
 bounded grids included) are twice differentiable where the first
-derivatives in the form and the side are: pencil stencils, no epsilon of
+derivatives in the form and the side are: pencil, block, directional and
+sector stencils (the sign switch on blocks), no epsilon of
 ``EpsilonScale::DomainMean``, no face bound, reference state or mixing
-ratio.
+ratio. Block stencils resolve ``EpsilonScale::Auto`` to the domain mean, so
+set ``epsilon_scale`` to ``Fixed`` there for derivatives in the form.
 
 .. code-block:: cpp
 

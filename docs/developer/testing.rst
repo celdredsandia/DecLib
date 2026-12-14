@@ -884,7 +884,11 @@ machines with fewer cores.
    against Taylor remainders of its first derivatives, their transposes, the
    declared qualities, the refusal of pairs with the vector field for forms
    with exterior values, the Hessian in the form with them, and a graph of
-   both arguments); and
+   both arguments); the same on block, directional and sector stencils
+   (multi-resolution WENO3 and WENO5-Z, smooth and sharp TENO cutoffs, the
+   Barth-Jespersen block limiter; 1D to 3D, periodic and bounded, forms on
+   the primal complex, the sign switch), with the velocity derivative of the
+   active side; and
    ``frozen_apply`` of ``linearization()``, ``approximate_jacobian_left()``
    and a pairing adjoint lowered to the node (the same values, derivatives
    in the coefficients, ``Approximate`` keeping them frozen); and with the

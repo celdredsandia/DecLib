@@ -293,7 +293,8 @@ Implemented and tested on CPU (OpenMP backend):
   of the interior product in the velocity is matrix-free and exact under
   smooth upwind switches; interior products and Lie derivatives with
   nonlinear reconstructions have second derivatives (the second derivative
-  of the weights by nested forward-mode differentiation); the TRiSK PV flux and depth ratio are graph
+  of the weights by nested forward-mode differentiation, on pencil, block,
+  directional and sector stencils); the TRiSK PV flux and depth ratio are graph
   nodes of the velocity, mass and flux they read (`TriskQ::node`,
   `MassFluxRatio::node`); `check_adjoint` and
   `check_second_derivative` verify them, and the contract tests run them
