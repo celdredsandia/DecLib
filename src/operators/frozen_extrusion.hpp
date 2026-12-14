@@ -34,7 +34,13 @@ struct FrozenExtrusionTraits {
 NaryPtr make_frozen_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
                               FrozenExtrusionPart part, FrozenExtrusionTraits traits);
 
-// The node E of make_frozen_extrusion() with FrozenExtrusionTraits::approximate_linear set to `mask`.
+// The frozen extrusion E(s, omega; w, beta; rho) of an interior product with a mixing ratio, the carrier rho as
+// input 4 (InteriorProduct::frozen_extrusion()): FrozenExtrusionTraits::side_piecewise (the sign switch) gives the
+// derivative in s, weights_piecewise those in omega and rho, approximate_linear as for make_frozen_extrusion().
+NaryPtr make_mixing_extrusion(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const InteriorKernel> kernel,
+                              FrozenExtrusionPart part, FrozenExtrusionTraits traits);
+
+// The node E of make_frozen_extrusion() or make_mixing_extrusion() with FrozenExtrusionTraits::approximate_linear set to `mask`.
 NaryPtr with_approximate_linear(const NaryPtr& E, unsigned mask);
 
 // A linear operator T with coefficients it holds by reference that frozen_apply() can replace by a

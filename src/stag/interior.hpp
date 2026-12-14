@@ -594,6 +594,35 @@ public:
     void apply_side_derivative(Side mode, const Form& s, const Form& omega, const Form* w, const Form* beta,
                                const Form* y, const Form* sdot, Form& out, SideSecond second = {}) const;
 
+    // The derivatives of the frozen application with a mixing ratio whose carrier is the form rho (in place of
+    // the kernel's carrier), on pencil stencils without a reference state and with the fourth-order product
+    // correction at most. With E(s, omega, rho; w, beta) = apply_frozen(w, &omega, beta, ., false, {}, &s), the
+    // carrier being rho, the scalar
+    //   Psi(y, w, beta; s, omega, rho) = <y, E(s, omega, rho; w, beta)>
+    // is linear in each of y, w and beta (the linear slots) and nonlinear in s, omega and rho (the nonlinear
+    // slots; s through the clips of the product correction only, under the sign switch). MixingSpec::out names
+    // the slot of the output: a linear slot gives the derivative of Psi along the ndir (at most two) directions
+    // dir[k] in the nonlinear slots dslot[k], as its gradient in that slot (y: one number per face, in the range;
+    // w: the vector space; beta: the form space), the other two linear slots holding forms; a nonlinear slot
+    // gives the gradient in it (s: the vector space, through the velocity samples with s's exterior values;
+    // omega and rho: the form space) of the derivative along at most one direction, the three linear slots
+    // holding forms. The derivatives are those of the active branch (upwind sides, clips, the bounds of the ratio
+    // interval) in the owned values; the exterior values of s, omega and rho are data. Every first and second
+    // derivative of E and of its transposes in w and beta is one of these.
+    struct MixingSpec {
+        int out = 0;                    // 0 y, 1 w, 2 beta, 3 s, 4 omega, 5 rho
+        const Form* y = nullptr;        // the linear slots (the output's is unused)
+        const Form* w = nullptr;
+        const Form* beta = nullptr;
+        int ndir = 0;                   // the directions in nonlinear slots
+        int dslot[2] = {3, 3};
+        const Form* dir[2] = {nullptr, nullptr};
+    };
+    void apply_mixing_derivative(const Form& s, const Form& omega, const Form& rho, const MixingSpec& spec,
+                                 Form& out) const;
+    // A copy of the kernel whose mixing ratio reads `carrier`.
+    [[nodiscard]] InteriorKernel with_carrier(const Form* carrier) const;
+
     // The mixed operator alpha -> A(alpha)^T c, with A(alpha) the operator
     // z -> i_z alpha whose reconstruction is frozen: the upwind side chosen
     // by Xdir and the WENO weights taken from alpha_ref. Bilinear in (alpha,

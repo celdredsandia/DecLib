@@ -177,6 +177,43 @@ def test_face_bound_derivatives():
     assert G.derivative_quality() == Q.PIECEWISE
 
 
+def test_mixing_ratio_derivatives():
+    # A mixing ratio on pencils: the derivatives of its active branch in both arguments, and the node with the
+    # carrier as an input of the graph (with_carrier), differentiable in it too.
+    M = manifold(2, 8, stencil_width=3)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    recon = dl.ReconstructionOptions(5, dl.WenoWeights.JIANG_SHU, epsilon_scale=dl.EpsilonScale.FIXED,
+                                     fixed_epsilon=1e-2)
+    rho = positive_form(V, 5)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.WENO, recon=recon, velocity_order=4,
+                                                      bound=dl.FaceBound.POSITIVE),
+                            carrier=rho, lower=0.0, upper=10.0)
+    assert ip.has_piecewise_jacobian_left and ip.has_piecewise_jacobian_right
+    assert ip.differentiability(0) == Q.PIECEWISE and ip.differentiability(1) == Q.PIECEWISE
+    X, a = positive_form(XS, 1), positive_form(V, 2)
+    check_linear(ip.piecewise_jacobian_left(X, a))
+    check_linear(ip.piecewise_jacobian_right(X, a))
+    eX, ea, er = dl.Expr.argument(XS, "X"), dl.Expr.argument(V, "alpha"), dl.Expr.argument(V, "rho")
+    G = dl.ComposedOperator(ip.with_carrier(eX, ea, er), [eX, ea, er])
+    assert G.derivative_quality() == Q.PIECEWISE
+    x = dl.MultiForm(G.domain_space)
+    x[0], x[1], x[2] = X, a, rho
+    y = dl.MultiForm(G.range_space)
+    G.apply(x, y)
+    d = y[0].copy()
+    d -= ip(X, a)
+    assert d.norm("max") < 1e-13 * (1 + y[0].norm("max"))
+    v, w = dl.MultiForm(G.domain_space), dl.MultiForm(G.range_space)
+    for i in range(3):
+        v[i] = random_form(G.domains[i], 6 + i)
+    w[0] = random_form(ip.range, 9)
+    assert dl.check_adjoint(G, x, v, w, kind=dl.Linearization.PIECEWISE) < 1e-12
+    # The node itself takes the carrier as its fifth input.
+    assert ip.frozen_extrusion(eX, ea, eX, ea, carrier=er) is not None
+    with pytest.raises(TypeError):
+        ip.frozen_extrusion(eX, ea, eX, ea)
+
+
 def test_trisk_nodes():
     # TriskQ.node and MassFluxRatio.node: the values of the operators they wrap, in graphs with their derivatives.
     M = manifold(2, 12, stencil_width=3)

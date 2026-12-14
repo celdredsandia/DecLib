@@ -254,10 +254,19 @@ TEST(ExactJacobians, Errors)
     o.bound = FaceBound::None;
     const auto s = ExtrusionScheme::create(o);
     const Form rho = smooth_form(V);
+    // A mixing ratio: no exact Jacobian, the derivative of the active branch on pencils (not on blocks).
     const auto ipm = InteriorProduct::create(XS, V, s, MixingRatio{&rho});
     EXPECT_FALSE(ipm->has_exact_jacobian_right());
-    EXPECT_THROW((void)ipm->derivative_in_form(X, a), TypeError);
+    EXPECT_TRUE(ipm->has_piecewise_jacobian_right());
+    EXPECT_NO_THROW((void)ipm->derivative_in_form(X, a));
     EXPECT_THROW((void)ipm->exact_jacobian_right(X, a), TypeError);
+    {
+        ExtrusionScheme::Options ob = o;
+        ob.stencil = ExtrusionStencil::Block;
+        const auto ipmb = InteriorProduct::create(XS, V, ExtrusionScheme::create(ob), MixingRatio{&rho});
+        EXPECT_FALSE(ipmb->has_piecewise_jacobian_right());
+        EXPECT_THROW((void)ipmb->derivative_in_form(X, a), TypeError);
+    }
     // Not differentiable: exact_jacobian_right() throws, derivative_in_form() works.
     const auto ipb = InteriorProduct::create(XS, V, spec_scheme("weno5"));
     EXPECT_FALSE(ipb->has_exact_jacobian_right());

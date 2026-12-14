@@ -1401,15 +1401,24 @@ TEST(Contract, FrozenExtrusionNode)
                 VecScale(X.global_vec(), 0.25);
                 VecShift(X.global_vec(), 1);
                 const Form w = test::random_form(XS), a = test::random_form(V), b = test::random_form(V);
+                Form rho = test::random_form(V);
+                VecScale(rho.global_vec(), 0.25);
+                VecShift(rho.global_vec(), 1);
                 for (const char* spec : {"upwind", "weno:5:jiang_shu:eps=1e-2", "tanh:weno:5:z:eps=1e-2",
-                                         "positive:weno:5:jiang_shu:eps=1e-2"}) {
+                                         "positive:weno:5:jiang_shu:eps=1e-2", "mixing:weno:5:jiang_shu:eps=1e-2"}) {
                     // "tanh:": a smooth switch, with a derivative in the side; "positive:": a face bound at
-                    // velocity order 4, whose clip of the product correction reads the side.
+                    // velocity order 4, whose clip of the product correction reads the side; "mixing:": a
+                    // mixing ratio with the carrier's face bound at velocity order 4, the carrier as input 4.
                     std::string sp = spec;
                     const bool smooth = sp.rfind("tanh:", 0) == 0, positive = sp.rfind("positive:", 0) == 0;
-                    if (positive && n == 3) continue; // 3D: FrozenExtrusion.FaceBounds (the cost of assembly)
+                    const bool mixing = sp.rfind("mixing:", 0) == 0;
+                    // 3D: FrozenExtrusion.FaceBounds and FrozenExtrusion.MixingRatios (the cost of assembly). No
+                    // mixing ratio on cut cells.
+                    if ((positive || mixing) && n == 3) continue;
+                    if (mixing && !periodic && V->cells().complex != Complex::Primal) continue;
                     if (smooth) sp = sp.substr(5);
                     if (positive) sp = sp.substr(9);
+                    if (mixing) sp = sp.substr(7);
                     ExtrusionScheme::Options o;
                     test::apply_recon_spec(sp, o);
                     if (smooth) {
@@ -1417,20 +1426,23 @@ TEST(Contract, FrozenExtrusionNode)
                         o.switch_width = 0.5;
                         o.velocity_order = 4;
                     }
-                    if (positive) {
+                    if (positive || mixing) {
                         o.bound = FaceBound::Positive;
                         o.bound_kappa = 1.2;
                         o.velocity_order = 4;
                     }
-                    const auto ip = InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
+                    const auto ip = mixing ? InteriorProduct::create(XS, V, ExtrusionScheme::create(o), MixingRatio{&rho})
+                                           : InteriorProduct::create(XS, V, ExtrusionScheme::create(o));
                     const Form y = test::random_form(ip->range());
-                    const std::vector<const Form*> at[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}};
+                    std::vector<const Form*> at[3] = {{&X, &a, &w, &b}, {&X, &a, &b, &y}, {&X, &a, &w, &y}};
+                    if (mixing)
+                        for (auto& x : at) x.push_back(&rho);
                     const FrozenExtrusionPart parts[3] = {FrozenExtrusionPart::Value,
                                                           FrozenExtrusionPart::TransposeInVelocity,
                                                           FrozenExtrusionPart::TransposeInForm};
                     for (int p = 0; p < 3; ++p) {
                         const auto E = ip->frozen_extrusion(parts[p]);
-                        for (int k = 0; k < 4; ++k)
+                        for (int k = 0; k < E->num_inputs(); ++k)
                             check_linear_contract(E->piecewise_derivative(k, at[p]),
                                                   label(n, m, periodic,
                                                         std::string("frozen extrusion ") + spec + " part " +

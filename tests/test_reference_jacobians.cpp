@@ -351,16 +351,17 @@ TEST(ReferenceJacobians, LimitersThatReadTheReferenceStayPicard)
                          ->has_exact_jacobian())
             << spec;
     }
-    // Bounds of a ratio reference, and a mixing ratio without one.
+    // Bounds of a ratio reference.
     ReferenceState rr{&ref};
     rr.carrier = &rho_ref;
     const auto s = spec_scheme("weno:5:z:eps=1e-6");
     const auto ipb = InteriorProduct::create(XS, V, s, MixingRatio{&rho, 0, 10}, rr);
     EXPECT_FALSE(ipb->has_exact_jacobian_right());
     EXPECT_THROW((void)ipb->derivative_in_form(X, a), TypeError);
+    // A mixing ratio without a reference has the derivative of the active branch (no exact one).
     const auto ipm = InteriorProduct::create(XS, V, s, MixingRatio{&rho});
     EXPECT_FALSE(ipm->has_exact_jacobian_right());
-    EXPECT_THROW((void)ipm->derivative_in_form(X, a), TypeError);
+    EXPECT_NO_THROW((void)ipm->derivative_in_form(X, a));
 }
 
 

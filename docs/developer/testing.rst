@@ -51,7 +51,8 @@ machines with fewer cores.
    Jacobian under a tanh switch (upwind and WENO5-Z at velocity order 4), the limited
    (positive and mixing-ratio) linearizations, the active-branch derivatives
    of the face bound in both arguments, the frozen extrusion node with a face
-   bound at velocity order 4 (its clip reads the side), the block-stencil schemes
+   bound at velocity order 4 (its clip reads the side) and with a mixing ratio
+   (the carrier as its fifth input; 1D and 2D), the block-stencil schemes
    (periodic, with walls and on a curved map), the interior products and
    Lie derivatives with a reference state, and the Lie
    derivative for every scheme and limiter, in 1D–3D, both mappings, both orientations,
@@ -912,7 +913,23 @@ machines with fewer cores.
    1e-6, transposes, second-order adjoints), the derivative in the side not
    zero where the clip runs, the interior product's Jacobians and second
    derivatives through the node, and with an offset reference that the bound
-   reads its first derivatives in both arguments (not on cut cells).
+   reads its first derivatives in both arguments (not on cut cells). With a
+   ``MixingRatio`` (pencils, WENO5 with Jiang-Shu weights, with and without
+   the carrier's face bound, velocity orders 2 and 4; 3D at order 4 on two
+   grids; not on cut cells; a carrier square wave between 0.2 and 1.2 and a
+   ratio square wave between 0.1 and 0.9 with jumps elsewhere, so that the
+   carrier's bound and the clip of the face ratio act): the node with the
+   carrier as its fifth input against the interior product, the first and
+   second derivatives of each node in every input and pair (Taylor
+   remainders from steps of 1e-6, 1e-8 in 3D, with a round-off floor of
+   1e-9 of the values: the derivatives divide by the carrier's face values;
+   transposes, second-order adjoints), the derivative in the carrier not
+   zero, the interior product's Jacobians and second derivatives through the
+   node, and ``with_carrier()`` in a graph of the three arguments (its value,
+   Taylor test in 1D and 2D, against the node's derivatives in 3D,
+   ``check_adjoint``). A carrier much closer to zero turns small steps of the
+   form into large steps of the ratio, which cross the kinks of the ratio
+   interval at every step size.
 ``test_velocity_derivative.cpp``
    The derivative of the interior product in the vector field under smooth
    upwind switches (``exact_jacobian_left()``: the switch at every target of

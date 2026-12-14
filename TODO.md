@@ -702,9 +702,9 @@ Other interior product items:
   than i_X α on coarse grids, because it differences the WENO error.
   Investigate whether a different splitting helps.
 - Exact Jacobians (`InteriorProduct::derivative_in_form`) cover the pencil
-  and block rules, and face bounds on pencils (the active branch). Still
-  Picard: face bounds on blocks and the mixing ratio (the active-branch
-  derivative of the limiter), the adjoint fiber term of
+  and block rules, and face bounds and mixing ratios on pencils (the active
+  branch). Still Picard: face bounds and mixing ratios on blocks, the
+  adjoint fiber term of
   `LieDerivative` (`fiber = Adjoint` with a nonlinear scheme), and the
   domain-mean epsilon, also the scale of Venkatakrishnan's block limiter
   (its derivative is a dense rank-one term, which a matrix-free Jacobian
@@ -823,7 +823,7 @@ Done when: WENO5 measures fifth order for every degree in
   reference; `InteriorProduct.frozen_extrusion` covers the interior
   products). Operators it does not lower to a differentiable node (anything
   but the linearizations of an interior product and their pairing
-  adjoints, and those with a reference state, a mixing ratio, a face bound
+  adjoints, and those with a reference state, a face bound or mixing ratio
   on blocks or exterior values in their coefficients) keep coefficients without a
   derivative. Its copy records live in a process-wide map keyed by the held
   form's address and are never removed.
@@ -922,9 +922,14 @@ and of Lie derivatives) are in the library. Left, in the
 plan's order of work:
 
 - the transport kernels: the schemes that still refuse a derivative in
-  the form (mixing ratios, bounded ratio references, face bounds on
-  blocks; face bounds on pencils, also with an offset reference, are
-  done), second derivatives with an offset reference, and
+  the form (bounded ratio references, face bounds and mixing ratios on
+  blocks; face bounds on pencils, also with an offset reference, and
+  mixing ratios on pencils are done), second derivatives with an offset
+  reference, the mixing ratio's derivatives with velocity order 6 and no
+  face bound (more targets than the face's dual numbers hold), a faster
+  kernel for those derivatives (one dual number of 30 entries over every
+  target's densities; a two-stage chain through each target's face ratio
+  and carrier value would be cheaper), and
   the derivative in the side of a smooth upwind switch on block stencils
   (their correction reads the switch at the face);
 - natural boundary data, exterior values and essential data as
