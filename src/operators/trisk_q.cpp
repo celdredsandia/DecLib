@@ -16,6 +16,7 @@
 #include "declib/stag/orientation.hpp"
 #include "detail/petsc.hpp"
 #include "detail/spaces.hpp"
+#include "operators/node_helpers.hpp"
 #include "stag/measure_reader.hpp"
 #include "stag/stencil.hpp"
 #include "stag/trisk.hpp"
@@ -930,6 +931,96 @@ OpPtr TriskQ::velocity_derivative(const Form& q, const Form& F) const
     detail::require_form(F, right(), name(), "flux");
     if (core_->options().edge != QEdgeReconstruction::Apvm) return nullptr;
     return std::make_shared<const detail::QInVelocity>(core_, q, F);
+}
+
+namespace {
+
+// Q(q; u) F with the velocity as an input: a TriskQ on a held velocity form, refreshed from input 2.
+class TriskQNode final : public NaryOperator {
+public:
+    TriskQNode(SpacePtr fluxes, TriskQOptions o) : edge_(o.edge)
+    {
+        if (!fluxes) throw Error("TriskQ::node: null space");
+        held_ = std::make_shared<detail::HeldForms>();
+        if (o.edge != QEdgeReconstruction::Centered) {
+            u_ = std::make_shared<Form>(fluxes->manifold().space(1, Orientation::Straight)->zeros());
+            o.velocity = u_.get();
+            held_->forms = {u_.get()};
+        } else {
+            o.velocity = nullptr;
+        }
+        Q_ = TriskQ::create(std::move(fluxes), o);
+        in_ = {Q_->left(), Q_->right(), Q_->range()};
+    }
+    int num_inputs() const noexcept override { return 3; }
+    const SpacePtr& input(int s) const override { return in_.at(static_cast<std::size_t>(s)); }
+    const SpacePtr& range() const noexcept override { return Q_->range(); }
+    std::string name() const override { return "trisk-q node"; }
+    void apply(const std::vector<const Form*>& x, Form& y) const override
+    {
+        refresh(x);
+        Q_->apply(*x[0], *x[1], y);
+    }
+    bool depends_on(int s) const noexcept override { return s != 2 || edge_ != QEdgeReconstruction::Centered; }
+    bool is_linear_in(int s) const noexcept override
+    {
+        if (s == 0) return edge_ != QEdgeReconstruction::Weno;
+        return s == 1 || !depends_on(s);
+    }
+    bool has_exact_derivative(int s) const noexcept override { return is_linear_in(s); }
+    bool has_piecewise_derivative(int s) const noexcept override { return s != 0 || is_linear_in(0); }
+    bool has_approximate_derivative(int s) const noexcept override { return s != 2 || !depends_on(2); }
+    OpPtr derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        switch (s) {
+        case 0:
+            if (!is_linear_in(0))
+                throw TypeError(name() + ": WENO edge values have no exact derivative in the potential vorticity; "
+                                         "use Linearization::Approximate (the weights frozen)");
+            return at(Q_->fix_right(*x[1]), x);
+        case 1: return at(Q_->fix_left(*x[0]), x);
+        case 2:
+            if (edge_ == QEdgeReconstruction::Apvm) return at(Q_->velocity_derivative(*x[0], *x[1]), x);
+            return std::make_shared<const detail::ZeroMap>(in_[2], Q_->range());
+        default: break;
+        }
+        throw Error(name() + ": no input " + std::to_string(s));
+    }
+    OpPtr piecewise_derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        return derivative(s, x);
+    }
+    OpPtr approximate_derivative(int s, const std::vector<const Form*>& x) const override
+    {
+        if (s == 0) return at(Q_->linearization(*x[0], *x[1]), x);
+        if (s == 2 && depends_on(2)) throw TypeError(name() + ": the approximation freezes the velocity");
+        return derivative(s, x);
+    }
+
+private:
+    void refresh(const std::vector<const Form*>& x) const
+    {
+        if (u_) held_->refresh({x[2]});
+    }
+    OpPtr at(OpPtr T, const std::vector<const Form*>& x) const
+    {
+        if (!u_) return T;
+        return std::make_shared<const detail::HeldAtPoint>(std::move(T), held_, std::vector<const Form*>{x[2]},
+                                                           std::vector<const Form*>{x[0], x[1], x[2]});
+    }
+
+    QEdgeReconstruction edge_;
+    std::shared_ptr<Form> u_;
+    std::shared_ptr<detail::HeldForms> held_;
+    std::shared_ptr<const TriskQ> Q_;
+    std::vector<SpacePtr> in_;
+};
+
+} // namespace
+
+NaryPtr TriskQ::node(SpacePtr fluxes, TriskQOptions options)
+{
+    return std::make_shared<const TriskQNode>(std::move(fluxes), std::move(options));
 }
 
 void TriskQ::edge_values(const Form& q, Form& qe) const

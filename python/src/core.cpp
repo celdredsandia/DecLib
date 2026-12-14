@@ -1749,6 +1749,7 @@ PYBIND11_MODULE(_core, m)
         .def("differentiability", [](const PyBilinear& B, int argument, int order) {
             return quality_name(B.p->differentiability(argument, order));
         })
+        .def("has_exact_jacobian_left", [](const PyBilinear& B) { return B.p->has_exact_jacobian_left(); })
         .def("has_piecewise_jacobian_left", [](const PyBilinear& B) { return B.p->has_piecewise_jacobian_left(); })
         .def("has_piecewise_jacobian_right", [](const PyBilinear& B) { return B.p->has_piecewise_jacobian_right(); })
         .def("piecewise_jacobian_left", [](const PyBilinear& B, const PyForm& a, const PyForm& b) {
@@ -1936,6 +1937,10 @@ PYBIND11_MODULE(_core, m)
               if (!d) return std::nullopt;
               return keep(std::move(d), {q.p, F.p, B.carrier});
           });
+    m.def("trisk_q_node", [as_trisk_q](const PyBilinear& B, const PyExpr& q, const PyExpr& F, const PyExpr& u) {
+        const TriskQ& Q = as_trisk_q(B);
+        return PyExpr{(*TriskQ::node(Q.right(), Q.options()))({q.e, F.e, u.e})};
+    });
     m.def("mass_flux_edge_depth", [](const PyBilinear& F, const PyForm& h, PyForm& he) {
         dynamic_cast<const MassFlux&>(*F.p).edge_depth(*h.p, *he.p);
     });
@@ -1969,6 +1974,30 @@ PYBIND11_MODULE(_core, m)
         o.weno_order = weno_order;
         o.weno_epsilon = weno_epsilon;
         return PyRatio{MassFluxRatio::create(*h.p, *F.p, o), h.p, F.p};
+    });
+    m.def("mass_flux_ratio_node", [phi_scheme](const PyExpr& h, const PyExpr& F, const PyExpr& G,
+                                               const std::string& rec, const std::string& phi, int weno_order,
+                                               Real weno_epsilon, Real blend, const std::string& part) {
+        MassFluxRatioOptions o;
+        if (rec == "centered")
+            o.reconstruction = DepthReconstruction::Centered;
+        else if (rec == "upwind")
+            o.reconstruction = DepthReconstruction::Upwind;
+        else if (rec == "weno")
+            o.reconstruction = DepthReconstruction::Weno;
+        else
+            throw TypeError("unknown depth reconstruction '" + rec + "'");
+        o.phi = phi_scheme(phi, blend);
+        o.weno_order = weno_order;
+        o.weno_epsilon = weno_epsilon;
+        MassFluxRatioPart p;
+        if (part == "flux")
+            p = MassFluxRatioPart::Flux;
+        else if (part == "gradient")
+            p = MassFluxRatioPart::Gradient;
+        else
+            throw TypeError("unknown mass flux ratio part '" + part + "'");
+        return PyExpr{(*MassFluxRatio::node(F.e.space(), o, p))({h.e, F.e, G.e})};
     });
     struct PyWallClosure {
         std::shared_ptr<const TriskWallClosure> p;

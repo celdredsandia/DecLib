@@ -130,6 +130,80 @@ def test_frozen_extrusion():
         ip.frozen_extrusion(pX, e, pX, e, part="other")
 
 
+def test_smooth_switch_velocity_derivative():
+    # A smooth upwind switch: the derivative in the vector field is exact (the switch at every target of the
+    # product correction), and the frozen extrusion node has the derivative in its side.
+    M = manifold(2, 8, stencil_width=3)
+    XS, V = M.space(1, dl.Orientation.TWISTED), M.space(2, dl.Orientation.TWISTED)
+    ip = dl.InteriorProduct(XS, V, dl.ExtrusionScheme(dl.Reconstruction.UPWIND, velocity_order=4,
+                                                      upwind_switch=dl.UpwindSwitch.TANH, switch_width=0.5))
+    assert ip.has_exact_jacobian_left
+    assert ip.differentiability(0) == Q.EXACT
+    X, a, v = random_form(XS, 1), smooth_form(V, 2), random_form(XS, 3)
+    X.vec.scale(0.3)
+    J = ip.piecewise_jacobian_left(X, a)
+    jv = J(v)
+    rem = []
+    for h in (1e-3, 2.5e-4, 6.25e-5):
+        p = X.copy()
+        p.vec.axpy(h, v.vec)
+        d = ip(p, a)
+        d -= ip(X, a)
+        d.vec.axpy(-h, jv.vec)
+        rem.append(d.norm("max"))
+    assert rem[1] < rem[0] / 12 and rem[2] < rem[1] / 12
+    check_linear(J)
+    s, e = dl.Expr.argument(XS, "s"), dl.Expr.argument(V, "alpha")
+    G = dl.ComposedOperator(ip.frozen_extrusion(s, e, s, e), [s, e])
+    assert G.derivative_quality() == Q.EXACT
+
+
+def test_trisk_nodes():
+    # TriskQ.node and MassFluxRatio.node: the values of the operators they wrap, in graphs with their derivatives.
+    M = manifold(2, 12, stencil_width=3)
+    T0, T1, T2 = (M.space(k, dl.Orientation.TWISTED) for k in (0, 1, 2))
+    S1 = M.space(1, dl.Orientation.STRAIGHT)
+    q, F, u = random_form(T0, 1), random_form(T1, 2), random_form(S1, 3)
+    Q_ = dl.TriskQ(T1, edge=dl.QEdgeReconstruction.APVM, velocity=u)
+    eq, eF, eu = dl.Expr.argument(T0, "q"), dl.Expr.argument(T1, "F"), dl.Expr.argument(S1, "u")
+    G = dl.ComposedOperator(Q_.node(eq, eF, eu), [eq, eF, eu])
+    x = dl.MultiForm(G.domain_space)
+    x[0], x[1], x[2] = q, F, u
+    y = dl.MultiForm(G.range_space)
+    G.apply(x, y)
+    d = y[0].copy()
+    d -= Q_(q, F)
+    assert d.norm("max") < 1e-13 * (1 + y[0].norm("max"))
+    assert G.derivative_quality() == Q.PIECEWISE
+    v, w = dl.MultiForm(G.domain_space), dl.MultiForm(G.range_space)
+    for i in range(3):
+        v[i] = random_form(G.domains[i], 4 + i)
+    w[0] = random_form(S1, 9)
+    assert dl.check_adjoint(G, x, v, w, kind=dl.Linearization.PIECEWISE) < 1e-12
+    h = dl.trisk_cell_measures(T2)
+    noise = random_form(T2, 10)
+    noise.vec.pointwiseMult(noise.vec, h.vec)
+    h.vec.axpy(0.2, noise.vec)
+    Gs = random_form(S1, 11)
+    R = dl.MassFluxRatio(h, F, reconstruction=dl.DepthReconstruction.UPWIND)
+    eh, eG = dl.Expr.argument(T2, "h"), dl.Expr.argument(S1, "G")
+    H = dl.ComposedOperator(dl.MassFluxRatio.node(eh, eF, eG, reconstruction=dl.DepthReconstruction.UPWIND,
+                                                  part="gradient"), [eh, eF, eG])
+    x = dl.MultiForm(H.domain_space)
+    x[0], x[1], x[2] = h, F, Gs
+    y = dl.MultiForm(H.range_space)
+    H.apply(x, y)
+    d = y[0].copy()
+    d -= R.pairing_adjoint()(Gs)
+    assert d.norm("max") < 1e-13 * (1 + y[0].norm("max"))
+    assert H.derivative_quality() == Q.PIECEWISE
+    md = R.mass_derivative(Gs)
+    assert md.range.type == S1.type
+    check_linear(md)
+    with pytest.raises(TypeError):
+        dl.MassFluxRatio.node(eh, eF, eG, part="other")
+
+
 def test_derivative_operators_and_checks():
     V0 = manifold(2, 6).space(0, dl.Orientation.STRAIGHT)
     w00 = dl.Wedge(V0, V0, dl.CupProduct())

@@ -2191,6 +2191,16 @@ class InteriorProduct(BilinearOperator):
         return Expr._make(impl, spaces[part], (self,) + s._refs + omega._refs + a._refs + b._refs)
 
     @property
+    def has_exact_jacobian_left(self) -> bool:
+        """Whether the derivative in the vector field is exact.
+
+        True for bilinear schemes, and for smooth upwind switches on pencil stencils without a face bound,
+        ``reference`` or ``carrier``: ``piecewise_jacobian_left`` then holds the derivative of the switch at
+        every target of the product correction. See :cpp:func:`declib::InteriorProduct::has_exact_jacobian_left`.
+        """
+        return self._impl.has_exact_jacobian_left()
+
+    @property
     def has_exact_jacobian_right(self) -> bool:
         """Whether the scheme is differentiable in the form (and no ``carrier`` is set).
 
@@ -2991,6 +3001,20 @@ class TriskQ(BilinearOperator):
         impl = _core.trisk_q_velocity_derivative(self._impl, q._impl, F._impl)
         return None if impl is None else _Wrapped(self.range, self.range, impl)
 
+    def node(self, q, F, u):
+        """``Q(q; u) F`` as a node of expression graphs, with the velocity ``u`` as an input.
+
+        Mirror of :cpp:func:`declib::TriskQ::node` with this operator's options (its ``velocity`` is not
+        read). ``q``, ``F`` and ``u`` are :class:`~declib.composed.Expr` nodes of the twisted 0-forms,
+        ``right`` and the straight 1-forms. Derivatives: exact in ``F``, and in ``q`` for the centered and
+        APVM edge values (WENO: only with the approximate linearization, the weights frozen); in ``u`` the
+        APVM derivative :meth:`velocity_derivative` and zero for WENO (derivatives of the active branch).
+        """
+        from declib.composed import Expr
+
+        impl = _core.trisk_q_node(self._impl, q._impl, F._impl, u._impl)
+        return Expr._make(impl, self.range, (self,) + q._refs + F._refs + u._refs)
+
 
 def trisk_potential_vorticity(eta: Form, h: Form, R: TriskR) -> Form:
     """The potential vorticity ``q = eta / (R h)``, a twisted 0-form.
@@ -3083,14 +3107,34 @@ class MassFluxRatio(LinearOperator):
         return r
 
     def mass_derivative(self, G: Form) -> LinearOperator:
-        """``dh -> G * (dr/dh dh)``, twisted 2-forms to twisted 1-forms.
+        """``dh -> G * (dr/dh dh)``, twisted 2-forms to the forms of ``G``.
 
-        Exact for :attr:`DepthReconstruction.UPWIND` (and zero for
+        ``G`` is a twisted 1-form (the flux) or a straight one (the gradient factor
+        :meth:`pairing_adjoint`). Exact for :attr:`DepthReconstruction.UPWIND` (and zero for
         :attr:`DepthReconstruction.CENTERED`); with frozen weights for
         :attr:`DepthReconstruction.WENO`. ``G`` is held by reference.
         """
         T2 = self.domain.manifold.space(2, Orientation.TWISTED)
-        return _Wrapped(T2, self.range, self._handle.mass_derivative(G._impl))
+        return _Wrapped(T2, G.space, self._handle.mass_derivative(G._impl))
+
+    @staticmethod
+    def node(h, F, G, reconstruction: DepthReconstruction = DepthReconstruction.CENTERED,
+             phi: PhiScheme = PhiScheme.COMBINATORIAL, weno_order: int = 5, weno_epsilon: float = 1e-6,
+             blend: float = 0.75, part: str = "flux"):
+        """``r(h, F) * G`` as a node of expression graphs, with the mass and the flux as inputs.
+
+        Mirror of :cpp:func:`declib::MassFluxRatio::node`. ``h``, ``F`` and ``G`` are
+        :class:`~declib.composed.Expr` nodes of the twisted 2-forms, the twisted 1-forms and, for
+        ``part="flux"``, the twisted 1-forms (``part="gradient"``: the straight 1-forms, the factor of the
+        gradient term). Derivatives: exact in ``G``; in ``h`` exact for :attr:`DepthReconstruction.UPWIND`,
+        only approximate (the weights frozen) for :attr:`DepthReconstruction.WENO`; zero in ``F`` (its signs
+        only, the derivative of the active branch). The other parameters are those of the constructor.
+        """
+        from declib.composed import Expr
+
+        impl = _core.mass_flux_ratio_node(h._impl, F._impl, G._impl, reconstruction.value, phi.value, weno_order,
+                                          weno_epsilon, blend, part)
+        return Expr._make(impl, G.space, h._refs + F._refs + G._refs)
 
 
 class TriskWallClosure:

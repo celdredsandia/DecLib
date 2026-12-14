@@ -29,6 +29,7 @@
 #include "declib/forms/form.hpp"
 #include "declib/forms/form_space.hpp"
 #include "declib/operators/bilinear_operator.hpp"
+#include "declib/operators/composed.hpp"
 #include "declib/operators/linear_operator.hpp"
 #include "declib/operators/nonlinear_operator.hpp"
 
@@ -443,6 +444,33 @@ public:
     [[nodiscard]] static std::shared_ptr<const TriskQ> create(SpacePtr fluxes, const TriskQOptions& options = {});
     ~TriskQ() override;
 
+    /**
+     * @brief \f$(\tilde q, \tilde F, u) \mapsto Q(\tilde q; u) \tilde F\f$ as
+     *        a node of expression graphs, with the velocity \f$u\f$ (a
+     *        straight 1-form) as its third input instead of
+     *        TriskQOptions::velocity (ignored).
+     *
+     * Inputs 0, 1 and 2 are left(), right() and range() of create(@p fluxes,
+     * @p options); the range is range(). The node holds a TriskQ on a velocity
+     * form of its own, copied from input 2 when it changes; it reads the owned
+     * values of the velocity, not its boundary values, and the boundary
+     * data of \f$\tilde q\f$ and \f$\tilde F\f$ as apply() does. Derivatives:
+     * - in \f$\tilde F\f$: fix_left(), exact;
+     * - in \f$\tilde q\f$: fix_right(), exact for QEdgeReconstruction::Centered and
+     *   QEdgeReconstruction::Apvm; with QEdgeReconstruction::Weno only
+     *   linearization() (Linearization::Approximate: the WENO weights frozen);
+     * - in \f$u\f$: none for Centered (not read); velocity_derivative() for
+     *   Apvm, the derivative away from edges where \f$v_e = w_e = 0\f$
+     *   (DerivativeQuality::Piecewise); zero for Weno, which reads only the
+     *   signs of the velocity (DerivativeQuality::Piecewise).
+     *   Linearization::Approximate freezes the velocity.
+     *
+     * Second derivatives: the pair \f$(\tilde q, \tilde F)\f$ for Centered and
+     * Apvm (bilinear) and every pair with an input the node does not read.
+     * @throws TypeError as create().
+     */
+    [[nodiscard]] static NaryPtr node(SpacePtr fluxes, TriskQOptions options = {});
+
     /// @brief Twisted 0-forms (the potential vorticity).
     [[nodiscard]] const SpacePtr& left() const noexcept override;
     /// @brief Twisted 1-forms (the flux).
@@ -731,6 +759,12 @@ struct MassFluxRatioOptions {
  * through its signs (zero derivative away from \f$\tilde F_e = 0\f$);
  * mass_derivative() is its derivative in \f$\tilde h\f$.
  */
+/// @brief The form a MassFluxRatio::node() scales: the flux (twisted 1-forms) or the gradient (straight 1-forms).
+enum class MassFluxRatioPart {
+    Flux,     ///< \f$r \odot \tilde G\f$, \f$\tilde G\f$ a twisted 1-form (the mass flux).
+    Gradient, ///< \f$r \odot G\f$, \f$G\f$ a straight 1-form (the factor of the gradient term, pairing_adjoint()).
+};
+
 class MassFluxRatio final : public LinearOperator {
 public:
     /**
@@ -742,6 +776,33 @@ public:
      */
     [[nodiscard]] static std::shared_ptr<const MassFluxRatio> create(const Form& h, const Form& F,
                                                                      const MassFluxRatioOptions& options = {});
+
+    /**
+     * @brief \f$(\tilde h, \tilde F, G) \mapsto r(\tilde h, \tilde F) \odot G\f$ as a
+     *        node of expression graphs, with the mass and the flux as inputs.
+     *
+     * Inputs 0, 1 and 2: twisted 2-forms (the mass), the twisted 1-forms
+     * @p fluxes and the forms of @p part (twisted 1-forms for
+     * MassFluxRatioPart::Flux, straight 1-forms for MassFluxRatioPart::Gradient),
+     * which are also the range. The node holds a MassFluxRatio on forms of
+     * its own, copied from inputs 0 and 1 when they change (their owned
+     * values). Derivatives:
+     * - in \f$G\f$: the ratio itself (or pairing_adjoint()), exact;
+     * - in \f$\tilde h\f$: mass_derivative(), exact for
+     *   DepthReconstruction::Upwind; with DepthReconstruction::Weno only with
+     *   Linearization::Approximate (the WENO weights frozen); none for
+     *   DepthReconstruction::Centered, whose ratio is 1;
+     * - in \f$\tilde F\f$: zero, the derivative of the active branch
+     *   (the ratio reads only the signs of \f$\tilde F\f$), dropped by
+     *   Linearization::Approximate.
+     *
+     * Second derivatives: pairs with \f$\tilde F\f$ (zero), \f$(G, G)\f$
+     * (zero) and, for Upwind, \f$(\tilde h, G)\f$ (mass_derivative() with
+     * the direction in \f$G\f$); not \f$(\tilde h, \tilde h)\f$.
+     * @throws TypeError as create().
+     */
+    [[nodiscard]] static NaryPtr node(const SpacePtr& fluxes, const MassFluxRatioOptions& options = {},
+                                      MassFluxRatioPart part = MassFluxRatioPart::Flux);
     ~MassFluxRatio() override;
 
     /// @brief Twisted 1-forms.
@@ -764,7 +825,10 @@ public:
      *        twisted 2-forms to twisted 1-forms, with the upwind sides and
      *        WENO weights frozen: exact for Centered (zero) and Upwind.
      *
+     * With @p G a straight 1-form it is the derivative of the gradient
+     * factor pairing_adjoint() applied to @p G, a map to straight 1-forms.
      * Holds @p G by reference; matrix-free, with a matrix-free transpose.
+     * @throws TypeError unless @p G is a twisted or a straight 1-form of the grid.
      */
     [[nodiscard]] OpPtr mass_derivative(const Form& G) const;
     /// @brief `mass-flux-ratio`.

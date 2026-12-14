@@ -995,7 +995,10 @@ TEST(AdvectedDensity, KeepsTheNonlinearContract)
                 Form rho = density_form(RS, !periodic);
                 rho.axpy(0.05 * rho.norm_max(), test::random_form(RS));
                 const auto L = LieDerivative::create(F, RS, s, advected(order));
-                EXPECT_EQ(L->has_exact_jacobian(), s->is_bilinear());
+                // Exact for the centered reconstruction, and for the upwind one with a smooth switch (the
+                // velocity F/rho(alpha) is differentiable in alpha through the switch).
+                EXPECT_EQ(L->has_exact_jacobian(),
+                          s->is_bilinear() || (s->is_linear_in_form() && s->options().upwind_switch != UpwindSwitch::Sign));
                 const std::string what = L->name() + (periodic ? " periodic" : " open");
                 test::check_nonlinear_contract(*L, rho, what);
                 if (s->is_linear_in_form()) {

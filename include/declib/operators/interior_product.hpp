@@ -1172,12 +1172,17 @@ public:
      * weights (forward-mode, on pencil stencils), exact for the
      * differentiable rules and of the active branch for the
      * piecewise-smooth ones, none with an epsilon of
-     * EpsilonScale::DomainMean or on block stencils; in \f$s\f$ zero, the
-     * derivative of the active branch, with the sign switch on pencils (the
-     * smooth switches have none yet). Linearization::Approximate drops the
+     * EpsilonScale::DomainMean or on block stencils; in \f$s\f$ on pencils
+     * zero, the derivative of the active branch, with the sign switch, and
+     * with a smooth switch the exact derivative
+     * \f$\sum_r c_r(w)\, \theta'(u_r)\, (\lambda^L_r - \lambda^R_r)\cdot\beta_r\,
+     * \partial_s u_r\f$ over the targets \f$r\f$ of the product correction
+     * (\f$c_r\f$ the velocity coefficient of target \f$r\f$, \f$u_r\f$ its
+     * side velocity, \f$\lambda^{L,R}_r\f$ the weights of the two sides), none
+     * on block stencils. Linearization::Approximate drops the
      * derivatives in \f$s\f$ and \f$\omega\f$ (Picard). Second
-     * derivatives: every pair but \f$(\omega, \omega)\f$ and pairs with
-     * \f$s\f$ under a smooth switch.
+     * derivatives: every pair but \f$(\omega, \omega)\f$, and under a
+     * smooth switch but \f$(s, s)\f$ and \f$(s, \omega)\f$.
      *
      * frozen_apply() of linearization(), of approximate_jacobian_left() with
      * the sign switch and of their pairing adjoints lowers to these nodes, so
@@ -1298,13 +1303,25 @@ public:
     ///        @throws TypeError if has_piecewise_jacobian_right() is false.
     [[nodiscard]] OpPtr piecewise_jacobian_right(const Form& X, const Form& alpha) const override;
     /**
-     * @brief True for bilinear schemes, and for upwind-biased extrusion schemes on pencil stencils with the
-     *        UpwindSwitch::Sign switch, without a face bound, reference state or mixing ratio: the upwind side
-     *        is then constant away from \f$u = 0\f$ on each face, the reconstructed face values do not depend
-     *        on \f$X\f$ there, and approximate_jacobian_left() is the derivative of the active branch.
+     * @brief True for bilinear schemes, and for upwind-biased extrusion schemes on pencil stencils with a
+     *        smooth upwind switch (UpwindSwitch::Tanh, UpwindSwitch::Algebraic), without a face bound,
+     *        reference state or mixing ratio: approximate_jacobian_left() then holds the derivative of the
+     *        switch at every target of the product correction, and is the exact derivative in \f$X\f$
+     *        (the reconstruction weights depend on the form only).
+     */
+    [[nodiscard]] bool has_exact_jacobian_left() const noexcept override;
+    /// @brief fix_right(alpha) for bilinear schemes, else approximate_jacobian_left(X, alpha).
+    ///        @throws TypeError if has_exact_jacobian_left() is false.
+    [[nodiscard]] OpPtr exact_jacobian_left(const Form& X, const Form& alpha) const override;
+    /**
+     * @brief True where has_exact_jacobian_left() is, and for upwind-biased extrusion schemes on pencil
+     *        stencils with the UpwindSwitch::Sign switch, without a face bound, reference state or mixing
+     *        ratio: the upwind side is then constant away from \f$u = 0\f$ on each face, the reconstructed
+     *        face values do not depend on \f$X\f$ there, and approximate_jacobian_left() is the derivative of
+     *        the active branch.
      */
     [[nodiscard]] bool has_piecewise_jacobian_left() const noexcept override;
-    /// @brief exact_jacobian_left() for bilinear schemes, else approximate_jacobian_left().
+    /// @brief exact_jacobian_left() where there is one, else approximate_jacobian_left().
     ///        @throws TypeError if has_piecewise_jacobian_left() is false.
     [[nodiscard]] OpPtr piecewise_jacobian_left(const Form& X, const Form& alpha) const override;
 
@@ -1323,13 +1340,20 @@ public:
      *        bilinear schemes.
      *
      * For an upwind-biased reconstruction with a smooth upwind switch it
-     * includes the derivative of the switch (except in the fourth-order
-     * product term of velocity interpolation of order 4 or 6), so that for
-     * the upwind reconstruction it is exact away from \f$X = 0\f$; for WENO it
-     * leaves out the derivative of the weights. Holds both forms by
-     * reference; an assembled matrix, rebuilt when either changes. With a
-     * reference state the face densities held are those of the reference
-     * plus the frozen reconstruction of the deviation, as in apply().
+     * includes the derivative of the switch, at every target of the product
+     * correction of velocity interpolation of order 4 or 6 on pencil
+     * stencils (at the face only on block stencils and with a mixing ratio;
+     * none with a face bound or a mixing ratio's limiter): on pencils without
+     * a face bound, reference state or mixing ratio it is then the exact
+     * derivative (exact_jacobian_left()), since the weights depend on
+     * \f$\alpha\f$ only. With the sign switch it is the derivative of the
+     * active branch. The derivative is in the owned values of \f$X\f$: where
+     * @p X has exterior values the velocity is sampled on the stencils that
+     * read them, as in apply(), and they are held fixed. Holds both forms by
+     * reference; matrix-free (apply and transpose by kernels), assembled on
+     * request. With a reference state the face densities held are those of
+     * the reference plus the frozen reconstruction of the deviation, as in
+     * apply().
      */
     [[nodiscard]] OpPtr approximate_jacobian_left(const Form& X, const Form& alpha) const override;
     /// @brief True: every scheme has a Picard linearization in the form.

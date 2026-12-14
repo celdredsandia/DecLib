@@ -126,9 +126,10 @@ void expect_taylor(const std::function<Form(Real)>& f, const Form& d, const char
     EXPECT_EQ(good, 3) << what << ": remainders" << line;
 }
 
-// The first derivative in input k against a central difference, its transpose against its action, and its
-// assembled matrix against its action.
-void check_first(const NaryOperator& E, const std::vector<const Form*>& x, int k, const std::string& what)
+// The first derivative in input k against a central difference, its transpose against its action, and (with
+// `assembly`) its assembled matrix against its action.
+void check_first(const NaryOperator& E, const std::vector<const Form*>& x, int k, const std::string& what,
+                 bool assembly = true)
 {
     SCOPED_TRACE(what + ", input " + std::to_string(k));
     const SpacePtr& D = E.input(k);
@@ -140,6 +141,7 @@ void check_first(const NaryOperator& E, const std::vector<const Form*>& x, int k
     J->apply_transpose(w, jt);
     EXPECT_NEAR(test::dot(jv, w), test::dot(jt, v), 1e-11 * std::max<Real>(1, jv.norm2() * w.norm2()))
         << "transpose";
+    if (!assembly) return; // matrix-free derivatives assemble column by column
     Mat A = J->assemble(MATAIJ);
     Form am = E.range()->zeros();
     MatMult(A, v.global_vec(), am.global_vec());
@@ -241,11 +243,18 @@ TEST(FrozenExtrusion, Qualities)
     for (const char* spec : {"teno:5:eps=1e-6", "limited:mc"}) EXPECT_EQ(quality(spec, 1), Q::Piecewise) << spec;
     // An epsilon scaled by the domain mean is held fixed: Picard only.
     EXPECT_EQ(quality("weno5", 1), Q::Approximate);
-    // A smooth switch: no derivative in the side yet.
+    // A smooth switch: the exact derivative in the side on pencils, none on blocks; second derivatives with
+    // the linear inputs only.
     ExtrusionScheme::Options so;
     so.reconstruction = Reconstruction::Upwind;
     so.upwind_switch = UpwindSwitch::Tanh;
     so.switch_width = 0.5;
+    const auto smooth = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(so))->frozen_extrusion();
+    EXPECT_EQ(smooth->differentiability(0), Q::Exact);
+    EXPECT_TRUE(smooth->has_second_derivative(0, 2));
+    EXPECT_TRUE(smooth->has_second_derivative(3, 0));
+    EXPECT_FALSE(smooth->has_second_derivative(0, 0));
+    so.stencil = ExtrusionStencil::Block;
     EXPECT_EQ(InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(so))->frozen_extrusion()->differentiability(0),
               Q::Approximate);
     // Second order: everything for linear reconstructions; the weights need the second derivative of the
@@ -294,6 +303,57 @@ TEST(FrozenExtrusion, DerivativesInEveryInput)
                 EXPECT_EQ(z.norm_max(), 0) << what;
             }
         }
+}
+
+TEST(FrozenExtrusion, SideDerivativeUnderSmoothSwitches)
+{
+    // A smooth upwind switch: the derivative in the side s at a velocity that changes sign (theta' away from
+    // zero), at velocity orders 2, 4 and 6 (the switch at every target of the product correction), its
+    // transpose and its second derivatives with the linear inputs, for the value and both transposes.
+    for (const auto& S : setups())
+        for (UpwindSwitch sw : {UpwindSwitch::Tanh, UpwindSwitch::Algebraic})
+            for (int vo : {2, 4, 6})
+                for (const char* spec : {"upwind", "weno:5:z:eps=1e-2", "limited:mc"}) {
+                    // The algebraic switch with the upwind reconstruction; the limiter (dense kinks in 3D) in
+                    // 1D and 2D at velocity order 2.
+                    const std::string sp = spec;
+                    if (sw == UpwindSwitch::Algebraic && sp != "upwind") continue;
+                    if (sp.rfind("limited", 0) == 0 && (S.M->dimension() == 3 || vo != 2)) continue;
+                    ExtrusionScheme::Options o;
+                    test::apply_recon_spec(spec, o);
+                    o.upwind_switch = sw;
+                    o.switch_width = 0.3;
+                    o.velocity_order = vo;
+                    const auto ip = InteriorProduct::create(S.XS, S.V, ExtrusionScheme::create(o));
+                    Form X = test::random_form(S.XS), w = test::random_form(S.XS);
+                    VecScale(X.global_vec(), 0.3);
+                    const Form a = smooth_form(S.V), b = smooth_form(S.V), y = test::random_form(ip->range());
+                    const Point pts[3] = {{X.copy(), a.copy(), w.copy(), b.copy()},
+                                          {X.copy(), a.copy(), b.copy(), y.copy()},
+                                          {X.copy(), a.copy(), w.copy(), y.copy()}};
+                    const Part parts[3] = {Part::Value, Part::TransposeInVelocity, Part::TransposeInForm};
+                    for (int p = 0; p < 3; ++p) {
+                        const auto E = ip->frozen_extrusion(parts[p]);
+                        const std::string what = S.where + " " + spec + (sw == UpwindSwitch::Tanh ? " tanh" : " algebraic") +
+                                                 " velocity order " + std::to_string(vo) + " part " + std::to_string(p);
+                        EXPECT_EQ(E->differentiability(0), Q::Exact) << what;
+                        const auto x = pts[p].x();
+                        check_first(*E, x, 0, what, false);
+                        for (int t : {2, 3}) {
+                            check_second(*E, x, 0, t, what);
+                            check_second(*E, x, t, 0, what);
+                        }
+                    }
+                    // The value at (X, alpha; X, alpha) is i_X alpha: the derivatives in s and w sum to the
+                    // exact velocity Jacobian of the interior product.
+                    const auto E = ip->frozen_extrusion();
+                    const std::vector<const Form*> x = {&X, &a, &X, &a};
+                    const Form v = test::random_form(S.XS);
+                    Form sum = (*E->derivative(0, x))(v);
+                    sum.axpy(1, (*E->derivative(2, x))(v));
+                    const Form jl = (*ip->exact_jacobian_left(X, a))(v);
+                    EXPECT_LT(rel(sum, jl), 1e-12) << S.where << " " << spec << " velocity order " << vo;
+                }
 }
 
 TEST(FrozenExtrusion, GraphsAndTheirChecks)

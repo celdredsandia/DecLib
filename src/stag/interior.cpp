@@ -337,6 +337,17 @@ KOKKOS_INLINE_FUNCTION Scalar velocity(const IxGrid& g, const IxDir& d, const in
     return u;
 }
 
+// The part of u^b linear in the values X inside the domain, on the stencil
+// that velocity() uses with (ext true) or without exterior values: the
+// derivative of u^b in X, the exterior values held fixed.
+KOKKOS_INLINE_FUNCTION Scalar velocity_lin(const IxGrid& g, const IxDir& d, const int* p, const Scalar* X, bool ext,
+                                           const Scalar* mx, int top = -1)
+{
+    Scalar u = 0;
+    velocity_points(g, d, p, mx, ext, [&](int idx, Scalar cx, Scalar) { u += cx * X[idx]; }, top);
+    return u;
+}
+
 // Whole width [c_{j-1}, c_j] of the dual cell crossing primal vertex j.
 KOKKOS_INLINE_FUNCTION Real whole_dual_width(const stag::AxisGrid& G, int j) { return G.centre(j) - G.centre(j - 1); }
 
@@ -2278,6 +2289,57 @@ KOKKOS_INLINE_FUNCTION Scalar plan_form_coef(const IxPlan& P, int r)
     return s;
 }
 
+// The velocity sample of target r of a plan: the upwind side of r is read from it.
+KOKKOS_INLINE_FUNCTION int plan_side_sample(const IxPlan& P, int r) { return r == 0 ? 0 : (P.nu > P.n ? r + 1 : r); }
+
+// The derivative of the weights of target r in its side velocity u_r under a
+// smooth upwind switch, theta'(u_r) (lam_left - lam_right); false where it is
+// zero (the sign switch, theta' = 0, the centered reconstruction).
+KOKKOS_INLINE_FUNCTION bool plan_side_weights(const IxGrid& g, const IxDir& d, int c, const IxPlan& P, int r,
+                                              Scalar* dl)
+{
+    if (g.kind == ReconCentered) return false;
+    const Scalar ts = upwind_slope(g.upwind_switch, g.switch_width, P.ud[plan_side_sample(P, r)]);
+    if (ts == Scalar(0)) return false;
+    const Scalar eps = g.eps * g.scale[d.b][c] + eps_floor;
+    Scalar lr[ix_slots];
+    recon_side(g, eps, P.cell[r], false, dl);
+    recon_side(g, eps, P.cell[r], true, lr);
+    for (int m = 0; m < ix_slots; ++m) dl[m] = ts * (dl[m] - lr[m]);
+    return true;
+}
+
+// The coefficients cq of the velocity samples of the derivative in X of the
+// flux through target p along d, sum_q cq[q] u_q(Xdot): with Xdir the
+// upwind side and the weights frozen at (Xdir, A) plus the derivative of a
+// smooth switch, cf_r(Xdir) (dlam_r . a_r) at the side sample of every
+// target r (at the face only with a mixing ratio, none with a face bound or
+// a mixing ratio's limiter); without, the centered reconstruction. The
+// densities a_r include the exterior values of A (data).
+KOKKOS_INLINE_FUNCTION void plan_vector_coefs(const IxGrid& g, const IxGroup& gr, const IxDir& d, int c, const int* p,
+                                              const Scalar* XD, const Scalar* XDE, const Scalar* A, const Scalar* AE,
+                                              const Scalar* mx, const Scalar* ma, IxPlan& P, Scalar* cq)
+{
+    make_plan(g, gr, d, c, p, nullptr, nullptr, XD, XDE, A, AE, mx, ma, P);
+    Scalar a[ix_plan_max];
+    for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
+    for (int q = 0; q < P.nu; ++q) {
+        cq[q] = P.K[q];
+        for (int r = 0; r < P.n; ++r) cq[q] += P.C[q][r] * a[r];
+    }
+    if (!XD || g.kind == ReconCentered || limited(g)) return;
+    const int nr = mixing(g) ? 1 : P.n;
+    for (int r = 0; r < nr; ++r) {
+        Scalar dl[ix_slots];
+        if (!plan_side_weights(g, d, c, P, r, dl)) continue;
+        Scalar cf = 0;
+        if (mixing(g)) cf = P.ud[0];
+        else
+            for (int q = 0; q < P.nu; ++q) cf += P.C[q][r] * P.ud[q];
+        cq[plan_side_sample(P, r)] += cf * dot6(dl, P.cell[r].v);
+    }
+}
+
 
 KOKKOS_INLINE_FUNCTION int block_code_dev(const int* s, int n)
 {
@@ -3573,6 +3635,25 @@ KOKKOS_INLINE_FUNCTION void block_add_constants(const BlockPlan& P, Scalar* cq)
     }
 }
 
+// The coefficients cq of the velocity samples of the derivative in X of a
+// block flux, as plan_vector_coefs() (the switch at the face only); T is
+// scratch for the side values.
+KOKKOS_INLINE_FUNCTION void block_vector_coefs(const IxGrid& g, const IxGroup& gr, const IxDir& d, int c, const int* p,
+                                               const Scalar* XD, const Scalar* XDE, const Scalar* A, const Scalar* AE,
+                                               const Scalar* mx, const Scalar* ma, BlockPlan& B, BlockPlan& T,
+                                               Scalar* cq)
+{
+    make_block_plan(g, gr, d, c, p, nullptr, nullptr, XD, XDE, A, AE, mx, ma, B);
+    block_vel_coefs(B, [&](int m) { return B.v[m]; }, cq);
+    block_add_constants(B, cq);
+    if (!XD || g.kind == ReconCentered || limited(g)) return;
+    const Scalar ts = upwind_slope(g.upwind_switch, g.switch_width, B.ud[0]);
+    if (ts == Scalar(0)) return;
+    const Scalar al = block_side_value(g, d, c, p, true, A, AE, ma, T);
+    const Scalar ar = block_side_value(g, d, c, p, false, A, AE, ma, T);
+    cq[0] += B.ud[0] * ts * (al - ar);
+}
+
 // sum_q u_q cq[q] for the coefficients of block_vel_coefs(), with the
 // product terms as k_t (u_{t+} - u_{t-}) a_t: the mixing ratio's derivative
 // weights can be large next to the vacuum (of order P_t(rho) / rho_f) where
@@ -4616,27 +4697,14 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
     const PetscScalar *xd = nullptr, *xdx = nullptr;
     if (xdl) DECLIB_PETSC(VecGetArrayRead(xdl, &xd));
     if (xde) DECLIB_PETSC(VecGetArrayRead(xde, &xdx));
-    // The slope term of a smooth upwind switch: the derivative of u^b times
-    // the density reconstructed at q in u^b beyond the frozen weights, u
-    // theta'(u) times the difference of the two sides (left out with a limiter).
-    auto slope = [&](const IxDir& d, int c, const int* q, Scalar ud) {
-        if (!xd || g.kind == ReconCentered || limited(g)) return Scalar(0);
-        const Scalar ts = upwind_slope(g.upwind_switch, g.switch_width, ud);
-        if (ts == Scalar(0)) return Scalar(0);
-        IxCell cell;
-        density(g, d, c, q, h.a, h.ae, h.ma, cell);
-        const Scalar eps = g.eps * g.scale[d.b][c] + eps_floor;
-        Scalar ll[ix_slots], lr[ix_slots];
-        recon_side(g, eps, cell, false, ll);
-        recon_side(g, eps, cell, true, lr);
-        return ud * ts * (dot6(ll, cell.v) - dot6(lr, cell.v));
-    };
     std::vector<PetscInt> ri, ci;
     std::vector<PetscScalar> v;
     // Adds coef * u^b at the target q (order index o), as matrix entries.
+    // On the stencils of the value at Xdir (with its exterior values where it has them).
+    const bool xext = xdx != nullptr;
     auto add = [&](int row, const IxDir& d, const int* q, Scalar coef, int o = -1) {
         velocity_points(
-            g, d, q, h.mx, false,
+            g, d, q, h.mx, xext,
             [&](int idx, Scalar cx, Scalar) {
                 ri.push_back(row);
                 ci.push_back(idx);
@@ -4659,32 +4727,18 @@ Mat InteriorKernel::assemble_in_vector(const Form& alpha, MatType type, const Fo
                             const Scalar w = d.sign * tm;
                             if (g.block) {
                                 auto& B = *block_plan;
-                                make_block_plan(g, grp, d, c, p, nullptr, nullptr, xd, xdx, h.a, h.ae, h.mx, h.ma, B);
                                 Scalar cq[5];
-                                block_vel_coefs(B, [&](int m) { return B.v[m]; }, cq);
-                                block_add_constants(B, cq);
-                                if (xd && g.kind != ReconCentered && !limited(g)) {
-                                    const Scalar ts = upwind_slope(g.upwind_switch, g.switch_width, B.ud[0]);
-                                    if (ts != Scalar(0)) {
-                                        auto& T = *block_scratch;
-                                        const Scalar al = block_side_value(g, d, c, p, true, h.a, h.ae, h.ma, T);
-                                        const Scalar ar = block_side_value(g, d, c, p, false, h.a, h.ae, h.ma, T);
-                                        cq[0] += B.ud[0] * ts * (al - ar);
-                                    }
-                                }
+                                block_vector_coefs(g, grp, d, c, p, xd, xdx, h.a, h.ae, h.mx, h.ma, B, *block_scratch,
+                                                   cq);
                                 for (int q = 0; q < B.n; ++q)
                                     if (cq[q] != Scalar(0)) add(row, d, B.q[q], w * cq[q]);
                                 continue;
                             }
                             IxPlan P;
-                            make_plan(g, grp, d, c, p, nullptr, nullptr, xd, xdx, h.a, h.ae, h.mx, h.ma, P);
-                            Scalar a[ix_plan_max];
-                            for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
-                            for (int q = 0; q < P.nu; ++q) {
-                                Scalar cq = (q == 0 ? slope(d, c, p, P.ud[0]) : Scalar(0)) + P.K[q];
-                                for (int r = 0; r < P.n; ++r) cq += P.C[q][r] * a[r];
-                                if (cq != Scalar(0)) add(row, d, P.uq[q], w * cq, P.uo[q]);
-                            }
+                            Scalar cq[ix_plan_max];
+                            plan_vector_coefs(g, grp, d, c, p, xd, xdx, h.a, h.ae, h.mx, h.ma, P, cq);
+                            for (int q = 0; q < P.nu; ++q)
+                                if (cq[q] != Scalar(0)) add(row, d, P.uq[q], w * cq[q], P.uo[q]);
                         }
                     }
                 }
@@ -4929,19 +4983,97 @@ void InteriorKernel::apply_transpose_in_form(const Form& X, const Form* alpha_re
     out.finish(x.global_vec());
 }
 
-void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x) const
+void InteriorKernel::apply_in_vector(const Form& alpha, const Form& x, Form& y, const Form* Xdir) const
 {
-    if (grid_.kind != ReconCentered)
+    if (grid_.kind != ReconCentered && !Xdir)
         throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
-    IxGrid gm = grid_;
-    CarrierAccess jinv_access(nullptr, gm, false, jinv_.get(), ind_.get());
+    IxGrid gm = grid_for(&alpha);
+    CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
+    ReferenceAccess reference_access(reference_, gm, false);
+    bind_tables(gm, false);
+    const IxGrid g = gm;
+    ReadView av(alpha.local_vec()), aev(alpha.exterior_vec()), inv(x.local_vec()), mxv(mx_), mav(ma_), mtv(mt_);
+    ReadView xdv(Xdir ? Xdir->local_vec() : nullptr), xdev(Xdir ? Xdir->exterior_vec() : nullptr);
+    const PetscScalar *ad = av.data(), *ae = aev.data(), *in = inv.data(), *mx = mxv.data(), *ma = mav.data(),
+                      *mt = mtv.data(), *xd = xdv.data(), *xdx = xdev.data();
+    // The samples on the stencils of the value at Xdir (with its exterior values where it has them).
+    const bool xext = xdx != nullptr;
+    Vec yloc;
+    DECLIB_PETSC(DMGetLocalVector(tdm_, &yloc));
+    DECLIB_PETSC(VecSet(yloc, 0));
+    Kokkos::View<PetscScalar*, MemSpace> o;
+    DECLIB_PETSC(VecGetKokkosView(yloc, &o));
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const IxGroup gr = grp;
+        if (g.block) {
+            Kokkos::parallel_for(
+                "declib::interior_product_in_vector_block", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                    const int p[3] = {i, j, k};
+                    const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                    for (int c = 0; c < g.ncomp; ++c) {
+                        Scalar acc = 0;
+                        for (int dd = 0; dd < gr.ndir; ++dd) {
+                            const IxDir& d = gr.dirs[dd];
+                            BlockPlan B, T;
+                            Scalar cq[5];
+                            block_vector_coefs(g, gr, d, c, p, xd, xdx, ad, ae, mx, ma, B, T, cq);
+                            Scalar val = 0;
+                            for (int q = 0; q < B.n; ++q)
+                                if (cq[q] != Scalar(0)) val += cq[q] * velocity_lin(g, d, B.q[q], in, xext, mx);
+                            acc += d.sign * tm * val;
+                        }
+                        o(g.tl.index(i, j, k, gr.out_slot[c])) = acc;
+                    }
+                });
+            continue;
+        }
+        Kokkos::parallel_for(
+            "declib::interior_product_in_vector", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                const int p[3] = {i, j, k};
+                const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                for (int c = 0; c < g.ncomp; ++c) {
+                    Scalar acc = 0;
+                    for (int dd = 0; dd < gr.ndir; ++dd) {
+                        const IxDir& d = gr.dirs[dd];
+                        IxPlan P;
+                        Scalar cq[ix_plan_max];
+                        plan_vector_coefs(g, gr, d, c, p, xd, xdx, ad, ae, mx, ma, P, cq);
+                        Scalar val = 0;
+                        for (int q = 0; q < P.nu; ++q)
+                            if (cq[q] != Scalar(0))
+                                val += cq[q] * velocity_lin(g, d, P.uq[q], in, xext, mx, P.uo[q]);
+                        acc += d.sign * tm * val;
+                    }
+                    o(g.tl.index(i, j, k, gr.out_slot[c])) = acc;
+                }
+            });
+    }
+    Kokkos::fence();
+    DECLIB_PETSC(VecRestoreKokkosView(yloc, &o));
+    DECLIB_PETSC(DMLocalToGlobal(tdm_, yloc, INSERT_VALUES, y.global_vec()));
+    DECLIB_PETSC(DMRestoreLocalVector(tdm_, &yloc));
+}
+
+void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y, Form& x, const Form* Xdir) const
+{
+    if (grid_.kind != ReconCentered && !Xdir)
+        throw TypeError("interior product: only the centered reconstruction is linear in the vector field");
+    IxGrid gm = grid_for(&alpha);
+    CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
     ReferenceAccess reference_access(reference_, gm, false);
     bind_tables(gm, false);
     const IxGrid g = gm;
     ReadView av(alpha.local_vec()), aev(alpha.exterior_vec()), yv(y.local_vec()), mxv(mx_), mav(ma_), mtv(mt_);
+    ReadView xdv(Xdir ? Xdir->local_vec() : nullptr), xdev(Xdir ? Xdir->exterior_vec() : nullptr);
     TransposeTarget out(xdm_);
     const auto o = out.view;
-    const PetscScalar *ad = av.data(), *ae = aev.data(), *yd = yv.data(), *mx = mxv.data(), *ma = mav.data(), *mt = mtv.data();
+    const PetscScalar *ad = av.data(), *ae = aev.data(), *yd = yv.data(), *mx = mxv.data(), *ma = mav.data(),
+                      *mt = mtv.data(), *xd = xdv.data(), *xdx = xdev.data();
+    const bool xext = xdx != nullptr;
     for (const auto& grp : groups_) {
         const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
         if (box.size() == 0) continue;
@@ -4959,15 +5091,13 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
                         for (int dd = 0; dd < gr.ndir; ++dd) {
                             const IxDir& d = gr.dirs[dd];
                             const Scalar w = d.sign * tm * yt;
-                            BlockPlan P;
-                            make_block_plan(g, gr, d, c, p, nullptr, nullptr, nullptr, nullptr, ad, ae, mx, ma, P);
+                            BlockPlan B, T;
                             Scalar cq[5];
-                            block_vel_coefs(P, [&](int m) { return P.v[m]; }, cq);
-                            block_add_constants(P, cq);
-                            for (int q = 0; q < P.n; ++q) {
+                            block_vector_coefs(g, gr, d, c, p, xd, xdx, ad, ae, mx, ma, B, T, cq);
+                            for (int q = 0; q < B.n; ++q) {
                                 if (cq[q] == Scalar(0)) continue;
                                 const Scalar coef = w * cq[q];
-                                velocity_points(g, d, P.q[q], mx, false, [&](int idx, Scalar cx, Scalar) {
+                                velocity_points(g, d, B.q[q], mx, xext, [&](int idx, Scalar cx, Scalar) {
                                     Kokkos::atomic_add(&o(idx), coef * cx);
                                 });
                             }
@@ -4986,19 +5116,14 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
                     for (int dd = 0; dd < gr.ndir; ++dd) {
                         const IxDir& d = gr.dirs[dd];
                         const Scalar w = d.sign * tm * yt;
-                        // The centered reconstruction: the plan's weights do not
-                        // depend on the velocity.
                         IxPlan P;
-                        make_plan(g, gr, d, c, p, nullptr, nullptr, nullptr, nullptr, ad, ae, mx, ma, P);
-                        Scalar a[ix_plan_max];
-                        for (int r = 0; r < P.n; ++r) a[r] = dot6(P.lam[r], P.cell[r].v) + P.k[r];
+                        Scalar cq[ix_plan_max];
+                        plan_vector_coefs(g, gr, d, c, p, xd, xdx, ad, ae, mx, ma, P, cq);
                         for (int q = 0; q < P.nu; ++q) {
-                            Scalar cq = P.K[q];
-                            for (int r = 0; r < P.n; ++r) cq += P.C[q][r] * a[r];
-                            if (cq == Scalar(0)) continue;
-                            const Scalar coef = w * cq;
+                            if (cq[q] == Scalar(0)) continue;
+                            const Scalar coef = w * cq[q];
                             velocity_points(
-                                g, d, P.uq[q], mx, false,
+                                g, d, P.uq[q], mx, xext,
                                 [&](int idx, Scalar cx, Scalar) { Kokkos::atomic_add(&o(idx), coef * cx); }, P.uo[q]);
                         }
                     }
@@ -5006,6 +5131,117 @@ void InteriorKernel::apply_transpose_in_vector(const Form& alpha, const Form& y,
             });
     }
     out.finish(x.global_vec());
+}
+
+void InteriorKernel::apply_side_derivative(Side mode, const Form& s, const Form& omega, const Form* w,
+                                           const Form* beta, const Form* y, const Form* sdot, Form& out) const
+{
+    if (grid_.block) throw TypeError("interior product: the derivative in the upwind side needs pencil stencils");
+    if (reference_.kind != RefNone || carrier_ || grid_.bound != BoundNone)
+        throw TypeError("interior product: the derivative in the upwind side needs no face bound, mixing ratio or "
+                        "reference state");
+    const bool fwd = mode == Side::Forward, ts_mode = mode == Side::TransposeSide,
+               tv_mode = mode == Side::TransposeVelocity, tf_mode = mode == Side::TransposeForm;
+    if ((!tv_mode && !w) || (!tf_mode && !beta) || (!fwd && !y) || (!ts_mode && !sdot))
+        throw Error("interior product: apply_side_derivative is missing an input");
+    IxGrid gm = grid_for(&omega);
+    CarrierAccess carrier_access(carrier_, gm, false, jinv_.get(), ind_.get());
+    ReferenceAccess reference_access(reference_, gm, false);
+    bind_tables(gm, false);
+    const IxGrid g = gm;
+    ReadView sv(s.local_vec()), sev(s.exterior_vec()), ov(omega.local_vec()), oev(omega.exterior_vec());
+    ReadView wv(w ? w->local_vec() : nullptr), bv(beta ? beta->local_vec() : nullptr), yv(y ? y->local_vec() : nullptr),
+        dv(sdot ? sdot->local_vec() : nullptr), mxv(mx_), mav(ma_), mtv(mt_);
+    const PetscScalar *sd = sv.data(), *se = sev.data(), *od = ov.data(), *oe = oev.data(), *wd = wv.data(),
+                      *bd = bv.data(), *yd = yv.data(), *sdd = dv.data(), *mx = mxv.data(), *ma = mav.data(),
+                      *mt = mtv.data();
+    const bool sext = se != nullptr;
+    // Forward writes the range; the transposes scatter into the vector or the form space.
+    Vec yloc = nullptr;
+    Kokkos::View<PetscScalar*, MemSpace> fo;
+    std::unique_ptr<TransposeTarget> target;
+    if (fwd) {
+        DECLIB_PETSC(DMGetLocalVector(tdm_, &yloc));
+        DECLIB_PETSC(VecSet(yloc, 0));
+        DECLIB_PETSC(VecGetKokkosView(yloc, &fo));
+    } else {
+        target = std::make_unique<TransposeTarget>(tf_mode ? adm_ : xdm_);
+    }
+    const auto to = fwd ? Kokkos::View<PetscScalar*, MemSpace>() : target->view;
+    const int imode = static_cast<int>(mode);
+    for (const auto& grp : groups_) {
+        const stag::detail::Box box = owned_box(tdm_, grp.dst_axes);
+        if (box.size() == 0) continue;
+        Kokkos::MDRangePolicy<ExecSpace, Kokkos::Rank<3>> policy({box.lo[0], box.lo[1], box.lo[2]},
+                                                                 {box.hi[0], box.hi[1], box.hi[2]});
+        const IxGroup gr = grp;
+        Kokkos::parallel_for(
+            "declib::interior_product_side_derivative", policy, KOKKOS_LAMBDA(int i, int j, int k) {
+                const int p[3] = {i, j, k};
+                const Scalar tm = mt[g.mtl.index(i, j, k, gr.mt_slot)];
+                for (int c = 0; c < g.ncomp; ++c) {
+                    const int t = g.tl.index(i, j, k, gr.out_slot[c]);
+                    const Scalar yt = imode == 0 ? Scalar(1) : yd[t];
+                    if (yt == Scalar(0)) continue;
+                    Scalar acc = 0;
+                    for (int dd = 0; dd < gr.ndir; ++dd) {
+                        const IxDir& d = gr.dirs[dd];
+                        const Scalar wt = d.sign * tm * yt;
+                        IxPlan P;
+                        make_plan(g, gr, d, c, p, wd, nullptr, sd, se, od, oe, mx, ma, P);
+                        for (int r = 0; r < P.n; ++r) {
+                            Scalar dl[ix_slots];
+                            if (!plan_side_weights(g, d, c, P, r, dl)) continue;
+                            const int sr = plan_side_sample(P, r);
+                            const IxCell& cell = P.cell[r];
+                            // dlam_r . beta_r, with the densities of beta read as the frozen application reads them.
+                            Scalar gb = 0;
+                            if (imode != 3)
+                                for (int m = 0; m < ix_slots; ++m)
+                                    if (dl[m] != Scalar(0) && cell.aidx[m] >= 0)
+                                        gb += dl[m] * cell.ainv[m] * bd[cell.aidx[m]];
+                            // Du_r[sdot], on the stencil of u_r (s with its exterior values).
+                            Scalar du = 0;
+                            if (imode != 1) du = velocity_lin(g, d, P.uq[sr], sdd, sext, mx, P.uo[sr]);
+                            if (imode == 0) {
+                                acc += wt * plan_form_coef(P, r) * gb * du;
+                            } else if (imode == 1) {
+                                const Scalar coef = wt * plan_form_coef(P, r) * gb;
+                                if (coef == Scalar(0)) continue;
+                                velocity_points(
+                                    g, d, P.uq[sr], mx, sext,
+                                    [&](int idx, Scalar cx, Scalar) { Kokkos::atomic_add(&to(idx), coef * cx); },
+                                    P.uo[sr]);
+                            } else if (imode == 2) {
+                                for (int q = 0; q < P.nu; ++q) {
+                                    const Scalar coef = wt * P.C[q][r] * gb * du;
+                                    if (coef == Scalar(0)) continue;
+                                    velocity_points(
+                                        g, d, P.uq[q], mx, false,
+                                        [&](int idx, Scalar cx, Scalar) { Kokkos::atomic_add(&to(idx), coef * cx); },
+                                        P.uo[q]);
+                                }
+                            } else {
+                                const Scalar coef = wt * plan_form_coef(P, r) * du;
+                                if (coef == Scalar(0)) continue;
+                                for (int m = 0; m < ix_slots; ++m)
+                                    if (dl[m] != Scalar(0) && cell.aidx[m] >= 0)
+                                        Kokkos::atomic_add(&to(cell.aidx[m]), coef * dl[m] * cell.ainv[m]);
+                            }
+                        }
+                    }
+                    if (imode == 0) fo(t) = acc;
+                }
+            });
+    }
+    if (fwd) {
+        Kokkos::fence();
+        DECLIB_PETSC(VecRestoreKokkosView(yloc, &fo));
+        DECLIB_PETSC(DMLocalToGlobal(tdm_, yloc, INSERT_VALUES, out.global_vec()));
+        DECLIB_PETSC(DMRestoreLocalVector(tdm_, &yloc));
+    } else {
+        target->finish(out.global_vec());
+    }
 }
 
 void InteriorKernel::apply_mixed(const Form& Xdir, const Form& alpha_ref, const Form& alpha, const Form& c, Form& z,

@@ -68,8 +68,28 @@ keeping its Picard linearization under `Approximate`. Two choices: the
 lowered node reads the coefficient expressions directly instead of copying
 them into the held forms (code that applies the held operator outside the
 graph no longer sees the graph's coefficients), and the weight derivative
-in `omega` exists on pencils only (blocks in 3c). Steps 3b-3d and 4-6 are
-left.
+in `omega` exists on pencils only (blocks in 3c).
+
+3b (the complete velocity derivative and the TRiSK nodes) is done:
+`approximate_jacobian_left()` of the interior product is matrix-free with a
+matrix-free transpose (assembled on request), and with a smooth switch it
+adds the derivative of the switch at every target of the product
+correction, so it is `exact_jacobian_left()` on pencils without a face
+bound, reference state or mixing ratio. The frozen extrusion node has the
+exact derivative in its side `s` under a smooth switch (new kernel modes for
+the derivative in the side and its transposes in the side, the velocity and
+the form), with the second derivatives of `(s, w)` and `(s, beta)`.
+`TriskQ::node()` takes the velocity as an input and `MassFluxRatio::node()`
+the mass and the flux (a flux part and a gradient part on straight
+1-forms), with the derivatives of section J's report; `mass_derivative()`
+also takes a straight form. Three choices: the velocity samples of the
+velocity derivative use the stencils of the value at the point (those with
+exterior values where the point has them), so it is the derivative in the
+owned values of the velocity; the TRiSK nodes hold their operators on forms
+of their own and copy the inputs in (the helper `frozen_apply` used, now
+shared), reading the owned values and not the boundary values of the copied
+inputs; and the approximate derivatives of the nodes freeze the velocity
+of `Q` and the flux of the ratio. Steps 3c-3d and 4-6 are left.
 
 Forms and multi-forms are treated alike by operators and solvers now
 (`MultiOperator` is a `LinearOperator`, a `NonlinearOperator` takes forms
@@ -712,7 +732,7 @@ Steps 2 to 5 are independent of each other.
    `riesz`, the caches of section D.
 3. **Transport kernels.** The frozen extrusion node and the derivative of
    `frozen_apply` coefficients through it (3a, done); the complete, matrix-free
-   velocity derivative (interior product, `TriskQ`, `MassFluxRatio`); the
+   velocity derivative (interior product, `TriskQ`, `MassFluxRatio`; 3b, done); the
    second-order dual type and second derivatives of the weights; the
    active-branch derivatives of face bounds, mixing ratios and limiters
    with a reference.

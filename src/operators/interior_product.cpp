@@ -454,10 +454,12 @@ private:
 // X -> i_X alpha with alpha fixed (bilinear schemes).
 class InVectorOp final : public LinearOperator {
 public:
-    // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
+    // With `dev` (a reference state), alpha is its deviation form, refreshed before use. With `Xdir` the
+    // velocity is sampled on the stencils of the value at Xdir (those with exterior values where it has them),
+    // so that the operator is the derivative at Xdir in its owned values.
     InVectorOp(std::shared_ptr<const InteriorProduct> ip, std::shared_ptr<const detail::InteriorKernel> kernel,
-               const Form& alpha, std::shared_ptr<const Deviation> dev = nullptr)
-        : ip_(std::move(ip)), kernel_(std::move(kernel)), alpha_(&alpha), dev_(std::move(dev))
+               const Form& alpha, std::shared_ptr<const Deviation> dev = nullptr, const Form* Xdir = nullptr)
+        : ip_(std::move(ip)), kernel_(std::move(kernel)), alpha_(&alpha), dev_(std::move(dev)), Xdir_(Xdir)
     {
     }
     const SpacePtr& domain() const noexcept override { return ip_->left(); }
@@ -465,17 +467,18 @@ public:
     void apply(const Form& x, Form& y) const override
     {
         sync();
-        kernel_->apply(x, *alpha_, y, false, true);
+        if (Xdir_) kernel_->apply_in_vector(*alpha_, x, y, Xdir_);
+        else kernel_->apply(x, *alpha_, y, false, true);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         sync();
-        kernel_->apply_transpose_in_vector(*alpha_, y, x);
+        kernel_->apply_transpose_in_vector(*alpha_, y, x, Xdir_);
     }
     Mat assemble(MatType type) const override
     {
         sync();
-        return kernel_->assemble_in_vector(*alpha_, type);
+        return kernel_->assemble_in_vector(*alpha_, type, Xdir_);
     }
     std::string name() const override { return "i_(.) alpha"; }
 
@@ -483,7 +486,7 @@ protected:
     PetscObjectState cache_key() const override
     {
         sync();
-        return alpha_->state();
+        return alpha_->state() + (Xdir_ ? Xdir_->state() : 0);
     }
 
 private:
@@ -495,10 +498,12 @@ private:
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form* alpha_;
     std::shared_ptr<const Deviation> dev_;
+    const Form* Xdir_;
 };
 
 // X -> i_X alpha with the upwind side and the WENO weights frozen at
-// (Xdir, alpha), as an assembled matrix that follows Xdir and alpha.
+// (Xdir, alpha), plus the derivative of a smooth upwind switch: matrix-free,
+// assembled on request; follows Xdir and alpha.
 class FrozenInVectorOp final : public LinearOperator, public detail::Lowerable {
 public:
     // With `dev` (a reference state), alpha is its deviation form, refreshed before use.
@@ -507,18 +512,19 @@ public:
         : ip_(std::move(ip)), kernel_(std::move(kernel)), Xdir_(&Xdir), alpha_(&alpha), dev_(std::move(dev))
     {
     }
-    ~FrozenInVectorOp() override { MatDestroy(&A_); }
     const SpacePtr& domain() const noexcept override { return ip_->left(); }
     const SpacePtr& range() const noexcept override { return ip_->range(); }
     void apply(const Form& x, Form& y) const override
     {
         check_args(x, y);
-        DECLIB_PETSC(MatMult(matrix(), x.global_vec(), y.global_vec()));
+        if (dev_) (void)dev_->get();
+        kernel_->apply_in_vector(*alpha_, x, y, Xdir_);
     }
     void apply_transpose(const Form& y, Form& x) const override
     {
         check_args(x, y);
-        DECLIB_PETSC(MatMultTranspose(matrix(), y.global_vec(), x.global_vec()));
+        if (dev_) (void)dev_->get();
+        kernel_->apply_transpose_in_vector(*alpha_, y, x, Xdir_);
     }
     // Assembled in the requested type rather than converted: some PETSc
     // versions cannot multiply a matrix converted to a Kokkos type.
@@ -539,20 +545,15 @@ public:
         return lowered(c, y, FrozenExtrusionPart::TransposeInVelocity);
     }
 
-private:
-    Mat matrix() const
+protected:
+    PetscObjectState cache_key() const override
     {
         if (dev_) (void)dev_->get();
         const Form* car = kernel_->carrier();
-        const PetscObjectState s = Xdir_->state() + alpha_->state() + (car ? car->state() : 0);
-        if (!A_ || s != seen_) {
-            MatDestroy(&A_);
-            A_ = kernel_->assemble_in_vector(*alpha_, MATAIJKOKKOS, Xdir_);
-            seen_ = s;
-        }
-        return A_;
+        return Xdir_->state() + alpha_->state() + (car ? car->state() : 0);
     }
 
+private:
     std::optional<Expr> lowered(const Coefficients& c, const Expr& x, FrozenExtrusionPart part) const
     {
         if (dev_) return std::nullopt;
@@ -576,8 +577,6 @@ private:
     std::shared_ptr<const detail::InteriorKernel> kernel_;
     const Form *Xdir_, *alpha_;
     std::shared_ptr<const Deviation> dev_;
-    mutable Mat A_ = nullptr;
-    mutable PetscObjectState seen_ = -1;
 };
 
 void require(const Form& f, const SpacePtr& s, const std::string& who, const char* what)
@@ -1309,6 +1308,7 @@ NaryPtr InteriorProduct::frozen_extrusion(FrozenExtrusionPart part) const
     t.reads_side = !scheme_->is_bilinear();
     t.reads_weights = !scheme_->is_linear_in_form();
     t.side_piecewise = o.upwind_switch == UpwindSwitch::Sign && pencil;
+    t.side_exact = o.upwind_switch != UpwindSwitch::Sign && pencil;
     t.weights_exact = pencil && scheme_->is_differentiable_in_form();
     // An epsilon scaled by the domain mean of the data is held fixed: not the derivative of any branch.
     const bool reads_epsilon = o.reconstruction != Reconstruction::Limited;
@@ -1338,6 +1338,30 @@ OpPtr InteriorProduct::piecewise_jacobian_right(const Form& X, const Form& alpha
         throw TypeError(name() + "::piecewise_jacobian_right: no derivative of the active branch (face bounds, "
                                  "limiters that read a reference state and mixing ratios are not supported)");
     return derivative_in_form(X, alpha);
+}
+
+bool InteriorProduct::has_exact_jacobian_left() const noexcept
+{
+    if (scheme_->is_bilinear()) return true;
+    if (reference_.form || mixing_ratio_.carrier) return false;
+    const auto* e = dynamic_cast<const ExtrusionScheme*>(scheme_.get());
+    if (!e) return false;
+    const auto& o = e->options();
+    // A smooth switch is differentiable in the side velocities; the frozen derivative holds its derivative at
+    // every target of the product correction on pencil stencils.
+    return o.upwind_switch != UpwindSwitch::Sign && o.bound == FaceBound::None &&
+           o.stencil == ExtrusionStencil::Pencil;
+}
+
+OpPtr InteriorProduct::exact_jacobian_left(const Form& X, const Form& alpha) const
+{
+    if (scheme_->is_bilinear()) return fix_right(alpha);
+    if (!has_exact_jacobian_left())
+        throw TypeError(name() + "::exact_jacobian_left: the derivative in the vector field is exact only for "
+                                 "bilinear schemes and smooth upwind switches on pencil stencils (no face bound, "
+                                 "reference state or mixing ratio); use piecewise_jacobian_left() or "
+                                 "approximate_jacobian_left()");
+    return approximate_jacobian_left(X, alpha);
 }
 
 bool InteriorProduct::has_piecewise_jacobian_left() const noexcept
@@ -1379,9 +1403,9 @@ OpPtr InteriorProduct::approximate_jacobian_left(const Form& X, const Form& alph
             std::make_shared<const FrozenInVectorOp>(self, kernel_, X, *mixing_ratio_.carrier), faces_);
     else if (faces_)
         ref = std::make_shared<const FaceScaledOp>(
-            std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit()), faces_);
+            std::make_shared<const InVectorOp>(self, reference_kernel_, *faces_->unit(), nullptr, &X), faces_);
     else
-        ref = std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form);
+        ref = std::make_shared<const InVectorOp>(self, reference_kernel_, *reference_.form, nullptr, &X);
     return frozen + ref;
 }
 

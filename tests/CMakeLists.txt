@@ -85,6 +85,7 @@ add_executable(declib_tests
   test_graph_derivatives.cpp
   test_differentiability.cpp
   test_frozen_extrusion.cpp
+  test_velocity_derivative.cpp
   test_schemes.cpp
   test_multi.cpp
   test_solvers.cpp

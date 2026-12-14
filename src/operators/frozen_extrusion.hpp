@@ -20,6 +20,7 @@ struct FrozenExtrusionTraits {
     bool reads_side = true;     // E depends on s (not the centered reconstruction)
     bool reads_weights = true;  // E depends on omega (a nonlinear reconstruction)
     bool side_piecewise = false; // zero is the active-branch derivative in s (the sign switch on pencils)
+    bool side_exact = false;     // the derivative in s of a smooth switch on pencils (InteriorKernel::apply_side_derivative)
     bool weights_exact = false;  // the derivative of the weights is exact
     bool weights_piecewise = false; // ... or of the active branch
     // Bit i: Linearization::Approximate keeps the derivative in linear input 2 + i (the side and the weights
